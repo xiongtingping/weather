@@ -521,9 +521,7 @@ def serving_arithmetic_floor(conn: sqlite3.Connection) -> str | None:
 #: event days of its last WINDOW_DAYS; P1's likelihood refit reads 44.
 #: Pinned by the test to ``scripts/fit_deterministic_feature_gate.py`` and
 #: ``scripts/p1_likelihood_refit_sweep.sh``.
-#: Charter 284 补记三: the event days a production cycle reads -- the days it
-#: decides (today and ahead) and the settlement just behind them.
-PRODUCTION_HOT_EVENT_DAYS = 3
+FEATURE_GATE_WINDOW_DAYS = 60
 #: ``run``'s default ``local_reference``: the store's own (resolved) file, the
 #: device the tier must differ from.  ``None`` skips the check (tests).
 SSOT_DEVICE = object()
@@ -549,6 +547,10 @@ MEMBER_RUN_MAX_BATCHES_PER_RUN = 100
 #: (metar_physical_forward from 2026-08-01) would write a moved row back;
 #: their rows stay.  The TAF TX rows are few and stay with them.
 MEMBER_RUN_STAYING_SYSTEMS = ("METAR_PHYSICAL_PATH_TMAX", "OFFICIAL_AIRPORT_TAF_TX")
+P1_LIKELIHOOD_WINDOW_DAYS = 44
+#: A decision for event date D is taken up to two days before D, so an
+#: anchor on the decision clock keeps event dates from two days before it.
+EVIDENCE_EVENT_DATE_MARGIN_DAYS = 2
 
 
 #: The dashboard's truth-landing (books and envelopes from 08-15) and H5
@@ -603,6 +605,79 @@ def metar_trajectory_training_floor(conn: sqlite3.Connection) -> str | None:
             raise OffloadRefused(f"metar_trajectory_root_cache_unreadable:{path}") from exc
     unfrozen = [str(day) for station, day in held if (str(station), str(day)) not in frozen]
     return min(unfrozen) if unfrozen else None
+
+
+def evidence_anchor_floor(conn: sqlite3.Connection) -> str | None:
+    """The width and off-centre lanes read every decision since their anchor.
+
+    Both refit nightly from ``evidence_anchor`` (charter 202's epoch, or a
+    served version's own start), rebuilding each sampled row's envelope --
+    since 2026-10-01 through ``serving_payload_cache``, which keeps a frozen
+    day's payloads and records each complete sampler pass.  Per stage, the
+    floor is the day after the last frozen day every lane's recent pass
+    covered from no later than the anchor; a lane with no such pass keeps
+    everything from the anchor (less the decision-to-event margin).  No
+    anchor means an unbounded read, so nothing moves.
+    """
+
+    from bayes_basket_target import serving_payload_cache as payloads  # noqa: PLC0415
+    from bayes_basket_target.center_width_store import (  # noqa: PLC0415
+        CENTER_WIDTH_SERVED_STAGES,
+        evidence_anchor,
+    )
+    from bayes_basket_target.off_centre_claim_store import SERVED_STAGES as OFF_CENTRE_STAGES  # noqa: PLC0415
+
+    lanes = [("center_width.serving_cells_by_day", s) for s in CENTER_WIDTH_SERVED_STAGES] + [
+        ("band_reliability.serving_lane_by_station_day", s) for s in OFF_CENTRE_STAGES
+    ]
+    days: list[str] = []
+    for sampler, stage in lanes:
+        try:
+            anchor = evidence_anchor(conn, stage=stage)
+        except sqlite3.Error as exc:
+            raise OffloadRefused(f"evidence_anchor_unreadable:{stage}") from exc
+        moment = _instant(anchor) if anchor else None
+        if moment is None:
+            raise OffloadRefused(f"evidence_anchor_missing:{stage}")
+        covered = payloads.covered_through(sampler, stage=stage, anchor_utc=str(anchor))
+        if covered:
+            days.append((date.fromisoformat(covered) + timedelta(days=1)).isoformat())
+        else:
+            days.append((moment.date() - timedelta(days=EVIDENCE_EVENT_DATE_MARGIN_DAYS)).isoformat())
+    return min(days) if days else None
+
+
+def bridge_reader_floor(conn: sqlite3.Connection) -> str | None:
+    """The bridge history's own floor: its readers read rows, not payloads.
+
+    The envelope's floor (``evidence_anchor_floor``) may pass a frozen day
+    because ``serving_payload_cache`` holds that day's payloads, but the
+    width and off-centre samplers still find the day's decisions by walking
+    the bridge history from their anchor -- so here the floor is the anchor
+    itself, less the decision-to-event margin.  The board's traded
+    calibration (``bucket_calibration_rows``) reads every settled station-day
+    since ``TRADED_CALIBRATION_SINCE``.  No anchor means an unbounded read,
+    so nothing moves.
+    """
+
+    from bayes_basket_target.board_readings import TRADED_CALIBRATION_SINCE  # noqa: PLC0415
+    from bayes_basket_target.center_width_store import (  # noqa: PLC0415
+        CENTER_WIDTH_SERVED_STAGES,
+        evidence_anchor,
+    )
+    from bayes_basket_target.off_centre_claim_store import SERVED_STAGES as OFF_CENTRE_STAGES  # noqa: PLC0415
+
+    days = [str(TRADED_CALIBRATION_SINCE)]
+    for stage in sorted(set(CENTER_WIDTH_SERVED_STAGES) | set(OFF_CENTRE_STAGES)):
+        try:
+            anchor = evidence_anchor(conn, stage=stage)
+        except sqlite3.Error as exc:
+            raise OffloadRefused(f"evidence_anchor_unreadable:{stage}") from exc
+        moment = _instant(anchor) if anchor else None
+        if moment is None:
+            raise OffloadRefused(f"evidence_anchor_missing:{stage}")
+        days.append((moment.date() - timedelta(days=EVIDENCE_EVENT_DATE_MARGIN_DAYS)).isoformat())
+    return min(days)
 
 
 #: An activation leaves this many days after it stopped being valid.  Every
@@ -1095,10 +1170,13 @@ POLICIES += (
     TablePolicy(
         table="basket_probability_envelope",
         time_column="event_date",
-        # Charter 284 补记三 (2026-11-05, user 「按这个原则改」): hot is what a
-        # production cycle reads this round; the batch readers below read
-        # their windows through ``attach_cold_history``.
-        hot_days=PRODUCTION_HOT_EVENT_DAYS,
+        # Charter 284 补记四 (2026-11-06): back to the readers' windows.  The
+        # 补记三 three-day window was measured on the spinning cold tier at
+        # ~0.2 s per cold envelope read -- the feature gate's 49 stations
+        # would take hours against an 1,800 s budget -- so the nightly fits'
+        # windows stay hot.  The readers keep reading through the cold tier,
+        # which makes anything older than these windows still whole.
+        hot_days=max(BOARD_SEAT_LOOKBACK_DAYS, VALUATION_WINDOW_DAYS) + 2,
         readers=(
             "production (worker, io, ledger, lanes, bridge, materialization): the current "
             "station-day, an envelope by id, or the newest per station; "
@@ -1118,6 +1196,15 @@ POLICIES += (
             KeepLatest(
                 key=("station_id", "stage"), order=("decision_at_utc",), count=1,
                 why="native_ensemble_oos and rolling_native_taf_oos read each station's newest P0",
+            ),
+        ),
+        keep_recent=(
+            KeepRecent(
+                name="root_stages",
+                column="stage",
+                values=("P0", "P0-M"),
+                days=max(FEATURE_GATE_WINDOW_DAYS, P1_LIKELIHOOD_WINDOW_DAYS, BOARD_SEAT_LOOKBACK_DAYS) + 2,
+                why="the feature gate reads P0 for 60 event days, P1's likelihood refit P0/P0-M roots for 44",
             ),
         ),
         # Not the live station-day whole (the plan table's lesson of 10-08):
@@ -1141,6 +1228,11 @@ POLICIES += (
         ),
         floors=(
             DynamicFloor(
+                name="calibration_evidence_anchor",
+                why="the width and off-centre lanes rebuild sampled envelopes from their anchor on",
+                resolve=evidence_anchor_floor,
+            ),
+            DynamicFloor(
                 name="metar_trajectory_training",
                 why="P1's trajectory training reads a station-day off the SSOT until its root cache has frozen it",
                 resolve=metar_trajectory_training_floor,
@@ -1159,9 +1251,8 @@ POLICIES += (
     TablePolicy(
         table="basket_probability_bridge_history",
         time_column="event_date",
-        # Charter 284 补记三: as the envelopes; its samplers, the board and the
-        # dashboard read it through ``attach_cold_history``.
-        hot_days=PRODUCTION_HOT_EVENT_DAYS,
+        # Charter 284 补记四: as the envelopes, back to its readers' window.
+        hot_days=max(BOARD_SEAT_LOOKBACK_DAYS, VALUATION_WINDOW_DAYS) + 2,
         readers=(
             "production (stage_authority.served_belief_row, probability_bridge, station_day_ladder, "
             "copy_follow, serving_arithmetic, the lanes): the current station-day or the newest "
@@ -1182,6 +1273,13 @@ POLICIES += (
             scope_index="basket_probability_bridge_history_asof_idx",
             hash_column="envelope_content_sha256",
             why="live_book re-reads the ladder each live decision's seat was priced on",
+        ),
+        floors=(
+            DynamicFloor(
+                name="bridge_readers",
+                why="the samplers walk the history from their anchor; the board's traded calibration from 09-06",
+                resolve=bridge_reader_floor,
+            ),
         ),
         children=(
             ChildRows(

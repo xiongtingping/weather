@@ -255,17 +255,29 @@ def test_restore_brings_the_buckets_back_with_their_rows(
     assert after == before
 
 
+def test_the_floor_is_the_samplers_anchor_and_the_traded_calibration_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from bayes_basket_target import board_readings, center_width_store
+
+    monkeypatch.setattr(center_width_store, "evidence_anchor", lambda _conn, *, stage: None)
+    with pytest.raises(off.OffloadRefused):
+        off.bridge_reader_floor(sqlite3.connect(":memory:"))
+    anchors = {"P0": "2026-09-14T05:52:13Z", "P0-M": "2026-09-18T19:10:09Z", "P1": "2026-09-18T19:10:09Z"}
+    monkeypatch.setattr(center_width_store, "evidence_anchor", lambda _conn, *, stage: anchors[stage])
+    assert board_readings.TRADED_CALIBRATION_SINCE == "2026-09-06"
+    assert off.bridge_reader_floor(sqlite3.connect(":memory:")) == "2026-09-06"
+    monkeypatch.setattr(board_readings, "TRADED_CALIBRATION_SINCE", "2026-09-30")
+    # The P0 anchor less the decision-to-event margin.
+    assert off.bridge_reader_floor(sqlite3.connect(":memory:")) == "2026-09-12"
+    assert {f.name for f in off.POLICY_BY_TABLE[BRIDGE].floors} == {"bridge_readers"}
+
+
 def test_the_bridge_window_is_tied_to_its_readers() -> None:
     from bayes_basket_target import board_readings
 
     policy = off.POLICY_BY_TABLE[BRIDGE]
-    # Charter 284 补记三: a production cycle's window; the samplers, the
-    # board (seats over SEAT_LOOKBACK_DAYS, traded calibration since 09-06)
-    # and the dashboard read the rest through the cold tier.
-    assert policy.hot_days == off.PRODUCTION_HOT_EVENT_DAYS < board_readings.SEAT_LOOKBACK_DAYS
-    assert policy.floors == ()
-    dashboard = (ROOT / "scripts" / "calibration_dashboard.py").read_text(encoding="utf-8")
-    assert '"basket_probability_bridge_history", "basket_probability_bridge_bucket_probability"' in dashboard
+    assert policy.hot_days > board_readings.SEAT_LOOKBACK_DAYS
     assert policy.keep_decision_envelopes is not None
     assert policy.keep_decision_envelopes.hash_column == "envelope_content_sha256"
     live_book = (ROOT / "scripts" / "live_book.py").read_text(encoding="utf-8")
