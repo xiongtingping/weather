@@ -2558,16 +2558,25 @@ def _wait_for_wal(
     db: Path, conn: sqlite3.Connection, *, limit_sec: float = WAL_WAIT_LIMIT_SEC,
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
-    """Hold off while the WAL is past the line, helping the checkpoint along."""
+    """Hold off while the WAL is past the line; the writer truncates it, not us.
 
+    2026-11-05 (charter 284 补记): this used to run ``wal_checkpoint(PASSIVE)``
+    each turn to "help".  A passive checkpoint backfills but never shrinks
+    the file, so the size this loop waits on could only fall by the
+    writer's own TRUNCATE -- which runs at ``busy_timeout=0`` and fails
+    ``target_database_wal_checkpoint_busy`` while any other checkpoint is in
+    progress.  On the swapping host after the 11-05 rebuild each passive
+    pass ran for minutes, the writer failed closed from 06:30Z to 07:05Z,
+    and nothing could ever drain the WAL: a livelock.  Waiting alone lets
+    the writer's checkpoint through.  ``conn`` stays in the signature for
+    the callers.
+    """
+
+    del conn
     waited = 0.0
     while _wal_bytes(db) > MAX_WAL_BYTES:
         if waited >= limit_sec:
             return False
-        try:
-            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except sqlite3.Error:
-            pass
         sleep(10.0)
         waited += 10.0
     return True

@@ -58,3 +58,23 @@ def test_return_free_pages_leaves_non_incremental_store(tmp_path: Path) -> None:
     offload._return_free_pages(conn)
     assert conn.execute("PRAGMA freelist_count").fetchone()[0] == free
     conn.close()
+
+
+def test_wait_for_wal_never_checkpoints(tmp_path: Path, monkeypatch) -> None:
+    """The writer's TRUNCATE runs at busy_timeout=0; a checkpoint here would
+    make it fail closed while the wait could never end (11-05 livelock)."""
+
+    monkeypatch.setattr(offload, "MAX_WAL_BYTES", 16)
+    db = tmp_path / "w.db"
+    (tmp_path / "w.db-wal").write_bytes(b"\0" * 17)
+    seen: list[str] = []
+
+    class Conn:
+        def execute(self, sql: str, *args):  # noqa: ANN001
+            seen.append(sql)
+            raise AssertionError("no statement may run while waiting")
+
+    naps: list[float] = []
+    assert offload._wait_for_wal(db, Conn(), limit_sec=30.0, sleep=naps.append) is False
+    assert seen == []
+    assert naps == [10.0, 10.0, 10.0]
