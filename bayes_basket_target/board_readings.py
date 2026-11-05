@@ -972,13 +972,13 @@ def collect_centre_shape(
         "SELECT decision_at_utc, settlement_timezone, probabilities_json,"
         " bucket_ordinals_json, posterior_version FROM basket_probability_envelope{hint}"
         " WHERE station_id=? AND event_date=? AND state='COMMITTED'"
-        " AND stage='P0' ORDER BY decision_at_utc"
+        " AND +stage='P0' ORDER BY decision_at_utc"
     )
     ladder_sql = (
         "SELECT json_extract(lineage_json,'$.bucket_intervals_c_json')"
         " FROM basket_probability_envelope{hint}"
         " WHERE station_id=? AND event_date=? AND state='COMMITTED'"
-        " AND stage='P0' ORDER BY decision_at_utc DESC LIMIT 1"
+        " AND +stage='P0' ORDER BY decision_at_utc DESC LIMIT 1"
     )
     snap_sql = (
         "SELECT observed_at, buckets_json FROM basket_official_ws_snapshot{hint}"
@@ -2394,11 +2394,15 @@ _BUCKET_PRICE_BANDS = (("市场 q < 0.05", 0.0, 0.05), ("市场 q 0.05–0.20", 
 #: served P0 (centre/width, far-end tails, peak ceiling).  Each is floored as
 #: serving floors (charter 224) before it is scored.
 P0_LAYERS = ("pool", "input", "served")
+#: ``+stage`` (here and in the valuation seeks): on the history view of
+#: charter 284 补记三 the INDEXED BY hint is gone, and with ``stage`` usable
+#: the planner prefers the station/stage recency index and reads every P0 the
+#: station has -- 1.6 s a seek against 0.03 s on the as-of index.
 _P0_LAYER_SQL = (
     "SELECT probabilities_json, json_extract(lineage_json,'$.native_system_probabilities_json'),"
     " json_extract(lineage_json,'$.system_weights_json'), json_extract(lineage_json,'$.center_width_json')"
     " FROM basket_probability_envelope{hint} WHERE station_id=? AND event_date=? AND state='COMMITTED'"
-    " AND stage='P0' AND decision_at_utc<=? ORDER BY decision_at_utc DESC LIMIT 1"
+    " AND +stage='P0' AND decision_at_utc<=? ORDER BY decision_at_utc DESC LIMIT 1"
 )
 
 

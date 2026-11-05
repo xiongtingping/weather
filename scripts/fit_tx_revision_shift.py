@@ -50,12 +50,14 @@ STATION_DAYS_SQL = (
     "SELECT DISTINCT station_id, event_date FROM calibration_forward_taf_capture"
     " WHERE tx_c IS NOT NULL AND event_date>=? AND event_date<=? ORDER BY station_id, event_date"
 )
+#: ``+stage`` keeps the planner on the as-of index on the history view, where
+#: no INDEXED BY can be given (charter 284 补记三: 1.6 s a seek otherwise).
 P1_SQL = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
     " json_extract(lineage_json,'$." + TXR.LINEAGE_KEY + "')"
     " FROM basket_probability_envelope{hint}"
-    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P1'"
+    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND +stage='P1'"
     " ORDER BY decision_at_utc"
 )
 TRUTH_SQL = (

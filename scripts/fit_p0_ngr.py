@@ -49,6 +49,8 @@ WINDOW_DAYS = 60
 MIN_TRAIN_DAYS = 8
 BOOTSTRAP_DRAWS = 2000
 BOOTSTRAP_SEED = 281
+#: ``+stage`` keeps the planner on the as-of index on the history view, where
+#: no INDEXED BY can be given (charter 284 补记三: 1.6 s a seek otherwise).
 ENVELOPES_SQL_TEMPLATE = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
@@ -58,7 +60,7 @@ ENVELOPES_SQL_TEMPLATE = (
     " json_extract(lineage_json,'$.p0_ngr_json'),"
     " json_extract(lineage_json,'$.deterministic_consensus_json')"
     " FROM basket_probability_envelope{hint}"
-    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P0'"
+    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND +stage='P0'"
     " ORDER BY decision_at_utc"
 )
 ENVELOPES_SQL = ENVELOPES_SQL_TEMPLATE.format(hint=" INDEXED BY basket_probability_envelope_asof_idx")

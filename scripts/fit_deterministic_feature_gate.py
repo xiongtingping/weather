@@ -87,12 +87,14 @@ GUARDRAIL_SCORES = ("rps", "brier")
 PROPER_SCORES = ("brier", "logscore")
 ROBUST_FORMS = ("", "_drop_best2", "_vs_random_sign")
 
+#: ``+stage`` keeps the planner on the as-of index on the history view, where
+#: no INDEXED BY can be given (charter 284 补记三: 1.6 s a seek otherwise).
 ENVELOPES_SQL_TEMPLATE = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
     " json_extract(lineage_json,'$.provisional_parameter_sources_json')"
     " FROM basket_probability_envelope{hint}"
-    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P0'"
+    " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND +stage='P0'"
     " ORDER BY decision_at_utc"
 )
 ENVELOPES_SQL = ENVELOPES_SQL_TEMPLATE.format(hint=" INDEXED BY basket_probability_envelope_asof_idx")
