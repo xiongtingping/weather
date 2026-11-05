@@ -382,7 +382,10 @@ def load_root_index(
             " fresh_until_utc, bucket_ordinals_json, probabilities_json,"
             " posterior_version, posterior_sha256, bridge_sha256, lineage_json"
             " FROM basket_probability_envelope"
-            " WHERE station_id=? AND event_date=? AND stage IN ('P0','P0-M')"
+            # ``+stage``: on the history view the planner otherwise seeks
+            # on stage too and reads the station-day's every row (charter
+            # 284 补记三: 0.55 s against 0.001 s a seek).
+            " WHERE station_id=? AND event_date=? AND +stage IN ('P0','P0-M')"
             " ORDER BY decision_at_utc",
             (station_id, event_date),
         )

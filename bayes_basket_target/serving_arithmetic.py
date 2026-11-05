@@ -893,6 +893,29 @@ def anchor(conn: sqlite3.Connection, *, stage: str) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def _newest_served_version(
+    conn: sqlite3.Connection, *, stage: str, before_utc: str | None = None, probe: int = 50,
+) -> tuple[str] | None:
+    """The posterior version of the newest committed decision of ``stage``
+    (before ``before_utc``) whose envelope the store holds, as a 1-tuple."""
+
+    rows = conn.execute(
+        "SELECT checkpoint_id FROM basket_probability_bridge_history"
+        " WHERE stage=? AND state='COMMITTED'"
+        + ("" if before_utc is None else " AND decision_at_utc<?")
+        + " ORDER BY decision_at_utc DESC LIMIT ?",
+        (stage, *(() if before_utc is None else (before_utc,)), int(probe)),
+    ).fetchall()
+    for (checkpoint,) in rows:
+        found = conn.execute(
+            "SELECT posterior_version FROM basket_probability_envelope WHERE envelope_id=?",
+            (checkpoint,),
+        ).fetchone()
+        if found is not None:
+            return (found[0],)
+    return None
+
+
 def watchdog(conn: sqlite3.Connection, *, stage: str) -> dict[str, Any]:
     """Did the serving code move after the version that describes it did?
 
@@ -934,15 +957,12 @@ def watchdog(conn: sqlite3.Connection, *, stage: str) -> dict[str, Any]:
     ack = acknowledged(conn, stage=stage, fingerprint_sha256=current)
     out["acknowledged"] = ack
     try:
-        latest = conn.execute(
-            "SELECT e.posterior_version"
-            " FROM basket_probability_bridge_history h"
-            " JOIN basket_probability_envelope e"
-            "   ON e.envelope_id = h.checkpoint_id"
-            " WHERE h.stage=? AND h.state='COMMITTED'"
-            " ORDER BY h.decision_at_utc DESC LIMIT 1",
-            (str(stage),),
-        ).fetchone()
+        # Two seeks, not a join (charter 284 补记三): on the history views a
+        # join or a correlated filter makes the planner read every bridge row
+        # of the stage, hot and cold, before it can sort.  The bridge seek
+        # alone runs down each half's (stage, decision) index; the envelope
+        # is then read by id.
+        latest = _newest_served_version(conn, stage=str(stage))
         if not latest or not latest[0]:
             return out
         out["served_version"] = str(latest[0])
@@ -965,16 +985,12 @@ def watchdog(conn: sqlite3.Connection, *, stage: str) -> dict[str, Any]:
             out["version_effective_from_utc"] = declared
             out["discrepancy"] = str(since) > str(declared)
             return out
-        older = conn.execute(
-            "SELECT 1"
-            " FROM basket_probability_bridge_history h"
-            " JOIN basket_probability_envelope e"
-            "   ON e.envelope_id = h.checkpoint_id"
-            " WHERE h.stage=? AND h.state='COMMITTED'"
-            " AND h.decision_at_utc<? AND e.posterior_version=?"
-            " ORDER BY h.decision_at_utc DESC LIMIT 1",
-            (str(stage), str(since), out["served_version"]),
-        ).fetchone()
+        # The newest decision before the fingerprint, not any: versions only
+        # move forward, so if the one standing just before it is this version
+        # the version predates the fingerprint (and if it is not, no earlier
+        # one is).  Read the same two-seek way.
+        before = _newest_served_version(conn, stage=str(stage), before_utc=str(since))
+        older = before if before and before[0] == out["served_version"] else None
     except (sqlite3.OperationalError, TypeError, ValueError):
         return out
     out["discrepancy"] = older is not None

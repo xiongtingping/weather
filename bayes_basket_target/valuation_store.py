@@ -181,19 +181,25 @@ def population(
     except sqlite3.Error:
         has_tz = False
     tz_col = "e.settlement_timezone" if has_tz else "NULL"
+    # The envelope is read by id, per fact, not joined (charter 284 补记三):
+    # once the envelopes are a hot/cold history view, a join made the planner
+    # materialise the whole view into an automatic index -- over 400 s where
+    # the join took 101 s.  A fact whose envelope the store does not hold is
+    # dropped before it is counted, as the inner join dropped it.
+    envelope_of = "(SELECT {col} FROM basket_probability_envelope e WHERE e.envelope_id = f.probability_envelope_id)"
     # With a memo the JSON stays where it is: the ids ride in its place and
     # the joins are answered off the primary-key indexes.
     selected = (
-        f"       e.probabilities_json, s.buckets_json, {tz_col}"
+        f"       {envelope_of.format(col='e.probabilities_json')}, s.buckets_json,"
+        f" {envelope_of.format(col=tz_col) if has_tz else 'NULL'}"
         if decision_memo is None else
-        "       f.probability_envelope_id, f.ws_snapshot_id, NULL"
+        "       f.probability_envelope_id, f.ws_snapshot_id,"
+        f" {envelope_of.format(col='1')}"
     )
     cursor = conn.execute(
         "SELECT f.station_id, f.event_date, f.stage, f.decision_at_utc,"
         + selected +
         " FROM basket_policy_training_fact f"
-        " JOIN basket_probability_envelope e"
-        "   ON e.envelope_id = f.probability_envelope_id"
         " JOIN basket_official_ws_snapshot s ON s.snapshot_id = f.ws_snapshot_id"
         f" WHERE f.stage IN ({placeholders})"
         "   AND f.event_date > ? AND f.event_date <= ?"
@@ -204,6 +210,8 @@ def population(
          *(() if anchor_utc is None else (str(anchor_utc)[:19],))),
     )
     for station, day, stage, decided_at, envelope_side, snapshot_side, tz in cursor:
+        if (envelope_side if decision_memo is None else tz) is None:
+            continue
         counts["decisions_read"] += 1
         labelled = labels.get((str(station), str(day)))
         if labelled is None:
