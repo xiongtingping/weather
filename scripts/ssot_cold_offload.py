@@ -2538,6 +2538,23 @@ def attach_cold_history(
             f" WHERE NOT EXISTS (SELECT 1 FROM main.{_q(table)} h WHERE h.rowid = c.rowid)"
         )
         attached[table] = str(path)
+        # A mirror table (charter 284 补记二) lives in its parent's cold file
+        # and, once released, only there: a cold plan's blocks read through.
+        policy = POLICY_BY_TABLE.get(table)
+        for side in (policy.mirror_tables if policy is not None else ()):
+            if side in attached or not conn.execute(
+                f"SELECT 1 FROM {alias}.sqlite_master WHERE type='table' AND name=?", (side,)
+            ).fetchone():
+                continue
+            side_cols = ",".join(_q(name) for name, _kind in _cold_columns(conn, side))
+            side_cold = ",".join(f"c.{_q(name)}" for name, _kind in _cold_columns(conn, side))
+            conn.execute(
+                f"CREATE TEMP VIEW {_q(side)} AS"
+                f" SELECT {side_cols} FROM main.{_q(side)}"
+                f" UNION ALL SELECT {side_cold} FROM {alias}.{_q(side)} c"
+                f" WHERE NOT EXISTS (SELECT 1 FROM main.{_q(side)} h WHERE h.rowid = c.rowid)"
+            )
+            attached[side] = str(path)
     return attached
 
 
@@ -2666,6 +2683,139 @@ def _return_free_pages(conn: sqlite3.Connection) -> None:
 
     if int(conn.execute("PRAGMA auto_vacuum").fetchone()[0]) == 2:
         conn.execute("PRAGMA incremental_vacuum").fetchall()
+
+
+BLOB_TABLE = "basket_p0_preselection_blob"
+BLOB_PARENT_TABLE = "basket_p0_preselection_plan"
+BLOB_RELEASE_LOG = RUNTIME / "ssot_cold_blob_release.jsonl"
+#: A block younger than this is never released: the plan naming it may be
+#: in a transaction not yet visible to the snapshot the references came from.
+BLOB_RELEASE_MIN_AGE = timedelta(hours=24)
+BLOB_RELEASE_CHUNK = 500
+
+
+def _plan_blob_refs(conn: sqlite3.Connection, *, after_rowid: int = 0) -> tuple[set[str], int]:
+    """The block digests the SSOT's own plans name, and the last rowid read.
+
+    Fails closed: a plan whose ``plan_json`` cannot be parsed, or whose
+    marker is malformed, raises -- an unread reference is never "none".
+    """
+
+    from bayes_basket_target.p0_preselection import STORED_BLOBS_KEY  # noqa: PLC0415
+
+    refs: set[str] = set()
+    last = int(after_rowid)
+    for rowid, raw in conn.execute(
+        f"SELECT rowid, plan_json FROM {_q(BLOB_PARENT_TABLE)} WHERE rowid>? ORDER BY rowid",
+        (int(after_rowid),),
+    ):
+        last = max(last, int(rowid))
+        if STORED_BLOBS_KEY not in str(raw):
+            continue
+        try:
+            stored = json.loads(raw)
+        except ValueError as exc:
+            raise OffloadRefused(f"blob_release_plan_unreadable:{rowid}") from exc
+        marker = (stored.get("compiled_plan") or {}).get(STORED_BLOBS_KEY) if isinstance(stored, Mapping) else None
+        if marker is None:
+            continue
+        if not isinstance(marker, Mapping) or not isinstance(marker.get("paths"), Mapping):
+            raise OffloadRefused(f"blob_release_marker_invalid:{rowid}")
+        refs.update(str(v) for v in marker["paths"].values())
+    return refs, last
+
+
+def release_unreferenced_blobs(
+    *, ssot_path: Path, read: sqlite3.Connection, delete: sqlite3.Connection,
+    cold_root: Path, budget: "MoveBudget", sleep: Callable[[float], None] = time.sleep,
+    log: Path = BLOB_RELEASE_LOG,
+) -> dict[str, Any]:
+    """Drop from the SSOT the content-addressed plan blocks no hot plan names.
+
+    Charter 284 补记二 (2026-11-05, user 「按这个原则改」): the blocks were only
+    ever mirrored, never moved, so a block whose plans had all left stayed
+    hot for good -- 74,731 of 94,494 (2.12 GB) on 11-05.  A block leaves when
+    (a) its bytes are in the plan table's cold file and re-hash to its digest,
+    (b) no plan in the SSOT names it, re-checked under the write lock against
+    the plans committed since the snapshot, and (c) it is older than
+    BLOB_RELEASE_MIN_AGE.  A plan written later that names a released block
+    re-inserts it (``INSERT OR IGNORE`` in ``persist``), so nothing waits on
+    this.  Offline readers of cold plans read the block through
+    ``attach_cold_history``'s mirror view.
+    """
+
+    result: dict[str, Any] = {"table": BLOB_TABLE, "state": "started", "released_rows": 0, "released_bytes": 0}
+    if not _table_exists(read, BLOB_TABLE) or not _table_exists(read, BLOB_PARENT_TABLE):
+        result["state"] = "no_table"
+        return result
+    cold_file = cold_path(cold_root, BLOB_PARENT_TABLE)
+    cold = _open_cold(cold_file)
+    try:
+        result["mirrored_rows"] = mirror_table(read, cold, BLOB_TABLE)
+    finally:
+        cold.close()
+    refs, seen = _plan_blob_refs(read)
+    floor = _iso(_utc_now() - BLOB_RELEASE_MIN_AGE)
+    candidates = [
+        str(sha) for sha, created in read.execute(
+            f"SELECT blob_sha256, created_at FROM {_q(BLOB_TABLE)}"
+        ) if str(sha) not in refs and str(created) < floor
+    ]
+    verify = sqlite3.connect(f"file:{cold_file}?mode=ro", uri=True, timeout=60.0)
+    try:
+        for chunk in _chunks(candidates, BLOB_RELEASE_CHUNK):
+            if budget.expired():
+                result["state"] = "partial_budget"
+                break
+            marks = ",".join("?" * len(chunk))
+            landed = {
+                str(sha) for sha, text in verify.execute(
+                    f"SELECT blob_sha256, blob_json FROM {_q(BLOB_TABLE)} WHERE blob_sha256 IN ({marks})",
+                    tuple(chunk),
+                ) if hashlib.sha256(str(text).encode("utf-8")).hexdigest() == str(sha)
+            }
+            ready = [sha for sha in chunk if sha in landed]
+            if not ready:
+                continue
+            if not _wait_for_wal(ssot_path, delete, sleep=sleep,
+                                 limit_sec=budget.seconds_left(WAL_WAIT_LIMIT_SEC)):
+                result["state"] = "partial_budget" if budget.expired() else "wal_not_draining"
+                break
+            if shutil.disk_usage(ssot_path.parent).free < MIN_INTERNAL_FREE_BYTES // 4:
+                result["state"] = "internal_disk_low"
+                break
+            _begin_immediate(delete, sleep=sleep)
+            try:
+                fresh, _last = _plan_blob_refs(delete, after_rowid=seen)
+                gone_list = [sha for sha in ready if sha not in fresh]
+                marks = ",".join("?" * len(gone_list))
+                size = int(delete.execute(
+                    f"SELECT COALESCE(SUM(length(blob_json)),0) FROM {_q(BLOB_TABLE)}"
+                    f" WHERE blob_sha256 IN ({marks})", tuple(gone_list),
+                ).fetchone()[0]) if gone_list else 0
+                gone = delete.execute(
+                    f"DELETE FROM {_q(BLOB_TABLE)} WHERE blob_sha256 IN ({marks})", tuple(gone_list),
+                ).rowcount if gone_list else 0
+                delete.execute("COMMIT")
+            except BaseException:
+                if delete.in_transaction:
+                    delete.execute("ROLLBACK")
+                raise
+            _return_free_pages(delete)
+            result["released_rows"] += int(gone)
+            result["released_bytes"] += size
+            _append_manifest(log, {
+                "schema": "ssot_cold_blob_release_v1", "released_at_utc": _iso(_utc_now()),
+                "blob_table": BLOB_TABLE, "cold_path": str(cold_file), "rows": int(gone),
+                "payload_bytes": size, "digests_sha256": hashlib.sha256(
+                    ",".join(sorted(gone_list)).encode("utf-8")).hexdigest(),
+            })
+            sleep(PAUSE_SEC)
+    finally:
+        verify.close()
+    if result["state"] == "started":
+        result["state"] = "released" if result["released_rows"] else "nothing_released"
+    return result
 
 
 def _append_manifest(path: Path, row: Mapping[str, Any]) -> None:
@@ -3376,6 +3526,16 @@ def run(
             outcome["wal_wait_seconds"] = round(float(outcome.get("wal_wait_seconds") or 0.0) + settle, 1)
             moves.append(outcome)
             stopped = stopped or outcome.get("state") == "stopped"
+        if apply and not stopped and BLOB_PARENT_TABLE in {p.table for p in selected}:
+            # Its own receipt key, not a move: no rows of a registered table leave.
+            try:
+                receipt["blob_release"] = release_unreferenced_blobs(
+                    ssot_path=ssot_path, read=read, delete=delete, cold_root=root,
+                    budget=budget, sleep=sleep,
+                )
+            except (sqlite3.Error, OSError, OffloadRefused) as exc:
+                receipt["blob_release"] = {"table": BLOB_TABLE, "state": "stopped",
+                                           "reason": f"error:{type(exc).__name__}:{str(exc)[:200]}"}
         receipt["candidate_rows"] = sum(int(t["candidate_rows"]) for t in receipt["tables"])
         receipt["estimated_bytes"] = sum(int(t["estimated_bytes"] or 0) for t in receipt["tables"])
         receipt["table_estimated_bytes"] = sum(int(t.get("table_estimated_bytes") or 0) for t in receipt["tables"])
