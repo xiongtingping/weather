@@ -51,8 +51,9 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
+from .offloaded_paths import index_hint
 from .resource_bounds import READER_YIELD_WAL_BYTES, install_wal_yield, wait_for_wal_under
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2869,8 +2870,9 @@ def skew_truth_rows(conn: sqlite3.Connection, since: str | None = None) -> list[
         (str(s), str(d), str(stage)): (str(first), str(last))
         for s, d, stage, first, last in conn.execute(
             "SELECT station_id, event_date, stage, MIN(decision_at_utc), MAX(decision_at_utc)"
-            " FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx"
-            " WHERE state='COMMITTED' AND event_date BETWEEN ? AND ? GROUP BY station_id, event_date, stage",
+            " FROM basket_probability_envelope"
+            + index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_publisher_scope_idx")
+            + " WHERE state='COMMITTED' AND event_date BETWEEN ? AND ? GROUP BY station_id, event_date, stage",
             (since, str(latest)),
         )
     }
@@ -3543,12 +3545,16 @@ def run(
     *,
     force: bool = False,
     background: bool = False,
+    prepare: Callable[[sqlite3.Connection], None] | None = None,
 ) -> list[str]:
     """Compute and write each named reading; one line of receipt per reading.
     A reading that fails keeps its previous file and says why; one still
     inside its ``READING_MAX_AGE_SEC`` is kept unless ``force``.  ``background``
     (the hourly job, via ``main``) also steps aside when the page render
-    starts and waits out the WAL after a yield."""
+    starts and waits out the WAL after a yield.  ``prepare`` runs on each
+    reading's connection before it is made query-only: the job's own entry
+    (``scripts/run_board_readings.py``) attaches the cold history there,
+    since this package may not reach for it (charter 284 补记三)."""
 
     receipts: list[str] = []
     for name in names:
@@ -3569,6 +3575,8 @@ def run(
             receipts.append(f"{name} kept")
             continue
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60.0)
+        if prepare is not None:
+            prepare(conn)
         conn.execute("PRAGMA query_only=ON")
         # A reading that catches sqlite3.Error itself (l4_lane does, per
         # stage) still returns after a yield: the flag, not the exception,
@@ -3599,7 +3607,11 @@ def run(
     return receipts
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    prepare: Callable[[sqlite3.Connection], None] | None = None,
+) -> int:
     import argparse  # noqa: PLC0415
 
     parser = argparse.ArgumentParser()
@@ -3607,7 +3619,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--only", action="append", choices=READING_NAMES)
     args = parser.parse_args(argv)
     print("board readings: " + "; ".join(
-        run(args.db, args.only or READING_NAMES, force=bool(args.only), background=not args.only)
+        run(args.db, args.only or READING_NAMES, force=bool(args.only), background=not args.only,
+            prepare=prepare)
     ), flush=True)
     return 0
 

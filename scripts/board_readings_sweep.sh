@@ -75,7 +75,7 @@ done
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] board readings"
 TIMEOUT_SEC="${PM_BOARD_READINGS_TIMEOUT_SEC:-2400}"
 if run_with_timeout "$TIMEOUT_SEC" "" \
-    taskpolicy -d utility nice -n 10 "$PY" -m bayes_basket_target.board_readings; then
+    taskpolicy -d utility nice -n 10 "$PY" scripts/run_board_readings.py; then
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] done"
 else
   rc=$?

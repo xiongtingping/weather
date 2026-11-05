@@ -56,6 +56,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -333,3 +334,18 @@ def evicted_copy(
     if not candidate.is_file():
         raise FileNotFoundError(f"not in the cold tier: {source} (looked at {candidate})")
     return candidate
+
+
+def index_hint(conn: sqlite3.Connection, table: str, index: str) -> str:
+    """`` INDEXED BY index`` on the SSOT table, nothing on its history view.
+
+    SQLite refuses INDEXED BY on a view, and ``attach_cold_history`` turns the
+    table's name into one; the view's hot half is still planned on the SSOT's
+    own indexes and its cold half on ``COLD_INDEXES``.
+    """
+
+    if conn.execute(
+        "SELECT 1 FROM temp.sqlite_master WHERE type='view' AND name=?", (table,)
+    ).fetchone():
+        return ""
+    return f" INDEXED BY {index}"

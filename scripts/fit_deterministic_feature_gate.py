@@ -87,14 +87,15 @@ GUARDRAIL_SCORES = ("rps", "brier")
 PROPER_SCORES = ("brier", "logscore")
 ROBUST_FORMS = ("", "_drop_best2", "_vs_random_sign")
 
-ENVELOPES_SQL = (
+ENVELOPES_SQL_TEMPLATE = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
     " json_extract(lineage_json,'$.provisional_parameter_sources_json')"
-    " FROM basket_probability_envelope INDEXED BY basket_probability_envelope_asof_idx"
+    " FROM basket_probability_envelope{hint}"
     " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P0'"
     " ORDER BY decision_at_utc"
 )
+ENVELOPES_SQL = ENVELOPES_SQL_TEMPLATE.format(hint=" INDEXED BY basket_probability_envelope_asof_idx")
 
 
 def _ts(value: str) -> datetime:
@@ -158,7 +159,13 @@ def _bootstrap(pairs, rng) -> list[float] | None:
 def fit(db: Path, *, now: datetime, stations: list[str] | None = None) -> dict:
     rng = np.random.default_rng(SEED)
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+    # Charter 284 补记三: 60 event days of P0 envelopes, most of them cold.
+    from scripts.ssot_cold_offload import attach_cold_history, index_hint  # noqa: PLC0415
+
+    attach_cold_history(conn, ["basket_probability_envelope"])
     conn.execute("PRAGMA query_only=ON")
+    envelopes_sql = ENVELOPES_SQL_TEMPLATE.format(
+        hint=index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_asof_idx"))
     sys.path.insert(0, str(ROOT / "scripts"))
     import fit_regional_point_debias as debias_script  # noqa: PLC0415
 
@@ -190,7 +197,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None = None) -> dict:
         cells: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
         for day in sorted(truth):
             rows = runs_for(conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
-            envelopes = conn.execute(ENVELOPES_SQL, (station, day)).fetchall()
+            envelopes = conn.execute(envelopes_sql, (station, day)).fetchall()
             by_tier: dict[str, list] = collections.defaultdict(list)
             for dec, tz, pj, oj, ivj, provj in envelopes:
                 prov = json.loads(provj) if provj else {}

@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from bayes_basket_target import serving_arithmetic  # noqa: E402
+from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
 # What counts as "the served distribution moved" across a fingerprint change.
 # Charter 86 -- the change this whole mechanism failed to catch -- moved P0's
 # median served sigma by 30% (1.13 -> 0.72 bucket steps over two days) and its
@@ -284,6 +285,8 @@ def _audit(db: Path) -> int:
 
     pending: list[tuple[str, str, str]] = []
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    # Charter 284 补记三: the watchdog reads envelopes older than the hot window.
+    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
     try:
         for stage in ("P0", "P0-M", "P1"):
             try:
@@ -404,6 +407,7 @@ def main() -> int:
             else "--reason is required to acknowledge"
         )
     conn = sqlite3.connect(str(args.db), timeout=120.0)
+    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
     try:
         before = serving_arithmetic.watchdog(conn, stage=args.stage)
         if args.show:

@@ -438,18 +438,36 @@ def _scheduled_scripts() -> set[str]:
     return {name for name in names if (ROOT / "scripts" / name).is_file()}
 
 
-def test_no_scheduled_job_reads_the_cold_tier() -> None:
-    """The external volume may never be a dependency of anything that runs on its own."""
+#: Charter 284 补记三 (2026-11-05, user 「按这个原则改」): hot is what a
+#: production cycle reads this round; these batch jobs read their windows
+#: through the cold tier.  Nothing else that runs on its own may.
+BATCH_COLD_READERS = {
+    "ssot_cold_offload.py", "calibration_dashboard.py", "run_board_readings.py",
+    "fit_deterministic_feature_gate.py", "fit_p0_ngr.py", "build_p0_ngr_root_replay.py",
+    "fit_tx_revision_shift.py", "fit_p1_observation_likelihood.py",
+    "build_metar_phase_hazard_samples.py", "refit_center_width.py", "refit_off_centre_claim.py",
+    "refit_posterior.py", "refit_realisation_layer.py", "acknowledge_serving_arithmetic.py",
+}
+#: The resident and its workers: never, whatever they schedule.
+PRODUCTION_ENTRIES = {"weather_basket_yes_daemon.py", "weather_maintenance_worker.py"}
 
-    offenders = sorted(
-        name for name in _scheduled_scripts() - {"ssot_cold_offload.py", "calibration_dashboard.py"}
+
+def test_only_batch_jobs_read_the_cold_tier() -> None:
+    """Production never depends on the external volume; the batch readers may."""
+
+    readers = {
+        name for name in _scheduled_scripts()
         if "attach_cold_history" in (ROOT / "scripts" / name).read_text(encoding="utf-8")
         or "open_cold_table" in (ROOT / "scripts" / name).read_text(encoding="utf-8")
-    )
-    assert offenders == []
-    # The dashboard (not a production consumer) may recompute through the
-    # cold tier (user ruling 2026-10-01 「在外置硬盘」), only in _history_conn,
-    # and an unreadable volume there is a section not ready.
+    }
+    assert readers - BATCH_COLD_READERS == set()
+    assert not (BATCH_COLD_READERS & PRODUCTION_ENTRIES)
+    for name in PRODUCTION_ENTRIES:
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "attach_cold_history" not in text and "open_cold_table" not in text, name
+    # The dashboard (not a production consumer) attaches in two places only:
+    # the bridge history on every connection, the rest in _history_conn,
+    # where an unreadable volume is a section not ready.
     dashboard = (ROOT / "scripts" / "calibration_dashboard.py").read_text(encoding="utf-8")
     tree = ast.parse(dashboard)
     callers = {
@@ -457,13 +475,12 @@ def test_no_scheduled_job_reads_the_cold_tier() -> None:
         for node in ast.walk(fn)
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"attach_cold_history", "open_cold_table"}
     }
-    assert callers == {"_history_conn"}
+    assert callers == {"_history_conn", "_connect"}
     helper = dashboard[dashboard.index("def _history_conn("):]
     helper = helper[:helper.index("\ndef ")]
     assert "raise SectionNotReady" in helper
     for name in ENVELOPE_WHOLE_HISTORY_READERS + WHOLE_HISTORY_READERS + FACT_WHOLE_HISTORY_READERS:
         assert Path(name).name not in _scheduled_scripts(), name
-
 
 def test_every_envelope_history_reader_attaches_the_cold_rows() -> None:
     for name in ENVELOPE_WHOLE_HISTORY_READERS:
@@ -478,71 +495,30 @@ def test_every_envelope_history_reader_attaches_the_cold_rows() -> None:
 
 
 def test_the_envelope_window_and_floors_are_tied_to_their_readers() -> None:
-    import re
+    """Charter 284 补记三: the window is a production cycle's; every reader of
+    a longer window reads the cold half too."""
 
     policy = off.POLICY_BY_TABLE[ENVELOPE]
-    gate = (ROOT / "scripts" / "fit_deterministic_feature_gate.py").read_text(encoding="utf-8")
-    assert re.search(r"^WINDOW_DAYS = (\d+)$", gate, re.M).group(1) == str(off.FEATURE_GATE_WINDOW_DAYS)
-    sweep = (ROOT / "scripts" / "p1_likelihood_refit_sweep.sh").read_text(encoding="utf-8")
-    assert f"timedelta(days={off.P1_LIKELIHOOD_WINDOW_DAYS})" in sweep
-    # Only P0 and P0-M rows are read for long: the gate re-scores P0, the
-    # likelihood refit reads its P0/P0-M roots.  Every stage keeps the
-    # table's window, which covers the board's seat windows (three stages,
-    # 45 days, a launchd job) and the 28-day reads.
-    assert "AND state='COMMITTED' AND stage='P0'" in gate
-    hazard = (ROOT / "scripts" / "build_metar_phase_hazard_samples.py").read_text(encoding="utf-8")
-    assert "stage IN ('P0','P0-M')" in hazard
-    from bayes_basket_target import board_readings, posterior_store, realisation_store, valuation_store
-
-    assert off.BOARD_SEAT_LOOKBACK_DAYS == board_readings.SEAT_LOOKBACK_DAYS
-    for window in (board_readings.SEAT_LOOKBACK_DAYS, valuation_store.WINDOW_DAYS,
-                   realisation_store.WINDOW_DAYS, posterior_store.WINDOW_DAYS):
-        assert policy.hot_days > window
-    (roots,) = policy.keep_recent
-    assert set(roots.values) == {"P0", "P0-M"} and roots.column == "stage"
-    for window in (off.FEATURE_GATE_WINDOW_DAYS, off.P1_LIKELIHOOD_WINDOW_DAYS, board_readings.SEAT_LOOKBACK_DAYS):
-        assert roots.days > window
-    assert {f.name for f in policy.floors} == {
-        "calibration_evidence_anchor", "metar_trajectory_training",
-    }
+    assert policy.hot_days == off.PRODUCTION_HOT_EVENT_DAYS
+    assert policy.keep_recent == ()
+    # What a production cycle still reads past it: the METAR trajectory
+    # packet's unfrozen roots (one due station a cycle), each station's
+    # newest P0, the envelope a live decision or an unlabelled fact names.
+    assert {f.name for f in policy.floors} == {"metar_trajectory_training"}
+    assert policy.keep_decision_envelopes is not None
+    assert {k.name for k in policy.keep_named} == {"unlabelled_fact"}
+    for name in ("fit_deterministic_feature_gate.py", "fit_p0_ngr.py", "build_p0_ngr_root_replay.py",
+                 "fit_tx_revision_shift.py", "fit_p1_observation_likelihood.py",
+                 "build_metar_phase_hazard_samples.py", "refit_center_width.py",
+                 "refit_off_centre_claim.py", "refit_posterior.py", "refit_realisation_layer.py",
+                 "acknowledge_serving_arithmetic.py", "run_board_readings.py"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "attach_cold_history(" in text, name
+    sweep = (ROOT / "scripts" / "board_readings_sweep.sh").read_text(encoding="utf-8")
+    assert "scripts/run_board_readings.py" in sweep and "-m bayes_basket_target.board_readings" not in sweep
     # The dashboard's fixed-start sections recompute through the cold tier
     # instead of holding rows back (「在外置硬盘」).
     assert off.POLICY_BY_TABLE[WS].floors == ()
-    assert policy.keep_decision_envelopes is not None
-
-
-def test_an_unanchored_calibration_lane_moves_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from bayes_basket_target import center_width_store
-    from bayes_basket_target import serving_payload_cache as payloads
-
-    monkeypatch.setattr(payloads, "CACHE_PATH", tmp_path / "payloads.db")
-    monkeypatch.setattr(payloads, "_CONNECTIONS", {})
-    monkeypatch.setattr(center_width_store, "evidence_anchor", lambda _conn, *, stage: None)
-    with pytest.raises(off.OffloadRefused):
-        off.evidence_anchor_floor(sqlite3.connect(":memory:"))
-    anchors = {"P0": "2026-09-14T05:52:13Z", "P0-M": "2026-09-18T19:10:09Z", "P1": "2026-09-18T19:10:09Z"}
-    monkeypatch.setattr(center_width_store, "evidence_anchor", lambda _conn, *, stage: anchors[stage])
-    # No pass yet: everything from the anchor, less the margin.
-    assert off.evidence_anchor_floor(sqlite3.connect(":memory:")) == "2026-09-12"
-    # Every lane passed over its anchor: the floor follows the frozen days.
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
-    lanes = [("center_width.serving_cells_by_day", "P0")] + [
-        ("band_reliability.serving_lane_by_station_day", s) for s in ("P0", "P0-M", "P1")
-    ]
-    for sampler, stage in lanes[:-1]:
-        payloads.record_pass(sampler, stage=stage, pre_band=True, min_decision_at_utc=anchors[stage], now=now,
-                             cache_path=payloads.CACHE_PATH)
-    assert off.evidence_anchor_floor(sqlite3.connect(":memory:")) == "2026-09-16"   # P1 still from its anchor
-    payloads.record_pass(lanes[-1][0], stage="P1", pre_band=False, min_decision_at_utc=anchors["P1"], now=now,
-                         cache_path=payloads.CACHE_PATH)
-    from datetime import date, timedelta
-
-    expected = (date.fromisoformat(payloads.frozen_through(now)) + timedelta(days=1)).isoformat()
-    assert off.evidence_anchor_floor(sqlite3.connect(":memory:")) == expected
 
 
 def test_an_unlabelled_fact_keeps_its_envelope(store: Path, cold: Path, tmp_path: Path) -> None:
@@ -619,8 +595,10 @@ def _live_decision(conn, did: str, station: str, day: str, binding: dict) -> Non
     )
 
 
-def test_p1_rows_take_the_table_window_and_the_roots_keep_theirs(store: Path) -> None:
-    """AS_OF 09-27: the table's window ends 08-11, the roots' 07-27."""
+def test_every_stage_takes_the_production_window(store: Path) -> None:
+    """AS_OF 09-27: every August row is past the window; the roots no longer
+    keep one of their own (charter 284 补记三) -- only each station-stage's
+    newest and what a live decision names stay."""
 
     conn = sqlite3.connect(store)
     for n, day in enumerate(("2026-08-01", "2026-08-02", "2026-08-03")):
@@ -664,11 +642,10 @@ def test_p1_rows_take_the_table_window_and_the_roots_keep_theirs(store: Path) ->
         )
     }
     conn.close()
-    assert moving == {"p1_klga_0", "p1_klga_1", "p0_klga_old", "p1_eglc_other"}
+    assert moving == {"p1_klga_0", "p1_klga_1", "p0_klga_0", "p0m_klga_0", "p0_klga_old", "p1_eglc_other"}
     assert plan.kept == {
-        "recent:root_stages": 4,                                # KLGA P0/P0-M of 08-01/02
         "live_decision_envelope": 1,                            # EGLC's named envelope
         "live_decision_envelope_unresolved_station_day": 2,     # ZUUU 08-02 whole
-        "latest_0:station_id+stage": 3,                         # newest P1 of each station
+        "latest_0:station_id+stage": 5,                         # newest of each station-stage
     }
 

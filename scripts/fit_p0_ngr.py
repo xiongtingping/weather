@@ -49,7 +49,7 @@ WINDOW_DAYS = 60
 MIN_TRAIN_DAYS = 8
 BOOTSTRAP_DRAWS = 2000
 BOOTSTRAP_SEED = 281
-ENVELOPES_SQL = (
+ENVELOPES_SQL_TEMPLATE = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
     " json_extract(lineage_json,'$.native_system_probabilities_json'),"
@@ -57,10 +57,11 @@ ENVELOPES_SQL = (
     " json_extract(lineage_json,'$.synoptic_cooling_json'),"
     " json_extract(lineage_json,'$.p0_ngr_json'),"
     " json_extract(lineage_json,'$.deterministic_consensus_json')"
-    " FROM basket_probability_envelope INDEXED BY basket_probability_envelope_asof_idx"
+    " FROM basket_probability_envelope{hint}"
     " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P0'"
     " ORDER BY decision_at_utc"
 )
+ENVELOPES_SQL = ENVELOPES_SQL_TEMPLATE.format(hint=" INDEXED BY basket_probability_envelope_asof_idx")
 TRUTH_SQL = (
     "SELECT event_date, truth_revision_no, settled_tmax_c FROM basket_station_day_settlement_label"
     " WHERE station_id=? AND event_date>=? AND event_date<=? ORDER BY event_date, truth_revision_no"
@@ -100,6 +101,10 @@ def _fallback(served: dict, ngr_json, consensus_json) -> dict:
 
 
 def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[list[dict], dict]:
+    from scripts.ssot_cold_offload import index_hint  # noqa: PLC0415
+
+    envelopes_sql = ENVELOPES_SQL_TEMPLATE.format(
+        hint=index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_asof_idx"))
     roster = stations or [r[0] for r in conn.execute("SELECT station_id FROM calibration_station_registry ORDER BY station_id")]
     records: list[dict] = []
     counts = {"stations": 0, "station_days": 0, "picked": 0, "no_systems": 0, "no_winner": 0}
@@ -113,7 +118,7 @@ def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[
         counts["stations"] += 1
         for day in sorted(truth):
             picked: dict[str, tuple] = {}
-            for row in conn.execute(ENVELOPES_SQL, (station, day)):
+            for row in conn.execute(envelopes_sql, (station, day)):
                 try:
                     hours = float(hours_to_settlement(day, as_of_utc=row[0], settlement_timezone=row[1]))
                 except Exception:  # noqa: BLE001
@@ -269,6 +274,10 @@ def walk_forward(records: list[dict]) -> dict:
 def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> dict:
     started = time.time()
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+    # Charter 284 补记三: 60 event days of P0 envelopes, most of them cold.
+    from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+
+    attach_cold_history(conn, ["basket_probability_envelope"])
     conn.execute("PRAGMA query_only=ON")
     today = now.astimezone(timezone.utc).date()
     start, end = (today - timedelta(days=days)).isoformat(), (today - timedelta(days=1)).isoformat()

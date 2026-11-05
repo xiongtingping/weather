@@ -1752,6 +1752,10 @@ def main() -> int:
         Path(args.samples), since=args.since, through=args.through
     )
     target = sqlite3.connect(f"file:{args.target_db}?mode=ro", uri=True)
+    # Charter 284 补记三: P0/P0-M roots 44 event days back, most of them cold.
+    from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+
+    attach_cold_history(target, ["basket_probability_envelope"])
     roots = RootCache(
         target,
         sqlite3.connect(f"file:{args.root_replay}?mode=ro", uri=True) if args.root_replay else None,

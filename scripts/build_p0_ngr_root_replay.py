@@ -99,6 +99,10 @@ def copy_live(out: sqlite3.Connection, *, days: list[str]) -> int:
 
 def _connect():
     conn = sqlite3.connect(f"file:{FIT.DB}?mode=ro", uri=True, timeout=120)
+    # Charter 284 补记三: the replay reads P0 roots back past the hot window.
+    from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+
+    attach_cold_history(conn, ["basket_probability_envelope"])
     conn.execute("PRAGMA query_only=ON")
     return conn
 

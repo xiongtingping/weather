@@ -54,7 +54,7 @@ P1_SQL = (
     "SELECT decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
     " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
     " json_extract(lineage_json,'$." + TXR.LINEAGE_KEY + "')"
-    " FROM basket_probability_envelope INDEXED BY basket_probability_envelope_asof_idx"
+    " FROM basket_probability_envelope{hint}"
     " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND stage='P1'"
     " ORDER BY decision_at_utc"
 )
@@ -73,6 +73,10 @@ def _json(text, default):
 
 
 def collect(conn, *, start: str, end: str) -> tuple[list[dict], dict]:
+    from scripts.ssot_cold_offload import index_hint  # noqa: PLC0415
+
+    p1_sql = P1_SQL.format(
+        hint=index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_asof_idx"))
     records: list[dict] = []
     counts = {"station_days": 0, "with_revision": 0, "p1_rows": 0, "in_window": 0, "no_winner": 0}
     for station, day in conn.execute(STATION_DAYS_SQL, (start, end)).fetchall():
@@ -85,7 +89,7 @@ def collect(conn, *, start: str, end: str) -> tuple[list[dict], dict]:
             continue
         counts["with_revision"] += 1
         intervals = None
-        for dec, tz, pj, oj, ivj, rj in conn.execute(P1_SQL, (station, day)).fetchall():
+        for dec, tz, pj, oj, ivj, rj in conn.execute(p1_sql, (station, day)).fetchall():
             counts["p1_rows"] += 1
             intervals = _json(ivj, {}) or intervals
             revision = TXR.latest_revision(bulletins, decision_at_utc=dec, event_date=day, settlement_timezone=tz)
@@ -190,6 +194,10 @@ def walk_forward(records: list[dict], table: dict[int, list[float]]) -> dict:
 def fit(db: Path, *, now: datetime, days: int) -> dict:
     started = time.time()
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+    # Charter 284 补记三: 60 event days of P1 envelopes, most of them cold.
+    from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+
+    attach_cold_history(conn, ["basket_probability_envelope"])
     conn.execute("PRAGMA query_only=ON")
     today = now.astimezone(timezone.utc).date()
     start, end = (today - timedelta(days=days)).isoformat(), (today - timedelta(days=1)).isoformat()

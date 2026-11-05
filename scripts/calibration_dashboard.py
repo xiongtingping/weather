@@ -178,9 +178,22 @@ def _odds_from_mean_cost(costs: list[float]) -> float | None:
     return (1.0 - mean) / mean if mean > 0 else None
 
 
+#: Read as their whole history on every connection to the production SSOT
+#: (charter 284 补记三): the landing, settled windows and counts list their
+#: station-days off the bridge history itself, so once its rows go cold after
+#: three days a hot-only read would drop those days from the page without a
+#: word.  Its cold half is small.  The envelopes are not here: the sections
+#: that need old ones recompute through ``_history_conn``.
+MAIN_COLD_TABLES = ("basket_probability_bridge_history", "basket_probability_bridge_bucket_probability")
+
+
 def _connect(db: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60.0)
     conn.execute("PRAGMA busy_timeout=60000")
+    if Path(db).resolve() == COLD_TIER_STORE.resolve():
+        from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+
+        attach_cold_history(conn, MAIN_COLD_TABLES)
     return conn
 
 
@@ -8174,10 +8187,18 @@ def _evidence_clock(conn: sqlite3.Connection, stage: str) -> dict[str, Any]:
         return out
     out["min_qualifying_days"] = MIN_QUALIFYING_DAYS
     try:
-        alarm = serving_arithmetic.watchdog(conn, stage=stage)
+        # Charter 284 补记三: it joins envelopes older than the hot window.
+        history = _history_conn(conn, (
+            "basket_probability_envelope", *MAIN_COLD_TABLES,
+        ))
+        try:
+            alarm = serving_arithmetic.watchdog(history, stage=stage)
+        finally:
+            if history is not conn:
+                history.close()
         out["watchdog_discrepancy"] = bool(alarm.get("discrepancy"))
         out["served_version"] = alarm.get("served_version")
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, SectionNotReady):
         pass
     try:
         current = serving_arithmetic.fingerprint(stage)

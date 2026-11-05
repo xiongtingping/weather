@@ -45,6 +45,7 @@ from bayes_basket_target.center_width_store import (  # noqa: E402
     refit_all_center_width,
     stage_order_by_staleness,
 )
+from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 
@@ -122,6 +123,8 @@ def main() -> int:
             f"file:{database}?mode=ro", uri=True, timeout=60.0
         )
     conn.execute("PRAGMA busy_timeout=60000")
+    # Charter 284 补记三: the samplers walk the history from their anchor.
+    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
     if args.commit:
         # Stamp the served arithmetic in its own transaction, before the fit
         # opens one.  Doing it inside the store's pass cost the stage-isolation

@@ -29,6 +29,7 @@ from bayes_basket_target.off_centre_claim_store import (  # noqa: E402
     persist_and_activate,
     retire_off_centre_table,
 )
+from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 
@@ -86,6 +87,8 @@ def main() -> int:
         else sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=180.0)
     )
     conn.execute("PRAGMA busy_timeout=180000")
+    # Charter 284 补记三: the samplers walk the history from their anchor.
+    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
     receipts = []
     try:
         for stage in SERVED_STAGES:
