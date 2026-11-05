@@ -1026,6 +1026,14 @@ DELTA_V2_LABEL_SCAN_INTERVAL_SECONDS = 900.0
 # pass, one pass per 900 s: 375 station-days owed, the oldest 10-05).
 DELTA_V2_LABEL_BACKLOG_SCAN_INTERVAL_SECONDS = 120.0
 MAX_DELTA_V2_LABEL_PAGES_PER_PASS = 8
+# While labels are owed the pass may run longer (2026-11-05, user 「加快消化」):
+# the lane is a maintenance stage, so a busy cycle serves it only through the
+# starvation arm, once per MAINTENANCE_STARVATION_SEC -- 256 labels a half
+# hour left 5,800 facts of 10-30..11-03 queued for ~11 hours after the
+# live-off skip.  A page measured ~1.2 s, so 64 stay near 80 s, inside one
+# slot.  Only the authority pages widen; the forward-store projection keeps
+# its 8 (a page there re-reads the store, ~3.4 s) and catches up after.
+MAX_DELTA_V2_LABEL_BACKLOG_PAGES_PER_PASS = 64
 TARGET_SCOPE_KEYS = ("season_bin", "maturity_bin", "liquidity_bin", "strategy_version")
 MULTI_SCOPE_WS_MANIFEST_SCHEMA = (
     "bayes_basket_target_resident_multi_scope_ws_manifest_v1"
@@ -19438,6 +19446,11 @@ class TargetProductionWorker:
                 "retry_after_rowid": 0,
                 "next_lane": "retry",
             }
+        page_limit = (
+            MAX_DELTA_V2_LABEL_BACKLOG_PAGES_PER_PASS
+            if getattr(self, "_delta_v2_label_backlog", False)
+            else MAX_DELTA_V2_LABEL_PAGES_PER_PASS
+        )
         page_results: list[dict[str, Any]] = []
         try:
             # One transaction per page, not one around all eight.  Paging
@@ -19459,9 +19472,7 @@ class TargetProductionWorker:
             # the cursor advances with each commit rather than after the
             # loop, the next pass resumes at the first page that did not
             # land instead of repeating the ones that did.
-            for _page_number in range(
-                MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-            ):
+            for _page_number in range(page_limit):
                 assert_process_memory_budget()
                 with _writer_transaction(
                     self.commit_conn,
@@ -19553,12 +19564,11 @@ class TargetProductionWorker:
             "source_cursor_before": source_cursor,
             "source_cursor_after": committed_cursor,
             "page_count": len(page_results),
-            "page_limit": MAX_DELTA_V2_LABEL_PAGES_PER_PASS,
+            "page_limit": page_limit,
             "has_more": bool(
                 page_results
                 and page_results[-1].get("has_more")
-                and len(page_results)
-                >= MAX_DELTA_V2_LABEL_PAGES_PER_PASS
+                and len(page_results) >= page_limit
             ),
             "skipped_open_count": sum(
                 int(page.get("skipped_open_count") or 0)
