@@ -1025,15 +1025,18 @@ DELTA_V2_LABEL_SCAN_INTERVAL_SECONDS = 900.0
 # changed -- and the ~29,000 facts of those days waited for relabels at 256 a
 # pass, one pass per 900 s: 375 station-days owed, the oldest 10-05).
 DELTA_V2_LABEL_BACKLOG_SCAN_INTERVAL_SECONDS = 120.0
+# The forward-store projection's page cap (a page there re-reads the store,
+# ~3.4 s); it is replayable and catches up behind the authority pages.
 MAX_DELTA_V2_LABEL_PAGES_PER_PASS = 8
-# While labels are owed the pass may run longer (2026-11-05, user 「加快消化」):
-# the lane is a maintenance stage, so a busy cycle serves it only through the
-# starvation arm, once per MAINTENANCE_STARVATION_SEC -- 256 labels a half
-# hour left 5,800 facts of 10-30..11-03 queued for ~11 hours after the
+# The authority label pages' cap (2026-11-05, user 「加快消化」): the lane is a
+# maintenance stage, so a busy cycle serves it only through the starvation
+# arm, once per MAINTENANCE_STARVATION_SEC -- at 8 pages, 256 labels a half
+# hour, which left 5,800 facts of 10-30..11-03 queued for ~11 hours after the
 # live-off skip.  A page measured ~1.2 s, so 64 stay near 80 s, inside one
-# slot.  Only the authority pages widen; the forward-store projection keeps
-# its 8 (a page there re-reads the store, ~3.4 s) and catches up after.
-MAX_DELTA_V2_LABEL_BACKLOG_PAGES_PER_PASS = 64
+# slot; a pass with nothing owed still stops at its first page.  Not gated on
+# "the last pass was capped": that flag lives in memory, and the resident was
+# restarted four times in a day, each time handing the backlog back to 8.
+MAX_DELTA_V2_LABEL_AUTHORITY_PAGES_PER_PASS = 64
 TARGET_SCOPE_KEYS = ("season_bin", "maturity_bin", "liquidity_bin", "strategy_version")
 MULTI_SCOPE_WS_MANIFEST_SCHEMA = (
     "bayes_basket_target_resident_multi_scope_ws_manifest_v1"
@@ -19446,11 +19449,7 @@ class TargetProductionWorker:
                 "retry_after_rowid": 0,
                 "next_lane": "retry",
             }
-        page_limit = (
-            MAX_DELTA_V2_LABEL_BACKLOG_PAGES_PER_PASS
-            if getattr(self, "_delta_v2_label_backlog", False)
-            else MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-        )
+        page_limit = MAX_DELTA_V2_LABEL_AUTHORITY_PAGES_PER_PASS
         page_results: list[dict[str, Any]] = []
         try:
             # One transaction per page, not one around all eight.  Paging

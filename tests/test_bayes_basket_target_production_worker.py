@@ -2212,15 +2212,16 @@ def test_delta_v2_label_pass_that_hit_its_page_cap_comes_back_early(
     clock[0] += production_worker_module.DELTA_V2_LABEL_BACKLOG_SCAN_INTERVAL_SECONDS + 1
     second = worker._materialize_delta_v2_labels(as_of_utc="2026-07-29T15:03:00Z")
     assert (second["state"] == "throttled") is throttled_after_backlog_wait
-    # 2026-11-05 「加快消化」: the first pass keeps the idle cap; the one
-    # after a capped pass may take the backlog cap.
-    assert first["page_limit"] == production_worker_module.MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-    if not throttled_after_backlog_wait:
-        assert first["page_count"] == production_worker_module.MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-        backlog_cap = production_worker_module.MAX_DELTA_V2_LABEL_BACKLOG_PAGES_PER_PASS
-        assert second["page_limit"] == backlog_cap
-        assert second["page_count"] == backlog_cap
-        assert second["appended_count"] == backlog_cap * 64
+    # 2026-11-05 「加快消化」: a fresh worker's first pass already takes the
+    # authority cap -- a restart must not hand the backlog back to 8 pages.
+    cap = production_worker_module.MAX_DELTA_V2_LABEL_AUTHORITY_PAGES_PER_PASS
+    assert first["page_limit"] == cap
+    if throttled_after_backlog_wait:
+        assert first["page_count"] == 2
+    else:
+        assert first["page_count"] == cap
+        assert first["appended_count"] == cap * 64
+        assert second["page_count"] == cap
     clock[0] += production_worker_module.DELTA_V2_LABEL_SCAN_INTERVAL_SECONDS
     assert worker._materialize_delta_v2_labels(
         as_of_utc="2026-07-29T15:20:00Z"
