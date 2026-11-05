@@ -173,9 +173,13 @@ MIN_BATCH_ROWS = 50
 #: stops adding to it until a checkpoint has caught up.
 MAX_WAL_BYTES = 256 * MIB
 WAL_WAIT_LIMIT_SEC = 1800.0
-#: Deletes put pages on the freelist and frames in the WAL.  Below this much
-#: free internal disk the lane stops rather than be the thing that fills it.
-MIN_INTERNAL_FREE_BYTES = 2 * GIB
+#: Deletes put frames in the WAL.  Below this much free internal disk the
+#: lane stops rather than be the thing that fills it.  512 MiB, not 2 GiB
+#: (charter 284 补记三): on the INCREMENTAL store each batch shrinks the file
+#: on balance, the WAL it adds is held under MAX_WAL_BYTES and one batch is
+#: at most ~2x BATCH_BYTES; at 2 GiB the 11-05 swap swings stopped the lane
+#: exactly when the SSD most needed it to move.
+MIN_INTERNAL_FREE_BYTES = 512 * MIB
 #: Re-check the volume at least this often while moving.
 COLD_RECHECK_BYTES = 1 * GIB
 DEFAULT_ESTIMATE_SAMPLE = 2000
@@ -2672,6 +2676,11 @@ def _delete_connection(db: Path) -> sqlite3.Connection:
         raise OffloadRefused("python_3_12_required_for_connection_trigger_switch")
     conn = sqlite3.connect(str(db), timeout=120.0, isolation_level=None)
     conn.execute("PRAGMA busy_timeout=120000")
+    # Never a checkpoint from here (charter 284 补记三): SQLite's default
+    # ran one inside each batch's commit once the WAL passed 1,000 pages --
+    # hundreds of MB written under the lock, and the writer's busy_timeout=0
+    # TRUNCATE refused meanwhile, the 补记一 livelock by another door.
+    conn.execute("PRAGMA wal_autocheckpoint=0")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
     if conn.getconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER):
@@ -2787,7 +2796,7 @@ def release_unreferenced_blobs(
                                  limit_sec=budget.seconds_left(WAL_WAIT_LIMIT_SEC)):
                 result["state"] = "partial_budget" if budget.expired() else "wal_not_draining"
                 break
-            if shutil.disk_usage(ssot_path.parent).free < MIN_INTERNAL_FREE_BYTES // 4:
+            if shutil.disk_usage(ssot_path.parent).free < MIN_INTERNAL_FREE_BYTES:
                 result["state"] = "internal_disk_low"
                 break
             _begin_immediate(delete, sleep=sleep)
