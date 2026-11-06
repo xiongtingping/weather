@@ -25444,18 +25444,19 @@ function sdWrfDays(tab){
       <div class="sd-sub">${how}${seen ? ` · ${seen}` : ""}</div>${rows}</div>`;
   }).join("");
   // Tomorrow before its run (user 2026-11-06 「为什么只有昨日和今日的」→「加占位卡」): the 1-day forecast
-  // starts once a day at 14:10Z and took ~63 minutes (11-05: 14:10 -> 15:13Z), so its card says when.
+  // starts once a day at 08:40Z from the 00Z cycle so it is out by 18:00 Chengdu (user 2026-11-06
+  // 「1 日预报……改为18:00」; was 14:10Z from 06Z, ~63 minutes), so its card says when.
   const ahead = all.find(d => d.role === "ahead");
   const due = (() => {
-    const now = new Date(), at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 15, 15));
+    const now = new Date(), at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 10, 0));
     return {at, late: now > new Date(at.getTime() + 45 * 60e3)};
   })();
   const placeholder = ahead && !days.some(([d]) => d.role === "ahead")
-    ? `<div class="sd-wrf-day sd-wrf-wait" title="WRF 1 日预报每天 14:10Z 起跑（当天 06Z 起报，算到次日 12Z），约 1 小时跑完；跑完后这张卡换成那一天的预报">
+    ? `<div class="sd-wrf-day sd-wrf-wait" title="WRF 1 日预报每天 08:40Z 起跑（当天 00Z 起报，算到次日 12Z），约 1 小时 15 分跑完；跑完后这张卡换成那一天的预报">
       <div class="sd-sub">明日 ${sdEsc(ahead.event_date.slice(5))} 周${wk(ahead.event_date)}</div>
       <div class="sd-wrf-v muted">待出数</div>
-      <div class="sd-sub">${due.late ? `比平常的 ${loc(due.at.toISOString())} 晚了：仍在跑，或这一轮失败` : `1 日预报今晚约 <b>${loc(due.at.toISOString())}</b> 出数（当地时）`}</div>
-      <div class="sd-sub muted">每天 14:10Z 起跑 · 约 1 小时</div></div>` : "";
+      <div class="sd-sub">${due.late ? `比平常的 ${loc(due.at.toISOString())} 晚了：仍在跑，或这一轮失败` : `1 日预报约 <b>${loc(due.at.toISOString())}</b> 出数（当地时）`}</div>
+      <div class="sd-sub muted">每天 08:40Z 起跑 · 约 1 小时 15 分</div></div>` : "";
   const panes = days.map(([d, word]) => `<div data-wrf-pane="${sdEsc(d.event_date)}"${d.event_date === pickDay ? "" : " hidden"}>${sdWrfHourChart(d, word, loc)}</div>`).join("");
   const W0 = (days.find(([d]) => d.role === "today") || days[0])[0].wrf, IGS = W0.nowcast_ig_scores || {}, NS = W0.nowcast_scores || {};
   const sc = (x, word) => `${word} ${x && x.n ? `${sdN(x.mae_c, 1)}°（${x.n} 天）` : "积累中"}`;
