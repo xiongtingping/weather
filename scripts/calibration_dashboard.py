@@ -16790,6 +16790,7 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-box-h small{font-size:12px;font-weight:400;color:var(--muted);margin-left:10px}
 .sd-box > .sd-rel-h{font-size:14px;font-weight:700;margin:16px 0 6px;padding-left:8px;border-left:3px solid var(--accent)}
 .sd-box > .sd-rel-h + .sd-chain{margin-top:6px}
+.sd-day > .sd-reports{margin-top:30px}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -24079,7 +24080,8 @@ function sdDetMedian(day, basis){
 function sdMarketBox(inner){
   return `<section class="sd-market-box"><div class="sd-market-h">市场和下单 <small>市场盘口、模型对市场的逐桶概率，与实盘下单器</small></div>${inner}</section>`;
 }
-// 模型 run 与权重 sits right under the chain (user 2026-11-06 「模型 run 与权重移动到"模型概率"下方」).
+// 模型 run 与权重 sits right under the chain (user 2026-11-06 「模型 run 与权重移动到"模型概率"下方」), and the
+// TAF/METAR card under it, out of 旁证 (「模型 run 与权重移动到TAF 和 METAR 报文上方」).
 // The cards as the relationships they stand in (user 2026-10-26 「把卡片改为逻辑清晰的
 // 关系」): the production chain the lanes read -- the deterministic forecasts
 // feed P0's regression, P0 is P1's root -- with what each step adds on its
@@ -24100,9 +24102,10 @@ function sdChain(day){
   return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型概率 <small>生产链：车道读的概率；旁证：只读的其它估计，都与 P1、市场比</small></div>
     <div class="sd-rel-h">生产链 <small>车道读的概率：P1 有就读 P1，没有读 P0</small></div>
     <div class="sd-chain${det ? "" : " sd-chain-2"}">${det ? `${det}${arrow(fWord, fTip)}` : ""}${p.P0 || ""}${arrow("× 实况", "P1＝P0 × 实况报文似然，再施已报最高的下界（宪章 150/283）")}${p.P1 || ""}</div>
-    ${side.length || reports ? `<div class="sd-rel-h">旁证 <small>只读，不进生产；模型卡片都与 P1、市场比</small></div>
-    <div class="sd-four${side.length === 4 ? "" : side.length === 5 ? " sd-five" : " sd-three"}">${side.join("")}${reports}</div>` : ""}</section>
-    ${sdModels(day)}`;
+    ${side.length ? `<div class="sd-rel-h">旁证 <small>只读，不进生产；模型卡片都与 P1、市场比</small></div>
+    <div class="sd-four${side.length === 4 ? "" : side.length === 5 ? " sd-five" : " sd-three"}">${side.join("")}</div>` : ""}</section>
+    ${sdModels(day)}
+    ${reports ? `<div class="sd-four sd-reports">${reports}</div>` : ""}`;
 }
 
 // History's same calendar day beside the estimates (user 2026-11-06 「温度卡片"旁证"增加历史同日平均和最高、
@@ -27348,7 +27351,7 @@ document.getElementById("app").innerHTML =
   // nothing (user 2026-10-17 「点击导航栏的“明日”，无法切换至“明日”视角」).
   // 曲线汇总 lands on the comparison chart (user 2026-10-18「曲线汇总加到导航栏」).
   // In page order (user 2026-11-02 「导航栏也要改下顺序」): TAF and METAR sit in 旁证 at the top.
-  const SD_PARTS = [["模型概率", "tab", "today"], ["TAF 和 METAR 报文", ".sd-mc-t", "TAF 和 METAR 报文"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
+  const SD_PARTS = [["模型概率", "tab", "today"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["TAF 和 METAR 报文", ".sd-mc-t", "TAF 和 METAR 报文"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
     ["WRF", "summary", "WRF 最高温预报"], ["市场和下单", ".sd-market-h", "市场和下单"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
