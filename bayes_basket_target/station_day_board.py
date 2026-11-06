@@ -2812,10 +2812,39 @@ def _day_observed(conn, station: str, day: str, role: str, zone: ZoneInfo,
 # (ERA5 reanalysis through Open-Meteo's archive, reference_only -- a grid cell, not the station's
 # report).  One index seek per year; enters no layer.
 CLIMATOLOGY_FIRST_YEAR = 2000
+# The airport's own reports first (user 2026-11-06 「改用机场实测」: ERA5's cell read ZUUU 2021-11-07 as
+# 8.0 C, the METARs 10.0 C); built by scripts/build_same_day_climatology_metar.py.  ERA5 only for a
+# station the file does not carry.
+CLIMATOLOGY_METAR_PATH = ROOT / "data" / "runtime" / "same_day_climatology_metar_v1.json"
+_CLIMATOLOGY_METAR: dict[str, Any] = {"mtime": None, "stations": {}}
+
+
+def _summarise_years(years: list[dict[str, Any]], month_day: str, source_id: str) -> dict[str, Any] | None:
+    if not years:
+        return None
+    highs = [y["high_c"] for y in years]
+    top = max(years, key=lambda y: y["high_c"])
+    low = min(years, key=lambda y: y["high_c"])
+    return {"month_day": month_day, "n": len(years), "mean_c": sum(highs) / len(highs),
+            "max_c": top["high_c"], "max_year": top["year"], "min_c": low["high_c"], "min_year": low["year"],
+            "years": years, "source_id": source_id}
 
 
 def _same_day_climatology(conn, station: str, day: str) -> dict[str, Any] | None:
     year, month_day = int(day[:4]), day[5:]
+    try:
+        mtime = CLIMATOLOGY_METAR_PATH.stat().st_mtime_ns
+        if _CLIMATOLOGY_METAR["mtime"] != mtime:
+            _CLIMATOLOGY_METAR.update(mtime=mtime, stations=json.loads(
+                CLIMATOLOGY_METAR_PATH.read_text(encoding="utf-8")).get("stations") or {})
+    except (OSError, ValueError):
+        pass
+    own = (_CLIMATOLOGY_METAR["stations"].get(station) or {}).get(month_day)
+    if own is not None:
+        years = [{"year": int(y), "high_c": float(v)} for y, v in own if int(y) < year]
+        got = _summarise_years(years, month_day, "IEM_METAR_AIRPORT")
+        if got:
+            return got
     dates = [f"{y}-{month_day}" for y in range(CLIMATOLOGY_FIRST_YEAR, year)]
     try:
         rows = conn.execute(
@@ -2826,14 +2855,7 @@ def _same_day_climatology(conn, station: str, day: str) -> dict[str, Any] | None
     except sqlite3.Error:
         return None
     years = [{"year": int(r[0][:4]), "high_c": float(r[1])} for r in rows if r[1] is not None]
-    if not years:
-        return None
-    highs = [y["high_c"] for y in years]
-    top = max(years, key=lambda y: y["high_c"])
-    low = min(years, key=lambda y: y["high_c"])
-    return {"month_day": month_day, "n": len(years), "mean_c": sum(highs) / len(highs),
-            "max_c": top["high_c"], "max_year": top["year"], "min_c": low["high_c"], "min_year": low["year"],
-            "years": years, "source_id": rows[0][2]}
+    return _summarise_years(years, month_day, rows[0][2]) if rows else None
 
 
 # The D0 observation model (user 2026-10-15 「不要结案，作为只读」 → 「后台计算，

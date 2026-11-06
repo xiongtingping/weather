@@ -24143,21 +24143,32 @@ function sdClimatology(day){
   const ys = C.years || [], bel = sdBeliefOf(day), mk = ((day.market || {}).stats || {}).mean_c;
   const seen = day.role === "yesterday" && day.running_high_c != null ? day.running_high_c : null;
   const span = ys.length ? `${ys[0].year}–${ys[ys.length - 1].year}` : "";
-  // Every year a dot on one strip, the mean dashed, P1 and the market where they stand today.
-  const marks = [[C.mean_c, "var(--muted)", "常年均值"], ...(bel ? [[bel.mean, SD_COL.P1, bel.stage]] : []), ...(mk != null ? [[mk, SD_COL.MKT, "市场"]] : [])];
-  const vals = [...ys.map(y => y.high_c), ...marks.map(m => m[0])], lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
-  const W = 240, H = 46, x = v => 8 + (W - 16) * (v - lo) / Math.max(hi - lo, 1);
+  // The curve is the newest five years' same-day maximum (user 2026-11-06 「曲线改为最近5年的最高温」「同日」):
+  // one point a year, its value on it; P1 and the market as level lines, the all-years mean dashed.
+  const last5 = ys.slice(-5);
+  const lines = [...(bel ? [[bel.mean, SD_COL.P1, bel.stage]] : []), ...(mk != null ? [[mk, SD_COL.MKT, "市场"]] : []),
+    [C.mean_c, "var(--muted)", `${C.n} 年平均`]];
+  const vals = [...last5.map(y => y.high_c), ...lines.map(m => m[0])];
+  const lo = Math.floor(Math.min(...vals) - 1), hi = Math.ceil(Math.max(...vals) + 1);
+  const W = 260, H = 96, L = 26, R = 20, T = 14, B = 16;
+  const x = i => L + (W - L - R) * (last5.length > 1 ? i / (last5.length - 1) : 0.5);
+  const y = v => T + (H - T - B) * (hi - v) / Math.max(hi - lo, 1);
+  const path = last5.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.high_c).toFixed(1)}`).join(" ");
   const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin:4px 0">
-    <line x1="8" x2="${W - 8}" y1="20" y2="20" stroke="var(--line)"/>
-    ${marks.map(([v, c, n]) => `<line x1="${x(v).toFixed(1)}" x2="${x(v).toFixed(1)}" y1="8" y2="32" stroke="${c}" stroke-width="${n === "常年均值" ? 1 : 2}"${n === "常年均值" ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdN(v, 1)}°C`)}</title></line>`).join("")}
-    ${ys.map(y => `<circle cx="${x(y.high_c).toFixed(1)}" cy="20" r="3.2" fill="#8b6f47" fill-opacity=".75"><title>${y.year} 年 ${sdN(y.high_c, 1)}°C</title></circle>`).join("")}
-    <text x="8" y="${H - 2}" font-size="9" fill="var(--muted)">${lo}°</text><text x="${W - 8}" y="${H - 2}" font-size="9" fill="var(--muted)" text-anchor="end">${hi}°</text></svg>`;
+    ${lines.map(([v, c, n]) => `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${c}" stroke-width="${n.endsWith("平均") ? 1 : 1.6}"${n.endsWith("平均") ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdN(v, 1)}°C`)}</title></line>`).join("")}
+    <text x="2" y="${(y(hi) + 4).toFixed(1)}" font-size="9" fill="var(--muted)">${hi}°</text><text x="2" y="${(y(lo) + 3).toFixed(1)}" font-size="9" fill="var(--muted)">${lo}°</text>
+    <path d="${path}" fill="none" stroke="#8b6f47" stroke-width="2"/>
+    ${last5.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.high_c).toFixed(1)}" r="3.4" fill="#8b6f47"><title>${p.year} 年 ${C.month_day} 日最高 ${sdN(p.high_c, 1)}°C</title></circle>
+      <text x="${x(i).toFixed(1)}" y="${(y(p.high_c) - 6).toFixed(1)}" font-size="10" font-weight="700" fill="#8b6f47" text-anchor="middle">${sdN(p.high_c, 0)}</text>
+      <text x="${x(i).toFixed(1)}" y="${H - 3}" font-size="9" fill="var(--muted)" text-anchor="middle">${p.year}</text>`).join("")}
+  </svg>`;
   // The warmest year as the number (user 2026-11-06 「历史同日显示最高」); the mean and the coldest under it.
   // All three stand out, the warmest most (user 2026-11-06 「三个温度都要突出显示，其中突出最高」):
   // 平均 and 最低 as large numbers of their own, a size under the headline.
   const big = (label, v, note) => `<div class="sd-clim-stat"><span>${label}</span><b>${sdN(v, 1)}°C</b>${note ? `<small>${note}</small>` : ""}</div>`;
   const body = `<div class="sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">${big("日最高温 · 平均", C.mean_c, `${C.n} 年`)}${big("日最高温 · 最低的一年", C.min_c, `${C.min_year} 年`)}</div>`;
-  return sdModelCard({title: "历史同日", tag: "只读 · ERA5", color: "#8b6f47", dg: 1,
+  const metar = C.source_id === "IEM_METAR_AIRPORT";
+  return sdModelCard({title: "历史同日", tag: metar ? "只读 · 机场实测" : "只读 · ERA5", color: "#8b6f47", dg: 1,
     value: `${sdN(C.max_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
     cmp: [[`${bel ? bel.stage : "信念"} 比历史最高`, bel ? bel.mean - C.max_c : null, "当前服务信念均值减历史同日最高"],
       ["市场比历史最高", mk == null ? null : mk - C.max_c, "市场均值减历史同日最高"],
@@ -24165,7 +24176,7 @@ function sdClimatology(day){
     // Every number here is a daily maximum (user 2026-11-06 「历史同日里的最低，不是最低温，是最高温的最低」).
     sub: `日最高温 · 最高的一年 ${C.max_year} 年 · ${C.month_day} · ${span} 共 ${C.n} 年`,
     trend: svg, body,
-    foot: `三个数都是日最高温（不是日最低温）；ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文；点＝各年的日最高温，虚线＝平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
+    foot: `三个数都是日最高温（不是日最低温）；${metar ? "机场报文（IEM 存档，例行报＋特殊报）当地日最高，与结算同类数据；报文少于 18 个小时的日子不计" : "ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文（这个站没有机场报文历史）"}；曲线＝最近 ${last5.length} 年的同日最高温，虚线＝${C.n} 年平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
 }
 // best_match beside the other read-only estimates (user 2026-10-27 「这里增加一张：best_match卡」):
 // Open-Meteo's own model pick, pulled every hour (best_match_hourly) -- the latest run's day
