@@ -81,9 +81,9 @@ html:not(.sb-authed) [data-sd-order],html:not(.sb-authed) [data-sd-sync],html:no
 #jump .jump-sub button.jump-hot::before{background:var(--accent)}
 #jump .jump-sub button[data-sd-part="tab|today"]{margin-bottom:8px}
 #jump .jump-sub button[data-sd-part="tab|today"]::before{border-radius:2px}
-#jump .jump-sub button[data-sd-part*="实盘下单器"]{margin-top:8px;color:#e5534b;font-weight:700;
+#jump .jump-sub button[data-sd-part*="概率分布（温度竖排"]{margin-top:8px;color:#e5534b;font-weight:700;
   background:color-mix(in srgb,#e5534b 10%,transparent)}
-#jump .jump-sub button[data-sd-part*="实盘下单器"]::before{background:#e5534b}
+#jump .jump-sub button[data-sd-part*="概率分布（温度竖排"]::before{background:#e5534b}
 }
 </style>"""
 

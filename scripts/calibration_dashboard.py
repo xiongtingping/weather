@@ -27330,7 +27330,7 @@ document.getElementById("app").innerHTML =
   const SD_PARTS = [["模型概率", "tab", "today"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["TAF", "summary", "最新 TAF"],
     ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
-    ["WRF", "summary", "WRF 最高温预报"], ["市场盘口", ".sd-t", "概率分布（温度竖排"], ["实盘下单器", ".sd-t", "实盘下单器"]];
+    ["WRF", "summary", "WRF 最高温预报"], ["市场和下单", ".sd-t", "概率分布（温度竖排"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
   // 逐小时实况对预报，导航栏也突出！」).
   const SD_PARTS_HTML = `<span class="jump-sub">${SD_PARTS.map(([label, sel, text, hot]) =>
