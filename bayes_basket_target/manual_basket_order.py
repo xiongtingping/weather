@@ -566,19 +566,28 @@ def _data_api_positions(user: str, *, timeout: float = 20.0) -> dict[str, dict[s
     except ImportError:
         context = ssl.create_default_context()
 
+    # v1 (/positions) answers 410 "Data API v1 has been retired" since early November 2026, which
+    # left every holding's cost unknown on the board (user 2026-11-06 「修复：已投入 均价未知」).
+    # v2: {"data": [{token_id, current_size, avg_price, ...}], "pagination": {has_more, next_cursor}}.
     host = os.environ.get("POLY_DATA_API_HOST", "https://data-api.polymarket.com").rstrip("/")
     out: dict[str, dict[str, float]] = {}
-    for offset in range(0, 2000, 500):
-        query = urlencode({"user": user, "sizeThreshold": 0, "limit": 500, "offset": offset})
-        request = Request(f"{host}/positions?{query}", headers={"User-Agent": "weather-board-holdings"})
+    cursor = None
+    for _page in range(10):
+        params = {"user": user, "limit": 500, **({"cursor": cursor} if cursor else {})}
+        request = Request(f"{host}/v2/positions?{urlencode(params)}", headers={"User-Agent": "weather-board-holdings"})
         with urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310 -- fixed https host
-            rows = json.loads(response.read().decode("utf-8") or "[]")
-        for row in rows if isinstance(rows, list) else []:
-            asset = str(row.get("asset") or "")
+            body = json.loads(response.read().decode("utf-8") or "{}")
+        rows = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f"data_api_v2_unexpected_body:{str(body)[:120]}")
+        for row in rows:
+            asset = str(row.get("token_id") or "")
             if asset:
-                out[asset] = {"size": float(row.get("size") or 0.0),
-                              "avg_price": float(row.get("avgPrice") or 0.0)}
-        if not isinstance(rows, list) or len(rows) < 500:
+                out[asset] = {"size": float(row.get("current_size") or 0.0),
+                              "avg_price": float(row.get("avg_price") or 0.0)}
+        page = body.get("pagination") or {}
+        cursor = page.get("next_cursor")
+        if not page.get("has_more") or not cursor:
             break
     return out
 
