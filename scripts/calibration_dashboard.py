@@ -23878,10 +23878,14 @@ function sdFirstChart(){
 function sdWrf(day){
   const W = day.wrf;
   if(!W || W.state === "no_run") return "";  // only days WRF ran for get the card
-  const title = "WRF 最高温", tag = (W.runs || {}).nowcast_sat ? "只读 · 前向测试" : "只读 · 1 日预报";
+  const title = "WRF 最高温", tag = (W.runs || {}).nowcast_sat || (W.nowcast_ig_updates || []).length ? "只读 · 前向测试" : "只读 · 1 日预报";
   if(W.state !== "ok") return sdModelCard({title, tag, empty: "WRF 读数还没有"});
   const R = W.runs || {}, NC = W.nowcast || null, sat = R.nowcast_sat, ctl = R.nowcast_ctl, prev = R.fcst;
-  const lead = NC && NC.sat_obs_c != null ? NC.sat_obs_c : sat ? sat.tmax_c : prev ? prev.tmax_c : null;
+  // The headline is the WRF board's own number for this day (user 2026-11-06 「温度卡片里的wrf温度和下方wrf专区的对不上」):
+  // the newest nowcast of either route (IFS+GDPS or GFS), the 1-day run before the first one and for tomorrow.
+  const RT = sdWrfRoutes(W), newest = [RT.ig, RT.gfs].filter(Boolean).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
+  const pick = day.role === "ahead" ? RT.fcst : newest || RT.fcst;
+  const lead = pick ? pick.v : null;
   if(lead == null) return sdModelCard({title, tag, empty: "这一天还没跑"});
   const loc = t => t ? new Intl.DateTimeFormat("en-GB", {timeZone: W.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).format(new Date(t)) : "—";
   const satAt = NC ? loc(`${day.event_date}T${String(NC.last_sat_hour_utc).padStart(2, "0")}:00:00Z`) : null;
@@ -23890,6 +23894,7 @@ function sdWrf(day){
   if(prev && (prev.series || []).length) lines.push({pts: prev.series, stroke: "var(--muted)", dash: !!sat, width: sat ? 1 : 2, label: "1 日预报"});
   if(ctl && (ctl.series || []).length) lines.push({pts: ctl.series, stroke: SD_COL.WRF, dash: true, label: "模型自估云"});
   if(sat && (sat.series || []).length) lines.push({pts: sat.series, stroke: SD_COL.WRF, width: 2, label: "用卫星实测云"});
+  if(RT.ig && RT.ig.pts.length) lines.push({pts: RT.ig.pts, stroke: SD_WRF_COL.ig, width: 2, label: "临近·IFS+GDPS"});
   // Every issue's maximum on the clock it came out (user 2026-10-26 「做成曲线」): early, the
   // frozen 11:10 one and the half-hour re-runs, beside the airport's maximum so far and the
   // market then, and the truth once in.
@@ -23906,6 +23911,7 @@ function sdWrf(day){
   const trend = (lines.length ? `<div class="sd-d0-trend">${sdTimeTempChart(lines, null, null, {day: day.event_date, ...sdAxisOpts(day)})}</div>` : "") + issueTrend;
   const cell = (name, v, tip) => `<div class="sd-det" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${name}</span></div><b>${sdN(v, 1)}</b></div>`;
   const body = `<div class="sd-det-grid">${[
+    RT.ig ? cell("临近·IFS+GDPS", RT.ig.v, `IFS+GDPS 一路临近预报最新一版（${loc(RT.ig.at)} 出数，共 ${RT.ig.n} 版）${RT.ig.m ? `；IFS ${sdN(RT.ig.m.ifs, 1)} · GDPS ${sdN(RT.ig.m.gdps, 1)}` : ""}`) : "",
     sat ? cell("卫星实测云", NC ? NC.sat_obs_c : sat.tmax_c, `WRF 算最高温时用卫星实际拍到的云（截至 ${satAt || "—"}，之后沿用）`) : "",
     ctl ? cell("模型自估云", NC ? NC.ctl_obs_c : ctl.tmax_c, "同一个 WRF、同一份数据，云由模型自己估；对比卫星云有没有用") : "",
     prev ? cell("1 日预报", prev.tmax_c, `WRF 1 日预报，${String(prev.init_utc || "").slice(5, 13).replace("T", " ")}Z 起报，IFS 与 GDPS 两个成员的平均；每天 14:10Z 用 06Z 跑一次${prev.change_c == null ? "" : `；比上一轮 ${sdSg(prev.change_c, 1)}°C`}${(W.fcst_history || []).length > 1 ? `\n各轮：${W.fcst_history.slice(-4).map(x => `${String(x[0]).slice(11, 13)}Z ${sdN(x[1], 1)}`).join(" → ")}` : ""}`) : "",
@@ -23913,11 +23919,12 @@ function sdWrf(day){
   const NS = W.nowcast_scores || {}, fs = NS.sat_obs_c, fc = NS.ctl_obs_c, O = W.oracle_score;
   const tip = `用卫星实测云的 WRF：GFS 前一天 18Z 驱动、9 km，当地约 11 点起跑；卫星云量与云厚（葵花）放进辐射，最新一张之后沿用；已与当时机场报文最高取大。`
     + `\n只读，不进任何层；前向测试满 15 个闭日后判定。`;
-  const wrfAt = issues.length ? issues[issues.length - 1].ready_utc : NC ? NC.ready_utc : null;
+  const wrfAt = pick && pick.at ? pick.at : issues.length ? issues[issues.length - 1].ready_utc : NC ? NC.ready_utc : null;
   return sdModelCard({title, tag, color: SD_COL.WRF, dg: 1, fresh: wrfAt ? sdAgeSpan(wrfAt, "sd-age sd-bare") : "",
     value: `${sdN(lead, 1)}°C`, valueTip: tip,
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? lead - bel.mean : null, "WRF 减当前服务信念均值"], ["比市场", mk == null ? null : lead - mk, "WRF 减市场均值"]],
-    sub: NC ? `用卫星实测云（${satAt}）· 当地 ${loc(NC.ready_utc)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`
+    sub: pick && pick === RT.ig ? `临近预报·IFS+GDPS · 当地 ${loc(RT.ig.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`
+      : pick && pick === RT.gfs ? `临近预报·GFS · 用卫星实测云（${satAt || "—"}）· 当地 ${loc(RT.gfs.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`
       : `1 日预报 · ${String(prev.init_utc || "").slice(5, 10)} ${String(prev.init_utc || "").slice(11, 13)}Z 起报${prev.change_c == null ? "" : ` · 比上一轮 ${sdSg(prev.change_c, 1)}°C`}${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`,
     body, trend,
     foot: `前向平均误差：卫星云 ${fs && fs.n ? sdN(fs.mae_c, 1) : "—"} · 自估云 ${fc && fc.n ? sdN(fc.mae_c, 1) : "—"}°C（${fs ? fs.n : 0} 天）${O && O.n ? ` · 回算全天卫星云 ${sdN(O.mae_c, 1)}°C（${O.n} 天）` : ""}`});
