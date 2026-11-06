@@ -3240,7 +3240,7 @@ def convergence_now(conn: sqlite3.Connection, station: str, day: Mapping[str, An
     mos = ([(int(p["hour"]), float(cx["forecast_tmax_d1_c"]) + float(p["total_c"])) for p in cx.get("series") or []]
            if cx.get("state") == "ok" and cx.get("forecast_tmax_d1_c") is not None else None)
     when = now.astimezone(zone)
-    picks = E.picks_at(conn, station, event, when, ladder, f=E._f_ledger().get((station, event)), wrf={},
+    picks = E.picks_at(conn, station, event, when, ladder, f=E._f_ledger().get((station, event)), wrf=E._wrf_records(),
                        d0=E._history("d0", event), mb=E._history("member_bayes", event), mos=mos,
                        bm=E._best_match_history())
     score = E.confidence_score(table, when.hour, picks)

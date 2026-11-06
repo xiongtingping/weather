@@ -168,12 +168,24 @@ def _f_ledger() -> dict[tuple[str, str], float]:
 
 
 def _wrf_records() -> dict[str, list[dict[str, Any]]]:
-    """day -> the frozen issue and its re-runs on newer scans, by ready time."""
+    """day -> every WRF nowcast out, by ready time: the GFS route (the frozen issue and its re-runs,
+    until 2026-11-02) and the IFS+GDPS route (from 2026-11-01; its maximum the peak of the members'
+    hourly mean, as the board's WRF card, with the airport's maximum so far).  The 1-day run keeps no
+    ready time, so it does not vote: before the day's first nowcast WRF has no pick."""
 
     from . import wrf_readings  # noqa: PLC0415
 
     try:
-        return wrf_readings.nowcast_issues()
+        out = {d: list(r) for d, r in wrf_readings.nowcast_issues().items()}
+        for day, recs in wrf_readings.nowcast_ig_updates().items():
+            for r in recs:
+                v = wrf_readings._ig_view(r)
+                if v.get("sat_obs_c") is not None:
+                    out.setdefault(day, []).append({"ready_utc": r["ready_utc"], "wrf_sat_tmax_with_obs_c": v["sat_obs_c"],
+                                                    "route": "ifs_gdps"})
+        for recs in out.values():
+            recs.sort(key=lambda r: str(r.get("ready_utc") or ""))
+        return out
     except Exception:  # noqa: BLE001 -- the WRF volume is optional
         return {}
 
@@ -384,7 +396,9 @@ def _summarize(cache: dict[str, Any]) -> dict[str, Any]:
 
 
 #: The methods the convergence timeline follows and that vote in the confidence score.
-CONVERGE_METHODS = ("F", "member_bayes", "D0", "MOS", "P1", "market")
+# The deterministic F leaves the timeline and the vote, and WRF joins the vote (user 2026-11-06
+# 「确定性预报不进入计算」「把wrf加入」「F的线也不要，去掉」).
+CONVERGE_METHODS = ("member_bayes", "D0", "MOS", "P1", "market", "WRF")
 #: Drawn on the timeline beside the voters, voting nowhere: best_match as of each hour, from its
 #: hourly pulls (user 2026-10-27 「收敛时间线」 also gets best_match; pulls from 2026-10-27 only).
 LINE_METHODS = CONVERGE_METHODS + ("best_match",)
@@ -495,7 +509,7 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
             key, t = f"{st}|{day}", truths[(st, day)]
             old = cache.get(key)
             if (old and old.get("truth_c") == t and "curve" in old and (old.get("mos_done") or mos_from is None or date.fromisoformat(day) < mos_from)
-                    and (old.get("bm_done") or day < BEST_MATCH_FROM)):
+                    and (old.get("bm_done") or day < BEST_MATCH_FROM) and (old.get("wrf_v2") or st != "ZUUU")):
                 if "taf" not in old:   # cached before the TAF card: judged on its own
                     ladder = _rungs(conn, st, day)
                     old["taf"] = taf_verdict(ladder, old.get("truth"), tafs.get((st, day)) or [], day, zone) if ladder else None
@@ -508,6 +522,7 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
             if v is not None:
                 v["mos_done"] = mos_ok
                 v["bm_done"] = (st, day) in bm
+                v["wrf_v2"] = True   # the IFS+GDPS route read (stations without WRF never need it)
             cache[key] = v
     out = _summarize(cache)
     out["convergence"] = _convergence(cache)
