@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS sw_measured_hourly (
 CREATE TABLE IF NOT EXISTS forecast_d1_hourly (
   station TEXT NOT NULL, valid_utc TEXT NOT NULL, variable TEXT NOT NULL, value REAL, source TEXT NOT NULL,
   PRIMARY KEY (station, valid_utc, variable, source));
+CREATE TABLE IF NOT EXISTS forecast_lowcloud_capture (
+  station TEXT NOT NULL, valid_utc TEXT NOT NULL, captured_at_utc TEXT NOT NULL, lead_h REAL NOT NULL,
+  cloud_cover_low REAL, cloud_cover REAL, source TEXT NOT NULL,
+  PRIMARY KEY (station, valid_utc, captured_at_utc));
 CREATE TABLE IF NOT EXISTS fetch_log (
   task TEXT NOT NULL, unit TEXT NOT NULL, state TEXT NOT NULL, detail TEXT, at_utc TEXT NOT NULL,
   PRIMARY KEY (task, unit));
