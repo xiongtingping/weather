@@ -24156,15 +24156,16 @@ function sdClimatology(day){
   // All three stand out, the warmest most (user 2026-11-06 「三个温度都要突出显示，其中突出最高」):
   // 平均 and 最低 as large numbers of their own, a size under the headline.
   const big = (label, v, note) => `<div class="sd-clim-stat"><span>${label}</span><b>${sdN(v, 1)}°C</b>${note ? `<small>${note}</small>` : ""}</div>`;
-  const body = `<div class="sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">${big("平均", C.mean_c, `${C.n} 年`)}${big("最低", C.min_c, `${C.min_year} 年`)}</div>`;
+  const body = `<div class="sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">${big("日最高温 · 平均", C.mean_c, `${C.n} 年`)}${big("日最高温 · 最低的一年", C.min_c, `${C.min_year} 年`)}</div>`;
   return sdModelCard({title: "历史同日", tag: "只读 · ERA5", color: "#8b6f47", dg: 1,
     value: `${sdN(C.max_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
     cmp: [[`${bel ? bel.stage : "信念"} 比历史最高`, bel ? bel.mean - C.max_c : null, "当前服务信念均值减历史同日最高"],
       ["市场比历史最高", mk == null ? null : mk - C.max_c, "市场均值减历史同日最高"],
       ...(seen != null ? [["实测比历史最高", seen - C.max_c, "这一天的已报最高减历史同日最高"]] : [])],
-    sub: `历史最高 · ${C.max_year} 年 · ${C.month_day} · ${span} 共 ${C.n} 年的日最高温`,
+    // Every number here is a daily maximum (user 2026-11-06 「历史同日里的最低，不是最低温，是最高温的最低」).
+    sub: `日最高温 · 最高的一年 ${C.max_year} 年 · ${C.month_day} · ${span} 共 ${C.n} 年`,
     trend: svg, body,
-    foot: `ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文；点＝各年，虚线＝平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
+    foot: `三个数都是日最高温（不是日最低温）；ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文；点＝各年的日最高温，虚线＝平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
 }
 // best_match beside the other read-only estimates (user 2026-10-27 「这里增加一张：best_match卡」):
 // Open-Meteo's own model pick, pulled every hour (best_match_hourly) -- the latest run's day
