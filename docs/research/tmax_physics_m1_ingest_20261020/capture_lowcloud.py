@@ -4,7 +4,7 @@ Open-Meteo's previous-runs archive answers ``cloud_cover_low_previous_day1`` wit
 2026-11-06, ZUUU 2026-09-01..11-06: 1608 of 1608 hours null), so the low-cloud half of 「实况对比预报」
 (PROTOCOL_M14 §1) cannot be backfilled.  Once a day this asks the forecast API -- best_match, the
 board's model -- for every fleet station's hourly ``cloud_cover_low`` and ``cloud_cover`` over its
-next local day, and keeps them with the capture time and the lead in hours, in
+next two local days, and keeps them with the capture time and the lead in hours, in
 ``forecast_lowcloud_capture`` of the M1 store.  One multi-location call, charged to the research
 lane of the quota ledger before it is made.  A reader of the network only; writes the M1 store.
 
@@ -40,7 +40,7 @@ def main() -> int:
     quota.charge("research", len(stations))
     q = {"latitude": ",".join(str(_COORDINATES[s][0]) for s in stations),
          "longitude": ",".join(str(_COORDINATES[s][1]) for s in stations),
-         "hourly": "cloud_cover_low,cloud_cover", "forecast_days": 3, "timezone": "UTC"}
+         "hourly": "cloud_cover_low,cloud_cover", "forecast_days": 4, "timezone": "UTC"}
     ctx = ssl.create_default_context(cafile=__import__("certifi").where())
     req = urllib.request.Request(ENDPOINT + "?" + urllib.parse.urlencode(q), headers={"User-Agent": "weather-research-m1"})
     try:
@@ -55,11 +55,15 @@ def main() -> int:
     rows = []
     for st, r in zip(stations, got):
         zone = ZoneInfo(tz[st])
-        nxt = (now.astimezone(zone) + timedelta(days=1)).date()
+        # The next two local days: the lead to the next one runs 0..24 h at a station near its
+        # midnight and 10..34 h at one past noon, so both are kept and a reading later picks, per
+        # valid hour, the capture whose lead is nearest the day-ahead basis it compares against.
+        today = now.astimezone(zone).date()
+        keep = {today + timedelta(days=1), today + timedelta(days=2)}
         h = r.get("hourly") or {}
         for t, low, tot in zip(h.get("time") or [], h.get("cloud_cover_low") or [], h.get("cloud_cover") or []):
             valid = datetime.fromisoformat(t).replace(tzinfo=timezone.utc)
-            if valid.astimezone(zone).date() != nxt:
+            if valid.astimezone(zone).date() not in keep:
                 continue
             rows.append((st, valid.strftime("%Y-%m-%dT%H:%MZ"), stamp, round((valid - now).total_seconds() / 3600, 2),
                          low, tot, SOURCE))
