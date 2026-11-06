@@ -16776,6 +16776,15 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-four.sd-five{grid-template-columns:repeat(5,minmax(0,1fr))}
 .sd-four.sd-three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .sd-rel-h{font-weight:600;margin:14px 0 0;font-size:13px}.sd-rel-h small{font-weight:400;color:var(--muted);margin-left:8px}
+/* Each block of a station-day opens on a band (user 2026-11-06 「两个板块之间的区分太弱了……突出强化两个不同板块的
+   过渡和区分」): room above, a tinted strip with an accent bar, the live order tool in its own warm colour. */
+.sd-day > .sd-rel-h,.sd-day > .sd-t,.sd-day > details.sd-skybox > summary{font-size:15px;font-weight:700;color:var(--text);
+  padding:7px 12px;border-left:4px solid var(--accent);border-radius:6px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.sd-day > .sd-rel-h,.sd-day > .sd-t{margin:30px 0 10px}
+.sd-day > details.sd-skybox{margin:30px 0 8px}
+.sd-day > details.sd-skybox > summary .sd-sub{font-weight:400}
+.sd-day > .sd-t.sd-sec-order{font-size:16px;border-left:6px solid #e5534b;background:color-mix(in srgb,#e5534b 13%,transparent);
+  margin-top:40px;box-shadow:0 -20px 0 -18px var(--line)}
 .sd-chain{display:grid;grid-template-columns:minmax(0,.9fr) 44px minmax(0,1fr) 44px minmax(0,1fr);gap:0;margin:8px 0 12px;align-items:stretch}
 .sd-chain.sd-chain-2{grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr)}
 .sd-chain-a{display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);gap:2px}
@@ -26491,7 +26500,7 @@ function sdCalc(day){
   const feeVal = st.fee == null ? (st.mode === "taker" ? SD.data.taker_fee_rate : 0) : st.fee;
   const orderOut = sdOrderResult(key), tk = sdTicket(day, st, res, key, summary, orderOut);
   const holdNote = st.holdNote ? `<span class="muted sd-sub">${sdEsc(st.holdNote)}</span>` : "";
-  return `<div class="sd-t">篮子计算器（${st.goal === "breakeven" ? "保本" : "方向敞口"}；${sdEsc(key)}；${day.head_stage ? `模型列＝当日口径 ${sdEsc(day.head_stage)}` : "这一天没有概率信封，模型列空"}，市场列＝归一中价）</div>
+  return `<div class="sd-t sd-sec-order">实盘下单器（${st.goal === "breakeven" ? "保本" : "方向敞口"}；${sdEsc(key)}；${day.head_stage ? `模型列＝当日口径 ${sdEsc(day.head_stage)}` : "这一天没有概率信封，模型列空"}，市场列＝归一中价）</div>
     <div class="sd-ctl">
       <label>价格口径 <select data-sd-mode="${sdEsc(key)}" data-calc="1">
         <option value="taker"${st.mode === "taker" ? " selected" : ""}>吃卖一（逐档深度）</option>
@@ -27320,7 +27329,7 @@ document.getElementById("app").innerHTML =
     ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["概率分布", ".sd-t", "概率分布（温度竖排"],
     ["逐桶概率", ".sd-t", "逐桶概率"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
-    ["WRF", "summary", "WRF 最高温预报"], ["篮子计算器", ".sd-t", "篮子计算器"]];
+    ["WRF", "summary", "WRF 最高温预报"], ["实盘下单器", ".sd-t", "实盘下单器"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
   // 逐小时实况对预报，导航栏也突出！」).
   const SD_PARTS_HTML = `<span class="jump-sub">${SD_PARTS.map(([label, sel, text, hot]) =>
