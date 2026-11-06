@@ -16800,6 +16800,10 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-clim-stat span{font-size:12px;color:var(--muted)}
 .sd-clim-stat b{font-size:22px;font-weight:700;color:#8b6f47;line-height:1.2}
 .sd-clim-stat small{font-size:11px;color:var(--muted)}
+.sd-trend-badge{margin-left:auto;flex:none;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;white-space:nowrap}
+.sd-trend-warm{color:#cf222e;background:color-mix(in srgb,#cf222e 13%,transparent)}
+.sd-trend-cold{color:#0969da;background:color-mix(in srgb,#0969da 13%,transparent)}
+.sd-trend-flat{color:var(--muted);background:color-mix(in srgb,var(--muted) 14%,transparent)}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -23098,6 +23102,13 @@ function sdDay(day){
   </div>`;
 }
 
+// The chain cards' trend badge, top right (user 2026-11-06 「生产链 温度卡右上角增加一个趋势徽章（变冷、变暖、持平）」):
+// the latest update's move, the same ±0.05°C line the per-system arrows use.
+function sdTrendBadge(d, tip){
+  if(d == null || !isFinite(d)) return "";
+  const k = d >= 0.05 ? "warm" : d <= -0.05 ? "cold" : "flat";
+  return `<span class="sd-trend-badge sd-trend-${k}" title="${sdEsc(`${tip}：${sdSg(d, 2)}°C`)}">${{warm: "↑ 变暖", cold: "↓ 变冷", flat: "→ 持平"}[k]}</span>`;
+}
 function sdProbabilityCards(day, split){
   const descriptions = {"P0":"天气模型", "P1":"正式观测更新"};
   const mk = ((day.market || {}).stats || {}).mean_c;
@@ -23127,7 +23138,8 @@ function sdProbabilityCards(day, split){
     const rootLabel = `根均值（${sdEsc(e.root_stage || "前序阶段")}）`;
     const corner = "";
     return (split ? sdChainCard : sdModelCard)({title, tag: descriptions[stage], color: SD_COL[stage], corner,
-      fresh: sdAgeSpan(e.decided_at_utc, "sd-age sd-bare"),
+      fresh: sdAgeSpan(e.decided_at_utc, "sd-age sd-bare")
+        + (split ? sdTrendBadge(pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值比同阶段上一次决策") : ""),
       value: sdTemperature(st.mean_c), valueTip: `${centerLabel}；决策于 ${sdLocal(e.decided_at_utc, true)}`,
       mode: st.mode, modeP: st.mode_p,
       cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
@@ -24257,7 +24269,9 @@ function sdDeterministic(day, chain){
   // products, each debiased); the listing-time F of charter 267 is an
   // execution-layer number and reads as one line below it.
   if(chain && ngr.f_c != null) {
-    return sdChainCard({title, tag: "P0 的输入", color: SD_COL.DET, fresh, trend, body2,
+    const mv = med.length > 1 ? med[med.length - 1][1] - med[med.length - 2][1] : null;
+    return sdChainCard({title, tag: "P0 的输入", color: SD_COL.DET, trend, body2,
+      fresh: fresh + sdTrendBadge(mv, "十家去偏中位最近一次到货的变化"),
       value: `F ${sdN(ngr.f_c, 2)}°C`, valueTip: `十家确定性各加全队偏差后的中位数（十家等权，不是平均），P0 分布回归的输入（宪章 281）`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 回归中心 μ"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
       sub: `<span title="十家各加全队偏差后取中位数，每家一票">${rows.length} 家去偏中位 · 定 F：${sdEsc([...setters].map(p => SD_DET_LABEL[p] || p).join("、") || "—")}</span> · <span title="挂牌前 F（宪章 267）：执行层数字，不进 P0">挂牌前 F ${sdN(F.f_c, 2)}°C</span>`,
