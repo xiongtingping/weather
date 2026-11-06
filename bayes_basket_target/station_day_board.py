@@ -2695,7 +2695,37 @@ def _day_observed(conn, station: str, day: str, role: str, zone: ZoneInfo,
         "member_bayes": _member_bayes(station, day) if role in ("today", "ahead") else None,
         "wrf": _wrf(station, day),
         "best_match_track": _best_match_track(station, day, zone, sky),
+        "climatology": _same_day_climatology(conn, station, day),
     }
+
+
+# History's same calendar day (user 2026-11-06 「温度卡片"旁证"增加历史同日平均和最高、最低温卡片」):
+# each earlier year's daily high on this month-day from calibration_station_same_day_climatology
+# (ERA5 reanalysis through Open-Meteo's archive, reference_only -- a grid cell, not the station's
+# report).  One index seek per year; enters no layer.
+CLIMATOLOGY_FIRST_YEAR = 2000
+
+
+def _same_day_climatology(conn, station: str, day: str) -> dict[str, Any] | None:
+    year, month_day = int(day[:4]), day[5:]
+    dates = [f"{y}-{month_day}" for y in range(CLIMATOLOGY_FIRST_YEAR, year)]
+    try:
+        rows = conn.execute(
+            "SELECT local_date, daily_high_c, source_id FROM calibration_station_same_day_climatology"
+            f" WHERE station_id=? AND local_date IN ({','.join('?' * len(dates))}) ORDER BY local_date",
+            (station, *dates),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    years = [{"year": int(r[0][:4]), "high_c": float(r[1])} for r in rows if r[1] is not None]
+    if not years:
+        return None
+    highs = [y["high_c"] for y in years]
+    top = max(years, key=lambda y: y["high_c"])
+    low = min(years, key=lambda y: y["high_c"])
+    return {"month_day": month_day, "n": len(years), "mean_c": sum(highs) / len(highs),
+            "max_c": top["high_c"], "max_year": top["year"], "min_c": low["high_c"], "min_year": low["year"],
+            "years": years, "source_id": rows[0][2]}
 
 
 # The D0 observation model (user 2026-10-15 「不要结案，作为只读」 → 「后台计算，

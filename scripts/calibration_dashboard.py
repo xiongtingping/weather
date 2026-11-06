@@ -24066,13 +24066,43 @@ function sdChain(day){
     : "十家确定性逐家去偏后的中位数 F，与各家集合一起进 P0 的分布回归（宪章 281）";
   const det = sdDeterministic(day, true);
   const p = sdProbabilityCards(day, true);
-  const side = [sdMemberBayes(day), sdD0(day), sdMos(day), sdWrf(day), sdBestMatch(day)].filter(Boolean), reports = sdTafMetar(day);
+  const side = [sdMemberBayes(day), sdD0(day), sdMos(day), sdWrf(day), sdBestMatch(day), sdClimatology(day)].filter(Boolean), reports = sdTafMetar(day);
   return `<div class="sd-rel-h">生产链 <small>车道读的概率：P1 有就读 P1，没有读 P0</small></div>
     <div class="sd-chain${det ? "" : " sd-chain-2"}">${det ? `${det}${arrow(fWord, fTip)}` : ""}${p.P0 || ""}${arrow("× 实况", "P1＝P0 × 实况报文似然，再施已报最高的下界（宪章 150/283）")}${p.P1 || ""}</div>
     ${side.length || reports ? `<div class="sd-rel-h">旁证 <small>只读，不进生产；模型卡片都与 P1、市场比</small></div>
     <div class="sd-four${side.length === 4 ? "" : side.length === 5 ? " sd-five" : " sd-three"}">${side.join("")}${reports}</div>` : ""}`;
 }
 
+// History's same calendar day beside the estimates (user 2026-11-06 「温度卡片"旁证"增加历史同日平均和最高、
+// 最低温卡片」): each earlier year's daily high on this month-day -- the mean as the number, the warmest and
+// coldest year, P1 and the market against the mean, every year as a dot.  ERA5 reanalysis through
+// Open-Meteo's archive (a grid cell, not the airport's report), read by station_day_board; enters no layer.
+function sdClimatology(day){
+  const C = day.climatology;
+  if(!C || !C.n) return "";
+  const ys = C.years || [], bel = sdBeliefOf(day), mk = ((day.market || {}).stats || {}).mean_c;
+  const seen = day.role === "yesterday" && day.running_high_c != null ? day.running_high_c : null;
+  const span = ys.length ? `${ys[0].year}–${ys[ys.length - 1].year}` : "";
+  // Every year a dot on one strip, the mean dashed, P1 and the market where they stand today.
+  const marks = [[C.mean_c, "var(--muted)", "常年均值"], ...(bel ? [[bel.mean, SD_COL.P1, bel.stage]] : []), ...(mk != null ? [[mk, SD_COL.MKT, "市场"]] : [])];
+  const vals = [...ys.map(y => y.high_c), ...marks.map(m => m[0])], lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
+  const W = 240, H = 46, x = v => 8 + (W - 16) * (v - lo) / Math.max(hi - lo, 1);
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin:4px 0">
+    <line x1="8" x2="${W - 8}" y1="20" y2="20" stroke="var(--line)"/>
+    ${marks.map(([v, c, n]) => `<line x1="${x(v).toFixed(1)}" x2="${x(v).toFixed(1)}" y1="8" y2="32" stroke="${c}" stroke-width="${n === "常年均值" ? 1 : 2}"${n === "常年均值" ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdN(v, 1)}°C`)}</title></line>`).join("")}
+    ${ys.map(y => `<circle cx="${x(y.high_c).toFixed(1)}" cy="20" r="3.2" fill="#8b6f47" fill-opacity=".75"><title>${y.year} 年 ${sdN(y.high_c, 1)}°C</title></circle>`).join("")}
+    <text x="8" y="${H - 2}" font-size="9" fill="var(--muted)">${lo}°</text><text x="${W - 8}" y="${H - 2}" font-size="9" fill="var(--muted)" text-anchor="end">${hi}°</text></svg>`;
+  const cell = (name, v, tip) => `<div class="sd-det" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${name}</span></div><b>${v}</b></div>`;
+  const body = `<div class="sd-det-grid">${cell("最高", `最高 ${sdN(C.max_c, 1)}°C · ${C.max_year}`, `${C.max_year} 年 ${C.month_day} 最热，${sdN(C.max_c, 1)}°C`)}${cell("最低", `最低 ${sdN(C.min_c, 1)}°C · ${C.min_year}`, `${C.min_year} 年 ${C.month_day} 最凉，${sdN(C.min_c, 1)}°C`)}</div>`;
+  return sdModelCard({title: "历史同日", tag: "只读 · ERA5", color: "#8b6f47", dg: 1,
+    value: `${sdN(C.mean_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年 ${C.month_day} 的日最高温平均`,
+    cmp: [[`${bel ? bel.stage : "信念"} 比常年`, bel ? bel.mean - C.mean_c : null, "当前服务信念均值减历史同日平均"],
+      ["市场比常年", mk == null ? null : mk - C.mean_c, "市场均值减历史同日平均"],
+      ...(seen != null ? [["实测比常年", seen - C.mean_c, "这一天的已报最高减历史同日平均"]] : [])],
+    sub: `${C.month_day} · ${span} 共 ${C.n} 年的日最高温`,
+    trend: svg, body,
+    foot: `ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文；点＝各年，虚线＝平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
+}
 // best_match beside the other read-only estimates (user 2026-10-27 「这里增加一张：best_match卡」):
 // Open-Meteo's own model pick, pulled every hour (best_match_hourly) -- the latest run's day
 // maximum, against P1 and the market; the run one day earlier (the MOS's base) and the change;
