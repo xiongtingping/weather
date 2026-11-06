@@ -43,13 +43,20 @@ DEFAULT_OUT = ROOT / "data" / "station_board_site"
 WORKERS = 6
 #: The payload keys the station board reads; everything else (the live,
 #: strategy, money and model-area sections) stays out of the published page.
-KEEP_PAYLOAD_KEYS = ("schema", "generated_at_utc", "p0_ngr", "system_labels")
+#: The 系统健康 section shows too (user 2026-11-06 「把"系统健康"板块内容在发布站点显式」): the
+#: top-level keys its renderer ``head()`` reads, found by recording a full page's reads of D
+#: while it drew that section.
+HEALTH_PAYLOAD_KEYS = ("overall_health", "worker", "alerts", "render", "members", "observation_intake",
+                       "chain", "ssot_capacity", "render_health", "delta_v2_authority",
+                       "certificate_authority", "hosted_sweeps", "truth", "member_admission",
+                       "regional", "gaps", "taf_board")
+KEEP_PAYLOAD_KEYS = ("schema", "generated_at_utc", "p0_ngr", "system_labels") + HEALTH_PAYLOAD_KEYS
 #: Repeated identically in every station's read.
 SHARED_KEYS = ("fleet", "fleet_shape", "skew_history", "mode_agreement", "taker_fee_rate")
 
 SITE_CSS = """<style id="station-board-site">
-/* Only the station board (user 2026-11-02 「只保留"站点看板"板块」). */
-#app > *:not(#topnav):not(.toparea:has(#sec-station-day)):not(footer){display:none!important}
+/* Only the station board (user 2026-11-02 「只保留"站点看板"板块」), and above it 系统健康 (2026-11-06). */
+#app > *:not(#topnav):not(#sec-health):not(.toparea:has(#sec-station-day)):not(footer){display:none!important}
 .toparea:has(#sec-station-day) > *:not(#sec-station-day){display:none!important}
 /* The left column keeps the board's own entries (user 2026-11-06 「左边增加导航栏」):
    its row and parts sit inside the area's run, so hide the run's other chips, not the run. */
