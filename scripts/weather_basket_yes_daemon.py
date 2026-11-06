@@ -383,7 +383,12 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
     # 3,600 s since 2026-10-16: it no longer holds the writer
     # (SELF_COMMITTING_SSOT_SWEEPS), and its evidence window grows a day a
     # day -- the 900 s it had killed it at 01:27Z that morning.
-    ("calibration_refit", "scripts/calibration_refit_sweep.sh", 86_400.0, 3_600.0),
+    # 7,200 s since 2026-11-06: charter 284 补记三 moved the 08-13..09-12
+    # envelopes to the USB cold tier, which the width refit still reads from
+    # its 08-27 anchor (~0.2 s a cold row); its step went from ~15 min to
+    # ~58 min and the 11-05 run was killed at 3,600 s before the certificate
+    # renewal at the sweep's end.  The SSD has no room to take them back.
+    ("calibration_refit", "scripts/calibration_refit_sweep.sh", 86_400.0, 7_200.0),
     # Charter 150 (2026-09-19): the two stage likelihoods -- P1's joint
     # observation likelihood (with its per-hours-bin tempering and incumbent
     # veto) and P0-M's TAF likelihood (with its walk-forward serve gate) --
