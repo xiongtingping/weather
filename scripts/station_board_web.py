@@ -37,6 +37,7 @@ import publish_station_board_site as site  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8794
 SOURCE = ROOT / "tmp" / "cal_dashboard.html"
+VERSION = ROOT / "tmp" / "cal_dashboard_version.js"
 UPSTREAM = "http://127.0.0.1:8788/api/station-day"
 UPSTREAM_TIMEOUT_SEC = 60.0
 # No proxies, and no proxy lookup: the upstream is this machine, and urllib's
@@ -47,6 +48,7 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 LIVE_SHIM = """<script id="station-board-web-shim">
 // The public site: the board's reads go to this server, which passes them to
 // the local control service; nothing else of that service is reachable.
+window.__BOARD_VERSION_URL__ = "/version.js";  // the page's hot update asks here (user 「加上自动重载」)
 (function(){
   const realFetch = window.fetch.bind(window);
   window.fetch = function(input, init){
@@ -122,6 +124,9 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(response.status, response.read(), "application/json; charset=utf-8")
                 except urllib.error.HTTPError as exc:
                     self._send(exc.code, exc.read(), "application/json; charset=utf-8")
+            elif path == "/version.js":
+                # The render's version of the page template; an open page reloads when it moves.
+                self._send(200, VERSION.read_bytes(), "text/javascript; charset=utf-8")
             elif path == "/healthz":
                 self._send(200, b"ok", "text/plain")
             else:

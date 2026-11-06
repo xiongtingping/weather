@@ -27591,8 +27591,10 @@ document.querySelectorAll(".why,.sub").forEach(node=>{
   }catch(e){}
   const local = location.protocol === "file:"
     || location.hostname === "127.0.0.1" || location.hostname === "localhost";
-  if(!local || !/\.html?$/.test(location.pathname)) return;
-  const file = location.pathname.split("/").pop().replace(/\.html?$/, "_version.js");
+  // The station board site names its own version script (user 2026-11-06 「加上自动重载」).
+  const siteVersion = window.__BOARD_VERSION_URL__;
+  if(!siteVersion && (!local || !/\.html?$/.test(location.pathname))) return;
+  const file = siteVersion || location.pathname.split("/").pop().replace(/\.html?$/, "_version.js");
   let asking = false, waiting = false;
   // User 2026-10-05「不要整页刷新渲染，丢失视角和输入」: a newer page never
   // reloads under the reader.  While the tab is in view it only offers a
