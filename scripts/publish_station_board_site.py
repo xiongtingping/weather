@@ -51,9 +51,11 @@ SITE_CSS = """<style id="station-board-site">
 /* Only the station board (user 2026-11-02 「只保留"站点看板"板块」). */
 #app > *:not(#topnav):not(.toparea:has(#sec-station-day)):not(footer){display:none!important}
 .toparea:has(#sec-station-day) > *:not(#sec-station-day){display:none!important}
+/* The left column keeps the board's own entries (user 2026-11-06 「左边增加导航栏」):
+   its row and parts sit inside the area's run, so hide the run's other chips, not the run. */
 #jump .jump-area:not(:has(.jump-row)){display:none!important}
-#jump .jump-area > *:not(.jump-row):not(.jump-sub){display:none!important}
-#jump .jump-area > .jump-l, #jump .jump-area > b{display:none!important}
+#jump .jump-area > *:not(.jump-run){display:none!important}
+#jump .jump-run > *:not(.jump-row):not(.jump-sub){display:none!important}
 [data-sd-order],[data-sd-sync],[data-sd-hold]{display:none!important}
 .station-board-site-note{font-size:12px;color:var(--muted);margin:6px 0 0}
 </style>"""
