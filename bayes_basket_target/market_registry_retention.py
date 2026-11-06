@@ -102,6 +102,53 @@ def _replay_keepers(
     keepers: dict[str, set[str]] = {}
     for scope, (_ingested, sha) in newest.items():
         keepers.setdefault(sha, set()).add(scope)
+    # And the snapshot each standing settlement truth names.  The truth
+    # resolves the newest *eligible* row by ``refreshed_at``
+    # (``settlement_truth._registry_scope``) -- the refresh after the market
+    # stopped taking orders, so never the snapshot kept above.  2026-11-05
+    # (user 「加快消化」 follow-up): once retention dropped that snapshot's
+    # rows the truth's answer stepped back a snapshot, a revision with the
+    # same high went out for every closed station-day, and every fact of each
+    # was relabelled -- 242 station-days of 10-28..11-02 in one evening,
+    # ~26,000 labels at ~7.4 KB.  Read from the truth's own evidence (~2,200
+    # rows, ~1.5 s) rather than re-derived from the registry, whose
+    # ``refreshed_at`` no index carries: that scan cost 45 s a pass.
+    has_truth = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table'"
+        " AND name='calibration_station_daily_high_truth'"
+    ).fetchone()
+    if not has_truth:
+        return keepers
+    for station, day, sha in conn.execute(
+        "SELECT t.station_id, t.local_date,"
+        " json_extract(t.observation_ids_json, '$.registry_snapshot_sha256')"
+        " FROM calibration_station_daily_high_truth t"
+        " WHERE t.local_date>=? AND t.source_lane='AWC'"
+        " AND t.revision_no=(SELECT MAX(t2.revision_no)"
+        " FROM calibration_station_daily_high_truth t2"
+        " WHERE t2.station_id=t.station_id AND t2.local_date=t.local_date"
+        " AND t2.source_lane='AWC')",
+        (since_event_date,),
+    ):
+        named = str(sha or "").strip().lower()
+        if len(named) == 64:
+            keepers.setdefault(named, set()).add(f"{station}|{day}")
+    return keepers
+    eligible = " AND source_eligible=1" if "source_eligible" in columns else ""
+    # One row per scope, ordered as the truth orders (refreshed_at, then
+    # sha, both descending): the stamps all end in "Z", so none is a prefix
+    # of another and the joined string sorts as the pair does.  A DISTINCT
+    # over the four columns cost 43 s a pass on the live table; this is one
+    # grouped scan.
+    for station, day, newest_key in conn.execute(
+        "SELECT station_id, event_date, MAX(refreshed_at || '|' || snapshot_sha256)"
+        " FROM basket_target_market_registry"
+        " WHERE event_date>=?" + eligible + " GROUP BY station_id, event_date",
+        (since_event_date,),
+    ):
+        sha = str(newest_key or "").rsplit("|", 1)[-1].strip().lower()
+        if sha:
+            keepers.setdefault(sha, set()).add(f"{station}|{day}")
     return keepers
 
 

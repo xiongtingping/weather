@@ -197,3 +197,73 @@ def test_each_recent_station_day_keeps_the_registry_it_resolves_to(
     ]
     # A kept scope is not re-planned every pass: nothing is left to delete.
     assert plan_market_registry_retention(conn, as_of_utc=NOW)["stale_snapshots"] == []
+
+
+def test_a_closed_station_day_keeps_the_snapshot_its_settlement_truth_names() -> None:
+    """2026-11-05: the truth resolves the newest *eligible* row by
+    ``refreshed_at`` -- the refresh after the market stopped taking orders --
+    while the replay keeper is the newest *accepting* snapshot.  Retention
+    dropped the former, the truth stepped back a snapshot, and 242 closed
+    station-days each got a same-high revision and a full relabel."""
+
+    import json
+
+    from bayes_basket_target.settlement_truth import _registry_scope_from_rows
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE basket_target_market_registry_snapshot ("
+        " snapshot_sha256 TEXT PRIMARY KEY, ingested_at_utc TEXT NOT NULL,"
+        " row_count INTEGER NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE basket_target_market_registry ("
+        " snapshot_sha256 TEXT NOT NULL, station_id TEXT, event_date TEXT,"
+        " settlement_timezone TEXT, source_lane TEXT, refreshed_at TEXT,"
+        " source_eligible INTEGER, market_active INTEGER,"
+        " market_accepting_orders INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE calibration_station_daily_high_truth ("
+        " station_id TEXT, local_date TEXT, source_lane TEXT,"
+        " revision_no INTEGER, observation_ids_json TEXT)"
+    )
+    open_sha, closed_sha, current_sha = "a" * 64, "b" * 64, "c" * 64
+    for sha, ingested, accepting, day in (
+        (open_sha, "2026-09-03T20:00:00Z", 1, "2026-09-03"),
+        (closed_sha, "2026-09-04T04:00:00Z", 0, "2026-09-03"),
+        (current_sha, "2026-09-07T12:00:00Z", 1, "2026-09-07"),
+    ):
+        conn.execute(
+            "INSERT INTO basket_target_market_registry_snapshot VALUES(?,?,1)",
+            (sha, ingested),
+        )
+        conn.execute(
+            "INSERT INTO basket_target_market_registry VALUES(?,?,?,?,?,?,?,?,?)",
+            (sha, "KATL", day, "America/New_York", "AWC", ingested, 1, 1, accepting),
+        )
+
+    def truth_sha() -> str:
+        rows = conn.execute(
+            "SELECT snapshot_sha256,settlement_timezone,source_lane,refreshed_at"
+            " FROM basket_target_market_registry"
+            " WHERE station_id='KATL' AND event_date='2026-09-03' AND source_eligible=1"
+            " ORDER BY refreshed_at DESC,snapshot_sha256 DESC"
+        ).fetchall()
+        return _registry_scope_from_rows(rows, event_date="2026-09-03")[2]
+
+    before = truth_sha()
+    assert before == closed_sha
+    conn.execute(
+        "INSERT INTO calibration_station_daily_high_truth VALUES(?,?,?,?,?)",
+        ("KATL", "2026-09-03", "AWC", 0,
+         json.dumps({"registry_snapshot_sha256": before})),
+    )
+    plan = plan_market_registry_retention(conn, as_of_utc=NOW)
+    apply_market_registry_retention(conn, plan)
+    assert truth_sha() == before
+    # The replay keeper (the newest accepting snapshot) stays as well.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM basket_target_market_registry WHERE snapshot_sha256=?",
+        (open_sha,),
+    ).fetchone()[0] == 1
