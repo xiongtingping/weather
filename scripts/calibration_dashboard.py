@@ -16483,6 +16483,8 @@ table.sd-sky td.sd-sky-tags .pill{margin:1px 2px 1px 0}
 .sd-skybox{margin:6px 0}
 .sd-wrf-days{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:6px 0 4px}
 .sd-wrf-day{border:1px solid var(--line);border-radius:10px;padding:8px 10px;cursor:pointer;background:var(--card);min-width:0}
+.sd-wrf-day.sd-wrf-wait{cursor:default;border:1.5px dashed color-mix(in srgb,var(--muted) 60%,transparent);background:transparent}
+.sd-wrf-day.sd-wrf-wait .sd-wrf-v{color:var(--muted)}
 .sd-wrf-day.on{border-color:#39c5cf;box-shadow:inset 0 0 0 1px #39c5cf}
 .sd-wrf-v{font-size:28px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums}
 .sd-wrf-v span{font-size:13px;font-weight:600;margin-left:6px}
@@ -25358,13 +25360,26 @@ function sdWrfDays(tab){
       <div class="sd-wrf-v" style="color:${col}">${lead ? `${sdN(lead.v, 1)}°C` : "—"}${lead && t != null ? errSpan(lead.v, t) : ""}</div>
       <div class="sd-sub">${how}${seen ? ` · ${seen}` : ""}</div>${rows}</div>`;
   }).join("");
+  // Tomorrow before its run (user 2026-11-06 「为什么只有昨日和今日的」→「加占位卡」): the 1-day forecast
+  // starts once a day at 14:10Z and took ~63 minutes (11-05: 14:10 -> 15:13Z), so its card says when.
+  const ahead = all.find(d => d.role === "ahead");
+  const due = (() => {
+    const now = new Date(), at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 15, 15));
+    return {at, late: now > new Date(at.getTime() + 45 * 60e3)};
+  })();
+  const placeholder = ahead && !days.some(([d]) => d.role === "ahead")
+    ? `<div class="sd-wrf-day sd-wrf-wait" title="WRF 1 日预报每天 14:10Z 起跑（当天 06Z 起报，算到次日 12Z），约 1 小时跑完；跑完后这张卡换成那一天的预报">
+      <div class="sd-sub">明日 ${sdEsc(ahead.event_date.slice(5))} 周${wk(ahead.event_date)}</div>
+      <div class="sd-wrf-v muted">待出数</div>
+      <div class="sd-sub">${due.late ? `比平常的 ${loc(due.at.toISOString())} 晚了：仍在跑，或这一轮失败` : `1 日预报今晚约 <b>${loc(due.at.toISOString())}</b> 出数（当地时）`}</div>
+      <div class="sd-sub muted">每天 14:10Z 起跑 · 约 1 小时</div></div>` : "";
   const panes = days.map(([d, word]) => `<div data-wrf-pane="${sdEsc(d.event_date)}"${d.event_date === pickDay ? "" : " hidden"}>${sdWrfHourChart(d, word, loc)}</div>`).join("");
   const W0 = (days.find(([d]) => d.role === "today") || days[0])[0].wrf, IGS = W0.nowcast_ig_scores || {}, NS = W0.nowcast_scores || {};
   const sc = (x, word) => `${word} ${x && x.n ? `${sdN(x.mae_c, 1)}°（${x.n} 天）` : "积累中"}`;
   const foot = `<div class="muted sd-sub" style="margin-top:6px" title="各路对正式真值的平均误差（绝对值）：1 日预报按当天站着的那一轮；临近预报两路取当地 12:00 前最新一版，GFS 冻结版取 11:10 那一版；临近预报已与当时机场已报最高取大">前向平均误差：${[
     sc(W0.fcst_score, "1 日预报"), sc(IGS.sat_obs_c, "临近·IFS+GDPS"), sc(IGS.gfs_sat_obs_c, "临近·GFS"), sc(NS.sat_obs_c, "GFS 冻结版")].join(" · ")}</div>`;
   return `<details open class="sd-skybox sd-wrf"><summary><b>WRF 最高温预报</b> <span class="sd-sub">昨日 / 今日 / 明日 · 点卡片看那一天的逐小时曲线 · 只读，不进生产</span></summary>
-    <div class="sd-wrf-days">${cards}</div>${panes}${foot}</details>`;
+    <div class="sd-wrf-days">${cards}${placeholder}</div>${panes}${foot}</details>`;
 }
 function sdWrfPick(el){
   SD.wrfDay = Object.assign({}, typeof SD.wrfDay === "object" ? SD.wrfDay : {}, {[el.dataset.wrfTab]: el.dataset.wrfDay});
