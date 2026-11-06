@@ -24820,7 +24820,7 @@ function sdDirection(D, R){
   const t1 = Date.parse(D.computed_at_utc || (pts.length ? pts[pts.length - 1].at_utc : ""));
   const t0 = Math.max(t1 - 24 * 3600e3, Math.min(t1 - 3600e3, pts.length ? Date.parse(pts[0].at_utc) : t1));
   if(pts.length && Number.isFinite(t1)){
-    const W = 300, Hh = 64, lim = Math.max(quiet * 1.5, ...pts.map(h => Math.abs(h.momentum)));
+    const W = 390, Hh = 84, lim = Math.max(quiet * 1.5, ...pts.map(h => Math.abs(h.momentum)));
     const x = t => 6 + (W - 12) * (Math.max(t0, t) - t0) / (t1 - t0), y = v => Hh / 2 - (Hh / 2 - 6) * v / lim;
     const band = `<rect x="0" y="${y(quiet).toFixed(1)}" width="${W}" height="${(y(-quiet) - y(quiet)).toFixed(1)}" fill="var(--muted)" opacity=".12"/>`;
     const step = pts.map((h, i) => {
@@ -24830,15 +24830,15 @@ function sdDirection(D, R){
     const line = `<polyline points="${step}" fill="none" stroke="var(--muted)" stroke-width="1.2"/>`;
     const inWin = pts.filter(h => Date.parse(h.at_utc) >= t0);
     const dots = inWin.map(h => `<circle cx="${x(Date.parse(h.at_utc)).toFixed(1)}" cy="${y(h.momentum).toFixed(1)}" r="3.2" fill="${sdDirColor(h.side)}"><title>${sdEsc(`${sdLocal(h.at_utc, true)} · ${sdDirWord(h.side)} · M ${sdSg(h.momentum, 2)} · 众数 ${h.mode || "—"} · 最新一轮 ${sdDirRun(h.newest_run_utc)}`)}</title></circle>`).join("");
-    // A tick on each whole hour, every 1/2/3/6 hours so there are at most eight.
-    const span = (t1 - t0) / 3600e3, every = [1, 2, 3, 6].find(k => span / k <= 8) || 6;
+    // A tick and its hour on every whole hour (user 2026-11-06 「横坐标是每个小时」).
+    const every = 1;
     const ticks = [];
     for(let t = Math.ceil(t0 / (every * 3600e3)) * every * 3600e3; t <= t1; t += every * 3600e3){
       const xt = x(t).toFixed(1);
-      ticks.push(`<line x1="${xt}" x2="${xt}" y1="${Hh - 4}" y2="${Hh}" stroke="var(--line)"/><text x="${xt}" y="${Hh + 9}" text-anchor="middle" font-size="8" fill="var(--muted)">${sdLocal(new Date(t).toISOString()).slice(0, 2)}</text>`);
+      ticks.push(`<line x1="${xt}" x2="${xt}" y1="${Hh - 4}" y2="${Hh}" stroke="var(--line)"/><text x="${xt}" y="${Hh + 10}" text-anchor="middle" font-size="9" fill="var(--muted)">${sdLocal(new Date(t).toISOString()).slice(0, 2)}</text>`);
     }
     trend = `<div class="sd-dir-colh" style="margin-top:10px">M 走势 <span class="muted">最近 24 小时（灰带＝静默 |M|＜${sdN(quiet, 0)}）</span></div>
-      <svg class="sd-svg" viewBox="0 0 ${W} ${Hh + 11}" width="100%" style="max-width:${W}px" role="img" aria-label="动量 M 最近 24 小时的走势">${band}<line x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line)"/>${ticks.join("")}${line}${dots}</svg>
+      <svg class="sd-svg" viewBox="0 0 ${W} ${Hh + 12}" width="100%" style="max-width:${W * 1.4}px" role="img" aria-label="动量 M 最近 24 小时的走势">${band}<line x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line)"/>${ticks.join("")}${line}${dots}</svg>
       <div class="muted sd-sub">${sdLocal(new Date(t0).toISOString(), true)} → ${sdLocal(new Date(t1).toISOString(), true)} · 变化 ${inWin.length} 次${inWin.length < pts.length ? " · 窗口前 M " + sdSg(pts[0].momentum, 2) : t1 - t0 < 23 * 3600e3 ? " · 记录从此开始" : ""}</div>`;
   }
   const source = `<div class="sd-dir-col"><div class="sd-dir-colh">动量 M 的来源 <span class="muted">各家最新一轮的改动（AIFS 单成员对两轮前）</span></div>${mRow ? `<div class="sd-dps">${mRow}</div>` : '<div class="muted sd-sub">无两轮可比</div>'}${trend}</div>`;
