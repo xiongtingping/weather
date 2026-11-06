@@ -2,8 +2,12 @@
 """The station board as a live public website (user 2026-11-03 「我想要的不是快照，
 是部署上线成网站」; ngrok tunnel, public, no login).
 
-A read-only gateway on 127.0.0.1, published by ngrok (launchd
-``com.weather.station_board_tunnel``).  It serves exactly two things:
+A read-only gateway on 127.0.0.1, published by a Cloudflare quick tunnel
+(launchd ``com.weather.station_board_tunnel``: ``cloudflared tunnel --url``;
+2026-11-06 user 「Cloudflare 隧道」, after ngrok's free plan ran out of
+bandwidth).  A quick tunnel's address is random and changes whenever the job
+restarts: the current one is the ``trycloudflare.com`` line of
+~/Library/Logs/station_board_tunnel.log.  It serves exactly two things:
 
     GET /                    the station board page, rebuilt whenever the
                              dashboard render rewrites tmp/cal_dashboard.html
