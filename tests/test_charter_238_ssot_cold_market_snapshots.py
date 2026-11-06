@@ -348,7 +348,9 @@ def test_the_windows_are_tied_to_their_readers() -> None:
     for table in NEW_TABLES:
         policy = off.POLICY_BY_TABLE[table]
         assert policy.time_column == "event_date"
-        assert policy.hot_days > off.PAPER_LEDGER_EVENT_DAYS
+        # The books keep one event day (user 2026-11-06); the inventory and
+        # order-state books keep the paper ledger's window.
+        assert policy.hot_days == 1 if table == WS else policy.hot_days > off.PAPER_LEDGER_EVENT_DAYS
         assert policy.keep_recent == ()
         assert policy.keep_vector_refs is not None
         assert policy.keep_latest[0].key == ("station_id", "event_date")

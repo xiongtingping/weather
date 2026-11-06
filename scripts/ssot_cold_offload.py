@@ -916,7 +916,15 @@ POLICIES: tuple[TablePolicy, ...] = (
     TablePolicy(
         table="basket_official_ws_snapshot",
         time_column="event_date",
-        hot_days=PAPER_LEDGER_EVENT_DAYS + 3,
+        # 2026-11-06 (user 「盘口快照：保留最近1天即可，其他全部移动到外置硬盘」):
+        # one event day, down from the paper ledger's PAPER_LEDGER_EVENT_DAYS + 3
+        # (its job is not loaded; if it comes back it reads the cold tier).
+        # What a reader still needs stays by name below: each station-day's
+        # newest book (the next sequence), the book an order executed against,
+        # each training fact's book (the realisation/posterior refits join it
+        # by id -- on the spinning cold tier they would not finish) and each
+        # P0 envelope's book (the board's centre/shape reading, every hour).
+        hot_days=1,
         readers=(
             "market_ingress: MAX(sequence)+1 and by snapshot_id for the day being written; "
             "production_io / production_worker / atomic_ledger / tiebreak, p1_tail, "
