@@ -16806,6 +16806,7 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-trend-warm{color:#cf222e;background:color-mix(in srgb,#cf222e 13%,transparent)}
 .sd-trend-cold{color:#0969da;background:color-mix(in srgb,#0969da 13%,transparent)}
 .sd-trend-flat{color:var(--muted);background:color-mix(in srgb,var(--muted) 14%,transparent)}
+.sd-mkt-rows{grid-template-columns:auto 1fr 1fr 1.3fr!important}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -25225,6 +25226,61 @@ function sdModeConverge(A){
     <details class="sd-sub"><summary class="muted">只看各站日的首次同桶</summary>${table("first")}</details>
     ${trend}`;
 }
+// 市场趋势 in place of the skew card (user 2026-11-06 「这个卡片内容改为"市场趋势"，即市场往冷走还是往暖走，
+// 市场众数桶、均值、中位数的变化、市场质量概率的变化趋势」): from the market's own snapshots (market.trend):
+// the mean's move over the last 3 hours names the direction (±0.1°C), then the mode bucket and its
+// probability, the mean and the median, first snapshot / 3 h ago / now, and the mean on a small curve.
+const SD_MKT_TREND_HOURS = 3, SD_MKT_TREND_GATE = 0.1;
+function sdMarketTrendCard(day){
+  const tr = ((day.market || {}).trend || []).filter(p => p && p.vector && p.at_utc);
+  const axis = day.axis || [];
+  if(tr.length < 2 || !axis.length) return sdEvidenceCard("市场趋势", SD_COL.MKT, "<b>无读数</b>", "市场盘口快照不足两份");
+  const centre = Object.fromEntries(axis.map(r => [r.bucket, r.centre_c]));
+  const order = axis.map(r => r.bucket);
+  const read = p => {
+    const v = p.vector, tot = order.reduce((a, b) => a + (Number(v[b]) || 0), 0) || 1;
+    let mean = 0, acc = 0, median = null, mode = null, modeP = -1;
+    for(const b of order){
+      const q = (Number(v[b]) || 0) / tot;
+      mean += q * (centre[b] ?? 0);
+      if(median == null && acc + q >= 0.5) median = b;
+      acc += q;
+      if(q > modeP){ modeP = q; mode = b; }
+    }
+    return {at: p.at_utc, mean, median, mode, modeP};
+  };
+  const pts = tr.map(read).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const now = pts[pts.length - 1], first = pts[0];
+  const cut = Date.parse(now.at) - SD_MKT_TREND_HOURS * 3600e3;
+  const ago = [...pts].reverse().find(p => Date.parse(p.at) <= cut) || first;
+  const d3 = now.mean - ago.mean;
+  const k = d3 >= SD_MKT_TREND_GATE ? "warm" : d3 <= -SD_MKT_TREND_GATE ? "cold" : "flat";
+  const word = {warm: "往暖走", cold: "往冷走", flat: "持平"}[k];
+  const col = {warm: "#cf222e", cold: "#0969da", flat: "var(--muted)"}[k];
+  const rank = b => order.indexOf(b);
+  const moveB = (a, b) => a == null || b == null ? "" : rank(b) > rank(a) ? ` <span class="sd-warm">↑</span>` : rank(b) < rank(a) ? ` <span class="sd-cold">↓</span>` : "";
+  const dd = (x, digits, unit) => `<span class="${x > 0.0001 ? "sd-warm" : x < -0.0001 ? "sd-cold" : "muted"}">${sdSg(x, digits)}${unit}</span>`;
+  const today = sdLocal(now.at, true).slice(0, 5), t = p => { const v = sdLocal(p.at, true); return v.slice(0, 5) === today ? v.slice(-5) : v; };
+  const head = `<span></span><span class="muted">最早 ${t(first)}</span><span class="muted">${SD_MKT_TREND_HOURS} 小时前 ${t(ago)}</span><span class="muted">现在 ${t(now)}</span>`;
+  const row = (label, f, delta) => `<b>${label}</b><span>${f(first)}</span><span>${f(ago)}</span><span>${f(now)} ${delta}</span>`;
+  const rows = head
+    + row("众数桶", p => sdEsc(p.mode || "—"), moveB(ago.mode, now.mode))
+    + row("众数概率", p => sdPc(p.modeP, 0), dd(100 * (now.modeP - ago.modeP), 0, " 点"))
+    + row("均值", p => `${sdN(p.mean, 2)}°C`, dd(now.mean - ago.mean, 2, "°C"))
+    + row("中位数", p => sdEsc(p.median || "—"), moveB(ago.median, now.median));
+  // The mean over every snapshot, the 3-hour window shaded.
+  const W = 300, H = 60, t0 = Date.parse(first.at), t1 = Date.parse(now.at);
+  const lo = Math.min(...pts.map(p => p.mean)) - 0.1, hi = Math.max(...pts.map(p => p.mean)) + 0.1;
+  const X = ts => 4 + (W - 8) * (ts - t0) / Math.max(t1 - t0, 1), Y = v => 4 + (H - 8) * (hi - v) / Math.max(hi - lo, 0.01);
+  const spark = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin-top:6px">
+    <rect x="${X(Date.parse(ago.at)).toFixed(1)}" y="0" width="${(W - 4 - X(Date.parse(ago.at))).toFixed(1)}" height="${H}" fill="${col}" opacity=".08"/>
+    <polyline fill="none" stroke="${SD_COL.MKT}" stroke-width="1.8" points="${pts.map(p => `${X(Date.parse(p.at)).toFixed(1)},${Y(p.mean).toFixed(1)}`).join(" ")}"/>
+    <text x="4" y="10" font-size="9" fill="var(--muted)">${sdN(hi - 0.1, 1)}°</text><text x="4" y="${H - 2}" font-size="9" fill="var(--muted)">${sdN(lo + 0.1, 1)}°</text></svg>`;
+  const main = `<b class="sd-evidence-primary" style="color:${col}">${word}</b><b style="color:var(--text)">均值近 ${SD_MKT_TREND_HOURS} 小时 ${sdSg(d3, 2)}°C</b><b class="muted">门槛 ±${SD_MKT_TREND_GATE}</b>`;
+  return sdEvidenceCard(`<span title="市场的归一中价概率，每份盘口快照一行；均值按各档代表温度加权，中位数＝累计概率过半的档，众数概率＝最大一档的概率">市场趋势</span>`,
+    col, main, `<div class="sd-shape-rows sd-mkt-rows">${rows}</div>`, false,
+    `${spark}<div class="muted sd-sub">市场均值 · ${pts.length} 份快照（${sdLocal(first.at, true)} 起）· 底色＝近 ${SD_MKT_TREND_HOURS} 小时</div>`);
+}
 function sdMeanModeCard(day){
   const S = sdSeries(day);
   const head = S.find(s => s.key === day.head_stage);
@@ -25527,7 +25583,7 @@ function sdEvidence(day){
       `<b class="sd-evidence-primary">预报 当日 ${sdN(P.sum_mm,1)} mm</b><b>湿小时 ${sdEsc(P.wet_hours == null ? "—" : P.wet_hours)}</b><b>首个湿小时 ${sdEsc(hourLabel(P.first_wet_hour))}</b>${obsLine}${rain4 && rain4.n ? sdRain4Line(rain4) : ""}`,
       `${sdRainSvg(P, O, day.precip_sat)}<span class="muted sd-sub" title="${sdEsc(`预报：${P.source_id} · ${P.lineage}（参考，不进任何层）\n实况：METAR/SPECI 报的天气（附近 VC 不算本站）与近时降水 RE 组；雨量只有报文写了才有（美国 ASOS 备注 P 组，台湾 RA AMT）${O.madis ? "；美国站另有 NOAA MADIS 每 5 分钟的天气与累计雨量（优先采用）" : ""}`)}">预报取于 ${sdLocal(P.captured_at_utc,true)} · 来源 ⓘ</span>`, true);
   }
-  return `<div class="sd-t">证据：辐射、方向、云雨</div><div class="sd-evidence-cards">${rad}${sdMeanModeCard(day)}</div><div class="sd-evidence-solo">${dirCard}</div><div class="sd-evidence-solo">${rain}</div>${sdSky(day)}${day.role === "today" || day.role === "ahead" ? sdWrfDays(day) : ""}`;
+  return `<div class="sd-t">证据：辐射、方向、云雨</div><div class="sd-evidence-cards">${rad}${sdMarketTrendCard(day)}</div><div class="sd-evidence-solo">${dirCard}</div><div class="sd-evidence-solo">${rain}</div>${sdSky(day)}${day.role === "today" || day.role === "ahead" ? sdWrfDays(day) : ""}`;
 }
 // Newest five rows shown, the rest folded (user 2026-10-09「只显示最近最新的5条，
 // 其他默认折叠」): ``rows`` are already newest first.
