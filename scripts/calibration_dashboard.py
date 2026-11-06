@@ -16783,6 +16783,12 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-day > .sd-rel-h,.sd-day > .sd-t{margin:30px 0 10px}
 .sd-day > details.sd-skybox{margin:30px 0 8px}
 .sd-day > details.sd-skybox > summary .sd-sub{font-weight:400}
+.sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
+  background:color-mix(in srgb,#e5534b 3%,transparent)}
+.sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
+  background:color-mix(in srgb,#e5534b 14%,transparent);border-bottom:1px solid color-mix(in srgb,#e5534b 30%,var(--line))}
+.sd-market-h small{font-size:12px;font-weight:400;color:var(--muted);margin-left:10px}
+.sd-market-box .sd-t.sd-sec-order{font-size:15px;font-weight:700;margin:22px 0 8px;padding:6px 0 0;border-top:1px dashed var(--line);color:#e5534b}
 .sd-day > .sd-t.sd-sec-order{font-size:16px;border-left:6px solid #e5534b;background:color-mix(in srgb,#e5534b 13%,transparent);
   margin-top:40px;box-shadow:0 -20px 0 -18px var(--line)}
 .sd-chain{display:grid;grid-template-columns:minmax(0,.9fr) 44px minmax(0,1fr) 44px minmax(0,1fr);gap:0;margin:8px 0 12px;align-items:stretch}
@@ -23048,7 +23054,7 @@ function sdDay(day){
       <span class="muted sd-sub">${day.running_high_c != null ? `已报最高 <b>${sdN(day.running_high_c, 0)}°C</b> · ` : ""}这一天还没有任何已提交的概率信封，下面是实况、TAF、云雨、只读模型${(day.axis || []).length && (day.market || {}).available ? "与市场盘口下单器" : ""}。</span></h3>
     ${sdTropicalRules(day)}
     ${"metar" in day ? `<div class="sd-four${sdWrf(day) ? " sd-five" : ""}">${sdDeterministic(day)}${sdMemberBayes(day)}${sdD0(day)}${sdMos(day)}${sdWrf(day)}${sdTafMetar(day)}</div>${sdHitStrip(day)}${sdFirstChart()}${sdCompareChart(day)}${sdConvergence(day)}${sdEvidence(day)}` : ""}
-    ${(day.axis || []).length && (day.market || {}).available ? sdCalc(day) : ""}
+    ${(day.axis || []).length && (day.market || {}).available ? sdMarketBox(sdCalc(day)) : ""}
   </div>`;
   const S = sdSeries(day);
   const head = (day.stages || {})[day.head_stage] || {};
@@ -23064,12 +23070,12 @@ function sdDay(day){
     ${sdTropicalRules(day)}
     <!-- 各阶段统计表与它的说明不再显示 (user 2026-11-06 「这块内容不显示」) -->
     ${sdEvidence(day)}
-    <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」) -->
-    <div class="sd-grid">
+    <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」), both one block (「市场和下单属于一个板块内容」) -->
+    ${sdMarketBox(`<div class="sd-grid">
       <div class="sd-cell"><div class="sd-t">概率分布（温度竖排，高温在上）</div>${sdDistSvg(day, S)}</div>
       <div class="sd-cell">${sdBucketTable(day, S)}</div>
     </div>
-    ${sdCalc(day)}
+    ${sdCalc(day)}`)}
   </div>`;
 }
 
@@ -24060,6 +24066,11 @@ function sdDetMedian(day, basis){
       ? `${sdLocal(at, true)} ${SD_DET_LABEL[p] || p} 新一轮到货 ${sdN(v, 1)}°C${was == null ? "（首轮）" : `（上一轮 ${sdN(was, 1)}）`}\n中位 ${Math.round(prev)}°C→${Math.round(m)}°C 桶` : null]);
   });
   return out;
+}
+// 市场和下单 as one block, set apart from what is above it (user 2026-11-06 「"市场和下单"属于一个板块内容，要和上方的
+// "WRF 最高温预报"板块做区分」): a framed box in the order tool's colour, opened by its own heading.
+function sdMarketBox(inner){
+  return `<section class="sd-market-box"><div class="sd-market-h">市场和下单 <small>市场盘口、模型对市场的逐桶概率，与实盘下单器</small></div>${inner}</section>`;
 }
 // 模型 run 与权重 sits right under the chain (user 2026-11-06 「模型 run 与权重移动到"模型概率"下方」).
 // The cards as the relationships they stand in (user 2026-10-26 「把卡片改为逻辑清晰的
@@ -27330,7 +27341,7 @@ document.getElementById("app").innerHTML =
   const SD_PARTS = [["模型概率", "tab", "today"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["TAF", "summary", "最新 TAF"],
     ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
-    ["WRF", "summary", "WRF 最高温预报"], ["市场和下单", ".sd-t", "概率分布（温度竖排"]];
+    ["WRF", "summary", "WRF 最高温预报"], ["市场和下单", ".sd-market-h", "市场和下单"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
   // 逐小时实况对预报，导航栏也突出！」).
   const SD_PARTS_HTML = `<span class="jump-sub">${SD_PARTS.map(([label, sel, text, hot]) =>
