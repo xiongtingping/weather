@@ -26522,9 +26522,9 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
       if(start != null) est = `<div class="sd-tk-est"><span>开始挂价</span><b>${sdCents(start)}</b><span>最低价</span><b>${sdCents(floor)}</b><span>按挂价收回约</span><b class="up">${sdN(want * start, 2)} U</b>${avgCost != null ? `<span>对持仓均价</span><b class="${want * start - want * avgCost >= 0 ? "up" : "down"}">${sdSg(want * start - want * avgCost, 2)} U</b>` : ""}</div>`;
       ok = !why && start != null;
     }
-    const mbtn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>挂单卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
+    const mbtn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>确认挂单卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
     return {top, field, body: smode + quick + capField + est + (why ? `<div class="down sd-sub">${sdEsc(why)}</div>` : "") + mbtn
-      + `<div class="muted sd-sub">挂单卖出：post-only，不吃买盘；控制服务每分钟查一次成交、按盘口重挂剩余份数，直到卖完或你撤单。不进系统账本。</div>` + orderOut};
+      + `<div class="muted sd-sub">点一次即挂出（不再弹确认框）。挂单卖出：post-only，不吃买盘；控制服务每分钟查一次成交、按盘口重挂剩余份数，直到卖完或你撤单。不进系统账本。</div>` + orderOut};
   }
   if(want != null && isFinite(want) && want > 0){
     const w = sdSellWalk(lv, want, rate);
@@ -26534,9 +26534,9 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
     if(w) est = `<div class="sd-tk-est"><span>均价 / 最低价</span><b>${sdCents(w.avg)} / ${sdCents(w.floor)}</b><span>收回（未扣费）</span><b>${sdN(w.gross, 2)} U</b><span>手续费约</span><b>${sdN(w.fee, 2)} U</b><span>到手约</span><b class="up">${sdN(w.net, 2)} U</b>${avgCost != null ? `<span>对持仓均价</span><b class="${w.net - want * avgCost >= 0 ? "up" : "down"}">${sdSg(w.net - want * avgCost, 2)} U</b>` : ""}</div>`;
     ok = !why && !!w;
   } else if(!lv.length) why = "这一边没有买盘";
-  const btn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
+  const btn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>确认卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
   return {top, field, body: smode + quick + est + (why ? `<div class="down sd-sub">${sdEsc(why)}</div>` : "") + btn
-    + `<div class="muted sd-sub">吃买盘：限价 FOK，全成或零成，最低价＝走到的最深一档买价。点击后控制服务先向交易所核对持仓、按最新盘口重新报价，再弹确认框；不进系统账本，成交后自动重读持仓。</div>` + orderOut};
+    + `<div class="muted sd-sub">吃买盘：限价 FOK，全成或零成，最低价＝走到的最深一档买价。点一次即发出：控制服务先向交易所核对持仓、按最新盘口重新报价后直接卖出（不再弹确认框）；不进系统账本，成交后自动重读持仓。</div>` + orderOut};
 }
 function sdFocusTicket(key, b, side){
   // The ticket's field when it is on screen, else the ladder row's own.
@@ -26609,7 +26609,7 @@ function sdCalc(day){
       summary = `${res.warn.length ? `<div class="down sd-sub">${res.warn.map(sdEsc).join("；")}</div>` : ""}
       ${small.length ? `<div class="down sd-sub">低于交易所最小单：${small.map(sdEsc).join("、")}——加大金额或去掉这些腿才能下单</div>` : ""}
       ${buying.length ? `<div class="sd-ctl"><button type="button" class="sd-btn sd-order" data-sd-order="${sdEsc(key)}"${SD.ordering || small.length ? " disabled" : ""}>✅ 确认下单（新买 ${buying.length} 腿 · ${sdN(res.newTotal, 2)} U）</button>
-        <span class="muted sd-sub">经本机网关逐腿买入（YES / NO）；${st.mode === "taker" ? "吃单＝限价 FAK（价格上限＝走到的最深一档，上限内有多少成多少、余量作废）" : "挂单＝买一＋1 post-only，控制服务每分钟按盘口重挂剩余份数（不超过最高价），直到成交或撤单"}；一腿失败即停发后面的腿；不记入系统账本</span></div>` : `<div class="muted sd-sub">已有持仓已经满足地板，不需要新买。</div>`}`;
+        <span class="muted sd-sub">点一次即发出（不再弹确认框），经本机网关逐腿买入（YES / NO）；${st.mode === "taker" ? "吃单＝限价 FAK（价格上限＝走到的最深一档，上限内有多少成多少、余量作废）" : "挂单＝买一＋1 post-only，控制服务每分钟按盘口重挂剩余份数（不超过最高价），直到成交或撤单"}；一腿失败即停发后面的腿；不记入系统账本</span></div>` : `<div class="muted sd-sub">已有持仓已经满足地板，不需要新买。</div>`}`;
     }
   }
   const feeVal = st.fee == null ? (st.mode === "taker" ? SD.data.taker_fee_rate : 0) : st.fee;
@@ -26874,6 +26874,10 @@ function sdOrderResult(key){
     ${r.reconcile_required ? `<div class="down sd-sub">结果未知，已对账仍未确定：下一次卖出会先对账，确定前不会重发</div>` : ""}
     <div class="scroll"><table class="sd-tab"><thead><tr><th>桶</th><th>结果</th><th>类型</th><th>限价</th><th>份数</th><th>成交份数</th><th>${selling ? "收回 U" : "付出 U"}</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
+// One click (user 2026-11-06 「下单器能否改为确认后只点击一次？」): the order button is the confirmation --
+// it already names the legs and the total -- so the browser's second dialog is skipped for buys and sells.
+// The server still re-checks the book, the position and the batch cap; a request in flight disables the button.
+const SD_ONE_CLICK = true;
 function sdPlaceOrder(key){
   if(SD.ordering || SD.busy) return;
   // The panel redraws on new probabilities, not on every tick of the book:
@@ -26903,7 +26907,7 @@ function sdPlaceOrderNow(key){
   if(!res.ok || !legs.length){ alert("计算器没有可下的篮子：" + ((res.warn || []).join("；") || "已有持仓已满足地板，不需要新买")); return; }
   const modeWord = {taker:"吃单：吃卖一，限价 FAK，上限价内有多少成多少、余量作废", maker:"挂单：买一＋1，post-only；控制服务每分钟按盘口重挂剩余份数（不超过各腿最高价），直到成交或撤单"}[st.mode];
   const lines = legs.map(l => `  ${l.bucket} ${l.side}：${l.shares} 份 × ${st.mode === "maker" ? `先挂 ${l.limit_price}，最高 ${l.max_price}` : `限价 ${l.limit_price}`}（约 ${l.cost.toFixed(2)} U）`).join("\n");
-  const ok = confirm(`确认用实盘钱包买入 ${SD.station} ${key}（${[...new Set(legs.map(l => l.side))].join(" + ")}）？\n盘口 ${sdLocal((day.market || {}).observed_at_utc, true)}（${sdAgo((day.market || {}).observed_at_utc)}）\n\n${lines}\n\n新花合计约 ${res.newTotal.toFixed(2)} U${res.sunk > 0 ? `（已花 ${res.sunk.toFixed(2)} U，全篮 ${res.total.toFixed(2)} U）` : ""}\n方式：${modeWord}\n\n经本机网关逐腿发送；一腿失败即停发后面的腿。`);
+  const ok = SD_ONE_CLICK || confirm(`确认用实盘钱包买入 ${SD.station} ${key}（${[...new Set(legs.map(l => l.side))].join(" + ")}）？\n盘口 ${sdLocal((day.market || {}).observed_at_utc, true)}（${sdAgo((day.market || {}).observed_at_utc)}）\n\n${lines}\n\n新花合计约 ${res.newTotal.toFixed(2)} U${res.sunk > 0 ? `（已花 ${res.sunk.toFixed(2)} U，全篮 ${res.total.toFixed(2)} U）` : ""}\n方式：${modeWord}\n\n经本机网关逐腿发送；一腿失败即停发后面的腿。`);
   if(!ok) return;
   const batch = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2, 10));
   SD.orders = SD.orders || {};
@@ -26946,7 +26950,7 @@ function sdPlaceSell(key){
     const typed = st.sellFloor === "" || st.sellFloor == null ? null : Number(st.sellFloor) / 100;
     const floor = typed != null && isFinite(typed) ? typed : (ask == null ? null : Math.round((ask - 0.01) * 1000) / 1000);
     if(floor == null || !(floor > 0 && floor < 1)){ alert("先填最低价"); return; }
-    if(!confirm(`确认用实盘钱包挂单卖出 ${SD.station} ${key} ${b} ${side}？\n\n${shares} 份，先挂卖一−1，最低 ${floor}\n控制服务每分钟查成交、按盘口重挂剩余份数，直到卖完或你撤单。`)) return;
+    if(!SD_ONE_CLICK && !confirm(`确认用实盘钱包挂单卖出 ${SD.station} ${key} ${b} ${side}？\n\n${shares} 份，先挂卖一−1，最低 ${floor}\n控制服务每分钟查成交、按盘口重挂剩余份数，直到卖完或你撤单。`)) return;
     const batch = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2, 10));
     SD.ordering = true;
     SD.orders[key] = {busy: true, action: "SELL", batch_id: batch};
@@ -26969,7 +26973,7 @@ function sdPlaceSell(key){
       sdRefreshCalc(key, null);
       const rate = st.mode === "taker" && st.fee != null ? Number(st.fee) || 0 : (SD.data.taker_fee_rate || 0);
       const avg = q.estimated_proceeds / q.shares, fee = q.shares * rate * avg * (1 - avg);
-      const ok = confirm(`确认用实盘钱包卖出 ${SD.station} ${key} ${b} ${side}？\n\n交易所持仓 ${q.held_shares} 份，卖出 ${q.shares} 份\n最低成交价 ${q.limit_price}（走到的最深一档买价），均价约 ${avg.toFixed(3)}\n预计收回 ${q.estimated_proceeds.toFixed(2)} U，手续费约 ${fee.toFixed(2)} U\n盘口 ${sdLocal(q.book_observed_at, true)}\n\n方式：吃买盘，限价 FOK，全成或零成；经本机网关发送。`);
+      const ok = SD_ONE_CLICK || confirm(`确认用实盘钱包卖出 ${SD.station} ${key} ${b} ${side}？\n\n交易所持仓 ${q.held_shares} 份，卖出 ${q.shares} 份\n最低成交价 ${q.limit_price}（走到的最深一档买价），均价约 ${avg.toFixed(3)}\n预计收回 ${q.estimated_proceeds.toFixed(2)} U，手续费约 ${fee.toFixed(2)} U\n盘口 ${sdLocal(q.book_observed_at, true)}\n\n方式：吃买盘，限价 FOK，全成或零成；经本机网关发送。`);
       if(!ok) return;
       const batch = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2, 10));
       SD.ordering = true;
