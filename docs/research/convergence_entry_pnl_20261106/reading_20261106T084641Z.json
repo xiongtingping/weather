@@ -1,0 +1,2122 @@
+{
+ "protocol": "PROTOCOL.md",
+ "written_at_utc": "2026-11-06T08:46:41Z",
+ "days": [
+  "2026-10-15",
+  "2026-11-05"
+ ],
+ "selection_days": [
+  "2026-10-15",
+  "2026-10-25"
+ ],
+ "test_days": [
+  "2026-10-26",
+  "2026-11-05"
+ ],
+ "fee_rate": 0.05,
+ "chosen": "member_bayes + MOS + market @ 16h",
+ "chosen_selection": {
+  "n": 70,
+  "pnl_per_share": 0.0579,
+  "roi": 0.0624,
+  "hit": 0.986,
+  "avg_price": 0.928
+ },
+ "chosen_test": {
+  "n": 56,
+  "pnl_per_share": 0.0131,
+  "roi": 0.0141,
+  "hit": 0.946,
+  "avg_price": 0.933
+ },
+ "chosen_test_ci95_pnl_per_share": [
+  -0.0711,
+  0.0771
+ ],
+ "top_selection": [
+  {
+   "combo": "member_bayes + MOS + market @ 16h",
+   "n": 70,
+   "pnl_per_share": 0.0579,
+   "roi": 0.0624,
+   "hit": 0.986,
+   "avg_price": 0.928,
+   "test": {
+    "n": 56,
+    "pnl_per_share": 0.0131,
+    "roi": 0.0141,
+    "hit": 0.946,
+    "avg_price": 0.933
+   }
+  },
+  {
+   "combo": "member_bayes + MOS + market @ 15h",
+   "n": 71,
+   "pnl_per_share": 0.0563,
+   "roi": 0.0624,
+   "hit": 0.958,
+   "avg_price": 0.901,
+   "test": {
+    "n": 98,
+    "pnl_per_share": 0.0307,
+    "roi": 0.0334,
+    "hit": 0.949,
+    "avg_price": 0.918
+   }
+  },
+  {
+   "combo": "member_bayes + MOS + P1 + market @ 16h",
+   "n": 69,
+   "pnl_per_share": 0.0559,
+   "roi": 0.0602,
+   "hit": 0.986,
+   "avg_price": 0.93,
+   "test": {
+    "n": 55,
+    "pnl_per_share": 0.0099,
+    "roi": 0.0106,
+    "hit": 0.945,
+    "avg_price": 0.936
+   }
+  },
+  {
+   "combo": "MOS + market @ 16h",
+   "n": 79,
+   "pnl_per_share": 0.0558,
+   "roi": 0.0616,
+   "hit": 0.962,
+   "avg_price": 0.906,
+   "test": {
+    "n": 67,
+    "pnl_per_share": 0.0286,
+    "roi": 0.0313,
+    "hit": 0.94,
+    "avg_price": 0.912
+   }
+  },
+  {
+   "combo": "member_bayes + MOS @ 16h",
+   "n": 73,
+   "pnl_per_share": 0.0551,
+   "roi": 0.061,
+   "hit": 0.959,
+   "avg_price": 0.904,
+   "test": {
+    "n": 59,
+    "pnl_per_share": 0.0227,
+    "roi": 0.025,
+    "hit": 0.932,
+    "avg_price": 0.91
+   }
+  },
+  {
+   "combo": "member_bayes + MOS + P1 @ 16h",
+   "n": 71,
+   "pnl_per_share": 0.0547,
+   "roi": 0.0597,
+   "hit": 0.972,
+   "avg_price": 0.917,
+   "test": {
+    "n": 56,
+    "pnl_per_share": 0.0204,
+    "roi": 0.022,
+    "hit": 0.946,
+    "avg_price": 0.926
+   }
+  },
+  {
+   "combo": "MOS + market @ 15h",
+   "n": 85,
+   "pnl_per_share": 0.0542,
+   "roi": 0.0627,
+   "hit": 0.918,
+   "avg_price": 0.863,
+   "test": {
+    "n": 120,
+    "pnl_per_share": 0.0201,
+    "roi": 0.0224,
+    "hit": 0.917,
+    "avg_price": 0.897
+   }
+  },
+  {
+   "combo": "member_bayes + D0 + MOS + market @ 15h",
+   "n": 65,
+   "pnl_per_share": 0.0525,
+   "roi": 0.0573,
+   "hit": 0.969,
+   "avg_price": 0.917,
+   "test": {
+    "n": 93,
+    "pnl_per_share": 0.0289,
+    "roi": 0.0311,
+    "hit": 0.957,
+    "avg_price": 0.928
+   }
+  },
+  {
+   "combo": "MOS + P1 + market @ 16h",
+   "n": 72,
+   "pnl_per_share": 0.0509,
+   "roi": 0.0552,
+   "hit": 0.972,
+   "avg_price": 0.921,
+   "test": {
+    "n": 62,
+    "pnl_per_share": 0.01,
+    "roi": 0.0108,
+    "hit": 0.935,
+    "avg_price": 0.925
+   }
+  },
+  {
+   "combo": "MOS + P1 @ 16h",
+   "n": 74,
+   "pnl_per_share": 0.0498,
+   "roi": 0.0548,
+   "hit": 0.959,
+   "avg_price": 0.91,
+   "test": {
+    "n": 64,
+    "pnl_per_share": 0.0089,
+    "roi": 0.0097,
+    "hit": 0.922,
+    "avg_price": 0.913
+   }
+  },
+  {
+   "combo": "member_bayes + D0 + MOS + P1 + market @ 15h",
+   "n": 63,
+   "pnl_per_share": 0.0496,
+   "roi": 0.054,
+   "hit": 0.968,
+   "avg_price": 0.919,
+   "test": {
+    "n": 90,
+    "pnl_per_share": 0.0245,
+    "roi": 0.0263,
+    "hit": 0.956,
+    "avg_price": 0.931
+   }
+  },
+  {
+   "combo": "member_bayes + D0 + MOS + market @ 16h",
+   "n": 67,
+   "pnl_per_share": 0.0493,
+   "roi": 0.0526,
+   "hit": 0.985,
+   "avg_price": 0.936,
+   "test": {
+    "n": 50,
+    "pnl_per_share": 0.0152,
+    "roi": 0.0161,
+    "hit": 0.96,
+    "avg_price": 0.945
+   }
+  },
+  {
+   "combo": "member_bayes + D0 + MOS + P1 + market @ 16h",
+   "n": 67,
+   "pnl_per_share": 0.0493,
+   "roi": 0.0526,
+   "hit": 0.985,
+   "avg_price": 0.936,
+   "test": {
+    "n": 49,
+    "pnl_per_share": 0.0116,
+    "roi": 0.0122,
+    "hit": 0.959,
+    "avg_price": 0.948
+   }
+  },
+  {
+   "combo": "D0 + MOS + P1 + market @ 15h",
+   "n": 67,
+   "pnl_per_share": 0.0486,
+   "roi": 0.0536,
+   "hit": 0.955,
+   "avg_price": 0.907,
+   "test": {
+    "n": 103,
+    "pnl_per_share": -0.0014,
+    "roi": -0.0016,
+    "hit": 0.913,
+    "avg_price": 0.914
+   }
+  },
+  {
+   "combo": "member_bayes + D0 + MOS @ 16h",
+   "n": 69,
+   "pnl_per_share": 0.0482,
+   "roi": 0.0522,
+   "hit": 0.971,
+   "avg_price": 0.923,
+   "test": {
+    "n": 52,
+    "pnl_per_share": 0.0363,
+    "roi": 0.0392,
+    "hit": 0.962,
+    "avg_price": 0.925
+   }
+  }
+ ],
+ "market_alone_all_days": {
+  "10": {
+   "n": 661,
+   "pnl_per_share": -0.0306,
+   "roi": -0.053,
+   "hit": 0.546,
+   "avg_price": 0.577
+  },
+  "11": {
+   "n": 704,
+   "pnl_per_share": -0.0312,
+   "roi": -0.0514,
+   "hit": 0.575,
+   "avg_price": 0.606
+  },
+  "12": {
+   "n": 833,
+   "pnl_per_share": -0.0422,
+   "roi": -0.0653,
+   "hit": 0.604,
+   "avg_price": 0.646
+  },
+  "13": {
+   "n": 809,
+   "pnl_per_share": -0.0123,
+   "roi": -0.0175,
+   "hit": 0.692,
+   "avg_price": 0.705
+  },
+  "14": {
+   "n": 743,
+   "pnl_per_share": -0.0151,
+   "roi": -0.0195,
+   "hit": 0.759,
+   "avg_price": 0.774
+  },
+  "15": {
+   "n": 611,
+   "pnl_per_share": -0.0045,
+   "roi": -0.0054,
+   "hit": 0.84,
+   "avg_price": 0.844
+  },
+  "16": {
+   "n": 443,
+   "pnl_per_share": -0.0144,
+   "roi": -0.016,
+   "hit": 0.887,
+   "avg_price": 0.902
+  }
+ },
+ "all_days_by_combo_hour": {
+  "market @ 11h": {
+   "n": 704,
+   "pnl_per_share": -0.0312,
+   "roi": -0.0514,
+   "hit": 0.575,
+   "avg_price": 0.606
+  },
+  "market @ 12h": {
+   "n": 833,
+   "pnl_per_share": -0.0422,
+   "roi": -0.0653,
+   "hit": 0.604,
+   "avg_price": 0.646
+  },
+  "market @ 13h": {
+   "n": 809,
+   "pnl_per_share": -0.0123,
+   "roi": -0.0175,
+   "hit": 0.692,
+   "avg_price": 0.705
+  },
+  "D0 + P1 @ 13h": {
+   "n": 464,
+   "pnl_per_share": 0.0013,
+   "roi": 0.0019,
+   "hit": 0.7,
+   "avg_price": 0.699
+  },
+  "market @ 14h": {
+   "n": 743,
+   "pnl_per_share": -0.0151,
+   "roi": -0.0195,
+   "hit": 0.759,
+   "avg_price": 0.774
+  },
+  "P1 + market @ 14h": {
+   "n": 555,
+   "pnl_per_share": -0.0013,
+   "roi": -0.0016,
+   "hit": 0.811,
+   "avg_price": 0.812
+  },
+  "market @ 16h": {
+   "n": 443,
+   "pnl_per_share": -0.0144,
+   "roi": -0.016,
+   "hit": 0.887,
+   "avg_price": 0.902
+  },
+  "D0 + P1 @ 16h": {
+   "n": 372,
+   "pnl_per_share": -0.0034,
+   "roi": -0.0038,
+   "hit": 0.892,
+   "avg_price": 0.896
+  },
+  "D0 + market @ 16h": {
+   "n": 364,
+   "pnl_per_share": -0.0132,
+   "roi": -0.0143,
+   "hit": 0.909,
+   "avg_price": 0.923
+  },
+  "P1 + market @ 16h": {
+   "n": 402,
+   "pnl_per_share": 0.0071,
+   "roi": 0.0078,
+   "hit": 0.925,
+   "avg_price": 0.918
+  },
+  "D0 + P1 + market @ 16h": {
+   "n": 347,
+   "pnl_per_share": 0.0033,
+   "roi": 0.0035,
+   "hit": 0.931,
+   "avg_price": 0.928
+  },
+  "D0 + market @ 12h": {
+   "n": 446,
+   "pnl_per_share": 0.0021,
+   "roi": 0.0031,
+   "hit": 0.675,
+   "avg_price": 0.673
+  },
+  "D0 + market @ 13h": {
+   "n": 479,
+   "pnl_per_share": 0.0261,
+   "roi": 0.0354,
+   "hit": 0.762,
+   "avg_price": 0.736
+  },
+  "market @ 15h": {
+   "n": 611,
+   "pnl_per_share": -0.0045,
+   "roi": -0.0054,
+   "hit": 0.84,
+   "avg_price": 0.844
+  },
+  "D0 + market @ 15h": {
+   "n": 469,
+   "pnl_per_share": 0.0073,
+   "roi": 0.0083,
+   "hit": 0.891,
+   "avg_price": 0.884
+  },
+  "P1 + market @ 12h": {
+   "n": 534,
+   "pnl_per_share": -0.0226,
+   "roi": -0.0336,
+   "hit": 0.652,
+   "avg_price": 0.674
+  },
+  "P1 + market @ 13h": {
+   "n": 578,
+   "pnl_per_share": -0.0042,
+   "roi": -0.0056,
+   "hit": 0.737,
+   "avg_price": 0.741
+  },
+  "D0 + P1 + market @ 13h": {
+   "n": 375,
+   "pnl_per_share": 0.02,
+   "roi": 0.026,
+   "hit": 0.787,
+   "avg_price": 0.767
+  },
+  "D0 + P1 @ 14h": {
+   "n": 436,
+   "pnl_per_share": -0.0214,
+   "roi": -0.0281,
+   "hit": 0.741,
+   "avg_price": 0.762
+  },
+  "D0 + market @ 14h": {
+   "n": 450,
+   "pnl_per_share": -0.0027,
+   "roi": -0.0033,
+   "hit": 0.802,
+   "avg_price": 0.805
+  },
+  "D0 + P1 + market @ 14h": {
+   "n": 361,
+   "pnl_per_share": 0.0065,
+   "roi": 0.0077,
+   "hit": 0.845,
+   "avg_price": 0.838
+  },
+  "P1 + market @ 11h": {
+   "n": 444,
+   "pnl_per_share": -0.02,
+   "roi": -0.0317,
+   "hit": 0.61,
+   "avg_price": 0.63
+  },
+  "D0 + P1 @ 12h": {
+   "n": 436,
+   "pnl_per_share": -0.0068,
+   "roi": -0.0112,
+   "hit": 0.601,
+   "avg_price": 0.608
+  },
+  "D0 + P1 + market @ 12h": {
+   "n": 315,
+   "pnl_per_share": 0.0105,
+   "roi": 0.0149,
+   "hit": 0.714,
+   "avg_price": 0.704
+  },
+  "D0 + P1 @ 15h": {
+   "n": 491,
+   "pnl_per_share": 0.0022,
+   "roi": 0.0026,
+   "hit": 0.841,
+   "avg_price": 0.839
+  },
+  "P1 + market @ 15h": {
+   "n": 515,
+   "pnl_per_share": 0.0084,
+   "roi": 0.0096,
+   "hit": 0.882,
+   "avg_price": 0.873
+  },
+  "D0 + P1 + market @ 15h": {
+   "n": 438,
+   "pnl_per_share": 0.0053,
+   "roi": 0.0059,
+   "hit": 0.9,
+   "avg_price": 0.894
+  },
+  "market @ 10h": {
+   "n": 661,
+   "pnl_per_share": -0.0306,
+   "roi": -0.053,
+   "hit": 0.546,
+   "avg_price": 0.577
+  },
+  "D0 + market @ 10h": {
+   "n": 355,
+   "pnl_per_share": -0.0416,
+   "roi": -0.0701,
+   "hit": 0.552,
+   "avg_price": 0.594
+  },
+  "D0 + P1 @ 10h": {
+   "n": 341,
+   "pnl_per_share": -0.0703,
+   "roi": -0.1289,
+   "hit": 0.475,
+   "avg_price": 0.545
+  },
+  "P1 + market @ 10h": {
+   "n": 439,
+   "pnl_per_share": -0.0457,
+   "roi": -0.0769,
+   "hit": 0.549,
+   "avg_price": 0.595
+  },
+  "D0 + P1 + market @ 10h": {
+   "n": 254,
+   "pnl_per_share": -0.0454,
+   "roi": -0.0741,
+   "hit": 0.567,
+   "avg_price": 0.612
+  },
+  "D0 + P1 @ 11h": {
+   "n": 349,
+   "pnl_per_share": -0.0141,
+   "roi": -0.0252,
+   "hit": 0.547,
+   "avg_price": 0.561
+  },
+  "D0 + market @ 11h": {
+   "n": 365,
+   "pnl_per_share": -0.0062,
+   "roi": -0.01,
+   "hit": 0.616,
+   "avg_price": 0.623
+  },
+  "D0 + P1 + market @ 11h": {
+   "n": 247,
+   "pnl_per_share": -0.0006,
+   "roi": -0.0009,
+   "hit": 0.648,
+   "avg_price": 0.648
+  },
+  "member_bayes + D0 @ 15h": {
+   "n": 436,
+   "pnl_per_share": 0.0127,
+   "roi": 0.0154,
+   "hit": 0.837,
+   "avg_price": 0.824
+  },
+  "member_bayes + P1 @ 15h": {
+   "n": 452,
+   "pnl_per_share": 0.0058,
+   "roi": 0.0068,
+   "hit": 0.847,
+   "avg_price": 0.842
+  },
+  "member_bayes + market @ 15h": {
+   "n": 431,
+   "pnl_per_share": 0.0132,
+   "roi": 0.0149,
+   "hit": 0.898,
+   "avg_price": 0.885
+  },
+  "member_bayes + D0 + P1 @ 15h": {
+   "n": 396,
+   "pnl_per_share": 0.0074,
+   "roi": 0.0085,
+   "hit": 0.879,
+   "avg_price": 0.871
+  },
+  "member_bayes + D0 + market @ 15h": {
+   "n": 376,
+   "pnl_per_share": 0.0113,
+   "roi": 0.0124,
+   "hit": 0.92,
+   "avg_price": 0.909
+  },
+  "member_bayes + P1 + market @ 15h": {
+   "n": 401,
+   "pnl_per_share": 0.008,
+   "roi": 0.0089,
+   "hit": 0.905,
+   "avg_price": 0.897
+  },
+  "member_bayes + D0 + P1 + market @ 15h": {
+   "n": 364,
+   "pnl_per_share": 0.0053,
+   "roi": 0.0058,
+   "hit": 0.918,
+   "avg_price": 0.912
+  },
+  "member_bayes + D0 @ 16h": {
+   "n": 344,
+   "pnl_per_share": -0.0014,
+   "roi": -0.0016,
+   "hit": 0.881,
+   "avg_price": 0.882
+  },
+  "member_bayes + P1 @ 16h": {
+   "n": 364,
+   "pnl_per_share": 0.0125,
+   "roi": 0.014,
+   "hit": 0.904,
+   "avg_price": 0.891
+  },
+  "member_bayes + market @ 16h": {
+   "n": 353,
+   "pnl_per_share": -0.003,
+   "roi": -0.0033,
+   "hit": 0.918,
+   "avg_price": 0.921
+  },
+  "member_bayes + D0 + P1 @ 16h": {
+   "n": 324,
+   "pnl_per_share": 0.0086,
+   "roi": 0.0094,
+   "hit": 0.917,
+   "avg_price": 0.908
+  },
+  "member_bayes + D0 + market @ 16h": {
+   "n": 314,
+   "pnl_per_share": -0.0058,
+   "roi": -0.0062,
+   "hit": 0.927,
+   "avg_price": 0.933
+  },
+  "member_bayes + P1 + market @ 16h": {
+   "n": 338,
+   "pnl_per_share": 0.0118,
+   "roi": 0.0127,
+   "hit": 0.938,
+   "avg_price": 0.926
+  },
+  "member_bayes + D0 + P1 + market @ 16h": {
+   "n": 306,
+   "pnl_per_share": 0.0071,
+   "roi": 0.0076,
+   "hit": 0.941,
+   "avg_price": 0.934
+  },
+  "member_bayes + D0 @ 14h": {
+   "n": 369,
+   "pnl_per_share": -0.0296,
+   "roi": -0.0388,
+   "hit": 0.732,
+   "avg_price": 0.761
+  },
+  "member_bayes + P1 @ 14h": {
+   "n": 487,
+   "pnl_per_share": -0.0335,
+   "roi": -0.0447,
+   "hit": 0.715,
+   "avg_price": 0.748
+  },
+  "member_bayes + market @ 14h": {
+   "n": 451,
+   "pnl_per_share": -0.0229,
+   "roi": -0.0278,
+   "hit": 0.8,
+   "avg_price": 0.823
+  },
+  "member_bayes + D0 + P1 @ 14h": {
+   "n": 309,
+   "pnl_per_share": -0.0156,
+   "roi": -0.0194,
+   "hit": 0.786,
+   "avg_price": 0.802
+  },
+  "member_bayes + D0 + market @ 14h": {
+   "n": 297,
+   "pnl_per_share": -0.0204,
+   "roi": -0.0239,
+   "hit": 0.832,
+   "avg_price": 0.852
+  },
+  "member_bayes + P1 + market @ 14h": {
+   "n": 391,
+   "pnl_per_share": -0.0061,
+   "roi": -0.0072,
+   "hit": 0.836,
+   "avg_price": 0.842
+  },
+  "member_bayes + D0 + P1 + market @ 14h": {
+   "n": 267,
+   "pnl_per_share": 0.0012,
+   "roi": 0.0014,
+   "hit": 0.869,
+   "avg_price": 0.868
+  },
+  "member_bayes + D0 @ 11h": {
+   "n": 289,
+   "pnl_per_share": -0.0181,
+   "roi": -0.0327,
+   "hit": 0.536,
+   "avg_price": 0.554
+  },
+  "member_bayes + P1 @ 11h": {
+   "n": 400,
+   "pnl_per_share": -0.0295,
+   "roi": -0.0529,
+   "hit": 0.527,
+   "avg_price": 0.557
+  },
+  "member_bayes + market @ 11h": {
+   "n": 353,
+   "pnl_per_share": -0.0076,
+   "roi": -0.0119,
+   "hit": 0.629,
+   "avg_price": 0.636
+  },
+  "member_bayes + D0 + P1 @ 11h": {
+   "n": 210,
+   "pnl_per_share": -0.0484,
+   "roi": -0.0812,
+   "hit": 0.548,
+   "avg_price": 0.596
+  },
+  "member_bayes + D0 + market @ 11h": {
+   "n": 198,
+   "pnl_per_share": -0.025,
+   "roi": -0.0378,
+   "hit": 0.636,
+   "avg_price": 0.661
+  },
+  "member_bayes + P1 + market @ 11h": {
+   "n": 276,
+   "pnl_per_share": -0.0134,
+   "roi": -0.0207,
+   "hit": 0.634,
+   "avg_price": 0.647
+  },
+  "member_bayes + D0 + P1 + market @ 11h": {
+   "n": 161,
+   "pnl_per_share": -0.0344,
+   "roi": -0.051,
+   "hit": 0.64,
+   "avg_price": 0.674
+  },
+  "member_bayes + D0 @ 13h": {
+   "n": 367,
+   "pnl_per_share": 0.0023,
+   "roi": 0.0034,
+   "hit": 0.698,
+   "avg_price": 0.695
+  },
+  "member_bayes + P1 @ 13h": {
+   "n": 510,
+   "pnl_per_share": -0.0213,
+   "roi": -0.0316,
+   "hit": 0.653,
+   "avg_price": 0.674
+  },
+  "member_bayes + market @ 13h": {
+   "n": 467,
+   "pnl_per_share": -0.0033,
+   "roi": -0.0044,
+   "hit": 0.739,
+   "avg_price": 0.742
+  },
+  "member_bayes + D0 + P1 @ 13h": {
+   "n": 310,
+   "pnl_per_share": -0.0013,
+   "roi": -0.0017,
+   "hit": 0.735,
+   "avg_price": 0.737
+  },
+  "member_bayes + D0 + market @ 13h": {
+   "n": 293,
+   "pnl_per_share": 0.0201,
+   "roi": 0.0257,
+   "hit": 0.802,
+   "avg_price": 0.782
+  },
+  "member_bayes + P1 + market @ 13h": {
+   "n": 397,
+   "pnl_per_share": -0.0004,
+   "roi": -0.0005,
+   "hit": 0.761,
+   "avg_price": 0.761
+  },
+  "member_bayes + D0 + P1 + market @ 13h": {
+   "n": 266,
+   "pnl_per_share": 0.0115,
+   "roi": 0.0146,
+   "hit": 0.805,
+   "avg_price": 0.793
+  },
+  "member_bayes + P1 @ 10h": {
+   "n": 405,
+   "pnl_per_share": -0.0427,
+   "roi": -0.0785,
+   "hit": 0.501,
+   "avg_price": 0.544
+  },
+  "member_bayes + market @ 10h": {
+   "n": 370,
+   "pnl_per_share": -0.032,
+   "roi": -0.0534,
+   "hit": 0.568,
+   "avg_price": 0.6
+  },
+  "member_bayes + P1 + market @ 10h": {
+   "n": 299,
+   "pnl_per_share": -0.0421,
+   "roi": -0.0689,
+   "hit": 0.569,
+   "avg_price": 0.611
+  },
+  "member_bayes + P1 @ 12h": {
+   "n": 487,
+   "pnl_per_share": -0.0236,
+   "roi": -0.0395,
+   "hit": 0.575,
+   "avg_price": 0.599
+  },
+  "member_bayes + market @ 12h": {
+   "n": 441,
+   "pnl_per_share": -0.006,
+   "roi": -0.0089,
+   "hit": 0.671,
+   "avg_price": 0.677
+  },
+  "member_bayes + P1 + market @ 12h": {
+   "n": 349,
+   "pnl_per_share": -0.0036,
+   "roi": -0.0053,
+   "hit": 0.688,
+   "avg_price": 0.691
+  },
+  "member_bayes + D0 @ 12h": {
+   "n": 366,
+   "pnl_per_share": 0.0056,
+   "roi": 0.0093,
+   "hit": 0.612,
+   "avg_price": 0.606
+  },
+  "member_bayes + D0 @ 10h": {
+   "n": 284,
+   "pnl_per_share": -0.0548,
+   "roi": -0.1,
+   "hit": 0.493,
+   "avg_price": 0.548
+  },
+  "member_bayes + D0 + P1 @ 10h": {
+   "n": 223,
+   "pnl_per_share": -0.0756,
+   "roi": -0.1309,
+   "hit": 0.502,
+   "avg_price": 0.578
+  },
+  "member_bayes + D0 + market @ 10h": {
+   "n": 211,
+   "pnl_per_share": -0.0519,
+   "roi": -0.0837,
+   "hit": 0.569,
+   "avg_price": 0.621
+  },
+  "member_bayes + D0 + P1 + market @ 10h": {
+   "n": 177,
+   "pnl_per_share": -0.0526,
+   "roi": -0.0829,
+   "hit": 0.582,
+   "avg_price": 0.635
+  },
+  "member_bayes + D0 + P1 @ 12h": {
+   "n": 282,
+   "pnl_per_share": 0.0142,
+   "roi": 0.022,
+   "hit": 0.66,
+   "avg_price": 0.645
+  },
+  "member_bayes + D0 + market @ 12h": {
+   "n": 263,
+   "pnl_per_share": 0.0462,
+   "roi": 0.065,
+   "hit": 0.757,
+   "avg_price": 0.71
+  },
+  "member_bayes + D0 + P1 + market @ 12h": {
+   "n": 220,
+   "pnl_per_share": 0.042,
+   "roi": 0.0578,
+   "hit": 0.768,
+   "avg_price": 0.726
+  },
+  "D0 + MOS @ 11h": {
+   "n": 156,
+   "pnl_per_share": 0.0022,
+   "roi": 0.0045,
+   "hit": 0.487,
+   "avg_price": 0.485
+  },
+  "MOS + P1 @ 11h": {
+   "n": 135,
+   "pnl_per_share": -0.0582,
+   "roi": -0.1079,
+   "hit": 0.481,
+   "avg_price": 0.54
+  },
+  "MOS + market @ 11h": {
+   "n": 147,
+   "pnl_per_share": -0.0008,
+   "roi": -0.0014,
+   "hit": 0.605,
+   "avg_price": 0.606
+  },
+  "D0 + MOS + P1 @ 11h": {
+   "n": 85,
+   "pnl_per_share": -0.0354,
+   "roi": -0.0654,
+   "hit": 0.506,
+   "avg_price": 0.541
+  },
+  "D0 + MOS + market @ 11h": {
+   "n": 87,
+   "pnl_per_share": 0.0638,
+   "roi": 0.1019,
+   "hit": 0.69,
+   "avg_price": 0.626
+  },
+  "MOS + P1 + market @ 11h": {
+   "n": 93,
+   "pnl_per_share": -0.032,
+   "roi": -0.0513,
+   "hit": 0.591,
+   "avg_price": 0.623
+  },
+  "member_bayes + MOS @ 12h": {
+   "n": 151,
+   "pnl_per_share": -0.0382,
+   "roi": -0.0681,
+   "hit": 0.523,
+   "avg_price": 0.561
+  },
+  "D0 + MOS @ 12h": {
+   "n": 174,
+   "pnl_per_share": -0.0033,
+   "roi": -0.0061,
+   "hit": 0.534,
+   "avg_price": 0.538
+  },
+  "MOS + P1 @ 12h": {
+   "n": 175,
+   "pnl_per_share": -0.0266,
+   "roi": -0.0463,
+   "hit": 0.549,
+   "avg_price": 0.575
+  },
+  "MOS + market @ 12h": {
+   "n": 179,
+   "pnl_per_share": -0.0061,
+   "roi": -0.0094,
+   "hit": 0.637,
+   "avg_price": 0.643
+  },
+  "member_bayes + D0 + MOS @ 12h": {
+   "n": 85,
+   "pnl_per_share": -0.0031,
+   "roi": -0.005,
+   "hit": 0.612,
+   "avg_price": 0.615
+  },
+  "member_bayes + MOS + P1 @ 12h": {
+   "n": 118,
+   "pnl_per_share": -0.0306,
+   "roi": -0.0511,
+   "hit": 0.568,
+   "avg_price": 0.598
+  },
+  "member_bayes + MOS + market @ 12h": {
+   "n": 102,
+   "pnl_per_share": 0.0078,
+   "roi": 0.0117,
+   "hit": 0.676,
+   "avg_price": 0.669
+  },
+  "D0 + MOS + P1 @ 12h": {
+   "n": 106,
+   "pnl_per_share": -0.015,
+   "roi": -0.0246,
+   "hit": 0.594,
+   "avg_price": 0.609
+  },
+  "D0 + MOS + market @ 12h": {
+   "n": 107,
+   "pnl_per_share": 0.0115,
+   "roi": 0.0174,
+   "hit": 0.673,
+   "avg_price": 0.661
+  },
+  "MOS + P1 + market @ 12h": {
+   "n": 125,
+   "pnl_per_share": -0.0107,
+   "roi": -0.0162,
+   "hit": 0.648,
+   "avg_price": 0.659
+  },
+  "member_bayes + D0 + MOS + P1 @ 12h": {
+   "n": 72,
+   "pnl_per_share": 0.0134,
+   "roi": 0.021,
+   "hit": 0.653,
+   "avg_price": 0.639
+  },
+  "member_bayes + D0 + MOS + market @ 12h": {
+   "n": 62,
+   "pnl_per_share": 0.0665,
+   "roi": 0.094,
+   "hit": 0.774,
+   "avg_price": 0.708
+  },
+  "member_bayes + MOS + P1 + market @ 12h": {
+   "n": 92,
+   "pnl_per_share": -0.0012,
+   "roi": -0.0019,
+   "hit": 0.663,
+   "avg_price": 0.664
+  },
+  "D0 + MOS + P1 + market @ 12h": {
+   "n": 80,
+   "pnl_per_share": 0.0224,
+   "roi": 0.0325,
+   "hit": 0.713,
+   "avg_price": 0.69
+  },
+  "member_bayes + MOS @ 13h": {
+   "n": 167,
+   "pnl_per_share": -0.0505,
+   "roi": -0.0743,
+   "hit": 0.629,
+   "avg_price": 0.679
+  },
+  "D0 + MOS @ 13h": {
+   "n": 174,
+   "pnl_per_share": 0.0159,
+   "roi": 0.0249,
+   "hit": 0.655,
+   "avg_price": 0.639
+  },
+  "MOS + P1 @ 13h": {
+   "n": 177,
+   "pnl_per_share": -0.0248,
+   "roi": -0.0362,
+   "hit": 0.661,
+   "avg_price": 0.686
+  },
+  "MOS + market @ 13h": {
+   "n": 183,
+   "pnl_per_share": -0.0009,
+   "roi": -0.0013,
+   "hit": 0.732,
+   "avg_price": 0.733
+  },
+  "member_bayes + D0 + MOS @ 13h": {
+   "n": 107,
+   "pnl_per_share": 0.0051,
+   "roi": 0.007,
+   "hit": 0.729,
+   "avg_price": 0.724
+  },
+  "member_bayes + MOS + P1 @ 13h": {
+   "n": 134,
+   "pnl_per_share": -0.0428,
+   "roi": -0.0593,
+   "hit": 0.679,
+   "avg_price": 0.722
+  },
+  "member_bayes + MOS + market @ 13h": {
+   "n": 129,
+   "pnl_per_share": -0.027,
+   "roi": -0.0353,
+   "hit": 0.736,
+   "avg_price": 0.763
+  },
+  "D0 + MOS + P1 @ 13h": {
+   "n": 121,
+   "pnl_per_share": 0.0172,
+   "roi": 0.024,
+   "hit": 0.736,
+   "avg_price": 0.718
+  },
+  "D0 + MOS + market @ 13h": {
+   "n": 125,
+   "pnl_per_share": 0.0478,
+   "roi": 0.0636,
+   "hit": 0.8,
+   "avg_price": 0.752
+  },
+  "MOS + P1 + market @ 13h": {
+   "n": 142,
+   "pnl_per_share": -0.0051,
+   "roi": -0.0067,
+   "hit": 0.754,
+   "avg_price": 0.759
+  },
+  "member_bayes + D0 + MOS + P1 @ 13h": {
+   "n": 96,
+   "pnl_per_share": 0.0033,
+   "roi": 0.0044,
+   "hit": 0.75,
+   "avg_price": 0.747
+  },
+  "member_bayes + D0 + MOS + market @ 13h": {
+   "n": 89,
+   "pnl_per_share": 0.0274,
+   "roi": 0.0346,
+   "hit": 0.82,
+   "avg_price": 0.793
+  },
+  "member_bayes + MOS + P1 + market @ 13h": {
+   "n": 112,
+   "pnl_per_share": -0.0289,
+   "roi": -0.0371,
+   "hit": 0.75,
+   "avg_price": 0.779
+  },
+  "D0 + MOS + P1 + market @ 13h": {
+   "n": 101,
+   "pnl_per_share": 0.0397,
+   "roi": 0.0507,
+   "hit": 0.822,
+   "avg_price": 0.782
+  },
+  "member_bayes + D0 + MOS + P1 + market @ 13h": {
+   "n": 82,
+   "pnl_per_share": 0.0258,
+   "roi": 0.0321,
+   "hit": 0.829,
+   "avg_price": 0.803
+  },
+  "member_bayes + MOS @ 14h": {
+   "n": 182,
+   "pnl_per_share": -0.0163,
+   "roi": -0.0213,
+   "hit": 0.747,
+   "avg_price": 0.764
+  },
+  "D0 + MOS @ 14h": {
+   "n": 197,
+   "pnl_per_share": 0.0166,
+   "roi": 0.024,
+   "hit": 0.711,
+   "avg_price": 0.694
+  },
+  "MOS + P1 @ 14h": {
+   "n": 199,
+   "pnl_per_share": -0.0225,
+   "roi": -0.0296,
+   "hit": 0.739,
+   "avg_price": 0.761
+  },
+  "MOS + market @ 14h": {
+   "n": 204,
+   "pnl_per_share": 0.017,
+   "roi": 0.0209,
+   "hit": 0.833,
+   "avg_price": 0.816
+  },
+  "member_bayes + D0 + MOS @ 14h": {
+   "n": 133,
+   "pnl_per_share": -0.0079,
+   "roi": -0.0099,
+   "hit": 0.789,
+   "avg_price": 0.797
+  },
+  "member_bayes + MOS + P1 @ 14h": {
+   "n": 159,
+   "pnl_per_share": -0.0125,
+   "roi": -0.0159,
+   "hit": 0.774,
+   "avg_price": 0.786
+  },
+  "member_bayes + MOS + market @ 14h": {
+   "n": 151,
+   "pnl_per_share": 0.0131,
+   "roi": 0.0156,
+   "hit": 0.854,
+   "avg_price": 0.841
+  },
+  "D0 + MOS + P1 @ 14h": {
+   "n": 139,
+   "pnl_per_share": 0.0074,
+   "roi": 0.0093,
+   "hit": 0.799,
+   "avg_price": 0.791
+  },
+  "D0 + MOS + market @ 14h": {
+   "n": 140,
+   "pnl_per_share": 0.0268,
+   "roi": 0.032,
+   "hit": 0.864,
+   "avg_price": 0.837
+  },
+  "MOS + P1 + market @ 14h": {
+   "n": 163,
+   "pnl_per_share": -0.0004,
+   "roi": -0.0005,
+   "hit": 0.84,
+   "avg_price": 0.841
+  },
+  "member_bayes + D0 + MOS + P1 @ 14h": {
+   "n": 121,
+   "pnl_per_share": 0.011,
+   "roi": 0.0134,
+   "hit": 0.826,
+   "avg_price": 0.815
+  },
+  "member_bayes + D0 + MOS + market @ 14h": {
+   "n": 116,
+   "pnl_per_share": 0.003,
+   "roi": 0.0035,
+   "hit": 0.862,
+   "avg_price": 0.859
+  },
+  "member_bayes + MOS + P1 + market @ 14h": {
+   "n": 135,
+   "pnl_per_share": 0.0117,
+   "roi": 0.0137,
+   "hit": 0.867,
+   "avg_price": 0.855
+  },
+  "D0 + MOS + P1 + market @ 14h": {
+   "n": 118,
+   "pnl_per_share": 0.0193,
+   "roi": 0.0223,
+   "hit": 0.881,
+   "avg_price": 0.862
+  },
+  "member_bayes + D0 + MOS + P1 + market @ 14h": {
+   "n": 107,
+   "pnl_per_share": 0.0173,
+   "roi": 0.0198,
+   "hit": 0.888,
+   "avg_price": 0.871
+  },
+  "member_bayes + MOS @ 15h": {
+   "n": 189,
+   "pnl_per_share": 0.0353,
+   "roi": 0.0412,
+   "hit": 0.894,
+   "avg_price": 0.859
+  },
+  "MOS + P1 @ 15h": {
+   "n": 200,
+   "pnl_per_share": 0.0243,
+   "roi": 0.0283,
+   "hit": 0.88,
+   "avg_price": 0.856
+  },
+  "member_bayes + MOS + P1 @ 15h": {
+   "n": 172,
+   "pnl_per_share": 0.0372,
+   "roi": 0.0422,
+   "hit": 0.919,
+   "avg_price": 0.881
+  },
+  "member_bayes + MOS @ 11h": {
+   "n": 121,
+   "pnl_per_share": -0.0519,
+   "roi": -0.0978,
+   "hit": 0.479,
+   "avg_price": 0.531
+  },
+  "member_bayes + D0 + MOS @ 11h": {
+   "n": 73,
+   "pnl_per_share": -0.0218,
+   "roi": -0.0393,
+   "hit": 0.534,
+   "avg_price": 0.556
+  },
+  "member_bayes + MOS + P1 @ 11h": {
+   "n": 77,
+   "pnl_per_share": -0.0508,
+   "roi": -0.0891,
+   "hit": 0.519,
+   "avg_price": 0.57
+  },
+  "member_bayes + MOS + market @ 11h": {
+   "n": 77,
+   "pnl_per_share": -0.031,
+   "roi": -0.0483,
+   "hit": 0.61,
+   "avg_price": 0.641
+  },
+  "member_bayes + MOS @ 10h": {
+   "n": 139,
+   "pnl_per_share": -0.04,
+   "roi": -0.08,
+   "hit": 0.46,
+   "avg_price": 0.5
+  },
+  "D0 + MOS @ 10h": {
+   "n": 143,
+   "pnl_per_share": -0.0692,
+   "roi": -0.1376,
+   "hit": 0.434,
+   "avg_price": 0.503
+  },
+  "MOS + P1 @ 10h": {
+   "n": 145,
+   "pnl_per_share": -0.0672,
+   "roi": -0.1286,
+   "hit": 0.455,
+   "avg_price": 0.522
+  },
+  "MOS + market @ 10h": {
+   "n": 141,
+   "pnl_per_share": -0.044,
+   "roi": -0.0746,
+   "hit": 0.546,
+   "avg_price": 0.59
+  },
+  "member_bayes + D0 + MOS @ 10h": {
+   "n": 79,
+   "pnl_per_share": -0.0615,
+   "roi": -0.1083,
+   "hit": 0.506,
+   "avg_price": 0.568
+  },
+  "member_bayes + MOS + P1 @ 10h": {
+   "n": 98,
+   "pnl_per_share": -0.0392,
+   "roi": -0.0713,
+   "hit": 0.51,
+   "avg_price": 0.549
+  },
+  "member_bayes + MOS + market @ 10h": {
+   "n": 91,
+   "pnl_per_share": -0.0244,
+   "roi": -0.0403,
+   "hit": 0.582,
+   "avg_price": 0.607
+  },
+  "D0 + MOS + P1 @ 10h": {
+   "n": 93,
+   "pnl_per_share": -0.0942,
+   "roi": -0.1692,
+   "hit": 0.462,
+   "avg_price": 0.557
+  },
+  "D0 + MOS + market @ 10h": {
+   "n": 94,
+   "pnl_per_share": -0.0422,
+   "roi": -0.0697,
+   "hit": 0.564,
+   "avg_price": 0.606
+  },
+  "MOS + P1 + market @ 10h": {
+   "n": 98,
+   "pnl_per_share": -0.0417,
+   "roi": -0.0692,
+   "hit": 0.561,
+   "avg_price": 0.603
+  },
+  "member_bayes + D0 + MOS + P1 @ 10h": {
+   "n": 66,
+   "pnl_per_share": -0.081,
+   "roi": -0.1395,
+   "hit": 0.5,
+   "avg_price": 0.581
+  },
+  "member_bayes + D0 + MOS + market @ 10h": {
+   "n": 62,
+   "pnl_per_share": -0.0604,
+   "roi": -0.0967,
+   "hit": 0.565,
+   "avg_price": 0.625
+  },
+  "member_bayes + MOS + P1 + market @ 10h": {
+   "n": 73,
+   "pnl_per_share": -0.0134,
+   "roi": -0.0217,
+   "hit": 0.603,
+   "avg_price": 0.616
+  },
+  "D0 + MOS + P1 + market @ 10h": {
+   "n": 71,
+   "pnl_per_share": -0.0555,
+   "roi": -0.0897,
+   "hit": 0.563,
+   "avg_price": 0.619
+  },
+  "member_bayes + MOS @ 16h": {
+   "n": 132,
+   "pnl_per_share": 0.0406,
+   "roi": 0.0448,
+   "hit": 0.947,
+   "avg_price": 0.906
+  },
+  "D0 + MOS @ 16h": {
+   "n": 135,
+   "pnl_per_share": 0.0249,
+   "roi": 0.0278,
+   "hit": 0.919,
+   "avg_price": 0.894
+  },
+  "MOS + P1 @ 16h": {
+   "n": 138,
+   "pnl_per_share": 0.0308,
+   "roi": 0.0338,
+   "hit": 0.942,
+   "avg_price": 0.911
+  },
+  "MOS + market @ 16h": {
+   "n": 146,
+   "pnl_per_share": 0.0433,
+   "roi": 0.0476,
+   "hit": 0.952,
+   "avg_price": 0.909
+  },
+  "member_bayes + D0 + MOS @ 16h": {
+   "n": 121,
+   "pnl_per_share": 0.0431,
+   "roi": 0.0466,
+   "hit": 0.967,
+   "avg_price": 0.924
+  },
+  "member_bayes + MOS + P1 @ 16h": {
+   "n": 127,
+   "pnl_per_share": 0.0396,
+   "roi": 0.043,
+   "hit": 0.961,
+   "avg_price": 0.921
+  },
+  "member_bayes + MOS + market @ 16h": {
+   "n": 126,
+   "pnl_per_share": 0.038,
+   "roi": 0.0408,
+   "hit": 0.968,
+   "avg_price": 0.93
+  },
+  "D0 + MOS + P1 @ 16h": {
+   "n": 127,
+   "pnl_per_share": 0.0241,
+   "roi": 0.0262,
+   "hit": 0.945,
+   "avg_price": 0.921
+  },
+  "D0 + MOS + market @ 16h": {
+   "n": 127,
+   "pnl_per_share": 0.0257,
+   "roi": 0.0277,
+   "hit": 0.953,
+   "avg_price": 0.927
+  },
+  "MOS + P1 + market @ 16h": {
+   "n": 134,
+   "pnl_per_share": 0.032,
+   "roi": 0.0346,
+   "hit": 0.955,
+   "avg_price": 0.923
+  },
+  "member_bayes + D0 + MOS + P1 @ 16h": {
+   "n": 119,
+   "pnl_per_share": 0.0378,
+   "roi": 0.0407,
+   "hit": 0.966,
+   "avg_price": 0.929
+  },
+  "member_bayes + D0 + MOS + market @ 16h": {
+   "n": 117,
+   "pnl_per_share": 0.0347,
+   "roi": 0.0369,
+   "hit": 0.974,
+   "avg_price": 0.94
+  },
+  "member_bayes + MOS + P1 + market @ 16h": {
+   "n": 124,
+   "pnl_per_share": 0.0355,
+   "roi": 0.0381,
+   "hit": 0.968,
+   "avg_price": 0.932
+  },
+  "D0 + MOS + P1 + market @ 16h": {
+   "n": 123,
+   "pnl_per_share": 0.0251,
+   "roi": 0.0269,
+   "hit": 0.959,
+   "avg_price": 0.934
+  },
+  "member_bayes + D0 + MOS + P1 + market @ 16h": {
+   "n": 116,
+   "pnl_per_share": 0.0334,
+   "roi": 0.0355,
+   "hit": 0.974,
+   "avg_price": 0.941
+  },
+  "D0 + MOS @ 15h": {
+   "n": 196,
+   "pnl_per_share": 0.0255,
+   "roi": 0.0297,
+   "hit": 0.883,
+   "avg_price": 0.857
+  },
+  "MOS + market @ 15h": {
+   "n": 205,
+   "pnl_per_share": 0.0342,
+   "roi": 0.0388,
+   "hit": 0.917,
+   "avg_price": 0.883
+  },
+  "member_bayes + D0 + MOS @ 15h": {
+   "n": 168,
+   "pnl_per_share": 0.0391,
+   "roi": 0.0437,
+   "hit": 0.935,
+   "avg_price": 0.895
+  },
+  "member_bayes + MOS + market @ 15h": {
+   "n": 169,
+   "pnl_per_share": 0.0414,
+   "roi": 0.0455,
+   "hit": 0.953,
+   "avg_price": 0.911
+  },
+  "D0 + MOS + P1 @ 15h": {
+   "n": 183,
+   "pnl_per_share": 0.0248,
+   "roi": 0.0283,
+   "hit": 0.902,
+   "avg_price": 0.877
+  },
+  "D0 + MOS + market @ 15h": {
+   "n": 178,
+   "pnl_per_share": 0.0219,
+   "roi": 0.0242,
+   "hit": 0.927,
+   "avg_price": 0.905
+  },
+  "MOS + P1 + market @ 15h": {
+   "n": 181,
+   "pnl_per_share": 0.0218,
+   "roi": 0.0242,
+   "hit": 0.923,
+   "avg_price": 0.901
+  },
+  "member_bayes + D0 + MOS + P1 @ 15h": {
+   "n": 162,
+   "pnl_per_share": 0.0391,
+   "roi": 0.0435,
+   "hit": 0.938,
+   "avg_price": 0.899
+  },
+  "member_bayes + D0 + MOS + market @ 15h": {
+   "n": 158,
+   "pnl_per_share": 0.0386,
+   "roi": 0.0418,
+   "hit": 0.962,
+   "avg_price": 0.923
+  },
+  "member_bayes + MOS + P1 + market @ 15h": {
+   "n": 159,
+   "pnl_per_share": 0.0372,
+   "roi": 0.0405,
+   "hit": 0.956,
+   "avg_price": 0.919
+  },
+  "D0 + MOS + P1 + market @ 15h": {
+   "n": 170,
+   "pnl_per_share": 0.0183,
+   "roi": 0.0201,
+   "hit": 0.929,
+   "avg_price": 0.911
+  },
+  "member_bayes + D0 + MOS + P1 + market @ 15h": {
+   "n": 153,
+   "pnl_per_share": 0.0348,
+   "roi": 0.0376,
+   "hit": 0.961,
+   "avg_price": 0.926
+  },
+  "P1 + best_match @ 12h": {
+   "n": 127,
+   "pnl_per_share": -0.0219,
+   "roi": -0.0358,
+   "hit": 0.591,
+   "avg_price": 0.612
+  },
+  "P1 + best_match @ 13h": {
+   "n": 123,
+   "pnl_per_share": 0.0075,
+   "roi": 0.0109,
+   "hit": 0.699,
+   "avg_price": 0.692
+  },
+  "member_bayes + best_match @ 16h": {
+   "n": 61,
+   "pnl_per_share": -0.0167,
+   "roi": -0.0203,
+   "hit": 0.803,
+   "avg_price": 0.82
+  },
+  "P1 + best_match @ 16h": {
+   "n": 61,
+   "pnl_per_share": -0.0214,
+   "roi": -0.024,
+   "hit": 0.869,
+   "avg_price": 0.89
+  },
+  "member_bayes + best_match @ 10h": {
+   "n": 124,
+   "pnl_per_share": -0.0388,
+   "roi": -0.0721,
+   "hit": 0.5,
+   "avg_price": 0.539
+  },
+  "member_bayes + best_match @ 11h": {
+   "n": 127,
+   "pnl_per_share": -0.0227,
+   "roi": -0.0425,
+   "hit": 0.512,
+   "avg_price": 0.535
+  },
+  "D0 + best_match @ 10h": {
+   "n": 121,
+   "pnl_per_share": -0.1002,
+   "roi": -0.1921,
+   "hit": 0.421,
+   "avg_price": 0.522
+  },
+  "market + best_match @ 10h": {
+   "n": 133,
+   "pnl_per_share": -0.026,
+   "roi": -0.0424,
+   "hit": 0.586,
+   "avg_price": 0.612
+  },
+  "D0 + market + best_match @ 10h": {
+   "n": 77,
+   "pnl_per_share": -0.1257,
+   "roi": -0.1989,
+   "hit": 0.506,
+   "avg_price": 0.632
+  },
+  "D0 + best_match @ 11h": {
+   "n": 133,
+   "pnl_per_share": -0.039,
+   "roi": -0.0738,
+   "hit": 0.489,
+   "avg_price": 0.528
+  },
+  "MOS + best_match @ 11h": {
+   "n": 85,
+   "pnl_per_share": -0.0312,
+   "roi": -0.0812,
+   "hit": 0.353,
+   "avg_price": 0.384
+  },
+  "P1 + best_match @ 11h": {
+   "n": 137,
+   "pnl_per_share": -0.0135,
+   "roi": -0.0235,
+   "hit": 0.562,
+   "avg_price": 0.576
+  },
+  "market + best_match @ 11h": {
+   "n": 136,
+   "pnl_per_share": 0.0033,
+   "roi": 0.005,
+   "hit": 0.654,
+   "avg_price": 0.651
+  },
+  "D0 + P1 + best_match @ 11h": {
+   "n": 78,
+   "pnl_per_share": -0.0072,
+   "roi": -0.0117,
+   "hit": 0.603,
+   "avg_price": 0.61
+  },
+  "D0 + market + best_match @ 11h": {
+   "n": 85,
+   "pnl_per_share": -0.0057,
+   "roi": -0.0088,
+   "hit": 0.647,
+   "avg_price": 0.653
+  },
+  "P1 + market + best_match @ 11h": {
+   "n": 92,
+   "pnl_per_share": 0.0264,
+   "roi": 0.0388,
+   "hit": 0.707,
+   "avg_price": 0.68
+  },
+  "D0 + P1 + market + best_match @ 11h": {
+   "n": 61,
+   "pnl_per_share": 0.0426,
+   "roi": 0.0628,
+   "hit": 0.721,
+   "avg_price": 0.679
+  },
+  "MOS + best_match @ 12h": {
+   "n": 71,
+   "pnl_per_share": -0.0309,
+   "roi": -0.0682,
+   "hit": 0.423,
+   "avg_price": 0.453
+  },
+  "market + best_match @ 12h": {
+   "n": 133,
+   "pnl_per_share": 0.0011,
+   "roi": 0.0016,
+   "hit": 0.684,
+   "avg_price": 0.683
+  },
+  "P1 + market + best_match @ 12h": {
+   "n": 92,
+   "pnl_per_share": 0.0274,
+   "roi": 0.0385,
+   "hit": 0.739,
+   "avg_price": 0.712
+  },
+  "member_bayes + best_match @ 13h": {
+   "n": 115,
+   "pnl_per_share": 0.0157,
+   "roi": 0.0239,
+   "hit": 0.67,
+   "avg_price": 0.654
+  },
+  "D0 + best_match @ 13h": {
+   "n": 104,
+   "pnl_per_share": -0.0606,
+   "roi": -0.0936,
+   "hit": 0.587,
+   "avg_price": 0.647
+  },
+  "market + best_match @ 13h": {
+   "n": 120,
+   "pnl_per_share": 0.02,
+   "roi": 0.0268,
+   "hit": 0.767,
+   "avg_price": 0.747
+  },
+  "member_bayes + P1 + best_match @ 13h": {
+   "n": 85,
+   "pnl_per_share": 0.0047,
+   "roi": 0.0063,
+   "hit": 0.741,
+   "avg_price": 0.737
+  },
+  "member_bayes + market + best_match @ 13h": {
+   "n": 83,
+   "pnl_per_share": 0.0398,
+   "roi": 0.0511,
+   "hit": 0.819,
+   "avg_price": 0.779
+  },
+  "D0 + P1 + best_match @ 13h": {
+   "n": 72,
+   "pnl_per_share": -0.0128,
+   "roi": -0.0175,
+   "hit": 0.722,
+   "avg_price": 0.735
+  },
+  "D0 + market + best_match @ 13h": {
+   "n": 73,
+   "pnl_per_share": -0.0041,
+   "roi": -0.0053,
+   "hit": 0.767,
+   "avg_price": 0.771
+  },
+  "P1 + market + best_match @ 13h": {
+   "n": 95,
+   "pnl_per_share": 0.0357,
+   "roi": 0.0461,
+   "hit": 0.811,
+   "avg_price": 0.775
+  },
+  "member_bayes + P1 + market + best_match @ 13h": {
+   "n": 70,
+   "pnl_per_share": 0.0144,
+   "roi": 0.0179,
+   "hit": 0.814,
+   "avg_price": 0.8
+  },
+  "P1 + best_match @ 10h": {
+   "n": 130,
+   "pnl_per_share": -0.0662,
+   "roi": -0.1203,
+   "hit": 0.485,
+   "avg_price": 0.551
+  },
+  "D0 + P1 + best_match @ 10h": {
+   "n": 72,
+   "pnl_per_share": -0.1638,
+   "roi": -0.2756,
+   "hit": 0.431,
+   "avg_price": 0.594
+  },
+  "member_bayes + D0 + best_match @ 10h": {
+   "n": 65,
+   "pnl_per_share": -0.1292,
+   "roi": -0.2079,
+   "hit": 0.492,
+   "avg_price": 0.621
+  },
+  "member_bayes + market + best_match @ 10h": {
+   "n": 86,
+   "pnl_per_share": -0.064,
+   "roi": -0.0991,
+   "hit": 0.581,
+   "avg_price": 0.645
+  },
+  "member_bayes + best_match @ 15h": {
+   "n": 94,
+   "pnl_per_share": 0.062,
+   "roi": 0.0745,
+   "hit": 0.894,
+   "avg_price": 0.832
+  },
+  "D0 + best_match @ 15h": {
+   "n": 92,
+   "pnl_per_share": 0.0105,
+   "roi": 0.0123,
+   "hit": 0.87,
+   "avg_price": 0.859
+  },
+  "P1 + best_match @ 15h": {
+   "n": 97,
+   "pnl_per_share": 0.04,
+   "roi": 0.0455,
+   "hit": 0.918,
+   "avg_price": 0.878
+  },
+  "market + best_match @ 15h": {
+   "n": 95,
+   "pnl_per_share": 0.0327,
+   "roi": 0.0362,
+   "hit": 0.937,
+   "avg_price": 0.904
+  },
+  "member_bayes + D0 + best_match @ 15h": {
+   "n": 76,
+   "pnl_per_share": 0.0346,
+   "roi": 0.0379,
+   "hit": 0.947,
+   "avg_price": 0.913
+  },
+  "member_bayes + P1 + best_match @ 15h": {
+   "n": 81,
+   "pnl_per_share": 0.0583,
+   "roi": 0.0644,
+   "hit": 0.963,
+   "avg_price": 0.905
+  },
+  "member_bayes + market + best_match @ 15h": {
+   "n": 79,
+   "pnl_per_share": 0.0404,
+   "roi": 0.0438,
+   "hit": 0.962,
+   "avg_price": 0.922
+  },
+  "D0 + P1 + best_match @ 15h": {
+   "n": 83,
+   "pnl_per_share": 0.0335,
+   "roi": 0.037,
+   "hit": 0.94,
+   "avg_price": 0.906
+  },
+  "D0 + market + best_match @ 15h": {
+   "n": 81,
+   "pnl_per_share": 0.0179,
+   "roi": 0.0195,
+   "hit": 0.938,
+   "avg_price": 0.92
+  },
+  "P1 + market + best_match @ 15h": {
+   "n": 88,
+   "pnl_per_share": 0.0203,
+   "roi": 0.0223,
+   "hit": 0.932,
+   "avg_price": 0.912
+  },
+  "member_bayes + D0 + P1 + best_match @ 15h": {
+   "n": 75,
+   "pnl_per_share": 0.0422,
+   "roi": 0.046,
+   "hit": 0.96,
+   "avg_price": 0.918
+  },
+  "member_bayes + D0 + market + best_match @ 15h": {
+   "n": 72,
+   "pnl_per_share": 0.0269,
+   "roi": 0.0288,
+   "hit": 0.958,
+   "avg_price": 0.931
+  },
+  "member_bayes + P1 + market + best_match @ 15h": {
+   "n": 76,
+   "pnl_per_share": 0.033,
+   "roi": 0.0356,
+   "hit": 0.961,
+   "avg_price": 0.927
+  },
+  "D0 + P1 + market + best_match @ 15h": {
+   "n": 79,
+   "pnl_per_share": 0.0156,
+   "roi": 0.0169,
+   "hit": 0.937,
+   "avg_price": 0.921
+  },
+  "member_bayes + D0 + P1 + market + best_match @ 15h": {
+   "n": 72,
+   "pnl_per_share": 0.0269,
+   "roi": 0.0288,
+   "hit": 0.958,
+   "avg_price": 0.931
+  },
+  "D0 + best_match @ 12h": {
+   "n": 118,
+   "pnl_per_share": -0.0369,
+   "roi": -0.0628,
+   "hit": 0.551,
+   "avg_price": 0.588
+  },
+  "D0 + market + best_match @ 12h": {
+   "n": 78,
+   "pnl_per_share": -0.028,
+   "roi": -0.0389,
+   "hit": 0.692,
+   "avg_price": 0.72
+  },
+  "D0 + P1 + best_match @ 12h": {
+   "n": 73,
+   "pnl_per_share": -0.0316,
+   "roi": -0.0468,
+   "hit": 0.644,
+   "avg_price": 0.675
+  },
+  "D0 + P1 + market + best_match @ 12h": {
+   "n": 62,
+   "pnl_per_share": 0.0067,
+   "roi": 0.0092,
+   "hit": 0.742,
+   "avg_price": 0.735
+  },
+  "member_bayes + best_match @ 12h": {
+   "n": 135,
+   "pnl_per_share": -0.0026,
+   "roi": -0.0045,
+   "hit": 0.563,
+   "avg_price": 0.566
+  },
+  "member_bayes + D0 + best_match @ 12h": {
+   "n": 79,
+   "pnl_per_share": 0.0021,
+   "roi": 0.0032,
+   "hit": 0.646,
+   "avg_price": 0.643
+  },
+  "member_bayes + P1 + best_match @ 12h": {
+   "n": 91,
+   "pnl_per_share": -0.0065,
+   "roi": -0.0101,
+   "hit": 0.637,
+   "avg_price": 0.644
+  },
+  "member_bayes + market + best_match @ 12h": {
+   "n": 87,
+   "pnl_per_share": 0.0391,
+   "roi": 0.0543,
+   "hit": 0.759,
+   "avg_price": 0.72
+  },
+  "member_bayes + D0 + market + best_match @ 12h": {
+   "n": 60,
+   "pnl_per_share": 0.0196,
+   "roi": 0.0262,
+   "hit": 0.767,
+   "avg_price": 0.747
+  },
+  "member_bayes + P1 + market + best_match @ 12h": {
+   "n": 71,
+   "pnl_per_share": 0.0439,
+   "roi": 0.06,
+   "hit": 0.775,
+   "avg_price": 0.731
+  },
+  "MOS + best_match @ 10h": {
+   "n": 84,
+   "pnl_per_share": -0.0624,
+   "roi": -0.1577,
+   "hit": 0.333,
+   "avg_price": 0.396
+  },
+  "member_bayes + P1 + best_match @ 10h": {
+   "n": 91,
+   "pnl_per_share": -0.0517,
+   "roi": -0.0876,
+   "hit": 0.538,
+   "avg_price": 0.59
+  },
+  "P1 + market + best_match @ 10h": {
+   "n": 93,
+   "pnl_per_share": -0.0553,
+   "roi": -0.087,
+   "hit": 0.581,
+   "avg_price": 0.636
+  },
+  "member_bayes + P1 + market + best_match @ 10h": {
+   "n": 71,
+   "pnl_per_share": -0.0509,
+   "roi": -0.0775,
+   "hit": 0.606,
+   "avg_price": 0.657
+  },
+  "member_bayes + best_match @ 14h": {
+   "n": 100,
+   "pnl_per_share": 0.0288,
+   "roi": 0.0405,
+   "hit": 0.74,
+   "avg_price": 0.711
+  },
+  "D0 + best_match @ 14h": {
+   "n": 91,
+   "pnl_per_share": 0.07,
+   "roi": 0.1034,
+   "hit": 0.747,
+   "avg_price": 0.677
+  },
+  "P1 + best_match @ 14h": {
+   "n": 107,
+   "pnl_per_share": 0.0323,
+   "roi": 0.044,
+   "hit": 0.766,
+   "avg_price": 0.734
+  },
+  "member_bayes + P1 + best_match @ 14h": {
+   "n": 80,
+   "pnl_per_share": 0.0108,
+   "roi": 0.014,
+   "hit": 0.787,
+   "avg_price": 0.777
+  },
+  "D0 + P1 + best_match @ 14h": {
+   "n": 60,
+   "pnl_per_share": 0.0568,
+   "roi": 0.0716,
+   "hit": 0.85,
+   "avg_price": 0.793
+  },
+  "member_bayes + D0 + best_match @ 11h": {
+   "n": 68,
+   "pnl_per_share": -0.0255,
+   "roi": -0.0425,
+   "hit": 0.574,
+   "avg_price": 0.599
+  },
+  "member_bayes + P1 + best_match @ 11h": {
+   "n": 85,
+   "pnl_per_share": -0.0495,
+   "roi": -0.0822,
+   "hit": 0.553,
+   "avg_price": 0.602
+  },
+  "member_bayes + market + best_match @ 11h": {
+   "n": 78,
+   "pnl_per_share": -0.009,
+   "roi": -0.0131,
+   "hit": 0.679,
+   "avg_price": 0.688
+  },
+  "member_bayes + P1 + market + best_match @ 11h": {
+   "n": 60,
+   "pnl_per_share": -0.0219,
+   "roi": -0.0311,
+   "hit": 0.683,
+   "avg_price": 0.705
+  },
+  "market + best_match @ 14h": {
+   "n": 98,
+   "pnl_per_share": 0.0375,
+   "roi": 0.0458,
+   "hit": 0.857,
+   "avg_price": 0.82
+  },
+  "member_bayes + market + best_match @ 14h": {
+   "n": 71,
+   "pnl_per_share": 0.0283,
+   "roi": 0.0335,
+   "hit": 0.873,
+   "avg_price": 0.845
+  },
+  "P1 + market + best_match @ 14h": {
+   "n": 80,
+   "pnl_per_share": 0.0399,
+   "roi": 0.047,
+   "hit": 0.887,
+   "avg_price": 0.848
+  },
+  "member_bayes + P1 + market + best_match @ 14h": {
+   "n": 65,
+   "pnl_per_share": 0.0207,
+   "roi": 0.0242,
+   "hit": 0.877,
+   "avg_price": 0.856
+  },
+  "D0 + market + best_match @ 14h": {
+   "n": 60,
+   "pnl_per_share": 0.1077,
+   "roi": 0.1305,
+   "hit": 0.933,
+   "avg_price": 0.826
+  }
+ }
+}
