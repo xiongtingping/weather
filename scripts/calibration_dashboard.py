@@ -23862,11 +23862,12 @@ function sdConvergence(day){
   const grid = [0, .25, .5, .75, 1].map(p => `<line x1="${pl}" x2="${w - pr}" y1="${Y(p)}" y2="${Y(p)}" stroke="var(--line)"/><text x="${pl - 4}" y="${Y(p) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${Math.round(100 * p)}</text>`).join("")
     + [0, 3, 6, 9, 12, 15, 18, 21, 23].map(h => `<text x="${X(h)}" y="${ht - 6}" text-anchor="middle" font-size="10" fill="var(--muted)">${String(h).padStart(2, "0")}</text>`).join("");
   const line = (pts, c, sw, tip, cls) => pts.length < 2 ? "" : `<polyline${cls ? ` class="${cls}"` : ""} fill="none" stroke="${c}" stroke-width="${sw}" points="${pts.map(([h, p]) => `${X(h)},${Y(p)}`).join(" ")}"><title>${sdEsc(tip)}</title></polyline>`;
-  // Only the majority line by default (user 2026-11-06 「曲线太多了吧」); a legend click shows or hides a method.
+  // The majority line stands out, the others drawn faint (user 2026-11-06 「曲线太多了吧」「其他线也要显示，弱化」);
+  // a legend click brings one up to full strength.
   const kOf = m => m.replace(/[^A-Za-z0-9]/g, "_");
   SD.convShow = SD.convShow || {};
   const showCls = Object.keys(SD.convShow).filter(m => SD.convShow[m]).map(m => ` cvs-${kOf(m)}`).join("");
-  const css = C.methods.map(m => `.sd-conv.cvs-${kOf(m)} .cv-${kOf(m)}{display:inline}.sd-conv.cvs-${kOf(m)} [data-cv="${m}"]{opacity:1}`).join("");
+  const css = C.methods.map(m => `.sd-conv.cvs-${kOf(m)} .cv-${kOf(m)}{opacity:1;stroke-width:2.2}.sd-conv.cvs-${kOf(m)} [data-cv="${m}"]{opacity:1;font-weight:700}`).join("");
   const lines = C.methods.map(m => {
     const pts = Object.entries(C.by_hour[m] || {}).map(([h, x]) => [Number(h), x.hit]).sort((a, b) => a[0] - b[0]);
     const lk = (C.lock || {})[m] || {};
@@ -23876,12 +23877,12 @@ function sdConvergence(day){
   const now = N ? `<line x1="${X(N.hour)}" x2="${X(N.hour)}" y1="${pt}" y2="${ht - pb}" stroke="var(--text)" stroke-dasharray="3 3" opacity=".5"/><circle cx="${X(N.hour)}" cy="${Y(N.score / 100)}" r="5" fill="var(--text)"><title>今天 ${String(N.hour).padStart(2, "0")} 点：${N.score} 分</title></circle>` : "";
   const legend = C.methods.map(m => { const lk = (C.lock || {})[m] || {};
     const lh = lk.median_hour == null || lk.median_hour >= 24 ? "—" : String(lk.median_hour).padStart(2, "0") + "点";
-    return `<span data-cv="${m}" onclick="sdConvToggle(this)" style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px;cursor:pointer;opacity:.45" title="${sdEsc(`点击显示/隐藏这条线\n${SD_HIT_NAMES[m] || m}：中位锁定时刻＝从这一刻起一直指向真值档；${lk.n || 0} 站日，从未锁定 ${lk.never || 0}`)}"><i style="width:14px;height:3px;border-radius:2px;display:inline-block;background:${SD_HIT_COL[m] || "var(--muted)"}"></i>${sdEsc(SD_HIT_NAMES[m] || m)} <b class="mono">${lh}</b></span>`; }).join("");
+    return `<span data-cv="${m}" onclick="sdConvToggle(this)" style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px;cursor:pointer;opacity:.7" title="${sdEsc(`点击突出/恢复这条线\n${SD_HIT_NAMES[m] || m}：中位锁定时刻＝从这一刻起一直指向真值档；${lk.n || 0} 站日，从未锁定 ${lk.never || 0}`)}"><i style="width:14px;height:3px;border-radius:2px;display:inline-block;background:${SD_HIT_COL[m] || "var(--muted)"}"></i>${sdEsc(SD_HIT_NAMES[m] || m)} <b class="mono">${lh}</b></span>`; }).join("");
   const score = N ? `<div class="sd-conv-score" title="${sdEsc(`当地 ${N.hour} 点，${N.voters} 个估计里 ${N.agree} 个指向 ${N.bucket}（${SD_CONV_BIN[N.bin] || N.bin}）；已结算的日子里同一时刻、同样一致程度时，这个档是真值档的比例 ≈ ${N.score}%（${N.n} 站日，少的向该时刻整体 ${Math.round(100 * N.hour_hit)}% 收缩）`)}">
       <small>收敛信心 · ${String(N.hour).padStart(2, "0")} 点</small><b class="sd-conv-big mono">${N.score}<small>/100</small></b>
       <span class="sd-conv-sc">多数指向 <b>${sdEsc(N.bucket)}</b><small> · ${N.agree}/${N.voters} ${SD_CONV_BIN[N.bin] || N.bin}</small></span>
       <span class="sd-conv-picks">${C.methods.map(m => `<i class="${N.picks[m] === N.bucket ? "on" : ""}" style="--c:${SD_HIT_COL[m] || "var(--muted)"}">${sdEsc((SD_HIT_NAMES[m] || m).replace(/ .*/, ""))} <b>${sdEsc(N.picks[m] || "—")}</b></i>`).join("")}</span></div>` : "";
-  return `<div class="card sd-conv${showCls}" style="margin:4px 0 12px"><style>.sd-conv .cv-line{display:none}${css}</style><div class="sd-hit-h">收敛时间线 <small>事件日当地各整点，指向真值档的比例 · 黑线＝多数估计指向的档 · 其余各线点图例显示 · 图例＝中位锁定时刻 · ${((SD.data || {}).estimate_hit || {}).days || 0} 个事件日</small></div>
+  return `<div class="card sd-conv${showCls}" style="margin:4px 0 12px"><style>.sd-conv .cv-line{opacity:.28;stroke-width:1.1}${css}</style><div class="sd-hit-h">收敛时间线 <small>事件日当地各整点，指向真值档的比例 · 黑线＝多数估计指向的档 · 其余各线淡显，点图例突出 · 图例＝中位锁定时刻 · ${((SD.data || {}).estimate_hit || {}).days || 0} 个事件日</small></div>
     <div class="sd-conv-row">${score}<svg viewBox="0 0 ${w} ${ht}" style="width:100%;height:auto">${grid}${lines}${line(cons, "var(--text)", 3, "多数估计指向的档是真值档的比例")}${now}</svg></div>
     <div style="display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);margin-top:4px">${legend}<span style="white-space:nowrap;display:inline-flex;align-items:center;gap:5px"><i style="width:14px;height:3px;display:inline-block;background:var(--text)"></i>多数</span></div></div>`;
 }
