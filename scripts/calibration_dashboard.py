@@ -25428,7 +25428,7 @@ function sdTafMetar(day){
   if(!met && !caps.length && !((SD.data || {}).taf_raw || []).length) return "";
   const main = `${M ? `<b class="sd-mc-v" style="font-size:24px">${M.temp_c == null ? "—" : sdN(M.temp_c, 0) + "°C"}</b><span class="sd-mc-mode">最新报文 <b>${sdEsc(M.local || "")}</b>${day.running_high_c != null ? ` · 已报最高 <b>${sdN(day.running_high_c, 0)}°C</b>` : ""}</span>` : `<span class="muted">这一天还没有报文</span>`}`
     + (last ? `<span class="sd-mc-mode">TAF TX <b>${sdN(last.tx_c, 0)}°C</b>（${sdEsc(sdLocal(last.issued_at_utc, true))} 签发）</span>` : "");
-  return `<div class="sd-evidence-card sd-det-card sd-mc sd-wide" style="--c:${SD_COL.P0}"><div class="sd-mc-h"><span class="sd-mc-t">TAF · METAR</span><span class="sd-mc-tag">官方报文 · 结算口径</span>${M && M.valid_at_utc ? sdAgeSpan(M.valid_at_utc, "sd-age sd-bare") : ""}</div>
+  return `<div class="sd-evidence-card sd-det-card sd-mc sd-wide" style="--c:${SD_COL.P0}"><div class="sd-mc-h"><span class="sd-mc-t">TAF 和 METAR 报文</span><span class="sd-mc-tag">官方报文 · 结算口径</span>${M && M.valid_at_utc ? sdAgeSpan(M.valid_at_utc, "sd-age sd-bare") : ""}</div>
     <div class="sd-mc-main">${main}</div>
     ${sdTafRaw(SD.data || {}, taf)}
     ${met ? `<details${day.role === "today" ? " open" : ""}><summary class="muted">METAR/SPECI（当地这一天 ${(day.metar || []).length} 份，新的在上）</summary>${p1Line}<div class="sd-metar">${met}</div></details>` : p1Line}</div>`;
@@ -27348,8 +27348,7 @@ document.getElementById("app").innerHTML =
   // nothing (user 2026-10-17 「点击导航栏的“明日”，无法切换至“明日”视角」).
   // 曲线汇总 lands on the comparison chart (user 2026-10-18「曲线汇总加到导航栏」).
   // In page order (user 2026-11-02 「导航栏也要改下顺序」): TAF and METAR sit in 旁证 at the top.
-  const SD_PARTS = [["模型概率", "tab", "today"], ["TAF", "summary", "最新 TAF"],
-    ["METAR", "summary", "METAR/SPECI"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
+  const SD_PARTS = [["模型概率", "tab", "today"], ["TAF 和 METAR 报文", ".sd-mc-t", "TAF 和 METAR 报文"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
     ["WRF", "summary", "WRF 最高温预报"], ["市场和下单", ".sd-market-h", "市场和下单"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
