@@ -16795,7 +16795,11 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-tk-cap{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin:8px 0}.sd-tk-cap .sd-in{width:72px}
 .sd-tk-smode button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 .sd-makers:empty{display:none}.sd-makers{margin-top:12px}
-.sd-clim-rest{font-size:12px;margin-top:4px}
+.sd-clim-rest{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.sd-clim-stat{display:flex;flex-direction:column;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,#8b6f47 8%,transparent)}
+.sd-clim-stat span{font-size:12px;color:var(--muted)}
+.sd-clim-stat b{font-size:22px;font-weight:700;color:#8b6f47;line-height:1.2}
+.sd-clim-stat small{font-size:11px;color:var(--muted)}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -24135,8 +24139,10 @@ function sdClimatology(day){
     ${ys.map(y => `<circle cx="${x(y.high_c).toFixed(1)}" cy="20" r="3.2" fill="#8b6f47" fill-opacity=".75"><title>${y.year} 年 ${sdN(y.high_c, 1)}°C</title></circle>`).join("")}
     <text x="8" y="${H - 2}" font-size="9" fill="var(--muted)">${lo}°</text><text x="${W - 8}" y="${H - 2}" font-size="9" fill="var(--muted)" text-anchor="end">${hi}°</text></svg>`;
   // The warmest year as the number (user 2026-11-06 「历史同日显示最高」); the mean and the coldest under it.
-  // 平均 and 最低 shown but quiet (「三个温度都要显示，突出最高，弱化最低和平均」).
-  const body = `<div class="muted sd-sub sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">平均 ${sdN(C.mean_c, 1)}°C · 最低 ${sdN(C.min_c, 1)}°C（${C.min_year}）</div>`;
+  // All three stand out, the warmest most (user 2026-11-06 「三个温度都要突出显示，其中突出最高」):
+  // 平均 and 最低 as large numbers of their own, a size under the headline.
+  const big = (label, v, note) => `<div class="sd-clim-stat"><span>${label}</span><b>${sdN(v, 1)}°C</b>${note ? `<small>${note}</small>` : ""}</div>`;
+  const body = `<div class="sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">${big("平均", C.mean_c, `${C.n} 年`)}${big("最低", C.min_c, `${C.min_year} 年`)}</div>`;
   return sdModelCard({title: "历史同日", tag: "只读 · ERA5", color: "#8b6f47", dg: 1,
     value: `${sdN(C.max_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
     cmp: [[`${bel ? bel.stage : "信念"} 比历史最高`, bel ? bel.mean - C.max_c : null, "当前服务信念均值减历史同日最高"],
