@@ -1388,6 +1388,44 @@ COMPOSITE_TMAX_SHIFT_PATH = ROOT / "config" / "ui" / "tmax_composite_shift_v1.js
 COMPOSITE_TMAX_SHIFT_RUNTIME = ROOT / "data" / "runtime" / "tmax_composite" / "tmax_composite_shift_v1.json"
 COMPOSITE_FORWARD_PATH = ROOT / "data" / "runtime" / "tmax_composite" / "forward_summary.json"
 COMPOSITE_FIRST_HOUR = 6
+# Low cloud and sunshine ahead at 9..17 h (PROTOCOL_M13, user 2026-11-06 「日照/辐射和低云对于温度的影响最大」;
+# reading_m13: weights x2/x3 were worse, MAE +0.006/+0.023 C; low cloud + sunshine ahead -0.0046 C, 95% [-0.0059, -0.0032]).
+LOW_CLOUD_FT = 6500.0
+LOW_CLOUD_COVER = {"FEW": 1.5, "SCT": 3.5, "BKN": 6.0, "OVC": 8.0, "VV": 8.0}
+
+
+def low_cloud_fraction(layers: Sequence[Any] | None) -> float:
+    """The largest cover of the layers based at or under 6500 ft, in eighths / 8: METAR groups
+    ("BKN033", "VV002") or [cover, base_ft] pairs; 0 for none, NSC/CLR/CAVOK or unknown."""
+
+    frac = 0.0
+    for layer in layers or []:
+        if isinstance(layer, str):
+            m = re.match(r"^(FEW|SCT|BKN|OVC|VV)(\d{3})", layer)
+            cover, base = (m.group(1), int(m.group(2)) * 100.0) if m else (None, None)
+        else:
+            cover, base = (layer[0], layer[1]) if len(layer) > 1 else (None, None)
+        if cover in LOW_CLOUD_COVER and base is not None and float(base) <= LOW_CLOUD_FT:
+            frac = max(frac, LOW_CLOUD_COVER[cover] / 8.0)
+    return frac
+
+
+def sun_ahead(sw_obs: Sequence[float | None], sw_fc: Sequence[float | None], H: int) -> float:
+    """06..17 h arrays: at the newest hour <= H whose day-ahead shortwave is over 50 W/m2, measured/forecast
+    (clipped 0..1.5) minus 1, times the day-ahead shortwave energy of H+1..17 h (MJ/m2): what the rest of
+    the day loses (gains) if this hour's sky holds."""
+
+    k = None
+    for h in range(min(H, 17), COMPOSITE_FIRST_HOUR - 1, -1):
+        f, o = sw_fc[h - COMPOSITE_FIRST_HOUR], sw_obs[h - COMPOSITE_FIRST_HOUR]
+        if f is not None and f > 50 and o is not None:
+            k = h
+            break
+    if k is None:
+        return 0.0
+    ratio = min(max(sw_obs[k - COMPOSITE_FIRST_HOUR] / sw_fc[k - COMPOSITE_FIRST_HOUR], 0.0), 1.5)
+    rest = sum(v for v in sw_fc[H + 1 - COMPOSITE_FIRST_HOUR:] if v is not None) * 0.0036 if H < 17 else 0.0
+    return (ratio - 1.0) * rest
 # Night and early-morning intercepts that follow recent days (PROTOCOL_M12, user 2026-11-06
 # 「为什么观测更新型 MOS 的夜间……几乎都是在"暖侧"，重新拟合夜间清晨的数据」): the whole-window
 # intercept is what 0..8 h read almost alone, and it ran +0.12 C warm out of sample; EW30 cut
@@ -1491,6 +1529,14 @@ def _composite_at(by_hour: Mapping[int, Mapping[str, Any]], station: str, fit: M
         if not seen or any(v is None for v in day_d1):
             return None
         x["rmax"] = max(seen) - max(float(v) for v in day_d1)
+    if "lowcloud" in names:
+        ob = (by_hour.get(H) or {}).get("obs") or {}
+        x["lowcloud"] = float(ob["low_cloud_frac"]) if ob.get("low_cloud_frac") is not None else low_cloud_fraction(ob.get("clouds"))
+    if "sunahead" in names:
+        day = range(COMPOSITE_FIRST_HOUR, 18)
+        so = [by_hour.get(h, {}).get("sat_sw_wm2") if h <= H else None for h in day]
+        sf = [(by_hour.get(h, {}).get("forecast") or {}).get("sw_d1") for h in day]
+        x["sunahead"] = sun_ahead(so, sf, H)
     total = bias + sum(float(k) * float(x[n] or 0.0) for n, k in zip(names, coef))
     return {"hour": H, "station_fit": own is not None, "total_c": round(total, 2), "station_bias_c": round(bias, 2),
             "parts_c": {n: round(float(k) * float(x[n] or 0.0), 2) for n, k in zip(names, coef)},
@@ -1632,7 +1678,9 @@ def _composite_projection(by_hour: Mapping[int, Mapping[str, Any]], station: str
                 rh = carry("rh_pct", f.get("rh_pct_d1"), ahead)
                 wind = carry("wind_mps", f.get("wind_mps_d1"), ahead)
                 rain = carry("rain", 0.0, ahead)
-                r["obs"] = {"temp_c": carry("temp_c", f["temp_c_d1"], ahead),
+                low_now = ((by_hour.get(from_hour) or {}).get("obs") or {})
+                r["obs"] = {"low_cloud_frac": low_now.get("low_cloud_frac", low_cloud_fraction(low_now.get("clouds"))),
+                            "temp_c": carry("temp_c", f["temp_c_d1"], ahead),
                             "dew_c": carry("dew_c", f.get("dew_c_d1"), ahead),
                             "rh_pct": None if rh is None else min(max(rh, 0.0), 100.0),
                             "wind_mps": None if wind is None else max(wind, 0.0),

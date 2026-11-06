@@ -68,7 +68,8 @@ def board_rows(r: dict) -> list[dict]:
         obs = None
         if get("t_obs") is not None:
             obs = {"temp_c": get("t_obs"), "dew_c": get("dew_obs"), "rh_pct": get("rh_obs"),
-                   "wind_mps": get("wind_obs"), "precip": bool(get("wet_obs"))}
+                   "wind_mps": get("wind_obs"), "precip": bool(get("wet_obs")),
+                   "low_cloud_frac": (src.get("low_obs") or [0.0] * 12)[i] if src is r else 0.0}
         rows.append({"hour": h, "forecast": fc, "obs": obs, "sat_sw_wm2": sw[1]})
     return rows
 

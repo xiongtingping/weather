@@ -24005,7 +24005,7 @@ function sdMosSide(X){
       + `<small>MOS 方向变化 · ${hh2(C.hour)}:00</small><b>${C.dir > 0 ? "↑ 升温" : "↓ 降温"}</b><i>${sdEsc(C.from)} → ${sdEsc(C.to)} · ${trust}</i></div>`;
   return `<div class="sd-ms">${side}${move}</div>`;
 }
-const SD_MOS_NAMES = {tdev: "气温差", rh: "湿度", dew: "露点", wind: "风", sw: "日照", phys: "日照累计", rain: "降水", rmax: "已观测最高温"};
+const SD_MOS_NAMES = {tdev: "气温差", rh: "湿度", dew: "露点", wind: "风", sw: "日照", phys: "日照累计", rain: "降水", rmax: "已观测最高温", lowcloud: "低云", sunahead: "前瞻日照"};
 function sdMosPoints(day){
   const X = (day.hourly_sky || {}).composite_tmax_shift;
   if(!X || X.state !== "ok" || X.forecast_tmax_d1_c == null) return [];
@@ -25815,7 +25815,7 @@ function sdSky(day){
   // report so far, its parts summing to the total with the station's bias;
   // the five cards beside it stay as they are.
   const CX = H.composite_tmax_shift;
-  const CX_NAMES = {tdev: "气温差", rh: "湿度", dew: "露点", wind: "风", sw: "日照", phys: "日照累计", rain: "降水", rmax: "已观测最高温"};
+  const CX_NAMES = {tdev: "气温差", rh: "湿度", dew: "露点", wind: "风", sw: "日照", phys: "日照累计", rain: "降水", rmax: "已观测最高温", lowcloud: "低云", sunahead: "前瞻日照"};
   // ΔT through the day on a time axis (user 2026-10-21 「做成带时间轴的趋势图」):
   // each point as the card read it at that hour, the band ±1 residual SD.
   const sdCompositeChart = (series, projection, past) => {

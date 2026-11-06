@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "docs" / "research" / "tmax_physics_m1_ingest_20261020"))
 import store  # noqa: E402
 
-from bayes_basket_target.station_day_board import _clear_sky_ghi, relative_humidity  # noqa: E402
+from bayes_basket_target.station_day_board import _clear_sky_ghi, low_cloud_fraction, relative_humidity  # noqa: E402
 from bayes_basket_target.station_registry import _COORDINATES  # noqa: E402
 
 HOURS = list(range(6, 18))
@@ -75,8 +75,8 @@ def main() -> int:
                 obs_sw[k], src_of[k] = v, src
         if not fc["shortwave_radiation"] or not obs_sw:
             continue
-        metar = sorted((_ts(t), tc, dc, kt, wx) for t, tc, dc, kt, wx in conn.execute(
-            "SELECT valid_utc, tmp_c, dew_c, wind_kt, wx FROM metar_hourly WHERE station=? AND tmp_c IS NOT NULL", (st,)))
+        metar = sorted((_ts(t), tc, dc, kt, wx, sky) for t, tc, dc, kt, wx, sky in conn.execute(
+            "SELECT valid_utc, tmp_c, dew_c, wind_kt, wx, sky_json FROM metar_hourly WHERE station=? AND tmp_c IS NOT NULL", (st,)))
         mt = [m[0] for m in metar]
         tmax = dict(conn.execute("SELECT local_date, tmax_c FROM tmax_daily WHERE station=?", (st,)))
         for d in sorted({t.astimezone(zone).date() for t in obs_sw}):
@@ -127,6 +127,8 @@ def main() -> int:
                 "rh_obs": [None if r is None else relative_humidity(r[1], r[2]) for r in rep],
                 "wind_obs": [None if r is None or r[3] is None else r[3] * 0.514444 for r in rep],
                 "wet_obs": [None if r is None else _wet(r[4]) for r in rep],
+                # PROTOCOL_M13: low cloud (<= 6500 ft) of the report at each hour, 0 unknown.
+                "low_obs": [0.0 if r is None or not r[5] else low_cloud_fraction(json.loads(r[5])) for r in rep],
                 "night": {
                     "t_fc": gn("temperature_2m"), "dew_fc": gn("dew_point_2m"), "rh_fc": gn("relative_humidity_2m"),
                     "wind_fc": [None if v is None else v / 3.6 for v in gn("wind_speed_10m")],

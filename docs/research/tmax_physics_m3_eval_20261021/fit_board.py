@@ -34,6 +34,15 @@ RUNTIME_DIR = e.ROOT / "data" / "runtime" / "tmax_composite"
 # 18..23 from M7 (reading_m7_20261021T023523Z): every hour passed.
 # 6 h from M10 (reading_m10_20261021T030008Z): as night (sw = phys = 0) it passed.
 HOURS = tuple(range(0, 9)) + tuple(range(9, 18)) + tuple(range(18, 24))
+# PROTOCOL_M13 (reading_m13): 9..17 h add the report's low cloud and sunshine ahead.
+CLOUD_HOURS = tuple(range(9, 18))
+
+
+def cloud_columns(rows: list[dict], H: int) -> np.ndarray:
+    from bayes_basket_target.station_day_board import sun_ahead  # noqa: PLC0415
+
+    return np.column_stack([np.array([(r.get("low_obs") or [0.0] * 12)[H - 6] for r in rows], float),
+                            np.array([sun_ahead(r["sw_obs"], r["sw_fc"], H) for r in rows], float)])
 
 
 def build(rows: list[dict]) -> dict:
@@ -47,7 +56,9 @@ def build(rows: list[dict]) -> dict:
     for H in HOURS:
         base = D.F[H]
         if H in RMAX_HOURS:
-            D.F[H] = np.column_stack([base, rmax_column(rows, H)])
+            D.F[H] = np.column_stack([D.F[H], rmax_column(rows, H)])
+        if H in CLOUD_HOURS:
+            D.F[H] = np.column_stack([D.F[H], cloud_columns(rows, H)])
         fm = e.fit_linear(D, m, H, cphys, True)
         # M4 (reading_m4_20261021T020156Z): Student-t beat the normal at every
         # checkpoint; its degrees of freedom on this fit's standardised residuals.
@@ -63,7 +74,9 @@ def build(rows: list[dict]) -> dict:
                            "resid_sd_c": round(float(fm["sd"][i]), 3)}
         by_hour[str(H)] = {"stations": stations, "fleet_coef": [round(float(c), 6) for c in fleet_coef],
                            "fleet_resid_sd_c": round(float(fm["sd"][-1]), 3), "t_df": t_df,
-                           **({"features": list(e.B_FEATS) + ["rmax", "phys"]} if H in RMAX_HOURS else {})}
+                           **({"features": list(e.B_FEATS) + (["rmax"] if H in RMAX_HOURS else [])
+                               + (["lowcloud", "sunahead"] if H in CLOUD_HOURS else []) + ["phys"]}
+                              if H in RMAX_HOURS or H in CLOUD_HOURS else {})}
     out = {
         "schema": "tmax_composite_shift_v1",
         "fitted_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -80,6 +93,9 @@ def build(rows: list[dict]) -> dict:
             "tdev": "report - day-ahead temperature, newest hour <= H with both, C",
             "rmax": "12..23 h only (M8, M9): the max of the hourly reports at local 00..H minus the day-ahead maximum, C",
             "rain": "hours 06..H whose report carries precipitation",
+            "lowcloud": "9..17 h only (M13): largest cover of the hour-H report's layers based <= 6500 ft, eighths / 8",
+            "sunahead": "9..17 h only (M13): (measured/day-ahead shortwave at the newest hour <= H with forecast > 50 W/m2, "
+                        "clipped 0..1.5, minus 1) x day-ahead shortwave energy H+1..17 h, MJ/m2",
             "phys": "c_station * (sqrt(Q measured 06..H + day-ahead H+1..15) - sqrt(Q day-ahead 06..15)), Q in MJ/m2",
         },
         "phys": {"c": {s: round(float(cphys[i]), 4) for i, s in enumerate(D.stations)},
