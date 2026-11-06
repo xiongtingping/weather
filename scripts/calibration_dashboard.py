@@ -23063,7 +23063,6 @@ function sdDay(day){
     ${sdCompareChart(day)}${sdConvergence(day)}
     ${sdTropicalRules(day)}
     <!-- 各阶段统计表与它的说明不再显示 (user 2026-11-06 「这块内容不显示」) -->
-    ${sdModels(day)}
     ${sdEvidence(day)}
     <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」) -->
     <div class="sd-grid">
@@ -24062,6 +24061,7 @@ function sdDetMedian(day, basis){
   });
   return out;
 }
+// 模型 run 与权重 sits right under the chain (user 2026-11-06 「模型 run 与权重移动到"模型概率"下方」).
 // The cards as the relationships they stand in (user 2026-10-26 「把卡片改为逻辑清晰的
 // 关系」): the production chain the lanes read -- the deterministic forecasts
 // feed P0's regression, P0 is P1's root -- with what each step adds on its
@@ -24079,6 +24079,7 @@ function sdChain(day){
   const side = [sdMemberBayes(day), sdD0(day), sdMos(day), sdWrf(day), sdBestMatch(day), sdClimatology(day)].filter(Boolean), reports = sdTafMetar(day);
   return `<div class="sd-rel-h">生产链 <small>车道读的概率：P1 有就读 P1，没有读 P0</small></div>
     <div class="sd-chain${det ? "" : " sd-chain-2"}">${det ? `${det}${arrow(fWord, fTip)}` : ""}${p.P0 || ""}${arrow("× 实况", "P1＝P0 × 实况报文似然，再施已报最高的下界（宪章 150/283）")}${p.P1 || ""}</div>
+    ${sdModels(day)}
     ${side.length || reports ? `<div class="sd-rel-h">旁证 <small>只读，不进生产；模型卡片都与 P1、市场比</small></div>
     <div class="sd-four${side.length === 4 ? "" : side.length === 5 ? " sd-five" : " sd-three"}">${side.join("")}${reports}</div>` : ""}`;
 }
@@ -27326,8 +27327,8 @@ document.getElementById("app").innerHTML =
   // nothing (user 2026-10-17 「点击导航栏的“明日”，无法切换至“明日”视角」).
   // 曲线汇总 lands on the comparison chart (user 2026-10-18「曲线汇总加到导航栏」).
   // In page order (user 2026-11-02 「导航栏也要改下顺序」): TAF and METAR sit in 旁证 at the top.
-  const SD_PARTS = [["模型概率", "tab", "today"], ["TAF", "summary", "最新 TAF"],
-    ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["证据", ".sd-t", "证据："],
+  const SD_PARTS = [["模型概率", "tab", "today"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["TAF", "summary", "最新 TAF"],
+    ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
     ["WRF", "summary", "WRF 最高温预报"], ["市场盘口", ".sd-t", "概率分布（温度竖排"], ["实盘下单器", ".sd-t", "实盘下单器"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
