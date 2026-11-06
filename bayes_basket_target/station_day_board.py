@@ -2269,6 +2269,21 @@ def _solar_cosz(lat: float, lon: float, when_utc: datetime) -> float:
     return math.sin(phi) * math.sin(decl) + math.cos(phi) * math.cos(decl) * math.cos(ha)
 
 
+# How much the maximum moves per 1% of sunshine against the forecast, sunshine alone (user 2026-11-06
+# 「在这里卡片里把对温度的影响显式出来」): docs/research/tmax_physics_m3_eval_20261021/sun_pct_slope.py.
+SUN_PCT_SLOPE_PATH = ROOT / "config" / "ui" / "sun_pct_tmax_slope_v1.json"
+
+
+def _sun_pct_slope(station: str) -> dict[str, Any] | None:
+    try:
+        fit = json.loads(SUN_PCT_SLOPE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    own = (fit.get("stations") or {}).get(station)
+    return {"c_per_pct": own["c_per_pct"] if own else fit.get("fleet_c_per_pct"), "station_fit": own is not None,
+            "fleet_c_per_pct": fit.get("fleet_c_per_pct"), "n": own["n"] if own else None, "window": fit.get("window")}
+
+
 def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
                         metar: list[dict[str, Any]], *, extras: bool = True) -> dict[str, Any]:
     """``extras=False`` leaves out the cards no reading needs (skin temperature,
@@ -2398,6 +2413,7 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
         "available": bool(times), "reason": fc.get("reason"),
         "source": "Open-Meteo 逐小时（aggregator_republisher，仅作参考，不进任何层）",
         "fetched_at_utc": fc.get("fetched_at_utc"), "rows": rows,
+        "sun_pct_slope": _sun_pct_slope(station),
         "forecast_sw_mj": sums["sw"], "forecast_sw_d1_mj": sums["sw_d1"],
         "satellite": {"product": product, "label": SATELLITE_PRODUCTS.get(product or "", ""),
                       "via": SATELLITE_VIA.get(product or "", SATELLITE_VIA_DEFAULT),

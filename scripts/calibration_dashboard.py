@@ -26019,8 +26019,12 @@ function sdSky(day){
     toned(swObs == null
       ? sdSunCard("sun", "实况对比预报", "日照", "未到", "", [[bySat ? sdEsc(sat.reason || "卫星约晚 1 小时") : "尚无报文", ""]], "")
       : sdSunCard("sun", "实况对比预报", `${span} · MJ/m²`, swPct == null ? "—" : sdSg(swPct, 0) + "%", sdWarmCls(swPct),
-          [["实况", sdN(swObs, 1)], ["预报", sdN(swFc, 1)]],
-          `${bySat ? `卫星实测（${sat.label}），${sat.via || "约晚 1 小时"}` : "无卫星覆盖：按报文云量推算，霾与中高云下偏高"}；对最新预报同一段小时（今天 00:00 至 ${hh(swTo)}:00）的加总${bySat ? "；卫星每小时数据约在该小时开始后 75 分钟公开" : ""}`),
+          // The maximum's move it stands for, sunshine alone (user 2026-11-06 「在这里卡片里把对温度的影响显式出来」).
+          [["实况", sdN(swObs, 1)], ["预报", sdN(swFc, 1)],
+           ...(swPct != null && (H.sun_pct_slope || {}).c_per_pct != null
+             ? [["对最高温", `<b class="${sdWarmCls(swPct)}">≈${sdSg(swPct * H.sun_pct_slope.c_per_pct, 2)}°C</b>`]] : [])],
+          `${bySat ? `卫星实测（${sat.label}），${sat.via || "约晚 1 小时"}` : "无卫星覆盖：按报文云量推算，霾与中高云下偏高"}；对最新预报同一段小时（今天 00:00 至 ${hh(swTo)}:00）的加总${bySat ? "；卫星每小时数据约在该小时开始后 75 分钟公开" : ""}${
+            (H.sun_pct_slope || {}).c_per_pct != null ? `\n对最高温：偏离 ${sdSg(swPct, 0)}% × ${H.sun_pct_slope.station_fit ? "本站" : "全队"}每 1% ${sdN(H.sun_pct_slope.c_per_pct, 3)}°C（历史 ${H.sun_pct_slope.n || "—"} 天只看日照一项的统计，全队 ${sdN(H.sun_pct_slope.fleet_c_per_pct, 3)}°C；少晒比多晒影响略大；同样的影响多半已体现在报文气温里，不要与 MOS 相加）` : ""}`),
       toneOf(["sw", "phys"], swPct, true, 10)),
     toned(cloudCard, toneOf([], cloudD, false, 10)),
     ...fcOnly,

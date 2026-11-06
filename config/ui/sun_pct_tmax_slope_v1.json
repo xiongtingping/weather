@@ -1,0 +1,206 @@
+{
+ "schema": "sun_pct_tmax_slope_v1",
+ "fitted_at_utc": "2026-11-06T06:03:57Z",
+ "window": [
+  "2024-01-02",
+  "2026-11-02"
+ ],
+ "x": "100 * (measured - day-ahead) / day-ahead shortwave, 06..13 h",
+ "y": "settled Tmax - day-ahead Tmax",
+ "note": "sunshine alone, station means removed, shrunk to the fleet (k=100); display only",
+ "fleet_c_per_pct": 0.02559,
+ "stations": {
+  "CYYZ": {
+   "c_per_pct": 0.01429,
+   "n": 709
+  },
+  "EDDM": {
+   "c_per_pct": 0.02339,
+   "n": 664
+  },
+  "EFHK": {
+   "c_per_pct": 0.01827,
+   "n": 467
+  },
+  "EGLC": {
+   "c_per_pct": 0.02022,
+   "n": 683
+  },
+  "EHAM": {
+   "c_per_pct": 0.00466,
+   "n": 559
+  },
+  "EPWA": {
+   "c_per_pct": 0.01759,
+   "n": 670
+  },
+  "FACT": {
+   "c_per_pct": 0.02649,
+   "n": 871
+  },
+  "KATL": {
+   "c_per_pct": 0.02258,
+   "n": 817
+  },
+  "KAUS": {
+   "c_per_pct": 0.03041,
+   "n": 806
+  },
+  "KBKF": {
+   "c_per_pct": 0.03368,
+   "n": 877
+  },
+  "KDAL": {
+   "c_per_pct": 0.03103,
+   "n": 815
+  },
+  "KHOU": {
+   "c_per_pct": 0.02061,
+   "n": 820
+  },
+  "KLAX": {
+   "c_per_pct": 0.02127,
+   "n": 874
+  },
+  "KLGA": {
+   "c_per_pct": 0.015,
+   "n": 762
+  },
+  "KMIA": {
+   "c_per_pct": 0.01551,
+   "n": 877
+  },
+  "KORD": {
+   "c_per_pct": 0.02422,
+   "n": 792
+  },
+  "KSEA": {
+   "c_per_pct": 0.03743,
+   "n": 706
+  },
+  "KSFO": {
+   "c_per_pct": 0.01213,
+   "n": 860
+  },
+  "LEMD": {
+   "c_per_pct": 0.0198,
+   "n": 844
+  },
+  "LFPB": {
+   "c_per_pct": 0.01943,
+   "n": 630
+  },
+  "LIMC": {
+   "c_per_pct": 0.02273,
+   "n": 778
+  },
+  "LLBG": {
+   "c_per_pct": 0.01281,
+   "n": 1000
+  },
+  "LTAC": {
+   "c_per_pct": 0.02491,
+   "n": 897
+  },
+  "LTFM": {
+   "c_per_pct": 0.01915,
+   "n": 791
+  },
+  "MMMX": {
+   "c_per_pct": 0.03194,
+   "n": 899
+  },
+  "MPMG": {
+   "c_per_pct": 0.03142,
+   "n": 900
+  },
+  "NZWN": {
+   "c_per_pct": 0.01157,
+   "n": 825
+  },
+  "OEJN": {
+   "c_per_pct": 0.02446,
+   "n": 1010
+  },
+  "OPKC": {
+   "c_per_pct": 0.02797,
+   "n": 311
+  },
+  "RCSS": {
+   "c_per_pct": 0.02746,
+   "n": 679
+  },
+  "RJTT": {
+   "c_per_pct": 0.02184,
+   "n": 868
+  },
+  "RKPK": {
+   "c_per_pct": 0.02564,
+   "n": 867
+  },
+  "RKSI": {
+   "c_per_pct": 0.04332,
+   "n": 882
+  },
+  "RPLL": {
+   "c_per_pct": 0.01137,
+   "n": 893
+  },
+  "SAEZ": {
+   "c_per_pct": 0.0272,
+   "n": 862
+  },
+  "SBGR": {
+   "c_per_pct": 0.03865,
+   "n": 964
+  },
+  "UUWW": {
+   "c_per_pct": 0.0231,
+   "n": 604
+  },
+  "VILK": {
+   "c_per_pct": 0.03501,
+   "n": 250
+  },
+  "WMKK": {
+   "c_per_pct": 0.03032,
+   "n": 983
+  },
+  "WSSS": {
+   "c_per_pct": 0.02304,
+   "n": 767
+  },
+  "ZBAA": {
+   "c_per_pct": 0.02997,
+   "n": 787
+  },
+  "ZGGG": {
+   "c_per_pct": 0.03692,
+   "n": 885
+  },
+  "ZGSZ": {
+   "c_per_pct": 0.02522,
+   "n": 882
+  },
+  "ZHHH": {
+   "c_per_pct": 0.03403,
+   "n": 822
+  },
+  "ZSPD": {
+   "c_per_pct": 0.02796,
+   "n": 821
+  },
+  "ZSQD": {
+   "c_per_pct": 0.02986,
+   "n": 934
+  },
+  "ZUCK": {
+   "c_per_pct": 0.03488,
+   "n": 641
+  },
+  "ZUUU": {
+   "c_per_pct": 0.03224,
+   "n": 732
+  }
+ }
+}
