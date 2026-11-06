@@ -16861,6 +16861,7 @@ svg[data-tt]{cursor:crosshair}.sd-tt-x{stroke:var(--text);stroke-width:1;opacity
 .sd-cmp-key i{display:inline-block;width:18px;vertical-align:middle;margin-right:5px}.sd-cmp-key b{color:var(--text)}
 .sd-pair>*{flex:1 1 300px;min-width:0;margin:0!important}
 .sd-pair:empty{display:none}
+.sd-dir-trend{flex:1 1 100%;margin:0 0 6px;padding-top:6px;border-top:1px solid var(--line)}
 .sd-dir-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1.25fr);gap:22px;align-items:start;margin:4px 0 6px;flex:1 1 100%;color:var(--text)}
 /* The grid sits in the card's main row, whose bold type is headline-sized: only the call itself keeps it. */
 .sd-evidence-main .sd-dir-grid b{font-size:inherit;font-weight:700}
@@ -24820,7 +24821,7 @@ function sdDirection(D, R){
   const t1 = Date.parse(D.computed_at_utc || (pts.length ? pts[pts.length - 1].at_utc : ""));
   const t0 = Math.max(t1 - 24 * 3600e3, Math.min(t1 - 3600e3, pts.length ? Date.parse(pts[0].at_utc) : t1));
   if(pts.length && Number.isFinite(t1)){
-    const W = 390, Hh = 84, lim = Math.max(quiet * 1.5, ...pts.map(h => Math.abs(h.momentum)));
+    const W = 900, Hh = 90, lim = Math.max(quiet * 1.5, ...pts.map(h => Math.abs(h.momentum)));
     const x = t => 6 + (W - 12) * (Math.max(t0, t) - t0) / (t1 - t0), y = v => Hh / 2 - (Hh / 2 - 6) * v / lim;
     const band = `<rect x="0" y="${y(quiet).toFixed(1)}" width="${W}" height="${(y(-quiet) - y(quiet)).toFixed(1)}" fill="var(--muted)" opacity=".12"/>`;
     const step = pts.map((h, i) => {
@@ -24835,17 +24836,18 @@ function sdDirection(D, R){
     const ticks = [];
     for(let t = Math.ceil(t0 / (every * 3600e3)) * every * 3600e3; t <= t1; t += every * 3600e3){
       const xt = x(t).toFixed(1);
-      ticks.push(`<line x1="${xt}" x2="${xt}" y1="${Hh - 4}" y2="${Hh}" stroke="var(--line)"/><text x="${xt}" y="${Hh + 10}" text-anchor="middle" font-size="9" fill="var(--muted)">${sdLocal(new Date(t).toISOString()).slice(0, 2)}</text>`);
+      ticks.push(`<line x1="${xt}" x2="${xt}" y1="${Hh - 4}" y2="${Hh}" stroke="var(--line)"/><text x="${xt}" y="${Hh + 11}" text-anchor="middle" font-size="10" fill="var(--muted)">${sdLocal(new Date(t).toISOString()).slice(0, 2)}</text>`);
     }
     trend = `<div class="sd-dir-colh" style="margin-top:10px">M 走势 <span class="muted">最近 24 小时（灰带＝静默 |M|＜${sdN(quiet, 0)}）</span></div>
-      <svg class="sd-svg" viewBox="0 0 ${W} ${Hh + 12}" width="100%" style="max-width:${W * 1.4}px" role="img" aria-label="动量 M 最近 24 小时的走势">${band}<line x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line)"/>${ticks.join("")}${line}${dots}</svg>
+      <svg class="sd-svg" viewBox="0 0 ${W} ${Hh + 12}" width="100%" role="img" aria-label="动量 M 最近 24 小时的走势">${band}<line x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line)"/>${ticks.join("")}${line}${dots}</svg>
       <div class="muted sd-sub">${sdLocal(new Date(t0).toISOString(), true)} → ${sdLocal(new Date(t1).toISOString(), true)} · 变化 ${inWin.length} 次${inWin.length < pts.length ? " · 窗口前 M " + sdSg(pts[0].momentum, 2) : t1 - t0 < 23 * 3600e3 ? " · 记录从此开始" : ""}</div>`;
   }
-  const source = `<div class="sd-dir-col"><div class="sd-dir-colh">动量 M 的来源 <span class="muted">各家最新一轮的改动（AIFS 单成员对两轮前）</span></div>${mRow ? `<div class="sd-dps">${mRow}</div>` : '<div class="muted sd-sub">无两轮可比</div>'}${trend}</div>`;
+  const source = `<div class="sd-dir-col"><div class="sd-dir-colh">动量 M 的来源 <span class="muted">各家最新一轮的改动（AIFS 单成员对两轮前）</span></div>${mRow ? `<div class="sd-dps">${mRow}</div>` : '<div class="muted sd-sub">无两轮可比</div>'}</div>`;
   const parts = `<div class="sd-dir-col">${sdDirParts(D) || '<div class="muted sd-sub">无模型分</div>'}<div class="muted sd-sub" style="margin-top:6px">物理特征 ${sdEsc(X.lag || "—")}${X.fetched_at_utc ? " · 取于 " + sdLocal(X.fetched_at_utc, true) : ""}</div></div>`;
   const log = hist.slice().reverse().map(h =>
     `<tr><td>${sdLocal(h.at_utc,true)}</td><td style="color:${sdDirColor(h.side)}">${sdDirWord(h.side)}</td><td>${sdSg(h.momentum,2)}${sdMomTier(h.momentum)}</td><td>${sdEsc(h.mode || "—")}</td><td>${sdDirRun(h.newest_run_utc)}</td></tr>`).join("");
-  const grid = `<div class="sd-dir-grid">${verdict}${source}${parts}</div>`;
+  // The M trend under the columns, the whole width (user 2026-11-06 「右边还有很多空白」).
+  const grid = `<div class="sd-dir-grid">${verdict}${source}${parts}</div>${trend ? `<div class="sd-dir-trend">${trend}</div>` : ""}`;
   const body = `${log ? `<details class="sd-sub"><summary class="muted">变化记录（${hist.length} 条）</summary><table class="sd-tab sd-dir-log"><thead><tr><th>变化于</th><th>方向</th><th>M</th><th>众数</th><th>最新一轮</th></tr></thead><tbody>${log}</tbody></table></details>` : ""}
     <div class="muted sd-sub">算于 ${sdLocal(D.computed_at_utc,true)} · 先看 ECMWF 动量 M（${sdEsc(mWord)}），静默时看四特征模型 · 物理特征来自 Open-Meteo（转发源，只作执行参考）· 样本内成立、前推验证中</div>`;
   return {color: sdDirColor(D.side), main: grid, body};
