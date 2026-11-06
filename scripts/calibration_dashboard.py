@@ -24145,7 +24145,8 @@ function sdClimatology(day){
   const span = ys.length ? `${ys[0].year}–${ys[ys.length - 1].year}` : "";
   // The curve is the newest five years' same-day maximum (user 2026-11-06 「曲线改为最近5年的最高温」「同日」):
   // one point a year, its value on it; P1 and the market as level lines, the all-years mean dashed.
-  const last5 = ys.slice(-5);
+  // Ten years, not five (user 2026-11-06 「最近 5 年改为最近10年的曲线」).
+  const last5 = ys.slice(-10);
   const lines = [...(bel ? [[bel.mean, SD_COL.P1, bel.stage]] : []), ...(mk != null ? [[mk, SD_COL.MKT, "市场"]] : []),
     [C.mean_c, "var(--muted)", `${C.n} 年平均`]];
   const vals = [...last5.map(y => y.high_c), ...lines.map(m => m[0])];
@@ -24160,7 +24161,7 @@ function sdClimatology(day){
     <path d="${path}" fill="none" stroke="#8b6f47" stroke-width="2"/>
     ${last5.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.high_c).toFixed(1)}" r="3.4" fill="#8b6f47"><title>${p.year} 年 ${C.month_day} 日最高 ${sdN(p.high_c, 1)}°C</title></circle>
       <text x="${x(i).toFixed(1)}" y="${(y(p.high_c) - 6).toFixed(1)}" font-size="10" font-weight="700" fill="#8b6f47" text-anchor="middle">${sdN(p.high_c, 0)}</text>
-      <text x="${x(i).toFixed(1)}" y="${H - 3}" font-size="9" fill="var(--muted)" text-anchor="middle">${p.year}</text>`).join("")}
+      <text x="${x(i).toFixed(1)}" y="${H - 3}" font-size="9" fill="var(--muted)" text-anchor="middle">${last5.length > 6 ? `'${String(p.year).slice(2)}` : p.year}</text>`).join("")}
   </svg>`;
   // The warmest year as the number (user 2026-11-06 「历史同日显示最高」); the mean and the coldest under it.
   // All three stand out, the warmest most (user 2026-11-06 「三个温度都要突出显示，其中突出最高」):
