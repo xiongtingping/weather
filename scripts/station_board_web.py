@@ -29,6 +29,7 @@ form or link can send).  Five wrong passwords lock logins for fifteen minutes.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import json
@@ -208,7 +209,7 @@ def _login(password: str) -> bool:
     return good
 
 
-_PAGE: dict[str, object] = {"mtime": None, "body": b""}
+_PAGE: dict[str, object] = {"mtime": None, "body": b"", "gzip": b""}
 _PAGE_LOCK = threading.Lock()
 
 
@@ -219,8 +220,22 @@ def page_bytes() -> bytes:
     with _PAGE_LOCK:
         if _PAGE["mtime"] != mtime:
             _PAGE["body"] = site.board_page(SOURCE.read_text(encoding="utf-8"), LIVE_SHIM).encode("utf-8")
+            _PAGE["gzip"] = gzip.compress(_PAGE["body"], 6)  # type: ignore[arg-type]
             _PAGE["mtime"] = mtime
         return _PAGE["body"]  # type: ignore[return-value]
+
+
+def page_gzip() -> bytes:
+    """The page, gzipped once per render (8.5 MB -> 1.3 MB)."""
+
+    page_bytes()
+    with _PAGE_LOCK:
+        return _PAGE["gzip"]  # type: ignore[return-value]
+
+
+#: Below this a response goes as it is: gzip's header and a compress call
+#: cost more than they save on a version stamp or an auth answer.
+GZIP_MIN_BYTES = 1024
 
 
 def upstream_query(query: str) -> str | None:
@@ -239,9 +254,21 @@ def upstream_query(query: str) -> str | None:
 class Handler(BaseHTTPRequestHandler):
     server_version = "station-board"
 
-    def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store") -> None:
+    def _send(self, status: int, body: bytes, content_type: str, cache: str = "no-store",
+              *, gzipped: bytes | None = None) -> None:
+        # 2026-11-06 (ngrok 「Network bandwidth exceeded」): the page (8.5 MB)
+        # and each station-day answer (1.3 MB) went uncompressed -- ~4.7 GB in
+        # one day against the free plan's monthly allowance.
+        if "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) >= GZIP_MIN_BYTES:
+            body = gzipped if gzipped is not None else gzip.compress(body, 6)
+            encoded = True
+        else:
+            encoded = False
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if encoded:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -256,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _sep, query = self.path.partition("?")
         try:
             if path in ("/", "/index.html"):
-                self._send(200, page_bytes(), "text/html; charset=utf-8")
+                self._send(200, page_bytes(), "text/html; charset=utf-8", gzipped=page_gzip())
             elif path == "/api/station-day":
                 kept = upstream_query(query)
                 if kept is None:
