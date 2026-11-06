@@ -26574,7 +26574,7 @@ function sdCalc(day){
       <button type="button" class="sd-btn" data-sd-clear="${sdEsc(key)}">清空</button>
       <span class="sd-holdnote">${holdNote}</span>
     </div>
-    <div class="sd-pnl">${sdPnlBoard(day, st, res, p, q)}</div>
+    <!-- 总体盈亏 no longer shown (user 2026-11-06 「去掉」) -->
     <div class="sd-calc-wrap"><div class="sd-calc-left">${sdPmLadder(day, st, res, key)}</div>
     <div class="sd-summary"><div class="sd-tk-top">${tk.top}</div>${tk.field}<div class="sd-tk-body">${tk.body}</div></div></div>
     <div class="sd-makers" data-sd-maker="${sdEsc(key)}">${sdMakerList(key)}</div>`;
