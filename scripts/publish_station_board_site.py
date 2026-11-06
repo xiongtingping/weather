@@ -56,8 +56,35 @@ SITE_CSS = """<style id="station-board-site">
 #jump .jump-area:not(:has(.jump-row)){display:none!important}
 #jump .jump-area > *:not(.jump-run){display:none!important}
 #jump .jump-run > *:not(.jump-row):not(.jump-sub){display:none!important}
-[data-sd-order],[data-sd-sync],[data-sd-hold]{display:none!important}
+/* The order tool's account and order buttons only for a logged-in reader of the live site (station_board_web). */
+html:not(.sb-authed) [data-sd-order],html:not(.sb-authed) [data-sd-sync],html:not(.sb-authed) [data-sd-hold]{display:none!important}
 .station-board-site-note{font-size:12px;color:var(--muted);margin:6px 0 0}
+/* The left column as the board's own menu (user 2026-11-06 「美化导航栏，目前不美观，不好看」): the station as
+   its heading with a pill refresh, the parts as roomy rows with a dot, the order tool set apart in its colour. */
+@media(min-width:1100px){
+#jump{background:var(--card);padding:18px 12px 24px}
+#jump .jump-area,#jump .jump-run{margin:0}
+#jump .jump-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px;padding:0 2px 12px;border-bottom:1px solid var(--line)}
+#jump .jump-row>button[data-goto]{flex:1 0 100%;min-width:0;font-size:15px;font-weight:700;color:var(--text);background:none!important;
+  padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#jump .jump-row>button.jump-act{flex:none;margin-left:4px;font-size:12px;padding:3px 10px;border-radius:999px;border:0;
+  color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+#jump .jump-row>button.jump-act:hover{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+#jump .jump-sub{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;border:0}
+#jump .jump-sub button{position:relative;font-size:13px;line-height:1.3;color:var(--muted);padding:6px 10px 6px 24px;
+  border-radius:8px;transition:background .12s,color .12s}
+#jump .jump-sub button::before{content:"";position:absolute;left:11px;top:50%;width:5px;height:5px;border-radius:50%;
+  background:color-mix(in srgb,var(--muted) 45%,transparent);transform:translateY(-50%)}
+#jump .jump-sub button:hover{color:var(--text);background:var(--bar-bg)}
+#jump .jump-sub button:hover::before{background:var(--accent)}
+#jump .jump-sub button.jump-hot{color:var(--accent);font-weight:600;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+#jump .jump-sub button.jump-hot::before{background:var(--accent)}
+#jump .jump-sub button[data-sd-part="tab|ahead"]{margin-bottom:8px}
+#jump .jump-sub button[data-sd-part="tab|today"]::before,#jump .jump-sub button[data-sd-part="tab|ahead"]::before{border-radius:2px}
+#jump .jump-sub button[data-sd-part*="实盘下单器"]{margin-top:8px;color:#e5534b;font-weight:700;
+  background:color-mix(in srgb,#e5534b 10%,transparent)}
+#jump .jump-sub button[data-sd-part*="实盘下单器"]::before{background:#e5534b}
+}
 </style>"""
 
 SITE_SHIM = """<script id="station-board-site-shim">

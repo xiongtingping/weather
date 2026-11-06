@@ -14,16 +14,30 @@ A read-only gateway on 127.0.0.1, published by ngrok (launchd
                              service with only ``station`` and ``token_only``
 
 Everything else is 404 or 405.  The control service itself -- the live switch,
-the lane switches, manual orders, holdings -- is never reachable from here, and
-``force`` is dropped so a visitor cannot make it rebuild on demand.
+the lane switches -- is never reachable from here, and ``force`` is dropped so a
+visitor cannot make it rebuild on demand.
+
+Behind a password (user 2026-11-06 「把篮子计算器改为实盘下单器」「加口令后开放」), the
+order tool's four calls pass through too -- the account's holdings for a day,
+a manual buy, a sell quote and a sell -- sent on as the board's own order
+origin; nothing else of the control service.  The password lives in
+``~/.config/weather/station_board_password`` (made on first start, mode 600);
+a login sets a signed HttpOnly SameSite=Strict cookie for 30 days, and every
+authed call must also carry ``X-Board-Auth`` (a custom header no other site's
+form or link can send).  Five wrong passwords lock logins for fifteen minutes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,11 +73,139 @@ window.__BOARD_VERSION_URL__ = "/version.js";  // the page's hot update asks her
       u.searchParams.delete("force");
       return realFetch("/api/station-day?" + u.searchParams.toString());
     }
-    return Promise.resolve(new Response(JSON.stringify({error: "公开网站只读：不连账户、不能下单"}),
+    if(ORDER_PATHS.includes(u.pathname)){
+      const h = new Headers((init && init.headers) || {});
+      h.set("X-Board-Auth", "1");
+      return realFetch(u.pathname + u.search, {...(init || {}), headers: h, credentials: "same-origin"})
+        .then(r => { if(r.status === 401) setAuthed(false); return r; });
+    }
+    return Promise.resolve(new Response(JSON.stringify({error: "公开网站：这个接口不开放"}),
       {status: 403, headers: {"Content-Type": "application/json"}}));
   };
+  // The order tool shows its account and order buttons only once logged in.
+  const ORDER_PATHS = ["/api/station-day-holdings", "/api/manual-basket-order",
+                       "/api/manual-basket-sell", "/api/manual-basket-sell-quote"];
+  let authed = false;
+  const setAuthed = on => {
+    authed = !!on;
+    document.documentElement.classList.toggle("sb-authed", authed);
+    const b = document.getElementById("sb-login");
+    if(b) b.textContent = authed ? "🔓 已登录下单 · 退出" : "🔒 登录下单";
+  };
+  const post = (path, body) => realFetch(path, {method: "POST", credentials: "same-origin",
+    headers: {"Content-Type": "application/json", "X-Board-Auth": "1"}, body: JSON.stringify(body || {})})
+    .then(r => r.json().then(j => ({ok: r.ok, ...j})));
+  const form = () => {
+    let f = document.getElementById("sb-login-form");
+    if(f){ f.remove(); return; }
+    f = document.createElement("form");
+    f.id = "sb-login-form";
+    f.innerHTML = '<input type="password" autocomplete="current-password" placeholder="下单口令" required>'
+      + '<button type="submit">登录</button><div class="sb-login-msg"></div>';
+    f.addEventListener("submit", ev => {
+      ev.preventDefault();
+      const input = f.querySelector("input"), msg = f.querySelector(".sb-login-msg");
+      msg.textContent = "核对中…";
+      post("/api/login", {password: input.value}).then(j => {
+        if(j.ok && j.authed){ setAuthed(true); f.remove(); }
+        else { msg.textContent = j.error || "口令不对"; input.select(); }
+      }).catch(() => { msg.textContent = "网关没有答复"; });
+    });
+    document.body.appendChild(f);
+    f.querySelector("input").focus();
+  };
+  const mount = () => {
+    const b = document.createElement("button");
+    b.id = "sb-login"; b.type = "button";
+    b.addEventListener("click", () => authed
+      ? post("/api/logout").then(() => setAuthed(false))
+      : form());
+    document.body.appendChild(b);
+    setAuthed(false);
+    realFetch("/api/auth", {credentials: "same-origin"}).then(r => r.json()).then(j => setAuthed(j.authed)).catch(() => {});
+  };
+  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount); else mount();
 })();
-</script>"""
+</script>
+<style id="station-board-web-login">
+#sb-login{position:fixed;right:16px;bottom:16px;z-index:61;padding:7px 12px;border-radius:8px;font:inherit;font-size:13px;
+  cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--text);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+html.sb-authed #sb-login{border-color:#e5534b;color:#e5534b}
+#sb-login-form{position:fixed;right:16px;bottom:58px;z-index:61;display:flex;flex-wrap:wrap;gap:6px;width:250px;padding:10px;
+  border-radius:10px;border:1px solid var(--line);background:var(--card);box-shadow:0 4px 16px rgba(0,0,0,.22)}
+#sb-login-form input{flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+#sb-login-form button{padding:5px 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;font:inherit;cursor:pointer}
+#sb-login-form .sb-login-msg{flex-basis:100%;font-size:12px;color:var(--muted);min-height:1em}
+</style>"""
+
+# The order tool behind a password (see the module note).
+AUTH_DIR = Path.home() / ".config" / "weather"
+PASSWORD_FILE = AUTH_DIR / "station_board_password"
+SECRET_FILE = AUTH_DIR / "station_board_cookie_secret"
+COOKIE = "sb_auth"
+SESSION_SEC = 30 * 24 * 3600
+LOCK_AFTER, LOCK_SEC = 5, 15 * 60
+ORDER_ORIGIN = "http://127.0.0.1:8791"  # the board's own order origin in live_control_server.MANUAL_ORDER_ORIGINS
+CONTROL = "http://127.0.0.1:8788"
+ORDER_GET = {"/api/station-day-holdings"}
+ORDER_POST = {"/api/manual-basket-order", "/api/manual-basket-sell", "/api/manual-basket-sell-quote"}
+MAX_BODY = 64 * 1024
+ORDER_TIMEOUT_SEC = 180.0
+_FAILS: list[float] = []
+_FAILS_LOCK = threading.Lock()
+
+
+def _private(path: Path, make) -> str:
+    """A file only this user can read, made once."""
+
+    if not path.exists():
+        AUTH_DIR.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(make() + "\n")
+    os.chmod(path, 0o600)
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _password() -> str:
+    return _private(PASSWORD_FILE, lambda: secrets.token_urlsafe(12))
+
+
+def _secret() -> bytes:
+    return _private(SECRET_FILE, lambda: secrets.token_hex(32)).encode()
+
+
+def _sign(expiry: int) -> str:
+    return f"{expiry}.{hmac.new(_secret(), str(expiry).encode(), hashlib.sha256).hexdigest()}"
+
+
+def _cookie_ok(header: str | None) -> bool:
+    for part in (header or "").split(";"):
+        name, _sep, value = part.strip().partition("=")
+        if name != COOKIE:
+            continue
+        expiry, _dot, _mac = value.partition(".")
+        if expiry.isdigit() and int(expiry) > time.time() and hmac.compare_digest(value, _sign(int(expiry))):
+            return True
+    return False
+
+
+def _locked(now: float) -> bool:
+    with _FAILS_LOCK:
+        _FAILS[:] = [t for t in _FAILS if now - t < LOCK_SEC]
+        return len(_FAILS) >= LOCK_AFTER
+
+
+def _login(password: str) -> bool:
+    now = time.time()
+    if _locked(now):
+        return False
+    good = hmac.compare_digest(password.encode(), _password().encode())
+    if not good:
+        with _FAILS_LOCK:
+            _FAILS.append(now)
+    return good
+
 
 _PAGE: dict[str, object] = {"mtime": None, "body": b""}
 _PAGE_LOCK = threading.Lock()
@@ -124,6 +266,11 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(response.status, response.read(), "application/json; charset=utf-8")
                 except urllib.error.HTTPError as exc:
                     self._send(exc.code, exc.read(), "application/json; charset=utf-8")
+            elif path == "/api/auth":
+                self._json(200, {"authed": _cookie_ok(self.headers.get("Cookie"))})
+            elif path in ORDER_GET:
+                if self._authed():
+                    self._control("GET", f"{path}?{query}", None)
             elif path == "/version.js":
                 # The render's version of the page template; an open page reloads when it moves.
                 self._send(200, VERSION.read_bytes(), "text/javascript; charset=utf-8")
@@ -140,16 +287,89 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def _authed(self) -> bool:
+        """Logged in, and asked by this site's own script (the custom header)."""
+
+        if self.headers.get("X-Board-Auth") != "1" or not _cookie_ok(self.headers.get("Cookie")):
+            self._json(401, {"error": "请先登录下单（右下角）"})
+            return False
+        return True
+
+    def _control(self, method: str, target: str, body: bytes | None) -> None:
+        """One order-tool call, passed to the control service as the board's own origin."""
+
+        request = urllib.request.Request(f"{CONTROL}{target}", data=body, method=method,
+                                         headers={"Origin": ORDER_ORIGIN, "Content-Type": "application/json"})
+        try:
+            with _OPENER.open(request, timeout=ORDER_TIMEOUT_SEC) as response:
+                self._send(response.status, response.read(), "application/json; charset=utf-8")
+        except urllib.error.HTTPError as exc:
+            self._send(exc.code, exc.read(), "application/json; charset=utf-8")
+        except (urllib.error.URLError, TimeoutError) as exc:
+            self._json(502, {"error": f"控制服务暂不可用：{type(exc).__name__}"})
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+        path = self.path.partition("?")[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self._json(413, {"error": "请求太大"})
+                return
+            body = self.rfile.read(length) if length else b""
+            if self.headers.get("X-Board-Auth") != "1":
+                self._json(403, {"error": "只接受本站页面的请求"})
+                return
+            if path == "/api/login":
+                try:
+                    password = str((json.loads(body or b"{}") or {}).get("password") or "")
+                except (json.JSONDecodeError, AttributeError):
+                    password = ""
+                if _locked(time.time()):
+                    self._json(429, {"error": "错误次数太多，15 分钟后再试"})
+                elif _login(password):
+                    expiry = int(time.time()) + SESSION_SEC
+                    payload = json.dumps({"authed": True}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Set-Cookie", f"{COOKIE}={_sign(expiry)}; Max-Age={SESSION_SEC}; Path=/; HttpOnly; Secure; SameSite=Strict")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    sys.stderr.write(f"{self.log_date_time_string()} login ok\n")
+                else:
+                    sys.stderr.write(f"{self.log_date_time_string()} login refused\n")
+                    self._json(403, {"error": "口令不对"})
+            elif path == "/api/logout":
+                payload = json.dumps({"authed": False}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Set-Cookie", f"{COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict")
+                self.end_headers()
+                self.wfile.write(payload)
+            elif path in ORDER_POST:
+                if self._authed():
+                    sys.stderr.write(f"{self.log_date_time_string()} order call {path}\n")
+                    self._control("POST", path, body)
+            else:
+                self._json(405, {"error": "这个接口不开放"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001 -- one request, never the server
+            self._json(500, {"error": f"{type(exc).__name__}"})
+
     def _refuse(self) -> None:
         self._json(405, {"error": "只读网站"})
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = _refuse
+    do_PUT = do_DELETE = do_PATCH = _refuse
 
     def log_message(self, fmt: str, *args) -> None:  # one line per request, to stderr
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
 
 def main() -> int:
+    _password(), _secret()  # made before the first visitor, mode 600
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"station board: http://{HOST}:{PORT}/", flush=True)
     server.serve_forever()
