@@ -160,6 +160,20 @@ def _save_pending(state: dict) -> None:
 def place_manual_sell(request: Mapping[str, Any], *, db: Path = M.DEFAULT_DB,
                       transport: Callable | None = None, lookup: Callable | None = None,
                       reconcile: Callable | None = None, now=None) -> dict:
+    if request.get("mode") == "maker":
+        # 挂单卖出 follows the book one tick under the best ask, never under the
+        # operator's lowest price (user 2026-11-06 「买卖都加挂单」).
+        from .manual_maker import start_sell  # noqa: PLC0415
+
+        order = start_sell(request, db=db)
+        result = M.maker_result(order)
+        record = {"schema": "manual_basket_sell_v1", "at_utc": (now or M._now()).isoformat(),
+                  "station_id": order["station"], "event_date": order["event_date"],
+                  "batch_id": order["batch_id"], "action": "SELL", "mode": "maker",
+                  "book_observed_at": None, "notional_usdc": float(order["target_shares"]) * float(order["bound"]),
+                  "results": [result], "position_after": None, "reconcile_required": order["status"] == "reconcile"}
+        M._receipt(record)
+        return {"ok": result["event_type"] == "POST_ACK", **record}
     station, day, bucket, side = _identity(request)
     if request.get("confirm") != "SELL":
         raise M.ManualOrderError("缺少 SELL 确认")

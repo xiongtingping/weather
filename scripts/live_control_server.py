@@ -1485,6 +1485,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": str(exc)})
             except Exception as exc:  # noqa: BLE001 -- the board shows the reason
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+        elif path.rstrip("/") == "/api/manual-maker-orders":
+            # The board's following maker orders for one station-day (user 2026-11-06
+            # 「挂单改为best+1,1分钟更新一次」): the account's own, so the order origin rule.
+            origin = str(self.headers.get("Origin") or "")
+            if origin not in MANUAL_ORDER_ORIGINS and origin != "null":
+                self._send(403, {"error": f"来源不被允许读取挂单：{origin or '无 Origin'}"})
+                return
+            from urllib.parse import parse_qs  # noqa: PLC0415
+
+            from bayes_basket_target.manual_maker import listing  # noqa: PLC0415
+            params = parse_qs(query or "")
+            try:
+                self._send(200, listing(str((params.get("station") or [""])[0]).upper(),
+                                        str((params.get("event_date") or [""])[0])))
+            except Exception as exc:  # noqa: BLE001 -- the board shows the reason
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
         elif path.rstrip("/") == "/api/station-day":
             try:
                 self._send(200, station_day(query))
@@ -1551,13 +1567,15 @@ class Handler(BaseHTTPRequestHandler):
                     bool(body.get("held")),
                     str(body.get("by") or ""),
                 )
-            elif self.path.rstrip("/") in {"/api/manual-basket-order", "/api/manual-basket-sell", "/api/manual-basket-sell-quote"}:
+            elif self.path.rstrip("/") in {"/api/manual-basket-order", "/api/manual-basket-sell", "/api/manual-basket-sell-quote",
+                                           "/api/manual-maker-cancel"}:
                 # Money leaves the wallet: only the board's own page may ask.
                 # The CORS answer above lets any page's script reach this
                 # loopback port, so the Origin is checked here, by name.
                 origin = str(self.headers.get("Origin") or "")
                 quoting = self.path.rstrip("/") == "/api/manual-basket-sell-quote"
-                if origin == "null" and not quoting:
+                # Stopping an order moves no money in: no dialog for it either.
+                if origin == "null" and not quoting and self.path.rstrip("/") != "/api/manual-maker-cancel":
                     # The board opened as a file:// page sends Origin: null --
                     # and so can any site's sandboxed frame.  Such a request
                     # goes ahead only after the operator says yes in a dialog
@@ -1572,7 +1590,10 @@ class Handler(BaseHTTPRequestHandler):
                 from bayes_basket_target.manual_basket_order import (  # noqa: PLC0415
                     place_manual_basket,
                 )
-                if self.path.rstrip("/") == "/api/manual-basket-order":
+                if self.path.rstrip("/") == "/api/manual-maker-cancel":
+                    from bayes_basket_target.manual_maker import cancel as maker_cancel  # noqa: PLC0415
+                    out = maker_cancel(str(body.get("id") or ""))
+                elif self.path.rstrip("/") == "/api/manual-basket-order":
                     out = place_manual_basket(body)
                 else:
                     from bayes_basket_target.manual_basket_sell import quote_manual_sell, place_manual_sell
@@ -1610,6 +1631,9 @@ def main() -> None:
     # 2026-11-01 hang could only be seen as "a thread blocked in read".
     import signal  # noqa: PLC0415
     faulthandler.register(signal.SIGUSR1, all_threads=True)
+    # The manual maker orders' walker: every minute, follow the book (user 2026-11-06).
+    from bayes_basket_target.manual_maker import run_forever  # noqa: PLC0415
+    threading.Thread(target=run_forever, name="manual-maker", daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"live control: http://127.0.0.1:{PORT}/api/state  (Ctrl-C 停止)")
     server.serve_forever()

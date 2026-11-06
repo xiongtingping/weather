@@ -83,8 +83,8 @@ window.__BOARD_VERSION_URL__ = "/version.js";  // the page's hot update asks her
       {status: 403, headers: {"Content-Type": "application/json"}}));
   };
   // The order tool shows its account and order buttons only once logged in.
-  const ORDER_PATHS = ["/api/station-day-holdings", "/api/manual-basket-order",
-                       "/api/manual-basket-sell", "/api/manual-basket-sell-quote"];
+  const ORDER_PATHS = ["/api/station-day-holdings", "/api/manual-maker-orders", "/api/manual-basket-order",
+                       "/api/manual-basket-sell", "/api/manual-basket-sell-quote", "/api/manual-maker-cancel"];
   let authed = false;
   const setAuthed = on => {
     authed = !!on;
@@ -147,8 +147,9 @@ SESSION_SEC = 30 * 24 * 3600
 LOCK_AFTER, LOCK_SEC = 5, 15 * 60
 ORDER_ORIGIN = "http://127.0.0.1:8791"  # the board's own order origin in live_control_server.MANUAL_ORDER_ORIGINS
 CONTROL = "http://127.0.0.1:8788"
-ORDER_GET = {"/api/station-day-holdings"}
-ORDER_POST = {"/api/manual-basket-order", "/api/manual-basket-sell", "/api/manual-basket-sell-quote"}
+ORDER_GET = {"/api/station-day-holdings", "/api/manual-maker-orders"}
+ORDER_POST = {"/api/manual-basket-order", "/api/manual-basket-sell", "/api/manual-basket-sell-quote",
+              "/api/manual-maker-cancel"}
 MAX_BODY = 64 * 1024
 ORDER_TIMEOUT_SEC = 180.0
 _FAILS: list[float] = []

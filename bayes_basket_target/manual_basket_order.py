@@ -435,6 +435,12 @@ def place_manual_basket(
     finally:
         conn.close()
     plan = plan_orders(request, book, now=now)
+    if plan["mode"] == "maker":
+        # 挂单 follows the book (user 2026-11-06 「挂单改为best+1,1分钟更新一次」): each leg
+        # becomes a working order under its own highest price, re-quoted every minute.
+        from .manual_maker import start_buy_legs  # noqa: PLC0415
+
+        return _maker_answer(plan, book, start_buy_legs(request, plan, db=db, now=now), now)
     send = transport or _gateway
     wait_collateral = wait_collateral or _wait_collateral
     reconcile = reconcile or _gateway_reconcile
@@ -496,6 +502,28 @@ def place_manual_basket(
     _receipt(record)
     return {"ok": not incomplete, **{k: record[k] for k in (
         "station_id", "event_date", "batch_id", "mode", "book_observed_at", "notional_usdc", "results")}}
+
+
+def _maker_answer(plan: Mapping[str, Any], book: Mapping[str, Any], orders: list, now: datetime) -> dict[str, Any]:
+    results = [maker_result(o) for o in orders]
+    record = {"schema": "manual_basket_order_v1", "at_utc": now.isoformat().replace("+00:00", "Z"),
+              "station_id": plan["station"], "event_date": plan["event_date"], "batch_id": plan["batch_id"],
+              "mode": "maker", "book_observed_at": plan["book_observed_at"], "book_source": book.get("source"),
+              "notional_usdc": plan["notional_usdc"], "results": results}
+    _receipt(record)
+    return {"ok": all(r["event_type"] == "POST_ACK" for r in results), **{k: record[k] for k in (
+        "station_id", "event_date", "batch_id", "mode", "book_observed_at", "notional_usdc", "results")}}
+
+
+def maker_result(order: Mapping[str, Any]) -> dict[str, Any]:
+    """One following order as the board's result row."""
+
+    child = order.get("child") or {}
+    return {"bucket": order["bucket"], "side": order["side"], "action": order["action"],
+            "event_type": "POST_ACK" if child else ("UNKNOWN_POST" if order["status"] == "reconcile" else "MAKER_WAIT"),
+            "order_type": "GTC 跟盘", "price": child.get("price"), "size": child.get("size") or order["target_shares"],
+            "shares_matched": order.get("filled") or None, "reason": order.get("note") or "",
+            "exchange_order_id": child.get("order_id") or "", "maker_id": order["id"], "bound": order["bound"]}
 
 
 # ---------------------------------------------------------------------------

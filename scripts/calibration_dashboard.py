@@ -16792,6 +16792,9 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-box > .sd-rel-h + .sd-chain{margin-top:6px}
 .sd-day > .sd-reports{margin-top:30px}
 .sd-box-curves{margin-top:30px}
+.sd-tk-cap{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin:8px 0}.sd-tk-cap .sd-in{width:72px}
+.sd-tk-smode button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.sd-makers:empty{display:none}.sd-makers{margin-top:12px}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -26401,7 +26404,7 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
   const word = s => s === "YES" ? "Yes" : "No";
   const head = (b, s) => `<b>${sdEsc(b)}</b> · <span class="${s === "YES" ? "yes" : "no"}">${word(s)}</span>`;
   const sell = st.tab === "sell", K = sdEsc(key), none = `<div class="sd-tk-field" data-tk="none"></div>`;
-  const tabs = `<div class="sd-tk-tabs"><button type="button" data-sd-ttab="${K}" data-v="buy" class="${sell ? "" : "on"}">Buy</button><button type="button" data-sd-ttab="${K}" data-v="sell" class="${sell ? "on" : ""}">Sell</button><span class="muted sd-tk-mode">${sell ? "吃买盘 · FOK" : st.mode === "taker" ? "吃卖一 · FOK" : "挂买一+1 · GTC"}</span></div>`;
+  const tabs = `<div class="sd-tk-tabs"><button type="button" data-sd-ttab="${K}" data-v="buy" class="${sell ? "" : "on"}">Buy</button><button type="button" data-sd-ttab="${K}" data-v="sell" class="${sell ? "on" : ""}">Sell</button><span class="muted sd-tk-mode">${sell ? (st.sellMode === "maker" ? "挂单 · 卖一−1 · 每分钟重挂" : "吃单 · 吃买盘 FOK") : st.mode === "taker" ? "吃单 · 吃卖一 FAK" : "挂单 · 买一＋1 · 每分钟重挂"}</span></div>`;
   if(!sell){
     const f = sdBuyFocus(day, st);
     if(!f) return {top: `<div class="sd-tk-h muted">篮子 · 点左侧 Buy Yes / Buy No 选桶</div>${tabs}`, field: none, body: buyBody + orderOut};
@@ -26416,7 +26419,11 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
       leg && leg.shares > 0 ? `<span class="sd-win">命中可得 <b>${sdN(leg.shares, 2)}</b> U</span>` : ""}${held > 0 ? `<span class="muted sd-sub">已持有 ${sdN(held, 2)} 份</span>` : ""}`;
     const field = `<div class="sd-tk-field" data-tk="buy|${B}|${f.side}"><div class="sd-tk-lab">${lab}</div><span class="sd-tk-num"><input autocomplete="off" class="sd-tk-in" type="number" step="0.5" min="0" placeholder="0" ${yes ? "data-sd-amt" : "data-sd-amt-no"}="${K}" data-b="${B}" value="${sdEsc(amt == null ? "" : amt)}"><span class="muted">U</span></span></div>`;
     const quick = `<div class="sd-tk-quick">${[1, 5, 10, 100].map(v => `<button type="button" data-sd-qadd="${K}" data-b="${B}" data-side="${f.side}" data-v="${v}">+${v}</button>`).join("")}</div>`;
-    return {top, field, body: quick + buyBody + orderOut};
+    // 挂单: the leg's highest price (user 2026-11-06 「每腿填上限价」), in cents; empty = the price it goes in at.
+    const capNow = (st.caps || {})[`${b}|${f.side}`], startAt = leg && leg.levels && leg.levels[0] ? leg.levels[0][0] : null;
+    const cap = st.mode !== "maker" ? "" : `<div class="sd-tk-cap"><label><b>最高价</b> <input autocomplete="off" class="sd-in" type="number" step="0.1" min="0.1" max="99.9" data-sd-cap="${K}" data-b="${B}" data-side="${f.side}" value="${sdEsc(capNow == null ? "" : capNow)}" placeholder="${startAt == null ? "" : sdN(startAt * 100, 1)}"> ¢</label>
+      <span class="muted sd-sub">先挂在买一＋1${startAt == null ? "" : `（现在 ${sdCents(startAt)}）`}；每分钟按盘口重挂，被抬价就跟上，但不超过最高价；空着＝最高价就是开始的挂价</span></div>`;
+    return {top, field, body: quick + cap + buyBody + orderOut};
   }
   if(!st.heldAt) return {top: `<div class="sd-tk-h muted">卖出 · 先读取账户持仓</div>${tabs}`, field: none,
     body: `<div class="sd-ev">只卖账户里已有的份额。<button type="button" class="sd-btn" data-sd-hold="${K}"${SD.holding ? " disabled" : ""}>👛 读取账户持仓</button></div>${orderOut}`};
@@ -26435,11 +26442,34 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
   const lab = `<b>Shares</b><span class="muted sd-sub">持有 ${sdN(held, 2)} 份${avgCost != null ? ` · 均价 ${sdCents(avgCost)}` : ""}</span>`;
   const field = `<div class="sd-tk-field" data-tk="sell|${B}|${side}"><div class="sd-tk-lab">${lab}</div><span class="sd-tk-num"><input autocomplete="off" class="sd-tk-in" type="number" step="1" min="0" placeholder="0" data-sd-sshares="${K}" value="${sdEsc(raw == null ? "" : raw)}"><span class="muted">份</span></span></div>`;
   const quick = `<div class="sd-tk-quick">${[[25, "25%"], [50, "50%"], [100, "Max"]].map(([v, t]) => `<button type="button" data-sd-spct="${K}" data-v="${v}">${t}</button>`).join("")}</div>`;
+  // 吃单 or 挂单 for a sale too (user 2026-11-06 「买卖都加挂单」).
+  const maker = st.sellMode === "maker";
+  const smode = `<div class="sd-tk-quick sd-tk-smode">${[["taker", "吃单"], ["maker", "挂单"]].map(([v, t]) => `<button type="button" data-sd-smode="${K}" data-v="${v}" class="${(maker ? "maker" : "taker") === v ? "on" : ""}">${t}</button>`).join("")}</div>`;
   // Selling is always a take: the taker fee, the typed rate when the
   // calculator is on taker pricing.
   const rate = st.mode === "taker" && st.fee != null ? Number(st.fee) || 0 : (SD.data.taker_fee_rate || 0);
   const lv = sdBidLevels(day, b, side), minSize = k.min_order_size;
   let est = "", why = "", ok = false;
+  if(maker){
+    const ask = yes ? k.best_ask : (k.best_bid != null ? 1 - k.best_bid : null), bid = lv.length ? lv[0][0] : null;
+    let at = ask == null ? null : Math.round((ask - 0.01) * 1000) / 1000;
+    if(at != null && bid != null && at <= bid + 1e-9) at = Math.round((bid + 0.01) * 1000) / 1000;
+    const floorTyped = st.sellFloor === "" || st.sellFloor == null ? null : Number(st.sellFloor) / 100;
+    const floor = floorTyped != null && isFinite(floorTyped) ? floorTyped : at;
+    const start = at == null || floor == null ? null : Math.max(at, floor);
+    const capField = `<div class="sd-tk-cap"><label><b>最低价</b> <input autocomplete="off" class="sd-in" type="number" step="0.1" min="0.1" max="99.9" data-sd-sfloor="${K}" value="${sdEsc(st.sellFloor == null ? "" : st.sellFloor)}" placeholder="${at == null ? "" : sdN(at * 100, 1)}"> ¢</label>
+      <span class="muted sd-sub">先挂在卖一−1；每分钟按盘口重挂，被压价就跟下，但不低于最低价；空着＝最低价就是开始的挂价</span></div>`;
+    if(want != null && isFinite(want) && want > 0){
+      if(want > held + 1e-9) why = `超过持有 ${sdN(held, 2)} 份`;
+      else if(minSize && want < minSize) why = `低于交易所最小单 ${minSize} 份`;
+      else if(start == null) why = "这一边没有卖盘可参照，先填最低价";
+      if(start != null) est = `<div class="sd-tk-est"><span>开始挂价</span><b>${sdCents(start)}</b><span>最低价</span><b>${sdCents(floor)}</b><span>按挂价收回约</span><b class="up">${sdN(want * start, 2)} U</b>${avgCost != null ? `<span>对持仓均价</span><b class="${want * start - want * avgCost >= 0 ? "up" : "down"}">${sdSg(want * start - want * avgCost, 2)} U</b>` : ""}</div>`;
+      ok = !why && start != null;
+    }
+    const mbtn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>挂单卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
+    return {top, field, body: smode + quick + capField + est + (why ? `<div class="down sd-sub">${sdEsc(why)}</div>` : "") + mbtn
+      + `<div class="muted sd-sub">挂单卖出：post-only，不吃买盘；控制服务每分钟查一次成交、按盘口重挂剩余份数，直到卖完或你撤单。不进系统账本。</div>` + orderOut};
+  }
   if(want != null && isFinite(want) && want > 0){
     const w = sdSellWalk(lv, want, rate);
     if(want > held + 1e-9) why = `超过持有 ${sdN(held, 2)} 份`;
@@ -26449,7 +26479,7 @@ function sdTicket(day, st, res, key, buyBody, orderOut){
     ok = !why && !!w;
   } else if(!lv.length) why = "这一边没有买盘";
   const btn = `<button type="button" class="sd-tk-go ${yes ? "yes" : "no"}" data-sd-sell="${K}"${ok && !SD.ordering ? "" : " disabled"}>卖出 ${word(side)}${want > 0 ? ` · ${sdN(want, 2)} 份` : ""}</button>`;
-  return {top, field, body: quick + est + (why ? `<div class="down sd-sub">${sdEsc(why)}</div>` : "") + btn
+  return {top, field, body: smode + quick + est + (why ? `<div class="down sd-sub">${sdEsc(why)}</div>` : "") + btn
     + `<div class="muted sd-sub">吃买盘：限价 FOK，全成或零成，最低价＝走到的最深一档买价。点击后控制服务先向交易所核对持仓、按最新盘口重新报价，再弹确认框；不进系统账本，成交后自动重读持仓。</div>` + orderOut};
 }
 function sdFocusTicket(key, b, side){
@@ -26523,7 +26553,7 @@ function sdCalc(day){
       summary = `${res.warn.length ? `<div class="down sd-sub">${res.warn.map(sdEsc).join("；")}</div>` : ""}
       ${small.length ? `<div class="down sd-sub">低于交易所最小单：${small.map(sdEsc).join("、")}——加大金额或去掉这些腿才能下单</div>` : ""}
       ${buying.length ? `<div class="sd-ctl"><button type="button" class="sd-btn sd-order" data-sd-order="${sdEsc(key)}"${SD.ordering || small.length ? " disabled" : ""}>✅ 确认下单（新买 ${buying.length} 腿 · ${sdN(res.newTotal, 2)} U）</button>
-        <span class="muted sd-sub">经本机网关逐腿买入（YES / NO）；${st.mode === "taker" ? "吃单＝限价 FAK（价格上限＝走到的最深一档，上限内有多少成多少、余量作废）" : "挂单＝post-only GTC，不保证成交"}；一腿失败即停发后面的腿；不记入系统账本</span></div>` : `<div class="muted sd-sub">已有持仓已经满足地板，不需要新买。</div>`}`;
+        <span class="muted sd-sub">经本机网关逐腿买入（YES / NO）；${st.mode === "taker" ? "吃单＝限价 FAK（价格上限＝走到的最深一档，上限内有多少成多少、余量作废）" : "挂单＝买一＋1 post-only，控制服务每分钟按盘口重挂剩余份数（不超过最高价），直到成交或撤单"}；一腿失败即停发后面的腿；不记入系统账本</span></div>` : `<div class="muted sd-sub">已有持仓已经满足地板，不需要新买。</div>`}`;
     }
   }
   const feeVal = st.fee == null ? (st.mode === "taker" ? SD.data.taker_fee_rate : 0) : st.fee;
@@ -26531,9 +26561,9 @@ function sdCalc(day){
   const holdNote = st.holdNote ? `<span class="muted sd-sub">${sdEsc(st.holdNote)}</span>` : "";
   return `<div class="sd-t sd-sec-order">实盘下单器（${st.goal === "breakeven" ? "保本" : "方向敞口"}；${sdEsc(key)}；${day.head_stage ? `模型列＝当日口径 ${sdEsc(day.head_stage)}` : "这一天没有概率信封，模型列空"}，市场列＝归一中价）</div>
     <div class="sd-ctl">
-      <label>价格口径 <select data-sd-mode="${sdEsc(key)}" data-calc="1">
-        <option value="taker"${st.mode === "taker" ? " selected" : ""}>吃卖一（逐档深度）</option>
-        <option value="maker"${st.mode === "maker" ? " selected" : ""}>挂买一+1（不保证成交）</option></select></label>
+      <label>买入方式 <select data-sd-mode="${sdEsc(key)}" data-calc="1">
+        <option value="taker"${st.mode === "taker" ? " selected" : ""}>吃单（吃卖一，逐档深度）</option>
+        <option value="maker"${st.mode === "maker" ? " selected" : ""}>挂单（买一＋1，每分钟重挂）</option></select></label>
       <label>手续费率 <input autocomplete="off" class="sd-in" type="number" step="0.01" min="0" data-sd-fee="${sdEsc(key)}" value="${sdEsc(feeVal)}"></label>
       <label>目标 <select data-sd-goal="${sdEsc(key)}">
         <option value="direct"${st.goal === "direct" ? " selected" : ""}>方向敞口：只按填写金额买</option>
@@ -26546,8 +26576,49 @@ function sdCalc(day){
     </div>
     <div class="sd-pnl">${sdPnlBoard(day, st, res, p, q)}</div>
     <div class="sd-calc-wrap"><div class="sd-calc-left">${sdPmLadder(day, st, res, key)}</div>
-    <div class="sd-summary"><div class="sd-tk-top">${tk.top}</div>${tk.field}<div class="sd-tk-body">${tk.body}</div></div></div>`;
+    <div class="sd-summary"><div class="sd-tk-top">${tk.top}</div>${tk.field}<div class="sd-tk-body">${tk.body}</div></div></div>
+    <div class="sd-makers" data-sd-maker="${sdEsc(key)}">${sdMakerList(key)}</div>`;
 }
+// 跟盘挂单 (user 2026-11-06 「挂单改为best+1,1分钟更新一次」): the working maker orders of this
+// station-day, walked every minute by the control service; each can be stopped here.
+function sdMakerList(key){
+  const M = (SD.makers || {})[key];
+  if(!M || !(M.orders || []).length) return "";
+  const word = {working: "跟盘中", reconcile: "待核对", done: "已完成", cancelled: "已撤单"};
+  const rows = M.orders.map(o => `<tr><td>${o.action === "SELL" ? "卖" : "买"} ${sdEsc(o.bucket)} <b>${sdEsc(o.side)}</b></td>
+    <td class="${o.status === "working" ? "up" : o.status === "reconcile" ? "down" : "muted"}">${word[o.status] || sdEsc(o.status)}</td>
+    <td class="mono">${o.child ? sdCents(o.child.price) : "—"}</td><td class="mono">${sdCents(o.bound)}</td>
+    <td class="mono">${sdN(o.filled || 0, 2)} / ${sdN(o.target_shares, 2)}</td>
+    <td class="sd-raw">${sdEsc(o.note || "")} · ${sdLocal(o.updated_at, true)}</td>
+    <td>${o.status === "working" || o.status === "reconcile" ? `<button type="button" class="sd-btn" data-sd-mcancel="${sdEsc(o.id)}" data-key="${sdEsc(key)}">撤单</button>` : ""}</td></tr>`).join("");
+  return `<div class="sd-t">跟盘挂单 <span class="muted sd-sub">控制服务每 ${Math.round(M.requote_seconds || 60)} 秒查一次成交并按盘口重挂 · 读取于 ${sdLocal(M.at, true)}</span></div>
+    <div class="scroll"><table class="sd-tab"><thead><tr><th>腿</th><th>状态</th><th>现挂价</th><th>最高 / 最低价</th><th>已成交 / 目标</th><th>说明</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function sdLoadMakers(key){
+  fetch(`http://127.0.0.1:8788/api/manual-maker-orders?station=${encodeURIComponent(SD.station)}&event_date=${encodeURIComponent(key)}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(j => {
+      if(!j || j.station !== SD.station) return;
+      SD.makers = SD.makers || {};
+      SD.makers[key] = {...j, at: new Date().toISOString()};
+      document.querySelectorAll(`[data-sd-maker="${key}"]`).forEach(el => { el.innerHTML = sdMakerList(key); });
+    }).catch(() => {});
+}
+function sdCancelMaker(key, id){
+  if(!confirm("撤掉这条跟盘挂单？已成交的份额不受影响。")) return;
+  fetch("http://127.0.0.1:8788/api/manual-maker-cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id})})
+    .then(r => r.json().then(j => { if(!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status)); return j; }))
+    .then(j => { if(j.status !== "cancelled") alert(j.note || "撤单未确认"); })
+    .catch(e => alert("撤单失败：" + (e.message || e)))
+    .finally(() => sdLoadMakers(key));
+}
+// The open order tools' maker lists, every 20 s (the walker moves them once a minute), and once soon after load.
+const sdPollMakers = () => {
+  if(document.hidden) return;
+  document.querySelectorAll("[data-sd-maker]").forEach(el => { if(el.offsetParent || el.innerHTML) sdLoadMakers(el.dataset.sdMaker); });
+};
+setInterval(sdPollMakers, 20000);
+setTimeout(sdPollMakers, 4000);
 // 刷新盘口 (user 2026-10-09「篮子计算器增加刷新盘口功能」): the panel redraws on
 // new probabilities, not on every move of the book; this re-reads the live
 // book on demand and reprices the calculator in place.
@@ -26610,7 +26681,7 @@ function sdLoadHoldings(key){
 }
 function sdOnInput(e){
   const t = e.target, ds = t.dataset;
-  const key = ds.sdAmt || ds.sdFee || ds.sdFloor || ds.sdGoal || ds.sdAmtNo || ds.sdSshares || ds.sdSellb || (ds.calc ? ds.sdMode : null);
+  const key = ds.sdAmt || ds.sdFee || ds.sdFloor || ds.sdGoal || ds.sdAmtNo || ds.sdSshares || ds.sdSellb || ds.sdCap || ds.sdSfloor || (ds.calc ? ds.sdMode : null);
   if(!key) return;
   const st = sdCalcState(key);
   // An amount typed on a rung makes that leg the ticket's (user 2026-10-18
@@ -26619,6 +26690,8 @@ function sdOnInput(e){
   else if(ds.sdAmtNo){ st.amtNo = st.amtNo || {}; st.amtNo[ds.b] = t.value; if(t.value !== ""){ st.selNo = st.selNo || {}; st.selNo[ds.b] = true; st.focus = {b: ds.b, side: "NO"}; st.tab = "buy"; } }
   else if(ds.sdFee) st.fee = t.value === "" ? null : Number(t.value);
   else if(ds.sdSshares) st.sellShares = t.value;
+  else if(ds.sdCap){ st.caps = st.caps || {}; st.caps[`${ds.b}|${ds.side}`] = t.value; }
+  else if(ds.sdSfloor) st.sellFloor = t.value;
   else if(ds.sdSellb){ const i = t.value.lastIndexOf("|"); st.sellB = t.value.slice(0, i); st.sellSide = t.value.slice(i + 1); delete st.sellShares; }
   else if(ds.sdFloor) st.floor = Number(t.value) || 0;
   else if(ds.calc){ st.mode = t.value; st.fee = null; }
@@ -26675,7 +26748,21 @@ function sdRefreshCalc(key, input){
   if(oldSum && newSum){
     ["sd-tk-top", "sd-tk-body"].forEach(c => {
       const o = oldSum.querySelector("." + c), n = newSum.querySelector("." + c);
-      if(o && n) o.innerHTML = n.innerHTML;
+      if(!o || !n) return;
+      // The price field being typed in (最高价 / 最低价) stays the same element.
+      const live = document.activeElement && o.contains(document.activeElement) ? document.activeElement.closest(".sd-tk-cap") : null;
+      const kind = el => { const i = el && el.querySelector("input"); return i ? (i.dataset.sdCap != null ? `cap|${i.dataset.b}|${i.dataset.side}` : "floor") : ""; };
+      const cand = live && live.parentElement === o ? n.querySelector(":scope > .sd-tk-cap") : null;
+      const fresh = cand && kind(cand) === kind(live) ? cand : null;
+      if(!fresh){ o.innerHTML = n.innerHTML; return; }
+      // Moving a focused field out of the page blurs it: everything around it is replaced instead.
+      [...o.childNodes].forEach(node => { if(node !== live) node.remove(); });
+      const kids = [...n.childNodes], at = kids.indexOf(fresh);
+      live.before(...kids.slice(0, at)); live.after(...kids.slice(at + 1));
+      const oh = live.querySelector(".sd-sub"), nh = fresh.querySelector(".sd-sub");
+      if(oh && nh) oh.innerHTML = nh.innerHTML;
+      const oi = live.querySelector("input"), ni = fresh.querySelector("input");
+      if(oi && ni) oi.placeholder = ni.placeholder;
     });
     const of = oldSum.querySelector(".sd-tk-field"), nf = newSum.querySelector(".sd-tk-field");
     if(of && nf){
@@ -26710,7 +26797,9 @@ function sdOrderLegs(day, st){
       // Under the venue's 1 U take floor: topped up (manual_basket_order.min_take_shares).
       if(n > 0 && p * n < 100000){ n = Math.ceil(100000 / p - 1e-9); while((p * n) % 1000) n += 1; cost = p * n / 100000; }
     }
-    return {bucket, side, shares: n / 100, limit_price: st.mode === "taker" ? cap : leg.levels[0][0], cost};
+    const typed = (st.caps || {})[`${bucket}|${side}`], top = typed === "" || typed == null || !isFinite(Number(typed)) ? null : Number(typed) / 100;
+    return {bucket, side, shares: n / 100, limit_price: st.mode === "taker" ? cap : leg.levels[0][0], cost,
+      max_price: st.mode === "maker" ? (top == null ? leg.levels[0][0] : top) : null};
   });
   return {res, legs};
 }
@@ -26756,8 +26845,8 @@ function sdPlaceOrderNow(key){
   if(!day) return;
   const {res, legs} = sdOrderLegs(day, st);
   if(!res.ok || !legs.length){ alert("计算器没有可下的篮子：" + ((res.warn || []).join("；") || "已有持仓已满足地板，不需要新买")); return; }
-  const modeWord = {taker:"吃卖一：限价 FAK，上限价内有多少成多少、余量作废", maker:"挂买一+1：post-only GTC，不保证成交"}[st.mode];
-  const lines = legs.map(l => `  ${l.bucket} ${l.side}：${l.shares} 份 × 限价 ${l.limit_price}（约 ${l.cost.toFixed(2)} U）`).join("\n");
+  const modeWord = {taker:"吃单：吃卖一，限价 FAK，上限价内有多少成多少、余量作废", maker:"挂单：买一＋1，post-only；控制服务每分钟按盘口重挂剩余份数（不超过各腿最高价），直到成交或撤单"}[st.mode];
+  const lines = legs.map(l => `  ${l.bucket} ${l.side}：${l.shares} 份 × ${st.mode === "maker" ? `先挂 ${l.limit_price}，最高 ${l.max_price}` : `限价 ${l.limit_price}`}（约 ${l.cost.toFixed(2)} U）`).join("\n");
   const ok = confirm(`确认用实盘钱包买入 ${SD.station} ${key}（${[...new Set(legs.map(l => l.side))].join(" + ")}）？\n盘口 ${sdLocal((day.market || {}).observed_at_utc, true)}（${sdAgo((day.market || {}).observed_at_utc)}）\n\n${lines}\n\n新花合计约 ${res.newTotal.toFixed(2)} U${res.sunk > 0 ? `（已花 ${res.sunk.toFixed(2)} U，全篮 ${res.total.toFixed(2)} U）` : ""}\n方式：${modeWord}\n\n经本机网关逐腿发送；一腿失败即停发后面的腿。`);
   if(!ok) return;
   const batch = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2, 10));
@@ -26767,7 +26856,8 @@ function sdPlaceOrderNow(key){
   sdRefreshCalc(key, null);
   fetch("http://127.0.0.1:8788/api/manual-basket-order", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({confirm: "BUY", station: SD.station, event_date: key, batch_id: batch, mode: st.mode,
-      legs: legs.map(l => ({bucket: l.bucket, side: l.side, shares: l.shares, limit_price: l.limit_price}))})})
+      legs: legs.map(l => ({bucket: l.bucket, side: l.side, shares: l.shares, limit_price: l.limit_price,
+        ...(l.max_price != null ? {max_price: l.max_price} : {})}))})})
     .then(r => r.json().then(j => { if(!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status)); return j; }))
     .then(j => { SD.orders[key] = j; })
     .catch(e => { SD.orders[key] = {error: /Failed to fetch|NetworkError|Load failed/.test(String(e))
@@ -26776,6 +26866,7 @@ function sdPlaceOrderNow(key){
     // the sell path did, the buy path only re-read the book, so 已投入 and the
     // holdings kept the pre-trade position and the same basket was offered again.
     .finally(() => { SD.ordering = false; sdRefreshCalc(key, null);
+      if(st.mode === "maker") sdLoadMakers(key);
       if(((SD.orders[key] || {}).results || []).some(x => x.event_type === "FILL")){ sdLoadHoldings(key); sdRefreshBookOnce(key); } });
 }
 // 卖出 (user 2026-10-09「没有卖出」): the server quotes the exact share count on
@@ -26792,6 +26883,25 @@ function sdPlaceSell(key){
     .then(r => r.json().then(j => { if(!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status)); return j; }));
   const why = e => /Failed to fetch|NetworkError|Load failed/.test(String(e)) ? "控制服务未连接（127.0.0.1:8788）" : String(e.message || e);
   SD.orders = SD.orders || {};
+  if(st.sellMode === "maker"){
+    const day = ((SD.data || {}).days || []).find(d => d.event_date === key) || {};
+    const k = ((day.market || {}).book || []).find(r => r.bucket === b) || {};
+    const ask = side === "YES" ? k.best_ask : (k.best_bid != null ? 1 - k.best_bid : null);
+    const typed = st.sellFloor === "" || st.sellFloor == null ? null : Number(st.sellFloor) / 100;
+    const floor = typed != null && isFinite(typed) ? typed : (ask == null ? null : Math.round((ask - 0.01) * 1000) / 1000);
+    if(floor == null || !(floor > 0 && floor < 1)){ alert("先填最低价"); return; }
+    if(!confirm(`确认用实盘钱包挂单卖出 ${SD.station} ${key} ${b} ${side}？\n\n${shares} 份，先挂卖一−1，最低 ${floor}\n控制服务每分钟查成交、按盘口重挂剩余份数，直到卖完或你撤单。`)) return;
+    const batch = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(16).slice(2, 10));
+    SD.ordering = true;
+    SD.orders[key] = {busy: true, action: "SELL", batch_id: batch};
+    sdRefreshCalc(key, null);
+    post("manual-basket-sell", {confirm: "SELL", mode: "maker", station: SD.station, event_date: key, batch_id: batch,
+      bucket: b, side, shares, min_price: floor})
+      .then(j => { SD.orders[key] = j; })
+      .catch(e => { SD.orders[key] = {error: why(e), action: "SELL", batch_id: batch}; })
+      .finally(() => { SD.ordering = false; sdSave(); sdRefreshCalc(key, null); sdLoadMakers(key); });
+    return;
+  }
   SD.ordering = true;
   SD.orders[key] = {busy: true, action: "SELL", batch_id: "向交易所核对持仓与盘口"};
   sdRefreshCalc(key, null);
@@ -26883,6 +26993,11 @@ function sdOnClick(e){
     const held = st.sellSide === "NO" ? sdHeldNo(st, st.sellB) : sdHeld(st, st.sellB);
     st.sellShares = String(Math.floor(held * Number(ds.v) + 1e-7) / 100);
     sdSave(); sdRefreshCalc(key, null);
+  } else if(ds.sdSmode){
+    const st = sdCalcState(ds.sdSmode);
+    st.sellMode = ds.v === "maker" ? "maker" : "taker"; sdSave(); sdRefreshCalc(ds.sdSmode, null);
+  } else if(ds.sdMcancel){
+    sdCancelMaker(ds.key, ds.sdMcancel);
   } else if(ds.sdSell){
     sdPlaceSell(ds.sdSell);
   } else if(ds.sdSync){
