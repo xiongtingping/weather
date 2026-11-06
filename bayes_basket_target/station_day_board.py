@@ -1388,6 +1388,49 @@ COMPOSITE_TMAX_SHIFT_PATH = ROOT / "config" / "ui" / "tmax_composite_shift_v1.js
 COMPOSITE_TMAX_SHIFT_RUNTIME = ROOT / "data" / "runtime" / "tmax_composite" / "tmax_composite_shift_v1.json"
 COMPOSITE_FORWARD_PATH = ROOT / "data" / "runtime" / "tmax_composite" / "forward_summary.json"
 COMPOSITE_FIRST_HOUR = 6
+# Night and early-morning intercepts that follow recent days (PROTOCOL_M12, user 2026-11-06
+# 「为什么观测更新型 MOS 的夜间……几乎都是在"暖侧"，重新拟合夜间清晨的数据」): the whole-window
+# intercept is what 0..8 h read almost alone, and it ran +0.12 C warm out of sample; EW30 cut
+# the MAE 1.144 -> 1.079 C.  Written daily by night_icpt.py, keyed by the first day it may serve.
+COMPOSITE_NIGHT_ICPT_PATH = ROOT / "data" / "runtime" / "tmax_composite" / "night_icpt_v1.json"
+COMPOSITE_NIGHT_HOURS = range(0, 9)
+
+
+_NIGHT_ICPT_CACHE: dict[str, Any] = {"mtime": None, "entries": {}}
+
+
+def with_night_intercepts(fit: Mapping[str, Any], station: str, day: str | None) -> Mapping[str, Any]:
+    """``fit`` with ``station``'s 0..8 h intercepts from the newest night entry keyed on or
+    before ``day`` and computed on this fit's coefficients (an entry reads only days before
+    its key); unchanged without one."""
+
+    if not day:
+        return fit
+    try:
+        mtime = COMPOSITE_NIGHT_ICPT_PATH.stat().st_mtime_ns
+        if _NIGHT_ICPT_CACHE["mtime"] != mtime:
+            _NIGHT_ICPT_CACHE.update(mtime=mtime, entries=json.loads(
+                COMPOSITE_NIGHT_ICPT_PATH.read_text(encoding="utf-8")).get("entries") or {})
+    except (OSError, ValueError):
+        return fit
+    entries = _NIGHT_ICPT_CACHE["entries"]
+    version = fit.get("version") or str(fit.get("fitted_at_utc") or "").replace(":", "").replace("-", "")
+    keys = [k for k, v in entries.items() if k <= day and v.get("fit_version") == version
+            and station in (v.get("stations") or {})]
+    if not keys:
+        return fit
+    key = max(keys)
+    own = entries[key]["stations"][station]
+    by_hour = dict(fit.get("by_hour") or {})
+    for h in COMPOSITE_NIGHT_HOURS:
+        line = by_hour.get(str(h))
+        if not line or str(h) not in own or station not in (line.get("stations") or {}):
+            continue
+        stations = dict(line["stations"])
+        stations[station] = {**stations[station], "icpt_c": own[str(h)], "icpt_whole_window_c": stations[station]["icpt_c"],
+                             "icpt_night_entry": key}
+        by_hour[str(h)] = {**line, "stations": stations}
+    return {**fit, "by_hour": by_hour}
 
 
 def _composite_at(by_hour: Mapping[int, Mapping[str, Any]], station: str, fit: Mapping[str, Any],
@@ -1455,7 +1498,7 @@ def _composite_at(by_hour: Mapping[int, Mapping[str, Any]], station: str, fit: M
             "resid_sd_c": own["resid_sd_c"] if own else line.get("fleet_resid_sd_c"), "t_df": line.get("t_df")}
 
 
-def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str) -> dict[str, Any] | None:
+def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str, day: str | None = None) -> dict[str, Any] | None:
     fit = None
     for path in (COMPOSITE_TMAX_SHIFT_RUNTIME, COMPOSITE_TMAX_SHIFT_PATH):
         try:
@@ -1465,6 +1508,7 @@ def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str) -> di
             continue
     if fit is None:
         return {"state": "unfitted"}
+    fit = with_night_intercepts(fit, station, day)
     table = fit.get("by_hour") or {}
     hours = sorted(int(h) for h in table)
     by_hour = {int(r["hour"]): r for r in rows}
@@ -2325,7 +2369,7 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
         "sat_forecast_sw_mj_so_far": round(sum(r["forecast"].get("sw") or 0 for r in measured) * 0.0036, 2) if measured and times else None,
         "inferred_sw_mj_so_far": round(sum(r["obs"]["inferred_sw_wm2"] for r in past) * 0.0036, 2) if past else None,
         "forecast_sw_mj_so_far": round(sum(r["forecast"].get("sw") or 0 for r in past) * 0.0036, 2) if past and times else None,
-        "composite_tmax_shift": _composite_tmax_shift(rows, station) if times else None,
+        "composite_tmax_shift": _composite_tmax_shift(rows, station, day) if times else None,
     }
 
 

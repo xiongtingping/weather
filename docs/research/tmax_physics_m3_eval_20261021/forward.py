@@ -87,7 +87,8 @@ def main() -> int:
             for H in HOURS:
                 if str(H) not in fit["by_hour"]:
                     continue
-                p = board._composite_at(br, r["station"], fit, H)
+                # PROTOCOL_M12: the night intercepts the board read for that day (entries are as-of).
+                p = board._composite_at(br, r["station"], board.with_night_intercepts(fit, r["station"], r["date"]), H)
                 if p is None:
                     continue
                 sun = e.sun_line(e.feats(r, H), H)

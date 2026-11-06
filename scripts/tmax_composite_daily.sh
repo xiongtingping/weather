@@ -59,6 +59,9 @@ step goes 1800 "$PY" "$M1/ingest_goes.py" --budget 1500
 # 7 min by day, past 15 min at night beside WRF and the cold offload (10-30 and
 # 10-31 both killed at 900 s, the card stuck on 10-25's days), so 30 min.
 step features 1800 "$PY" "$M3/features.py"
+# PROTOCOL_M12 (user 2026-11-06 「重新拟合夜间清晨的数据」): the 0..8 h intercepts from the
+# newest closed days, before the forward record scores them.
+step night_icpt 900 "$PY" "$M3/night_icpt.py"
 step forward 900 "$PY" "$M3/forward.py"
 # Weekly refit (Mondays UTC, or when no refit exists yet): a new version the
 # board reads from its next request; the old ones stay for the forward record.
@@ -67,5 +70,7 @@ step forward 900 "$PY" "$M3/forward.py"
 # in use; refused, the card stays and refit_gate.json says why.
 if [ "$(date -u +%u)" = "1" ] || [ ! -f "$OUT/tmax_composite_shift_v1.json" ]; then
   step refit 900 "$PY" "$M3/fit_board.py" --runtime
+  # A new card version reads night intercepts computed on its own coefficients.
+  step night_icpt_refit 900 "$PY" "$M3/night_icpt.py"
 fi
 receipt ok done
