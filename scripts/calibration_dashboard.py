@@ -16795,6 +16795,7 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-tk-cap{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin:8px 0}.sd-tk-cap .sd-in{width:72px}
 .sd-tk-smode button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 .sd-makers:empty{display:none}.sd-makers{margin-top:12px}
+.sd-clim-rest{font-size:12px;margin-top:4px}
 .sd-market-box{margin:44px 0 8px;padding:0 16px 16px;border:2px solid color-mix(in srgb,#e5534b 45%,var(--line));border-radius:12px;
   background:color-mix(in srgb,#e5534b 3%,transparent)}
 .sd-market-h{margin:0 -16px 12px;padding:10px 16px;border-radius:10px 10px 0 0;font-size:17px;font-weight:800;color:var(--text);
@@ -24133,14 +24134,15 @@ function sdClimatology(day){
     ${marks.map(([v, c, n]) => `<line x1="${x(v).toFixed(1)}" x2="${x(v).toFixed(1)}" y1="8" y2="32" stroke="${c}" stroke-width="${n === "常年均值" ? 1 : 2}"${n === "常年均值" ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdN(v, 1)}°C`)}</title></line>`).join("")}
     ${ys.map(y => `<circle cx="${x(y.high_c).toFixed(1)}" cy="20" r="3.2" fill="#8b6f47" fill-opacity=".75"><title>${y.year} 年 ${sdN(y.high_c, 1)}°C</title></circle>`).join("")}
     <text x="8" y="${H - 2}" font-size="9" fill="var(--muted)">${lo}°</text><text x="${W - 8}" y="${H - 2}" font-size="9" fill="var(--muted)" text-anchor="end">${hi}°</text></svg>`;
-  const cell = (name, v, tip) => `<div class="sd-det" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${name}</span></div><b>${v}</b></div>`;
-  const body = `<div class="sd-det-grid">${cell("最高", `最高 ${sdN(C.max_c, 1)}°C · ${C.max_year}`, `${C.max_year} 年 ${C.month_day} 最热，${sdN(C.max_c, 1)}°C`)}${cell("最低", `最低 ${sdN(C.min_c, 1)}°C · ${C.min_year}`, `${C.min_year} 年 ${C.month_day} 最凉，${sdN(C.min_c, 1)}°C`)}</div>`;
+  // The warmest year as the number (user 2026-11-06 「历史同日显示最高」); the mean and the coldest under it.
+  // 平均 and 最低 shown but quiet (「三个温度都要显示，突出最高，弱化最低和平均」).
+  const body = `<div class="muted sd-sub sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">平均 ${sdN(C.mean_c, 1)}°C · 最低 ${sdN(C.min_c, 1)}°C（${C.min_year}）</div>`;
   return sdModelCard({title: "历史同日", tag: "只读 · ERA5", color: "#8b6f47", dg: 1,
-    value: `${sdN(C.mean_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年 ${C.month_day} 的日最高温平均`,
-    cmp: [[`${bel ? bel.stage : "信念"} 比常年`, bel ? bel.mean - C.mean_c : null, "当前服务信念均值减历史同日平均"],
-      ["市场比常年", mk == null ? null : mk - C.mean_c, "市场均值减历史同日平均"],
-      ...(seen != null ? [["实测比常年", seen - C.mean_c, "这一天的已报最高减历史同日平均"]] : [])],
-    sub: `${C.month_day} · ${span} 共 ${C.n} 年的日最高温`,
+    value: `${sdN(C.max_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
+    cmp: [[`${bel ? bel.stage : "信念"} 比历史最高`, bel ? bel.mean - C.max_c : null, "当前服务信念均值减历史同日最高"],
+      ["市场比历史最高", mk == null ? null : mk - C.max_c, "市场均值减历史同日最高"],
+      ...(seen != null ? [["实测比历史最高", seen - C.max_c, "这一天的已报最高减历史同日最高"]] : [])],
+    sub: `历史最高 · ${C.max_year} 年 · ${C.month_day} · ${span} 共 ${C.n} 年的日最高温`,
     trend: svg, body,
     foot: `ERA5 再分析（Open-Meteo 档案）格点日最高，不是机场报文；点＝各年，虚线＝平均，绿＝${bel ? bel.stage : "信念"}，粉＝市场`});
 }
