@@ -23060,9 +23060,9 @@ function sdDay(day){
       head.fresh_until_utc ? `信封有效至 ${sdLocal(head.fresh_until_utc, true)}` : ""].filter(Boolean).join(" · ")}</span></h3>
     ${sdChain(day)}
     ${sdHitStrip(day)}${sdFirstChart()}
-    ${sdCompareChart(day)}${sdConvergence(day)}${sdProbExplain()}
+    ${sdCompareChart(day)}${sdConvergence(day)}
     ${sdTropicalRules(day)}
-    ${sdStatsTable(day, S)}
+    <!-- 各阶段统计表与它的说明不再显示 (user 2026-11-06 「这块内容不显示」) -->
     ${sdModels(day)}
     ${sdEvidence(day)}
     <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」) -->
