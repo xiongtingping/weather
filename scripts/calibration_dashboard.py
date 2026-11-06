@@ -23063,12 +23063,13 @@ function sdDay(day){
     ${sdCompareChart(day)}${sdConvergence(day)}${sdProbExplain()}
     ${sdTropicalRules(day)}
     ${sdStatsTable(day, S)}
+    ${sdModels(day)}
+    ${sdEvidence(day)}
+    <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」) -->
     <div class="sd-grid">
       <div class="sd-cell"><div class="sd-t">概率分布（温度竖排，高温在上）</div>${sdDistSvg(day, S)}</div>
       <div class="sd-cell">${sdBucketTable(day, S)}</div>
     </div>
-    ${sdModels(day)}
-    ${sdEvidence(day)}
     ${sdCalc(day)}
   </div>`;
 }
@@ -27325,11 +27326,11 @@ document.getElementById("app").innerHTML =
   // nothing (user 2026-10-17 「点击导航栏的“明日”，无法切换至“明日”视角」).
   // 曲线汇总 lands on the comparison chart (user 2026-10-18「曲线汇总加到导航栏」).
   // In page order (user 2026-11-02 「导航栏也要改下顺序」): TAF and METAR sit in 旁证 at the top.
-  const SD_PARTS = [["今日", "tab", "today"], ["TAF", "summary", "最新 TAF"],
-    ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["概率分布", ".sd-t", "概率分布（温度竖排"],
-    ["逐桶概率", ".sd-t", "逐桶概率"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["证据", ".sd-t", "证据："],
+  const SD_PARTS = [["模型概率", "tab", "today"], ["TAF", "summary", "最新 TAF"],
+    ["METAR", "summary", "METAR/SPECI"], ["曲线汇总", ".sd-t", "曲线汇总"], ["模型 run 与权重", ".sd-t", "模型 run 与权重"], ["证据", ".sd-t", "证据："],
     ["模型动量M", ".sd-evidence-title", "模型动量M"], ["逐小时实况对预报", "summary", "逐小时实况对预报", "hot"],
-    ["WRF", "summary", "WRF 最高温预报"], ["实盘下单器", ".sd-t", "实盘下单器"]];
+    ["WRF", "summary", "WRF 最高温预报"], ["概率分布", ".sd-t", "概率分布（温度竖排"],
+    ["逐桶概率", ".sd-t", "逐桶概率"], ["实盘下单器", ".sd-t", "实盘下单器"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
   // 逐小时实况对预报，导航栏也突出！」).
   const SD_PARTS_HTML = `<span class="jump-sub">${SD_PARTS.map(([label, sel, text, hot]) =>
