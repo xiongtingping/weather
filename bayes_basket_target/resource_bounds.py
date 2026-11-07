@@ -400,7 +400,15 @@ MAX_JSON_NODES = 500_000
 # project, store included, now lives on the external disk
 # (/Volumes/weather_data/weather, user 「将整个项目全部移动至外置硬盘」), which
 # has terabytes free, so the ceiling is no longer bounded by the volume.
-MAX_TARGET_DB_BYTES = 102400 * MIB
+# Raised 100 -> 110 GiB on 2026-11-07, on the user's ruling (「2」: move
+# archive.db back to the external disk).  The store went back on the SSD hot
+# tier on 10-29 and hit 100 GiB in use at ~07:00Z 11-07 with 1.9 GiB of SSD
+# left, so every writer stopped and the ceiling could not be raised in place.
+# Moving the 20 GiB archive.db off the SSD frees the room; +10 GiB keeps
+# roughly 13 GiB of the SSD free for swap (8 GiB RAM, swap reached 7 GiB the
+# same morning) and the WAL.  It is a bound on the SSD, not on the store's
+# needs: net growth is ~1 GiB/day, so this is about ten days.
+MAX_TARGET_DB_BYTES = 112640 * MIB
 # The native/P1 target SSOT is append-heavy (45 stations × member lineage).
 # Permit a bounded 512 MiB WAL so normal no-live cycles do not self-block;
 # SQLite checkpointing, database bytes, RSS and free-space guards remain hard.
