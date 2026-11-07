@@ -101,6 +101,19 @@ def test_step_and_index_urls_follow_each_publisher():
         N.step_url("ICON", RUN, 0)
 
 
+def test_ifs_hres_reads_all_four_cycles_from_the_oper_directory():
+    # User 2026-11-07 「接进来」: 06Z/18Z sit in the same oper directory, to 144 h.
+    assert N.SPECS["IFS_HRES"].cycles == (0, 6, 12, 18)
+    assert L.RUN_CYCLE_HOURS["IFS_HRES"] == (0, 6, 12, 18)
+    run18 = datetime(2026, 11, 6, 18, tzinfo=timezone.utc)
+    assert N.step_url("IFS_HRES", run18, 90).endswith("/20261106/18z/ifs/0p25/oper/20261106180000-90h-oper-fc.grib2")
+    now = datetime(2026, 11, 7, 1, 0, tzinfo=timezone.utc)
+    runs = L._candidate_runs("IFS_HRES", now, date(2026, 11, 7), "Asia/Shanghai", legacy=False)
+    assert run18 not in runs, "18Z is wanted only after its publication lag"
+    later = L._candidate_runs("IFS_HRES", now + timedelta(hours=2), date(2026, 11, 7), "Asia/Shanghai", legacy=False)
+    assert run18 in later
+
+
 def test_ecmwf_index_takes_the_surface_message_only():
     text = "\n".join([
         '{"param": "2t", "levtype": "pl", "_offset": 10, "_length": 5}',

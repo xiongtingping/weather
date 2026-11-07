@@ -10,8 +10,12 @@ themselves, so the listing-time forecast F (charter 267 (三)) can be built from
 native bytes only:
 
 * ``IFS_HRES`` -- ECMWF IFS HRES 0.25 degree, ECMWF open data on the GCS mirror
-  the AIFS lane already reads (``ifs/0p25/oper``, 00Z/12Z, 3-hourly steps; JSON
-  ``.index``); cell by the run's own ``lsm``.
+  the AIFS lane already reads (``ifs/0p25/oper``, 00Z/06Z/12Z/18Z, 3-hourly
+  steps; JSON ``.index``); cell by the run's own ``lsm``.  06Z/18Z sit in the
+  same ``oper`` directory under the same names, to 144 h (measured 2026-11-07:
+  the 06 日 18Z run's 49 steps landed 00:27-00:30Z, 6.5 h after init); read
+  since user 2026-11-07 「接进来」 -- with 00Z/12Z only, the board's HRES
+  arrow compared 12Z with 00Z while the relay's compared 18Z with 12Z.
 * ``GFS`` -- NOAA GFS 0.25 degree, ``noaa-gfs-bdp-pds`` (four cycles, 3-hourly;
   wgrib2 ``.idx``); cell by the run's own ``LAND`` at f000.
 * ``AIGFS`` -- NOAA's AI GFS 0.25 degree, ``noaa-nws-graphcastgfs-pds``
@@ -148,7 +152,7 @@ class ProductSpec:
 
 
 SPECS: Mapping[str, ProductSpec] = {
-    "IFS_HRES": ProductSpec("IFS_HRES", (0, 12), 3, "ecmwf_json", "ecmwf_lsm"),
+    "IFS_HRES": ProductSpec("IFS_HRES", (0, 6, 12, 18), 3, "ecmwf_json", "ecmwf_lsm"),
     "GFS": ProductSpec("GFS", (0, 6, 12, 18), 3, "noaa_idx", "gfs_land"),
     "AIGFS": ProductSpec("AIGFS", (0, 6, 12, 18), 6, "noaa_idx", "gfs_land"),
     "GDPS": ProductSpec("GDPS", (0, 12), 3, "whole_file", "gfs_land"),

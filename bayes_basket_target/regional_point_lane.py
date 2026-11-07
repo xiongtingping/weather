@@ -206,7 +206,8 @@ RUN_CYCLE_HOURS = {
     "AIFS": (0, 6, 12, 18),
     "IFS9KM": (0, 6, 12, 18),
     "UKMO10": (0, 6, 12, 18),
-    "IFS_HRES": (0, 12),
+    # 06Z/18Z in the same oper directory, to 144 h (user 2026-11-07 「接进来」).
+    "IFS_HRES": (0, 6, 12, 18),
     "GFS": (0, 6, 12, 18),
     "AIGFS": (0, 6, 12, 18),
     "GDPS": (0, 12),
