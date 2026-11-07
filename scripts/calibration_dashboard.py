@@ -16557,6 +16557,7 @@ table.sd-sky td.sd-sky-tags .pill{margin:1px 2px 1px 0}
 .sd-cx-plot .sd-cx-chart .sd-cx-projlab{font-size:11px;fill:var(--muted);paint-order:stroke;stroke:var(--card);stroke-width:3px}
 .sd-cx-chart .sd-cx-proj{cursor:help}
 .sd-cx-hls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 2px}
+.sd-cx-hls-1{grid-template-columns:1fr}
 .sd-cx-hl{border:1px solid var(--line);border-radius:10px;padding:6px 10px;display:flex;flex-direction:column;gap:1px}
 .sd-cx-hl small{font-size:11.5px;color:var(--muted)}.sd-cx-hl b{font-size:24px;line-height:1.2;white-space:nowrap}.sd-cx-hl span{font-size:12px;color:var(--muted);white-space:nowrap}
 .sd-cx-hl-hi{background:color-mix(in srgb,var(--pill-red-fg) 8%,transparent)}.sd-cx-hl-hi b{color:var(--pill-red-fg)}
@@ -26053,19 +26054,13 @@ function sdSky(day){
           ${(() => {
             // The latest estimate leads (user 2026-10-22 「大字改成最新的推算」, replacing
             // 10-21's highest-of-the-day): each hour's ΔT is the whole day's maximum as
-            // estimated with the data up to that hour, so the newest supersedes the rest;
-            // the day's highest and lowest past estimates stay in one muted line.
-            const S = (CX.series || []).filter(p => p.total_c != null && isFinite(p.total_c));
+            // estimated with the data up to that hour, so the newest supersedes the rest.
             const fc = CX.forecast_tmax_d1_c;
-            const hiP = S.length ? S.reduce((a, p) => p.total_c > a.total_c ? p : a, S[0]) : null;
-            const loP = S.length ? S.reduce((a, p) => p.total_c < a.total_c ? p : a, S[0]) : null;
             const T = v => fc == null ? "—" : sdN(fc + v, 1) + "°C";
-            // The day's highest and lowest estimate as two tiles (user 2026-10-26 「突出：
-            // 今天推算最高 12:00 → 21.0°C · 最低 09:00 → 19.9°C」): the temperature big,
-            // the hour the estimate was made under it.
-            const tile = (word, p, cls) => `<div class="sd-cx-hl ${cls}" title="${sdEsc(`${hh(p.hour)}:00 时做的推算：今天最高温 ${T(p.total_c)}（ΔT ${sdSg(p.total_c, 2)}°C）。时刻是做推算的钟点，不是气温出现的时刻`)}"><small>${word}</small><b>${T(p.total_c)}</b><span>${hh(p.hour)}:00 推算 · ${sdSg(p.total_c, 1)}</span></div>`;
-            const past = hiP && loP && S.length > 1 && hiP !== loP
-              ? `<div class="sd-cx-hls">${tile("今天推算最高", hiP, "sd-cx-hl-hi")}${tile("今天推算最低", loP, "sd-cx-hl-lo")}</div>` : "";
+            // One tile, the latest estimate (user 2026-11-07 「把今天推算最高、今天推算最低卡片改为：
+            // 目前推算最高温：19.2°C」「最新推算」), replacing 10-26's day's highest and lowest.
+            const past = fc == null || CX.total_c == null ? ""
+              : `<div class="sd-cx-hls sd-cx-hls-1"><div class="sd-cx-hl sd-cx-hl-hi" title="${sdEsc(`${hh(CX.hour)}:00 的最新推算：今天最高温 ${T(CX.total_c)}（日前预报 ${sdN(fc, 1)}°C，ΔT ${sdSg(CX.total_c, 2)}°C）`)}"><small>目前推算最高温</small><b>${T(CX.total_c)}</b><span>最新推算 · ${hh(CX.hour)}:00 · ΔT ${sdSg(CX.total_c, 1)}</span></div></div>`;
             return `<div class="sd-cx-peak"><small>最新推算 · ${hh(CX.hour)}:00</small><b class="${sdWarmCls(CX.total_c)}">${sdDeltaT(CX.total_c)}</b></div>`
               // best_match named, both runs (user 2026-10-27 「best_match在顶部温度卡显式」): the MOS
               // starts from the run one day earlier; the latest run is the temperature card's number.
