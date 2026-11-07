@@ -29,7 +29,7 @@ Charter 267 补记二 (user 「接」 to ICON, UKMO and ARPEGE natively, 2026-10
 
 * ``ICON_GLOBAL`` -- DWD ICON global 13 km on its icosahedral grid, DWD open
   data (``icon/grib/HH/t_2m/icon_global_icosahedral_single-level_YYYYMMDDHH_FFF_
-  T_2M.grib2.bz2``, one bz2 message a step, 00Z/12Z read at 3-hourly steps;
+  T_2M.grib2.bz2``, one bz2 message a step, all four cycles read at 3-hourly steps;
   each cycle directory holds only its newest run, so nothing is backfillable).
   The grid is ``unstructured_grid``: eccodes cannot search it, so the run's own
   time-invariant ``CLAT``/``CLON``/``FR_LAND`` place every station once (the
@@ -37,7 +37,7 @@ Charter 267 补记二 (user 「接」 to ICON, UKMO and ARPEGE natively, 2026-10
   point count, and each step is one ``values`` read picked at those cells.
 * ``ARPEGE`` -- Meteo-France ARPEGE 0.25 degree, the PNT bucket on OVH
   (``pnt/<run>/arpege/025/SP1/arpege__025__SP1__<000H024H|025H048H|049H072H|
-  073H102H>__<run>.grib2``, 00Z/12Z; hourly to 48 h, 3-hourly after).  The
+  073H102H>__<run>.grib2``, all four cycles; hourly to 48 h, 3-hourly after).  The
   packages carry fourteen surface fields, ~0.74 GB a run, with no index, and the
   bucket serves ~1.4 MB/s a stream (measured 10-11), so a package is never
   downloaded: it is cut into ``ARPEGE_SEGMENT_BYTES`` segments, each segment
@@ -48,7 +48,7 @@ Charter 267 补记二 (user 「接」 to ICON, UKMO and ARPEGE natively, 2026-10
 * ``UKMO_GLOBAL`` -- Met Office global 10 km, the Met Office's AWS open data
   (``met-office-atmospheric-model-data/global-deterministic-10km/<run>/<valid>-
   PT<lead>H00M-temperature_at_screen_level_max-PT01H.nc`` to 54 h, ``-PT03H``
-  after; four cycles, read 00Z/12Z).  Period maxima, not instants: a day's
+  after; four cycles, all read, 06Z/18Z to 69 h).  Period maxima, not instants: a day's
   maximum from them misses no peak.  NetCDF4/HDF5, 128 x 128 gzip chunks, and
   the bucket serves ~50 KB/s a connection from here (measured 10-11), so a
   file is never downloaded: h5py (installed in the project venv for this,
@@ -112,6 +112,8 @@ ICON_GRID_POINT_COUNTS = frozenset({2949120})
 ICON_GRID_CACHE = Path(__file__).resolve().parents[1] / "data" / "runtime" / "official_nwp_sources" / "icon_global" / "grid"
 UKMO_BASE_URL = "https://met-office-atmospheric-model-data.s3.eu-west-2.amazonaws.com/global-deterministic-10km"
 UKMO_HOURLY_LAST_STEP = 54
+# The 06Z/18Z runs' last file (measured 2026-11-07: +69 h present, +72 h absent).
+UKMO_SHORT_CYCLE_LAST_STEP = 69
 UKMO_BLOCK_BYTES = 64 * 1024
 UKMO_MAX_FILE_BLOCKS = 64  # metadata blocks a file may pull before failing closed
 UKMO_MAX_CHUNK_BYTES = 1024 * 1024
@@ -144,11 +146,18 @@ class ProductSpec:
     index_kind: str  # "ecmwf_json" | "noaa_idx" | "whole_file" | "dwd_bz2" | "arpege_package" | "hdf5_chunks"
     mask: str  # "ecmwf_lsm" | "gfs_land" | "icon_fr_land"
     explicit_steps: tuple[int, ...] | None = None
+    # (cycle hour, last step) for cycles the publisher runs shorter than the
+    # capture reach: a step past it is never asked for (a 404 there would
+    # fail the whole run), and the lane's horizon reads the same number.
+    last_step_by_cycle: tuple[tuple[int, int], ...] = ()
 
-    def steps(self) -> list[int]:
-        if self.explicit_steps is not None:
-            return list(self.explicit_steps)
-        return list(range(0, MAX_CAPTURE_STEP + 1, self.step_hours))
+    def steps(self, cycle_hour: int | None = None) -> list[int]:
+        out = (
+            list(self.explicit_steps) if self.explicit_steps is not None
+            else list(range(0, MAX_CAPTURE_STEP + 1, self.step_hours))
+        )
+        last = dict(self.last_step_by_cycle).get(cycle_hour) if cycle_hour is not None else None
+        return out if last is None else [step for step in out if step <= last]
 
 
 SPECS: Mapping[str, ProductSpec] = {
@@ -156,8 +165,13 @@ SPECS: Mapping[str, ProductSpec] = {
     "GFS": ProductSpec("GFS", (0, 6, 12, 18), 3, "noaa_idx", "gfs_land"),
     "AIGFS": ProductSpec("AIGFS", (0, 6, 12, 18), 6, "noaa_idx", "gfs_land"),
     "GDPS": ProductSpec("GDPS", (0, 12), 3, "whole_file", "gfs_land"),
-    "ICON_GLOBAL": ProductSpec("ICON_GLOBAL", (0, 12), 3, "dwd_bz2", "icon_fr_land"),
-    "ARPEGE": ProductSpec("ARPEGE", (0, 12), 3, "arpege_package", "gfs_land"),
+    # User 2026-11-07 「其他确定性预报也增加轮次」: every cycle each publisher
+    # issues (measured 11-07 on the 06 日 runs).  ICON 06Z/18Z run to 120 h
+    # (00Z/12Z 180 h); ARPEGE 06Z/18Z carry the same four SP1 packages to
+    # 102 h; UKMO 06Z/18Z stop at 69 h (00Z/12Z past 96 h).  GDPS issues 00Z
+    # and 12Z only: the Datamart has no 06/18 directory.
+    "ICON_GLOBAL": ProductSpec("ICON_GLOBAL", (0, 6, 12, 18), 3, "dwd_bz2", "icon_fr_land"),
+    "ARPEGE": ProductSpec("ARPEGE", (0, 6, 12, 18), 3, "arpege_package", "gfs_land"),
     # 补记三 (user 10-11 「用逐小时步取日最高温（先从 GFS 试）」): GFS's own
     # hourly files to f120, the same objects read at every hour -- a research
     # arm until the paired test rules on it.
@@ -170,8 +184,9 @@ SPECS: Mapping[str, ProductSpec] = {
     "GFS_SFLUX": ProductSpec("GFS_SFLUX", (0, 6, 12, 18), 3, "noaa_idx", "gfs_sflux_land"),
     # Hourly maxima to 54 h, 3-hourly maxima after (the files the run publishes).
     "UKMO_GLOBAL": ProductSpec(
-        "UKMO_GLOBAL", (0, 12), 3, "hdf5_chunks", "gfs_land",
+        "UKMO_GLOBAL", (0, 6, 12, 18), 3, "hdf5_chunks", "gfs_land",
         explicit_steps=tuple(range(1, UKMO_HOURLY_LAST_STEP + 1)) + tuple(range(57, MAX_CAPTURE_STEP + 1, 3)),
+        last_step_by_cycle=((6, UKMO_SHORT_CYCLE_LAST_STEP), (18, UKMO_SHORT_CYCLE_LAST_STEP)),
     ),
 }
 
@@ -603,7 +618,7 @@ def run_published(product: str, run_init: datetime, step: int | None = None) -> 
     """Is the run out to the step the lane needs?  One small read."""
 
     spec = SPECS[product]
-    wanted = int(step if step is not None else spec.steps()[-1])
+    wanted = int(step if step is not None else spec.steps(_utc(run_init).hour)[-1])
     url = index_url(product, run_init, wanted)
     if url is None:
         last = "no_attempt"
@@ -630,7 +645,7 @@ def local_day_steps(
     )
     stamp = _utc(run_init)
     return [
-        step for step in SPECS[product].steps()
+        step for step in SPECS[product].steps(stamp.hour)
         if start <= stamp + timedelta(hours=step) < start + timedelta(days=1)
     ]
 

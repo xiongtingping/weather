@@ -211,10 +211,11 @@ RUN_CYCLE_HOURS = {
     "GFS": (0, 6, 12, 18),
     "AIGFS": (0, 6, 12, 18),
     "GDPS": (0, 12),
-    "ICON_GLOBAL": (0, 12),
-    "ARPEGE": (0, 12),
+    # User 2026-11-07 「其他确定性预报也增加轮次」; GDPS issues 00Z/12Z only.
+    "ICON_GLOBAL": (0, 6, 12, 18),
+    "ARPEGE": (0, 6, 12, 18),
     "GFS_HOURLY": (0, 6, 12, 18),
-    "UKMO_GLOBAL": (0, 12),
+    "UKMO_GLOBAL": (0, 6, 12, 18),
     "GFS_SFLUX": (0, 6, 12, 18),
 }
 # How long after its nominal hour a run is normally on the archive.
@@ -277,7 +278,10 @@ def product_horizon_hours(product: str, run_init: datetime) -> int:
     if product in ("IFS9KM", "UKMO10"):
         return 95
     if product in NATIVE_DETERMINISTIC_PRODUCTS:
-        return 96
+        # The capture's own last step for this cycle (UKMO 06Z/18Z: 69 h).
+        from .native_deterministic_point_archive import SPECS  # noqa: PLC0415
+
+        return int(SPECS[product].steps(hour)[-1])
     raise ContractError("regional_point_product_unknown")
 # Extraction versions whose run label was derived from the clock rather than
 # read from the transport (CMA v1/v2): a named-run row on the same key

@@ -114,6 +114,27 @@ def test_ifs_hres_reads_all_four_cycles_from_the_oper_directory():
     assert run18 in later
 
 
+def test_every_native_cycle_is_read_within_its_own_reach():
+    # User 2026-11-07 「其他确定性预报也增加轮次」: GDPS issues 00Z/12Z only.
+    for product in ("ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL"):
+        assert N.SPECS[product].cycles == (0, 6, 12, 18)
+        assert L.RUN_CYCLE_HOURS[product] == (0, 6, 12, 18)
+    assert N.SPECS["GDPS"].cycles == (0, 12)
+    run06 = datetime(2026, 11, 6, 6, tzinfo=timezone.utc)
+    run00 = datetime(2026, 11, 6, 0, tzinfo=timezone.utc)
+    assert N.SPECS["UKMO_GLOBAL"].steps(6)[-1] == 69
+    assert N.SPECS["UKMO_GLOBAL"].steps(0)[-1] == 96
+    assert L.product_horizon_hours("UKMO_GLOBAL", run06) == 69
+    assert L.product_horizon_hours("UKMO_GLOBAL", run00) == 96
+    assert L.product_horizon_hours("ICON_GLOBAL", run06) == 96
+    # A day whose afternoon lies past 69 h is not wanted from the short run,
+    # and no step past it is ever asked for.
+    steps = N.local_day_steps(product="UKMO_GLOBAL", run_init=run06, event_date=date(2026, 11, 8), utc_offset_hours=-5)
+    assert steps and max(steps) <= 69
+    late = L._candidate_runs("UKMO_GLOBAL", datetime(2026, 11, 6, 20, tzinfo=timezone.utc), date(2026, 11, 9), "America/Chicago", legacy=False)
+    assert run06 not in late
+
+
 def test_ecmwf_index_takes_the_surface_message_only():
     text = "\n".join([
         '{"param": "2t", "levtype": "pl", "_offset": 10, "_length": 5}',
