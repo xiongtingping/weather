@@ -659,6 +659,14 @@ MAX_FORWARD_P0_STATIONS = expected_station_count()
 # 45 stations x three open event days is what the horizon prune below leaves
 # behind, and at the observed packet size that is ~13MiB with headroom.
 MAX_REPUBLISHER_INBOX_PACKETS = expected_station_count() * 3
+# Both inboxes read together at ingress (the republisher one above and the
+# official one, which the capture prunes to the same three open days).  This
+# was a literal 256, under the 2 x 48 x 3 = 288 the two caps allow between
+# them: it held only while the official capture rarely had every station's
+# D+2.  2026-11-08 11:5xZ the post-rebuild capture filled all three days
+# (124 + 143 = 267) and every production cycle failed closed on
+# ``combined_native_forward_inbox_limit_exceeded``.
+MAX_COMBINED_FORWARD_INBOX_PACKETS = 2 * MAX_REPUBLISHER_INBOX_PACKETS
 # Capture states that mean an official packet is on its way for this scope.
 #
 # The republisher is a fallback for scopes the official archives cannot serve,
@@ -20441,7 +20449,7 @@ class TargetProductionWorker:
                             ),
                         )
                     )
-                if len(raw_native_packets) > 256:
+                if len(raw_native_packets) > MAX_COMBINED_FORWARD_INBOX_PACKETS:
                     raise ContractError(
                         "combined_native_forward_inbox_limit_exceeded"
                     )
