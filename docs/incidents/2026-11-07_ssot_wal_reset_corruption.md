@@ -45,4 +45,24 @@ python.org 3.13.3 框架版 Python 把 SQLite **3.49.1** 静态链进 `lib-dynlo
 
 ## 重建
 
-（重建完成后补记：源指纹、6 张表保留与丢弃的行、校验结果、停机时长。）
+驱动 `scripts/ops/rebuild_ssot_after_wal_reset_20261108.sh`，工作目录 `/Volumes/weather_data/ssot_rebuild_20261108/`（`driver.log`、`fingerprint.json`、`salvage_cuts.json`），坏原库留在同目录 `ssot_source_corrupt_20261107.db`。
+
+- **停机** 05:44:17Z–11:04:04Z（5 h 20 min），停 20 个作业；`wrf_*`、公网隧道、出口代理守护照跑，实盘暂停旗不动。
+- **扫描**：6 张坏表各自只有一处缺口，都在表尾，缺口之后没有可读的行。
+- **截断点**（`rebuild_ssot_compact.py --salvage-cuts`，从截断点往下复制，不触碰其后的页）：保留到最后一个完整持久化批次 15:25:40.353Z（该批 164 条激活、164 条工件、164 条日志，三表一致）。15:27:13.646Z 那批跨过缺口，只读得出 1 条激活、3 条日志，整批丢弃；其后各批同样丢弃。由生产进程的 OOS 按站轮转重算，重启后两分钟内已有 2 站重新激活。
+
+  | 表 | 保留至 rowid |
+  |---|---|
+  | `calibration_native_ensemble_activation` | 2,835,372 |
+  | `calibration_seat_weight_rule_journal` | 2,571,786 |
+  | `calibration_cross_native_ensemble_oos_evaluation` | 3,651,655 |
+  | `calibration_cross_native_ensemble_artifact` | 2,596,582 |
+  | `calibration_cross_native_ensemble_oos_prediction` | 7,888,686 |
+  | `calibration_cross_native_ensemble_selection_evidence` | 2,575,706 |
+- **用时**：指纹 408 s，共 164 表、51,371,922 行；暂存 41 min；原库拷到外置盘 22 min；建库 3 h 02 min；校验 66 min。
+- **校验 `VERIFIED`**：
+  - 164 张表逐表 `integrity_check` 全部 ok，外键 0。
+  - 对象数一致：164 表、154 索引、188 触发器、1 视图。
+  - 行数与指纹逐表一致，序列一致。
+  - 7 张核心表摘要一致，`auto_vacuum=2`。
+- **结果**：新库 105.6 GB，SSD 余 13 GiB。所有持库 Python 进程加载的都是 `sqlite_override/_sqlite3`，没有一个用旧版。重启后首轮生产 67 s 完成，此后日志里没有新的 malformed。冷搬作业已重新启用。
