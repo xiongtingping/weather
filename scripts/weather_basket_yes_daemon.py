@@ -822,15 +822,13 @@ def capture_ssot_wal_forensics(
         ]
     except (OSError, subprocess.SubprocessError) as exc:
         record["holders_error"] = f"{type(exc).__name__}:{exc}"
-    try:
-        check = sqlite3.connect(str(db_path), timeout=0, isolation_level=None)
-        try:
-            row = check.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-            record["passive_checkpoint"] = list(row or ())
-        finally:
-            check.close()
-    except sqlite3.Error as exc:
-        record["passive_checkpoint_error"] = f"{type(exc).__name__}:{exc}"
+    # No checkpoint here (2026-11-08, user 「按方案修」).  This probe used to
+    # run its own PASSIVE checkpoint every minute while the WAL was high --
+    # one more process checkpointing beside the daemon's TRUNCATE and every
+    # writer's autocheckpoint, the concurrency SQLite's WAL-reset bug needs
+    # (11-07 16:18Z: the SSOT lost page 1's last frame, see
+    # docs/incidents/2026-11-07_ssot_wal_reset_corruption.md).  The frame
+    # counts it reported are read off the -shm index below instead.
     record["read_pins"] = ssot_wal_read_pins(Path(db_path))
     if probe is not None:
         try:
@@ -6681,6 +6679,14 @@ def main() -> int:
         default="",
     )
     args = parser.parse_args()
+    # Refuse to start on a SQLite with the WAL-reset bug (2026-11-08): the
+    # resident checkpoints the SSOT and spawns every writer lane with this
+    # interpreter, so an old library here means old writers everywhere.
+    from bayes_basket_target.resource_bounds import (  # noqa: PLC0415
+        assert_sqlite_library_safe,
+    )
+
+    assert_sqlite_library_safe()
     config = load_config()
     conn = _open_runtime(args.db)
     ingress = ReportedTrajectoryAwcIngress(conn, config=config)

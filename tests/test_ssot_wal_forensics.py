@@ -21,7 +21,7 @@ def _daemon():
     return module
 
 
-def test_a_record_names_holders_the_checkpoint_and_our_own_statements(tmp_path) -> None:
+def test_a_record_names_holders_the_wal_frames_and_our_own_statements(tmp_path) -> None:
     daemon = _daemon()
     db = tmp_path / "ssot.db"
     holder = sqlite3.connect(db)
@@ -35,7 +35,8 @@ def test_a_record_names_holders_the_checkpoint_and_our_own_statements(tmp_path) 
     )
     assert record["wal_bytes"] == 123
     assert any("python" in line.lower() for line in record["holders"]), record
-    assert len(record["passive_checkpoint"]) == 3
+    assert "passive_checkpoint" not in record  # a probe never checkpoints
+    assert record["read_pins"]["mx_frame"] >= 0
     assert record["own_statements"] == {"in_flight": [{"sql": "SELECT 1"}]}
     assert json.loads(out.read_text().splitlines()[-1])["wal_bytes"] == 123
     holder.close()
@@ -84,3 +85,15 @@ def test_the_read_pins_name_the_process_on_an_old_snapshot(tmp_path) -> None:
         reader.kill()
         reader.wait()
         writer.close()
+
+
+def test_an_unsafe_sqlite_library_is_refused(monkeypatch) -> None:
+    from bayes_basket_target import resource_bounds as rb
+
+    rb.assert_sqlite_library_safe()  # the project .venv loads >= 3.51.3
+    monkeypatch.setattr(rb.sqlite3, "sqlite_version_info", (3, 49, 1))
+    monkeypatch.setattr(rb.sqlite3, "sqlite_version", "3.49.1")
+    import pytest
+
+    with pytest.raises(rb.ResourceBoundError, match="target_sqlite_library_unsafe:3.49.1"):
+        rb.assert_sqlite_library_safe()

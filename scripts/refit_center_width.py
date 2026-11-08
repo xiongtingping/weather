@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bayes_basket_target import serving_arithmetic
+from bayes_basket_target.resource_bounds import install_wal_yield  # noqa: E402
 from bayes_basket_target.center_width_store import served_arithmetic_anchor
 from bayes_basket_target.center_width_store import (  # noqa: E402
     CENTER_WIDTH_SERVED_STAGES,
@@ -143,6 +144,14 @@ def main() -> int:
             except sqlite3.Error:
                 conn.rollback()
         conn.commit()
+    # A bounded snapshot (2026-11-08, user 「按方案修」).  On 11-07 this run
+    # held its read slot at WAL frame 0 from 14:33Z to 16:16Z; the WAL grew
+    # to 883 MB behind it, the guard blocked every writer from 15:34Z, and
+    # the full backfill-and-reset when it let go is where the SSOT lost
+    # page 1's last frame.  Past the reader line its statements are
+    # interrupted: the stage being fitted rolls back to its savepoint, the
+    # stages that landed stay, and the next daily run fits the rest.
+    yielded = install_wal_yield(conn, database)
     try:
         if per_stage:
             stages = {}
@@ -175,17 +184,27 @@ def main() -> int:
     # isolation, so a run can be part success.  It is still a failed run
     # (the exit code says so), but the lanes that landed are reported
     # rather than thrown away with the one that did not.
-    failed = sorted(
-        stage
-        for stage, entry in stages.items()
-        if entry.get("error")
-        or (entry.get("station_width") or {}).get("error")
+    def _error(entry: dict) -> str:
+        return str(
+            entry.get("error")
+            or (entry.get("station_width") or {}).get("error")
+            or ""
+        )
+
+    failed = sorted(stage for stage, entry in stages.items() if _error(entry))
+    # A stage the WAL line interrupted kept its previous fit; that is a
+    # deferral, not a failure of the fit.
+    deferred = sorted(
+        stage for stage in failed
+        if yielded["yielded"] and "interrupted" in _error(stages[stage])
     )
+    failed = [stage for stage in failed if stage not in deferred]
     print(json.dumps({
         "schema": "center_width_refit_report_v2",
         "stages": stages,
         "activated_stages": activated,
         "failed_stages": failed,
+        "yielded_to_writer_stages": deferred,
         "min_decision_at_utc": min_decision,
         "committed": bool(args.commit),
         "calls_order_gateway": False,
@@ -193,6 +212,9 @@ def main() -> int:
     }, ensure_ascii=False, sort_keys=True))
     if args.summary:
         for stage, entry in sorted(stages.items()):
+            if stage in deferred:
+                print(f"SUMMARY {stage}: DEFERRED — WAL 过读者线，让位给写者，保留上一版")
+                continue
             if entry.get("error"):
                 error = entry["error"]
                 print(f"SUMMARY {stage}: FAILED — 本次未拟合 {error}")

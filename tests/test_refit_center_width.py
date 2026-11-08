@@ -416,6 +416,48 @@ class StageIsolationTest(unittest.TestCase):
         self.assertIn("SUMMARY P0-M: 宪章150起不服务，不拟合 [RETIRED]", text)
 
 
+    def test_a_stage_interrupted_by_the_wal_line_is_deferred_not_failed(self) -> None:
+        """11-07: a 1.75 h snapshot pinned the WAL; past the reader line the
+        fit yields, keeps the previous artifact and exits clean."""
+
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        if str(ROOT / "scripts") not in sys.path:
+            sys.path.insert(0, str(ROOT / "scripts"))
+        import refit_center_width as cli
+
+        with tempfile.NamedTemporaryFile(suffix=".db") as handle:
+            seed = sqlite3.connect(handle.name)
+            ensure_center_width_schema(seed)
+            seed.commit()
+            seed.close()
+
+            def interrupted(conn, *, commit, min_decision_at_utc=None):
+                return {"P0": {"stage": "P0", "served_stage": True,
+                               "error": "OperationalError: interrupted"}}
+
+            out = io.StringIO()
+            with mock.patch.object(
+                cli, "refit_all_center_width", interrupted
+            ), mock.patch.object(
+                cli, "install_wal_yield", lambda conn, db: {"yielded": True}
+            ), mock.patch.object(
+                sys, "argv",
+                ["refit_center_width.py", "--db", handle.name,
+                 "--commit", "--summary"],
+            ), redirect_stdout(out):
+                code = cli.main()
+
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn('"failed_stages": []', text)
+        self.assertIn('"yielded_to_writer_stages": ["P0"]', text)
+        self.assertIn("SUMMARY P0: DEFERRED", text)
+
+
 class BlockSamplingTest(unittest.TestCase):
     """One decision per three-hour block, chosen without reading the rest.
 

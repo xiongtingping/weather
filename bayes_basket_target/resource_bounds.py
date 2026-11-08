@@ -1098,6 +1098,24 @@ def inspect_target_resource_budget(
     }
 
 
+# SQLite releases before 3.51.3 carry the WAL-reset bug: a checkpoint that
+# runs while another connection's commit resets the WAL can skip part of a
+# transaction (sqlite.org/wal.html#walresetbug).  The SSOT hit it on
+# 2026-11-07 16:18Z -- page 1's last frame was lost, the header page count
+# fell 1,127 pages short and later writers allocated pages twice -- under
+# the python.org 3.13.3 build's bundled 3.49.1.  The project .venv now loads
+# a rebuilt _sqlite3 (scripts/sqlite_override/install.sh); a process that
+# still has an older library must not open the target at all.
+MIN_SAFE_SQLITE_VERSION = (3, 51, 3)
+
+
+def assert_sqlite_library_safe() -> None:
+    if tuple(sqlite3.sqlite_version_info) < MIN_SAFE_SQLITE_VERSION:
+        raise ResourceBoundError(
+            f"target_sqlite_library_unsafe:{sqlite3.sqlite_version}"
+        )
+
+
 def assert_connection_target_capacity(
     conn: sqlite3.Connection,
     *,
@@ -1108,6 +1126,7 @@ def assert_connection_target_capacity(
     path = _database_path_from_connection(conn)
     if path is None:
         return None
+    assert_sqlite_library_safe()
     if recover_oversized_wal:
         checkpoint_target_wal_once_if_oversized(
             conn,
@@ -1150,7 +1169,9 @@ __all__ = [
     "MAX_WS_EVIDENCE_CACHE_SCOPES",
     "ResourceBoundError",
     "assert_process_memory_budget",
+    "assert_sqlite_library_safe",
     "checkpoint_target_wal_once_if_oversized",
+    "MIN_SAFE_SQLITE_VERSION",
     "install_wal_yield",
     "READER_YIELD_WAL_BYTES",
     "assert_connection_target_capacity",
