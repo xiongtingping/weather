@@ -214,3 +214,64 @@ def test_a_row_on_a_page_no_longer_its_tables_is_skipped_and_named(tmp_path: Pat
     assert sorted(r[0] for r in check.execute("SELECT rowid FROM art")) == readable
     assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     check.close()
+
+
+def test_a_salvage_cut_keeps_the_readable_head_and_leaves_the_tail(tmp_path: Path) -> None:
+    """2026-11-08: the 11-07 WAL-reset bug left a table's tail on pages the
+    header no longer covers.  A named cut copies every row at or below it
+    (each must read), leaves the rest, and the proof counts against it."""
+
+    mod = _module()
+    src = tmp_path / "src.db"
+    c = sqlite3.connect(src)
+    c.execute("CREATE TABLE art(artifact_id TEXT PRIMARY KEY, body TEXT)")
+    c.execute("CREATE TABLE ok(v)")
+    for i in range(200):
+        c.execute("INSERT INTO art VALUES(?,?)", (f"a{i:04d}", "x" * 900))
+        c.execute("INSERT INTO ok VALUES(?)", (i,))
+    c.commit()
+    root = c.execute("SELECT rootpage FROM sqlite_master WHERE name='art'").fetchone()[0]
+    page_size = c.execute("PRAGMA page_size").fetchone()[0]
+    c.close()
+    raw = bytearray(src.read_bytes())
+    at = (root - 1) * page_size
+    right = int.from_bytes(raw[at + 8:at + 12], "big")
+    # the first rowid on the last leaf: everything before it is the head
+    leaf = (right - 1) * page_size
+    first_cell = int.from_bytes(raw[leaf + 8:leaf + 10], "big")
+    _payload, n = 0, first_cell
+    while raw[leaf + n] & 0x80:
+        n += 1
+    n += 1
+    rowid = 0
+    while True:
+        b = raw[leaf + n]; rowid = (rowid << 7) | (b & 0x7F); n += 1
+        if not b & 0x80:
+            break
+    raw[leaf] = 0                                          # the tail is unreadable
+    src.write_bytes(bytes(raw))
+    cut = rowid - 1
+    cuts_file = tmp_path / "cuts.json"
+    cuts_file.write_text(json.dumps({"cuts": {"art": cut}, "reason": "test"}))
+    cuts = mod._load_cuts(cuts_file)
+
+    doc = mod.fingerprint(src, cuts)
+    assert doc["counts"]["art"] == cut and doc["salvage_cuts"] == {"art": cut}
+    staging, out = tmp_path / "stage.db", tmp_path / "out.db"
+    staged = mod.stage(source=src, staging=staging, budget_seconds=60, cuts=cuts)
+    assert staged["state"] == "STAGED" and staged["salvage_cuts"] == {"art": cut}
+    assert mod.build(source=staging, target=out, budget_seconds=60, expected=doc)["state"] == "BUILT"
+    proof = mod.verify(source=staging, target=out, expected=doc)
+    assert proof["row_counts_match"] and proof["integrity_check"] == "ok"
+    check = sqlite3.connect(out)
+    assert [r[0] for r in check.execute("SELECT rowid FROM art ORDER BY rowid")] == list(range(1, cut + 1))
+    assert check.execute("SELECT COUNT(*) FROM ok").fetchone()[0] == 200
+    check.close()
+
+
+def test_a_cut_needs_a_reason(tmp_path: Path) -> None:
+    mod = _module()
+    f = tmp_path / "cuts.json"
+    f.write_text(json.dumps({"cuts": {"art": 3}}))
+    with pytest.raises(ValueError, match="reason"):
+        mod._load_cuts(f)

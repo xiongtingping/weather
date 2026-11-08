@@ -304,7 +304,57 @@ def _readable_extent(conn: sqlite3.Connection, name: str) -> tuple[list[int], li
     return readable, lost
 
 
-def fingerprint(source: Path) -> dict[str, object]:
+def _load_cuts(path: Path | None) -> dict[str, int]:
+    """``{"cuts": {table: keep_through_rowid}, "reason": ...}`` -> the cuts.
+
+    A salvage cut (2026-11-08, user 「按方案修」) is how a table whose tail
+    lies on pages the 11-07 WAL-reset bug left inconsistent is carried
+    across: every row at or below the named rowid is copied and must read
+    cleanly (a read error inside the kept range fails the run, it is never
+    skipped), every row above it is left behind.  The cut is chosen from a
+    scan of the source and written down with its reason; it is not inferred
+    here.
+    """
+
+    if path is None:
+        return {}
+    doc = json.loads(path.read_text())
+    cuts = {str(k): int(v) for k, v in (doc.get("cuts") or {}).items()}
+    if cuts and not str(doc.get("reason") or "").strip():
+        raise ValueError("salvage cuts need a reason")
+    return cuts
+
+
+def _below_cut(conn: sqlite3.Connection, name: str, cut: int, upper: int | None, n: int,
+               columns: str = "rowid") -> list[tuple]:
+    """Up to ``n`` rows at or below ``min(cut, upper)``, highest first.
+
+    Descending on purpose.  An ascending scan bounded by ``rowid<=cut`` steps
+    its cursor once past the last row it returns to learn that the next one
+    is out of range, and past the cut is exactly the page that cannot be
+    read; a descending scan seeks straight to the cut and walks away from it.
+    """
+
+    bound = int(cut) if upper is None else min(int(cut), int(upper))
+    return conn.execute(
+        f'SELECT {columns} FROM main."{name}" WHERE rowid<=? ORDER BY rowid DESC LIMIT ?',
+        (bound, int(n)),
+    ).fetchall()
+
+
+def _count_below_cut(conn: sqlite3.Connection, name: str, cut: int) -> tuple[int, int | None]:
+    total, top, upper = 0, None, None
+    while True:
+        rows = _below_cut(conn, name, cut, upper, 50000)
+        if not rows:
+            return total, top
+        if top is None:
+            top = int(rows[0][0])
+        total += len(rows)
+        upper = int(rows[-1][0]) - 1
+
+
+def fingerprint(source: Path, cuts: dict[str, int] | None = None) -> dict[str, object]:
     """What the source holds, taken once where reading it is cheap.
 
     The build reads its source off a USB spinning disk, where every extra pass
@@ -322,7 +372,14 @@ def fingerprint(source: Path) -> dict[str, object]:
         counts: dict[str, int] = {}
         max_rowid: dict[str, object] = {}
         unreadable: dict[str, list[int]] = {}
+        cuts = dict(cuts or {})
+        missing = sorted(set(cuts) - set(tables))
+        if missing:
+            raise ValueError(f"salvage cut names no table: {missing}")
         for n in tables:
+            if n in cuts:
+                counts[n], max_rowid[n] = _count_below_cut(conn, n, cuts[n])
+                continue
             readable, lost = _readable_extent(conn, n)
             if lost:
                 unreadable[n] = lost
@@ -346,7 +403,7 @@ def fingerprint(source: Path) -> dict[str, object]:
         "source": str(source), "source_bytes": source.stat().st_size,
         "objects": {kind: sorted(n for n, _sql in listed) for kind, listed in objects.items()},
         "counts": counts, "max_rowid": max_rowid, "digests": digests, "sequence": sequence,
-        "unreadable_rows": unreadable,
+        "unreadable_rows": unreadable, "salvage_cuts": cuts,
     }
 
 
@@ -371,6 +428,31 @@ def _copy_rows(
         dedupe_at = cols.index(DEDUPE_COLUMN) if (
             transform and name == DEDUPE_TABLE and DEDUPE_COLUMN in cols) else None
         transformed = fold_at is not None or dedupe_at is not None
+        cut = (state.get("salvage_cuts") or {}).get(name)
+        if cut is not None:
+            # Top down from the cut (see ``_below_cut``); the target's lowest
+            # rowid is how far it got, so a stopped run resumes below it.
+            copied_here = 0
+            while True:
+                low = conn.execute(f'SELECT MIN(rowid) FROM out."{name}"').fetchone()[0]
+                if time.time() >= deadline:
+                    return name
+                rows = _below_cut(conn, name, int(cut), None if low is None else int(low) - 1,
+                                  2000, columns=f"rowid,{listed}")
+                if not rows:
+                    break
+                rows.reverse()
+                if transformed:
+                    raise ValueError(f"{name}: a salvage cut on a transformed table")
+                conn.executemany(
+                    f'INSERT INTO out."{name}"(rowid,{listed}) VALUES(?,{marks})', rows,
+                )
+                conn.commit()
+                copied_here += len(rows)
+            if copied_here:
+                on_table()
+                print(f"  {name:56} +{copied_here:>10,}  kept through rowid {cut}", flush=True)
+            continue
         readable, lost = _readable_extent(conn, name)
         if lost:
             # Copied by named rowids only: a range read would walk into the
@@ -457,6 +539,7 @@ def _source_sequence(conn: sqlite3.Connection) -> list[tuple[str, int]]:
 def stage(
     *, source: Path, staging: Path, force: bool = False,
     budget_seconds: float = DEFAULT_BUDGET_SECONDS,
+    cuts: dict[str, int] | None = None,
 ) -> dict[str, object]:
     """Pass one of two: the source's rows, transformed, onto the slow volume.
 
@@ -538,7 +621,12 @@ def stage(
             "source": str(source), "source_bytes": source_bytes,
             "started_at_utc": receipt["started_at_utc"], "runs": 0,
             "folded_snapshots": 0, "deduped_preselections": 0,
+            "salvage_cuts": dict(cuts or {}),
         }
+    if dict(state.get("salvage_cuts") or {}) != dict(cuts or {}):
+        receipt["state"] = "REFUSED_CUTS_CHANGED"
+        receipt["sidecar_cuts"] = state.get("salvage_cuts")
+        return receipt
     state["runs"] = int(state.get("runs", 0)) + 1
 
     def _save() -> None:
@@ -561,6 +649,7 @@ def stage(
     receipt["staging_bytes"] = staging.stat().st_size
     receipt["folded_snapshots"] = state["folded_snapshots"]
     receipt["deduped_preselections"] = state["deduped_preselections"]
+    receipt["salvage_cuts"] = state.get("salvage_cuts") or {}
     if stopped is not None:
         _save()
         receipt["state"] = "PARTIAL"
@@ -986,6 +1075,9 @@ def main() -> int:
                         help="a fingerprint to compare against instead of re-reading the source")
     parser.add_argument("--stage", action="store_true",
                         help="pass one: source rows, transformed, into a key-less staging file at --target")
+    parser.add_argument("--salvage-cuts", type=Path,
+                        help='JSON {"cuts": {table: keep_through_rowid}, "reason": ...}; '
+                             "fingerprint and stage carry only the kept rows of those tables")
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--budget-seconds", type=float, default=DEFAULT_BUDGET_SECONDS)
@@ -993,9 +1085,10 @@ def main() -> int:
                         help="build with the residents up; the copy will be behind")
     args = parser.parse_args()
     out: dict[str, object] = {}
+    cuts = _load_cuts(args.salvage_cuts)
     if args.fingerprint_out:
         t0 = time.time()
-        doc = fingerprint(args.source)
+        doc = fingerprint(args.source, cuts)
         args.fingerprint_out.write_text(json.dumps(doc, ensure_ascii=False, indent=2))
         print(json.dumps({"fingerprint": str(args.fingerprint_out), "tables": len(doc["counts"]),
                           "rows": sum(doc["counts"].values()), "digests": len(doc["digests"]),
@@ -1015,7 +1108,7 @@ def main() -> int:
             parser.error("the fingerprint was taken from a file of a different size")
     if args.stage:
         out["stage"] = stage(source=args.source, staging=args.target, force=args.force,
-                             budget_seconds=args.budget_seconds)
+                             budget_seconds=args.budget_seconds, cuts=cuts)
         print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
         return 0 if out["stage"].get("state") in {"STAGED", "PARTIAL"} else 1
     if args.build:
