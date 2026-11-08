@@ -181,20 +181,30 @@ def _read_observations(
     db: Path,
     *,
     station_id: str,
+    include_poll_json: bool = False,
 ) -> list[dict[str, Any]]:
+    # ``poll_json`` is read only for ``_poll_receipt_verified`` -- its one
+    # consumer -- so only when the caller asks for the receipt check
+    # (2026-11-08 「做训练包减重」).  It is the whole AWC response, ~38 KB a
+    # row: production runs this packet without the check, four buckets a
+    # station, and was reading ~290 MB of receipts per run only to drop them,
+    # which on the USB disk held every production cycle at 39 min-2 h.  The
+    # poll's lane, status and completion time stay in every row: they are
+    # written into each fold's sequence identity.
+    poll_json = "p.poll_json" if include_poll_json else "NULL AS poll_json"
     with sqlite3.connect(
         f"file:{db.resolve()}?mode=ro", uri=True, timeout=5.0
     ) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            """
+            f"""
             SELECT o.observation_id,o.source_lane,o.station_id,o.report_type,
                    o.valid_at,o.reported_temperature_c,o.raw_sha256,o.raw_text,
                    o.canonical_committed_at,o.correction_suspected,
                    o.source_poll_id,p.source_lane AS poll_source_lane,
                    p.response_status AS poll_response_status,
                    p.response_completed_at AS poll_response_completed_at,
-                   p.poll_json
+                   {poll_json}
               FROM reported_trajectory_observations o
               LEFT JOIN reported_trajectory_source_polls p
                 ON p.poll_id=o.source_poll_id
@@ -1566,6 +1576,7 @@ def main() -> int:
         observation_rows=_read_observations(
             args.archive_db.expanduser().resolve(),
             station_id=args.station_id.upper(),
+            include_poll_json=bool(args.require_source_poll_receipt),
         ),
         probability_rows=_read_probability_roots(
             args.target_db.expanduser().resolve(),

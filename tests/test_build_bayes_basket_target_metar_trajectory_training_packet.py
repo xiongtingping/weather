@@ -348,3 +348,39 @@ def test_lineage_references_are_put_back_before_the_packet_reads_them(tmp_path) 
     missing = {"conditional_future_temperature_curve_json": "@ref/" + "0" * 64}
     with pytest.raises(ContractError):
         packet_builder._rehydrated(conn, [{"lineage_json": json.dumps(missing)}])
+
+
+def test_read_observations_reads_poll_json_only_when_receipt_check_asks(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "archive.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE reported_trajectory_observations(
+          observation_id TEXT, source_lane TEXT, station_id TEXT,
+          report_type TEXT, valid_at TEXT, reported_temperature_c REAL,
+          raw_sha256 TEXT, raw_text TEXT, canonical_committed_at TEXT,
+          correction_suspected INTEGER, source_poll_id TEXT);
+        CREATE TABLE reported_trajectory_source_polls(
+          poll_id TEXT PRIMARY KEY, source_lane TEXT, response_status INTEGER,
+          response_completed_at TEXT, poll_json TEXT);
+        INSERT INTO reported_trajectory_observations VALUES
+          ('o1','awc','RKPK','METAR','2026-11-01T00:00:00Z',10.0,'s','METAR RKPK','2026-11-01T00:01:00Z',0,'p1');
+        INSERT INTO reported_trajectory_source_polls VALUES
+          ('p1','awc',200,'2026-11-01T00:01:00Z','{"reports":[]}');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    lean = packet_builder._read_observations(db, station_id="RKPK")
+    full = packet_builder._read_observations(
+        db, station_id="RKPK", include_poll_json=True
+    )
+    assert lean[0]["poll_json"] is None
+    assert full[0]["poll_json"] == '{"reports":[]}'
+    meta = ("poll_source_lane", "poll_response_status", "poll_response_completed_at")
+    assert [lean[0][k] for k in meta] == [full[0][k] for k in meta] == [
+        "awc", 200, "2026-11-01T00:01:00Z"
+    ]
