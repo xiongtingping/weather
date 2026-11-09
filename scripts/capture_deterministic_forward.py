@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,6 +63,31 @@ NATIVE_BUDGET_SEC_PER_PRODUCT = 120.0
 # newest, so a pass does not hold the capture claim the P1 lanes wait on.
 NATIVE_BUDGET_OVERRIDE_SEC = {"ARPEGE": 180.0, "UKMO_GLOBAL": 240.0}
 MAX_RUNS_OVERRIDE = {"ARPEGE": 1, "ICON_GLOBAL": 1, "UKMO_GLOBAL": 1}
+# One wall clock for the whole pass.  The per-product budgets above were
+# summed against the 1800 s hosted timeout when the lane had seven products;
+# with twelve their worst case (budget + 60 s each) is ~2,700 s, and on
+# 2026-11-08 23:46Z handshake timeouts against the Met Office bucket ran the
+# pass into the kill (``timeout_killed``, nothing after GFS_SFLUX reported).
+# Each product now gets the lesser of its own budget and what this clock has
+# left; what is not reached is planned again next pass.  1320 s leaves the
+# sweep's physics step and listing shadow, and the kill, well clear.
+PASS_BUDGET_SEC = 1320.0
+# Below this a product is not started: one run of the slower native families
+# takes about a minute.
+MIN_PRODUCT_SEC = 60.0
+# The deadline is armed this much past a product's budget, so a fetch that
+# started inside the budget may finish.
+DEADLINE_MARGIN_SEC = 60.0
+
+
+def product_seconds(budget: float, elapsed: float,
+                    pass_budget: float = PASS_BUDGET_SEC) -> float | None:
+    """The budget a product gets this pass, or None once the pass clock is spent."""
+
+    left = pass_budget - elapsed - DEADLINE_MARGIN_SEC
+    if left < MIN_PRODUCT_SEC:
+        return None
+    return min(float(budget), left)
 
 
 def main() -> int:
@@ -89,6 +115,7 @@ def main() -> int:
         NATIVE_DETERMINISTIC_PRODUCTS, RELAY_PRODUCTS, capture_p1, ensure_schema, plan_p1,
     )
 
+    pass_started = time.monotonic()
     now = datetime.now(timezone.utc)
     conn = sqlite3.connect(str(args.db), timeout=120.0)
     try:
@@ -127,12 +154,21 @@ def main() -> int:
             announce_write_blocked(f"建表 {exc}")
             return 0
         conn.execute("PRAGMA busy_timeout=60000")
-        for product, stations in plans.items():
-            budget = NATIVE_BUDGET_OVERRIDE_SEC.get(product, (
-                NATIVE_BUDGET_SEC_PER_PRODUCT
-                if product in NATIVE_DETERMINISTIC_PRODUCTS else BUDGET_SEC_PER_PRODUCT
-            ))
-            set_pass_deadline(budget + 60.0)
+        order = list(plans)
+        for index, product in enumerate(order):
+            stations = plans[product]
+            budget = product_seconds(
+                NATIVE_BUDGET_OVERRIDE_SEC.get(product, (
+                    NATIVE_BUDGET_SEC_PER_PRODUCT
+                    if product in NATIVE_DETERMINISTIC_PRODUCTS else BUDGET_SEC_PER_PRODUCT
+                )),
+                time.monotonic() - pass_started,
+            )
+            if budget is None:
+                print(f"本遍时钟已用完（{PASS_BUDGET_SEC:.0f} s），留到下遍："
+                      f"{'、'.join(order[index:])}")
+                break
+            set_pass_deadline(budget + DEADLINE_MARGIN_SEC)
             receipt = capture_p1(
                 conn, product=product, now=now, stations=stations,
                 max_runs=min(int(args.max_runs), MAX_RUNS_OVERRIDE.get(product, int(args.max_runs))),
