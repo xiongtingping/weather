@@ -922,9 +922,10 @@ def test_the_write_only_tables_have_no_reader() -> None:
         assert readers == [], table
 
 
-def test_the_lane_runs_every_three_hours_on_its_own_clock() -> None:
+def test_the_lane_runs_every_hour_on_its_own_clock() -> None:
     """User 2026-11-01 「Back to every 3h」: once a day moved 0.06 GiB against
-    GiB-a-day growth; the file-retention job still runs no pass of its own."""
+    GiB-a-day growth; 2026-11-09 「改为每小时」: three-hourly runs spent their
+    budget planning.  The file-retention job still runs no pass of its own."""
 
     import plistlib
 
@@ -933,7 +934,7 @@ def test_the_lane_runs_every_three_hours_on_its_own_clock() -> None:
     with (ROOT / "launchd" / "com.weather.ssot_cold_offload.plist").open("rb") as handle:
         plist = plistlib.load(handle)
     assert "StartCalendarInterval" not in plist
-    assert plist["StartInterval"] == 10800
+    assert plist["StartInterval"] == 3600
     sweep = (ROOT / "scripts" / "ssot_cold_offload_sweep.sh").read_text(encoding="utf-8")
     assert "scripts/ssot_cold_offload.py --apply" in sweep
     assert "SWEEP_BUDGET_SEC:-2400}" in sweep
