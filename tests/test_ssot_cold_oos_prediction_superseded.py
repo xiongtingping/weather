@@ -97,3 +97,30 @@ def test_the_rule_reads_the_training_fact_readers_key_and_generation():
     assert "ORDER BY p.event_date,a.generation DESC" in source
     for column in rule.key:
         assert f"p.{column}=?" in source or column == "ensemble_system_ids_json" and "p.ensemble_system_ids_json=?" in source
+
+
+def test_the_predictions_plan_without_the_row_days_cache(tmp_path):
+    """2026-11-09: the predictions' day is ``event_date``; their 7.5M entries in
+    the row-days cache on the external disk took 927 of 1,364 planning
+    seconds.  Given the cache path, the plan names the same rows and never
+    opens the file."""
+
+    conn = _store(tmp_path)
+    for generation in (1, 2, 3):
+        _activate(conn, f"g{generation}", generation)
+    for pid, art, day in (("a1", "g1", "2026-10-01"), ("a2", "g2", "2026-10-01"), ("a3", "g3", "2026-10-01"),
+                          ("b1", "g1", "2026-10-02"), ("b2", "g2", "2026-10-02")):
+        _predict(conn, pid, art, day)
+    conn.commit()
+    policy = off.POLICY_BY_TABLE[TABLE]
+    assert policy.move_superseded.cache_days is False
+    cache = tmp_path / "row_days.sqlite"
+    plain = off.plan_table(conn, policy, as_of=AS_OF, holds={}, row_days_cache=None)
+    cached = off.plan_table(conn, policy, as_of=AS_OF, holds={}, row_days_cache=cache)
+    assert list(cached.candidates) == list(plain.candidates) and plain.candidates
+    assert not cache.exists()
+
+
+def test_only_the_evaluation_gate_keeps_its_days_in_the_cache():
+    cached = sorted(p.table for p in off.POLICIES if p.move_superseded and p.move_superseded.cache_days)
+    assert cached == ["calibration_cross_native_ensemble_oos_evaluation"]

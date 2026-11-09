@@ -371,6 +371,12 @@ class MoveSuperseded:
     computed: Mapping[str, tuple[tuple[str, ...], Callable[[sqlite3.Connection], Mapping[tuple, Any]]]] = (
         field(default_factory=dict)
     )
+    #: Keep ``row_days`` in ROW_DAYS_CACHE.  Only worth it when the days are
+    #: dear to compute (the evaluation gate's JSON); a day that is a plain
+    #: column rides in the plan's own read.  2026-11-09: the predictions'
+    #: day is ``event_date``, and their 7.5M cache entries on the external
+    #: disk took 927 of the table's 1,364 planning seconds.
+    cache_days: bool = True
 
 
 @dataclass(frozen=True)
@@ -762,6 +768,7 @@ POLICIES: tuple[TablePolicy, ...] = (
             partition="station_id",
             day_sql=("event_date",),
             row_days=lambda day: {str(day)},
+            cache_days=False,
             computed={"generation": (
                 ("cross_ensemble_artifact_id", "station_id", "season_bin", "lead_bucket", "run_cycle"),
                 _cross_activation_generations,
@@ -2132,7 +2139,10 @@ def _superseded_rowids(
     at = {column: 1 + index for index, column in enumerate(columns)}
     listed = ",".join(_q(c) for c in columns)
     reads = ",".join(rule.day_sql)
-    cache = _RowDaysCache(row_days_cache, table) if row_days_cache is not None else None
+    cache = (
+        _RowDaysCache(row_days_cache, table)
+        if row_days_cache is not None and rule.cache_days else None
+    )
     window = f"{_q(time_column)} >= ?" + (f" AND {_q(time_column)} < ?" if until else "")
     extra = f" AND ({policy.candidate_where})" if policy.candidate_where else ""
     parts = [
