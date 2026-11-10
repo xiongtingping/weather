@@ -22,9 +22,13 @@ caller in another thread is never bounded by somebody else's clock.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
+import traceback
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterator
 
 from .contracts import ContractError
@@ -166,3 +170,51 @@ def writer_lease_seconds(default: float) -> float:
     if lease <= 0.0:
         return float(default)
     return min(float(default), lease)
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+#: Where a pass about to be killed leaves its threads' stacks.
+STALL_DUMP_DIR = _REPO_ROOT / "data" / "runtime" / "stall_dumps"
+
+
+def report_stall_before_kill(
+    lane: str, *, hosted_timeout_sec: float = 1800.0, margin_sec: float = 120.0,
+) -> threading.Timer:
+    """Say where the pass is stuck shortly before the host kills it.
+
+    2026-11-10: two capture lanes read ``timeout_killed`` with nothing in the
+    kept 300-character tail but the shell's ``Terminated`` line -- the ICON-EU
+    pass had printed nothing after its start line, so no reader could tell
+    a hung fetch from a held lock or a swapping import.  A daemon timer,
+    ``margin_sec`` before the hosted timeout, writes every thread's stack to
+    ``STALL_DUMP_DIR/<lane>.txt`` and prints one line naming the main
+    thread's innermost frame in this repository.  It never stops the pass;
+    a pass that finishes first never fires it.
+    """
+
+    def fire() -> None:
+        try:
+            frames = sys._current_frames()  # noqa: SLF001 -- diagnostics only
+            main = frames.get(threading.main_thread().ident)
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            text = [f"{lane} {stamp}"]
+            for ident, frame in frames.items():
+                text.append(f"--- thread {ident}")
+                text.extend(traceback.format_stack(frame))
+            STALL_DUMP_DIR.mkdir(parents=True, exist_ok=True)
+            (STALL_DUMP_DIR / f"{lane}.txt").write_text("\n".join(text), encoding="utf-8")
+            where = "?"
+            if main is not None:
+                root = str(_REPO_ROOT)
+                own = [f for f in traceback.extract_stack(main) if f.filename.startswith(root)]
+                last = own[-1] if own else traceback.extract_stack(main)[-1]
+                where = f"{os.path.relpath(last.filename, root)}:{last.lineno} {last.name}"
+            print(f"[{stamp}] 将被强杀：主线程停在 {where}（全栈 stall_dumps/{lane}.txt）",
+                  file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 -- a diagnostic never fails the pass
+            pass
+
+    timer = threading.Timer(max(1.0, float(hosted_timeout_sec) - float(margin_sec)), fire)
+    timer.daemon = True
+    timer.start()
+    return timer

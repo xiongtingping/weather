@@ -36,7 +36,7 @@ if str(ROOT) not in sys.path:
 
 from bayes_basket_target import open_meteo_quota, sqlite_busy  # noqa: E402
 from bayes_basket_target.pass_deadline import (  # noqa: E402
-    announce_write_blocked, set_pass_deadline,
+    announce_write_blocked, report_stall_before_kill, set_pass_deadline,
 )
 
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
@@ -116,6 +116,7 @@ def main() -> int:
     )
 
     pass_started = time.monotonic()
+    report_stall_before_kill("capture_deterministic_forward")
     now = datetime.now(timezone.utc)
     conn = sqlite3.connect(str(args.db), timeout=120.0)
     try:

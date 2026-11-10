@@ -40,7 +40,7 @@ from bayes_basket_target.network_retry import (
     is_network_error, note_network_failure,
 )
 from bayes_basket_target.pass_deadline import (
-    announce_write_blocked,
+    announce_write_blocked, report_stall_before_kill,
 )
 
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
@@ -129,6 +129,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    report_stall_before_kill("capture_dwd_icon_eu_forward")
 
     now = datetime.now(timezone.utc)
     pass_ends = time.monotonic() + BUDGET_SEC_PER_PASS
