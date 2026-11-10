@@ -680,6 +680,31 @@ def lane_enabled(name: str, path: Path | str | None = None) -> bool:
     return lane_settings(name, path).get("enabled") is True
 
 
+#: Lanes that need no market-WS book subscription of their own: the recycle
+#: lane only sells shares already held, and those tokens ride market_ws's
+#: auxiliary held-YES socket, which no lane switch gates.
+LANES_WITHOUT_MARKET_BOOKS = frozenset({LANE_CERTAIN_WIN_RECYCLE})
+
+
+def book_reading_lane_enabled(path: Path | str | None = None) -> bool:
+    """Whether any operator-enabled lane reads market_ws's subscribed books.
+
+    User ruling 2026-11-10 「关闭期间停订」: market_ws's two catalogs (the
+    primary YES shards and the target multi-scope publisher) are about
+    100 GB a day of ``price_change`` traffic, and with every buying lane off
+    nothing trades on them.  While this is False both stay unsubscribed;
+    switching a lane on resubscribes within a catalog read.  An unreadable
+    table pauses every lane (``_unreadable``), so it unsubscribes too -- the
+    lanes' own fail-closed direction.
+    """
+
+    return any(
+        settings.get("enabled") is True
+        for name, settings in load_strategy_lanes(path)["lanes"].items()
+        if name not in LANES_WITHOUT_MARKET_BOOKS
+    )
+
+
 def opening_stages(settings: Mapping[str, Any]) -> frozenset[str]:
     """The stages a lane's ``opening_stages`` setting names.
 

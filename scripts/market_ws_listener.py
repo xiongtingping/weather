@@ -220,32 +220,6 @@ def _target_yes_quotes_enabled() -> bool:
     )
 
 
-#: Lanes that do not need the primary catalog's books.  The recycle lane only
-#: sells shares already held, and those tokens ride the auxiliary held-YES
-#: socket, which is unaffected by this gate.
-_LANES_WITHOUT_PRIMARY_BOOKS = frozenset({strategy_lanes.LANE_CERTAIN_WIN_RECYCLE})
-
-
-def _book_reading_lane_enabled() -> bool:
-    """Whether any operator-enabled lane reads the primary YES books.
-
-    User ruling 2026-11-10 「关闭期间停订」: the primary catalog (every YES
-    token, D0..D+2, ~1450 tokens) is about 100 GB a day of ``price_change``
-    traffic, and with every buying lane switched off nothing trades on it.
-    While no such lane is on, the catalog is empty; switching one on in the
-    lane table refills it on the next catalog read.  An unreadable lane table
-    pauses every lane (``strategy_lanes._unreadable``), so it also empties
-    the catalog -- the same fail-closed direction as the lanes themselves.
-    """
-
-    lanes = strategy_lanes.load_strategy_lanes()["lanes"]
-    return any(
-        settings.get("enabled") is True
-        for name, settings in lanes.items()
-        if name not in _LANES_WITHOUT_PRIMARY_BOOKS
-    )
-
-
 class LatestQuoteSnapshot:
     """Atomic local materialization of the latest official CLOB WS state."""
 
@@ -1816,7 +1790,7 @@ def _load_token_bindings(days_ahead: int, max_assets: int) -> Dict[str, TokenBin
     # otherwise an old token with no book would prevent a complete current
     # 45-station topology from materializing.
     bindings: Dict[str, TokenBinding] = {}
-    basket_yes_enabled = _target_yes_quotes_enabled() and _book_reading_lane_enabled()
+    basket_yes_enabled = _target_yes_quotes_enabled() and strategy_lanes.book_reading_lane_enabled()
     cache_key = (
         lookahead_days,
         int(max_assets),
@@ -2147,7 +2121,7 @@ async def listen_once(
                 "assets": 0,
                 # Says whether the catalog is empty by ruling (every
                 # book-reading lane off) or because the registry had nothing.
-                "book_reading_lane_enabled": _book_reading_lane_enabled(),
+                "book_reading_lane_enabled": strategy_lanes.book_reading_lane_enabled(),
             }
         )
         await asyncio.sleep(args.reload_sec)

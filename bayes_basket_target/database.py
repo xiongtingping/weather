@@ -31,6 +31,9 @@ MARKET_WS_HOT_DIR = HOT_ROOT / "market_ws"
 DEFAULT_TARGET_PAUSE_MARKER = ROOT / "data" / "bayes_basket_target_migration_paused.flag"
 PROTECTED_RESIDENT_WS_MANIFEST = (MARKET_WS_HOT_DIR / "market_ws_latest_quotes.json").resolve()
 DEFAULT_TARGET_WS_MANIFEST = MARKET_WS_HOT_DIR / "bayes_basket_target_official_ws_manifest.json"
+# That manifest's state while every book-reading lane is off and the resident
+# publisher holds no socket (user ruling 2026-11-10 「关闭期间停订」).
+TARGET_WS_PAUSED_STATE = "paused_no_book_reading_lane"
 
 TARGET_ACTIVATION_DDL = """
 CREATE TABLE IF NOT EXISTS basket_strategy_activation_state (
@@ -88,6 +91,7 @@ __all__ = [
     "PROTECTED_RESIDENT_WS_MANIFEST",
     "ROOT",
     "SHARED_LIVE_DB",
+    "TARGET_WS_PAUSED_STATE",
     "TARGET_ACTIVATION_DDL",
     "is_isolated_target_database",
     "resolve_target_database",

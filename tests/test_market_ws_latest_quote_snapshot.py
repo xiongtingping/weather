@@ -935,16 +935,16 @@ def test_primary_catalog_empties_while_every_book_reading_lane_is_off(
         return listener._load_token_bindings(days_ahead=0, max_assets=10)
 
     _write_lane_table(lanes, {"certain_win_recycle": True})
-    assert listener._book_reading_lane_enabled() is False
+    assert listener.strategy_lanes.book_reading_lane_enabled() is False
     assert load() == {}
 
     _write_lane_table(lanes, {"certain_win_recycle": True, "proper_bet": True})
-    assert listener._book_reading_lane_enabled() is True
+    assert listener.strategy_lanes.book_reading_lane_enabled() is True
     assert set(load()) == {"yes-current"}
 
     # An unreadable table pauses every lane, so the catalog fails closed too.
     lanes.write_text("{not json", encoding="utf-8")
-    assert listener._book_reading_lane_enabled() is False
+    assert listener.strategy_lanes.book_reading_lane_enabled() is False
     assert load() == {}
 
 

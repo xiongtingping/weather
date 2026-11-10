@@ -101,3 +101,44 @@ def test_a_publisher_ignoring_cancellation_is_abandoned(tmp_path: Path, capsys) 
     ), 2.0)
     assert len(starts) >= 2
     assert "manifest_age=missing" in capsys.readouterr().out
+
+
+def test_publisher_holds_no_socket_while_every_book_reading_lane_is_off(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """User ruling 2026-11-10 「关闭期间停订」: with every book-reading lane off
+    the publisher never reads its catalog or connects; it keeps a paused
+    manifest fresh, which the worker reads as an empty scope catalog."""
+
+    import types
+
+    from bayes_basket_target import production_worker
+    from bayes_basket_target import strategy_lanes
+    from scripts import resident_target_ws_publisher as publisher
+
+    output = tmp_path / "manifest.json"
+    monkeypatch.setattr(strategy_lanes, "book_reading_lane_enabled", lambda: False)
+    monkeypatch.setattr(publisher, "PAUSED_POLL_SECONDS", 0.05)
+
+    def no_catalog(**_kwargs):
+        raise AssertionError("catalog read while paused")
+
+    monkeypatch.setattr(publisher, "_timed_scope", no_catalog)
+    _run(publisher.run_resident_target_ws_publisher(output_path=output), 0.3)
+
+    import json
+
+    root = json.loads(output.read_text(encoding="utf-8"))
+    assert root["state"] == "paused_no_book_reading_lane"
+    assert root["subscribed_token_count"] == 0
+    assert root["authorizes_order"] is False
+    reader = types.SimpleNamespace(market_manifest_path=output)
+    assert production_worker.TargetProductionWorker._resident_ws_scope_catalog(reader) == []
+
+    # A paused manifest whose content was altered is not a pause: it is torn.
+    root["state_note"] = "tampered"
+    output.write_text(json.dumps(root), encoding="utf-8")
+    import pytest
+
+    with pytest.raises(production_worker.ContractError):
+        production_worker.TargetProductionWorker._resident_ws_scope_catalog(reader)

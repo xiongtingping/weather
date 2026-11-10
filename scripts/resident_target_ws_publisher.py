@@ -30,6 +30,7 @@ from typing import Any, Mapping, Sequence
 import certifi
 import websockets
 
+from bayes_basket_target import strategy_lanes
 from bayes_basket_target.fleet import expected_station_count
 from bayes_basket_target.contracts import (
     PROBABILITY_MAX_STALE_SECONDS,
@@ -39,6 +40,7 @@ from bayes_basket_target.contracts import (
 from bayes_basket_target.database import (
     DEFAULT_TARGET_DB,
     DEFAULT_TARGET_WS_MANIFEST,
+    TARGET_WS_PAUSED_STATE,
 )
 from bayes_basket_target.market_registry import (
     LISTED_DAYS_PER_STATION,
@@ -187,6 +189,39 @@ def _apply_no_live_boundary(manifest: dict[str, Any]) -> None:
     manifest["calls_order_gateway"] = False
     manifest["live_submit_authorized"] = False
     manifest["orders_submitted"] = 0
+
+
+#: While every book-reading lane is off the publisher holds no socket and
+#: rewrites a paused manifest this often -- well inside market_ws's 180 s
+#: stall guard, so a deliberate pause is never "restarted" as a wedge.
+PAUSED_POLL_SECONDS = 15.0
+
+
+def _paused_manifest(*, observed_at: str) -> dict[str, Any]:
+    """The manifest while unsubscribed (user ruling 2026-11-10 「关闭期间停订」).
+
+    Its state is not ``connected``, so every reader refuses it by name
+    (``official_ws_manifest_not_connected``) rather than reading an old
+    ``connected`` manifest whose books silently age.
+    """
+
+    root: dict[str, Any] = {
+        "schema": MANIFEST_SCHEMA,
+        "state": TARGET_WS_PAUSED_STATE,
+        "source": "official_polymarket_clob_websocket",
+        "quote_storage": "inline_scopes_v1",
+        "scope_count": 0,
+        "subscribed_token_count": 0,
+        "received_book_token_count": 0,
+        "connection_shard_count": 0,
+        "connection_shards": [],
+        "connection_observed_at": observed_at,
+        "scopes": [],
+        "scope_manifests": {},
+    }
+    _apply_no_live_boundary(root)
+    root["snapshot_sha256"] = _manifest_sha256(root)
+    return root
 
 
 def _open_target_read_only(path: Path = DEFAULT_TARGET_DB) -> sqlite3.Connection:
@@ -1388,6 +1423,16 @@ async def run_resident_target_ws_publisher(
                 "+00:00",
                 "Z",
             )
+            if not await asyncio.to_thread(strategy_lanes.book_reading_lane_enabled):
+                # Books carried across a pause would be stale on resume.
+                carried_books.clear()
+                write_bounded_json(
+                    Path(output_path).expanduser().resolve(),
+                    _paused_manifest(observed_at=as_of_utc),
+                    limit=MAX_JSON_OUTPUT_BYTES,
+                )
+                await asyncio.sleep(PAUSED_POLL_SECONDS)
+                continue
             _PUBLISH_TRACE["connections"] += 1
             # Off the event loop too: the listener's other tasks share it.
             catalog = await asyncio.to_thread(_timed_scope, db_path=db_path, as_of_utc=as_of_utc)

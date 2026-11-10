@@ -80,6 +80,7 @@ from .database import (
     DEFAULT_TARGET_DB,
     DEFAULT_TARGET_WS_MANIFEST,
     ROOT,
+    TARGET_WS_PAUSED_STATE,
     resolve_target_database,
     resolve_target_ws_manifest,
 )
@@ -15616,6 +15617,17 @@ class TargetProductionWorker:
                 "probability_stage": "",
                 "manifest": manifest,
             }]
+        if (
+            root.get("state") == TARGET_WS_PAUSED_STATE
+            and root.get("evidence_only") is True
+            and root.get("authorizes_order") is False
+            and _manifest_content_sha_matches(root)
+        ):
+            # User ruling 2026-11-10 「关闭期间停订」: every book-reading lane
+            # is off, so the publisher holds no socket.  No scope has books,
+            # which is an empty catalog -- not a torn manifest that would end
+            # the cycle before its probability work.
+            return []
         if (
             root.get("state") != "connected"
             or root.get("source")
