@@ -3928,6 +3928,9 @@ def test_run_keeps_truth_and_labels_outside_official_ws_quote_lease(
         target_db,
         commit_conn=commit_conn,
         activation_path=activation,
+        # Never the live hot manifest: whatever market_ws last wrote (since
+        # 2026-11-10 it may be the paused one) is not this test's input.
+        market_manifest_path=tmp_path / "absent_ws_manifest.json",
     )
     worker.nwp_runtime_root = tmp_path / "empty-native-runtime"
     calls: list[str] = []

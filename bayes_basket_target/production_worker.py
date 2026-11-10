@@ -3699,6 +3699,29 @@ def _manifest_station_allowlist(root: Mapping[str, Any]) -> tuple[str, ...]:
     return stations
 
 
+def _read_json_or_empty(path: Path) -> Mapping[str, Any]:
+    """A bounded JSON object, or ``{}`` when it is absent or unreadable."""
+
+    try:
+        value = load_bounded_json(path)
+    except Exception:  # noqa: BLE001 -- absent/torn reads as no object
+        return {}
+    return value if isinstance(value, Mapping) else {}
+
+
+def _resident_ws_manifest_paused(root: Mapping[str, Any]) -> bool:
+    """The resident publisher's own paused manifest (user ruling 2026-11-10
+    「关闭期间停订」): every book-reading lane off, no socket held."""
+
+    return (
+        root.get("schema") == MULTI_SCOPE_WS_MANIFEST_SCHEMA
+        and root.get("state") == TARGET_WS_PAUSED_STATE
+        and root.get("evidence_only") is True
+        and root.get("authorizes_order") is False
+        and _manifest_content_sha_matches(root)
+    )
+
+
 def _manifest_content_sha_matches(value: Mapping[str, Any]) -> bool:
     supplied = str(value.get("snapshot_sha256") or "").strip()
     return bool(supplied) and supplied == content_sha256({
@@ -15617,12 +15640,7 @@ class TargetProductionWorker:
                 "probability_stage": "",
                 "manifest": manifest,
             }]
-        if (
-            root.get("state") == TARGET_WS_PAUSED_STATE
-            and root.get("evidence_only") is True
-            and root.get("authorizes_order") is False
-            and _manifest_content_sha_matches(root)
-        ):
+        if _resident_ws_manifest_paused(root):
             # User ruling 2026-11-10 「关闭期间停订」: every book-reading lane
             # is off, so the publisher holds no socket.  No scope has books,
             # which is an empty catalog -- not a torn manifest that would end
@@ -21405,6 +21423,59 @@ class TargetProductionWorker:
             # bound only in the else arm until now.
             listing_stations: set[str] = set()
             lead_listing_scopes: set[tuple[str, str]] = set()
+            def live_off_result(market_ingress: Mapping[str, Any]) -> dict[str, Any]:
+                # Live off: probability and the market evidence the board and the
+                # readings use are done; post-fill recompute, the committed-scope
+                # sweep and the decision loop are strategy.  The settlement lane
+                # is not (user 2026-11-03 「照常跑」), so it also runs when the
+                # market evidence is paused (user 2026-11-10 「关闭期间停订」).
+                (
+                    live_off_truth_ingress,
+                    live_off_label_ingress,
+                ) = self._serve_delta_v2_settlement()
+                return {
+                    "schema": SCHEMA,
+                    "ok": True,
+                    "state": "probability_only_live_off",
+                    "execution_mode": PRODUCTION_EXECUTION_MODE,
+                    "candidate_count": 0,
+                    "candidates": [],
+                    "ws_scope_catalog": self._ws_scope_catalog_summary(
+                        ws_scope_catalog
+                    ),
+                    "ws_scope_serving": ws_scope_serving,
+                    "market_ingress": market_ingress,
+                    "places_orders": False,
+                    "calls_order_gateway": False,
+                    "live_submit_authorized": False,
+                    "orders_submitted": 0,
+                    "resident_registry_ingress": resident_registry_ingress,
+                    "native_ensemble_ingress": native_ensemble_ingress,
+                    "native_ensemble_oos_ingress": native_ensemble_oos_ingress,
+                    "resident_probability_chain": resident_probability_chain,
+                    "regime_ingress": regime_ingress,
+                    "truth_materialization": truth_materialization,
+                    "maintenance_lane": self._maintenance_lane_report(),
+                    "delta_v2_truth_ingress": live_off_truth_ingress,
+                    "delta_v2_label_ingress": live_off_label_ingress,
+                    "strategy_stages": "skipped_live_off",
+                    "worker_checked_at": now,
+                }
+            if (
+                not self._strategy_on
+                and not ws_scope_catalog
+                and _resident_ws_manifest_paused(
+                    _read_json_or_empty(self.market_manifest_path)
+                )
+            ):
+                # Every book-reading lane is off and market_ws holds no socket:
+                # there is no market evidence to materialize, and that is the
+                # operator's state, not a fault (user 2026-11-10 「关闭期间停订」).
+                self._mark("market_ingress")
+                return live_off_result({
+                    "state": TARGET_WS_PAUSED_STATE,
+                    "market_evidence": "paused_no_book_reading_lane",
+                })
             if not ws_scope_catalog or not selected_open_scope or not str(
                 selected_open_scope["probability_stage"]
             ):
@@ -21486,38 +21557,7 @@ class TargetProductionWorker:
                 # training labels are maintenance, placed no order and read no
                 # book -- skipped here from 11-02 06:25Z, no label was written
                 # for a day and the truth link's backlog grew to 41 station-days.
-                (
-                    live_off_truth_ingress,
-                    live_off_label_ingress,
-                ) = self._serve_delta_v2_settlement()
-                return {
-                    "schema": SCHEMA,
-                    "ok": True,
-                    "state": "probability_only_live_off",
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                    "candidate_count": 0,
-                    "candidates": [],
-                    "ws_scope_catalog": self._ws_scope_catalog_summary(
-                        ws_scope_catalog
-                    ),
-                    "ws_scope_serving": ws_scope_serving,
-                    "market_ingress": market_ingress,
-                    "places_orders": False,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                    "orders_submitted": 0,
-                    "resident_registry_ingress": resident_registry_ingress,
-                    "native_ensemble_ingress": native_ensemble_ingress,
-                    "native_ensemble_oos_ingress": native_ensemble_oos_ingress,
-                    "resident_probability_chain": resident_probability_chain,
-                    "regime_ingress": regime_ingress,
-                    "truth_materialization": truth_materialization,
-                    "maintenance_lane": self._maintenance_lane_report(),
-                    "delta_v2_truth_ingress": live_off_truth_ingress,
-                    "delta_v2_label_ingress": live_off_label_ingress,
-                    "strategy_stages": "skipped_live_off",
-                    "worker_checked_at": now,
-                }
+                return live_off_result(market_ingress)
             self._fast_lane_checkpoint_if_due("after_market_ingress")
             post_fill_recompute = self._consume_post_fill_recompute_requests(
                 activation=activation,
