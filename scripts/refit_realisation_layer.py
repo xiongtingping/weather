@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from bayes_basket_target import realisation_store as store  # noqa: E402
 from bayes_basket_target.resource_bounds import install_wal_yield  # noqa: E402
-from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
+from scripts.ssot_cold_offload import BOOK_HISTORY_TABLES, attach_cold_history  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 #: A stage killed by its timeout is not offered again for this long
@@ -106,7 +106,7 @@ def _refit_stage(args: argparse.Namespace, stage: str, started: float) -> None:
     """One stage's fit, written unless it yielded to the writer."""
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True, timeout=60.0)
     # Charter 284 补记三: the realisation population joins 28 days of envelopes.
-    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
+    attach_cold_history(conn, BOOK_HISTORY_TABLES)
     conn.execute("PRAGMA query_only=ON")
     # A long reader beside production (2026-10-16): it yields once the
     # WAL is past the reader line, and the stage keeps its artifact.

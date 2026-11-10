@@ -38,7 +38,7 @@ import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import board_readings
@@ -530,13 +530,21 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
             "methods": list(METHODS), "mos_from": mos_from.isoformat() if mos_from else None, **out}, cache
 
 
-def run(*, db: Path = board_readings.DEFAULT_DB) -> dict[str, Any]:
+def run(*, db: Path = board_readings.DEFAULT_DB,
+        prepare: Callable[[sqlite3.Connection], None] | None = None) -> dict[str, Any]:
+    """``prepare`` runs on the read connection first: the job's entry
+    (``scripts/run_settled_readings.py``) attaches the cold tier there, since
+    settled days' envelopes and books are past the hot window and the package
+    may not reach for it (charter 238)."""
+
     t0 = time.monotonic()
     try:
         cache = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
+    if prepare is not None:
+        prepare(conn)
     try:
         value, cache = compute(conn, cache=cache)
     finally:
@@ -550,8 +558,8 @@ def run(*, db: Path = board_readings.DEFAULT_DB) -> dict[str, Any]:
     return value
 
 
-def main() -> None:
-    value = run()
+def main(prepare: Callable[[sqlite3.Connection], None] | None = None) -> None:
+    value = run(prepare=prepare)
     f = value.get("fleet", {}).get("13", {})
     print(json.dumps({"state": value.get("state"), "days": len(value.get("days") or []),
                       "at13": {m: f"{x['hits']}/{x['n']}" for m, x in f.items()}}, ensure_ascii=False))

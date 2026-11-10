@@ -41,7 +41,7 @@ from bayes_basket_target.posterior_store import (  # noqa: E402
     persist_and_activate,
     register_hypotheses,
 )
-from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
+from scripts.ssot_cold_offload import BOOK_HISTORY_TABLES, attach_cold_history  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 
@@ -130,7 +130,7 @@ def main() -> int:
     )
     conn.execute("PRAGMA busy_timeout=180000")
     # Charter 284 补记三: the valuation population joins 28 days of envelopes.
-    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
+    attach_cold_history(conn, BOOK_HISTORY_TABLES)
     scopes = sorted(STAGE_SCOPES) if args.stage == "all" else [args.stage]
     receipts = []
     try:

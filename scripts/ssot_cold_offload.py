@@ -926,11 +926,14 @@ POLICIES: tuple[TablePolicy, ...] = (
         # 2026-11-06 (user 「盘口快照：保留最近1天即可，其他全部移动到外置硬盘」):
         # one event day, down from the paper ledger's PAPER_LEDGER_EVENT_DAYS + 3
         # (its job is not loaded; if it comes back it reads the cold tier).
-        # What a reader still needs stays by name below: each station-day's
-        # newest book (the next sequence), the book an order executed against,
-        # each training fact's book (the realisation/posterior refits join it
-        # by id -- on the spinning cold tier they would not finish) and each
-        # P0 envelope's book (the board's centre/shape reading, every hour).
+        # 2026-11-10 (user 「全部搬走」): the 30-day keeps of each training
+        # fact's book and each P0 envelope's book are gone -- they held 0.11M+
+        # of 0.35M rows past the day and the lane never got through the rest.
+        # Their readers (board readings, the posterior and realisation refits,
+        # the settled-day readings) attach the cold tier (BOOK_HISTORY_TABLES),
+        # which carries the as-of and snapshot_id indexes (COLD_INDEXES).  Only
+        # what production reads stays: each station-day's newest book (the
+        # next sequence) and the book an order executed against.
         hot_days=1,
         readers=(
             "market_ingress: MAX(sequence)+1 and by snapshot_id for the day being written; "
@@ -939,11 +942,12 @@ POLICIES: tuple[TablePolicy, ...] = (
             "the newest committed book of a current station-day, or the snapshot_id a "
             "current decision names; execution_transition_runtime: by content_sha256 of "
             "an intent's execution vector; paper_ledger_aligned: event dates today-4 .. "
-            "today-2; dashboard: recent event dates, and through the training facts the "
-            "charter-EV page (valuation_store.population, WINDOW_DAYS) and the posterior "
-            "page (posterior_store.realisation, 14 days).  Whole-history readers "
-            "(posterior_store/valuation_store refits, forward_scorecard, edge_attribution "
-            "and the market-ladder research probes) read through attach_cold_history."
+            "today-2; dashboard: recent event dates.  Every reader past the hot day "
+            "attaches the cold tier: board readings (centre/shape, valuation 28 days, "
+            "posterior page, traded calibration) through run_board_readings, the "
+            "posterior and realisation refits, the settled-day readings through "
+            "run_settled_readings, the dashboard's truth landing, forward_scorecard, "
+            "edge_attribution and the market-ladder research probes."
         ),
         keep_latest=(
             KeepLatest(
@@ -954,35 +958,6 @@ POLICIES: tuple[TablePolicy, ...] = (
         keep_vector_refs=KeepVectorRefs(
             vector_column="official_ws_quote_sha256", instant_column="quote_observed_at",
             why="execution_transition_runtime re-reads the book an order executed against by its hash",
-        ),
-        keep_named=(
-            KeepNamed(
-                name="training_fact_book",
-                column="snapshot_id",
-                sql=(
-                    "SELECT f.ws_snapshot_id FROM basket_policy_training_fact f"
-                    " WHERE f.event_date >= :floor"
-                ),
-                why="valuation_store.population / posterior_store join each fact's book by snapshot_id",
-                window_days=VALUATION_WINDOW_DAYS + 2,
-            ),
-            KeepNamed(
-                name="p0_envelope_book",
-                column="snapshot_id",
-                sql=(
-                    "SELECT (SELECT s.snapshot_id FROM basket_official_ws_snapshot s"
-                    " INDEXED BY basket_official_ws_snapshot_asof_idx"
-                    " WHERE s.station_id = e.station_id AND s.event_date = e.event_date"
-                    " AND s.state = 'COMMITTED' AND s.observed_at <= e.decision_at_utc"
-                    " ORDER BY s.observed_at DESC, s.sequence DESC LIMIT 1)"
-                    " FROM basket_probability_envelope e"
-                    " INDEXED BY basket_probability_envelope_publisher_scope_idx"
-                    " WHERE e.state = 'COMMITTED'"
-                    " AND e.event_date >= :floor AND e.stage = 'P0'"
-                ),
-                why="board_readings' centre/shape reading takes the book at or before each P0 envelope",
-                window_days=VALUATION_WINDOW_DAYS + 2,
-            ),
         ),
     ),
     TablePolicy(
@@ -2384,6 +2359,14 @@ COLD_INDEXES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "basket_probability_bridge_bucket_probability": (
         ("history", ("history_id",)),
     ),
+    # 2026-11-10 (user 「全部搬走」): the book readers seek a station-day as of
+    # an instant, or a book by id.  The cold file holds millions of rows, so
+    # these are dearer to keep than the envelopes' -- the price of reading
+    # books off the spinning disk at all.
+    "basket_official_ws_snapshot": (
+        ("asof", ("station_id", "event_date", "state", "observed_at", "sequence")),
+        ("id", ("snapshot_id",)),
+    ),
 }
 
 
@@ -2682,6 +2665,10 @@ ENVELOPE_HISTORY_TABLES = (
     "basket_probability_bridge_history",
     "basket_probability_bridge_bucket_probability",
 )
+
+#: The same plus the market books (2026-11-10, user 「全部搬走」): for the
+#: batch readers that join each decision's book, older than the one hot day.
+BOOK_HISTORY_TABLES = (*ENVELOPE_HISTORY_TABLES, "basket_official_ws_snapshot")
 
 
 # --------------------------------------------------------------------------

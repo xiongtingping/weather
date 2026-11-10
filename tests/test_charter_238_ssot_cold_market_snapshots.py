@@ -228,8 +228,8 @@ def test_old_books_move_and_the_protected_ones_stay(store: Path, cold: Path, tmp
         "ws_eglc_0",                  # an executed order's book, found across spellings
         "ws_eglc_2",                  # newest of its day
         "ws_zuuu_1",                  # newest of its day (its named book was never there)
-        "ws_hot_0",                   # named by a training fact
-        "ws_hot_1",                   # the book at or before a P0 envelope
+        # ws_hot_0 (a training fact's book) and ws_hot_1 (the book at a P0
+        # envelope) leave since 2026-11-10 「全部搬走」: their readers attach.
         "ws_hot_3",                   # newest sequence of its station-day
     }
     for table in (INVENTORY, ORDER_STATE):
@@ -247,7 +247,7 @@ def test_old_books_move_and_the_protected_ones_stay(store: Path, cold: Path, tmp
     cold_conn = off.open_cold_table(WS, root=cold)
     try:
         assert {r[0] for r in cold_conn.execute(f"SELECT snapshot_id FROM {WS}")} == {
-            "ws_klga_1", "ws_eglc_1", "ws_zuuu_0", "ws_hot_2",
+            "ws_klga_1", "ws_eglc_1", "ws_zuuu_0", "ws_hot_0", "ws_hot_1", "ws_hot_2",
         }
     finally:
         cold_conn.close()
@@ -354,16 +354,26 @@ def test_the_windows_are_tied_to_their_readers() -> None:
         assert policy.keep_recent == ()
         assert policy.keep_vector_refs is not None
         assert policy.keep_latest[0].key == ("station_id", "event_date")
-    # The dashboard's charter-EV page joins the valuation population's facts
-    # to their books over WINDOW_DAYS; the posterior page over 14 days.
-    named = {rule.name: rule for rule in off.POLICY_BY_TABLE[WS].keep_named}
-    assert named["training_fact_book"].window_days > valuation_store.WINDOW_DAYS
-    assert named["p0_envelope_book"].window_days > valuation_store.WINDOW_DAYS
-    # The realisation reader moved to the backend board-readings job on
-    # 2026-10-02 (the board only reads its file); same 14 days.
-    readings = (ROOT / "bayes_basket_target" / "board_readings.py").read_text(encoding="utf-8")
-    assert "since_event_date=(_now().date() - timedelta(days=14))" in readings
-    assert named["training_fact_book"].window_days > 14
+    # 2026-11-10 (user 「全部搬走」): no book stays hot by a reader's window.
+    # The readers that join books past the hot day -- the valuation window,
+    # the 14-day posterior page, centre/shape -- attach them from the cold
+    # tier, which carries the as-of and snapshot_id indexes they seek by.
+    assert off.POLICY_BY_TABLE[WS].keep_named == ()
+    assert valuation_store.WINDOW_DAYS > off.POLICY_BY_TABLE[WS].hot_days
+    assert "basket_official_ws_snapshot" in off.BOOK_HISTORY_TABLES
+    assert set(off.ENVELOPE_HISTORY_TABLES) < set(off.BOOK_HISTORY_TABLES)
+    assert dict(off.COLD_INDEXES[WS]) == {
+        "asof": ("station_id", "event_date", "state", "observed_at", "sequence"),
+        "id": ("snapshot_id",),
+    }
+    for entry in ("run_board_readings.py", "refit_posterior.py", "refit_realisation_layer.py",
+                  "run_settled_readings.py"):
+        text = (ROOT / "scripts" / entry).read_text(encoding="utf-8")
+        assert "attach_cold_history(conn, BOOK_HISTORY_TABLES)" in text, entry
+    sweep = (ROOT / "scripts" / "d0_readings_sweep.sh").read_text(encoding="utf-8")
+    for reading in ("estimate_hit_readings", "first_forecast_readings"):
+        assert f"scripts/run_settled_readings.py {reading}" in sweep
+        assert f"-m bayes_basket_target.{reading}" not in sweep
     runtime = (ROOT / "bayes_basket_target" / "execution_transition_runtime.py").read_text(encoding="utf-8")
     for table, column in ((WS, "official_ws_quote_sha256"), (INVENTORY, "inventory_sha256"),
                           (ORDER_STATE, "order_state_sha256")):
@@ -449,6 +459,8 @@ BATCH_COLD_READERS = {
     "fit_tx_revision_shift.py", "fit_p1_observation_likelihood.py",
     "build_metar_phase_hazard_samples.py", "refit_center_width.py", "refit_off_centre_claim.py",
     "refit_posterior.py", "refit_realisation_layer.py", "acknowledge_serving_arithmetic.py",
+    # 2026-11-10 (user 「全部搬走」): the settled-day readings' books and envelopes.
+    "run_settled_readings.py",
 }
 #: The resident and its workers: never, whatever they schedule.
 PRODUCTION_ENTRIES = {"weather_basket_yes_daemon.py", "weather_maintenance_worker.py"}

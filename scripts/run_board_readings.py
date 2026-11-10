@@ -19,11 +19,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bayes_basket_target import board_readings  # noqa: E402
-from scripts.ssot_cold_offload import ENVELOPE_HISTORY_TABLES, attach_cold_history  # noqa: E402
+from scripts.ssot_cold_offload import BOOK_HISTORY_TABLES, attach_cold_history  # noqa: E402
 
 
 def _with_history(conn) -> None:  # noqa: ANN001
-    attach_cold_history(conn, ENVELOPE_HISTORY_TABLES)
+    attach_cold_history(conn, BOOK_HISTORY_TABLES)
 
 
 if __name__ == "__main__":
