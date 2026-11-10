@@ -2677,11 +2677,38 @@ BOOK_HISTORY_TABLES = (*ENVELOPE_HISTORY_TABLES, "basket_official_ws_snapshot")
 
 
 def _wal_bytes(db: Path) -> int:
+    """The WAL's live bytes: the frames in use, not the file's length.
+
+    2026-11-10: after a reset the WAL is rewritten from its start and the file
+    keeps its length until someone TRUNCATEs it -- which needs every reader
+    gone, and on the busy host one was always there.  The file read 523 MiB
+    with 10,865 frames (~43 MB) in use, all backfilled, and a WS-only run
+    spent 1,711 of its 2,400 s waiting for a size that was never going to
+    fall.  ``mxFrame`` from the ``-shm`` index (both header copies agreeing)
+    is what the WAL holds; the file length stays the answer whenever the
+    index cannot be read cleanly.
+    """
+
+    import struct  # noqa: PLC0415
+
     wal = db.with_name(db.name + "-wal")
     try:
-        return wal.stat().st_size
+        size = wal.stat().st_size
     except FileNotFoundError:
         return 0
+    try:
+        with open(db.with_name(db.name + "-shm"), "rb") as handle:
+            header = handle.read(96)
+        if len(header) < 96 or header[:48] != header[48:96] or not header[12]:
+            return size
+        page = struct.unpack_from("=H", header, 14)[0]
+        page = 65536 if page == 1 else page
+        frames = struct.unpack_from("=I", header, 16)[0]
+    except (OSError, struct.error):
+        return size
+    if page < 512:
+        return size
+    return min(size, 32 + frames * (page + 24))
 
 
 def _wait_for_wal(

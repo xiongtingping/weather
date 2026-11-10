@@ -1440,3 +1440,27 @@ def test_the_moves_keep_their_share_however_long_planning_took(
     assert row["plan_seconds"] == 150.0 and row["wal_wait_seconds"] == 0.0
     assert receipt["planning_seconds"] >= 150.0
     assert receipt["moves"][0]["wal_wait_seconds"] == 0.0
+
+
+def test_the_wal_line_reads_the_frames_in_use_not_the_file_length(tmp_path: Path) -> None:
+    """2026-11-10: a reset WAL keeps its file length until a TRUNCATE; the file
+    read 523 MiB with ~43 MB in use and a run waited 1,711 s on it.  The line
+    reads mxFrame from the -shm index."""
+
+    db = tmp_path / "w.db"
+    writer = sqlite3.connect(db, isolation_level=None)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")
+    writer.execute("CREATE TABLE t(x BLOB)")
+    holder = sqlite3.connect(db)  # keeps the WAL file from going away on close
+    holder.execute("SELECT 1").fetchall()
+    for _ in range(200):
+        writer.execute("INSERT INTO t VALUES (randomblob(4000))")
+    full = (tmp_path / "w.db-wal").stat().st_size
+    assert off._wal_bytes(db) == full  # every frame in use: the same as the file
+    writer.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    writer.execute("INSERT INTO t VALUES (randomblob(10))")  # the log restarts at frame 1
+    assert (tmp_path / "w.db-wal").stat().st_size == full
+    assert off._wal_bytes(db) < full // 20
+    holder.close()
+    writer.close()
