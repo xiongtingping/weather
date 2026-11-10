@@ -886,6 +886,68 @@ def test_clob_bound_held_yes_tokens_are_excluded_from_primary_registry_catalog(
     assert listener._held_yes_active_token_scope()[0] == ("456",)
 
 
+def _write_lane_table(path: Path, enabled: dict[str, bool]) -> None:
+    path.write_text(
+        json.dumps({
+            "schema": "basket_strategy_lanes_v1",
+            "lanes": {
+                name: {"enabled": enabled.get(name, False)}
+                for name in listener.strategy_lanes.KNOWN_LANES
+            },
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_primary_catalog_empties_while_every_book_reading_lane_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User ruling 2026-11-10 「关闭期间停订」: with only the recycle lane on,
+    nothing reads the primary books, so the ~100 GB/day catalog is empty;
+    switching any other lane on refills it on the next catalog read."""
+
+    database = tmp_path / "registry.db"
+    today = listener.datetime.now(listener.timezone.utc).date().isoformat()
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            """CREATE TABLE reported_trajectory_market_registry(
+                 slug TEXT,event_date TEXT,outcome TEXT,station_id TEXT,
+                 yes_token TEXT,no_token TEXT,
+                 settlement_timezone TEXT,source_lane TEXT,source_eligible INTEGER,
+                 market_active INTEGER,market_accepting_orders INTEGER,refreshed_at TEXT
+               )"""
+        )
+        conn.execute(
+            """INSERT INTO reported_trajectory_market_registry VALUES(
+                 'current',?,'30°C','TEST','yes-current','no-current','UTC','awc',1,1,1,
+                 '2026-08-01T00:00:00Z'
+               )""",
+            (today,),
+        )
+    lanes = tmp_path / "strategy_lanes.json"
+    monkeypatch.setenv("PM_MARKET_WS_DB_PATH", str(database))
+    monkeypatch.setenv("PM_STRATEGY_LANES_CONFIG", str(lanes))
+    monkeypatch.setattr(listener, "_target_yes_quotes_enabled", lambda: True)
+
+    def load() -> dict:
+        listener._BINDINGS_CACHE.clear()
+        listener._BINDING_MARKER_CACHE.clear()
+        return listener._load_token_bindings(days_ahead=0, max_assets=10)
+
+    _write_lane_table(lanes, {"certain_win_recycle": True})
+    assert listener._book_reading_lane_enabled() is False
+    assert load() == {}
+
+    _write_lane_table(lanes, {"certain_win_recycle": True, "proper_bet": True})
+    assert listener._book_reading_lane_enabled() is True
+    assert set(load()) == {"yes-current"}
+
+    # An unreadable table pauses every lane, so the catalog fails closed too.
+    lanes.write_text("{not json", encoding="utf-8")
+    assert listener._book_reading_lane_enabled() is False
+    assert load() == {}
+
+
 def test_invalid_or_over_cap_held_yes_scope_never_enters_primary_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
