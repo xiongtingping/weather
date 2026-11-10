@@ -15,11 +15,11 @@
     (west of 110W) is GOES-18.  One unit = one bucket x one UTC hour; each
     file is opened once for every station in it.
 
-Resumable via ``fetch_log``; budgeted foreground runs (``--budget`` seconds).
+Resumable via ``fetch_log`` (tasks ``cams``, ``goes_lst``, ``goes_aod``); budgeted runs (``--budget`` seconds),\n12 worker processes for GOES (~31 s a file, mostly HDF5 metadata over range reads).
 Research only: nothing here feeds P0/P1, a lane or an order.
 
     .venv/bin/python docs/research/tmax_physics_m1_ingest_20261020/ingest_aerosol_skin.py --task cams
-    .venv/bin/python docs/research/tmax_physics_m1_ingest_20261020/ingest_aerosol_skin.py --task goes --budget 540
+    .venv/bin/python docs/research/tmax_physics_m1_ingest_20261020/ingest_aerosol_skin.py --task goes_lst --budget 7200   # then goes_aod
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -49,7 +49,7 @@ LANE = "research_tmax_m15"
 WINDOW_DAYS = 14
 GOES_HOURS = (9, 11, 13, 15)
 EAST_SWITCH = datetime(2025, 4, 7, tzinfo=timezone.utc)
-THREADS = 8
+WORKERS = 12   # processes: h5py's global lock serialises threads (8 threads ran ~1 unit / 19 s)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS aerosol_cams_hourly (
@@ -178,60 +178,66 @@ def _read_many(bkt: str, product: str, var: str, half: int, max_dqf: int, instan
     return key, out
 
 
-def _goes_unit(bkt: str, at_iso: str, stations: list[str]) -> list[tuple]:
+KINDS = {"lst": (goes.LST_PRODUCT, "LST", goes.LST_HALF_BOX, goes.LST_MAX_DQF, "lst_c"),
+         "aod": (goes.AOD_PRODUCT, "AOD", goes.HALF_BOX, goes.AOD_MAX_DQF, "aod")}
+
+
+def _goes_unit(kind: str, bkt: str, at_iso: str, stations: list[str]) -> list[tuple]:
+    goes.MAX_FETCH_BYTES = 96 * 1024 * 1024
+    product, var, half, dqf, name = KINDS[kind]
     at = datetime.fromisoformat(at_iso.replace("Z", "+00:00"))
+    key, got = _read_many(bkt, product, var, half, dqf, at, stations)
     rows = []
-    key, lst = _read_many(bkt, goes.LST_PRODUCT, "LST", goes.LST_HALF_BOX, goes.LST_MAX_DQF, at, stations)
     for st in stations:
-        v = lst.get(st)
-        rows.append((st, at_iso, "lst_c", None if v is None else round(v - 273.15, 2), f"{bkt}:{goes.LST_PRODUCT}", key))
-    key, aod = _read_many(bkt, goes.AOD_PRODUCT, "AOD", goes.HALF_BOX, goes.AOD_MAX_DQF, at, stations)
-    for st in stations:
-        v = aod.get(st)
-        rows.append((st, at_iso, "aod", None if v is None else round(max(v, 0.0), 3), f"{bkt}:{goes.AOD_PRODUCT}", key))
+        v = got.get(st)
+        if v is not None:
+            v = round(v - 273.15, 2) if kind == "lst" else round(max(v, 0.0), 3)
+        rows.append((st, at_iso, name, v, f"{bkt}:{product}", key))
     return rows
 
 
-def goes_run(conn, budget_s: float, t0: float) -> str:
-    goes.MAX_FETCH_BYTES = 96 * 1024 * 1024
+def goes_run(conn, kind: str, budget_s: float, t0: float) -> str:
     tz = store.timezones()
     end = datetime.now(timezone.utc).date() - timedelta(days=1)
     todo = goes_units(tz, date.fromisoformat(store.START), end)
-    have = store.done(conn, "goes_surface")
+    task = f"goes_{kind}"
+    have = store.done(conn, task)
     pending = [(k, v) for k, v in sorted(todo.items(), key=lambda kv: kv[0][1], reverse=True)
                if f"{k[0]}|{k[1]}" not in have]
-    print(f"goes units: {len(todo)} total, {len(pending)} pending")
+    print(f"{task} units: {len(todo)} total, {len(pending)} pending", flush=True)
     done_n = 0
-    with ThreadPoolExecutor(THREADS) as pool:
+    with ProcessPoolExecutor(WORKERS) as pool:
         i = 0
         while i < len(pending):
             if time.time() - t0 > budget_s or not store.disk_ok():
                 return f"budget ({done_n} units this run, {len(pending) - i} left)"
-            batch = pending[i:i + THREADS * 4]
+            batch = pending[i:i + WORKERS * 2]
             i += len(batch)
-            futs = {pool.submit(_goes_unit, b, at, sts): (b, at) for (b, at), sts in batch}
+            futs = {pool.submit(_goes_unit, kind, b, at, sts): (b, at) for (b, at), sts in batch}
             for fut, (b, at) in futs.items():
                 unit = f"{b}|{at}"
                 try:
-                    rows = fut.result(timeout=600)
+                    rows = fut.result(timeout=900)
                     conn.executemany("INSERT OR REPLACE INTO goes_surface_hourly VALUES (?,?,?,?,?,?)", rows)
-                    store.mark(conn, "goes_surface", unit, "ok", f"{sum(r[3] is not None for r in rows)} values")
+                    store.mark(conn, task, unit, "ok", f"{sum(r[3] is not None for r in rows)} values")
                     done_n += 1
                 except Exception as exc:  # noqa: BLE001 -- retried next run
-                    store.mark(conn, "goes_surface", unit, "error", f"{type(exc).__name__}: {str(exc)[:200]}")
+                    store.mark(conn, task, unit, "error", f"{type(exc).__name__}: {str(exc)[:200]}")
             conn.commit()
+            if done_n and done_n % (WORKERS * 20) < WORKERS * 2:
+                print(f"{done_n} units, {time.time() - t0:.0f} s", flush=True)
     return f"complete ({done_n} units this run)"
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--task", required=True, choices=("cams", "goes"))
+    ap.add_argument("--task", required=True, choices=("cams", "goes_lst", "goes_aod"))
     ap.add_argument("--budget", type=float, default=540.0)
     args = ap.parse_args()
     t0 = time.time()
     conn = store.connect()
     conn.executescript(SCHEMA)
-    state = cams(conn, args.budget, t0) if args.task == "cams" else goes_run(conn, args.budget, t0)
+    state = cams(conn, args.budget, t0) if args.task == "cams" else goes_run(conn, args.task.split("_")[1], args.budget, t0)
     print(args.task, state)
     conn.close()
     return 0
