@@ -60,6 +60,10 @@ DEFAULT_LANE_BUDGET = 500
 # falls back to DEFAULT_LANE_BUDGET by itself.
 TEMPORARY_BUDGET = {
     "research_tmax_m1": (2000, "2026-10-24"),
+    # User 2026-11-10 「补」: the M1 store's CAMS aerosol history (48 stations x
+    # 75 fourteen-day windows ~ 3,600) in two days; the address then ~6,000 of
+    # 10,000 (relay 1,500 + best_match ~1,150 + the rest ~600).
+    "research_tmax_m15": (1900, "2026-11-13"),
 }
 # One UTC day's own budget for a lane, over everything above.  User
 # 2026-10-21 「可以，改」: the tmax ingest's remaining satellite history in one
