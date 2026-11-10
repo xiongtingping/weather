@@ -1,10 +1,10 @@
 #!/bin/bash
-# Charter 272: the SSOT cold offload on its own clock -- every hour, 2,400 s
-# a run (2026-11-09, user 「改为每小时」: at eight runs a day planning ate
-# most of each budget on the swapping host -- 1,568 s planned, 0.41 GiB moved
-# at 02:17Z -- and the store had 9.6 GiB left; the lane's single-instance
-# lock keeps a run that overruns the hour from overlapping the next).
-# Before that every three hours, back from once a day (2026-11-01, user 「Back to every
+# Charter 272: the SSOT cold offload on its own clock -- every three hours,
+# 2,400 s a run.  Hourly for a day (2026-11-09 「改为每小时」, back on 11-10
+# 「改回每3小时」): each run still planned 930-1,540 s on the swapping host
+# and moved 0.01-0.26 GiB, about 1.3 GiB a day against 0.4-0.5 GiB a run at
+# three-hourly, and held the writer up to 58 s a batch beside the capture
+# lanes.  Every three hours since 11-01, back from once a day (2026-11-01, user 「Back to every
 # 3h」): at one 18:00 run planning took 34 of the 60 minutes and the lane
 # moved 0.04-0.06 GiB a day (10-30/31) against 2.6-4.8 GiB of growth; at
 # eight runs a day it had moved 1.3-2.6 GiB a day.  The file-retention job's
