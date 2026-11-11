@@ -60,7 +60,8 @@ def extras(rows: list[dict]) -> tuple[dict, dict]:
     gs: dict[tuple[str, str, str], float] = {}
     for st, t, kind, v in conn.execute("SELECT station, hour_utc, kind, value FROM goes_surface_hourly WHERE value IS NOT NULL"):
         gs[(st, t, kind)] = v
-    goes_done = {u.split("|", 1)[1] for u in store.done(conn, "goes_surface")}
+    goes_done = ({u.split("|", 1)[1] for u in store.done(conn, "goes_lst")}
+                 & {u.split("|", 1)[1] for u in store.done(conn, "goes_aod")})
     conn.close()
     iso = lambda x: x.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
     out = {H: {k: np.zeros(len(rows)) for k in ("cams_aod", "cams_dust", "skin_dev", "aod_dev")} for H in HOURS}
