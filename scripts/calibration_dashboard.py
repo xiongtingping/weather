@@ -16835,6 +16835,9 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 .sd-hit-t{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sd-hit-v{font-size:22px;font-weight:700;color:var(--c);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .sd-hit-s{font-size:11px;color:var(--muted)}
+.sd-hit-hrs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;margin:2px 0 4px}
+.sd-hit-hr{display:flex;align-items:baseline;gap:4px;white-space:nowrap}.sd-hit-hr>small{font-size:11px;color:var(--muted)}
+.sd-hit-hr>b{font-size:18px;font-weight:700;color:var(--c);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .sd-conv-row{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:center}
 @media (max-width:700px){.sd-conv-row{grid-template-columns:minmax(0,1fr)}}
 .sd-conv-score{display:flex;flex-direction:column;gap:3px}.sd-conv-score>small{font-size:11px;color:var(--muted)}
@@ -23798,9 +23801,10 @@ function sdMemberBayes(day){
 // estimate_hit_readings scores each method as of the same local times on the event day
 // (its mode, or the bucket of its point estimate, against the settled truth's bucket on
 // the market's own ladder).  One card per method, led by the selected station (user
-// 2026-10-31 「显示具体切换站点的，而不是平均数」): its own 13:00 in big, its 10:00 and
-// 16:00 and its own station-days against the market in small, the all-station figure
-// last for reference.  Read only.
+// 2026-10-31 「显示具体切换站点的，而不是平均数」): its own 10:00 / 12:00 / 14:00 / 16:00
+// in front (user 2026-11-12 「真值命中率突出显示10：00、12：00、14:00、16:00的」), its own
+// 13:00 station-days against the market in small, the all-station figures last.  Read only.
+const SD_HIT_HOURS = ["10", "12", "14", "16"];
 const SD_HIT_NAMES = {"P0": "P0 概率", "P1": "P1 概率", market: "市场", F: "确定性预报 F",
   member_bayes: "成员轨迹贝叶斯", D0: "D0 实况模型", MOS: "观测更新型 MOS", WRF: "WRF", best_match: "best_match"};
 const SD_HIT_COL = {"P0": SD_COL.P0, "P1": SD_COL.P1, market: SD_COL.MKT, F: SD_COL.DET,
@@ -23814,20 +23818,20 @@ function sdHitStrip(day){
   const main = "13", S = H.station || {};
   const vsOf = (m, x) => m !== "market" && x && x.pair_n ? `同站日 ${Math.round(100 * x.pair_hits / x.pair_n)}% 对市场 ${Math.round(100 * x.pair_market_hits / x.pair_n)}%` : "";
   let cards = (H.methods || []).map(m => {
-    const f = (H.fleet[main] || {})[m] || {};
-    const own = (S[main] || {})[m] || {}, o10 = (S["10"] || {})[m], o16 = (S["16"] || {})[m];
+    const own = (S[main] || {})[m] || {}, at = h => (S[h] || {})[m], fat = h => (H.fleet[h] || {})[m];
+    const nDays = Math.max(0, ...SD_HIT_HOURS.map(h => (at(h) || {}).n || 0));
     const vs = vsOf(m, own);
-    const tip = `${SD_HIT_NAMES[m] || m}：事件日当地 10/13/16 点时它指向的温度档（众数，或点估计所在档）是否等于结算实测档；${SD.station} ${own.n || 0} 个站日`
-      + `\n${SD.station} 13 点：${own.hits || 0}/${own.n || 0}；全部站 ${f.hits || 0}/${f.n || 0}（${H.days} 个事件日，${H.since} 起）`
-      + (vs ? `\n${SD.station} 同站日（它和市场都有读数的 ${own.pair_n} 个）：它 ${own.pair_hits}，市场 ${own.pair_market_hits}` : "")
+    const tip = `${SD_HIT_NAMES[m] || m}：事件日当地 10/12/14/16 点时它指向的温度档（众数，或点估计所在档）是否等于结算实测档；${SD.station} ${own.n || 0} 个站日`
+      + SD_HIT_HOURS.map(h => `\n${h} 点：${SD.station} ${(at(h) || {}).hits || 0}/${(at(h) || {}).n || 0}；全部站 ${(fat(h) || {}).hits || 0}/${(fat(h) || {}).n || 0}`).join("")
+      + `\n（全部站 ${H.days} 个事件日，${H.since} 起）`
+      + (vs ? `\n${SD.station} 13 点同站日（它和市场都有读数的 ${own.pair_n} 个）：它 ${own.pair_hits}，市场 ${own.pair_market_hits}` : "")
       + (m === "MOS" ? `\nMOS 按当前系数重算，只计拟合窗之后的日子（${H.mos_from || "—"} 起），样本外` : "")
       + (m === "F" ? "\nF 是挂牌时刻记下的值，全天不变" : "") + (m === "WRF" ? "\nWRF 只跑成都，当地约 12 点出数" : "");
     return `<div class="sd-hit" style="--c:${SD_HIT_COL[m] || "var(--muted)"}" title="${sdEsc(tip)}">
       <div class="sd-hit-t">${sdEsc(SD_HIT_NAMES[m] || m)}</div>
-      <div class="sd-hit-v">${pc(own)}</div>
-      <div class="sd-hit-s">10点 ${pc(o10)} · 16点 ${pc(o16)} · ${own.n || 0} 站日</div>
-      ${vs ? `<div class="sd-hit-s">${vs}</div>` : ""}
-      <div class="sd-hit-s muted">全部站 ${pc(f)}</div></div>`;
+      <div class="sd-hit-hrs">${SD_HIT_HOURS.map(h => `<span class="sd-hit-hr"><small>${h}点</small><b>${pc(at(h))}</b></span>`).join("")}</div>
+      <div class="sd-hit-s">${nDays} 站日${vs ? ` · 13点${vs}` : ""}</div>
+      <div class="sd-hit-s muted">全部站 ${SD_HIT_HOURS.map(h => pc(fat(h))).join(" / ")}</div></div>`;
   });
   // TAF TX beside P0, where the retired P0-M stood (user 2026-11-02 「改为taf的tx真值命中率（首次和更新（如有）」):
   // the day's first TAF with a TX, and the newest out by local 13:00 when a later TAF came.
@@ -23845,7 +23849,7 @@ function sdHitStrip(day){
   const at = (H.methods || []).indexOf("P0") + 1;
   if(T.fleet) cards.splice(at, 0, tafCard);
   cards = cards.join("");
-  return `<div class="sd-hit-wrap"><div class="sd-hit-h">真值命中率 · ${sdEsc(SD.station)} <small>当地 13 点时指向的档 = 结算实测档 · 本站已结算站日（全部站 ${H.days} 个事件日，${sdEsc(H.since || "")} 起）</small></div><div class="sd-hit-grid">${cards}</div></div>`;
+  return `<div class="sd-hit-wrap"><div class="sd-hit-h">真值命中率 · ${sdEsc(SD.station)} <small>当地 10 / 12 / 14 / 16 点时指向的档 = 结算实测档 · 本站已结算站日（全部站 ${H.days} 个事件日，${sdEsc(H.since || "")} 起）</small></div><div class="sd-hit-grid">${cards}</div></div>`;
 }
 // When the estimates close in on the truth, and a 0..100 confidence now (user 2026-10-23
 // 「大概什么时候温度开始靠近并收敛，趋于真值，给我一个信心指标，用100分表示，并前端显示！」):

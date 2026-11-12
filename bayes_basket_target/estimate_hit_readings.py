@@ -53,7 +53,9 @@ TAF_INBOX = ROOT / "data" / "bayes_basket_target_taf_revision_inbox.json"
 COMPOSITE_FIT = ROOT / "data" / "runtime" / "tmax_composite" / "tmax_composite_shift_v1.json"
 #: The board's estimates started on different days; the window starts with D0.
 SINCE = date(2026, 10, 15)
-SNAPSHOT_HOURS = (10, 13, 16)
+#: The hit cards' local snapshot times: 10/12/14/16 shown in front (user 2026-11-12
+#: 「真值命中率突出显示10：00、12：00、14:00、16:00的」), 13 kept for the market pair line.
+SNAPSHOT_HOURS = (10, 12, 13, 14, 16)
 CURVE_HOURS = tuple(range(24))
 METHODS = ("P0", "P1", "market", "F", "member_bayes", "D0", "MOS", "WRF")
 #: TAF TX: the update is the newest TAF out by this local hour on the event day.
@@ -351,7 +353,7 @@ def verdicts(conn: sqlite3.Connection, station: str, day: str, zone: ZoneInfo, t
             mos = None
     # Every local hour of the event day for the convergence timeline (user 2026-10-23
     # 「大概什么时候温度开始靠近并收敛，趋于真值，给我一个信心指标」); the hit cards'
-    # snapshots are three of them.
+    # snapshots are a few of them.
     curve = {str(h): picks_at(conn, station, day, local0 + timedelta(hours=h), ladder,
                               f=f_ledger.get((station, day)), wrf=wrf, d0=d0, mb=mb, mos=mos, bm=bm) for h in CURVE_HOURS}
     return {"truth_c": truth_c, "truth": truth_label, "snaps": {str(h): curve[str(h)] for h in SNAPSHOT_HOURS},
@@ -378,7 +380,12 @@ def _summarize(cache: dict[str, Any]) -> dict[str, Any]:
             for agg in (taf["fleet"][k], own[k]):
                 agg["n"] += 1
                 agg["hits"] += int(bool(x.get("hit")))
-        for h, picks in (v.get("snaps") or {}).items():
+        # From the 24-hour curve when cached, so a new snapshot hour needs no recompute.
+        curve = v.get("curve") or {}
+        snaps = {str(h): curve[str(h)] for h in SNAPSHOT_HOURS if str(h) in curve} if curve else (v.get("snaps") or {})
+        for h, picks in snaps.items():
+            if h not in fleet:
+                continue
             mk = picks.get("market")
             for m in METHODS:
                 p = picks.get(m)
