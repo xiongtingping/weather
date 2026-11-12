@@ -16828,16 +16828,16 @@ details>.sd-evidence-card,.sd-evidence-solo{margin:8px 0}
 @media (min-width:901px){.sd-chain{grid-template-rows:repeat(8,auto)}.sd-chain>.sd-mc.sd-mc-slots{grid-row:span 8;display:grid;grid-template-rows:subgrid;row-gap:0}.sd-chain>.sd-chain-a{grid-row:span 8}}
 .sd-mc-slots>.sd-slot{min-width:0}.sd-mc-slots>.sd-mc-main{align-self:end}
 .sd-hit-wrap{margin:4px 0 12px}.sd-hit-h{font-weight:600;margin:0 0 6px}.sd-hit-h small{font-weight:400;color:var(--muted);margin-left:6px}
-.sd-hit-grid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px}
-@media (max-width:1300px){.sd-hit-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
-@media (max-width:700px){.sd-hit-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.sd-hit-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,max(240px,calc((100% - 32px) / 5))),1fr));gap:8px}
 .sd-hit{border:1px solid var(--line);border-top:3px solid var(--c);border-radius:8px;padding:6px 8px;background:var(--card)}
 .sd-hit-t{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sd-hit-v{font-size:22px;font-weight:700;color:var(--c);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .sd-hit-s{font-size:11px;color:var(--muted)}
-.sd-hit-hrs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 6px;margin:2px 0 4px}
-.sd-hit-hr{display:flex;align-items:baseline;gap:4px;white-space:nowrap}.sd-hit-hr>small{font-size:11px;color:var(--muted)}
-.sd-hit-hr>b{font-size:18px;font-weight:700;color:var(--c);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.sd-hit-tab{display:grid;grid-template-columns:auto repeat(4,minmax(0,1fr));gap:1px 4px;align-items:baseline;margin:4px 0;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sd-hit-tab>span{text-align:right}.sd-hit-tab>.k{font-size:11px;color:var(--muted);text-align:left}
+.sd-hit-tab>.h{font-size:11px;color:var(--muted)}.sd-hit-tab>.f{font-size:11px;color:var(--muted)}
+.sd-hit-tab>.v{font-size:15px;font-weight:700;color:var(--c)}
+.sd-hit-s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sd-conv-row{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:center}
 @media (max-width:700px){.sd-conv-row{grid-template-columns:minmax(0,1fr)}}
 .sd-conv-score{display:flex;flex-direction:column;gap:3px}.sd-conv-score>small{font-size:11px;color:var(--muted)}
@@ -23816,7 +23816,7 @@ function sdHitStrip(day){
   if(!H || !H.fleet) return "";
   const pc = x => x && x.n ? Math.round(100 * x.hits / x.n) + "%" : "—";
   const main = "13", S = H.station || {};
-  const vsOf = (m, x) => m !== "market" && x && x.pair_n ? `同站日 ${Math.round(100 * x.pair_hits / x.pair_n)}% 对市场 ${Math.round(100 * x.pair_market_hits / x.pair_n)}%` : "";
+  const vsOf = (m, x) => m !== "market" && x && x.pair_n ? `13点同站日 ${Math.round(100 * x.pair_hits / x.pair_n)}% · 市场 ${Math.round(100 * x.pair_market_hits / x.pair_n)}%` : "";
   let cards = (H.methods || []).map(m => {
     const own = (S[main] || {})[m] || {}, at = h => (S[h] || {})[m], fat = h => (H.fleet[h] || {})[m];
     const nDays = Math.max(0, ...SD_HIT_HOURS.map(h => (at(h) || {}).n || 0));
@@ -23829,9 +23829,11 @@ function sdHitStrip(day){
       + (m === "F" ? "\nF 是挂牌时刻记下的值，全天不变" : "") + (m === "WRF" ? "\nWRF 只跑成都，当地约 12 点出数" : "");
     return `<div class="sd-hit" style="--c:${SD_HIT_COL[m] || "var(--muted)"}" title="${sdEsc(tip)}">
       <div class="sd-hit-t">${sdEsc(SD_HIT_NAMES[m] || m)}</div>
-      <div class="sd-hit-hrs">${SD_HIT_HOURS.map(h => `<span class="sd-hit-hr"><small>${h}点</small><b>${pc(at(h))}</b></span>`).join("")}</div>
-      <div class="sd-hit-s">${nDays} 站日${vs ? ` · 13点${vs}` : ""}</div>
-      <div class="sd-hit-s muted">全部站 ${SD_HIT_HOURS.map(h => pc(fat(h))).join(" / ")}</div></div>`;
+      <div class="sd-hit-tab"><span class="k"></span>${SD_HIT_HOURS.map(h => `<span class="h">${h}点</span>`).join("")}
+        <span class="k">本站</span>${SD_HIT_HOURS.map(h => `<span class="v">${pc(at(h))}</span>`).join("")}
+        <span class="k">全部</span>${SD_HIT_HOURS.map(h => `<span class="f">${pc(fat(h))}</span>`).join("")}</div>
+      <div class="sd-hit-s">${nDays} 站日</div>
+      ${vs ? `<div class="sd-hit-s">${vs}</div>` : ""}</div>`;
   });
   // TAF TX beside P0, where the retired P0-M stood (user 2026-11-02 「改为taf的tx真值命中率（首次和更新（如有）」):
   // the day's first TAF with a TX, and the newest out by local 13:00 when a later TAF came.
@@ -23842,10 +23844,10 @@ function sdHitStrip(day){
     + `\n不少机场的 TAF 不发 TX 组，那些站没有这张卡的读数`;
   const tafCard = `<div class="sd-hit" style="--c:${SD_COL.TX}" title="${sdEsc(tafTip)}">
       <div class="sd-hit-t">TAF TX</div>
-      <div class="sd-hit-v">${pc(tf)}</div>
-      <div class="sd-hit-s">首次 · ${tf.n || 0} 站日${tf.n ? "" : "（本站 TAF 没有 TX）"}</div>
-      <div class="sd-hit-s">更新 ${tu.n ? `${pc(tu)} · ${tu.n} 站日` : "—（没有更新）"}</div>
-      <div class="sd-hit-s muted">全部站 首次 ${pc(TF.first)} · 更新 ${pc(TF.update)}</div></div>`;
+      <div class="sd-hit-tab" style="grid-template-columns:auto repeat(2,minmax(0,1fr))"><span class="k"></span><span class="h">首次</span><span class="h">更新</span>
+        <span class="k">本站</span><span class="v">${pc(tf)}</span><span class="v">${pc(tu)}</span>
+        <span class="k">全部</span><span class="f">${pc(TF.first)}</span><span class="f">${pc(TF.update)}</span></div>
+      <div class="sd-hit-s">${tf.n ? `首次 ${tf.n} 站日 · 更新 ${tu.n || 0} 站日` : "本站 TAF 没有 TX"}</div></div>`;
   const at = (H.methods || []).indexOf("P0") + 1;
   if(T.fleet) cards.splice(at, 0, tafCard);
   cards = cards.join("");
