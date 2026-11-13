@@ -5513,46 +5513,6 @@ def poll_madis_hfmetar_source(
     }
 
 
-# Charter 207: an AWC outage used to lose every report older than the first
-# poll back could reach.  The live request asks for all 45 stations at once
-# and AWC caps a response at 400 reports, so that poll reaches about 5.5 hours
-# back whatever ``hours`` says.  Measured 2026-09-21: AWC went quiet from
-# ~15:55Z to 01:24Z, the first poll back ingested exactly 401 reports reaching
-# 19:55Z, and KORD's 16:51-19:51Z METARs (19C at 17:51Z) never arrived.  The
-# truth lane settled KORD on 17.2C = 63F; the market paid 66-67F.  Same shape
-# on 2026-09-09 (16 station-days) -- 35 settled station-days short of their
-# afternoon inside AWC's retention alone.
-#
-# So when the last poll AWC answered is older than a single capped response
-# can be trusted to reach, the stations are re-asked in groups small enough
-# that no group's answer can hit the cap, over the whole hole.  Same fetch,
-# same canonical ingress, same deduplication; a hole of ordinary length (a
-# restart, a slow minute) never triggers it.
-AWC_CATCHUP_TRIGGER = timedelta(hours=4)
-AWC_CATCHUP_MAX_HOURS = 30.0
-AWC_RESPONSE_REPORT_CAP = 400
-# Routine reports plus SPECI, per station-hour, on the densest day observed
-# (RCSS/LTAC ~3.5 at peak); a group is sized so its worst case stays under
-# the cap with room, and a group that still comes back full is split.
-AWC_CATCHUP_REPORTS_PER_STATION_HOUR = 3.5
-AWC_CATCHUP_SAFE_REPORTS = 350
-
-
-def _last_successful_awc_poll_at(conn: sqlite3.Connection) -> datetime | None:
-    row = conn.execute(
-        """SELECT response_completed_at FROM reported_trajectory_source_polls
-            WHERE source_lane='awc' AND report_count>0
-              AND COALESCE(error_code,'')=''
-            ORDER BY response_completed_at DESC LIMIT 1"""
-    ).fetchone()
-    if not row or not row[0]:
-        return None
-    try:
-        return datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def _stamp_awc_poll(poll: dict[str, Any], stations: Sequence[str]) -> dict[str, Any]:
     poll["source_lane"] = "awc"
     poll["transport"] = str(poll.get("transport") or "official_awc")
@@ -5579,66 +5539,175 @@ def _stamp_awc_poll(poll: dict[str, Any], stations: Sequence[str]) -> dict[str, 
     return poll
 
 
-def awc_outage_catchup(
+# Charter 207: an AWC outage used to lose every report older than the first
+# poll back could reach.  The live request asks for all stations at once and
+# AWC caps a response at 400 reports, so that poll reaches about 5.5 hours
+# back whatever ``hours`` says.  Measured 2026-09-21 (KORD 16:51-19:51Z never
+# arrived, settled 63F where the market paid 66-67F) and again 2026-11-12: the
+# machine was off from 08:44Z to 01:00Z, the clock-driven catch-up then
+# measured the hole from poll receipts -- which the METAR fast lane had
+# already refreshed -- and never ran, so every station lost 08:20Z-19:50Z and
+# seven station-days settled on a morning (CYYZ KATL KLGA KMIA LTAC LTFM MPMG).
+#
+# So the backfill is driven by the evidence, not by any clock: per station it
+# reads the AWC reports actually held over the lookback and, wherever two
+# consecutive reports (or the newest report and now) are further apart than
+# a routine cadence explains, re-asks AWC for that one station.  One station
+# per request so no answer can hit the cap (400 reports is days of a single
+# station).  Same fetch, same canonical ingress, same deduplication; the
+# truth sweep's revision pass then re-settles any closed day that grew.
+# A hole AWC itself cannot fill (a station that really was silent) is asked
+# again only after a cooldown and at most a few times, remembered in memory.
+AWC_BACKFILL_LOOKBACK = timedelta(hours=72)
+AWC_BACKFILL_GAP = timedelta(minutes=100)
+AWC_BACKFILL_INTERVAL_SEC = 900.0
+AWC_BACKFILL_MAX_STATIONS_PER_PASS = 12
+AWC_BACKFILL_RETRY_COOLDOWN = timedelta(hours=2)
+AWC_BACKFILL_MAX_ATTEMPTS = 3
+AWC_BACKFILL_REQUEST_SLEEP_SEC = 0.3
+
+
+def _parse_utc(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def awc_station_gaps(
+    conn: sqlite3.Connection,
+    station_id: str,
+    *,
+    now: datetime,
+    lookback: timedelta = AWC_BACKFILL_LOOKBACK,
+    min_gap: timedelta = AWC_BACKFILL_GAP,
+) -> list[tuple[datetime, datetime]]:
+    """Holes in the AWC reports held for one station, oldest first.
+
+    A station with no AWC report at all in the lookback is not a hole this
+    can reason about (a new or retired station) and returns nothing.
+    """
+
+    floor = now - lookback
+    stamps = [
+        stamp
+        for (value,) in conn.execute(
+            """SELECT valid_at FROM reported_trajectory_observations
+                WHERE station_id=? AND source_lane='awc' AND valid_at>=?
+                ORDER BY valid_at""",
+            (station_id, floor.isoformat(timespec="milliseconds").replace("+00:00", "Z")),
+        )
+        if (stamp := _parse_utc(value)) is not None and stamp <= now
+    ]
+    if not stamps:
+        return []
+    gaps = [
+        (left, right)
+        for left, right in zip(stamps, stamps[1:] + [now])
+        if right - left > min_gap
+    ]
+    return gaps
+
+
+def awc_evidence_gap_backfill(
+    conn: sqlite3.Connection,
     ingress: ReportedTrajectoryAwcIngress,
     stations: Sequence[str],
     *,
-    previous_success_at: datetime | None,
+    state: dict[str, Any],
     main_poll: Mapping[str, Any],
     now: datetime | None = None,
     fetch: Any = None,
+    sleep: Any = time.sleep,
 ) -> dict[str, Any]:
-    """Re-ask AWC for a hole longer than one capped response can reach."""
+    """Re-ask AWC, one station at a time, for every hole in what we hold."""
 
     now = now or datetime.now(timezone.utc)
-    if previous_success_at is None:
-        return {"state": "no_previous_poll"}
-    hole = now - previous_success_at
-    if hole <= AWC_CATCHUP_TRIGGER:
-        return {"state": "not_needed", "hole_minutes": round(hole.total_seconds() / 60.0, 1)}
+    clock = time.monotonic()
+    if clock < float(state.get("next_pass_at") or 0.0):
+        return {"state": "not_due"}
     if not main_poll.get("reports") or main_poll.get("station_errors"):
-        # AWC is still not answering cleanly; the hole is re-measured from
-        # the same previous success on the next poll.
+        # AWC is not answering cleanly; asking it for history now would only
+        # spend the attempts.  The next poll looks again.
         return {"state": "deferred_source_unhealthy"}
+    attempts: dict[tuple[str, str], dict[str, Any]] = state.setdefault("attempts", {})
+    wanted: list[tuple[str, datetime, list[tuple[datetime, datetime]]]] = []
+    for station in stations:
+        gaps = []
+        for left, right in awc_station_gaps(conn, station, now=now):
+            key = (station, left.isoformat())
+            seen = attempts.get(key)
+            if seen and (
+                seen["count"] >= AWC_BACKFILL_MAX_ATTEMPTS
+                or now - seen["at"] < AWC_BACKFILL_RETRY_COOLDOWN
+            ):
+                continue
+            gaps.append((left, right))
+        if gaps:
+            wanted.append((station, gaps[0][0], gaps))
+    # Oldest hole first: it is the one closest to falling out of AWC.
+    wanted.sort(key=lambda item: item[1])
+    batch = wanted[:AWC_BACKFILL_MAX_STATIONS_PER_PASS]
     fetch = fetch or fetch_awc_temperature_reports
-    hours = min(AWC_CATCHUP_MAX_HOURS, math.ceil(hole.total_seconds() / 3600.0) + 1.0)
-    per_group = max(1, int(AWC_CATCHUP_SAFE_REPORTS // (hours * AWC_CATCHUP_REPORTS_PER_STATION_HOUR)))
-    queue = [list(stations[index:index + per_group]) for index in range(0, len(stations), per_group)]
-    requests = new_observations = reports = 0
+    requests = reports = new_observations = 0
     errors: list[str] = []
-    while queue:
-        group = queue.pop(0)
+    filled: list[dict[str, Any]] = []
+    for index, (station, oldest, gaps) in enumerate(batch):
+        hours = max(2.0, min(
+            AWC_BACKFILL_LOOKBACK.total_seconds() / 3600.0,
+            math.ceil((now - oldest).total_seconds() / 3600.0) + 1.0,
+        ))
+        for left, _right in gaps:
+            key = (station, left.isoformat())
+            seen = attempts.get(key) or {"count": 0}
+            attempts[key] = {"count": int(seen["count"]) + 1, "at": now}
         requests += 1
         started = utc_now()
         try:
-            answer = _stamp_awc_poll(dict(fetch(group, hours=hours, timeout=20.0)), group)
+            answer = _stamp_awc_poll(
+                dict(fetch([station], hours=hours, timeout=20.0)), [station]
+            )
         except Exception as exc:
-            errors.append(f"{','.join(group)}:{type(exc).__name__}")
+            errors.append(f"{station}:{type(exc).__name__}")
             continue
         got = answer.get("reports") or []
-        if len(got) >= AWC_RESPONSE_REPORT_CAP - 1 and len(group) > 1:
-            # Full answer: the cap cut it.  Ask again in halves.
-            half = len(group) // 2
-            queue[:0] = [group[:half], group[half:]]
-            continue
         reports += len(got)
         try:
             ingested = ingress.process_source_poll(
                 answer, request_started_at=started, response_completed_at=utc_now(),
             )
         except Exception as exc:
-            errors.append(f"{','.join(group)}:ingest:{type(exc).__name__}")
+            conn.rollback()
+            errors.append(f"{station}:ingest:{type(exc).__name__}")
             continue
-        new_observations += int(ingested.get("new_observation_count") or 0)
+        added = int(ingested.get("new_observation_count") or 0)
+        new_observations += added
+        filled.append({
+            "station_id": station,
+            "requested_hours": hours,
+            "gaps": [[a.isoformat(), b.isoformat()] for a, b in gaps],
+            "report_count": len(got),
+            "new_observation_count": added,
+        })
+        if index + 1 < len(batch):
+            sleep(AWC_BACKFILL_REQUEST_SLEEP_SEC)
+    # Stations left over are served on the very next poll; otherwise wait.
+    state["next_pass_at"] = clock + (
+        0.0 if len(wanted) > len(batch) else AWC_BACKFILL_INTERVAL_SEC
+    )
+    # Forget attempts on holes that have left the lookback.
+    floor = (now - AWC_BACKFILL_LOOKBACK).isoformat()
+    for key in [key for key in attempts if key[1] < floor]:
+        attempts.pop(key, None)
     return {
-        "state": "caught_up" if not errors else "partial",
-        "previous_success_at": previous_success_at.isoformat(),
-        "hole_minutes": round(hole.total_seconds() / 60.0, 1),
-        "requested_hours": hours,
-        "stations_per_request": per_group,
+        "state": "idle" if not wanted else ("backfilled" if not errors else "partial"),
+        "stations_with_gaps": len(wanted),
+        "stations_requested": len(batch),
+        "stations_deferred": len(wanted) - len(batch),
         "request_count": requests,
         "report_count": reports,
         "new_observation_count": new_observations,
+        "stations": filled,
         "errors": errors,
     }
 
@@ -5688,15 +5757,6 @@ def run_once(
         stations,
         minimum_interval_sec=float(policy.get("asos_poll_interval_sec", 900.0)),
     )
-    # Charter 207: when this lane last had AWC's whole answer.  The lane
-    # keeps its own clock because the METAR fast lane (charter 170) writes
-    # receipts for a few stations over a short window, and one of those
-    # landing first after an outage must not read as the hole being closed.
-    # Only a fresh lane (a restart, ``--once``) falls back to the receipts,
-    # read before this poll writes its own.
-    previous_success_at = (
-        continuity.get("main_lane_ok_at") if continuity else None
-    ) or _last_successful_awc_poll_at(conn)
     poll = _stamp_awc_poll(
         dict(fetch_awc_temperature_reports(stations, hours=awc_hours, timeout=8.0)),
         stations,
@@ -5707,21 +5767,13 @@ def run_once(
         request_started_at=request_started_at,
         response_completed_at=response_completed_at,
     )
-    awc_catchup = awc_outage_catchup(
+    awc_backfill = awc_evidence_gap_backfill(
+        conn,
         ingress,
         stations,
-        previous_success_at=previous_success_at,
+        state=continuity if continuity is not None else {},
         main_poll=poll,
     )
-    if (
-        continuity is not None
-        and poll.get("reports")
-        and not poll.get("station_errors")
-        and awc_catchup.get("state") in {"not_needed", "caught_up", "no_previous_poll"}
-    ):
-        # A partial catch-up leaves the clock where it was, so the next poll
-        # asks for the whole hole again rather than for what is left of it.
-        continuity["main_lane_ok_at"] = datetime.now(timezone.utc)
     # Re-run the single selector after the AWC transaction so an incomplete
     # ASOS scope deterministically falls back to the just-materialized AWC
     # bound instead of retaining a pre-AWC blocked result.
@@ -5797,7 +5849,7 @@ def run_once(
         "fallback_reasons": poll.get("fallback_reasons") or {},
         "source_deferred": bool(poll.get("source_deferred")),
         "awc_requested_hours": awc_hours,
-        "awc_outage_catchup": awc_catchup,
+        "awc_evidence_gap_backfill": awc_backfill,
         "asos_priority_source": asos_priority,
         "madis_hfmetar_source": madis_priority,
         "asos_p1_slot_substitutes": asos_p1_substitutes,
@@ -6314,7 +6366,8 @@ class LaneWorker:
         self.ingress = ReportedTrajectoryAwcIngress(self.conn, config=config)
         self.stations: list[str] = []
         self.next_station_refresh = 0.0
-        self.awc_continuity: dict[str, Any] = {}
+        # In-memory state of the evidence-gap backfill (charter 207).
+        self.awc_backfill_state: dict[str, Any] = {}
 
     def poll(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -6324,7 +6377,7 @@ class LaneWorker:
         return run_once(
             self.conn, self.config, self.ingress, self.lane,
             stations_override=self.stations,
-            continuity=self.awc_continuity,
+            continuity=self.awc_backfill_state,
         )
 
     def close(self) -> None:
