@@ -4,7 +4,7 @@ MAE 1.144 -> 1.079 C, bias +0.12 -> +0.05 C; user 2026-11-06 「重新拟合夜�
 
 For each station and hour 0..8: the card's own coefficients, the residual
 ``y - X.coef`` of every closed station-day in the store, weighted by
-0.5 ** (age / 30 days), shrunk to the card's intercept with n_eff/(n_eff+10).
+0.5 ** (age / 7 days) (30 days until M16, 2026-11-13), shrunk to the card's intercept with n_eff/(n_eff+10).
 Each entry is keyed by the first local day it may serve (the day after the
 newest store day it read), so the board and the forward record read, for an
 event day, only an entry computed from days before it.
@@ -28,7 +28,9 @@ sys.path.insert(0, str(HERE))
 import evaluate as e  # noqa: E402
 
 HOURS = tuple(range(0, 9))
-HALF_LIFE_DAYS = 30.0
+# M16 (reading_m16_20261113*, user 2026-11-13 「重新拟合」): EW7 beat EW30 at the store's real 3-day lag,
+# MAE 1.088 -> 1.077 C (95% [-0.016, -0.007]); the share of warm-side cards did not move (0.70 against truth 0.60).
+HALF_LIFE_DAYS = 7.0
 K_SHRINK = 10.0
 KEEP = 120
 OUT = e.ROOT / "data" / "runtime" / "tmax_composite" / "night_icpt_v1.json"
@@ -101,7 +103,7 @@ def main() -> int:
     keys = sorted(state["entries"])[-KEEP:]
     state = {"schema": "tmax_composite_night_icpt_v1",
              "method": f"EW{int(HALF_LIFE_DAYS)} residual mean shrunk to the card's intercept (k={K_SHRINK:g}), hours 0..8",
-             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12",
+             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12; half-life PROTOCOL_M16 (9b36727a), reading_m16",
              "fit_version": fit.get("version"), "written_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "rule": "an event day reads the newest entry keyed on or before it and computed on the card's own fit version; "
                      "each entry reads only store days before its key",

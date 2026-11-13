@@ -1429,7 +1429,7 @@ def sun_ahead(sw_obs: Sequence[float | None], sw_fc: Sequence[float | None], H: 
 # Night and early-morning intercepts that follow recent days (PROTOCOL_M12, user 2026-11-06
 # 「为什么观测更新型 MOS 的夜间……几乎都是在"暖侧"，重新拟合夜间清晨的数据」): the whole-window
 # intercept is what 0..8 h read almost alone, and it ran +0.12 C warm out of sample; EW30 cut
-# the MAE 1.144 -> 1.079 C.  Written daily by night_icpt.py, keyed by the first day it may serve.
+# the MAE 1.144 -> 1.079 C; EW7 since M16 (2026-11-13, 1.088 -> 1.077 C at the store's 3-day lag).  Written daily by night_icpt.py, keyed by the first day it may serve.
 COMPOSITE_NIGHT_ICPT_PATH = ROOT / "data" / "runtime" / "tmax_composite" / "night_icpt_v1.json"
 COMPOSITE_NIGHT_HOURS = range(0, 9)
 
