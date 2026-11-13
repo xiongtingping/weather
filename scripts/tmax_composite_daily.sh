@@ -49,15 +49,30 @@ step() {
   fi
 }
 
+# An ingest step that fails or times out (IEM or the spinning disk slow: 11-07, 11-13) does not stop the
+# refresh: each unit it fetched is already committed, so the features, the night intercepts, the forward
+# record and the Monday refit run on the store as it stands; the receipt reads ok_partial and names the
+# steps (user 2026-11-13 「是否有自动拟合」: 6 of 16 nights had stopped at an ingest or features step).
+PARTIAL=""
+soft_step() {
+  local name="$1" timeout="$2"
+  shift 2
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $name"
+  if ! run_with_timeout "$timeout" "$LOG" nice -n 10 "$@"; then
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $name failed; going on with the store as it stands" >&2
+    PARTIAL="${PARTIAL:+$PARTIAL,}$name"
+  fi
+}
+
 echo "[$started] tmax composite daily refresh"
 # Day-ahead low cloud, which no archive keeps (user 2026-11-06 「开始存低云预报」): first, so a later
 # step's failure never costs a day of it.
 step lowcloud 300 "$PY" "$M1/capture_lowcloud.py"
-step iem 900 "$PY" "$M1/ingest_iem.py" --recent-days 5 --budget 800
-step prev1 900 "$PY" "$M1/ingest_open_meteo.py" --task prev1 --lane research --refresh-days 10 --max-weight 200 --budget 800
-step sat 900 "$PY" "$M1/ingest_open_meteo.py" --task sat --lane research --refresh-days 10 --max-weight 150 --budget 800
-step sarah3 900 "$PY" "$M1/ingest_open_meteo.py" --task sarah3 --lane research --refresh-days 10 --max-weight 64 --budget 800
-step goes 1800 "$PY" "$M1/ingest_goes.py" --budget 1500
+soft_step iem 900 "$PY" "$M1/ingest_iem.py" --recent-days 5 --budget 800
+soft_step prev1 900 "$PY" "$M1/ingest_open_meteo.py" --task prev1 --lane research --refresh-days 10 --max-weight 200 --budget 800
+soft_step sat 900 "$PY" "$M1/ingest_open_meteo.py" --task sat --lane research --refresh-days 10 --max-weight 150 --budget 800
+soft_step sarah3 900 "$PY" "$M1/ingest_open_meteo.py" --task sarah3 --lane research --refresh-days 10 --max-weight 64 --budget 800
+soft_step goes 1800 "$PY" "$M1/ingest_goes.py" --budget 1500
 # features rebuilds every station-day from the 2 GB store on the spinning disk:
 # 7 min by day, past 15 min at night beside WRF and the cold offload (10-30 and
 # 10-31 both killed at 900 s, the card stuck on 10-25's days), so 30 min.
@@ -76,4 +91,4 @@ if [ "$(date -u +%u)" = "1" ] || [ ! -f "$OUT/tmax_composite_shift_v1.json" ]; t
   # A new card version reads night intercepts computed on its own coefficients.
   step night_icpt_refit 900 "$PY" "$M3/night_icpt.py"
 fi
-receipt ok done
+if [ -n "$PARTIAL" ]; then receipt ok_partial "$PARTIAL"; else receipt ok done; fi
