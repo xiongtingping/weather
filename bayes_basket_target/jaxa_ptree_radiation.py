@@ -708,6 +708,15 @@ def status() -> dict[str, Any]:
         return dict(_STATUS, pending=len(_PENDING))
 
 
+def newest_hour() -> str | None:
+    """The newest hour (``YYYY-MM-DDTHH:00Z``) read so far -- the last one
+    JAXA had published when the reader last found a file."""
+
+    with _LOCK:
+        cache = _load()
+        return max(cache) if cache else None
+
+
 __all__ = ["ARP_LABEL", "ARP_PUBLISH_AFTER", "CLP_PUBLISH_AFTER", "CLP_TYPES", "LABEL", "PUBLISH_AFTER", "aerosol",
            "clouds", "clp_cell", "covers", "read_arp_file",
-           "hour_start", "latest", "measured", "pixel", "read_clp_file", "read_file", "read_hour", "status"]
+           "hour_start", "latest", "measured", "newest_hour", "pixel", "read_clp_file", "read_file", "read_hour", "status"]

@@ -25707,6 +25707,7 @@ function sdSky(day){
       ${sat.product
         ? pair(r.sat_sw_wm2 != null ? w(r.sat_sw_wm2) + (r.sat_sw_wm2 > 0 && sat.product === "jaxa_ptree_himawari" ? `<small class="sd-scan-at" title="JAXA L3 小时产品：这一小时 6 次 10 分钟扫描的平均">6次均</small>` : "") + sdSunRatio(r.sat_sw_wm2, f.sw)
             : scanHour === Number(r.hour) ? scanCell + sdSunRatio(L.sw_wm2, f.sw)
+            : (sat.late_hours || []).includes(Number(r.hour)) ? `<span class="muted" title="${sdEsc(`JAXA 迟发：这一小时早该发布，服务器上至今没有${sat.newest_hour_utc ? `；已发布的最后一小时 ${sdLocal(sat.newest_hour_utc, true)}（当地）` : ""}；Open-Meteo 转发的是同一来源，同样缺，无可替代`)}">迟发</span>`
             : r.past || o ? `<span class="muted" title="${sdEsc(sat.via || "卫星约晚 1 小时")}">未到</span>` : "—", w(f.sw),
             `${f.sw_d1 == null ? "" : w(f.sw_d1) + " W/m²"}${o && o.inferred_sw_wm2 != null ? `；报文推算 ${w(o.inferred_sw_wm2)}（霾与中高云下偏高，不作判断）` : ""}`, tone(r, "sw"))
         : pair(o ? `<span title="无卫星覆盖，按报文云量推算">≈${w(o.inferred_sw_wm2)}</span>` : "—", w(f.sw), f.sw_d1 == null ? null : `${w(f.sw_d1)} W/m²`, tone(r, "sw"))}

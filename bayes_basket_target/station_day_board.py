@@ -1962,6 +1962,9 @@ def _satellite_ahead_of_utc(lat: float, lon: float, day: str, zone: ZoneInfo, mo
     return out
 
 
+JAXA_LATE_AFTER = timedelta(hours=1)   # beyond PUBLISH_AFTER: the hour is late, not pending
+
+
 def _jaxa_hours(station: str, lat: float, lon: float, day: str, zone: ZoneInfo) -> dict[str, Any]:
     """The local day's hourly JAXA Himawari SWR, as far as the background
     reader has it: hour h (the mean of the hour ending at h:00, the forecast
@@ -2009,11 +2012,18 @@ def _jaxa_hours(station: str, lat: float, lon: float, day: str, zone: ZoneInfo) 
             clouds[h] = {**reading, "scan_utc": scan.strftime("%Y-%m-%dT%H:%MZ"),
                          "type_name": jaxa.CLP_TYPES.get(reading.get("type"))}
     reader = jaxa.status()
+    # Hours an hour past their due time with nothing on the server are late,
+    # not "about an hour behind" (2026-11-13: JAXA published nothing after
+    # 11-12 22Z for six hours; Open-Meteo relays the same feed, so it has no
+    # fallback to offer): the cell says so and names the last hour JAXA sent.
+    late = sorted(h for h, start in wanted.items()
+                  if values[h] is None and start + jaxa.PUBLISH_AFTER + JAXA_LATE_AFTER <= now_utc)
     # The newest 10-minute scan, today only (user 2026-10-15 「加L2」): 「此刻」.
     today = d == now_utc.astimezone(zone).date()
     return {"available": any(v for v in values), "values": values, "fetched_at_utc": reader.get("last_read_at_utc"),
             "pending_hours": sum(1 for h in wanted if values[h] is None), "reason": reader.get("last_error"),
-            "latest": jaxa.latest(station) if today else None, "clouds": clouds}
+            "latest": jaxa.latest(station) if today else None, "clouds": clouds,
+            "late_hours": late, "newest_hour_utc": jaxa.newest_hour() if late else None}
 
 
 def _goes_hours(station: str, lat: float, lon: float, day: str, zone: ZoneInfo) -> dict[str, Any]:
@@ -2418,6 +2428,7 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
         "satellite": {"product": product, "label": SATELLITE_PRODUCTS.get(product or "", ""),
                       "via": SATELLITE_VIA.get(product or "", SATELLITE_VIA_DEFAULT),
                       "latest": sat.get("latest"),
+                      "late_hours": sat.get("late_hours") or [], "newest_hour_utc": sat.get("newest_hour_utc"),
                       "available": bool(sat.get("available")), "reason": sat.get("reason"),
                       "fetched_at_utc": sat.get("fetched_at_utc"),
                       "last_hour": max((r["hour"] for r in measured), default=None)},
