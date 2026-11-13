@@ -171,7 +171,10 @@ def main() -> int:
         key = m if z is None else f"{m}@{z}"
         groups.setdefault(key, []).append(s)
         zones[key] = z
-    end = datetime.now(timezone.utc).date() - timedelta(days=3)   # the satellite archive lags ~2 days
+    # The satellite archives lag ~2 days.  The day-ahead forecast does not (an hour's previous_day1 value is
+    # fixed a day before it): through today, so a closed day's 0..8 h residual is in the next refresh instead
+    # of three days on (M16: that lag cost 0.018 C; every station-day had waited on this line, not the satellite).
+    end = datetime.now(timezone.utc).date() - timedelta(days=0 if args.task == "prev1" else 3)
     have = store.done(conn, args.task)
     spent = 0
     for key, group in groups.items():
