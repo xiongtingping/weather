@@ -33,6 +33,11 @@ from bayes_basket_target.station_registry import _COORDINATES  # noqa: E402
 
 HOURS = list(range(6, 18))
 OUT = ROOT / "data" / "tmax_physics" / "m3_station_days.json"
+# Closed days of the newest PENDING_DAYS whose 06..17 sunshine is not whole yet (the satellite archives
+# run ~3 days behind): same row, sunshine with gaps.  Only night_icpt.py reads them, for the 0..8 h
+# residuals, which need the reports and the maximum but not the day's sunshine (M16: the lag cost 0.018 C).
+PENDING = ROOT / "data" / "tmax_physics" / "m3_station_days_pending.json"
+PENDING_DAYS = 10
 FC_VARS = ("temperature_2m", "shortwave_radiation", "dew_point_2m", "relative_humidity_2m", "wind_speed_10m")
 SOURCE_RANK = {"GOES_DSRF": 0, "jma_jaxa_himawari": 0, "dwd_sis_europe_africa_v4": 0, "eumetsat_lsa_saf_msg": 0,
                "eumetsat_lsa_saf_iodc": 0, "eumetsat_sarah3": 1, "GOES_DSRF_V01_0P5DEG": 1}
@@ -54,6 +59,7 @@ def main() -> int:
     conn = sqlite3.connect(f"file:{store.DB}?mode=ro", uri=True, timeout=60.0)
     today = datetime.now(timezone.utc).date()
     out = []
+    pend = []
     for st in sorted(tz):
         zone = ZoneInfo(tz[st])
         lat, lon = _COORDINATES[st]
@@ -79,14 +85,19 @@ def main() -> int:
             "SELECT valid_utc, tmp_c, dew_c, wind_kt, wx, sky_json FROM metar_hourly WHERE station=? AND tmp_c IS NOT NULL", (st,)))
         mt = [m[0] for m in metar]
         tmax = dict(conn.execute("SELECT local_date, tmax_c FROM tmax_daily WHERE station=?", (st,)))
-        for d in sorted({t.astimezone(zone).date() for t in obs_sw}):
+        for d in sorted({t.astimezone(zone).date() for t in obs_sw} | {today - timedelta(days=k) for k in range(1, PENDING_DAYS + 1)}):
             if d >= today or d.isoformat() not in tmax:
                 continue
             stamps = [datetime(d.year, d.month, d.day, h, tzinfo=zone).astimezone(timezone.utc) for h in HOURS]
             sw_fc = [fc["shortwave_radiation"].get(s) for s in stamps]
             sw_obs = [obs_sw.get(s, 0.0 if _clear_sky_ghi(lat, lon, s - timedelta(minutes=30)) <= 0.0 else None)
                       for s in stamps]
-            if any(v is None for v in sw_fc + sw_obs):
+            pending = any(v is None for v in sw_fc + sw_obs)
+            if pending and (today - d).days > PENDING_DAYS:
+                continue
+            # tmax_daily keeps a day from 18 reports on, so a pending day counts only once a report
+            # of its last local hour (or later) is in: the maximum is the whole day's.
+            if pending and not (mt and mt[-1] >= datetime(d.year, d.month, d.day, 23, tzinfo=zone).astimezone(timezone.utc)):
                 continue
             day_t = [fc["temperature_2m"].get(datetime(d.year, d.month, d.day, h, tzinfo=zone).astimezone(timezone.utc))
                      for h in range(24)]
@@ -102,7 +113,7 @@ def main() -> int:
                 return got
 
             rep = nearest(stamps)
-            if rep[0] is None:
+            if rep[0] is None and not pending:
                 continue
             g = lambda var: [fc[var].get(s) for s in stamps]  # noqa: E731
             wind_fc = [None if v is None else v / 3.6 for v in g("wind_speed_10m")]
@@ -115,7 +126,7 @@ def main() -> int:
             eve = [datetime(d.year, d.month, d.day, h, tzinfo=zone).astimezone(timezone.utc) for h in range(18, 24)]
             erep = nearest(eve)
             ge = lambda var: [fc[var].get(s) for s in eve]  # noqa: E731
-            out.append({
+            (pend if pending else out).append({
                 "station": st, "date": d.isoformat(), "month": d.month,
                 "sw_sources": sorted({src_of[s] for s in stamps if s in src_of}),
                 "tmax": tmax[d.isoformat()], "tmax_fc": max(day_t),
@@ -150,10 +161,11 @@ def main() -> int:
             })
     conn.close()
     OUT.write_text(json.dumps(out))
+    PENDING.write_text(json.dumps(pend))
     by: dict[str, int] = {}
     for r in out:
         by[r["station"]] = by.get(r["station"], 0) + 1
-    print(len(out), "station-days,", len(by), "stations")
+    print(len(out), "station-days,", len(by), "stations;", len(pend), "pending the satellite")
     return 0
 
 

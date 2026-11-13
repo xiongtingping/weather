@@ -47,8 +47,38 @@ def _fit() -> dict:
     raise SystemExit("no composite fit to read")
 
 
-def entry(D: "e.Data", fit: dict, before: str) -> dict:
-    """Intercepts from the store days strictly before ``before``."""
+PENDING = e.DAYS.with_name("m3_station_days_pending.json")
+
+
+def pending_rows() -> list[dict]:
+    try:
+        return json.loads(PENDING.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def pending_x(r: dict, H: int) -> list[float] | None:
+    """The fit's features and physics column of a closed day whose sunshine is not whole yet:
+    0..6 h read no sunshine; 7 and 8 h only when 06..H is measured (later hours take the forecast,
+    which is what the physics term blends in anyway)."""
+
+    g = 0.0
+    if H > 6:
+        if any(v is None for v in r["sw_obs"][:H - 5]) or any(v is None for v in r["sw_fc"]):
+            return None
+        g = e.core.delta_t(1.0, [f if o is None else o for o, f in zip(r["sw_obs"], r["sw_fc"])], r["sw_fc"], H)
+    f = e.night_feats(r, H)
+    return [0.0 if f[k] is None else float(f[k]) for k in e.B_FEATS] + [g]
+
+
+def entry(D: "e.Data", fit: dict, before: str, pending: list[dict] | None = None) -> dict:
+    """Intercepts from the store days strictly before ``before``, and from the closed days still
+    waiting for their sunshine (``pending``; M16: 0..8 h residuals need not wait for the satellite)."""
+
+    extra: dict[str, list[dict]] = {}
+    for r in pending or []:
+        if r["date"] < before:
+            extra.setdefault(r["station"], []).append(r)
 
     day_str = np.array(D.dates)[D.day]
     keep = day_str < before
@@ -74,9 +104,63 @@ def entry(D: "e.Data", fit: dict, before: str) -> dict:
             X = np.column_stack([D.F[H][m], float(phys_c.get(s, fit["phys"].get("fleet_c", 0.0))) * D.G[H][m]])
             r = D.y[m] - X @ coef
             w = w_all[m]
+            cs = float(phys_c.get(s, fit["phys"].get("fleet_c", 0.0)))
+            for p in extra.get(s, []):
+                x = pending_x(p, H)
+                if x is None:
+                    continue
+                x[-1] *= cs
+                r = np.append(r, p["tmax"] - p["tmax_fc"] - float(np.dot(x, coef)))
+                w = np.append(w, 0.5 ** ((ref - date.fromisoformat(p["date"]).toordinal()) / HALF_LIFE_DAYS))
             n_eff = float(w.sum() ** 2 / (w ** 2).sum())
             k = n_eff / (n_eff + K_SHRINK)
             out.setdefault(s, {})[str(H)] = round(k * float((w * r).sum() / w.sum()) + (1 - k) * float(own["icpt_c"]), 4)
+    return out
+
+
+# M17 (reading_m17_20261113*, user 2026-11-13 「13:00 推算 20.9°C，但是今日最高温是20」): 9..23 h too.  There the
+# whole-window intercept ran warm against the settled maximum (the card above it on 0.64 of station-hours, 0.74 at
+# 17 h): the weighted median of the card's own recent errors, half-life 14 days, cut the MAE 0.422 -> 0.396 C
+# (95% [-0.027, -0.024]; 17 h 0.167 -> 0.141, 20 h 0.127 -> 0.100) and the share to 0.56.
+DAY_HOURS = tuple(range(9, 24))
+DAY_HALF_LIFE_DAYS = 14.0
+DAY_LOOKBACK_DAYS = 75
+
+
+def _wmedian(r: np.ndarray, w: np.ndarray) -> float:
+    o = np.argsort(r)
+    c = np.cumsum(w[o])
+    return float(r[o][np.searchsorted(c, 0.5 * c[-1])])
+
+
+def day_entry(rows: list[dict], fit: dict, before: str) -> dict:
+    """9..23 h: the card's intercept plus the shrunk weighted median of (settled - card) over the store
+    days of the DAY_LOOKBACK_DAYS before ``before``, the card read through the board's own ``_composite_at``."""
+
+    import forward  # noqa: PLC0415
+    from bayes_basket_target import station_day_board as board  # noqa: PLC0415
+
+    ref = date.fromisoformat(before).toordinal()
+    lo = date.fromordinal(ref - DAY_LOOKBACK_DAYS).isoformat()
+    res: dict[tuple[str, int], list[tuple[float, float]]] = {}
+    for r in rows:
+        if not (lo <= r["date"] < before):
+            continue
+        br = {int(x["hour"]): x for x in forward.board_rows(r)}
+        y = r["tmax"] - r["tmax_fc"]
+        age = ref - date.fromisoformat(r["date"]).toordinal()
+        for H in DAY_HOURS:
+            if str(H) not in fit["by_hour"] or r["station"] not in (fit["by_hour"][str(H)].get("stations") or {}):
+                continue
+            p = board._composite_at(br, r["station"], fit, H)
+            if p is not None:
+                res.setdefault((r["station"], H), []).append((y - p["total_c"], 0.5 ** (age / DAY_HALF_LIFE_DAYS)))
+    out: dict[str, dict[str, float]] = {}
+    for (s, H), xs in res.items():
+        r_, w = np.array([x[0] for x in xs]), np.array([x[1] for x in xs])
+        n_eff = float(w.sum() ** 2 / (w ** 2).sum())
+        own = fit["by_hour"][str(H)]["stations"][s]
+        out.setdefault(s, {})[str(H)] = round(float(own["icpt_c"]) + n_eff / (n_eff + K_SHRINK) * _wmedian(r_, w), 4)
     return out
 
 
@@ -90,6 +174,7 @@ def main() -> int:
     e.CHECK_HOURS = HOURS
     D = e.Data(rows)
     fit = _fit()
+    pend = pending_rows()
     try:
         state = json.loads(OUT.read_text())
     except (OSError, ValueError):
@@ -97,14 +182,18 @@ def main() -> int:
     today = datetime.now(timezone.utc).date()
     for back in range(args.backfill, -1, -1):
         serve_from = (today - timedelta(days=back)).isoformat()
-        got = entry(D, fit, serve_from)
+        got = entry(D, fit, serve_from, pend)
+        for s, hours in day_entry(rows, fit, serve_from).items():
+            got.setdefault(s, {}).update(hours)
         if got:
             state["entries"][serve_from] = {"fit_version": fit.get("version"), "stations": got}
     keys = sorted(state["entries"])[-KEEP:]
     state = {"schema": "tmax_composite_night_icpt_v1",
-             "method": f"EW{int(HALF_LIFE_DAYS)} residual mean shrunk to the card's intercept (k={K_SHRINK:g}), hours 0..8",
-             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12; half-life PROTOCOL_M16 (9b36727a), reading_m16",
+             "method": f"0..8 h: EW{int(HALF_LIFE_DAYS)} residual mean shrunk to the card's intercept (k={K_SHRINK:g}); "
+                       f"9..23 h: the intercept plus the shrunk weighted median (half-life {int(DAY_HALF_LIFE_DAYS)} d) of settled - card",
+             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12; half-life PROTOCOL_M16 (9b36727a), reading_m16; 9..23 h PROTOCOL_M17 (635da794), reading_m17",
              "fit_version": fit.get("version"), "written_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "newest_store_day": max(D.dates), "newest_pending_day": max((r["date"] for r in pend), default=None),
              "rule": "an event day reads the newest entry keyed on or before it and computed on the card's own fit version; "
                      "each entry reads only store days before its key",
              "entries": {k: state["entries"][k] for k in keys}}

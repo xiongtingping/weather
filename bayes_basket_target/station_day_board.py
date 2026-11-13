@@ -1431,14 +1431,15 @@ def sun_ahead(sw_obs: Sequence[float | None], sw_fc: Sequence[float | None], H: 
 # intercept is what 0..8 h read almost alone, and it ran +0.12 C warm out of sample; EW30 cut
 # the MAE 1.144 -> 1.079 C; EW7 since M16 (2026-11-13, 1.088 -> 1.077 C at the store's 3-day lag).  Written daily by night_icpt.py, keyed by the first day it may serve.
 COMPOSITE_NIGHT_ICPT_PATH = ROOT / "data" / "runtime" / "tmax_composite" / "night_icpt_v1.json"
-COMPOSITE_NIGHT_HOURS = range(0, 9)
+# M17 (2026-11-13): 9..23 h as well, the weighted median of the card's recent errors (MAE 0.422 -> 0.396 C).
+COMPOSITE_NIGHT_HOURS = range(0, 24)
 
 
 _NIGHT_ICPT_CACHE: dict[str, Any] = {"mtime": None, "entries": {}}
 
 
 def with_night_intercepts(fit: Mapping[str, Any], station: str, day: str | None) -> Mapping[str, Any]:
-    """``fit`` with ``station``'s 0..8 h intercepts from the newest night entry keyed on or
+    """``fit`` with ``station``'s recent-following intercepts (0..8 h M12/M16, 9..23 h M17) from the newest night entry keyed on or
     before ``day`` and computed on this fit's coefficients (an entry reads only days before
     its key); unchanged without one."""
 
