@@ -317,6 +317,31 @@ NO_LIVE_BOOTSTRAP_THRESHOLD_PROFILE = (
 HISTORICAL_REPUBLISHER_RECEIPT = "HISTORICAL_ASOF_REPUBLISHER_RECEIPT"
 HISTORICAL_OOS_TEMPORAL_SCOPE = "CLOSED_HISTORICAL_AWC_TRUTH"
 DEFAULT_VALID_DAYS = 30
+#: Days ahead whose season labels an emission is cloned under (charter 62
+#: boundary continuity, narrowed 2026-11-13 from the whole validity window).
+SEASON_CLONE_LEAD_DAYS = 3
+
+
+def serve_label_window(as_of: datetime) -> tuple[str, str]:
+    """The UTC days whose season labels an emission at ``as_of`` is cloned under.
+
+    Charter 62 boundary continuity, narrowed 2026-11-13 (user 「两个都做」):
+    the next SEASON_CLONE_LEAD_DAYS, not the whole 30-day validity.  Cloning
+    the whole validity copied every artifact, its evidence, predictions and
+    evaluations for a month before each boundary -- 30 of 48 stations from
+    10-31, ~0.7 GB/day, 34% of station-days over a year -- and the SSD filled.
+    The OOS refits several times a day, so three days still covers every event
+    date out to D+2 with a day to spare; an OOS stopped for longer than that
+    before a boundary leaves the new label unserved there.  The UTC day is
+    padded one day each way so the station's local calendar never falls
+    outside the window.
+    """
+
+    day = as_of.astimezone(timezone.utc).date()
+    return (
+        (day - timedelta(days=1)).isoformat(),
+        (day + timedelta(days=SEASON_CLONE_LEAD_DAYS + 1)).isoformat(),
+    )
 # Extra settled days each system exposes, beyond its own holdout, so the
 # cross cohort can find ``min_holdout_days`` common to every member when their
 # latest windows are shifted against each other by a missing capture.  Three
@@ -6690,21 +6715,15 @@ def build_native_ensemble_oos(
             "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
         })
     # Charter 62 boundary continuity: every candidate and ready system is
-    # emitted once per station-local season label its validity window will
-    # serve, so the first event date past a season boundary finds scopes
+    # emitted once per station-local season label the next few days will
+    # serve (``serve_label_window``), so the first event date past a season boundary finds scopes
     # already certified instead of an empty vocabulary.  This replaces the
     # calendar cliff (all 45 stations losing P0 at once on September 1)
     # with nothing: the fit is label-blind, so the clones are the same
     # arithmetic under every label they serve.  The UTC day is padded one
     # day each way so the station's local calendar can never fall outside
     # the window.
-    serve_window_start = (
-        as_of.astimezone(timezone.utc).date() - timedelta(days=1)
-    ).isoformat()
-    serve_window_end = (
-        as_of.astimezone(timezone.utc).date()
-        + timedelta(days=DEFAULT_VALID_DAYS + 1)
-    ).isoformat()
+    serve_window_start, serve_window_end = serve_label_window(as_of)
     serve_labels = season_bins_for_window(
         station, serve_window_start, serve_window_end
     )
