@@ -1438,7 +1438,24 @@ COMPOSITE_NIGHT_HOURS = range(0, 24)
 _NIGHT_ICPT_CACHE: dict[str, Any] = {"mtime": None, "entries": {}}
 
 
-def with_night_intercepts(fit: Mapping[str, Any], station: str, day: str | None) -> Mapping[str, Any]:
+def yday_error_c(station: str, lat: float, lon: float, day: str, zone: ZoneInfo) -> float | None:
+    """Yesterday's settled high minus yesterday's day-ahead forecast maximum (M18), from what is on this
+    machine only: the report archive and the hourly pull's snapshot of that day.  None without both whole."""
+
+    prev = (datetime.fromisoformat(day).date() - timedelta(days=1)).isoformat()
+    try:
+        hourly = json.loads(_best_match_snapshot((f"{lat:.3f},{lon:.3f}", prev)).read_text(encoding="utf-8")).get("hourly") or {}
+    except (OSError, ValueError):
+        return None
+    d1 = [_float(v) for v in hourly.get("temperature_2m_previous_day1") or []]
+    high = _settled_high(_metar(station, prev, zone))
+    if len(d1) < 24 or any(v is None for v in d1) or high is None:
+        return None
+    return float(high) - max(d1)
+
+
+def with_night_intercepts(fit: Mapping[str, Any], station: str, day: str | None,
+                          yday_error: float | None = None) -> Mapping[str, Any]:
     """``fit`` with ``station``'s recent-following intercepts (0..8 h M12/M16, 9..23 h M17) from the newest night entry keyed on or
     before ``day`` and computed on this fit's coefficients (an entry reads only days before
     its key); unchanged without one."""
@@ -1460,14 +1477,22 @@ def with_night_intercepts(fit: Mapping[str, Any], station: str, day: str | None)
         return fit
     key = max(keys)
     own = entries[key]["stations"][station]
+    # M18 (reading_m18_20261113*): at 0..8 h, beta x yesterday's maximum error against the station's recent
+    # mean error, capped (MAE 1.071 -> 1.047 C).  Folded into the intercept; 0 without yesterday's error.
+    ar = entries[key].get("ar") or {}
+    mean = (ar.get("ymean") or {}).get(station)
+    cap = float(ar.get("cap_c") or 0.0)
+    dev = None if yday_error is None or mean is None else max(-cap, min(cap, float(yday_error) - float(mean)))
     by_hour = dict(fit.get("by_hour") or {})
     for h in COMPOSITE_NIGHT_HOURS:
         line = by_hour.get(str(h))
         if not line or str(h) not in own or station not in (line.get("stations") or {}):
             continue
         stations = dict(line["stations"])
-        stations[station] = {**stations[station], "icpt_c": own[str(h)], "icpt_whole_window_c": stations[station]["icpt_c"],
-                             "icpt_night_entry": key}
+        yday = 0.0 if dev is None else float((ar.get("beta") or {}).get(str(h), 0.0)) * dev
+        stations[station] = {**stations[station], "icpt_c": round(own[str(h)] + yday, 4),
+                             "icpt_whole_window_c": stations[station]["icpt_c"], "icpt_night_entry": key,
+                             "icpt_yday_c": round(yday, 4)}
         by_hour[str(h)] = {**line, "stations": stations}
     return {**fit, "by_hour": by_hour}
 
@@ -1545,7 +1570,8 @@ def _composite_at(by_hour: Mapping[int, Mapping[str, Any]], station: str, fit: M
             "resid_sd_c": own["resid_sd_c"] if own else line.get("fleet_resid_sd_c"), "t_df": line.get("t_df")}
 
 
-def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str, day: str | None = None) -> dict[str, Any] | None:
+def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str, day: str | None = None,
+                          yday_error: float | None = None) -> dict[str, Any] | None:
     fit = None
     for path in (COMPOSITE_TMAX_SHIFT_RUNTIME, COMPOSITE_TMAX_SHIFT_PATH):
         try:
@@ -1555,7 +1581,7 @@ def _composite_tmax_shift(rows: Sequence[Mapping[str, Any]], station: str, day: 
             continue
     if fit is None:
         return {"state": "unfitted"}
-    fit = with_night_intercepts(fit, station, day)
+    fit = with_night_intercepts(fit, station, day, yday_error)
     table = fit.get("by_hour") or {}
     hours = sorted(int(h) for h in table)
     by_hour = {int(r["hour"]): r for r in rows}
@@ -2445,7 +2471,7 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
         "sat_forecast_sw_mj_so_far": round(sum(r["forecast"].get("sw") or 0 for r in measured) * 0.0036, 2) if measured and times else None,
         "inferred_sw_mj_so_far": round(sum(r["obs"]["inferred_sw_wm2"] for r in past) * 0.0036, 2) if past else None,
         "forecast_sw_mj_so_far": round(sum(r["forecast"].get("sw") or 0 for r in past) * 0.0036, 2) if past and times else None,
-        "composite_tmax_shift": _composite_tmax_shift(rows, station, day) if times else None,
+        "composite_tmax_shift": _composite_tmax_shift(rows, station, day, yday_error_c(station, lat, lon, day, zone)) if times else None,
     }
 
 

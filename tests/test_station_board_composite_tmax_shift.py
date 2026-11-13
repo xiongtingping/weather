@@ -132,3 +132,23 @@ def test_the_projection_carries_todays_trend_and_fades_it() -> None:
     assert got["series"][-1]["hour"] == 10
     # a warm, sunny morning keeps the dashed line on the warm side
     assert proj[0]["total_c"] > 0
+
+
+def test_yesterdays_error_moves_the_night_intercepts_only(tmp_path, monkeypatch) -> None:
+    # M18: beta x (yesterday's maximum error - the station's recent mean), capped, at 0..8 h.
+    import json
+
+    fit = json.loads(b.COMPOSITE_TMAX_SHIFT_PATH.read_text(encoding="utf-8"))
+    version = fit.get("version") or str(fit.get("fitted_at_utc") or "").replace(":", "").replace("-", "")
+    base = {str(h): 0.5 for h in range(24) if "ZUUU" in (fit["by_hour"].get(str(h), {}).get("stations") or {})}
+    path = tmp_path / "night.json"
+    path.write_text(json.dumps({"entries": {"2026-11-01": {
+        "fit_version": version, "stations": {"ZUUU": base},
+        "ar": {"cap_c": 3.0, "beta": {str(h): 0.2 for h in range(9)}, "ymean": {"ZUUU": 1.0}}}}}))
+    monkeypatch.setattr(b, "COMPOSITE_NIGHT_ICPT_PATH", path)
+    plain = b.with_night_intercepts(fit, "ZUUU", "2026-11-02")
+    warm = b.with_night_intercepts(fit, "ZUUU", "2026-11-02", 3.0)
+    wild = b.with_night_intercepts(fit, "ZUUU", "2026-11-02", 9.0)
+    at = lambda f, h: f["by_hour"][str(h)]["stations"]["ZUUU"]["icpt_c"]  # noqa: E731
+    assert at(plain, 3) == 0.5 and at(warm, 3) == 0.9 and at(wild, 3) == 1.1
+    assert at(warm, 13) == at(plain, 13) == 0.5

@@ -78,6 +78,9 @@ def main() -> int:
     rows = json.loads(e.DAYS.read_text())
     today = datetime.now(timezone.utc).date().isoformat()
     scored = []
+    # M18: yesterday's maximum error, as the board reads it at 0..8 h.
+    yerr = {(r["station"], r["date"]): r["tmax"] - r["tmax_fc"] for r in rows}
+    from datetime import date as _date, timedelta as _td  # noqa: PLC0415
     for fit in versions():
         after = fit["window"][1]
         for r in rows:
@@ -89,7 +92,9 @@ def main() -> int:
                 if str(H) not in fit["by_hour"]:
                     continue
                 # PROTOCOL_M12: the night intercepts the board read for that day (entries are as-of).
-                p = board._composite_at(br, r["station"], board.with_night_intercepts(fit, r["station"], r["date"]), H)
+                prev = (_date.fromisoformat(r["date"]) - _td(days=1)).isoformat()
+                p = board._composite_at(br, r["station"], board.with_night_intercepts(
+                    fit, r["station"], r["date"], yerr.get((r["station"], prev))), H)
                 if p is None:
                     continue
                 sun = e.sun_line(e.feats(r, H), H)

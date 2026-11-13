@@ -164,6 +164,65 @@ def day_entry(rows: list[dict], fit: dict, before: str) -> dict:
     return out
 
 
+# M18 (reading_m18_20261113*, user 2026-11-13 「做」): yesterday's maximum error at 0..8 h.
+AR_CAP_C = 3.0
+AR_MEAN_HALF_LIFE_DAYS = 14.0
+AR_FIT_DAYS = 180
+
+
+def ar_entry(D: "e.Data", fit: dict, before: str, pending: list[dict]) -> dict:
+    """``ymean``: each station's EW14 mean of y over the closed days before ``before`` (store and pending).
+    ``beta``: per hour, the fleet's least-squares slope through the origin of (y - the 0..8 h card as the
+    daily entries make it, read through d-2) on the capped (yesterday's y - EW14 mean through d-2), over
+    the AR_FIT_DAYS before ``before``."""
+
+    day_str = np.array(D.dates)[D.day]
+    ordn = np.array([date.fromisoformat(x).toordinal() for x in day_str])
+    ref = date.fromisoformat(before).toordinal()
+    keep = ordn < ref
+    phys_c = fit.get("phys", {}).get("c", {})
+    ymean: dict[str, float] = {}
+    num = {H: 0.0 for H in HOURS}
+    den = {H: 0.0 for H in HOURS}
+    for i, s in enumerate(D.stations):
+        idx = np.flatnonzero(keep & (D.st == i))
+        if idx.size < 5:
+            continue
+        idx = idx[np.argsort(ordn[idx])]
+        o, y = ordn[idx], D.y[idx]
+        extra = sorted((date.fromisoformat(r["date"]).toordinal(), r["tmax"] - r["tmax_fc"]) for r in pending
+                       if r["station"] == s and r["date"] < before)
+        oa = np.concatenate([o, [x[0] for x in extra]]); ya = np.concatenate([y, [x[1] for x in extra]])
+        w = 0.5 ** ((ref - oa) / AR_MEAN_HALF_LIFE_DAYS)
+        ymean[s] = round(float((w * ya).sum() / w.sum()), 4)
+        dev = np.zeros(len(o))
+        recent = np.flatnonzero(o >= ref - AR_FIT_DAYS)
+        cuts = np.searchsorted(o, o - 1)                    # days <= d-2
+        for j in recent:
+            c = cuts[j]
+            if j == 0 or o[j - 1] != o[j] - 1 or c < 5:
+                continue
+            wj = 0.5 ** ((o[j] - o[:c]) / AR_MEAN_HALF_LIFE_DAYS)
+            dev[j] = min(AR_CAP_C, max(-AR_CAP_C, y[j - 1] - float((wj * y[:c]).sum() / wj.sum())))
+        for H in HOURS:
+            own = ((fit["by_hour"].get(str(H)) or {}).get("stations") or {}).get(s)
+            if not own:
+                continue
+            X = np.column_stack([D.F[H][idx], float(phys_c.get(s, fit["phys"].get("fleet_c", 0.0))) * D.G[H][idx]])
+            r = y - X @ np.array(own["coef"], float)
+            for j in recent:
+                c = cuts[j]
+                if dev[j] == 0.0:
+                    continue
+                wj = 0.5 ** ((o[j] - o[:c]) / HALF_LIFE_DAYS)
+                k = float(wj.sum() ** 2 / (wj ** 2).sum()); k = k / (k + K_SHRINK)
+                base = k * float((wj * r[:c]).sum() / wj.sum()) + (1 - k) * float(own["icpt_c"])
+                num[H] += (r[j] - base) * dev[j]
+                den[H] += dev[j] ** 2
+    return {"cap_c": AR_CAP_C, "ymean": ymean,
+            "beta": {str(H): round(num[H] / den[H], 4) for H in HOURS if den[H] > 0}}
+
+
 def main() -> int:
     import argparse  # noqa: PLC0415
 
@@ -186,12 +245,13 @@ def main() -> int:
         for s, hours in day_entry(rows, fit, serve_from).items():
             got.setdefault(s, {}).update(hours)
         if got:
-            state["entries"][serve_from] = {"fit_version": fit.get("version"), "stations": got}
+            state["entries"][serve_from] = {"fit_version": fit.get("version"), "stations": got,
+                                            "ar": ar_entry(D, fit, serve_from, pend)}
     keys = sorted(state["entries"])[-KEEP:]
     state = {"schema": "tmax_composite_night_icpt_v1",
              "method": f"0..8 h: EW{int(HALF_LIFE_DAYS)} residual mean shrunk to the card's intercept (k={K_SHRINK:g}); "
                        f"9..23 h: the intercept plus the shrunk weighted median (half-life {int(DAY_HALF_LIFE_DAYS)} d) of settled - card",
-             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12; half-life PROTOCOL_M16 (9b36727a), reading_m16; 9..23 h PROTOCOL_M17 (635da794), reading_m17",
+             "lineage": "docs/research/tmax_physics_m3_eval_20261021 PROTOCOL_M12 (b095b538), reading_m12; half-life PROTOCOL_M16 (9b36727a), reading_m16; 9..23 h PROTOCOL_M17 (635da794), reading_m17; yesterday's error PROTOCOL_M18 (4611136a), reading_m18",
              "fit_version": fit.get("version"), "written_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "newest_store_day": max(D.dates), "newest_pending_day": max((r["date"] for r in pend), default=None),
              "rule": "an event day reads the newest entry keyed on or before it and computed on the card's own fit version; "
