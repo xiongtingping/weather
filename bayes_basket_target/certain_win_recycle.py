@@ -56,6 +56,8 @@ MAX_SENDS_PER_CYCLE: int | None = None
 # is cancelled (user ruling 2026-10-11 「死腿就没必要卖了吧」, on Cape Town
 # 10-11 23°C and 24°C YES resting at 0.999 while the market priced both <1%).
 DEAD_LEG_MAX_ASK = 0.01
+# The operator's pause switch (read on every pass; never set or cleared here).
+PAUSE_FLAG_PATH = Path(__file__).resolve().parents[1] / "data" / "live_paused.flag"
 # A book older than this gives no bid to order the sends by.
 MAX_BOOK_AGE_SECONDS = 3600.0
 MAX_TICK_AGE_SECONDS = 120.0
@@ -924,7 +926,7 @@ def execute_certain_win_recycles(
         ws_root = None
 
     if (not live_submit_authorized or not exit_orders.live_intent_armed()
-            or (Path(__file__).resolve().parents[1] / "data/live_paused.flag").exists()):
+            or PAUSE_FLAG_PATH.exists()):
         return {"schema": "certain_win_recycle_receipt_v1", "rule": RULE_VERSION,
                 "state": "live_execution_paused", "planned": 0, "sent": 0,
                 "submitted": 0, "receipts": []}

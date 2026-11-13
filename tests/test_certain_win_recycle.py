@@ -150,6 +150,9 @@ def _armed(monkeypatch, at="2026-09-16T09:30:10.000Z"):
     # Hermetic: the pass reads no live WS publisher manifest, only the books
     # the fixture commits.
     monkeypatch.setattr(tail, "_ws_manifest_root", lambda _path: None)
+    # Hermetic: the operator's real pause flag on this machine is not the
+    # fixture's; the pass reads a path that does not exist.
+    monkeypatch.setattr(lane, "PAUSE_FLAG_PATH", Path("/nonexistent/live_paused.flag"))
 
 
 def _resting(path, payload):
@@ -785,3 +788,18 @@ def test_a_resting_offer_on_a_leg_that_died_is_cancelled_on_the_exchanges_word(m
         "SELECT state FROM basket_target_order_intents WHERE order_intent_id='recycle998_dead_rest'"
     ).fetchone()[0] == "cancelled"
     assert _plans(conn, canonical) == []  # and it is not offered again while dead
+
+
+def test_the_operator_pause_flag_stops_every_send(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    conn, canonical = _store(holdings={})
+    _armed(monkeypatch)
+    flag = tmp_path / "live_paused.flag"
+    flag.write_text("")
+    monkeypatch.setattr(lane, "PAUSE_FLAG_PATH", flag)
+    calls = []
+    receipt = lane.execute_certain_win_recycles(
+        conn, canonical, now_utc=NOW, live_submit_authorized=True,
+        transport=lambda _path, payload: calls.append(payload) or _resting(_path, payload),
+    )
+    assert receipt["state"] == "live_execution_paused"
+    assert calls == []
