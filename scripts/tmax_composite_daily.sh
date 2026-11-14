@@ -67,7 +67,9 @@ soft_step() {
 echo "[$started] tmax composite daily refresh"
 # Day-ahead low cloud, which no archive keeps (user 2026-11-06 「开始存低云预报」): first, so a later
 # step's failure never costs a day of it.
-step lowcloud 300 "$PY" "$M1/capture_lowcloud.py"
+# Soft: on 2026-11-14 the remote end dropped this one call and the whole refresh stopped with it -- no
+# night intercepts for the day.  A failed capture costs that day's low cloud only.
+soft_step lowcloud 300 "$PY" "$M1/capture_lowcloud.py"
 soft_step iem 900 "$PY" "$M1/ingest_iem.py" --recent-days 5 --budget 800
 soft_step prev1 900 "$PY" "$M1/ingest_open_meteo.py" --task prev1 --lane research --refresh-days 10 --max-weight 200 --budget 800
 soft_step sat 900 "$PY" "$M1/ingest_open_meteo.py" --task sat --lane research --refresh-days 10 --max-weight 150 --budget 800
