@@ -2361,6 +2361,19 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
         local = when.astimezone(zone)
         if local.minute <= 10:             # the routine report at the hour
             by_hour[local.hour] = m
+    # US ASOS stations file the routine report at :51-:56 (KSEA :53, KSFO :56), never within ten minutes
+    # after the hour: every hour of their table was empty and the MOS card unread or read on a stray
+    # special (2026-11-13: MOS hit rate 24% at the F stations at every hour, 86% at the C ones).  An hour
+    # without its own report takes the nearest one within 30 minutes of the hour, as the fit's store does.
+    stamped = [(w, m) for m in metar for w in [_utc(m["valid_at_utc"])] if w is not None]
+    day0 = datetime.fromisoformat(day).date()
+    for h in range(24):
+        if h in by_hour:
+            continue
+        at = datetime.combine(day0, dtime(h), zone)
+        near = min(stamped, key=lambda x: abs((x[0] - at).total_seconds()), default=None)
+        if near is not None and abs((near[0] - at).total_seconds()) <= 1800:
+            by_hour[h] = near[1]
     now_local = datetime.now(timezone.utc).astimezone(zone)
     d = datetime.fromisoformat(day).date()
     rows = []

@@ -67,6 +67,7 @@ MARKET_WINDOW_MIN = 30
 #: pass wrote anything.
 MOS_DAYS_PER_PASS = 15
 MOS_BUDGET_SEC = 150.0
+GOES_WAIT_SEC = 90.0
 #: The Open-Meteo quota lane the MOS recompute is charged to (open_meteo_quota's
 #: default 500 a day); the live board keeps its own.
 QUOTA_LANE = "estimate_hit_mos"
@@ -240,12 +241,27 @@ def taf_verdict(ladder, truth_label: str | None, txs: list[tuple[str, str, float
     return out
 
 
+class MosPending(RuntimeError):
+    """The day's GOES scans are not all read yet."""
+
+
 def _mos_series(conn: sqlite3.Connection, station: str, day: str, zone: ZoneInfo) -> list[tuple[int, float]] | None:
     """(local hour, estimated maximum °C) as the board's MOS card had it each hour."""
 
     from . import station_day_board as B  # noqa: PLC0415
 
     metar = B._metar(station, day, zone)
+    # The GOES reader answers from memory and reads in the background: one call on a cold process has no
+    # daytime hour, the card stops at 7 h and that value stood for the whole day (2026-11-14: MOS hit rate
+    # 24% at every hour at the F stations).  Asked until the day's scans are in; a day still short is not
+    # judged this pass (``MosPending``) rather than cached truncated.
+    where = B._station_lat_lon(conn, station)
+    if where is not None and B._satellite_product(where[1]) is None:
+        deadline = time.monotonic() + GOES_WAIT_SEC
+        while (B._goes_hours(station, where[0], where[1], day, zone).get("pending_hours") or 0) > 0:
+            if time.monotonic() > deadline:
+                raise MosPending(f"{station} {day}")
+            time.sleep(2.0)
     # Charged to this reading's own lane, never the live board's.
     token = B.quota_lane.set(QUOTA_LANE)
     try:
@@ -345,10 +361,12 @@ def verdicts(conn: sqlite3.Connection, station: str, day: str, zone: ZoneInfo, t
         return None
     truth_label = _label_of(ladder, truth_c)
     local0 = datetime.combine(date.fromisoformat(day), datetime.min.time(), zone)
-    mos = None
+    mos, pending = None, False
     if mos_ok:
         try:
             mos = _mos_series(conn, station, day, zone)
+        except MosPending:
+            mos, pending = None, True
         except Exception:  # noqa: BLE001 -- MOS needs network data; a miss is no MOS that day
             mos = None
     # Every local hour of the event day for the convergence timeline (user 2026-10-23
@@ -358,7 +376,8 @@ def verdicts(conn: sqlite3.Connection, station: str, day: str, zone: ZoneInfo, t
                               f=f_ledger.get((station, day)), wrf=wrf, d0=d0, mb=mb, mos=mos, bm=bm) for h in CURVE_HOURS}
     return {"truth_c": truth_c, "truth": truth_label, "snaps": {str(h): curve[str(h)] for h in SNAPSHOT_HOURS},
             "curve": curve, "rank": {r[0]: i for i, r in enumerate(ladder[0])},
-            "taf": taf_verdict(ladder, truth_label, (tafs or {}).get((station, day)) or [], day, zone)}
+            "taf": taf_verdict(ladder, truth_label, (tafs or {}).get((station, day)) or [], day, zone),
+            "mos_pending": pending}
 
 
 def _summarize(cache: dict[str, Any]) -> dict[str, Any]:
@@ -503,6 +522,9 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
     f_ledger, wrf, bm, tafs = _f_ledger(), _wrf_records(), _best_match_history(), _taf_txs(conn)
     mos_from = _mos_first_day()
     mos_budget = MOS_DAYS_PER_PASS
+    from . import station_day_board as B  # noqa: PLC0415
+
+    goes = {st for st in zones for w in [B._station_lat_lon(conn, st)] if w is not None and B._satellite_product(w[1]) is None}
     by_day: dict[str, list[str]] = {}
     for (st, day) in truths:
         if st in zones:
@@ -515,7 +537,8 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
                 continue  # the local day is not over yet
             key, t = f"{st}|{day}", truths[(st, day)]
             old = cache.get(key)
-            if (old and old.get("truth_c") == t and "curve" in old and (old.get("mos_done") or mos_from is None or date.fromisoformat(day) < mos_from)
+            mos_done = old and old.get("mos_done") and (old.get("mos_v2") or st not in goes)
+            if (old and old.get("truth_c") == t and "curve" in old and (mos_done or mos_from is None or date.fromisoformat(day) < mos_from)
                     and (old.get("bm_done") or day < BEST_MATCH_FROM) and (old.get("wrf_v2") or st != "ZUUU")):
                 if "taf" not in old:   # cached before the TAF card: judged on its own
                     ladder = _rungs(conn, st, day)
@@ -527,7 +550,8 @@ def compute(conn: sqlite3.Connection, *, now: datetime | None = None, cache: dic
                 mos_budget -= 1
             v = verdicts(conn, st, day, zone, t, f_ledger=f_ledger, wrf=wrf, d0=d0, mb=mb, mos_ok=mos_ok, bm=bm, tafs=tafs)
             if v is not None:
-                v["mos_done"] = mos_ok
+                v["mos_done"] = mos_ok and not v.pop("mos_pending", False)
+                v["mos_v2"] = v["mos_done"]   # read with the day's GOES scans in (stations off GOES never needed it)
                 v["bm_done"] = (st, day) in bm
                 v["wrf_v2"] = True   # the IFS+GDPS route read (stations without WRF never need it)
             cache[key] = v
