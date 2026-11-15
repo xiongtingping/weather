@@ -7172,7 +7172,8 @@ def persist_native_ensemble_oos_evaluations(
                 row=evaluation_row,
             )
     except Exception:
-        if _manage_savepoint:
+        # SQLITE_FULL takes the savepoint with the whole transaction.
+        if _manage_savepoint and conn.in_transaction:
             conn.execute("ROLLBACK TO native_ensemble_oos_evaluations")
             conn.execute("RELEASE native_ensemble_oos_evaluations")
         raise
@@ -8267,8 +8268,13 @@ def persist_native_ensemble_oos(
                 "activation_id": activation_id,
             })
     except Exception:
-        conn.execute("ROLLBACK TO native_ensemble_oos_persist")
-        conn.execute("RELEASE native_ensemble_oos_persist")
+        # SQLITE_FULL (the max_page_count guard at the SSOT ceiling) rolls
+        # the whole transaction back and the savepoint with it; ROLLBACK TO
+        # then raised "no such savepoint" and hid the real reason
+        # (2026-11-15: 24 maintenance runs reported only the savepoint).
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO native_ensemble_oos_persist")
+            conn.execute("RELEASE native_ensemble_oos_persist")
         raise
     conn.execute("RELEASE native_ensemble_oos_persist")
     return {
