@@ -1,0 +1,10 @@
+{
+  "artifact_content_sha256": "1004747712a1c9f135b983764a967df8bd4c386041c4235888cbd184d1ec973e",
+  "artifact_path": "config/artifacts/p0_seb_bayes_v15.json",
+  "live_runtime_config_path": "config/trading/mos_bayes_production_v1.json",
+  "mode": "LIVE",
+  "notes": "Active live production artifact pinned via config/trading/mos_bayes_production_v1.json.",
+  "obs_vs_fc_shift_timp_source": "raw_expected_tmax_c",
+  "posterior_version": "p0_seb_bayes_v15",
+  "schema": "seb_bayes_p1_production_config_v1"
+}

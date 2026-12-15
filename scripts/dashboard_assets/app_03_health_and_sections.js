@@ -1,0 +1,1607 @@
+function safe(fn, name){
+  try { return fn(); }
+  catch (err) {
+    return `<h2>${name}</h2><div class="card"><span class="dot red"></span>
+      这一节渲染失败：<span class="mono">${String(err)}</span></div>`;
+  }
+}
+
+// Six layers, six lights.  The colour and the sentence are the answer; the
+// numbers underneath are only there for someone who wants to check it.
+const VERDICT_WORD = {green:"良好", amber:"注意", red:"有问题", muted:"证据不足"};
+
+function scorecard(){
+  const S = D.scorecard || {};
+  if(!S.available) return `<h2>模型校准总检：检查概率模型六层是否各自达标</h2>
+    <p class="sub">本版还没有已结算的预测可以评分（版本切换后从零攒起）。</p>`;
+  // 点预测 / 概率预测 / 校准 / 分布锐度 are the diagnosis tiles above (with the
+  // previous version beside them); only the two they do not carry stay here.
+  const ABOVE = new Set(["point", "probability", "calibration", "sharpness"]);
+  const cards = (S.layers||[]).filter(L => !ABOVE.has(L.key)).map(L => `<div class="card">
+    <div style="display:flex;align-items:center;gap:8px">
+      <span class="dot ${L.health}"></span><b>${h(L.name)}</b>
+      <span style="flex:1"></span>
+      <span class="pill ${L.health}">${VERDICT_WORD[L.health]||""}</span>
+    </div>
+    <div class="muted" style="margin-top:2px">${h(L.question)}</div>
+    <div style="margin-top:10px;font-size:14.5px;line-height:1.5">
+      ${h(L.verdict)}</div>
+    <div class="muted" style="margin-top:8px">${h(L.detail)}</div>
+  </div>`).join("");
+
+  // While the sample accumulates, no cell is graded: a lamp on four event
+  // days says more than the evidence does, in the table as on the cards.
+  const tone = health => S.accumulating ? "muted" : health;
+  const leadRows = (S.rows||[]).map(r => `<tr>
+    <td>${h(r.lead_label)}</td>
+    <td class="mono muted">${r.station_days == null ? "—"
+      : r.station_days.toLocaleString()}</td>
+    <td class="mono"><span class="dot ${tone(r.bias_health)}"></span>
+      ${r.bias_rungs == null ? "—" :
+        (r.bias_rungs>0?"+":"")+r.bias_rungs.toFixed(2)} 档</td>
+    <td class="mono"><span class="dot ${tone(r.mae_health)}"></span>
+      ${r.mae_rungs == null ? "—" : r.mae_rungs.toFixed(2)} 档</td>
+    <td class="mono"><span class="dot ${tone(r.crps_health)}"></span>
+      ${pct1(r.crps_skill)}</td>
+    <td class="mono muted">${pct1(r.brier_skill)}</td>
+    <td class="mono"><span class="dot ${tone(r.spread_health)}"></span>
+      ${r.spread_skill == null ? "—" : r.spread_skill.toFixed(2)}×</td>
+  </tr>`).join("");
+
+  const pit = (S.pit_bins||[]);
+  const pitMax = Math.max(0.1, ...pit);
+  const pitBars = pit.map((v,i) => `<div style="flex:1;text-align:center">
+    <div style="height:52px;display:flex;align-items:flex-end">
+      <div style="width:100%;height:${(v/pitMax*100).toFixed(0)}%;
+        background:var(--${S.accumulating ? "muted" : (Math.abs(v-0.1)<=0.04?"green":
+          (Math.abs(v-0.1)<=0.08?"amber":"red"))});border-radius:3px 3px 0 0">
+      </div></div>
+    <div class="muted" style="font-size:10px">${(i*10)}</div>
+  </div>`).join("");
+
+  // Reliability diagram: promised (x) against happened (y), every rung of
+  // every forecast; the ">=50%" bin pools the rare high claims.
+  const relBins = (S.reliability_bins||[]).filter(b => b.n > 0);
+  const relTop = Math.min(1, Math.max(0.2,
+    ...relBins.map(b => Math.max(b.promised, b.happened)))) ;
+  const relAxis = Math.ceil(relTop*10)/10;
+  const RX = v => 34 + v/relAxis*196, RY = v => 206 - v/relAxis*196;
+  const relGap = b => Math.abs(b.promised-b.happened);
+  const relDots = relBins.map(b => `<circle cx="${RX(b.promised).toFixed(1)}"
+      cy="${RY(b.happened).toFixed(1)}" r="${b.n >= 100 ? 4 : 2.5}"
+      fill="var(--${S.accumulating || b.n < 100 ? "muted" :
+        (relGap(b)<=0.05?"green":(relGap(b)<=0.10?"amber":"red"))})">
+      <title>${h(b.bin)}：说 ${(b.promised*100).toFixed(1)}%，中 ${
+        (b.happened*100).toFixed(1)}%（权重 ${Math.round(b.n).toLocaleString()}）</title></circle>`).join("");
+  const relLine = relBins.map((b,i) =>
+    `${i?"L":"M"}${RX(b.promised).toFixed(1)},${RY(b.happened).toFixed(1)}`).join(" ");
+  const relTicks = [0, relAxis/2, relAxis].map(v => `
+    <text x="${RX(v)}" y="222" text-anchor="middle" fill="var(--muted)" font-size="10">${(v*100).toFixed(0)}%</text>
+    <text x="28" y="${RY(v)+3}" text-anchor="end" fill="var(--muted)" font-size="10">${(v*100).toFixed(0)}%</text>`).join("");
+  const reliabilityChart = relBins.length ? `<svg viewBox="0 0 240 230" style="width:100%;max-width:300px">
+    <rect x="34" y="10" width="196" height="196" fill="none" stroke="var(--soft)"/>
+    <line x1="${RX(0)}" y1="${RY(0)}" x2="${RX(relAxis)}" y2="${RY(relAxis)}"
+      stroke="var(--muted)" stroke-dasharray="4 3"/>
+    <path d="${relLine}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>
+    ${relDots}${relTicks}</svg>` : `<div class="muted">证据不足</div>`;
+
+  // Interval coverage: empirical share inside the nominal central interval.
+  const covRows = (S.interval_coverage||[]).filter(c => c.empirical != null)
+    .map(c => {
+      const gap = c.empirical - c.nominal;
+      const tone = S.accumulating ? "muted" :
+        (Math.abs(gap)<=0.03?"green":(Math.abs(gap)<=0.06?"amber":"red"));
+      const word = Math.abs(gap) <= 0.03 ? "对得上" :
+        (gap < 0 ? `少覆盖 ${(-gap*100).toFixed(1)} 点＝偏自信` :
+                   `多覆盖 ${(gap*100).toFixed(1)} 点＝偏保守`);
+      return `<div style="margin:10px 0 2px"><b>${(c.nominal*100).toFixed(0)}% 区间</b>
+        <span class="mono">实际 ${(c.empirical*100).toFixed(1)}%</span>
+        ${c.ci_half_width == null ? "" :
+          `<span class="muted">±${(c.ci_half_width*100).toFixed(1)}</span>`}
+        <span class="muted">· ${word}</span></div>
+        <div style="position:relative;height:12px;background:var(--soft);border-radius:3px">
+          <div style="position:absolute;left:0;top:0;bottom:0;width:${(c.empirical*100).toFixed(1)}%;
+            background:var(--${tone});border-radius:3px"></div>
+          <div style="position:absolute;top:-3px;bottom:-3px;left:${(c.nominal*100).toFixed(1)}%;
+            width:2px;background:var(--text)"></div></div>`;
+    }).join("");
+  const covLeadRows = (S.rows||[]).filter(r => r.coverage).map(r => `<tr>
+    <td>${h(r.lead_label)}</td>${(S.interval_coverage||[]).map(c => {
+      const v = r.coverage[String(Math.round(c.nominal*100))];
+      return `<td class="mono">${v == null ? "—" : (v*100).toFixed(0)+"%"}</td>`;
+    }).join("")}</tr>`).join("");
+
+  const W = S.window || {};
+  const count = v => v == null ? "—" : v.toLocaleString();
+  const windowText = W.anchor
+    ? `P0 证据起点 ${h(String(W.anchor).slice(5,16).replace("T"," "))}Z 起（宪章 202：升版不清零）、最多回看 ${W.max_days ?? 45} 天`
+    : `近 ${W.max_days ?? 45} 天（没读到证据起点，样本没有按规则截断）`;
+  return `<h2>模型校准总检：检查概率模型六层是否各自达标</h2>
+  <p class="sub">${windowText}：${count(S.station_day_count)} 个已结算站日，
+  ${count(S.event_day_count)} 个事件日、${count(S.station_count)} 个站，全部在样本外。
+  同一站×事件日×提前量不论被多少个候选视图、cycle 重复打分，都只按一份计。总体
+  <span class="pill ${S.overall}">${VERDICT_WORD[S.overall]||""}</span>，
+  最近一次预测 ${hours(S.latest_age_hours)}。</p>
+  ${S.accumulating ? `<div class="why"><b>攒证据 ${count(S.event_day_count)}/${count(S.min_event_days)} 个事件日：</b>
+  锚点之前的预测出自已退役的规则，不再计入。除「模型融合」外，五盏灯暂不评级，
+  数字照常显示；够 ${count(S.min_event_days)} 个事件日后自动恢复评级。</div>` : ""}
+  <div class="why"><b>怎么看：</b>先看六个灯，绿＝这一层能用，黄＝能用但别压满，
+  红＝这一层的数字现在不能直接拿来下注。每个灯下面那句话就是结论，再下面的数字
+  只是给你复核用的。<br>
+  <b>为什么用「档」不用「度」：</b>盘口有摄氏和华氏两种，华氏每档 2°F（1.11°C）、
+  摄氏每档 1°C，用度会把两种盘口按不同标准打分。而且真正要押的就是档位，
+  所以「差几档」才是会亏钱的那个误差。<br>
+  <b>红黄绿的线划在哪：</b>偏差 0.3/0.8 档、平均误差 1.0/1.5 档（半档起就会系统性押错）；
+  概率分要赢气候基准 10% 以上，PIT 最大偏离 4%/8%；ECE 与最差分箱偏离 5%/10%；
+  宽度/误差偏离 1.0 超过 0.20/0.45；按事件日整天重采样的区间超过数值本身 15%/30%
+  就说明天数还不够。</div>
+  <div class="grid g3" style="margin-top:12px">${cards}</div>
+
+  <h2 style="margin-top:26px">按提前量拆开</h2>
+  <p class="sub">越往后越难，这张表看的是哪一档提前量开始撑不住。</p>
+  <table><thead><tr>
+    <th>提前量</th><th>站日</th><th>偏差</th><th>平均误差</th>
+    <th>CRPS 胜气候</th><th>Brier 胜气候</th><th>宽度/误差</th>
+  </tr></thead><tbody>${leadRows}</tbody></table>
+
+  <p class="sub" style="margin-top:26px">「说了多少 vs 真发生了多少」残差表随 band 表于 2026-09-26 退役（第 232 条）；
+  本节的校准灯照常打分。</p>
+
+  <h2 style="margin-top:26px">三种校准诊断：可靠性图 · PIT · 区间覆盖</h2>
+  <p class="sub">同一批样本外站日、同一份权重，从三个角度看「说的概率」和「发生的频率」对不对得上。
+  三者都是诊断，负责找病；治疗有没有价值仍由 proper score 判。</p>
+  <div class="grid g3" style="margin-top:10px">
+    <div class="card"><div class="muted"><b>① 可靠性图</b>：说多少、中多少</div>
+      ${reliabilityChart}
+      <div class="muted" style="font-size:12px">横轴＝给某一档的概率，纵轴＝那一档真发生的频率；
+      每个预测的每一档都算一对。贴着虚线＝校准；点落在虚线下方＝偏自信（说得多中得少），
+      上方＝偏谦虚。小灰点是权重不足 100 的分箱，不评色。</div></div>
+    <div class="card"><div class="muted"><b>② PIT 直方图</b>：分布形状正不正</div>
+      <div style="display:flex;gap:4px;align-items:flex-end;margin-top:10px">
+        ${pitBars}</div>
+      <div class="muted" style="margin-top:4px;font-size:12px">横轴：真值在预测分布中的位置（百分位）。
+      形状对时十根柱子一样高（每根 10%）；两头翘＝太窄偏自信，中间鼓＝太宽偏谦虚，
+      一边高一边低＝系统性偏差。用的是随机化 PIT：真值所在那一档在分布里占一段区间，
+      按这段区间均匀摊开，完全校准时严格等高。</div></div>
+    <div class="card"><div class="muted"><b>③ 区间覆盖</b>：标称 vs 实际</div>
+      ${covRows || `<div class="muted">证据不足</div>`}
+      ${covLeadRows ? `<table style="margin-top:10px"><thead><tr><th>提前量</th>${
+        (S.interval_coverage||[]).map(c => `<th>${(c.nominal*100).toFixed(0)}%</th>`).join("")
+      }</tr></thead><tbody>${covLeadRows}</tbody></table>` : ""}
+      <div class="muted" style="margin-top:6px;font-size:12px">每个预测取中间 1−α 区间
+      [q<sub>α/2</sub>, q<sub>1−α/2</sub>]，数真值落进去的比例，黑竖线是标称值。
+      实际低于标称＝偏自信，例如 90% 区间只覆盖 78% 就是自信过头 12 点。
+      离散档位上整档区间天然多覆盖，这里与 PIT 同口径按真值档在分布里的区间摊开，校准时恰好等于标称；
+      ± 是按事件日整天重采样的 95% 半宽。</div></div>
+  </div>
+
+`;
+}
+
+// Each model's served weight by event day (user 2026-10-05「增加每个模型权重
+// 的趋势图」): the fleet average of every station's newest P0, 0 where unseated.
+function servingWeightTrend(W, summary){
+  const hist = W.history || [];
+  if(!hist.length) return "";
+  const dates = hist.map(d => d.event_date);
+  const marks = ((D.model_accuracy_trend || {}).version_marks || []).filter(mk => mk.stage === "P0")
+    .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.label}));
+  const series = summary.map(s => ({name: s.label,
+    values: hist.map(d => { const v = (d.mean_by_model || {})[s.label]; return v == null ? 0 : v; })}));
+  // User 2026-10-06「右边空白」: the whole row, on a canvas wide enough that
+  // the version marks and end labels fit at their own size.
+  return `<div style="margin-top:12px">${trendChart({
+    width: 1000, right: 110,
+    title: "各模型实际权重走势（全队平均占比，按事件日）",
+    sub: `每个站当天最新一期 P0 实际用的权重取平均，不在场记 0，六家合计 100%；竖线＝P0 版本切换`,
+    dates, marks, series, fmt: v => (100 * v).toFixed(0) + "%"})}</div>`;
+}
+
+// 融合权重 vs 生产重解, under the weights it checks (user 2026-10-10「融合权重 vs
+// 生产重解不是应该移动到模型权重里去吗？」): the served fusion weights against
+// production's own functions re-solved on the archived evidence.  The rows
+// are the calibration scorecard's (collect_calibration_scorecard).
+function fusionResolve(){
+  const S = D.scorecard || {};
+  const fusionSummary = S.fusion_summary || {};
+  const fusion = (S.fusion_pairs||[]).filter(p => p.distance != null)
+    .slice(0,8).map(p => {
+      const names = Object.keys(p.served||{}).sort();
+      const tone = p.distance <= 0.10 ? "green"
+                 : (p.distance <= 0.25 ? "amber" : "red");
+      return `<tr>
+        <td class="mono">${h(p.station_id)}</td>
+        <td class="mono muted">${h(p.lead_bucket)}</td>
+        <td class="mono muted">${h(p.run_cycle)} · ${h(p.season_bin)}</td>
+        <td class="muted" style="font-size:12px">${h(p.rule)}</td>
+        <td class="mono">${p.max_correlation == null ? "—"
+          : p.max_correlation.toFixed(2)}</td>
+        <td class="mono"><span class="dot ${tone}"></span>
+          ${(p.distance*100).toFixed(1)}%</td>
+        <td class="muted" style="font-size:12px">${names.map(n =>
+          `${h((D.system_labels || {})[n] || n)} ${(p.served[n]*100).toFixed(0)}→${
+           (((p.resolved||{})[n]||0)*100).toFixed(0)}%`).join(" · ")}</td>
+      </tr>`;
+    }).join("");
+  const fusionBasisWords = {capped: "族上限咬住", fallback: "逆误差兜底",
+    non_psd: "相关阵非正定", unsolved: "重解失败"};
+  const fusionApprox = Object.entries(fusionSummary.approximate_by_basis||{})
+    .map(([basis, count]) => `${fusionBasisWords[basis]||basis} ${count}`)
+    .join("、");
+  const fusionPct = v => v == null ? "—" : (v*100).toFixed(1) + "%";
+  // The conclusion first, the table folded (user 2026-10-10「融合权重 vs 生产重解：
+  // 折叠明细，提炼结论」): the largest exact re-solve distance against the
+  // rows' own 10% / 25% marks decides the word.
+  const fusionExact = (S.fusion_pairs||[]).filter(p => p.distance != null && (p.basis || "exact") === "exact");
+  const fusionShown = Math.min(8, (S.fusion_pairs||[]).filter(p => p.distance != null).length);
+  const fusionWorst = fusionExact.reduce((a, p) => !a || p.distance > a.distance ? p : a, null);
+  const fusionTone = !fusionWorst ? "" : fusionWorst.distance <= 0.10 ? "green" : fusionWorst.distance <= 0.25 ? "amber" : "red";
+  const fusionApproxN = Object.values(fusionSummary.approximate_by_basis||{}).reduce((a, n) => a + n, 0);
+  const fusionCard = (label, value, sub, tone) => `<div class="sd-pnl-c ${tone === "green" ? "up" : tone === "red" ? "down" : ""}"><span>${label}</span><b>${value}</b>${sub ? `<i>${sub}</i>` : ""}</div>`;
+  const fusionVerdict = `<div class="sd-pnl-g" style="margin-top:8px">
+    ${fusionCard("结论", !fusionWorst ? "—" : fusionTone === "green" ? "一致" : fusionTone === "amber" ? "有偏离" : "对不上",
+      !fusionWorst ? "" : fusionTone === "green" ? "生产权重与存档证据对得上" : "先查数据再查解法", fusionTone)}
+    ${fusionCard("在役权重", `${fusionSummary.served_count ?? "—"} 份`, `精确重解 ${fusionSummary.exact_count ?? "—"} 份`)}
+    ${fusionCard("最大偏离", fusionWorst ? fusionPct(fusionWorst.distance) : "—",
+      fusionWorst ? `${h(fusionWorst.station_id)} ${h(fusionWorst.lead_bucket)} ${h(fusionWorst.run_cycle)}` : "", fusionTone)}
+    ${fusionApproxN ? fusionCard("近似重解", `${fusionApproxN} 份`, `中位 ${fusionPct(fusionSummary.approximate_median_distance)} · 最大 ${fusionPct(fusionSummary.approximate_max_distance)}`) : ""}
+  </div>`;
+  // Wrapped: a section's direct <h2> children are all pulled to its head row.
+  return fusion ? `<div><h2 style="margin-top:26px">融合权重 vs 生产重解</h2>
+  ${fusionVerdict}
+  <details class="sd-older" style="margin-top:8px"><summary class="muted">明细：规则说明与偏离最大的 ${fusionShown} 份</summary>
+  <p class="sub"><b>现役权重由稳定池规则给出（宪章 134，2026-09-14 上线）。</b>
+  先按训练残差的收缩协方差求最小方差权重，共享训练日不足 12 天时落回逆误差兜底；
+  再把结果向「按族均分」收缩一半（κ=0.5）。八月的竞赛件在过期前仍按最小方差服务。
+  这张表是一致性自检，只读在役指针指向的那份证据。右边是后端读数任务用存档的残差相关性、
+  影子逆方差权重（还原各家方差）和生产同一组函数当场重解的权重，距离应当接近零。
+  距离若系统性变大，说明上线的解和存档的证据对不上了，先查数据再查解法。</p>
+  <table><thead><tr>
+    <th>站</th><th>提前量</th><th>cycle · 季节</th><th>规则</th>
+    <th>最大相关</th><th>离重解</th><th>现在 → 重解</th>
+  </tr></thead><tbody>${fusion}</tbody></table>
+  <div class="muted" style="margin-top:6px">
+    共 ${fusionSummary.served_count ?? "—"} 份在役权重，
+    只列能精确重解的 ${fusionSummary.exact_count ?? "—"} 份里偏离最大的几个。
+    ${fusionApprox ? `另有 ${fusionApprox} 份只能近似重解，不计入灯色
+    （中位差 ${fusionPct(fusionSummary.approximate_median_distance)}、
+    最大 ${fusionPct(fusionSummary.approximate_max_distance)}）：
+    兜底分支生产读的是闸门那次拟合的误差与天数，存档只留了服务拟合那一份。` : ""}
+    相关高但距离小＝模型在重复犯错，权重照规则分，不代表算错。</div>
+  </details></div>` : "";
+}
+
+function servingWeights(){
+  const W = D.serving_weights || {}; const rows = W.rows || [];
+  if(!rows.length) return "";
+  const summary = W.summary || [];
+  const pct = w => w == null ? "—" : (w * 100).toFixed(0) + "%";
+  // The served weight first (what P0 multiplied, after charter 242's
+  // per-station re-weighting); the seat it started from beside it.
+  const hasServed = summary.some(s => s.median_served != null);
+  const cards = summary.map(s => hasServed ? `<div class="card">
+    <div class="muted">${h(s.label)}</div>
+    <div class="big">${pct(s.mean_served)} <span class="muted"
+      style="font-size:14px">实际平均占比</span></div>
+    <div class="muted">各站实际权重中位数 ${pct(s.median_served)} · 起点（席位）中位数 ${pct(s.median_weight)} ·
+      在场 ${s.seats} / ${W.scope_count} 个站日</div></div>` : `<div class="card">
+    <div class="muted">${h(s.label)}</div>
+    <div class="big">${s.seats} <span class="muted"
+      style="font-size:14px">/ ${W.scope_count} 个格子在场</span></div>
+    <div class="muted">上场时权重中位数 ${pct(s.median_weight)} ·
+      参赛 ${s.candidacies} 次，落选 ${s.eliminated} 次</div></div>`).join("");
+  const leadLabels = {};
+  rows.forEach(r => { leadLabels[r.lead_bucket] = r.lead_label; });
+  const leadOrder = Object.keys((summary[0] || {}).by_lead || {})
+    .filter(bucket => bucket in leadLabels);
+  const matrixHead = leadOrder.map(bucket =>
+    `<th>${h(leadLabels[bucket])}</th>`).join("");
+  const matrixBody = summary.map(s => `<tr><td><b>${h(s.label)}</b></td>${
+    leadOrder.map(bucket => {
+      const cell = (s.by_lead || {})[bucket];
+      if(!cell || !cell.seats) return `<td class="muted">—</td>`;
+      return hasServed
+        ? `<td class="mono"><b>${pct(cell.median_served)}</b> <span class="muted">起点 ${pct(cell.median_weight)} ×${cell.seats}</span></td>`
+        : `<td class="mono">${pct(cell.median_weight)}
+        <span class="muted">×${cell.seats}</span></td>`;
+    }).join("")}</tr>`).join("");
+  const modelCols = summary.map(s => s.label);
+  const detailBody = rows.map(r => {
+    const stale = W.stale_cut && r.holdout_end < W.stale_cut;
+    const cells = modelCols.map(label => {
+      if(label in r.weights)
+        return `<td class="mono"><b>${pct((r.served || {})[label] != null ? r.served[label] : r.weights[label])}</b>${
+          (r.served || {})[label] != null ? ` <span class="muted">起点 ${pct(r.weights[label])}</span>` : ""}</td>`;
+      if(r.candidates.includes(label))
+        return `<td class="muted">落选</td>`;
+      return `<td class="muted">—</td>`;
+    }).join("");
+    return `<tr><td><b>${h(r.station)}</b></td>
+      <td>${h(r.lead_label)}</td><td class="mono">${h(r.run_cycle)}</td>
+      ${cells}
+      <td class="mono">${r.candidate_count}→${r.selected_count}</td>
+      <td class="mono ${stale ? "down" : ""}">${h(r.holdout_end)}</td></tr>`;
+  }).join("");
+  // The served split against its starting seat, one row a model (user 2026-10-10
+  // 「实际结果（最近一期 96 个站日的平均）：这张表显示在前端」「放在：各模型实际权重
+  // 走势图表下方」).
+  const split = summary.filter(s => s.mean_served != null || s.median_weight != null)
+    .slice().sort((a, b) => (b.mean_served ?? 0) - (a.mean_served ?? 0)).map(s => {
+      const d = s.mean_served != null && s.median_weight != null ? 100 * (s.mean_served - s.median_weight) : null;
+      return `<tr><td><b>${h(s.label)}</b></td><td class="mono">${pct(s.median_weight)}</td>
+        <td class="mono"><b>${pct(s.mean_served)}</b></td>
+        <td class="mono ${d == null || Math.abs(d) < 1 ? "muted" : d > 0 ? "up" : "down"}">${d == null ? "—" : Math.abs(d) < 1 ? "≈" : (d > 0 ? "↑" : "↓") + Math.abs(d).toFixed(0) + " 点"}</td></tr>`;
+    }).join("");
+  const splitTable = split ? `<table class="w-split" style="margin-top:8px;width:auto"><thead><tr><th>模型</th><th>起点（中位）</th><th>实际服务（平均）</th><th>按站微调</th></tr></thead>
+    <tbody>${split}</tbody></table>
+    <div class="muted" style="font-size:12px;margin-top:2px">最近一期 ${W.scope_count ?? "—"} 个站日</div>` : "";
+  return `<h2>${famBig()}的权重：决定各模型在服务概率里占多少</h2>
+  <p class="sub">这里读的是服务路径本身——每个「站×提前量×cycle」格子当前激活的
+  组合指针，连到它绑定的选拔证据，把里面的权重原样摊开。不是权重表的行数统计，
+  就是 P0 此刻在用的那份配比。</p>
+  <div class="why"><b>怎么看：</b>每个格子的席位都是在完全相同的检验窗上赛出来的：
+  参赛的模型一起在最近几天的共同 holdout 上打分，CRPS 最低的子集当选，权重随之而来。
+  「落选」＝参赛了但没打赢（权重 0），「—」＝这个格子没凑齐它的参赛条件。
+  权重每天随新证据重赛，所以同一格子的配比会换代；
+  「窗至」是该格子当前配比所依据的检验窗最后一天，
+  日期旧说明这个格子还在服旧一轮的赛果——换代受快照新鲜度限速，逐格推进，属正常。</div>
+  ${hasServed ? `<div class="why"><b>实际权重</b>＝P0 此刻真正用来合成概率的配比：从上面赛出来的「起点（席位）」出发，
+  再按宪章 242 用这个站自己的历史按站重新分配（历史越长越按本站表现走）。卡片大字是实际权重在 ${W.scope_count} 个站日上的平均占比（不在场记 0，六家合计 100%）；
+  每个站的实际配比见下方逐格明细。${Object.entries(W.fusion_states || {}).map(([k, v]) => `${h({APPLIED:"按站重配已生效", SHADOW:"影子（服务起点）", SEAT_NO_STATION_PARAMS:"本站参数未就绪（服务起点）"}[k] || k)} ${v}`).join(" · ")}</div>` : ""}
+  <div class="grid g4" style="margin-top:12px">${cards}</div>
+  ${servingWeightTrend(W, summary)}
+  ${splitTable}
+  <table style="margin-top:12px"><thead><tr>
+    <th>模型</th>${matrixHead}
+  </tr></thead><tbody>${matrixBody}</tbody></table>
+  <div class="muted" style="margin-top:6px">${hasServed ? "粗体是实际权重中位数，小字是起点（席位）中位数 × 席位数，" : "格子里是「上场时权重中位数 × 席位数」，"}
+  按提前量分列。${W.stale_count ? `目前 <b>${W.stale_count}</b> 个格子仍在服
+    ${h(W.stale_cut)} 之前的赛果（最新窗至 ${h(W.newest_holdout_end)}），
+    重绑进行中。` : `全部格子的检验窗都在 ${h(W.newest_holdout_end)} 附近，无积压。`}</div>
+  <details style="margin-top:10px">
+    <summary class="muted" style="cursor:pointer">
+      逐格明细：${W.scope_count} 个站日的完整权重（粗体＝实际，小字＝起点；可排序）</summary>
+    <table style="margin-top:8px"><thead><tr>
+      <th>站</th><th>提前量</th><th>cycle</th>
+      ${modelCols.map(label => `<th>${h(label)}</th>`).join("")}
+      <th>候选→当选</th><th>窗至</th>
+    </tr></thead><tbody>${detailBody}</tbody></table>
+  </details>
+  ${fusionResolve()}`;
+}
+
+
+// ===== Model accuracy board, single-system / fusion / distribution boxes,
+// ===== regional, TAF and METAR layers (user, 2026-09-18: 把模型准不准、中心、
+// ===== 宽度等集中到一个看板…按照不同色块容器区分不同的内容；并优化排序和显示).
+
+// One small line chart per metric.  Categorical slots 1-3 are the page's own
+// --th-claim / --th-price / --series-3, validated against both surfaces
+// (dataviz validate_palette: dark all pass, light aqua 2.82:1 -> every line
+// carries its name and value at its end, and the table view below holds
+// every value).  One axis, a solid hairline reference, version starts
+// marked, and a crosshair tooltip on hover.
+const TREND_COLORS = ["var(--th-claim)", "var(--th-price)", "var(--series-3)"];
+function trendChart(cfg){
+  // cfg.width / cfg.right: a chart given a whole row draws a wider canvas
+  // (and room for its end labels) instead of scaling a 380-wide one up.
+  const W = cfg.width || 380, H = 176, L = 42, R = cfg.right || 76, T = 24, B = 24;
+  const dates = cfg.dates || [];
+  const n = dates.length;
+  const title = `<div class="trend-t">${h(cfg.title)}</div>${
+    cfg.sub ? `<div class="muted trend-s">${h(cfg.sub)}</div>` : ""}`;
+  const vals = (cfg.series || []).flatMap(s => s.values)
+    .filter(v => v != null && isFinite(v));
+  if(!n || !vals.length) return `<div class="card trend">${title}
+    <div class="muted" style="padding:18px 0">还没有可画的数据。</div></div>`;
+  if(cfg.ref) vals.push(cfg.ref.y);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if(hi - lo < 1e-9){ lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.14; lo -= pad; hi += pad;
+  const fmt = cfg.fmt || (v => Number(v).toFixed(2));
+  const x = i => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
+  const y = v => T + (hi - v) * (H - T - B) / (hi - lo);
+  const ticks = [lo + (hi - lo) * 0.12, (lo + hi) / 2, hi - (hi - lo) * 0.12];
+  const grid = ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}"
+      stroke="var(--line)" stroke-width="1"/>
+    <text x="${L - 6}" y="${y(t) + 3.5}" text-anchor="end" class="trend-ax">${h(fmt(t))}</text>`).join("");
+  const ref = cfg.ref ? `<line x1="${L}" x2="${W - R}" y1="${y(cfg.ref.y)}" y2="${y(cfg.ref.y)}"
+      stroke="var(--muted)" stroke-width="1"/>
+    <text x="${W - R + 4}" y="${y(cfg.ref.y) + 3.5}" class="trend-ax">${h(cfg.ref.label || "")}</text>` : "";
+  const marks = (cfg.marks || []).map(mk => {
+    const i = dates.findIndex(d => d >= mk.date);
+    if(i < 0 || mk.date < dates[0]) return "";
+    const xm = x(i) - (n > 1 && dates[i] > mk.date ? (W - L - R) / (n - 1) / 2 : 0);
+    return `<line x1="${xm}" x2="${xm}" y1="${T - 6}" y2="${H - B}" stroke="var(--muted)"
+        stroke-width="1" opacity=".55"/>
+      <text x="${xm + 3}" y="${T - 9}" class="trend-ax">${h(mk.label)}</text>`;
+  }).join("");
+  const ends = [];
+  const lines = (cfg.series || []).map((s, si) => {
+    const color = s.color || TREND_COLORS[si % TREND_COLORS.length];
+    let d = "", pen = false, last = null;
+    s.values.forEach((v, i) => {
+      if(v == null || !isFinite(v)){ pen = false; return; }
+      d += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1) + " ";
+      pen = true; last = i;
+    });
+    if(last == null) return "";
+    ends.push({si, color, name: s.name, v: s.values[last], xe: x(last), ye: y(s.values[last])});
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.dash ? 1.5 : 2}"
+        ${s.dash ? 'stroke-dasharray="4 3"' : ""} stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join("");
+  // End labels: sorted by height, nudged apart by 12px, each tied to its
+  // line's end by a leader so a nudge never detaches a label from its line.
+  ends.sort((a, b) => a.ye - b.ye);
+  let floor = -1e9;
+  const endMarks = ends.map(e => {
+    const ly = Math.max(e.ye, floor + 12); floor = ly;
+    return `<circle cx="${e.xe}" cy="${e.ye}" r="3.5" fill="${e.color}"
+        stroke="var(--card)" stroke-width="2"/>
+      <line x1="${e.xe + 4}" x2="${W - R + 6}" y1="${e.ye}" y2="${ly}" stroke="var(--line)" stroke-width="1"/>
+      <line x1="${W - R + 8}" x2="${W - R + 16}" y1="${ly}" y2="${ly}" stroke="${e.color}" stroke-width="2"/>
+      <text x="${W - R + 19}" y="${ly + 3.5}" class="trend-lb">${h(e.name)} ${h(fmt(e.v))}</text>`;
+  }).join("");
+  const xfmt = cfg.xfmt || (d => String(d).slice(5));
+  const labels = (cfg.xall ? dates.map((_, i) => i) : [0, Math.floor((n - 1) / 2), n - 1])
+    .filter((v, i, a) => a.indexOf(v) === i)
+    .map(i => `<text x="${x(i)}" y="${H - 7}" text-anchor="middle" class="trend-ax">${h(xfmt(dates[i]))}</text>`).join("");
+  const payload = attr(JSON.stringify({
+    xs: dates.map((_, i) => +x(i).toFixed(1)), dates,
+    series: (cfg.series || []).map((s, si) => ({name: s.name, color: s.color || TREND_COLORS[si % TREND_COLORS.length],
+      values: s.values.map(v => v == null || !isFinite(v) ? null : fmt(v))})),
+  }));
+  return `<div class="card trend">${title}
+    <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${attr(cfg.title)}">
+      ${grid}${ref}${marks}${lines}${endMarks}${labels}
+      <line class="trend-cross" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--muted)"
+        stroke-width="1" visibility="hidden"/>
+      <rect class="trend-hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"
+        fill="transparent" data-trend="${payload}"/>
+    </svg></div>`;
+}
+// One tooltip for every chart, delegated, built with textContent.
+(function trendHover(){
+  const start = () => {
+    if(window.__trendHover) return; window.__trendHover = true;
+    const tip = document.createElement("div");
+    tip.className = "trend-tip"; tip.hidden = true;
+    document.body.appendChild(tip);
+    const hide = () => {
+      tip.hidden = true;
+      document.querySelectorAll(".trend-cross").forEach(l => l.setAttribute("visibility", "hidden"));
+    };
+    document.addEventListener("pointermove", ev => {
+      const hit = ev.target && ev.target.closest ? ev.target.closest(".trend-hit") : null;
+      if(!hit){ hide(); return; }
+      let data; try { data = JSON.parse(hit.dataset.trend); } catch(e){ return; }
+      const svg = hit.ownerSVGElement;
+      const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+      const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+      let best = 0, gap = 1e9;
+      data.xs.forEach((xx, i) => { const d = Math.abs(xx - loc.x); if(d < gap){ gap = d; best = i; } });
+      const cross = svg.querySelector(".trend-cross");
+      cross.setAttribute("x1", data.xs[best]); cross.setAttribute("x2", data.xs[best]);
+      cross.setAttribute("visibility", "visible");
+      tip.textContent = "";
+      const head = document.createElement("div");
+      head.className = "trend-tip-h"; head.textContent = data.dates[best];
+      tip.appendChild(head);
+      data.series.forEach(s => {
+        const row = document.createElement("div");
+        const key = document.createElement("span");
+        key.className = "trend-key"; key.style.background = s.color;
+        const val = document.createElement("b");
+        val.textContent = s.values[best] == null ? "—" : s.values[best];
+        row.appendChild(key); row.appendChild(val);
+        row.appendChild(document.createTextNode(" " + s.name));
+        tip.appendChild(row);
+      });
+      tip.hidden = false;
+      tip.style.left = Math.min(ev.clientX + 14, window.innerWidth - 200) + "px";
+      tip.style.top = (ev.clientY + 14) + "px";
+    });
+    document.addEventListener("pointerleave", hide);
+  };
+  if(document.body) start(); else document.addEventListener("DOMContentLoaded", start);
+})();
+
+const vShort = v => v ? "v" + String(v).split("_v").pop() : "—";
+const whenZ = t => t ? String(t).slice(5, 16).replace("T", " ") + "Z" : "—";
+const signedC = v => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2) + "°C";
+const pctS = (v, d = 0) => v == null ? "—" : (100 * v).toFixed(d) + "%";
+
+// The P0 seat window's claim and cover, pooled over the landing's tiers --
+// the same weighting centreLanding reads.
+// Every station's market, newest listing first, for the link on a station
+// name wherever the page lists stations rather than station-days (user
+// ruling, 2026-09-23: 站点增加超链接到市场盘口).  No slug, no link: a guessed
+// URL is worse than plain text.
+function stationMarketLink(station, extra){
+  const m = (D.station_markets || {})[station];
+  const name = h(station) + (extra || "");
+  return m && m.slug
+    ? `<a class="mkt" style="color:inherit" target="_blank" rel="noopener noreferrer"
+        href="https://polymarket.com/event/${encodeURIComponent(m.slug)}"
+        title="打开 ${h(station)} 最新挂牌（${h(m.event_date)}）的盘口">${name} ↗</a>`
+    : name;
+}
+
+// Every station's centre and width calibration, ranked (user, 2026-09-23:
+// 按照站点维度来看：模型的中心校准排序、分布校准排序).  The main table reads
+// three windows side by side (user, 2026-09-24: 增加最近7天、30天和累计，突出
+// 中心最准的那列): the centre and the width each get a column per window, a
+// cell carries its window's name, and the window whose centre landed
+// closest to truth fleet-wide is tinted and starred.  The three weeks of
+// the trend window (with the seat, CRPS and NLL columns) and the served
+// evidence window fold under it.
+function stationCalibrationRank(){
+  const title = `<h2>逐站校准排序（默认前 5 · 点击表头排序）</h2>`;
+  const T = D.model_accuracy_trend || {};
+  const W = D.station_calibration_windows || {}, WS = W.stages || {};
+  const trend = T.landing_stations || {};
+  const evid = {};
+  const STAGES = ["P0", "P1"];
+  const has = R => R && R.rows && R.rows.length;
+  const WINS = (W.windows || []);
+  const winsOf = s => WINS.filter(w => has(((WS[s] || {}).windows || {})[w.key]));
+  const stages = STAGES.filter(s => winsOf(s).length || has(trend[s]) || has(evid[s]));
+  if(!stages.length) return title + `<div class="card muted">这一轮的 payload 还没有逐站字段（新字段要等下一轮整库渲染，约半小时）。</div>`;
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const sgn = (v, d = 2) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d);
+  const pts = v => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(100 * v).toFixed(0) + " 点";
+  const grade = (v, band, ideal) => {
+    if(v == null || !band) return "muted";
+    const d = Math.abs(v - ideal);
+    return d <= band[0] ? "green" : d <= band[1] ? "amber" : "red";
+  };
+  const widthWord = r => r == null ? "" : r > 1 ? "偏宽" : r < 1 ? "偏窄" : "";
+  const table = (R, what) => {
+    const TH = R.thresholds || {};
+    const rows = (R.rows || []).map(r => {
+      const unranked = !r.ranked;
+      const bias = r.bias_rungs;
+      return `<tr${unranked ? ' class="muted"' : ""}>
+        <td class="mono" data-sort="${r.centre_rank == null ? "" : r.centre_rank}">${r.centre_rank == null ? "—" : r.centre_rank}</td>
+        <td class="mono">${stationMarketLink(r.station)}${r.station_label ? ` <span class="muted">${h(r.station_label)}</span>` : ""}${
+          unranked ? ` <span class="muted" title="不足 ${R.min_days} 个站日，不排名">样本不足</span>` : ""}</td>
+        <td class="mono">${r.station_days}</td>
+        <td class="mono" data-sort="${bias == null ? "" : bias}"><span class="dot ${unranked ? "muted" : grade(bias, TH.bias_rungs, 0)}"></span>${sgn(bias)}${
+          r.se_rungs == null ? "" : ` <span class="muted">± ${n2(r.se_rungs)}</span>`}${
+          r.significant ? ' <b title="按 2σ 显著偏离 0">✱</b>' : ""}</td>
+        <td class="mono">${sgn(r.bias_c)}</td>
+        <td class="mono" data-sort="${r.spread_ratio == null ? "" : r.spread_ratio}"><span class="dot ${unranked ? "muted" : grade(r.spread_ratio, TH.spread, 1)}"></span>${n2(r.spread_ratio)}${
+          r.spread_ratio == null ? "" : ` <span class="muted">±${(100 * (r.spread_rel_se || 0)).toFixed(0)}% ${widthWord(r.spread_ratio)}</span>`}</td>
+        <td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}">${r.width_rank == null ? "—" : r.width_rank}</td>
+        <td class="mono" data-sort="${r.seat_gap == null ? "" : r.seat_gap}">${pts(r.seat_gap)}${
+          r.seat_claim == null ? "" : ` <span class="muted">${(100 * r.seat_claim).toFixed(0)}→${(100 * r.seat_cover).toFixed(0)}%</span>`}</td>
+        <td class="mono">${n2(r.crps_c)}</td>
+        <td class="mono">${n2(r.nll)}</td>
+        <td class="mono">${r.zero_hit_days || 0}</td></tr>`;
+    }).join("");
+    const F = R.fleet || {};
+    return `<div class="muted" style="margin:6px 0 4px">${what} · ${R.stations} 站，${R.ranked} 站入榜（≥ ${R.min_days} 个站日）· 全队 ${F.station_days || 0} 个站日：
+      真值−均值 <b>${sgn(F.bias_rungs)} 档</b>（${sgn(F.bias_c)}°C）· 宽度÷误差 <b>${n2(F.spread_ratio)}</b> · 席位覆盖 实际−声称 <b>${pts(F.seat_gap)}</b> · CRPS <b>${n2(F.crps_c)}°C</b> · NLL <b>${n2(F.nll)}</b></div>
+      <div class="scroll" style="max-height:560px"><table class="rank-top5"><thead><tr>
+        <th title="按 |真值−均值|（档）从小到大">中心名次</th><th>站</th><th title="已结算的站日数">站日</th>
+        <th title="真值 − 服务均值，按本站桶宽计；正＝真值比模型暖（模型偏冷）">真值−均值 档 ± se</th><th>°C</th>
+        <th title="服务 σ ÷ 实际误差 RMSE（档）：1 最好，>1 太宽，<1 太窄">宽度÷误差</th><th title="按 |ln(宽度÷误差)| 从小到大">宽度名次</th>
+        <th title="席位窗实际盖住的比例 − 声称的概率">席位覆盖 实际−声称</th><th>CRPS °C</th><th>NLL</th><th title="结算桶概率为 0 的站日数">零桶</th>
+      </tr></thead><tbody>${rows}</tbody></table></div>${(R.rows || []).length > 5 ? `<button type="button" class="rank-toggle-btn" onclick="const t=this.previousElementSibling.querySelector('table');const on=t.classList.toggle('show-all');this.textContent=on?'收起至前 5':'展开全部 ${(R.rows || []).length} 站'">展开全部 ${(R.rows || []).length} 站</button>` : ""}`;
+  };
+  const winName = w => w.since ? `${w.label}（${h(w.since)} 起）` : w.label;
+  // One row a station, a centre and a width column per window.  Rows start
+  // in the starred window's centre order; every header sorts.
+  const windowTable = s => {
+    const S = WS[s] || {}, tabs = S.windows || {}, wins = winsOf(s);
+    const best = S.best_centre_window;
+    const byStation = {};
+    wins.forEach(w => (tabs[w.key].rows || []).forEach(r => {
+      (byStation[r.station] = byStation[r.station] || {station: r.station, label: r.station_label})[w.key] = r;
+    }));
+    const lead = wins.find(w => w.key === best) || wins[0];
+    const rankIn = (st, key) => ((st[key] || {}).centre_rank);
+    const order = Object.values(byStation).sort((a, b) => {
+      for(const w of [lead, ...wins]){
+        const x = rankIn(a, w.key), y = rankIn(b, w.key);
+        if(x != null && y != null && x !== y) return x - y;
+        if((x == null) !== (y == null)) return x == null ? 1 : -1;
+      }
+      return a.station.localeCompare(b.station);
+    });
+    const tint = w => w.key === best ? ' class="best-col"' : "";
+    const TH = (tabs[lead.key] || {}).thresholds || {};
+    const centre = (r, w) => {
+      if(!r) return `<td class="mono muted${w.key === best ? " best-col" : ""}" data-sort="">—</td>`;
+      const off = !r.ranked;
+      const tip = `${winName(w)}：${r.station_days} 个站日 · 真值−均值 ${sgn(r.bias_rungs)} 档${r.se_rungs == null ? "" : " ± " + n2(r.se_rungs)}（${sgn(r.bias_c)}°C）· 平均离真值 ${n2(r.mae_rungs)} 档`;
+      return `<td class="mono${w.key === best ? " best-col" : ""}" data-sort="${r.centre_rank == null ? "" : r.centre_rank}" title="${tip}"><span class="dot ${off ? "muted" : grade(r.bias_rungs, TH.bias_rungs, 0)}"></span>${sgn(r.bias_rungs)}${
+        r.significant ? ' <b title="按 2σ 显著偏离 0">✱</b>' : ""} <span class="muted">${r.centre_rank == null ? (off ? "样本不足" : "") : "#" + r.centre_rank}</span></td>`;
+    };
+    const width = (r, w) => {
+      if(!r) return `<td class="mono muted" data-sort="">—</td>`;
+      const off = !r.ranked;
+      const tip = `${winName(w)}：${r.station_days} 个站日 · 宽度÷误差 ${n2(r.spread_ratio)}${r.spread_ratio == null ? "" : " ±" + (100 * (r.spread_rel_se || 0)).toFixed(0) + "% " + widthWord(r.spread_ratio)}`;
+      return `<td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}" title="${tip}"><span class="dot ${off ? "muted" : grade(r.spread_ratio, TH.spread, 1)}"></span>${n2(r.spread_ratio)} <span class="muted">${r.width_rank == null ? "" : "#" + r.width_rank}</span></td>`;
+    };
+    const rows = order.map(st => {
+      const anyRanked = wins.some(w => (st[w.key] || {}).ranked);
+      return `<tr${anyRanked ? "" : ' class="muted"'}>
+        <td class="mono">${stationMarketLink(st.station)}${st.label ? ` <span class="muted">${h(st.label)}</span>` : ""}</td>
+        <td class="mono" data-sort="${(st[lead.key] || {}).station_days || 0}">${wins.map(w => (st[w.key] || {}).station_days || 0).join(" / ")}</td>
+        ${wins.map(w => centre(st[w.key], w)).join("")}
+        ${wins.map(w => width(st[w.key], w)).join("")}</tr>`;
+    }).join("");
+    const fleetHead = w => {
+      const F = (tabs[w.key] || {}).fleet || {}, R = tabs[w.key] || {};
+      return `<th${tint(w)} title="${winName(w)} · ${R.ranked} / ${R.stations} 站入榜 · 全队 ${F.station_days || 0} 个站日；名次按 |真值−均值| 从小到大">${h(w.label)}${
+        w.key === best ? ' <span class="best-tag">★ 中心最准</span>' : ""}<br><span class="muted" style="font-weight:400">离真值 ${n2(F.mae_rungs)} · 偏差 ${sgn(F.bias_rungs)}</span></th>`;
+    };
+    const widthHead = w => {
+      const F = (tabs[w.key] || {}).fleet || {};
+      return `<th title="${winName(w)} · 全队宽度÷误差 ${n2(F.spread_ratio)}；名次按 |ln(宽度÷误差)| 从小到大">${h(w.label)}<br><span class="muted" style="font-weight:400">全队 ${n2(F.spread_ratio)}</span></th>`;
+    };
+    return `<div class="scroll" style="max-height:620px"><table class="rank-top5"><thead>
+      <tr><th rowspan="2">站</th><th rowspan="2" title="已结算的站日数：${wins.map(w => w.label).join(" / ")}">站日<br><span class="muted" style="font-weight:400">${wins.map(w => w.label.replace("近 ", "")).join(" / ")}</span></th>
+        <th colspan="${wins.length}" title="真值 − 服务均值，按本站桶宽计；正＝真值比模型暖（模型偏冷）；#n＝该窗按 |偏差| 的名次，#1 最准">中心：真值−均值（档）· #名次</th>
+        <th colspan="${wins.length}" title="服务 σ ÷ 实际误差 RMSE（档）：1 最好，>1 太宽，<1 太窄；#n＝该窗按 |ln 比值| 的名次">宽度÷误差 · #名次</th></tr>
+      <tr>${wins.map(fleetHead).join("")}${wins.map(widthHead).join("")}</tr>
+    </thead><tbody>${rows}</tbody></table></div>${order.length > 5 ? `<button type="button" class="rank-toggle-btn" onclick="const t=this.previousElementSibling.querySelector('table');const on=t.classList.toggle('show-all');this.textContent=on?'收起至前 5':'展开全部 ${order.length} 站'">展开全部 ${order.length} 站</button>` : ""}`;
+  };
+  // Every stage against every window, the fleet's centre only: which
+  // column is closest, read across the stages without switching tabs.
+  const matrix = (() => {
+    const lanes = stages.filter(s => winsOf(s).length);
+    if(!lanes.length || !WINS.length) return "";
+    const cell = (s, w) => {
+      const S = WS[s] || {}, F = (((S.windows || {})[w.key]) || {}).fleet;
+      if(!F || F.mae_rungs == null) return `<td class="mono muted">—</td>`;
+      const star = S.best_centre_window === w.key;
+      return `<td class="mono${star ? " best-col" : ""}"${star ? ' title="本阶段中心最准的窗口"' : ""}>${star ? '<span class="best-tag">★</span> ' : ""}<b>${n2(F.mae_rungs)}</b> <span class="muted">偏差 ${sgn(F.bias_rungs)} · ${F.station_days} 站日</span></td>`;
+    };
+    return `<div class="muted" style="margin:0 0 4px">全队中心离真值多远（|真值−均值| 的站日平均，档；越小越准）· ★＝该阶段中心最准的窗口</div>
+      <table data-grouped="1" style="margin-bottom:10px"><thead><tr><th>阶段</th>${WINS.map(w => `<th>${h(winName(w))}</th>`).join("")}</tr></thead>
+      <tbody>${lanes.map(s => `<tr><td class="mono">${s}</td>${WINS.map(w => cell(s, w)).join("")}</tr>`).join("")}</tbody></table>`;
+  })();
+  const nav = `<nav class="daytabs">${stages.map((s, i) => `<button type="button" data-day="${s}" data-active="${i ? "" : "1"}">${s}</button>`).join("")}</nav>`;
+  const panes = stages.map((s, i) => {
+    const buildPane = () => {
+      const CL = D.calibration_landing || {};
+      const since = h((CL.stages || []).find(x => x.stage === s)?.since || "");
+      const trendWhat = `近 ${T.days || 21} 天（${h(String(T.since || "").slice(0, 10))} 起，跨版本）`;
+      const folds = [];
+      let main;
+      if(winsOf(s).length){
+        main = windowTable(s);
+        if(has(trend[s])){
+          const sum = `<span class="muted">${trendWhat}的完整表（席位覆盖、CRPS、NLL、零桶）</span>`;
+          folds.push(typeof lazyDetails === "function"
+            ? lazyDetails(sum, () => table(trend[s], trendWhat), 'style="margin-top:10px"')
+            : `<details style="margin-top:10px"><summary class="muted">${trendWhat}的完整表（席位覆盖、CRPS、NLL、零桶）</summary>${table(trend[s], trendWhat)}</details>`);
+        }
+      } else {
+        main = has(trend[s]) ? table(trend[s], trendWhat) : table(evid[s], `证据窗（${since} 起）`);
+      }
+      if(has(evid[s]) && (winsOf(s).length || has(trend[s]))){
+        const sum = `<span class="muted">证据窗（宪章 202 锚后，${since} 起）的同一张表</span>`;
+        folds.push(typeof lazyDetails === "function"
+          ? lazyDetails(sum, () => table(evid[s], "证据窗"), 'style="margin-top:10px"')
+          : `<details style="margin-top:10px"><summary class="muted">证据窗（宪章 202 锚后，${since} 起）的同一张表</summary>${table(evid[s], "证据窗")}</details>`);
+      }
+      return main + folds.join("");
+    };
+    return typeof lazyPane === "function"
+      ? lazyPane(s, buildPane, i === 0)
+      : `<div data-daypane="${s}"${i ? " hidden" : ""}>${buildPane()}</div>`;
+  }).join("");
+  const firstDays = stages.map(s => (WS[s] || {}).first_day).filter(Boolean).sort();
+  return `${title}
+  <p class="sub">读数，不订正：一行一个站，每站的中心和宽度各排一次名，<b>近 7 天、近 30 天、累计</b>（${h(firstDays[0] || "")} 起，跨版本）三个窗口并排，按结算日切窗。
+    <b>看中心读「中心」三列</b>：数值＝真值 − 服务均值，按本站桶宽计（C 站 1°C 一档、F 站 2°F 一档，第 53 条），正＝真值比模型暖；<b>#1 是该窗 |偏差| 最小、中心最准的站</b>。
+    <b>★ 中心最准</b>标在全队离真值最近的那一列：比的是每个站日 |真值−均值| 的平均（列头「离真值」），不比全队偏差（暖站冷站会互相抵消），也不比各站 |偏差| 的平均（窗口越短抽样噪声越大，7 天会被系统性抬高）。
+    一个站日只算一票，再多的三小时格也只算一次；鼠标停在格子上看 ± se、°C 和站日数，✱ 是按 2σ 显著偏离 0。
+    <b>宽度</b>＝服务 σ ÷ 实际误差，与总览的「宽度 ÷ 实际误差」同一口径：1 最好，大于 1 太宽、小于 1 太窄；抽样误差约 1/√(2n)，四个站日 ±35%，短窗读出 2.0 不是发现。
+    灯用总检同一套阈值（中心 |偏差| ≤0.3 档绿、≤0.8 黄；宽度 |比值−1| ≤0.20 绿、≤0.45 黄）。
+    不足 ${(trend[stages[0]] || evid[stages[0]] || {}).min_days || 3} 个站日的窗口列出但不排名。
+    站级中心偏差存在但<b>不持续</b>（09-17 实测：前后两段相关 r=+0.26），所以这张表是读数，不是站级订正的依据。
+    点站名打开该站最新挂牌那一天的市场盘口；表头可点击排序。</p>
+  <div class="card" data-daytabs="station-rank" data-remember="1">${matrix}${nav}${panes}</div>`;
+}
+
+function landingCover(CL, stage){
+  const st = ((CL || {}).stages || []).find(s => s.stage === stage);
+  if(!st) return null;
+  let c = 0, v = 0, n = 0, b = 0, bn = 0;
+  (st.rows || []).forEach(r => {
+    const k = r.seat_cells || 0;
+    if(r.seat_claim != null && k){ c += r.seat_claim * k; v += r.seat_cover * k; n += k; }
+    if(r.bias_rungs != null && r.cells){ b += r.bias_rungs * r.cells; bn += r.cells; }
+  });
+  return n ? {claim: c / n, cover: v / n, cells: st.cells, days: st.days,
+              bias: bn ? b / bn : null} : null;
+}
+
+function satelliteCoverage(L){
+  const em = L.evidence_modes || {};
+  const satFull = Number(em.FULL_SAT_MOS || 0), satNo = Number(em.METAR_ONLY_NO_SAT || 0);
+  const satTot = satFull + satNo;
+  const satPct = satTot ? `${(100 * satFull / satTot).toFixed(0)}%` : "—";
+  return {satFull, satNo, satTot, satPct};
+}
+
+function navSatelliteCoverage(){
+  const live = D.mos_bayes?.live;
+  const {satFull, satNo, satPct} = satelliteCoverage(live || {});
+  const full = live?.evidence_modes ? satFull : "—";
+  const metar = live?.evidence_modes ? satNo : "—";
+  const label = `全队卫星实测覆盖 ${satPct}，卫星和报文 ${full}，仅报文 ${metar}`;
+  return `<span class="nav-sat" role="img" aria-label="${label}" title="${label}">
+    <strong>${satPct}</strong>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(-40 12 12)"><rect x="9" y="8" width="6" height="8" rx="1"/><path d="M2 9h7v6H2zM15 9h7v6h-7zM5.5 9v6m13-6v6M12 8V5"/></g></svg>${full}
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6"/></svg>${metar}
+  </span>`;
+}
+
+function modelChainSummary(){
+  const G = D.p0_ngr || {}, F = G.fleet || {}, fw = G.walk_forward || {};
+  const M = D.mos_bayes || {}, L = M.live || {}, wf = M.walkforward || {};
+  const lfDedCnt = ((G.listing_forecast || {}).dedicated_stations || []).length;
+  const {satFull, satNo, satTot, satPct} = satelliteCoverage(L);
+  const ls = fw.logscore || {};
+  const n3 = x => x == null ? "—" : (Number(x) >= 0 ? "+" : "") + Number(x).toFixed(3);
+  const p1VerNow = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v15";
+  return `<h2>现行模型全链状态（F v2 → ${h(G.rule || "p0_ngr_v11")} → ${h(p1VerNow)}）</h2>
+  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>11 家纯原生 L1 地形＋L2 去偏 · 12 站全队保底</i></div>
+    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(G.rule || "p0_ngr_v11")}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日（近 ${F.hours ?? "—"}h）</i></div>
+    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>④ P1·SEB 贝叶斯（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 49} 站</b><i>前推 240 门 ${h(wf.verdict || "PASS")} · 全报文含 :30 半点</i></div>
+    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 无卫星降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
+  </div>`;
+}
+function modelAccuracyBoard(){
+  const S = D.scorecard || {}, P = D.scorecard_previous || {};
+  const T = D.model_accuracy_trend || {}, W = (D.previous_version_windows || {}).P0 || null;
+  const m = S.metrics || {}, pm = P.metrics || {};
+  const health = k => ((S.layers || []).find(l => l.key === k) || {}).health || "muted";
+  // The layer's own sentence rides the tile's hover: the six-layer cards below
+  // no longer repeat these four (user 2026-10-10「这两个有重复吧」).
+  const layerWord = k => { const L = (S.layers || []).find(l => l.key === k) || {}; return [L.name, L.verdict, L.detail].filter(Boolean).join("：\n"); };
+  // A version a few hours old has one or two settled cells; a percentage
+  // off them reads as a verdict, so below the floor the tile says so.
+  const COVER_MIN_CELLS = 30;
+  const covRaw = landingCover(D.center_landing_version, "P0");
+  const covNow = covRaw && covRaw.cells >= COVER_MIN_CELLS ? covRaw : null;
+  const covPrev = landingCover(D.center_landing_previous, "P0");
+  const MIN_DIAG_DAYS = S.min_event_days || 8;
+  const diagCanCompare = !S.accumulating && (P.event_day_count || 0) >= MIN_DIAG_DAYS;
+  const fAllPre = (T.forecast_daily || []).filter(r => (r.station_days || 0) >= 10);
+  const fRec7 = fAllPre.slice(-7);
+  const avgRec = key => {
+    const vals = fRec7.map(r => r[key]).filter(v => v != null && isFinite(v));
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  };
+  const recBias = avgRec("bias_c"), recMae = avgRec("mae_c"), recCrps = avgRec("crps_skill"), recSpr = avgRec("spread_skill");
+  const tiles = [
+    {label: "中心偏差（近 7 天）", q: "真值 − 预测，越接近 0 越好", cur: recBias != null ? recBias : m.bias_c, prev: pm.bias_c,
+     fmt: signedC, ideal: 0, health: health("point"), why: layerWord("point"),
+     extra: recBias != null && m.bias_c != null ? `45 天累计 ${signedC(m.bias_c)}` : ""},
+    {label: "平均误差（近 7 天）", q: "越小越准", cur: recMae != null ? recMae : m.mae_c, prev: pm.mae_c,
+     fmt: v => v == null ? "—" : v.toFixed(2) + "°C", better: "lower", health: health("point"), why: layerWord("point"),
+     extra: recMae != null && m.mae_c != null ? `45 天累计 ${m.mae_c.toFixed(2)}°C` : ""},
+    {label: "CRPS 比平分布好（近 7 天）", q: "概率整体准不准，越高越好", cur: recCrps != null ? recCrps : m.crps_skill, prev: pm.crps_skill,
+     fmt: v => pctS(v), better: "higher", health: health("probability"), why: layerWord("probability"),
+     extra: recCrps != null && m.crps_skill != null ? `45 天累计 ${pctS(m.crps_skill)}` : ""},
+    {label: "宽度 ÷ 实际误差（近 7 天）", q: "1 最好；>1 太宽，<1 太窄", cur: recSpr != null ? recSpr : m.spread_skill, prev: pm.spread_skill,
+     fmt: v => v == null ? "—" : v.toFixed(2), ideal: 1, health: health("sharpness"), why: layerWord("sharpness"),
+     extra: recSpr != null && m.spread_skill != null ? `45 天累计 ${m.spread_skill.toFixed(2)}` : ""},
+    {label: "校准：最差分箱偏离", q: "说 70% 是不是真 70%，越小越好", cur: m.conditional_gap, prev: pm.conditional_gap,
+     fmt: v => pctS(v, 1), better: "lower", health: health("calibration"), why: layerWord("calibration")},
+    {label: "席位窗覆盖（P0）", q: "实际盖住 − 声称，接近 0 最诚实",
+     cur: covNow ? covNow.cover - covNow.claim : null, prev: covPrev ? covPrev.cover - covPrev.claim : null,
+     fmt: v => v == null ? "—" : (v > 0 ? "+" : "") + (100 * v).toFixed(0) + " 点", ideal: 0,
+     extra: covNow ? `声称 ${pctS(covNow.claim)} · 实际 ${pctS(covNow.cover)}` : "",
+     empty: covRaw && !covNow ? `本版只结算了 ${covRaw.cells} 格，满 ${COVER_MIN_CELLS} 格再读` : "",
+     health: covNow ? (Math.abs(covNow.cover - covNow.claim) <= 0.05 ? "green" : "amber") : "muted"},
+  ];
+  const verdictOf = t => {
+    if(!diagCanCompare || t.cur == null || t.prev == null) return ["", ""];
+    const score = v => t.ideal != null ? -Math.abs(v - t.ideal) : (t.better === "lower" ? -v : v);
+    const d = score(t.cur) - score(t.prev);
+    if(Math.abs(d) < 1e-6) return ["", "持平"];
+    return d > 0 ? ["up", "比上一版好"] : ["down", "比上一版差"];
+  };
+  const kpis = tiles.map(t => {
+    const [cls, word] = verdictOf(t);
+    const accumulating = !diagCanCompare && t.cur != null;
+    return `<div class="card kpi"${t.why ? ` title="${h(t.why)}"` : ""}>
+      <div class="kpi-l"><span class="dot ${t.cur == null ? "muted" : t.health}"></span>${h(t.label)}</div>
+      <div class="kpi-v" title="${h(t.q)}">${t.cur == null ? `<span class="muted" style="font-size:14px">${h(t.empty || "暂无样本")}</span>` : h(t.fmt(t.cur))}</div>
+      <div class="kpi-p muted">${[t.extra ? h(t.extra) : "", `上版 <b>${h(t.fmt(t.prev))}</b>${word ? ` <span class="${cls}">${word}</span>` : ""}`].filter(Boolean).join(" · ")}</div></div>`;
+  }).join("");
+  // A day still settling (the newest, often one or two stations in) is not
+  // a point: 09-18 at 14:40Z was one station-day against ~45, and drew the
+  // centre bias to +1.76°C and CRPS skill to −31% off that one station.
+  // The floor is half the window's median sample, and never below 10
+  // station-days / 30 cells; a dropped day is named under the charts.
+  const median = xs => { const a = xs.filter(v => v > 0).sort((p, q) => p - q);
+    return a.length ? a[Math.floor(a.length / 2)] : 0; };
+  const F_all = T.forecast_daily || [];
+  const fMed = median(F_all.map(r => r.station_days || 0));
+  const fNewest = F_all.length ? F_all[F_all.length - 1].event_date : "";
+  // Same newest-day rule as the landing rows below (80% of the median).
+  const fFloorOf = r => Math.max(10, (r.event_date === fNewest ? 0.8 : 0.5) * fMed);
+  const F = F_all.filter(r => (r.station_days || 0) >= fFloorOf(r));
+  const dates = F.map(r => r.event_date);
+  const LD_all = T.landing_daily || {};
+  // Thin days come in two kinds: the newest, still settling; and the
+  // window's first few, which the decision-time cut catches only partly.
+  const LD = {}, thinLand = [];
+  let thinHead = 0;
+  // The newest day is held to 80% of the median, not half: on 2026-10-02
+  // the still-settling day had 587 cells against ~850 and drew 1.28 under
+  // a 1.43 window.  Older days keep the half floor.
+  Object.entries(LD_all).forEach(([st, rows]) => {
+    const med = median(rows.map(r => r.cells || 0));
+    const floor = Math.max(30, 0.5 * med);
+    const newest = rows.length ? rows[rows.length - 1].event_date : "";
+    const floorOf = r => r.event_date === newest ? Math.max(floor, 0.8 * med) : floor;
+    rows = rows.map(r => ({...r, _floor: floorOf(r)}));
+    LD[st] = rows.filter(r => (r.cells || 0) >= r._floor);
+    const lastFull = LD[st].length ? LD[st][LD[st].length - 1].event_date : "";
+    rows.filter(r => (r.cells || 0) < r._floor).forEach(r => {
+      if(r.event_date > lastFull) thinLand.push(`${st} ${String(r.event_date).slice(5)}（${r.cells} 格）`);
+      else thinHead += 1;
+    });
+  });
+  const lastF = F.length ? F[F.length - 1].event_date : "";
+  const thinF = F_all.filter(r => (r.station_days || 0) < fFloorOf(r) && r.event_date > lastF)
+    .map(r => `${String(r.event_date).slice(5)}（${r.station_days} 个站日）`);
+  thinHead += F_all.filter(r => (r.station_days || 0) < fFloorOf(r) && r.event_date <= lastF).length;
+  const landDates = [...new Set(Object.values(LD).flat().map(r => r.event_date))].sort();
+  const marks = (T.version_marks || []).filter(mk => mk.stage === "P0" || (mk.stage === "P1" && mk.label === "MOS"))
+    .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.stage === "P1" ? "P1 " + mk.label : mk.label}));
+  const col = (rows, dts, key) => dts.map(d => { const r = rows.find(x => x.event_date === d); return r && r[key] != null ? r[key] : null; });
+  const NS = northStarBlock(LD, landDates, col);
+  const charts = [
+    trendChart({title: "中心偏差（°C）", sub: "P0 前瞻预测，真值 − 预测，按事件日；负＝预测偏暖",
+      dates, series: [{name: "P0", values: col(F, dates, "bias_c")}], ref: {y: 0, label: "0"},
+      marks, fmt: v => (v > 0 ? "+" : "") + Number(v).toFixed(2)}),
+    trendChart({title: "平均误差（°C）", sub: "越低越准", dates,
+      series: [{name: "P0", values: col(F, dates, "mae_c")}], marks, fmt: v => Number(v).toFixed(2)}),
+    trendChart({title: "宽度 ÷ 实际误差", sub: "1 最好：>1 分布太宽，<1 太窄", dates,
+      series: [{name: "P0", values: col(F, dates, "spread_skill")}], ref: {y: 1, label: "1"},
+      marks, fmt: v => Number(v).toFixed(2)}),
+    trendChart({title: "CRPS 比平分布好", sub: "越高越准", dates,
+      series: [{name: "P0", values: col(F, dates, "crps_skill")}], marks, fmt: v => (100 * v).toFixed(0) + "%"}),
+    trendChart({title: "真值离服务均值（桶）", sub: "分阶段；负＝真值比服务均值冷", dates: landDates,
+      series: ["P0", "P1"].filter(s => (LD[s] || []).length)
+        .map(s => ({name: s, values: col(LD[s], landDates, "bias_rungs")})),
+      ref: {y: 0, label: "0"}, marks, fmt: v => (v > 0 ? "+" : "") + Number(v).toFixed(2)}),
+    trendChart({title: "席位窗覆盖（P0）", sub: "声称会盖住的概率 vs 实际盖住的比例", dates: landDates,
+      series: [{name: "声称", values: col(LD.P0 || [], landDates, "seat_claim")},
+               {name: "实际", values: col(LD.P0 || [], landDates, "seat_cover")}],
+      marks, fmt: v => (100 * v).toFixed(0) + "%"}),
+  ].join("");
+  const allDates = [...new Set(F_all.map(r => r.event_date)
+    .concat(Object.values(LD_all).flat().map(r => r.event_date)))];
+  const tableRows = allDates.sort().reverse().map(d => {
+    const f = F_all.find(r => r.event_date === d) || {};
+    const lg = s => ((LD_all[s] || []).find(r => r.event_date === d) || {});
+    const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+    const settling = !dates.includes(d) && !landDates.includes(d);
+    return `<tr${settling ? ' class="muted"' : ""}><td class="mono">${h(d)}${settling ? " 结算中" : ""}</td><td class="mono">${f.station_days ?? "—"}</td>
+      <td class="mono">${n2(f.bias_c)}</td><td class="mono">${n2(f.mae_c)}</td>
+      <td class="mono">${f.crps_skill == null ? "—" : pctS(f.crps_skill)}</td><td class="mono">${n2(f.spread_skill)}</td>
+      <td class="mono">${n2(lg("P0").bias_rungs)}</td>
+      <td class="mono">${n2(lg("P1").bias_rungs)}</td>
+      <td class="mono">${pctS(lg("P0").seat_claim)} / ${pctS(lg("P0").seat_cover)}</td></tr>`;
+  }).join("");
+  // The six layers, as lamps on one line; their sentences and numbers sit
+  // in the scorecard below, folded away (charter 240: diagnostics).
+  const lamps = (S.layers || []).map(L => `<span class="lamp" title="${h(L.verdict || "")}"><span class="dot ${S.accumulating ? "muted" : L.health}"></span>${h(L.name)}</span>`).join("");
+  const scoreBody = typeof scorecard === "function" ? safe(scorecard, "六层总检").replace(/^\s*<h2>[\s\S]*?<\/h2>/, "") : "";
+  const W1 = (D.previous_version_windows || {}).P1 || null;
+  const ngrRule = (D.p0_ngr || {}).rule || "";
+  const lfDedCnt = (((D.p0_ngr || {}).listing_forecast || {}).dedicated_stations || []).length;
+  return `<h2>模型准不准 · 总检（宪章 240）</h2>
+  <p class="sub">以 <b>LogScore</b> 为主裁、CRPS 验结构、Brier 作护栏；大字为近 7 日现行链实盘均值（累计窗 ${whenZ((S.window || {}).anchor)} 起 · ${S.event_day_count || 0} 天）。</p>
+  ${NS.empty || `<div class="grid g3 ns-grid ns-core">${NS.coreCards}</div>`}
+  ${lamps ? `<div class="ns-lamps-bar"><span class="muted" style="font-weight:600">六层诊断</span><div class="ns-lamps-list">${lamps}</div>
+    <span class="pill ${S.overall || "muted"}" style="margin-left:auto">${VERDICT_WORD[S.overall] || "证据不足"}</span></div>` : ""}
+  <div class="ns-diag-block">
+    <div class="ns-diag-hd">核心诊断指标（近 7 天）</div>
+    <div class="kpis kpis-6col">${kpis}</div>
+    ${NS.diagCards ? `<div class="grid g3 ns-grid" style="margin-top:12px">${NS.diagCards}</div>` : ""}
+  </div>
+  <details class="note" style="margin-top:12px"><summary>逐日原始数据表与六层细项</summary>
+    ${scoreBody ? `<div style="margin:8px 0">${scoreBody}</div>` : ""}
+    <div class="scroll" style="max-height:360px;margin-top:8px"><table><thead><tr><th>事件日</th><th>站日</th>
+      <th>中心偏差 °C</th><th>平均误差 °C</th><th>CRPS 技能</th><th>宽度÷误差</th>
+      <th>离均值 P0（桶）</th><th>P1</th><th>P0 覆盖 声称/实际</th></tr></thead>
+      <tbody>${tableRows}</tbody></table></div>
+  </details>`;
+}
+
+// The board's verdict (charter 240, user ruling 2026-10-01): the model's only
+// target is P(Y=k|X), and its three proper scores are ranked, not equal
+// vetoes -- LogScore is the primary judge, the ladder CRPS checks the
+// distribution's structure, the bucket Brier is the guardrail.  Everything
+// else on this board is a diagnostic: it finds the illness, it does not
+// judge the cure (RMSE/bias for the centre, PIT/E[z^2]/width for the shape,
+// Reliability/Resolution for the probability behaviour).  Read off the
+// served cells the landing table scores (one sample, station-days weighted
+// equally), this version against the one before it, per stage.
+const GUARDRAIL_MAX_RELATIVE_LOSS = 0.02;   // native_ensemble_oos, charter 240
+const CORE_METRICS = [
+  {key:"nll", label:"LogScore（NLL）", unit:"nat", role:"primary", decide:true, better:"lower",
+   q:"主裁判：真值所在桶给了多少概率，取负对数；必须显著变好", fmt:v => v.toFixed(3)},
+  {key:"crps_c", label:"CRPS（桶梯）", unit:"°C", role:"structure", decide:true, better:"lower",
+   q:"第二裁判：计入桶间距离后整条分布离真值多远；不能稳定变差", fmt:v => v.toFixed(3)},
+  {key:"bucket_brier", label:"桶 Brier", unit:"", role:"guard", decide:true, better:"lower",
+   q:"护栏：有没有为少数情况破坏整体概率质量；不能显著变差", fmt:v => v.toFixed(4)},
+  {key:"reliability", label:"Reliability 可靠性", unit:"×10⁻³", role:"diag", better:"lower",
+   q:"诊断：说 20% 的桶是不是真有 20% 落进来", fmt:v => (1000 * v).toFixed(3)},
+  {key:"resolution", label:"Resolution 分辨力", unit:"×10⁻³", role:"diag", better:"higher",
+   q:"诊断：概率能不能把会落和不会落的桶分开", fmt:v => (1000 * v).toFixed(2)},
+  {key:"rmse_c", label:"RMSE", unit:"°C", role:"diag", better:"lower",
+   q:"诊断：服务均值离真值的均方根，查中心", fmt:v => v.toFixed(3)},
+];
+const ROLE_WORD = {primary:"主评分", structure:"结构验证", guard:"护栏", diag:"诊断"};
+function northStarBlock(LD, landDates, col){
+  const cur = D.center_landing_version || {}, prev = D.center_landing_previous || {};
+  // The headline reads the lanes' own sample: the served landing on the
+  // evidence window (charter 202 -- P0 from the stable pool, P0-M and P1
+  // from charter 150, bumps no longer reset it).  The trend lines stay calendar.
+  const T = D.model_accuracy_trend || {};
+  const pooled = {}, recent = {};
+  ((D.center_landing_version || {}).stages || []).forEach(x => {
+    pooled[x.stage] = x.core || {};
+    recent[x.stage] = x.core_recent || {};
+  });
+  const W = D.previous_version_windows || {};
+  const MIN_DAYS = (D.scorecard || {}).min_event_days || 8;
+  const STAGES = ["P0", "P1"];
+  const coreOf = (land, s) => (((land.stages || []).find(x => x.stage === s)) || {}).core || null;
+  const present = STAGES.filter(s => (recent[s] && recent[s].station_days) || (pooled[s] && pooled[s].station_days) || coreOf(cur, s));
+  if(!present.length) return {empty: `<p class="sub">服务样本还没有算出桶概率指标（新字段要等下一轮整库渲染）。</p>`};
+  const better = (m, a, b) => {
+    if(a == null || b == null) return null;
+    if(Math.abs(a - b) < 1e-12) return 0;
+    return (m.better === "lower" ? a < b : a > b) ? 1 : -1;
+  };
+  // A version comparison is judged only when both sides have MIN_DAYS
+  // settled event days -- the same bar the scorecard holds.
+  const judged = s => {
+    const c = coreOf(cur, s), pv = coreOf(prev, s);
+    return !!(c && pv && c.event_days >= MIN_DAYS && pv.event_days >= MIN_DAYS);
+  };
+  const card = (m, chartHtml) => {
+    const lines = present.map(s => {
+      const pl = pooled[s] || {}, rc = recent[s] || {}, c = coreOf(cur, s), pv = coreOf(prev, s);
+      const hasRec = rc && rc[m.key] != null && rc.station_days;
+      const v = hasRec ? rc[m.key] : pl[m.key];
+      const cv = c ? c[m.key] : null, pvv = pv ? pv[m.key] : null;
+      const b = judged(s) ? better(m, cv, pvv) : null;
+      const tag = b == null ? "" : b > 0 ? ` <span class="up">好于上版</span>` : b < 0 ? ` <span class="down">差于上版</span>` : ` <span class="flat">持平</span>`;
+      const size = x => x ? `（${x.event_days} 天 · ${x.station_days ?? "?"} 站日）` : "";
+      const thin = !judged(s);
+      const curLabel = s === "P1" && String((W[s] || {}).current_version || "").startsWith("p0_mos_bayes_")
+        ? h((W[s] || {}).current_version)
+        : vShort((W[s] || {}).current_version);
+      const tipDetail = `${hasRec ? `${rc.scope === "mos_live" ? "现行 MOS" : "近 " + rc.event_days + " 天"}${size(rc)} · ` : ""}本版 ${curLabel}${size(c)} · 上一版 ${vShort((W[s] || {}).version)}${size(pv)}${thin ? `（未满 ${MIN_DAYS} 天不比较）` : ""}`;
+      const parts = [];
+      if(hasRec && pl[m.key] != null) parts.push(`累计 ${h(m.fmt(pl[m.key]))}`);
+      parts.push(`本版 ${cv == null ? "—" : h(m.fmt(cv))}`);
+      parts.push(`上版 ${pvv == null ? "—" : h(m.fmt(pvv))}`);
+      const ver = `<div class="ns-sub muted" title="${h(tipDetail)}">${parts.join(" · ")}${thin ? "" : tag}</div>`;
+      return `<div class="ns-col"><div class="ns-col-hd"><span class="ns-st">${s}</span><span class="ns-v">${v == null ? "—" : h(m.fmt(v))}</span></div>${ver}</div>`;
+    }).join("");
+    return `<div class="card ns-card ns-${m.role}" title="${h(m.q)}">
+      <div class="ns-h"><span class="pill${m.role === "primary" ? " violet" : ""}">${ROLE_WORD[m.role]}</span>
+        <b>${h(m.label)}</b><span class="muted">${h(m.unit)} ${m.better === "lower" ? "↓" : "↑"}</span></div>
+      <div class="ns-pair">${lines}</div>
+      ${chartHtml ? `<div class="ns-inline-chart">${chartHtml}</div>` : ""}</div>`;
+  };
+  const m = k => CORE_METRICS.find(x => x.key === k);
+  const loss = (a, b) => (a == null || b == null || !(b > 0)) ? null : (a - b) / b;
+  const pctL = v => v == null ? "—" : (v > 0 ? "+" : "") + (100 * v).toFixed(1) + "%";
+  const verdicts = present.map(s => {
+    const c = coreOf(cur, s), pv = coreOf(prev, s), pl = pooled[s] || {};
+    const sample = `证据窗 ${pl.station_days || 0} 个站日 / ${pl.event_days || 0} 个事件日${
+      pl.zero_hits ? `；真值落在概率为 0 的桶上 ${pl.zero_hits} 格` : ""}`;
+    if(!judged(s)) return `<li><b>${s}</b>：<span class="muted">本版 ${c ? c.event_days : 0} 天、上一版 ${pv ? pv.event_days : 0} 天，
+      攒证据中——两边各满 ${MIN_DAYS} 个事件日才判进退；${sample}</span></li>`;
+    const primary = better(m("nll"), c.nll, pv.nll) > 0;
+    const crpsL = loss(c.crps_c, pv.crps_c), brierL = loss(c.bucket_brier, pv.bucket_brier);
+    const crpsOk = crpsL != null && crpsL <= GUARDRAIL_MAX_RELATIVE_LOSS;
+    const brierOk = brierL != null && brierL <= GUARDRAIL_MAX_RELATIVE_LOSS;
+    const ok = primary && crpsOk && brierOk;
+    const why = !primary ? "LogScore 没有变好" : !crpsOk ? "CRPS 变差超过 2%" : !brierOk ? "Brier 变差超过 2%" : "";
+    return `<li><b>${s}</b> 本版对上一版：LogScore ${pctL(loss(c.nll, pv.nll))}<span class="muted">（主）</span>
+      · CRPS ${pctL(crpsL)} ${crpsOk ? "✓" : "✗"} · Brier ${pctL(brierL)} ${brierOk ? "✓" : "✗"}
+      → <b class="${ok ? "up" : "down"}">${ok ? "更接近 P(Y=k|X)" : "未更接近：" + why}</b>
+      <span class="muted">· ${sample}</span></li>`;
+  }).join("");
+  const p0 = pooled.P0 || {};
+  const identity = p0.mean_bucket_brier != null ? `P0 证据窗拆开看：平均单桶 Brier ${p0.mean_bucket_brier.toFixed(5)}
+    ＝ REL ${p0.reliability.toFixed(5)} − RES ${p0.resolution.toFixed(5)} ＋ UNC ${p0.uncertainty.toFixed(5)} ＋ 分档修正 ${p0.binning_correction.toFixed(5)}；
+    Resolution 能涨到的上限是 UNC ${p0.uncertainty.toFixed(5)}。` : "";
+  const series = key => STAGES.filter(s => (LD[s] || []).some(r => r[key] != null))
+    .map(s => ({name: s, values: col(LD[s], landDates, key)}));
+  const scaled = key => series(key).map(x => ({name: x.name, values: x.values.map(v => v == null ? null : 1000 * v)}));
+  const marks = (T.version_marks || []).filter(mk => mk.stage === "P0" || (mk.stage === "P1" && mk.label === "MOS"))
+    .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.stage === "P1" ? "P1 " + mk.label : mk.label}));
+  const chartByKey = {
+    nll: trendChart({title: "", sub: "", dates: landDates, series: series("nll"), marks, fmt: v => Number(v).toFixed(2)}),
+    crps_c: trendChart({title: "", sub: "", dates: landDates, series: series("crps_c"), marks, fmt: v => Number(v).toFixed(2)}),
+    bucket_brier: trendChart({title: "", sub: "", dates: landDates, series: series("bucket_brier"), marks, fmt: v => Number(v).toFixed(3)}),
+    reliability: trendChart({title: "", sub: "", dates: landDates, series: scaled("reliability_7d"), marks, fmt: v => Number(v).toFixed(2)}),
+    resolution: trendChart({title: "", sub: "", dates: landDates, series: scaled("resolution_7d"), marks, fmt: v => Number(v).toFixed(1)}),
+    rmse_c: trendChart({title: "", sub: "", dates: landDates, series: series("rmse_c"), marks, fmt: v => Number(v).toFixed(2)}),
+  };
+  return {
+    coreCards: CORE_METRICS.filter(x => x.decide).map(x => card(x, chartByKey[x.key])).join(""),
+    diagCards: CORE_METRICS.filter(x => !x.decide).map(x => card(x, chartByKey[x.key])).join(""),
+    verdicts, identity, coreCharts: "", diagCharts: "", minDays: MIN_DAYS,
+  };
+}
+
+function tablesCorrection(){
+  const t = D.tables; if(!t) return "";
+  return `<h2>单系统订正表</h2>
+  <p class="sub">${famJia()}模型分站分提前量的系统偏差订正表（每日按已结算日重算换代）。</p>
+  <div class="grid g3"><div class="card"><div class="muted">偏差订正表</div>
+    <div class="big">${t.correction.stations} 站</div>
+    <div class="muted">${t.correction.activations.toLocaleString()} 次激活 · 最近更新 ${hours(t.correction.age_hours)}</div></div></div>`;
+}
+// What lags among the cells P0 serves now, the ten furthest behind named
+// (user 2026-10-10「去掉融合权重表 48 站。保留在用格子数。把落后的格子前10个标注
+// 显示出来。」).  The table-wide count (every cell that ever had a weight) read
+// 56% while 15 of the 96 served cells lagged, and the activation count only
+// ever grows; both are gone.
+function tablesWeights(){
+  const W = D.serving_weights || {}, rows = W.rows || [];
+  if(!rows.length) return "";
+  const newest = W.newest_holdout_end, cut = W.stale_cut;
+  const days = r => newest && r.holdout_end ? Math.round((Date.parse(newest) - Date.parse(r.holdout_end)) / 864e5) : null;
+  const behind = rows.filter(r => cut && r.holdout_end < cut)
+    .sort((a, b) => String(a.holdout_end).localeCompare(String(b.holdout_end)) || a.station.localeCompare(b.station));
+  const top = behind.slice(0, 10).map(r => `<tr><td class="mono"><b>${h(r.station)}</b></td><td>${h(r.lead_label || r.lead_bucket)}</td>
+    <td class="mono">${h(r.run_cycle)}</td><td class="mono">${h(r.holdout_end)}</td><td class="mono down">${days(r) == null ? "—" : days(r) + " 天"}</td></tr>`).join("");
+  return `<h2>融合权重表：在用格子的权重有没有落后</h2>
+  <div class="sd-pnl-g" style="margin-top:8px">
+    <div class="sd-pnl-c ${behind.length ? "down" : "up"}" title="落后＝检验窗早于 ${h(cut || "—")}（最新 ${h(newest || "—")} 前两天）；权重要过样本外检验才换代，没过就停在旧版本"><span>落后的在用格子</span><b>${behind.length} / ${rows.length}</b><i>检验窗早于 ${h(cut || "—")}</i></div>
+  </div>
+  ${top ? `<table style="margin-top:8px;width:auto"><thead><tr><th>站</th><th>提前量</th><th>cycle</th><th>检验窗至</th><th>落后</th></tr></thead><tbody>${top}</tbody></table>
+  ${behind.length > 10 ? `<div class="muted" style="font-size:12px;margin-top:2px">落后最多的前 10 个，共 ${behind.length} 个</div>` : ""}` : ""}`;
+}
+
+function singleSystemWidth(){
+  const S = D.single_system_width || {};
+  if(!S.available) return "";
+  const leadWord = {h00_12: "0–12h", h12_24: "12–24h", h24_48: "24–48h", h48_plus: "48h+"};
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const bar = f => {
+    const x = Math.max(0, Math.min(3, f || 0)) / 3 * 100;
+    return `<span class="ssw-bar"><i style="width:${x.toFixed(0)}%"></i><b style="left:${(100 / 3).toFixed(1)}%"></b></span>`;
+  };
+  const rows = (S.summary || []).map(r => `<tr>
+    <td><b>${h(r.label)}</b></td><td class="mono">${h(leadWord[r.lead] || r.lead)}</td>
+    <td class="mono">${r.stations}</td>
+    <td class="mono">${n2(r.member_spread_c)}°C</td>
+    <td class="mono">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b> <span class="muted">[${n2(r.factor_p10)}, ${n2(r.factor_p90)}]</span></td>
+    <td class="mono">${n2(r.residual_sigma_c)}°C</td><td class="mono">${n2(r.rmse_c)}°C</td>
+    <td class="mono">${pctS(r.over_confident_share)}</td></tr>`).join("");
+  const buildDetail = () => {
+    const detail = (S.rows || []).map(r => `<tr><td class="mono">${h(r.station_id)}</td><td>${h(r.label)}</td>
+      <td class="mono">${h(leadWord[r.lead] || r.lead)} · ${h(r.cycle)}</td><td class="mono">${h(r.season)}</td>
+      <td class="mono">${n2(r.member_spread_c)}</td><td class="mono"><b>${n2(r.spread_factor)}×</b></td>
+      <td class="mono">${n2(r.residual_sigma_c)}</td><td class="mono">${n2(r.rmse_c)}</td>
+      <td class="mono">${r.bias_c == null ? "—" : (r.bias_c > 0 ? "+" : "") + n2(r.bias_c)}</td></tr>`).join("");
+    return `<div class="scroll" style="max-height:380px"><table><thead><tr><th>站</th><th>模型</th><th>提前量·起报</th><th>季节</th>
+      <th>成员分歧</th><th>放大倍数</th><th>校准后宽度</th><th>RMSE</th><th>偏差订正</th></tr></thead>
+      <tbody>${detail}</tbody></table></div>`;
+  };
+  const detailSummary = `逐站明细（${(S.rows || []).length} 份在用的单系统宽度件）`;
+  const detailHtml = typeof lazyDetails === "function"
+    ? lazyDetails(detailSummary, buildDetail, 'class="note"')
+    : `<details class="note"><summary>${detailSummary}</summary>${buildDetail()}</details>`;
+  return `<h2>单系统宽度校准</h2>
+  <p class="sub">放大倍数＝真实误差 ÷ 成员分歧（&gt;1 撒开，&lt;1 收拢）。</p>
+  <div class="scroll"><table><thead><tr><th>模型</th><th>提前量</th><th>站</th><th>成员分歧（中位）</th>
+    <th>放大倍数（中位 [p10, p90]，竖线＝1）</th><th>校准后宽度</th><th>训练 RMSE</th><th>需要撒开的占比</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+  ${detailHtml}`;
+}
+
+// Charter 281's regression on the model area's three layers (user 2026-11-02
+// 「前端所有单系统、融合层、分布层，都按照最新的增加核心的内容」): what P0 serves now --
+// each family's weight and the deterministic F's share (融合层), the ten
+// deterministic products' fleet bias (单系统), the fit, its walk-forward and
+// whether the fleet is served by it (分布层).  Read from D.p0_ngr (the fit
+// artifact and each live station-day's newest receipt).
+const NGR_FAM_LABEL = {ECMWF: "IFS 集合", ECMWF_AIFS: "AIFS 集合", NOAA_GEFS: "GEFS", NOAA_AIGEFS: "AIGEFS",
+                       DWD_ICON_EPS: "ICON 集合", ECCC_GEM: "GEM 集合"};
+// pi_f = exp(beta_f), renormalised over the families seated (all six when none given).
+function ngrFamilyWeights(theta, seated){
+  const fams = Object.keys(NGR_FAM_LABEL).filter(f => !seated || seated.includes(f));
+  const raw = Object.fromEntries(fams.map(f => [f, Math.exp(Math.max(-8, Math.min(8, Number((theta || {})["beta_" + f]) || 0)))]));
+  const tot = Object.values(raw).reduce((a, b) => a + b, 0);
+  return Object.fromEntries(fams.map(f => [f, tot ? raw[f] / tot : null]));
+}
+// The share of the gap F - mu_E the centre takes at ``hours`` to settlement (L floored, p0_ngr.lead_covariate).
+function ngrFWeight(theta, hours){
+  const L = (Math.floor(hours) - 36) / 24;
+  return Number((theta || {}).w0) + Number((theta || {}).w1) * L;
+}
+const NGR_BAND = {lt12: "距结算 <12 h", near: "12–36 h", far: ">36 h"};
+function ngrWeightsSection(){
+  const G = D.p0_ngr || {};
+  if(!G.available) return "";
+  const T = G.theta || {}, W = ngrFamilyWeights(T);
+  const wmax = Math.max(...Object.values(W).map(v => v || 0), 0.01);
+  const famRows = Object.entries(W).sort((a, b) => b[1] - a[1]).map(([f, w]) => `<tr><td><b>${h(NGR_FAM_LABEL[f] || f)}</b> <span class="muted">${h(f)}</span></td>
+    <td style="min-width:180px"><div class="sd-wbar"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono">${(100 * w).toFixed(1)}%</span></td>
+    <td class="mono muted">β ${Number(T["beta_" + f]).toFixed(3)}</td></tr>`).join("");
+  const leads = [6, 12, 24, 36, 48, 72];
+  const fRow = leads.map(x => `<td class="mono">${(100 * ngrFWeight(T, x)).toFixed(1)}%</td>`).join("");
+  const sfluxList = G.sflux_stations || [];
+  const maePow = Number(G.inv_mae_power || 1);
+  return `<h2>在服务的权重（${h(G.rule || "p0_ngr_v11")}）</h2>
+  <p class="sub">${famJia()}集合家族权重 <b>w<sub>st</sub>·g<sub>st</sub>·e<sup>β</sup></b> ＋ 确定性 F 按提前量份量（拟合于 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z）。</p>
+  <div class="grid g2"><div class="card"><div class="muted">全局家族乘子 e<sup>β</sup>（六家归一；服务时乘各站宪章 242 先验 w<sub>st</sub> 及 ≥12h 技能乘子 g<sub>st</sub>）</div>
+    <table style="margin-top:6px;width:auto"><tbody>${famRows}</tbody></table></div>
+  <div class="card"><div class="muted">确定性 F 取 F − μ<sub>E</sub> 的份量（w0 + w1·L，L 按整小时取整）</div>
+    <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>份量</td>${fRow}</tr></tbody></table>
+    <div class="muted" style="font-size:12px;margin-top:6px">F＝11 家纯原生确定性经发布方格点 L1 地形订正、L2 25 天逐站收缩偏置＋成对提前量段漂移订正、因果逐站优选 13km GFS_SFLUX（${sfluxList.length ? `${sfluxList.length} 站` : "按站因果优选"}）与站点逆 MAE${maePow >= 1.99 ? "²" : ""} 锐化加权均值（ZUUU 另保 120 天无收缩专属偏置）。</div></div></div>`;
+}
+function ngrDeterministicSection(){
+  const G = D.p0_ngr || {};
+  if(!G.available) return "";
+  const B = G.bias || {}, M = G.fleet_mae || {}, F = G.fleet || {}, SB = G.station_bias_counts || {};
+  const DBO = G.det_band_offset || {}, sfluxList = G.sflux_stations || [], maePow = Number(G.inv_mae_power || 1);
+  const globals = G.det_products || [];
+  const regionals = G.regional_products || [];
+  const regSet = new Set(regionals);
+  const allProducts = G.all_det_products || (globals.length || regionals.length ? [...globals, ...regionals] : Object.keys(B));
+  const zuuuDed = (G.station_dedicated || {}).ZUUU || null;
+  const zuuuBias = (zuuuDed && zuuuDed.det_bias) || {};
+  const zuuuWt = (zuuuDed && zuuuDed.det_weights) || {};
+  const fmtOff = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "°C";
+  const rows = allProducts.map(p => {
+    const bo = DBO[p] || {};
+    return `<tr><td><b>${h(SD_DET_LABEL[p] || p)}</b> <span class="muted">${h(p)}</span></td>
+    <td class="muted">${regSet.has(p) ? `区域高分（≤${G.regional_max_hours ?? 36} h）` : "全球原生"}</td>
+    <td class="mono ${Number(B[p]) > 0 ? "up" : "down"}">${fmtOff(B[p])}</td>
+    <td class="mono muted">${fmtOff(bo.near)} / ${regSet.has(p) ? "—" : fmtOff(bo.far)}</td>
+    <td class="mono muted">${M[p] == null ? "—" : Number(M[p]).toFixed(2) + "°C"}</td>
+    <td class="mono muted">${SB[p] != null ? `${SB[p]} 站` : "—"}</td>
+    ${zuuuDed ? `<td class="mono ${Number(zuuuBias[p]) > 0 ? "up" : "down"}">${fmtOff(zuuuBias[p])}</td>
+    <td class="mono">${zuuuWt[p] == null ? "—" : Number(zuuuWt[p]).toFixed(2)}</td>` : ""}</tr>`;
+  }).join("");
+  const lf = G.listing_forecast || {};
+  const lfRows = (lf.zuuu_days || []).map(d => `<tr>
+    <td class="mono"><b>${h(d.event_date)}</b></td>
+    <td class="mono"><b>${d.f_c == null ? "—" : Number(d.f_c).toFixed(2) + "°C"}</b></td>
+    <td class="mono">${d.base_f_c == null ? "—" : Number(d.base_f_c).toFixed(2) + "°C"}</td>
+    <td class="mono ${Number(d.rad_shift_c) > 0 ? "up" : "down"}">${d.rad_shift_c == null ? "—" : (d.rad_shift_c > 0 ? "+" : "") + Number(d.rad_shift_c).toFixed(2) + "°C"} <span class="muted">(γ=${d.gamma ?? "—"}, z=${d.rad_z == null ? "—" : Number(d.rad_z).toFixed(2)})</span></td>
+    <td class="mono muted">${d.chain_f_c == null ? "—" : Number(d.chain_f_c).toFixed(2) + "°C"}</td>
+    <td class="mono muted">${h(d.gfs_source === "NOAA_GFS_SFLUX_13KM_NATIVE_POINT" ? "GFS 通量格 13km" : (d.gfs_source || "—"))}</td></tr>`).join("");
+  const sfluxNote = sfluxList.length ? `<div class="muted" style="font-size:12px;margin-top:6px"><b>13km GFS_SFLUX 因果优选站（${sfluxList.length} 站，收缩 MAE 赢 0.25° GFS &gt; 0.02°C 才切）：</b><span class="mono">${h(sfluxList.join(" · "))}</span></div>` : "";
+  const lfDedCount = (lf.dedicated_stations || []).length;
+  const zuuuBlock = (zuuuDed || lfRows) ? `<div class="card" style="margin-top:10px;border-left:3px solid var(--accent)">
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <b>全 49 站去池化确定性方案</b>
+      <span class="pill green">F v2（${lfDedCount || 37}/49 站专属）</span>
+      <span class="pill green">${h(G.rule || "p0_ngr_v11")}</span>
+      <span class="pill violet">宪章 267 补记十二</span>
+      <span class="muted">挂牌前 F 全 49 站去池化 v2（37 站准入专属方案，12 站保底全队链）；P0 端全队已升级 p0_ngr_v11（长短双窗去偏＋全四层校准升级＋零回退解耦旧链）</span>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:4px">
+      对成都双流 <b>ZUUU</b> 保持去池化专属参数：GFS 固定优先取原生 <b>13km 通量网格 GFS_SFLUX</b>，采用 120 天单站无收缩 25d L2 偏置 ＋ 锐化逆 MAE² 权重（P0 端 <code>n0=5</code>；挂牌前端 <code>zuuu_unpooled_7native_sflux_joint_l2_rad_v1</code> 含 7 家全球＋联合去辐射 L2＋<code>N0=3</code>＋2 年原生双侧因果辐射先验，提前日 γ=0.75／当日 γ=0.50）。
+    </div>
+    ${lfRows ? `<table style="margin-top:8px;width:auto"><thead><tr><th>ZUUU 事件日</th><th>专属确定性预报</th><th>去辐射基底</th><th>辐射订正</th><th>全队对照链</th><th>GFS 源</th></tr></thead><tbody>${lfRows}</tbody></table>` : ""}
+  </div>` : "";
+  return `<h2>纯原生确定性去偏与加权（${h(G.rule || "p0_ngr_v11")}）</h2>
+  <p class="sub">${globals.length || 7} 家全球 ＋ ≤${G.regional_max_hours ?? 36}h ${regionals.length || 4} 家区域高分（L1 地形 ＋ L2 逐站去偏 ＋ 逆 MAE${maePow >= 1.99 ? "²" : ""}）· 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z（${G.n_days ?? "—"} 天）${F.station_days ? ` · 近 ${F.hours}h F 拉动中位 ${Number(F.f_pull_abs_median_c).toFixed(2)}°C` : ""}。</p>
+  <div class="scroll"><table style="width:auto"><thead><tr><th>产品</th><th>生效范围</th><th>&lt;12h 基准偏差</th><th>12–36h / &gt;36h 漂移</th><th>全队 MAE</th><th>逐站收缩覆盖</th>${zuuuDed ? "<th>ZUUU 专属偏差（120d无收缩）</th><th>ZUUU 逆MAE²权重</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
+  ${sfluxNote}
+  ${zuuuBlock}`;
+}
+function ngrCoreSection(){
+  const G = D.p0_ngr || {};
+  if(!G.available) return `<h2>分布回归（宪章 281）</h2><p class="sub">拟合文件还没有。</p>`;
+  const T = G.theta || {}, fw = G.walk_forward || {}, ls = fw.logscore || {}, F = G.fleet || {};
+  const n3 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(3);
+  const ci = c => c ? `[${n3(c[0])}, ${n3(c[1])}]` : "";
+  const states = Object.entries(F.states || {}).map(([k, n]) => `${h(k === "SERVED" ? "在服务" : k)} ${n}`).join(" · ");
+  const bands = Object.entries(fw.by_band || {}).map(([k, v]) => `<tr><td>${h(NGR_BAND[k] || k)}</td><td class="mono">${n3(v.delta_logscore)}</td><td class="mono">${v.n}</td></tr>`).join("");
+  const dfNote = G.df != null ? `Student-t 重尾分布（自由度 df = ${Number(G.df).toFixed(2)}），F 站 >36h 固定尾混 ε=0.10（宪章 261）` : "各桶概率按正态取";
+  const zuuuDed = (G.station_dedicated || {}).ZUUU || null;
+  const zuuuCard = zuuuDed ? `<div class="card" style="margin-top:10px;border-left:3px solid var(--accent)">
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <b>核心重点 · 盆地逆温专属盘前分布模块（p0_ngr_v7 → ${h(G.rule || "p0_ngr_v11")}）</b>
+      <span class="pill green">因果物理门（ZUUU / ZUCK / ZBAA）</span>
+      <span class="muted">专属双侧非对称辐射＋120d 无收缩确定性去偏（ZUUU 含尺度乘子）</span>
+    </div>
+    <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+      <div class="sd-pnl-c up"><span>晴好暖侧辐射斜率 bw</span><b>${n3(zuuuDed.bw)}°C/σ</b><i>2 年纯原生因果拟合（&lt;ref_day）</i></div>
+      <div class="sd-pnl-c"><span>阴雾冷侧斜率 bc / 截距 c0</span><b>${n3(zuuuDed.bc)} / ${n3(zuuuDed.c0)}°C</b><i>刻画四川盆地凸型破雾非对称</i></div>
+      <div class="sd-pnl-c"><span>因果尺度乘子 sd_mult</span><b>${zuuuDed.sd_mult == null ? "—" : Number(zuuuDed.sd_mult).toFixed(3) + "×"}</b><i>纠偏盆地过度自信、稳住 z²</i></div>
+      <div class="sd-pnl-c up"><span>确定性源与去偏</span><b>${zuuuDed.prefer_gfs_sflux ? "GFS_SFLUX 13km" : "默认"}</b><i>120d 无收缩 L2 ＋ 逆 MAE²（n0=5）</i></div>
+    </div>
+  </div>` : "";
+  return `<h2>P0 分布回归（${h(G.rule || "p0_ngr_v11")}）</h2>
+  <p class="sub">中心 <b>μ = μ<sub>E</sub> + a + (w0+w1·L+w<sub>prec</sub>)(F−μ<sub>E</sub>) + r·radZ</b> · 宽度 <b>log σ = c0 + c1·L + c2·log S<sub>tot</sub> + c3·Z + c4·max(−L,0)</b>（${dfNote}，每日 240 门前推过门才服务，零回退不服务旧链）。</p>
+  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>前推判决（宪章 240）</span><b>${h(fw.verdict || "—")}</b><i>${fw.n_days ?? "—"} 天里 ${fw.days_better ?? "—"} 天更准 · ${fw.n ?? "—"} 个决策</i></div>
+    <div class="sd-pnl-c"><span>LogScore（对纯集合基准池，负＝更准）</span><b>${n3(ls.delta)}</b><i>${ci(ls.ci)}</i></div>
+    <div class="sd-pnl-c"><span>CRPS / Brier</span><b>${n3((fw.crps || {}).delta)} / ${n3((fw.brier || {}).delta)}</b><i>${ci((fw.crps || {}).ci)}</i></div>
+    <div class="sd-pnl-c ${F.station_days && F.served < F.station_days ? "down" : "up"}"><span>全队在服务（最近 ${F.hours ?? "—"} h）</span><b>${F.served ?? "—"} / ${F.station_days ?? "—"}</b><i>${states || "—"}</i></div>
+  </div>
+  <div class="grid g2" style="margin-top:8px"><div class="card"><div class="muted">中心参数（全队基准）</div>
+    <table style="margin-top:6px;width:auto"><tbody>
+      <tr><td>常数 a</td><td class="mono">${n3(T.a)}°C</td></tr>
+      <tr><td>确定性份量 w0 / 随提前量 w1</td><td class="mono">${n3(T.w0)} / ${n3(T.w1)}</td></tr>
+      <tr title="预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 °C"><td>全队辐射斜率 r_warm / r_cold（°C/σ）</td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)}</td></tr>
+      <tr title="2 年纯原生确定性残差 EB 站点辐射斜率偏离先验权重（180d 滚动 Kt 对齐）"><td>站点辐射先验权重 α<sub>rad</sub>（${G.station_rad_prior_count || 49} 站）</td><td class="mono"><b>${n3(T.alpha_rad)}</b></td></tr></tbody></table></div>
+  <div class="card"><div class="muted">宽度与重尾参数（log σ &amp; Student-t）</div>
+    <table style="margin-top:6px;width:auto"><tbody>
+      <tr><td>常数 c0 / 提前量 c1</td><td class="mono">${n3(T.c0)} / ${n3(T.c1)}</td></tr>
+      <tr><td>集合离散度 c2（log S<sub>E</sub>）</td><td class="mono">${n3(T.c2)}</td></tr>
+      <tr><td>确定性分歧 c3（Z）</td><td class="mono">${n3(T.c3)}</td></tr>
+      <tr title="距结算小于 36h 时的额外短提前量尺度项 c4·max(-L, 0)"><td>短提前量尺度 c4（max(−L, 0)）</td><td class="mono"><b>${n3(T.c4)}</b></td></tr>
+      <tr><td>Student-t 自由度 df</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b></td></tr></tbody></table></div></div>
+  ${zuuuCard}
+  ${bands ? `<table style="margin-top:8px;width:auto"><thead><tr><th>分段</th><th>LogScore 差</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table>` : ""}
+  <div class="muted" style="font-size:12px;margin-top:6px">拟合于 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z · 窗口 ${h((G.window || []).join(" ~ "))} · ${G.n_days ?? "—"} 天 ${G.n_records ?? "—"} 条 · 模式 ${h(G.mode || "—")} · 前推自 ${h(String(G.score_from_decision_utc || "").slice(0, 10))}</div>`;
+}
+function consensusBridgeSection(){
+  const B = D.consensus_bridge || {};
+  if(!B.available) return "";
+  const R = B.rule || {};
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  // A trend, not three date cards (user, 2026-10-03 「共识桥：日期改为趋势
+  // 变化」): every event day of the window through D+2, each station's
+  // newest P0.  Days ahead are still moving and are drawn as they stand.
+  const S = (B.summary || []).slice().sort((a, b) => a.event_date < b.event_date ? -1 : 1);
+  const dates = S.map(d => d.event_date);
+  const marks = ((D.model_accuracy_trend || {}).version_marks || []).filter(mk => mk.stage === "P0")
+    .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.label}));
+  const charts = S.length ? [
+    trendChart({title: "开桥站数占比", sub: "当天最新一期 P0 掺了共识成分的站 ÷ 有回执的站", dates, marks,
+      series: [{name: "开桥", values: S.map(d => d.stations ? d.opened / d.stations : null)}],
+      fmt: v => (100 * v).toFixed(0) + "%"}),
+    // The threshold is the one each day was served with (by its envelopes'
+    // P0 version), so the line steps where charter 246 moved it.
+    trendChart({title: "各家中心差（°C）", sub: "全队中位与 90 分位；虚线是当天在用的开桥门槛", dates, marks,
+      series: [{name: "中位", values: S.map(d => d.gap_median_c)}, {name: "90 分位", values: S.map(d => d.gap_p90_c)},
+        {name: "门槛", dash: true, color: "var(--muted)", values: S.map(d => d.gap_start_c ?? null)}],
+      fmt: v => Number(v).toFixed(2)}),
+    trendChart({title: "共识成分平均权重", sub: "全队平均 λ（不开桥的站按 0 计）；上限 " + pctS(R.lambda_max ?? 0.4), dates, marks,
+      series: [{name: "λ 均值", values: S.map(d => d.lambda_mean)}], fmt: v => Number(v).toFixed(2)}),
+  ].join("") : "";
+  const today = new Date().toISOString().slice(0, 10);
+  const latest = S.filter(d => d.event_date <= today).slice(-1)[0];
+  // Where the served ramp changed inside the window, say so beside the charts.
+  const steps = S.filter((d, i) => i > 0 && d.gap_start_c != null && S[i - 1].gap_start_c != null
+    && d.gap_start_c !== S[i - 1].gap_start_c).map((d, i) =>
+    `${h(d.event_date.slice(5))} 起门槛 ${S[S.indexOf(d) - 1].gap_start_c}→${d.gap_start_c}°C`);
+  const stepNote = steps.length ? `<div class="muted" style="margin-top:6px">窗口内规则变过：${steps.join("；")}。
+    开桥占比与 λ 在这一天的跳变来自门槛下调，不是模型分歧变大。</div>` : "";
+  const days = latest ? `<div class="muted" style="margin-top:6px">最近一个事件日 ${h(latest.event_date)}：${latest.opened}/${latest.stations} 站开桥，
+    中心差中位 ${n2(latest.gap_median_c)}°C、最大 ${n2(latest.gap_max_c)}°C，离门槛不到 0.3°C 的 ${latest.near_threshold} 站。
+    今天之后的日子还在更新，按当前读数画。</div>` : "";
+  const rows = (B.rows || []).filter(r => (r.gap_c || 0) >= 1.0).map(r => `<tr>
+    <td class="mono">${h(r.event_date.slice(5))}</td><td class="mono">${h(r.station_id)}</td>
+    <td class="mono">${Object.entries(r.centres || {}).map(([k, v]) => h(k) + " " + v).join(" · ")}</td>
+    <td class="mono"><b>${n2(r.gap_c)}</b></td>
+    <td class="mono ${(r.lambda || 0) > 0 ? "up" : "muted"}">${(r.lambda || 0) > 0 ? "开 " + n2(r.lambda) : "不开"}</td>
+    <td class="mono">${n2(r.consensus_center_c)}</td></tr>`).join("");
+  return `<h2>共识桥：几家模型的中心分得太开时，往中间补一块</h2>
+  <p class="sub">各家模型校准后的中心如果相差很大，直接按权重相加会得到两个峰，而真值往往落在中间。
+    规则：中心差 ≤ ${R.gap_start_c ?? 1.5}°C 不动；到 ${R.gap_full_c ?? 2.0}°C 时补满，最多掺入 ${pctS(R.lambda_max ?? 0.4)} 的「共识」成分。
+    每站读自最新一期 P0 的回执，不在这里重算。</p>
+  <div class="grid g3">${charts}</div>${stepNote}${days}
+  <details class="note"><summary>今天到 D+2：中心差 ≥ 1.0°C 的站（按差距排序）</summary>
+    <div class="scroll" style="max-height:340px"><table><thead><tr><th>日</th><th>站</th><th>各家校准后中心</th>
+      <th>中心差 °C</th><th>共识桥</th><th>共识中心</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+// Charter 285 (2026-11-19 -> 2026-11-28 p0_mos_bayes_v8): production intraday
+// probability P1 = P0 + MOS Bayes update (zero-grace, no fallback to retired
+// legacy P1).  Combines pure-native P0 unmasked mean + 9-model rolling diurnal
+// shape (Nat_Roll), 2yr L1+L2 dual base (FULL_SAT_MOS / METAR_ONLY_NO_SAT),
+// ALL_SETTLING_REPORTS_UP_TO_CEILING (incl. :30 half-hourly METARs & SPECI for
+// rmax / cooling_from_peak_c / hours_since_peak), Student-t heteroscedastic +
+// Stage-2 b0 Hurdle likelihood, and ZUUU cool-season + fog-break + Sichuan
+// Basin x6 override.
+function mosBayesBoard(){
+  const M = D.mos_bayes || {};
+  if(!M.available) return `<h2>P0＋MOS 贝叶斯更新（宪章 285）</h2><div class="card muted">本轮未加载 MOS 贝叶斯状态（${h(M.reason || "等待首次采集")}）。</div>`;
+  const L = M.live || {}, Z = L.zuuu_latest || null;
+  const wf = M.walk_forward_summary || {};
+  const sh = M.subhourly_walk_forward_summary || {};
+  const shDiff = sh.rmax_differs_slice || {};
+  const shVsV4 = shDiff.vs_V4_Nat2yr_Hourly || {};
+  const zWf = M.zuuu_walk_forward_summary || {};
+  const zH12 = (zWf.by_hour || {})["12"] || {};
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const n3 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(3);
+  const n4 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(4);
+  const pct1 = v => v == null ? "—" : (100 * Number(v)).toFixed(1) + "%";
+
+  const verPills = Object.entries(L.versions || {}).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `<span class="pill ${k === M.posterior_version ? "green" : "amber"}">${h(k)} × ${n}</span>`).join(" ");
+  const modePills = Object.entries(L.evidence_modes || {}).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `<span class="pill">${k === "FULL_SAT_MOS" ? "卫星＋报文" : k === "METAR_ONLY_NO_SAT" ? "纯报文降级" : h(k)} ${n}</span>`).join(" ");
+  const scopeOk = (L.rmax_scopes || {})[M.rmax_observation_scope] || 0;
+
+  const zuuuLiveText = Z
+    ? `<b>${h(Z.mode_bucket || "—")}</b>（${pct1(Z.mode_prob)}）`
+    : "等待今日信封";
+  const zuuuLiveSub = Z
+    ? `${h(Z.event_date)} · H=${Z.evidence_hour ?? "—"} · 已报最高 ${h(Z.reported_high_c ?? "—")}°C · 回落 ${n2(Z.cooling_from_peak_c)}°C · 距峰 ${n2(Z.hours_since_peak)}h · ${Z.rmax_observation_scope === "ALL_SETTLING_REPORTS_UP_TO_CEILING" ? "全报文含半点 ✓" : h(Z.rmax_observation_scope || "—")}`
+    : "无最近 18h ZUUU 记录";
+
+  const hrs = M.key_hours || [];
+  const paramRow = (hr, label, fl, zu) => {
+    const flL = (fl && fl.likelihood) || {}, flH = (fl && fl.hurdle) || {};
+    const zuL = (zu && zu.likelihood) || {}, zuH = (zu && zu.hurdle) || {};
+    return `<tr>
+      <td class="mono"><b>${h(hr)}:00</b> <span class="muted">${h(label)}</span></td>
+      <td class="mono">${n2(flL.residual_slope)} / <b>${n2(zuL.residual_slope)}</b></td>
+      <td class="mono">${n2(flL.station_sd_scale)} / <b>${n2(zuL.station_sd_scale)}</b></td>
+      <td class="mono">${n2(flL.t_df)} / <b>${n2(zuL.t_df)}</b></td>
+      <td class="mono">${n2(flH.cool_slope)} / <b>${n2(zuH.cool_slope)}</b></td>
+      <td class="mono">${n2(flH.hours_since_peak_slope)} / <b>${n2(zuH.hours_since_peak_slope)}</b></td>
+    </tr>`;
+  };
+  const fullRows = hrs.map(hr => paramRow(hr, "卫星", (M.fleet_full || {})[hr], (M.zuuu_full || {})[hr])).join("");
+  const moRows = hrs.map(hr => paramRow(hr, "纯报文", (M.fleet_metar_only || {})[hr], (M.zuuu_metar_only || {})[hr])).join("");
+
+  const {satFull, satNo, satTot, satPct: satCovText} = satelliteCoverage(L);
+  const satCovSub = `FULL_SAT ${satFull} · METAR_ONLY ${satNo}`;
+  const p1VerM = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v15";
+  return `<h2>P0＋SEB/MOS 贝叶斯（${h(p1VerM)}）</h2>
+  <p class="sub">现行唯一日内生产概率 P1：P0 先验 ＋ 实况/卫星贝叶斯更新 ＋ canonical 硬下界（零宽限，不回退旧 P1）。</p>
+  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "—")}"><span>现行唯一版本与观测口径</span><b>${h(p1VerM)}</b><i>全报文含 :30 半点及晚发结算报</i></div>
+    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 49} 站</b><i>全报文口径已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
+    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>${satCovSub}</i></div>
+    <div class="sd-pnl-c up"><span>前推 240 门验证</span><b>${h(wf.verdict || "PASS")}</b><i>全站 dLS ${n4(wf.dls ?? shVsV4.dLS)} · CRPS ${n4(wf.dcrps)} · Brier ${n4(wf.dbr)}</i></div>
+  </div>
+  <div class="card" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+    <b>最近 ${L.hours ?? 18}h 实盘分布：</b>${verPills || `<span class="muted">—</span>`}
+    <span class="muted">｜</span>${modePills || `<span class="muted">—</span>`}
+    <span style="flex:1"></span><span class="muted">训练窗 ${h((M.native_train_window || []).join(" ~ "))} · 重叠窗 ${h((M.overlap_window || []).join(" ~ "))}</span>
+  </div>
+  <details class="note" style="margin-top:10px"><summary>逐小时似然与 Hurdle 参数对照（09–18h：全队 / <b>ZUUU 川渝盆地覆写</b>）</summary>
+    <div class="scroll" style="max-height:360px;margin-top:6px"><table>
+      <thead><tr><th>当地时 · 模式</th><th>residual_slope</th><th>station_sd_scale</th><th>Student-t df</th><th>Hurdle cool_slope</th><th>Hurdle hrs_since_peak</th></tr></thead>
+      <tbody>${fullRows}${moRows}</tbody>
+    </table></div>
+  </details>
+  <div class="muted" style="font-size:12px;margin-top:6px">包版本 ${h(M.model_id || "—")} · 生效于 ${whenZ(M.available_at_utc)} · 专属覆写站：${h((M.dedicated_stations || []).join("、") || "—")}</div>`;
+}
+
+// The newest day of a daily series is drawn only once its sample reaches
+// 80% of the series' median (2026-10-02: a settling day at ~64% drew the
+// accuracy and P1 path charts off the stations whose day had closed first).
+// Returns the rows to draw and the held day, if any, to name under the chart.
+function settledDays(rows, sizeKey){
+  const sizes = rows.map(r => r[sizeKey] || 0).filter(v => v > 0).sort((a, b) => a - b);
+  const med = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 0;
+  if(!rows.length || !med) return {rows, held: null};
+  const last = rows.reduce((a, b) => (a.event_date > b.event_date ? a : b));
+  if((last[sizeKey] || 0) >= 0.8 * med) return {rows, held: null};
+  return {rows: rows.filter(r => r !== last), held: last};
+}
+
+function p1PathSkill(){
+  const Q = D.p1_path_skill || {};
+  if(!Q.available) return `<h2>P1 温度路径：命中率与提前量</h2><div class="card muted">这一轮没有生成。</div>`;
+  const O = Q.overall || {}, hrs = Q.standing_hours || [];
+  const p1 = v => v == null ? "—" : (100 * v).toFixed(1) + "%";
+  const hr = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(1) + " 小时";
+  const standCards = hrs.map(hh => `<div class="card"><div class="muted">当地 ${hh}:00 站立</div>
+    <div class="big">${p1(O["hit_" + hh])}</div><div class="muted">±1 桶 ${p1(O["within1_" + hh])} · ${O["n_" + hh] || 0} 站日</div></div>`).join("");
+  const settled = settledDays(Q.daily || [], "station_days");
+  const daily = settled.rows;
+  const dates = daily.map(d => d.event_date);
+  const marks = (Q.version_marks || []).map(m => ({date: String(m.at).slice(0, 10), label: "P1 " + m.label}));
+  const pct = v => (100 * v).toFixed(0) + "%";
+  const hitChart = trendChart({title: "众数桶命中率（按事件日）", sub: "当天最后一份 ≤ 该时刻的 P1，众数桶 = 结算桶",
+    dates, fmt: pct, marks,
+    series: [10, 14, 16].map(hh => ({name: hh + ":00", values: daily.map(d => d["hit_" + hh])}))});
+  const leadChart = trendChart({title: "提前锁定的站日占比", sub: "在温度计到达结算桶之前就锁定且不再变的站日",
+    dates, fmt: pct, marks,
+    series: [{name: "提前>0", values: daily.map(d => d.predicted_share)},
+             {name: "提前≥1h", values: daily.map(d => d.lead_ge_1h_share)},
+             {name: "提前≥3h", values: daily.map(d => d.lead_ge_3h_share)}]});
+  const medChart = trendChart({title: "提前量中位数（小时）", sub: "到达时刻 − 锁定时刻；0 = 跟着温度计走",
+    dates, fmt: v => Number(v).toFixed(1), marks, ref: {y: 0, label: "0"},
+    series: [{name: "中位", values: daily.map(d => d.median_lead_hours)}]});
+  const rows = (Q.stations || []).map(r => `<tr><td class="mono"><b>${typeof stationMarketLink === "function" ? stationMarketLink(r.station_id) : h(r.station_id)}</b></td><td class="mono">${r.station_days}</td>
+    ${hrs.map(hh => `<td class="mono">${p1(r["hit_" + hh])}</td>`).join("")}
+    <td class="mono">${p1(r.within1_14)}</td><td class="mono">${p1(r.predicted_share)}</td>
+    <td class="mono">${p1(r.lead_ge_1h_share)}</td><td class="mono">${hr(r.median_lead_hours)}</td></tr>`).join("");
+  return `<h2>P1 日内路径：命中率、趋势、提前多久锁定最高温（宪章 285 · P0＋MOS）</h2>
+  <p class="sub">读已结算的 ${h(Q.since)}..${h(Q.through)}（${O.station_days || 0} 个站日）；自 2026-11-24（宪章 285 实盘上线）起仅统计现行生产 <code>p0_mos_bayes_*</code> 信封（剔除已退役旧 P1 旁证行），只读每个决策秒的最后一份 P1。
+    <b>命中</b>：该时刻 P1 的众数桶就是当天结算桶。<b>锁定</b>：从这一刻起之后每一份 P1 的众数桶都等于结算桶。
+    <b>到达</b>：已报最高第一次进入结算桶。<b>提前量 = 到达 − 锁定</b>：为正才是预测，≤0 是跟着已经到了的温度计确认。</p>
+  <div class="grid g5">${standCards}</div>
+  <div class="grid g4" style="margin-top:10px">
+    <div class="card"><div class="muted">提前锁定（提前量 > 0）</div><div class="big">${p1(O.predicted_share)}</div><div class="muted">的站日在温度计到达前就锁定了</div></div>
+    <div class="card"><div class="muted">提前 ≥1 小时 / ≥3 小时</div><div class="big">${p1(O.lead_ge_1h_share)}</div><div class="muted">≥3 小时 ${p1(O.lead_ge_3h_share)}</div></div>
+    <div class="card"><div class="muted">提前量中位数</div><div class="big">${hr(O.median_lead_hours)}</div><div class="muted">所有锁定的站日</div></div>
+    <div class="card"><div class="muted">收盘前最终锁定</div><div class="big">${p1(O.locked_share)}</div><div class="muted">最后一份 P1 的众数桶是结算桶</div></div></div>
+  <div class="grid g3" style="margin-top:10px">${hitChart}${leadChart}${medChart}</div>${
+    settled.held ? `<div class="muted" style="font-size:12px">${h(String(settled.held.event_date).slice(5))} 还在结算中（${settled.held.station_days} 个站日，不到平时八成），图上先不画。</div>` : ""}
+  <details class="note"><summary>逐站（${(Q.stations || []).length} 站）</summary>
+    <div class="scroll" style="max-height:420px"><table><thead><tr><th>站</th><th>站日</th>
+      ${hrs.map(hh => `<th>${hh}:00 命中</th>`).join("")}<th>14:00 ±1</th><th>提前锁定</th><th>提前≥1h</th><th>提前量中位</th></tr></thead>
+      <tbody>${rows}</tbody></table></div></details>`;
+}
+
+function regionalBoard(){
+  const R = D.regional || {}, U = D.regional_usage || {};
+  const A = U.arms || {};
+  const onoff = v => `<span class="pill ${v ? "green" : ""}">${v ? "开" : "关"}</span>`;
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const sgn = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2);
+  const lanes = (R.lanes || []).map(l => `<tr><td><b>${h(l.label)}</b></td><td>${h(l.region)}</td>
+    <td class="mono">${l.station_count || 0}/${l.roster_count || 0}</td>
+    <td class="mono">${(l.row_count || 0).toLocaleString()}</td>
+    <td class="mono"><span class="pill ${l.health}">${hours(l.last_capture_age_hours)}</span>${l.note ? ` <span class="muted">${h(l.note)}</span>` : ""}</td>
+    <td class="mono">${hours(l.run_age_hours)}</td>
+    <td class="mono">${U.p0_fusion_excluded && U.p0_fusion_excluded[l.system_id] ? "不入" : "可入"}</td>
+    <td class="mono">${(U.p1_feature_systems || {})[l.system_id] || 0} 站</td></tr>`).join("");
+  const labels = Object.fromEntries((R.lanes || []).map(l => [l.system_id, l.label]));
+  const maxAge = R.max_run_age_hours ?? 12;
+  const stationRows = Object.entries(R.stations || {}).flatMap(([sid, list]) => (list || []).map(e => `<tr>
+    <td>${h(labels[sid] || sid)}</td><td class="mono"><b>${h(e.station_id)}</b></td>
+    <td class="mono">${whenZ(e.last_run_init)}</td>
+    <td class="mono"><span class="pill ${e.usable_now ? "green" : "amber"}">${hours(e.run_age_hours)}</span></td>
+    <td class="mono">${hours(e.last_capture_age_hours)}</td><td class="mono">${e.runs ?? "—"}</td>
+    <td class="mono">${sgn(e.calibration_bias_c)}${e.calibration_train_days ? ` <span class="muted">(${e.calibration_train_days} 天)</span>` : ""}</td></tr>`)).join("");
+  const bySystem = {};
+  (R.verdicts || []).forEach(v => { const k = v.system_label || v.system_id; bySystem[k] = bySystem[k] || [0, 0]; bySystem[k][1] += 1; if(v.passes_all_three) bySystem[k][0] += 1; });
+  const verdicts = Object.entries(bySystem).map(([k, [p, n]]) => `<span class="pill ${p ? "green" : ""}">${h(k)}：${p}/${n} 站过三道门</span>`).join(" ");
+  const ready = (R.readiness || []).map(r => `<span class="pill ${r.state === "OOS_READY" ? "green" : "amber"}">${h(r.ensemble_system_id)}：${h(r.state)}</span>`).join(" ");
+  const feats = Object.entries(U.p1_feature_systems || {}).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${h(k === "POOLED_FALLBACK" ? "队列均值兜底" : k)} ${v}`).join(" · ");
+  const C = R.calibration || {};
+  // Only what is wrong on show, everything else folded (user 2026-10-10「区域模型：
+  // 采集、够不够格、用没用上、权重多少：只显示异常，其他默认折叠」): a lane whose
+  // capture is late/stale, short of its roster, or whose newest run is past
+  // the age P1 reads; and a lane with fresh runs that some stations miss.
+  const issues = [];
+  const activeLanes = (R.lanes || []).filter(l => !l.retired && l.health !== "retired");
+  activeLanes.forEach(l => {
+    const list = (R.stations || {})[l.system_id] || [];
+    const unusable = l.p1_reads ? list.filter(e => !e.usable_now).map(e => e.station_id) : [];
+    if(l.health && l.health !== "green") issues.push([l.label, `采集 ${hours(l.last_capture_age_hours)}`, l.note || (l.health === "red" ? "陈旧" : "偏晚"), "down"]);
+    if((l.station_count || 0) < (l.roster_count || 0)) issues.push([l.label, `${l.station_count || 0}/${l.roster_count} 站`, `名册缺 ${(l.roster_count || 0) - (l.station_count || 0)} 站`, "down"]);
+    if(l.p1_reads && l.run_age_hours != null && l.run_age_hours > maxAge) issues.push([l.label, `run ${hours(l.run_age_hours)}`, `超过 ${maxAge}h · ${unusable.length || list.length} 站本轮不可用`, "down"]);
+    else if(unusable.length) issues.push([l.label, `${unusable.length} 站不可用`, unusable.join("、"), "down"]);
+  });
+  const issueCard = ([label, value, sub, tone]) => `<div class="sd-pnl-c ${tone}"><span>${h(label)}</span><b>${h(value)}</b><i title="${h(sub)}">${h(sub)}</i></div>`;
+  const issueGrid = `<div class="sd-pnl-g" style="margin-top:8px">${issues.length ? issues.map(issueCard).join("")
+    : issueCard(["全部正常", `${activeLanes.length} 个在役模型`, "采集按时、run 都在可用期内", "up"])}</div>`;
+  return `<h2>原生区域高分模型：采集与可用性（≤36h 直供 P0 分布回归与 MOS 日型）</h2>
+  ${issueGrid}
+  <details class="sd-older" style="margin-top:8px"><summary class="muted">全部明细（${(R.lanes || []).length} 个区域模型、逐站 run、样本外）</summary>
+  <p class="sub">HRRR / NBM / ICON-EU / JMA MSM（≤36h 并入 P0 确定性池与 MOS 日型，仅读 ≤${maxAge}h run）。</p>
+  <div class="scroll" style="margin-top:10px"><table><thead><tr><th>区域模型</th><th>区域</th><th>站（有数/名册）</th><th>行数</th>
+    <th>最近采集</th><th>最新 run 距今</th><th>P0 融合</th><th>P1 协变量在用</th></tr></thead><tbody>${lanes}</tbody></table></div>
+  <div style="margin-top:8px"><span class="muted">P1 观测更新的区域协变量来源：</span>${feats || "—"}</div>
+  <div style="margin-top:6px"><span class="muted">偏差校准（全球形式，每日重拟，特征校准开关关着）：</span>训练截至 ${h(C.trained_through || "—")}</div>
+  <details class="note" open><summary>逐站：最新 run、能不能用、偏差校准</summary>
+    <div class="scroll" style="max-height:420px"><table><thead><tr><th>区域模型</th><th>站</th><th>最新 run 起报</th>
+      <th>距今（≤${maxAge}h 可用）</th><th>最近采集</th><th>run 数</th><th>偏差校准（正＝模型偏冷）</th></tr></thead>
+      <tbody>${stationRows}</tbody></table></div></details>
+  <div style="margin-top:6px"><span class="muted">样本外逐站三道门（${withEv("regional_scan",(V)=>`${h(String(V.scanned_on||"?").slice(5))} 扫描，${(V.gates||[]).map(h).join("/")} 都赢现任${(V.absent||[]).length?"；"+(V.absent||[]).map(h).join("、")+" 未参加":""}`)}）：</span>${verdicts || "—"}</div>
+  <div style="margin-top:6px"><span class="muted">样本外准备度：</span>${ready || "—"}</div>
+  </details>`;
+}
+
+// Sections of one kind stand together, and only one kind is on screen at a
+// time (user ruling, 2026-08-21).  Twenty sections in a single column is a
+// page nobody scrolls to the end of, and the order they were written in
+// interleaved the three questions being asked of them: the model's skill,
+// the market's account of it, and whether the data feeding both arrived.
+// Reading any one of those meant scrolling past the other two.
+//
+// The section numbers follow this grouping rather than the old order.  A
+// number that no longer matches its neighbours is a worse handle than a
+// renumbered one, because it only reads as an accident.
+// Containers inside each area, coloured by what KIND of thing they hold, the
+// same colour on every page (user rulings, 2026-09-18: 做单系统/融合层/分布层的
+// 大容器…按照不同色块容器区分不同的内容；不只是模型页，其他区域也是，按照容器来，
+// 同一类可以一个颜色).  Four kinds: 读数 (readings and referees, nothing
+// decides on them), 在用 (the production chain), 后段 (what the stages after
+// P0 read in -- TAF, METAR, regional models), 影子 (computed and journalled,
+// changes nothing).
+
+// 降水分类评分 (user, 2026-09-23: 「增加：降水分类评分」).  Six scores off
+// one 2×2 table, one card per observation reading (millimetres where the
+// report carries an amount, presence elsewhere), one pane per lead.  A
+// reading, not a rule: nothing on the page or in production feeds off it.
+const PRECIP_METRICS = [
+  {key:"pod", abbr:"POD", name:"检测概率（命中率）", better:"up", formula:"a / (a + b)",
+   range:"0 – 1", perfect:"1",
+   text:"观测到有雨的日子里，模型提前说中了多少。为 1 表示一个雨日都没漏。"},
+  {key:"far", abbr:"FAR", name:"空报率", better:"down", formula:"c / (a + c)",
+   range:"0 – 1", perfect:"0",
+   text:"模型说有雨的日子里，有多少其实没下。为 0 表示每次报雨都应验。"},
+  {key:"csi", abbr:"CSI", name:"临界成功指数（威胁评分）", better:"up", formula:"a / (a + b + c)",
+   range:"0 – 1", perfect:"1",
+   text:"把命中、漏报、空报合成一个数；不计入「没雨也报没雨」的日子，所以比准确率严。"},
+  {key:"ets", abbr:"ETS", name:"公平威胁评分", better:"up",
+   formula:"(a − a<sub>r</sub>) / (a + b + c − a<sub>r</sub>)", range:"−⅓ – 1", perfect:"1",
+   text:"CSI 扣掉瞎猜也能命中的份额（a<sub>r</sub> = (a+b)(a+c) / N）。接近 0 说明和瞎猜差不多，负数比瞎猜还差。"},
+  {key:"hss", abbr:"HSS", name:"Heidke 技能评分", better:"up",
+   formula:"2(ad − bc) / [(a+b)(b+d) + (a+c)(c+d)]", range:"−∞ – 1", perfect:"1",
+   text:"相对随机预报的改进，晴天报对和雨天报对都算进去。为 0 就是和随机预报没差别。"},
+  {key:"bias", abbr:"Bias", name:"频率偏差", better:"one", formula:"(a + c) / (a + b)",
+   range:"0 – ∞", perfect:"1.0",
+   text:"模型报雨的天数 ÷ 实际雨日天数。> 1 报雨偏多（偏湿），< 1 报雨偏少（偏干）。"},
+];
+const PRECIP_BETTER = {up:["green", "↑ 越高越好"], down:["red", "↓ 越低越好"], one:["amber", "= 1.0 最好"]};
+const pcNum = (v, d = 2) => v == null || !isFinite(v) ? "—" : Number(v).toFixed(d);
+function precipContingency(s, names){
+  const cell = (cls, name, letter, v) => `<td class="${cls}">${name}（${letter}）${
+    names ? "" : `<b>${v == null ? "—" : v}</b>`}</td>`;
+  return `<table class="pc-ct" data-grouped="1"><thead><tr><th></th><th>预报有雨</th><th>预报无雨</th></tr></thead>
+    <tbody><tr><th class="pc-row">观测有雨</th>${cell("pc-hit", "命中", "a", s.a)}${cell("pc-miss", "漏报", "b", s.b)}</tr>
+    <tr><th class="pc-row">观测无雨</th>${cell("pc-false", "空报", "c", s.c)}${cell("", "正确否定", "d", s.d)}</tr></tbody></table>`;
+}
+function precipPane(lead, def, Q){
+  const s = lead.s;
+  if(!s.n) return `<div class="muted">这个提前量还没有可配对的站日${
+    Object.keys(s.excluded || {}).length ? "（" + Object.entries(s.excluded).map(([k, v]) =>
+      ({no_forecast:"这个提前量没有预报版本", coverage:"整点报文不足", not_asos:"非自动站"}[k] || k) + " " + v + " 天").join("，") + "）" : ""}。</div>`;
+  const cards = PRECIP_METRICS.map(m => {
+    const [tone, word] = PRECIP_BETTER[m.better];
+    return `<div class="pc-k"><div class="pc-hd"><div><div class="pc-ab">${m.abbr}</div>
+      <div class="pc-nm">${m.name}</div></div><span class="pill ${tone}">${word}</span></div>
+      <div class="pc-f">${m.formula}</div><div class="pc-v">${pcNum(s[m.key])}</div>
+      <div class="pc-tx">${m.text}</div>
+      <div class="pc-rg">范围：<b>${m.range}</b> &nbsp; 完美：<b>${m.perfect}</b></div></div>`;
+  }).join("");
+  const ex = Object.entries(s.excluded || {}).map(([k, v]) =>
+    ({no_forecast:"这个提前量没有预报版本", coverage:"整点报文不足", not_asos:"非自动站"}[k] || k) + " " + v + " 天");
+  const stationRows = (s.stations || []).map(r => `<tr><td><b>${h(r.station_id)}</b></td>
+    <td class="mono">${r.n}</td><td class="mono">${r.a}</td><td class="mono">${r.b}</td>
+    <td class="mono">${r.c}</td><td class="mono">${r.d}</td>
+    <td class="mono">${r.observed_wet_days}</td><td class="mono">${r.forecast_wet_days}</td>
+    <td class="mono">${pcNum(r.pod)}</td><td class="mono">${pcNum(r.far)}</td>
+    <td class="mono">${pcNum(r.csi)}</td><td class="mono">${pcNum(r.bias)}</td></tr>`).join("");
+  const recent = (s.recent || []).map(p => {
+    const cls = p.forecast_wet && p.observed_wet ? "pc-hit" : p.observed_wet ? "pc-miss" : p.forecast_wet ? "pc-false" : "";
+    const word = p.forecast_wet && p.observed_wet ? "命中" : p.observed_wet ? "漏报" : p.forecast_wet ? "空报" : "正确否定";
+    return `<tr><td>${h(p.day)}</td><td><b>${h(p.station_id)}</b></td>
+      <td class="mono">${pcNum(p.forecast_mm, 1)}</td>
+      <td class="mono">${def.key === "mm" ? pcNum(p.observed_mm, 1) : (p.observed_present ? "报了降水" : "没报")}</td>
+      <td class="${cls}" style="border-radius:6px">${word}</td><td class="mono">${p.hours}</td></tr>`;
+  }).join("");
+  return `<div class="muted" style="margin:0 0 6px">${s.n} 个站日 · ${h(s.first_day)} → ${h(s.last_day)} ·
+    观测有雨 ${pcNum(100 * s.observed_wet_share, 0)}% · 预报有雨 ${pcNum(100 * s.forecast_wet_share, 0)}%${
+    ex.length ? " · 未配对：" + ex.join("，") : ""}</div>
+    ${precipContingency(s, false)}
+    <div class="pc-m">${cards}</div>
+    <details><summary class="muted">逐站（${(s.stations || []).length} 站）</summary>
+    <table class="pc-st"><thead><tr><th>站</th><th>站日</th><th>a 命中</th><th>b 漏报</th><th>c 空报</th><th>d 正确否定</th>
+    <th>观测雨日</th><th>预报雨日</th><th>POD</th><th>FAR</th><th>CSI</th><th>Bias</th></tr></thead><tbody>${stationRows}</tbody></table></details>
+    ${recent ? `<details><summary class="muted">最近 ${(s.recent || []).length} 个站日逐日核对</summary>
+    <table class="pc-st"><thead><tr><th>当地日</th><th>站</th><th>预报 mm</th><th>${def.key === "mm" ? "观测 mm" : "观测"}</th><th>格子</th><th>整点报文数</th></tr></thead>
+    <tbody>${recent}</tbody></table></details>` : ""}`;
+}
+// The section's question, answered first (user 2026-10-17 「重新设计排版：物理协变量：
+// 模型说的雨，站上到底下没下。目前太多内容、太多指标、没有重点！」): per reading,
+// two numbers -- of the days the model said rain, how many it rained; of the
+// days it rained, how many the model had said -- across the lead times as
+// one chart; the 2×2 counts small; every score card, station table and
+// day-by-day check folded under 「明细」 as before.
+const PC_LEAD_ORDER = ["same_day", "d1", "d2", "d3"];

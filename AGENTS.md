@@ -8,7 +8,7 @@
   - **子车道 A**（37 `C` 站早盘）：`p0_mu_bucket` 基准，`P_seb` 众数偏移（`±1/±2`）单桶买 YES；`0` 桶记 `shadow_control=1`（具体时窗与门槛见代码）。
   - **子车道 B**（49 站午后且 A 未入）：`MKT_mode` 基准，`zone=0`、下界锁死且正组合 SEB Edge，相邻双桶独立股数买 YES。
 - **`seb_edge_stop`（SEB-BSM × P1 混合线，`bayes_basket_target/seb_edge_stop_lane.py`）**：
-  - 融合 P1（`p0_seb_bayes_v14`）与删失 Student-t `P_seb` 保守信念 `P_exec`，按 `LOCK_CAP` / `SURGE_SWING` / `STEADY` 三态控方向与动态 Edge。
+  - 融合 P1（`p0_seb_bayes_v15`）与删失 Student-t `P_seb` 保守信念 `P_exec`，按 `LOCK_CAP` / `SURGE_SWING` / `STEADY` 三态控方向与动态 Edge。
   - **开仓**：49 站跑 `TAKER_1B` 众数/并列众数单桶买 YES（`max_evidence_lag_hours=0`，时窗与早盘门见代码）。
   - **止损**：浮亏且双模同证伪（`P1,P_seb≤mid`）或死桶，FOK `SELL_STOP`。
 - **`certain_win_recycle`（确定赢单回收线，宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：
@@ -18,7 +18,7 @@
 - **盘前 P0（宪章 281，现行 `p0_ngr_v11` / `calibrated_native_cross_ensemble_p0_v37`）**：
   - 6 套原生全球集合＋11 家原生确定性四层全规范见 `docs/P0_FULL_CHAIN_CALIBRATION_V11.md`（训练/门控/服务共用 `p0_ngr.predict_batch`，宪章 224 地板 `1e-3`）。
   - **零回退与解耦重拟**：`fallback_probabilities` 已删，未过宪章 240 门或缺输入抛 `FAIL_CLOSED_NO_P0` 停牌；每日 `03:36Z` 只读 `fit_p0_ngr` 走增量缓存与 SSD 侧车库，零 HDD IOPS。
-- **日内 P1（宪章 285，现行 `p0_seb_bayes_v14`）**：
+- **日内 P1（宪章 285，现行 `p0_seb_bayes_v15`）**：
   - 状态空间贝叶斯引擎（`seb_bayes_p1.py` / `mos_bayes_production_v1.json`，协同 `p0_mos_bayes_v10`），以无掩码 P0 为先验根。
   - 融合全结算报文（含 `:30` 及 `:31–:59` 晚发结算报，`ALL_SETTLING_REPORTS_UP_TO_CEILING`）、卫星辐射与边界层强迫，输出校准概率与闭式预期最高温；缺证据/过期/换根即等待。
   - **跨层耦合注意联动评估**：Stage-A 与 Stage-B/C 在尺度、辐射、降温锁顶与太阳进度权重上存在强联动甚至反向纠偏；修改 Stage-A 参数时须同步关注对 Stage-B/C 的传导影响，按需连带重拟并做整链 OOS 核验（外层 Stage-B/C 可冻结 A 单独重拟）。

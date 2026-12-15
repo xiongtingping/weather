@@ -36,6 +36,7 @@ FORMAL_ENSEMBLE_METHOD_VERSION = (
     "rolling_origin_probability_stack_v4_five_model_pool_min2"
 )
 STAGES = ("P0", "P0-M", "P1")
+P0_MOS_POSTERIOR_VERSION = "p0_seb_bayes_v15"
 # Charter 283 (user ruling 2026-10-26 「按清单退役 P0-M」): no P0-M is compiled
 # any more.  The stage stays in ``STAGES`` because its committed rows stay in
 # the record and are read back as history; it is never the current stage --
@@ -59,7 +60,9 @@ PROBABILITY_MAX_STALE_SECONDS = 3 * 60 * 60
 STAGES_SERVABLE_PAST_CADENCE = frozenset({"P1"})
 
 
-def stage_servable_grace_seconds(stage: str) -> float:
+def stage_servable_grace_seconds(
+    stage: str, *, posterior_version: str | None = None
+) -> float:
     """Seconds past ``fresh_until_utc`` an envelope of ``stage`` still serves.
 
     The one rule, stated once.  ``ProbabilityEnvelope.is_servable`` applies
@@ -69,8 +72,13 @@ def stage_servable_grace_seconds(stage: str) -> float:
     compile that still serves a P1 inside its grace dies on
     ``regime_ssot_not_unique`` the moment the companion's window closes at
     ``fresh_until`` (25 of 45 stations, 2026-09-02 14:08Z).
+
+    Charter 285: ``p0_mos_bayes_v1`` carries zero grace beyond its own
+    ``fresh_until_utc``.
     """
 
+    if str(posterior_version or "") == P0_MOS_POSTERIOR_VERSION:
+        return 0.0
     if str(stage) in STAGES_SERVABLE_PAST_CADENCE:
         return float(PROBABILITY_MAX_STALE_SECONDS)
     return 0.0
@@ -993,6 +1001,8 @@ class ProbabilityEnvelope:
             return False
         if timestamp_lt(at_utc, self.fresh_until_utc):
             return True
+        if self.posterior_version == P0_MOS_POSTERIOR_VERSION:
+            return False
         if self.stage not in STAGES_SERVABLE_PAST_CADENCE:
             return False
         try:

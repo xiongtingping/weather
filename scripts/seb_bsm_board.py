@@ -58,7 +58,7 @@ SCHEMA = "seb_bsm_board_v2"
 LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ('p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -69,11 +69,11 @@ def _seb_v3_artifact() -> dict:
 
 T8_CHANNEL_INDICES: dict[str, tuple[int, ...]] = {
     "sw_rad_c": (0, 1, 2, 3, 11, 16),          # 辐射与云光学: 卫星短波持久/实时、云量盈余、霾尘中云、低云消散/覆盖
-    "le_wet_c": (4, 9, 17, 22),                # 潜热/降水/干湿与0°C融雪钉: 降水湿润、露点差Bowen、RH异常、融雪相变
+    "le_wet_c": (4, 9, 22),                    # 潜热/降水/干湿与0°C融雪钉: 降水湿润、露点差Bowen、融雪相变（v15 退役槽 17 原地冻结）
     "entrain_break_c": (18, 19, 21, 24),       # 16类破雾夹卷与边界层混合: 浅逆温盖、深混合冲顶、BLH通气、16类破雾夹卷
-    "adv_press_c": (5, 6, 20, 23, 25, 27),     # 扣潮汐变压与风场/高空平流: 向岸海湖风、焚风暖风、高空平流、夜间暖锋、16类扣潮汐变压、v12过峰二次暖平流
+    "adv_press_c": (5, 6, 20, 25, 27),         # 扣潮汐变压与风场/高空平流: 向岸海湖风、焚风暖风、高空平流、16类扣潮汐变压、v12过峰二次暖平流（v15 退役槽 23 原地冻结）
     "nowcast_trend_c": (26,),                  # TREND/CB/TCU/SPECI 临近预警: 16类机场TREND与对流雷暴
-    "traj_base_c": (7, 8, 10, 12, 13, 14, 15, 28), # 热力初值传导与轨迹/过峰锁顶 (+ rho*t_dev_eff + b0*rem + th[8]*yday*(1-rho) + v12热惯性衰减)
+    "traj_base_c": (7, 8, 10, 12, 13, 14, 28),  # 热力初值传导与轨迹/过峰锁顶 (+ rho*t_dev_eff + b0*rem + th[8]*yday*(1-rho) + v12热惯性衰减；v15 退役槽 15 原地冻结)
 }
 
 
@@ -99,11 +99,16 @@ def _compute_t8_channels(
     adv_c = _dot(T8_CHANNEL_INDICES["adv_press_c"])
     now_c = _dot(T8_CHANNEL_INDICES["nowcast_trend_c"])
     th8 = float(th[8]) if len(th) > 8 else 0.0
+    # Retired slots (v15: 15/17/23, frozen to zero in place) belong to no channel; anything a legacy
+    # artifact still carries there folds into the trajectory base so the waterfall always closes.
+    assigned = {j for idxs in T8_CHANNEL_INDICES.values() for j in idxs}
+    unassigned = tuple(j for j in range(n_p) if j not in assigned)
     traj_c = (
         float(rho_eff) * float(t_dev_eff)
         + float(b0_rem_c)
         + th8 * (yd * (1.0 - float(rho_eff)))
         + _dot(T8_CHANNEL_INDICES["traj_base_c"])
+        + _dot(unassigned)
     )
     return {
         "sw_rad_c": round(sw_c, 5),
@@ -212,9 +217,10 @@ def _compute_stage_a_bsm_fusion(
     art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v14_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V14
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14}
+    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15}
+    is_v15_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V15
+    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15}
+    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15}
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"
@@ -380,6 +386,9 @@ def _compute_stage_a_bsm_fusion(
         )
         b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
         phi_used_i = st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"])
+        if is_v15_art:
+            # Same in-place slot freeze seb_p1.infer applies, so the waterfall closes on mu_lock exactly.
+            phi_used_i = seb_p1.v15_purify_phi(phi_used_i, st_up)
         ch_i = _compute_t8_channels(
             phi=phi_used_i,
             th=th_params,

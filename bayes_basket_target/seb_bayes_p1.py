@@ -1,0 +1,3003 @@
+"""Pure-domain Physical State-Space Bayesian P1 engine (SEB-Bayes P1, v1).
+
+Unifies intraday physical temperature estimation and P1 bucket probability
+calibration into ONE closed-form, deterministic, zero-RNG state-space model:
+
+    T_max = max(R_t, T_fut(t)),    T_fut(t) ~ StudentT(mu_fut(t), sigma_fut(t), nu)
+
+fused via 3-phase solar-progress Tempered Bayes (log-linear pooling) with the
+full pre-day P0 bucket distribution (``p0_ngr_v10``) on exact market registry
+geometry (``finite_geometry``, Charter 53 compliant for both 1°C and 2°F).
+
+Outputs BOTH from a single deterministic evaluation:
+  - ``probabilities``: calibrated P1 bucket vector P(T_max in B_k)
+  - ``raw_expected_tmax_c`` & ``delta_total_c`` & ``rad_forcing_c``:
+    direct closed-form physical E[max(R_t, T_fut)] and radiative forcing for
+    ``obs_vs_fc_shift`` sub-lanes A/B/C.
+
+Pure domain module: zero database I/O, zero network I/O, zero randomness,
+strict fail-closed validation on all inputs and sealed artifacts.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timezone
+import json
+import math
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from scipy.special import expit, gammaln, logsumexp, stdtr
+
+from .awc_meteorology import (
+    cooling_rounding_uncertainty_c,
+    extract_canonical_report_dew,
+    extract_canonical_report_rh,
+    extract_canonical_report_temperature,
+    extract_seb_16cat_channels,
+)
+from .contracts import ContractError, content_sha256
+from .himawari_l1b_radiation import clear_sky_ghi_ineichen, solar_geometry
+from .mos_increment_likelihood import finite_geometry
+from .seb_bsm.terrain_profiles import is_angle_in_sector
+
+ROOT = Path(__file__).resolve().parents[1]
+ARCHETYPES_PATH = ROOT / "config" / "stations" / "station_archetypes_and_regimes_v1.json"
+TERRAIN_PATH = ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
+CLIM_8YR_PATH = ROOT / "config" / "stations" / "station_8yr_hourly_clim_v1.json"
+_STATION_META_CACHE: dict[str, dict[str, Any]] | None = None
+_STATION_ELEV_CACHE: dict[str, float] | None = None
+_CLIM_8YR_CACHE: dict[str, Any] | None = None
+_GEO_SECTORS_CACHE: tuple[dict[str, tuple[float, float]], dict[str, tuple[float, float]], dict[str, tuple[float, float]]] | None = None
+_CLEAR_SKY_SCALE_CACHE: dict[tuple[float, float, str, str], float] = {}
+
+ARTIFACT_SCHEMA_V1 = "seb_bayes_p1_artifact_v1"
+ARTIFACT_SCHEMA_V2 = "seb_bayes_p1_artifact_v2"
+ARTIFACT_SCHEMA_V3 = "seb_bayes_p1_artifact_v3"
+ARTIFACT_SCHEMA_V4 = "seb_bayes_p1_artifact_v4"
+ARTIFACT_SCHEMA_V5 = "seb_bayes_p1_artifact_v5"
+ARTIFACT_SCHEMA_V6 = "seb_bayes_p1_artifact_v6"
+ARTIFACT_SCHEMA_V7 = "seb_bayes_p1_artifact_v7"
+ARTIFACT_SCHEMA_V8 = "seb_bayes_p1_artifact_v8"
+ARTIFACT_SCHEMA = "seb_bayes_p1_artifact_v9"
+ARTIFACT_SCHEMA_V9 = ARTIFACT_SCHEMA
+ARTIFACT_SCHEMA_V10 = "seb_bayes_p1_artifact_v10"
+ARTIFACT_SCHEMA_V11 = "seb_bayes_p1_artifact_v11"
+ARTIFACT_SCHEMA_V12 = "seb_bayes_p1_artifact_v12"
+ARTIFACT_SCHEMA_V13 = "seb_bayes_p1_artifact_v13"
+ARTIFACT_SCHEMA_V14 = "seb_bayes_p1_artifact_v14"
+ARTIFACT_SCHEMA_V15 = "seb_bayes_p1_artifact_v15"
+INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
+POSTERIOR_VERSION = "p0_seb_bayes_v9"
+POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
+POSTERIOR_VERSION_V12 = "p0_seb_bayes_v12"
+POSTERIOR_VERSION_V13 = "p0_seb_bayes_v13"
+POSTERIOR_VERSION_V14 = "p0_seb_bayes_v14"
+POSTERIOR_VERSION_V15 = "p0_seb_bayes_v15"
+M4_RHO_DAMP_KAPPA_MAX = 0.45
+# v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
+V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
+# v15 unidirectional thermodynamic sign bounds on theta[j] (artifact param index = 4 + j); (lo, hi), None = open.
+V15_THETA_SIGN_BOUNDS: dict[int, tuple[float | None, float | None]] = {
+    0: (0.0, None),   # pers_acc
+    1: (0.0, None),   # sw_ratio_anom
+    2: (None, 0.0),   # cloud_surplus
+    3: (None, 0.0),   # obsc_mid_haze
+    4: (None, 0.0),   # bowen_wet_rain
+    5: (None, 0.0),   # sb_onshore
+    6: (0.0, None),   # foehn_warm (configured downslope/offshore sectors only)
+    9: (0.0, None),   # bowen_dry_anom
+    11: (0.0, None),  # low_cloud_clear
+    12: (None, 0.0),  # post_peak_sig
+    16: (None, 0.0),  # low_obs_val
+    17: (None, 0.0),  # rh_anom_val (retired slot)
+    18: (None, 0.0),  # ua_shallow_inv
+    19: (0.0, None),  # ua_deep_mix
+    20: (0.0, None),  # ua_adv
+    22: (None, 0.0),  # snow_melt_pin
+    23: (0.0, None),  # late_adv_surge (retired slot)
+    24: (0.0, None),  # phi_entrain
+    25: (0.0, None),  # phi_adv_syn
+    26: (0.0, None),  # phi_now
+    27: (0.0, None),  # post_pk_adv
+}
+SOUTHERN_HEMISPHERE_STATIONS = frozenset({"FACT", "NZWN", "SAEZ", "SBGR"})
+N_SEB_CAL_PARAMS = 4      # [b_rad_seb, s0, s1, s2] per solar phase (pure physical, zero P0 input)
+N_SEB_CAL_PARAMS_V10 = 5  # read-only compatibility for archived v10 envelopes
+N_MEAN_FLUX_V11 = 27      # v3(24) + 3 orthogonal 16-cat METAR channels [phi_entrain, phi_adv_syn, phi_now]
+N_PHYSICS_PARAMS_V11 = 4 + N_MEAN_FLUX_V11 + 13 + 1  # = 45
+N_MEAN_FLUX_V12 = 29      # v11(27) + 2 peak-hour channels [post_pk_adv, thermal_exh]
+N_SCALE_FEAT_V12 = 15     # v11(13) + 2 peak-hour scale channels [0.25*post_pk_adv, thermal_exh]
+N_PHYSICS_PARAMS_V12 = 4 + N_MEAN_FLUX_V12 + N_SCALE_FEAT_V12 + 1  # = 49
+P12_EPS_TAIL = 0.008      # 0-DOF decoupled heavy-tail cushion weight at h=0 (decays as sqrt((23-h)/23), 0 at h>=23)
+P12_SIGMA_TAIL_C = 1.25   # 0-DOF decoupled heavy-tail scale (°C)
+P12_NU_TAIL = 5.0         # 0-DOF decoupled heavy-tail Student-t df
+N_MIXTURE_PARAMS_V11 = 4  # [a0, a1_zbrk, a2_zdry, k_brk] (A2_TWO_STATE_MIXTURE)
+N_SEB_SCAL_V11 = 3        # [s0, s1, s2] (OOF canonical P_seb scale calibration)
+N_POOL_S3_V11 = 11        # [a0, a1, a2, bp, g0, g1, g_mid, g_sig0, k_dis, c_deshrink, raw_lam]
+
+PHASE_SPLINE_WIDTH = 0.07
+COOL_DECAY_C = 0.85
+
+EVIDENCE_MODES = frozenset({"FULL_SAT", "METAR_ONLY_NO_SAT"})
+PHASE_KEYS = ("growth", "peak", "decay")
+PROBABILITY_FLOOR = 1e-3
+
+# v3 physical parameter layout (40 scalars per station x season; v2=37, v1=31):
+#   0..2  : a0, a1, a2  -> boundary-layer coupling rho(tau) = sigmoid(a0 + a1*tau + a2*tau^2)
+#   3     : b0          -> 2-yr training nuisance intercept (zeroed when anchored on p0_ngr_v10)
+#   4..27 : theta[0..23]-> 18 surface/radiative fluxes (29 onshore + 13 foehn, solar-tau gated)
+#                          + 4 solar-adaptive upper-air/BLH operators [18..21]
+#                          + [22] snow_melt_pin * act (<= 0: 0°C snow/freezing-phase latent pin)
+#                          + [23] late_adv_surge (>= 0: nocturnal warm-front late advection)
+#   28..38: sc[0..10]   -> 8 base scale features + 2 upper-air scale features
+#                          + [10] snow_or_late_adv_uncert (>= 0: melting/nocturnal spread widening)
+#   39    : raw_nu      -> Student-t df = 2.5 + exp(clip(raw_nu, -2.5, 3.2))
+N_MEAN_FLUX_V1 = 18
+N_SCALE_FEAT_V1 = 8
+N_PHYSICS_PARAMS_V1 = 4 + N_MEAN_FLUX_V1 + N_SCALE_FEAT_V1 + 1  # = 31
+
+N_MEAN_FLUX_V2 = 22
+N_SCALE_FEAT_V2 = 10
+N_PHYSICS_PARAMS_V2 = 4 + N_MEAN_FLUX_V2 + N_SCALE_FEAT_V2 + 1  # = 37
+
+N_MEAN_FLUX = 24
+N_SCALE_FEAT_V3 = 11
+N_PHYSICS_PARAMS_V3 = 4 + N_MEAN_FLUX + N_SCALE_FEAT_V3 + 1  # = 40
+N_SCALE_FEAT = 13  # v3(11) + [11] clim_rem_sd_log + [12] clim_tail_ext (strictly pre-2024 8yr METAR)
+N_PHYSICS_PARAMS = 4 + N_MEAN_FLUX + N_SCALE_FEAT + 1  # = 42
+N_POOL_PARAMS_V3 = 11  # [e0, e1, e2, e_cool, c_off, c_deshrink, b_rad, k0, k1, k_mid, k_p0]
+N_POOL_PARAMS = 13     # + [k_dis_cold (>=0), raw_lam (lam_lin = 0.35*sigmoid(raw_lam))]
+N_RHO_GEARBOX_FEATS = 6
+N_RHO_GEARBOX_PARAMS = 8  # [w_sun_cold, w_sun, w_cap, w_adv, w_slope, w_cool, raw_mem, raw_shock]
+
+IDX_TH = slice(4, 4 + N_MEAN_FLUX)
+IDX_SC = slice(4 + N_MEAN_FLUX, 4 + N_MEAN_FLUX + N_SCALE_FEAT)
+IDX_NU = 4 + N_MEAN_FLUX + N_SCALE_FEAT
+
+
+def _finite_float(value: Any, reason: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise ContractError(reason)
+    out = float(value)
+    if not math.isfinite(out):
+        raise ContractError(reason)
+    return out
+
+
+def _seal(doc: Mapping[str, Any]) -> dict[str, Any]:
+    body = {k: v for k, v in doc.items() if k != "content_sha256"}
+    return {**body, "content_sha256": content_sha256(body)}
+
+
+def is_cool_season(event_date: str, station_id: str | None = None) -> bool:
+    """Hemisphere-aware meteorological cool season (Apr..Sep for SH stations; Oct..Mar default)."""
+    d = date.fromisoformat(str(event_date))
+    if station_id is not None and str(station_id).strip().upper() in SOUTHERN_HEMISPHERE_STATIONS:
+        return d.month in (4, 5, 6, 7, 8, 9)
+    return d.month in (10, 11, 12, 1, 2, 3)
+
+
+YDAY_LOCK_EARLY_LAST_HOUR = 7
+YDAY_LOCK_LATE_FIRST_HOUR = 20
+YDAY_LOCK_DAYTIME_START_HOUR = 9
+YDAY_LOCK_DAYTIME_END_HOUR = 18
+YDAY_LOCK_EXCESS_C = 1.0
+YDAY_LOCK_PEAK_TOL_C = 0.05
+YDAY_LOCK_MIN_DAYTIME_HOURS = 4
+
+
+def filter_yday_err_for_peak_lock(
+    raw_yday_err_c: float,
+    hourly_temps: Mapping[int, float] | Sequence[float | None] | None,
+) -> tuple[float, dict[str, Any]]:
+    """Mask yesterday's residual when yesterday's Tmax was locked outside daytime solar hours.
+
+    When a midnight cold-front passage (peak_last_hour <= 7) or late-night warm-front surge
+    (peak_first_hour >= 20) locks yesterday's calendar-day maximum >= 1.0°C above yesterday's
+    daytime (09..18h) maximum, the resulting yday_err_c reflects a transient synoptic passage
+    rather than persistent forecast bias and reverses sign on the next day.
+    """
+    raw_val = _finite_float(raw_yday_err_c, "seb_p1_yday_nonfinite")
+    valid: dict[int, float] = {}
+    if isinstance(hourly_temps, Mapping):
+        for hk, tv in hourly_temps.items():
+            if tv is None or isinstance(tv, bool):
+                continue
+            try:
+                hi = int(hk)
+                tf = float(tv)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= hi <= 23 and math.isfinite(tf):
+                prev = valid.get(hi)
+                valid[hi] = tf if prev is None else max(prev, tf)
+    elif isinstance(hourly_temps, Sequence) and not isinstance(hourly_temps, (str, bytes)):
+        for hi, tv in enumerate(hourly_temps[:24]):
+            if tv is None or isinstance(tv, bool):
+                continue
+            try:
+                tf = float(tv)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(tf):
+                valid[hi] = tf
+
+    day_vals = [
+        t for h, t in valid.items()
+        if YDAY_LOCK_DAYTIME_START_HOUR <= h <= YDAY_LOCK_DAYTIME_END_HOUR
+    ]
+    if len(day_vals) < YDAY_LOCK_MIN_DAYTIME_HOURS:
+        return raw_val, {
+            "state": "APPLIED_INSUFFICIENT_HOURLY_TRAJ",
+            "raw_yday_err_c": round(raw_val, 5),
+            "effective_yday_err_c": round(raw_val, 5),
+            "observed_hours": len(valid),
+            "daytime_hours": len(day_vals),
+        }
+
+    series_max = max(valid.values())
+    daytime_max = max(day_vals)
+    excess = series_max - daytime_max
+    peak_hours = sorted(h for h, t in valid.items() if t >= series_max - YDAY_LOCK_PEAK_TOL_C)
+    pk_first = peak_hours[0]
+    pk_last = peak_hours[-1]
+
+    is_early_lock = pk_last <= YDAY_LOCK_EARLY_LAST_HOUR and excess >= YDAY_LOCK_EXCESS_C
+    is_late_lock = pk_first >= YDAY_LOCK_LATE_FIRST_HOUR and excess >= YDAY_LOCK_EXCESS_C
+    if is_early_lock or is_late_lock:
+        lock_kind = "MIDNIGHT_FRONTAL_LOCK" if is_early_lock else "LATE_NIGHT_WARM_LOCK"
+        return 0.0, {
+            "state": "NON_DAYTIME_PEAK_MASKED",
+            "lock_kind": lock_kind,
+            "raw_yday_err_c": round(raw_val, 5),
+            "effective_yday_err_c": 0.0,
+            "peak_first_hour": int(pk_first),
+            "peak_last_hour": int(pk_last),
+            "series_max_c": round(series_max, 3),
+            "daytime_max_c": round(daytime_max, 3),
+            "non_day_excess_c": round(excess, 3),
+            "observed_hours": len(valid),
+        }
+
+    return raw_val, {
+        "state": "APPLIED",
+        "raw_yday_err_c": round(raw_val, 5),
+        "effective_yday_err_c": round(raw_val, 5),
+        "peak_first_hour": int(pk_first),
+        "peak_last_hour": int(pk_last),
+        "series_max_c": round(series_max, 3),
+        "daytime_max_c": round(daytime_max, 3),
+        "non_day_excess_c": round(excess, 3),
+        "observed_hours": len(valid),
+    }
+
+
+def solar_phase_key(tau: float) -> str:
+    """Three physical diurnal boundary-layer phases on solar progress tau in [0, 1]."""
+    if tau < 0.40:
+        return "growth"
+    if tau < 0.82:
+        return "peak"
+    return "decay"
+
+
+def smooth_phase_weights(tau: float, width: float = PHASE_SPLINE_WIDTH) -> tuple[float, float, float]:
+    """C^inf partition-of-unity spline basis across growth/peak/decay (eliminates 0.40/0.82 step jumps)."""
+    g1 = float(expit((float(tau) - 0.40) / width))
+    g2 = float(expit((float(tau) - 0.82) / width))
+    return 1.0 - g1, g1 * (1.0 - g2), g1 * g2
+
+
+def solar_elevation_deg(lat_deg: float, lon_deg: float, event_date: str, tz_name: str, local_hour: float) -> float:
+    """Analytical solar elevation angle (degrees) at local clock hour."""
+    d = date.fromisoformat(str(event_date))
+    doy = d.timetuple().tm_yday
+    tz = ZoneInfo(str(tz_name))
+    dt_noon = datetime(d.year, d.month, d.day, 12, 0, tzinfo=tz)
+    tz_off_h = (dt_noon.utcoffset().total_seconds() / 3600.0) if dt_noon.utcoffset() else 0.0
+    b = 2.0 * math.pi * (doy - 81) / 364.0
+    eot_min = 9.87 * math.sin(2.0 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)
+    decl_rad = math.radians(23.44 * math.sin(2.0 * math.pi * (284 + doy) / 365.0))
+    solar_time = float(local_hour) + (4.0 * (float(lon_deg) - 15.0 * tz_off_h) + eot_min) / 60.0
+    ha_rad = math.radians(15.0 * (solar_time - 12.0))
+    lat_rad = math.radians(float(lat_deg))
+    sin_el = math.sin(lat_rad) * math.sin(decl_rad) + math.cos(lat_rad) * math.cos(decl_rad) * math.cos(ha_rad)
+    return math.degrees(math.asin(max(-1.0, min(1.0, sin_el))))
+
+
+def astronomical_clear_sky_day_scale(
+    lat_deg: float,
+    lon_deg: float,
+    event_date: str,
+    tz_name: str,
+) -> float:
+    """Astronomical clear-sky daytime radiation capacity clip(sum(ghi_clr[6..15]) / 4000.0, 0.2, 1.8).
+
+    Integrates Spencer (1971) solar geometry + Ineichen-Perez (2002) clear-sky GHI
+    across the 10 local hour-ending intervals H=6..15 ([H-1, H] sampled at +5,15,25,35,45,55m),
+    decoupling daytime shortwave physical capacity from NWP cloud-forecast errors.
+    """
+    lat_f = float(lat_deg)
+    lon_f = float(lon_deg)
+    d_str = str(event_date).strip()[:10]
+    tz_str = str(tz_name).strip() or "UTC"
+    ck = (round(lat_f, 4), round(lon_f, 4), d_str, tz_str)
+    cached = _CLEAR_SKY_SCALE_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    d_obj = date.fromisoformat(d_str)
+    tz = ZoneInfo(tz_str)
+    clr_sum10 = 0.0
+    for h_end in range(6, 16):
+        s6 = 0.0
+        for m_off in (5, 15, 25, 35, 45, 55):
+            dt_loc = datetime(d_obj.year, d_obj.month, d_obj.day, h_end - 1, m_off, tzinfo=tz)
+            csza, e0 = solar_geometry(lat_f, lon_f, dt_loc.astimezone(timezone.utc))
+            s6 += clear_sky_ghi_ineichen(csza, e0)
+        clr_sum10 += s6 / 6.0
+    scale = max(0.2, min(1.8, clr_sum10 / 4000.0))
+    if len(_CLEAR_SKY_SCALE_CACHE) >= 4096:
+        _CLEAR_SKY_SCALE_CACHE.clear()
+    _CLEAR_SKY_SCALE_CACHE[ck] = scale
+    return scale
+
+
+def compute_solar_progress(
+    *,
+    lat_deg: float,
+    lon_deg: float,
+    event_date: str,
+    tz_name: str,
+    c_nat_24h: Sequence[float],
+    local_hour: float,
+) -> dict[str, float]:
+    """Compute continuous solar thermal progress tau(h) in [0, 1] and post_cut(h) >= 0."""
+    c24 = np.asarray(c_nat_24h, dtype=float)
+    if c24.shape != (24,) or not np.isfinite(c24).all():
+        raise ContractError("seb_p1_native_curve_invalid")
+    h_val = _finite_float(local_hour, "seb_p1_local_hour_invalid")
+    if not (0.0 <= h_val <= 24.0):
+        raise ContractError("seb_p1_local_hour_range")
+
+    grid = np.linspace(0.0, 24.0, 97)
+    elevs = np.array(
+        [solar_elevation_deg(lat_deg, lon_deg, event_date, tz_name, float(h)) for h in grid],
+        dtype=float,
+    )
+    noon_i = int(np.argmax(elevs))
+    t_noon = float(grid[noon_i])
+    noon_elev = float(elevs[noon_i])
+
+    t_sr = max(4.5, t_noon - 6.0)
+    for i in range(noon_i):
+        if elevs[i] < 0.0 <= elevs[i + 1]:
+            t_sr = float(grid[i] + (-elevs[i]) / max(elevs[i + 1] - elevs[i], 1e-6) * 0.25)
+            break
+
+    t_ss = min(22.5, t_noon + 6.0)
+    for i in range(noon_i, len(grid) - 1):
+        if elevs[i] >= 0.0 > elevs[i + 1]:
+            t_ss = float(grid[i] + elevs[i] / max(elevs[i] - elevs[i + 1], 1e-6) * 0.25)
+            break
+
+    elev_thresh = min(12.0, 0.40 * noon_elev) if noon_elev > 2.0 else 0.0
+    t_elev_cut = None
+    for i in range(noon_i, len(grid) - 1):
+        if elevs[i] >= elev_thresh > elevs[i + 1]:
+            t_elev_cut = float(grid[i] + (elevs[i] - elev_thresh) / max(elevs[i] - elevs[i + 1], 1e-6) * 0.25)
+            break
+
+    day_hrs = [hh for hh in range(24) if t_sr <= hh <= min(23.0, t_ss + 2.0)] or list(range(8, 20))
+    t_nat_peak = float(max(day_hrs, key=lambda hh: float(c24[hh])))
+    base_cut = t_elev_cut if t_elev_cut is not None else max(t_noon + 2.0, t_ss - 0.75)
+    t_cut = max(base_cut, t_nat_peak + 0.75)
+    t_cut = max(t_noon + 1.5, min(max(t_noon + 1.5, t_ss + 0.5), t_cut))
+
+    sin_pos = np.maximum(0.0, np.sin(np.radians(elevs)))
+    cum_sin = np.zeros(97, dtype=float)
+    cum_sin[1:] = np.cumsum(0.5 * (sin_pos[:-1] + sin_pos[1:]) * 0.25)
+
+    def _interp_cum(hv: float) -> float:
+        fi = max(0.0, min(96.0, hv * 4.0))
+        i0 = int(fi)
+        i1 = min(96, i0 + 1)
+        return float(cum_sin[i0] + (fi - i0) * (cum_sin[i1] - cum_sin[i0]))
+
+    tot_int = max(_interp_cum(t_cut) - _interp_cum(t_sr), 1e-3)
+    if h_val <= t_sr:
+        tau = 0.0
+        post_cut = 0.0
+    elif h_val >= t_cut:
+        tau = 1.0
+        post_cut = h_val - t_cut
+    else:
+        tau = max(0.0, min(1.0, (_interp_cum(h_val) - _interp_cum(t_sr)) / tot_int))
+        post_cut = 0.0
+
+    return {
+        "t_sunrise": t_sr,
+        "t_noon": t_noon,
+        "t_cutoff": t_cut,
+        "t_sunset": t_ss,
+        "tau": tau,
+        "post_cut": post_cut,
+    }
+
+
+def student_t_pdf(z: float, nu: float) -> float:
+    log_c = float(gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu) - 0.5 * math.log(nu * math.pi))
+    return float(math.exp(log_c - 0.5 * (nu + 1.0) * math.log1p((z * z) / nu)))
+
+
+def censored_student_t_expectation(mu_fut: float, sigma_fut: float, nu: float, r_hard: float) -> float:
+    """Exact closed-form E[max(R, T_fut)] for T_fut ~ StudentT(mu_fut, sigma_fut, nu > 1)."""
+    sig = max(float(sigma_fut), 1e-6)
+    z_r = max(-80.0, min(80.0, (float(r_hard) - float(mu_fut)) / sig))
+    cdf_r = float(stdtr(nu, z_r))
+    pdf_r = student_t_pdf(z_r, nu)
+    upside = sig * ((nu + z_r * z_r) / max(nu - 1.0, 1e-6)) * pdf_r
+    return float(r_hard) * cdf_r + float(mu_fut) * (1.0 - cdf_r) + upside
+
+
+def censored_bucket_logprobs(
+    mu_fut: float,
+    sigma_fut: float,
+    nu: float,
+    bucket_intervals: Sequence[Sequence[float | None]],
+    excluded_indices: Sequence[int] = (),
+) -> np.ndarray:
+    """Closed-form log q_SEB(T_max in B_k) under exact extremum law T_max = max(R_t, T_fut)."""
+    k_cnt = len(bucket_intervals)
+    ex_set = {int(i) for i in excluded_indices}
+    live = [i for i in range(k_cnt) if i not in ex_set]
+    if not live:
+        live = list(range(k_cnt))
+    b0 = live[0]
+    sig = max(float(sigma_fut), 1e-6)
+    log_q = np.full(k_cnt, -np.inf, dtype=float)
+
+    for idx in live:
+        lo, hi = bucket_intervals[idx]
+        if idx == b0:
+            prob = 1.0 if hi is None else float(stdtr(nu, (float(hi) - mu_fut) / sig))
+        else:
+            z_lo = (float(lo) - mu_fut) / sig
+            if hi is None:
+                prob = float(stdtr(nu, -z_lo))
+            else:
+                z_hi = (float(hi) - mu_fut) / sig
+                if z_lo > 0.0:
+                    prob = float(stdtr(nu, -z_lo) - stdtr(nu, -z_hi))
+                else:
+                    prob = float(stdtr(nu, z_hi) - stdtr(nu, z_lo))
+        log_q[idx] = math.log(max(prob, 1e-300))
+
+    log_q[live] -= float(logsumexp(log_q[live]))
+    return log_q
+
+
+def compute_pure_seb_bucket_probabilities(
+    *,
+    geometry: Mapping[str, Any],
+    mu_fut_c: float,
+    sigma_fut_c: float,
+    nu: float,
+    excluded_indices: Sequence[int] = (),
+    hard_excluded_buckets: Sequence[str] = (),
+) -> tuple[list[str], dict[str, float]] | None:
+    """Closed-form unquantized pure physical ``P_seb(T_max in B_k)`` without ``P0`` pooling."""
+    try:
+        mu_f = _finite_float(mu_fut_c, "seb_prob_mu")
+        sig_f = _finite_float(sigma_fut_c, "seb_prob_sig")
+        nu_f = _finite_float(nu, "seb_prob_nu")
+    except ContractError:
+        return None
+    if sig_f <= 0.0 or nu_f <= 1.0:
+        return None
+    ordered_raw = geometry.get("ordered_buckets")
+    intervals_map = geometry.get("bucket_intervals_c")
+    if (
+        not isinstance(ordered_raw, Sequence)
+        or isinstance(ordered_raw, (str, bytes))
+        or not ordered_raw
+        or not isinstance(intervals_map, Mapping)
+    ):
+        return None
+    ordered = [str(b) for b in ordered_raw]
+    intervals: list[tuple[float | None, float | None]] = []
+    for b in ordered:
+        iv = intervals_map.get(b)
+        if not isinstance(iv, Sequence) or len(iv) != 2:
+            return None
+        intervals.append((iv[0], iv[1]))
+
+    ex_set: set[int] = set()
+    for idx in excluded_indices or ():
+        try:
+            ii = int(idx)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= ii < len(ordered):
+            ex_set.add(ii)
+    hard_set = {str(b) for b in (hard_excluded_buckets or ())}
+    for i, b in enumerate(ordered):
+        if b in hard_set:
+            ex_set.add(i)
+    if len(ex_set) >= len(ordered):
+        return None
+
+    log_q = censored_bucket_logprobs(mu_f, sig_f, nu_f, intervals, excluded_indices=sorted(ex_set))
+    probs: dict[str, float] = {}
+    total = 0.0
+    for i, b in enumerate(ordered):
+        val = 0.0 if (i in ex_set or not math.isfinite(float(log_q[i]))) else float(math.exp(float(log_q[i])))
+        if not math.isfinite(val) or val < 0.0:
+            return None
+        probs[b] = val
+        total += val
+    if total <= 0.0 or not math.isfinite(total):
+        return None
+    return ordered, {b: round(v / total, 8) for b, v in probs.items()}
+
+
+def _geometry_bucket_width_c(geometry: Mapping[str, Any]) -> float | None:
+    w_raw = geometry.get("open_tail_width_c")
+    if isinstance(w_raw, (int, float, np.number)) and not isinstance(w_raw, bool):
+        wf = float(w_raw)
+        if math.isfinite(wf) and wf > 0.0:
+            return wf
+    slo = geometry.get("slo")
+    shi = geometry.get("shi")
+    if isinstance(slo, Sequence) and isinstance(shi, Sequence) and len(slo) == len(shi) and len(slo) > 0:
+        widths = [
+            float(hi) - float(lo)
+            for lo, hi in zip(slo, shi)
+            if lo is not None and hi is not None and float(hi) > float(lo)
+        ]
+        if widths:
+            return float(np.median(widths))
+    intervals_map = geometry.get("bucket_intervals_c")
+    if isinstance(intervals_map, Mapping):
+        widths = [
+            float(iv[1]) - float(iv[0])
+            for iv in intervals_map.values()
+            if isinstance(iv, Sequence) and len(iv) == 2 and iv[0] is not None and iv[1] is not None and float(iv[1]) > float(iv[0])
+        ]
+        if widths:
+            return float(np.median(widths))
+    return None
+
+
+def compute_subint_seb_bucket_probabilities(
+    *,
+    geometry: Mapping[str, Any],
+    mu_fut_c: float,
+    sigma_fut_c: float,
+    nu: float,
+    tau: float | None = None,
+    cooling_from_peak_c: float | None = 0.0,
+    rad_forcing_c: float | None = 0.0,
+    wind_forcing_c: float | None = 0.0,
+    upper_air_forcing_c: float | None = 0.0,
+    shallow_inv_forcing_c: float | None = 0.0,
+    excluded_indices: Sequence[int] = (),
+    hard_excluded_buckets: Sequence[str] = (),
+    is_integer_metar: bool | None = None,
+    scale_by_remaining_heating: bool = False,
+) -> tuple[list[str], dict[str, float]] | None:
+    """Canonical sub-integer METAR quantized ``P_seb(B1)`` with explicit dual-lane variance mode.
+
+    Intentional validated variance split (2026-12-09 ruling):
+      - ``scale_by_remaining_heating=True``  -> ``+(1/12) * (1 - tau)``:
+        Used by ``obs_vs_fc_shift`` (Sub-lanes A/B) and board Lane-A ``P_seb`` display so
+        post-peak afternoon distributions sharpen as remaining solar heating ``1 - tau -> 0``.
+      - ``scale_by_remaining_heating=False`` -> ``+(1/12)``:
+        Used by ``seb_edge_stop`` hybrid ``P_exec`` fusion & stop-loss so late-afternoon
+        single-bucket positions retain full 1°C integer rounding-boundary buffer.
+    """
+    bw_c = _geometry_bucket_width_c(geometry)
+    if bw_c is None:
+        return None
+    eff_int = bool(bw_c < 1.05) if is_integer_metar is None else bool(is_integer_metar)
+    if not eff_int:
+        return compute_pure_seb_bucket_probabilities(
+            geometry=geometry,
+            mu_fut_c=mu_fut_c,
+            sigma_fut_c=sigma_fut_c,
+            nu=nu,
+            excluded_indices=excluded_indices,
+            hard_excluded_buckets=hard_excluded_buckets,
+        )
+    try:
+        mu_f = _finite_float(mu_fut_c, "seb_subint_mu")
+        sig_f = _finite_float(sigma_fut_c, "seb_subint_sig")
+    except ContractError:
+        return None
+    tv_raw = 0.5 if tau is None else float(tau)
+    tv = max(0.0, min(1.0, tv_raw if math.isfinite(tv_raw) else 0.5))
+    cool_raw = 0.0 if cooling_from_peak_c is None else float(cooling_from_peak_c)
+    cool = max(0.0, cool_raw if math.isfinite(cool_raw) else 0.0)
+    rf = float(rad_forcing_c) if (rad_forcing_c is not None and math.isfinite(float(rad_forcing_c))) else 0.0
+    wf = float(wind_forcing_c) if (wind_forcing_c is not None and math.isfinite(float(wind_forcing_c))) else 0.0
+    uf = float(upper_air_forcing_c) if (upper_air_forcing_c is not None and math.isfinite(float(upper_air_forcing_c))) else 0.0
+    inv_overlap = (
+        float(shallow_inv_forcing_c)
+        if (shallow_inv_forcing_c is not None and math.isfinite(float(shallow_inv_forcing_c)))
+        else 0.0
+    )
+    net_f = rf + wf + uf - inv_overlap
+
+    peak_bias_c = (
+        0.14 * (1.0 - min(1.0, tv / 0.85))
+        if (cool < 0.05 and tv < 0.80 and net_f > -0.10)
+        else 0.0
+    )
+    q_var = (1.0 / 12.0) * (1.0 - tv) if scale_by_remaining_heating else (1.0 / 12.0)
+    sig_sub = math.hypot(sig_f, math.sqrt(max(0.0, q_var)))
+    return compute_pure_seb_bucket_probabilities(
+        geometry=geometry,
+        mu_fut_c=mu_f + peak_bias_c,
+        sigma_fut_c=sig_sub,
+        nu=nu,
+        excluded_indices=excluded_indices,
+        hard_excluded_buckets=hard_excluded_buckets,
+    )
+
+
+def parabolic_peak_24h(c_arr: Sequence[float] | np.ndarray) -> float:
+    """Sub-hourly 3-point parabolic interpolation of the 24h NWP temperature peak."""
+    arr = np.asarray(c_arr, dtype=float)
+    h_star = int(np.argmax(arr))
+    if 1 <= h_star <= 22:
+        ym, y0, yp = float(arr[h_star - 1]), float(arr[h_star]), float(arr[h_star + 1])
+        denom = ym - 2.0 * y0 + yp
+        if denom < -1e-6:
+            dh = max(-0.5, min(0.5, 0.5 * (ym - yp) / denom))
+            return float(h_star) + dh
+    return float(h_star)
+
+
+def compute_p7_peak_hour_features(
+    c_nat_24h: Sequence[float] | np.ndarray | None,
+    hour: float,
+    t_sunrise: float,
+    t_sunset: float,
+    tau_orig: float,
+    elev_deg: float,
+    post_cut_orig: float = 0.0,
+) -> tuple[float, float, float, float, float]:
+    """P7_V12_FINAL morning-isolated peak-hour features (0 extra DOF, graceful fallback).
+
+    Returns ``(tau_24h, post_cut_24h, fut_gain, post_pk_adv, thermal_exh)``.
+    - Morning normal heating (``h <= t_noon``, non-early-cold-front):
+      ``post_pk_adv ≈ 0``, ``thermal_exh ≈ 0``, ``tau_24h == tau_orig``.
+    - Missing/non-finite ``c_nat_24h``: zero-jump fallback to ``(tau_orig, post_cut_orig, 0, 0, 0)``.
+    """
+    tv0 = max(0.0, min(1.0, float(tau_orig)))
+    pc0 = max(0.0, min(6.0, float(post_cut_orig)))
+    if c_nat_24h is None or len(c_nat_24h) != 24:
+        return tv0, pc0, 0.0, 0.0, 0.0
+    c_arr = np.asarray(c_nat_24h, dtype=float)
+    if not np.isfinite(c_arr).all():
+        return tv0, pc0, 0.0, 0.0, 0.0
+
+    h_f = max(0.0, min(23.99, float(hour)))
+    h_i = max(0, min(23, int(math.floor(h_f))))
+    h_hi = min(23, h_i + 1)
+    frac = h_f - float(h_i)
+    c_h = (1.0 - frac) * float(c_arr[h_i]) + frac * float(c_arr[h_hi])
+    sr = float(t_sunrise)
+    ss = float(t_sunset)
+    noon = 0.5 * (sr + ss)
+    fut_g = (float(np.max(c_arr[h_i + 1 :])) - c_h) if h_i < 23 else 0.0
+    t_pk_24h = parabolic_peak_24h(c_arr)
+    h_star = int(np.argmax(c_arr))
+
+    # Daytime radiative window [t_sr, t_ss + 1] primary peak
+    day_lo = max(0, int(math.floor(sr)))
+    day_hi = min(23, int(math.ceil(ss + 1.0)))
+    if day_hi < day_lo:
+        day_lo, day_hi = 8, 18
+    h_pk_day = max(range(day_lo, day_hi + 1), key=lambda u: float(c_arr[u]))
+
+    # True post-noon / post-day-peak secondary warm advection (strictly suppressed in morning)
+    gate_pm = float(expit(max(-20.0, min(20.0, (h_f - (noon + 0.5)) / 0.6))))
+    u_start = max(h_i, h_pk_day) + 1
+    if u_start < 24:
+        sec_gain = max(0.0, float(np.max(c_arr[u_start:])) - c_h)
+    else:
+        sec_gain = 0.0
+    post_pk_adv = max(0.0, min(5.0, gate_pm * sec_gain))
+
+    # Morning-clean tau_24h: untouched on normal mornings (h <= noon & h_star >= 7)
+    tau_24 = tv0
+    if post_pk_adv > 0.15 and tv0 > 0.50:
+        hold_rem = min(0.45, 0.45 * (post_pk_adv / (post_pk_adv + 1.8)))
+        tau_24 = min(tv0, 1.0 - hold_rem)
+    elif h_star < 7 and fut_g <= -0.3 and h_f >= 7.0:
+        tau_24 = max(tv0, min(0.95, 0.55 + 0.04 * (h_f - 7.0)))
+
+    post24 = max(0.0, h_f - max(ss, t_pk_24h)) if post_pk_adv <= 0.3 else 0.0
+    thermal_exh = float(
+        expit(max(-20.0, min(20.0, (10.0 - float(elev_deg)) / 3.0)))
+        * expit(max(-20.0, min(20.0, (h_f - (t_pk_24h + 0.75)) / 0.6)))
+        * math.exp(-post_pk_adv / 0.5)
+    )
+    return float(tau_24), float(min(6.0, post24)), float(fut_g), float(post_pk_adv), float(thermal_exh)
+
+
+def compute_canonical_mixture_seb_bucket_probabilities(
+    *,
+    geometry: Mapping[str, Any],
+    mu_lock_c: float,
+    dmu_break_c: float,
+    pi_break: float,
+    sigma_fut_eff_c: float,
+    nu: float,
+    tau: float | None = None,
+    excluded_indices: Sequence[int] = (),
+    hard_excluded_buckets: Sequence[str] = (),
+    is_integer_metar: bool | None = None,
+    floor: float = PROBABILITY_FLOOR,
+    w_tail: float = 0.0,
+    loc_tail_c: float | None = None,
+    sigma_tail_c: float = P12_SIGMA_TAIL_C,
+    nu_tail: float = P12_NU_TAIL,
+) -> tuple[list[str], dict[str, float]] | None:
+    """Single canonical Stage-A ``A2_TWO_STATE_MIXTURE`` bucket probabilities ``P_seb`` (v11 / T8).
+
+    Exact closed-form 2-state Lock / Cloud-Break Student-t mixture CDF with remaining-heating-scaled
+    1°C integer quantization variance ``(1/12)*(1-tau)`` and single left-censoring onto ``b0``.
+    ZERO ``0.14`` magic peak bias; shared identically by ``seb_bayes_p1``, both live trading lanes,
+    ``station_day_board``, and ``seb_bsm_board``.
+    """
+    ordered = geometry.get("ordered_buckets")
+    intervals_map = geometry.get("bucket_intervals_c")
+    if (
+        not isinstance(ordered, Sequence)
+        or isinstance(ordered, (str, bytes))
+        or not ordered
+        or not isinstance(intervals_map, Mapping)
+    ):
+        return None
+    try:
+        mu_lk = float(mu_lock_c)
+        dmu_bk = max(0.0, float(dmu_break_c))
+        pi_bk = max(0.0, min(0.55, float(pi_break)))
+        sig_b = max(float(sigma_fut_eff_c), 1e-4)
+        nu_v = float(nu)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(mu_lk) and math.isfinite(dmu_bk) and math.isfinite(pi_bk) and math.isfinite(sig_b) and math.isfinite(nu_v) and nu_v > 1.0):
+        return None
+
+    if is_integer_metar is None:
+        bw = _geometry_bucket_width_c(geometry)
+        is_int = bool(bw is not None and bw <= 1.05)
+    else:
+        is_int = bool(is_integer_metar)
+    tv = max(0.0, min(1.0, float(tau) if (tau is not None and math.isfinite(float(tau))) else 0.5))
+    rem = 1.0 - tv
+    sig_e = math.sqrt(sig_b * sig_b + ((1.0 / 12.0) * rem if is_int else 0.0))
+
+    ord_list = [str(b) for b in ordered]
+    k_cnt = len(ord_list)
+    hard_ex_set = {str(b) for b in hard_excluded_buckets if b}
+    ex_set = {int(i) for i in excluded_indices if 0 <= int(i) < k_cnt}
+    for idx, b_name in enumerate(ord_list):
+        if b_name in hard_ex_set:
+            ex_set.add(idx)
+    if len(ex_set) >= k_cnt:
+        return None
+    live_mask = np.array([i not in ex_set for i in range(k_cnt)], dtype=bool)
+    live_ks = [i for i in range(k_cnt) if live_mask[i]]
+    if not live_ks:
+        return None
+
+    slo = np.empty(k_cnt, dtype=float)
+    shi = np.empty(k_cnt, dtype=float)
+    for i, b_name in enumerate(ord_list):
+        iv = intervals_map.get(b_name)
+        if not isinstance(iv, Sequence) or len(iv) != 2:
+            return None
+        slo[i] = -1e6 if iv[0] is None else float(iv[0])
+        shi[i] = 1e6 if iv[1] is None else float(iv[1])
+
+    c_hi = (1.0 - pi_bk) * stdtr(nu_v, (shi - mu_lk) / sig_e) + pi_bk * stdtr(nu_v, (shi - (mu_lk + dmu_bk)) / sig_e)
+    c_lo = (1.0 - pi_bk) * stdtr(nu_v, (slo - mu_lk) / sig_e) + pi_bk * stdtr(nu_v, (slo - (mu_lk + dmu_bk)) / sig_e)
+    wt = max(0.0, min(0.25, float(w_tail))) if math.isfinite(float(w_tail)) else 0.0
+    if wt > 0.0:
+        lt_c = float(loc_tail_c) if (loc_tail_c is not None and math.isfinite(float(loc_tail_c))) else mu_lk
+        st_c = max(float(sigma_tail_c), 0.1) if math.isfinite(float(sigma_tail_c)) else P12_SIGMA_TAIL_C
+        nt_v = max(float(nu_tail), 1.5) if math.isfinite(float(nu_tail)) else P12_NU_TAIL
+        c_hi = (1.0 - wt) * c_hi + wt * stdtr(nt_v, (shi - lt_c) / st_c)
+        c_lo = (1.0 - wt) * c_lo + wt * stdtr(nt_v, (slo - lt_c) / st_c)
+    q_u = np.maximum(c_hi - c_lo, 1e-12)
+    q_u /= max(float(q_u.sum()), 1e-300)
+
+    b0 = live_ks[0]
+    p_seb = np.zeros(k_cnt, dtype=float)
+    p_seb[live_mask] = q_u[live_mask]
+    p_seb[b0] += float(np.sum(q_u[~live_mask]))
+    s = float(p_seb[live_mask].sum())
+    if s <= 0.0 or not math.isfinite(s):
+        return None
+    p_seb /= s
+    if floor > 0.0 and len(live_ks) > 1:
+        p_seb[live_mask] = np.maximum(p_seb[live_mask], float(floor))
+        p_seb[~live_mask] = 0.0
+        p_seb /= float(p_seb[live_mask].sum())
+    return ord_list, {ord_list[i]: float(p_seb[i]) for i in range(k_cnt)}
+
+
+def compute_rho_gearbox_features(
+    t_dev_eff_c: float,
+    phi: Sequence[float],
+    cool_from_peak_c: float,
+    *,
+    metar_only: bool,
+) -> tuple[float, float, float, float, float, float]:
+    """Compute 6 zero-intercept physical boundary-layer persistence features for v8 rho(H) gearbox."""
+    sw_term = 0.0 if metar_only else float(phi[1])
+    sun_clear = max(-1.5, min(2.5, sw_term + 0.75 * float(phi[11]) + 0.45 * float(phi[9])))
+    cloud_wet_cap = max(0.0, min(2.5, float(phi[2]) + 0.80 * float(phi[4]) + 0.50 * float(phi[16])))
+    adv_wind = max(-2.0, min(2.0, float(phi[5]) - 0.80 * float(phi[6])))
+    slope_surge = max(-2.0, min(2.0, float(phi[7]) / 1.5))
+    post_cool = 1.0 - math.exp(-max(0.0, float(cool_from_peak_c)) / COOL_DECAY_C)
+    sgn_td = math.tanh(float(t_dev_eff_c))
+    is_cold = max(0.0, -sgn_td)
+    return (
+        round(max(0.0, sun_clear) * is_cold, 6),
+        round(sun_clear, 6),
+        round(cloud_wet_cap, 6),
+        round(adv_wind, 6),
+        round(sgn_td * slope_surge, 6),
+        round(post_cool, 6),
+    )
+
+
+def eval_rho_gearbox_logit(
+    gear_seq: Sequence[Sequence[float]],
+    gear_params: Sequence[float],
+) -> float:
+    """Evaluate 2-yr BPTT-trained recursive shock-reset Markov persistence logit u_bsm(H)."""
+    if len(gear_params) != N_RHO_GEARBOX_PARAMS:
+        raise ContractError("seb_p1_gearbox_params_dim_invalid")
+    if not gear_seq:
+        return 0.0
+    w0, w1, w2, w3, w4, w5 = (
+        _finite_float(gear_params[i], "seb_p1_gearbox_param_nonfinite")
+        for i in range(N_RHO_GEARBOX_FEATS)
+    )
+    raw_mem = max(-5.0, min(5.0, _finite_float(gear_params[6], "seb_p1_gearbox_param_nonfinite")))
+    raw_shk = max(-5.0, min(3.0, _finite_float(gear_params[7], "seb_p1_gearbox_param_nonfinite")))
+    k_shk = math.exp(raw_shk)
+
+    u = 0.0
+    prev_f: tuple[float, float, float, float, float, float] | None = None
+    for step in gear_seq:
+        if isinstance(step, (str, bytes)) or not isinstance(step, Sequence) or len(step) != N_RHO_GEARBOX_FEATS:
+            raise ContractError("seb_p1_gearbox_step_dim_invalid")
+        f0 = _finite_float(step[0], "seb_p1_gearbox_feat_nonfinite")
+        f1 = _finite_float(step[1], "seb_p1_gearbox_feat_nonfinite")
+        f2 = _finite_float(step[2], "seb_p1_gearbox_feat_nonfinite")
+        f3 = _finite_float(step[3], "seb_p1_gearbox_feat_nonfinite")
+        f4 = _finite_float(step[4], "seb_p1_gearbox_feat_nonfinite")
+        f5 = _finite_float(step[5], "seb_p1_gearbox_feat_nonfinite")
+        emit = w0 * f0 + w1 * f1 + w2 * f2 + w3 * f3 + w4 * f4 + w5 * f5
+        if prev_f is None:
+            u = emit
+        else:
+            d_sun = abs(f1 - prev_f[1])
+            d_cap = abs(f2 - prev_f[2])
+            slp_rev = max(0.0, -f4)
+            shock = max(0.0, min(3.0, d_sun + 0.8 * d_cap + 1.0 * slp_rev))
+            alpha = float(expit(max(-12.0, min(12.0, raw_mem - k_shk * shock))))
+            u = alpha * u + emit
+        prev_f = (f0, f1, f2, f3, f4, f5)
+    return float(u)
+
+
+def compute_m4_convergence_gate(
+    *,
+    t_dev_eff_c: float,
+    raw_slope_anom: float,
+    is_integer_metar: bool,
+    kt_eff: float,
+    tau_24h: float,
+) -> float:
+    """v14 M4 four-fold smooth convergence damping gate G_m4 in [0, 1].
+
+    Activates only when all four physical witnesses concur:
+    (1) significant negative temperature deviation (t_dev_eff < -0.35°C),
+    (2) SNR-denoised positive 2h warming convergence slope,
+    (3) clear-sky / radiation adequacy witness (K_t > 0.55), and
+    (4) remaining diurnal heating window (1 - tau_24h).
+    """
+    sig_q = 0.29 if is_integer_metar else 0.03
+    sl = float(raw_slope_anom) if math.isfinite(float(raw_slope_anom)) else 0.0
+    snr_w = (sl * sl) / (sl * sl + 0.5 * sig_q * sig_q + 1e-6)
+    s_rate = sl * snr_w
+    td = float(t_dev_eff_c) if math.isfinite(float(t_dev_eff_c)) else 0.0
+    kt = max(0.0, min(1.0, float(kt_eff) if math.isfinite(float(kt_eff)) else 0.0))
+    tv24 = max(0.0, min(1.0, float(tau_24h) if math.isfinite(float(tau_24h)) else 1.0))
+    g_td = float(expit(max(-20.0, min(20.0, (-td - 0.35) / 0.35))))
+    g_sl = float(expit(max(-20.0, min(20.0, (s_rate - 0.15) / 0.25))))
+    g_rad = float(expit(max(-20.0, min(20.0, (kt - 0.55) / 0.12))))
+    return float(g_td * g_sl * g_rad * max(0.0, 1.0 - tv24))
+
+
+def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
+    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
+        return N_PHYSICS_PARAMS_V12, N_MEAN_FLUX_V12, N_SCALE_FEAT_V12, N_POOL_S3_V11
+    if schema == ARTIFACT_SCHEMA_V11:
+        return N_PHYSICS_PARAMS_V11, N_MEAN_FLUX_V11, N_SCALE_FEAT, N_POOL_S3_V11
+    if schema in {ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}:
+        return N_PHYSICS_PARAMS, N_MEAN_FLUX, N_SCALE_FEAT, N_POOL_PARAMS
+    if schema == ARTIFACT_SCHEMA_V4:
+        return N_PHYSICS_PARAMS_V3, N_MEAN_FLUX, N_SCALE_FEAT_V3, N_POOL_PARAMS
+    if schema == ARTIFACT_SCHEMA_V3:
+        return N_PHYSICS_PARAMS_V3, N_MEAN_FLUX, N_SCALE_FEAT_V3, N_POOL_PARAMS_V3
+    if schema == ARTIFACT_SCHEMA_V2:
+        return N_PHYSICS_PARAMS_V2, N_MEAN_FLUX_V2, N_SCALE_FEAT_V2, N_POOL_PARAMS_V3
+    if schema == ARTIFACT_SCHEMA_V1:
+        return N_PHYSICS_PARAMS_V1, N_MEAN_FLUX_V1, N_SCALE_FEAT_V1, N_POOL_PARAMS_V3
+    raise ContractError("seb_p1_artifact_schema_invalid")
+
+
+def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = None) -> dict[str, Any]:
+    """Fail-closed validation of a sealed SEB-Bayes P1 parameter artifact (v14/v13/v12/v11, or v9..v1)."""
+    if not isinstance(doc, Mapping) or doc.get("schema") not in {
+        ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
+        ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2, ARTIFACT_SCHEMA_V1,
+    }:
+        raise ContractError("seb_p1_artifact_schema_invalid")
+    art_schema = str(doc.get("schema"))
+    req_phys_dim, _, _, req_pool_dim = _artifact_dims(art_schema)
+    digest = doc.get("content_sha256")
+    if not isinstance(digest, str) or len(digest) != 64:
+        raise ContractError("seb_p1_artifact_digest_missing")
+    body = {k: v for k, v in doc.items() if k != "content_sha256"}
+    if content_sha256(body) != digest:
+        raise ContractError("seb_p1_artifact_digest_mismatch")
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ContractError("seb_p1_artifact_digest_pinned_mismatch")
+
+    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
+        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
+            if "continuous_obs_clock" in doc and not isinstance(doc.get("continuous_obs_clock"), bool):
+                raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
+            a2f = doc.get("a2floor_params")
+            if isinstance(a2f, Mapping):
+                eps_t = _finite_float(a2f.get("eps_tail", P12_EPS_TAIL), "seb_p1_artifact_a2floor_nonfinite")
+                sig_t = _finite_float(a2f.get("sigma_tail_c", P12_SIGMA_TAIL_C), "seb_p1_artifact_a2floor_nonfinite")
+                nu_t = _finite_float(a2f.get("nu_tail", P12_NU_TAIL), "seb_p1_artifact_a2floor_nonfinite")
+                if not (0.0 <= eps_t <= 0.25 and 0.1 <= sig_t <= 10.0 and 1.5 <= nu_t <= 50.0):
+                    raise ContractError("seb_p1_artifact_a2floor_range_invalid")
+        modes = doc.get("modes")
+        if not isinstance(modes, Mapping):
+            raise ContractError("seb_p1_artifact_modes_invalid")
+        for mode_name in EVIDENCE_MODES:
+            m = modes.get(mode_name)
+            if not isinstance(m, Mapping):
+                raise ContractError(f"seb_p1_artifact_mode_missing:{mode_name}")
+            # Strictly forbid legacy 363-param Stage-B overrides & gearbox in v11 (T8)
+            for forbidden in ("rho_gearbox_params", "pooling_climate_overrides", "pooling_station_overrides"):
+                if forbidden in m and m.get(forbidden):
+                    raise ContractError(f"seb_p1_artifact_v11_forbids:{forbidden}:{mode_name}")
+            phys = m.get("physics_by_station_season")
+            if not isinstance(phys, Mapping) or not phys:
+                raise ContractError(f"seb_p1_artifact_physics_empty:{mode_name}")
+            for sk, pvec in phys.items():
+                if not isinstance(pvec, Sequence) or len(pvec) != req_phys_dim:
+                    raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{sk}")
+                for v in pvec:
+                    _finite_float(v, f"seb_p1_artifact_phys_nonfinite:{mode_name}:{sk}")
+            mix_par = m.get("mixture_params")
+            if isinstance(mix_par, (str, bytes)) or not isinstance(mix_par, Sequence) or len(mix_par) != N_MIXTURE_PARAMS_V11:
+                raise ContractError(f"seb_p1_artifact_mix_dim:{mode_name}")
+            mix_f = [_finite_float(v, f"seb_p1_artifact_mix_nonfinite:{mode_name}") for v in mix_par]
+            if art_schema == ARTIFACT_SCHEMA_V11:
+                if mix_f[1] < -1e-9 or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
+                    raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
+            else:
+                if not (-1.5 <= mix_f[1] <= 3.0) or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
+                    raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
+            s_cal = m.get("s_cal_oof_3")
+            if isinstance(s_cal, (str, bytes)) or not isinstance(s_cal, Sequence) or len(s_cal) != N_SEB_SCAL_V11:
+                raise ContractError(f"seb_p1_artifact_scal_dim:{mode_name}")
+            for sv in s_cal:
+                if abs(_finite_float(sv, f"seb_p1_artifact_scal_nonfinite:{mode_name}")) > 5.0:
+                    raise ContractError(f"seb_p1_artifact_scal_range:{mode_name}")
+            if "m4_rho_damp_kappa" in m:
+                kap_v = _finite_float(m.get("m4_rho_damp_kappa"), f"seb_p1_artifact_m4_kappa_nonfinite:{mode_name}")
+                if not (0.0 <= kap_v <= M4_RHO_DAMP_KAPPA_MAX + 1e-9):
+                    raise ContractError(f"seb_p1_artifact_m4_kappa_range:{mode_name}")
+            s3_eta = m.get("pooling_s3_global")
+            if isinstance(s3_eta, (str, bytes)) or not isinstance(s3_eta, Sequence) or len(s3_eta) != N_POOL_S3_V11:
+                raise ContractError(f"seb_p1_artifact_s3_dim:{mode_name}")
+            s3_f = [_finite_float(v, f"seb_p1_artifact_s3_nonfinite:{mode_name}") for v in s3_eta]
+            if s3_f[3] < -1e-9 or s3_f[8] < -1e-9:
+                raise ContractError(f"seb_p1_artifact_s3_sign_invalid:{mode_name}")
+        if art_schema == ARTIFACT_SCHEMA_V15:
+            if list(doc.get("retired_mean_slots") or []) != list(V15_RETIRED_MEAN_SLOTS):
+                raise ContractError("seb_p1_artifact_v15_retired_slots_invalid")
+            sign_bad = v15_sign_violations(doc)
+            if sign_bad:
+                raise ContractError(f"seb_p1_artifact_v15_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
+            for mode_name in EVIDENCE_MODES:
+                m = modes[mode_name]
+                frozen = list(V15_RETIRED_MEAN_SLOTS) + ([0, 1] if mode_name == "METAR_ONLY_NO_SAT" else [])
+                for key, vec in [("fleet", m.get("physics_fleet"))] + list(m["physics_by_station_season"].items()):
+                    if isinstance(vec, (str, bytes)) or not isinstance(vec, Sequence) or len(vec) != req_phys_dim:
+                        raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{key}")
+                    if any(float(vec[4 + j]) != 0.0 for j in frozen):
+                        raise ContractError(f"seb_p1_artifact_v15_frozen_slot_nonzero:{mode_name}:{key}")
+        return dict(doc)
+
+    if art_schema in {ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4}:
+        st_cgs = doc.get("station_climate_groups")
+        if not isinstance(st_cgs, Mapping) or not st_cgs:
+            raise ContractError("seb_p1_artifact_climate_groups_missing")
+
+    modes = doc.get("modes")
+    if not isinstance(modes, Mapping):
+        raise ContractError("seb_p1_artifact_modes_invalid")
+    for mode_name in EVIDENCE_MODES:
+        m = modes.get(mode_name)
+        if not isinstance(m, Mapping):
+            raise ContractError(f"seb_p1_artifact_mode_missing:{mode_name}")
+        phys = m.get("physics_by_station_season")
+        pool_fl = m.get("pooling_fleet")
+        if not isinstance(phys, Mapping) or not phys:
+            raise ContractError(f"seb_p1_artifact_physics_empty:{mode_name}")
+        for sk, pvec in phys.items():
+            if not isinstance(pvec, Sequence) or len(pvec) != req_phys_dim:
+                raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{sk}")
+        if not isinstance(pool_fl, Mapping) or set(pool_fl.keys()) != set(PHASE_KEYS):
+            raise ContractError(f"seb_p1_artifact_pooling_invalid:{mode_name}")
+        for pk in PHASE_KEYS:
+            vec = pool_fl[pk]
+            if not isinstance(vec, Sequence) or len(vec) != req_pool_dim:
+                raise ContractError(f"seb_p1_artifact_pool_dim:{mode_name}:{pk}")
+            for v in vec:
+                _finite_float(v, f"seb_p1_artifact_pool_nonfinite:{mode_name}:{pk}")
+        if art_schema == ARTIFACT_SCHEMA_V8:
+            gear_vec = m.get("rho_gearbox_params")
+            if isinstance(gear_vec, (str, bytes)) or not isinstance(gear_vec, Sequence) or len(gear_vec) != N_RHO_GEARBOX_PARAMS:
+                raise ContractError(f"seb_p1_artifact_gearbox_dim:{mode_name}")
+            for gv in gear_vec:
+                gvf = _finite_float(gv, f"seb_p1_artifact_gearbox_nonfinite:{mode_name}")
+                if abs(gvf) > 15.0:
+                    raise ContractError(f"seb_p1_artifact_gearbox_range:{mode_name}")
+        if art_schema in {ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}:
+            if "rho_gearbox_params" in m:
+                raise ContractError(f"seb_p1_artifact_v9_forbids_gearbox:{mode_name}")
+            seb_cal = m.get("seb_standalone_calibration")
+            if not isinstance(seb_cal, Mapping) or set(seb_cal.keys()) != set(PHASE_KEYS):
+                raise ContractError(f"seb_p1_artifact_seb_cal_invalid:{mode_name}")
+            req_seb_cal = N_SEB_CAL_PARAMS_V10 if art_schema == ARTIFACT_SCHEMA_V10 else N_SEB_CAL_PARAMS
+            for pk in PHASE_KEYS:
+                cvec = seb_cal[pk]
+                if isinstance(cvec, (str, bytes)) or not isinstance(cvec, Sequence) or len(cvec) != req_seb_cal:
+                    raise ContractError(f"seb_p1_artifact_seb_cal_dim:{mode_name}:{pk}")
+                for cv in cvec:
+                    cvf = _finite_float(cv, f"seb_p1_artifact_seb_cal_nonfinite:{mode_name}:{pk}")
+                    if abs(cvf) > 10.0:
+                        raise ContractError(f"seb_p1_artifact_seb_cal_range:{mode_name}:{pk}")
+        for ov_field in ("pooling_climate_overrides", "pooling_station_overrides"):
+            ov_map = m.get(ov_field)
+            if ov_map is None:
+                continue
+            if not isinstance(ov_map, Mapping):
+                raise ContractError(f"seb_p1_artifact_{ov_field}_invalid:{mode_name}")
+            for ov_key, ph_map in ov_map.items():
+                if not isinstance(ph_map, Mapping):
+                    raise ContractError(f"seb_p1_artifact_{ov_field}_invalid:{mode_name}:{ov_key}")
+                for pk, vec in ph_map.items():
+                    if pk not in PHASE_KEYS or not isinstance(vec, Sequence) or len(vec) != req_pool_dim:
+                        raise ContractError(f"seb_p1_artifact_{ov_field}_dim:{mode_name}:{ov_key}:{pk}")
+                    for v in vec:
+                        _finite_float(v, f"seb_p1_artifact_{ov_field}_nonfinite:{mode_name}:{ov_key}:{pk}")
+    return dict(doc)
+
+
+def infer(
+    *,
+    artifact: Mapping[str, Any],
+    station_id: str,
+    event_date: str,
+    evidence_mode: str,
+    ordered_buckets: Sequence[str],
+    bucket_intervals_c: Mapping[str, Sequence[float | None]],
+    prior_p0: Sequence[float],
+    p0_mu_c: float,
+    excluded_indices: Sequence[int],
+    is_integer_metar: bool,
+    tau: float,
+    post_cut: float,
+    c_fut_max_c: float,
+    t_dev_c: float,
+    rmax_c: float,
+    cool_from_peak_c: float,
+    hours_since_peak: float,
+    yday_err_c: float,
+    shape_spread_c: float,
+    crit_trans: float,
+    phi_18: Sequence[float] | None = None,
+    phi_mean: Sequence[float] | None = None,
+    x_scale_ua: Sequence[float] = (0.0, 0.0),
+    snow_melt_pin: float | None = None,
+    rho_gear_seq: Sequence[Sequence[float]] | None = None,
+    t_dev_01_c: float | None = None,
+    tau_orig: float | None = None,
+    local_hour: float | None = None,
+    peak_hour_local: float | None = None,
+    peak_hour_day_local: int | None = None,
+    peak_regime: str | None = None,
+    hours_to_peak: float | None = None,
+    post_pk_adv: float | None = None,
+    m4_convergence_gate: float = 0.0,
+    floor: float = PROBABILITY_FLOOR,
+) -> dict[str, Any]:
+    """Single-step closed-form SEB-Bayes P1 inference (v14/v13/v12/v11 default + read-only v9..v1 compatible)."""
+    st = str(station_id).strip().upper()
+    if evidence_mode not in EVIDENCE_MODES:
+        raise ContractError("seb_p1_evidence_mode_invalid")
+    art_schema = str(artifact.get("schema") or ARTIFACT_SCHEMA)
+    req_phys_dim, req_phi_dim, req_sc_dim, _ = _artifact_dims(art_schema)
+    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
+    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
+    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
+    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
+    is_v8_art = art_schema == ARTIFACT_SCHEMA_V8
+    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
+    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
+    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
+    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
+    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
+
+    geom = finite_geometry(list(ordered_buckets), dict(bucket_intervals_c))
+    intervals = [geom["bucket_intervals_c"][k] for k in ordered_buckets]
+    k_cnt = len(intervals)
+    p = np.asarray([_finite_float(v, "seb_p1_prior_nonfinite") for v in prior_p0], dtype=float)
+    if p.shape != (k_cnt,) or np.any(p < 0.0):
+        raise ContractError("seb_p1_prior_invalid")
+
+    ex_set = {int(i) for i in excluded_indices if 0 <= int(i) < k_cnt}
+    if len(ex_set) >= k_cnt:
+        ex_set = set()
+    p_m = p.copy()
+    for i in ex_set:
+        p_m[i] = 0.0
+    mass = float(p_m.sum())
+    if mass <= 0.0 or not math.isfinite(mass):
+        p_m = p.copy()
+        mass = float(p_m.sum())
+        if mass <= 0.0:
+            raise ContractError("seb_p1_prior_mass_zero")
+        ex_set = set()
+    p_m /= mass
+
+    slo = np.asarray(geom["slo"], dtype=float)
+    shi = np.asarray(geom["shi"], dtype=float)
+    mid = 0.5 * (slo + shi)
+    p0_full = p / max(float(p.sum()), 1e-12)
+    mu_p0_full = float(np.dot(p0_full, mid))
+    sig_p0 = math.sqrt(max(0.09, float(np.dot(p0_full, (mid - mu_p0_full) ** 2))))
+    log_sig_p0_rel = math.log(max(0.35, min(4.0, sig_p0)) / 1.2)
+    mu_p0_masked = float(np.dot(p_m, mid))
+
+    mode_doc = artifact["modes"][evidence_mode]
+    cool_flag = is_cool_season(event_date, st) if is_v9_plus else is_cool_season(event_date)
+    season_key = "cool" if cool_flag else "warm"
+    phys_map = mode_doc["physics_by_station_season"]
+    params_raw = phys_map.get(f"{st}:{season_key}") or phys_map.get(f"{st}:all") or mode_doc.get("physics_fleet")
+    if params_raw is None or len(params_raw) != req_phys_dim:
+        raise ContractError(f"seb_p1_station_params_missing:{st}:{season_key}")
+    params = np.asarray(params_raw, dtype=float)
+
+    raw_phi = phi_mean if phi_mean is not None else phi_18
+    if raw_phi is None:
+        raise ContractError("seb_p1_phi_missing")
+    phi_list = [_finite_float(v, "seb_p1_phi_nonfinite") for v in raw_phi]
+    if len(phi_list) < req_phi_dim and len(phi_list) in {N_MEAN_FLUX_V1, N_MEAN_FLUX_V2, N_MEAN_FLUX, N_MEAN_FLUX_V11}:
+        phi_list = phi_list + [0.0] * (req_phi_dim - len(phi_list))
+    elif len(phi_list) > req_phi_dim and len(phi_list) in {N_MEAN_FLUX_V2, N_MEAN_FLUX, N_MEAN_FLUX_V11, N_MEAN_FLUX_V12}:
+        phi_list = phi_list[:req_phi_dim]
+    if art_schema == ARTIFACT_SCHEMA_V15:
+        phi_list = v15_purify_phi(phi_list, st)
+    phi = np.asarray(phi_list, dtype=float)
+    if phi.shape != (req_phi_dim,):
+        raise ContractError("seb_p1_phi_dim_invalid")
+
+    tv = max(0.0, min(1.0, _finite_float(tau, "seb_p1_tau_nonfinite")))
+    rem = 1.0 - tv
+    pc = max(0.0, min(6.0, _finite_float(post_cut, "seb_p1_post_cut_nonfinite")))
+    cool = max(0.0, _finite_float(cool_from_peak_c, "seb_p1_cool_nonfinite"))
+    hrs = max(0.0, _finite_float(hours_since_peak, "seb_p1_hrs_nonfinite"))
+    td = (
+        _finite_float(t_dev_01_c, "seb_p1_tdev01_nonfinite")
+        if (is_v11_art and t_dev_01_c is not None)
+        else _finite_float(t_dev_c, "seb_p1_tdev_nonfinite")
+    )
+    rm = _finite_float(rmax_c, "seb_p1_rmax_nonfinite")
+    cfut = _finite_float(c_fut_max_c, "seb_p1_cfut_nonfinite")
+    yd = max(-4.0, min(4.0, _finite_float(yday_err_c, "seb_p1_yday_nonfinite")))
+    sp = max(0.0, min(2.5, _finite_float(shape_spread_c, "seb_p1_spread_nonfinite")))
+    ct = max(0.0, min(1.5, _finite_float(crit_trans, "seb_p1_crit_nonfinite")))
+    p0_mu = _finite_float(p0_mu_c, "seb_p1_p0_mu_nonfinite")
+
+    # Sub-integer 1°C METAR midday continuity (v11/v12 applies uniformly across C & F stations;
+    # v12 uses tau_orig for midday rebound gating matching training t_dev_eff_seb6)
+    tv0 = max(0.0, min(1.0, _finite_float(tau_orig, "seb_p1_tau_orig_nonfinite"))) if tau_orig is not None else tv
+    tv_reb = tv0 if is_v12_art else tv
+    t_dev_eff = td + (
+        0.65 * cool
+        if ((is_v11_art or is_integer_metar) and 0.35 <= tv_reb < 0.78 and 0.0 < cool <= 1.05 and hrs <= 1.5)
+        else 0.0
+    )
+    sig_fl = 0.20 if is_integer_metar else 0.14
+
+    a0, a1, a2 = float(params[0]), float(params[1]), float(params[2])
+    th = params[4 : 4 + req_phi_dim]
+    sc = params[4 + req_phi_dim : 4 + req_phi_dim + req_sc_dim]
+    nu_lo_c, nu_hi_c = (-2.0, 3.0) if is_v12_art else (-2.5, 3.2)
+    nu = 2.5 + math.exp(max(nu_lo_c, min(nu_hi_c, float(params[4 + req_phi_dim + req_sc_dim]))))
+    # Note: v12 base_scale uses tv_reb (tau_orig) for hrs>=0.40 gate matching training xsc_v5_all[:, 7]
+    base_scale = [1.0, rem, rem * rem, pc, sp, ct, min(cool, 6.0), min(hrs, 8.0) if tv_reb >= 0.40 else 0.0]
+    if is_v12_art:
+        ua_sc = [_finite_float(v, "seb_p1_uasc_nonfinite") for v in x_scale_ua]
+        if len(ua_sc) == 2:
+            ua_sc = ua_sc + [0.0, 0.0, 0.0, 0.0, 0.0]
+        elif len(ua_sc) == 3:
+            ua_sc = ua_sc + [0.0, 0.0, 0.0, 0.0]
+        elif len(ua_sc) == 5:
+            ua_sc = ua_sc + [0.0, 0.0]
+        if len(ua_sc) != 7:
+            raise ContractError("seb_p1_uasc_dim_invalid")
+        x_scale = np.array(base_scale + ua_sc, dtype=float)
+    elif is_v5_art:
+        ua_sc = [_finite_float(v, "seb_p1_uasc_nonfinite") for v in x_scale_ua]
+        if len(ua_sc) == 2:
+            ua_sc = ua_sc + [0.0, 0.0, 0.0]
+        elif len(ua_sc) == 3:
+            ua_sc = ua_sc + [0.0, 0.0]
+        elif len(ua_sc) == 7:
+            ua_sc = ua_sc[:5]
+        if len(ua_sc) != 5:
+            raise ContractError("seb_p1_uasc_dim_invalid")
+        x_scale = np.array(base_scale + ua_sc, dtype=float)
+    elif is_v3_plus:
+        ua_sc = [_finite_float(v, "seb_p1_uasc_nonfinite") for v in x_scale_ua]
+        if len(ua_sc) == 5:
+            ua_sc = ua_sc[:3]
+        elif len(ua_sc) == 2:
+            ua_sc = ua_sc + [0.0]
+        if len(ua_sc) != 3:
+            raise ContractError("seb_p1_uasc_dim_invalid")
+        x_scale = np.array(base_scale + ua_sc, dtype=float)
+    elif is_v2_plus:
+        ua_sc = [_finite_float(v, "seb_p1_uasc_nonfinite") for v in x_scale_ua]
+        if len(ua_sc) in (3, 5):
+            ua_sc = ua_sc[:2]
+        if len(ua_sc) != 2:
+            raise ContractError("seb_p1_uasc_dim_invalid")
+        x_scale = np.array(base_scale + ua_sc, dtype=float)
+    else:
+        x_scale = np.array(base_scale, dtype=float)
+
+    u_bsm = 0.0
+    if is_v8_art:
+        gear_params = mode_doc.get("rho_gearbox_params")
+        if isinstance(gear_params, (str, bytes)) or not isinstance(gear_params, Sequence) or len(gear_params) != N_RHO_GEARBOX_PARAMS:
+            raise ContractError(f"seb_p1_gearbox_params_missing:{evidence_mode}")
+        eff_gear_seq: Sequence[Sequence[float]] = (
+            rho_gear_seq
+            if rho_gear_seq is not None
+            else (
+                compute_rho_gearbox_features(
+                    t_dev_eff,
+                    phi,
+                    cool,
+                    metar_only=(evidence_mode == "METAR_ONLY_NO_SAT"),
+                ),
+            )
+        )
+        u_bsm = eval_rho_gearbox_logit(eff_gear_seq, gear_params)
+    rho0 = float(expit(max(-15.0, min(15.0, a0 + a1 * tv + a2 * tv * tv + u_bsm))))
+    m4_kap = float(mode_doc.get("m4_rho_damp_kappa") or 0.0) if is_v14_art else 0.0
+    g_m4_v = (
+        max(0.0, min(1.0, _finite_float(m4_convergence_gate, "seb_p1_m4_gate_nonfinite")))
+        if m4_kap > 0.0
+        else 0.0
+    )
+    rho = rho0 * (1.0 - m4_kap * g_m4_v)
+    b0_rem = (float(params[3]) * rem) if is_v12_art else 0.0
+    mu_fut = cfut + rho * t_dev_eff + b0_rem + float(np.dot(phi, th)) + float(th[8]) * (yd * (1.0 - rho))
+    sigma_fut = sig_fl + math.exp(max(-4.5, min(2.5, float(np.dot(x_scale, sc)))))
+
+    if is_v11_art:
+        # =====================================================================
+        # v11 (T8) / v12 (P7_V12_FINAL): FROZEN Stage-A A2_TWO_STATE_MIXTURE (+ A2FLOOR in v12)
+        # + Stage-B S3_COND_M1_PRESERVE_P0_11 (11 global scalars, zero 0.14 magic bias, zero ZUUU override)
+        # =====================================================================
+        mix_par = [float(v) for v in mode_doc["mixture_params"]]
+        s_cal = [float(v) for v in mode_doc["s_cal_oof_3"]]
+        s3_eta = [float(v) for v in mode_doc["pooling_s3_global"]]
+
+        act = (0.15 + 0.85 * min(1.0, tv / 0.18)) * rem
+        act_orig = (0.15 + 0.85 * min(1.0, tv0 / 0.18)) * (1.0 - tv0) if is_v12_art else act
+        low_obs = min(1.0, max(0.0, float(phi[16]) / max(act_orig, 1e-4)))
+        z_brk = max(-2.0, min(2.5, float(phi[24]) / max(act_orig, 1e-4)))
+        ag_h = float(expit(max(-20.0, min(20.0, (0.82 - tv) / 0.08)))) if is_v12_art else min(1.0, act / 0.15)
+        pi_bk = min(0.55, max(0.0, low_obs * ag_h * float(expit(max(-8.0, min(8.0, mix_par[0] + mix_par[1] * z_brk))))))
+        dmu_bk = max(0.0, -float(phi[16] * th[16])) + max(0.0, float(mix_par[3])) * low_obs * act
+        mu_lk = float(mu_fut)
+        mu_bk = mu_lk + dmu_bk
+
+        s0_c, s1_c, s2_c = s_cal[0], s_cal[1], s_cal[2]
+        sb = max(sigma_fut * math.exp(max(-0.85, min(0.85, s0_c + s1_c * rem + s2_c * tv * rem))), 1e-4)
+        sig_e = math.sqrt(sb * sb + ((1.0 / 12.0) * rem if is_integer_metar else 0.0))
+
+        # 0-DOF decoupled heavy-tail cushion (v12 A2FLOOR): strictly 0 when h >= 23 or v11
+        w_tail = 0.0
+        sig_tail_c = P12_SIGMA_TAIL_C
+        nu_tail_v = P12_NU_TAIL
+        if is_v12_art:
+            a2f = artifact.get("a2floor_params") if isinstance(artifact.get("a2floor_params"), Mapping) else {}
+            eps_tail_v = float(a2f.get("eps_tail", P12_EPS_TAIL))
+            sig_tail_c = float(a2f.get("sigma_tail_c", P12_SIGMA_TAIL_C))
+            nu_tail_v = float(a2f.get("nu_tail", P12_NU_TAIL))
+            if eps_tail_v > 0.0 and local_hour is not None and math.isfinite(float(local_hour)) and float(local_hour) < 23.0:
+                w_tail = eps_tail_v * math.sqrt(max(0.0, min(1.0, (23.0 - float(local_hour)) / 23.0)))
+
+        # 1. Single Canonical P_seb (closed-form 2-state mixture Student-t CDF + A2FLOOR, single left-censoring)
+        ex_sorted = sorted(ex_set)
+        live_mask = np.array([i not in ex_set for i in range(k_cnt)], dtype=bool)
+        if not np.any(live_mask):
+            live_mask = np.ones(k_cnt, dtype=bool)
+            ex_set = set()
+            ex_sorted = []
+        live_idx = [i for i in range(k_cnt) if live_mask[i]]
+        b0 = live_idx[0]
+
+        slo_raw = np.array([-1e6 if iv[0] is None else float(iv[0]) for iv in intervals], dtype=float)
+        shi_raw = np.array([1e6 if iv[1] is None else float(iv[1]) for iv in intervals], dtype=float)
+        c_hi_s = (1.0 - pi_bk) * stdtr(nu, (shi_raw - mu_lk) / sig_e) + pi_bk * stdtr(nu, (shi_raw - mu_bk) / sig_e)
+        c_lo_s = (1.0 - pi_bk) * stdtr(nu, (slo_raw - mu_lk) / sig_e) + pi_bk * stdtr(nu, (slo_raw - mu_bk) / sig_e)
+        loc_tail_seb = max(mu_lk, rm)
+        if w_tail > 0.0:
+            c_hi_s = (1.0 - w_tail) * c_hi_s + w_tail * stdtr(nu_tail_v, (shi_raw - loc_tail_seb) / sig_tail_c)
+            c_lo_s = (1.0 - w_tail) * c_lo_s + w_tail * stdtr(nu_tail_v, (slo_raw - loc_tail_seb) / sig_tail_c)
+        q_u = np.maximum(c_hi_s - c_lo_s, 1e-12)
+        q_u /= max(float(q_u.sum()), 1e-300)
+        p_seb_v = np.zeros(k_cnt, dtype=float)
+        p_seb_v[live_mask] = q_u[live_mask]
+        p_seb_v[b0] += float(np.sum(q_u[~live_mask]))
+        p_seb_v /= max(float(p_seb_v[live_mask].sum()), 1e-300)
+        if floor > 0.0 and len(live_idx) > 1:
+            p_seb_v[live_mask] = np.maximum(p_seb_v[live_mask], float(floor))
+            p_seb_v[~live_mask] = 0.0
+            p_seb_v /= float(p_seb_v[live_mask].sum())
+
+        # 2. Stage-B S3_COND_M1_PRESERVE_P0_11: Condition-First {b >= b_obs}, preserved P0 temp=1.0
+        p0_n = np.maximum(p, 1e-12)
+        p0_n /= max(float(p0_n.sum()), 1e-300)
+        p0_L = np.where(live_mask, p0_n, 0.0)
+        p0_L_sum = float(p0_L.sum())
+        p0_L = (p0_L / p0_L_sum) if p0_L_sum > 0.0 else p0_n.copy()
+        mu0_L = float(np.dot(p0_L, mid))
+        sig0_L = math.sqrt(max(float(np.dot(p0_L, (mid - mu0_L) ** 2)), 0.04))
+
+        mid_tr = tv * rem
+        mm = mu_lk + pi_bk * dmu_bk
+        rprec_L = max(-2.5, min(2.5, math.log(max(sig0_L, 0.15) / max(sig_e, 0.15))))
+        dis_L = min(4.0, abs(mm - mu0_L))
+        log_sig0_t = max(-1.6, min(1.4, math.log(max(sig0_L, 0.25) / 1.2)))
+
+        w_raw = float(expit(max(-12.0, min(12.0, s3_eta[0] + s3_eta[1] * tv + s3_eta[2] * tv * tv + s3_eta[3] * rprec_L))))
+        log_g = s3_eta[4] + s3_eta[5] * rem + s3_eta[6] * mid_tr + s3_eta[7] * rem * log_sig0_t + s3_eta[8] * dis_L
+        inv_g = math.exp(-max(-0.95, min(1.15, log_g)))
+        a0_w = 1.0 - w_raw
+        as_w = w_raw * inv_g
+        w_eff = as_w / max(a0_w + as_w, 1e-6)
+        shift_c = s3_eta[9] * (1.0 - w_raw) * (mm - mu0_L)
+        lam_lin = 0.35 * float(expit(max(-12.0, min(12.0, s3_eta[10]))))
+
+        mlk_c = mu_lk + shift_c
+        mbk_c = mlk_c + dmu_bk
+        c_hi_p = (1.0 - pi_bk) * stdtr(nu, (shi_raw - mlk_c) / sig_e) + pi_bk * stdtr(nu, (shi_raw - mbk_c) / sig_e)
+        c_lo_p = (1.0 - pi_bk) * stdtr(nu, (slo_raw - mlk_c) / sig_e) + pi_bk * stdtr(nu, (slo_raw - mbk_c) / sig_e)
+        if w_tail > 0.0:
+            loc_tail_p = max(mlk_c, rm)
+            c_hi_p = (1.0 - w_tail) * c_hi_p + w_tail * stdtr(nu_tail_v, (shi_raw - loc_tail_p) / sig_tail_c)
+            c_lo_p = (1.0 - w_tail) * c_lo_p + w_tail * stdtr(nu_tail_v, (slo_raw - loc_tail_p) / sig_tail_c)
+        c_hi_p[k_cnt - 1] = 1.0
+        c_lo_p[b0] = 0.0
+        ps_L = np.where(live_mask, np.maximum(c_hi_p - c_lo_p, 1e-12), 0.0)
+        ps_L /= max(float(ps_L.sum()), 1e-300)
+
+        lp = np.full(k_cnt, -1e9, dtype=float)
+        lp[live_mask] = a0_w * np.log(np.maximum(p0_L[live_mask], 1e-12)) + as_w * np.log(np.maximum(ps_L[live_mask], 1e-12))
+        lp_m = float(logsumexp(lp[live_mask]))
+        p_geo = np.zeros(k_cnt, dtype=float)
+        p_geo[live_mask] = np.exp(lp[live_mask] - lp_m)
+        out = np.where(live_mask, (1.0 - lam_lin) * p_geo + lam_lin * ((1.0 - w_eff) * p0_L + w_eff * ps_L), 0.0)
+        out /= max(float(out.sum()), 1e-300)
+        if floor > 0.0 and len(live_idx) > 1:
+            out[live_mask] = np.maximum(out[live_mask], float(floor))
+            out[~live_mask] = 0.0
+            out /= float(out[live_mask].sum())
+
+        if not np.isfinite(out).all() or np.any(out < 0.0) or abs(float(out.sum()) - 1.0) > 1e-9:
+            raise ContractError("seb_p1_posterior_invalid")
+
+        t_imp_mix = (
+            (1.0 - pi_bk) * censored_student_t_expectation(mu_lk, sig_e, nu, rm)
+            + pi_bk * censored_student_t_expectation(mu_bk, sig_e, nu, rm)
+        )
+        delta_total = t_imp_mix - p0_mu
+        shallow_inv_forcing = float(phi[18] * th[18])
+        entrain_forcing = float(phi[24] * th[24])
+        pressure_forcing = float(phi[25] * th[25])
+        rad_forcing = float(
+            phi[0] * th[0] + phi[1] * th[1] + phi[2] * th[2] + phi[3] * th[3] + phi[11] * th[11]
+            + shallow_inv_forcing + phi[22] * th[22] + entrain_forcing + phi[26] * th[26]
+        )
+        wind_forcing = float(phi[5] * th[5] + phi[6] * th[6])
+        upper_air_forcing = float(
+            shallow_inv_forcing + phi[19] * th[19] + phi[20] * th[20] + phi[21] * th[21] + phi[23] * th[23]
+        )
+        eff_snow_pin = (
+            max(0.0, _finite_float(snow_melt_pin, "seb_p1_snow_pin_nonfinite"))
+            if snow_melt_pin is not None
+            else max(0.0, float(phi[22]))
+        )
+        ph_key = solar_phase_key(tv)
+        post_ver = str(
+            artifact.get("posterior_version")
+            or (
+                POSTERIOR_VERSION_V15
+                if art_schema == ARTIFACT_SCHEMA_V15
+                else POSTERIOR_VERSION_V14
+                if art_schema == ARTIFACT_SCHEMA_V14
+                else (
+                    POSTERIOR_VERSION_V13
+                    if art_schema == ARTIFACT_SCHEMA_V13
+                    else (POSTERIOR_VERSION_V12 if is_v12_art else POSTERIOR_VERSION_V11)
+                )
+            )
+        )
+        return _seal({
+            "schema": INFERENCE_SCHEMA,
+            "posterior_version": post_ver,
+            "station_id": st,
+            "event_date": str(event_date),
+            "evidence_mode": evidence_mode,
+            "solar_phase": ph_key,
+            "tau": round(tv, 10),
+            "probabilities": {ordered_buckets[i]: float(out[i]) for i in k_range(k_cnt)},
+            "probabilities_vec": [float(v) for v in out],
+            "canonical_pseb_bucket_probabilities": {ordered_buckets[i]: float(p_seb_v[i]) for i in k_range(k_cnt)},
+            "canonical_pseb_vec": [float(v) for v in p_seb_v],
+            "forecast_tmax_c": round(p0_mu, 5),
+            "c_fut_max_c": round(cfut, 5),
+            "rmax_c": round(rm, 5),
+            "rem_climb_c": round(cfut - rm, 5),
+            "snow_melt_pin": round(eff_snow_pin, 5),
+            "raw_expected_tmax_c": round(t_imp_mix, 5),
+            "expected_tmax_eff_c": round(t_imp_mix, 5),
+            "delta_total_c": round(delta_total, 5),
+            "sky_forcing_c": round(rad_forcing, 5),
+            "rad_forcing_c": round(rad_forcing, 5),
+            "wind_forcing_c": round(wind_forcing, 5),
+            "upper_air_forcing_c": round(upper_air_forcing, 5),
+            "shallow_inv_forcing_c": round(shallow_inv_forcing, 5),
+            "entrain_forcing_c": round(entrain_forcing, 5),
+            "pressure_forcing_c": round(pressure_forcing, 5),
+            "mu_fut_c": round(mu_lk, 10),
+            "mu_fut_eff_c": round(mu_lk, 10),
+            "mixture_mu_lock_c": round(mu_lk, 10),
+            "mixture_mu_break_c": round(mu_bk, 10),
+            "mixture_dmu_break_c": round(dmu_bk, 10),
+            "mixture_pi_break": round(pi_bk, 10),
+            "a2floor_w_tail": round(w_tail, 10),
+            "a2floor_loc_c": round(loc_tail_seb, 10),
+            "a2floor_sigma_c": round(sig_tail_c, 6),
+            "a2floor_nu": round(nu_tail_v, 6),
+            "peak_hour_local": round(float(peak_hour_local), 3) if (peak_hour_local is not None and math.isfinite(float(peak_hour_local))) else None,
+            "peak_hour_day_local": int(peak_hour_day_local) if peak_hour_day_local is not None else None,
+            "peak_regime": str(peak_regime) if peak_regime else None,
+            "hours_to_peak": round(float(hours_to_peak), 2) if (hours_to_peak is not None and math.isfinite(float(hours_to_peak))) else None,
+            "post_pk_adv": round(float(post_pk_adv), 4) if (post_pk_adv is not None and math.isfinite(float(post_pk_adv))) else None,
+            "sigma_fut_c": round(sigma_fut, 6),
+            "sigma_fut_eff_c": round(sb, 10),
+            "sigma_fut_half_eff_c": round(sb, 10),
+            "nu": round(nu, 8),
+            "w_seb": round(w_eff, 5),
+            "lam_lin": round(lam_lin, 5),
+            "p_peak_locked": round(float(p_seb_v[b0]), 5),
+            "b0_index": int(b0),
+            "excluded_indices": ex_sorted,
+            "rho_effective": round(rho, 5),
+            "m4_rho_damp_kappa": round(m4_kap, 6),
+            "m4_convergence_gate": round(g_m4_v, 6),
+            "clim_rem_sd_log": round(float(x_scale[11]), 5),
+            "clim_tail_ext": round(float(x_scale[12]), 5),
+            "artifact_content_sha256": str(artifact.get("content_sha256") or ""),
+        })
+
+    raw_expected_tmax = censored_student_t_expectation(mu_fut, sigma_fut, nu, rm)
+    delta_total = raw_expected_tmax - p0_mu
+    shallow_inv_forcing = float(phi[18] * th[18]) if is_v2_plus else 0.0
+    rad_forcing = float(
+        phi[0] * th[0] + phi[1] * th[1] + phi[2] * th[2] + phi[3] * th[3] + phi[11] * th[11]
+        + shallow_inv_forcing
+        + (phi[22] * th[22] if is_v3_plus else 0.0)
+    )
+    wind_forcing = float(phi[5] * th[5] + phi[6] * th[6])
+    upper_air_forcing = (
+        float(
+            shallow_inv_forcing + phi[19] * th[19] + phi[20] * th[20] + phi[21] * th[21]
+            + (phi[23] * th[23] if is_v3_plus else 0.0)
+        )
+        if is_v2_plus
+        else 0.0
+    )
+
+    # 3-phase Tempered Bayes pooling with pre-day P0 bucket distribution
+    # v4+ precedence: station override (e.g. ZUUU) -> Koppen climate group override -> fleet
+    # v6 blends growth/peak/decay via C^inf smooth partition-of-unity spline weights,
+    # uses continuous cooling 1 - exp(-cool / 0.85), and convolves remaining-heating-weighted
+    # 1°C integer-METAR quantization variance +(1/12)*rem on integer stations.
+    ph_key = solar_phase_key(tv)
+    pool_st_overrides = mode_doc.get("pooling_station_overrides") or {}
+    pool_cg_overrides = mode_doc.get("pooling_climate_overrides") or {}
+    station_cg = (artifact.get("station_climate_groups") or {}).get(st)
+
+    def _eta_for_phase(pk_name: str) -> np.ndarray:
+        raw_vec = (
+            (pool_st_overrides.get(st) or {}).get(pk_name)
+            or ((pool_cg_overrides.get(station_cg) or {}).get(pk_name) if station_cg else None)
+            or mode_doc["pooling_fleet"][pk_name]
+        )
+        return np.asarray(raw_vec, dtype=float)
+
+    if is_v6_art:
+        w_g, w_p, w_d = smooth_phase_weights(tv)
+        eta = w_g * _eta_for_phase("growth") + w_p * _eta_for_phase("peak") + w_d * _eta_for_phase("decay")
+    else:
+        w_g, w_p, w_d = smooth_phase_weights(tv)
+        eta = _eta_for_phase(ph_key)
+
+    cool_feat = (1.0 - math.exp(-cool / COOL_DECAY_C)) if is_v6_art else (1.0 if cool > 0.0 else 0.0)
+    seb_cal_map = mode_doc.get("seb_standalone_calibration") if isinstance(mode_doc.get("seb_standalone_calibration"), Mapping) else None
+    if seb_cal_map is not None and set(seb_cal_map.keys()) == set(PHASE_KEYS):
+        cal_vec = (
+            w_g * np.asarray(seb_cal_map["growth"], dtype=float)
+            + w_p * np.asarray(seb_cal_map["peak"], dtype=float)
+            + w_d * np.asarray(seb_cal_map["decay"], dtype=float)
+        )
+        c_loc_seb = float(cal_vec[4]) if len(cal_vec) >= 5 else 0.0
+        mu_fut_eff = mu_fut + c_loc_seb * (1.0 - cool_feat) + float(cal_vec[0]) * rad_forcing * rem
+        lk_seb = max(-0.85, min(0.85, float(cal_vec[1] + cal_vec[2] * rem + cal_vec[3] * (tv * rem))))
+        sigma_fut_eff = max(sigma_fut * math.exp(lk_seb), 1e-5)
+        sigma_fut_half_eff = max(sigma_fut * math.exp(0.5 * lk_seb), 1e-5)
+        expected_tmax_eff = censored_student_t_expectation(mu_fut_eff, sigma_fut_eff, nu, rm)
+    else:
+        mu_fut_eff = mu_fut
+        sigma_fut_eff = sigma_fut
+        sigma_fut_half_eff = sigma_fut
+        expected_tmax_eff = raw_expected_tmax
+    e0, e1, e2, e_cool, c_off, c_deshrink, b_rad, k0, k1, k_mid, k_p0 = [float(v) for v in eta[:11]]
+    is_v4_pool = len(eta) >= N_POOL_PARAMS
+    k_dis_cold = max(0.0, float(eta[11])) if is_v4_pool else 0.0
+    lam_lin = (0.35 * float(expit(max(-12.0, min(12.0, float(eta[12])))))) if is_v4_pool else 0.0
+    dis_cold = min(4.0, max(0.0, mu_p0_masked - mu_fut)) if is_v4_pool else 0.0
+    k_dis_term = k_dis_cold * dis_cold
+
+    w_seb = float(expit(max(-12.0, min(12.0, e0 + e1 * tv + e2 * tv * tv + e_cool * cool_feat))))
+    mu_eff = (
+        mu_fut
+        + c_deshrink * (1.0 - w_seb) * (mu_fut - mu_p0_masked)
+        + c_off * (mu_p0_masked - p0_mu)
+        + b_rad * rad_forcing * rem
+    )
+    log_k_hi = 1.4 if is_v4_pool else 1.1
+    log_k = max(-1.1, min(log_k_hi, k0 + k1 * rem + k_mid * (tv * rem) + k_p0 * rem * log_sig_p0_rel + k_dis_term))
+    sig_base = max(sigma_fut * math.exp(log_k), 1e-5)
+    sig_eff = math.sqrt(sig_base * sig_base + (1.0 / 12.0) * rem) if (is_v6_art and is_integer_metar) else sig_base
+
+    log_q = censored_bucket_logprobs(mu_eff, sig_eff, nu, intervals, excluded_indices=sorted(ex_set))
+    live_mask = p_m > 0.0
+    live_idx = [i for i in range(k_cnt) if live_mask[i]]
+    b0 = live_idx[0]
+
+    log_post = np.full(k_cnt, -np.inf, dtype=float)
+    log_post[live_mask] = (1.0 - w_seb) * np.log(np.maximum(p_m[live_mask], 1e-300)) + w_seb * log_q[live_mask]
+    log_post[live_mask] -= float(logsumexp(log_post[live_mask]))
+    p_geo_live = np.exp(log_post[live_mask])
+
+    out = np.zeros(k_cnt, dtype=float)
+    if lam_lin > 0.0:
+        p_seb_live = np.exp(log_q[live_mask])
+        p_seb_live /= max(float(p_seb_live.sum()), 1e-300)
+        p_lin_live = (1.0 - w_seb) * p_m[live_mask] + w_seb * p_seb_live
+        out[live_mask] = (1.0 - lam_lin) * p_geo_live + lam_lin * p_lin_live
+    else:
+        out[live_mask] = p_geo_live
+
+    if floor > 0.0 and len(live_idx) > 1:
+        out[live_mask] = np.maximum(out[live_mask], float(floor))
+        out[~live_mask] = 0.0
+        out /= float(out.sum())
+
+    if not np.isfinite(out).all() or np.any(out < 0.0) or abs(float(out.sum()) - 1.0) > 1e-9:
+        raise ContractError("seb_p1_posterior_invalid")
+
+    p_peak_locked = float(math.exp(log_q[b0])) if math.isfinite(log_q[b0]) else 0.0
+    post_ver = str(artifact.get("posterior_version") or POSTERIOR_VERSION)
+    eff_snow_pin = (
+        max(0.0, _finite_float(snow_melt_pin, "seb_p1_snow_pin_nonfinite"))
+        if snow_melt_pin is not None
+        else (max(0.0, float(phi[22])) if is_v3_plus and len(phi) > 22 else 0.0)
+    )
+    receipt: dict[str, Any] = {
+        "schema": INFERENCE_SCHEMA,
+        "posterior_version": post_ver,
+        "station_id": st,
+        "event_date": str(event_date),
+        "evidence_mode": evidence_mode,
+        "solar_phase": ph_key,
+        "tau": round(tv, 5),
+        "probabilities": {ordered_buckets[i]: float(out[i]) for i in k_range(k_cnt)},
+        "probabilities_vec": [float(v) for v in out],
+        "forecast_tmax_c": round(p0_mu, 5),
+        "c_fut_max_c": round(cfut, 5),
+        "rmax_c": round(rm, 5),
+        "rem_climb_c": round(cfut - rm, 5),
+        "snow_melt_pin": round(eff_snow_pin, 5),
+        "raw_expected_tmax_c": round(raw_expected_tmax, 5),
+        "delta_total_c": round(delta_total, 5),
+        "sky_forcing_c": round(rad_forcing, 5),
+        "rad_forcing_c": round(rad_forcing, 5),
+        "wind_forcing_c": round(wind_forcing, 5),
+        "upper_air_forcing_c": round(upper_air_forcing, 5),
+        "shallow_inv_forcing_c": round(shallow_inv_forcing, 5),
+        "mu_fut_c": round(mu_fut, 5),
+        "sigma_fut_c": round(sigma_fut, 5),
+        "nu": round(nu, 4),
+        "w_seb": round(w_seb, 5),
+        "p_peak_locked": round(p_peak_locked, 5),
+        "b0_index": int(b0),
+        "excluded_indices": sorted(ex_set),
+        "artifact_content_sha256": str(artifact.get("content_sha256") or ""),
+    }
+    if is_v4_pool:
+        receipt["k_dis_cold_term"] = round(k_dis_term, 5)
+        receipt["lam_lin"] = round(lam_lin, 5)
+        if station_cg:
+            receipt["climate_group"] = str(station_cg)
+    if is_v5_art:
+        receipt["clim_rem_sd_log"] = round(float(x_scale[11]), 5)
+        receipt["clim_tail_ext"] = round(float(x_scale[12]), 5)
+    if is_v8_plus:
+        receipt["u_bsm_rho_logit"] = round(u_bsm, 5)
+        receipt["rho_effective"] = round(rho, 5)
+    if is_v9_plus or seb_cal_map is not None:
+        receipt["mu_fut_eff_c"] = round(mu_fut_eff, 5)
+        receipt["sigma_fut_eff_c"] = round(sigma_fut_eff, 5)
+        receipt["sigma_fut_half_eff_c"] = round(sigma_fut_half_eff, 5)
+        receipt["expected_tmax_eff_c"] = round(expected_tmax_eff, 5)
+    return _seal(receipt)
+
+
+def k_range(n: int) -> range:
+    return range(n)
+
+
+def _load_clim_8yr() -> dict[str, Any]:
+    global _CLIM_8YR_CACHE
+    if _CLIM_8YR_CACHE is None:
+        if CLIM_8YR_PATH.is_file():
+            doc = json.loads(CLIM_8YR_PATH.read_text(encoding="utf-8"))
+            _CLIM_8YR_CACHE = dict(doc.get("stations") or {})
+        else:
+            _CLIM_8YR_CACHE = {}
+    return _CLIM_8YR_CACHE
+
+
+def _compute_clim_scale_v5(
+    station_id: str,
+    event_date: str,
+    eff_local_hour: float,
+    rem: float,
+    c_fut_max_c: float,
+) -> tuple[float, float]:
+    """Compute strictly-causal pre-2024 8-year observed climatology scale features:
+      - clim_rem_sd_log : log(rem_sd_24(st, m, h) / 1.2)
+      - clim_tail_ext   : excess beyond 8yr [tmax_p05, tmax_p95] / tmax_sd * rem
+    """
+    st_c = _load_clim_8yr().get(str(station_id).strip().upper())
+    if not isinstance(st_c, Mapping):
+        return 0.0, 0.0
+    m_str = str(date.fromisoformat(str(event_date)).month)
+    mc = (st_c.get("monthly") or {}).get(m_str)
+    if not isinstance(mc, Mapping):
+        return 0.0, 0.0
+    rem_sd_24 = mc.get("rem_sd_24") or ()
+    if len(rem_sd_24) == 24:
+        hf = max(0.0, min(23.0, float(eff_local_hour)))
+        h0 = int(hf)
+        h1 = min(23, h0 + 1)
+        frac = hf - float(h0)
+        rem_sd = max(0.20, (1.0 - frac) * float(rem_sd_24[h0]) + frac * float(rem_sd_24[h1]))
+        clim_rem_sd_log = max(-1.8, min(1.2, math.log(rem_sd / 1.2)))
+    else:
+        clim_rem_sd_log = 0.0
+    tmax_p05 = float(mc.get("tmax_p05", -50.0))
+    tmax_p95 = float(mc.get("tmax_p95", 50.0))
+    tmax_sd = max(1.0, float(mc.get("tmax_sd", 3.0)))
+    tail_exc = max(0.0, float(c_fut_max_c) - tmax_p95) + max(0.0, tmax_p05 - float(c_fut_max_c))
+    clim_tail_ext = max(0.0, min(2.0, tail_exc / tmax_sd)) * float(rem)
+    return round(clim_rem_sd_log, 6), round(clim_tail_ext, 6)
+
+
+def _load_station_elevations() -> dict[str, float]:
+    global _STATION_ELEV_CACHE
+    if _STATION_ELEV_CACHE is None:
+        elevs: dict[str, float] = {}
+        if TERRAIN_PATH.is_file():
+            doc = json.loads(TERRAIN_PATH.read_text(encoding="utf-8"))
+            for sys_map in (doc.get("systems") or {}).values():
+                if not isinstance(sys_map, Mapping):
+                    continue
+                for st_id, rec in sys_map.items():
+                    if isinstance(rec, Mapping) and rec.get("station_elevation_m") is not None:
+                        elevs[str(st_id).upper()] = float(rec["station_elevation_m"])
+        _STATION_ELEV_CACHE = elevs
+    return _STATION_ELEV_CACHE
+
+
+def compute_upper_air_operators_v3(
+    *,
+    elevation_m: float,
+    hour: int,
+    tau: float,
+    rem: float,
+    act: float,
+    t_obs_c: float,
+    c_fut_max_c: float,
+    low_obs: float,
+    rh_obs_pct: float | None,
+    upper_air_24h: Mapping[str, Sequence[float | None]] | None,
+    t_sunrise: float = 6.5,
+    t_noon: float = 12.5,
+    t_cutoff: float = 16.5,
+) -> tuple[tuple[float, float, float, float], tuple[float, float], float]:
+    """Solar-adaptive upper-air & BLH physical operator builder shared by v3 training and live P1."""
+    if not upper_air_24h:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0
+
+    t850 = upper_air_24h.get("t850_c") or ()
+    t925 = upper_air_24h.get("t925_c") or ()
+    t700 = upper_air_24h.get("t700_c") or ()
+    blh = upper_air_24h.get("blh_m") or ()
+    if len(t850) < 24 and len(t700) < 24:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0
+
+    h_c = max(0, min(23, int(hour)))
+    elev = float(elevation_m)
+
+    if elev >= 950.0:
+        up_arr, z_up = (t700, 3010.0) if (len(t700) == 24 and t700[h_c] is not None) else (t850, 1500.0)
+        if elev >= 1350.0 or len(t850) < 24 or t850[h_c] is None:
+            low_arr, z_low = up_arr, z_up
+        else:
+            low_arr, z_low = t850, 1500.0
+    else:
+        up_arr, z_up = t850, 1460.0
+        if elev < 550.0 and len(t925) == 24 and t925[h_c] is not None:
+            low_arr, z_low = t925, 760.0
+        else:
+            low_arr, z_low = t850, 1460.0
+
+    t_low_now = low_arr[h_c] if h_c < len(low_arr) else None
+    if t_low_now is None:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0
+
+    h_pk_lo = max(8, min(15, int(round(float(t_noon) - 1.0))))
+    h_pk_hi = max(h_pk_lo + 1, min(21, int(round(float(t_cutoff)))))
+    blh_aft = [float(blh[k]) for k in range(h_pk_lo, h_pk_hi + 1) if k < len(blh) and blh[k] is not None]
+    blh_pk = max(blh_aft) if blh_aft else 900.0
+
+    dz_low = max(100.0, z_low - elev)
+    inv_excess_c = (float(t_low_now) + 0.0060 * dz_low) - float(t_obs_c)
+    s_inv = max(0.0, min(2.0, (inv_excess_c - 1.0) / 4.0))
+
+    rh_wet = max(0.0, min(1.0, (float(rh_obs_pct) - 60.0) / 40.0)) if rh_obs_pct is not None else 0.3
+    moist_trap = 0.30 + 0.70 * max(max(0.0, min(1.0, float(low_obs))), rh_wet)
+    f_shallow = max(0.0, min(1.3, (800.0 - blh_pk) / 550.0))
+    shallow_inv_trap = max(0.0, min(2.0, s_inv * f_shallow * moist_trap)) * float(act)
+
+    dz_up = max(200.0, z_up - elev)
+    pk_start = min(h_pk_hi, max(h_pk_lo, h_c))
+    pot_vals = [
+        float(up_arr[k]) + 0.0095 * dz_up
+        for k in range(pk_start, h_pk_hi + 1)
+        if k < len(up_arr) and up_arr[k] is not None
+    ]
+    theta_up_pk = max(pot_vals) if pot_vals else (float(t_low_now) + 0.0095 * dz_low)
+    e_pot = max(0.0, min(1.8, (theta_up_pk - float(c_fut_max_c)) / 3.5))
+    f_deep = max(0.0, min(1.5, (blh_pk - 850.0) / 900.0))
+    deep_mix_surge = max(0.0, min(2.0, f_deep * e_pot * (1.0 - 0.65 * max(0.0, min(1.0, float(low_obs)))))) * float(act)
+
+    h_early = max(5, min(10, int(round(float(t_sunrise) + 0.5))))
+    h_late = max(h_early + 3, min(21, int(round(float(t_cutoff) - 0.5))))
+    t_up_e = up_arr[h_early] if h_early < len(up_arr) else None
+    t_up_l = up_arr[h_late] if h_late < len(up_arr) else None
+    if t_up_e is not None and t_up_l is not None:
+        upper_adv_raw = max(-2.0, min(2.0, (float(t_up_l) - float(t_up_e)) / 3.5))
+    else:
+        upper_adv_raw = 0.0
+    upper_adv_trend = upper_adv_raw * float(act)
+
+    blh_vent_anom = max(-1.2, min(1.8, (blh_pk - 950.0) / 750.0)) * float(act)
+
+    shallow_blh_sc = max(-1.0, min(1.2, (700.0 - blh_pk) / 550.0)) * float(rem)
+    z_brk = (blh_pk - 700.0) / 380.0
+    inv_breakup_uncert = max(0.0, min(1.8, s_inv * math.exp(-(z_brk * z_brk)))) * float(rem)
+
+    return (
+        (
+            round(shallow_inv_trap, 6),
+            round(deep_mix_surge, 6),
+            round(upper_adv_trend, 6),
+            round(blh_vent_anom, 6),
+        ),
+        (
+            round(shallow_blh_sc, 6),
+            round(inv_breakup_uncert, 6),
+        ),
+        round(upper_adv_raw, 6),
+    )
+
+
+def compute_upper_air_operators(
+    *,
+    elevation_m: float,
+    hour: int,
+    tau: float,
+    rem: float,
+    act: float,
+    t_obs_c: float,
+    c_fut_max_c: float,
+    low_obs: float,
+    rh_obs_pct: float | None,
+    upper_air_24h: Mapping[str, Sequence[float | None]] | None,
+) -> tuple[tuple[float, float, float, float], tuple[float, float]]:
+    """Exact pure upper-air & BLH physical operator builder shared by offline training and live P1."""
+    if not upper_air_24h:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
+
+    t850 = upper_air_24h.get("t850_c") or ()
+    t925 = upper_air_24h.get("t925_c") or ()
+    t700 = upper_air_24h.get("t700_c") or ()
+    blh = upper_air_24h.get("blh_m") or ()
+    if len(t850) < 24 and len(t700) < 24:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
+
+    h_c = max(0, min(23, int(hour)))
+    elev = float(elevation_m)
+
+    if elev >= 950.0:
+        up_arr, z_up = (t700, 3010.0) if (len(t700) == 24 and t700[h_c] is not None) else (t850, 1500.0)
+        if elev >= 1350.0 or len(t850) < 24 or t850[h_c] is None:
+            low_arr, z_low = up_arr, z_up
+        else:
+            low_arr, z_low = t850, 1500.0
+    else:
+        up_arr, z_up = t850, 1460.0
+        if elev < 550.0 and len(t925) == 24 and t925[h_c] is not None:
+            low_arr, z_low = t925, 760.0
+        else:
+            low_arr, z_low = t850, 1460.0
+
+    t_low_now = low_arr[h_c] if h_c < len(low_arr) else None
+    if t_low_now is None:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
+
+    blh_aft = [float(blh[k]) for k in range(11, 17) if k < len(blh) and blh[k] is not None]
+    blh_pk = max(blh_aft) if blh_aft else 900.0
+
+    dz_low = max(100.0, z_low - elev)
+    inv_excess_c = (float(t_low_now) + 0.0060 * dz_low) - float(t_obs_c)
+    s_inv = max(0.0, min(2.0, (inv_excess_c - 1.0) / 4.0))
+
+    rh_wet = max(0.0, min(1.0, (float(rh_obs_pct) - 60.0) / 40.0)) if rh_obs_pct is not None else 0.3
+    moist_trap = 0.30 + 0.70 * max(max(0.0, min(1.0, float(low_obs))), rh_wet)
+    f_shallow = max(0.0, min(1.3, (800.0 - blh_pk) / 550.0))
+    shallow_inv_trap = max(0.0, min(2.0, s_inv * f_shallow * moist_trap)) * float(act)
+
+    dz_up = max(200.0, z_up - elev)
+    pk_start = min(16, max(11, h_c))
+    pot_vals = [
+        float(up_arr[k]) + 0.0095 * dz_up
+        for k in range(pk_start, 17)
+        if k < len(up_arr) and up_arr[k] is not None
+    ]
+    theta_up_pk = max(pot_vals) if pot_vals else (float(t_low_now) + 0.0095 * dz_low)
+    e_pot = max(0.0, min(1.8, (theta_up_pk - float(c_fut_max_c)) / 3.5))
+    f_deep = max(0.0, min(1.5, (blh_pk - 850.0) / 900.0))
+    deep_mix_surge = max(0.0, min(2.0, f_deep * e_pot * (1.0 - 0.65 * max(0.0, min(1.0, float(low_obs)))))) * float(act)
+
+    t_up_08 = up_arr[8] if len(up_arr) > 8 else None
+    t_up_15 = up_arr[15] if len(up_arr) > 15 else None
+    if t_up_08 is not None and t_up_15 is not None:
+        upper_adv_trend = max(-2.0, min(2.0, (float(t_up_15) - float(t_up_08)) / 3.5)) * float(act)
+    else:
+        upper_adv_trend = 0.0
+
+    blh_vent_anom = max(-1.2, min(1.8, (blh_pk - 950.0) / 750.0)) * float(act)
+
+    shallow_blh_sc = max(-1.0, min(1.2, (700.0 - blh_pk) / 550.0)) * float(rem)
+    z_brk = (blh_pk - 700.0) / 380.0
+    inv_breakup_uncert = max(0.0, min(1.8, s_inv * math.exp(-(z_brk * z_brk)))) * float(rem)
+
+    return (
+        (
+            round(shallow_inv_trap, 6),
+            round(deep_mix_surge, 6),
+            round(upper_adv_trend, 6),
+            round(blh_vent_anom, 6),
+        ),
+        (
+            round(shallow_blh_sc, 6),
+            round(inv_breakup_uncert, 6),
+        ),
+    )
+
+
+def _load_station_meta() -> dict[str, dict[str, Any]]:
+    global _STATION_META_CACHE
+    if _STATION_META_CACHE is None:
+        doc = json.loads(ARCHETYPES_PATH.read_text(encoding="utf-8"))
+        _STATION_META_CACHE = dict(doc.get("stations") or {})
+    return _STATION_META_CACHE
+
+
+# Frozen v3 geographic wind sectors matching sealed config/artifacts/p0_seb_bayes_v3.json
+# (29 onshore sea/lake/estuary + 13 Foehn/dryline stations) so live P1 receipts stay
+# 100% hash-invariant while diagnostic SEB-BSM profiles evolve independently.
+_V3_GEO_ONSHORE: dict[str, tuple[float, float]] = {
+    "CYYZ": (110.0, 210.0),
+    "EGLC": (45.0, 135.0),
+    "EHAM": (260.0, 350.0),
+    "FACT": (170.0, 290.0),
+    "KHOU": (110.0, 195.0),
+    "KLAX": (210.0, 295.0),
+    "KLGA": (85.0, 185.0),
+    "KMIA": (55.0, 155.0),
+    "KORD": (30.0, 130.0),
+    "KSEA": (215.0, 320.0),
+    "KSFO": (240.0, 325.0),
+    "LLBG": (245.0, 335.0),
+    "LTFM": (315.0, 55.0),
+    "MPMG": (120.0, 210.0),
+    "NZWN": (145.0, 225.0),
+    "OEJN": (240.0, 335.0),
+    "OPKC": (195.0, 275.0),
+    "RCSS": (15.0, 95.0),
+    "RJTT": (90.0, 195.0),
+    "RKPK": (115.0, 215.0),
+    "RKSI": (210.0, 305.0),
+    "RPLL": (230.0, 310.0),
+    "SAEZ": (20.0, 130.0),
+    "WMKK": (200.0, 295.0),
+    "WSSS": (80.0, 185.0),
+    "ZGGG": (135.0, 225.0),
+    "ZGSZ": (155.0, 260.0),
+    "ZSPD": (55.0, 155.0),
+    "ZSQD": (105.0, 205.0),
+}
+
+_V3_GEO_WARM_OFFSHORE: dict[str, tuple[float, float]] = {
+    "CYYZ": (220.0, 310.0),
+    "EGLC": (180.0, 255.0),
+    "EHAM": (120.0, 210.0),
+    "FACT": (15.0, 110.0),
+    "KHOU": (235.0, 320.0),
+    "KLAX": (20.0, 105.0),
+    "KLGA": (215.0, 290.0),
+    "KMIA": (215.0, 300.0),
+    "KORD": (180.0, 265.0),
+    "KSEA": (70.0, 165.0),
+    "KSFO": (30.0, 120.0),
+    "LLBG": (75.0, 160.0),
+    "LTFM": (160.0, 240.0),
+    "MPMG": (315.0, 45.0),
+    "NZWN": (320.0, 35.0),
+    "OEJN": (45.0, 135.0),
+    "OPKC": (15.0, 105.0),
+    "RCSS": (190.0, 270.0),
+    "RJTT": (250.0, 330.0),
+    "RKPK": (260.0, 340.0),
+    "RKSI": (50.0, 140.0),
+    "RPLL": (50.0, 130.0),
+    "SAEZ": (290.0, 20.0),
+    "WMKK": (40.0, 140.0),
+    "WSSS": (260.0, 340.0),
+    "ZGGG": (295.0, 25.0),
+    "ZGSZ": (15.0, 90.0),
+    "ZSPD": (200.0, 285.0),
+    "ZSQD": (265.0, 345.0),
+}
+
+_V3_GEO_DOWNSLOPE_FOEHN: dict[str, tuple[float, float]] = {
+    "KDEN": (235.0, 320.0),
+    "KBKF": (235.0, 320.0),
+    "ZBAA": (285.0, 350.0),
+    "LIMC": (325.0, 40.0),
+    "EDDM": (145.0, 225.0),
+    "KAUS": (235.0, 305.0),
+    "KDAL": (230.0, 300.0),
+    "KLAX": (25.0, 95.0),
+    "KSFO": (30.0, 110.0),
+    "FACT": (20.0, 105.0),
+    "RJTT": (265.0, 335.0),
+    "ZUUU": (280.0, 355.0),
+    "ZUCK": (280.0, 355.0),
+}
+
+
+def _load_geo_sectors() -> tuple[dict[str, tuple[float, float]], dict[str, tuple[float, float]], dict[str, tuple[float, float]]]:
+    global _GEO_SECTORS_CACHE
+    if _GEO_SECTORS_CACHE is None:
+        _GEO_SECTORS_CACHE = (
+            dict(_V3_GEO_ONSHORE),
+            dict(_V3_GEO_WARM_OFFSHORE),
+            dict(_V3_GEO_DOWNSLOPE_FOEHN),
+        )
+    return _GEO_SECTORS_CACHE
+
+
+def v15_foehn_warm_configured(station_id: str) -> bool:
+    """v15: phi[6] only exists where a downslope-foehn or warm-offshore sector is configured.
+
+    Stations without either sector no longer inherit the global (135, 225) / (315, 45) default
+    warm-sector fallback (humid onshore southerlies were being scored as foehn).
+    """
+    st = str(station_id).strip().upper()
+    _, geo_warm, geo_foehn = _load_geo_sectors()
+    return st in geo_warm or st in geo_foehn
+
+
+def v15_purify_phi(phi: Sequence[float], station_id: str) -> list[float]:
+    """v15 in-place slot freeze: zero retired slots and unconfigured-station phi[6]; indices never shift."""
+    out = [float(v) for v in phi]
+    for j in V15_RETIRED_MEAN_SLOTS:
+        if j < len(out):
+            out[j] = 0.0
+    if len(out) > 6 and not v15_foehn_warm_configured(station_id):
+        out[6] = 0.0
+    return out
+
+
+def v15_sign_violations(doc: Mapping[str, Any], *, tol: float = 0.0) -> list[str]:
+    """Every theta outside its v15 thermodynamic sign bound (fleet + every station-season, both modes)."""
+    bad: list[str] = []
+    modes = doc.get("modes") if isinstance(doc, Mapping) else None
+    if not isinstance(modes, Mapping):
+        return ["modes_missing"]
+    for mode_name in sorted(EVIDENCE_MODES):
+        m = modes.get(mode_name)
+        if not isinstance(m, Mapping):
+            bad.append(f"{mode_name}:mode_missing")
+            continue
+        vecs: list[tuple[str, Any]] = [("fleet", m.get("physics_fleet"))]
+        phys = m.get("physics_by_station_season")
+        if isinstance(phys, Mapping):
+            vecs.extend(sorted(phys.items()))
+        for key, vec in vecs:
+            if isinstance(vec, (str, bytes)) or not isinstance(vec, Sequence):
+                bad.append(f"{mode_name}:{key}:vector_missing")
+                continue
+            for j, (lo, hi) in V15_THETA_SIGN_BOUNDS.items():
+                if 4 + j >= len(vec):
+                    bad.append(f"{mode_name}:{key}:theta{j}:missing")
+                    continue
+                v = float(vec[4 + j])
+                if (lo is not None and v < lo - tol) or (hi is not None and v > hi + tol):
+                    bad.append(f"{mode_name}:{key}:theta{j}={v:.6g}")
+    return bad
+
+
+def _report_has_frozen_or_snow(rec: Mapping[str, Any] | None) -> bool:
+    if not isinstance(rec, Mapping):
+        return False
+    toks = rec.get("weather_tokens")
+    if toks is None and isinstance(rec.get("values"), Mapping):
+        toks = rec["values"].get("weather_tokens")
+    if isinstance(toks, str):
+        toks = toks.split()
+    if not isinstance(toks, Sequence):
+        return False
+    for tok in toks:
+        t = str(tok or "").strip().upper()
+        if not t or t.startswith("VC"):
+            continue
+        if any(code in t for code in ("SN", "SG", "PL", "IC", "FZ")):
+            return True
+    return False
+
+
+def _compute_daytime_peak_cooling(
+    *,
+    t_obs: float,
+    eff_h_float: float,
+    h_clamped: int,
+    t_sunrise: float,
+    eff_reports: Mapping[int, Mapping[str, Any]],
+    all_settling_reports: Sequence[Mapping[str, Any]] | None,
+    tz_name: str,
+    event_date: str,
+    raw_cool_c: float,
+    raw_hrs: float,
+    latest_is_subdegree: bool = False,
+    raw_cool_uncertainty_c: float = 0.0,
+) -> tuple[float, float, float]:
+    """Separate daytime radiative peak cooling from predawn/nocturnal warm highs.
+
+    Hard censoring floor (`rmax_c`) always keeps the full-day 00:00..now maximum.
+    Post-peak thermal deduction (`post_peak_signal`, scale `cool/hrs`) only counts
+    cooling from a daytime peak attained at or after local sunrise, preventing a
+    00:53 warm-night high from being misclassified as post-peak cooling while the
+    morning is actively warming.
+    """
+    sr = float(t_sunrise)
+    if eff_h_float < sr:
+        return 0.0, 0.0, 0.0
+
+    day_pts: list[tuple[float, float, bool]] = [(eff_h_float, float(t_obs), bool(latest_is_subdegree))]
+    h_sr = max(0, min(23, int(math.floor(sr))))
+    tz_obj: ZoneInfo | None = None
+    day0_ts: float | None = None
+    try:
+        tz_obj = ZoneInfo(str(tz_name))
+        d0 = date.fromisoformat(str(event_date))
+        day0_ts = datetime(d0.year, d0.month, d0.day, 0, 0, tzinfo=tz_obj).timestamp()
+    except Exception:
+        tz_obj = None
+        day0_ts = None
+
+    for h_i in range(h_sr, h_clamped + 1):
+        rec = eff_reports.get(h_i)
+        if not isinstance(rec, Mapping):
+            continue
+        t_v, is_sub = extract_canonical_report_temperature(rec)
+        if t_v is None:
+            continue
+        h_pt = float(h_i)
+        v_dt = rec.get("valid_at")
+        if isinstance(v_dt, datetime) and day0_ts is not None:
+            h_pt = (v_dt.timestamp() - day0_ts) / 3600.0
+        if sr - 1e-6 <= h_pt <= eff_h_float + 1e-6:
+            day_pts.append((h_pt, float(t_v), bool(is_sub)))
+
+    if all_settling_reports is not None and day0_ts is not None:
+        for r_s in all_settling_reports:
+            if not isinstance(r_s, Mapping):
+                continue
+            v_dt = r_s.get("valid_at")
+            if not isinstance(v_dt, datetime):
+                continue
+            t_v, is_sub = extract_canonical_report_temperature(r_s)
+            if t_v is None:
+                continue
+            h_pt = (v_dt.timestamp() - day0_ts) / 3600.0
+            if sr - 1e-6 <= h_pt <= eff_h_float + 1e-6:
+                day_pts.append((h_pt, float(t_v), bool(is_sub)))
+
+    # If caller passed only the current-hour snapshot (e.g. synthetic test), fall back
+    # to raw_cool_c/raw_hrs ONLY when the implied peak hour is at or after sunrise.
+    if len(day_pts) <= 2 and all(abs(hp - eff_h_float) < 1e-3 for hp, _, _ in day_pts):
+        peak_h_est = eff_h_float - max(0.0, float(raw_hrs))
+        if peak_h_est < sr - 0.25:
+            return 0.0, 0.0, 0.0
+        return max(0.0, float(raw_cool_c)), max(0.0, float(raw_hrs)), max(0.0, float(raw_cool_uncertainty_c))
+
+    peak_day_t = max(tp for _, tp, _ in day_pts)
+    cool_day = max(0.0, peak_day_t - float(t_obs))
+    if cool_day <= 1e-9:
+        return 0.0, 0.0, 0.0
+    peak_day_h, _, peak_day_sub = max(
+        ((hp, tp, sub) for hp, tp, sub in day_pts if tp >= peak_day_t - 1e-6),
+        key=lambda item: item[0],
+    )
+    hrs_day = max(0.0, eff_h_float - peak_day_h)
+    cool_day_unc = float(cooling_rounding_uncertainty_c(peak_day_sub, bool(latest_is_subdegree)))
+    return float(cool_day), float(hrs_day), cool_day_unc
+
+
+def resolve_obs_local_hour(
+    hour: int,
+    axis_hour_dt: datetime,
+    latest_report: Mapping[str, Any] | None,
+    *,
+    continuous_obs_clock: bool = False,
+) -> float | None:
+    """Single canonical observation-clock resolver shared by live prefix acceptance and board.
+
+    - ``continuous_obs_clock=True`` (v13): preserves exact minute-level ``valid_at`` including
+      early routine reports (e.g. 13:50 -> 13.8333 in slot 14, 16:53 -> 16.8833 in slot 17).
+    - ``continuous_obs_clock=False`` (v12 rollback): clamps negative offsets to 0.0 (integer slot).
+    """
+    if not isinstance(latest_report, Mapping):
+        return None
+    valid_at = latest_report.get("valid_at")
+    if not isinstance(valid_at, datetime):
+        return None
+    raw_offset_h = (valid_at - axis_hour_dt).total_seconds() / 3600.0
+    if continuous_obs_clock:
+        return max(0.0, min(23.99, float(hour) + raw_offset_h))
+    return float(hour) + max(0.0, raw_offset_h)
+
+
+def build_live_seb_state(
+    *,
+    station_id: str,
+    event_date: str,
+    tz_name: str,
+    hour: int,
+    c_nat_24h: Sequence[float],
+    matched_reports: Mapping[int, Mapping[str, Any]],
+    forecast_by_hour: Mapping[int, Mapping[str, Any]] | Sequence[Mapping[str, Any]],
+    swobs_by_hour: Mapping[int, float],
+    running_max_c: float | None,
+    cooling_from_peak_c: float,
+    hours_since_peak: float,
+    yday_err_c: float,
+    shape_spread_c: float,
+    upper_air_24h: Mapping[str, Sequence[float | None]] | None = None,
+    latest_report: Mapping[str, Any] | None = None,
+    latest_local_hour: float | None = None,
+    as_of_local_hour: float | None = None,
+    all_settling_reports: Sequence[Mapping[str, Any]] | None = None,
+    cooling_uncertainty_c: float | None = None,
+    continuous_obs_clock: bool = False,
+    _include_gear_history: bool = True,
+) -> dict[str, Any]:
+    """Build exact 18-op SEB physical state from verified live MOS prefix sources.
+
+    Zero network/DB I/O; uses only static map geometry (shoreline/mountain azimuths)
+    and verified observations up to `hour`.
+    """
+    st = str(station_id).strip().upper()
+    meta = _load_station_meta().get(st, {})
+    lat = float(meta.get("latitude", 35.0))
+    lon = float(meta.get("longitude", 0.0))
+    is_us_f = str(meta.get("unit", "C")).upper() == "F"
+    is_coastal = bool(meta.get("coastal_sea_breeze", False))
+    hemi = str(meta.get("hemisphere", "N")).upper()
+
+    geo_onshore, geo_warm, geo_foehn = _load_geo_sectors()
+    onshore_sec = geo_onshore.get(st)
+    warm_sec = geo_warm.get(st, (135.0, 225.0) if hemi == "N" else (315.0, 45.0))
+    foehn_sec = geo_foehn.get(st)
+
+    h_clamped = max(0, min(23, int(hour)))
+    eff_h_float = float(h_clamped)
+    if latest_local_hour is not None and math.isfinite(float(latest_local_hour)):
+        lat_h_v = float(latest_local_hour)
+        if continuous_obs_clock:
+            # v13 continuous event-driven clock: allow early reports (e.g. 13:50 -> 13.8333 in slot 14)
+            # as well as sub-hourly reports (e.g. 14:30 -> 14.5) bounded cleanly within [0.0, 23.99].
+            eff_h_float = max(0.0, min(min(23.99, float(h_clamped) + 0.99), lat_h_v))
+        elif lat_h_v > eff_h_float:
+            eff_h_float = min(float(h_clamped) + 0.99, lat_h_v)
+
+    c24 = np.asarray(c_nat_24h, dtype=float)
+    # Physical clock strictly anchored to observation report timestamp `eff_h_float`
+    # (never extrapolated forward by refresh wall-clock `as_of_local_hour`), ensuring
+    # bit-identical idempotency when the same report is re-evaluated across refreshes.
+    _ = as_of_local_hour
+    clock_h_float = eff_h_float
+
+    sch = compute_solar_progress(
+        lat_deg=lat, lon_deg=lon, event_date=event_date, tz_name=tz_name,
+        c_nat_24h=c24, local_hour=clock_h_float,
+    )
+    tau = float(sch["tau"])
+    rem = 1.0 - tau
+    post_cut = float(sch["post_cut"])
+    act = (0.15 + 0.85 * min(1.0, tau / 0.18)) * rem
+
+    if continuous_obs_clock:
+        # Floor-based continuous linear interpolation with extremum-preserving c_fut_max_raw:
+        # strictly covers [c_now(eff_h_float)] + list(c24[ceil(eff_h_float):]) so no integer peak is missed.
+        h_lo = max(0, min(23, int(math.floor(eff_h_float))))
+        h_hi_interp = min(23, h_lo + 1)
+        h_ceil = min(23, int(math.ceil(eff_h_float)))
+        frac_rep = eff_h_float - float(h_lo)
+        c_now = (1.0 - frac_rep) * float(c24[h_lo]) + frac_rep * float(c24[h_hi_interp])
+        c_fut_max_raw = max(c_now, float(np.max(c24[h_ceil:])))
+    else:
+        sub_frac_rep = eff_h_float - float(h_clamped)
+        if sub_frac_rep > 0.0:
+            h_next = min(23, h_clamped + 1)
+            c_now = (1.0 - sub_frac_rep) * float(c24[h_clamped]) + sub_frac_rep * float(c24[h_next])
+        else:
+            c_now = float(c24[h_clamped])
+
+        sub_frac_clk = clock_h_float - float(h_clamped)
+        if sub_frac_clk > 0.0:
+            h_next_c = min(23, h_clamped + 1)
+            c_clock = (1.0 - sub_frac_clk) * float(c24[h_clamped]) + sub_frac_clk * float(c24[h_next_c])
+            c_fut_max_raw = max(c_clock, float(np.max(c24[h_next_c:])))
+        else:
+            c_fut_max_raw = float(np.max(c24[h_clamped:]))
+    dc_rem = max(0.0, c_fut_max_raw - c_now)
+
+    # v7 pre-peak falsified early/predawn-peak re-anchoring (0 extra DOF):
+    # When the diurnal curve placed its nominal daily peak before h_clamped (c_fut_max_raw < ref_max_c)
+    # AND actual observations have not reached ref_max_c (running_max_c < ref_max_c),
+    # restore remaining daytime heating potential strictly during pre-peak solar progress
+    # (tau < 0.62, active_heat -> 0 on normal afternoon post-peak cooling).
+    ref_max_c = float(np.max(c24))
+    if running_max_c is not None and math.isfinite(float(running_max_c)):
+        early_drop = max(0.0, ref_max_c - c_fut_max_raw)
+        unmet_early = max(0.0, ref_max_c - float(running_max_c))
+        if early_drop > 0.0 and unmet_early > 0.0:
+            prepeak_gate = float(expit((0.62 - tau) / 0.06))
+            active_heat = prepeak_gate * math.exp(-max(0.0, float(cooling_from_peak_c)) / 0.60) * rem
+            c_fut_max = c_fut_max_raw + min(early_drop, unmet_early) * active_heat
+        else:
+            c_fut_max = c_fut_max_raw
+    else:
+        c_fut_max = c_fut_max_raw
+
+    # Overlay newer sub-hourly settling report (e.g. :30 METAR / SPECI) on the
+    # current hour slot so t_obs and physical surface features remain strictly
+    # synchronized with running_max_c and cooling_from_peak_c.
+    eff_reports: dict[int, Mapping[str, Any]] = dict(matched_reports)
+    if isinstance(latest_report, Mapping) and isinstance(latest_report.get("values"), Mapping):
+        cur_matched = eff_reports.get(h_clamped)
+        use_latest = False
+        if not isinstance(cur_matched, Mapping):
+            use_latest = True
+        else:
+            lat_v = latest_report.get("valid_at")
+            cur_v = cur_matched.get("valid_at")
+            if lat_v is not None and cur_v is not None:
+                if lat_v > cur_v:
+                    use_latest = True
+            elif latest_report is not cur_matched:
+                use_latest = True
+        if use_latest:
+            eff_reports[h_clamped] = latest_report
+
+    def _val(h_i: int, *keys: str) -> Any:
+        rec = eff_reports.get(h_i)
+        if not isinstance(rec, Mapping):
+            return None
+        for key in keys:
+            if key == "temp_c":
+                tv, _ = extract_canonical_report_temperature(rec)
+                if tv is not None:
+                    return tv
+            elif key in ("dew_c", "dewpoint_c"):
+                dv = extract_canonical_report_dew(rec)
+                if dv is not None:
+                    return dv
+            elif key == "rh_pct":
+                rv = extract_canonical_report_rh(rec)
+                if rv is not None:
+                    return rv
+            else:
+                vals = rec.get("values")
+                if isinstance(vals, Mapping):
+                    v = vals.get(key)
+                    if v is not None:
+                        return v
+        return None
+
+    def _fc_hour(h_i: int) -> Mapping[str, Any]:
+        if isinstance(forecast_by_hour, Mapping):
+            v = forecast_by_hour.get(h_i)
+            return v if isinstance(v, Mapping) else {}
+        if isinstance(forecast_by_hour, Sequence) and 0 <= h_i < len(forecast_by_hour):
+            v = forecast_by_hour[h_i]
+            return v if isinstance(v, Mapping) else {}
+        return {}
+
+    cur_rec = eff_reports.get(h_clamped)
+    t_obs_v, latest_is_subdegree = extract_canonical_report_temperature(cur_rec)
+    has_raw_or_f16 = bool(
+        isinstance(cur_rec, Mapping)
+        and (isinstance(cur_rec.get("full_metar_16cat"), Mapping) or bool(cur_rec.get("raw_text")))
+    )
+    if t_obs_v is not None:
+        t_obs = float(t_obs_v)
+    elif running_max_c is not None and math.isfinite(float(running_max_c)):
+        t_obs = float(running_max_c) - max(0.0, float(cooling_from_peak_c))
+    else:
+        t_obs = c_now
+    # Hard invariant: t_obs must never exceed running_max_c - cooling_from_peak_c.
+    # Otherwise sub-integer rebound (+0.65 * cool) and rmax_warm_mem falsely
+    # push mu_fut upward from a stale pre-cooling hourly temperature.
+    if running_max_c is not None and math.isfinite(float(running_max_c)):
+        implied_latest_t = float(running_max_c) - max(0.0, float(cooling_from_peak_c))
+        if t_obs > implied_latest_t + 1e-6:
+            t_obs = implied_latest_t
+    t_dev = max(-12.0, min(12.0, t_obs - c_now))
+
+    slope_anom = 0.0
+    if h_clamped >= 8:
+        t_prev = _val(h_clamped - 2, "temp_c")
+        if t_prev is not None:
+            dt_slope = max(1.0, eff_h_float - float(h_clamped - 2))
+            slope_anom = max(
+                -3.5,
+                min(3.5, (t_obs - float(t_prev)) / dt_slope - (c_now - float(c24[h_clamped - 2])) / dt_slope),
+            )
+
+    # Astronomical clear-sky daytime shortwave capacity scale (Ineichen GHI[6..15] / 4000.0)
+    sw_day_scale = astronomical_clear_sky_day_scale(lat, lon, str(event_date), tz_name)
+
+    pers_acc = 0.0
+    sw_ratio_anom = 0.0
+    last_sw_h: int | None = None
+    last_sr = 0.0
+    pers_at_last_sw = 0.0
+    sw_top = min(h_clamped, 17)
+    for hh in range(6, sw_top + 1):
+        sf_raw = _fc_hour(hh).get("sw")
+        sf_h = float(sf_raw) if sf_raw is not None else 0.0
+        so_h = swobs_by_hour.get(hh)
+        if so_h is not None and sf_h >= 40.0:
+            sr = max(-1.2, min(1.2, (float(so_h) - sf_h) / max(sf_h, 80.0))) * sw_day_scale
+            pers_acc = 0.65 * pers_acc + sr
+            last_sw_h = hh
+            last_sr = sr
+            pers_at_last_sw = pers_acc
+            if hh == h_clamped:
+                sw_ratio_anom = sr
+        else:
+            pers_acc *= 0.65
+    # Dual-clock delayed-satellite bridge: when current-hour METAR has arrived at h_clamped
+    # while geostationary satellite SWR lags by 1..3h (last_sw_h < h_clamped), preserve the
+    # delayed satellite radiation anomaly modulated by fresh METAR cloud-cover change from
+    # last_sw_h -> h_clamped instead of zeroing sw_ratio_anom.
+    if (
+        6 <= h_clamped <= 17
+        and swobs_by_hour.get(h_clamped) is None
+        and last_sw_h is not None
+        and 1 <= (h_clamped - last_sw_h) <= 3
+    ):
+        sat_lag = h_clamped - last_sw_h
+        sf_now_raw = _fc_hour(h_clamped).get("sw")
+        sf_now = float(sf_now_raw) if sf_now_raw is not None else 0.0
+        if sf_now >= 40.0:
+            c_now_proxy = _val(h_clamped, "mos_eff_cloud_proxy")
+            c_sat_proxy = _val(last_sw_h, "mos_eff_cloud_proxy")
+            delta_cloud = (
+                float(c_now_proxy) - float(c_sat_proxy)
+                if (c_now_proxy is not None and c_sat_proxy is not None)
+                else 0.0
+            )
+            bridged_sr = max(
+                -1.2,
+                min(1.2, (0.78 ** sat_lag) * last_sr - 0.45 * delta_cloud * sw_day_scale),
+            )
+            sw_ratio_anom = bridged_sr
+            pers_acc = (0.85 ** sat_lag) * pers_at_last_sw + 0.50 * bridged_sr
+
+    cloud_surplus_sw = 0.0
+    obsc_mid_haze = 0.0
+    bowen_wet_rain = 0.0
+    bowen_dry_anom = 0.0
+    low_cloud_clear = 0.0
+    sb_onshore = 0.0
+    foehn_warm = 0.0
+    crit_trans = 0.0
+    low_obs_val = 0.0
+    rh_anom_val = 0.0
+
+    # Snow/freezing-phase prefix scan across 0..h_clamped (0°C melting-point latent pin)
+    snow_seen_today = False
+    for hs in range(0, h_clamped + 1):
+        if _report_has_frozen_or_snow(matched_reports.get(hs)):
+            snow_seen_today = True
+    if all_settling_reports is not None:
+        cur_valid_cap = (
+            eff_reports[h_clamped].get("valid_at")
+            if isinstance(eff_reports.get(h_clamped), Mapping)
+            else None
+        )
+        for r_s in all_settling_reports:
+            if not isinstance(r_s, Mapping):
+                continue
+            v_s = r_s.get("valid_at")
+            if isinstance(cur_valid_cap, datetime) and isinstance(v_s, datetime) and v_s > cur_valid_cap:
+                continue
+            if _report_has_frozen_or_snow(r_s):
+                snow_seen_today = True
+    frozen_now = _report_has_frozen_or_snow(eff_reports.get(h_clamped))
+    if frozen_now:
+        snow_seen_today = True
+    snow_melt_pin = 0.0
+    if snow_seen_today and -2.5 <= t_obs <= 3.0:
+        kern = math.exp(-(((t_obs - 0.3) / 1.8) ** 2))
+        snow_melt_pin = min(1.2, kern * (1.0 if frozen_now else 0.65))
+
+    if 6 <= h_clamped <= 20:
+        # Bowen dryness & RH anomaly
+        td_obs = _val(h_clamped, "dew_c", "dewpoint_c")
+        rh_obs = _val(h_clamped, "rh_pct")
+        fc_h = _fc_hour(h_clamped)
+        fc_dew = fc_h.get("dew_c") if fc_h.get("dew_c") is not None else fc_h.get("dew")
+        fc_rh = fc_h.get("rh_pct") if fc_h.get("rh_pct") is not None else fc_h.get("rh")
+        if h_clamped <= 17:
+            if td_obs is not None and fc_dew is not None:
+                dd_obs = max(0.0, t_obs - float(td_obs))
+                dd_fc = max(0.0, c_now - float(fc_dew))
+                bowen_dry_anom = max(-1.5, min(1.5, (dd_obs - dd_fc) / 5.0)) * sw_day_scale
+            if rh_obs is not None and fc_rh is not None:
+                rh_anom_val = max(-2.0, min(2.0, (float(rh_obs) - float(fc_rh)) / 25.0))
+
+        # Cloud surplus, mid-cloud, obscuration, low-cloud clearing
+        co_now = _val(h_clamped, "mos_eff_cloud_proxy")
+        lo_now = _val(h_clamped, "mos_low_cloud_proxy")
+        if lo_now is not None:
+            low_obs_val = float(lo_now)
+            if h_clamped <= 17:
+                prev_lo = _val(max(6, h_clamped - 2), "mos_low_cloud_proxy")
+                if prev_lo is not None:
+                    low_cloud_clear = max(0.0, float(prev_lo) - low_obs_val) * sw_day_scale
+                if 0.45 <= low_obs_val <= 0.90 and sw_day_scale > 0.25:
+                    crit_trans += 0.6 * sw_day_scale
+
+        if 7 <= h_clamped <= 17:
+            mid_c = max(0.0, min(1.0, max(0.0, float(co_now) - low_obs_val))) if co_now is not None else 0.0
+            surps = []
+            for hc in range(max(6, h_clamped - 3), h_clamped + 1):
+                co = _val(hc, "mos_eff_cloud_proxy")
+                cf_pct = _fc_hour(hc).get("cloud_pct")
+                if co is not None and cf_pct is not None:
+                    surps.append(max(0.0, float(co) - float(cf_pct) / 100.0))
+            if surps:
+                cloud_surplus_sw = max(0.0, min(1.8, (sum(surps) / len(surps)) * sw_day_scale))
+            obs_vals = []
+            for ho in range(max(6, h_clamped - 2), h_clamped + 1):
+                ob = _val(ho, "optical_obscuration_proxy")
+                if ob is not None:
+                    cf_pct = _fc_hour(ho).get("cloud_pct")
+                    cf_f = float(cf_pct) / 100.0 if cf_pct is not None else 0.5
+                    obs_vals.append(float(ob) * (1.0 - 0.6 * cf_f))
+            vis_ob = max(0.0, min(1.8, (sum(obs_vals) / len(obs_vals)) * sw_day_scale)) if obs_vals else 0.0
+            obsc_mid_haze += vis_ob + 0.45 * mid_c
+
+        if 7 <= h_clamped <= 16:
+            wet_v = []
+            for hw in range(6, h_clamped + 1):
+                pr = _val(hw, "precip_reported_in_body")
+                if pr is not None:
+                    wet_v.append(1.0 if pr else 0.0)
+            if wet_v:
+                bowen_wet_rain += max(0.0, min(1.8, (sum(wet_v) / len(wet_v)) * sw_day_scale))
+
+        # Static geographic wind-sector signals (29 onshore sea/lake + 13 foehn/dryline, solar-tau gated)
+        raw_sb: dict[int, float] = {}
+        raw_fn: dict[int, float] = {}
+        had_heavy_deck = False
+        min_morn_vis = 10000.0
+        for hw in range(4, h_clamped + 1):
+            wdir = _val(hw, "wind_direction_deg", "wind_dir_deg")
+            wspd_v = _val(hw, "wind_mps")
+            wspd = float(wspd_v) if wspd_v is not None else 0.0
+            tc_w = _val(hw, "temp_c")
+            td_w = _val(hw, "dew_c", "dewpoint_c")
+            dd_w = (float(tc_w) - float(td_w)) if (tc_w is not None and td_w is not None) else 4.0
+            td_prev = _val(hw - 2, "dew_c", "dewpoint_c")
+            if td_prev is None:
+                td_prev = _val(hw - 1, "dew_c", "dewpoint_c")
+            dtd = (float(td_w) - float(td_prev)) if (td_w is not None and td_prev is not None) else 0.0
+            lo_w = float(_val(hw, "mos_low_cloud_proxy") or 0.0)
+            vis_w = float(_val(hw, "visibility_m", "vis_m") or 10000.0)
+            if 6 <= hw <= 12:
+                if lo_w >= 0.70 or vis_w <= 3500.0:
+                    had_heavy_deck = True
+                min_morn_vis = min(min_morn_vis, vis_w)
+
+            sb_v = 0.0
+            if onshore_sec is not None and wdir is not None and wspd >= 2.5 and is_angle_in_sector(float(wdir), onshore_sec[0], onshore_sec[1]):
+                cool_warm_sea = abs(lat) >= 24.0 and tc_w is not None and float(tc_w) < 15.0 and dtd >= 0.4
+                if not cool_warm_sea:
+                    mm = 1.25 if dtd >= 0.4 else (0.95 if (dtd >= -0.3 or dd_w <= 7.0) else 0.45)
+                    sb_v = min(1.5, max(0.25, wspd / 6.0) * mm)
+            raw_sb[hw] = sb_v
+
+            fn_v = 0.0
+            if foehn_sec is not None and wdir is not None and wspd >= 2.5 and is_angle_in_sector(float(wdir), foehn_sec[0], foehn_sec[1]):
+                if dd_w >= 3.5 or dtd <= -0.5:
+                    dm = min(1.3, max(0.45, (dd_w - 1.5) / 8.0))
+                    fn_v = min(1.8, max(0.3, wspd / 5.5) * dm)
+            raw_fn[hw] = fn_v
+
+        sb_eff = 0.20 * raw_sb.get(h_clamped - 2, 0.0) + 0.30 * raw_sb.get(h_clamped - 1, 0.0) + 0.50 * raw_sb.get(h_clamped, 0.0)
+        fn_eff = 0.20 * raw_fn.get(h_clamped - 2, 0.0) + 0.30 * raw_fn.get(h_clamped - 1, 0.0) + 0.50 * raw_fn.get(h_clamped, 0.0)
+        if onshore_sec is not None and sb_eff > 0.0 and 0.12 <= tau <= 0.96:
+            sb_onshore = sb_eff * max(0.35, dc_rem)
+            crit_trans += min(0.8, sb_eff * 0.6)
+
+        wdir_now = _val(h_clamped, "wind_direction_deg", "wind_dir_deg")
+        wspd_now = float(_val(h_clamped, "wind_mps") or 0.0)
+        dd_now = (t_obs - float(td_obs)) if td_obs is not None else 4.0
+        wa_eff = min(1.2, (wspd_now / 7.0) * (1.1 if dd_now >= 4.0 else 0.7)) if (wdir_now is not None and wspd_now >= 2.0 and is_angle_in_sector(float(wdir_now), warm_sec[0], warm_sec[1])) else 0.0
+        foehn_warm = max(fn_eff, 0.45 * wa_eff) if (fn_eff > 0.0 and wa_eff > 0.0) else (fn_eff + 0.45 * wa_eff)
+
+        vis_now = float(_val(h_clamped, "visibility_m", "vis_m") or 10000.0)
+        if 0.08 <= tau <= 0.92 and had_heavy_deck and low_obs_val <= 0.45 and (vis_now >= min_morn_vis + 500.0 or vis_now >= 5000.0):
+            bk_v = min(1.0, (1.0 - low_obs_val) * min(1.0, vis_now / 6000.0))
+            low_cloud_clear += 0.50 * bk_v * sw_day_scale
+            crit_trans += 0.4 * sw_day_scale
+        if h_clamped <= 17 and _val(h_clamped, "precip_reported_in_body"):
+            bowen_wet_rain += 0.60
+
+    cool_val = max(0.0, float(cooling_from_peak_c))
+    hrs_val = max(0.0, float(hours_since_peak))
+    if cooling_uncertainty_c is not None and math.isfinite(float(cooling_uncertainty_c)):
+        cool_unc_c = max(0.0, float(cooling_uncertainty_c))
+    elif has_raw_or_f16:
+        # Infer worst-case integer-rounding half-width from the actual settling sequence
+        seq_for_unc: list[Mapping[str, Any]] = []
+        if all_settling_reports is not None and len(all_settling_reports) > 0:
+            seq_for_unc = [r for r in all_settling_reports if isinstance(r, Mapping)]
+        else:
+            seq_for_unc = [r for r in eff_reports.values() if isinstance(r, Mapping)]
+        temp_sub_pairs = []
+        for r_u in seq_for_unc:
+            tv_u, sub_u = extract_canonical_report_temperature(r_u)
+            if tv_u is not None:
+                temp_sub_pairs.append((tv_u, sub_u))
+        if temp_sub_pairs:
+            max_tv_u = max(t for t, _ in temp_sub_pairs)
+            peak_sub_u = any(sub for t, sub in temp_sub_pairs if t >= max_tv_u - 1e-9)
+            cool_unc_c = float(cooling_rounding_uncertainty_c(peak_sub_u, latest_is_subdegree))
+        else:
+            cool_unc_c = 0.0
+    else:
+        cool_unc_c = 0.0
+    cool_day_val, hrs_day_val, cool_day_unc_c = _compute_daytime_peak_cooling(
+        t_obs=t_obs,
+        eff_h_float=eff_h_float,
+        h_clamped=h_clamped,
+        t_sunrise=float(sch["t_sunrise"]),
+        eff_reports=eff_reports,
+        all_settling_reports=all_settling_reports,
+        tz_name=tz_name,
+        event_date=str(event_date),
+        raw_cool_c=cool_val,
+        raw_hrs=hrs_val,
+        latest_is_subdegree=latest_is_subdegree,
+        raw_cool_uncertainty_c=cool_unc_c,
+    )
+    # Unified precision + integer-rounding uncertainty guard:
+    # With RMK sub-degree readings (cool_unc_c == 0.0), confirmed_cool_val == cool_val.
+    # With integer-only readings (cool_unc_c == 1.0), a 2°C integer diff spans ~1-3°C true diff
+    # and cannot alone confirm crossing the 1.5°C hard pre-peak threshold.
+    confirmed_cool_val = max(0.0, cool_val - cool_unc_c)
+    post_peak_signal = (
+        (min(cool_val, 6.0) + 0.35 * min(hrs_val, 8.0))
+        if (tau >= 0.72 or confirmed_cool_val >= 1.5)
+        else 0.0
+    )
+    confirmed_cool_day = max(0.0, cool_day_val - cool_day_unc_c)
+    gate_post_day = max(
+        float(expit(max(-20.0, min(20.0, (tau - 0.65) / 0.08)))),
+        float(expit(max(-20.0, min(20.0, (confirmed_cool_day - 2.0) / 0.4))))
+        * float(expit(max(-20.0, min(20.0, (tau - 0.45) / 0.06)))),
+    )
+    post_peak_signal_day = gate_post_day * (min(cool_day_val, 6.0) + 0.35 * min(hrs_day_val, 8.0))
+    dc_rem_late = min(dc_rem, 5.0) * tau
+    rmax_warm_mem = min(cool_val, 3.0) if (tau < 0.72 and confirmed_cool_val < 1.5) else 0.0
+    rmax_warm_mem_day = min(cool_day_val, 3.0) * (1.0 - gate_post_day)
+
+    phi_18 = [
+        round(max(-2.5, min(2.5, pers_acc)) * act, 6),
+        round(sw_ratio_anom * act, 6),
+        round(cloud_surplus_sw * act, 6),
+        round(max(-2.0, min(2.5, obsc_mid_haze)) * act, 6),
+        round(max(0.0, min(2.5, bowen_wet_rain)) * act, 6),
+        round(max(0.0, min(3.0, sb_onshore)), 6),
+        round(max(0.0, min(3.0, foehn_warm)) * (0.3 + 0.7 * rem), 6),
+        round(slope_anom * act, 6),
+        0.0,
+        round(bowen_dry_anom * act, 6),
+        round(min(post_cut, 6.0), 6),
+        round(max(0.0, min(2.0, low_cloud_clear)) * act, 6),
+        round(post_peak_signal, 6),
+        round(dc_rem_late, 6),
+        round(rmax_warm_mem, 6),
+        0.0,
+        round(low_obs_val * act, 6),
+        round(rh_anom_val * act, 6),
+    ]
+    rh_obs_now = _val(h_clamped, "rh_pct")
+    elev_m = float(_load_station_elevations().get(st, 50.0))
+    p4_ua, s2_ua, ua_adv_raw = compute_upper_air_operators_v3(
+        elevation_m=elev_m,
+        hour=h_clamped,
+        tau=tau,
+        rem=rem,
+        act=act,
+        t_obs_c=t_obs,
+        c_fut_max_c=c_fut_max_raw,
+        low_obs=low_obs_val,
+        rh_obs_pct=float(rh_obs_now) if rh_obs_now is not None else None,
+        upper_air_24h=upper_air_24h,
+        t_sunrise=float(sch["t_sunrise"]),
+        t_noon=float(sch["t_noon"]),
+        t_cutoff=float(sch["t_cutoff"]),
+    )
+    if tau >= 0.78:
+        late_adv_surge = min(2.0, 0.55 * max(0.0, dc_rem) + 0.45 * max(0.0, ua_adv_raw))
+    elif h_clamped < 18:
+        day_rem_max = float(np.max(c24[max(6, h_clamped) : 18]))
+        eve_max = float(np.max(c24[18:24]))
+        eve_climb = max(0.0, eve_max - day_rem_max)
+        late_adv_surge = min(2.0, 0.65 * eve_climb * (0.35 + 0.65 * rem)) if eve_climb > 0.05 else 0.0
+    else:
+        late_adv_surge = 0.0
+    x_scale_extra = min(
+        1.8,
+        snow_melt_pin * (0.35 + 0.65 * rem)
+        + (min(1.2, max(0.0, dc_rem)) if tau >= 0.75 else 0.0),
+    )
+    phi_22 = phi_18 + list(p4_ua)
+    phi_24 = phi_22 + [round(snow_melt_pin * act, 6), round(late_adv_surge, 6)]
+    x_scale_v3 = [s2_ua[0], s2_ua[1], round(x_scale_extra, 6)]
+    clim_sd_log, clim_tail_ext = _compute_clim_scale_v5(st, event_date, eff_h_float, rem, c_fut_max_raw)
+    x_scale_v5 = x_scale_v3 + [clim_sd_log, clim_tail_ext]
+    is_int_metar = bool(not is_us_f)
+
+    # Same-source 16-category METAR orthogonal channels (strictly additive; zero v9 drift!)
+    rep_seq_16: Sequence[Mapping[str, Any]] = (
+        all_settling_reports
+        if (all_settling_reports is not None and len(all_settling_reports) > 0)
+        else [r for r in eff_reports.values() if isinstance(r, Mapping)]
+    )
+    # Anchor 16-cat 90m window strictly to the latest report's own valid_ts (as_of_ts=None)
+    # so repeated wall-clock refreshes on the same report never drift phi_now.
+    fx16 = extract_seb_16cat_channels(
+        reports_16cat=rep_seq_16,
+        tau=tau,
+        hour=h_clamped,
+        lat_deg=lat,
+        lon_deg=lon,
+        c_now_c=c_now,
+        phi_24=phi_24,
+        as_of_ts=None,
+    )
+    phi_27 = phi_24 + [
+        round(float(fx16["phi_entrain"]), 6),
+        round(float(fx16["phi_adv_syn"]), 6),
+        round(float(fx16["phi_now"]), 6),
+    ]
+
+    # v12 (P7_V12_FINAL) morning-isolated peak-hour channels (0 extra DOF, zero-jump fallback)
+    elev_deg = solar_elevation_deg(lat, lon, str(event_date), tz_name, clock_h_float)
+    tau_24h, post_cut_24h, fut_g_24h, post_pk_adv, thermal_exh = compute_p7_peak_hour_features(
+        c24, clock_h_float, float(sch["t_sunrise"]), float(sch["t_sunset"]), tau, elev_deg, post_cut_orig=post_cut,
+    )
+    t_pk_24h_val: float | None = None
+    h_pk_day_val: int | None = None
+    peak_regime_val: str | None = None
+    hours_to_peak_val: float | None = None
+    if len(c24) == 24 and np.isfinite(c24).all():
+        t_pk_24h_val = float(parabolic_peak_24h(c24))
+        h_star_24 = int(np.argmax(c24))
+        sr_f, ss_f = float(sch["t_sunrise"]), float(sch["t_sunset"])
+        d_lo = max(0, int(math.floor(sr_f)))
+        d_hi = min(23, int(math.ceil(ss_f + 1.0)))
+        if d_hi < d_lo:
+            d_lo, d_hi = 8, 18
+        h_pk_day_val = max(range(d_lo, d_hi + 1), key=lambda u: float(c24[u]))
+        if post_pk_adv > 0.15 or t_pk_24h_val >= ss_f + 1.5:
+            peak_regime_val = "NOCTURNAL_WARM_ADV"
+        elif h_star_24 < 7 and fut_g_24h <= -0.3:
+            peak_regime_val = "EARLY_COLD_FRONT"
+        else:
+            peak_regime_val = "NORMAL_SOLAR"
+        hours_to_peak_val = round(t_pk_24h_val - float(clock_h_float), 2)
+    phi_29 = list(phi_27) + [round(post_pk_adv, 6), round(thermal_exh, 6)]
+    phi_29[12] = round(post_peak_signal_day, 6)
+    phi_29[14] = round(rmax_warm_mem_day, 6)
+    x_scale_v12 = x_scale_v5 + [round(post_pk_adv * 0.25, 6), round(thermal_exh, 6)]
+
+    # v14 M4 four-fold smooth convergence damping gates (FULL_SAT & METAR_ONLY_NO_SAT)
+    act_m4 = (0.15 + 0.85 * min(1.0, tau / 0.18)) * (1.0 - tau)
+    raw_slope_m4 = (float(phi_29[7]) / max(act_m4, 1e-4)) if act_m4 > 1e-4 else 0.0
+    td_raw_m4 = float(fx16["tdev_01"]) if fx16.get("tdev_01") is not None else float(t_dev)
+    td_eff_m4 = td_raw_m4 + (
+        0.65 * cool_day_val
+        if (0.35 <= tau < 0.78 and 0.0 < cool_day_val <= 1.05 and hrs_day_val <= 1.5)
+        else 0.0
+    )
+    lo_m4 = max(0.0, min(1.0, float(low_obs_val)))
+    el_m4 = float(elev_deg) if math.isfinite(float(elev_deg)) else 0.0
+    sw_clr_m4 = max(60.0, 950.0 * max(0.0, math.sin(math.radians(max(0.0, el_m4))))) if el_m4 > 3.0 else 0.0
+    swo_m4 = swobs_by_hour.get(h_clamped)
+    if swo_m4 is not None and math.isfinite(float(swo_m4)) and sw_clr_m4 > 60.0:
+        kt_sat_m4 = max(0.0, min(1.0, float(swo_m4) / sw_clr_m4))
+    else:
+        kt_sat_m4 = 1.0 - lo_m4
+    kt_nosat_m4 = 1.0 - lo_m4
+    g_m4_sat = compute_m4_convergence_gate(
+        t_dev_eff_c=td_eff_m4,
+        raw_slope_anom=raw_slope_m4,
+        is_integer_metar=is_int_metar,
+        kt_eff=kt_sat_m4,
+        tau_24h=tau_24h,
+    )
+    g_m4_nosat = compute_m4_convergence_gate(
+        t_dev_eff_c=td_eff_m4,
+        raw_slope_anom=raw_slope_m4,
+        is_integer_metar=is_int_metar,
+        kt_eff=kt_nosat_m4,
+        tau_24h=tau_24h,
+    )
+
+    out_state: dict[str, Any] = {
+        "schema": "seb_live_physical_state_v1",
+        "is_integer_metar": is_int_metar,
+        "tau": round(tau, 6),
+        "tau_24h": round(tau_24h, 6),
+        "g_m4_sat": round(g_m4_sat, 6),
+        "g_m4_nosat": round(g_m4_nosat, 6),
+        "post_cut": round(min(post_cut, 6.0), 6),
+        "post_cut_24h": round(min(post_cut_24h, 6.0), 6),
+        "post_pk_adv": round(post_pk_adv, 6),
+        "thermal_exh": round(thermal_exh, 6),
+        "peak_hour_local": round(t_pk_24h_val, 3) if t_pk_24h_val is not None else None,
+        "peak_hour_day_local": h_pk_day_val,
+        "peak_regime": peak_regime_val,
+        "hours_to_peak": hours_to_peak_val,
+        "cool_day_c": round(cool_day_val, 5),
+        "hrs_since_day_peak": round(hrs_day_val, 4),
+        "cooling_uncertainty_c": round(cool_unc_c, 4),
+        "latest_is_subdegree": bool(latest_is_subdegree),
+        "solar_elev_deg": round(float(elev_deg), 4),
+        "local_hour_for_tail": round(float(clock_h_float), 4),
+        "c_fut_max_c": round(c_fut_max, 5),
+        "t_obs_c": round(t_obs, 4),
+        "eff_local_hour": round(eff_h_float, 4),
+        "t_dev_c": round(t_dev, 5),
+        "t_dev_01_c": round(float(fx16["tdev_01"]), 5) if fx16.get("tdev_01") is not None else None,
+        "yday_err_c": round(max(-4.0, min(4.0, float(yday_err_c))), 5),
+        "shape_spread_c": round(max(0.0, min(2.5, float(shape_spread_c))), 5),
+        "sw_day_scale": round(sw_day_scale, 5),
+        "crit_trans": round(max(0.0, min(1.5, crit_trans)), 5),
+        "snow_melt_pin": round(snow_melt_pin, 5),
+        "phi_18": phi_18,
+        "phi_22": phi_22,
+        "phi_24": phi_24,
+        "phi_27": phi_27,
+        "phi_29": phi_29,
+        "metar_16cat_channels": {
+            "matched": bool(fx16["matched"]),
+            "phi_entrain": round(float(fx16["phi_entrain"]), 6),
+            "phi_adv_syn": round(float(fx16["phi_adv_syn"]), 6),
+            "phi_now": round(float(fx16["phi_now"]), 6),
+            "dP_syn_dt": fx16["dP_syn_dt"],
+            "dTd_dt": fx16["dTd_dt"],
+        },
+        "x_scale_ua": list(s2_ua),
+        "x_scale_v3": x_scale_v3,
+        "x_scale_v5": x_scale_v5,
+        "x_scale_v12": x_scale_v12,
+        "upper_air_active": bool(upper_air_24h is not None),
+    }
+    if _include_gear_history:
+        rho_gear_seq_full: list[list[float]] = []
+        rho_gear_seq_metar: list[list[float]] = []
+        if 6 <= h_clamped <= 23:
+            for hh in range(6, h_clamped):
+                rec_hh = matched_reports.get(hh)
+                if not isinstance(rec_hh, Mapping):
+                    continue
+                t_hh_raw, sub_hh = extract_canonical_report_temperature(rec_hh)
+                if t_hh_raw is None:
+                    continue
+                t_hh = float(t_hh_raw)
+                seen_p: list[tuple[int, float, Any, bool]] = []
+                prefix_reports: dict[int, Mapping[str, Any]] = {}
+                for h_p in range(0, hh + 1):
+                    r_p = matched_reports.get(h_p)
+                    if isinstance(r_p, Mapping):
+                        prefix_reports[h_p] = r_p
+                        tv_p, sub_p = extract_canonical_report_temperature(r_p)
+                        if tv_p is not None:
+                            seen_p.append((h_p, float(tv_p), r_p.get("valid_at"), sub_p))
+                v_cur = rec_hh.get("valid_at")
+                if all_settling_reports is not None and isinstance(v_cur, datetime):
+                    for r_s in all_settling_reports:
+                        if not isinstance(r_s, Mapping):
+                            continue
+                        v_s = r_s.get("valid_at")
+                        if not isinstance(v_s, datetime) or v_s > v_cur:
+                            continue
+                        tv_s, sub_s = extract_canonical_report_temperature(r_s)
+                        if tv_s is not None:
+                            seen_p.append((hh, float(tv_s), v_s, sub_s))
+                rm_hh = max(tp for _, tp, _, _ in seen_p) if seen_p else t_hh
+                cool_hh = max(0.0, rm_hh - t_hh)
+                hrs_hh = 0.0
+                cool_unc_hh = 0.0
+                if seen_p:
+                    pk_entries = [(hp, tp, vp, sp_u) for hp, tp, vp, sp_u in seen_p if tp >= rm_hh - 1e-9]
+                    peak_sub_hh = any(sp_u for _, _, _, sp_u in pk_entries)
+                    cool_unc_hh = float(cooling_rounding_uncertainty_c(peak_sub_hh, sub_hh))
+                    dt_pks = [vp for _, _, vp, _ in pk_entries if isinstance(vp, datetime)]
+                    if dt_pks and isinstance(v_cur, datetime):
+                        hrs_hh = max(0.0, (v_cur - max(dt_pks)).total_seconds() / 3600.0)
+                    else:
+                        h_pk, _, v_pk, _ = pk_entries[-1]
+                        if isinstance(v_pk, datetime) and isinstance(v_cur, datetime):
+                            hrs_hh = max(0.0, (v_cur - v_pk).total_seconds() / 3600.0)
+                        else:
+                            hrs_hh = float(max(0, hh - h_pk))
+                sub_st = build_live_seb_state(
+                    station_id=st,
+                    event_date=event_date,
+                    tz_name=tz_name,
+                    hour=hh,
+                    c_nat_24h=c24,
+                    matched_reports=prefix_reports,
+                    forecast_by_hour=forecast_by_hour,
+                    swobs_by_hour=swobs_by_hour,
+                    running_max_c=rm_hh,
+                    cooling_from_peak_c=cool_hh,
+                    hours_since_peak=hrs_hh,
+                    yday_err_c=yday_err_c,
+                    shape_spread_c=shape_spread_c,
+                    upper_air_24h=upper_air_24h,
+                    latest_report=None,
+                    latest_local_hour=None,
+                    as_of_local_hour=None,
+                    all_settling_reports=all_settling_reports,
+                    cooling_uncertainty_c=cool_unc_hh,
+                    _include_gear_history=False,
+                )
+                tau_hh = float(sub_st["tau"])
+                td_hh = float(sub_st["t_dev_c"])
+                phi_hh = sub_st["phi_24"]
+                t_dev_eff_hh = td_hh + (
+                    0.65 * cool_hh
+                    if (is_int_metar and 0.35 <= tau_hh < 0.78 and 0.0 < cool_hh <= 1.05 and hrs_hh <= 1.5)
+                    else 0.0
+                )
+                rho_gear_seq_full.append(
+                    list(compute_rho_gearbox_features(t_dev_eff_hh, phi_hh, cool_hh, metar_only=False))
+                )
+                rho_gear_seq_metar.append(
+                    list(compute_rho_gearbox_features(t_dev_eff_hh, phi_hh, cool_hh, metar_only=True))
+                )
+            t_dev_eff_cur = t_dev + (
+                0.65 * cool_val
+                if (is_int_metar and 0.35 <= tau < 0.78 and 0.0 < cool_val <= 1.05 and hrs_val <= 1.5)
+                else 0.0
+            )
+            rho_gear_seq_full.append(
+                list(compute_rho_gearbox_features(t_dev_eff_cur, phi_24, cool_val, metar_only=False))
+            )
+            rho_gear_seq_metar.append(
+                list(compute_rho_gearbox_features(t_dev_eff_cur, phi_24, cool_val, metar_only=True))
+            )
+        out_state["rho_gear_seq_full"] = rho_gear_seq_full
+        out_state["rho_gear_seq_metar"] = rho_gear_seq_metar
+    return out_state

@@ -544,7 +544,7 @@ function sdEvidence(day){
   // User 2026-12-08: SEB-BSM 看板改用原生 Shadow DOM 直接渲染（无 iframe）
   // User 2026-12-09: P1 概率（P0＋SEB）置于「SEB-BSM 盘中物理状态机与时间轴」下方；
   // 「实况偏移线」与「SEB-BSM×P1 众数混合线」合并为独立「执行层」板块置于其下方。
-  const activeP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "p0_seb_bayes_v14";
+  const activeP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "p0_seb_bayes_v15";
   const sebNativeSection = day.role === "today"
     ? `<section class="sd-box sd-box-seb" style="margin-top:10px"><div class="sd-box-h">SEB-BSM 盘中物理状态机与时间轴 <small>Stage-A × SEB-BSM 深度融合（${sdEsc(activeP1Ver)}）· 实时日照/云雨/风向/高空推演今日最高温（卡片主显结论，内附全部术语白话说明）</small></div><div class="sd-seb-native-host" data-seb-day="${sdEsc(day.event_date)}"></div></section>`
     : "";

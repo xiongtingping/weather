@@ -154,7 +154,7 @@ function sdLegacyMosP1(day){
     nx ? `硬下界排除 ${nx} 档` : "",
   ].filter(Boolean).map(t => `<span class="sd-d0-part">${sdEsc(t)}</span>`).join("");
   const satInline = sdMosSatInline(M);
-  const prodP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v14";
+  const prodP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v15";
   const tip = `旧 P1（P0＋MOS · ${M.version || "p0_mos_bayes_v10"}）：已降级为只读观测对照，不作生产概率；生产 P1 由 ${prodP1Ver} 服务。决策于 ${sdLocal(M.decided_at_utc, true)}。`;
   const modeC = typeof sdContinuousModeC === "function" ? sdContinuousModeC(M) : null;
   return sdModelCard({
@@ -245,7 +245,7 @@ function sdChain(day){
     : p1 && p1.probability_method === "P0_MOS_BAYES" && p1.delta_total_c != null
     ? `× MOS ${sdSg(p1.delta_total_c, 2)}°C`
     : "× SEB 贝叶斯";
-  const p1VerChain = (p1 && p1.version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v14";
+  const p1VerChain = (p1 && p1.version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v15";
   const mosTip = isSebP1
     ? `P1（${p1VerChain}）＝盘中综合物理中心/若破云补涨双态推演（全字段机场报文＋卫星日照）× 极简融合（11 标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`
     : `P1（${p1VerChain} / p0_mos_bayes_v10）＝盘前预报 × 盘中实况更新，并排除低于已出最高温的温度桶；零宽限，不回退旧 P1。`;
