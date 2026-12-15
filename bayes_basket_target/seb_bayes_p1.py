@@ -41,6 +41,7 @@ from .awc_meteorology import (
 from .contracts import ContractError, content_sha256
 from .himawari_l1b_radiation import clear_sky_ghi_ineichen, solar_geometry
 from .mos_increment_likelihood import finite_geometry
+from .seb_bsm.seb_physics import snow_melt_pin_strength
 from .seb_bsm.terrain_profiles import is_angle_in_sector
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2529,10 +2530,7 @@ def build_live_seb_state(
     frozen_now = _report_has_frozen_or_snow(eff_reports.get(h_clamped))
     if frozen_now:
         snow_seen_today = True
-    snow_melt_pin = 0.0
-    if snow_seen_today and -2.5 <= t_obs <= 3.0:
-        kern = math.exp(-(((t_obs - 0.3) / 1.8) ** 2))
-        snow_melt_pin = min(1.2, kern * (1.0 if frozen_now else 0.65))
+    snow_melt_pin = snow_melt_pin_strength(t_obs, snow_seen_today, frozen_now)
 
     if 6 <= h_clamped <= 20:
         # Bowen dryness & RH anomaly
