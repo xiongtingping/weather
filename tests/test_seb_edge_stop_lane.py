@@ -1033,7 +1033,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["uncensored_sigma_penalty_k"] == 0.06
     assert cfg["steady_ask_depth_wall_k"] == 0.08
     assert cfg["prepeak_horizon_penalty_k"] == 0.025
-    assert cfg["steady_min_kelly_f"] == 0.30
+    assert cfg["steady_min_kelly_f"] == 0.28
     assert "stale_prior_penalty_k" not in cfg
     assert "shift_lead_penalty_k" not in cfg
     assert cfg["enable_subint_quantization"] is True
