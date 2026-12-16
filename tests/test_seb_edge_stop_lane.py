@@ -1613,7 +1613,7 @@ def test_subint_quantization_and_canonical_observation_freshness_refusal() -> No
     # Near upper boundary 20.5°C with positive forcing, sub-integer quantization + pre-peak bias shifts more mass into 21°C
     assert sub[1]["21°C"] > pure[1]["21°C"] + 0.10
 
-    # 2) Canonical freshness guard blocks stale envelope on AWC new report & handles US ASOS iem_asos_1min cleanly
+    # 2) Canonical freshness guard blocks stale envelope on AWC new report & handles US ASOS asos_1min cleanly
     arch = sqlite3.connect(":memory:")
     arch.execute(
         "CREATE TABLE reported_trajectory_canonical_station_day_bounds ("
@@ -1645,9 +1645,9 @@ def test_subint_quantization_and_canonical_observation_freshness_refusal() -> No
         envelope_observation_id="obs_10", envelope_decision_at_utc="2026-12-09T03:07:10Z",
         now_utc="2026-12-09T03:07:15Z", max_observation_age_seconds=3420.0,
     ) is None
-    # US ASOS station (selected_source_lane='iem_asos_1min', awc max_observation_id='awc_14') -> NOT falsely blocked!
+    # US ASOS station (selected_source_lane='asos_1min', awc max_observation_id='awc_14') -> NOT falsely blocked!
     arch.execute(
-        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES('KATL','2026-12-09','iem_99','2026-12-09T19:15:00Z','iem_asos_1min')"
+        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES('KATL','2026-12-09','iem_99','2026-12-09T19:15:00Z','asos_1min')"
     )
     arch.execute(
         "INSERT INTO reported_trajectory_station_day_bounds VALUES('awc','KATL','2026-12-09','awc_14','2026-12-09T18:56:00Z')"
@@ -2002,7 +2002,7 @@ def test_seb_lane_cost_today_uses_actual_notional_and_event_date_isolation(
 
 def test_fix1_us_asos_stale_awc_and_causal_transit_floor_deferral(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify Fix 1:
-    1) US ASOS stations with selected_source_lane='madis_hf_metar' / 'iem_asos_1min' enforce
+    1) US ASOS stations with selected_source_lane='madis_hfmetar' / 'asos_1min' enforce
        max_observation_age_seconds on underlying AWC report age (KSFO 2026-12-08 59.6m bug);
     2) 30-min cadence airports defer when awc_age >= 28m (due_metar_report_in_transit, LTAC/RCSS);
     3) Active-climb floor bucket (buy == min_live_bucket & cool < 0.15) defers when awc_age >= 24m
@@ -2030,9 +2030,9 @@ def test_fix1_us_asos_stale_awc_and_causal_transit_floor_deferral(tmp_path: Path
         "CREATE TABLE reported_trajectory_observations ("
         " source_lane TEXT, station_id TEXT, valid_at TEXT, canonical_committed_at TEXT)"
     )
-    # 1) KSFO US ASOS (madis_hf_metar selected) with 59.6m old AWC (> 3420s) -> must refuse!
+    # 1) KSFO US ASOS (madis_hfmetar selected) with 59.6m old AWC (> 3420s) -> must refuse!
     arch.execute(
-        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES('KSFO','2026-12-08','mad_21','2026-12-08T21:52:00Z','madis_hf_metar')"
+        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES('KSFO','2026-12-08','mad_21','2026-12-08T21:52:00Z','madis_hfmetar')"
     )
     arch.execute(
         "INSERT INTO reported_trajectory_station_day_bounds VALUES('awc','KSFO','2026-12-08','awc_20','2026-12-08T21:01:00Z')"
