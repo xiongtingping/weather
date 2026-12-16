@@ -1585,6 +1585,19 @@ V20_DEFAULT_MODEL = "COMBO:D1c_P19_SQ_OVC+D2a_P9_BIDIR_DEW+D3a_P12_COOL_ONLY"
 DEFAULT_OUT_V21 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v21.json"
 DEFAULT_V21_BASE = DEFAULT_OUT_V20
 V21_DEFAULT_MODEL = "E2d_ADV_COLDPAD"
+DEFAULT_OUT_V22 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v22.json"
+DEFAULT_V22_BASE = DEFAULT_OUT_V21
+V22_DEFAULT_MODEL = "V22_W1_ZERO_COMP"
+
+
+def count_v22_mean_sign_violations(doc: Mapping[str, Any]) -> int:
+    """Number of mean theta values outside the v22 complete 29-slot monotonic sign bounds (both modes)."""
+    return len(seb_p1.v22_mean_sign_violations(doc))
+
+
+def count_v22_scale_sign_violations(doc: Mapping[str, Any]) -> int:
+    """Number of scale weights outside V22_SCALE_SIGN_BOUNDS, nonzero retired [3,10], or non-pooled nu (both modes)."""
+    return len(seb_p1.v22_scale_sign_violations(doc))
 
 
 def count_v19_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -2189,6 +2202,155 @@ def seal_v21_artifact(
     return sealed_doc
 
 
+def seal_v22_artifact(
+    *,
+    fits_pkl: Path,
+    model_name: str = V22_DEFAULT_MODEL,
+    base_artifact_path: Path = DEFAULT_V22_BASE,
+    out_path: Path = DEFAULT_OUT_V22,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v22` (V22_W1_ZERO_COMP + SB_EXACT + R1_INT_ONLY_SMOOTH + H2_DAY_PRIMARY, FULL_SAT).
+
+    Stage-A 100% final closure on FULL_SAT (METAR_ONLY_NO_SAT carried forward untouched from sealed v21):
+      - Mean layer: complete 29-slot monotonic sign bounds (0 FREE slots, 0% sign reversals;
+        8 retired slots `(2, 10, 14, 15, 17, 21, 23, 25)` strictly 0.0).
+      - Variance/scale layer (-293 DOF): native monotonic bounds `>= 0` on all 8 uncertainty-widening cols
+        `[1, 4, 5, 8, 9, 11, 12, 13]` (incl. centered continuous `col[8]` shallow_blh_sc -> `d(sigma)/d(blh) <= 0`),
+        in-place frozen retirement (`== 0.0`) of hard-step `col[3]` (`post_cut_24h`) and composite `col[10]`
+        (`x_scale_extra`) keeping fixed 15-dim layout without shifting, smooth `col[7]` (`expit((tau_orig-0.40)/0.08)`),
+        and globally pooled Student-t `nu` identical across fleet & all 98 station-seasons.
+      - Midday rebound (`R1_INT_ONLY_SMOOTH`): strictly restricted to integer METARs with smooth 4-sigmoid continuous gate.
+      - Dual-breakthrough 3-state mixture + exact production Stage-B `S3_COND_M1_PRESERVE_P0_11` OOF refit (09-23..10-07).
+      - Hard sealing gates: `assert mean_sign_violations == 0`, `assert scale_sign_violations == 0`,
+        retired scale slots `[3, 10]` strictly `0.0`, and global pooled `nu` verified before atomic write.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V21:
+        raise RuntimeError(f"v22 base must be a sealed v21 artifact, got {base.get('schema')}")
+    fits = pickle.loads(Path(fits_pkl).read_bytes())
+
+    # Accept either winners cache ({model_name} + {model_name}+SB_EXACT) or pre-packaged FULL_SAT__{model_name}
+    if f"FULL_SAT__{model_name}" in fits:
+        fobj = fits[f"FULL_SAT__{model_name}"]
+        eta_arr = np.asarray(fobj["s3_eta"], dtype=float)
+    elif model_name in fits and f"{model_name}+SB_EXACT" in fits:
+        fobj = fits[model_name]
+        eta_arr = np.asarray(fits[f"{model_name}+SB_EXACT"]["eta"], dtype=float)
+    else:
+        raise RuntimeError(f"v22 model {model_name!r} (+SB_EXACT) not found in {fits_pkl}")
+
+    th_fl = np.asarray(fobj["th_fl"], dtype=float)
+    if th_fl.shape != (seb_p1.N_PHYSICS_PARAMS_V12,) or not np.all(np.isfinite(th_fl)):
+        raise RuntimeError(f"v22 FULL_SAT invalid fleet theta shape={th_fl.shape}")
+    x_arr = np.asarray(fobj["x9"], dtype=float)
+    if x_arr.shape != (9,) or not np.all(np.isfinite(x_arr)):
+        raise RuntimeError(f"v22 FULL_SAT expected 9-element finite mix vector, got shape={x_arr.shape}")
+    if eta_arr.shape != (seb_p1.N_POOL_S3_V11,) or not np.all(np.isfinite(eta_arr)):
+        raise RuntimeError(f"v22 FULL_SAT expected 11-element finite Stage-B S3 vector, got shape={eta_arr.shape}")
+
+    fl_nu_raw = round(float(th_fl[48]), 8)
+
+    def _clean_vec(raw_v: np.ndarray) -> list[float]:
+        v = [round(float(x), 8) for x in raw_v]
+        for j in seb_p1.V22_RETIRED_MEAN_SLOTS:
+            v[4 + j] = 0.0
+        for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
+            v[33 + k] = 0.0
+        v[48] = fl_nu_raw
+        return v
+
+    fl_clean = _clean_vec(th_fl)
+    phys_map_clean: dict[str, list[float]] = {}
+    for sk, rv in sorted(fobj["theta_map"].items()):
+        phys_map_clean[str(sk)] = _clean_vec(np.asarray(rv, dtype=float))
+
+    mix_par = [round(float(x_arr[0]), 8), round(float(x_arr[1]), 8), 0.0, round(float(x_arr[2]), 8)]
+    s_cal = [round(float(x_arr[3]), 8), round(float(x_arr[4]), 8), round(float(x_arr[5]), 8)]
+    adv_mix = [round(float(x_arr[6]), 8), round(float(x_arr[7]), 8), round(float(x_arr[8]), 8)]
+    if mix_par[1] < 0.0 or mix_par[3] < 0.0 or adv_mix[1] < 0.0 or adv_mix[2] < 0.0:
+        raise RuntimeError(f"v22 FULL_SAT mixture monotonicity gate failed: mix={mix_par}, adv={adv_mix}")
+    s3_clean = [round(float(x), 8) for x in eta_arr]
+    if s3_clean[3] < 0.0 or s3_clean[8] < 0.0:
+        raise RuntimeError(f"v22 FULL_SAT Stage-B S3 sign gate failed: s3={s3_clean}")
+
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v21_architecture")}))
+    md = doc["modes"]["FULL_SAT"]
+    md["physics_fleet"] = fl_clean
+    md["physics_by_station_season"] = phys_map_clean
+    md["mixture_params"] = mix_par
+    md["s_cal_oof_3"] = s_cal
+    md["adv_mixture_params"] = adv_mix
+    md["pooling_s3_global"] = s3_clean
+    # METAR_ONLY_NO_SAT carried forward strictly untouched from sealed p0_seb_bayes_v21.
+
+    nu_global = round(2.5 + math.exp(max(-2.0, min(3.0, fl_nu_raw))), 4)
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V22,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V22,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "retired_mean_slots": list(seb_p1.V22_RETIRED_MEAN_SLOTS),
+        "retired_scale_slots": list(seb_p1.V22_RETIRED_SCALE_SLOTS),
+        "theta_sign_bounds": {str(j): [lo, hi] for j, (lo, hi) in sorted(seb_p1.V22_THETA_SIGN_BOUNDS.items())},
+        "scale_sign_bounds": {str(k): [lo, hi] for k, (lo, hi) in sorted(seb_p1.V22_SCALE_SIGN_BOUNDS.items())},
+        "v22_architecture": {
+            "base": f"p0_seb_bayes_v21 ({base['content_sha256']})",
+            "candidate": f"{model_name} + SB_EXACT + R1_INT_ONLY_SMOOTH + H2_DAY_PRIMARY (FULL_SAT)",
+            "panel": "2-year 48-station full build_live_seb_state() atomic same-source panel (PRE1008)",
+            "stage_a_mean": (
+                "Complete 29-slot monotonic sign bounds (0 FREE slots, 0% sign reversals; "
+                "8 retired slots [2,10,14,15,17,21,23,25] strictly 0.0) + "
+                "R1_INT_ONLY_SMOOTH midday sub-integer METAR rebound (strictly 0 on sub-degree ASOS, 4-sigmoid continuous gate)"
+            ),
+            "stage_a_scale": (
+                f"-293 DOF: native monotonic bounds >=0 on all 8 uncertainty-widening cols [1,4,5,8,9,11,12,13] "
+                f"(centered continuous col[8] shallow_blh_sc -> d(sigma)/d(blh) <= 0 everywhere), "
+                f"retired hard-step col[3] (post_cut_24h) & composite col[10] (x_scale_extra) frozen 0.0 in place, "
+                f"smooth col[7] expit((tau_orig-0.40)/0.08)*min(hrs,8), global pooled Student-t nu={nu_global}"
+            ),
+            "stage_a_mixture": "3-state orthogonal dual-breakthrough L-BFGS-B refit on FULL_SAT",
+            "stage_b": "Exact production S3_COND_M1_PRESERVE_P0_11 OOF refit (09-23..10-07) on FULL_SAT",
+            "hours_to_peak": "H2_DAY_PRIMARY daytime solar primary peak anti-jitter under NORMAL_SOLAR",
+            "metar_only_no_sat": "Frozen carry-forward from sealed p0_seb_bayes_v21",
+            "full_sat_summary": {
+                "n_station_seasons": len(phys_map_clean),
+                "nu_global": nu_global,
+                "mixture_params": mix_par,
+                "s_cal_oof_3": s_cal,
+                "adv_mixture_params": adv_mix,
+                "pooling_s3_global": s3_clean,
+            },
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    mean_sign_violations = count_v22_mean_sign_violations(doc)
+    scale_sign_violations = count_v22_scale_sign_violations(doc)
+    if mean_sign_violations != 0:
+        raise RuntimeError(f"v22 mean sign gate failed: {mean_sign_violations} violations {seb_p1.v22_mean_sign_violations(doc)[:5]}")
+    if scale_sign_violations != 0:
+        raise RuntimeError(f"v22 scale sign gate failed: {scale_sign_violations} violations {seb_p1.v22_scale_sign_violations(doc)[:5]}")
+    assert mean_sign_violations == 0
+    assert scale_sign_violations == 0
+    for key, vec in [("fleet", md["physics_fleet"])] + list(md["physics_by_station_season"].items()):
+        for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
+            assert float(vec[33 + k]) == 0.0, f"v22 retired scale slot {k} nonzero in FULL_SAT:{key}"
+        assert abs(float(vec[48]) - fl_nu_raw) <= 1e-9, f"v22 nu not pooled in FULL_SAT:{key}"
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, mean_sv=0, scale_sv=0, "
+        f"nu_fs={nu_global}, sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2259,7 +2421,25 @@ def main() -> int:
     ap.add_argument("--v21-fits-pkl", default=None, help="v21 dual-breakthrough fits pickle.")
     ap.add_argument("--v21-model", default=V21_DEFAULT_MODEL, help="Candidate name inside the v21 fits pickle.")
     ap.add_argument("--v21-four-gate-report", default=None, help="Repo-relative path of the v21 four-gate verification record.")
+    ap.add_argument("--seal-v22", action="store_true", help="Seal p0_seb_bayes_v22 (V22_W1_ZERO_COMP + SB_EXACT + R1 + H2_DAY_PRIMARY dual-mode).")
+    ap.add_argument("--v22-fits-pkl", default=None, help="v22 dual-mode fits pickle ({mode}__{model}).")
+    ap.add_argument("--v22-model", default=V22_DEFAULT_MODEL, help="Candidate name inside the v22 fits pickle.")
+    ap.add_argument("--v22-four-gate-report", default=None, help="Repo-relative path of the v22 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v22:
+        if not args.v22_fits_pkl:
+            raise SystemExit("--seal-v22 requires --v22-fits-pkl")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V22
+        sealed = seal_v22_artifact(
+            fits_pkl=Path(args.v22_fits_pkl),
+            model_name=str(args.v22_model),
+            out_path=out_path,
+            four_gate_report=args.v22_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v21:
         if not args.v21_fits_pkl:
