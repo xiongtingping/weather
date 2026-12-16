@@ -2120,6 +2120,38 @@ def sublane_a_solar_tau_upper_refusal(
     return None
 
 
+def sublane_a_cold_shift_solar_tau_refusal(
+    *,
+    zone: int,
+    local_hour: int,
+    tau: float | None,
+    min_tau_neg_a: float | None = 0.25,
+    fallback_min_hour_neg_a: int = 11,
+) -> str | None:
+    """Asymmetric early-morning solar-progress guard for Sub-lane A cold shifts (``z < 0``, A1a).
+
+    Thermodynamic asymmetry: warm shifts (``z > 0``) raise the irreversible daily lower
+    bound immediately and remain exempt (``None``). Cold shifts (``z < 0``) cannot be
+    reliably separated from un-burned nocturnal inversion / morning fog while ``tau < 0.25``
+    (>75% of daytime solar heating still unreleased; 0/15 Dec live, 0/3 49d OOS).
+    Deferred entries naturally re-evaluate once ``tau >= min_tau_neg_a`` (or ``local_hour >= 11``
+    when ``tau`` is absent in legacy fixtures).
+    """
+    if int(zone) >= 0:
+        return None
+    min_t = _finite_float(min_tau_neg_a)
+    if min_t is None or min_t <= 0.0:
+        return None
+    tv = _finite_float(tau)
+    if tv is None:
+        if int(local_hour) < int(fallback_min_hour_neg_a):
+            return f"cold_shift_tau_missing_before_h{int(fallback_min_hour_neg_a)}"
+        return None
+    if tv < min_t - 1e-9:
+        return f"cold_shift_tau_too_early:{tv:.3f}<{min_t:.2f}"
+    return None
+
+
 def sublane_b_solar_tau_refusal(
     *,
     local_hour: int,
@@ -2693,6 +2725,15 @@ def plan_obs_vs_fc_shift(
             blocked_pos_hours = {int(h) for h in (cfg.get("block_positive_zones_at_hours_a") or ())}
             if z > 0 and int(local_now.hour) in blocked_pos_hours:
                 refuse_a(f"hour_zone_blocked:h{int(local_now.hour)}_z{z:+d}")
+                continue
+            cold_tau_ref = sublane_a_cold_shift_solar_tau_refusal(
+                zone=int(z),
+                local_hour=int(ev_hour),
+                tau=_finite_float(inputs.get("tau")),
+                min_tau_neg_a=_finite_float(cfg.get("min_tau_neg_a")),
+            )
+            if cold_tau_ref is not None:
+                refuse_a(cold_tau_ref)
                 continue
             min_obs_p0_raw = cfg.get("min_abs_obs_vs_p0_b_a")
             if min_obs_p0_raw is not None:
@@ -3723,4 +3764,7 @@ __all__ = [
     "plan_obs_vs_fc_shift",
     "postpeak_maker_quote",
     "small_stake_taker_take",
+    "sublane_a_cold_shift_solar_tau_refusal",
+    "sublane_a_solar_tau_upper_refusal",
+    "sublane_b_solar_tau_refusal",
 ]

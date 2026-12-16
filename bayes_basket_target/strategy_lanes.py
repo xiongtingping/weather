@@ -65,6 +65,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "enable_sub_lane_b": True,
     "enable_sub_lane_c": False,
     "entry_local_hours_a": [8, 9, 10, 11, 12, 13, 14, 15],
+    "min_tau_neg_a": 0.25,
     "max_tau_a": 0.50,
     "entry_local_hours_b": [12, 13, 14, 15, 16, 17, 18],
     "min_tau_b": 0.60,

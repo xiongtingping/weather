@@ -33,6 +33,7 @@
         14,
         15
       ],
+      "min_tau_neg_a": 0.25,
       "max_tau_a": 0.5,
       "entry_local_hours_b": [
         12,
@@ -140,7 +141,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "实况偏移线 v14（衔接 p0_seb_bayes_v14 物理状态空间 + 全额 1/12 亚整数量化 P_seb）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）且白天曾有 FULL_SAT_MOS 时统一拒用 08–16h 临时丢星 METAR_ONLY_NO_SAT，与 seb_edge_stop 采用同桶共振放行/异桶互斥去重（same_bucket_resonance），子车道 A 启用 1/4 凯利分档仓位（bankroll=100U，2.5–6.0U 单腿硬顶，严格受真实卖一深度 80% 截断）。子车道 A（当地 8–15 时安全窗叠加无量纲太阳进度 tau∈[0.12, 0.50) 动态早盘门控，缺 tau 回退 10–12 时，仅 37 个非美 C 站）：以 P0_mu 所在桶为基准，按校准亚整数 P_seb 众数偏移选桶（领先 ΔP>=+0.05，净边际 >=0.11/0.09，卖一 0.05–0.55，点差 <=0.10，辐射与风力对称防背离），0 桶记 shadow_control=1；子车道 B（当地 12–18 时安全窗叠加无量纲太阳进度 tau>=0.60 动态午后门控且未入场，与 A 在正午 [0.50, 0.60) 自然零碰撞隔离，缺 tau 回退 14–16 时，全 49 站）：MKT_mode 基准 zone=0、双桶下界已物理锁死、纯物理亚整数双桶组合 Edge >= +0.04 且真实股数加权双模(P1/P_seb) EV ROI >= +4% 的相邻独立股数双桶吃单买 YES（ask1+ask2 <= 0.86）；子车道 C 已退役。",
+      "note": "实况偏移线 v14（衔接 p0_seb_bayes_v14 物理状态空间 + 全额 1/12 亚整数量化 P_seb）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）且白天曾有 FULL_SAT_MOS 时统一拒用 08–16h 临时丢星 METAR_ONLY_NO_SAT，与 seb_edge_stop 采用同桶共振放行/异桶互斥去重（same_bucket_resonance），子车道 A 启用 1/4 凯利分档仓位（bankroll=100U，2.5–6.0U 单腿硬顶，严格受真实卖一深度 80% 截断）。子车道 A（当地 8–15 时安全窗叠加无量纲太阳进度 tau∈[0.12, 0.50) 动态早盘门控，其中冷偏移 z<0 要求 tau>=0.25 缺值回退 >=11h、热偏移 z>0 保持 0.12，仅 37 个非美 C 站）：以 P0_mu 所在桶为基准，按校准亚整数 P_seb 众数偏移选桶（领先 ΔP>=+0.05，净边际 >=0.11/0.09，卖一 0.05–0.55，点差 <=0.10，辐射与风力对称防背离），0 桶记 shadow_control=1；子车道 B（当地 12–18 时安全窗叠加无量纲太阳进度 tau>=0.60 动态午后门控且未入场，与 A 在正午 [0.50, 0.60) 自然零碰撞隔离，缺 tau 回退 14–16 时，全 49 站）：MKT_mode 基准 zone=0、双桶下界已物理锁死、纯物理亚整数双桶组合 Edge >= +0.04 且真实股数加权双模(P1/P_seb) EV ROI >= +4% 的相邻独立股数双桶吃单买 YES（ask1+ask2 <= 0.86）；子车道 C 已退役。",
       "fok_retry_seconds": 5.0
     },
     "seb_edge_stop": {
