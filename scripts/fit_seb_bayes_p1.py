@@ -1579,6 +1579,9 @@ V19_DEFAULT_MODEL = (
     "+B1_P21_DROP+B3_P24_ATOMIC+C2_P3_VIS_ONLY+C3_P11_CLEAR_ONLY"
     "+C4_P4_RAIN_FRAC+C5_P26_CB_ONLY"
 )
+DEFAULT_OUT_V20 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v20.json"
+DEFAULT_V20_BASE = DEFAULT_OUT_V19
+V20_DEFAULT_MODEL = "COMBO:D1c_P19_SQ_OVC+D2a_P9_BIDIR_DEW+D3a_P12_COOL_ONLY"
 
 
 def count_v19_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -2004,6 +2007,97 @@ def seal_v19_artifact(
     return sealed_doc
 
 
+def seal_v20_artifact(
+    *,
+    fits_pkl: Path,
+    model_name: str = V20_DEFAULT_MODEL,
+    base_artifact_path: Path = DEFAULT_V20_BASE,
+    out_path: Path = DEFAULT_OUT_V20,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v20` (CLEAN_CORE final physical zeroing Stage-A + frozen Stage-B).
+
+    Completes the final 3 atomic/gating cleanups on top of v19 (0 extra DOF, 29-dim layout unchanged,
+    same 8 retired slots `(2, 10, 14, 15, 17, 21, 23, 25)` and 0 FREE slots):
+      - `D1c_P19_SQ_OVC`: `phi[19]` deep-mix cloud gate upgraded from `(1 - 0.65*lo)` to `(1 - lo^2)`,
+        strictly zeroing deep-mix surge under 100% overcast while preserving scattered-cloud convection.
+      - `D2a_P9_BIDIR_DEW`: `phi[9]` replaced with pure bidirectional dewpoint anomaly
+        `clip((Td_fc - Td_obs)/5, -1.5, 1.5) * sw_day_scale * act` (0% T_obs algebraic leak;
+        r(phi[9], t_dev) -> -0.01; zero-pinning 62.2% -> 41.8%).
+      - `D3a_P12_COOL_ONLY`: `phi[12]` stripped of `+0.35*hrs_day` hand-crafted additive composite
+        (`gate_post_day * min(cool_day, 6.0)` only; elapsed decay stays on `phi[28]`).
+    Stage-B `pooling_s3_global` stays frozen at sealed v16/v17/v18/v19 values, and the validated
+    0-violation METAR_ONLY_NO_SAT carry-forward block stays intact (with `v19_purify_phi(..., metar_only=True)`
+    guarding `phi[26]` against legacy positive theta).
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V19:
+        raise RuntimeError(f"v20 base must be a sealed v19 artifact, got {base.get('schema')}")
+    fits = pickle.loads(Path(fits_pkl).read_bytes())
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v19_architecture")}))
+
+    def _r8(seq: Any) -> list[float]:
+        arr = np.asarray(seq, dtype=float)
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError("v20 non-finite fitted parameter")
+        return [round(float(x), 8) for x in arr]
+
+    fobj = fits[f"FULL_SAT__{model_name}_PRE1008"]
+    md = doc["modes"]["FULL_SAT"]
+    md["physics_fleet"] = _r8(fobj["th_fl"])
+    phys = {f"{st}:{'cool' if bool(cf) else 'warm'}": _r8(vec) for (st, cf), vec in sorted(fobj["theta_map"].items())}
+    for st in sorted({k.split(":")[0] for k in phys}):
+        if f"{st}:cool" not in phys or f"{st}:warm" not in phys:
+            raise RuntimeError(f"v20 incomplete cool/warm pair for {st}")
+    md["physics_by_station_season"] = phys
+    md["mixture_params"] = _r8(fobj["mix_par"])
+    md["s_cal_oof_3"] = _r8(fobj["s_cal"])
+    # Stage-B `pooling_s3_global` intentionally frozen at sealed v16/v17/v18/v19 values.
+
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V20,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V20,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "retired_mean_slots": list(seb_p1.V20_RETIRED_MEAN_SLOTS),
+        "theta_sign_bounds": {str(j): [lo, hi] for j, (lo, hi) in sorted(seb_p1.V20_THETA_SIGN_BOUNDS.items())},
+        "v20_architecture": {
+            "base": f"p0_seb_bayes_v19 ({base['content_sha256']})",
+            "candidate": f"CLEAN_CORE ({model_name}) + FROZEN_STAGE_B",
+            "panel": "2-year 48-station full build_live_seb_state() atomic same-source panel (424,650 rows, PRE1008)",
+            "stage_a_fit": (
+                "two-level L-BFGS-B (physics_fleet -> 7 archetypes -> 98 station-seasons) "
+                "with 21/21 active slots sign-locked (0 FREE slots), 0 extra DOF vs v19"
+            ),
+            "retired_slots_frozen_in_place": "FULL_SAT retires phi[2,10,14,15,17,21,23,25] at fixed indices (29-dim layout unchanged)",
+            "final_zeroing_purifications": {
+                "phi[19]": "D1c_P19_SQ_OVC nonlinear overcast-zeroing optical gate (1 - lo^2) (0.00C at lo=1.00 overcast)",
+                "phi[9]": "D2a_P9_BIDIR_DEW pure bidirectional dewpoint anomaly (Td_fc - Td_obs)/5 * sw_day_scale * act (0% T_obs leak)",
+                "phi[12]": "D3a_P12_COOL_ONLY pure daytime post-peak cooling magnitude (stripped +0.35*hrs composite)",
+            },
+            "stage_b": "S3_COND_M1_PRESERVE_P0_11 frozen from sealed p0_seb_bayes_v16/v17/v18/v19",
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    sign_violations = count_v19_sign_violations(doc)
+    if sign_violations != 0:
+        raise RuntimeError(f"v20 sign gate failed: {sign_violations} violations {seb_p1.v19_sign_violations(doc)[:5]}")
+    assert sign_violations == 0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, sign_violations=0, "
+        f"retired={len(seb_p1.V20_RETIRED_MEAN_SLOTS)}, sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2066,7 +2160,25 @@ def main() -> int:
     ap.add_argument("--v19-fits-pkl", default=None, help="v19 Stage-A fits pickle (FULL_SAT__<model>_PRE1008).")
     ap.add_argument("--v19-model", default=V19_DEFAULT_MODEL, help="Candidate name inside the v19 fits pickle.")
     ap.add_argument("--v19-four-gate-report", default=None, help="Repo-relative path of the v19 four-gate verification record.")
+    ap.add_argument("--seal-v20", action="store_true", help="Seal p0_seb_bayes_v20 (CLEAN_CORE Stage-A + frozen Stage-B).")
+    ap.add_argument("--v20-fits-pkl", default=None, help="v20 Stage-A fits pickle (FULL_SAT__<model>_PRE1008).")
+    ap.add_argument("--v20-model", default=V20_DEFAULT_MODEL, help="Candidate name inside the v20 fits pickle.")
+    ap.add_argument("--v20-four-gate-report", default=None, help="Repo-relative path of the v20 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v20:
+        if not args.v20_fits_pkl:
+            raise SystemExit("--seal-v20 requires --v20-fits-pkl")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V20
+        sealed = seal_v20_artifact(
+            fits_pkl=Path(args.v20_fits_pkl),
+            model_name=str(args.v20_model),
+            out_path=out_path,
+            four_gate_report=args.v20_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v19:
         if not args.v19_fits_pkl:
