@@ -1363,7 +1363,7 @@ def _latest_v10_physical_inputs(
             seb_probabilities = computed_mix[1]
             seb_prob_kind = (
                 "seb_canonical_mixture_v12"
-                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17"} or w_tail_seb > 0.0)
+                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18"} or w_tail_seb > 0.0)
                 else "seb_canonical_mixture_v11"
             )
 

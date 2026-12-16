@@ -1,0 +1,79 @@
+{
+  "schema": "seb_bayes_p1_v18_four_gate_v1",
+  "generated_at_utc": "2026-12-16T08:24:37Z",
+  "artifact_path": "config/artifacts/p0_seb_bayes_v18.json",
+  "artifact_sha256": "6450f22211cc4cd1de9fd85d311b4bb4857a5f8f6f5899b8288ce006ecc1a8b7",
+  "candidate": "COMBO:P2_DROP+P25_DROP",
+  "all_pass": true,
+  "G1_schema_and_sign_bounds": {
+    "pass": true,
+    "schema": "seb_bayes_p1_artifact_v18",
+    "posterior_version": "p0_seb_bayes_v18",
+    "retired_mean_slots": [
+      2,
+      15,
+      17,
+      23,
+      25
+    ],
+    "sign_violations": 0,
+    "full_sat_retired_nonzero": 0,
+    "stage_b_frozen_to_v17": true,
+    "dof_delta_vs_v17": -196
+  },
+  "G2_oos_40d_full_sat": {
+    "pass": true,
+    "clk_n": 20801,
+    "v17_clk_p1_ll": 0.666194,
+    "v18_clk_p1_ll": 0.66625,
+    "delta_clk_p1_ll": 5.6e-05,
+    "delta_47st_ex_uuww_p1_ll": -4.7e-05,
+    "v17_trade_h10_17_p1_ll": 0.616631,
+    "v18_trade_h10_17_p1_ll": 0.616581,
+    "delta_trade_h10_17_p1_ll": -5.1e-05,
+    "v17_clk_seb_ll": 0.703873,
+    "v18_clk_seb_ll": 0.703675,
+    "delta_clk_seb_ll": -0.000199,
+    "stations_improved_seb": "31/48",
+    "disk_vs_ablation_p1_diff": 2.560662792916446e-11,
+    "disk_vs_ablation_seb_diff": 4.095623840072449e-11
+  },
+  "G3_clob_34d_live_sw2_t3": {
+    "pass": true,
+    "n": 380,
+    "wr_pct": 45.0,
+    "cost": 1042.07,
+    "pnl": 236.04,
+    "roi_pct": 22.65,
+    "sharpe": 8.29,
+    "max_dd": -17.77,
+    "avg_cost": 2.74,
+    "avg_px": 0.381,
+    "boot_pos_pct": 99.95,
+    "vs_v17": {
+      "retention_pct": 100.0,
+      "delta_n": 0,
+      "delta_pnl": 33.14,
+      "boot_beat_base_pct": 99.83,
+      "ci95_delta_pnl": [
+        8.24,
+        61.45
+      ],
+      "dropped_n": 6,
+      "miskilled_win_n": 0,
+      "miskilled_win_pnl": 0,
+      "avoided_loss_n": 6,
+      "avoided_loss_pnl": -15.95,
+      "added_n": 6,
+      "added_win_n": 4,
+      "added_pnl": 15.62
+    }
+  },
+  "G4_sealed_parity_and_waterfall": {
+    "pass": true,
+    "n_frames": 22383,
+    "max_abs_p1_diff": 9.284141455623285e-09,
+    "max_abs_seb_diff": 8.339315515915047e-09,
+    "max_waterfall_additivity_err_c": 2.597484667887784e-05
+  }
+}

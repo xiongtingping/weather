@@ -1570,6 +1570,8 @@ DEFAULT_OUT_V16 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v16.json"
 DEFAULT_V16_BASE = DEFAULT_OUT_V15
 DEFAULT_OUT_V17 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v17.json"
 DEFAULT_V17_BASE = DEFAULT_OUT_V16
+DEFAULT_OUT_V18 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v18.json"
+DEFAULT_V18_BASE = DEFAULT_OUT_V17
 
 
 def count_v15_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -1817,6 +1819,81 @@ def seal_v17_artifact(
     return sealed_doc
 
 
+def seal_v18_artifact(
+    *,
+    fits_pkl: Path,
+    model_name: str = "COMBO:P2_DROP+P25_DROP",
+    base_artifact_path: Path = DEFAULT_V18_BASE,
+    out_path: Path = DEFAULT_OUT_V18,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v18` (COMBO:P2_DROP+P25_DROP Stage-A + frozen v16/v17 Stage-B).
+
+    Retires mismatched `phi[2]` (cloud_surplus) and double-counted inverted-sign `phi[25]` (phi_adv_syn)
+    in place on FULL_SAT (-196 DOF, 29-dim layout unchanged) while freezing Stage-B `pooling_s3_global`
+    and keeping the validated 0-violation METAR_ONLY_NO_SAT carry-forward block intact.
+    Hard gate: zero sign violations and all retired FULL_SAT slots (2, 15, 17, 23, 25) strictly 0.0.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V17:
+        raise RuntimeError(f"v18 base must be a sealed v17 artifact, got {base.get('schema')}")
+    fits = pickle.loads(Path(fits_pkl).read_bytes())
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v17_architecture")}))
+
+    def _r8(seq: Any) -> list[float]:
+        arr = np.asarray(seq, dtype=float)
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError("v18 non-finite fitted parameter")
+        return [round(float(x), 8) for x in arr]
+
+    fobj = fits[f"FULL_SAT__{model_name}_PRE1008"]
+    md = doc["modes"]["FULL_SAT"]
+    md["physics_fleet"] = _r8(fobj["th_fl"])
+    phys = {f"{st}:{'cool' if bool(cf) else 'warm'}": _r8(vec) for (st, cf), vec in sorted(fobj["theta_map"].items())}
+    for st in sorted({k.split(":")[0] for k in phys}):
+        if f"{st}:cool" not in phys or f"{st}:warm" not in phys:
+            raise RuntimeError(f"v18 incomplete cool/warm pair for {st}")
+    md["physics_by_station_season"] = phys
+    md["mixture_params"] = _r8(fobj["mix_par"])
+    md["s_cal_oof_3"] = _r8(fobj["s_cal"])
+    # Stage-B `pooling_s3_global` intentionally frozen at sealed v16/v17 values.
+
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V18,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V18,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "retired_mean_slots": list(seb_p1.V18_RETIRED_MEAN_SLOTS),
+        "theta_sign_bounds": {str(j): [lo, hi] for j, (lo, hi) in sorted(seb_p1.V15_THETA_SIGN_BOUNDS.items())},
+        "v18_architecture": {
+            "base": f"p0_seb_bayes_v17 ({base['content_sha256']})",
+            "candidate": f"{model_name}_FROZEN_V17_STAGE_B",
+            "panel": "2-year 48-station full build_live_seb_state() same-source panel (424,650 rows, PRE1008)",
+            "stage_a_fit": "two-level L-BFGS-B (physics_fleet -> 7 archetypes -> 98 station-seasons) with hard thermodynamic sign bounds, -196 DOF vs v17",
+            "retired_slots_frozen_in_place": "FULL_SAT retires phi[2] (mismatched cloud_surplus) and phi[25] (double-counted inverted phi_adv_syn) alongside v15 phi[15,17,23] at fixed indices (29-dim layout unchanged)",
+            "stage_b": "S3_COND_M1_PRESERVE_P0_11 frozen from sealed p0_seb_bayes_v16/v17",
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    sign_violations = count_v15_sign_violations(doc)
+    if sign_violations != 0:
+        raise RuntimeError(f"v18 sign gate failed: {sign_violations} violations {seb_p1.v15_sign_violations(doc)[:5]}")
+    assert sign_violations == 0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, sign_violations=0, "
+        f"sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -1871,7 +1948,25 @@ def main() -> int:
     ap.add_argument("--v17-fits-pkl", default=None, help="v17 Stage-A fits pickle (FULL_SAT__V17_BASE_PRE1008).")
     ap.add_argument("--v17-model", default="V17_BASE", help="Candidate name inside the v17 fits pickle.")
     ap.add_argument("--v17-four-gate-report", default=None, help="Repo-relative path of the v17 four-gate verification record.")
+    ap.add_argument("--seal-v18", action="store_true", help="Seal p0_seb_bayes_v18 (COMBO:P2_DROP+P25_DROP Stage-A + frozen v16/v17 Stage-B).")
+    ap.add_argument("--v18-fits-pkl", default=None, help="v18 Stage-A fits pickle (FULL_SAT__COMBO:P2_DROP+P25_DROP_PRE1008).")
+    ap.add_argument("--v18-model", default="COMBO:P2_DROP+P25_DROP", help="Candidate name inside the v18 fits pickle.")
+    ap.add_argument("--v18-four-gate-report", default=None, help="Repo-relative path of the v18 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v18:
+        if not args.v18_fits_pkl:
+            raise SystemExit("--seal-v18 requires --v18-fits-pkl")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V18
+        sealed = seal_v18_artifact(
+            fits_pkl=Path(args.v18_fits_pkl),
+            model_name=str(args.v18_model),
+            out_path=out_path,
+            four_gate_report=args.v18_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v17:
         if not args.v17_fits_pkl:

@@ -823,6 +823,7 @@ def collect_live_readiness(
                 ARTIFACT_SCHEMA_V15 as _SEB_SCHEMA_V15,
                 ARTIFACT_SCHEMA_V16 as _SEB_SCHEMA_V16,
                 ARTIFACT_SCHEMA_V17 as _SEB_SCHEMA_V17,
+                ARTIFACT_SCHEMA_V18 as _SEB_SCHEMA_V18,
                 N_MEAN_FLUX as _SEB_N_FLUX_V9,
                 N_MEAN_FLUX_V11 as _SEB_N_FLUX_V11,
                 N_MEAN_FLUX_V12 as _SEB_N_FLUX_V12,
@@ -830,7 +831,7 @@ def collect_live_readiness(
             )
             art_doc = json.loads(art_path.read_text(encoding="utf-8"))
             art_sch = str(art_doc.get("schema") or "")
-            if art_sch in {_SEB_SCHEMA_V12, _SEB_SCHEMA_V13, _SEB_SCHEMA_V14, _SEB_SCHEMA_V15, _SEB_SCHEMA_V16, _SEB_SCHEMA_V17}:
+            if art_sch in {_SEB_SCHEMA_V12, _SEB_SCHEMA_V13, _SEB_SCHEMA_V14, _SEB_SCHEMA_V15, _SEB_SCHEMA_V16, _SEB_SCHEMA_V17, _SEB_SCHEMA_V18}:
                 sc4_idx = 4 + _SEB_N_FLUX_V12 + 4
             elif art_sch == _SEB_SCHEMA_V11:
                 sc4_idx = 4 + _SEB_N_FLUX_V11 + 4
