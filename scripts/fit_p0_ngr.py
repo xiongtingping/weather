@@ -337,26 +337,36 @@ def _materialize_records_from_picks(
     return records, counts
 
 
-def _load_forward_cloudcover_and_lats(
+def _load_forward_physics_and_lats(
     conn: sqlite3.Connection,
     *,
     start: str,
     end: str,
-) -> tuple[dict[tuple[str, str], list[tuple[str, float]]], dict[str, float]]:
-    """Load strict-as-of forward ``cloudcover_mean`` versions and station latitudes in Phase 1 (<0.2s)."""
+) -> tuple[
+    dict[tuple[str, str], list[tuple[str, float]]],
+    dict[tuple[str, str], list[tuple[str, float]]],
+    dict[str, float],
+]:
+    """Load strict-as-of forward ``cloudcover_mean``, ``windspeed_10m_max``, and station latitudes in Phase 1 (<0.2s)."""
 
     cloud_by_sd: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
+    wind_by_sd: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
     lat_map: dict[str, float] = {}
     try:
-        for st, d, cap, cld in conn.execute(
-            "SELECT station_id, local_date, captured_at_utc, cloudcover_mean"
+        for st, d, cap, cld, wmax in conn.execute(
+            "SELECT station_id, local_date, captured_at_utc, cloudcover_mean, windspeed_10m_max"
             " FROM calibration_station_forecast_physics_version"
-            " WHERE capture_mode='forward' AND cloudcover_mean IS NOT NULL"
+            " WHERE capture_mode='forward' AND (cloudcover_mean IS NOT NULL OR windspeed_10m_max IS NOT NULL)"
             " AND local_date>=? AND local_date<=?"
             " ORDER BY station_id, local_date, captured_at_utc",
             (start, end),
         ):
-            cloud_by_sd[(str(st).upper(), str(d))].append((str(cap), float(cld)))
+            key = (str(st).upper(), str(d))
+            cap_s = str(cap)
+            if cld is not None:
+                cloud_by_sd[key].append((cap_s, float(cld)))
+            if wmax is not None:
+                wind_by_sd[key].append((cap_s, float(wmax)))
     except sqlite3.Error:
         pass
     try:
@@ -367,6 +377,16 @@ def _load_forward_cloudcover_and_lats(
             lat_map[str(st).upper()] = float(lat)
     except sqlite3.Error:
         pass
+    return cloud_by_sd, wind_by_sd, lat_map
+
+
+def _load_forward_cloudcover_and_lats(
+    conn: sqlite3.Connection,
+    *,
+    start: str,
+    end: str,
+) -> tuple[dict[tuple[str, str], list[tuple[str, float]]], dict[str, float]]:
+    cloud_by_sd, _wind_by_sd, lat_map = _load_forward_physics_and_lats(conn, start=start, end=end)
     return cloud_by_sd, lat_map
 
 
@@ -375,8 +395,10 @@ def _attach_asof_cloud_lat(
     cloud_by_sd: Mapping[tuple[str, str], list[tuple[str, float]]],
     lat_map: Mapping[str, float],
     terrain_table: Mapping[str, Any] | None = None,
+    wind_by_sd: Mapping[tuple[str, str], list[tuple[str, float]]] | None = None,
 ) -> bool:
-    """Attach strict-as-of forward ``cloudcover_mean_pct`` and ``latitude_deg`` to records in-place.
+    """Attach strict-as-of forward ``cloudcover_mean_pct``, ``windspeed_10m_max_kmh``,
+    and ``latitude_deg`` to records in-place.
 
     Returns True if any record was newly populated or updated.
     """
@@ -398,6 +420,17 @@ def _attach_asof_cloud_lat(
                         break
             r["cloudcover_mean_pct"] = None if val is None else round(float(val), 2)
             changed = True
+        if wind_by_sd is not None and "windspeed_10m_max_kmh" not in r:
+            wcands = wind_by_sd.get((st, day))
+            wval: float | None = None
+            if wcands:
+                for cap, wmax in wcands:
+                    if cap <= dec:
+                        wval = wmax
+                    else:
+                        break
+            r["windspeed_10m_max_kmh"] = None if wval is None else round(float(wval), 2)
+            changed = True
         if r.get("latitude_deg") is None:
             lat = lat_map.get(st, terrain_lats.get(st))
             if lat is not None:
@@ -410,11 +443,11 @@ def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[
     roster, truth_by_st, hot_picks, _missing = _collect_hot_truth_and_picks(
         conn, start=start, end=end, stations=stations,
     )
-    cloud_by_sd, lat_map = _load_forward_cloudcover_and_lats(conn, start=start, end=end)
+    cloud_by_sd, wind_by_sd, lat_map = _load_forward_physics_and_lats(conn, start=start, end=end)
     records, counts = _materialize_records_from_picks(
         conn, roster=roster, truth_by_st=truth_by_st, picks_by_sd=hot_picks,
     )
-    _attach_asof_cloud_lat(records, cloud_by_sd, lat_map)
+    _attach_asof_cloud_lat(records, cloud_by_sd, lat_map, wind_by_sd=wind_by_sd)
     return records, counts
 
 
@@ -1281,6 +1314,8 @@ class Batch:
             ],
             float,
         )
+        self.peak_off_noon = np.array([NGR.peak_off_noon_feature(r.get("peak_local_hour")) for r in keep], float)
+        self.log_wind = np.array([NGR.log_wind_feature(r.get("windspeed_10m_max_kmh")) for r in keep], float)
 
         rp_map = station_rad_prior or {}
         self.stations = [str(r.get("station", "")).upper() for r in keep]
@@ -1359,6 +1394,7 @@ class Batch:
             station_sd_mult=self.station_sd_mult,
             bands=self.bands, copula_calibrator=cal_use,
             cld_lat=self.cld_lat,
+            peak_off_noon=self.peak_off_noon, log_wind=self.log_wind,
         )[0]
 
     def predict_with_cdfs(self, theta):
@@ -1373,6 +1409,7 @@ class Batch:
             station_sd_mult=self.station_sd_mult,
             bands=self.bands, copula_calibrator=None, return_cdfs=True,
             cld_lat=self.cld_lat,
+            peak_off_noon=self.peak_off_noon, log_wind=self.log_wind,
         )
 
     def loss_and_grad(self, theta, *, reg_l2: float | tuple[float, ...] = NGR.THETA_REG_VEC, base_x0: np.ndarray | None = None):
@@ -1383,6 +1420,7 @@ class Batch:
             dedicated_bc=self.ded_bc, dedicated_c0=self.ded_c0, dedicated_sd_mult=self.ded_sd_mult,
             sd_det=self.sd_det, is_f=self.is_f, station_sd_mult=self.station_sd_mult,
             reg_l2=reg_l2, base_x0=base_x0, cld_lat=self.cld_lat,
+            peak_off_noon=self.peak_off_noon, log_wind=self.log_wind,
         )
 
     def scores(self, q) -> dict[str, np.ndarray]:
@@ -1424,6 +1462,7 @@ def fit_station_sd_mult(batch: Batch, theta: np.ndarray, ref_day: date) -> tuple
         dedicated_sd_mult=batch.ded_sd_mult,
         sd_det=batch.sd_det, is_f=batch.is_f,
         cld_lat=batch.cld_lat,
+        peak_off_noon=batch.peak_off_noon, log_wind=batch.log_wind,
     )
     df_v = NGR.theta_df(th_no_fl) or 10.0
     # Clipped Student-t unit second moment E[clip(T_df, -4.5, 4.5)^2] via deterministic quantile grid
@@ -1883,6 +1922,7 @@ def fit_dedicated_station_params(
                         w_prior=b_st.w_prior, rad_prior=b_st.rad_prior,
                         sd_det=b_st.sd_det, is_f=b_st.is_f,
                         cld_lat=b_st.cld_lat,
+                        peak_off_noon=b_st.peak_off_noon, log_wind=b_st.log_wind,
                     )
                     y_arr = np.array([float(r["y_c"]) for r in b_st.records], float)
                     errs = np.clip(y_arr - mu_st, -6.0, 6.0)
@@ -2046,7 +2086,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
             )
         except Exception:  # noqa: BLE001
             hist_truths = {}
-        cloud_by_sd, lat_map = _load_forward_cloudcover_and_lats(hot_conn, start=start, end=end)
+        cloud_by_sd, wind_by_sd, lat_map = _load_forward_physics_and_lats(hot_conn, start=start, end=end)
     finally:
         hot_conn.close()
 
@@ -2088,7 +2128,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
     finally:
         reg_conn.close()
 
-    _attach_asof_cloud_lat(fresh_records, cloud_by_sd, lat_map, terrain_table)
+    _attach_asof_cloud_lat(fresh_records, cloud_by_sd, lat_map, terrain_table, wind_by_sd=wind_by_sd)
     cache_dirty = False
     if is_prod_db:
         if fresh_records:
@@ -2110,7 +2150,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
                 continue
             hit = rec_cache.get(f"{station}|{day}")
             if hit and hit.get("records"):
-                if _attach_asof_cloud_lat(hit["records"], cloud_by_sd, lat_map, terrain_table):
+                if _attach_asof_cloud_lat(hit["records"], cloud_by_sd, lat_map, terrain_table, wind_by_sd=wind_by_sd):
                     cache_dirty = True
                 cached_sd_hits += 1
                 cached_rec_hits += len(hit["records"])

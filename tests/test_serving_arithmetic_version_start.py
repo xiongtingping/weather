@@ -159,6 +159,7 @@ CHARTER_281E_START = sa.version_effective_from("P0", "calibrated_native_cross_en
 CHARTER_281F_START = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v36")
 CHARTER_281G_START = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v37")
 CHARTER_281H_START = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v38")
+CHARTER_281I_START = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v39")
 CHARTER_282_START = "2026-10-26T04:00:00Z"
 CHARTER_283_START = sa.version_effective_from("P1", "p1_joint_likelihood_v49")
 
@@ -295,7 +296,8 @@ def test_the_shipped_declarations_name_the_versions_that_are_served() -> None:
     # Charter 198 (P0 v9) is declared past its push and the restart that
     # deploys it; v8 keeps charter 190's moment, v7 charter 160's and v6
     # charter 149's.
-    assert POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v38"
+    assert POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v39"
+    assert CHARTER_281I_START and CHARTER_281I_START > CHARTER_281H_START
     assert CHARTER_281H_START and CHARTER_281H_START > CHARTER_281G_START
     assert CHARTER_281E_START and CHARTER_281E_START > CHARTER_281D_START
     assert CHARTER_281D_START and CHARTER_281D_START > CHARTER_281B_START
@@ -329,7 +331,7 @@ def test_the_shipped_declarations_name_the_versions_that_are_served() -> None:
     assert CHARTER_281B_START and CHARTER_281B_START > CHARTER_281_START
     assert CHARTER_281F_START and CHARTER_281F_START > CHARTER_281E_START
     assert CHARTER_281G_START and CHARTER_281G_START > CHARTER_281F_START
-    assert sa.version_effective_from("P0", POSTERIOR_VERSION) == CHARTER_281H_START
+    assert sa.version_effective_from("P0", POSTERIOR_VERSION) == CHARTER_281I_START
     assert sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v29") == CHARTER_271_START
     assert sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v27") == CHARTER_253_START
     assert sa.version_effective_from(

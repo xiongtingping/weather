@@ -249,7 +249,11 @@ SCHEMA = "calibrated_native_cross_ensemble_p0_packet_v1"
 # physical scalars on non-dedicated stations: dimensionless latitude-weighted
 # pre-event cloud mean mu_cld_lat <= 0 (strict-as-of forward cloudcover_mean)
 # and radiation-conditioned scale sd_rad <= 0 in log(sd).
-POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v38"
+# 补记十五 (2026-12-16 「落地 C2_WIND_SD+PEAK 为 p0_ngr_v13」): p0_ngr_v13 adds
+# 2 bounded physical scalars on non-dedicated stations: off-noon peak shift
+# mu_peak_off_noon <= 0 and log daily-max 10m wind mixing scale sd_log_wind <= 0
+# (74d strict-as-of 4-gate verified; upper-air/low-cloud refuted over 74d).
+POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v39"
 DEFAULT_FRESH_SECONDS = 6 * 60 * 60
 # Systems whose members enter cross-ensemble artifacts without being model
 # runs.  They carry an issuance instant, not a run initialisation, so they
@@ -1238,10 +1242,12 @@ _FORECAST_RADIATION_CACHE_LOCK = threading.Lock()
 _FORECAST_RADIATION_REFRESH_LOCK = threading.Lock()
 # database_file -> (cached_mono, tail_sig, {station_id: [(local_date, sw), ...]})
 _FORECAST_RADIATION_CACHE: dict[
-    str, tuple[float, tuple[int, float | None, float | None], dict[str, list[tuple[str, float]]]]
+    str, tuple[float, tuple[int, float | None, float | None, float | None], dict[str, list[tuple[str, float]]]]
 ] = {}
 # database_file -> {station_id: {local_date: cloudcover_mean_pct}}
 _FORECAST_CLOUDCOVER_CACHE: dict[str, dict[str, dict[str, float]]] = {}
+# database_file -> {station_id: {local_date: windspeed_10m_max_kmh}}
+_FORECAST_WINDMAX_CACHE: dict[str, dict[str, dict[str, float]]] = {}
 
 
 def _load_forecast_radiation_index(
@@ -1268,22 +1274,31 @@ def _load_forecast_radiation_index(
     if not db_file:
         return None
     has_cloud_col = True
+    has_wind_col = True
     try:
         tail_row = conn.execute(
-            "SELECT rowid, shortwave_radiation_sum, cloudcover_mean "
+            "SELECT rowid, shortwave_radiation_sum, cloudcover_mean, windspeed_10m_max "
             "FROM calibration_station_forecast_physics "
             "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
     except sqlite3.OperationalError:
-        has_cloud_col = False
+        has_wind_col = False
         try:
             tail_row = conn.execute(
-                "SELECT rowid, shortwave_radiation_sum "
+                "SELECT rowid, shortwave_radiation_sum, cloudcover_mean "
                 "FROM calibration_station_forecast_physics "
                 "ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
-        except sqlite3.Error:
-            return None
+        except sqlite3.OperationalError:
+            has_cloud_col = False
+            try:
+                tail_row = conn.execute(
+                    "SELECT rowid, shortwave_radiation_sum "
+                    "FROM calibration_station_forecast_physics "
+                    "ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()
+            except sqlite3.Error:
+                return None
     except sqlite3.Error:
         return None
     tail_sig = (
@@ -1291,9 +1306,10 @@ def _load_forecast_radiation_index(
             int(tail_row[0]),
             float(tail_row[1]) if tail_row[1] is not None else None,
             float(tail_row[2]) if (has_cloud_col and len(tail_row) > 2 and tail_row[2] is not None) else None,
+            float(tail_row[3]) if (has_wind_col and len(tail_row) > 3 and tail_row[3] is not None) else None,
         )
         if tail_row is not None
-        else (0, None, None)
+        else (0, None, None, None)
     )
     now_mono = time.monotonic()
     with _FORECAST_RADIATION_CACHE_LOCK:
@@ -1315,7 +1331,14 @@ def _load_forecast_radiation_index(
             ):
                 return cached[2]
         try:
-            if has_cloud_col:
+            if has_cloud_col and has_wind_col:
+                rows = conn.execute(
+                    "SELECT station_id, local_date, shortwave_radiation_sum, cloudcover_mean, windspeed_10m_max "
+                    "FROM calibration_station_forecast_physics "
+                    "WHERE reference_only=1 AND (shortwave_radiation_sum IS NOT NULL OR cloudcover_mean IS NOT NULL OR windspeed_10m_max IS NOT NULL) "
+                    "ORDER BY station_id, local_date DESC"
+                ).fetchall()
+            elif has_cloud_col:
                 rows = conn.execute(
                     "SELECT station_id, local_date, shortwave_radiation_sum, cloudcover_mean "
                     "FROM calibration_station_forecast_physics "
@@ -1333,6 +1356,7 @@ def _load_forecast_radiation_index(
             return None
         by_station: dict[str, list[tuple[str, float]]] = {}
         cloud_by_station: dict[str, dict[str, float]] = {}
+        wind_by_station: dict[str, dict[str, float]] = {}
         for row in rows:
             st_k = str(row[0])
             d_k = str(row[1])
@@ -1340,6 +1364,8 @@ def _load_forecast_radiation_index(
                 by_station.setdefault(st_k, []).append((d_k, float(row[2])))
             if has_cloud_col and len(row) > 3 and row[3] is not None:
                 cloud_by_station.setdefault(st_k, {})[d_k] = float(row[3])
+            if has_wind_col and len(row) > 4 and row[4] is not None:
+                wind_by_station.setdefault(st_k, {})[d_k] = float(row[4])
         with _FORECAST_RADIATION_CACHE_LOCK:
             _FORECAST_RADIATION_CACHE[db_file] = (
                 time.monotonic(),
@@ -1347,7 +1373,32 @@ def _load_forecast_radiation_index(
                 by_station,
             )
             _FORECAST_CLOUDCOVER_CACHE[db_file] = cloud_by_station
+            _FORECAST_WINDMAX_CACHE[db_file] = wind_by_station
         return by_station
+
+
+def _forecast_windspeed_10m_max(
+    conn: sqlite3.Connection, *, station_id: str, event_date: str
+) -> float | None:
+    """The models' forecast daily windspeed_10m_max (km/h) for this station-day (p0_ngr_v13)."""
+
+    db_file = _main_database_file(conn)
+    if db_file:
+        _load_forecast_radiation_index(conn)
+        with _FORECAST_RADIATION_CACHE_LOCK:
+            wmap = _FORECAST_WINDMAX_CACHE.get(db_file)
+            if wmap is not None:
+                return (wmap.get(station_id) or {}).get(event_date)
+    try:
+        row = conn.execute(
+            "SELECT windspeed_10m_max "
+            "FROM calibration_station_forecast_physics "
+            "WHERE station_id=? AND local_date=? AND reference_only=1",
+            (station_id, event_date),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return float(row[0]) if row and row[0] is not None else None
 
 
 def _forecast_cloudcover_mean(
@@ -5461,6 +5512,9 @@ def compile_native_ensemble_p0(
     cloudcover_mean_pct = _forecast_cloudcover_mean(
         conn, station_id=station_id, event_date=event_date
     )
+    windspeed_10m_max_kmh = _forecast_windspeed_10m_max(
+        conn, station_id=station_id, event_date=event_date
+    )
     if SYNOPTIC_COOLING_METHOD_TAG in artifact_combination_method:
         radiation_sum = _forecast_radiation_sum(
             conn, station_id=station_id, event_date=event_date
@@ -5544,6 +5598,7 @@ def compile_native_ensemble_p0(
         ),
         cloudcover_mean_pct=cloudcover_mean_pct,
         latitude_deg=radiation_latitude,
+        windspeed_10m_max_kmh=windspeed_10m_max_kmh,
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])
     model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)

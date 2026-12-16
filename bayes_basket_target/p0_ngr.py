@@ -108,7 +108,7 @@ from .materialization import PROBABILITY_MODEL_ZERO_FLOOR, floor_probabilities
 from .regional_point_lane import SYSTEM_IDS
 from .station_archetypes import F_UNIT_STATIONS
 
-RULE_VERSION = "p0_ngr_v12"
+RULE_VERSION = "p0_ngr_v13"
 CLOUD_LAT_REF_DEG = 45.0
 DEDICATED_SIDED_STATIONS: tuple[str, ...] = ("ZUUU",)
 DEDICATED_DET_STATIONS: frozenset[str] = frozenset(DEDICATED_SIDED_STATIONS)
@@ -181,25 +181,37 @@ def lead_covariate(hours_to_settlement: float) -> float:
 FLOOR = 1e-3
 N_THETA_V10 = len(FAMILIES) + 12
 N_THETA_V11 = len(FAMILIES) + 19
-N_THETA = len(FAMILIES) + 21
+N_THETA_V12 = len(FAMILIES) + 21
+N_THETA = len(FAMILIES) + 23
 SD_FLOOR_IDX = len(FAMILIES) + 18
 MU_CLD_LAT_IDX = len(FAMILIES) + 19
 SD_RAD_IDX = len(FAMILIES) + 20
+MU_PEAK_OFF_NOON_IDX = len(FAMILIES) + 21
+SD_LOG_WIND_IDX = len(FAMILIES) + 22
 MU_CLD_LAT_BOUNDS: tuple[float, float] = (-1.5, 0.0)
 SD_RAD_BOUNDS: tuple[float, float] = (-0.35, 0.0)
+MU_PEAK_OFF_NOON_BOUNDS: tuple[float, float] = (-0.5, 0.0)
+SD_LOG_WIND_BOUNDS: tuple[float, float] = (-0.35, 0.0)
+PEAK_OFF_NOON_CENTER_H = 14.5
+PEAK_OFF_NOON_DEADZONE_H = 1.0
+LOG_WIND_CENTER = 2.6
 #: Theta layout: 6 family log-multipliers, 12 v10 core scalars, 7 v11 calibration scalars,
-#: + 2 v12 C8_CLD_LAT_SD physical scalars (mu_cld_lat <= 0, sd_rad <= 0).
+#: + 2 v12 C8_CLD_LAT_SD physical scalars (mu_cld_lat <= 0, sd_rad <= 0),
+#: + 2 v13 C2_WIND_SD+PEAK physical scalars (mu_peak_off_noon <= 0, sd_log_wind <= 0).
 THETA_NAMES: tuple[str, ...] = tuple(f"beta_{f}" for f in FAMILIES) + (
     "a", "w0", "w1", "c0", "c1", "c2", "c3", "r_warm", "r_cold", "log_df", "alpha_rad", "c4",
     "a_f", "c_f", "c_gap", "w_prec", "log_skew0", "k_asym", "sd_floor",
     "mu_cld_lat", "sd_rad",
+    "mu_peak_off_noon", "sd_log_wind",
 )
 THETA_REG_VEC: tuple[float, ...] = (REG_L2,) * N_THETA_V10 + (
     1.5e-3, 1.5e-3, 2.0e-3, 2.0e-3, 2.0e-3, 2.0e-3, 2.0e-3,
     2.0e-3, 2.0e-3,
+    2.0e-3, 2.0e-3,
 )
 THETA_BOUNDS: tuple[tuple[float | None, float | None], ...] = (
-    ((None, None),) * N_THETA_V11 + (MU_CLD_LAT_BOUNDS, SD_RAD_BOUNDS)
+    ((None, None),) * N_THETA_V11
+    + (MU_CLD_LAT_BOUNDS, SD_RAD_BOUNDS, MU_PEAK_OFF_NOON_BOUNDS, SD_LOG_WIND_BOUNDS)
 )
 SD_FLOOR_CAP_C = 0.55
 LOG_SKEW0_CLIP = (-0.35, 0.35)
@@ -643,6 +655,37 @@ def cloud_lat_feature(
     return cld_c * (abs(lat_f) / CLOUD_LAT_REF_DEG) * float(rad_mult)
 
 
+def peak_off_noon_feature(peak_local_hour: Any) -> float:
+    """Hours the forecast daily Tmax peak deviates beyond the normal afternoon window
+    (13:30–15:30 local): ``max(0, |peak_hour - 14.5| - 1.0)`` (p0_ngr_v13).
+    Returns ``0.0`` (neutral) when absent or non-finite."""
+
+    if peak_local_hour is None or isinstance(peak_local_hour, bool):
+        return 0.0
+    try:
+        pk = float(peak_local_hour)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(pk):
+        return 0.0
+    return max(0.0, abs(pk - PEAK_OFF_NOON_CENTER_H) - PEAK_OFF_NOON_DEADZONE_H)
+
+
+def log_wind_feature(windspeed_10m_max_kmh: Any) -> float:
+    """Centered log daily-max 10m wind speed ``ln(1 + max(0, wind_kmh)) - 2.6`` (p0_ngr_v13).
+    Returns ``0.0`` (neutral) when absent or non-finite."""
+
+    if windspeed_10m_max_kmh is None or isinstance(windspeed_10m_max_kmh, bool):
+        return 0.0
+    try:
+        w = float(windspeed_10m_max_kmh)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(w):
+        return 0.0
+    return math.log1p(max(0.0, w)) - LOG_WIND_CENTER
+
+
 def _prec_ratio_feature(s_e: np.ndarray, Z: np.ndarray, sd_det: np.ndarray | None) -> np.ndarray:
     sd_d = np.maximum(np.exp(Z) - 0.2, 0.05) if sd_det is None else np.asarray(sd_det, float)
     return np.clip(np.log(np.maximum(s_e, 1e-3) / np.maximum(sd_d, 0.25)), -1.5, 1.5)
@@ -654,8 +697,9 @@ def centre_terms(
     s: np.ndarray | None = None, Z: np.ndarray | None = None,
     sd_det: np.ndarray | None = None, is_f: np.ndarray | None = None,
     cld_lat: np.ndarray | None = None,
+    peak_off_noon: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """The centre's parts: mu = mu_e + constant_c + f_pull + rad_warm + rad_cold + rad_prior + cloud_lat."""
+    """The centre's parts: mu = mu_e + constant_c + f_pull + rad_warm + rad_cold + rad_prior + cloud_lat + peak_off_noon."""
 
     theta = np.asarray(theta, float)
     nf = len(FAMILIES)
@@ -688,9 +732,15 @@ def centre_terms(
         if (len(theta) > MU_CLD_LAT_IDX and cld_lat is not None)
         else 0.0 * mu_e
     )
+    peak_term = (
+        float(theta[MU_PEAK_OFF_NOON_IDX]) * np.asarray(peak_off_noon, float)
+        if (len(theta) > MU_PEAK_OFF_NOON_IDX and peak_off_noon is not None)
+        else 0.0 * mu_e
+    )
     return {"pi": pi, "tot": tot, "mu_e": mu_e, "a": const_term, "f_weight": f_weight,
             "f_pull": f_weight * (F - mu_e), "rad_warm": rw * np.maximum(rad, 0.0),
-            "rad_cold": rc * np.minimum(rad, 0.0), "rad_prior": rp_term, "cloud_lat": cld_term}
+            "rad_cold": rc * np.minimum(rad, 0.0), "rad_prior": rp_term, "cloud_lat": cld_term,
+            "peak_off_noon": peak_term}
 
 
 def _student_t_cdf(z: np.ndarray, df: float) -> np.ndarray:
@@ -831,6 +881,8 @@ def predict_batch(
     copula_calibrator: Mapping[str, Sequence[float]] | None = None,
     return_cdfs: bool = False,
     cld_lat: np.ndarray | None = None,
+    peak_off_noon: np.ndarray | None = None,
+    log_wind: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Bucket probabilities (floored), mu and sd for n decisions (arrays n x families / n x buckets)."""
 
@@ -843,7 +895,7 @@ def predict_batch(
 
     t = centre_terms(
         theta, m=m, has=has, F=F, L=L, rad=rad, w_prior=w_prior, rad_prior=rad_prior,
-        s=s, Z=Z, sd_det=sd_det, is_f=is_f_arr, cld_lat=cld_lat,
+        s=s, Z=Z, sd_det=sd_det, is_f=is_f_arr, cld_lat=cld_lat, peak_off_noon=peak_off_noon,
     )
     pi, tot, mu_e, fw = t["pi"], t["tot"], t["mu_e"], t["f_weight"]
     within = (pi * s ** 2).sum(1) / tot
@@ -851,7 +903,7 @@ def predict_batch(
     var_e = np.maximum(within + between, 1e-6)
     s_e = np.sqrt(var_e)
 
-    rad_total = t["rad_warm"] + t["rad_cold"] + t["rad_prior"] + t["cloud_lat"]
+    rad_total = t["rad_warm"] + t["rad_cold"] + t["rad_prior"] + t["cloud_lat"] + t["peak_off_noon"]
     if (dedicated_mask is not None and dedicated_bw is not None
             and dedicated_bc is not None and dedicated_c0 is not None and np.any(dmask)):
         ded_rad = (
@@ -877,6 +929,10 @@ def predict_batch(
         sd_rad_w = float(theta[SD_RAD_IDX])
         if abs(sd_rad_w) > 0.0:
             eta = eta + np.where(dmask, 0.0, sd_rad_w * rad)
+    if len(theta) > SD_LOG_WIND_IDX and log_wind is not None:
+        sd_wind_w = float(theta[SD_LOG_WIND_IDX])
+        if abs(sd_wind_w) > 0.0:
+            eta = eta + np.where(dmask, 0.0, sd_wind_w * np.asarray(log_wind, float))
     sd = np.exp(np.clip(eta, -3.0, 2.5))
     if dedicated_mask is not None and dedicated_sd_mult is not None and np.any(dmask):
         sd = np.where(dmask, sd * np.asarray(dedicated_sd_mult, float), sd)
@@ -952,6 +1008,8 @@ def logscore_and_grad(
     station_sd_mult: np.ndarray | None = None,
     reg_l2: float | Sequence[float] = REG_L2, base_x0: np.ndarray | None = None,
     cld_lat: np.ndarray | None = None,
+    peak_off_noon: np.ndarray | None = None,
+    log_wind: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray]:
     """Mean LogScore (+ optional L2 penalty) and exact analytic gradient for L-BFGS-B."""
 
@@ -970,6 +1028,8 @@ def logscore_and_grad(
     has_floor = len(theta) >= nf + 19
     has_cld_lat = len(theta) > MU_CLD_LAT_IDX
     has_sd_rad = len(theta) > SD_RAD_IDX
+    has_peak_off = len(theta) > MU_PEAK_OFF_NOON_IDX
+    has_sd_wind = len(theta) > SD_LOG_WIND_IDX
 
     a_f = float(theta[nf + 12]) if has_f_unit else 0.0
     c_f = float(theta[nf + 13]) if has_f_unit else 0.0
@@ -984,10 +1044,14 @@ def logscore_and_grad(
     sd_fl = float(np.clip(sd_fl_raw, -SD_FLOOR_CAP_C, SD_FLOOR_CAP_C))
     mu_cld_lat_w = float(theta[MU_CLD_LAT_IDX]) if has_cld_lat else 0.0
     sd_rad_w = float(theta[SD_RAD_IDX]) if has_sd_rad else 0.0
+    mu_peak_off_w = float(theta[MU_PEAK_OFF_NOON_IDX]) if has_peak_off else 0.0
+    sd_wind_w = float(theta[SD_LOG_WIND_IDX]) if has_sd_wind else 0.0
 
     is_f_arr = np.zeros(n, float) if is_f is None else np.asarray(is_f, float)
     dmask = np.zeros(n, bool) if dedicated_mask is None else np.asarray(dedicated_mask, bool)
     cld_lat_arr = None if cld_lat is None else np.asarray(cld_lat, float)
+    peak_off_arr = None if peak_off_noon is None else np.asarray(peak_off_noon, float)
+    log_wind_arr = None if log_wind is None else np.asarray(log_wind, float)
 
     prior = 1.0 if w_prior is None else np.asarray(w_prior, float)
     pi = np.where(has, prior * np.exp(beta_c)[None, :], 0.0)
@@ -1013,6 +1077,8 @@ def logscore_and_grad(
         rad_term = rad_term + float(theta[nf + 10]) * rp_arr * rad
     if has_cld_lat and cld_lat_arr is not None:
         rad_term = rad_term + mu_cld_lat_w * cld_lat_arr
+    if has_peak_off and peak_off_arr is not None:
+        rad_term = rad_term + mu_peak_off_w * peak_off_arr
     if (dedicated_mask is not None and dedicated_bw is not None
             and dedicated_bc is not None and dedicated_c0 is not None and np.any(dmask)):
         ded_rad = (
@@ -1035,6 +1101,8 @@ def logscore_and_grad(
         eta = eta + float(theta[nf + 11]) * neg_L
     if has_sd_rad and abs(sd_rad_w) > 0.0:
         eta = eta + np.where(dmask, 0.0, sd_rad_w * rad)
+    if has_sd_wind and log_wind_arr is not None and abs(sd_wind_w) > 0.0:
+        eta = eta + np.where(dmask, 0.0, sd_wind_w * log_wind_arr)
     eta_c = np.clip(eta, -3.0, 2.5)
     sd_r = np.exp(eta_c)
     mult = np.ones(n, float)
@@ -1165,6 +1233,10 @@ def logscore_and_grad(
         grad[MU_CLD_LAT_IDX] = float((g_mu * np.where(not_ded, cld_lat_arr, 0.0)).sum())
     if has_sd_rad:
         grad[SD_RAD_IDX] = float((g_eta * np.where(not_ded, rad, 0.0)).sum())
+    if has_peak_off and peak_off_arr is not None:
+        grad[MU_PEAK_OFF_NOON_IDX] = float((g_mu * np.where(not_ded, peak_off_arr, 0.0)).sum())
+    if has_sd_wind and log_wind_arr is not None:
+        grad[SD_LOG_WIND_IDX] = float((g_eta * np.where(not_ded, log_wind_arr, 0.0)).sum())
 
     reg_arr = np.asarray(reg_l2, float)
     if np.any(reg_arr > 0.0):
@@ -1271,6 +1343,7 @@ def serve(
     model_peak_local_hour: float | None = None,
     cloudcover_mean_pct: Any = None,
     latitude_deg: Any = None,
+    windspeed_10m_max_kmh: Any = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """The vector P0 serves and its receipt.
 
@@ -1327,6 +1400,16 @@ def serve(
         else None
     )
     cld_lat_val = cloud_lat_feature(cld_pct_val, lat_val, rad_mult=rad_mult)
+    peak_off_noon_val = peak_off_noon_feature(peak_h)
+    wind_raw = windspeed_10m_max_kmh
+    if wind_raw is None and isinstance(inversion_fog_readonly, Mapping):
+        wind_raw = inversion_fog_readonly.get("windspeed_10m_max")
+    wind_kmh_val = (
+        float(wind_raw)
+        if isinstance(wind_raw, (int, float)) and not isinstance(wind_raw, bool) and math.isfinite(float(wind_raw))
+        else None
+    )
+    log_wind_val = log_wind_feature(wind_kmh_val)
 
     st_u = str(station_id).upper() if station_id else ""
     ded_map = fit.get("station_dedicated") or {}
@@ -1394,12 +1477,15 @@ def serve(
     copula_cal = fit.get("copula_calibrator")
 
     cld_lat_arr = np.array([cld_lat_val])
+    peak_off_arr = np.array([peak_off_noon_val])
+    log_wind_arr = np.array([log_wind_val])
     q, mu, sd = predict_batch(
         fit["theta"], m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
         rad=np.array([rad_eff]), tlo=np.array([geom["tlo"]]), thi=np.array([geom["thi"]]),
         mask=np.ones((1, len(ordered)), bool), w_prior=wp, rad_prior=rp_arr,
         sd_det=np.array([sd_det_val]), is_f=is_f_arr, station_sd_mult=np.array([st_sd_val]),
-        bands=[band_lbl], copula_calibrator=copula_cal, cld_lat=cld_lat_arr, **ded_kw,
+        bands=[band_lbl], copula_calibrator=copula_cal, cld_lat=cld_lat_arr,
+        peak_off_noon=peak_off_arr, log_wind=log_wind_arr, **ded_kw,
     )
     ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
     pure_pool = pure_ensemble_pool_vector(ordered, system_probabilities, system_weights)
@@ -1407,16 +1493,17 @@ def serve(
         fit["theta"], m=m, has=has, F=np.array([F]), L=np.array([L]),
         rad=np.array([rad_eff]), w_prior=wp, rad_prior=rp_arr,
         s=s, Z=np.array([Z]), sd_det=np.array([sd_det_val]), is_f=is_f_arr,
-        cld_lat=cld_lat_arr,
+        cld_lat=cld_lat_arr, peak_off_noon=peak_off_arr,
     )
     df_val = theta_df(fit["theta"])
     ct_dict = {
         "ensemble_c": round(float(terms["mu_e"][0]), 4),
         "f_weight": round(float(terms["f_weight"][0]), 4),
         "f_pull_c": round(float(terms["f_pull"][0]), 4),
-        "radiation_c": round(float(terms["rad_warm"][0] + terms["rad_cold"][0] + terms["rad_prior"][0] + terms["cloud_lat"][0]), 4),
+        "radiation_c": round(float(terms["rad_warm"][0] + terms["rad_cold"][0] + terms["rad_prior"][0] + terms["cloud_lat"][0] + terms["peak_off_noon"][0]), 4),
         "rad_prior_c": round(float(terms["rad_prior"][0]), 4),
         "cloud_lat_c": round(float(terms["cloud_lat"][0]), 4),
+        "peak_off_noon_c": round(float(terms["peak_off_noon"][0]), 4),
         "constant_c": round(float(terms["a"][0]), 4),
     }
     if isinstance(ded_cfg, Mapping) and "bw" in ded_cfg:
@@ -1428,6 +1515,7 @@ def serve(
         ct_dict["radiation_c"] = round(ded_rad_c, 4)
         ct_dict["dedicated_rad_c"] = round(ded_rad_c, 4)
         ct_dict["cloud_lat_c"] = 0.0
+        ct_dict["peak_off_noon_c"] = 0.0
 
     sflux_selected = (
         bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("prefer_gfs_sflux"))
@@ -1452,6 +1540,9 @@ def serve(
         "cloudcover_mean_pct": None if cld_pct_val is None else round(cld_pct_val, 2),
         "cloud_lat_feature": round(cld_lat_val, 5),
         "model_peak_local_hour": None if peak_h is None else round(peak_h, 2),
+        "peak_off_noon_feature": round(peak_off_noon_val, 4),
+        "windspeed_10m_max_kmh": None if wind_kmh_val is None else round(wind_kmh_val, 2),
+        "log_wind_feature": round(log_wind_val, 5),
         "midnight_peak_rad_mult": rad_mult,
         "hours_to_settlement": hours_to_settlement,
         "f_c": round(F, 4),

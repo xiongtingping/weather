@@ -216,7 +216,7 @@ def test_the_consensus_shift_is_gone_and_the_versions_moved():
         assert "deterministic_consensus" not in (ROOT / path).read_text(encoding="utf-8"), path
     from bayes_basket_target import native_ensemble_p0 as P0  # noqa: PLC0415
     from bayes_basket_target import serving_arithmetic as sa  # noqa: PLC0415
-    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v38"
+    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v39"
     for p0v, p0mv, p1v in (("v32", "v35", "v45"), ("v33", "v36", "v46")):
         declared = sa.version_effective_from("P0", f"calibrated_native_cross_ensemble_p0_{p0v}")
         assert declared and declared == sa.version_effective_from("P0-M", f"p0m_taf_likelihood_{p0mv}") \
@@ -303,7 +303,7 @@ def test_the_lead_term_is_floored_to_the_hour():
 
     assert NGR.lead_covariate(5.988) == NGR.lead_covariate(5.01) == (5 - 36.0) / 24.0
     assert NGR.lead_covariate(6.0) == (6 - 36.0) / 24.0
-    assert NGR.RULE_VERSION == "p0_ngr_v12"
+    assert NGR.RULE_VERSION == "p0_ngr_v13"
     root = Path(__file__).resolve().parents[1]
     for script in ("scripts/fit_p0_ngr.py", "scripts/build_p0_ngr_root_replay.py",
                    "bayes_basket_target/p0_ngr.py"):
@@ -460,7 +460,7 @@ def test_l1_terrain_and_l2_station_bias_and_station_weights_match_between_batch_
     assert receipt["family_priors"] == {"ECMWF": 0.15, "NOAA_GEFS": 0.85}
     assert receipt["station_rad_prior"] == pytest.approx(0.42, abs=1e-5)
     assert receipt["centre_terms"]["rad_prior_c"] == pytest.approx(0.25 * 0.42 * 0.8, abs=1e-4)
-    assert receipt["rule"] == "p0_ngr_v12" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
+    assert receipt["rule"] == "p0_ngr_v13" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
 
 
 def test_v8_zuuu_dedicated_det_prefers_gfs_sflux_and_matches_batch_and_serve():
@@ -890,14 +890,14 @@ def test_midnight_peak_damps_daytime_radiation_by_half():
     )
 
 
-def test_p0_ngr_v12_analytic_grad_bounds_and_serve_parity():
-    """Charter 281 补记十四 (2026-12-16 「落地C8_CLD_LAT_SD」):
-    1. Exact analytic gradient matches central finite differences across all 27 dims.
-    2. mu_cld_lat <= 0 cools high-latitude overcast days & preserves receipt additivity.
-    3. sd_rad <= 0 widens overcast/low-rad uncertainty and tightens clear-sky uncertainty.
-    4. Dedicated basin stations remain isolated from fleet cloud_lat & sd_rad terms.
-    5. Missing cloudcover_mean degrades neutrally (cld_lat == 0.0) without failing closed,
-       and legacy 25-dim v11 theta remains backward-compatible.
+def test_p0_ngr_v13_analytic_grad_bounds_and_serve_parity():
+    """Charter 281 补记十四 + 补记十五 (2026-12-16 「落地 C2_WIND_SD+PEAK 为 p0_ngr_v13」):
+    1. Exact analytic gradient matches central finite differences across all 29 dims.
+    2. mu_cld_lat <= 0 cools high-latitude overcast days; mu_peak_off_noon <= 0 cools off-noon peaks.
+    3. sd_rad <= 0 widens overcast / tightens clear; sd_log_wind <= 0 narrows windy / widens calm days.
+    4. Dedicated basin stations remain isolated from fleet v12/v13 terms.
+    5. Missing cloud/peak/wind degrade neutrally (0.0) without failing closed, and legacy 25/27-dim
+       thetas remain backward-compatible.
     """
     rng = np.random.default_rng(20261216)
     n, nf, k = 12, len(NGR.FAMILIES), 6
@@ -910,6 +910,8 @@ def test_p0_ngr_v12_analytic_grad_bounds_and_serve_parity():
     L = rng.uniform(-1.2, 0.8, n)
     rad = rng.normal(0.0, 1.1, n)
     cld_lat = rng.uniform(-0.6, 0.6, n)
+    peak_off_noon = rng.uniform(0.0, 5.0, n)
+    log_wind = rng.uniform(-1.0, 1.0, n)
     tlo = np.tile(np.array([-np.inf, 12.0, 14.0, 16.0, 18.0, 20.0]), (n, 1))
     thi = np.tile(np.array([12.0, 14.0, 16.0, 18.0, 20.0, np.inf]), (n, 1))
     mask = np.ones((n, k), bool)
@@ -921,9 +923,11 @@ def test_p0_ngr_v12_analytic_grad_bounds_and_serve_parity():
     dmask = np.array([i == 1 for i in range(n)], bool)
 
     theta = NGR.initial_theta()
-    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 27
+    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 29
     assert NGR.THETA_BOUNDS[NGR.MU_CLD_LAT_IDX] == (-1.5, 0.0)
     assert NGR.THETA_BOUNDS[NGR.SD_RAD_IDX] == (-0.35, 0.0)
+    assert NGR.THETA_BOUNDS[NGR.MU_PEAK_OFF_NOON_IDX] == (-0.5, 0.0)
+    assert NGR.THETA_BOUNDS[NGR.SD_LOG_WIND_IDX] == (-0.35, 0.0)
     theta[nf + 0] = 0.05
     theta[nf + 1] = 0.65
     theta[nf + 2] = 0.04
@@ -937,17 +941,22 @@ def test_p0_ngr_v12_analytic_grad_bounds_and_serve_parity():
     theta[NGR.SD_FLOOR_IDX] = 0.15
     theta[NGR.MU_CLD_LAT_IDX] = -0.12
     theta[NGR.SD_RAD_IDX] = -0.04
+    theta[NGR.MU_PEAK_OFF_NOON_IDX] = -0.02
+    theta[NGR.SD_LOG_WIND_IDX] = -0.09
 
     kw = dict(
         m=m, s=s, has=has, F=F, Z=Z, L=L, rad=rad, tlo=tlo, thi=thi, mask=mask, win=win,
         w_prior=w_prior, rad_prior=rad_prior, sd_det=sd_det, is_f=is_f,
         dedicated_mask=dmask, dedicated_bw=np.ones(n), dedicated_bc=np.zeros(n),
         dedicated_c0=np.full(n, -0.2), dedicated_sd_mult=np.full(n, 1.1),
-        reg_l2=NGR.THETA_REG_VEC, cld_lat=cld_lat,
+        reg_l2=NGR.THETA_REG_VEC, cld_lat=cld_lat, peak_off_noon=peak_off_noon, log_wind=log_wind,
     )
     _loss, grad = NGR.logscore_and_grad(theta, **kw)
     eps = 1e-5
-    for idx_p in (NGR.SD_FLOOR_IDX, NGR.MU_CLD_LAT_IDX, NGR.SD_RAD_IDX, nf + 7, nf + 8, nf + 3):
+    for idx_p in (
+        NGR.SD_FLOOR_IDX, NGR.MU_CLD_LAT_IDX, NGR.SD_RAD_IDX,
+        NGR.MU_PEAK_OFF_NOON_IDX, NGR.SD_LOG_WIND_IDX, nf + 7, nf + 8, nf + 3,
+    ):
         tp, tm = theta.copy(), theta.copy()
         tp[idx_p] += eps
         tm[idx_p] -= eps
@@ -958,41 +967,54 @@ def test_p0_ngr_v12_analytic_grad_bounds_and_serve_parity():
 
     # Serve behaviour & additivity
     fit = _fit()
-    th_v12 = list(NGR.initial_theta())
-    th_v12[nf + 1] = 0.70
-    th_v12[NGR.MU_CLD_LAT_IDX] = -0.20
-    th_v12[NGR.SD_RAD_IDX] = -0.05
-    fit["theta"] = th_v12
+    th_v13 = list(NGR.initial_theta())
+    th_v13[nf + 1] = 0.70
+    th_v13[NGR.MU_CLD_LAT_IDX] = -0.20
+    th_v13[NGR.SD_RAD_IDX] = -0.05
+    th_v13[NGR.MU_PEAK_OFF_NOON_IDX] = -0.025
+    th_v13[NGR.SD_LOG_WIND_IDX] = -0.10
+    fit["theta"] = th_v13
 
     _v_ovc, r_ovc = _serve(
         fit, station_id="EPWA", terrain_table={}, radiation_standardised=-1.5,
         cloudcover_mean_pct=100.0, latitude_deg=52.165,
+        model_peak_local_hour=9.0, windspeed_10m_max_kmh=4.0,
     )
     _v_clr, r_clr = _serve(
         fit, station_id="EPWA", terrain_table={}, radiation_standardised=+1.5,
         cloudcover_mean_pct=0.0, latitude_deg=52.165,
+        model_peak_local_hour=14.5, windspeed_10m_max_kmh=30.0,
     )
     _v_none, r_none = _serve(
         fit, station_id="EPWA", terrain_table={}, radiation_standardised=0.0,
         cloudcover_mean_pct=None, latitude_deg=52.165,
+        model_peak_local_hour=None, windspeed_10m_max_kmh=None,
     )
     assert r_ovc["cloud_lat_feature"] > 0.5
     assert r_ovc["centre_terms"]["cloud_lat_c"] < -0.10
+    assert r_ovc["peak_off_noon_feature"] == pytest.approx(4.5, abs=1e-4)
+    assert r_ovc["centre_terms"]["peak_off_noon_c"] == pytest.approx(-0.025 * 4.5, abs=1e-4)
     assert r_clr["centre_terms"]["cloud_lat_c"] > 0.10
+    assert r_clr["peak_off_noon_feature"] == 0.0 and r_clr["centre_terms"]["peak_off_noon_c"] == 0.0
     assert r_ovc["sd_c"] > r_clr["sd_c"]
     assert r_none["cloud_lat_feature"] == 0.0 and r_none["centre_terms"]["cloud_lat_c"] == 0.0
+    assert r_none["peak_off_noon_feature"] == 0.0 and r_none["log_wind_feature"] == 0.0
     for rcpt in (r_ovc, r_clr, r_none):
         ct = rcpt["centre_terms"]
         assert ct["ensemble_c"] + ct["f_pull_c"] + ct["radiation_c"] + ct["constant_c"] == pytest.approx(rcpt["mu_c"], abs=5e-4)
 
-    # Legacy 25-dim v11 theta remains backward compatible
-    fit_v11 = dict(fit)
-    fit_v11["theta"] = th_v12[:NGR.N_THETA_V11]
-    _v_leg, r_leg = _serve(
-        fit_v11, station_id="EPWA", terrain_table={}, radiation_standardised=-1.5,
-        cloudcover_mean_pct=100.0, latitude_deg=52.165,
-    )
-    assert r_leg["centre_terms"]["cloud_lat_c"] == 0.0
+    # Legacy 27-dim v12 and 25-dim v11 thetas remain backward compatible
+    for n_leg in (NGR.N_THETA_V12, NGR.N_THETA_V11):
+        fit_leg = dict(fit)
+        fit_leg["theta"] = th_v13[:n_leg]
+        _v_leg, r_leg = _serve(
+            fit_leg, station_id="EPWA", terrain_table={}, radiation_standardised=-1.5,
+            cloudcover_mean_pct=100.0, latitude_deg=52.165,
+            model_peak_local_hour=9.0, windspeed_10m_max_kmh=30.0,
+        )
+        assert r_leg["centre_terms"]["peak_off_noon_c"] == 0.0
+        if n_leg == NGR.N_THETA_V11:
+            assert r_leg["centre_terms"]["cloud_lat_c"] == 0.0
 
 
 
