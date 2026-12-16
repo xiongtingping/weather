@@ -12,7 +12,7 @@ from bayes_basket_target import seb_bayes_p1 as seb_p1
 from bayes_basket_target.contracts import ContractError
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACT_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v18.json"
+ARTIFACT_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v19.json"
 ARTIFACT_V13_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v13.json"
 ARTIFACT_V12_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v12.json"
 ARTIFACT_V10_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v10.json"
@@ -150,7 +150,7 @@ def test_deterministic_sha_and_real_production_artifact_if_present():
     if SHADOW_CFG_PATH.exists():
         cfg = json.loads(SHADOW_CFG_PATH.read_text(encoding="utf-8"))
         assert cfg["artifact_content_sha256"] == art["content_sha256"]
-        assert cfg["posterior_version"] == "p0_seb_bayes_v18"
+        assert cfg["posterior_version"] == "p0_seb_bayes_v19"
         assert cfg["mode"] in ("SHADOW", "LIVE")
 
     # Read-only historical compatibility with archived v12, v10 and v9..v1 artifacts
@@ -302,7 +302,7 @@ def test_build_live_seb_state_and_materializer_e2e():
         observation_evidence_lineage=obs, seb_artifact=seb_art,
         **kwargs,
     )
-    assert env.posterior_version == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v18"
+    assert env.posterior_version == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v19"
     assert env.probabilities["20"] == 0.0
     assert abs(sum(env.probabilities.values()) - 1.0) < 1e-12
     M.assert_mos_execution_evidence(env.lineage, envelope=env, p0_root=root)
@@ -518,7 +518,7 @@ def test_build_live_seb_state_subhourly_cooling_sync_and_invariant():
     c_now_135 = 0.5 * c24[13] + 0.5 * c24[14]
     assert st_sub["t_dev_c"] == pytest.approx(27.0 - c_now_135, abs=1e-4)
     # Rain & saturated 27/25 RH must be reflected in phi_24
-    assert st_sub["phi_24"][4] > 0.15  # bowen_wet_rain active from 13:30 -RA
+    assert st_sub["phi_24"][4] > 0.04  # v19 atomic pure daytime rain fraction active from 13:30 -RA
     assert st_sub["phi_24"][17] > 0.15  # rh_anom reflects 89% vs 68%
 
     # Compare with hourly baseline at 13:00 (28/24 dry, cool=0)

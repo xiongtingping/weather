@@ -58,7 +58,7 @@ SCHEMA = "seb_bsm_board_v2"
 LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ('p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -68,12 +68,12 @@ def _seb_v3_artifact() -> dict:
 
 
 T8_CHANNEL_INDICES: dict[str, tuple[int, ...]] = {
-    "sw_rad_c": (0, 1, 3, 11, 16),             # 辐射与云光学: 卫星短波持久/实时、霾尘中云、低云消散/覆盖（v18 退役槽 2 原地冻结）
-    "le_wet_c": (4, 9, 22),                    # 潜热/降水/干湿与0°C融雪钉: 降水湿润、露点差Bowen、融雪相变（v15 退役槽 17 原地冻结）
-    "entrain_break_c": (18, 19, 21, 24),       # 16类破雾夹卷与边界层混合: 浅逆温盖、深混合冲顶、BLH通气、16类破雾夹卷
-    "adv_press_c": (5, 6, 20, 27),             # 风场与高空平流: 向岸海湖风、焚风暖风、高空平流、v12过峰二次暖平流（v15 退役槽 23、v18 退役槽 25 原地冻结）
-    "nowcast_trend_c": (26,),                  # TREND/CB/TCU/SPECI 临近预警: 16类机场TREND与对流雷暴
-    "traj_base_c": (7, 8, 10, 12, 13, 14, 28),  # 热力初值传导与轨迹/过峰锁顶 (+ rho*t_dev_eff + b0*rem + th[8]*yday*(1-rho) + v12热惯性衰减；v15 退役槽 15 原地冻结)
+    "sw_rad_c": (0, 1, 3, 11, 16),          # 辐射与云光学: 卫星短波持久/实时、纯地面视障、纯2h低云消散、低云覆盖（v18 退役槽 2）
+    "le_wet_c": (4, 9, 22),                 # 潜热/降水/干湿与0°C融雪钉: 纯累计雨占比、露点差Bowen、融雪相变（v15 退役槽 17）
+    "entrain_break_c": (18, 19, 24),        # 破雾夹卷与边界层混合: 浅逆温盖、深混合冲顶、v19原子破盖（v19 退役盘前槽 21）
+    "adv_press_c": (5, 6, 20, 27),          # 风场与高空平流: 向岸海湖风、焚风暖风、高空平流、v12过峰暖平流（v15 退役 23、v18 退役 25）
+    "nowcast_trend_c": (26,),               # 对流冷池预警: v19纯雷暴CB/SPECI强降水冷池（<=0，退役TREND）
+    "traj_base_c": (7, 8, 12, 13, 28),      # 热力初值与轨迹/过峰锁顶 (+ rho*t_dev_eff + b0*rem + th[8]*yday*(1-rho)；v15退役15、v19退役10/14)
 }
 
 
@@ -217,11 +217,12 @@ def _compute_stage_a_bsm_fusion(
     art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18}
+    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19}
     is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
     is_v18_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V18
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18}
+    is_v19_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V19
+    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19}
+    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19}
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"
@@ -387,7 +388,10 @@ def _compute_stage_a_bsm_fusion(
         )
         b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
         phi_used_i = st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"])
-        if is_v18_art:
+        if is_v19_art:
+            # Same in-place slot freeze seb_p1.infer applies (2/10/14/15/17/21/23/25 on FULL_SAT), closing waterfall on mu_lock.
+            phi_used_i = seb_p1.v19_purify_phi(phi_used_i, st_up) if not metar_only else seb_p1.v15_purify_phi(phi_used_i, st_up)
+        elif is_v18_art:
             # Same in-place slot freeze seb_p1.infer applies (2/15/17/23/25 on FULL_SAT), so waterfall closes on mu_lock exactly.
             phi_used_i = seb_p1.v18_purify_phi(phi_used_i, st_up) if not metar_only else seb_p1.v15_purify_phi(phi_used_i, st_up)
         elif is_v15_art:

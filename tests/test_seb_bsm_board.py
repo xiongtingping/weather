@@ -94,8 +94,8 @@ def test_seb_bsm_board_slim_climate_fold_preserves_monthly_context():
 
 def test_t8_channel_indices_exact_disjoint_partition_of_27_phi():
     all_idx = [i for idxs in board.T8_CHANNEL_INDICES.values() for i in idxs]
-    live_slots = sorted(set(range(29)) - set(board.seb_p1.V15_RETIRED_MEAN_SLOTS))
-    assert len(all_idx) == len(set(all_idx)) == len(live_slots) == 26
+    live_slots = sorted(set(range(29)) - set(board.seb_p1.V19_RETIRED_MEAN_SLOTS))
+    assert len(all_idx) == len(set(all_idx)) == len(live_slots) == 21
     assert sorted(all_idx) == live_slots
     assert set(board.T8_CHANNEL_INDICES.keys()) == {
         "sw_rad_c",
@@ -113,7 +113,7 @@ def test_seb_bsm_board_and_native_js_t8_native_architecture_and_zero_legacy_clut
     native_js = (root / "scripts/dashboard_assets/app_08_seb_bsm_native.js").read_text(encoding="utf-8")
     cfg = json.loads((root / "config/trading/seb_bayes_p1_v1.json").read_text(encoding="utf-8"))
 
-    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18")
+    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19")
     assert board.ENGINE_VERSION == cfg["posterior_version"]
 
     # Brand-new T8-native layout is concise (>50% smaller than legacy 2,309-line bloat)

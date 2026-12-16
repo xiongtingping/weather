@@ -848,10 +848,8 @@ def extract_seb_16cat_channels(
         dp_obs_dt = ols_slope_per_hour(p_xs, p_ys, min_span_h=0.85)
     dP_syn_dt = (dp_obs_dt - dp_tide) if dp_obs_dt is not None else 0.0
 
-    # Channel 1: phi_entrain (boundary-layer mixing / inversion & fog breakup)
-    z_dry_td = (-dTd_dt / 1.0) if dTd_dt is not None else 0.0
-    drh_fc = -2.0 if 9 <= int(hour) <= 14 else 0.0
-    z_dry_rh = (-(dRH_dt - drh_fc) / 7.5) if dRH_dt is not None else 0.0
+    # Channel 1: phi_entrain (v19 atomic: pure ceiling-lift / fog-clearing rate x continuous cap-existence gate;
+    # zero on clear sky without inversion/fog/low-cloud; strips dTd/dRH/u_turb/rvr hand-crafted composites)
     z_vis = (
         max(-0.8, min(1.2, d_ln_vis_dt))
         if (d_ln_vis_dt is not None and any((r.get("vis_m") or 10000.0) <= 6500.0 for r in win_2h))
@@ -863,15 +861,16 @@ def extract_seb_16cat_channels(
         else 0.0
     )
     prev_fog = max([float(r.get("wet_fog_score") or 0.0) for r in win_90m[:-1]], default=float(curr.get("wet_fog_score") or 0.0))
-    fog_clr = max(0.0, prev_fog - float(curr.get("wet_fog_score") or 0.0))
+    wet_fog_now = max(0.0, min(1.0, float(curr.get("wet_fog_score") or 0.0)))
+    fog_clr = max(0.0, prev_fog - wet_fog_now)
     ge_mps = max([float(r.get("gust_excess_mps") or 0.0) for r in win_90m], default=0.0)
-    wv_deg = max([float(r.get("wind_var_deg") or 0.0) for r in win_90m], default=0.0)
-    rvr_tr = float(curr.get("rvr_trend") or 0.0)
-    u_turb = min(1.5, ge_mps / 5.0 + 0.35 * min(1.0, wv_deg / 90.0))
-    z_brk = max(-1.5, min(2.0, 0.30 * z_dry_td + 0.25 * z_dry_rh + 0.30 * z_vis + 0.25 * z_base + 0.45 * fog_clr + 0.25 * u_turb + 0.25 * rvr_tr))
-    inv_proxy = (float(phi_24[18]) / max(act, 1e-5)) if len(phi_24) > 18 else 0.0
-    lid_pot = max(0.20, min(2.0, 0.85 + 0.50 * max(0.0, inv_proxy)))
-    phi_entrain = z_brk * lid_pot * act if 6 <= int(hour) <= 20 else 0.0
+    pure_lift = z_base if abs(z_base) >= abs(z_vis) else z_vis
+    pure_lift = max(pure_lift, fog_clr)
+    inv_proxy = (float(phi_24[18]) / max(act, 1e-5)) if (len(phi_24) > 18 and act > 1e-4) else 0.0
+    low_proxy = (float(phi_24[16]) / max(act, 1e-5)) if (len(phi_24) > 16 and act > 1e-4) else 0.0
+    low_c = max(0.0, min(1.0, low_proxy))
+    cap_gate = max(0.0, min(2.0, 0.65 * max(0.0, inv_proxy) + 0.75 * max(low_c, wet_fog_now, fog_clr)))
+    phi_entrain = max(-0.8, min(1.5, pure_lift)) * cap_gate * act if 6 <= int(hour) <= 20 else 0.0
 
     # Channel 2: phi_adv_syn (tide-corrected synoptic pressure tendency + upper-air advection)
     p_term = max(-1.5, min(1.5, -dP_syn_dt / 1.5)) if 6 <= int(hour) <= 20 else 0.0
@@ -882,12 +881,12 @@ def extract_seb_16cat_channels(
     late_wf = (float(phi_24[23]) if len(phi_24) > 23 else 0.0) if include_late_wf else 0.0
     phi_adv_syn = max(-2.0, min(2.2, p_term + 0.45 * ua_adv + 0.55 * late_wf)) * (0.25 + 0.75 * rem)
 
-    # Channel 3: phi_now (2h airport TREND nowcast + convective CB/TCU + SPECI rain shock)
+    # Channel 3: phi_now (v19 atomic: pure convective CB/TCU / SPECI heavy-rain cold-pool intensity >=0,
+    # paired with theta[26] <= 0; unbinds forecaster TREND which showed zero OOS gain)
     conv_s = max([float(r.get("convective_score") or 0.0) for r in win_90m], default=0.0)
     speci_rain = any(bool(r.get("is_speci")) and float(r.get("precip_rate") or 0.0) >= 0.5 for r in win_90m)
     phi_now = (
-        max(-1.0, min(1.0, float(curr.get("trend_forcing") or 0.0) - 0.65 * conv_s - (0.35 if speci_rain else 0.0)))
-        * (0.25 + 0.75 * rem)
+        min(1.5, max(conv_s, 0.55 if speci_rain else 0.0)) * (0.25 + 0.75 * rem)
         if 6 <= int(hour) <= 20
         else 0.0
     )
