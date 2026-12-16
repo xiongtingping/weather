@@ -1331,6 +1331,12 @@ def _latest_v10_physical_inputs(
     mix_dmu_bk = _finite_float(seb_rec.get("mixture_dmu_break_c"))
     if mix_dmu_bk is None:
         mix_dmu_bk = _finite_float(math_rec.get("mixture_dmu_break_c"))
+    mix_pi_adv = _finite_float(seb_rec.get("mixture_pi_adv"))
+    if mix_pi_adv is None:
+        mix_pi_adv = _finite_float(math_rec.get("mixture_pi_adv"))
+    mix_dmu_adv = _finite_float(seb_rec.get("mixture_dmu_adv_c"))
+    if mix_dmu_adv is None:
+        mix_dmu_adv = _finite_float(math_rec.get("mixture_dmu_adv_c"))
     if (
         mix_pi_bk is not None
         and mix_dmu_bk is not None
@@ -1349,6 +1355,8 @@ def _latest_v10_physical_inputs(
             mu_lock_c=float(mu_fut_eff_c if mu_fut_eff_c is not None else mu_fut_seb),
             dmu_break_c=float(mix_dmu_bk),
             pi_break=float(mix_pi_bk),
+            dmu_adv_c=float(mix_dmu_adv or 0.0),
+            pi_adv=float(mix_pi_adv or 0.0),
             sigma_fut_eff_c=float(sigma_fut_eff_c if sigma_fut_eff_c is not None else sigma_fut_c),
             nu=float(nu_seb),
             tau=tau_seb,
@@ -1363,7 +1371,7 @@ def _latest_v10_physical_inputs(
             seb_probabilities = computed_mix[1]
             seb_prob_kind = (
                 "seb_canonical_mixture_v12"
-                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20"} or w_tail_seb > 0.0)
+                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21"} or w_tail_seb > 0.0)
                 else "seb_canonical_mixture_v11"
             )
 

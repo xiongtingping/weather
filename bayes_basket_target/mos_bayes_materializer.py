@@ -482,9 +482,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         ex_idx = [ordered.index(k) for k in excluded]
         prior_vec = [root.probabilities[k] for k in ordered]
         gear_key = 'rho_gear_seq_full' if seb_mode == 'FULL_SAT' else 'rho_gear_seq_metar'
-        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20}
-        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20}
-        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20}
+        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21}
+        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21}
+        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21}
         if is_v12_seb:
             phi_arg = list(
                 seb_state.get('phi_29')
@@ -561,6 +561,8 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
                 if is_v14_seb
                 else 0.0
             ),
+            ua_adv_raw=seb_state.get('ua_adv_raw'),
+            raw_slope_anom=seb_state.get('raw_slope_anom'),
             floor=PROBABILITY_FLOOR,
         )
         ex_set = set(seb_res['excluded_indices'])
@@ -605,6 +607,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         if 'mixture_pi_break' in seb_res and 'mixture_dmu_break_c' in seb_res:
             math_body['mixture_pi_break'] = number(seb_res['mixture_pi_break'])
             math_body['mixture_dmu_break_c'] = number(seb_res['mixture_dmu_break_c'])
+        if 'mixture_pi_adv' in seb_res and 'mixture_dmu_adv_c' in seb_res:
+            math_body['mixture_pi_adv'] = number(seb_res['mixture_pi_adv'])
+            math_body['mixture_dmu_adv_c'] = number(seb_res['mixture_dmu_adv_c'])
         math_receipt = sealed(math_body)
     elif uses_v3_math:
         raw_sd = doc.get('station_resid_sd_c')
@@ -791,6 +796,7 @@ MATH_FIELDS_SEB=frozenset({'schema','probabilities','masked_prior','mu_c','delta
     'seb_inference_sha256','seb_artifact_content_sha256','content_sha256'})
 MATH_FIELDS_SEB_V2=MATH_FIELDS_SEB|{'mu_fut_eff_c','sigma_fut_eff_c'}
 MATH_FIELDS_SEB_V3=MATH_FIELDS_SEB_V2|{'mixture_pi_break','mixture_dmu_break_c'}
+MATH_FIELDS_SEB_V4=MATH_FIELDS_SEB_V3|{'mixture_pi_adv','mixture_dmu_adv_c'}
 
 
 def _probability_vector(value,count):
@@ -1009,7 +1015,8 @@ def _assert_execution(lineage,*,envelope,p0_root):
     math_receipt=receipt['math_receipt']
     if is_seb:
         seb_math_fields = (
-            MATH_FIELDS_SEB_V3 if 'mixture_pi_break' in math_receipt
+            MATH_FIELDS_SEB_V4 if 'mixture_pi_adv' in math_receipt
+            else MATH_FIELDS_SEB_V3 if 'mixture_pi_break' in math_receipt
             else MATH_FIELDS_SEB_V2 if 'mu_fut_eff_c' in math_receipt
             else MATH_FIELDS_SEB
         )

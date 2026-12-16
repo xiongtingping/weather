@@ -1632,6 +1632,12 @@ def _latest_seb_physical_inputs(
     mix_dmu_bk = _finite_float(seb_rec.get("mixture_dmu_break_c"))
     if mix_dmu_bk is None:
         mix_dmu_bk = _finite_float(math_rec.get("mixture_dmu_break_c"))
+    mix_pi_adv = _finite_float(seb_rec.get("mixture_pi_adv"))
+    if mix_pi_adv is None:
+        mix_pi_adv = _finite_float(math_rec.get("mixture_pi_adv"))
+    mix_dmu_adv = _finite_float(seb_rec.get("mixture_dmu_adv_c"))
+    if mix_dmu_adv is None:
+        mix_dmu_adv = _finite_float(math_rec.get("mixture_dmu_adv_c"))
     if mix_pi_bk is not None and mix_dmu_bk is not None:
         w_tail_seb = _finite_float(seb_rec.get("a2floor_w_tail")) or 0.0
         loc_tail_seb = _finite_float(seb_rec.get("a2floor_loc_c"))
@@ -1642,6 +1648,8 @@ def _latest_seb_physical_inputs(
             mu_lock_c=float(mu_fut_c),
             dmu_break_c=float(mix_dmu_bk),
             pi_break=float(mix_pi_bk),
+            dmu_adv_c=float(mix_dmu_adv or 0.0),
+            pi_adv=float(mix_pi_adv or 0.0),
             sigma_fut_eff_c=float(sigma_fut_full_eff_c if sigma_fut_full_eff_c is not None else sigma_fut_c),
             nu=float(nu),
             tau=tau,

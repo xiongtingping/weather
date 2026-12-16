@@ -1582,6 +1582,9 @@ V19_DEFAULT_MODEL = (
 DEFAULT_OUT_V20 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v20.json"
 DEFAULT_V20_BASE = DEFAULT_OUT_V19
 V20_DEFAULT_MODEL = "COMBO:D1c_P19_SQ_OVC+D2a_P9_BIDIR_DEW+D3a_P12_COOL_ONLY"
+DEFAULT_OUT_V21 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v21.json"
+DEFAULT_V21_BASE = DEFAULT_OUT_V20
+V21_DEFAULT_MODEL = "E2d_ADV_COLDPAD"
 
 
 def count_v19_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -2098,6 +2101,94 @@ def seal_v20_artifact(
     return sealed_doc
 
 
+def seal_v21_artifact(
+    *,
+    fits_pkl: Path,
+    model_name: str = V21_DEFAULT_MODEL,
+    base_artifact_path: Path = DEFAULT_V21_BASE,
+    out_path: Path = DEFAULT_OUT_V21,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v21` (E2d_ADV_COLDPAD 3-state orthogonal dual-breakthrough + frozen v20 theta_map & Stage-B).
+
+    Upgrades Stage-A mixture from daytime-cloud-only 2-state to 3-state orthogonal dual-breakthrough:
+      - Lock state (`w_lock = 1 - pi_rad - pi_adv`): exact frozen v20 21-slot `theta_map` (0% sign reversals,
+        0 FREE slots, 8 retired slots `(2, 10, 14, 15, 17, 21, 23, 25)` strictly 0.0, 6-channel waterfall unchanged).
+      - Radiation cloud-break branch (`pi_rad, dmu_rad`): natively sign-locked `a1_zbrk >= 0, m3 >= 0`
+        (eliminates v20's `-0.1657` sign violation on `a1_zbrk`).
+      - Advection/frontal breakthrough branch (`pi_adv, dmu_adv`, +3 active global monotonic scalars):
+        `adv_mixture_params = [b0_adv, b2_ua_adv >= 0, k1_cold_gap_adv >= 0]` (zero-pinned `b1_sl_adv = 0` pruned),
+        driven smoothly by `adv_drive = max(phi[27], 0.75*max(0, ua_adv_raw), 0.80*max(0, raw_slope_anom - 0.25))`
+        and `pad_gate = clip((cold_gap + phi[27])/1.5, 0, 1)` with `dmu_adv = k1 * max(0, c_fut_max - mu_lock)`.
+      - Stage-B `pooling_s3_global` and `METAR_ONLY_NO_SAT` carry-forward remain strictly frozen from sealed v20.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V20:
+        raise RuntimeError(f"v21 base must be a sealed v20 artifact, got {base.get('schema')}")
+    fits = pickle.loads(Path(fits_pkl).read_bytes())
+    if model_name not in fits:
+        raise RuntimeError(f"v21 model {model_name!r} not found in {fits_pkl}")
+    fobj = fits[model_name]
+    x_arr = np.asarray(fobj["x"], dtype=float)
+    if x_arr.shape != (10,) or not np.all(np.isfinite(x_arr)):
+        raise RuntimeError(f"v21 expected 10-element finite fit vector, got shape={x_arr.shape}")
+    if abs(float(x_arr[7])) > 1e-8:
+        raise RuntimeError(f"v21 expected pruned b1_sl_adv==0.0, got {x_arr[7]}")
+
+    mix_par = [round(float(x_arr[0]), 8), round(float(x_arr[1]), 8), 0.0, round(float(x_arr[2]), 8)]
+    s_cal = [round(float(x_arr[3]), 8), round(float(x_arr[4]), 8), round(float(x_arr[5]), 8)]
+    adv_mix = [round(float(x_arr[6]), 8), round(float(x_arr[8]), 8), round(float(x_arr[9]), 8)]
+    if mix_par[1] < 0.0 or mix_par[3] < 0.0 or adv_mix[1] < 0.0 or adv_mix[2] < 0.0:
+        raise RuntimeError(f"v21 mixture monotonicity gate failed: mix={mix_par}, adv={adv_mix}")
+
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v20_architecture")}))
+    md = doc["modes"]["FULL_SAT"]
+    md["mixture_params"] = mix_par
+    md["s_cal_oof_3"] = s_cal
+    md["adv_mixture_params"] = adv_mix
+    # Frozen v20 physics_fleet, physics_by_station_season, pooling_s3_global, and METAR_ONLY_NO_SAT untouched.
+
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V21,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V21,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "retired_mean_slots": list(seb_p1.V21_RETIRED_MEAN_SLOTS),
+        "theta_sign_bounds": {str(j): [lo, hi] for j, (lo, hi) in sorted(seb_p1.V21_THETA_SIGN_BOUNDS.items())},
+        "v21_architecture": {
+            "base": f"p0_seb_bayes_v20 ({base['content_sha256']})",
+            "candidate": f"DUAL_BREAKTHROUGH ({model_name}) + FROZEN_V20_THETA + FROZEN_STAGE_B",
+            "panel": "2-year 48-station full build_live_seb_state() atomic same-source panel (PRE1008)",
+            "stage_a_physics": "100% frozen sealed v20 21-slot theta_map (0% sign reversals, 0 FREE slots, 23.37% zero-pinning)",
+            "stage_a_mixture": (
+                "3-state orthogonal dual-breakthrough L-BFGS-B fit: "
+                "radiation cloud-break (a1_zbrk>=0, m3>=0; eliminates v20 -0.1657 sign flip) + "
+                "advection/frontal breakthrough (+3 active global monotonic scalars: b0_adv, b2_ua_adv>=0, k1_cold_gap_adv>=0; "
+                "zero-pinned b1_sl_adv=0 pruned; simplex w_lock + pi_rad + pi_adv == 1)"
+            ),
+            "stage_b": "S3_COND_M1_PRESERVE_P0_11 frozen from sealed p0_seb_bayes_v16..v20",
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    sign_violations = count_v19_sign_violations(doc)
+    if sign_violations != 0:
+        raise RuntimeError(f"v21 sign gate failed: {sign_violations} violations {seb_p1.v19_sign_violations(doc)[:5]}")
+    assert sign_violations == 0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, sign_violations=0, "
+        f"adv_mix={adv_mix}, sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2164,7 +2255,25 @@ def main() -> int:
     ap.add_argument("--v20-fits-pkl", default=None, help="v20 Stage-A fits pickle (FULL_SAT__<model>_PRE1008).")
     ap.add_argument("--v20-model", default=V20_DEFAULT_MODEL, help="Candidate name inside the v20 fits pickle.")
     ap.add_argument("--v20-four-gate-report", default=None, help="Repo-relative path of the v20 four-gate verification record.")
+    ap.add_argument("--seal-v21", action="store_true", help="Seal p0_seb_bayes_v21 (E2d_ADV_COLDPAD 3-state mixture + frozen v20 theta & Stage-B).")
+    ap.add_argument("--v21-fits-pkl", default=None, help="v21 dual-breakthrough fits pickle.")
+    ap.add_argument("--v21-model", default=V21_DEFAULT_MODEL, help="Candidate name inside the v21 fits pickle.")
+    ap.add_argument("--v21-four-gate-report", default=None, help="Repo-relative path of the v21 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v21:
+        if not args.v21_fits_pkl:
+            raise SystemExit("--seal-v21 requires --v21-fits-pkl")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V21
+        sealed = seal_v21_artifact(
+            fits_pkl=Path(args.v21_fits_pkl),
+            model_name=str(args.v21_model),
+            out_path=out_path,
+            four_gate_report=args.v21_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v20:
         if not args.v20_fits_pkl:
