@@ -997,7 +997,7 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
         b0_idx_raw = seb_src.get("b0_index")
         if isinstance(geom_ordered, list) and isinstance(b0_idx_raw, int) and 0 <= b0_idx_raw < len(geom_ordered):
             b0_bucket_v = str(geom_ordered[b0_idx_raw])
-        is_v11_flag = bool(str(head.get("version") or "") in {"p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16"} or mix_pi_v is not None)
+        is_v11_flag = bool(str(head.get("version") or "") in {"p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17"} or mix_pi_v is not None)
         seb_payload = (
             {
                 "is_v11": is_v11_flag,
@@ -5417,7 +5417,7 @@ def _obs_vs_fc_shift_view(
                         seb_probs_by_b = {b_nm: float(pv) for b_nm, pv in comp_axis[1].items()}
                         seb_prob_kind = (
                             "seb_canonical_mixture_v12"
-                            if (str(seb_p1.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16"} or a2f_w_b > 0.0)
+                            if (str(seb_p1.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17"} or a2f_w_b > 0.0)
                             else "seb_canonical_mixture_v11"
                         )
                 else:

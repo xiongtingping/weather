@@ -58,7 +58,7 @@ SCHEMA = "seb_bsm_board_v2"
 LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ('p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -217,10 +217,10 @@ def _compute_stage_a_bsm_fusion(
     art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16}
-    is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16}
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16}
+    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
+    is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
+    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
+    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"

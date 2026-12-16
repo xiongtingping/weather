@@ -113,7 +113,7 @@ def test_seb_bsm_board_and_native_js_t8_native_architecture_and_zero_legacy_clut
     native_js = (root / "scripts/dashboard_assets/app_08_seb_bsm_native.js").read_text(encoding="utf-8")
     cfg = json.loads((root / "config/trading/seb_bayes_p1_v1.json").read_text(encoding="utf-8"))
 
-    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16")
+    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17")
     assert board.ENGINE_VERSION == cfg["posterior_version"]
 
     # Brand-new T8-native layout is concise (>50% smaller than legacy 2,309-line bloat)

@@ -231,7 +231,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const l2Fresh=Boolean(l2Lat && l2Lat.fresh!==false);
   const l2IsL1b=Boolean(l2Lat && l2Lat.source==='himawari_l1b');
   const l2Badge=l2Lat?(l2Fresh?(l2Lat.badge||(l2IsL1b?'葵花 L1b 10m':'葵花 L2 10m')):'葵花 10m 离线'):null;
-  const engVer=r.engine_version||'p0_seb_bayes_v16';
+  const engVer=r.engine_version||'p0_seb_bayes_v17';
   const bkts=Array.isArray(r.buckets)?r.buckets:[];
   const hasSeb=Array.isArray(r.p_seb)&&r.p_seb.length===bkts.length;
   const sebVec=hasSeb?r.p_seb:(Array.isArray(r.probabilities)?r.probabilities:[]);

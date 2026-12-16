@@ -482,9 +482,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         ex_idx = [ordered.index(k) for k in excluded]
         prior_vec = [root.probabilities[k] for k in ordered]
         gear_key = 'rho_gear_seq_full' if seb_mode == 'FULL_SAT' else 'rho_gear_seq_metar'
-        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16}
-        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16}
-        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16}
+        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17}
+        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17}
+        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17}
         if is_v12_seb:
             phi_arg = list(
                 seb_state.get('phi_29')
