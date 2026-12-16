@@ -138,12 +138,21 @@ def _store(*, target_registry: bool = True, holdings: dict | None = None) -> tup
     return conn, canonical
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_account_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lane, "_read_account_positions", lambda: {})
+    lane._ACCOUNT_POSITIONS.update(at=0.0, positions=None, error=None)
+    monkeypatch.setattr(lane, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(lane, "default_position_reader", lambda _token: {"ok": True, "shares": 1e9})
+    monkeypatch.setattr(lane, "_ACCOUNT_SHORT", {})
+
+
 def _plans(conn, canonical, now=NOW):
     return lane.plan_certain_win_recycles(conn, canonical, now_utc=now)
 
 
 def _armed(monkeypatch, at="2026-09-16T09:30:10.000Z"):
-    import bayes_basket_target.p1_tail_lane as tail
+    from bayes_basket_target import lane_common as tail
 
     monkeypatch.setattr(exit_orders, "live_intent_armed", lambda: True)
     monkeypatch.setattr(exit_orders, "wall_clock_utc", lambda: at)
@@ -501,7 +510,8 @@ def test_a_resting_recycle_sell_does_not_shut_its_token_but_an_unknown_one_does(
 def test_the_daemon_runs_the_lane_live_on_the_shared_sell_transport() -> None:
     source = (ROOT / "scripts" / "weather_basket_yes_daemon.py").read_text(encoding="utf-8")
     hook = source.index("execute_certain_win_recycles(")
-    assert 'if PRODUCTION_EXECUTION_MODE == "production_live":' in source[hook - 1200:hook]
+    assert 'if PRODUCTION_EXECUTION_MODE == "production_live"' in source[max(0, hook - 6000):hook]
+    assert "lane_enabled(LANE_CERTAIN_WIN_RECYCLE)" in source[hook - 1200:hook]
     assert "default_transport as _sell_transport" in source[hook - 1200:hook]
     assert "transport=_sell_transport" in source[hook:hook + 400]
     assert '"certain_win_recycle": recycle_receipt' in source
@@ -697,7 +707,7 @@ def test_a_conflicted_no_leg_is_refused_alone_and_named() -> None:
 def test_a_leg_prices_on_the_publishers_book_when_the_committed_one_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     # The cycle commits one event day's books per ingress: the other days' are
     # minutes old at the end of the cycle and their tick is withheld.
-    import bayes_basket_target.p1_tail_lane as tail
+    from bayes_basket_target import lane_common as tail
 
     conn, canonical = _store(holdings={"25°C": 6.0})
     conn.execute("DELETE FROM basket_official_ws_snapshot")
@@ -803,3 +813,42 @@ def test_the_operator_pause_flag_stops_every_send(monkeypatch: pytest.MonkeyPatc
     )
     assert receipt["state"] == "live_execution_paused"
     assert calls == []
+
+
+def test_live_ws_manifest_plans_when_legacy_ws_snapshot_table_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After cold offload empties basket_official_ws_snapshot, recycle998 must still
+    read live_ws_snapshot via ws_root and resolve timezone from canonical/registry."""
+    conn, canonical = _store(holdings={})
+    conn.execute("DELETE FROM basket_official_ws_snapshot")
+    conn.execute("DELETE FROM basket_confirmed_inventory_snapshot")
+    _registry_row(canonical, "reported_trajectory_market_registry", bucket="25°C")
+    canonical.execute("ALTER TABLE reported_trajectory_market_registry ADD COLUMN no_token TEXT")
+    lane._TOKEN_LEGS.update(at=0.0, oldest=None, legs={})
+
+    def _fake_live_ws(c, ws_root, *, station_id, event_date, now_utc, include_listing_days=False):
+        assert station_id == ST and event_date == ED
+        return {
+            "observed_at": "2026-09-16T09:29:50.000Z",
+            "settlement_timezone": None,
+            "buckets": [
+                {
+                    "bucket": "25°C",
+                    "token_id": "t25",
+                    "price_tick_size": 0.001,
+                    "min_order_size": 5.0,
+                    "bid_levels": [{"price": 0.995, "size": 50.0}],
+                    "ask_levels": [{"price": 0.999, "size": 50.0}],
+                }
+            ],
+        }
+
+    from bayes_basket_target import lane_common
+    monkeypatch.setattr(lane_common, "live_ws_snapshot", _fake_live_ws)
+    plans = lane.plan_certain_win_recycles(
+        conn, canonical, now_utc=NOW, account_reader=lambda: {"t25": 12.34}, ws_root={"dummy": True},
+    )
+    assert len(plans) == 1
+    assert plans[0]["token_id"] == "t25"
+    assert plans[0]["shares"] == 12.34
+    assert plans[0]["limit_price"] == 0.999
+    assert plans[0]["settlement_timezone"] == TZ

@@ -187,43 +187,36 @@ def _latest_book(
     conn: sqlite3.Connection, *, station_id: str, event_date: str, now_utc: str,
     ws_root: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The station-day's book: its settlement timezone off the newest
-    committed snapshot (any age), and per bucket the best bid and the tick
-    when the book is young enough to order the sends by.
-
-    The ladder is the WS publisher's own when ``ws_root`` carries the scope
-    (``p1_tail_lane.live_ws_snapshot``, the read the Proper and copy-follow
-    lanes price on), else the newest committed snapshot.  The cycle commits
-    books for one event day per ingress, so at the end of a cycle the other
-    days' snapshots are minutes old and their tick was withheld here: on
-    2026-10-11 the day's own books stopped at 12:52Z while the cycle served
-    10-12/10-13, and 48 of 48 held legs still trading -- EDDM 14°C bid 0.931,
-    FACT 25°C 0.963, EFHK 7°C 0.95 -- read no tick and were not offered."""
+    """The station-day's book: prefer the live WS publisher manifest when
+    ``ws_root`` is available (``basket_official_ws_snapshot`` is offloaded/empty
+    in hot SSOT), and fall back to the newest committed snapshot row when the
+    live manifest has no entry for the scope."""
 
     out: dict[str, Any] = {"settlement_timezone": "", "legs": {}}
-    if not _has_table(conn, "basket_official_ws_snapshot"):
-        return out
-    row = conn.execute(
-        "SELECT observed_at, buckets_json, settlement_timezone FROM basket_official_ws_snapshot"
-        " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND observed_at<=?"
-        " ORDER BY observed_at DESC, sequence DESC LIMIT 1",
-        (station_id, event_date, now_utc),
-    ).fetchone()
-    if row is None:
-        return out
-    out["settlement_timezone"] = str(row[2] or "")
     live = None
     if ws_root is not None:
-        from .p1_tail_lane import live_ws_snapshot  # noqa: PLC0415 -- p1_tail_lane imports this module
+        from .lane_common import live_ws_snapshot  # noqa: PLC0415
 
         live = live_ws_snapshot(conn, ws_root, station_id=station_id, event_date=event_date,
                                 now_utc=now_utc, include_listing_days=True)
+    row = None
+    if live is None and _has_table(conn, "basket_official_ws_snapshot"):
+        row = conn.execute(
+            "SELECT observed_at, buckets_json, settlement_timezone FROM basket_official_ws_snapshot"
+            " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND observed_at<=?"
+            " ORDER BY observed_at DESC, sequence DESC LIMIT 1",
+            (station_id, event_date, now_utc),
+        ).fetchone()
+    if live is None and row is None:
+        return out
     try:
         if live is not None:
+            out["settlement_timezone"] = str(live.get("settlement_timezone") or "")
             age = (_utc(now_utc) - _utc(str(live["observed_at"]))).total_seconds()
             buckets = list(live["buckets"] or [])
             out["book_source"] = "ws_publisher_manifest"
         else:
+            out["settlement_timezone"] = str(row[2] or "")
             age = (_utc(now_utc) - _utc(str(row[0]))).total_seconds()
             buckets = json.loads(row[1] or "[]") or []
             out["book_source"] = "committed_snapshot"
@@ -284,17 +277,39 @@ def _note_dead(station_id: str, event_date: str, bucket: str, side: str) -> None
 
 def _settlement_timezone(
     canonical_conn: sqlite3.Connection | None, *, station_id: str, event_date: str, book_timezone: str,
+    target_conn: sqlite3.Connection | None = None,
 ) -> str:
-    if book_timezone or canonical_conn is None:
+    if book_timezone:
         return book_timezone
-    if not _has_table(canonical_conn, "reported_trajectory_canonical_station_day_bounds"):
-        return ""
-    bound = canonical_conn.execute(
-        "SELECT settlement_timezone FROM reported_trajectory_canonical_station_day_bounds"
-        " WHERE station_id=? AND event_date=?",
-        (station_id, event_date),
-    ).fetchone()
-    return str((bound or [""])[0] or "")
+    if canonical_conn is not None and _has_table(canonical_conn, "reported_trajectory_canonical_station_day_bounds"):
+        bound = canonical_conn.execute(
+            "SELECT settlement_timezone FROM reported_trajectory_canonical_station_day_bounds"
+            " WHERE station_id=? AND event_date=?",
+            (station_id, event_date),
+        ).fetchone()
+        if bound and bound[0]:
+            return str(bound[0])
+    for conn in (target_conn, canonical_conn):
+        if conn is None:
+            continue
+        if _has_table(conn, "calibration_station_market_timezone_binding"):
+            row = conn.execute(
+                "SELECT settlement_timezone FROM calibration_station_market_timezone_binding"
+                " WHERE station_id=? LIMIT 1",
+                (station_id,),
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0])
+        if _has_table(conn, "basket_target_market_registry"):
+            row = conn.execute(
+                "SELECT settlement_timezone FROM basket_target_market_registry"
+                " WHERE station_id=? AND event_date=? AND settlement_timezone IS NOT NULL"
+                " AND settlement_timezone!='' ORDER BY rowid DESC LIMIT 1",
+                (station_id, event_date),
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0])
+    return ""
 
 
 def _own_sells(
@@ -485,6 +500,37 @@ def retire_dead_leg_offers(
     return _cancel_offers(conn, dead, now_utc=now_utc, client=client, cancel_key="dead_leg")
 
 
+def retire_token_offers_for_stop(
+    conn: sqlite3.Connection, *, token_id: str, now_utc: str, client: Any | None = None,
+) -> dict[str, Any]:
+    """Cancel any resting ``recycle998`` SELL offers on ``token_id`` so an active
+    ``SELL_STOP`` can immediately exit without hitting exchange share-lock refusals."""
+
+    tok = str(token_id or "").strip()
+    if not tok or not _has_table(conn, "basket_target_order_intents"):
+        return {"attempted": 0, "closed": 0, "pending": []}
+    rows = conn.execute(
+        "SELECT i.order_intent_id,i.requested_size,i.limit_price,"
+        " r.exchange_order_id,COALESCE(r.filled_size,0),"
+        " COALESCE(r.filled_notional_usdc,0)"
+        " FROM basket_target_order_intents i"
+        " LEFT JOIN basket_target_order_reconciliations r"
+        " ON r.order_intent_id=i.order_intent_id"
+        " WHERE i.order_action='SELL' AND i.token_id=? AND i.order_intent_id LIKE 'recycle998_%'"
+        " AND i.state IN ('submitted','reconcile_required','submitting')"
+        " AND (r.state IS NULL OR r.state NOT LIKE 'resolved_%')"
+        " ORDER BY i.created_at,i.order_intent_id",
+        (tok,),
+    ).fetchall()
+    if not rows:
+        return {"attempted": 0, "closed": 0, "pending": []}
+    if client is None:
+        from clob_order_service_client import ClobOrderServiceClient  # noqa: PLC0415
+
+        client = ClobOrderServiceClient(timeout_seconds=TRANSPORT_TIMEOUT_SECONDS)
+    return _cancel_offers(conn, rows, now_utc=now_utc, client=client, cancel_key="seb_stop_release")
+
+
 def _cancel_offers(
     conn: sqlite3.Connection, rows: Any, *, now_utc: str, client: Any, cancel_key: str,
 ) -> dict[str, Any]:
@@ -664,7 +710,7 @@ def _account_plans(
             continue
         timezone_name = _settlement_timezone(
             canonical_conn, station_id=station_id, event_date=event_date,
-            book_timezone=book["settlement_timezone"],
+            book_timezone=book["settlement_timezone"], target_conn=target_conn,
         )
         if not timezone_name:
             continue
@@ -793,7 +839,7 @@ def plan_certain_win_recycles(
             if not timezone_name:
                 timezone_name = _settlement_timezone(
                     canonical_conn, station_id=station_id, event_date=event_date,
-                    book_timezone=book["settlement_timezone"],
+                    book_timezone=book["settlement_timezone"], target_conn=target_conn,
                 )
             if not timezone_name:
                 continue
@@ -919,7 +965,7 @@ def execute_certain_win_recycles(
     (None when unreadable: every leg then prices on its committed book)."""
 
     if ws_root is True:
-        from .p1_tail_lane import _ws_manifest_root  # noqa: PLC0415 -- p1_tail_lane imports this module
+        from .lane_common import _ws_manifest_root  # noqa: PLC0415
 
         ws_root = _ws_manifest_root(None)
     elif ws_root is False:

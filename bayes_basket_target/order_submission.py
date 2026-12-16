@@ -256,6 +256,8 @@ def build_place_order_payload(
         "order_type": order_type,
         "post_only": post_only,
     }
+    if intent.get("tick_size") not in (None, ""):
+        payload["tick_size"] = _positive("tick_size", intent.get("tick_size"))
     if binding["requires_expiration"]:
         # GTD is a promise the venue keeps for us: an order this lane loses
         # track of stops existing on its own.  The expiry is signed into the
@@ -404,8 +406,8 @@ def classify_submission_response(
     error = str(response.get("error") or "").strip()
     if accepted:
         matched = fill["status"] == "matched" and fill["shares_matched"] > 0.0
-        if not matched and str(order_type or "").upper() == ORDER_TYPE_FOK:
-            # A fill-or-kill the exchange took and did not match is killed,
+        if not matched and str(order_type or "").upper() in _CROSSING_ORDER_TYPES:
+            # A crossing FOK/FAK the exchange took and did not match is killed,
             # and killed is the end of it.  Read as a POST_ACK -- which is
             # what every reply without a match was until 2026-09-11 -- the
             # intent waits at ``pending`` for a fill this order type cannot
@@ -416,7 +418,7 @@ def classify_submission_response(
             return {
                 "event_type": _EXPIRED_EVENT,
                 "submitted": True,
-                "reason": "fok_killed",
+                "reason": "fak_killed" if str(order_type or "").upper() == "FAK" else "fok_killed",
                 "fill": fill,
             }
         return {

@@ -18,7 +18,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .contracts import content_sha256
-from .execution_reconciliation import can_submit_next_order, record_order_event
+from .execution_reconciliation import (
+    VENUE_SHARE_QUANTUM,
+    can_submit_next_order,
+    record_order_event,
+)
 from .supply_watch import EGRESS_HOLD_REASON, egress_send_gate, send_audit
 from .order_submission import (
     BASKET_STRATEGY_ID,
@@ -61,8 +65,10 @@ def default_transport(path: str, payload: Mapping[str, Any]) -> Mapping[str, Any
 
 
 def default_position_reader(token_id: str) -> Mapping[str, Any]:
-    """The account's own holding of a token, from the same gateway
-    (``/lookup-position``): ``{"ok": True, "shares": ...}`` or not ok."""
+    """The account's own holding of a token, from the local gateway
+    (``/lookup-position``) with official Polymarket Data-API fallback when
+    Polymarket V2's ``/balance-allowance`` returns false-zero or times out:
+    ``{"ok": True, "shares": ...}`` or not ok."""
 
     import sys  # noqa: PLC0415
     from pathlib import Path as _Path  # noqa: PLC0415
@@ -72,9 +78,52 @@ def default_position_reader(token_id: str) -> Mapping[str, Any]:
         sys.path.insert(0, root)
     from clob_order_service_client import ClobOrderServiceClient  # noqa: PLC0415
 
-    return ClobOrderServiceClient(timeout_seconds=POSITION_TIMEOUT_SECONDS).lookup_position(
-        {"token_id": str(token_id)}
-    )
+    tok = str(token_id).strip()
+    try:
+        resp = ClobOrderServiceClient(timeout_seconds=POSITION_TIMEOUT_SECONDS).lookup_position(
+            {"token_id": tok}
+        )
+    except Exception as exc:  # noqa: BLE001
+        resp = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:120]}
+
+    try:
+        gw_shares = float(resp.get("shares") or 0.0) if isinstance(resp, Mapping) and resp.get("ok") is True else 0.0
+    except (TypeError, ValueError):
+        gw_shares = 0.0
+    if isinstance(resp, Mapping) and resp.get("ok") is True and gw_shares > 1e-9:
+        return resp
+
+    # Polymarket V2 CLOB /balance-allowance frequently reports 0 for newly bought
+    # conditional tokens on proxy wallets; cross-check the official Data API.
+    try:
+        from .certain_win_recycle import _account_positions  # noqa: PLC0415
+
+        positions = _account_positions()
+        if isinstance(positions, Mapping):
+            api_shares = float(positions.get(tok) or 0.0)
+            if api_shares > 1e-9:
+                return {
+                    "ok": True,
+                    "token_id": tok,
+                    "status": "ok",
+                    "shares": api_shares,
+                    "zero": False,
+                    "source": "polymarket_data_api_fallback",
+                    "gateway_shares": gw_shares,
+                }
+            if isinstance(resp, Mapping) and resp.get("ok") is True:
+                return resp
+            return {
+                "ok": True,
+                "token_id": tok,
+                "status": "ok",
+                "shares": 0.0,
+                "zero": True,
+                "source": "polymarket_data_api_fallback",
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return resp
 
 
 def send_exit_sell(
@@ -96,6 +145,7 @@ def send_exit_sell(
     live_submit_authorized: bool,
     expiration: int | None = None,
     tick_size: float | None = None,
+    fok_price_floor: float | None = None,
     outcome_side: str = "YES",
 ) -> dict[str, Any]:
     """Mint one SELL intent under its own cycle row and send it.
@@ -118,8 +168,10 @@ def send_exit_sell(
         "live_submit_authorized": bool(live_submit_authorized),
         **({"expiration": int(expiration)} if expiration is not None else {}),
         **({"tick_size": float(tick_size)} if tick_size is not None else {}),
+        **({"fok_price_floor": float(fok_price_floor)} if fok_price_floor is not None else {}),
     }
     body_sha = content_sha256(body)
+    notional = round(float(shares) * float(price), 6)
     conn.execute(
         "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,"
         "settlement_timezone,strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
@@ -133,7 +185,7 @@ def send_exit_sell(
         "live_submit_authorized,idempotency_key,intent_json,intent_sha256,created_at,"
         "target_execution_hard_deadline_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (intent_id, f"{lane}_decision_{station_id}_{event_date}", cycle_id, bucket, token_id,
-         outcome_side, "SELL", float(price), float(shares), round(float(shares) * float(price), 6),
+         outcome_side, "SELL", float(price), float(shares), notional,
          "prepared", 1 if live_submit_authorized else 0, intent_id,
          json.dumps(body, ensure_ascii=False, sort_keys=True), body_sha, sent_at, None),
     )
@@ -150,6 +202,7 @@ def send_exit_sell(
         "post_only": bool(post_only),
         **({"expiration": int(expiration)} if expiration is not None else {}),
         **({"tick_size": float(tick_size)} if tick_size is not None else {}),
+        **({"fok_price_floor": float(fok_price_floor)} if fok_price_floor is not None else {}),
     }
     entry: dict[str, Any] = {
         "order_intent_id": intent_id, "station_id": station_id, "event_date": event_date,
@@ -203,17 +256,29 @@ def send_exit_sell(
     matched_size, matched_notional = fill_quantities(
         fill, event_type=outcome["event_type"], order_action="SELL", limit_price=float(price),
     )
+    fok_short = None
+    if (
+        str(order_type).upper() in {"FOK", "FAK"} and outcome["event_type"] == "FILL"
+        and 0.0 < matched_size < float(shares) - VENUE_SHARE_QUANTUM - 1e-9
+    ):
+        fok_short = {"requested_size_at_send": float(shares), "requested_notional_at_send": notional}
+        conn.execute(
+            "UPDATE basket_target_order_intents SET requested_size=?, requested_notional_usdc=?"
+            " WHERE order_intent_id=?",
+            (float(matched_size), round(float(matched_notional), 6), intent_id),
+        )
     receipt = record_order_event(conn, order_intent_id=intent_id, event={
         "event_type": outcome["event_type"],
         "exchange_order_id": str(fill.get("exchange_order_id") or response.get("exchange_order_id") or ""),
         "observed_at": observed, "matched_size": matched_size, "matched_notional_usdc": matched_notional,
         "event_payload": {"idempotency_key": intent_id, "payload_sha256": content_sha256(payload),
                           "reason": outcome["reason"], "source": str(response.get("source") or ""),
-                          "exchange_status": str(fill.get("status") or ""), **send_audit(egress_gate)},
+                          "exchange_status": str(fill.get("status") or ""), **send_audit(egress_gate),
+                          **({"fok_short_fill": fok_short} if fok_short else {})},
     })
     entry.update({"state": receipt.get("state"), "event_type": outcome["event_type"],
                   "matched_size": matched_size, "matched_notional_usdc": matched_notional,
-                  "exchange_post_started": True})
+                  "exchange_post_started": True, **({"fok_short_fill": fok_short} if fok_short else {})})
     _close_cycle(conn, cycle_id)
     return entry
 
