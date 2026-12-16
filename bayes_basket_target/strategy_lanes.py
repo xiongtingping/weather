@@ -444,6 +444,22 @@ def validate_lane_daily_cost(lane: str, value: Any) -> float:
     return cap
 
 
+def _venue_min_leg_notional_usdc(price: float, *, walk_ticks: int = 0) -> float:
+    """Minimum Polymarket-legal single-leg notional (5-share & $1.00 marketable floor),
+    evaluated at both ``price`` and ``min(0.99, price + 0.01 * walk_ticks)`` so FOK
+    1-tick walk headroom never trips ``above_leg_notional_cap``."""
+    p0 = min(0.99, max(0.01, float(price)))
+    wt = max(0, int(walk_ticks))
+    cands = [p0]
+    if wt > 0:
+        cands.append(min(0.99, round(p0 + 0.01 * wt, 6)))
+    worst = 0.0
+    for px in cands:
+        min_sh = max(5.0, float(math.ceil(1.0 / px - 1e-12)))
+        worst = max(worst, min_sh * px)
+    return round(math.ceil(worst * 100.0 - 1e-9) / 100.0, 2)
+
+
 def resolve_kelly_leg_sizing(
     *,
     eff_edge: float | None,
@@ -456,9 +472,16 @@ def resolve_kelly_leg_sizing(
 
     When ``kelly_sizing_enabled`` is False (default in fallback settings), preserves the exact
     ``(fallback_stake, fallback_max_leg_notional)`` behavior. When enabled, binds the Kelly
-    per-leg hard cap directly to the lane's user-configured stake dial (``fallback_stake``),
+    target stake directly to the lane's user-configured stake dial (``fallback_stake``),
     applying binary-option fractional Kelly ``bankroll * kelly_fraction * max(0, eff_edge) / max(0.15, 1 - price)``
-    clamped strictly to ``[min(hard_cap, kelly_min_stake_usdc), hard_cap]``.
+    clamped strictly to ``[min(dial_cap, kelly_min_stake_usdc), dial_cap]``.
+
+    To prevent Polymarket's 5-share / ``$1.00`` venue minimum order floor from silently blocking
+    legal high-price legs (e.g. ``LOCK_CAP`` at ``ask >= 0.61`` with ``stake=3.0U`` or ``OBS_A``
+    at ``ask >= 0.21`` with ``stake=1.0U``), ``hard_cap`` is lifted *only* to the exact minimum
+    legal venue notional required at ``price`` (including ``walk_ticks`` headroom), and is
+    strictly bounded above by ``max(dial_cap, fallback_max_leg_notional)`` so scope price/notional
+    ceilings (e.g. ``3.90U / 4.50U / 2.75U``) are never exceeded.
     """
     if not bool(cfg.get("kelly_sizing_enabled", False)):
         return float(fallback_stake), float(fallback_max_leg_notional)
@@ -468,24 +491,42 @@ def resolve_kelly_leg_sizing(
         dial_cap = float(fallback_stake)
         if not (math.isfinite(dial_cap) and dial_cap > 0.0):
             dial_cap = float(cfg.get("kelly_max_leg_notional_usdc", 6.0))
-        hard_cap = max(1.0, dial_cap)
-        min_stake = min(hard_cap, max(1.0, float(cfg.get("kelly_min_stake_usdc", 2.5))))
+        dial_cap = max(1.0, dial_cap)
+        fb_max = float(fallback_max_leg_notional)
+        scope_ceiling = max(dial_cap, fb_max) if (math.isfinite(fb_max) and fb_max > 0.0) else dial_cap
+        min_stake = min(dial_cap, max(1.0, float(cfg.get("kelly_min_stake_usdc", 2.5))))
+        walk_ticks = max(0, int(cfg.get("walk_ticks", 0) or 0))
     except (TypeError, ValueError):
         return float(fallback_stake), float(fallback_max_leg_notional)
-    if not (math.isfinite(bankroll) and math.isfinite(frac) and math.isfinite(min_stake) and math.isfinite(hard_cap)):
+    if not (math.isfinite(bankroll) and math.isfinite(frac) and math.isfinite(min_stake) and math.isfinite(dial_cap)):
         return float(fallback_stake), float(fallback_max_leg_notional)
-    if eff_edge is None or price is None:
-        return round(min(hard_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
+
+    p_val: float | None = None
+    if price is not None:
+        try:
+            cand_p = float(price)
+            if math.isfinite(cand_p):
+                p_val = cand_p
+        except (TypeError, ValueError):
+            p_val = None
+
+    hard_cap = dial_cap
+    if p_val is not None:
+        venue_floor = _venue_min_leg_notional_usdc(p_val, walk_ticks=walk_ticks)
+        if venue_floor > dial_cap:
+            hard_cap = min(scope_ceiling, venue_floor)
+
+    if eff_edge is None or p_val is None:
+        return round(min(dial_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
     try:
         e_val = float(eff_edge)
-        p_val = float(price)
     except (TypeError, ValueError):
-        return round(min(hard_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
-    if not (math.isfinite(e_val) and math.isfinite(p_val)):
-        return round(min(hard_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
+        return round(min(dial_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
+    if not math.isfinite(e_val):
+        return round(min(dial_cap, max(min_stake, float(fallback_stake))), 2), round(hard_cap, 2)
     p_clamped = min(0.99, max(0.01, p_val))
     raw = bankroll * frac * max(0.0, e_val) / max(0.15, 1.0 - p_clamped)
-    target = round(min(hard_cap, max(min_stake, raw)), 2)
+    target = round(min(dial_cap, max(min_stake, raw)), 2)
     return target, round(hard_cap, 2)
 
 
