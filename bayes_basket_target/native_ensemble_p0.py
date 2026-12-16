@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -13,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from pathlib import Path
 from typing import Callable, Any
 from zoneinfo import ZoneInfo
 
@@ -233,7 +235,21 @@ SCHEMA = "calibrated_native_cross_ensemble_p0_packet_v1"
 # envelope's model centre.
 # 补记三 (2026-10-27 「Round the lead to whole hours」): the regression's lead
 # term reads the hours to settlement floored to the hour (p0_ngr.lead_covariate).
-POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v34"
+# 补记四 (2026-11-25 「落地」): p0_ngr_v3 -- pure native 7 global + <=36h 4
+# regional deterministic, L1 terrain + L2 empirical-Bayes station-shrunk bias,
+# Student-t heavy-tail CDF + weak L2 reg (docs/research/p0_ngr_v3_eval_20261125).
+# 补记五 (2026-11-26 「做2、3、4」): p0_ngr_v4 -- Charter 242 station x model
+# shrunk weights enter NGR as family prior pi_f = w_st_f * exp(beta_f)
+# (docs/research/p0_ngr_v4_eval_20261126, Charter 240 PASS vs v3).
+# 补记十三 (2026-12-09 「不要退至旧链！宁愿停摆，也不要黑箱退化！解耦旧链」):
+# old post-certificate P0 chain decoupled and removed; p0_ngr_v11 (4-layer
+# Long-Short 120d/6.5d det + age/TotalVar + Skewed-t + Smooth Monotone Copula
+# CDF recalibrator) serves directly or fails closed.
+# 补记十四 (2026-12-16 「落地C8_CLD_LAT_SD」): p0_ngr_v12 adds 2 bounded
+# physical scalars on non-dedicated stations: dimensionless latitude-weighted
+# pre-event cloud mean mu_cld_lat <= 0 (strict-as-of forward cloudcover_mean)
+# and radiation-conditioned scale sd_rad <= 0 in log(sd).
+POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v38"
 DEFAULT_FRESH_SECONDS = 6 * 60 * 60
 # Systems whose members enter cross-ensemble artifacts without being model
 # runs.  They carry an issuance instant, not a run initialisation, so they
@@ -603,6 +619,70 @@ def _hour_lead_buckets(
     return ordered, bucket_by_system
 
 
+def _fast_activation_horizon(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    season_bin: str,
+    candidate: str,
+    decision_at_utc: str,
+) -> str | None:
+    """Conservative exact horizon (earliest closing ``valid_until_utc`` or
+    opening ``valid_from_utc`` past ``decision_at_utc``) via two covering
+    B-tree seeks instead of scanning all 10k+ wide rows of
+    ``calibration_native_activation_evidence_idx`` (~100 ms vs 16,200 ms).
+
+    Returns ``None`` if the store lacks the production indexes, so minimal
+    test fixtures fall back to ``_window_digest_horizon``.
+    """
+
+    try:
+        close_h = conn.execute(
+            "SELECT MIN(valid_until_utc) FROM calibration_native_ensemble_activation "
+            "INDEXED BY calibration_native_activation_window_idx "
+            "WHERE station_id=? AND artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "AND season_bin=? AND lead_bucket=? AND valid_until_utc>?",
+            (station_id, season_bin, candidate, decision_at_utc),
+        ).fetchone()[0]
+        open_h = conn.execute(
+            "WITH RECURSIVE rc(v) AS ("
+            "  SELECT MIN(run_cycle) FROM calibration_native_ensemble_activation "
+            "  INDEXED BY calibration_native_activation_asof_idx "
+            "  WHERE station_id=? AND artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "    AND season_bin=? AND lead_bucket=? "
+            "  UNION ALL "
+            "  SELECT (SELECT MIN(run_cycle) FROM calibration_native_ensemble_activation "
+            "          INDEXED BY calibration_native_activation_asof_idx "
+            "          WHERE station_id=? AND artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "            AND season_bin=? AND lead_bucket=? AND run_cycle>rc.v) "
+            "  FROM rc WHERE rc.v IS NOT NULL"
+            ") "
+            "SELECT MIN(h) FROM ("
+            "  SELECT ("
+            "    SELECT MIN(valid_from_utc) FROM calibration_native_ensemble_activation "
+            "    INDEXED BY calibration_native_activation_asof_idx "
+            "    WHERE station_id=? AND artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "      AND season_bin=? AND lead_bucket=? AND run_cycle=rc.v AND valid_from_utc>?"
+            "  ) AS h FROM rc WHERE rc.v IS NOT NULL "
+            "  UNION ALL "
+            "  SELECT MIN(valid_from_utc) AS h FROM calibration_native_ensemble_activation "
+            "  INDEXED BY calibration_native_activation_asof_idx "
+            "  WHERE station_id=? AND artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "    AND season_bin=? AND lead_bucket=? AND run_cycle IS NULL AND valid_from_utc>?"
+            ")",
+            (station_id, season_bin, candidate) * 3
+            + (decision_at_utc, station_id, season_bin, candidate, decision_at_utc),
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None
+    horizon = _NO_HORIZON
+    if close_h is not None:
+        horizon = min(horizon, str(close_h))
+    if open_h is not None:
+        horizon = min(horizon, str(open_h))
+    return horizon
+
+
 def _activated_lead_bucket(
     conn: sqlite3.Connection,
     *,
@@ -678,22 +758,69 @@ def _activated_lead_bucket(
     ):
         return kept[2]
     windows: tuple[tuple[bytes, str], ...] = ()
+    all_fast = True
     if marks is not None:
-        windows = tuple(
-            _window_digest_horizon(conn.execute(
-                "SELECT a.activation_id,a.valid_from_utc,a.valid_until_utc "
-                "FROM calibration_native_ensemble_activation a "
-                "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
-                "AND a.station_id=? AND a.season_bin=? AND a.lead_bucket=? "
-                "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
-                "AND a.valid_until_utc>?",
-                (station_id, season_bin, candidate, decision_at_utc),
-            ), decision_at_utc)
-            for candidate in candidates
-        )
+        computed_windows: list[tuple[bytes, str]] = []
+        for candidate in candidates:
+            wkey = (database_file, station_id, season_bin, str(candidate))
+            kept_w = _WINDOW_DIGEST_MEMO.get(wkey)
+            if (
+                kept_w is not None
+                and kept_w[0] <= decision_at_utc < kept_w[1]
+                and (
+                    kept_w[3] == marks[0]
+                    or _appended_since(
+                        conn, database_file, marks,
+                        kept_marks=(kept_w[3], marks[1]),
+                        activation_keys=[_activation_key(
+                            "CROSS_NATIVE_ENSEMBLE", station_id, "*",
+                            season_bin, candidate,
+                        )],
+                    ) is False
+                )
+            ):
+                computed_windows.append((kept_w[2], kept_w[1]))
+                if not kept_w[2]:
+                    all_fast = True
+            else:
+                fast_h = _fast_activation_horizon(
+                    conn,
+                    station_id=station_id,
+                    season_bin=season_bin,
+                    candidate=str(candidate),
+                    decision_at_utc=decision_at_utc,
+                )
+                if fast_h is not None:
+                    w_digest, w_horizon = b"", fast_h
+                else:
+                    all_fast = False
+                    w_digest, w_horizon = _window_digest_horizon(conn.execute(
+                        "SELECT a.activation_id,a.valid_from_utc,a.valid_until_utc "
+                        "FROM calibration_native_ensemble_activation a "
+                        "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+                        "AND a.station_id=? AND a.season_bin=? AND a.lead_bucket=? "
+                        "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
+                        "AND a.valid_until_utc>?",
+                        (station_id, season_bin, candidate, decision_at_utc),
+                    ), decision_at_utc)
+                after_w = _append_marks(conn)
+                if after_w is not None and after_w[0] == marks[0]:
+                    if len(_WINDOW_DIGEST_MEMO) >= WINDOW_DIGEST_MEMO_MAX:
+                        _WINDOW_DIGEST_MEMO.clear()
+                    _WINDOW_DIGEST_MEMO[wkey] = (
+                        decision_at_utc, w_horizon, w_digest, marks[0],
+                    )
+                computed_windows.append((w_digest, w_horizon))
+        windows = tuple(computed_windows)
     horizon = min((window[1] for window in windows), default=_NO_HORIZON)
     digests = tuple(window[0] for window in windows)
-    if kept is not None and kept[4] == digests:
+    if (
+        not all_fast
+        and kept is not None
+        and digests
+        and all(digests)
+        and kept[4] == digests
+    ):
         answer = kept[2]
     else:
         answer = _walk_activated_lead_bucket(
@@ -730,7 +857,122 @@ def _walk_activated_lead_bucket(
     """``_activated_lead_bucket``'s walk, asked of the store."""
 
     first_admissible: str | None = None
+    # Fast path: the inner loop is order-invariant (for a fixed ``candidate``,
+    # it only asks whether *any* valid activation's selected system set is a
+    # subset of ``observed`` and, when ``fresh and cycles`` are given, whether
+    # any such row has ``_same_run_fresh_count > 0``).  Scanning the covering
+    # index ``calibration_native_activation_evidence_idx`` grouped by
+    # ``(available_system_set_hash_or_star, run_cycle_by_system_json)`` avoids
+    # joining thousands of activation rows against the 560k-row artifact table
+    # (~19ms vs ~2,350ms on scopes with ~5,000 valid generations), while still
+    # verifying a real artifact witness and falling back to the exact JOIN if
+    # any non-canonical hash or witness mismatch is seen.
+    has_evidence_idx = (
+        1 <= len(observed) <= 10
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' "
+            "AND name='calibration_native_activation_evidence_idx'"
+        ).fetchone() is not None
+    )
+    subset_by_hash: dict[str, list[str]] | None = None
+    if has_evidence_idx:
+        obs_sorted = sorted(observed)
+        subset_by_hash = {
+            content_sha256(list(sub)): list(sub)
+            for size in range(1, len(obs_sorted) + 1)
+            for sub in itertools.combinations(obs_sorted, size)
+        }
+    witness_ok: dict[tuple[str, str], bool] = {}
+
+    def _artifact_matches(artifact_id: str, expected_selected: list[str], set_hash: str) -> bool:
+        key = (artifact_id, set_hash)
+        cached = witness_ok.get(key)
+        if cached is not None:
+            return cached
+        art = conn.execute(
+            "SELECT ensemble_system_ids_json "
+            "FROM calibration_cross_native_ensemble_artifact "
+            "WHERE cross_ensemble_artifact_id=?",
+            (artifact_id,),
+        ).fetchone()
+        if art is None:
+            witness_ok[key] = False
+            return False
+        try:
+            actual = sorted({str(value) for value in json.loads(str(art[0]))})
+        except (TypeError, ValueError):
+            witness_ok[key] = False
+            return False
+        matched = actual == expected_selected
+        witness_ok[key] = matched
+        return matched
+
     for candidate in candidates:
+        if subset_by_hash is not None:
+            grouped = conn.execute(
+                "SELECT a.available_system_set_hash_or_star,"
+                "a.run_cycle_by_system_json,a.artifact_id "
+                "FROM calibration_native_ensemble_activation a "
+                "INDEXED BY calibration_native_activation_evidence_idx "
+                "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+                "AND a.station_id=? AND a.season_bin=? AND a.lead_bucket=? "
+                "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
+                "AND a.valid_from_utc<=? AND a.valid_until_utc>?",
+                (
+                    station_id,
+                    season_bin,
+                    candidate,
+                    decision_at_utc,
+                    decision_at_utc,
+                ),
+            )
+            fallback_needed = False
+            candidate_admissible = False
+            seen_pairs: set[tuple[str, str]] = set()
+            try:
+                for set_hash_raw, rc_raw, artifact_id_raw in grouped:
+                    set_hash = str(set_hash_raw or "")
+                    if len(set_hash) != 64:
+                        fallback_needed = True
+                        break
+                    selected = subset_by_hash.get(set_hash)
+                    if selected is None:
+                        continue
+                    rc_text = str(rc_raw or "")
+                    pair_key = (set_hash, rc_text)
+                    if pair_key in seen_pairs:
+                        continue
+                    seen_pairs.add(pair_key)
+                    art_id = str(artifact_id_raw or "")
+                    if not (fresh and cycles):
+                        if not _artifact_matches(art_id, selected, set_hash):
+                            fallback_needed = True
+                            break
+                        return candidate
+                    if not candidate_admissible:
+                        if not _artifact_matches(art_id, selected, set_hash):
+                            fallback_needed = True
+                            break
+                        candidate_admissible = True
+                    try:
+                        fitted = {
+                            str(key): str(value)
+                            for key, value in json.loads(rc_text or "{}").items()
+                        }
+                    except (TypeError, ValueError, AttributeError):
+                        fitted = {}
+                    if _same_run_fresh_count(selected, fitted, cycles, fresh) > 0:
+                        if not _artifact_matches(art_id, selected, set_hash):
+                            fallback_needed = True
+                            break
+                        return candidate
+            finally:
+                grouped.close()
+            if not fallback_needed:
+                if candidate_admissible and first_admissible is None:
+                    first_admissible = candidate
+                continue
+
         # Charter 185: ``+a.valid_until_utc`` leaves the planner the
         # generation index, which hands the rows over in exactly this ORDER
         # BY instead of reading every valid activation and sorting it; and
@@ -991,6 +1233,145 @@ def _ordered_buckets(
 
 
 FORECAST_PHYSICS_HISTORY_DAYS = 180
+_FORECAST_RADIATION_CACHE_TTL_SEC = 300.0
+_FORECAST_RADIATION_CACHE_LOCK = threading.Lock()
+_FORECAST_RADIATION_REFRESH_LOCK = threading.Lock()
+# database_file -> (cached_mono, tail_sig, {station_id: [(local_date, sw), ...]})
+_FORECAST_RADIATION_CACHE: dict[
+    str, tuple[float, tuple[int, float | None, float | None], dict[str, list[tuple[str, float]]]]
+] = {}
+# database_file -> {station_id: {local_date: cloudcover_mean_pct}}
+_FORECAST_CLOUDCOVER_CACHE: dict[str, dict[str, dict[str, float]]] = {}
+
+
+def _load_forecast_radiation_index(
+    conn: sqlite3.Connection,
+) -> dict[str, list[tuple[str, float]]] | None:
+    """Load and cache all reference_only radiation rows for a file-backed DB.
+
+    The table holds ~11k rows (~0.18s to read once for all 49 stations),
+    whereas issuing 3-4 uncached queries per ``compile_native_ensemble_p0``
+    call stalled both ``reported-trajectory-worker_1`` and
+    ``reported-trajectory-forecast-prefetch_0`` under concurrent SSOT load
+    (up to 9.7s per query on 2026-12-02).  In-memory DBs bypass the cache so
+    unit tests mutating rows in place always see immediate updates.
+
+    Cache invalidation uses the table's own O(1) tail signature
+    ``(max_rowid, tail_shortwave, tail_cloudcover)`` plus TTL, NOT ``conn.total_changes``:
+    ``total_changes`` is per-connection across all tables, so sharing it in a
+    DB-wide cache caused the writer thread (advancing ``total_changes`` on
+    every unrelated commit) and the read-only prefetch thread
+    (``total_changes == 0``) to ping-pong invalidate every lookup.
+    """
+
+    db_file = _main_database_file(conn)
+    if not db_file:
+        return None
+    has_cloud_col = True
+    try:
+        tail_row = conn.execute(
+            "SELECT rowid, shortwave_radiation_sum, cloudcover_mean "
+            "FROM calibration_station_forecast_physics "
+            "ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        has_cloud_col = False
+        try:
+            tail_row = conn.execute(
+                "SELECT rowid, shortwave_radiation_sum "
+                "FROM calibration_station_forecast_physics "
+                "ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+    except sqlite3.Error:
+        return None
+    tail_sig = (
+        (
+            int(tail_row[0]),
+            float(tail_row[1]) if tail_row[1] is not None else None,
+            float(tail_row[2]) if (has_cloud_col and len(tail_row) > 2 and tail_row[2] is not None) else None,
+        )
+        if tail_row is not None
+        else (0, None, None)
+    )
+    now_mono = time.monotonic()
+    with _FORECAST_RADIATION_CACHE_LOCK:
+        cached = _FORECAST_RADIATION_CACHE.get(db_file)
+        if (
+            cached is not None
+            and cached[1] == tail_sig
+            and (now_mono - cached[0]) < _FORECAST_RADIATION_CACHE_TTL_SEC
+        ):
+            return cached[2]
+    with _FORECAST_RADIATION_REFRESH_LOCK:
+        now_mono = time.monotonic()
+        with _FORECAST_RADIATION_CACHE_LOCK:
+            cached = _FORECAST_RADIATION_CACHE.get(db_file)
+            if (
+                cached is not None
+                and cached[1] == tail_sig
+                and (now_mono - cached[0]) < _FORECAST_RADIATION_CACHE_TTL_SEC
+            ):
+                return cached[2]
+        try:
+            if has_cloud_col:
+                rows = conn.execute(
+                    "SELECT station_id, local_date, shortwave_radiation_sum, cloudcover_mean "
+                    "FROM calibration_station_forecast_physics "
+                    "WHERE reference_only=1 AND (shortwave_radiation_sum IS NOT NULL OR cloudcover_mean IS NOT NULL) "
+                    "ORDER BY station_id, local_date DESC"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT station_id, local_date, shortwave_radiation_sum "
+                    "FROM calibration_station_forecast_physics "
+                    "WHERE reference_only=1 AND shortwave_radiation_sum IS NOT NULL "
+                    "ORDER BY station_id, local_date DESC"
+                ).fetchall()
+        except sqlite3.Error:
+            return None
+        by_station: dict[str, list[tuple[str, float]]] = {}
+        cloud_by_station: dict[str, dict[str, float]] = {}
+        for row in rows:
+            st_k = str(row[0])
+            d_k = str(row[1])
+            if row[2] is not None:
+                by_station.setdefault(st_k, []).append((d_k, float(row[2])))
+            if has_cloud_col and len(row) > 3 and row[3] is not None:
+                cloud_by_station.setdefault(st_k, {})[d_k] = float(row[3])
+        with _FORECAST_RADIATION_CACHE_LOCK:
+            _FORECAST_RADIATION_CACHE[db_file] = (
+                time.monotonic(),
+                tail_sig,
+                by_station,
+            )
+            _FORECAST_CLOUDCOVER_CACHE[db_file] = cloud_by_station
+        return by_station
+
+
+def _forecast_cloudcover_mean(
+    conn: sqlite3.Connection, *, station_id: str, event_date: str
+) -> float | None:
+    """The models' forecast daily cloudcover_mean (%) for this station-day (p0_ngr_v12)."""
+
+    db_file = _main_database_file(conn)
+    if db_file:
+        _load_forecast_radiation_index(conn)
+        with _FORECAST_RADIATION_CACHE_LOCK:
+            cmap = _FORECAST_CLOUDCOVER_CACHE.get(db_file)
+            if cmap is not None:
+                return (cmap.get(station_id) or {}).get(event_date)
+    try:
+        row = conn.execute(
+            "SELECT cloudcover_mean "
+            "FROM calibration_station_forecast_physics "
+            "WHERE station_id=? AND local_date=? AND reference_only=1",
+            (station_id, event_date),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return float(row[0]) if row and row[0] is not None else None
 
 
 def _forecast_radiation_sum(
@@ -998,6 +1379,14 @@ def _forecast_radiation_sum(
 ) -> float | None:
     """The models' forecast daily shortwave radiation for this station-day."""
 
+    index = _load_forecast_radiation_index(conn)
+    if index is not None:
+        for local_date, value in index.get(station_id, ()):
+            if local_date == event_date:
+                return value
+            if local_date < event_date:
+                break
+        return None
     try:
         row = conn.execute(
             "SELECT shortwave_radiation_sum "
@@ -1020,6 +1409,15 @@ def _forecast_radiation_history_dated(
     the days after the event are forward forecasts that were never history.
     """
 
+    index = _load_forecast_radiation_index(conn)
+    if index is not None:
+        out: list[tuple[str, float]] = []
+        for local_date, value in index.get(station_id, ()):
+            if local_date < event_date:
+                out.append((local_date, value))
+                if len(out) >= FORECAST_PHYSICS_HISTORY_DAYS:
+                    break
+        return out
     try:
         rows = conn.execute(
             "SELECT local_date, shortwave_radiation_sum "
@@ -1045,6 +1443,15 @@ def _forecast_radiation_history(
     standardise itself.
     """
 
+    index = _load_forecast_radiation_index(conn)
+    if index is not None:
+        out: list[float] = []
+        for local_date, value in index.get(station_id, ()):
+            if local_date != event_date:
+                out.append(value)
+                if len(out) >= FORECAST_PHYSICS_HISTORY_DAYS:
+                    break
+        return out
     try:
         rows = conn.execute(
             "SELECT shortwave_radiation_sum "
@@ -1812,7 +2219,12 @@ def _selection_weights_by_sha(
                 }
                 if database_file:
                     if len(_SELECTION_WEIGHTS_MEMO) >= SELECTION_WEIGHTS_MEMO_MAX:
-                        _SELECTION_WEIGHTS_MEMO.clear()
+                        # Evict the oldest quarter instead of clearing the whole
+                        # memo; clearing 100% when the active fleet exceeded
+                        # 100k shas forced a 96 s re-read on every cycle.
+                        drop = max(1, len(_SELECTION_WEIGHTS_MEMO) // 4)
+                        for stale_key in list(_SELECTION_WEIGHTS_MEMO)[:drop]:
+                            _SELECTION_WEIGHTS_MEMO.pop(stale_key, None)
                     _SELECTION_WEIGHTS_MEMO[(database_file, str(sha))] = dict(
                         weights[str(sha)]
                     )
@@ -1913,7 +2325,7 @@ ADMITTED_SCOPE_MEMO_MAX_SCOPES = 512
 # Near-mark reach used to lower the increment base when a walk sees rows
 # stamped just ahead of its decision instant.
 ADMITTED_INCREMENT_ROWS_MAX = 20_000
-SELECTION_WEIGHTS_MEMO_MAX = 100_000
+SELECTION_WEIGHTS_MEMO_MAX = 400_000
 # key -> (digest, admitted ids, admitted pairings' evaluation rows,
 #         admitted rows whole, (kept at, horizon, rowid marks) or None,
 #         (kept at, first row ahead, (activation, evaluation) base marks,
@@ -1927,6 +2339,227 @@ _ADMITTED_SCOPE_MEMO: dict[tuple[str, ...], tuple[Any, ...]] = {}
 # walk (66-163 s spikes).  With the two latest entries kept, a compile steps
 # from the latest one at or before its instant.
 _ADMITTED_SCOPE_PRIOR: dict[tuple[str, ...], tuple[Any, ...]] = {}
+# Up to twelve distinct recent instants per scope (2026-11-26, P0): four slots
+# still evicted earlier instants when forward captures interleaved with replay
+# compiles (40 full walks / 473 s in one cycle).
+_ADMITTED_SCOPE_HISTORY_MAX = 12
+_ADMITTED_SCOPE_HISTORY: dict[tuple[str, ...], list[tuple[Any, ...]]] = {}
+# Persistent SSD cache for ``_ADMITTED_SCOPE_MEMO`` (P0, 2026-11-26): avoids
+# 25-40 minute full cold walks across all ~150 scopes on every daemon restart.
+# Every entry carries its exact append-only ``rowid_marks`` (``walk_base``),
+# so ``_admitted_increment`` verifies it against the live SSOT rowids and
+# automatically falls back to a full walk if anything is stale or missing.
+_DISK_MEMO_SCHEMA_VERSION = 1
+_DISK_MEMO_SAVE_MIN_INTERVAL_SEC = 300.0
+_DISK_MEMO_SAVE_MIN_ROW_DELTA = 200
+_DISK_MEMO_LOCK = threading.Lock()
+_DISK_MEMO_PROBED: set[tuple[str, ...]] = set()
+_DISK_MEMO_SAVED_STATE: dict[tuple[str, ...], tuple[int, int, float]] = {}
+
+
+def _admitted_memo_disk_path(database_file: str) -> Path | None:
+    """Path to the SSD-backed admitted-scope memo SQLite, or None if disabled."""
+
+    override = os.environ.get("PM_NATIVE_P0_ADMITTED_MEMO_DB")
+    if override is not None:
+        text = override.strip()
+        if text.lower() in {"", "0", "off", "false", "no"}:
+            return None
+        return Path(text).expanduser()
+    if not database_file:
+        return None
+    try:
+        from .database import (  # noqa: PLC0415
+            DEFAULT_TARGET_DB,
+            HOT_ROOT,
+            resolve_target_database,
+        )
+
+        if Path(database_file).resolve() != resolve_target_database(DEFAULT_TARGET_DB):
+            return None
+        runtime_dir = HOT_ROOT / "runtime"
+        if not runtime_dir.is_dir():
+            return None
+        return runtime_dir / "p0_admitted_scope_memo_v1.sqlite"
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _encode_scope_entry(entry: tuple[Any, ...]) -> bytes:
+    import zlib  # noqa: PLC0415
+
+    digest, admitted_ids, admitted_evals, rows, horizon_state, inc_state = entry
+    payload = {
+        "v": _DISK_MEMO_SCHEMA_VERSION,
+        "digest": bytes(digest).hex() if digest else "",
+        "admitted_ids": list(admitted_ids),
+        "admitted_evals": [
+            [list(k), [list(r) for r in v]]
+            for k, v in admitted_evals.items()
+        ],
+        "rows": [list(r) for r in rows],
+        "horizon": (
+            [horizon_state[0], horizon_state[1], list(horizon_state[2])]
+            if horizon_state is not None else None
+        ),
+        "inc": (
+            [
+                inc_state[0], inc_state[1], list(inc_state[2]),
+                dict(inc_state[3]),
+            ]
+            if inc_state is not None else None
+        ),
+    }
+    return zlib.compress(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        level=1,
+    )
+
+
+def _decode_scope_entry(blob: bytes) -> tuple[Any, ...] | None:
+    import zlib  # noqa: PLC0415
+
+    try:
+        payload = json.loads(zlib.decompress(blob).decode("utf-8"))
+        if not isinstance(payload, dict) or payload.get("v") != _DISK_MEMO_SCHEMA_VERSION:
+            return None
+        digest = bytes.fromhex(str(payload.get("digest") or ""))
+        admitted_ids = tuple(str(x) for x in (payload.get("admitted_ids") or ()))
+        admitted_evals: dict[tuple[str, ...], tuple[tuple[Any, ...], ...]] = {}
+        for item in payload.get("admitted_evals") or ():
+            key_t = tuple(_MEMO_TEXT.setdefault(str(p), str(p)) for p in item[0])
+            val_t = tuple(tuple(r) for r in item[1])
+            admitted_evals[key_t] = val_t
+        shared = (4, 5, 6, 8, 9, 10, 11, 12, 15)
+        rows = tuple(
+            tuple(
+                _MEMO_TEXT.setdefault(val, val)
+                if idx in shared and isinstance(val, str)
+                else val
+                for idx, val in enumerate(row)
+            )
+            for row in (payload.get("rows") or ())
+        )
+        h_raw = payload.get("horizon")
+        horizon_state = (
+            (str(h_raw[0]), str(h_raw[1]), (int(h_raw[2][0]), int(h_raw[2][1]), int(h_raw[2][2])))
+            if isinstance(h_raw, list) and len(h_raw) == 3 else None
+        )
+        i_raw = payload.get("inc")
+        inc_state = (
+            (
+                str(i_raw[0]), str(i_raw[1]),
+                (int(i_raw[2][0]), int(i_raw[2][1])),
+                {str(k): str(v) for k, v in (i_raw[3] or {}).items()},
+            )
+            if isinstance(i_raw, list) and len(i_raw) == 4 else None
+        )
+        if inc_state is None:
+            return None
+        return (digest, admitted_ids, admitted_evals, rows, horizon_state, inc_state)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _open_disk_memo_db(path: Path, *, read_only: bool) -> sqlite3.Connection:
+    if read_only:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn.execute("PRAGMA busy_timeout=2000")
+        return conn
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS admitted_scope_memo ("
+        "db_file TEXT NOT NULL,"
+        "station_id TEXT NOT NULL,"
+        "season_bin TEXT NOT NULL,"
+        "lead_bucket TEXT NOT NULL,"
+        "settlement_definition TEXT NOT NULL,"
+        "schema_version INTEGER NOT NULL,"
+        "updated_at_utc TEXT NOT NULL,"
+        "payload_zlib BLOB NOT NULL,"
+        "PRIMARY KEY (db_file, station_id, season_bin, lead_bucket, settlement_definition)"
+        ")"
+    )
+    return conn
+
+
+def _load_scope_entry_from_disk(memo_key: tuple[str, ...]) -> tuple[Any, ...] | None:
+    if len(memo_key) != 5:
+        return None
+    db_path = _admitted_memo_disk_path(memo_key[0])
+    if db_path is None or not db_path.is_file():
+        return None
+    with _DISK_MEMO_LOCK:
+        try:
+            conn = _open_disk_memo_db(db_path, read_only=True)
+            try:
+                row = conn.execute(
+                    "SELECT payload_zlib FROM admitted_scope_memo "
+                    "WHERE db_file=? AND station_id=? AND season_bin=? "
+                    "AND lead_bucket=? AND settlement_definition=? "
+                    "AND schema_version=?",
+                    memo_key + (_DISK_MEMO_SCHEMA_VERSION,),
+                ).fetchone()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            return None
+    if row is None or not row[0]:
+        return None
+    entry = _decode_scope_entry(bytes(row[0]))
+    if entry is not None and entry[5] is not None:
+        base = entry[5][2]
+        _DISK_MEMO_SAVED_STATE[memo_key] = (int(base[0]), int(base[1]), time.monotonic())
+    return entry
+
+
+def _save_scope_entry_to_disk(memo_key: tuple[str, ...], entry: tuple[Any, ...]) -> None:
+    if len(memo_key) != 5 or len(entry) <= 5 or entry[5] is None:
+        return
+    db_path = _admitted_memo_disk_path(memo_key[0])
+    if db_path is None:
+        return
+    base = entry[5][2]
+    hold_a, hold_e = int(base[0]), int(base[1])
+    now_mono = time.monotonic()
+    prev = _DISK_MEMO_SAVED_STATE.get(memo_key)
+    if prev is not None:
+        prev_a, prev_e, prev_t = prev
+        if (
+            abs(hold_a - prev_a) < _DISK_MEMO_SAVE_MIN_ROW_DELTA
+            and abs(hold_e - prev_e) < _DISK_MEMO_SAVE_MIN_ROW_DELTA
+            and (now_mono - prev_t) < _DISK_MEMO_SAVE_MIN_INTERVAL_SEC
+        ):
+            return
+    blob = _encode_scope_entry(entry)
+    with _DISK_MEMO_LOCK:
+        try:
+            conn = _open_disk_memo_db(db_path, read_only=False)
+            try:
+                conn.execute(
+                    "INSERT INTO admitted_scope_memo("
+                    "db_file,station_id,season_bin,lead_bucket,"
+                    "settlement_definition,schema_version,updated_at_utc,payload_zlib"
+                    ") VALUES(?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(db_file,station_id,season_bin,lead_bucket,settlement_definition) "
+                    "DO UPDATE SET schema_version=excluded.schema_version,"
+                    "updated_at_utc=excluded.updated_at_utc,payload_zlib=excluded.payload_zlib",
+                    memo_key + (
+                        _DISK_MEMO_SCHEMA_VERSION,
+                        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        sqlite3.Binary(blob),
+                    ),
+                )
+                conn.commit()
+                _DISK_MEMO_SAVED_STATE[memo_key] = (hold_a, hold_e, now_mono)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            pass
 
 
 def _scope_entry_at(entry: tuple[Any, ...]) -> str:
@@ -1943,9 +2576,21 @@ def _scope_entry_for(
 ) -> tuple[Any, ...] | None:
     """The latest kept entry at or before the instant; else the latest."""
     latest = _ADMITTED_SCOPE_MEMO.get(memo_key)
+    if latest is None and memo_key not in _DISK_MEMO_PROBED:
+        _DISK_MEMO_PROBED.add(memo_key)
+        loaded = _load_scope_entry_from_disk(memo_key)
+        if loaded is not None:
+            _ADMITTED_SCOPE_HISTORY[memo_key] = [loaded]
+            _ADMITTED_SCOPE_MEMO[memo_key] = loaded
+            latest = loaded
+    candidates = list(_ADMITTED_SCOPE_HISTORY.get(memo_key) or ())
+    if latest is not None and latest not in candidates:
+        candidates.append(latest)
     prior = _ADMITTED_SCOPE_PRIOR.get(memo_key)
+    if prior is not None and prior not in candidates:
+        candidates.append(prior)
     usable = [
-        entry for entry in (latest, prior)
+        entry for entry in candidates
         if entry is not None and _scope_entry_at(entry) <= decision_at_utc
     ]
     if usable:
@@ -1956,43 +2601,147 @@ def _scope_entry_for(
 def _keep_scope_entry(
     memo_key: tuple[str, ...], entry: tuple[Any, ...]
 ) -> None:
-    """Keep the entry with the two latest of those already kept; on a tie of
-    instants the one just made wins."""
-    held = [
-        (_scope_entry_at(kept), 0, kept)
-        for kept in (
-            _ADMITTED_SCOPE_MEMO.get(memo_key),
-            _ADMITTED_SCOPE_PRIOR.get(memo_key),
-        )
-        if kept is not None
-    ]
-    ranked = sorted(
-        held + [(_scope_entry_at(entry), 1, entry)],
-        key=lambda item: (item[0], item[1]),
-    )
-    _ADMITTED_SCOPE_MEMO[memo_key] = ranked[-1][2]
-    if len(ranked) > 1:
-        _ADMITTED_SCOPE_PRIOR[memo_key] = ranked[-2][2]
+    """Keep up to ``_ADMITTED_SCOPE_HISTORY_MAX`` distinct recent instants for
+    ``memo_key``; on a tie of instants the newly produced entry replaces the
+    old one rather than occupying two slots and evicting an earlier instant."""
+    by_at: dict[str, tuple[Any, ...]] = {}
+    for kept in _ADMITTED_SCOPE_HISTORY.get(memo_key) or ():
+        by_at[_scope_entry_at(kept)] = kept
+    for kept in (
+        _ADMITTED_SCOPE_PRIOR.get(memo_key),
+        _ADMITTED_SCOPE_MEMO.get(memo_key),
+    ):
+        if kept is not None:
+            by_at.setdefault(_scope_entry_at(kept), kept)
+    by_at[_scope_entry_at(entry)] = entry
+    ordered = [by_at[at] for at in sorted(by_at)][-_ADMITTED_SCOPE_HISTORY_MAX:]
+    _ADMITTED_SCOPE_HISTORY[memo_key] = ordered
+    _ADMITTED_SCOPE_MEMO[memo_key] = ordered[-1]
+    if len(ordered) > 1:
+        _ADMITTED_SCOPE_PRIOR[memo_key] = ordered[-2]
     else:
         _ADMITTED_SCOPE_PRIOR.pop(memo_key, None)
+    _save_scope_entry_to_disk(memo_key, ordered[-1])
 _MEMO_TEXT: dict[str, str] = {}
 # (database file, selection evidence sha) -> its certified seat weights.  The
 # evidence table is append-only and addressed by content, so a sha found once
 # reads the same for good; a sha not found is asked again.
 _SELECTION_WEIGHTS_MEMO: dict[tuple[str, str], dict[str, float]] = {}
 _NO_HORIZON = "\uffff"  # sorts after every timestamp
+_SCHEMA_OK_DB_FILES: set[str] = set()
+_APPENDED_RANGE_CACHE_MAX = 4
+_APPENDED_RANGE_LOCK = threading.Lock()
+# database_file -> list[(low, high, {(station, season, lead): [row, ...]})]
+_APPENDED_EVAL_RANGE_CACHE: dict[
+    str, list[tuple[int, int, dict[tuple[str, str, str], list[tuple[Any, ...]]]]]
+] = {}
+_APPENDED_ACT_RANGE_CACHE: dict[
+    str, list[tuple[int, int, dict[tuple[str, str, str], list[tuple[Any, ...]]]]]
+] = {}
+
+
+def _read_appended_eval_rows_for_scope(
+    conn: sqlite3.Connection,
+    database_file: str,
+    low: int,
+    high: int,
+    scope_part: tuple[str, str, str],
+) -> list[tuple[Any, ...]]:
+    """Read appended OOS evaluation rows in (low, high] once per fleet range."""
+
+    if high <= low:
+        return []
+    if database_file:
+        with _APPENDED_RANGE_LOCK:
+            for c_low, c_high, by_scope in _APPENDED_EVAL_RANGE_CACHE.get(database_file, ()):
+                if c_low <= low and high <= c_high:
+                    rows = by_scope.get(scope_part, ())
+                    return [r for r in rows if low < int(r[0]) <= high]
+    by_scope: dict[tuple[str, str, str], list[tuple[Any, ...]]] = {}
+    for row in conn.execute(
+        "SELECT rowid,run_cycle,run_cycle_by_system_json,"
+        "run_cycle_by_system_sha256,settlement_definition,"
+        "ensemble_system_ids_json,available_system_set_hash,"
+        "evaluated_at_utc,station_id,season_bin,lead_bucket "
+        "FROM calibration_cross_native_ensemble_oos_evaluation "
+        "WHERE rowid>? AND rowid<=?",
+        (low, high),
+    ):
+        key = (str(row[8]), str(row[9]), str(row[10]))
+        by_scope.setdefault(key, []).append(row[:8])
+    if database_file:
+        with _APPENDED_RANGE_LOCK:
+            entries = _APPENDED_EVAL_RANGE_CACHE.setdefault(database_file, [])
+            entries.append((low, high, by_scope))
+            if len(entries) > _APPENDED_RANGE_CACHE_MAX:
+                del entries[:-_APPENDED_RANGE_CACHE_MAX]
+    return by_scope.get(scope_part, [])
+
+
+def _read_appended_act_rows_for_scope(
+    conn: sqlite3.Connection,
+    database_file: str,
+    low: int,
+    high: int,
+    scope_part: tuple[str, str, str],
+    *,
+    artifact_join_sql: str,
+) -> list[tuple[Any, ...]]:
+    """Read appended CROSS activations in (low, high] once per fleet range."""
+
+    if high <= low:
+        return []
+    if database_file:
+        with _APPENDED_RANGE_LOCK:
+            for c_low, c_high, by_scope in _APPENDED_ACT_RANGE_CACHE.get(database_file, ()):
+                if c_low <= low and high <= c_high:
+                    rows = by_scope.get(scope_part, ())
+                    return [r for r in rows if low < int(r[0]) <= high]
+    by_scope: dict[tuple[str, str, str], list[tuple[Any, ...]]] = {}
+    for row in conn.execute(
+        "SELECT a.rowid,a.activation_id,a.valid_from_utc,"
+        "a.valid_until_utc,r.cross_ensemble_artifact_id,"
+        "r.selection_evidence_sha256,r.run_cycle,"
+        "a.run_cycle_by_system_json,a.run_cycle_by_system_sha256,"
+        "a.available_system_set_hash_or_star,"
+        "r.ensemble_system_ids_json,"
+        "a.station_id,a.season_bin,a.lead_bucket "
+        "FROM calibration_native_ensemble_activation a LEFT JOIN "
+        + artifact_join_sql
+        + "WHERE a.rowid>? AND a.rowid<=? "
+        "AND +a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+        "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY'",
+        (low, high),
+    ):
+        key = (str(row[11]), str(row[12]), str(row[13]))
+        by_scope.setdefault(key, []).append(row[:11])
+    if database_file:
+        with _APPENDED_RANGE_LOCK:
+            entries = _APPENDED_ACT_RANGE_CACHE.setdefault(database_file, [])
+            entries.append((low, high, by_scope))
+            if len(entries) > _APPENDED_RANGE_CACHE_MAX:
+                del entries[:-_APPENDED_RANGE_CACHE_MAX]
+    return by_scope.get(scope_part, [])
 
 
 def forget_admitted_scopes() -> None:
     """Drop everything kept between compiles (tests)."""
     _ADMITTED_SCOPE_MEMO.clear()
     _ADMITTED_SCOPE_PRIOR.clear()
+    _ADMITTED_SCOPE_HISTORY.clear()
     _MEMO_TEXT.clear()
     _SELECTION_WEIGHTS_MEMO.clear()
     _LEAD_BUCKET_MEMO.clear()
+    _WINDOW_DIGEST_MEMO.clear()
     _SYSTEM_ACTIVATION_MEMO.clear()
+    _DISK_MEMO_PROBED.clear()
+    _DISK_MEMO_SAVED_STATE.clear()
+    _SCHEMA_OK_DB_FILES.clear()
     with _APPENDED_KEYS_LOCK:
         _APPENDED_KEYS.clear()
+    with _APPENDED_RANGE_LOCK:
+        _APPENDED_EVAL_RANGE_CACHE.clear()
+        _APPENDED_ACT_RANGE_CACHE.clear()
 
 
 def _main_database_file(conn: sqlite3.Connection) -> str:
@@ -2138,22 +2887,44 @@ def _appended_since(
     with _APPENDED_KEYS_LOCK:
         state = _APPENDED_KEYS.get(database_file)
         if state is None or state[2] > marks[0] or state[3] > marks[1]:
-            # First look, or not the tables last read: an empty record
-            # starting at the marks asked from.
             state = [kept_a, kept_e, kept_a, kept_e, {}, {}]
             _APPENDED_KEYS[database_file] = state
+        need_a: list[tuple[int, int]] = []
+        need_e: list[tuple[int, int]] = []
         if kept_a < state[0]:
-            _read_activations(kept_a, state[0], state[4])
-            state[0] = kept_a
+            need_a.append((kept_a, state[0]))
         if kept_e < state[1]:
-            _read_evaluations(kept_e, state[1], state[5])
-            state[1] = kept_e
+            need_e.append((kept_e, state[1]))
         if marks[0] > state[2]:
-            _read_activations(state[2], marks[0], state[4])
-            state[2] = marks[0]
+            need_a.append((state[2], marks[0]))
         if marks[1] > state[3]:
-            _read_evaluations(state[3], marks[1], state[5])
-            state[3] = marks[1]
+            need_e.append((state[3], marks[1]))
+    # Perform SQLite range scans OUTSIDE _APPENDED_KEYS_LOCK so concurrent
+    # worker_1 and forecast-prefetch_0 threads never block each other.
+    delta_a: dict[tuple[str, ...], int] = {}
+    delta_e: dict[tuple[str, ...], int] = {}
+    for low, high in need_a:
+        _read_activations(low, high, delta_a)
+    for low, high in need_e:
+        _read_evaluations(low, high, delta_e)
+    with _APPENDED_KEYS_LOCK:
+        state = _APPENDED_KEYS.get(database_file)
+        if state is None or state[2] > marks[0] or state[3] > marks[1]:
+            state = [kept_a, kept_e, marks[0], marks[1], dict(delta_a), dict(delta_e)]
+            _APPENDED_KEYS[database_file] = state
+        else:
+            if need_a:
+                for k, v in delta_a.items():
+                    if v > state[4].get(k, 0):
+                        state[4][k] = v
+                state[0] = min(state[0], kept_a)
+                state[2] = max(state[2], marks[0])
+            if need_e:
+                for k, v in delta_e.items():
+                    if v > state[5].get(k, 0):
+                        state[5][k] = v
+                state[1] = min(state[1], kept_e)
+                state[3] = max(state[3], marks[1])
         if len(state[4]) + len(state[5]) > _APPENDED_KEYS_MAX:
             _APPENDED_KEYS.pop(database_file, None)
             return None
@@ -2172,10 +2943,14 @@ def _appended_since(
 # reached no window's edge among the rows the read could see, the answer is
 # the one kept.  Past either, the read is made again.
 LEAD_BUCKET_MEMO_MAX = 4096
+WINDOW_DIGEST_MEMO_MAX = 65536
 SYSTEM_ACTIVATION_MEMO_MAX = 16384
 # packet shape -> (kept at, horizon, lead bucket, (activation, artifact) marks,
 #                  per-candidate digest of the activation ids valid then)
 _LEAD_BUCKET_MEMO: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+# (database file, station_id, season_bin, lead_bucket) ->
+#   (kept at, horizon, digest, activation mark)
+_WINDOW_DIGEST_MEMO: dict[tuple[str, str, str, str], tuple[str, str, bytes, int]] = {}
 # exact per-system key -> (kept at, horizon, rows, activation mark,
 #                         digest of the key's activation ids valid then)
 _SYSTEM_ACTIVATION_MEMO: dict[tuple[str, ...], tuple[Any, ...]] = {}
@@ -2409,10 +3184,14 @@ def compile_native_ensemble_p0(
     byte-identical.
     """
 
-    if native_ensemble_foundation_schema_status(conn)["ok"] is not True:
-        raise ContractError(
-            "FAIL_CLOSED_NO_P0:native_ensemble_foundation_schema_missing"
-        )
+    _schema_db = _main_database_file(conn)
+    if not (_schema_db and _schema_db in _SCHEMA_OK_DB_FILES):
+        if native_ensemble_foundation_schema_status(conn)["ok"] is not True:
+            raise ContractError(
+                "FAIL_CLOSED_NO_P0:native_ensemble_foundation_schema_missing"
+            )
+        if _schema_db:
+            _SCHEMA_OK_DB_FILES.add(_schema_db)
     packet_schema = str(forward_packet.get("schema") or "")
     if packet_schema not in {
         FORWARD_PACKET_SCHEMA,
@@ -2871,6 +3650,105 @@ def compile_native_ensemble_p0(
             "AND a.valid_from_utc<=? AND a.valid_until_utc>?"
         )
 
+    def _evidence_test_rows() -> list[tuple[Any, ...]]:
+        """Read the scope's valid activations and join their artifacts in
+        sorted ``artifact_id`` order.
+
+        A cold-start scope holds ~17,000 valid activations whose artifact ids
+        are random hashes across the multi-GB artifact index; probing that
+        index in sorted id order turns random B-tree page faults into
+        sequential leaf scans while preserving exact inner-JOIN semantics.
+        """
+
+        act_rows = conn.execute(
+            "SELECT a.activation_id,a.artifact_id,a.run_cycle_by_system_json,"
+            "a.run_cycle_by_system_sha256,a.available_system_set_hash_or_star,"
+            "a.valid_until_utc,a.rowid "
+            "FROM calibration_native_ensemble_activation a "
+            "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "AND a.station_id=? AND a.season_bin=? AND a.lead_bucket=? "
+            "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
+            "AND a.valid_from_utc<=? AND a.valid_until_utc>?",
+            activation_parameters,
+        ).fetchall()
+        if not act_rows:
+            return []
+        if not evidence_index_present:
+            _artifact_join()
+        art_index_clause = (
+            " INDEXED BY calibration_cross_native_artifact_evidence_idx "
+            if evidence_index_present[0] else " "
+        )
+        distinct_arts = sorted({str(row[1]) for row in act_rows})
+        art_by_id: dict[str, tuple[Any, Any, Any]] = {}
+        for start in range(0, len(distinct_arts), 900):
+            chunk = distinct_arts[start:start + 900]
+            for art_row in conn.execute(
+                "SELECT cross_ensemble_artifact_id,selection_evidence_sha256,"
+                "run_cycle,ensemble_system_ids_json "
+                "FROM calibration_cross_native_ensemble_artifact"
+                + art_index_clause
+                + "WHERE cross_ensemble_artifact_id IN ("
+                + ",".join("?" * len(chunk)) + ")",
+                tuple(chunk),
+            ):
+                art_by_id[str(art_row[0])] = (
+                    art_row[1], art_row[2], art_row[3]
+                )
+        joined: list[tuple[Any, ...]] = []
+        for act in act_rows:
+            art = art_by_id.get(str(act[1]))
+            if art is None:
+                continue
+            joined.append((
+                act[0], art[0], art[1], act[2], act[3], act[4], art[2],
+                act[5], act[6],
+            ))
+        return joined
+
+    def _prefetch_scope_evaluations(scope_part: tuple[str, str, str]) -> None:
+        """Load the latest two evaluations per pairing for one scope in a
+        single pass instead of issuing 1,300-2,000 per-pairing queries."""
+
+        top2_by_key: dict[
+            tuple[Any, ...], list[tuple[tuple[str, str], tuple[Any, ...]]]
+        ] = {}
+        for ev_row in conn.execute(
+            "SELECT run_cycle,run_cycle_by_system_json,"
+            "run_cycle_by_system_sha256,settlement_definition,"
+            "ensemble_system_ids_json,available_system_set_hash,"
+            "oos_state,selection_evidence_sha256,evaluated_at_utc,"
+            "evaluation_id "
+            "FROM calibration_cross_native_ensemble_oos_evaluation "
+            "WHERE station_id=? AND season_bin=? AND lead_bucket=? "
+            "AND settlement_definition=? AND evaluated_at_utc<=?",
+            scope_part + (settlement_definition, decision_at_utc),
+        ):
+            ev_key = scope_part + (
+                ev_row[0], ev_row[1], ev_row[2], ev_row[3],
+                ev_row[4], ev_row[5], decision_at_utc,
+            )
+            order_key = (str(ev_row[8]), str(ev_row[9]))
+            entry = (order_key, (ev_row[6], ev_row[7], ev_row[8]))
+            cur = top2_by_key.get(ev_key)
+            if cur is None:
+                top2_by_key[ev_key] = [entry]
+            elif len(cur) == 1:
+                if order_key > cur[0][0]:
+                    cur.insert(0, entry)
+                else:
+                    cur.append(entry)
+            else:
+                if order_key > cur[0][0]:
+                    cur[1] = cur[0]
+                    cur[0] = entry
+                elif order_key > cur[1][0]:
+                    cur[1] = entry
+        for ev_key, entries in top2_by_key.items():
+            evaluation_rows_by_key.setdefault(
+                ev_key, [item[1] for item in entries]
+            )
+
     def _pairing_key_part(
         run_cycle: Any, cycle_json: Any, cycle_sha: Any, ids_text: Any,
         set_hash: Any,
@@ -2968,18 +3846,11 @@ def compile_native_ensemble_p0(
         affected: set[tuple[str, ...]] = set()
         fresh: dict[str, tuple[Any, ...]] = {}
         if touched:
-            # By rowid: the unary + keeps the planner off the scope indexes
-            # (and, for the activations, the kind's own), which would walk
-            # every row of the scope or of the kind.
-            for row in conn.execute(
-                "SELECT rowid,run_cycle,run_cycle_by_system_json,"
-                "run_cycle_by_system_sha256,settlement_definition,"
-                "ensemble_system_ids_json,available_system_set_hash,"
-                "evaluated_at_utc "
-                "FROM calibration_cross_native_ensemble_oos_evaluation "
-                "WHERE rowid>? AND rowid<=? AND +station_id=? "
-                "AND season_bin=? AND lead_bucket=?",
-                (base[1], marks[1]) + scope_part,
+            # By rowid, shared across all scopes in the fleet for this range:
+            # scanning the same (base, marks] range once and bucketing by scope
+            # avoids 147x redundant full-range scans per cycle.
+            for row in _read_appended_eval_rows_for_scope(
+                conn, database_file, base[1], marks[1], scope_part
             ):
                 if str(row[4]) != settlement_definition:
                     continue  # no activation's lookup can match it
@@ -2990,20 +3861,13 @@ def compile_native_ensemble_p0(
                     str(row[1] or ""), str(row[2] or ""), str(row[3] or ""),
                     str(row[4]), str(row[5]), str(row[6]),
                 ))
-            for row in conn.execute(
-                "SELECT a.rowid,a.activation_id,a.valid_from_utc,"
-                "a.valid_until_utc,r.cross_ensemble_artifact_id,"
-                "r.selection_evidence_sha256,r.run_cycle,"
-                "a.run_cycle_by_system_json,a.run_cycle_by_system_sha256,"
-                "a.available_system_set_hash_or_star,"
-                "r.ensemble_system_ids_json "
-                "FROM calibration_native_ensemble_activation a LEFT JOIN "
-                + _artifact_join()
-                + "WHERE a.rowid>? AND a.rowid<=? "
-                "AND +a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
-                "AND +a.station_id=? AND a.season_bin=? AND a.lead_bucket=? "
-                "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY'",
-                (base[0], marks[0]) + scope_part,
+            for row in _read_appended_act_rows_for_scope(
+                conn,
+                database_file,
+                base[0],
+                marks[0],
+                scope_part,
+                artifact_join_sql=_artifact_join(),
             ):
                 if str(row[2]) > decision_at_utc:
                     hold_a = min(hold_a, int(row[0]) - 1)
@@ -3204,9 +4068,10 @@ def compile_native_ensemble_p0(
             tuple[str, ...], tuple[tuple[Any, ...], ...]
         ] = {}
         valid_until_by_id: dict[str, str] = {}
-        for pre in conn.execute(
-            _evidence_test_sql(), activation_parameters
-        ):
+        evidence_rows = _evidence_test_rows()
+        if evidence_rows:
+            _prefetch_scope_evaluations(scope_part)
+        for pre in evidence_rows:
             tested += 1
             tested_rowids.append(int(pre[8]))
             key_part = _pairing_key_part(pre[2], pre[3], pre[4], pre[6], pre[5])
@@ -3215,7 +4080,7 @@ def compile_native_ensemble_p0(
                 valid_until_by_id[str(pre[0])] = str(pre[7])
                 continue
             pre_key = scope_part + key_part + (decision_at_utc,)
-            pre_rows = _evaluation_rows(pre_key)
+            pre_rows = evaluation_rows_by_key.setdefault(pre_key, [])
             if _evaluation_admits(pre_rows, str(pre[1])):
                 admitted_ids.append(str(pre[0]))
                 valid_until_by_id[str(pre[0])] = str(pre[7])
@@ -3258,6 +4123,7 @@ def compile_native_ensemble_p0(
                 if len(_ADMITTED_SCOPE_MEMO) >= ADMITTED_SCOPE_MEMO_MAX_SCOPES:
                     _ADMITTED_SCOPE_MEMO.clear()
                     _ADMITTED_SCOPE_PRIOR.clear()
+                    _ADMITTED_SCOPE_HISTORY.clear()
                     _MEMO_TEXT.clear()
                 shared = (4, 5, 6, 8, 9, 10, 11, 12, 15)
                 _keep_scope_entry(memo_key, (
@@ -3534,20 +4400,7 @@ def compile_native_ensemble_p0(
     # contest row, which the pool cannot produce; measured, the rider key
     # left certified families out of P0 for hours at a cost of 0.065 nat.
     pool_first = P0_MEMBERSHIP_MODE == P0_MEMBERSHIP_MODE_STABLE_POOL
-    pool_items = [
-        item for item in compatible_activations
-        if pool_first and STABLE_POOL_WEIGHT_RULE in str(item[0][15] or "")
-    ]
-    retained_weight = (
-        pool_retained_weights(
-            pool_items,
-            _selection_weights_by_sha(
-                conn, [str(item[0][13] or "") for item in pool_items]
-            ),
-        )
-        if len(pool_items) > 1
-        else {}
-    )
+
     def _seats_usable(member_ids: Sequence[str]) -> bool:
         # The same reading the freshness check below makes of the seat the
         # compile finally serves, asked of every candidate before choosing.
@@ -3560,6 +4413,77 @@ def compile_native_ensemble_p0(
             fresh_seconds - (decision - received).total_seconds()
             >= MIN_USABLE_FRESHNESS_SECONDS
         )
+
+    pool_items = [
+        item for item in compatible_activations
+        if pool_first and STABLE_POOL_WEIGHT_RULE in str(item[0][15] or "")
+    ]
+    retained_weight: dict[str, float] = {}
+    if len(pool_items) > 1:
+        if len(pool_items) <= 64:
+            retained_weight = pool_retained_weights(
+                pool_items,
+                _selection_weights_by_sha(
+                    conn, [str(item[0][13] or "") for item in pool_items]
+                ),
+            )
+        else:
+            # ``retained_weight`` only ranks ``pool_seat`` rows after
+            # ``(usable, pool_seat, exact, breadth, -len(riders), fresh_count)``
+            # and is a pure function of ``frozenset(member_ids)`` within one
+            # breadth.  So it can only affect the winning seat when the top
+            # prefix group is pool seats spanning >=2 distinct member sets --
+            # and even then ``pool_retained_weights`` only reads pool rows of
+            # that exact breadth.
+            _usable_cache: dict[tuple[str, ...], bool] = {}
+
+            def _usable_cached(member_ids: Sequence[str]) -> bool:
+                key = tuple(member_ids)
+                val = _usable_cache.get(key)
+                if val is None:
+                    val = _seats_usable(member_ids)
+                    _usable_cache[key] = val
+                return val
+
+            def _pre_weight_key(
+                item: tuple[Any, Sequence[str], Sequence[str], int],
+            ) -> tuple[Any, ...]:
+                row, member_ids, riders, fresh_count = item
+                usable = _usable_cached(member_ids)
+                pool_seat = STABLE_POOL_WEIGHT_RULE in str(row[15] or "")
+                exact = set(member_ids) == observed_set
+                if pool_seat:
+                    return (
+                        usable,
+                        True,
+                        exact,
+                        len(member_ids),
+                        -len(riders),
+                        int(fresh_count),
+                    )
+                return (usable, False, exact, -len(riders), int(fresh_count))
+
+            top_key = max(
+                _pre_weight_key(item) for item in compatible_activations
+            )
+            if top_key[1]:
+                top_group = [
+                    item for item in compatible_activations
+                    if _pre_weight_key(item) == top_key
+                ]
+                if len({frozenset(item[1]) for item in top_group}) > 1:
+                    top_breadth = int(top_key[3])
+                    same_size_pool = [
+                        item for item in pool_items
+                        if len(item[1]) == top_breadth
+                    ]
+                    retained_weight = pool_retained_weights(
+                        same_size_pool,
+                        _selection_weights_by_sha(
+                            conn,
+                            [str(item[0][13] or "") for item in same_size_pool],
+                        ),
+                    )
 
     compatible_activations.sort(
         key=lambda item: _activation_rank(
@@ -4506,84 +5430,16 @@ def compile_native_ensemble_p0(
         family_weight_caps=family_caps,
     )
     ordered = _ordered_buckets(intervals_raw)
-    # The bridge is applied exactly when this artifact's holdout was scored
-    # with it (the combination_method carries the tag).  Serving bridged math
-    # under a pre-bridge artifact would put live probabilities outside what
-    # the OOS gate measured; the plain mixture remains byte-identical for
-    # those artifacts until the resident OOS rotation regenerates them.
     artifact_combination_method = str(artifact[8] or "")
-    if CONSENSUS_BRIDGE_METHOD_TAG in artifact_combination_method:
-        probability, consensus_bridge_receipt = bridged_cross_probability(
-            system_probabilities=system_probabilities,
-            system_weights=system_weights,
-            system_centers_c=calibrated_system_centers_c,
-            ordered_keys=ordered,
-            key_centers_c=_bucket_centers(intervals_raw, ordered),
-        )
-    else:
-        consensus_bridge_receipt = None
-        probability = {
-            str(bucket): sum(
-                system_weights[system]
-                * system_probabilities[system][str(bucket)]
-                for system in system_ids
-            )
-            for bucket in intervals_raw
-        }
-        total = sum(probability.values())
-        probability = {
-            bucket: value / total
-            for bucket, value in probability.items()
-        }
-    # The basket anchor is where the models actually point, not whichever
-    # bucket holds the most mass.  An open-ended edge bucket ("35°C or higher")
-    # covers an unbounded interval, so it accumulates the entire upper tail of
-    # every system: with ZUUU's 3.5°C system disagreement (ECMWF 30.87 vs GEFS
-    # 34.39) that bucket carried 0.3344 and won an argmax over 1°C buckets --
-    # outside the model envelope of 31°C..34°C, which the two centers define.
-    # Weighting the calibrated centers by the same system weights used for the
-    # probability mixture gives one temperature, and the bucket containing it
-    # is the anchor.  An edge bucket is still eligible; it simply has to be
-    # where the models point (centers of 36/37 land there legitimately).
-    model_center_c = served_model_center_c(
-        system_weights, calibrated_system_centers_c, system_ids
-    )
-    model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)
     lower_center_c = min(calibrated_system_centers_c.values())
     upper_center_c = max(calibrated_system_centers_c.values())
-    # The envelope is the range the evidence points at.  The TAF TX is a
-    # forecaster's revision of these same models and joins the min/max as one
-    # more center: it can only widen the admitted range, never narrow it, and
-    # when no TAF carries a TX the envelope is exactly the model pair.
     taf_witness = _taf_envelope_witness(
         conn,
         station_id=station_id,
         event_date=event_date,
         decision_at_utc=decision_at_utc,
     )
-    # Always P0.  P0-M is the resident confirmation lane's stage: the one
-    # that roots on the newest P0 checkpoint, binds the revision and proof,
-    # and is what P1 and the decision loop resolve against (charter 52f's
-    # "the forecaster-driven update carries the P0-M label" is that lane's
-    # job since 2026-08-31).  This compiler used to label a recompile P0-M
-    # when the seated run set was unchanged and a TAF issuance had advanced
-    # past the predecessor's witness -- a second P0-M semantics with no root
-    # binding, which the P0 ingress then skipped as a non-P0 packet.  Because
-    # the resident P0-M rows carry no ``taf_envelope_witness_json``, every
-    # TAF-bearing station-day whose newest SSOT row was a confirmation read
-    # as "TAF advanced" on every same-run recompile: 24 of 90 compiled
-    # packets in the live P0 inbox on 2026-09-13 09:17Z were dropped that
-    # way, including the re-reads that renew a P0 on its seated clock.  The
-    # label was a trigger, not a stage; the trigger is not needed downstream.
     compiled_stage = "P0"
-    # Once the forecaster has spoken, every later compile hears it -- the P0-M
-    # that the revision drove and every P0 the next model run drives after it
-    # (ruling clarified 2026-08-16).  What P0-M owns is the *stage label* on a
-    # forecaster-driven update, not exclusive use of the evidence: a witness
-    # that entered the envelope on one compile and left it on the next would
-    # make the envelope breathe, and clause 42's union only ever widens.  The
-    # opening compile has no witness to read yet, which is why the first
-    # basket is the models' alone without a rule saying so.
     taf_stage_witness = taf_witness
     if taf_stage_witness is not None:
         taf_tx_c = float(taf_stage_witness["tx_c"])
@@ -4592,34 +5448,20 @@ def compile_native_ensemble_p0(
     else:
         envelope_lower_c = lower_center_c
         envelope_upper_c = upper_center_c
-    # Cloud, rain and mixing move the day in a direction the models miss.
-    # This is a centre shift, not a tail transform: the whole distribution is
-    # colder on a cloudy windy day, so it rides on the calibrated bias rather
-    # than on the tails.  It is read from the models' own radiation forecast
-    # only (charter 160: the clearness index, then the absolute form).  The
-    # forecaster's cloud / precipitation / wind are no stand-in here -- user
-    # ruling 2026-09-23 「TAF 的云、雨、风也应该像 P0 一样，不应该作为 P0 的替补，
-    # metar 也是同理」: a source's physics is evidence at that source's own
-    # stage (the TAF's in P0-M, the METAR's in P1), never a substitute inside
-    # P0.  The stand-in had served no P0 vector since 08-20 (118,243 rows).
-    # Keyed on its own method tag so the holdout that admitted the artifact
-    # scored it too.
+
+    # Clearness-index radiation standardisation feature reader (Charter 160 / 222):
+    # produces ``standardised`` (radZ) for ``p0_ngr`` and records the artifact's
+    # pinned radiation audit without shifting any retired old-chain histogram.
     synoptic_cooling_receipt = None
-    synoptic_cooling_shift_c = 0.0
+    radiation_latitude: float | None = None
+    try:
+        radiation_latitude = float(station_coordinates(station_id)["latitude"])
+    except Exception:  # noqa: BLE001 -- no latitude falls back below
+        radiation_latitude = None
+    cloudcover_mean_pct = _forecast_cloudcover_mean(
+        conn, station_id=station_id, event_date=event_date
+    )
     if SYNOPTIC_COOLING_METHOD_TAG in artifact_combination_method:
-        # Radiation leads: it is the same physics read from the models
-        # themselves, twice as strong as the forecaster's fields, available
-        # for every station-day rather than the seventeen that publish a TX,
-        # and adding the TAF index on top of it gains nothing.  A day with
-        # neither radiation form gets no shift (charter 43, 2026-09-23).
-        # Charter 160: the clearness index leads.  The absolute form it
-        # replaced is still computed, exactly as it was served (its own
-        # history reader and the artifact's pin), and recorded beside it as
-        # the shadow arm; it serves only when the clearness form cannot (no
-        # latitude, or under thirty days of history).
-        # Charter 222: the coefficient has a warm side and a cold side; a day
-        # is shifted by the side its own z falls on, the pin included, and
-        # the pair is centred on the same history so no station's mean moves.
         radiation_sum = _forecast_radiation_sum(
             conn, station_id=station_id, event_date=event_date
         )
@@ -4634,12 +5476,6 @@ def compile_native_ensemble_p0(
                 conn, station_id=station_id, event_date=event_date
             ),
         )
-        try:
-            radiation_latitude = float(
-                station_coordinates(station_id)["latitude"]
-            )
-        except Exception:  # noqa: BLE001 -- no latitude falls back below
-            radiation_latitude = None
         served_warm, served_cold = served_radiation_shift_sigmas(
             artifact_combination_method
         )
@@ -4667,6 +5503,8 @@ def compile_native_ensemble_p0(
         synoptic_cooling_receipt["artifact_pinned_sigmas"] = {
             "warm": pinned_warm, "cold": pinned_cold,
         }
+        if cloudcover_mean_pct is not None:
+            synoptic_cooling_receipt["cloudcover_mean_pct"] = round(float(cloudcover_mean_pct), 2)
         synoptic_cooling_receipt["legacy_v1"] = {
             "state": legacy_receipt.get("state"),
             "standardised": legacy_receipt.get("standardised"),
@@ -4675,241 +5513,13 @@ def compile_native_ensemble_p0(
             "side_centre_sigma": legacy_receipt.get("side_centre_sigma"),
             "sample_count": legacy_receipt.get("sample_count"),
         }
-        if shift_sigma is not None:
-            member_spread_c = _distribution_sigma_c(
-                probability, _bucket_centers(intervals_raw, ordered)
-            )
-            synoptic_cooling_shift_c = float(shift_sigma) * member_spread_c
-            if abs(synoptic_cooling_shift_c) > EPS:
-                shifted_centers = [
-                    value + synoptic_cooling_shift_c
-                    for value in _bucket_centers(intervals_raw, ordered)
-                ]
-                probability = _shift_probability_c(
-                    probability,
-                    ordered=ordered,
-                    bucket_centers_c=shifted_centers,
-                    intervals=intervals_raw,
-                )
-            synoptic_cooling_receipt["shift_c"] = synoptic_cooling_shift_c
-            legacy = synoptic_cooling_receipt.get("legacy_v1")
-            if isinstance(legacy, dict) and legacy.get("shift_sigma") is not None:
-                legacy["shift_c"] = float(legacy["shift_sigma"]) * member_spread_c
-    # Shape after position: the radiation shift above moves the centre, and
-    # this leans the buckets around wherever it landed.
-    # The conditional tail skew that used to follow here is deleted (charter
-    # 43 amendment, 2026-09-22): new artifacts stopped carrying its tag on
-    # 2026-08-18 (d63426a7), the last tagged artifact's window closed
-    # 2026-09-17T09:11:35Z, and no packet has reached the branch since.
-    neighbour_direction_receipt = None
-    # Charter 147: retired, the function is identity and runs for every
-    # artifact so the envelope records the retirement; the research arm keys
-    # on the artifact's tag as before.
-    if neighbour_direction_serves(artifact_combination_method):
-        # The tilt is a property of where the station is, so it is served by
-        # latitude band.  An unresolvable registry scope serves the neutral
-        # band rather than guessing.
-        try:
-            station_latitude = float(
-                station_coordinates(station_id)["latitude"]
-            )
-        except Exception:  # noqa: BLE001 -- unknown latitude is neutral
-            station_latitude = None
-        probability, neighbour_direction_receipt = (
-            apply_neighbour_direction_tilt(
-                probability,
-                ordinals={
-                    str(bucket): index
-                    for index, bucket in enumerate(ordered)
-                },
-                center_bucket=model_center_bucket,
-                latitude=station_latitude,
-            )
-        )
-    # The centre/width scalars move and scale the distribution along the
-    # temperature axis, the last fitted layer since the band table after it
-    # retired (charter 232, 2026-09-26).
-    # Only ever applied against the version the artifact names: an artifact
-    # built before this existed carries no tag and is served the math it was
-    # gated on, and a pinned-but-missing version fails closed inside the
-    # loader rather than serving an approximation of it.
-    scalars = None
-    sigma_floor_rungs = 0.0
-    width_tiers = None
-    width_slices = None
-    mode_shoulder_table = None
-    pinned_center_width = None
-    if CENTER_WIDTH_METHOD_TAG in artifact_combination_method:
-        pinned_center_width = pinned_center_width_sha(
-            artifact_combination_method
-        )
-        if pinned_center_width is not None:
-            scalars = load_center_width(
-                conn, stage="P0", table_sha256=pinned_center_width
-            )
-            # The floor the pinned scalars were fitted under, read from the
-            # same row.  A pair served without the floor it was chosen under
-            # is a different arithmetic wearing the same two numbers.
-            sigma_floor_rungs = load_center_width_floor(
-                conn, stage="P0", table_sha256=pinned_center_width
-            )
-            width_tiers = load_center_width_tiers(
-                conn, stage="P0", table_sha256=pinned_center_width
-            )
-            # Charter 239: the thin-pool far-lead slice, on the same pinned
-            # row; resolved onto the layer below from this decision's own
-            # seated count and hours to settlement.
-            width_slices = load_center_width_slices(
-                conn, stage="P0", table_sha256=pinned_center_width
-            )
-            # Charter 271: the mode-to-shoulder shares, on the same pinned
-            # row; resolved onto the layer below from this decision's own
-            # hours to settlement.
-            mode_shoulder_table = load_center_width_mode_shoulder(
-                conn, stage="P0", table_sha256=pinned_center_width
-            )
-    # The per-station width scale, exactly the version the artifact's
-    # holdout was scored with.  Same fail-closed contract: the loader raises
-    # on a pinned-but-missing table rather than serving an approximation.
-    station_scale = 1.0
-    pinned_station_width = None
-    pinned_station_width_retired = False
-    if STATION_WIDTH_METHOD_TAG in artifact_combination_method:
-        pinned_station_width = pinned_station_width_sha(
-            artifact_combination_method
-        )
-        if pinned_station_width is not None:
-            station_table = load_station_width(
-                conn, stage="P0", table_sha256=pinned_station_width
-            )
-            if station_table is not None:
-                station_scale = float(
-                    station_table[0].get(station_id, 1.0)
-                )
-                # An empty table under a pinned sha is the loader saying the
-                # version was retired by the lane's veto; the receipt says so.
-                pinned_station_width_retired = not station_table[0]
-    center_width_layer = (
-        CenterWidthLayer(
-            delta_c=scalars[0] if scalars else 0.0,
-            width_lambda=scalars[1] if scalars else 1.0,
-            station_width_scale=station_scale,
-            sigma_floor_rungs=sigma_floor_rungs,
-            width_tier_lambdas=(width_tiers or {}).get("lambdas") or None,
-            width_tier_boundaries=(
-                (width_tiers or {}).get("boundaries_rungs") or None
-            ),
-        )
-        if (
-            scalars is not None
-            or station_scale != 1.0
-            or sigma_floor_rungs
-            or width_tiers
-            or width_slices
-            or mode_shoulder_table
-        )
-        else None
-    )
-    # Charter 239: a decision seating at most three systems more than 36 h
-    # before settlement is served the slice's lambda in place of the stage's.
-    # The count is of the weights the pool actually serves (a provisional
-    # rider at zero weight is not a seat), the horizon the one charter 110
-    # reads; both are recorded in the receipt beside the slice applied.
-    seated_system_count = sum(
-        1 for value in system_weights.values() if float(value) > EPS
-    )
+
     hours_to_settlement = hours_to_settlement_if_known(
         event_date, as_of_utc=decision_at_utc, settlement_timezone=timezone_name,
     )
-    center_width_layer = with_width_slice(
-        center_width_layer, width_slices,
-        seated_system_count=seated_system_count,
-        hours_to_settlement=hours_to_settlement,
-    )
-    # Charter 261: an F station past 36 h is served the fixed far tail mix
-    # where the lane admitted no slice of its own, exactly when this
-    # artifact's holdout was scored with it (the combination method carries
-    # the tag).  Resolved after the slice and before the ceiling, like the
-    # layer applies them.
-    center_width_layer = with_f_far_tail(
-        center_width_layer,
-        hours_to_settlement=hours_to_settlement,
-        f_ladder=is_f_ladder(ordered),
-        enabled=F_FAR_TAIL_METHOD_TAG in artifact_combination_method,
-    )
-    # Charter 253: the far-peak ceiling, applied exactly when this artifact's
-    # holdout was scored with it (the combination method carries the tag) --
-    # the bridge's contract.  It rides on the table layer and is the last of
-    # that layer's steps; the model-zero floor still follows.
-    # Charter 271: the mode-to-shoulder share for this decision's horizon,
-    # off the pinned row; applied after the mix and before the ceiling.
-    center_width_layer = with_mode_shoulder(
-        center_width_layer, mode_shoulder_table,
-        hours_to_settlement=hours_to_settlement,
-    )
-    center_width_layer = with_peak_ceiling(
-        center_width_layer,
-        hours_to_settlement=hours_to_settlement,
-        enabled=FAR_PEAK_CEILING_METHOD_TAG in artifact_combination_method,
-    )
-    # Charter 232: no band layer follows, whatever the artifact pinned.  An
-    # artifact certified before the retirement names a band table in its
-    # combination method and is served without it, as a vetoed table's pin
-    # always was: identity is what "no table" means.
-    # Charter 190: the width layer is handed the axis with its open ends, so
-    # an open edge bucket's mass moves as a tail -- the same axis the width
-    # fit scores its scalars on.
-    served_centers_c, open_edge_bounds_c = _served_axis(intervals_raw, ordered)
-    # Charter 201 step 2: the input the served layers see, kept so the
-    # deterministic-feature shadow can re-run the same layers on a shifted one.
-    pre_layer_probability = dict(probability)
-    probability, center_width_receipt = apply_served_table_layers(
-        probability,
-        ordered_keys=ordered,
-        key_centers_c=served_centers_c,
-        center_width=center_width_layer,
-        open_edge_bounds_c=open_edge_bounds_c,
-    )
-    # Charter 224: last of all, the stages' one model-zero floor.  Each
-    # system's members are dressed with a 0.5C kernel, so past about 2C
-    # beyond them P0 served exactly zero: 461 of 180,607 settled envelopes
-    # left the truth bucket at zero, and every P1 zero was a P0 root's
-    # (P0-M and P1 floor since 2026-08-26, but a zero root stays zero under
-    # a likelihood).  P0 has no observation hard bound, so nothing is
-    # excluded; a vector already at or above the floor is returned as is.
-    probability, p0_floored_buckets = floor_probabilities(probability)
-
-    def _served_layers_again(shifted: Mapping[str, float]) -> dict[str, float]:
-        return floor_probabilities(apply_served_table_layers(
-            shifted,
-            ordered_keys=ordered,
-            key_centers_c=served_centers_c,
-            center_width=center_width_layer,
-            open_edge_bounds_c=open_edge_bounds_c,
-        )[0])[0]
-
-    # Charter 201 step 2: a record, not a change -- the served vector above is
-    # what this compile serves, byte for byte.
-    deterministic_feature_receipt = deterministic_feature_shadow_receipt(
-        conn,
-        station_id=station_id,
-        event_date=event_date,
-        decision_at_utc=decision_at_utc,
-        settlement_timezone=timezone_name,
-        served_probability=probability,
-        pre_layer_probability=pre_layer_probability,
-        ordered=ordered,
-        intervals=intervals_raw,
-        served_layers=_served_layers_again,
-    )
-    # Charter 281: P0 is one distributional regression over the seated
-    # systems' calibrated vectors, the deterministic forecasts knowable now
-    # and the radiation score, served when the daily fit's walk-forward
-    # passes charter 240 against the vector above; that vector is the
-    # fallback, served (and kept in the receipt) whenever the regression
-    # cannot be.
+    # Charter 281 + 2026-12-09 zero-fallback decoupling: P0 is exclusively
+    # ``p0_ngr.serve``; missing evidence or a refused gate fails closed.
     probability, p0_ngr_receipt = p0_ngr.serve(
-        fallback=probability,
         ordered=ordered,
         intervals=intervals_raw,
         system_probabilities=system_probabilities,
@@ -4924,29 +5534,19 @@ def compile_native_ensemble_p0(
         hours_to_settlement=hours_to_settlement,
         radiation_standardised=(synoptic_cooling_receipt or {}).get("standardised"),
         fit=p0_ngr.load_fit_artifact(),
+        station_id=station_id,
+        system_weights=system_weights,
+        inversion_fog_readonly=p0_ngr.read_pre_event_inversion_fog(
+            conn,
+            station_id=station_id,
+            event_date=event_date,
+            as_of_utc=decision_at_utc,
+        ),
+        cloudcover_mean_pct=cloudcover_mean_pct,
+        latitude_deg=radiation_latitude,
     )
-    # Charter 281 补记一: a served regression's centre is P0's centre -- the
-    # anchor and the c0 P0-M's TAF likelihood subtracts (refitted on it).
-    if p0_ngr_receipt.get("state") == "SERVED":
-        model_center_c = float(p0_ngr_receipt["mu_c"])
-        model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)
-    if center_width_receipt is not None:
-        center_width_receipt["seated_system_count"] = int(seated_system_count)
-        center_width_receipt["hours_to_settlement"] = (
-            None if hours_to_settlement is None else float(hours_to_settlement)
-        )
-        if pinned_center_width is not None:
-            center_width_receipt["center_width_sha256"] = (
-                pinned_center_width
-            )
-        if pinned_station_width is not None:
-            center_width_receipt["station_width_sha256"] = (
-                pinned_station_width
-            )
-            if pinned_station_width_retired:
-                center_width_receipt["station_width_state"] = (
-                    "PINNED_VERSION_RETIRED"
-                )
+    model_center_c = float(p0_ngr_receipt["mu_c"])
+    model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)
     model_envelope_lower_bucket = _bucket_for_value(
         envelope_lower_c,
         intervals_raw,
@@ -5378,7 +5978,6 @@ def compile_native_ensemble_p0(
         "system_family_ids_json": _json(family_by_system),
         "system_weights_json": _json(system_weights),
         "fusion_blend_json": _json(fusion_blend_receipt),
-        "deterministic_feature_json": _json(deterministic_feature_receipt),
         p0_ngr.LINEAGE_KEY: _json(p0_ngr_receipt),
         "provisional_uncalibrated_system_ids_json": _json(sorted(provisional_uncalibrated_system_ids)),
         "provisional_parameter_sources_json": _json(provisional_parameter_sources),
@@ -5390,7 +5989,6 @@ def compile_native_ensemble_p0(
         ),
         "same_run_lead_borrow_json": _json(same_run_lead_borrow),
         "synoptic_cooling_json": _json(synoptic_cooling_receipt),
-        "neighbour_direction_json": _json(neighbour_direction_receipt),
         "hour_lead_bucket_by_system_json": _json(hour_bucket_by_system),
         "hour_bucket_split_riders_json": _json(hour_bucket_split_riders),
         "system_calibration_lead_by_system_json": _json(
@@ -5486,28 +6084,6 @@ def compile_native_ensemble_p0(
                 )
             }
         ),
-        # What the consensus bridge did to this packet, or absent when the
-        # serving artifact predates the bridge and the plain mixture ran.
-        **({"consensus_bridge_json": json.dumps(
-            consensus_bridge_receipt, sort_keys=True
-        )} if consensus_bridge_receipt is not None else {}),
-        # Charter 224: which buckets the model-zero floor lifted, in P1's own
-        # schema; absent when none was, so an unfloored envelope keeps its
-        # content hash.
-        **({"probability_floor_json": json.dumps({
-            "schema": "probability_model_zero_floor_v1",
-            "epsilon": PROBABILITY_MODEL_ZERO_FLOOR,
-            "floored_buckets": p0_floored_buckets,
-        }, sort_keys=True)} if p0_floored_buckets else {}),
-        # What moved the distribution along the temperature axis, which until
-        # now P0 computed and then dropped: the scalars' receipt reached no
-        # lineage key here, so a P0 envelope could not be asked whether the
-        # correction had run.  P1 has always recorded it.  Absent when nothing
-        # corrected the distribution, so an uncorrected envelope keeps its
-        # historical content hash.
-        **({"center_width_json": json.dumps(
-            center_width_receipt, sort_keys=True
-        )} if center_width_receipt is not None else {}),
         # Charter 273: the spread-adjusted pool, when this artifact's holdout
         # scored it -- the horizon, its bin and the c every system's spread
         # factor was multiplied by.  Absent otherwise, so an envelope served
@@ -5693,7 +6269,6 @@ def compile_native_ensemble_p0(
         ),
         "same_run_lead_borrow_json": _json(same_run_lead_borrow),
         "synoptic_cooling_json": _json(synoptic_cooling_receipt),
-        "neighbour_direction_json": _json(neighbour_direction_receipt),
         "hour_lead_bucket_by_system_json": _json(hour_bucket_by_system),
         "hour_bucket_split_riders_json": _json(hour_bucket_split_riders),
         "system_calibration_lead_by_system_json": _json(

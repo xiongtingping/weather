@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Charter 281: fit P0's distributional regression on settled station-days.
+"""Charter 281 (p0_ngr_v3): fit P0's Student-t distributional regression on settled station-days.
 
 One record per station-day x band (>36 h, 12-36 h, <12 h): the band's first P0
 decision, its inputs (the seated systems' calibrated vectors and families, the
-radiation score, the deterministic day maxima knowable then, the hours to
-settlement), the vector the older layers serve without the regression (the
-fallback) and the truth.  Writes one JSON artifact the P0 compile reads:
+radiation score, the pure native deterministic day maxima knowable then, the
+hours to settlement), the vector the older layers serve without the regression
+(the fallback) and the truth. Writes one JSON artifact the P0 compile reads:
 
-    bias       each deterministic product's fleet bias (truth - forecast)
-    theta      the model's parameters (``p0_ngr.THETA_NAMES``), fitted on the
-               mean bucket LogScore of every record in the window
+    bias          each native deterministic product's 25d-decay fleet median bias
+    station_bias  per-product empirical-Bayes shrunk station bias [b_s, k]
+    theta         the Student-t NGR parameters (``p0_ngr.THETA_NAMES``), fitted
+                  on the mean bucket LogScore + weak L2 reg with analytic grad
     walk_forward  each event day from SCORE_FROM scored under the bias and theta
-               fitted on the days before it, against the fallback; charter 240's
-               verdict -- serving's precondition
+                  fitted on the days before it, against the fallback; charter 240's
+                  verdict -- serving's precondition
 
 SSOT ``mode=ro``; writes no database.
 
@@ -22,18 +23,22 @@ SSOT ``mode=ro``; writes no database.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
+import math
 import os
 import sqlite3
 import statistics
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Mapping
 
 import numpy as np
 from scipy.optimize import minimize
+from scipy.special import ndtr, ndtri
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -41,8 +46,12 @@ if str(ROOT) not in sys.path:
 
 from bayes_basket_target import p0_ngr as NGR  # noqa: E402
 from bayes_basket_target.delta_v2_settlement_label import _winning_bucket  # noqa: E402
+from bayes_basket_target.listing_forecast_f_mos import load_station_dedicated_params  # noqa: E402
 from bayes_basket_target.regional_point_lane import runs_for  # noqa: E402
 from bayes_basket_target.settlement_time import hours_to_settlement  # noqa: E402
+from bayes_basket_target.station_archetypes import F_UNIT_STATIONS, archetype_of  # noqa: E402
+
+INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 WINDOW_DAYS = 60
@@ -57,8 +66,7 @@ ENVELOPES_SQL_TEMPLATE = (
     " json_extract(lineage_json,'$.native_system_probabilities_json'),"
     " json_extract(lineage_json,'$.system_family_ids_json'),"
     " json_extract(lineage_json,'$.synoptic_cooling_json'),"
-    " json_extract(lineage_json,'$.p0_ngr_json'),"
-    " json_extract(lineage_json,'$.deterministic_consensus_json')"
+    " json_extract(lineage_json,'$.system_weights_json')"
     " FROM basket_probability_envelope{hint}"
     " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND +stage='P0'"
     " ORDER BY decision_at_utc"
@@ -88,28 +96,116 @@ def _band(hours: float) -> str | None:
     return None
 
 
-def _fallback(served: dict, ngr_json, consensus_json) -> dict:
-    """The vector the older layers served without the regression."""
-
-    ngr = _json(ngr_json, {})
-    if ngr.get("fallback_probabilities"):
-        return {k: float(v) for k, v in ngr["fallback_probabilities"].items()}
-    # P0 v31 (charter 279 补记七) served the consensus shift on top; its receipt
-    # kept the vector it moved.  Ages out of the window by 2026-12-24.
-    old = _json(consensus_json, {})
-    if old.get("state") == "SERVED" and old.get("pre_shift_probabilities"):
-        return {k: float(v) for k, v in old["pre_shift_probabilities"].items()}
-    return served
+RECORDS_CACHE_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
+RECORDS_CACHE_RETENTION_DAYS = 120
 
 
-def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[list[dict], dict]:
+def _hot_populated_days(conn: sqlite3.Connection, *, start: str, end: str) -> set[str]:
+    return {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT event_date FROM basket_probability_envelope"
+            " WHERE +stage='P0' AND state='COMMITTED' AND event_date>=? AND event_date<=?"
+            " GROUP BY event_date HAVING COUNT(*) >= 150",
+            (start, end),
+        )
+    }
+
+
+def _resolve_cold_envelope_path(*, db: Path, missing_cold_days: set[str]) -> Path | None:
+    """Return the standalone cold ``basket_probability_envelope`` DB path only when uncached offloaded days exist.
+
+    Decoupled from hot SSOT connection (no ``ATTACH`` onto ``conn``): reading cold USB HDD envelopes on a
+    separate read-only connection holds zero snapshot on ``bayes_basket_target_ssot.db-wal`` and never
+    aborts when hot WAL crosses ``WAL_YIELD_BYTES``.
+    """
+    from scripts.ssot_cold_offload import (  # noqa: PLC0415
+        MANIFEST,
+        PRODUCTION_SSOT,
+        OffloadedVolumeMissing,
+        _moved_tables,
+        assert_present,
+        cold_path,
+        cold_tier_root,
+    )
+
+    if not missing_cold_days:
+        return None
+    try:
+        if db.resolve() != PRODUCTION_SSOT.resolve():
+            return None
+    except OSError:
+        return None
+    moved = _moved_tables(MANIFEST)
+    table = "basket_probability_envelope"
+    base = cold_tier_root()
+    if base is None:
+        if table in moved:
+            raise OffloadedVolumeMissing(
+                f"{table} has cold rows but the cold tier is switched off (PM_COLD_TIER_ROOT='')"
+            )
+        return None
+    if table in moved:
+        assert_present(base, what="cold tier")
+    cpath = cold_path(base, table)
+    if not cpath.is_file():
+        if table in moved:
+            raise FileNotFoundError(f"{table} has cold rows but no cold file at {cpath}")
+        return None
+    return cpath
+
+
+def _load_records_cache(path: Path | None, *, min_keep_day: str) -> dict[str, dict[str, Any]]:
+    if path is None or not path.exists():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(doc, dict) or doc.get("schema") != "p0_ngr_records_cache_v1":
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, val in (doc.get("station_days") or {}).items():
+        if not isinstance(key, str) or "|" not in key or not isinstance(val, dict):
+            continue
+        _st, day = key.split("|", 1)
+        if day >= min_keep_day and isinstance(val.get("records"), list) and val.get("y_c") is not None:
+            out[key] = val
+    return out
+
+
+def _pick_band_rows(conn: sqlite3.Connection, sql: str, station: str, day: str) -> dict[str, tuple]:
+    picked: dict[str, tuple] = {}
+    for row in conn.execute(sql, (station, day)):
+        try:
+            hours = float(hours_to_settlement(day, as_of_utc=row[0], settlement_timezone=row[1]))
+        except Exception:  # noqa: BLE001
+            continue
+        band = _band(hours)
+        if band is not None and band not in picked:
+            picked[band] = (hours, row)
+        if len(picked) == 3:
+            break
+    return picked
+
+
+def _collect_hot_truth_and_picks(
+    conn: sqlite3.Connection,
+    *,
+    start: str,
+    end: str,
+    stations: list[str] | None,
+    cached_sds: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[str], dict[str, dict[str, float]], dict[tuple[str, str], dict[str, tuple]], set[tuple[str, str]]]:
     from scripts.ssot_cold_offload import index_hint  # noqa: PLC0415
 
     envelopes_sql = ENVELOPES_SQL_TEMPLATE.format(
-        hint=index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_asof_idx"))
+        hint=index_hint(conn, "basket_probability_envelope", "basket_probability_envelope_asof_idx")
+    )
     roster = stations or [r[0] for r in conn.execute("SELECT station_id FROM calibration_station_registry ORDER BY station_id")]
-    records: list[dict] = []
-    counts = {"stations": 0, "station_days": 0, "picked": 0, "no_systems": 0, "no_winner": 0}
+    truth_by_st: dict[str, dict[str, float]] = {}
+    hot_picks: dict[tuple[str, str], dict[str, tuple]] = {}
+    missing_sds: set[tuple[str, str]] = set()
     for station in roster:
         truth: dict[str, float] = {}
         for day, _rev, tmax in conn.execute(TRUTH_SQL, (station, start, end)):
@@ -117,30 +213,100 @@ def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[
                 truth[str(day)] = float(tmax)
         if not truth:
             continue
-        counts["stations"] += 1
+        truth_by_st[station] = truth
         for day in sorted(truth):
-            picked: dict[str, tuple] = {}
-            for row in conn.execute(envelopes_sql, (station, day)):
-                try:
-                    hours = float(hours_to_settlement(day, as_of_utc=row[0], settlement_timezone=row[1]))
-                except Exception:  # noqa: BLE001
-                    continue
-                band = _band(hours)
-                if band is not None and band not in picked:
-                    picked[band] = (hours, row)
-                if len(picked) == 3:
-                    break
+            hit = (cached_sds or {}).get(f"{station}|{day}")
+            if hit is not None and abs(float(hit["y_c"]) - truth[day]) < 1e-4:
+                continue
+            missing_sds.add((station, day))
+            p = _pick_band_rows(conn, envelopes_sql, station, day)
+            if p:
+                hot_picks[(station, day)] = p
+    return roster, truth_by_st, hot_picks, missing_sds
+
+
+def _merge_cold_picks(
+    cold_conn: sqlite3.Connection,
+    missing_cold_sds_by_day: Mapping[str, set[str]],
+    picks_by_sd: dict[tuple[str, str], dict[str, tuple]],
+) -> None:
+    """Two-stage rowid-first 1-pass-per-day cold envelope scan for uncached offloaded days only."""
+    header_sql = (
+        "SELECT rowid, station_id, decision_at_utc, settlement_timezone"
+        " FROM basket_probability_envelope"
+        " WHERE event_date=? AND state='COMMITTED' AND stage='P0'"
+    )
+    for day in sorted(missing_cold_sds_by_day):
+        wanted_sts = missing_cold_sds_by_day[day]
+        if not wanted_sts:
+            continue
+        best_by_st_band: dict[tuple[str, str], tuple[str, float, int]] = {}
+        for rowid, st_raw, dec, tz in cold_conn.execute(header_sql, (day,)):
+            st = str(st_raw)
+            if st not in wanted_sts:
+                continue
+            try:
+                hours = float(hours_to_settlement(day, as_of_utc=dec, settlement_timezone=tz))
+            except Exception:  # noqa: BLE001
+                continue
+            band = _band(hours)
+            if band is None:
+                continue
+            prev = best_by_st_band.get((st, band))
+            if prev is None or str(dec) < prev[0]:
+                best_by_st_band[(st, band)] = (str(dec), hours, int(rowid))
+        if not best_by_st_band:
+            continue
+        rids = sorted({info[2] for info in best_by_st_band.values()})
+        rid_to_key = {info[2]: (sb_key, info[1]) for sb_key, info in best_by_st_band.items()}
+        marks = ",".join("?" for _ in rids)
+        payload_sql = (
+            "SELECT rowid, decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
+            " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
+            " json_extract(lineage_json,'$.native_system_probabilities_json'),"
+            " json_extract(lineage_json,'$.system_family_ids_json'),"
+            " json_extract(lineage_json,'$.synoptic_cooling_json'),"
+            " json_extract(lineage_json,'$.system_weights_json')"
+            f" FROM basket_probability_envelope WHERE rowid IN ({marks}) ORDER BY rowid"
+        )
+        for prow in cold_conn.execute(payload_sql, tuple(rids)):
+            (st, band), c_hours = rid_to_key[int(prow[0])]
+            c_row = prow[1:]
+            cur = picks_by_sd.setdefault((st, day), {})
+            existing = cur.get(band)
+            if existing is None or str(c_row[0]) < str(existing[1][0]):
+                cur[band] = (c_hours, c_row)
+
+
+def _materialize_records_from_picks(
+    reg_conn: sqlite3.Connection,
+    *,
+    roster: list[str],
+    truth_by_st: Mapping[str, Mapping[str, float]],
+    picks_by_sd: Mapping[tuple[str, str], Mapping[str, tuple]],
+) -> tuple[list[dict], dict]:
+    records: list[dict] = []
+    counts = {"stations": len(truth_by_st), "station_days": 0, "picked": 0, "no_systems": 0, "no_winner": 0}
+    for station in roster:
+        truth = truth_by_st.get(station)
+        if not truth:
+            continue
+        for day in sorted(truth):
+            picked = picks_by_sd.get((station, day))
             if not picked:
                 continue
             counts["station_days"] += 1
-            rows = runs_for(conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
-            for band, (hours, (dec, tz, pj, oj, ivj, sysj, famj, radj, ngrj, consj)) in picked.items():
+            rows = runs_for(reg_conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
+            for band, (hours, (dec, tz, pj, oj, ivj, sysj, famj, radj, swj)) in picked.items():
                 counts["picked"] += 1
                 ordinals, intervals = _json(oj, {}), _json(ivj, {})
                 ordered = sorted(ordinals, key=lambda k: ordinals[k])
                 served = {k: float(v) for k, v in _json(pj, {}).items()}
                 geom = NGR.geometry(ordered, intervals)
-                moments = NGR.family_moments(_json(sysj, {}), _json(famj, {}), ordered, geom)
+                fam_map = _json(famj, {})
+                sys_probs = _json(sysj, {})
+                sys_weights = _json(swj, {})
+                moments = NGR.family_moments(sys_probs, fam_map, ordered, geom)
                 if not moments:
                     counts["no_systems"] += 1
                     continue
@@ -148,60 +314,1076 @@ def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[
                 if winner is None or winner not in served:
                     counts["no_winner"] += 1
                     continue
-                fallback = _fallback(served, ngrj, consj)
+                pure_pool = NGR.pure_ensemble_pool_vector(ordered, sys_probs, sys_weights)
                 z = _json(radj, {}).get("standardised")
-                det = NGR.read_deterministic(conn, station_id=station, event_date=day, as_of_utc=dec,
+                det = NGR.read_deterministic(reg_conn, station_id=station, event_date=day, as_of_utc=dec,
                                              settlement_timezone=tz, rows=rows)
+                det_systems = det.get("systems") or {}
+                det_ages = {
+                    k: float(v["age_hours"])
+                    for k, v in det_systems.items()
+                    if isinstance((v or {}).get("age_hours"), (int, float))
+                }
                 records.append({
                     "station": station, "day": day, "band": band, "decision_at_utc": dec, "hours": hours,
                     "ordered": ordered, "geom": geom, "moments": moments, "winner": ordered.index(winner),
-                    "fallback": [fallback[k] for k in ordered], "y_c": truth[day],
+                    "pure_pool": [pure_pool[k] for k in ordered], "y_c": truth[day],
                     "rad": float(z) if isinstance(z, (int, float)) else 0.0,
-                    "det": {k: float(v["day_max_c"]) for k, v in det["systems"].items()},
+                    "peak_local_hour": det.get("peak_local_hour"),
+                    "det": {k: float(v["day_max_c"]) for k, v in det_systems.items()},
+                    "det_ages": det_ages,
+                    "system_weights": sys_weights, "family_by_system": fam_map,
                 })
     return records, counts
 
 
-def fit_bias(records: list[dict]) -> dict[str, float]:
-    acc: dict[str, list[float]] = {}
+def _load_forward_cloudcover_and_lats(
+    conn: sqlite3.Connection,
+    *,
+    start: str,
+    end: str,
+) -> tuple[dict[tuple[str, str], list[tuple[str, float]]], dict[str, float]]:
+    """Load strict-as-of forward ``cloudcover_mean`` versions and station latitudes in Phase 1 (<0.2s)."""
+
+    cloud_by_sd: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
+    lat_map: dict[str, float] = {}
+    try:
+        for st, d, cap, cld in conn.execute(
+            "SELECT station_id, local_date, captured_at_utc, cloudcover_mean"
+            " FROM calibration_station_forecast_physics_version"
+            " WHERE capture_mode='forward' AND cloudcover_mean IS NOT NULL"
+            " AND local_date>=? AND local_date<=?"
+            " ORDER BY station_id, local_date, captured_at_utc",
+            (start, end),
+        ):
+            cloud_by_sd[(str(st).upper(), str(d))].append((str(cap), float(cld)))
+    except sqlite3.Error:
+        pass
+    try:
+        for st, lat in conn.execute(
+            "SELECT DISTINCT station_id, latitude FROM calibration_station_forecast_physics"
+            " WHERE latitude IS NOT NULL"
+        ):
+            lat_map[str(st).upper()] = float(lat)
+    except sqlite3.Error:
+        pass
+    return cloud_by_sd, lat_map
+
+
+def _attach_asof_cloud_lat(
+    records: list[dict],
+    cloud_by_sd: Mapping[tuple[str, str], list[tuple[str, float]]],
+    lat_map: Mapping[str, float],
+    terrain_table: Mapping[str, Any] | None = None,
+) -> bool:
+    """Attach strict-as-of forward ``cloudcover_mean_pct`` and ``latitude_deg`` to records in-place.
+
+    Returns True if any record was newly populated or updated.
+    """
+
+    terrain_lats = _station_lats_from_terrain(terrain_table)
+    changed = False
     for r in records:
-        for k, v in r["det"].items():
-            acc.setdefault(k, []).append(r["y_c"] - v)
-    return {k: round(statistics.mean(v), 4) for k, v in acc.items()}
+        st = str(r.get("station", "")).upper()
+        day = str(r.get("day", ""))
+        dec = str(r.get("decision_at_utc", ""))
+        if "cloudcover_mean_pct" not in r:
+            cands = cloud_by_sd.get((st, day))
+            val: float | None = None
+            if cands:
+                for cap, cld in cands:
+                    if cap <= dec:
+                        val = cld
+                    else:
+                        break
+            r["cloudcover_mean_pct"] = None if val is None else round(float(val), 2)
+            changed = True
+        if r.get("latitude_deg") is None:
+            lat = lat_map.get(st, terrain_lats.get(st))
+            if lat is not None:
+                r["latitude_deg"] = round(float(lat), 5)
+                changed = True
+    return changed
+
+
+def collect(conn, *, start: str, end: str, stations: list[str] | None) -> tuple[list[dict], dict]:
+    roster, truth_by_st, hot_picks, _missing = _collect_hot_truth_and_picks(
+        conn, start=start, end=end, stations=stations,
+    )
+    cloud_by_sd, lat_map = _load_forward_cloudcover_and_lats(conn, start=start, end=end)
+    records, counts = _materialize_records_from_picks(
+        conn, roster=roster, truth_by_st=truth_by_st, picks_by_sd=hot_picks,
+    )
+    _attach_asof_cloud_lat(records, cloud_by_sd, lat_map)
+    return records, counts
+
+
+def _wmedian(values: list[float], weights: list[float]) -> float:
+    pairs = sorted(zip(values, weights))
+    half = sum(weights) / 2.0
+    acc = 0.0
+    for val, w in pairs:
+        acc += w
+        if acc >= half:
+            return val
+    return pairs[-1][0]
+
+
+def _wmedian_np(e: np.ndarray, w: np.ndarray) -> float:
+    order = np.argsort(e)
+    es, ws = e[order], w[order]
+    cs = np.cumsum(ws)
+    pos = int(np.searchsorted(cs, 0.5 * cs[-1], side="left"))
+    return float(es[min(pos, len(es) - 1)])
+
+
+M3_DAYS_JSON = ROOT / "data" / "tmax_physics" / "m3_station_days.json"
+NATIVE_RAD_HIST_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "native_rad_prior_history_v1.json"
+
+
+def _ra_mj_day(lat_deg: float, doy: int) -> float:
+    phi = math.radians(lat_deg)
+    dr = 1.0 + 0.033 * math.cos(2.0 * math.pi * doy / 365.0)
+    delta = 0.409 * math.sin(2.0 * math.pi * doy / 365.0 - 1.39)
+    x = max(-1.0, min(1.0, -math.tan(phi) * math.tan(delta)))
+    ws = math.acos(x)
+    ra = (24.0 * 60.0 / math.pi) * 0.0820 * dr * (
+        ws * math.sin(phi) * math.sin(delta) + math.cos(phi) * math.cos(delta) * math.sin(ws)
+    )
+    return max(ra, 1.0)
+
+
+def _station_lats_from_terrain(terrain_table: Mapping[str, Any] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for _sys_id, st_map in ((terrain_table or {}).get("systems") or {}).items():
+        if not isinstance(st_map, dict):
+            continue
+        for st, info in st_map.items():
+            st_u = str(st).upper()
+            if st_u not in out and isinstance(info, dict) and info.get("cell_lat") is not None:
+                out[st_u] = float(info["cell_lat"])
+    return out
+
+
+class ThreeYearRadPriorStore:
+    """Strictly causal (< ref_day) 2-year pure-native EB station radiation slope deviation (v6 R2).
+
+    Uses 180-day trailing clearness-index z-scores ``z180`` and causal L1+L2 native
+    deterministic residuals ``err_nat`` from ``native_rad_prior_history_v1.json``,
+    with Denver same-city baseline inheritance (``KDEN <- KBKF``) when KDEN < 30 days.
+    """
+
+    def __init__(
+        self,
+        terrain_table: Mapping[str, Any] | None = None,
+        *,
+        nat_hist_path: Path = NATIVE_RAD_HIST_JSON,
+    ):
+        del terrain_table  # kept for call-site compatibility
+        self.by_st: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._cache: dict[int, dict[str, float]] = {}
+        if not nat_hist_path.exists():
+            return
+        try:
+            doc = json.loads(nat_hist_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(doc, dict) or doc.get("schema") != "p0_ngr_native_rad_prior_history_v1":
+            return
+        for st, rows in (doc.get("stations") or {}).items():
+            if not isinstance(rows, list) or not rows:
+                continue
+            parsed = [
+                (date.fromisoformat(str(item[0])).toordinal(), float(item[1]), float(item[2]))
+                for item in rows
+                if isinstance(item, (list, tuple)) and len(item) >= 3
+            ]
+            if not parsed:
+                continue
+            parsed.sort(key=lambda x: x[0])
+            self.by_st[str(st).upper()] = (
+                np.array([x[0] for x in parsed], int),
+                np.array([x[1] for x in parsed], float),
+                np.array([x[2] for x in parsed], float),
+            )
+
+    def as_of(self, ref_day: date) -> dict[str, float]:
+        ref_ord = ref_day.toordinal()
+        if ref_ord in self._cache:
+            return self._cache[ref_ord]
+        raw_b: dict[str, float] = {}
+        var_b: dict[str, float] = {}
+        for st, (d_ords, z180s, errs) in self.by_st.items():
+            cnt = int(np.searchsorted(d_ords, ref_ord, side="left"))
+            if cnt < 30:
+                continue
+            z = z180s[:cnt]
+            y = errs[:cnt]
+            zc = z - float(np.mean(z))
+            yc = y - float(np.mean(y))
+            denom = float(np.dot(zc, zc))
+            if denom < 10.0:
+                continue
+            b = float(np.dot(zc, yc) / denom)
+            resid = yc - b * zc
+            s2 = float(np.dot(resid, resid) / max(cnt - 2, 1))
+            raw_b[st] = b
+            var_b[st] = s2 / denom
+        out: dict[str, float] = {}
+        if len(raw_b) >= 3:
+            sts = sorted(raw_b)
+            vb = np.array([raw_b[s] for s in sts], float)
+            vv = np.array([var_b[s] for s in sts], float)
+            w = 1.0 / np.maximum(vv, 1e-6)
+            mu_f = float(np.dot(w, vb) / np.sum(w))
+            tau2 = max(float(np.var(vb, ddof=1)) - float(np.mean(vv)), 0.0)
+            if tau2 > 1e-6:
+                for s in sts:
+                    sh = tau2 / (tau2 + var_b[s])
+                    out[s] = round(float(np.clip(sh * (raw_b[s] - mu_f), -1.2, 1.2)), 5)
+        if "KDEN" not in out and "KBKF" in out:
+            out["KDEN"] = out["KBKF"]
+        self._cache[ref_ord] = out
+        return out
+
+    def sided_diagnostics_as_of(self, ref_day: date, station: str) -> dict[str, float] | None:
+        """Strictly causal (< ref_day) 2-year sided OLS slopes + R^2 + asymmetry F-statistic."""
+        tup = self.by_st.get(str(station).upper())
+        if tup is None:
+            return None
+        d_ords, z180s, errs = tup
+        cnt = int(np.searchsorted(d_ords, ref_day.toordinal(), side="left"))
+        if cnt < 60:
+            return None
+        z = z180s[:cnt]
+        y = errs[:cnt]
+        zp, zn = np.maximum(z, 0.0), np.minimum(z, 0.0)
+        if float(np.dot(zp, zp)) < 8.0 or float(np.dot(zn, zn)) < 8.0:
+            return None
+        X = np.column_stack([np.ones(cnt), zp, zn])
+        b = np.linalg.solve(X.T @ X + np.diag([0.0, 2.0, 2.0]), X.T @ y)
+        res = y - X @ b
+        s2 = float(np.dot(res, res) / max(cnt - 3, 1))
+        tss = max(float(np.dot(y - np.mean(y), y - np.mean(y))), 1e-6)
+        r2 = 1.0 - float(np.dot(res, res)) / tss
+        Xs = np.column_stack([np.ones(cnt), z])
+        bs = np.linalg.lstsq(Xs, y, rcond=None)[0]
+        rss_sym = float(np.sum((y - Xs @ bs) ** 2))
+        rss_sid = float(np.sum(res ** 2))
+        f_asym = (rss_sym - rss_sid) / max(s2, 1e-6)
+        return {
+            "n": cnt,
+            "r2": round(float(r2), 5),
+            "f_asym": round(float(f_asym), 3),
+            "bw": round(float(b[1]), 5),
+            "bc": round(float(b[2]), 5),
+            "c0": round(float(b[0] - np.mean(y)), 5),
+        }
+
+    def sided_as_of(self, ref_day: date, station: str) -> dict[str, float] | None:
+        """Strictly causal (< ref_day) unattenuated 2-year warm/cold sided OLS slopes for one station."""
+        diag = self.sided_diagnostics_as_of(ref_day, station)
+        if diag is None:
+            return None
+        return {"bw": diag["bw"], "bc": diag["bc"], "c0": diag["c0"]}
+
+    def sided_seasonal_as_of(
+        self,
+        ref_day: date,
+        station: str,
+        *,
+        kappa: float = NGR.BASIN_SEASONAL_KAPPA,
+        c0_ridge: float = NGR.BASIN_SEASONAL_C0_RIDGE,
+    ) -> dict[str, float] | None:
+        """Strictly causal (< ref_day) cosine-seasonal weighted sided slopes with
+        ridge-shrunk c0 and non-negative physical cold-slope floor (``bc >= 0``)
+        for non-anchor basin-gate stations (e.g. ZBAA, ZUCK)."""
+        tup = self.by_st.get(str(station).upper())
+        if tup is None:
+            return None
+        d_ords, z180s, errs = tup
+        cnt = int(np.searchsorted(d_ords, ref_day.toordinal(), side="left"))
+        if cnt < 60:
+            return None
+        ords = d_ords[:cnt]
+        z = z180s[:cnt]
+        y = errs[:cnt]
+        zp, zn = np.maximum(z, 0.0), np.minimum(z, 0.0)
+        if float(np.dot(zp, zp)) < 8.0 or float(np.dot(zn, zn)) < 8.0:
+            return None
+        ref_angle = 2.0 * math.pi * ref_day.timetuple().tm_yday / 365.25
+        angles = np.array(
+            [2.0 * math.pi * date.fromordinal(int(o)).timetuple().tm_yday / 365.25 for o in ords],
+            dtype=float,
+        )
+        w = np.exp(float(kappa) * np.cos(angles - ref_angle))
+        y_centered = y - float(np.average(y, weights=w))
+        X = np.column_stack([np.ones(cnt), zp, zn])
+        b = np.linalg.solve(
+            (X * w[:, None]).T @ X + np.diag([float(c0_ridge), 3.0, 3.0]),
+            (X * w[:, None]).T @ y_centered,
+        )
+        return {
+            "bw": round(float(b[1]), 5),
+            "bc": round(max(float(b[2]), 0.0), 5),
+            "c0": round(float(b[0]), 5),
+        }
+
+    def basin_dedicated_stations_as_of(self, ref_day: date) -> list[str]:
+        """Stations clearing the causal 2-year basin-inversion sided radiation physical gate."""
+        bc_lo, bc_hi = NGR.BASIN_GATE_BC_BOUNDS
+        admitted = set(NGR.DEDICATED_SIDED_STATIONS)
+        for st in sorted(self.by_st):
+            if st in admitted:
+                continue
+            d = self.sided_diagnostics_as_of(ref_day, st)
+            if d is None:
+                continue
+            if (
+                d["n"] >= NGR.BASIN_GATE_MIN_N
+                and d["r2"] >= NGR.BASIN_GATE_MIN_R2
+                and d["f_asym"] >= NGR.BASIN_GATE_MIN_F_ASYM
+                and d["bw"] >= NGR.BASIN_GATE_MIN_BW
+                and bc_lo <= d["bc"] <= bc_hi
+            ):
+                admitted.add(st)
+        return sorted(admitted)
+
+
+def _wmed_loo_for_series(
+    d_ords: np.ndarray,
+    errs: np.ndarray,
+    *,
+    ref_ord: int,
+    decay_base: float,
+    b_fleet: float,
+    ratio: float,
+) -> dict[int, float]:
+    """Vectorized O(N) leave-one-day-out shrunk L2 bias per unique day ordinal."""
+
+    out: dict[int, float] = {}
+    if not math.isfinite(ratio) or len(d_ords) < 2:
+        return out
+    w_all = decay_base ** np.maximum(0, ref_ord - d_ords)
+    order = np.argsort(errs, kind="mergesort")
+    es_s = errs[order]
+    ws_s = w_all[order]
+    os_s = d_ords[order]
+    cs_w = np.cumsum(ws_s)
+    w_tot = float(cs_w[-1])
+    w2_tot = float((ws_s * ws_s).sum())
+    for i in range(len(es_s)):
+        w_ex = float(ws_s[i])
+        ws_rem = w_tot - w_ex
+        w2_rem = w2_tot - w_ex * w_ex
+        if ws_rem <= 0.0 or w2_rem <= 0.0:
+            continue
+        neff = (ws_rem * ws_rem) / w2_rem
+        if neff < NGR.MIN_NEFF:
+            continue
+        half = 0.5 * ws_rem
+        if i > 0 and cs_w[i - 1] >= half:
+            pos = int(np.searchsorted(cs_w[:i], half, side="left"))
+            b_s = float(es_s[pos])
+        else:
+            pos = int(np.searchsorted(cs_w[i + 1:], half + w_ex, side="left")) + i + 1
+            b_s = float(es_s[min(pos, len(es_s) - 1)])
+        k = neff / (neff + ratio)
+        out[int(os_s[i])] = b_fleet + k * (b_s - b_fleet)
+    return out
+
+
+def fit_v9_aux_stats(
+    records: list[dict],
+    *,
+    ref_day: date | None = None,
+    terrain_table: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fit P1+P2 v9 single-system stats: L2 + paired det_band_offset + sflux_stations + ens P2."""
+
+    empty = {
+        "bias": {}, "station_bias": {}, "station_mae": {}, "fleet_mae": {},
+        "prod_ratio": {}, "sd_errors": {}, "loo_lookup": {},
+        "det_band_offset": {}, "sflux_stations": [],
+        "ens_band_offset": {}, "ens_skill_mult": {},
+    }
+    if not records:
+        return empty
+    ref = ref_day or (date.fromisoformat(max(r["day"] for r in records)) + timedelta(days=1))
+    ref_ord = ref.toordinal()
+    decay_base = 0.5 ** (1.0 / NGR.HALF_LIFE_DAYS)
+    all_det_prods = (*NGR.DET_PRODUCTS, "GFS_SFLUX", *NGR.REGIONAL_PRODUCTS)
+
+    by_sd: dict[tuple[str, str], dict] = {}
+    by_sdb: dict[tuple[str, str, str], dict] = {}
+    for r in records:
+        key = (r["station"], r["day"])
+        prev = by_sd.get(key)
+        if prev is None or r["hours"] < prev["hours"]:
+            by_sd[key] = r
+        b_lbl = r.get("band") or NGR.lead_band(r.get("hours"))
+        if b_lbl:
+            by_sdb[(r["station"], r["day"], str(b_lbl))] = r
+
+    # Pre-evaluate L1 terrain per record needed in by_sd / by_sdb once
+    l1_by_id: dict[int, dict[str, float]] = {}
+    for r in set(map(id, by_sd.values())) | set(map(id, by_sdb.values())):
+        pass
+    for rec in (*by_sd.values(), *by_sdb.values()):
+        rid = id(rec)
+        if rid not in l1_by_id:
+            l1_by_id[rid] = NGR.apply_terrain(
+                rec["det"], station_id=rec["station"], terrain_table=terrain_table, products=all_det_prods,
+            )
+
+    # P1b: paired deterministic lead-band offset (truth y cancels out: L1_lt12 - L1_band)
+    det_band_offset: dict[str, dict[str, float]] = {}
+    for prod in all_det_prods:
+        is_reg = prod in NGR.REGIONAL_PRODUCTS
+        bo_p = {"far": 0.0, "near": 0.0, "lt12": 0.0}
+        for b_nm in ("far", "near"):
+            diffs, ws = [], []
+            for (st, day_str), r_s in by_sd.items():
+                if (r_s.get("band") or NGR.lead_band(r_s.get("hours"))) != "lt12":
+                    continue
+                r_b = by_sdb.get((st, day_str, b_nm))
+                if r_b is None:
+                    continue
+                if is_reg and float(r_b["hours"]) > NGR.REGIONAL_MAX_HOURS:
+                    continue
+                l1_s, l1_b = l1_by_id[id(r_s)], l1_by_id[id(r_b)]
+                if prod in l1_s and prod in l1_b:
+                    diffs.append(float(l1_s[prod] - l1_b[prod]))
+                    ws.append(decay_base ** max(0, ref_ord - date.fromisoformat(day_str).toordinal()))
+            if len(diffs) >= 20:
+                da, wa = np.asarray(diffs, float), np.asarray(ws, float)
+                neff = float(wa.sum() ** 2 / float((wa * wa).sum()))
+                sh = neff / (neff + NGR.DET_BAND_OFFSET_SHRINK_N0)
+                bo_p[b_nm] = round(float(sh * _wmedian_np(da, wa)), 4)
+        if bo_p["far"] != 0.0 or bo_p["near"] != 0.0:
+            det_band_offset[prod] = bo_p
+
+    fleet_bias: dict[str, float] = {}
+    station_bias: dict[str, dict[str, list[float]]] = {}
+    station_mae: dict[str, dict[str, float]] = {}
+    fleet_mae: dict[str, float] = {}
+    prod_ratio: dict[str, float] = {}
+    sd_errors: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]] = defaultdict(dict)
+    loo_lookup: dict[tuple[str, str], dict[int, float]] = {}
+
+    for product in all_det_prods:
+        is_reg = product in NGR.REGIONAL_PRODUCTS
+        bo_map = det_band_offset.get(product) or {}
+        st_pairs: dict[str, list[tuple[int, float]]] = defaultdict(list)
+        for (st, day_str), r in by_sd.items():
+            if is_reg and float(r["hours"]) > NGR.REGIONAL_MAX_HOURS:
+                continue
+            l1 = l1_by_id[id(r)]
+            if product in l1:
+                b_lbl = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
+                adj_v = l1[product] + float(bo_map.get(b_lbl, 0.0))
+                st_pairs[st].append((date.fromisoformat(day_str).toordinal(), float(r["y_c"]) - adj_v))
+        if not st_pairs:
+            continue
+        all_e_parts, all_w_parts = [], []
+        stats: dict[str, tuple[float, float]] = {}
+        raw_mae: dict[str, tuple[float, float]] = {}
+        within: list[tuple[float, float]] = []
+        for st, pairs in st_pairs.items():
+            pairs.sort(key=lambda x: x[0])
+            d_ords = np.array([x[0] for x in pairs], int)
+            errs = np.array([x[1] for x in pairs], float)
+            sd_errors[product][st] = (d_ords, errs)
+            w = decay_base ** np.maximum(0, ref_ord - d_ords)
+            all_e_parts.append(errs)
+            all_w_parts.append(w)
+            w_sum = float(w.sum())
+            neff = float((w_sum * w_sum) / float((w * w).sum()))
+            b_s = _wmedian_np(errs, w)
+            if len(errs) > 1:
+                mu = float((w * errs).sum() / w_sum)
+                within.append((float((w * (errs - mu) ** 2).sum() / w_sum), w_sum))
+            stats[st] = (b_s, neff)
+            raw_mae[st] = (float((w * np.abs(errs - b_s)).sum() / w_sum), neff)
+
+        ae = np.concatenate(all_e_parts)
+        aw = np.concatenate(all_w_parts)
+        b_fleet = _wmedian_np(ae, aw)
+        fleet_bias[product] = round(float(b_fleet), 4)
+        fm = max(float((aw * np.abs(ae - b_fleet)).sum() / float(aw.sum())), 0.3)
+        fleet_mae[product] = round(fm, 4)
+
+        sigma2 = (sum(a * b for a, b in within) / sum(b for _, b in within)) if within else 0.0
+        elig = [(b, n) for b, n in stats.values() if n >= NGR.MIN_NEFF]
+        tau2 = 0.0
+        if len(elig) >= 2:
+            bs = np.array([b for b, _ in elig])
+            tau2 = max(float(bs.var(ddof=1)) - statistics.mean(sigma2 / n for _, n in elig), 0.0)
+        ratio = (sigma2 / tau2) if (tau2 > 0 and sigma2 > 0) else math.inf
+        if math.isfinite(ratio):
+            ratio *= NGR.STATION_BIAS_RATIO_SCALE
+        prod_ratio[product] = ratio
+
+        ks: dict[str, list[float]] = {}
+        ms: dict[str, float] = {}
+        for st, (b_s, neff) in sorted(stats.items()):
+            k = 0.0 if (neff < NGR.MIN_NEFF or not math.isfinite(ratio)) else neff / (neff + ratio)
+            ks[st] = [round(float(b_s), 4), round(float(k), 4)]
+            mae_s, _ = raw_mae[st]
+            k_w = neff / (neff + NGR.STATION_MAE_SHRINK_N0)
+            ms[st] = round(max(fm + k_w * (mae_s - fm), NGR.STATION_MAE_FLOOR_C), 4)
+            d_o_s, e_s = sd_errors[product][st]
+            loo_lookup[(product, st)] = _wmed_loo_for_series(
+                d_o_s, e_s, ref_ord=ref_ord, decay_base=decay_base, b_fleet=float(b_fleet), ratio=ratio,
+            )
+        station_bias[product] = ks
+        station_mae[product] = ms
+
+    gm_map = station_mae.get("GFS") or {}
+    sm_map = station_mae.get("GFS_SFLUX") or {}
+    sflux_stations = sorted(
+        st for st in (set(gm_map) & set(sm_map))
+        if sm_map[st] + NGR.SFLUX_SWITCH_MARGIN_C < gm_map[st]
+    )
+
+    # P2a: paired ensemble lead-band offset (m_lt12 - m_band)
+    ens_band_offset: dict[str, dict[str, float]] = {}
+    for fam in NGR.FAMILIES:
+        bo_f = {"far": 0.0, "near": 0.0, "lt12": 0.0}
+        for b_nm in ("far", "near"):
+            diffs, ws = [], []
+            for (st, day_str), r_s in by_sd.items():
+                if (r_s.get("band") or NGR.lead_band(r_s.get("hours"))) != "lt12":
+                    continue
+                r_s_mom = r_s.get("moments") or {}
+                if fam not in r_s_mom:
+                    continue
+                r_b = by_sdb.get((st, day_str, b_nm))
+                r_b_mom = (r_b.get("moments") or {}) if r_b is not None else {}
+                if fam not in r_b_mom:
+                    continue
+                diffs.append(float(r_s_mom[fam][0] - r_b_mom[fam][0]))
+                ws.append(decay_base ** max(0, ref_ord - date.fromisoformat(day_str).toordinal()))
+            if len(diffs) >= 30:
+                da, wa = np.asarray(diffs, float), np.asarray(ws, float)
+                neff = float(wa.sum() ** 2 / float((wa * wa).sum()))
+                sh = neff / (neff + NGR.ENS_BAND_OFFSET_SHRINK_N0)
+                bo_f[b_nm] = round(float(sh * _wmedian_np(da, wa)), 4)
+        if bo_f["far"] != 0.0 or bo_f["near"] != 0.0:
+            ens_band_offset[fam] = bo_f
+
+    # P2b: >=12h shrunk station x family inverse-MAE^p skill multiplier
+    ens_skill_mult: dict[str, dict[str, float]] = {}
+    for fam in NGR.FAMILIES:
+        bo_f = ens_band_offset.get(fam) or {}
+        st_errs: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for (st, day_str, b_nm), r_b in by_sdb.items():
+            r_b_mom = r_b.get("moments") or {}
+            if b_nm == "lt12" or fam not in r_b_mom:
+                continue
+            mf = float(r_b_mom[fam][0]) + float(bo_f.get(b_nm, 0.0))
+            st_errs[st][date.fromisoformat(day_str).toordinal()].append(abs(float(r_b["y_c"]) - mf))
+        if len(st_errs) < 3:
+            continue
+        all_a, all_w = [], []
+        raw_m_e: dict[str, tuple[float, float]] = {}
+        for st, by_o in st_errs.items():
+            do_a = np.array(sorted(by_o), int)
+            ae_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
+            w = decay_base ** np.maximum(0, ref_ord - do_a)
+            all_a.append(ae_a)
+            all_w.append(w)
+            ws = float(w.sum())
+            neff = float((ws * ws) / float((w * w).sum()))
+            raw_m_e[st] = (float((w * ae_a).sum() / ws), neff)
+        aa, aw = np.concatenate(all_a), np.concatenate(all_w)
+        fm = max(float((aw * aa).sum() / float(aw.sum())), 0.35)
+        mult_map: dict[str, float] = {}
+        for st, (ms_raw, neff) in sorted(raw_m_e.items()):
+            ms_shrunk = max(fm + (neff / (neff + NGR.ENS_SKILL_SHRINK_N0)) * (ms_raw - fm), 0.35)
+            mult_map[st] = round(float((fm / ms_shrunk) ** NGR.ENS_SKILL_POWER), 5)
+        ens_skill_mult[fam] = mult_map
+
+    return {
+        "bias": fleet_bias, "station_bias": station_bias,
+        "station_mae": station_mae, "fleet_mae": fleet_mae,
+        "prod_ratio": prod_ratio, "sd_errors": sd_errors, "loo_lookup": loo_lookup,
+        "det_band_offset": det_band_offset, "sflux_stations": sflux_stations,
+        "ens_band_offset": ens_band_offset, "ens_skill_mult": ens_skill_mult,
+    }
+
+
+def fit_l2_stats(
+    records: list[dict],
+    *,
+    ref_day: date | None = None,
+    terrain_table: Mapping[str, Any] | None = None,
+) -> tuple[
+    dict[str, float],
+    dict[str, dict[str, list[float]]],
+    dict[str, dict[str, float]],
+    dict[str, float],
+    dict[str, float],
+    dict[str, dict[str, tuple[np.ndarray, np.ndarray]]],
+]:
+    """25-day decay-weighted EB station-shrunk bias + shrunk inverse-MAE stats + LOO index."""
+
+    aux = fit_v9_aux_stats(records, ref_day=ref_day, terrain_table=terrain_table)
+    return (
+        aux["bias"], aux["station_bias"], aux["station_mae"],
+        aux["fleet_mae"], aux["prod_ratio"], aux["sd_errors"],
+    )
+
+
+def fit_l2_bias(
+    records: list[dict],
+    *,
+    ref_day: date | None = None,
+    terrain_table: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, float], dict[str, dict[str, list[float]]]]:
+    """25-day decay-weighted empirical-Bayes station-shrunk bias per product (deduplicated per station-day)."""
+
+    fb, sb, _, _, _, _ = fit_l2_stats(records, ref_day=ref_day, terrain_table=terrain_table)
+    return fb, sb
+
+
+def fit_bias(
+    records: list[dict],
+    *,
+    ref_day: date | None = None,
+    terrain_table: Mapping[str, Any] | None = None,
+) -> dict[str, float]:
+    """Fleet bias per product (backward-compatible wrapper over ``fit_l2_bias``)."""
+
+    return fit_l2_bias(records, ref_day=ref_day, terrain_table=terrain_table)[0]
+
+
+def _loo_det_features(
+    r: dict,
+    bias: Mapping[str, float],
+    *,
+    terrain_table: Mapping[str, Any] | None,
+    station_mae: Mapping[str, Mapping[str, float]] | None,
+    fleet_mae: Mapping[str, float] | None,
+    loo_sd_errors: Mapping[str, Mapping[str, tuple[np.ndarray, np.ndarray]]] | None = None,
+    loo_ref_ord: int | None = None,
+    loo_prod_ratio: Mapping[str, float] | None = None,
+    loo_lookup: Mapping[tuple[str, str], Mapping[int, float]] | None = None,
+    det_band_offset: Mapping[str, Mapping[str, float]] | None = None,
+    sflux_stations: set[str] | None = None,
+    inv_mae_power: float = 1.0,
+    ages: Mapping[str, float] | None = None,
+    return_sd: bool = False,
+) -> tuple[float, float] | tuple[float, float, float] | None:
+    """Compute det_features for a training row with leave-one-day-out station L2 bias."""
+    st = str(r["station"])
+    st_u = st.upper()
+    hours = r.get("hours")
+    h_val = None if hours is None else float(hours)
+    use_regional = h_val is not None and h_val <= NGR.REGIONAL_MAX_HOURS
+    products = NGR.ALL_DET_PRODUCTS if use_regional else NGR.DET_PRODUCTS
+    prefer_sflux = bool(sflux_stations and st_u in sflux_stations and "GFS_SFLUX" in r["det"] and "GFS_SFLUX" in bias)
+    l1 = NGR.apply_terrain(
+        r["det"], station_id=st, terrain_table=terrain_table,
+        products=products, prefer_gfs_sflux=prefer_sflux,
+    )
+    excl_ord = date.fromisoformat(str(r["day"])).toordinal()
+    band = NGR.lead_band(hours)
+    use_inv_mae = bool(station_mae or fleet_mae)
+    pwr = float(inv_mae_power)
+    corrected: list[float] = []
+    weights: list[float] = []
+    for prod, val in l1.items():
+        stat_key = "GFS_SFLUX" if (prefer_sflux and prod == "GFS") else prod
+        b_fleet = float(bias.get(stat_key, 0.0))
+        if loo_lookup is not None:
+            b = float((loo_lookup.get((stat_key, st)) or loo_lookup.get((stat_key, st_u)) or {}).get(excl_ord, b_fleet))
+        else:
+            b = b_fleet
+            tup = ((loo_sd_errors or {}).get(stat_key) or {}).get(st)
+            ratio = float((loo_prod_ratio or {}).get(stat_key, math.inf))
+            if tup is not None and math.isfinite(ratio) and loo_ref_ord is not None:
+                decay_base = 0.5 ** (1.0 / NGR.HALF_LIFE_DAYS)
+                d_ords, errs = tup
+                mask = d_ords != excl_ord
+                if int(mask.sum()) >= 1:
+                    e_sub = errs[mask]
+                    w_sub = decay_base ** np.maximum(0, loo_ref_ord - d_ords[mask])
+                    w_sum = float(w_sub.sum())
+                    neff = float((w_sum * w_sum) / float((w_sub * w_sub).sum()))
+                    if neff >= NGR.MIN_NEFF:
+                        b_s = _wmedian_np(e_sub, w_sub)
+                        k = neff / (neff + ratio)
+                        b = b_fleet + k * (b_s - b_fleet)
+        b_off = float(((det_band_offset or {}).get(stat_key) or {}).get(band, 0.0)) if band else 0.0
+        corrected.append(val + b_off + b)
+        if use_inv_mae:
+            mae_val = None
+            if station_mae and stat_key in station_mae:
+                st_m = station_mae[stat_key]
+                if st in st_m:
+                    mae_val = float(st_m[st])
+                elif st_u in st_m:
+                    mae_val = float(st_m[st_u])
+            if mae_val is None and fleet_mae and stat_key in fleet_mae:
+                mae_val = float(fleet_mae[stat_key])
+            w = (1.0 / max(mae_val if mae_val is not None else 1.0, NGR.STATION_MAE_FLOOR_C)) ** pwr
+            if ages:
+                age_h = ages.get(stat_key, ages.get(prod))
+                if isinstance(age_h, (int, float)) and not isinstance(age_h, bool):
+                    w *= math.exp(-min(max(float(age_h) - NGR.DET_RUN_AGE_FREE_HOURS, 0.0), NGR.DET_RUN_AGE_CAP_HOURS) / NGR.DET_RUN_AGE_DECAY_HOURS)
+            if ages and prod in NGR.REGIONAL_PRODUCTS and h_val is not None and h_val <= NGR.REGIONAL_PROXIMITY_HOURS:
+                w *= 1.0 + NGR.REGIONAL_PROXIMITY_BOOST * max(0.0, (NGR.REGIONAL_PROXIMITY_HOURS - h_val) / NGR.REGIONAL_PROXIMITY_HOURS)
+            weights.append(w)
+    if len(corrected) < NGR.MIN_DET:
+        return None
+    if not use_inv_mae:
+        sd_raw = float(np.std(corrected))
+        med = statistics.median(corrected)
+        z_raw = math.log(sd_raw + 0.2)
+        return (med, z_raw, max(sd_raw, 0.05)) if return_sd else (med, z_raw)
+    c_arr = np.asarray(corrected, float)
+    w_arr = np.asarray(weights, float)
+    w_arr = w_arr / float(w_arr.sum())
+    mu_w = float(np.dot(w_arr, c_arr))
+    sd_w = math.sqrt(max(float(np.dot(w_arr, (c_arr - mu_w) ** 2)), 0.0))
+    z_w = math.log(sd_w + 0.2)
+    return (mu_w, z_w, max(sd_w, 0.05)) if return_sd else (mu_w, z_w)
+
+
+def build_aligned_long_short_det_index(
+    det_hist_all: Mapping[str, list[tuple[date, float, dict[str, float]]]] | None,
+    records: list[dict],
+    terrain_table: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Index L1 deterministic errors across 120d D-1 12Z history and lt12 envelopes for 49-station Long-Short debiasing."""
+    if not det_hist_all:
+        return None
+    all_prods = (*NGR.ALL_DET_PRODUCTS, "GFS_SFLUX")
+    d1_series: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
+    lt12_series: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
+    for st, rows in det_hist_all.items():
+        st_u = str(st).upper()
+        for d_obj, tr, det_m in rows:
+            d_ord = d_obj.toordinal()
+            l1 = NGR.apply_terrain(det_m, station_id=st_u, terrain_table=terrain_table, products=all_prods, prefer_gfs_sflux=False)
+            for p, val in l1.items():
+                d1_series[(st_u, p)][d_ord] = float(tr) - float(val)
+    for r in records:
+        if (r.get("band") or NGR.lead_band(r.get("hours"))) != "lt12":
+            continue
+        st_u = str(r["station"]).upper()
+        d_ord = date.fromisoformat(str(r["day"])).toordinal()
+        l1 = NGR.apply_terrain(r["det"], station_id=st_u, terrain_table=terrain_table, products=all_prods, prefer_gfs_sflux=False)
+        for p, val in l1.items():
+            lt12_series[(st_u, p)][d_ord] = float(r["y_c"]) - float(val)
+    return {
+        "d1": {k: (np.array(sorted(m), int), np.array([m[o] for o in sorted(m)], float)) for k, m in d1_series.items()},
+        "lt12": {k: (np.array(sorted(m), int), np.array([m[o] for o in sorted(m)], float)) for k, m in lt12_series.items()},
+        "ded_f_cfg": load_station_dedicated_params(),
+    }
+
+
+def query_long_short_det_as_of(
+    idx_store: Mapping[str, Any] | None,
+    ref_day: date,
+    det_bo: Mapping[str, Mapping[str, float]],
+    aux_v9: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Causal (< ref_day) 120d long-window + 6.5d short-window band-aligned deterministic debiasing & MAE."""
+    if not idx_store:
+        return {}
+    ref_ord = ref_day.toordinal()
+    min_120 = ref_ord - 120
+    ded_f_cfg = idx_store["ded_f_cfg"]
+    d1_map = idx_store["d1"]
+    lt12_map = idx_store["lt12"]
+    all_prods = (*NGR.ALL_DET_PRODUCTS, "GFS_SFLUX")
+    dec_short = 0.5 ** (1.0 / 6.5)
+
+    st_bias_out: dict[str, dict[str, list[float]]] = {}
+    st_mae_out: dict[str, dict[str, float]] = {}
+    loo_out: dict[tuple[str, str], dict[int, float]] = dict(aux_v9["loo_lookup"])
+
+    for p in all_prods:
+        if p not in aux_v9["bias"]:
+            continue
+        bf = float(aux_v9["bias"][p])
+        fm = float(aux_v9["fleet_mae"].get(p, 1.0))
+        bo_near = float((det_bo.get(p) or {}).get("near", 0.0))
+        v9_sb = aux_v9["station_bias"].get(p) or {}
+        v9_sm = aux_v9["station_mae"].get(p) or {}
+        sb_p: dict[str, list[float]] = {}
+        sm_p: dict[str, float] = {}
+        sts = {str(s).upper() for s in v9_sb} | {st for (st, pr) in d1_map if pr == p}
+        for st in sts:
+            cfg = ded_f_cfg.get(st)
+            hl_l = float(cfg["hl"]) if cfg else 40.0
+            dec_l = 0.5 ** (1.0 / max(hl_l, 20.0))
+            tup_lt = lt12_map.get((st, p))
+            tup_d1 = d1_map.get((st, p))
+            merged_d: dict[int, float] = {}
+            if tup_d1 is not None and p not in NGR.REGIONAL_PRODUCTS:
+                o1, e1 = tup_d1
+                lo1 = int(np.searchsorted(o1, min_120, side="left"))
+                hi1 = int(np.searchsorted(o1, ref_ord, side="left"))
+                for oo, ee in zip(o1[lo1:hi1], e1[lo1:hi1]):
+                    merged_d[int(oo)] = float(ee) - bo_near
+            if tup_lt is not None:
+                o0, e0 = tup_lt
+                lo0 = int(np.searchsorted(o0, min_120, side="left"))
+                hi0 = int(np.searchsorted(o0, ref_ord, side="left"))
+                for oo, ee in zip(o0[lo0:hi0], e0[lo0:hi0]):
+                    merged_d[int(oo)] = float(ee)
+            if len(merged_d) < 4:
+                if st in v9_sb:
+                    sb_p[st] = list(v9_sb[st])
+                    sm_p[st] = float(v9_sm.get(st, fm))
+                continue
+            ords = np.array(sorted(merged_d), int)
+            errs = np.array([merged_d[o] for o in ords], float)
+            wl = dec_l ** np.maximum(0, ref_ord - ords)
+            wls = float(wl.sum())
+            nl = (wls * wls) / float((wl * wl).sum())
+            bl = _wmedian_np(errs, wl)
+            kl = nl / (nl + 8.0)
+            ws = dec_short ** np.maximum(0, ref_ord - ords)
+            wss = float(ws.sum())
+            ns = (wss * wss) / float((ws * ws).sum())
+            b_long_shrunk = bf + kl * (bl - bf)
+            d_short = (ns / (ns + 14.0)) * _wmedian_np(errs - b_long_shrunk, ws) if ns >= 2.0 else 0.0
+            b_final = b_long_shrunk + d_short
+            sb_p[st] = [round(float(b_final), 4), 1.0]
+            mae_l = float((wl * np.abs(errs - b_long_shrunk)).sum() / wls)
+            km = nl / (nl + NGR.STATION_MAE_SHRINK_N0)
+            sm_p[st] = round(max(fm + km * (mae_l - fm), NGR.STATION_MAE_FLOOR_C), 4)
+            loo_out[(p, st)] = _wmed_loo_for_series(ords, errs, ref_ord=ref_ord, decay_base=dec_l, b_fleet=bf, ratio=8.0)
+        st_bias_out[p] = sb_p
+        st_mae_out[p] = sm_p
+
+    gm = st_mae_out.get("GFS") or {}
+    sm = st_mae_out.get("GFS_SFLUX") or {}
+    sf_sts = {str(s).upper() for s in aux_v9["sflux_stations"]}
+    for st in set(gm) & set(sm):
+        cfg = ded_f_cfg.get(st)
+        if (cfg and cfg.get("use_sflux")) or (sm[st] + NGR.SFLUX_SWITCH_MARGIN_C < gm[st]):
+            sf_sts.add(st)
+    return {
+        "station_bias": st_bias_out,
+        "station_mae": st_mae_out,
+        "loo_lookup": loo_out,
+        "sflux_stations": sorted(sf_sts),
+    }
 
 
 class Batch:
-    """The records with enough inputs, as arrays for ``predict_batch``."""
+    """The records with enough inputs, as arrays for ``predict_batch`` and ``logscore_and_grad``."""
 
-    def __init__(self, records: list[dict], bias: dict[str, float]):
+    def __init__(
+        self,
+        records: list[dict],
+        bias: Mapping[str, float],
+        *,
+        station_bias: Mapping[str, Mapping[str, list[float]]] | None = None,
+        terrain_table: Mapping[str, Any] | None = None,
+        station_mae: Mapping[str, Mapping[str, float]] | None = None,
+        fleet_mae: Mapping[str, float] | None = None,
+        station_rad_prior: Mapping[str, float] | None = None,
+        station_dedicated: Mapping[str, Mapping[str, float]] | None = None,
+        loo_sd_errors: Mapping[str, Mapping[str, tuple[np.ndarray, np.ndarray]]] | None = None,
+        loo_ref_ord: int | None = None,
+        loo_prod_ratio: Mapping[str, float] | None = None,
+        loo_lookup: Mapping[tuple[str, str], Mapping[int, float]] | None = None,
+        det_band_offset: Mapping[str, Mapping[str, float]] | None = None,
+        sflux_stations: list[str] | set[str] | None = None,
+        inv_mae_power: float = 1.0,
+        ens_band_offset: Mapping[str, Mapping[str, float]] | None = None,
+        ens_skill_mult: Mapping[str, Mapping[str, float]] | None = None,
+        all_band_ens_skill: bool = True,
+        station_sd_mult: Mapping[str, float] | np.ndarray | None = None,
+        copula_calibrator: Mapping[str, list[float]] | None = None,
+    ):
         keep, feats = [], []
+        ded_map = station_dedicated or {}
+        sflux_set = {str(s).upper() for s in (sflux_stations or ())}
+        use_loo = loo_lookup is not None or (
+            loo_sd_errors is not None and loo_ref_ord is not None and loo_prod_ratio is not None
+        )
         for r in records:
-            f = NGR.det_features(r["det"], bias)
+            st_r = str(r.get("station", ""))
+            st_u = st_r.upper()
+            ded_cfg = ded_map.get(st_r) or ded_map.get(st_u)
+            ded_cfg = ded_cfg if isinstance(ded_cfg, Mapping) else None
+            r_ages = r.get("det_ages") or None
+            if use_loo and not (ded_cfg and ded_cfg.get("det_bias")):
+                f = _loo_det_features(
+                    r, bias, terrain_table=terrain_table,
+                    station_mae=station_mae, fleet_mae=fleet_mae,
+                    loo_sd_errors=loo_sd_errors, loo_ref_ord=loo_ref_ord,
+                    loo_prod_ratio=loo_prod_ratio, loo_lookup=loo_lookup,
+                    det_band_offset=det_band_offset, sflux_stations=sflux_set,
+                    inv_mae_power=inv_mae_power, ages=r_ages, return_sd=True,
+                )
+            else:
+                f = NGR.det_features(
+                    r["det"],
+                    bias,
+                    station_id=st_r,
+                    station_bias=station_bias,
+                    hours_to_settlement=r.get("hours"),
+                    terrain_table=terrain_table,
+                    station_mae=station_mae,
+                    fleet_mae=fleet_mae,
+                    dedicated_det=ded_cfg,
+                    det_band_offset=det_band_offset,
+                    sflux_stations=sflux_set,
+                    inv_mae_power=inv_mae_power,
+                    ages=r_ages,
+                    return_sd=True,
+                )
             if f is not None:
                 keep.append(r)
                 feats.append(f)
         self.records = keep
         n, K, nf = len(keep), max((len(r["ordered"]) for r in keep), default=1), len(NGR.FAMILIES)
         self.m, self.s, self.has = np.zeros((n, nf)), np.ones((n, nf)), np.zeros((n, nf), bool)
+        self.w_prior = np.ones((n, nf))
         self.tlo, self.thi = np.full((n, K), np.inf), np.full((n, K), np.inf)
         self.mask, self.fb = np.zeros((n, K), bool), np.zeros((n, K))
         self.win = np.array([r["winner"] for r in keep], int)
-        self.F = np.array([f[0] for f in feats])
-        self.Z = np.array([f[1] for f in feats])
+        self.F = np.array([float(f[0]) for f in feats])
+        self.Z = np.array([float(f[1]) for f in feats])
+        self.sd_det = np.array([float(f[2]) for f in feats])
         self.L = np.array([NGR.lead_covariate(r["hours"]) for r in keep])
-        self.rad = np.array([r["rad"] for r in keep])
+
+        rad_eff_list: list[float] = []
+        rad_mult_list: list[float] = []
+        for r in keep:
+            pk = r.get("peak_local_hour")
+            rm = (
+                NGR.MIDNIGHT_PEAK_RAD_MULT
+                if (isinstance(pk, (int, float)) and not isinstance(pk, bool) and float(pk) < NGR.MIDNIGHT_PEAK_HOUR_CUTOFF)
+                else 1.0
+            )
+            rad_mult_list.append(rm)
+            rad_eff_list.append(float(r["rad"]) * rm)
+        self.rad_mult = np.array(rad_mult_list, float)
+        self.rad = np.array(rad_eff_list, float)
+        terrain_lats = _station_lats_from_terrain(terrain_table)
+        self.cld_lat = np.array(
+            [
+                NGR.cloud_lat_feature(
+                    r.get("cloudcover_mean_pct"),
+                    r.get("latitude_deg") if r.get("latitude_deg") is not None else terrain_lats.get(str(r.get("station", "")).upper()),
+                    rad_mult=rm,
+                )
+                for r, rm in zip(keep, rad_mult_list)
+            ],
+            float,
+        )
+
+        rp_map = station_rad_prior or {}
+        self.stations = [str(r.get("station", "")).upper() for r in keep]
+        self.bands = [r.get("band") or NGR.lead_band(r.get("hours")) for r in keep]
+        self.is_f = np.array([1.0 if st in F_UNIT_STATIONS else 0.0 for st in self.stations], float)
+        self.rad_prior = np.array([float(rp_map.get(r.get("station", ""), rp_map.get(st, 0.0))) for r, st in zip(keep, self.stations)], float)
+
+        ded_cfgs = [(ded_map.get(r.get("station", "")) or ded_map.get(st) or {}) for r, st in zip(keep, self.stations)]
+        self.ded_mask = np.array(["bw" in cfg for cfg in ded_cfgs], bool)
+        self.ded_bw = np.array([float(cfg.get("bw", 0.0)) for cfg in ded_cfgs], float)
+        self.ded_bc = np.array([float(cfg.get("bc", 0.0)) for cfg in ded_cfgs], float)
+        self.ded_c0 = np.array([float(cfg.get("c0", 0.0)) * rm for cfg, rm in zip(ded_cfgs, rad_mult_list)], float)
+        self.ded_sd_mult = np.array([float(cfg.get("sd_mult", 1.0)) for cfg in ded_cfgs], float)
+
+        if isinstance(station_sd_mult, np.ndarray) and len(station_sd_mult) == n:
+            self.station_sd_mult = station_sd_mult.astype(float)
+        elif isinstance(station_sd_mult, Mapping):
+            self.station_sd_mult = np.array([
+                float(station_sd_mult.get(r.get("station", ""), station_sd_mult.get(st, 1.0)))
+                for r, st in zip(keep, self.stations)
+            ], float)
+        else:
+            self.station_sd_mult = np.ones(n, float)
+        self.copula_calibrator = copula_calibrator
+
         for i, r in enumerate(keep):
             k = len(r["ordered"])
             self.tlo[i, :k], self.thi[i, :k], self.mask[i, :k] = r["geom"]["tlo"], r["geom"]["thi"], True
-            self.fb[i, :k] = np.asarray(r["fallback"]) / sum(r["fallback"])
+            base_priors = NGR.family_priors(
+                r["moments"],
+                system_weights=r.get("system_weights"),
+                family_by_system=r.get("family_by_system"),
+            )
+            adj_m, adj_p = NGR.adjust_ensemble_inputs(
+                r["moments"],
+                base_priors,
+                station_id=str(r.get("station", "")),
+                hours_to_settlement=r.get("hours"),
+                ens_band_offset=ens_band_offset,
+                ens_skill_mult=ens_skill_mult,
+                all_band_skill=all_band_ens_skill,
+            )
+            self.w_prior[i] = adj_p
             for j, fam in enumerate(NGR.FAMILIES):
-                if fam in r["moments"]:
-                    self.m[i, j], self.s[i, j] = r["moments"][fam]
+                if fam in adj_m:
+                    self.m[i, j], self.s[i, j] = adj_m[fam]
                     self.has[i, j] = True
 
-    def predict(self, theta):
-        return NGR.predict_batch(theta, m=self.m, s=self.s, has=self.has, F=self.F, Z=self.Z, L=self.L,
-                                 rad=self.rad, tlo=self.tlo, thi=self.thi, mask=self.mask)[0]
+            # Decoupled pure Layer-1 single-system ensemble linear pool baseline
+            raw_pool = r.get("pure_pool") or r.get("fallback")
+            if raw_pool is not None:
+                arr_p = np.maximum(np.asarray(raw_pool, float), NGR.FLOOR)
+                self.fb[i, :k] = arr_p / float(arr_p.sum())
+            else:
+                w_act = np.where(self.has[i], self.w_prior[i], 0.0)
+                w_act = w_act / max(float(w_act.sum()), 1e-9)
+                pq = np.zeros(k)
+                for j in range(nf):
+                    if self.has[i, j]:
+                        zl = np.where(np.isfinite(self.tlo[i, :k]), (self.tlo[i, :k] - self.m[i, j]) / max(self.s[i, j], 0.35), -np.inf)
+                        zh = np.where(np.isfinite(self.thi[i, :k]), (self.thi[i, :k] - self.m[i, j]) / max(self.s[i, j], 0.35), np.inf)
+                        pq += w_act[j] * np.clip(ndtr(zh) - ndtr(zl), 0.0, None)
+                pq = np.maximum(pq, NGR.FLOOR)
+                self.fb[i, :k] = pq / float(pq.sum())
+
+    def predict(self, theta, *, copula_calibrator: Mapping[str, list[float]] | None = None):
+        cal_use = self.copula_calibrator if copula_calibrator is None else copula_calibrator
+        return NGR.predict_batch(
+            theta, m=self.m, s=self.s, has=self.has, F=self.F, Z=self.Z, L=self.L,
+            rad=self.rad, tlo=self.tlo, thi=self.thi, mask=self.mask,
+            w_prior=self.w_prior, rad_prior=self.rad_prior,
+            dedicated_mask=self.ded_mask, dedicated_bw=self.ded_bw,
+            dedicated_bc=self.ded_bc, dedicated_c0=self.ded_c0,
+            dedicated_sd_mult=self.ded_sd_mult,
+            sd_det=self.sd_det, is_f=self.is_f,
+            station_sd_mult=self.station_sd_mult,
+            bands=self.bands, copula_calibrator=cal_use,
+            cld_lat=self.cld_lat,
+        )[0]
+
+    def predict_with_cdfs(self, theta):
+        return NGR.predict_batch(
+            theta, m=self.m, s=self.s, has=self.has, F=self.F, Z=self.Z, L=self.L,
+            rad=self.rad, tlo=self.tlo, thi=self.thi, mask=self.mask,
+            w_prior=self.w_prior, rad_prior=self.rad_prior,
+            dedicated_mask=self.ded_mask, dedicated_bw=self.ded_bw,
+            dedicated_bc=self.ded_bc, dedicated_c0=self.ded_c0,
+            dedicated_sd_mult=self.ded_sd_mult,
+            sd_det=self.sd_det, is_f=self.is_f,
+            station_sd_mult=self.station_sd_mult,
+            bands=self.bands, copula_calibrator=None, return_cdfs=True,
+            cld_lat=self.cld_lat,
+        )
+
+    def loss_and_grad(self, theta, *, reg_l2: float | tuple[float, ...] = NGR.THETA_REG_VEC, base_x0: np.ndarray | None = None):
+        return NGR.logscore_and_grad(
+            theta, m=self.m, s=self.s, has=self.has, F=self.F, Z=self.Z, L=self.L, rad=self.rad,
+            tlo=self.tlo, thi=self.thi, mask=self.mask, win=self.win, w_prior=self.w_prior,
+            rad_prior=self.rad_prior, dedicated_mask=self.ded_mask, dedicated_bw=self.ded_bw,
+            dedicated_bc=self.ded_bc, dedicated_c0=self.ded_c0, dedicated_sd_mult=self.ded_sd_mult,
+            sd_det=self.sd_det, is_f=self.is_f, station_sd_mult=self.station_sd_mult,
+            reg_l2=reg_l2, base_x0=base_x0, cld_lat=self.cld_lat,
+        )
 
     def scores(self, q) -> dict[str, np.ndarray]:
         idx = np.arange(len(q))
@@ -214,11 +1396,236 @@ class Batch:
         }
 
 
-def fit_theta(batch: Batch, warm=None) -> np.ndarray:
-    x0 = NGR.initial_theta() if warm is None else np.asarray(warm, float)
-    res = minimize(lambda t: float(batch.scores(batch.predict(t))["logscore"].mean()), x0,
-                   method="L-BFGS-B", options={"maxiter": 300})
+def fit_theta(batch: Batch, warm=None, *, maxiter: int | None = None) -> np.ndarray:
+    base_x0 = NGR.initial_theta()
+    x0 = base_x0.copy() if warm is None else np.asarray(warm, float)
+    iters = (180 if warm is None else 35) if maxiter is None else int(maxiter)
+    bounds = NGR.THETA_BOUNDS[: len(x0)] if len(x0) <= len(NGR.THETA_BOUNDS) else None
+    res = minimize(
+        lambda t: batch.loss_and_grad(t, reg_l2=NGR.THETA_REG_VEC[: len(t)], base_x0=base_x0[: len(t)]),
+        x0, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": iters, "ftol": 1e-8},
+    )
     return res.x
+
+
+def fit_station_sd_mult(batch: Batch, theta: np.ndarray, ref_day: date) -> tuple[dict[str, float], np.ndarray]:
+    """Causal (< ref_day, prefix-only in training) non-basin 46-station EB residual volatility multiplier."""
+    if len(batch.records) < 40:
+        return {}, np.ones(len(batch.records), float)
+    th_no_fl = np.asarray(theta, float).copy()
+    if len(th_no_fl) > NGR.SD_FLOOR_IDX:
+        th_no_fl[NGR.SD_FLOOR_IDX] = 0.0
+    _q, mu_t, sd_t = NGR.predict_batch(
+        th_no_fl, m=batch.m, s=batch.s, has=batch.has, F=batch.F, Z=batch.Z, L=batch.L,
+        rad=batch.rad, tlo=batch.tlo, thi=batch.thi, mask=batch.mask,
+        w_prior=batch.w_prior, rad_prior=batch.rad_prior,
+        dedicated_mask=batch.ded_mask, dedicated_bw=batch.ded_bw,
+        dedicated_bc=batch.ded_bc, dedicated_c0=batch.ded_c0,
+        dedicated_sd_mult=batch.ded_sd_mult,
+        sd_det=batch.sd_det, is_f=batch.is_f,
+        cld_lat=batch.cld_lat,
+    )
+    df_v = NGR.theta_df(th_no_fl) or 10.0
+    # Clipped Student-t unit second moment E[clip(T_df, -4.5, 4.5)^2] via deterministic quantile grid
+    u_grid = np.linspace(0.001, 0.999, 999)
+    from scipy.special import stdtrit  # noqa: PLC0415
+    tz2 = float(np.mean(np.clip(stdtrit(df_v, u_grid), -4.5, 4.5) ** 2))
+    ro = ref_day.toordinal()
+    dec = 0.5 ** (1.0 / 35.0)
+    do = np.array([date.fromisoformat(str(r["day"])).toordinal() for r in batch.records], int)
+    wa = dec ** np.maximum(0, ro - do)
+    y_c = np.array([float(r["y_c"]) for r in batch.records], float)
+    z2r = (np.clip((y_c - mu_t) / np.maximum(sd_t, 0.25), -4.5, 4.5) ** 2) / max(tz2, 0.5)
+
+    st_rows: dict[str, list[int]] = defaultdict(list)
+    grp_items: dict[tuple[bool, str], list[tuple[float, float]]] = defaultdict(list)
+    for i, st in enumerate(batch.stations):
+        if batch.ded_mask[i]:
+            continue
+        st_rows[st].append(i)
+        grp_items[(bool(batch.is_f[i] > 0.5), archetype_of(st))].append((float(z2r[i]), float(wa[i])))
+    gp_map: dict[tuple[bool, str], float] = {}
+    for g, it in grp_items.items():
+        vs = np.array([x[0] for x in it], float)
+        ws = np.array([x[1] for x in it], float)
+        wss = float(ws.sum())
+        ne = (wss * wss) / max(float((ws * ws).sum()), 1e-9)
+        gp_map[g] = 1.0 + (ne / (ne + 65.0)) * (float((ws * vs).sum() / wss) - 1.0)
+
+    sm_map: dict[str, float] = {}
+    tr_m = np.ones(len(batch.records), float)
+    for st, idxs in sorted(st_rows.items()):
+        ia = np.array(idxs, int)
+        gp = gp_map.get((bool(batch.is_f[ia[0]] > 0.5), archetype_of(st)), 1.0)
+        vs, ws, d_sub = z2r[ia], wa[ia], do[ia]
+        wss = float(ws.sum())
+        ne = (wss * wss) / max(float((ws * ws).sum()), 1e-9)
+        vst = gp + (ne / (ne + 40.0)) * (float((ws * vs).sum() / wss) - gp)
+        sm_map[st] = round(float(math.sqrt(np.clip(vst, 0.84, 1.32))), 5)
+
+        ord_t = np.argsort(d_sub, kind="mergesort")
+        vs_o, ws_o, do_o = vs[ord_t], ws[ord_t], d_sub[ord_t]
+        c_ws, c_w2, c_wv = np.cumsum(ws_o), np.cumsum(ws_o * ws_o), np.cumsum(ws_o * vs_o)
+        first_pos = np.searchsorted(do_o, do_o, side="left")
+        for k_p, orig_row in enumerate(ia[ord_t]):
+            fp = int(first_pos[k_p])
+            if fp < 5:
+                tr_m[orig_row] = float(math.sqrt(np.clip(gp, 0.84, 1.32)))
+            else:
+                w_p, w2_p, wv_p = float(c_ws[fp - 1]), float(c_w2[fp - 1]), float(c_wv[fp - 1])
+                nep = (w_p * w_p) / max(w2_p, 1e-9)
+                vp = gp + (nep / (nep + 40.0)) * ((wv_p / w_p) - gp)
+                tr_m[orig_row] = float(math.sqrt(np.clip(vp, 0.84, 1.32)))
+    return sm_map, tr_m
+
+
+class SmoothUnitCopulaCalibrator:
+    """Fast strictly causal (< ref_day) 4-param Smooth Monotone Gaussian-Copula CDF Recalibrator (C vs F units)."""
+
+    def __init__(self, half_life_days: float = 40.0, rel_weight: float = 6.0):
+        self.rows: list[tuple[int, bool, np.ndarray, np.ndarray, int, bool]] = []
+        self.half_life = half_life_days
+        self.rel_weight = rel_weight
+        self._warm: dict[str, np.ndarray] = {}
+        self._last_ord = -999999
+        self._cached: dict[str, list[float]] = {}
+
+    def add_batch(self, day: str, batch: Batch, clo: np.ndarray, chi: np.ndarray) -> None:
+        d_ord = date.fromisoformat(day).toordinal()
+        for i in range(len(batch.records)):
+            k = int(batch.mask[i].sum())
+            self.rows.append((
+                d_ord, bool(batch.is_f[i] > 0.5),
+                clo[i, :k].copy(), chi[i, :k].copy(),
+                int(batch.win[i]), bool(batch.ded_mask[i]),
+            ))
+
+    def _fit_sub(self, sub: list[tuple], ref_ord: int, prior_p: np.ndarray, x_init: np.ndarray, *, reg_strength: float) -> np.ndarray:
+        n = len(sub)
+        if n < 60:
+            return prior_p.copy()
+        Km = max(len(x[2]) for x in sub)
+        ULO, UHI = np.zeros((n, Km)), np.ones((n, Km))
+        M = np.zeros((n, Km), bool)
+        O = np.zeros((n, Km))
+        W = np.array([x[4] for x in sub], int)
+        ords = np.array([x[0] for x in sub], int)
+        dec = 0.5 ** (1.0 / self.half_life)
+        rw = dec ** np.maximum(0, ref_ord - ords)
+        rw = rw / float(rw.sum())
+        for i, x in enumerate(sub):
+            k = len(x[2])
+            ULO[i, :k], UHI[i, :k], M[i, :k], O[i, x[4]] = x[2], x[3], True, 1.0
+        idx = np.arange(n)
+
+        p1_lo, n0_lo = ULO >= (1.0 - 1e-12), ULO <= 1e-12
+        m_lo = ~(p1_lo | n0_lo) & M
+        ZLO, SLO, LLO = np.zeros((n, Km)), np.zeros((n, Km)), np.zeros((n, Km))
+        if np.any(m_lo):
+            zl = ndtri(np.clip(ULO[m_lo], 1e-12, 1.0 - 1e-12))
+            r2l = 1.0 + 0.25 * zl * zl
+            ZLO[m_lo], SLO[m_lo], LLO[m_lo] = zl, zl / np.sqrt(r2l), np.log(r2l)
+
+        p1_hi, n0_hi = UHI >= (1.0 - 1e-12), UHI <= 1e-12
+        m_hi = ~(p1_hi | n0_hi) & M
+        ZHI, SHI, LHI = np.zeros((n, Km)), np.zeros((n, Km)), np.zeros((n, Km))
+        if np.any(m_hi):
+            zh = ndtri(np.clip(UHI[m_hi], 1e-12, 1.0 - 1e-12))
+            r2h = 1.0 + 0.25 * zh * zh
+            ZHI[m_hi], SHI[m_hi], LHI[m_hi] = zh, zh / np.sqrt(r2h), np.log(r2h)
+
+        centers = np.array([0.008, 0.022, 0.05, 0.095, 0.16, 0.25, 0.36, 0.48, 0.62])
+        widths = np.array([0.010, 0.016, 0.025, 0.038, 0.052, 0.068, 0.080, 0.090, 0.110])
+        RW_M = np.where(M, rw[:, None], 0.0)[M]
+        RW_M_SUM = float(RW_M.sum())
+        OF = O[M]
+        rw_rel = self.rel_weight
+
+        def obj_and_grad(p: np.ndarray) -> tuple[float, np.ndarray]:
+            al, lb, ga, de = float(p[0]), float(p[1]), float(p[2]), float(p[3])
+            be = math.exp(lb)
+            clo = np.where(p1_lo, 1.0, 0.0)
+            phi_lo = np.zeros((n, Km))
+            if np.any(m_lo):
+                zt_lo = al + be * ZLO[m_lo] + ga * SLO[m_lo] + de * LLO[m_lo]
+                clo[m_lo] = ndtr(zt_lo)
+                phi_lo[m_lo] = INV_SQRT_2PI * np.exp(-0.5 * zt_lo * zt_lo)
+            chi = np.where(p1_hi, 1.0, 0.0)
+            phi_hi = np.zeros((n, Km))
+            if np.any(m_hi):
+                zt_hi = al + be * ZHI[m_hi] + ga * SHI[m_hi] + de * LHI[m_hi]
+                chi[m_hi] = ndtr(zt_hi)
+                phi_hi[m_hi] = INV_SQRT_2PI * np.exp(-0.5 * zt_hi * zt_hi)
+
+            diff_c = chi - clo
+            rq = np.where(M, np.maximum(diff_c, 0.0), 0.0)
+            fl = np.where(M, np.maximum(rq, NGR.FLOOR), 0.0)
+            rs = fl.sum(1, keepdims=True)
+            q = fl / rs
+            nll = float(-np.sum(rw * np.log(q[idx, W])))
+            brier_res = np.where(M, q - O, 0.0)
+            brier = float(np.sum(rw * (brier_res ** 2).sum(1)))
+
+            g_q = 0.30 * rw[:, None] * brier_res
+            g_q[idx, W] -= rw / q[idx, W]
+            rel = 0.0
+            if rw_rel > 0.0:
+                qf = q[M]
+                d_fo = qf - OF
+                diff_mat = (qf[:, None] - centers[None, :]) / widths[None, :]
+                kw_mat = RW_M[:, None] * np.exp(-0.5 * (diff_mat ** 2))
+                ks_vec = kw_mat.sum(0)
+                vk = ks_vec > 1e-5
+                g_qf = np.zeros_like(qf)
+                if np.any(vk):
+                    bias_vec = (kw_mat[:, vk] * d_fo[:, None]).sum(0) / ks_vec[vk]
+                    rel += float(np.sum((ks_vec[vk] / RW_M_SUM) * (bias_vec ** 2)))
+                    g_qf += kw_mat[:, vk] @ (2.0 * bias_vec / RW_M_SUM)
+                arg_m = q.argmax(1)
+                mb = float(np.dot(rw, q[idx, arg_m] - (arg_m == W).astype(float)))
+                rel += 0.5 * (mb * mb)
+                g_q[idx, arg_m] += rw_rel * mb * rw
+                g_q_rel = np.zeros_like(q)
+                g_q_rel[M] = rw_rel * g_qf
+                g_q += g_q_rel
+
+            dot_gq = (g_q * q).sum(1, keepdims=True)
+            g_fl = np.where(M, (g_q - dot_gq) / rs, 0.0)
+            g_raw = np.where(M & (diff_c > NGR.FLOOR), g_fl, 0.0)
+            d_hi, d_lo = g_raw * phi_hi, -g_raw * phi_lo
+            grad = np.array([
+                float((d_hi + d_lo).sum()),
+                float((be * (d_hi * ZHI + d_lo * ZLO)).sum()),
+                float((d_hi * SHI + d_lo * SLO).sum()),
+                float((d_hi * LHI + d_lo * LLO).sum()),
+            ], float)
+            d_p = p - prior_p
+            return nll + 0.15 * brier + rw_rel * rel + reg_strength * float(np.dot(d_p, d_p)), grad + 2.0 * reg_strength * d_p
+
+        bounds = [(-0.35, 0.35), (-0.30, 0.30), (-0.22, 0.22), (-0.22, 0.22)]
+        res = minimize(obj_and_grad, x_init, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 28, "ftol": 1e-8})
+        return res.x.copy()
+
+    def fit_as_of(self, ref_day: date, *, force: bool = False) -> dict[str, list[float]]:
+        ref_ord = ref_day.toordinal()
+        past = [x for x in self.rows if (ref_ord - 75) <= x[0] < ref_ord and not x[5]]
+        n_days = len({x[0] for x in past})
+        if n_days < 14:
+            return {}
+        if not force and (ref_ord - self._last_ord < 5) and self._cached:
+            return self._cached
+        zero = np.zeros(4, float)
+        pg = self._fit_sub(past, ref_ord, zero, self._warm.get("glob", zero), reg_strength=0.14)
+        self._warm["glob"] = pg
+        out: dict[str, list[float]] = {}
+        for uf, u_key in ((False, "C"), (True, "F")):
+            sub_u = [x for x in past if x[1] == uf]
+            pu = self._fit_sub(sub_u, ref_ord, pg, self._warm.get(u_key, pg), reg_strength=0.28)
+            self._warm[u_key] = pu
+            out[u_key] = [round(float(v), 6) for v in pu]
+        self._last_ord = ref_ord
+        self._cached = out
+        return out
 
 
 def _boot(per_day: dict[str, list[float]]) -> tuple[float, float]:
@@ -231,32 +1638,357 @@ def _boot(per_day: dict[str, list[float]]) -> tuple[float, float]:
     return float(np.percentile(stats, 2.5)), float(np.percentile(stats, 97.5))
 
 
-def walk_forward(records: list[dict]) -> dict:
-    """Each event day from SCORE_FROM under bias and theta fitted on the days before it, against the fallback."""
+DEDICATED_DET_HISTORY_DAYS = 120
+DEDICATED_DET_POWER = 2.0
+DEDICATED_DET_N0 = 5.0
+DET_HIST_CACHE_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_det_history_cache_v1.json"
 
+
+def load_dedicated_det_history(
+    conn: sqlite3.Connection,
+    *,
+    until_day: date,
+    stations: list[str] | set[str] | tuple[str, ...] | None = None,
+    cache_path: Path | None = DET_HIST_CACHE_PATH,
+    preloaded_zones: Mapping[str, str] | None = None,
+    preloaded_truths: Mapping[tuple[str, str], float] | None = None,
+) -> dict[str, list[tuple[date, float, dict[str, float]]]]:
+    """Load 120-day settled deterministic history (incl. GFS_SFLUX) across target stations with incremental JSON cache."""
+    from bayes_basket_target import listing_forecast_f as LF  # noqa: PLC0415
+    from bayes_basket_target.deterministic_forecast_family import feature_at, global_roster  # noqa: PLC0415
+    from bayes_basket_target.regional_point_lane import SYSTEM_IDS  # noqa: PLC0415
+
+    if preloaded_zones is not None:
+        zones = dict(preloaded_zones)
+    else:
+        try:
+            zones = {st: tz for st, _lat, _lon, tz in global_roster(conn)}
+        except Exception:  # noqa: BLE001
+            return {}
+    target_stations = sorted({str(s).upper() for s in (stations if stations is not None else zones)})
+    if not target_stations:
+        return {}
+    since = until_day - timedelta(days=DEDICATED_DET_HISTORY_DAYS)
+    if preloaded_truths is not None:
+        truths = dict(preloaded_truths)
+    else:
+        try:
+            truths = LF.formal_truths(conn, since=since, until=until_day)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    cached_by_st: dict[str, dict[str, tuple[float, dict[str, float]]]] = defaultdict(dict)
+    if cache_path is not None and cache_path.exists():
+        try:
+            raw_doc = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_doc, dict) and raw_doc.get("schema") == "p0_ngr_det_history_cache_v1":
+                for st_k, items in (raw_doc.get("stations") or {}).items():
+                    if isinstance(items, list):
+                        for ds, tr_v, dm in items:
+                            if since.isoformat() <= str(ds) <= until_day.isoformat() and isinstance(dm, dict):
+                                cached_by_st[str(st_k).upper()][str(ds)] = (float(tr_v), {str(p): float(v) for p, v in dm.items()})
+        except Exception:  # noqa: BLE001
+            cached_by_st.clear()
+
+    prod_sids = sorted({SYSTEM_IDS[p] for p in (*NGR.ALL_DET_PRODUCTS, "GFS_SFLUX") if p in SYSTEM_IDS})
+    inv_sid = {SYSTEM_IDS[p]: p for p in (*NGR.ALL_DET_PRODUCTS, "GFS_SFLUX") if p in SYSTEM_IDS}
+    dirty = False
+    out: dict[str, list[tuple[date, float, dict[str, float]]]] = {}
+
+    truths_by_st: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for (s_id, ds), tr in sorted(truths.items()):
+        truths_by_st[str(s_id).upper()].append((str(ds), float(tr)))
+
+    for st in target_stations:
+        tz = zones.get(st)
+        if not tz:
+            continue
+        st_cache = cached_by_st[st]
+        st_rows: list[tuple[date, float, dict[str, float]]] = []
+        for ds, tr in truths_by_st.get(st, ()):
+            hit = st_cache.get(ds)
+            if hit is not None and abs(hit[0] - tr) < 1e-4:
+                st_rows.append((date.fromisoformat(ds), tr, hit[1]))
+                continue
+            d = date.fromisoformat(ds)
+            as_of = f"{(d - timedelta(days=1)).isoformat()}T12:00:00Z"
+            try:
+                feats = feature_at(
+                    conn, station_id=st, event_date=ds, as_of_utc=as_of,
+                    settlement_timezone=tz, systems=prod_sids,
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            det_m = {inv_sid[k]: round(float(v["day_max_c"]), 3) for k, v in feats.items() if k in inv_sid}
+            if det_m:
+                st_cache[ds] = (tr, det_m)
+                st_rows.append((d, tr, det_m))
+                dirty = True
+        if st_rows:
+            out[st] = st_rows
+
+    if dirty and cache_path is not None:
+        try:
+            serial = {
+                "schema": "p0_ngr_det_history_cache_v1",
+                "stations": {
+                    st_k: [[ds, round(tv, 4), dm] for ds, (tv, dm) in sorted(dmap.items())]
+                    for st_k, dmap in sorted(cached_by_st.items()) if dmap
+                },
+            }
+            _write(cache_path, serial)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _fit_unpooled_station_det(
+    hist_rows: list[tuple[date, float, dict[str, float]]],
+    *,
+    station: str,
+    ref_day: date,
+    bias: Mapping[str, float],
+    terrain_table: Mapping[str, Any] | None,
+    prefer_gfs_sflux: bool | None = True,
+) -> tuple[dict[str, float], dict[str, float], bool]:
+    """Strictly causal (< ref_day) 120d unpooled 25d L2 bias, inv_mae^2 weights & SFLUX flag."""
+    ref_ord = ref_day.toordinal()
+    decay_base = 0.5 ** (1.0 / NGR.HALF_LIFE_DAYS)
+    if prefer_gfs_sflux is None:
+        gfs_mae: dict[str, float] = {}
+        for cand in ("GFS", "GFS_SFLUX"):
+            ps: list[tuple[int, float]] = []
+            for hd, htr, hdet in hist_rows:
+                if hd >= ref_day or cand not in hdet:
+                    continue
+                l1m = NGR.apply_terrain(
+                    hdet, station_id=station, terrain_table=terrain_table,
+                    products=(cand,), prefer_gfs_sflux=False,
+                )
+                if cand in l1m:
+                    ps.append((hd.toordinal(), float(htr) - l1m[cand]))
+            if len(ps) >= 12:
+                ords = np.array([a for a, _ in ps], int)
+                es = np.array([b for _, b in ps], float)
+                w = decay_base ** np.maximum(0, ref_ord - ords)
+                bs = _wmedian_np(es, w)
+                gfs_mae[cand] = float((w * np.abs(es - bs)).sum() / float(w.sum()))
+        use_sf = bool(
+            station == "ZUUU"
+            or ("GFS_SFLUX" in gfs_mae and "GFS" in gfs_mae and gfs_mae["GFS_SFLUX"] + 0.03 < gfs_mae["GFS"])
+        )
+    else:
+        use_sf = bool(prefer_gfs_sflux)
+
+    det_bias: dict[str, float] = {}
+    det_weights: dict[str, float] = {}
+    for prod in NGR.ALL_DET_PRODUCTS:
+        pairs: list[tuple[int, float]] = []
+        for hd, htr, hdet in hist_rows:
+            if hd >= ref_day:
+                continue
+            l1m = NGR.apply_terrain(
+                hdet, station_id=station, terrain_table=terrain_table,
+                products=(prod,), prefer_gfs_sflux=use_sf,
+            )
+            if prod in l1m:
+                pairs.append((hd.toordinal(), float(htr) - l1m[prod]))
+        if len(pairs) >= 3:
+            ords = np.array([a for a, _ in pairs], int)
+            es = np.array([b for _, b in pairs], float)
+            w = decay_base ** np.maximum(0, ref_ord - ords)
+            ws = float(w.sum())
+            neff = float(ws * ws / float((w * w).sum()))
+            bs = _wmedian_np(es, w)
+            ms = max(float((w * np.abs(es - bs)).sum() / ws), 0.25)
+            det_bias[prod] = round(float(bs), 4)
+            lam = neff / (neff + DEDICATED_DET_N0)
+            det_weights[prod] = round(float(lam * ((1.0 / ms) ** DEDICATED_DET_POWER) + (1.0 - lam) * 1.0), 5)
+        elif prod in bias:
+            det_bias[prod] = round(float(bias[prod]), 4)
+            det_weights[prod] = 1.0
+    return det_bias, det_weights, use_sf
+
+
+def fit_dedicated_station_params(
+    train_records: list[dict],
+    theta: np.ndarray,
+    bias: Mapping[str, float],
+    *,
+    station_bias: Mapping[str, Mapping[str, list[float]]] | None,
+    terrain_table: Mapping[str, Any] | None,
+    station_mae: Mapping[str, Mapping[str, float]] | None,
+    fleet_mae: Mapping[str, float] | None,
+    station_rad_prior: Mapping[str, float] | None,
+    rad_prior_store: ThreeYearRadPriorStore | None,
+    ref_day: date,
+    dedicated_det_history: Mapping[str, list[tuple[date, float, dict[str, float]]]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Build strictly causal (< ref_day) dedicated basin overrides (ZUUU + causal 2yr basin gate)."""
+    if rad_prior_store is None:
+        return {}
+    df_val = NGR.theta_df(theta) or 10.0
+    t_var = df_val / max(df_val - 2.0, 1.0)
+    nf = len(NGR.FAMILIES)
+    rw_g = float(theta[nf + 7]) if len(theta) > nf + 8 else 0.0
+    rc_g = float(theta[nf + 8]) if len(theta) > nf + 8 else 0.0
+    ar_g = float(theta[nf + 10]) if len(theta) > nf + 10 else 0.0
+    target_stations = rad_prior_store.basin_dedicated_stations_as_of(ref_day)
+    out: dict[str, dict[str, Any]] = {}
+    for st in target_stations:
+        sided = rad_prior_store.sided_as_of(ref_day, st)
+        if sided is None:
+            continue
+        by_d: dict[str, dict] = {}
+        for r in train_records:
+            if r.get("station") == st and str(r["day"]) < ref_day.isoformat():
+                d = str(r["day"])
+                if d not in by_d or float(r["hours"]) < float(by_d[d]["hours"]):
+                    by_d[d] = r
+        hist_rows = list((dedicated_det_history or {}).get(st) or ())
+        if not hist_rows and by_d:
+            hist_rows = [
+                (date.fromisoformat(d_s), float(rec["y_c"]), dict(rec["det"]))
+                for d_s, rec in sorted(by_d.items())
+            ]
+        is_anchor = st in NGR.DEDICATED_SIDED_STATIONS
+        det_b, det_w, use_sf = _fit_unpooled_station_det(
+            hist_rows, station=st, ref_day=ref_day, bias=bias, terrain_table=terrain_table,
+            prefer_gfs_sflux=True if is_anchor else None,
+        )
+        ded_det_cfg: dict[str, Any] = (
+            {
+                "prefer_gfs_sflux": use_sf,
+                "det_bias": det_b,
+                "det_weights": det_w,
+                **({} if is_anchor else {"preserve_band_offset": True}),
+            }
+            if det_b and det_w else {}
+        )
+        if is_anchor:
+            sd_mult = 1.0
+            if len(by_d) >= 5:
+                b_st = Batch(
+                    list(by_d.values()), bias, station_bias=station_bias, terrain_table=terrain_table,
+                    station_mae=station_mae, fleet_mae=fleet_mae, station_rad_prior=station_rad_prior,
+                    station_dedicated={st: ded_det_cfg} if ded_det_cfg else None,
+                )
+                if len(b_st.records) >= 5:
+                    th_sym = np.asarray(theta, float).copy()
+                    if len(th_sym) > NGR.SD_FLOOR_IDX:
+                        th_sym[NGR.SD_FLOOR_IDX] = 0.0
+                    _q, mu_st, sd_st = NGR.predict_batch(
+                        th_sym, m=b_st.m, s=b_st.s, has=b_st.has, F=b_st.F, Z=b_st.Z, L=b_st.L,
+                        rad=b_st.rad, tlo=b_st.tlo, thi=b_st.thi, mask=b_st.mask,
+                        w_prior=b_st.w_prior, rad_prior=b_st.rad_prior,
+                        sd_det=b_st.sd_det, is_f=b_st.is_f,
+                        cld_lat=b_st.cld_lat,
+                    )
+                    y_arr = np.array([float(r["y_c"]) for r in b_st.records], float)
+                    errs = np.clip(y_arr - mu_st, -6.0, 6.0)
+                    z2_vals = (errs / np.maximum(sd_st, 0.2)) ** 2 / t_var
+                    w_s = len(z2_vals) / (len(z2_vals) + 15.0)
+                    sd_mult = math.sqrt(max(0.7, min(1.8, 1.0 + w_s * (float(np.mean(z2_vals)) - 1.0))))
+            out[st] = {**sided, "sd_mult": round(float(sd_mult), 5), **ded_det_cfg}
+        else:
+            sided_seas = rad_prior_store.sided_seasonal_as_of(ref_day, st) or sided
+            rp = float((station_rad_prior or {}).get(st, 0.0))
+            v9_w = rw_g + ar_g * rp
+            v9_c = rc_g + ar_g * rp
+            sc = NGR.BASIN_DEDICATED_RAD_SCALE
+            out[st] = {
+                "bw": round(float(sc * sided_seas["bw"] + (1.0 - sc) * v9_w), 5),
+                "bc": round(max(float(sc * sided_seas["bc"] + (1.0 - sc) * v9_c), 0.0), 5),
+                "c0": round(float(sc * sided_seas["c0"]), 5),
+                "sd_mult": 1.0,
+                **ded_det_cfg,
+            }
+    return out
+
+
+def walk_forward(
+    records: list[dict],
+    *,
+    terrain_table: Mapping[str, Any] | None = None,
+    rad_prior_store: ThreeYearRadPriorStore | None = None,
+    dedicated_det_history: Mapping[str, list[tuple[date, float, dict[str, float]]]] | None = None,
+    return_copula_for_day: date | None = None,
+) -> dict | tuple[dict, dict[str, list[float]]]:
+    """Strict causal (< day) walk-forward scored against decoupled pure Layer-1 single-system ensemble pool."""
+
+    ls_det_idx = build_aligned_long_short_det_index(dedicated_det_history, records, terrain_table)
     days = sorted({r["day"] for r in records})
     per: dict[str, dict[str, list[float]]] = {k: {} for k in ("logscore", "brier", "crps")}
     bands: dict[str, list[float]] = {}
     warm = None
+    copula = SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
+
     for day in days:
         test = [r for r in records if r["day"] == day and r["decision_at_utc"] >= NGR.SCORE_FROM_DECISION_UTC]
         train = [r for r in records if r["day"] < day]
         if not test or len({r["day"] for r in train}) < MIN_TRAIN_DAYS:
             continue
-        bias = fit_bias(train)
-        warm = fit_theta(Batch(train, bias), warm)
-        bt = Batch(test, bias)
+        ref_d = date.fromisoformat(day)
+        aux_base = fit_v9_aux_stats(train, ref_day=ref_d, terrain_table=terrain_table)
+        ls_over = query_long_short_det_as_of(ls_det_idx, ref_d, aux_base["det_band_offset"], aux_base)
+        aux = {**aux_base, **ls_over}
+        bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
+        rad_prior = rad_prior_store.as_of(ref_d) if rad_prior_store is not None else {}
+
+        b_tr0 = Batch(
+            train, bias, station_bias=st_bias, terrain_table=terrain_table,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+            loo_lookup=aux["loo_lookup"],
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+        )
+        if not b_tr0.records:
+            continue
+        ref_th = NGR.initial_theta() if warm is None else warm
+        st_sd_map, tr_sd_arr = fit_station_sd_mult(b_tr0, ref_th, ref_d)
+        b_tr0.station_sd_mult = tr_sd_arr
+        warm = fit_theta(b_tr0, warm)
+        if st_sd_map == {}:
+            st_sd_map, _ = fit_station_sd_mult(b_tr0, warm, ref_d)
+
+        st_ded = fit_dedicated_station_params(
+            train, warm, bias, station_bias=st_bias, terrain_table=terrain_table,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+            rad_prior_store=rad_prior_store, ref_day=ref_d,
+            dedicated_det_history=dedicated_det_history,
+        )
+        copula_params = copula.fit_as_of(ref_d)
+        bt = Batch(
+            test, bias, station_bias=st_bias, terrain_table=terrain_table,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+            station_dedicated=st_ded,
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            station_sd_mult=st_sd_map,
+            copula_calibrator=copula_params,
+        )
         if not bt.records:
             continue
-        s_ngr, s_fb = bt.scores(bt.predict(warm)), bt.scores(bt.fb)
+        _q_raw, _mu, _sd, clo_raw, chi_raw = bt.predict_with_cdfs(warm)
+        q_pred = bt.predict(warm, copula_calibrator=copula_params)
+        copula.add_batch(day, bt, clo_raw, chi_raw)
+
+        s_ngr, s_fb = bt.scores(q_pred), bt.scores(bt.fb)
         for k in per:
             per[k][day] = list(s_ngr[k] - s_fb[k])
         for r, d in zip(bt.records, s_ngr["logscore"] - s_fb["logscore"]):
             bands.setdefault(r["band"], []).append(float(d))
-    out: dict = {"n_days": len(per["logscore"]), "n": sum(len(v) for v in per["logscore"].values())}
+
+    out: dict = {
+        "n_days": len(per["logscore"]),
+        "n": sum(len(v) for v in per["logscore"].values()),
+        "baseline": "pure_single_system_ensemble_pool",
+    }
     if not out["n"]:
         out["verdict"] = "INSUFFICIENT"
-        return out
+        return (out, {}) if return_copula_for_day is not None else out
     for k, by_day in per.items():
         allv = [x for v in by_day.values() for x in v]
         lo, hi = _boot(by_day)
@@ -270,34 +2002,192 @@ def walk_forward(records: list[dict]) -> dict:
         out["verdict"] = "PASS"
     else:
         out["verdict"] = "REFUSED"
+    if return_copula_for_day is not None:
+        return out, copula.fit_as_of(return_copula_for_day, force=True)
     return out
 
 
 def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> dict:
-    started = time.time()
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
-    # Charter 284 补记三: 60 event days of P0 envelopes, most of them cold.
-    from scripts.ssot_cold_offload import attach_cold_history  # noqa: PLC0415
+    from bayes_basket_target import listing_forecast_f as LF  # noqa: PLC0415
+    from bayes_basket_target.deterministic_forecast_family import global_roster  # noqa: PLC0415
+    from bayes_basket_target.regional_point_store import HOT_REGIONAL_POINT_DB, attach_regional_point_store  # noqa: PLC0415
+    from scripts.ssot_cold_offload import PRODUCTION_SSOT  # noqa: PLC0415
 
-    attach_cold_history(conn, ["basket_probability_envelope"])
-    conn.execute("PRAGMA query_only=ON")
+    started = time.time()
     today = now.astimezone(timezone.utc).date()
-    start, end = (today - timedelta(days=days)).isoformat(), (today - timedelta(days=1)).isoformat()
+    until_d = today - timedelta(days=1)
+    start, end = (today - timedelta(days=days)).isoformat(), until_d.isoformat()
+    terrain_table = NGR.load_terrain_table()
+    rad_prior_store = ThreeYearRadPriorStore(terrain_table)
+
+    is_prod_db = False
     try:
-        records, counts = collect(conn, start=start, end=end, stations=stations)
+        is_prod_db = db.resolve() == PRODUCTION_SSOT.resolve()
+    except OSError:
+        is_prod_db = False
+    min_keep_day = (today - timedelta(days=RECORDS_CACHE_RETENTION_DAYS)).isoformat()
+    rec_cache = _load_records_cache(RECORDS_CACHE_PATH if is_prod_db else None, min_keep_day=min_keep_day)
+
+    # Phase 1: Hot SSD SSOT read only (<1s; closes immediately so hot SSOT WAL is never pinned across cold HDD I/O).
+    hot_conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+    hot_conn.execute("PRAGMA query_only=ON")
+    try:
+        hot_pop_days = _hot_populated_days(hot_conn, start=start, end=end)
+        roster, truth_by_st, picks_by_sd, missing_sds = _collect_hot_truth_and_picks(
+            hot_conn, start=start, end=end, stations=stations, cached_sds=rec_cache,
+        )
+        try:
+            zones = {st: tz for st, _lat, _lon, tz in global_roster(hot_conn)}
+        except Exception:  # noqa: BLE001
+            zones = {}
+        try:
+            hist_truths = LF.formal_truths(
+                hot_conn, since=until_d - timedelta(days=DEDICATED_DET_HISTORY_DAYS), until=until_d,
+            )
+        except Exception:  # noqa: BLE001
+            hist_truths = {}
+        cloud_by_sd, lat_map = _load_forward_cloudcover_and_lats(hot_conn, start=start, end=end)
     finally:
-        conn.close()
+        hot_conn.close()
+
+    # Phase 2: Standalone cold envelope DB read ONLY for uncached offloaded days (0 IOPS in daily steady state).
+    missing_cold_by_day: dict[str, set[str]] = defaultdict(set)
+    for st_m, day_m in missing_sds:
+        if day_m not in hot_pop_days:
+            missing_cold_by_day[day_m].add(st_m)
+    cold_env_path = _resolve_cold_envelope_path(db=db, missing_cold_days=set(missing_cold_by_day))
+    cold_attached = bool(cold_env_path is not None or any(d not in hot_pop_days for st_t in truth_by_st.values() for d in st_t))
+    if cold_env_path is not None:
+        cold_conn = sqlite3.connect(f"file:{cold_env_path}?mode=ro", uri=True, timeout=120)
+        cold_conn.execute("PRAGMA query_only=ON")
+        try:
+            _merge_cold_picks(cold_conn, missing_cold_by_day, picks_by_sd)
+        finally:
+            cold_conn.close()
+
+    # Phase 3: Standalone regional/deterministic point sidecar SSD read (isolated from hot SSOT WAL).
+    if is_prod_db and HOT_REGIONAL_POINT_DB.is_file() and not HOT_REGIONAL_POINT_DB.is_symlink():
+        reg_conn = sqlite3.connect(f"file:{HOT_REGIONAL_POINT_DB}?mode=ro", uri=True, timeout=120)
+        reg_conn.execute("PRAGMA query_only=ON")
+    else:
+        reg_conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+        attach_regional_point_store(reg_conn, read_only=True)
+        reg_conn.execute("PRAGMA query_only=ON")
+    try:
+        missing_truth_by_st: dict[str, dict[str, float]] = {}
+        for st_m, day_m in missing_sds:
+            if st_m in truth_by_st and day_m in truth_by_st[st_m]:
+                missing_truth_by_st.setdefault(st_m, {})[day_m] = truth_by_st[st_m][day_m]
+        fresh_records, fresh_counts = _materialize_records_from_picks(
+            reg_conn, roster=roster, truth_by_st=missing_truth_by_st, picks_by_sd=picks_by_sd,
+        )
+        all_det_hist = load_dedicated_det_history(
+            reg_conn, until_day=until_d, stations=stations,
+            preloaded_zones=zones, preloaded_truths=hist_truths,
+        )
+    finally:
+        reg_conn.close()
+
+    _attach_asof_cloud_lat(fresh_records, cloud_by_sd, lat_map, terrain_table)
+    cache_dirty = False
+    if is_prod_db:
+        if fresh_records:
+            by_new_sd: dict[str, list[dict]] = defaultdict(list)
+            for rec in fresh_records:
+                by_new_sd[f"{rec['station']}|{rec['day']}"].append(rec)
+            for key_sd, rlist in by_new_sd.items():
+                st_k, d_k = key_sd.split("|", 1)
+                rec_cache[key_sd] = {"y_c": float(truth_by_st[st_k][d_k]), "records": rlist}
+            cache_dirty = True
+
+    records: list[dict] = []
+    cached_sd_hits = 0
+    cached_rec_hits = 0
+    for station in roster:
+        st_truth = truth_by_st.get(station) or {}
+        for day in sorted(st_truth):
+            if (station, day) in missing_sds:
+                continue
+            hit = rec_cache.get(f"{station}|{day}")
+            if hit and hit.get("records"):
+                if _attach_asof_cloud_lat(hit["records"], cloud_by_sd, lat_map, terrain_table):
+                    cache_dirty = True
+                cached_sd_hits += 1
+                cached_rec_hits += len(hit["records"])
+                records.extend(hit["records"])
+    if is_prod_db and cache_dirty:
+        try:
+            _write(RECORDS_CACHE_PATH, {"schema": "p0_ngr_records_cache_v1", "station_days": rec_cache})
+        except Exception:  # noqa: BLE001
+            pass
+    records.extend(fresh_records)
+    records.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r["decision_at_utc"])))
+    counts = {
+        "stations": len(truth_by_st),
+        "station_days": fresh_counts["station_days"] + cached_sd_hits,
+        "picked": fresh_counts["picked"] + cached_rec_hits,
+        "no_systems": fresh_counts["no_systems"],
+        "no_winner": fresh_counts["no_winner"],
+        "cached_station_days": cached_sd_hits,
+    }
     collected = time.time() - started
-    bias = fit_bias(records)
-    batch = Batch(records, bias)
-    theta = fit_theta(batch)
-    forward = walk_forward(records)
+
+    ls_det_idx = build_aligned_long_short_det_index(all_det_hist, records, terrain_table)
+    aux_base = fit_v9_aux_stats(records, ref_day=today, terrain_table=terrain_table)
+    ls_over = query_long_short_det_as_of(ls_det_idx, today, aux_base["det_band_offset"], aux_base)
+    aux = {**aux_base, **ls_over}
+
+    bias, station_bias = aux["bias"], aux["station_bias"]
+    station_mae, fleet_mae = aux["station_mae"], aux["fleet_mae"]
+    station_rad_prior = rad_prior_store.as_of(today)
+
+    batch0 = Batch(
+        records, bias, station_bias=station_bias, terrain_table=terrain_table,
+        station_mae=station_mae, fleet_mae=fleet_mae, station_rad_prior=station_rad_prior,
+        loo_lookup=aux["loo_lookup"],
+        det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+        inv_mae_power=NGR.DET_INV_MAE_POWER,
+        ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+    )
+    theta0 = fit_theta(batch0, maxiter=200)
+    station_sd_mult, tr_sd_arr = fit_station_sd_mult(batch0, theta0, today)
+    batch0.station_sd_mult = tr_sd_arr
+    theta = fit_theta(batch0, theta0, maxiter=80)
+    station_sd_mult, _ = fit_station_sd_mult(batch0, theta, today)
+
+    station_dedicated = fit_dedicated_station_params(
+        records, theta, bias, station_bias=station_bias, terrain_table=terrain_table,
+        station_mae=station_mae, fleet_mae=fleet_mae, station_rad_prior=station_rad_prior,
+        rad_prior_store=rad_prior_store, ref_day=today,
+        dedicated_det_history=all_det_hist,
+    )
+    forward, copula_calibrator = walk_forward(
+        records, terrain_table=terrain_table, rad_prior_store=rad_prior_store,
+        dedicated_det_history=all_det_hist, return_copula_for_day=today,
+    )
+    df_val = NGR.theta_df(theta)
     return {
         "schema": NGR.FIT_SCHEMA, "rule": NGR.RULE_VERSION,
         "fitted_at_utc": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "window": [start, end], "families": list(NGR.FAMILIES), "theta_names": list(NGR.THETA_NAMES),
-        "theta": [round(float(t), 6) for t in theta], "bias": bias,
-        "n_records": len(batch.records), "n_days": len({r["day"] for r in batch.records}),
+        "window": [start, end], "families": list(NGR.FAMILIES),
+        "det_products": list(NGR.DET_PRODUCTS), "regional_products": list(NGR.REGIONAL_PRODUCTS),
+        "theta_names": list(NGR.THETA_NAMES),
+        "theta": [round(float(t), 6) for t in theta], "df": None if df_val is None else round(df_val, 3),
+        "bias": bias, "station_bias": station_bias,
+        "station_mae": station_mae, "fleet_mae": fleet_mae,
+        "inv_mae_power": NGR.DET_INV_MAE_POWER,
+        "det_band_offset": aux["det_band_offset"],
+        "sflux_stations": aux["sflux_stations"],
+        "ens_band_offset": aux["ens_band_offset"],
+        "ens_skill_mult": aux["ens_skill_mult"],
+        "all_band_ens_skill": True,
+        "station_rad_prior": station_rad_prior,
+        "station_sd_mult": station_sd_mult,
+        "copula_calibrator": copula_calibrator,
+        "station_dedicated": station_dedicated,
+        "terrain_loaded": terrain_table is not None,
+        "cold_history_attached": cold_attached,
+        "n_records": len(batch0.records), "n_days": len({r["day"] for r in batch0.records}),
         "score_from_decision_utc": NGR.SCORE_FROM_DECISION_UTC, "walk_forward": forward,
         "counts": counts, "elapsed_seconds": {"collect": round(collected, 1), "total": round(time.time() - started, 1)},
     }
@@ -323,8 +2213,9 @@ def main() -> int:
     payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days)
     wf = payload["walk_forward"]
     print(json.dumps({"n_records": payload["n_records"], "n_days": payload["n_days"],
-                      "theta": dict(zip(NGR.THETA_NAMES, payload["theta"])), "walk_forward": wf,
-                      "elapsed": payload["elapsed_seconds"]}, ensure_ascii=False))
+                      "df": payload["df"], "theta": dict(zip(NGR.THETA_NAMES, payload["theta"])),
+                      "copula_calibrator": payload["copula_calibrator"],
+                      "walk_forward": wf, "elapsed": payload["elapsed_seconds"]}, ensure_ascii=False))
     if not args.dry_run:
         _write(args.out, payload)
         print(f"wrote {args.out}")

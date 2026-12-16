@@ -425,6 +425,18 @@ STAGE_VERSION_EFFECTIVE_FROM: Mapping[str, Mapping[str, str]] = {
         # an hour boundary or new evidence only.  Declared past the push and
         # the restart that deploys it.
         "calibrated_native_cross_ensemble_p0_v34": "2026-10-27T08:00:00Z",
+        # Charter 281 补记四: p0_ngr_v3 (pure native 7 global + <=36h 4 regional,
+        # L1 terrain + L2 station-shrunk bias, Student-t heavy-tail CDF).
+        "calibrated_native_cross_ensemble_p0_v35": "2026-11-25T03:00:00Z",
+        # Charter 281 补记五: p0_ngr_v4 (station x model shrunk weights as family prior).
+        "calibrated_native_cross_ensemble_p0_v36": "2026-11-26T04:00:00Z",
+        # Charter 281 补记十三: old post-certificate P0 chain decoupled (zero fallback);
+        # p0_ngr_v11 4-layer Long-Short 120d/6.5d det + age/TotalVar + Skewed-t + Copula CDF.
+        "calibrated_native_cross_ensemble_p0_v37": "2026-12-09T07:00:00Z",
+        # Charter 281 补记十四 (2026-12-16 「落地C8_CLD_LAT_SD」): p0_ngr_v12 adds
+        # strict-as-of forward latitude-weighted cloud mean (mu_cld_lat <= 0)
+        # and radiation-conditioned log-scale (sd_rad <= 0).
+        "calibrated_native_cross_ensemble_p0_v38": "2026-12-16T06:30:00Z",
     },
     "P0-M": {
         "p0m_taf_observed_v3": "2026-09-06T04:18:00Z",
@@ -893,24 +905,105 @@ def anchor(conn: sqlite3.Connection, *, stage: str) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def _bridge_history_schemas(conn: sqlite3.Connection) -> list[str]:
+    """Return attached schemas (``main`` + any ``cold_*``) holding the base bridge table."""
+
+    schemas: list[str] = []
+    for _seq, name, _file in conn.execute("PRAGMA database_list").fetchall():
+        schema = str(name)
+        if schema == "temp":
+            continue
+        found = conn.execute(
+            f'SELECT 1 FROM "{schema}".sqlite_master'
+            " WHERE type='table' AND name='basket_probability_bridge_history' LIMIT 1"
+        ).fetchone()
+        if found is not None:
+            schemas.append(schema)
+    return schemas
+
+
 def _newest_served_version(
     conn: sqlite3.Connection, *, stage: str, before_utc: str | None = None, probe: int = 50,
 ) -> tuple[str] | None:
     """The posterior version of the newest committed decision of ``stage``
-    (before ``before_utc``) whose envelope the store holds, as a 1-tuple."""
+    (before ``before_utc``) whose envelope the store holds, as a 1-tuple.
 
-    rows = conn.execute(
-        "SELECT checkpoint_id FROM basket_probability_bridge_history"
+    When ``attach_cold_history`` shadows ``basket_probability_bridge_history``
+    with a ``TEMP VIEW`` (``main UNION ALL cold``), SQLite cannot push
+    ``ORDER BY decision_at_utc DESC LIMIT ?`` through the compound view and
+    falls back to scanning and sorting the entire hot + cold history.  Query
+    each underlying schema through its own ``(stage, decision_at_utc)`` index
+    and merge the bounded top-``probe`` candidates in Python instead.
+    """
+
+    has_temp_view = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_temp_master"
+            " WHERE type='view' AND name='basket_probability_bridge_history' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    where = (
         " WHERE stage=? AND state='COMMITTED'"
         + ("" if before_utc is None else " AND decision_at_utc<?")
-        + " ORDER BY decision_at_utc DESC LIMIT ?",
-        (stage, *(() if before_utc is None else (before_utc,)), int(probe)),
-    ).fetchall()
-    for (checkpoint,) in rows:
+    )
+    params = (stage, *(() if before_utc is None else (before_utc,)), int(probe))
+    has_event_date = any(
+        str(row[1]) == "event_date"
+        for row in conn.execute("PRAGMA table_info(basket_probability_bridge_history)")
+    )
+    ev_select = ", event_date" if has_event_date else ", NULL"
+    if has_temp_view:
+        candidates: list[tuple[str, str, str | None]] = []
+        for schema in _bridge_history_schemas(conn):
+            candidates.extend(
+                (str(decided), str(checkpoint), None if ev_date is None else str(ev_date))
+                for checkpoint, decided, ev_date in conn.execute(
+                    f'SELECT checkpoint_id, decision_at_utc{ev_select} FROM "{schema}".basket_probability_bridge_history'
+                    f"{where} ORDER BY decision_at_utc DESC LIMIT ?",
+                    params,
+                ).fetchall()
+            )
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        seen: set[str] = set()
+        checkpoints: list[tuple[str, str | None]] = []
+        for _decided, checkpoint, ev_date in candidates:
+            if checkpoint in seen:
+                continue
+            seen.add(checkpoint)
+            checkpoints.append((checkpoint, ev_date))
+            if len(checkpoints) >= int(probe):
+                break
+    else:
+        checkpoints = [
+            (str(checkpoint), None if ev_date is None else str(ev_date))
+            for checkpoint, ev_date in conn.execute(
+                f"SELECT checkpoint_id{ev_select} FROM basket_probability_bridge_history"
+                f"{where} ORDER BY decision_at_utc DESC LIMIT ?",
+                params,
+            ).fetchall()
+        ]
+    for checkpoint, ev_date in checkpoints:
+        # O14 (2026-11-28): probe hot main.basket_probability_envelope first
+        # (indexed PK on SSD); only fall back to the cold-attached view bounded
+        # by event_date so cold lookups use cold_time_idx instead of full-scanning
+        # the 10 GiB USB-HDD cold file.
         found = conn.execute(
-            "SELECT posterior_version FROM basket_probability_envelope WHERE envelope_id=?",
+            "SELECT posterior_version FROM main.basket_probability_envelope WHERE envelope_id=?",
             (checkpoint,),
         ).fetchone()
+        if found is None and has_temp_view:
+            if ev_date:
+                found = conn.execute(
+                    "SELECT posterior_version FROM basket_probability_envelope"
+                    " WHERE event_date=? AND envelope_id=?",
+                    (ev_date, checkpoint),
+                ).fetchone()
+            else:
+                found = conn.execute(
+                    "SELECT posterior_version FROM basket_probability_envelope WHERE envelope_id=?",
+                    (checkpoint,),
+                ).fetchone()
         if found is not None:
             return (found[0],)
     return None

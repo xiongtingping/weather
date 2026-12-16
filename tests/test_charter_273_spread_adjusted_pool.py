@@ -118,7 +118,7 @@ def test_serving_the_gate_the_certificate_and_the_charter_say_the_same_thing() -
         assert name in block
     from bayes_basket_target import native_ensemble_p0 as P0
     from bayes_basket_target import serving_arithmetic as sa
-    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v34"
+    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v38"
     declared = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v30")
     assert declared and declared == sa.version_effective_from("P0-M", "p0m_taf_likelihood_v33") \
         == sa.version_effective_from("P1", "p1_joint_likelihood_v41")
@@ -128,14 +128,15 @@ def test_serving_the_gate_the_certificate_and_the_charter_say_the_same_thing() -
         assert word in line, word
 
 
-def test_the_gate_tags_the_pool_and_the_compiler_serves_it_without_a_table(monkeypatch) -> None:
+def test_the_gate_tags_the_pool_and_the_compiler_serves_it_without_a_table(monkeypatch, tmp_path) -> None:
     """End to end on the mixed-cycle fixture: with the tables active, the
     gate under SLP pins none and tags the certificate; the compiler narrows
     every system and applies no table layer."""
 
+    import json
     import sqlite3
 
-    from bayes_basket_target import native_ensemble_p0, served_shape
+    from bayes_basket_target import native_ensemble_p0, p0_ngr, station_season
     from tests.test_native_ensemble_p0 import (
         _install_mixed_cycle_calibrations,
         _mixed_packet,
@@ -143,6 +144,15 @@ def test_the_gate_tags_the_pool_and_the_compiler_serves_it_without_a_table(monke
     from tests.test_served_shape_one_order import _activate_non_identity_tables
 
     monkeypatch.setattr(oos, "P0_MEMBERSHIP_MODE", "subset_contest")
+    monkeypatch.setattr(native_ensemble_p0, "P0_MEMBERSHIP_MODE", "subset_contest")
+    monkeypatch.setitem(station_season._SEASON_ANCHOR_MONTH, "TEST", 7)
+    fit_file = tmp_path / "stub_fit.json"
+    fit_file.write_text(json.dumps({
+        "schema": p0_ngr.FIT_SCHEMA, "rule": p0_ngr.RULE_VERSION,
+        "fitted_at_utc": "2026-07-01T00:00:00Z", "theta": list(p0_ngr.initial_theta()),
+        "bias": {}, "walk_forward": {"verdict": "PASS"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(p0_ngr, "FIT_ARTIFACT_PATH", fit_file)
     conn = sqlite3.connect(":memory:")
     _activate_non_identity_tables(conn)
     _install_mixed_cycle_calibrations(conn)
@@ -151,18 +161,9 @@ def test_the_gate_tags_the_pool_and_the_compiler_serves_it_without_a_table(monke
     )]
     assert methods and all(slp.SLP_METHOD_TAG in m for m in methods)
     assert not any("center_width_sha256=" in m or "station_width_sha256=" in m for m in methods)
-    calls: list[object] = []
-    real = served_shape.apply_served_table_layers
-
-    def _spy(probability, **kwargs):
-        calls.append(kwargs["center_width"])
-        return real(probability, **kwargs)
-
-    monkeypatch.setattr(native_ensemble_p0, "apply_served_table_layers", _spy)
     compiled = native_ensemble_p0.compile_native_ensemble_p0(
         conn, forward_packet=_mixed_packet(), decision_at_utc="2026-07-01T13:00:00Z",
     )
-    assert calls == [None]
     lineage = compiled["packet"]["native_probability_envelope"]["lineage"]
     assert "center_width_json" not in lineage
     receipt = __import__("json").loads(lineage["spread_adjusted_pool_json"])
