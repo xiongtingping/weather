@@ -1032,6 +1032,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["knife_edge_penalty_k"] == 0.045
     assert cfg["uncensored_sigma_penalty_k"] == 0.06
     assert cfg["steady_ask_depth_wall_k"] == 0.08
+    assert cfg["prepeak_horizon_penalty_k"] == 0.025
     assert "stale_prior_penalty_k" not in cfg
     assert "shift_lead_penalty_k" not in cfg
     assert cfg["enable_subint_quantization"] is True
@@ -2826,4 +2827,158 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
     assert res_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
     assert res_surge["selected"]["steady_wall_penalty"] == 0.0
     assert res_surge["selected"]["req_edge"] == 0.115
+
+
+def test_t3_prepeak_horizon_penalty_formula_and_surge_exemption():
+    """T3 1-DOF continuous pre-peak horizon elasticity: STEADY/LOCK_CAP only, h2p > 3.0h."""
+    # At or below 3.0h anchor (including post-peak negative h2p): 0 penalty
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_STEADY, hours_to_peak=3.0, horizon_k=0.025
+    ) == 0.0
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_LOCK_CAP, hours_to_peak=1.5, horizon_k=0.025
+    ) == 0.0
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_STEADY, hours_to_peak=-1.0, horizon_k=0.025
+    ) == 0.0
+    # Missing / non-finite h2p or k <= 0 disables cleanly
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_STEADY, hours_to_peak=None, horizon_k=0.025
+    ) == 0.0
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_STEADY, hours_to_peak=5.0, horizon_k=0.0
+    ) == 0.0
+    # STEADY & LOCK_CAP above 3.0h: smooth linear 0.025 * (h2p - 3.0)
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_STEADY, hours_to_peak=5.0, horizon_k=0.025
+    ) == 0.05
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_LOCK_CAP, hours_to_peak=5.44, horizon_k=0.025
+    ) == round(0.025 * 2.44, 6)
+    # SURGE_SWING is completely exempt (preserves early forcing winners)
+    assert L.prepeak_horizon_penalty(
+        seb_regime=L.REGIME_SURGE_SWING, hours_to_peak=5.8, horizon_k=0.025
+    ) == 0.0
+
+
+def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_and_surge():
+    """End-to-end selector check for T3: blocks thin early STEADY/LOCK_CAP, passes h2p<=3h, huge edge & SURGE."""
+    ordered = ["<=17°C", "18°C", ">=19°C"]
+    geom = finite_geometry(ordered, {"<=17°C": [None, 17.5], "18°C": [17.5, 18.5], ">=19°C": [18.5, None]})
+    base_cfg = {
+        "stake_usdc": 3.0,
+        "edge_catalyst": 0.085,
+        "edge_surge": 0.115,
+        "edge_steady": 0.135,
+        "edge_late_lock": 0.070,
+        "knife_edge_penalty_k": 0.0,
+        "uncensored_sigma_penalty_k": 0.0,
+        "steady_ask_depth_wall_k": 0.0,
+        "prepeak_horizon_penalty_k": 0.025,
+        "spread_penalty_k": 0.35,
+        "spread_free_allowance": 0.04,
+        "min_ask": 0.18,
+        "max_ask": 0.76,
+        "max_spread": 0.18,
+        "min_p_exec_mode": 0.32,
+        "comode_max_gap": 0.0,
+        "min_model_confirm_edge": 0.04,
+        "enable_2b_cover": False,
+        "enable_maker_wide": False,
+    }
+    book = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.15, "shares": 20.0}], "bid_levels": [{"price": 0.12, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.31, "shares": 30.0}], "bid_levels": [{"price": 0.27, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.55, "shares": 20.0}], "bid_levels": [{"price": 0.50, "shares": 20.0}]},
+    ]
+    # adj_edge = 0.47 - 0.31 = 0.16 (passes 0.135 base, fails 0.135 + 0.05 = 0.185 at h2p=5.0)
+    belief_steady = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.15, "18°C": 0.47, ">=19°C": 0.38},
+        p_seb={"<=17°C": 0.15, "18°C": 0.47, ">=19°C": 0.38},
+        mu_fut_c=18.0, tau=0.25, rad_forcing_c=0.0, wind_forcing_c=0.0,
+    )
+    assert belief_steady is not None
+
+    # Case 1: Early STEADY (h2p=5.0) -> blocked (0.16 < 0.185)
+    res_early_block = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_steady, book_buckets=book,
+        local_hour=9, hours_to_peak=5.0, cfg=base_cfg,
+    )
+    assert res_early_block["selected"] is None
+    assert str(res_early_block["refusal"]).startswith("adj_edge_below_req:")
+    assert res_early_block["best_raw"]["prepeak_horizon_penalty"] == 0.05
+    assert res_early_block["best_raw"]["req_edge"] == 0.185
+
+    # Case 2: Same STEADY 2 hours later (h2p=3.0) -> PASSES with 0 penalty
+    res_midday_pass = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_steady, book_buckets=book,
+        local_hour=11, hours_to_peak=3.0, cfg=base_cfg,
+    )
+    assert res_midday_pass["selected"] is not None
+    assert res_midday_pass["selected"]["prepeak_horizon_penalty"] == 0.0
+    assert res_midday_pass["selected"]["req_edge"] == 0.135
+
+    # Case 3: Early STEADY (h2p=5.0) with huge edge (0.55 - 0.31 = 0.24 >= 0.185) -> PASSES
+    belief_huge = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.12, "18°C": 0.55, ">=19°C": 0.33},
+        p_seb={"<=17°C": 0.12, "18°C": 0.55, ">=19°C": 0.33},
+        mu_fut_c=18.0, tau=0.25, rad_forcing_c=0.0, wind_forcing_c=0.0,
+    )
+    assert belief_huge is not None
+    res_huge_pass = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_huge, book_buckets=book,
+        local_hour=9, hours_to_peak=5.0, cfg=base_cfg,
+    )
+    assert res_huge_pass["selected"] is not None
+    assert res_huge_pass["selected"]["prepeak_horizon_penalty"] == 0.05
+    assert res_huge_pass["selected"]["req_edge"] == 0.185
+
+    # Case 4: Early SURGE_SWING (h2p=5.5) -> EXEMPT (0 horizon penalty, passes at 0.115)
+    belief_surge = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.15, "18°C": 0.47, ">=19°C": 0.38},
+        p_seb={"<=17°C": 0.15, "18°C": 0.47, ">=19°C": 0.38},
+        mu_fut_c=18.0, tau=0.25, rad_forcing_c=0.35, wind_forcing_c=0.10, p0_mu_c=17.5,
+    )
+    assert belief_surge is not None
+    res_surge = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_surge, book_buckets=book,
+        local_hour=9, hours_to_peak=5.5, cfg=base_cfg,
+    )
+    assert res_surge["selected"] is not None
+    assert res_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert res_surge["selected"]["prepeak_horizon_penalty"] == 0.0
+    assert res_surge["selected"]["req_edge"] == 0.115
+
+    # Case 5: Early LOCK_CAP (b0 floor, h2p=5.0) -> penalized (0.085 + 0.05 = 0.135)
+    book_b0 = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.50, "shares": 20.0}], "bid_levels": [{"price": 0.46, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.35, "shares": 20.0}], "bid_levels": [{"price": 0.31, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.15, "shares": 20.0}], "bid_levels": [{"price": 0.12, "shares": 20.0}]},
+    ]
+    belief_lock = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.61, "18°C": 0.29, ">=19°C": 0.10},
+        p_seb={"<=17°C": 0.61, "18°C": 0.29, ">=19°C": 0.10},
+        mu_fut_c=17.0, tau=0.25, p_peak_locked=0.72,
+    )
+    assert belief_lock is not None
+    # edge = 0.61 - 0.50 = 0.11 (< 0.085 + 0.05 = 0.135) -> blocked at h2p=5.0, passes at h2p=2.5
+    res_lock_early = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_lock, book_buckets=book_b0,
+        local_hour=9, hours_to_peak=5.0, cfg=base_cfg,
+    )
+    assert res_lock_early["selected"] is None
+    assert res_lock_early["best_raw"]["seb_regime"] == L.REGIME_LOCK_CAP
+    assert res_lock_early["best_raw"]["prepeak_horizon_penalty"] == 0.05
+    assert res_lock_early["best_raw"]["req_edge"] == 0.135
+    res_lock_later = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_lock, book_buckets=book_b0,
+        local_hour=12, hours_to_peak=2.5, cfg=base_cfg,
+    )
+    assert res_lock_later["selected"] is not None
+    assert res_lock_later["selected"]["prepeak_horizon_penalty"] == 0.0
+    assert res_lock_later["selected"]["req_edge"] == 0.085
 

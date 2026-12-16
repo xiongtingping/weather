@@ -734,6 +734,7 @@ def size_dominant_maker_quote(
 
 STEADY_WALL_DEPTH_STAKE_MULT: float = 5.0
 STEADY_WALL_MIN_REF_USDC: float = 15.0
+PREPEAK_HORIZON_ANCHOR_HOURS: float = 3.0
 
 
 def steady_ask_depth_wall_penalty(
@@ -763,6 +764,36 @@ def steady_ask_depth_wall_penalty(
     return round(k * math.log(dep / ref_depth), 6)
 
 
+def prepeak_horizon_penalty(
+    *,
+    seb_regime: str,
+    hours_to_peak: float | None,
+    horizon_k: float,
+    anchor_hours: float = PREPEAK_HORIZON_ANCHOR_HOURS,
+) -> float:
+    """1-DOF continuous pre-peak horizon elasticity for non-``SURGE_SWING`` regimes (T3).
+
+    Activates when ``seb_regime != REGIME_SURGE_SWING`` (i.e. ``STEADY`` / ``LOCK_CAP``)
+    and ``hours_to_peak > anchor_hours`` (default ``3.0h``):
+    ``horizon_k * (hours_to_peak - anchor_hours)``.
+    Returns ``0.0`` for ``SURGE_SWING``, missing/non-finite ``hours_to_peak``,
+    ``hours_to_peak <= anchor_hours``, or ``horizon_k <= 0``.
+    """
+    k = _finite_float(horizon_k)
+    h2p = _finite_float(hours_to_peak)
+    anc = _finite_float(anchor_hours)
+    if (
+        seb_regime == REGIME_SURGE_SWING
+        or k is None
+        or k <= 0.0
+        or h2p is None
+        or anc is None
+        or h2p <= anc
+    ):
+        return 0.0
+    return round(k * (h2p - anc), 6)
+
+
 def select_seb_bsm_p1_action(
     *,
     ordered_buckets: Sequence[str],
@@ -772,6 +803,7 @@ def select_seb_bsm_p1_action(
     blocked_buckets: Sequence[str] = (),
     local_hour: int = 13,
     settlement_unit: str | None = None,
+    hours_to_peak: float | None = None,
     cfg: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Select the optimal action across Tier-1A ``TAKER_1B``, Tier-1B ``TAKER_2B``,
@@ -867,6 +899,8 @@ def select_seb_bsm_p1_action(
     sp_free = float(c.get("spread_free_allowance", 0.04))
     wall_k = max(0.0, float(_finite_float(c.get("steady_ask_depth_wall_k")) or 0.0))
     wall_stake_ref = float(_finite_float(c.get("stake_usdc")) or 3.0)
+    horizon_k = max(0.0, float(_finite_float(c.get("prepeak_horizon_penalty_k")) or 0.0))
+    h2p_eff = _finite_float(hours_to_peak) if hours_to_peak is not None else _finite_float(belief.get("hours_to_peak"))
 
     # Build Mode diagnostic even if gated out, for monitor & audit visibility
     mode_row = by_bucket.get(mode_bkt)
@@ -886,7 +920,12 @@ def select_seb_bsm_p1_action(
         stake_usdc=wall_stake_ref,
         wall_k=wall_k,
     )
-    req_edge = round(req_edge + mode_wall_add, 6)
+    mode_h2p_add = prepeak_horizon_penalty(
+        seb_regime=mode_regime,
+        hours_to_peak=h2p_eff,
+        horizon_k=horizon_k,
+    )
+    req_edge = round(req_edge + mode_wall_add + mode_h2p_add, 6)
     mode_raw_edge = round(max_pe - mode_ba, 6) if mode_ba is not None else None
     mode_eff_sp = mode_sp if mode_sp is not None else 0.08
     mode_adj_edge = (
@@ -904,7 +943,9 @@ def select_seb_bsm_p1_action(
         "mid": round(0.5 * (mode_bb + mode_ba), 6) if (mode_bb is not None and mode_ba is not None) else None,
         "spread": mode_sp,
         "ask_depth_usdc": mode_dep_usdc,
+        "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
         "steady_wall_penalty": mode_wall_add,
+        "prepeak_horizon_penalty": mode_h2p_add,
         "edge": mode_raw_edge,
         "adj_edge": mode_adj_edge,
         "req_edge": round(req_edge, 6),
@@ -967,7 +1008,12 @@ def select_seb_bsm_p1_action(
             stake_usdc=wall_stake_ref,
             wall_k=wall_k,
         )
-        bkt_req_edge = round(bkt_req_edge + bkt_wall_add, 6)
+        bkt_h2p_add = prepeak_horizon_penalty(
+            seb_regime=bkt_regime,
+            hours_to_peak=h2p_eff,
+            horizon_k=horizon_k,
+        )
+        bkt_req_edge = round(bkt_req_edge + bkt_wall_add + bkt_h2p_add, 6)
         raw_ed = round(pe_v - ba, 6)
         adj_ed = round(raw_ed - sp_pen * max(0.0, eff_sp - sp_free), 6)
         if adj_ed >= bkt_req_edge - 1e-9:
@@ -985,7 +1031,9 @@ def select_seb_bsm_p1_action(
                 "mid": round(0.5 * (bb + ba), 6) if bb is not None else round(ba - 0.04, 6),
                 "spread": sp,
                 "ask_depth_usdc": bkt_dep_usdc,
+                "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
                 "steady_wall_penalty": bkt_wall_add,
+                "prepeak_horizon_penalty": bkt_h2p_add,
                 "edge": raw_ed,
                 "adj_edge": adj_ed,
                 "req_edge": round(bkt_req_edge, 6),
@@ -3073,6 +3121,7 @@ def plan_seb_edge_stop(
                 blocked_buckets=sorted(held_bkts | set(history["exited_buckets"])),
                 local_hour=local_hour,
                 settlement_unit=st_unit,
+                hours_to_peak=_finite_float(inputs.get("hours_to_peak")),
                 cfg=cfg,
             )
             selected = sel["selected"]
@@ -3139,7 +3188,9 @@ def plan_seb_edge_stop(
                     "peak_regime": belief.get("peak_regime"),
                     "post_pk_adv": belief.get("post_pk_adv"),
                     "req_edge": selected.get("req_edge"),
+                    "hours_to_peak": inputs.get("hours_to_peak"),
                     "steady_wall_penalty": selected.get("steady_wall_penalty"),
+                    "prepeak_horizon_penalty": selected.get("prepeak_horizon_penalty"),
                     "rad_forcing_c": inputs.get("rad_forcing_c"),
                     "wind_forcing_c": inputs.get("wind_forcing_c"),
                     "upper_air_forcing_c": inputs.get("upper_air_forcing_c"),
@@ -3463,8 +3514,11 @@ def plan_seb_edge_stop(
         else:
             req_e = float(selected.get("req_edge") or 0.08)
             wall_pen_1b = max(0.0, float(_finite_float(selected.get("steady_wall_penalty")) or 0.0))
+            h2p_pen_1b = max(0.0, float(_finite_float(selected.get("prepeak_horizon_penalty")) or 0.0))
             adj_ed_1b = _finite_float(selected.get("adj_edge"))
-            kelly_eff_edge_1b = (adj_ed_1b - wall_pen_1b) if adj_ed_1b is not None else None
+            kelly_eff_edge_1b = (
+                (adj_ed_1b - wall_pen_1b - h2p_pen_1b) if adj_ed_1b is not None else None
+            )
             max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_e, 6))
             target_stake_1b, hard_cap_1b = resolve_kelly_leg_sizing(
                 eff_edge=kelly_eff_edge_1b,
@@ -3878,6 +3932,7 @@ __all__ = [
     "execute_seb_edge_stop",
     "lane_cost_today",
     "plan_seb_edge_stop",
+    "prepeak_horizon_penalty",
     "regime_required_edge",
     "select_seb_bsm_p1_action",
     "select_seb_edge_candidate",
