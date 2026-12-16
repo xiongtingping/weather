@@ -179,6 +179,7 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "uncensored_sigma_penalty_k": 0.06,
     "steady_ask_depth_wall_k": 0.08,
     "prepeak_horizon_penalty_k": 0.025,
+    "steady_min_kelly_f": 0.30,
     "edge_catalyst": 0.085,
     "edge_surge": 0.115,
     "edge_steady": 0.135,

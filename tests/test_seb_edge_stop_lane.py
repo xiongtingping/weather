@@ -1033,6 +1033,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["uncensored_sigma_penalty_k"] == 0.06
     assert cfg["steady_ask_depth_wall_k"] == 0.08
     assert cfg["prepeak_horizon_penalty_k"] == 0.025
+    assert cfg["steady_min_kelly_f"] == 0.30
     assert "stale_prior_penalty_k" not in cfg
     assert "shift_lead_penalty_k" not in cfg
     assert cfg["enable_subint_quantization"] is True
@@ -2327,6 +2328,7 @@ def test_v12_lock_cap_replaces_standalone_tau80_and_guards_nocturnal_advection()
 
 def test_v14_alignment_p1_p3_p5_strict_mode_knife_edge_sigma_and_non_cannibalizing_fallback_2b() -> None:
     cfg = dict(strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS)
+    cfg["steady_min_kelly_f"] = 0.0
 
     # 1) P1: comode_max_gap=0.0 blocks Rank-2 co-mode adverse selection even when Rank-2 is cheaper!
     p1_tie = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.44, "21°C": 0.42, "22°C": 0.10, "23°C": 0.03, ">=24°C": 0.01}
@@ -2750,6 +2752,7 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
         "knife_edge_penalty_k": 0.0,
         "uncensored_sigma_penalty_k": 0.0,
         "steady_ask_depth_wall_k": 0.08,
+        "steady_min_kelly_f": 0.0,
         "spread_penalty_k": 0.35,
         "spread_free_allowance": 0.04,
         "min_ask": 0.18,
@@ -2875,6 +2878,7 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
         "uncensored_sigma_penalty_k": 0.0,
         "steady_ask_depth_wall_k": 0.0,
         "prepeak_horizon_penalty_k": 0.025,
+        "steady_min_kelly_f": 0.0,
         "spread_penalty_k": 0.35,
         "spread_free_allowance": 0.04,
         "min_ask": 0.18,
@@ -2981,4 +2985,142 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
     assert res_lock_later["selected"] is not None
     assert res_lock_later["selected"]["prepeak_horizon_penalty"] == 0.0
     assert res_lock_later["selected"]["req_edge"] == 0.085
+
+
+def test_steady_min_kelly_edge_floor_formula_and_regime_exemptions():
+    """1-DOF dimensionless binary Full-Kelly edge floor: STEADY only, k * (1 - ask)."""
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_STEADY, best_ask=0.30, min_kelly_f=0.30
+    ) == 0.21
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_STEADY, best_ask=0.55, min_kelly_f=0.30
+    ) == 0.135
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_STEADY, best_ask=0.20, min_kelly_f=0.30
+    ) == 0.24
+    # LOCK_CAP & SURGE_SWING strictly exempt
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_LOCK_CAP, best_ask=0.30, min_kelly_f=0.30
+    ) == 0.0
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_SURGE_SWING, best_ask=0.30, min_kelly_f=0.30
+    ) == 0.0
+    # Disabled or invalid ask cleanly returns 0.0
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_STEADY, best_ask=0.30, min_kelly_f=0.0
+    ) == 0.0
+    assert L.steady_min_kelly_edge_floor(
+        seb_regime=L.REGIME_STEADY, best_ask=None, min_kelly_f=0.30
+    ) == 0.0
+
+
+def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_non_stacking():
+    """End-to-end selector check for STEADY Kelly floor (k=0.30):
+    1) Blocks mid-price low-conviction STEADY (ask=0.30, p_exec=0.49, adj_edge=0.19 < 0.21).
+    2) Passes strong-edge STEADY at same ask (p_exec=0.52, adj_edge=0.22 >= 0.21).
+    3) Zero extra burden at high ask >= 0.55 (0.30*(1-0.56)=0.132 < 0.135 -> req_edge stays 0.135).
+    4) Non-stacking with SW2 wall: req_edge = max(base + wall, kelly_floor), never summed.
+    5) SURGE_SWING / LOCK_CAP strictly exempt.
+    """
+    ordered = ["<=17°C", "18°C", ">=19°C"]
+    geom = finite_geometry(ordered, {"<=17°C": [None, 17.5], "18°C": [17.5, 18.5], ">=19°C": [18.5, None]})
+    base_cfg = {
+        "stake_usdc": 3.0,
+        "edge_catalyst": 0.085,
+        "edge_surge": 0.115,
+        "edge_steady": 0.135,
+        "edge_late_lock": 0.070,
+        "knife_edge_penalty_k": 0.0,
+        "uncensored_sigma_penalty_k": 0.0,
+        "steady_ask_depth_wall_k": 0.08,
+        "prepeak_horizon_penalty_k": 0.0,
+        "steady_min_kelly_f": 0.30,
+        "spread_penalty_k": 0.35,
+        "spread_free_allowance": 0.04,
+        "min_ask": 0.18,
+        "max_ask": 0.76,
+        "max_spread": 0.18,
+        "min_p_exec_mode": 0.32,
+        "comode_max_gap": 0.0,
+        "min_model_confirm_edge": 0.04,
+        "enable_2b_cover": False,
+        "enable_maker_wide": False,
+    }
+
+    def _mk_book(ask: float, bid: float, depth_usd: float = 10.0) -> list[dict]:
+        return [
+            {"bucket": "<=17°C", "ask_levels": [{"price": 0.15, "shares": 20.0}], "bid_levels": [{"price": 0.12, "shares": 20.0}]},
+            {"bucket": "18°C", "ask_levels": [{"price": ask, "shares": round(depth_usd / ask, 4)}], "bid_levels": [{"price": bid, "shares": 20.0}]},
+            {"bucket": ">=19°C", "ask_levels": [{"price": 0.55, "shares": 20.0}], "bid_levels": [{"price": 0.50, "shares": 20.0}]},
+        ]
+
+    # 1) Mid-price low-conviction STEADY (ask=0.30, p_exec=0.49, adj_edge=0.19 < 0.21) -> BLOCKED
+    b_trap = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.21, "18°C": 0.49, ">=19°C": 0.30},
+        p_seb={"<=17°C": 0.21, "18°C": 0.49, ">=19°C": 0.30},
+        mu_fut_c=18.0, tau=0.45, rad_forcing_c=0.0, wind_forcing_c=0.0,
+    )
+    assert b_trap is not None
+    r_trap = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_trap, book_buckets=_mk_book(0.30, 0.26), local_hour=12, cfg=base_cfg,
+    )
+    assert r_trap["selected"] is None
+    assert r_trap["best_raw"]["steady_kelly_floor"] == 0.21
+    assert r_trap["best_raw"]["req_edge"] == 0.21
+
+    # 2) Higher conviction at same ask=0.30 (p_exec=0.52, adj_edge=0.22 >= 0.21) -> PASSES
+    b_ok = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.18, "18°C": 0.52, ">=19°C": 0.30},
+        p_seb={"<=17°C": 0.18, "18°C": 0.52, ">=19°C": 0.30},
+        mu_fut_c=18.0, tau=0.45, rad_forcing_c=0.0, wind_forcing_c=0.0,
+    )
+    assert b_ok is not None
+    r_ok = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_ok, book_buckets=_mk_book(0.30, 0.26), local_hour=12, cfg=base_cfg,
+    )
+    assert r_ok["selected"] is not None
+    assert r_ok["selected"]["steady_kelly_floor"] == 0.21
+    assert r_ok["selected"]["req_edge"] == 0.21
+
+    # 3) High-ask favorite (ask=0.56, p_exec=0.72, adj_edge=0.16): floor=0.132 < 0.135 -> req_edge stays 0.135
+    b_fav = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.13, "18°C": 0.72, ">=19°C": 0.15},
+        p_seb={"<=17°C": 0.13, "18°C": 0.72, ">=19°C": 0.15},
+        mu_fut_c=18.0, tau=0.45, rad_forcing_c=0.0, wind_forcing_c=0.0,
+    )
+    assert b_fav is not None
+    r_fav = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_fav, book_buckets=_mk_book(0.56, 0.52), local_hour=12, cfg=base_cfg,
+    )
+    assert r_fav["selected"] is not None
+    assert r_fav["selected"]["steady_kelly_floor"] == 0.132
+    assert r_fav["selected"]["req_edge"] == 0.135
+
+    # 4) Non-stacking with SW2 wall ($61.4 wall -> base+wall=0.2478 > floor=0.21 -> req_edge=0.2478, NOT 0.2478+0.21)
+    r_wall = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_ok, book_buckets=_mk_book(0.30, 0.26, depth_usd=61.4), local_hour=12, cfg=base_cfg,
+    )
+    assert r_wall["selected"] is None
+    assert r_wall["best_raw"]["steady_kelly_floor"] == 0.21
+    assert r_wall["best_raw"]["req_edge"] == pytest.approx(0.135 + r_wall["best_raw"]["steady_wall_penalty"], abs=1e-6)
+
+    # 5) SURGE_SWING at ask=0.30 -> EXEMPT (steady_kelly_floor == 0.0, passes at 0.115)
+    b_surge = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.21, "18°C": 0.49, ">=19°C": 0.30},
+        p_seb={"<=17°C": 0.21, "18°C": 0.49, ">=19°C": 0.30},
+        mu_fut_c=18.0, tau=0.45, rad_forcing_c=0.35, wind_forcing_c=0.10, p0_mu_c=17.5,
+    )
+    assert b_surge is not None
+    r_surge = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_surge, book_buckets=_mk_book(0.30, 0.26), local_hour=12, cfg=base_cfg,
+    )
+    assert r_surge["selected"] is not None
+    assert r_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert r_surge["selected"]["steady_kelly_floor"] == 0.0
+    assert r_surge["selected"]["req_edge"] == 0.115
+
 

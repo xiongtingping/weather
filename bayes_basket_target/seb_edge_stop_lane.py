@@ -794,6 +794,33 @@ def prepeak_horizon_penalty(
     return round(k * (h2p - anc), 6)
 
 
+def steady_min_kelly_edge_floor(
+    *,
+    seb_regime: str,
+    best_ask: float | None,
+    min_kelly_f: float,
+) -> float:
+    """1-DOF dimensionless binary Full-Kelly edge floor for neutral-physics ``STEADY`` regime.
+
+    Requires ``adj_edge / (1 - best_ask) >= min_kelly_f``, i.e.
+    ``adj_edge >= min_kelly_f * (1 - best_ask)`` (applied via ``max`` against the
+    base/wall/horizon required edge so penalties never double-stack).
+    Returns ``0.0`` for ``LOCK_CAP`` / ``SURGE_SWING``, invalid ``best_ask``,
+    or ``min_kelly_f <= 0``.
+    """
+    k = _finite_float(min_kelly_f)
+    ba = _finite_float(best_ask)
+    if (
+        seb_regime != REGIME_STEADY
+        or k is None
+        or k <= 0.0
+        or ba is None
+        or not (0.0 < ba < 1.0)
+    ):
+        return 0.0
+    return round(k * (1.0 - ba), 6)
+
+
 def select_seb_bsm_p1_action(
     *,
     ordered_buckets: Sequence[str],
@@ -900,6 +927,7 @@ def select_seb_bsm_p1_action(
     wall_k = max(0.0, float(_finite_float(c.get("steady_ask_depth_wall_k")) or 0.0))
     wall_stake_ref = float(_finite_float(c.get("stake_usdc")) or 3.0)
     horizon_k = max(0.0, float(_finite_float(c.get("prepeak_horizon_penalty_k")) or 0.0))
+    steady_min_kelly_f = max(0.0, float(_finite_float(c.get("steady_min_kelly_f")) or 0.0))
     h2p_eff = _finite_float(hours_to_peak) if hours_to_peak is not None else _finite_float(belief.get("hours_to_peak"))
 
     # Build Mode diagnostic even if gated out, for monitor & audit visibility
@@ -925,7 +953,12 @@ def select_seb_bsm_p1_action(
         hours_to_peak=h2p_eff,
         horizon_k=horizon_k,
     )
-    req_edge = round(req_edge + mode_wall_add + mode_h2p_add, 6)
+    mode_kelly_floor = steady_min_kelly_edge_floor(
+        seb_regime=mode_regime,
+        best_ask=mode_ba,
+        min_kelly_f=steady_min_kelly_f,
+    )
+    req_edge = round(max(req_edge + mode_wall_add + mode_h2p_add, mode_kelly_floor), 6)
     mode_raw_edge = round(max_pe - mode_ba, 6) if mode_ba is not None else None
     mode_eff_sp = mode_sp if mode_sp is not None else 0.08
     mode_adj_edge = (
@@ -946,6 +979,7 @@ def select_seb_bsm_p1_action(
         "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
         "steady_wall_penalty": mode_wall_add,
         "prepeak_horizon_penalty": mode_h2p_add,
+        "steady_kelly_floor": mode_kelly_floor,
         "edge": mode_raw_edge,
         "adj_edge": mode_adj_edge,
         "req_edge": round(req_edge, 6),
@@ -1013,7 +1047,12 @@ def select_seb_bsm_p1_action(
             hours_to_peak=h2p_eff,
             horizon_k=horizon_k,
         )
-        bkt_req_edge = round(bkt_req_edge + bkt_wall_add + bkt_h2p_add, 6)
+        bkt_kelly_floor = steady_min_kelly_edge_floor(
+            seb_regime=bkt_regime,
+            best_ask=ba,
+            min_kelly_f=steady_min_kelly_f,
+        )
+        bkt_req_edge = round(max(bkt_req_edge + bkt_wall_add + bkt_h2p_add, bkt_kelly_floor), 6)
         raw_ed = round(pe_v - ba, 6)
         adj_ed = round(raw_ed - sp_pen * max(0.0, eff_sp - sp_free), 6)
         if adj_ed >= bkt_req_edge - 1e-9:
@@ -1034,6 +1073,7 @@ def select_seb_bsm_p1_action(
                 "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
                 "steady_wall_penalty": bkt_wall_add,
                 "prepeak_horizon_penalty": bkt_h2p_add,
+                "steady_kelly_floor": bkt_kelly_floor,
                 "edge": raw_ed,
                 "adj_edge": adj_ed,
                 "req_edge": round(bkt_req_edge, 6),
@@ -3191,6 +3231,7 @@ def plan_seb_edge_stop(
                     "hours_to_peak": inputs.get("hours_to_peak"),
                     "steady_wall_penalty": selected.get("steady_wall_penalty"),
                     "prepeak_horizon_penalty": selected.get("prepeak_horizon_penalty"),
+                    "steady_kelly_floor": selected.get("steady_kelly_floor"),
                     "rad_forcing_c": inputs.get("rad_forcing_c"),
                     "wind_forcing_c": inputs.get("wind_forcing_c"),
                     "upper_air_forcing_c": inputs.get("upper_air_forcing_c"),
@@ -3938,4 +3979,5 @@ __all__ = [
     "select_seb_edge_candidate",
     "size_dominant_maker_quote",
     "steady_ask_depth_wall_penalty",
+    "steady_min_kelly_edge_floor",
 ]

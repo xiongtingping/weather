@@ -191,6 +191,7 @@
       "uncensored_sigma_penalty_k": 0.06,
       "steady_ask_depth_wall_k": 0.08,
       "prepeak_horizon_penalty_k": 0.025,
+      "steady_min_kelly_f": 0.30,
       "edge_catalyst": 0.085,
       "edge_surge": 0.115,
       "edge_steady": 0.135,
@@ -255,7 +256,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "SEB-BSM × P1 众数体制混合执行线（衔接 p0_seb_bayes_v15 与全额 1/12 整数边界缓冲亚整数 P_seb）：以校准 P1 为唯一锚点、单参数对称分歧折价计算保守信念 P_exec = max(0, P1 - 0.25*|P1 - P_seb|)（disagree_penalty_k=0.25，零二次 tau 线性混权）；严格第一众数（comode_max_gap=0.0，关闭次高桶逆向选择）且 TAKER_1B 强制 P1 与 P_seb 活桶第一众数同桶确认；方向性对齐三态状态机（LOCK_CAP 由原生 p_peak_locked>=0.65 且受夜间暖平流否决并仅绑定保底桶 b0 触发，晚期 0.070 / 常规 0.085；SURGE_SWING 暖强迫仅优待 >b0 & >=P0_base、冷压顶对称优待 b0，门槛 0.115；STEADY 0.135）叠加平滑连续刀锋溢价（knife_edge_penalty_k=0.045）、未删失双侧桶宽度溢价（uncensored_sigma_penalty_k=0.06）、STEADY 1-DOF 无量纲卖一深度弹性（steady_ask_depth_wall_k=0.08，ask_depth > 5*stake 起平滑抬升）及非 SURGE 峰前连续视界弹性（prepeak_horizon_penalty_k=0.025，hours_to_peak > 3.0h 起平滑抬升，SURGE_SWING 豁免）；与 obs_vs_fc_shift 采用同桶共振放行/异桶互斥去重（same_bucket_resonance），启用 1/4 凯利分档仓位（bankroll=100U，2.5–6.0U 单腿硬顶，严格受真实卖一深度 80% 截断）；全 49 站当地 9–18 时安全窗叠加动态峰值门控 hours_to_peak<=6.0（非夜间暖平流且 p_peak_locked>=0.65 豁免，缺值回退 10–17 时）主执行严格第一众数单桶 TAKER_1B（默认卖一 0.18–0.76；美国 F 站 >=13h 解锁卖一上限至 0.86），仅在 TAKER_1B 未触发时启用非抢单互补双桶 Fallback TAKER_2B（带真实股数加权双模 EV >= +6% 校验；MAKER_1B / SELL_TP 关闭），当地 10–21 时执行价差封顶（<=0.05）FAK 主动止损 SELL_STOP（发单前自动撤同 token 0.999 挂单）。"
+      "note": "SEB-BSM × P1 众数体制混合执行线（衔接 p0_seb_bayes_v18 与全额 1/12 整数边界缓冲亚整数 P_seb）：以校准 P1 为唯一锚点、单参数对称分歧折价计算保守信念 P_exec = max(0, P1 - 0.25*|P1 - P_seb|)（disagree_penalty_k=0.25，零二次 tau 线性混权）；严格第一众数（comode_max_gap=0.0，关闭次高桶逆向选择）且 TAKER_1B 强制 P1 与 P_seb 活桶第一众数同桶确认；方向性对齐三态状态机（LOCK_CAP 由原生 p_peak_locked>=0.65 且受夜间暖平流否决并仅绑定保底桶 b0 触发，晚期 0.070 / 常规 0.085；SURGE_SWING 暖强迫仅优待 >b0 & >=P0_base、冷压顶对称优待 b0，门槛 0.115；STEADY 0.135）叠加平滑连续刀锋溢价（knife_edge_penalty_k=0.045）、未删失双侧桶宽度溢价（uncensored_sigma_penalty_k=0.06）、STEADY 1-DOF 无量纲卖一深度弹性（steady_ask_depth_wall_k=0.08，ask_depth > 5*stake 起平滑抬升）、非 SURGE 峰前连续视界弹性（prepeak_horizon_penalty_k=0.025，hours_to_peak > 3.0h 起平滑抬升，SURGE_SWING 豁免）及 STEADY 1-DOF 二元全凯利底线（steady_min_kelly_f=0.30，adj_edge >= max(req_edge, 0.30*(1-ask))，ask>=0.55 自动零加码且不与 SW2/T3 双重叠加）；与 obs_vs_fc_shift 采用同桶共振放行/异桶互斥去重（same_bucket_resonance），启用 1/4 凯利分档仓位（bankroll=100U，2.5–6.0U 单腿硬顶，严格受真实卖一深度 80% 截断）；全 49 站当地 9–18 时安全窗叠加动态峰值门控 hours_to_peak<=6.0（非夜间暖平流且 p_peak_locked>=0.65 豁免，缺值回退 10–17 时）主执行严格第一众数单桶 TAKER_1B（默认卖一 0.18–0.76；美国 F 站 >=13h 解锁卖一上限至 0.86），仅在 TAKER_1B 未触发时启用非抢单互补双桶 Fallback TAKER_2B（带真实股数加权双模 EV >= +6% 校验；MAKER_1B / SELL_TP 关闭），当地 10–21 时执行价差封顶（<=0.05）FAK 主动止损 SELL_STOP（发单前自动撤同 token 0.999 挂单）。"
     },
     "tail_overpriced_no": {
       "enabled": false,
