@@ -70,6 +70,7 @@ ARTIFACT_SCHEMA_V12 = "seb_bayes_p1_artifact_v12"
 ARTIFACT_SCHEMA_V13 = "seb_bayes_p1_artifact_v13"
 ARTIFACT_SCHEMA_V14 = "seb_bayes_p1_artifact_v14"
 ARTIFACT_SCHEMA_V15 = "seb_bayes_p1_artifact_v15"
+ARTIFACT_SCHEMA_V16 = "seb_bayes_p1_artifact_v16"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -77,6 +78,7 @@ POSTERIOR_VERSION_V12 = "p0_seb_bayes_v12"
 POSTERIOR_VERSION_V13 = "p0_seb_bayes_v13"
 POSTERIOR_VERSION_V14 = "p0_seb_bayes_v14"
 POSTERIOR_VERSION_V15 = "p0_seb_bayes_v15"
+POSTERIOR_VERSION_V16 = "p0_seb_bayes_v16"
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -932,7 +934,7 @@ def compute_m4_convergence_gate(
 
 
 def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
-    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
+    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}:
         return N_PHYSICS_PARAMS_V12, N_MEAN_FLUX_V12, N_SCALE_FEAT_V12, N_POOL_S3_V11
     if schema == ARTIFACT_SCHEMA_V11:
         return N_PHYSICS_PARAMS_V11, N_MEAN_FLUX_V11, N_SCALE_FEAT, N_POOL_S3_V11
@@ -952,7 +954,7 @@ def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
 def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = None) -> dict[str, Any]:
     """Fail-closed validation of a sealed SEB-Bayes P1 parameter artifact (v14/v13/v12/v11, or v9..v1)."""
     if not isinstance(doc, Mapping) or doc.get("schema") not in {
-        ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
+        ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
         ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2, ARTIFACT_SCHEMA_V1,
     }:
         raise ContractError("seb_p1_artifact_schema_invalid")
@@ -967,8 +969,8 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
     if expected_sha256 is not None and digest != expected_sha256:
         raise ContractError("seb_p1_artifact_digest_pinned_mismatch")
 
-    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
-        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}:
+    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}:
+        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}:
             if "continuous_obs_clock" in doc and not isinstance(doc.get("continuous_obs_clock"), bool):
                 raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
             a2f = doc.get("a2floor_params")
@@ -1023,7 +1025,7 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
             s3_f = [_finite_float(v, f"seb_p1_artifact_s3_nonfinite:{mode_name}") for v in s3_eta]
             if s3_f[3] < -1e-9 or s3_f[8] < -1e-9:
                 raise ContractError(f"seb_p1_artifact_s3_sign_invalid:{mode_name}")
-        if art_schema == ARTIFACT_SCHEMA_V15:
+        if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}:
             if list(doc.get("retired_mean_slots") or []) != list(V15_RETIRED_MEAN_SLOTS):
                 raise ContractError("seb_p1_artifact_v15_retired_slots_invalid")
             sign_bad = v15_sign_violations(doc)
@@ -1150,16 +1152,16 @@ def infer(
         raise ContractError("seb_p1_evidence_mode_invalid")
     art_schema = str(artifact.get("schema") or ARTIFACT_SCHEMA)
     req_phys_dim, req_phi_dim, req_sc_dim, _ = _artifact_dims(art_schema)
-    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
-    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
-    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15}
-    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
+    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}
+    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}
+    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}
+    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
     is_v8_art = art_schema == ARTIFACT_SCHEMA_V8
-    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
-    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
-    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
-    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
-    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
+    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
+    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
+    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
+    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
+    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
 
     geom = finite_geometry(list(ordered_buckets), dict(bucket_intervals_c))
     intervals = [geom["bucket_intervals_c"][k] for k in ordered_buckets]
@@ -1209,7 +1211,7 @@ def infer(
         phi_list = phi_list + [0.0] * (req_phi_dim - len(phi_list))
     elif len(phi_list) > req_phi_dim and len(phi_list) in {N_MEAN_FLUX_V2, N_MEAN_FLUX, N_MEAN_FLUX_V11, N_MEAN_FLUX_V12}:
         phi_list = phi_list[:req_phi_dim]
-    if art_schema == ARTIFACT_SCHEMA_V15:
+    if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16}:
         phi_list = v15_purify_phi(phi_list, st)
     phi = np.asarray(phi_list, dtype=float)
     if phi.shape != (req_phi_dim,):
@@ -1462,7 +1464,9 @@ def infer(
         post_ver = str(
             artifact.get("posterior_version")
             or (
-                POSTERIOR_VERSION_V15
+                POSTERIOR_VERSION_V16
+                if art_schema == ARTIFACT_SCHEMA_V16
+                else POSTERIOR_VERSION_V15
                 if art_schema == ARTIFACT_SCHEMA_V15
                 else POSTERIOR_VERSION_V14
                 if art_schema == ARTIFACT_SCHEMA_V14
@@ -1779,6 +1783,7 @@ def compute_upper_air_operators_v3(
     t_sunrise: float = 6.5,
     t_noon: float = 12.5,
     t_cutoff: float = 16.5,
+    cap_warm_adv: bool = True,
 ) -> tuple[tuple[float, float, float, float], tuple[float, float], float]:
     """Solar-adaptive upper-air & BLH physical operator builder shared by v3 training and live P1."""
     if not upper_air_24h:
@@ -1846,6 +1851,11 @@ def compute_upper_air_operators_v3(
     else:
         upper_adv_raw = 0.0
     upper_adv_trend = upper_adv_raw * float(act)
+    if cap_warm_adv and upper_adv_trend > 0.0:
+        lo_c = max(0.0, min(1.0, float(low_obs)))
+        s_inv_raw = (shallow_inv_trap / float(act)) if float(act) > 1e-4 else 0.0
+        cap_20 = max(0.0, min(1.0, (1.0 - 0.75 * (lo_c ** 1.2)) * math.exp(-0.65 * max(0.0, s_inv_raw))))
+        upper_adv_trend = upper_adv_trend * cap_20
 
     blh_vent_anom = max(-1.2, min(1.8, (blh_pk - 950.0) / 750.0)) * float(act)
 
@@ -2542,7 +2552,8 @@ def build_live_seb_state(
         if h_clamped <= 17:
             if td_obs is not None and fc_dew is not None:
                 dd_obs = max(0.0, t_obs - float(td_obs))
-                dd_fc = max(0.0, c_now - float(fc_dew))
+                fc_t_ref = fc_h.get("om_temp_c")
+                dd_fc = max(0.0, (float(fc_t_ref) if fc_t_ref is not None else c_now) - float(fc_dew))
                 bowen_dry_anom = max(-1.5, min(1.5, (dd_obs - dd_fc) / 5.0)) * sw_day_scale
             if rh_obs is not None and fc_rh is not None:
                 rh_anom_val = max(-2.0, min(2.0, (float(rh_obs) - float(fc_rh)) / 25.0))
@@ -2780,6 +2791,8 @@ def build_live_seb_state(
         c_now_c=c_now,
         phi_24=phi_24,
         as_of_ts=None,
+        ua_adv_raw=ua_adv_raw,
+        include_late_wf=False,
     )
     phi_27 = phi_24 + [
         round(float(fx16["phi_entrain"]), 6),

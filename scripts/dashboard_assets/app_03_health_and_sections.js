@@ -749,7 +749,7 @@ function modelChainSummary(){
   const {satFull, satNo, satTot, satPct} = satelliteCoverage(L);
   const ls = fw.logscore || {};
   const n3 = x => x == null ? "—" : (Number(x) >= 0 ? "+" : "") + Number(x).toFixed(3);
-  const p1VerNow = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v15";
+  const p1VerNow = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v16";
   return `<h2>现行模型全链状态（F v2 → ${h(G.rule || "p0_ngr_v11")} → ${h(p1VerNow)}）</h2>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>11 家纯原生 L1 地形＋L2 去偏 · 12 站全队保底</i></div>
@@ -1362,7 +1362,7 @@ function mosBayesBoard(){
 
   const {satFull, satNo, satTot, satPct: satCovText} = satelliteCoverage(L);
   const satCovSub = `FULL_SAT ${satFull} · METAR_ONLY ${satNo}`;
-  const p1VerM = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v15";
+  const p1VerM = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v16";
   return `<h2>P0＋SEB/MOS 贝叶斯（${h(p1VerM)}）</h2>
   <p class="sub">现行唯一日内生产概率 P1：P0 先验 ＋ 实况/卫星贝叶斯更新 ＋ canonical 硬下界（零宽限，不回退旧 P1）。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">

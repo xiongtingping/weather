@@ -1566,6 +1566,8 @@ def seal_v12_artifact(
 
 DEFAULT_OUT_V15 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v15.json"
 DEFAULT_V15_BASE = ROOT / "config" / "artifacts" / "p0_seb_bayes_v14.json"
+DEFAULT_OUT_V16 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v16.json"
+DEFAULT_V16_BASE = DEFAULT_OUT_V15
 
 
 def count_v15_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -1652,6 +1654,92 @@ def seal_v15_artifact(
     return sealed_doc
 
 
+def seal_v16_artifact(
+    *,
+    fits_pkl: Path,
+    stage_b_json: Path,
+    model_name: str = "S2a_ADV_CAP",
+    base_artifact_path: Path = DEFAULT_V16_BASE,
+    out_path: Path = DEFAULT_OUT_V16,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v16` (S2a_ADV_CAP) from same-source two-level L-BFGS-B sign-bounded fits.
+
+    The v15 sealed document is the structural base (29-dim layout, retired slots 15/17/23 frozen in
+    place, phi[6] configured warm sectors only, continuous clock, A2FLOOR, M4 kappa); Stage-A physics,
+    A2 mixture, s_cal and Stage-B S3 vectors are replaced with the same-source S2a_ADV_CAP refit
+    (Bug A phi[25] fix + Bug B om_temp_c fix + phi[20] low-cloud/inversion warm-advection capping).
+    Hard gate: zero thermodynamic sign violations before writing.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V15:
+        raise RuntimeError(f"v16 base must be a sealed v15 artifact, got {base.get('schema')}")
+    fits = pickle.loads(Path(fits_pkl).read_bytes())
+    stage_b = json.loads(Path(stage_b_json).read_text(encoding="utf-8"))["stage_b_eta"]
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v15_architecture")}))
+
+    def _r8(seq: Any) -> list[float]:
+        arr = np.asarray(seq, dtype=float)
+        if not np.all(np.isfinite(arr)):
+            raise RuntimeError("v16 non-finite fitted parameter")
+        return [round(float(x), 8) for x in arr]
+
+    for mode in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+        fobj = fits[f"{mode}__{model_name}_PRE1008"]
+        md = doc["modes"][mode]
+        md["physics_fleet"] = _r8(fobj["th_fl"])
+        phys = {f"{st}:{'cool' if bool(cf) else 'warm'}": _r8(vec) for (st, cf), vec in sorted(fobj["theta_map"].items())}
+        for st in sorted({k.split(":")[0] for k in phys}):
+            if f"{st}:cool" not in phys or f"{st}:warm" not in phys:
+                raise RuntimeError(f"v16 incomplete cool/warm pair for {st}")
+        md["physics_by_station_season"] = phys
+        md["mixture_params"] = _r8(fobj["mix_par"])
+        md["s_cal_oof_3"] = _r8(fobj["s_cal"])
+        md["pooling_s3_global"] = _r8(stage_b[mode][model_name])
+        if mode == "METAR_ONLY_NO_SAT":
+            md["sat_phi_indices_zeroed"] = [0, 1]
+
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V16,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V16,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "retired_mean_slots": list(seb_p1.V15_RETIRED_MEAN_SLOTS),
+        "theta_sign_bounds": {str(j): [lo, hi] for j, (lo, hi) in sorted(seb_p1.V15_THETA_SIGN_BOUNDS.items())},
+        "v16_architecture": {
+            "base": f"p0_seb_bayes_v15 ({base['content_sha256']})",
+            "candidate": model_name,
+            "same_source_fixes": (
+                "Bug A: phi[25] reads uncapped ua_adv_raw/phi_24[20] instead of phi_24[21] (retired phi_24[23] excluded); "
+                "Bug B: phi[9] dd_fc uses same-source om_temp_c - fc_dew in NATIVE mode; "
+                "Stage-A/B refit on aligned phi[12,14] daytime cooling + smooth 2C gate and fixed phi[25,26] r_rem scaling"
+            ),
+            "phi20_warm_adv_cap": "continuous low-cloud & shallow-inversion capping on warm upper-air advection: (1 - 0.75 * lo_c**1.2) * exp(-0.65 * max(0, s_inv_raw))",
+            "stage_a_fit": "two-level L-BFGS-B (physics_fleet -> 7 archetypes -> 98 station-seasons) with 21 hard thermodynamic sign bounds",
+            "retired_slots_frozen_in_place": "phi[15], phi[17], phi[23] zeroed at fixed indices (29-dim layout unchanged)",
+            "stage_b": "S3_COND_M1_PRESERVE_P0_11 refit on 2026-09-23..2026-10-07 same-source OOF",
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    sign_violations = count_v15_sign_violations(doc)
+    if sign_violations != 0:
+        raise RuntimeError(f"v16 sign gate failed: {sign_violations} violations {seb_p1.v15_sign_violations(doc)[:5]}")
+    assert sign_violations == 0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, sign_violations=0, "
+        f"sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -1697,7 +1785,27 @@ def main() -> int:
     ap.add_argument("--v15-stage-b-json", default=None, help="JSON with stage_b_eta[mode][model].")
     ap.add_argument("--v15-model", default="Exp-A1", help="Candidate name inside the fits pickle.")
     ap.add_argument("--v15-four-gate-report", default=None, help="Repo-relative path of the four-gate verification record.")
+    ap.add_argument("--seal-v16", action="store_true", help="Seal p0_seb_bayes_v16 (S2a_ADV_CAP) from same-source sign-bounded fits.")
+    ap.add_argument("--v16-fits-pkl", default=None, help="Dual-mode Stage-A fits pickle ({mode}__{model}_PRE1008).")
+    ap.add_argument("--v16-stage-b-json", default=None, help="JSON with stage_b_eta[mode][model].")
+    ap.add_argument("--v16-model", default="S2a_ADV_CAP", help="Candidate name inside the v16 fits pickle.")
+    ap.add_argument("--v16-four-gate-report", default=None, help="Repo-relative path of the v16 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v16:
+        if not args.v16_fits_pkl or not args.v16_stage_b_json:
+            raise SystemExit("--seal-v16 requires --v16-fits-pkl and --v16-stage-b-json")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V16
+        sealed = seal_v16_artifact(
+            fits_pkl=Path(args.v16_fits_pkl),
+            stage_b_json=Path(args.v16_stage_b_json),
+            model_name=str(args.v16_model),
+            out_path=out_path,
+            four_gate_report=args.v16_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v15:
         if not args.v15_fits_pkl or not args.v15_stage_b_json:

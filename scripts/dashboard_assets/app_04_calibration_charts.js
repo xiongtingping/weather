@@ -1509,7 +1509,7 @@ function sdStageVersionTag(stage, e){
   }
   if(stage === "P1"){
     if(e && e.version) return String(e.version);
-    const activeMos = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v15";
+    const activeMos = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v16";
     return activeMos;
   }
   return "";
@@ -1767,7 +1767,7 @@ function sdP1HeroCard(day){
     : "";
   const modeC = sdContinuousModeC(e);
   const headlineVal = modeC != null ? sdTemperature(modeC) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c));
-  const centerTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode ? ` · 众数桶 ${st.mode}${st.mode_p != null ? ` (${sdPc(st.mode_p, 1)})` : ""}` : ""}；分布均值 ${sdTemperature(st.mean_c)}${st.median_c != null ? `；中位数 ${sdN(st.median_c, 2)}°C` : ""}；版本 ${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v15")}（零宽限）；决策于 ${sdLocal(e.decided_at_utc, true)}`;
+  const centerTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode ? ` · 众数桶 ${st.mode}${st.mode_p != null ? ` (${sdPc(st.mode_p, 1)})` : ""}` : ""}；分布均值 ${sdTemperature(st.mean_c)}${st.median_c != null ? `；中位数 ${sdN(st.median_c, 2)}°C` : ""}；版本 ${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v16")}（零宽限）；决策于 ${sdLocal(e.decided_at_utc, true)}`;
   const trendHtml = sdStageTrend(day, stage);
   const moveHtml = sdStageMove(e, stage);
   const recentHtml = sdRecentRuns(day, stage);
@@ -1965,7 +1965,7 @@ function sdStageMove(e, stage){
       + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdN(e.running_high_c, 1)}°C${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdN(sigEff, 2)}°C</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
     const math = kpi + `<details class="sd-fold-recent sd-seb-detail" data-sd-fold="p1-seb-math"><summary>${isV11 ? "物理分解与卫星血统" : "物理分解与卫星血统"}</summary><div class="sd-cons-p">${mathDetail}</div></details>`;
     const tip = isV11
-      ? `P1（${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v15")}）＝A2 二元物理状态机（持续锁顶态 μ_lock / 破云回暖态 μ_break，16 类全字段 METAR 29 维正交通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（11 全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
+      ? `P1（${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v16")}）＝A2 二元物理状态机（持续锁顶态 μ_lock / 破云回暖态 μ_break，16 类全字段 METAR 29 维正交通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（11 全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
       : `P1（${e.version || "p0_seb_bayes_v9"}）＝P0 先验与地表能量收支状态机（SEB）按权重 w_seb 融合，叠加太阳阶段/辐射/风场/高空强迫、锁顶概率与 canonical 已报最高硬下界截断；左边是所绑定的 P0 根，右边是 P0＋SEB 服务向量（零宽限，不回退旧 P1）。`;
     return sdMoveBox("SEB 贝叶斯挪", S.delta_c, S, ["p0", "p1"], math, tip, "", true, {
       excluded: e.excluded || [],
@@ -2080,7 +2080,7 @@ function sdNgrFoot(){
   return `<span title="${sdEsc(tip)}">${word}</span>`;
 }
 function sdProbExplain(){
-  const curP1Ver = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v15";
+  const curP1Ver = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v16";
   return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1Ver)}</code>：A2 二元物理状态机 μ_lock/μ_break＋16 类全字段 METAR 29 维正交通道＋连续观测时钟＋M4 动态阻尼＋S3 纯信息论融合 11 全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
 }
 // The estimates side by side on one clock (user 2026-10-18「放在一起对比」): the
@@ -2761,7 +2761,7 @@ function sdMos(day){
   const isP0 = isSeb || X.temperature_reference_mode === "P0_CENTRE_PLUS_NATIVE_ROLL_SHAPE";
   const base = X.forecast_tmax_ref_c ?? X.forecast_tmax_d1_c;
   const title = isSeb ? "观测更新型 MOS (SEB v5)" : "观测更新型 MOS";
-  const curSebVer = X.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v15");
+  const curSebVer = X.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v16");
   const tag = isSeb ? `生产同源 · ${curSebVer}` : isP0 ? "看板与生产同基准 · P0 基准" : "看板参考 · 含动态项";
   if(X.state !== "ok" || base == null)
     return sdModelCard({title, tag, empty: X.state === "waiting_satellite" ? `日照${sunGap.word}` : X.state === "unfitted" ? "还没有拟合" : "还没有报文"});
