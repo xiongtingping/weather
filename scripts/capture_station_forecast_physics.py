@@ -174,7 +174,124 @@ WHERE {{where}} AND NOT EXISTS (
 # aggregates are derived in the capturer from the hourly series and carry
 # the series that made them, so a reader never re-derives them differently.
 HOURLY_FIELDS = "precipitation"
+HOURLY_REQUEST_FIELDS = (
+    "precipitation,temperature_2m,relative_humidity_2m,"
+    "dew_point_2m,temperature_850hPa,temperature_925hPa,"
+    "temperature_700hPa,boundary_layer_height,wind_speed_10m,"
+    "cloud_cover_low,cloud_cover_mid,cloud_cover_high"
+)
 PRECIP_HOURLY_TABLE = "calibration_station_forecast_precip_hourly_version"
+UPPER_AIR_HOURLY_TABLE = "calibration_station_forecast_upper_air_hourly_version"
+UPPER_AIR_HOURLY_COLUMNS = (
+    "station_id,local_date,source_id,captured_at_utc,capture_mode,"
+    "hourly_upper_air_json,latitude,longitude,settlement_timezone,"
+    "reference_only,content_sha256"
+)
+UPPER_AIR_HOURLY_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {UPPER_AIR_HOURLY_TABLE} (
+    station_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    capture_mode TEXT NOT NULL CHECK (capture_mode IN ('forward','historical')),
+    hourly_upper_air_json TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    settlement_timezone TEXT NOT NULL,
+    reference_only INTEGER NOT NULL CHECK (reference_only = 1),
+    content_sha256 TEXT NOT NULL,
+    PRIMARY KEY (station_id, local_date, source_id, captured_at_utc)
+)
+"""
+UPPER_AIR_HOURLY_INDEX = (
+    f"CREATE INDEX IF NOT EXISTS {UPPER_AIR_HOURLY_TABLE}_day_idx "
+    f"ON {UPPER_AIR_HOURLY_TABLE}(station_id, local_date, captured_at_utc)"
+)
+UPPER_AIR_HOURLY_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {UPPER_AIR_HOURLY_TABLE}_no_{verb.lower()} "
+    f"BEFORE {verb} ON {UPPER_AIR_HOURLY_TABLE} BEGIN "
+    f"SELECT RAISE(ABORT, '{UPPER_AIR_HOURLY_TABLE}_append_only'); END"
+    for verb in ("UPDATE", "DELETE")
+)
+LOWCLOUD_HOURLY_TABLE = "calibration_station_forecast_lowcloud_hourly_version"
+LOWCLOUD_HOURLY_COLUMNS = (
+    "station_id,local_date,source_id,captured_at_utc,capture_mode,"
+    "hourly_lowcloud_json,fc_low_09_15h_pct,fc_mid_09_15h_pct,"
+    "fc_high_09_15h_pct,t2m_dtr_c,latitude,longitude,settlement_timezone,"
+    "reference_only,content_sha256"
+)
+LOWCLOUD_HOURLY_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {LOWCLOUD_HOURLY_TABLE} (
+    station_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    capture_mode TEXT NOT NULL CHECK (capture_mode IN ('forward','historical')),
+    hourly_lowcloud_json TEXT NOT NULL,
+    fc_low_09_15h_pct REAL,
+    fc_mid_09_15h_pct REAL,
+    fc_high_09_15h_pct REAL,
+    t2m_dtr_c REAL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    settlement_timezone TEXT NOT NULL,
+    reference_only INTEGER NOT NULL CHECK (reference_only = 1),
+    content_sha256 TEXT NOT NULL,
+    PRIMARY KEY (station_id, local_date, source_id, captured_at_utc)
+)
+"""
+LOWCLOUD_HOURLY_INDEX = (
+    f"CREATE INDEX IF NOT EXISTS {LOWCLOUD_HOURLY_TABLE}_day_idx "
+    f"ON {LOWCLOUD_HOURLY_TABLE}(station_id, local_date, captured_at_utc)"
+)
+LOWCLOUD_HOURLY_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {LOWCLOUD_HOURLY_TABLE}_no_{verb.lower()} "
+    f"BEFORE {verb} ON {LOWCLOUD_HOURLY_TABLE} BEGIN "
+    f"SELECT RAISE(ABORT, '{LOWCLOUD_HOURLY_TABLE}_append_only'); END"
+    for verb in ("UPDATE", "DELETE")
+)
+INVERSION_FOG_TABLE = "calibration_station_forecast_inversion_fog_version"
+INVERSION_FOG_COLUMNS = (
+    "station_id,local_date,source_id,captured_at_utc,capture_mode,"
+    "morning_rh_mean_pct,morning_dewpoint_dep_c,morning_temp_2m_08h_c,"
+    "temp_850hpa_08h_c,inversion_850_2m_08h_c,windspeed_10m_max,precipitation_sum,"
+    "daytime_rh_10_15h_pct,daytime_wind_10_15h_kmh,"
+    "latitude,longitude,settlement_timezone,reference_only,content_sha256"
+)
+INVERSION_FOG_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {INVERSION_FOG_TABLE} (
+    station_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    captured_at_utc TEXT NOT NULL,
+    capture_mode TEXT NOT NULL CHECK (capture_mode IN ('forward','historical')),
+    morning_rh_mean_pct REAL,
+    morning_dewpoint_dep_c REAL,
+    morning_temp_2m_08h_c REAL,
+    temp_850hpa_08h_c REAL,
+    inversion_850_2m_08h_c REAL,
+    windspeed_10m_max REAL,
+    precipitation_sum REAL,
+    daytime_rh_10_15h_pct REAL,
+    daytime_wind_10_15h_kmh REAL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    settlement_timezone TEXT NOT NULL,
+    reference_only INTEGER NOT NULL CHECK (reference_only = 1),
+    content_sha256 TEXT NOT NULL,
+    PRIMARY KEY (station_id, local_date, source_id, captured_at_utc)
+)
+"""
+INVERSION_FOG_INDEX = (
+    f"CREATE INDEX IF NOT EXISTS {INVERSION_FOG_TABLE}_day_idx "
+    f"ON {INVERSION_FOG_TABLE}(station_id, local_date, captured_at_utc)"
+)
+INVERSION_FOG_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {INVERSION_FOG_TABLE}_no_{verb.lower()} "
+    f"BEFORE {verb} ON {INVERSION_FOG_TABLE} BEGIN "
+    f"SELECT RAISE(ABORT, '{INVERSION_FOG_TABLE}_append_only'); END"
+    for verb in ("UPDATE", "DELETE")
+)
 # Open-Meteo's hourly precipitation is the total of the preceding hour, so the
 # value stamped 15:00 covers 14:00–15:00: hours 0..15 are "before the peak".
 PRECIP_PEAK_HOUR = 15
@@ -314,6 +431,384 @@ def record_hourly_precipitation(
     return {"hourly_days": len(days), "hourly_versions": versions}
 
 
+def hourly_inversion_fog_days(payload: dict) -> dict[str, dict[str, float | None]]:
+    """Aggregate pre-event morning fog/humidity (06..10h local) and 850hPa
+    inversion strength (T_850 - T_2m at 08h local) from the same Open-Meteo payload."""
+
+    hourly = payload.get("hourly") or {}
+    stamps = hourly.get("time") or []
+    t2m = hourly.get("temperature_2m") or []
+    rh2m = hourly.get("relative_humidity_2m") or []
+    td2m = hourly.get("dew_point_2m") or []
+    t850 = hourly.get("temperature_850hPa") or []
+    w10h = hourly.get("wind_speed_10m") or []
+    if not stamps or not (rh2m or t850):
+        return {}
+
+    daily = payload.get("daily") or {}
+    d_times = daily.get("time") or []
+    d_wind = daily.get("windspeed_10m_max") or []
+    d_prcp = daily.get("precipitation_sum") or []
+    daily_meta: dict[str, tuple[float | None, float | None]] = {}
+    for idx, dt_s in enumerate(d_times):
+        w_val = float(d_wind[idx]) if idx < len(d_wind) and d_wind[idx] is not None else None
+        p_val = float(d_prcp[idx]) if idx < len(d_prcp) and d_prcp[idx] is not None else None
+        daily_meta[str(dt_s)] = (w_val, p_val)
+
+    by_day: dict[str, dict[str, list[float]]] = {}
+    at_08: dict[str, dict[str, float]] = {}
+    n_stamps = len(stamps)
+    for i in range(n_stamps):
+        text = str(stamps[i])
+        if len(text) < 13:
+            continue
+        day_s, hr_s = text[:10], text[11:13]
+        try:
+            hr = int(hr_s)
+        except ValueError:
+            continue
+        if hr < 6 or hr > 15:
+            continue
+        bucket = by_day.setdefault(day_s, {"rh": [], "dep": [], "t2": [], "t850": [], "drh": [], "dw": []})
+        v_t2 = float(t2m[i]) if i < len(t2m) and t2m[i] is not None else None
+        v_rh = float(rh2m[i]) if i < len(rh2m) and rh2m[i] is not None else None
+        v_td = float(td2m[i]) if i < len(td2m) and td2m[i] is not None else None
+        v_850 = float(t850[i]) if i < len(t850) and t850[i] is not None else None
+        v_w10 = float(w10h[i]) if i < len(w10h) and w10h[i] is not None else None
+        if 6 <= hr <= 10:
+            if v_rh is not None:
+                bucket["rh"].append(v_rh)
+            if v_t2 is not None and v_td is not None:
+                bucket["dep"].append(v_t2 - v_td)
+            if v_t2 is not None:
+                bucket["t2"].append(v_t2)
+            if v_850 is not None:
+                bucket["t850"].append(v_850)
+            if hr == 8:
+                d08 = at_08.setdefault(day_s, {})
+                if v_t2 is not None:
+                    d08["t2"] = v_t2
+                if v_850 is not None:
+                    d08["t850"] = v_850
+        if 10 <= hr <= 15:
+            if v_rh is not None:
+                bucket["drh"].append(v_rh)
+            if v_w10 is not None:
+                bucket["dw"].append(v_w10)
+
+    out: dict[str, dict[str, float | None]] = {}
+    for day_s, b in sorted(by_day.items()):
+        rh_mean = round(sum(b["rh"]) / len(b["rh"]), 2) if b["rh"] else None
+        dep_mean = round(sum(b["dep"]) / len(b["dep"]), 3) if b["dep"] else None
+        drh_mean = round(sum(b["drh"]) / len(b["drh"]), 2) if b["drh"] else None
+        dw_mean = round(sum(b["dw"]) / len(b["dw"]), 2) if b["dw"] else None
+        d08 = at_08.get(day_s) or {}
+        t2_08 = d08.get("t2")
+        if t2_08 is None and b["t2"]:
+            t2_08 = sum(b["t2"]) / len(b["t2"])
+        t850_08 = d08.get("t850")
+        if t850_08 is None and b["t850"]:
+            t850_08 = sum(b["t850"]) / len(b["t850"])
+        inv = round(t850_08 - t2_08, 3) if (t850_08 is not None and t2_08 is not None) else None
+        if rh_mean is None and dep_mean is None and inv is None:
+            continue
+        w_max, p_sum = daily_meta.get(day_s, (None, None))
+        out[day_s] = {
+            "morning_rh_mean_pct": rh_mean,
+            "morning_dewpoint_dep_c": dep_mean,
+            "morning_temp_2m_08h_c": round(t2_08, 3) if t2_08 is not None else None,
+            "temp_850hpa_08h_c": round(t850_08, 3) if t850_08 is not None else None,
+            "inversion_850_2m_08h_c": inv,
+            "windspeed_10m_max": round(w_max, 2) if w_max is not None else None,
+            "precipitation_sum": round(p_sum, 3) if p_sum is not None else None,
+            "daytime_rh_10_15h_pct": drh_mean,
+            "daytime_wind_10_15h_kmh": dw_mean,
+        }
+    return out
+
+
+def record_inversion_fog(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    payload: dict,
+    scope: dict,
+    settlement_timezone: str,
+    mode: str,
+    captured_at: str,
+) -> dict:
+    """Append one version per station-day whose morning fog/850hPa inversion metrics changed."""
+
+    days = hourly_inversion_fog_days(payload)
+    versions = 0
+    for local_date, metrics in sorted(days.items()):
+        identity = {
+            "schema": "station_forecast_inversion_fog_v1",
+            "station_id": station_id,
+            "local_date": local_date,
+            "source_id": SOURCE_ID,
+            **metrics,
+            "latitude": float(scope["latitude"]),
+            "longitude": float(scope["longitude"]),
+            "settlement_timezone": settlement_timezone,
+        }
+        digest = content_sha256(identity)
+        latest = conn.execute(
+            f"SELECT content_sha256 FROM {INVERSION_FOG_TABLE}"
+            " WHERE station_id=? AND local_date=? AND source_id=?"
+            " ORDER BY captured_at_utc DESC LIMIT 1",
+            (station_id, local_date, SOURCE_ID),
+        ).fetchone()
+        if latest is not None and latest[0] == digest:
+            continue
+        conn.execute(
+            f"INSERT OR IGNORE INTO {INVERSION_FOG_TABLE} ({INVERSION_FOG_COLUMNS})"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+            (
+                station_id, local_date, SOURCE_ID, captured_at, mode,
+                metrics["morning_rh_mean_pct"], metrics["morning_dewpoint_dep_c"],
+                metrics["morning_temp_2m_08h_c"], metrics["temp_850hpa_08h_c"],
+                metrics["inversion_850_2m_08h_c"], metrics["windspeed_10m_max"],
+                metrics["precipitation_sum"],
+                metrics["daytime_rh_10_15h_pct"], metrics["daytime_wind_10_15h_kmh"],
+                float(scope["latitude"]), float(scope["longitude"]),
+                settlement_timezone, digest,
+            ),
+        )
+        versions += 1
+    return {"inversion_fog_days": len(days), "inversion_fog_versions": versions}
+
+
+def hourly_upper_air_days(payload: dict) -> dict[str, dict[str, list[float | None]]]:
+    """Extract 24-hour local-day series for (t850_c, t925_c, t700_c, blh_m)."""
+    hourly = payload.get("hourly") or {}
+    stamps = hourly.get("time") or []
+    t850 = hourly.get("temperature_850hPa") or []
+    t925 = hourly.get("temperature_925hPa") or []
+    t700 = hourly.get("temperature_700hPa") or []
+    blh = hourly.get("boundary_layer_height") or []
+    if not stamps or (not t850 and not t700):
+        return {}
+
+    raw_by_day: dict[str, dict[int, tuple[float | None, float | None, float | None, float | None]]] = {}
+    for i, stamp in enumerate(stamps):
+        text = str(stamp)
+        if len(text) < 13:
+            continue
+        day_s, hr_s = text[:10], text[11:13]
+        try:
+            hr = int(hr_s)
+        except ValueError:
+            continue
+        if not (0 <= hr <= 23):
+            continue
+        v850 = round(float(t850[i]), 3) if i < len(t850) and t850[i] is not None else None
+        v925 = round(float(t925[i]), 3) if i < len(t925) and t925[i] is not None else None
+        v700 = round(float(t700[i]), 3) if i < len(t700) and t700[i] is not None else None
+        vblh = round(float(blh[i]), 3) if i < len(blh) and blh[i] is not None else None
+        raw_by_day.setdefault(day_s, {})[hr] = (v850, v925, v700, vblh)
+
+    out: dict[str, dict[str, list[float | None]]] = {}
+    for day_s, hmap in sorted(raw_by_day.items()):
+        if len(hmap) < 23:
+            continue
+        arr850, arr925, arr700, arrblh = [], [], [], []
+        for h in range(24):
+            tup = hmap.get(h)
+            if tup is None:
+                tup = hmap.get(max(0, h - 1)) or hmap.get(min(23, h + 1)) or (None, None, None, None)
+            arr850.append(tup[0])
+            arr925.append(tup[1])
+            arr700.append(tup[2])
+            arrblh.append(tup[3])
+        if all(v is None for v in arr850) and all(v is None for v in arr700):
+            continue
+        out[day_s] = {
+            "t850_c": arr850,
+            "t925_c": arr925,
+            "t700_c": arr700,
+            "blh_m": arrblh,
+        }
+    return out
+
+
+def record_upper_air_hourly(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    payload: dict,
+    scope: dict,
+    settlement_timezone: str,
+    mode: str,
+    captured_at: str,
+) -> dict:
+    """Append one version per station-day whose 24h upper-air forecast changed."""
+    days = hourly_upper_air_days(payload)
+    versions = 0
+    for local_date, series in sorted(days.items()):
+        identity = {
+            "schema": "station_forecast_upper_air_hourly_v1",
+            "station_id": station_id,
+            "local_date": local_date,
+            "source_id": SOURCE_ID,
+            "hourly_upper_air": series,
+            "latitude": float(scope["latitude"]),
+            "longitude": float(scope["longitude"]),
+            "settlement_timezone": settlement_timezone,
+        }
+        digest = content_sha256(identity)
+        latest = conn.execute(
+            f"SELECT content_sha256 FROM {UPPER_AIR_HOURLY_TABLE}"
+            " WHERE station_id=? AND local_date=? AND source_id=?"
+            " ORDER BY captured_at_utc DESC LIMIT 1",
+            (station_id, local_date, SOURCE_ID),
+        ).fetchone()
+        if latest is not None and latest[0] == digest:
+            continue
+        conn.execute(
+            f"INSERT OR IGNORE INTO {UPPER_AIR_HOURLY_TABLE} ({UPPER_AIR_HOURLY_COLUMNS})"
+            " VALUES (?,?,?,?,?,?,?,?,?,1,?)",
+            (
+                station_id,
+                local_date,
+                SOURCE_ID,
+                captured_at,
+                mode,
+                json.dumps(series, sort_keys=True, separators=(",", ":")),
+                float(scope["latitude"]),
+                float(scope["longitude"]),
+                settlement_timezone,
+                digest,
+            ),
+        )
+        versions += 1
+    return {"upper_air_days": len(days), "upper_air_versions": versions}
+
+
+def hourly_lowcloud_days(payload: dict) -> dict[str, dict]:
+    """Extract 24h layered cloud covers (low/mid/high %) + daytime 09-15h means & 24h T2m DTR."""
+    hourly = payload.get("hourly") or {}
+    stamps = hourly.get("time") or []
+    clow = hourly.get("cloud_cover_low") or []
+    cmid = hourly.get("cloud_cover_mid") or []
+    chigh = hourly.get("cloud_cover_high") or []
+    t2m = hourly.get("temperature_2m") or []
+    if not stamps or not clow:
+        return {}
+
+    raw_by_day: dict[str, dict[int, tuple[float | None, float | None, float | None, float | None]]] = {}
+    for i, stamp in enumerate(stamps):
+        text = str(stamp)
+        if len(text) < 13:
+            continue
+        day_s, hr_s = text[:10], text[11:13]
+        try:
+            hr = int(hr_s)
+        except ValueError:
+            continue
+        if not (0 <= hr <= 23):
+            continue
+        vl = round(float(clow[i]), 3) if i < len(clow) and clow[i] is not None else None
+        vm = round(float(cmid[i]), 3) if i < len(cmid) and cmid[i] is not None else None
+        vh = round(float(chigh[i]), 3) if i < len(chigh) and chigh[i] is not None else None
+        vt = round(float(t2m[i]), 3) if i < len(t2m) and t2m[i] is not None else None
+        raw_by_day.setdefault(day_s, {})[hr] = (vl, vm, vh, vt)
+
+    out: dict[str, dict] = {}
+    for day_s, hmap in sorted(raw_by_day.items()):
+        if len(hmap) < 23:
+            continue
+        arr_l, arr_m, arr_h = [], [], []
+        t_vals: list[float] = []
+        for h in range(24):
+            tup = hmap.get(h)
+            if tup is None:
+                tup = hmap.get(max(0, h - 1)) or hmap.get(min(23, h + 1)) or (None, None, None, None)
+            arr_l.append(tup[0])
+            arr_m.append(tup[1])
+            arr_h.append(tup[2])
+            if tup[3] is not None:
+                t_vals.append(tup[3])
+        if all(v is None for v in arr_l):
+            continue
+        day_l = [v for v in arr_l[9:16] if v is not None]
+        day_m = [v for v in arr_m[9:16] if v is not None]
+        day_h = [v for v in arr_h[9:16] if v is not None]
+        out[day_s] = {
+            "series": {
+                "cloud_low_pct": arr_l,
+                "cloud_mid_pct": arr_m,
+                "cloud_high_pct": arr_h,
+            },
+            "fc_low_09_15h_pct": round(sum(day_l) / len(day_l), 3) if len(day_l) >= 4 else None,
+            "fc_mid_09_15h_pct": round(sum(day_m) / len(day_m), 3) if len(day_m) >= 4 else None,
+            "fc_high_09_15h_pct": round(sum(day_h) / len(day_h), 3) if len(day_h) >= 4 else None,
+            "t2m_dtr_c": round(max(t_vals) - min(t_vals), 3) if len(t_vals) >= 18 else None,
+        }
+    return out
+
+
+def record_lowcloud_hourly(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    payload: dict,
+    scope: dict,
+    settlement_timezone: str,
+    mode: str,
+    captured_at: str,
+) -> dict:
+    """Append one version per station-day whose 24h layered cloud / DTR forecast changed."""
+    days = hourly_lowcloud_days(payload)
+    versions = 0
+    for local_date, item in sorted(days.items()):
+        identity = {
+            "schema": "station_forecast_lowcloud_hourly_v1",
+            "station_id": station_id,
+            "local_date": local_date,
+            "source_id": SOURCE_ID,
+            "hourly_lowcloud": item["series"],
+            "fc_low_09_15h_pct": item["fc_low_09_15h_pct"],
+            "fc_mid_09_15h_pct": item["fc_mid_09_15h_pct"],
+            "fc_high_09_15h_pct": item["fc_high_09_15h_pct"],
+            "t2m_dtr_c": item["t2m_dtr_c"],
+            "latitude": float(scope["latitude"]),
+            "longitude": float(scope["longitude"]),
+            "settlement_timezone": settlement_timezone,
+        }
+        digest = content_sha256(identity)
+        latest = conn.execute(
+            f"SELECT content_sha256 FROM {LOWCLOUD_HOURLY_TABLE}"
+            " WHERE station_id=? AND local_date=? AND source_id=?"
+            " ORDER BY captured_at_utc DESC LIMIT 1",
+            (station_id, local_date, SOURCE_ID),
+        ).fetchone()
+        if latest is not None and latest[0] == digest:
+            continue
+        conn.execute(
+            f"INSERT OR IGNORE INTO {LOWCLOUD_HOURLY_TABLE} ({LOWCLOUD_HOURLY_COLUMNS})"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+            (
+                station_id,
+                local_date,
+                SOURCE_ID,
+                captured_at,
+                mode,
+                json.dumps(item["series"], sort_keys=True, separators=(",", ":")),
+                item["fc_low_09_15h_pct"],
+                item["fc_mid_09_15h_pct"],
+                item["fc_high_09_15h_pct"],
+                item["t2m_dtr_c"],
+                float(scope["latitude"]),
+                float(scope["longitude"]),
+                settlement_timezone,
+                digest,
+            ),
+        )
+        versions += 1
+    return {"lowcloud_days": len(days), "lowcloud_versions": versions}
+
+
 def ensure_schema(conn: sqlite3.Connection) -> int:
     """Both tables, and every current row recorded as a version.
 
@@ -329,6 +824,24 @@ def ensure_schema(conn: sqlite3.Connection) -> int:
     conn.execute(PRECIP_HOURLY_SCHEMA)
     conn.execute(PRECIP_HOURLY_INDEX)
     for trigger in PRECIP_HOURLY_TRIGGERS:
+        conn.execute(trigger)
+    conn.execute(INVERSION_FOG_SCHEMA)
+    existing_inv_cols = {
+        str(r[1]) for r in conn.execute(f"PRAGMA table_info({INVERSION_FOG_TABLE})")
+    }
+    for col_name in ("daytime_rh_10_15h_pct", "daytime_wind_10_15h_kmh"):
+        if col_name not in existing_inv_cols:
+            conn.execute(f"ALTER TABLE {INVERSION_FOG_TABLE} ADD COLUMN {col_name} REAL")
+    conn.execute(INVERSION_FOG_INDEX)
+    for trigger in INVERSION_FOG_TRIGGERS:
+        conn.execute(trigger)
+    conn.execute(UPPER_AIR_HOURLY_SCHEMA)
+    conn.execute(UPPER_AIR_HOURLY_INDEX)
+    for trigger in UPPER_AIR_HOURLY_TRIGGERS:
+        conn.execute(trigger)
+    conn.execute(LOWCLOUD_HOURLY_SCHEMA)
+    conn.execute(LOWCLOUD_HOURLY_INDEX)
+    for trigger in LOWCLOUD_HOURLY_TRIGGERS:
         conn.execute(trigger)
     added = conn.execute(VERSION_COPY.format(where="1=1")).rowcount
     conn.commit()
@@ -480,7 +993,7 @@ def fetch_station(
         "latitude": scope["latitude"],
         "longitude": scope["longitude"],
         "daily": DAILY_FIELDS,
-        "hourly": HOURLY_FIELDS,
+        "hourly": HOURLY_REQUEST_FIELDS,
         "timezone": settlement_timezone,
     }
     if mode == "historical":
@@ -495,6 +1008,43 @@ def fetch_station(
     )
     captured_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     return {"scope": scope, "payload": payload, "captured_at": captured_at}
+
+
+# Freeze same-day forward daily radiation overwrites from local noon onward
+# once the day already has a pre-noon forward capture (user 2026-11-25):
+# Open-Meteo frequently rewrites elapsed daylight hours retroactively in
+# afternoon/evening runs (21.5% of station-days jump >=25% on event_date).
+SAME_DAY_FREEZE_LOCAL_HOUR = 12
+
+
+def _same_day_frozen(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    local_date: str,
+    settlement_timezone: str,
+    captured_at: str,
+    mode: str,
+) -> bool:
+    if mode != "forward":
+        return False
+    from datetime import datetime as _dt  # noqa: PLC0415
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    try:
+        cap_local = _dt.fromisoformat(str(captured_at).replace("Z", "+00:00")).astimezone(ZoneInfo(settlement_timezone))
+    except Exception:  # noqa: BLE001
+        return False
+    today_local = cap_local.date().isoformat()
+    if str(local_date) > today_local:
+        return False
+    if str(local_date) == today_local and cap_local.hour < SAME_DAY_FREEZE_LOCAL_HOUR:
+        return False
+    existing = conn.execute(
+        f"SELECT 1 FROM {TABLE} WHERE station_id=? AND local_date=? AND source_id=? AND capture_mode='forward' LIMIT 1",
+        (station_id, str(local_date), SOURCE_ID),
+    ).fetchone()
+    return existing is not None
 
 
 def write_station(
@@ -515,7 +1065,18 @@ def write_station(
     days = daily.get("time") or []
     written = 0
     versions = 0
+    frozen_skipped = 0
     for index, local_date in enumerate(days if not hourly_only else []):
+        if _same_day_frozen(
+            conn,
+            station_id=station_id,
+            local_date=str(local_date),
+            settlement_timezone=settlement_timezone,
+            captured_at=captured_at,
+            mode=mode,
+        ):
+            frozen_skipped += 1
+            continue
         values = {
             field: (
                 float(daily[field][index])
@@ -580,12 +1141,43 @@ def write_station(
         mode=mode,
         captured_at=captured_at,
     )
+    inv_fog = record_inversion_fog(
+        conn,
+        station_id=station_id,
+        payload=payload,
+        scope=scope,
+        settlement_timezone=settlement_timezone,
+        mode=mode,
+        captured_at=captured_at,
+    )
+    upper_air = record_upper_air_hourly(
+        conn,
+        station_id=station_id,
+        payload=payload,
+        scope=scope,
+        settlement_timezone=settlement_timezone,
+        mode=mode,
+        captured_at=captured_at,
+    )
+    lowcloud = record_lowcloud_hourly(
+        conn,
+        station_id=station_id,
+        payload=payload,
+        scope=scope,
+        settlement_timezone=settlement_timezone,
+        mode=mode,
+        captured_at=captured_at,
+    )
     return {
         "station_id": station_id,
         "rows": written,
         "days": len(days),
         "versions": versions,
+        "frozen_skipped": frozen_skipped,
         **hourly,
+        **inv_fog,
+        **upper_air,
+        **lowcloud,
     }
 
 
