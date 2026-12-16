@@ -158,3 +158,25 @@ def test_v19_board_waterfall_channel_indices_cover_exact_21_active_slots():
     assert len(all_idx) == len(set(all_idx)) == 21
     assert set(all_idx) | set(seb_p1.V19_RETIRED_MEAN_SLOTS) == set(range(29))
     assert set(all_idx).isdisjoint(set(seb_p1.V19_RETIRED_MEAN_SLOTS))
+
+
+def test_v19_metar_only_guards_phi26_against_legacy_positive_theta_warming():
+    v19 = _load_v19()
+    phi_cb = [0.0] * 29
+    phi_cb[26] = 1.5
+    phi_zero = [0.0] * 29
+    assert seb_p1.v19_purify_phi(phi_cb, "ZGGG", metar_only=True)[26] == 0.0
+    ordered = ["26", "27", "28", "29", "30"]
+    ivd = {"26": [None, 26.5], "27": [26.5, 27.5], "28": [27.5, 28.5], "29": [28.5, 29.5], "30": [29.5, None]}
+    kw = dict(
+        station_id="ZGGG", event_date="2026-07-15", evidence_mode="METAR_ONLY_NO_SAT",
+        ordered_buckets=ordered, bucket_intervals_c=ivd, prior_p0=[0.1, 0.2, 0.4, 0.2, 0.1], p0_mu_c=28.0,
+        excluded_indices=[], is_integer_metar=True, tau=0.55, post_cut=0.5, c_fut_max_c=28.2, t_dev_c=-0.5,
+        rmax_c=27.0, cool_from_peak_c=0.0, hours_since_peak=0.0, yday_err_c=0.0, shape_spread_c=0.5,
+        crit_trans=0.0, x_scale_ua=[0.0] * 7, tau_orig=0.55, local_hour=13.0,
+        peak_regime="NORMAL_SOLAR", post_pk_adv=0.0, m4_convergence_gate=0.1,
+    )
+    res_cb = seb_p1.infer(artifact=v19, phi_mean=phi_cb, **kw)
+    res_z = seb_p1.infer(artifact=v19, phi_mean=phi_zero, **kw)
+    assert res_cb["mu_fut_c"] == pytest.approx(res_z["mu_fut_c"], abs=1e-12)
+    assert res_cb["probabilities_vec"] == res_z["probabilities_vec"]

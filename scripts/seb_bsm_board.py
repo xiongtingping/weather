@@ -389,8 +389,8 @@ def _compute_stage_a_bsm_fusion(
         b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
         phi_used_i = st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"])
         if is_v19_art:
-            # Same in-place slot freeze seb_p1.infer applies (2/10/14/15/17/21/23/25 on FULL_SAT), closing waterfall on mu_lock.
-            phi_used_i = seb_p1.v19_purify_phi(phi_used_i, st_up) if not metar_only else seb_p1.v15_purify_phi(phi_used_i, st_up)
+            # Same in-place slot freeze seb_p1.infer applies (FULL_SAT 8 retired slots; METAR_ONLY guards phi[26] sign), closing waterfall on mu_lock.
+            phi_used_i = seb_p1.v19_purify_phi(phi_used_i, st_up, metar_only=metar_only)
         elif is_v18_art:
             # Same in-place slot freeze seb_p1.infer applies (2/15/17/23/25 on FULL_SAT), so waterfall closes on mu_lock exactly.
             phi_used_i = seb_p1.v18_purify_phi(phi_used_i, st_up) if not metar_only else seb_p1.v15_purify_phi(phi_used_i, st_up)

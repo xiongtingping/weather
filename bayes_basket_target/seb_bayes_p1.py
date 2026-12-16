@@ -1266,7 +1266,7 @@ def infer(
     elif len(phi_list) > req_phi_dim and len(phi_list) in {N_MEAN_FLUX_V2, N_MEAN_FLUX, N_MEAN_FLUX_V11, N_MEAN_FLUX_V12}:
         phi_list = phi_list[:req_phi_dim]
     if art_schema == ARTIFACT_SCHEMA_V19:
-        phi_list = v19_purify_phi(phi_list, st) if evidence_mode == "FULL_SAT" else v15_purify_phi(phi_list, st)
+        phi_list = v19_purify_phi(phi_list, st, metar_only=(evidence_mode != "FULL_SAT"))
     elif art_schema == ARTIFACT_SCHEMA_V18:
         phi_list = v18_purify_phi(phi_list, st) if evidence_mode == "FULL_SAT" else v15_purify_phi(phi_list, st)
     elif art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17}:
@@ -2173,8 +2173,17 @@ def v18_purify_phi(phi: Sequence[float], station_id: str) -> list[float]:
     return out
 
 
-def v19_purify_phi(phi: Sequence[float], station_id: str) -> list[float]:
-    """v19 in-place slot freeze: zero retired slots (2, 10, 14, 15, 17, 21, 23, 25) and unconfigured phi[6]; indices never shift."""
+def v19_purify_phi(phi: Sequence[float], station_id: str, *, metar_only: bool = False) -> list[float]:
+    """v19 in-place slot freeze (indices never shift):
+    - FULL_SAT: zero retired slots (2, 10, 14, 15, 17, 21, 23, 25) and unconfigured phi[6].
+    - METAR_ONLY_NO_SAT (v16 carry-forward): zero v15 retired slots, unconfigured phi[6], and phi[26]
+      so v19 positive conv_cb_speci>=0 never multiplies legacy carry-forward theta[26]>=0 into warming.
+    """
+    if metar_only:
+        out = v15_purify_phi(phi, station_id)
+        if len(out) > 26:
+            out[26] = 0.0
+        return out
     out = [float(v) for v in phi]
     for j in V19_RETIRED_MEAN_SLOTS:
         if j < len(out):
