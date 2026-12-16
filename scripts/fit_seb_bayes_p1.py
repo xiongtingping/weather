@@ -1586,6 +1586,7 @@ DEFAULT_OUT_V21 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v21.json"
 DEFAULT_V21_BASE = DEFAULT_OUT_V20
 V21_DEFAULT_MODEL = "E2d_ADV_COLDPAD"
 DEFAULT_OUT_V22 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v22.json"
+DEFAULT_OUT_V23 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v23.json"
 DEFAULT_V22_BASE = DEFAULT_OUT_V21
 V22_DEFAULT_MODEL = "V22_W1_ZERO_COMP"
 
@@ -2351,6 +2352,102 @@ def seal_v22_artifact(
     return sealed_doc
 
 
+def seal_v23_artifact(
+    *,
+    stage_b_fit_json: Path,
+    base_artifact_path: Path = DEFAULT_OUT_V22,
+    out_path: Path = DEFAULT_OUT_V23,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v23` (Stage-B Plan A closure: 100% frozen v22 Stage-A + dual-mode 10-param 83d S3).
+
+    Hard sealing gates:
+      - Stage-A (`physics_fleet`, `physics_by_station_season`, `mixture_params`, `s_cal_oof_3`,
+        `adv_mixture_params`) bit-identical to sealed `p0_seb_bayes_v22` on BOTH modes.
+      - `assert mean_sign_violations == 0` and `assert scale_sign_violations == 0`.
+      - Stage-B `S3_COND_M1_PRESERVE_P0_11` keeps fixed 11-dim indexing with retired redundant
+        slot `[3]` (`bp`) strictly `== 0.0` and `k_dis` `[8]` strictly `>= 0.0` on BOTH modes.
+      - Independent 15d winter blind gate (`2026-12-01..12-15`, trained on 69d `< 2026-12-01`)
+        must record `all_winter_gates_pass == True` before sealing the full 83d (`09-23..12-15`) fit.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V22:
+        raise RuntimeError(f"v23 base must be a sealed v22 artifact, got {base.get('schema')}")
+    fit_doc = json.loads(Path(stage_b_fit_json).read_text(encoding="utf-8"))
+    if not bool(fit_doc.get("all_winter_gates_pass", False)):
+        raise RuntimeError(f"v23 15d winter blind gate did not pass in {stage_b_fit_json}")
+
+    doc = json.loads(json.dumps({k: v for k, v in base.items() if k != "content_sha256"}))
+    mode_summaries: dict[str, Any] = {}
+    for mode_name in seb_p1.EVIDENCE_MODES:
+        m_fit = fit_doc["modes"][mode_name]
+        eta_raw = np.asarray(m_fit["eta_83d_10p"], dtype=float)
+        if eta_raw.shape != (seb_p1.N_POOL_S3_V11,) or not np.all(np.isfinite(eta_raw)):
+            raise RuntimeError(f"v23 {mode_name} expected 11-element finite Stage-B S3 vector, got {eta_raw.shape}")
+        s3_clean = [round(float(x), 8) for x in eta_raw]
+        for pi in seb_p1.V23_RETIRED_POOL_SLOTS:
+            assert s3_clean[pi] == 0.0, f"v23 retired Stage-B slot {pi} nonzero in {mode_name}: {s3_clean[pi]}"
+        assert s3_clean[8] >= 0.0, f"v23 Stage-B k_dis monotonic gate failed in {mode_name}: {s3_clean[8]}"
+        doc["modes"][mode_name]["pooling_s3_global"] = s3_clean
+        mode_summaries[mode_name] = {
+            "n_train_83d": int(m_fit["n_train_83d"]),
+            "days_train_83d": int(m_fit["days_train_83d"]),
+            "winter_gate_pass": bool(m_fit["winter_gate_pass"]),
+            "station_wins_15d_winter": str(m_fit.get("station_wins_10p_vs_v22", "")),
+            "pooling_s3_global": s3_clean,
+        }
+
+    doc.update({
+        "schema": seb_p1.ARTIFACT_SCHEMA_V23,
+        "posterior_version": seb_p1.POSTERIOR_VERSION_V23,
+        "fitted_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "pool_train_cutoff": "2026-12-16",
+        "pool_train_window": "2026-09-23..2026-12-15 (83d cross-season causal)",
+        "retired_mean_slots": list(seb_p1.V23_RETIRED_MEAN_SLOTS),
+        "retired_scale_slots": list(seb_p1.V23_RETIRED_SCALE_SLOTS),
+        "retired_pool_slots": list(seb_p1.V23_RETIRED_POOL_SLOTS),
+        "v23_architecture": {
+            "base": f"p0_seb_bayes_v22 ({base['content_sha256']})",
+            "stage_a": "100% frozen bit-identical copy of sealed p0_seb_bayes_v22 (FULL_SAT + METAR_ONLY_NO_SAT)",
+            "stage_b": (
+                "Plan A closure (dual-mode FULL_SAT & METAR_ONLY_NO_SAT): S3_COND_M1_PRESERVE_P0_11 "
+                "with fixed 11-dim layout, retired zero-value slot [3] (bp / rprec_L) == 0.0 in place "
+                "(10 active global scalars), monotonic k_dis [8] >= 0.0, validated via 69d->15d blind winter "
+                "OOS (2026-12-01..12-15) and refitted on full 83d cross-season causal panel (2026-09-23..12-15, reg=0.015)"
+            ),
+            "modes": mode_summaries,
+            "four_gate_report": four_gate_report,
+        },
+    })
+
+    mean_sign_violations = count_v22_mean_sign_violations(doc)
+    scale_sign_violations = count_v22_scale_sign_violations(doc)
+    assert mean_sign_violations == 0, f"v23 mean sign gate failed: {mean_sign_violations}"
+    assert scale_sign_violations == 0, f"v23 scale sign gate failed: {scale_sign_violations}"
+    for mode_name in seb_p1.EVIDENCE_MODES:
+        for k_chk in ("physics_fleet", "physics_by_station_season", "mixture_params", "s_cal_oof_3", "adv_mixture_params"):
+            assert doc["modes"][mode_name].get(k_chk) == base["modes"][mode_name].get(k_chk), (
+                f"v23 Stage-A drift detected in {mode_name}:{k_chk}"
+            )
+        s3_chk = doc["modes"][mode_name]["pooling_s3_global"]
+        assert float(s3_chk[3]) == 0.0 and float(s3_chk[8]) >= 0.0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, mean_sv=0, scale_sv=0, "
+        f"bp_fs=0.0, k_dis_fs={doc['modes']['FULL_SAT']['pooling_s3_global'][8]}, "
+        f"k_dis_mo={doc['modes']['METAR_ONLY_NO_SAT']['pooling_s3_global'][8]}, "
+        f"sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2425,7 +2522,23 @@ def main() -> int:
     ap.add_argument("--v22-fits-pkl", default=None, help="v22 dual-mode fits pickle ({mode}__{model}).")
     ap.add_argument("--v22-model", default=V22_DEFAULT_MODEL, help="Candidate name inside the v22 fits pickle.")
     ap.add_argument("--v22-four-gate-report", default=None, help="Repo-relative path of the v22 four-gate verification record.")
+    ap.add_argument("--seal-v23", action="store_true", help="Seal p0_seb_bayes_v23 (frozen v22 Stage-A + dual-mode 10-param 83d Stage-B S3).")
+    ap.add_argument("--v23-stage-b-fit-json", default=None, help="v23 dual-mode winter blind + 83d Stage-B fit JSON.")
+    ap.add_argument("--v23-four-gate-report", default=None, help="Repo-relative path of the v23 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v23:
+        if not args.v23_stage_b_fit_json:
+            raise SystemExit("--seal-v23 requires --v23-stage-b-fit-json")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V23
+        sealed = seal_v23_artifact(
+            stage_b_fit_json=Path(args.v23_stage_b_fit_json),
+            out_path=out_path,
+            four_gate_report=args.v23_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v22:
         if not args.v22_fits_pkl:

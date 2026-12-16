@@ -12,7 +12,7 @@ from bayes_basket_target import seb_bayes_p1 as seb_p1
 from bayes_basket_target.contracts import ContractError
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACT_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v22.json"
+ARTIFACT_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v23.json"
 ARTIFACT_V13_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v13.json"
 ARTIFACT_V12_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v12.json"
 ARTIFACT_V10_PATH = ROOT / "config" / "artifacts" / "p0_seb_bayes_v10.json"
@@ -150,7 +150,7 @@ def test_deterministic_sha_and_real_production_artifact_if_present():
     if SHADOW_CFG_PATH.exists():
         cfg = json.loads(SHADOW_CFG_PATH.read_text(encoding="utf-8"))
         assert cfg["artifact_content_sha256"] == art["content_sha256"]
-        assert cfg["posterior_version"] == "p0_seb_bayes_v22"
+        assert cfg["posterior_version"] == "p0_seb_bayes_v23"
         assert cfg["mode"] in ("SHADOW", "LIVE")
 
     # Read-only historical compatibility with archived v12, v10 and v9..v1 artifacts
@@ -302,7 +302,7 @@ def test_build_live_seb_state_and_materializer_e2e():
         observation_evidence_lineage=obs, seb_artifact=seb_art,
         **kwargs,
     )
-    assert env.posterior_version == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v22"
+    assert env.posterior_version == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v23"
     assert env.probabilities["20"] == 0.0
     assert abs(sum(env.probabilities.values()) - 1.0) < 1e-12
     M.assert_mos_execution_evidence(env.lineage, envelope=env, p0_root=root)

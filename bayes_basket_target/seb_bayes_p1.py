@@ -77,6 +77,7 @@ ARTIFACT_SCHEMA_V19 = "seb_bayes_p1_artifact_v19"
 ARTIFACT_SCHEMA_V20 = "seb_bayes_p1_artifact_v20"
 ARTIFACT_SCHEMA_V21 = "seb_bayes_p1_artifact_v21"
 ARTIFACT_SCHEMA_V22 = "seb_bayes_p1_artifact_v22"
+ARTIFACT_SCHEMA_V23 = "seb_bayes_p1_artifact_v23"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -91,6 +92,7 @@ POSTERIOR_VERSION_V19 = "p0_seb_bayes_v19"
 POSTERIOR_VERSION_V20 = "p0_seb_bayes_v20"
 POSTERIOR_VERSION_V21 = "p0_seb_bayes_v21"
 POSTERIOR_VERSION_V22 = "p0_seb_bayes_v22"
+POSTERIOR_VERSION_V23 = "p0_seb_bayes_v23"
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -108,6 +110,12 @@ V21_RETIRED_MEAN_SLOTS: tuple[int, ...] = V20_RETIRED_MEAN_SLOTS
 # native monotonic bounds on all uncertainty-widening scale cols (incl. centered col[8]>=0), global pooled nu (-293 DOF).
 V22_RETIRED_MEAN_SLOTS: tuple[int, ...] = V21_RETIRED_MEAN_SLOTS
 V22_RETIRED_SCALE_SLOTS: tuple[int, ...] = (3, 10)
+# v23 (Stage-B Plan A final closure): Stage-A 100% frozen from sealed v22 (FULL_SAT + METAR_ONLY_NO_SAT);
+# Stage-B S3_COND_M1_PRESERVE_P0_11 retires zero-value redundant slot [3] (bp / rprec_L) in place (== 0.0,
+# keeping fixed 11-dim array layout), locks k_dis [8] >= 0.0, refitted on 83d cross-season causal panel.
+V23_RETIRED_MEAN_SLOTS: tuple[int, ...] = V22_RETIRED_MEAN_SLOTS
+V23_RETIRED_SCALE_SLOTS: tuple[int, ...] = V22_RETIRED_SCALE_SLOTS
+V23_RETIRED_POOL_SLOTS: tuple[int, ...] = (3,)
 # v15 unidirectional thermodynamic sign bounds on theta[j] (artifact param index = 4 + j); (lo, hi), None = open.
 V15_THETA_SIGN_BOUNDS: dict[int, tuple[float | None, float | None]] = {
     0: (0.0, None),   # pers_acc
@@ -1058,7 +1066,7 @@ def compute_v22_scale_hrs_post_peak(*, tau_orig: float, hrs: float) -> float:
 
 
 def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
-    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}:
+    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
         return N_PHYSICS_PARAMS_V12, N_MEAN_FLUX_V12, N_SCALE_FEAT_V12, N_POOL_S3_V11
     if schema == ARTIFACT_SCHEMA_V11:
         return N_PHYSICS_PARAMS_V11, N_MEAN_FLUX_V11, N_SCALE_FEAT, N_POOL_S3_V11
@@ -1078,7 +1086,7 @@ def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
 def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = None) -> dict[str, Any]:
     """Fail-closed validation of a sealed SEB-Bayes P1 parameter artifact (v22..v11, or v9..v1)."""
     if not isinstance(doc, Mapping) or doc.get("schema") not in {
-        ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
+        ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
         ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2, ARTIFACT_SCHEMA_V1,
     }:
         raise ContractError("seb_p1_artifact_schema_invalid")
@@ -1093,8 +1101,8 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
     if expected_sha256 is not None and digest != expected_sha256:
         raise ContractError("seb_p1_artifact_digest_pinned_mismatch")
 
-    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}:
-        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}:
+    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
+        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
             if "continuous_obs_clock" in doc and not isinstance(doc.get("continuous_obs_clock"), bool):
                 raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
             a2f = doc.get("a2floor_params")
@@ -1127,13 +1135,13 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
             if isinstance(mix_par, (str, bytes)) or not isinstance(mix_par, Sequence) or len(mix_par) != N_MIXTURE_PARAMS_V11:
                 raise ContractError(f"seb_p1_artifact_mix_dim:{mode_name}")
             mix_f = [_finite_float(v, f"seb_p1_artifact_mix_nonfinite:{mode_name}") for v in mix_par]
-            if art_schema == ARTIFACT_SCHEMA_V11 or (art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22} and mode_name == "FULL_SAT"):
+            if art_schema == ARTIFACT_SCHEMA_V11 or (art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23} and mode_name == "FULL_SAT"):
                 if mix_f[1] < -1e-9 or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
                     raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
             else:
                 if not (-1.5 <= mix_f[1] <= 3.0) or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
                     raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
-            if art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}:
+            if art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
                 adv_par = m.get("adv_mixture_params")
                 if mode_name == "FULL_SAT" or adv_par is not None:
                     if isinstance(adv_par, (str, bytes)) or not isinstance(adv_par, Sequence) or len(adv_par) != N_ADV_MIXTURE_PARAMS_V21:
@@ -1157,10 +1165,12 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
             s3_f = [_finite_float(v, f"seb_p1_artifact_s3_nonfinite:{mode_name}") for v in s3_eta]
             if s3_f[3] < -1e-9 or s3_f[8] < -1e-9:
                 raise ContractError(f"seb_p1_artifact_s3_sign_invalid:{mode_name}")
-        if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}:
+            if art_schema == ARTIFACT_SCHEMA_V23 and any(float(s3_f[pi]) != 0.0 for pi in V23_RETIRED_POOL_SLOTS):
+                raise ContractError(f"seb_p1_artifact_v23_frozen_pool_slot_nonzero:{mode_name}")
+        if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
             expected_retired = (
                 list(V22_RETIRED_MEAN_SLOTS)
-                if art_schema == ARTIFACT_SCHEMA_V22
+                if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
                 else list(V19_RETIRED_MEAN_SLOTS)
                 if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21}
                 else list(V18_RETIRED_MEAN_SLOTS)
@@ -1169,9 +1179,11 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
             )
             if list(doc.get("retired_mean_slots") or []) != expected_retired:
                 raise ContractError("seb_p1_artifact_v15_retired_slots_invalid")
-            if art_schema == ARTIFACT_SCHEMA_V22:
+            if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
                 if list(doc.get("retired_scale_slots") or []) != list(V22_RETIRED_SCALE_SLOTS):
                     raise ContractError("seb_p1_artifact_v22_retired_scale_slots_invalid")
+                if art_schema == ARTIFACT_SCHEMA_V23 and list(doc.get("retired_pool_slots") or []) != list(V23_RETIRED_POOL_SLOTS):
+                    raise ContractError("seb_p1_artifact_v23_retired_pool_slots_invalid")
                 sign_bad = v22_mean_sign_violations(doc)
                 if sign_bad:
                     raise ContractError(f"seb_p1_artifact_v22_mean_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
@@ -1184,7 +1196,7 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
                     raise ContractError(f"seb_p1_artifact_v15_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
             for mode_name in EVIDENCE_MODES:
                 m = modes[mode_name]
-                if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22} and mode_name == "FULL_SAT":
+                if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23} and mode_name == "FULL_SAT":
                     frozen = list(V19_RETIRED_MEAN_SLOTS)
                 elif art_schema == ARTIFACT_SCHEMA_V18 and mode_name == "FULL_SAT":
                     frozen = list(V18_RETIRED_MEAN_SLOTS)
@@ -1195,7 +1207,7 @@ def validate_artifact(doc: Mapping[str, Any], *, expected_sha256: str | None = N
                         raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{key}")
                     if any(float(vec[4 + j]) != 0.0 for j in frozen):
                         raise ContractError(f"seb_p1_artifact_v15_frozen_slot_nonzero:{mode_name}:{key}")
-                    if art_schema == ARTIFACT_SCHEMA_V22 and mode_name == "FULL_SAT" and any(float(vec[33 + k]) != 0.0 for k in V22_RETIRED_SCALE_SLOTS):
+                    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23} and mode_name == "FULL_SAT" and any(float(vec[33 + k]) != 0.0 for k in V22_RETIRED_SCALE_SLOTS):
                         raise ContractError(f"seb_p1_artifact_v22_frozen_scale_slot_nonzero:{mode_name}:{key}")
         return dict(doc)
 
@@ -1312,18 +1324,18 @@ def infer(
         raise ContractError("seb_p1_evidence_mode_invalid")
     art_schema = str(artifact.get("schema") or ARTIFACT_SCHEMA)
     req_phys_dim, req_phi_dim, req_sc_dim, _ = _artifact_dims(art_schema)
-    is_v22_art = art_schema == ARTIFACT_SCHEMA_V22
-    is_v21_art = art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}
-    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}
-    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}
-    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22}
-    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
+    is_v22_art = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
+    is_v21_art = art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
+    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
+    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
+    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}
+    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
     is_v8_art = art_schema == ARTIFACT_SCHEMA_V8
-    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
-    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
-    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
-    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
-    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
+    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
+    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
+    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
+    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
+    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
 
     geom = finite_geometry(list(ordered_buckets), dict(bucket_intervals_c))
     intervals = [geom["bucket_intervals_c"][k] for k in ordered_buckets]
@@ -1373,7 +1385,7 @@ def infer(
         phi_list = phi_list + [0.0] * (req_phi_dim - len(phi_list))
     elif len(phi_list) > req_phi_dim and len(phi_list) in {N_MEAN_FLUX_V2, N_MEAN_FLUX, N_MEAN_FLUX_V11, N_MEAN_FLUX_V12}:
         phi_list = phi_list[:req_phi_dim]
-    if art_schema == ARTIFACT_SCHEMA_V22:
+    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23}:
         phi_list = v22_purify_phi(phi_list, st, metar_only=(evidence_mode != "FULL_SAT"))
     elif art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21}:
         phi_list = v19_purify_phi(phi_list, st, metar_only=(evidence_mode != "FULL_SAT"))
@@ -1693,7 +1705,9 @@ def infer(
         post_ver = str(
             artifact.get("posterior_version")
             or (
-                POSTERIOR_VERSION_V22
+                POSTERIOR_VERSION_V23
+                if art_schema == ARTIFACT_SCHEMA_V23
+                else POSTERIOR_VERSION_V22
                 if art_schema == ARTIFACT_SCHEMA_V22
                 else POSTERIOR_VERSION_V21
                 if art_schema == ARTIFACT_SCHEMA_V21
