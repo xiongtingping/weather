@@ -30,7 +30,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
 
     mb = C.collect_mos_bayes(live={
         "hours": 18, "served_stations": 48, "total_stations": 48,
-        "versions": {"p0_seb_bayes_v24": 48},
+        "versions": {"p0_seb_bayes_v25": 48},
         "evidence_modes": {"FULL_SAT_MOS": 48},
         "rmax_scopes": {"ALL_SETTLING_REPORTS_UP_TO_CEILING": 48},
         "pseb_live": {
@@ -63,7 +63,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v24"
+    assert sb["posterior_version"] == "p0_seb_bayes_v25"
     assert len(sb["mean_slots"]) == 29
     assert sb["active_mean_count"] == 21 and sb["retired_mean_count"] == 8
     assert len(sb["scale_slots"]) == 15
@@ -115,7 +115,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
     mb = C.collect_mos_bayes(live={
         "hours": 18, "served_stations": 48, "total_stations": 48,
-        "versions": {"p0_seb_bayes_v24": 48},
+        "versions": {"p0_seb_bayes_v25": 48},
         "evidence_modes": {"FULL_SAT_MOS": 48},
         "rmax_scopes": {"ALL_SETTLING_REPORTS_UP_TO_CEILING": 48},
         "pseb_live": {
@@ -148,7 +148,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     payload = {
         "p0_ngr": p0,
         "mos_bayes": mb,
-        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v13", "p1_posterior_version": "p0_seb_bayes_v24"},
+        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v13", "p1_posterior_version": "p0_seb_bayes_v25"},
     }
     script = (
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"

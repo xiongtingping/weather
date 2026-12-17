@@ -79,6 +79,7 @@ ARTIFACT_SCHEMA_V21 = "seb_bayes_p1_artifact_v21"
 ARTIFACT_SCHEMA_V22 = "seb_bayes_p1_artifact_v22"
 ARTIFACT_SCHEMA_V23 = "seb_bayes_p1_artifact_v23"
 ARTIFACT_SCHEMA_V24 = "seb_bayes_p1_artifact_v24"
+ARTIFACT_SCHEMA_V25 = "seb_bayes_p1_artifact_v25"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -95,6 +96,7 @@ POSTERIOR_VERSION_V21 = "p0_seb_bayes_v21"
 POSTERIOR_VERSION_V22 = "p0_seb_bayes_v22"
 POSTERIOR_VERSION_V23 = "p0_seb_bayes_v23"
 POSTERIOR_VERSION_V24 = "p0_seb_bayes_v24"
+POSTERIOR_VERSION_V25 = "p0_seb_bayes_v25"
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -125,6 +127,14 @@ V23_RETIRED_POOL_SLOTS: tuple[int, ...] = (3,)
 V24_RETIRED_MEAN_SLOTS: tuple[int, ...] = V23_RETIRED_MEAN_SLOTS
 V24_RETIRED_SCALE_SLOTS: tuple[int, ...] = V23_RETIRED_SCALE_SLOTS
 V24_RETIRED_POOL_SLOTS: tuple[int, ...] = V23_RETIRED_POOL_SLOTS
+# v25 (S2_COS25_SBSMOOTH, 0 extra fitted DOF): gap-safe C^1 cosine-tapered wind sectors
+# (taper_max = 25 deg, zero opposing-sector overlap) + smooth C^inf sea-breeze maturity gate
+# expit((tau - 0.22)/0.06) * expit((0.94 - tau)/0.04) on phi[5] (sb_onshore), dual-mode
+# Stage-A native monotonic refit + 83d cross-season Stage-B S3 (10 active scalars, bp[3]==0, k_dis[8]>=0).
+V25_RETIRED_MEAN_SLOTS: tuple[int, ...] = V24_RETIRED_MEAN_SLOTS
+V25_RETIRED_SCALE_SLOTS: tuple[int, ...] = V24_RETIRED_SCALE_SLOTS
+V25_RETIRED_POOL_SLOTS: tuple[int, ...] = V24_RETIRED_POOL_SLOTS
+V25_WIND_SECTOR_TAPER_MAX_DEG: float = 25.0
 # v15 unidirectional thermodynamic sign bounds on theta[j] (artifact param index = 4 + j); (lo, hi), None = open.
 V15_THETA_SIGN_BOUNDS: dict[int, tuple[float | None, float | None]] = {
     0: (0.0, None),   # pers_acc
@@ -1092,7 +1102,7 @@ def compute_v22_scale_hrs_post_peak(*, tau_orig: float, hrs: float) -> float:
 
 
 def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
-    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
+    if schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
         return N_PHYSICS_PARAMS_V12, N_MEAN_FLUX_V12, N_SCALE_FEAT_V12, N_POOL_S3_V11
     if schema == ARTIFACT_SCHEMA_V11:
         return N_PHYSICS_PARAMS_V11, N_MEAN_FLUX_V11, N_SCALE_FEAT, N_POOL_S3_V11
@@ -1117,12 +1127,12 @@ def validate_artifact(
 ) -> dict[str, Any]:
     """Fail-closed validation of a sealed SEB-Bayes P1 parameter artifact (v22..v11, or v9..v1)."""
     if not isinstance(doc, Mapping) or doc.get("schema") not in {
-        ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
+        ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5,
         ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2, ARTIFACT_SCHEMA_V1,
     }:
         raise ContractError("seb_p1_artifact_schema_invalid")
     art_schema = str(doc.get("schema"))
-    eff_strict_dual = bool(strict_dual_mode_stage_a or art_schema == ARTIFACT_SCHEMA_V24)
+    eff_strict_dual = bool(strict_dual_mode_stage_a or art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25})
     req_phys_dim, _, _, req_pool_dim = _artifact_dims(art_schema)
     digest = doc.get("content_sha256")
     if not isinstance(digest, str) or len(digest) != 64:
@@ -1133,8 +1143,8 @@ def validate_artifact(
     if expected_sha256 is not None and digest != expected_sha256:
         raise ContractError("seb_p1_artifact_digest_pinned_mismatch")
 
-    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
-        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
+    if art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
+        if art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
             if "continuous_obs_clock" in doc and not isinstance(doc.get("continuous_obs_clock"), bool):
                 raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
             a2f = doc.get("a2floor_params")
@@ -1167,15 +1177,15 @@ def validate_artifact(
             if isinstance(mix_par, (str, bytes)) or not isinstance(mix_par, Sequence) or len(mix_par) != N_MIXTURE_PARAMS_V11:
                 raise ContractError(f"seb_p1_artifact_mix_dim:{mode_name}")
             mix_f = [_finite_float(v, f"seb_p1_artifact_mix_nonfinite:{mode_name}") for v in mix_par]
-            if art_schema == ARTIFACT_SCHEMA_V11 or art_schema == ARTIFACT_SCHEMA_V24 or (art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23} and mode_name == "FULL_SAT"):
+            if art_schema == ARTIFACT_SCHEMA_V11 or art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} or (art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23} and mode_name == "FULL_SAT"):
                 if mix_f[1] < -1e-9 or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
                     raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
             else:
                 if not (-1.5 <= mix_f[1] <= 3.0) or mix_f[2] < -1e-9 or mix_f[3] < -1e-9:
                     raise ContractError(f"seb_p1_artifact_mix_sign_invalid:{mode_name}")
-            if art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
+            if art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
                 adv_par = m.get("adv_mixture_params")
-                if mode_name == "FULL_SAT" or art_schema == ARTIFACT_SCHEMA_V24 or adv_par is not None:
+                if mode_name == "FULL_SAT" or art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} or adv_par is not None:
                     if isinstance(adv_par, (str, bytes)) or not isinstance(adv_par, Sequence) or len(adv_par) != N_ADV_MIXTURE_PARAMS_V21:
                         raise ContractError(f"seb_p1_artifact_adv_mix_dim:{mode_name}")
                     adv_f = [_finite_float(v, f"seb_p1_artifact_adv_mix_nonfinite:{mode_name}") for v in adv_par]
@@ -1197,12 +1207,12 @@ def validate_artifact(
             s3_f = [_finite_float(v, f"seb_p1_artifact_s3_nonfinite:{mode_name}") for v in s3_eta]
             if s3_f[3] < -1e-9 or s3_f[8] < -1e-9:
                 raise ContractError(f"seb_p1_artifact_s3_sign_invalid:{mode_name}")
-            if art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24} and any(float(s3_f[pi]) != 0.0 for pi in V23_RETIRED_POOL_SLOTS):
+            if art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} and any(float(s3_f[pi]) != 0.0 for pi in V23_RETIRED_POOL_SLOTS):
                 raise ContractError(f"seb_p1_artifact_v23_frozen_pool_slot_nonzero:{mode_name}")
-        if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
+        if art_schema in {ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
             expected_retired = (
                 list(V22_RETIRED_MEAN_SLOTS)
-                if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
+                if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
                 else list(V19_RETIRED_MEAN_SLOTS)
                 if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21}
                 else list(V18_RETIRED_MEAN_SLOTS)
@@ -1211,10 +1221,10 @@ def validate_artifact(
             )
             if list(doc.get("retired_mean_slots") or []) != expected_retired:
                 raise ContractError("seb_p1_artifact_v15_retired_slots_invalid")
-            if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}:
+            if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}:
                 if list(doc.get("retired_scale_slots") or []) != list(V22_RETIRED_SCALE_SLOTS):
                     raise ContractError("seb_p1_artifact_v22_retired_scale_slots_invalid")
-                if art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24} and list(doc.get("retired_pool_slots") or []) != list(V23_RETIRED_POOL_SLOTS):
+                if art_schema in {ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} and list(doc.get("retired_pool_slots") or []) != list(V23_RETIRED_POOL_SLOTS):
                     raise ContractError("seb_p1_artifact_v23_retired_pool_slots_invalid")
                 sign_bad = v22_mean_sign_violations(doc, dual_mode_v22=eff_strict_dual)
                 if sign_bad:
@@ -1228,7 +1238,7 @@ def validate_artifact(
                     raise ContractError(f"seb_p1_artifact_v15_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
             for mode_name in EVIDENCE_MODES:
                 m = modes[mode_name]
-                if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24} and (mode_name == "FULL_SAT" or eff_strict_dual):
+                if art_schema in {ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} and (mode_name == "FULL_SAT" or eff_strict_dual):
                     frozen = list(V19_RETIRED_MEAN_SLOTS) + (list(METAR_ONLY_SAT_MEAN_SLOTS) if mode_name == "METAR_ONLY_NO_SAT" else [])
                 elif art_schema == ARTIFACT_SCHEMA_V18 and mode_name == "FULL_SAT":
                     frozen = list(V18_RETIRED_MEAN_SLOTS)
@@ -1237,11 +1247,11 @@ def validate_artifact(
                 for key, vec in [("fleet", m.get("physics_fleet"))] + list(m["physics_by_station_season"].items()):
                     if isinstance(vec, (str, bytes)) or not isinstance(vec, Sequence) or len(vec) != req_phys_dim:
                         raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{key}")
-                    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24} and float(vec[1]) < -1e-9:
+                    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} and float(vec[1]) < -1e-9:
                         raise ContractError(f"seb_p1_artifact_a1_sign_invalid:{mode_name}:{key}")
                     if any(float(vec[4 + j]) != 0.0 for j in frozen):
                         raise ContractError(f"seb_p1_artifact_v15_frozen_slot_nonzero:{mode_name}:{key}")
-                    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24} and (mode_name == "FULL_SAT" or eff_strict_dual) and any(float(vec[33 + k]) != 0.0 for k in V22_RETIRED_SCALE_SLOTS):
+                    if art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25} and (mode_name == "FULL_SAT" or eff_strict_dual) and any(float(vec[33 + k]) != 0.0 for k in V22_RETIRED_SCALE_SLOTS):
                         raise ContractError(f"seb_p1_artifact_v22_frozen_scale_slot_nonzero:{mode_name}:{key}")
         if eff_strict_dual:
             dual_bad = stage_a_dual_mode_sign_violations(doc)
@@ -1362,19 +1372,19 @@ def infer(
         raise ContractError("seb_p1_evidence_mode_invalid")
     art_schema = str(artifact.get("schema") or ARTIFACT_SCHEMA)
     req_phys_dim, req_phi_dim, req_sc_dim, _ = _artifact_dims(art_schema)
-    is_v24_art = art_schema == ARTIFACT_SCHEMA_V24
-    is_v22_art = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
-    is_v21_art = art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
-    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
-    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
-    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24}
-    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
+    is_v24_art = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v22_art = art_schema in {ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v21_art = art_schema in {ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v14_art = art_schema in {ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v12_art = art_schema in {ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v11_art = art_schema in {ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25}
+    is_v9_plus = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10}
     is_v8_art = art_schema == ARTIFACT_SCHEMA_V8
-    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
-    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
-    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
-    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
-    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
+    is_v8_plus = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8}
+    is_v6_art = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6}
+    is_v5_art = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5}
+    is_v3_plus = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3}
+    is_v2_plus = art_schema in {ARTIFACT_SCHEMA_V25, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V21, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V17, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V13, ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V11, ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4, ARTIFACT_SCHEMA_V3, ARTIFACT_SCHEMA_V2}
 
     geom = finite_geometry(list(ordered_buckets), dict(bucket_intervals_c))
     intervals = [geom["bucket_intervals_c"][k] for k in ordered_buckets]
@@ -1746,7 +1756,9 @@ def infer(
         post_ver = str(
             artifact.get("posterior_version")
             or (
-                POSTERIOR_VERSION_V24
+                POSTERIOR_VERSION_V25
+                if art_schema == ARTIFACT_SCHEMA_V25
+                else POSTERIOR_VERSION_V24
                 if art_schema == ARTIFACT_SCHEMA_V24
                 else POSTERIOR_VERSION_V23
                 if art_schema == ARTIFACT_SCHEMA_V23
@@ -2394,6 +2406,152 @@ def v15_foehn_warm_configured(station_id: str) -> bool:
     return st in geo_warm or st in geo_foehn
 
 
+_SECTOR_TAPERS_CACHE: dict[float, dict[str, dict[str, tuple[float, float, float, float] | None]]] = {}
+
+
+def _sector_side_gaps(
+    sec: tuple[float, float],
+    opp_secs: Sequence[tuple[float, float]],
+) -> tuple[float, float]:
+    """Angular distance (deg) from sec.lo (CCW) and sec.hi (CW) to nearest opposing sector."""
+    if not opp_secs:
+        return 180.0, 180.0
+    lo = float(sec[0]) % 360.0
+    hi = float(sec[1]) % 360.0
+    gap_lo = 180.0
+    gap_hi = 180.0
+    for o_lo_raw, o_hi_raw in opp_secs:
+        o_lo = float(o_lo_raw) % 360.0
+        o_hi = float(o_hi_raw) % 360.0
+        if is_angle_in_sector(lo, o_lo, o_hi):
+            gap_lo = 0.0
+        else:
+            gap_lo = min(gap_lo, (lo - o_hi) % 360.0)
+        if is_angle_in_sector(hi, o_lo, o_hi):
+            gap_hi = 0.0
+        else:
+            gap_hi = min(gap_hi, (o_lo - hi) % 360.0)
+    return float(gap_lo), float(gap_hi)
+
+
+def build_station_sector_tapers(
+    taper_max: float = V25_WIND_SECTOR_TAPER_MAX_DEG,
+) -> dict[str, dict[str, tuple[float, float, float, float] | None]]:
+    """Return per-station (lo, hi, taper_lo, taper_hi) for onshore, warm, foehn sectors.
+
+    Gap-safe C^1 cosine taper (v25 COS25, 0 extra fitted DOF):
+      taper_side = min(taper_max, 0.5 * gap_to_opposing_sector)
+    guarantees zero taper-induced simultaneous activation of opposing onshore cooling vs
+    warm-offshore / downslope-foehn heating (e.g. SAEZ 0 deg shared edge -> 0 deg taper,
+    CYYZ 10 deg gap -> 5 deg each, KLGA 30 deg gap -> 15 deg each, KLAX full 25 deg taper).
+    """
+    t_key = float(taper_max)
+    cached = _SECTOR_TAPERS_CACHE.get(t_key)
+    if cached is not None:
+        return cached
+    meta_all = _load_station_meta()
+    geo_on, geo_wa, geo_fn = _load_geo_sectors()
+    out: dict[str, dict[str, tuple[float, float, float, float] | None]] = {}
+    for st, minfo in meta_all.items():
+        hemi = str(minfo.get("hemisphere", "N")).upper()
+        osec = geo_on.get(st)
+        fsec = geo_fn.get(st)
+        wsec = geo_wa.get(st, (135.0, 225.0) if hemi == "N" else (315.0, 45.0))
+        cfg6 = v15_foehn_warm_configured(st)
+        warm_opps = ([wsec] if cfg6 else []) + ([fsec] if fsec is not None else [])
+        on_opps = [osec] if osec is not None else []
+
+        on_t = None
+        if osec is not None:
+            glo, ghi = _sector_side_gaps(osec, warm_opps)
+            on_t = (float(osec[0]), float(osec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+        wa_t = None
+        if cfg6 and wsec is not None:
+            glo, ghi = _sector_side_gaps(wsec, on_opps)
+            wa_t = (float(wsec[0]), float(wsec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+        fn_t = None
+        if fsec is not None:
+            glo, ghi = _sector_side_gaps(fsec, on_opps)
+            fn_t = (float(fsec[0]), float(fsec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+        out[st] = {"onshore": on_t, "warm": wa_t, "foehn": fn_t}
+    _SECTOR_TAPERS_CACHE[t_key] = out
+    return out
+
+
+def station_sector_taper_spec(
+    station_id: str,
+    *,
+    hemisphere: str = "N",
+    taper_max: float = V25_WIND_SECTOR_TAPER_MAX_DEG,
+) -> dict[str, tuple[float, float, float, float] | None]:
+    """Lookup (or compute for unknown synthetic station) the COS25 taper specs for one station."""
+    st = str(station_id).strip().upper()
+    tapers = build_station_sector_tapers(taper_max)
+    if st in tapers:
+        return tapers[st]
+    t_key = float(taper_max)
+    geo_on, geo_wa, geo_fn = _load_geo_sectors()
+    hemi = str(hemisphere).upper()
+    osec = geo_on.get(st)
+    fsec = geo_fn.get(st)
+    wsec = geo_wa.get(st, (135.0, 225.0) if hemi == "N" else (315.0, 45.0))
+    cfg6 = v15_foehn_warm_configured(st)
+    warm_opps = ([wsec] if cfg6 else []) + ([fsec] if fsec is not None else [])
+    on_opps = [osec] if osec is not None else []
+    on_t = None
+    if osec is not None:
+        glo, ghi = _sector_side_gaps(osec, warm_opps)
+        on_t = (float(osec[0]), float(osec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+    wa_t = None
+    if cfg6 and wsec is not None:
+        glo, ghi = _sector_side_gaps(wsec, on_opps)
+        wa_t = (float(wsec[0]), float(wsec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+    fn_t = None
+    if fsec is not None:
+        glo, ghi = _sector_side_gaps(fsec, on_opps)
+        fn_t = (float(fsec[0]), float(fsec[1]), min(t_key, 0.5 * glo), min(t_key, 0.5 * ghi))
+    return {"onshore": on_t, "warm": wa_t, "foehn": fn_t}
+
+
+def sector_cos_gate(
+    wdir: float | None,
+    spec: tuple[float, float, float, float] | None,
+) -> float:
+    """Gap-safe C^1 cosine directional gate in [0, 1] for wind direction `wdir` (deg)."""
+    if spec is None or wdir is None:
+        return 0.0
+    lo, hi, t_lo, t_hi = spec
+    if is_angle_in_sector(float(wdir), lo, hi):
+        return 1.0
+    deg = float(wdir) % 360.0
+    lo_m = float(lo) % 360.0
+    hi_m = float(hi) % 360.0
+    d_lo = (lo_m - deg) % 360.0
+    d_hi = (deg - hi_m) % 360.0
+    if d_lo <= d_hi:
+        if t_lo <= 1e-6 or d_lo >= t_lo:
+            return 0.0
+        return 0.5 * (1.0 + math.cos(math.pi * d_lo / t_lo))
+    if t_hi <= 1e-6 or d_hi >= t_hi:
+        return 0.0
+    return 0.5 * (1.0 + math.cos(math.pi * d_hi / t_hi))
+
+
+def compute_sb_tau_smooth_gate(tau: float) -> float:
+    """v25 S2_COS25_SBSMOOTH: smooth C^inf sea-breeze thermal-capping maturity gate on phi[5]
+    (sb_onshore): expit((tau - 0.22) / 0.06) * expit((0.94 - tau) / 0.04) in (0, 1).
+    """
+    t = float(tau)
+    g_open = float(expit(max(-20.0, min(20.0, (t - 0.22) / 0.06))))
+    g_close = float(expit(max(-20.0, min(20.0, (0.94 - t) / 0.04))))
+    return float(g_open * g_close)
+
+
+def v25_purify_phi(phi: Sequence[float], station_id: str, *, metar_only: bool = False) -> list[float]:
+    """v25 symmetric dual-mode in-place slot freeze (identical slot mask to v24)."""
+    return v24_purify_phi(phi, station_id, metar_only=metar_only)
+
+
 def v15_purify_phi(phi: Sequence[float], station_id: str) -> list[float]:
     """v15 in-place slot freeze: zero retired slots and unconfigured-station phi[6]; indices never shift."""
     out = [float(v) for v in phi]
@@ -2968,10 +3126,10 @@ def build_live_seb_state(
     is_coastal = bool(meta.get("coastal_sea_breeze", False))
     hemi = str(meta.get("hemisphere", "N")).upper()
 
-    geo_onshore, geo_warm, geo_foehn = _load_geo_sectors()
-    onshore_sec = geo_onshore.get(st)
-    warm_sec = geo_warm.get(st, (135.0, 225.0) if hemi == "N" else (315.0, 45.0))
-    foehn_sec = geo_foehn.get(st)
+    taper_spec = station_sector_taper_spec(st, hemisphere=hemi)
+    onshore_spec = taper_spec["onshore"]
+    warm_spec = taper_spec["warm"]
+    foehn_spec = taper_spec["foehn"]
 
     h_clamped = max(0, min(23, int(hour)))
     eff_h_float = float(h_clamped)
@@ -3296,30 +3454,38 @@ def build_live_seb_state(
                 min_morn_vis = min(min_morn_vis, vis_w)
 
             sb_v = 0.0
-            if onshore_sec is not None and wdir is not None and wspd >= 2.5 and is_angle_in_sector(float(wdir), onshore_sec[0], onshore_sec[1]):
-                cool_warm_sea = abs(lat) >= 24.0 and tc_w is not None and float(tc_w) < 15.0 and dtd >= 0.4
-                if not cool_warm_sea:
-                    mm = 1.25 if dtd >= 0.4 else (0.95 if (dtd >= -0.3 or dd_w <= 7.0) else 0.45)
-                    sb_v = min(1.5, max(0.25, wspd / 6.0) * mm)
+            if onshore_spec is not None and wdir is not None and wspd >= 2.5:
+                g_dir_sb = sector_cos_gate(float(wdir), onshore_spec)
+                if g_dir_sb > 0.0:
+                    cool_warm_sea = abs(lat) >= 24.0 and tc_w is not None and float(tc_w) < 15.0 and dtd >= 0.4
+                    if not cool_warm_sea:
+                        mm = 1.25 if dtd >= 0.4 else (0.95 if (dtd >= -0.3 or dd_w <= 7.0) else 0.45)
+                        sb_v = g_dir_sb * min(1.5, max(0.25, wspd / 6.0) * mm)
             raw_sb[hw] = sb_v
 
             fn_v = 0.0
-            if foehn_sec is not None and wdir is not None and wspd >= 2.5 and is_angle_in_sector(float(wdir), foehn_sec[0], foehn_sec[1]):
-                if dd_w >= 3.5 or dtd <= -0.5:
+            if foehn_spec is not None and wdir is not None and wspd >= 2.5:
+                g_dir_fn = sector_cos_gate(float(wdir), foehn_spec)
+                if g_dir_fn > 0.0 and (dd_w >= 3.5 or dtd <= -0.5):
                     dm = min(1.3, max(0.45, (dd_w - 1.5) / 8.0))
-                    fn_v = min(1.8, max(0.3, wspd / 5.5) * dm)
+                    fn_v = g_dir_fn * min(1.8, max(0.3, wspd / 5.5) * dm)
             raw_fn[hw] = fn_v
 
         sb_eff = 0.20 * raw_sb.get(h_clamped - 2, 0.0) + 0.30 * raw_sb.get(h_clamped - 1, 0.0) + 0.50 * raw_sb.get(h_clamped, 0.0)
         fn_eff = 0.20 * raw_fn.get(h_clamped - 2, 0.0) + 0.30 * raw_fn.get(h_clamped - 1, 0.0) + 0.50 * raw_fn.get(h_clamped, 0.0)
-        if onshore_sec is not None and sb_eff > 0.0 and 0.12 <= tau <= 0.96:
-            sb_onshore = sb_eff * max(0.35, dc_rem)
+        if onshore_spec is not None and sb_eff > 0.0 and 0.12 <= tau <= 0.96:
+            sb_onshore = max(0.0, min(3.0, sb_eff * max(0.35, dc_rem))) * compute_sb_tau_smooth_gate(tau)
             crit_trans += min(0.8, sb_eff * 0.6)
 
         wdir_now = _val(h_clamped, "wind_direction_deg", "wind_dir_deg")
         wspd_now = float(_val(h_clamped, "wind_mps") or 0.0)
         dd_now = (t_obs - float(td_obs)) if td_obs is not None else 4.0
-        wa_eff = min(1.2, (wspd_now / 7.0) * (1.1 if dd_now >= 4.0 else 0.7)) if (wdir_now is not None and wspd_now >= 2.0 and is_angle_in_sector(float(wdir_now), warm_sec[0], warm_sec[1])) else 0.0
+        g_dir_wa = sector_cos_gate(float(wdir_now), warm_spec) if (wdir_now is not None and warm_spec is not None) else 0.0
+        wa_eff = (
+            g_dir_wa * min(1.2, (wspd_now / 7.0) * (1.1 if dd_now >= 4.0 else 0.7))
+            if (g_dir_wa > 0.0 and wspd_now >= 2.0)
+            else 0.0
+        )
         foehn_warm = max(fn_eff, 0.45 * wa_eff) if (fn_eff > 0.0 and wa_eff > 0.0) else (fn_eff + 0.45 * wa_eff)
 
         vis_now = float(_val(h_clamped, "visibility_m", "vis_m") or 10000.0)

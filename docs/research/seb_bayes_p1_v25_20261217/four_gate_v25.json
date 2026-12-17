@@ -1,0 +1,1425 @@
+{
+  "schema": "seb_bayes_p1_v25_four_gate_report_v1",
+  "all_pass": true,
+  "built_at_utc": "2026-12-17T05:02:46+00:00",
+  "elapsed_s": 829.2,
+  "artifact_path": "config/artifacts/p0_seb_bayes_v25.json",
+  "candidate": "S2_COS25_SBSMOOTH",
+  "extra_fitted_dof": 0,
+  "G1_schema_bounds_v25": {
+    "pass": true,
+    "schema": "seb_bayes_p1_artifact_v25",
+    "posterior_version": "p0_seb_bayes_v25",
+    "content_sha256": "cd00d0183818eaa534bda3c086a1ee9b56815622c6e93c523661dc51125afcd5",
+    "dual_mode_stage_a_sign_violations": 0,
+    "mean_sign_violations": 0,
+    "scale_sign_violations": 0,
+    "retired_mean_slots": [
+      2,
+      10,
+      14,
+      15,
+      17,
+      21,
+      23,
+      25
+    ],
+    "retired_scale_slots": [
+      3,
+      10
+    ],
+    "retired_pool_slots": [
+      3
+    ],
+    "cos25_geometry": {
+      "n_stations_checked": 49,
+      "taper_induced_opposing_overlaps": 0,
+      "spot_tapers": {
+        "SAEZ": {
+          "onshore": [
+            20.0,
+            130.0,
+            0.0,
+            25.0
+          ],
+          "warm": [
+            290.0,
+            20.0,
+            25.0,
+            0.0
+          ],
+          "foehn": null
+        },
+        "CYYZ": {
+          "onshore": [
+            110.0,
+            210.0,
+            25.0,
+            5.0
+          ],
+          "warm": [
+            220.0,
+            310.0,
+            5.0,
+            25.0
+          ],
+          "foehn": null
+        },
+        "KLGA": {
+          "onshore": [
+            85.0,
+            185.0,
+            25.0,
+            15.0
+          ],
+          "warm": [
+            215.0,
+            290.0,
+            15.0,
+            25.0
+          ],
+          "foehn": null
+        },
+        "KLAX": {
+          "onshore": [
+            210.0,
+            295.0,
+            25.0,
+            25.0
+          ],
+          "warm": [
+            20.0,
+            105.0,
+            25.0,
+            25.0
+          ],
+          "foehn": [
+            25.0,
+            95.0,
+            25.0,
+            25.0
+          ]
+        }
+      }
+    },
+    "full_sat_summary": {
+      "a1_max": 5.3331,
+      "a1_min": 3.3717,
+      "adv_mixture_params": [
+        -1.56711329,
+        0.16896363,
+        0.73274346
+      ],
+      "mixture_params": [
+        -1.23931416,
+        0.00852216,
+        0.0,
+        0.17171409
+      ],
+      "n_station_seasons": 98,
+      "nu_global": 6.4299,
+      "pooling_s3_global": [
+        -0.49670811,
+        0.45093437,
+        0.41369994,
+        0.0,
+        -0.69621258,
+        0.36320824,
+        0.13720135,
+        0.33943479,
+        0.0872332,
+        0.34809277,
+        -2.98658127
+      ],
+      "s_cal_oof_3": [
+        -0.24004887,
+        0.20038147,
+        -0.04950485
+      ]
+    },
+    "metar_only_summary": {
+      "a1_max": 5.3676,
+      "a1_min": 3.4283,
+      "adv_mixture_params": [
+        -1.56711431,
+        0.1689426,
+        0.73291552
+      ],
+      "mixture_params": [
+        -1.23938015,
+        0.00852664,
+        0.0,
+        0.17170202
+      ],
+      "n_station_seasons": 98,
+      "nu_global": 6.4559,
+      "pooling_s3_global": [
+        -0.50439655,
+        0.44571241,
+        0.4104039,
+        0.0,
+        -0.69638348,
+        0.3628054,
+        0.13995942,
+        0.3320795,
+        0.08547493,
+        0.34876071,
+        -2.98676953
+      ],
+      "s_cal_oof_3": [
+        -0.23980393,
+        0.20137544,
+        -0.04848085
+      ]
+    },
+    "stage_b_causal_vectors": {
+      "FULL_SAT": {
+        "pooling_s3_global_15d_causal": [
+          -0.43814928,
+          0.5053872,
+          0.47739519,
+          0.0,
+          -0.73601385,
+          0.40113825,
+          0.18396966,
+          0.29029515,
+          0.03898893,
+          0.34632431,
+          -2.9939715
+        ],
+        "pooling_s3_global_69d_causal": [
+          -0.48671216,
+          0.46223244,
+          0.42478619,
+          0.0,
+          -0.70583613,
+          0.37252259,
+          0.13951152,
+          0.32550471,
+          0.08595008,
+          0.35294059,
+          -2.98490412
+        ],
+        "pooling_s3_global_83d_sealed": [
+          -0.49670811,
+          0.45093437,
+          0.41369994,
+          0.0,
+          -0.69621258,
+          0.36320824,
+          0.13720135,
+          0.33943479,
+          0.0872332,
+          0.34809277,
+          -2.98658127
+        ]
+      },
+      "METAR_ONLY_NO_SAT": {
+        "pooling_s3_global_15d_causal": [
+          -0.44742366,
+          0.49682497,
+          0.47206501,
+          0.0,
+          -0.73302075,
+          0.39635231,
+          0.18960338,
+          0.27896587,
+          0.03693982,
+          0.34709819,
+          -2.99447791
+        ],
+        "pooling_s3_global_69d_causal": [
+          -0.49458432,
+          0.45720301,
+          0.42138383,
+          0.0,
+          -0.7063526,
+          0.37092757,
+          0.14210552,
+          0.31731092,
+          0.08458742,
+          0.35379348,
+          -2.98525624
+        ],
+        "pooling_s3_global_83d_sealed": [
+          -0.50439655,
+          0.44571241,
+          0.4104039,
+          0.0,
+          -0.69638348,
+          0.3628054,
+          0.13995942,
+          0.3320795,
+          0.08547493,
+          0.34876071,
+          -2.98676953
+        ]
+      }
+    }
+  },
+  "G2_dual_mode_oos_and_winter_blind": {
+    "pass": true,
+    "oos_40d_causal15_1008_1116": {
+      "FULL_SAT": {
+        "v24_15d_causal": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "clk_p1_ll": 0.664482,
+          "all_p1_ll": 0.694434,
+          "h10_p1_ll": 0.587402,
+          "clk_rps": 0.225051,
+          "ece_top1": 0.00761,
+          "flk70_live_n": 376,
+          "flk70_live_p1_ll": 2.7969,
+          "flk70_live_seb_ll": 2.4621,
+          "flk70_live_p95_ll": 5.884,
+          "flk70_live_gt5_n": 45,
+          "flk70_p1_worse_than_seb_pct": 75.0,
+          "clk_seb_ll": 0.698303,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.667637,
+              "seb_ll": 0.701932,
+              "n": 1773
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.733417,
+              "seb_ll": 0.767892,
+              "n": 1830
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.600864,
+              "seb_ll": 0.622385,
+              "n": 3993
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.588943,
+              "seb_ll": 0.617716,
+              "n": 3904
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.682178,
+              "seb_ll": 0.753649,
+              "n": 3024
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.69692,
+              "seb_ll": 0.7342,
+              "n": 2254
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.608247,
+              "seb_ll": 0.643179,
+              "n": 1746
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.835206,
+              "seb_ll": 0.844086,
+              "n": 2277
+            }
+          }
+        },
+        "v25_15d_causal": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "clk_p1_ll": 0.663961,
+          "all_p1_ll": 0.694103,
+          "h10_p1_ll": 0.586929,
+          "clk_rps": 0.224838,
+          "ece_top1": 0.00629,
+          "flk70_live_n": 377,
+          "flk70_live_p1_ll": 2.7918,
+          "flk70_live_seb_ll": 2.4572,
+          "flk70_live_p95_ll": 5.862,
+          "flk70_live_gt5_n": 43,
+          "flk70_p1_worse_than_seb_pct": 75.3,
+          "clk_seb_ll": 0.697345,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.667528,
+              "seb_ll": 0.701347,
+              "n": 1773
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.731161,
+              "seb_ll": 0.763845,
+              "n": 1830
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.600114,
+              "seb_ll": 0.621216,
+              "n": 3993
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.588611,
+              "seb_ll": 0.617456,
+              "n": 3904
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.681782,
+              "seb_ll": 0.75267,
+              "n": 3024
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.697023,
+              "seb_ll": 0.73416,
+              "n": 2254
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.607003,
+              "seb_ll": 0.641178,
+              "n": 1746
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.835607,
+              "seb_ll": 0.844406,
+              "n": 2277
+            }
+          }
+        },
+        "delta_clk_seb_ll": -0.000958,
+        "delta_clk_p1_ll": -0.000521,
+        "delta_clk_rps": -0.000213,
+        "delta_ece_top1": -0.00132,
+        "delta_flk70_ll": -0.0051,
+        "station_wins_seb": "35/48",
+        "station_wins_p1": "30/48"
+      },
+      "METAR_ONLY_NO_SAT": {
+        "v24_15d_causal": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "clk_p1_ll": 0.665553,
+          "all_p1_ll": 0.695612,
+          "h10_p1_ll": 0.588923,
+          "clk_rps": 0.225628,
+          "ece_top1": 0.00799,
+          "flk70_live_n": 378,
+          "flk70_live_p1_ll": 2.7868,
+          "flk70_live_seb_ll": 2.4726,
+          "flk70_live_p95_ll": 5.886,
+          "flk70_live_gt5_n": 43,
+          "flk70_p1_worse_than_seb_pct": 74.9,
+          "clk_seb_ll": 0.699765,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.673023,
+              "seb_ll": 0.705873,
+              "n": 1773
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.731844,
+              "seb_ll": 0.766599,
+              "n": 1830
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.601286,
+              "seb_ll": 0.62404,
+              "n": 3993
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.589342,
+              "seb_ll": 0.617629,
+              "n": 3904
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.68181,
+              "seb_ll": 0.754126,
+              "n": 3024
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.69794,
+              "seb_ll": 0.734726,
+              "n": 2254
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.611429,
+              "seb_ll": 0.64731,
+              "n": 1746
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.837675,
+              "seb_ll": 0.848331,
+              "n": 2277
+            }
+          }
+        },
+        "v25_15d_causal": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "clk_p1_ll": 0.664866,
+          "all_p1_ll": 0.695093,
+          "h10_p1_ll": 0.58823,
+          "clk_rps": 0.225386,
+          "ece_top1": 0.00676,
+          "flk70_live_n": 379,
+          "flk70_live_p1_ll": 2.7719,
+          "flk70_live_seb_ll": 2.4491,
+          "flk70_live_p95_ll": 5.861,
+          "flk70_live_gt5_n": 40,
+          "flk70_p1_worse_than_seb_pct": 75.2,
+          "clk_seb_ll": 0.698501,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.672634,
+              "seb_ll": 0.705808,
+              "n": 1773
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.729041,
+              "seb_ll": 0.762294,
+              "n": 1830
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.600477,
+              "seb_ll": 0.62226,
+              "n": 3993
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.589134,
+              "seb_ll": 0.618134,
+              "n": 3904
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.681387,
+              "seb_ll": 0.752237,
+              "n": 3024
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.697063,
+              "seb_ll": 0.734143,
+              "n": 2254
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.610234,
+              "seb_ll": 0.644288,
+              "n": 1746
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.838083,
+              "seb_ll": 0.847951,
+              "n": 2277
+            }
+          }
+        },
+        "delta_clk_seb_ll": -0.001264,
+        "delta_clk_p1_ll": -0.000687,
+        "delta_clk_rps": -0.000242,
+        "delta_ece_top1": -0.00123,
+        "delta_flk70_ll": -0.0149,
+        "station_wins_seb": "32/48",
+        "station_wins_p1": "31/48"
+      }
+    },
+    "winter_15d_blind_69d_to_15d": {
+      "FULL_SAT": {
+        "pass": true,
+        "v24_69d_causal": {
+          "n_all": 5685,
+          "n_clk": 5685,
+          "clk_p1_ll": 0.57984,
+          "all_p1_ll": 0.57984,
+          "h10_p1_ll": 0.571291,
+          "clk_rps": 0.205767,
+          "ece_top1": 0.02009,
+          "flk70_live_n": 142,
+          "flk70_live_p1_ll": 2.5957,
+          "flk70_live_seb_ll": 2.5448,
+          "flk70_live_p95_ll": 4.979,
+          "flk70_live_gt5_n": 6,
+          "flk70_p1_worse_than_seb_pct": 59.9,
+          "clk_seb_ll": 0.622109,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.622037,
+              "seb_ll": 0.640549,
+              "n": 576
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.529874,
+              "seb_ll": 0.549036,
+              "n": 406
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.567659,
+              "seb_ll": 0.596901,
+              "n": 1144
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.577336,
+              "seb_ll": 0.630179,
+              "n": 1127
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.547563,
+              "seb_ll": 0.584211,
+              "n": 681
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.487228,
+              "seb_ll": 0.556484,
+              "n": 566
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.574349,
+              "seb_ll": 0.656809,
+              "n": 505
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.712056,
+              "seb_ll": 0.745959,
+              "n": 680
+            }
+          }
+        },
+        "v25_69d_causal": {
+          "n_all": 5685,
+          "n_clk": 5685,
+          "clk_p1_ll": 0.580321,
+          "all_p1_ll": 0.580321,
+          "h10_p1_ll": 0.571511,
+          "clk_rps": 0.206031,
+          "ece_top1": 0.01823,
+          "flk70_live_n": 143,
+          "flk70_live_p1_ll": 2.5856,
+          "flk70_live_seb_ll": 2.5473,
+          "flk70_live_p95_ll": 4.987,
+          "flk70_live_gt5_n": 7,
+          "flk70_p1_worse_than_seb_pct": 58.0,
+          "clk_seb_ll": 0.623021,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.622588,
+              "seb_ll": 0.640933,
+              "n": 576
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.530215,
+              "seb_ll": 0.548346,
+              "n": 406
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.569735,
+              "seb_ll": 0.599453,
+              "n": 1144
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.577029,
+              "seb_ll": 0.630412,
+              "n": 1127
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.545823,
+              "seb_ll": 0.585066,
+              "n": 681
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.486799,
+              "seb_ll": 0.555847,
+              "n": 566
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.57699,
+              "seb_ll": 0.659805,
+              "n": 505
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.712563,
+              "seb_ll": 0.746441,
+              "n": 680
+            }
+          }
+        },
+        "delta_clk_seb_ll": 0.000912,
+        "delta_clk_p1_ll": 0.000481,
+        "delta_clk_rps": 0.000264,
+        "delta_ece_top1": -0.00186,
+        "delta_flk70_ll": -0.0101,
+        "station_wins_seb": "25/48",
+        "station_wins_p1": "24/48"
+      },
+      "METAR_ONLY_NO_SAT": {
+        "pass": true,
+        "v24_69d_causal": {
+          "n_all": 5685,
+          "n_clk": 5685,
+          "clk_p1_ll": 0.580523,
+          "all_p1_ll": 0.580523,
+          "h10_p1_ll": 0.572647,
+          "clk_rps": 0.206202,
+          "ece_top1": 0.0151,
+          "flk70_live_n": 144,
+          "flk70_live_p1_ll": 2.5775,
+          "flk70_live_seb_ll": 2.5393,
+          "flk70_live_p95_ll": 4.955,
+          "flk70_live_gt5_n": 7,
+          "flk70_p1_worse_than_seb_pct": 59.0,
+          "clk_seb_ll": 0.624807,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.618552,
+              "seb_ll": 0.639373,
+              "n": 576
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.529953,
+              "seb_ll": 0.54823,
+              "n": 406
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.567575,
+              "seb_ll": 0.597791,
+              "n": 1144
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.580313,
+              "seb_ll": 0.6348,
+              "n": 1127
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.546648,
+              "seb_ll": 0.588248,
+              "n": 681
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.491567,
+              "seb_ll": 0.564274,
+              "n": 566
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.568558,
+              "seb_ll": 0.653211,
+              "n": 505
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.717487,
+              "seb_ll": 0.752987,
+              "n": 680
+            }
+          }
+        },
+        "v25_69d_causal": {
+          "n_all": 5685,
+          "n_clk": 5685,
+          "clk_p1_ll": 0.58081,
+          "all_p1_ll": 0.58081,
+          "h10_p1_ll": 0.572696,
+          "clk_rps": 0.206438,
+          "ece_top1": 0.014,
+          "flk70_live_n": 144,
+          "flk70_live_p1_ll": 2.5636,
+          "flk70_live_seb_ll": 2.5275,
+          "flk70_live_p95_ll": 4.982,
+          "flk70_live_gt5_n": 6,
+          "flk70_p1_worse_than_seb_pct": 57.6,
+          "clk_seb_ll": 0.624853,
+          "by_arch8": {
+            "G0_BASIN_COLD_POOL": {
+              "p1_ll": 0.618675,
+              "seb_ll": 0.639645,
+              "n": 576
+            },
+            "G1_UPWELLING_FOEHN_COAST": {
+              "p1_ll": 0.530835,
+              "seb_ll": 0.548704,
+              "n": 406
+            },
+            "G2_MARINE_STRATUS_COAST": {
+              "p1_ll": 0.568593,
+              "seb_ll": 0.598998,
+              "n": 1144
+            },
+            "G3_TROPICAL_MONSOON_COAST": {
+              "p1_ll": 0.57975,
+              "seb_ll": 0.635313,
+              "n": 1127
+            },
+            "G4_NA_CONTINENTAL_HIRES": {
+              "p1_ll": 0.546285,
+              "seb_ll": 0.586942,
+              "n": 681
+            },
+            "G5_EURASIA_TEMP_INLAND": {
+              "p1_ll": 0.490433,
+              "seb_ll": 0.563091,
+              "n": 566
+            },
+            "G6_ARID_MONSOON_SUBTROP": {
+              "p1_ll": 0.570746,
+              "seb_ll": 0.653881,
+              "n": 505
+            },
+            "G7_HIGHLAND_PIEDMONT_SEMIARID": {
+              "p1_ll": 0.718163,
+              "seb_ll": 0.751767,
+              "n": 680
+            }
+          }
+        },
+        "delta_clk_seb_ll": 4.6e-05,
+        "delta_clk_p1_ll": 0.000287,
+        "delta_clk_rps": 0.000236,
+        "delta_ece_top1": -0.0011,
+        "delta_flk70_ll": -0.0139,
+        "station_wins_seb": "26/48",
+        "station_wins_p1": "23/48"
+      }
+    },
+    "live_infer_40d_1008_1116": {
+      "FULL_SAT_83d_sealed": {
+        "v24_83d": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "n_g4": 22383,
+          "clk_p1_ll": 0.68356,
+          "clk_seb_ll": 0.717565,
+          "clk_rps": 0.225506,
+          "all_p1_ll": 0.712048,
+          "h10_p1_ll": 0.608264,
+          "h10_seb_ll": 0.631863,
+          "max_lane_pseb_diff": 9.05615582524888e-11,
+          "max_waterfall_exact_c": 4.999911595859885e-11,
+          "max_waterfall_board_display_c": 3.4951926366488806e-05
+        },
+        "v25_83d": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "n_g4": 22383,
+          "clk_p1_ll": 0.683016,
+          "clk_seb_ll": 0.716606,
+          "clk_rps": 0.225289,
+          "all_p1_ll": 0.711681,
+          "h10_p1_ll": 0.607703,
+          "h10_seb_ll": 0.631214,
+          "max_lane_pseb_diff": 7.905420762455151e-11,
+          "max_waterfall_exact_c": 4.999733960175945e-11,
+          "max_waterfall_board_display_c": 3.872814785310652e-05
+        },
+        "delta_clk_seb_ll": -0.000959,
+        "delta_clk_p1_ll": -0.000544,
+        "delta_clk_rps": -0.000217
+      },
+      "METAR_ONLY_NO_SAT_83d_sealed": {
+        "v24_83d": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "n_g4": 22383,
+          "clk_p1_ll": 0.684592,
+          "clk_seb_ll": 0.719026,
+          "clk_rps": 0.22606,
+          "all_p1_ll": 0.713236,
+          "h10_p1_ll": 0.609706,
+          "h10_seb_ll": 0.633259,
+          "max_lane_pseb_diff": 9.004808010359966e-11,
+          "max_waterfall_exact_c": 4.999378688808065e-11,
+          "max_waterfall_board_display_c": 4.019844843838882e-05
+        },
+        "v25_83d": {
+          "n_all": 22383,
+          "n_clk": 20801,
+          "n_g4": 22383,
+          "clk_p1_ll": 0.683986,
+          "clk_seb_ll": 0.717762,
+          "clk_rps": 0.225836,
+          "all_p1_ll": 0.712756,
+          "h10_p1_ll": 0.609116,
+          "h10_seb_ll": 0.632296,
+          "max_lane_pseb_diff": 7.898481868551244e-11,
+          "max_waterfall_exact_c": 4.998312874704425e-11,
+          "max_waterfall_board_display_c": 3.898539980440319e-05
+        },
+        "delta_clk_seb_ll": -0.001264,
+        "delta_clk_p1_ll": -0.000606,
+        "delta_clk_rps": -0.000224
+      }
+    }
+  },
+  "G3_clob_replay_60d_and_45d_oos": {
+    "pass": true,
+    "four_field_sync_verified": true,
+    "full_60d_all": {
+      "v24": {
+        "n": 652,
+        "wr_pct": 46.01,
+        "cost": 1672.16,
+        "pnl": 329.36,
+        "roi_pct": 19.7,
+        "sharpe": 7.91,
+        "max_dd": -41.62,
+        "worst_trade": -4.2,
+        "avg_pnl": 0.505,
+        "win_days": 35,
+        "lose_days": 22,
+        "recycle_cost": 1.95
+      },
+      "v25": {
+        "n": 654,
+        "wr_pct": 46.18,
+        "cost": 1682.28,
+        "pnl": 342.84,
+        "roi_pct": 20.38,
+        "sharpe": 8.42,
+        "max_dd": -38.88,
+        "worst_trade": -4.2,
+        "avg_pnl": 0.524,
+        "win_days": 37,
+        "lose_days": 20,
+        "recycle_cost": 1.96
+      },
+      "vs_v24": {
+        "retention_pct": 100.31,
+        "delta_n": 2,
+        "delta_pnl": 13.48,
+        "boot_p_gt0_pct": 83.4,
+        "boot_ci95": [
+          -13.35,
+          41.6
+        ],
+        "dropped_n": 14,
+        "miskilled_winners_n": 3,
+        "miskilled_winners_pnl": 7.2,
+        "avoided_losers_n": 11,
+        "avoided_losers_pnl": -20.98,
+        "added_n": 16,
+        "added_winners_n": 5,
+        "added_winners_pnl": 20.12,
+        "added_losers_n": 11,
+        "added_losers_pnl": -25.71,
+        "focus_stations": {
+          "KLAX": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": -19.65,
+            "cand_pnl": -18.92,
+            "delta_pnl": 0.73
+          },
+          "KSFO": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -4.32,
+            "cand_pnl": -4.32,
+            "delta_pnl": 0.0
+          },
+          "KLGA": {
+            "base_n": 19,
+            "cand_n": 19,
+            "base_pnl": -15.15,
+            "cand_pnl": -15.15,
+            "delta_pnl": 0.0
+          },
+          "RJTT": {
+            "base_n": 17,
+            "cand_n": 16,
+            "base_pnl": 0.98,
+            "cand_pnl": 2.18,
+            "delta_pnl": 1.2
+          },
+          "RCSS": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": -4.19,
+            "cand_pnl": -4.19,
+            "delta_pnl": 0.0
+          },
+          "FACT": {
+            "base_n": 12,
+            "cand_n": 12,
+            "base_pnl": 2.22,
+            "cand_pnl": 2.22,
+            "delta_pnl": 0.0
+          },
+          "LLBG": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -10.45,
+            "cand_pnl": -10.45,
+            "delta_pnl": 0.0
+          },
+          "LTFM": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": 18.28,
+            "cand_pnl": 18.28,
+            "delta_pnl": 0.0
+          },
+          "KAUS": {
+            "base_n": 13,
+            "cand_n": 13,
+            "base_pnl": -8.07,
+            "cand_pnl": -8.07,
+            "delta_pnl": 0.0
+          },
+          "ZUCK": {
+            "base_n": 15,
+            "cand_n": 15,
+            "base_pnl": -13.03,
+            "cand_pnl": -13.03,
+            "delta_pnl": 0.0
+          },
+          "ZUUU": {
+            "base_n": 18,
+            "cand_n": 17,
+            "base_pnl": 21.35,
+            "cand_pnl": 18.95,
+            "delta_pnl": -2.4
+          },
+          "LTAC": {
+            "base_n": 15,
+            "cand_n": 15,
+            "base_pnl": 22.41,
+            "cand_pnl": 22.41,
+            "delta_pnl": 0.0
+          }
+        }
+      }
+    },
+    "full_60d_seb": {
+      "v24": {
+        "n": 470,
+        "wr_pct": 46.6,
+        "cost": 1307.06,
+        "pnl": 243.46,
+        "roi_pct": 18.63,
+        "sharpe": 7.08,
+        "max_dd": -24.96,
+        "worst_trade": -4.05,
+        "avg_pnl": 0.518,
+        "win_days": 37,
+        "lose_days": 20,
+        "recycle_cost": 1.5
+      },
+      "v25": {
+        "n": 476,
+        "wr_pct": 46.43,
+        "cost": 1323.08,
+        "pnl": 248.04,
+        "roi_pct": 18.75,
+        "sharpe": 7.26,
+        "max_dd": -26.73,
+        "worst_trade": -4.05,
+        "avg_pnl": 0.521,
+        "win_days": 38,
+        "lose_days": 19,
+        "recycle_cost": 1.51
+      },
+      "vs_v24": {
+        "retention_pct": 101.28,
+        "delta_n": 6,
+        "delta_pnl": 4.58,
+        "boot_p_gt0_pct": 63.4,
+        "boot_ci95": [
+          -16.33,
+          27.2
+        ],
+        "dropped_n": 5,
+        "miskilled_winners_n": 1,
+        "miskilled_winners_pnl": 1.55,
+        "avoided_losers_n": 4,
+        "avoided_losers_pnl": -10.14,
+        "added_n": 11,
+        "added_winners_n": 3,
+        "added_winners_pnl": 10.09,
+        "added_losers_n": 8,
+        "added_losers_pnl": -19.14,
+        "focus_stations": {
+          "KLAX": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": -19.65,
+            "cand_pnl": -18.92,
+            "delta_pnl": 0.73
+          },
+          "KSFO": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -4.32,
+            "cand_pnl": -4.32,
+            "delta_pnl": 0.0
+          },
+          "KLGA": {
+            "base_n": 18,
+            "cand_n": 18,
+            "base_pnl": -17.95,
+            "cand_pnl": -17.95,
+            "delta_pnl": 0.0
+          },
+          "RJTT": {
+            "base_n": 14,
+            "cand_n": 14,
+            "base_pnl": 2.83,
+            "cand_pnl": 2.83,
+            "delta_pnl": 0.0
+          },
+          "RCSS": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": -3.07,
+            "cand_pnl": -3.07,
+            "delta_pnl": 0.0
+          },
+          "FACT": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": 8.64,
+            "cand_pnl": 8.64,
+            "delta_pnl": 0.0
+          },
+          "LLBG": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -9.43,
+            "cand_pnl": -9.43,
+            "delta_pnl": 0.0
+          },
+          "LTFM": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": 12.65,
+            "cand_pnl": 12.65,
+            "delta_pnl": 0.0
+          },
+          "KAUS": {
+            "base_n": 10,
+            "cand_n": 10,
+            "base_pnl": -11.24,
+            "cand_pnl": -11.24,
+            "delta_pnl": 0.0
+          },
+          "ZUCK": {
+            "base_n": 12,
+            "cand_n": 12,
+            "base_pnl": -14.26,
+            "cand_pnl": -14.26,
+            "delta_pnl": 0.0
+          },
+          "ZUUU": {
+            "base_n": 10,
+            "cand_n": 10,
+            "base_pnl": 7.99,
+            "cand_pnl": 7.99,
+            "delta_pnl": 0.0
+          },
+          "LTAC": {
+            "base_n": 9,
+            "cand_n": 9,
+            "base_pnl": 26.78,
+            "cand_pnl": 26.78,
+            "delta_pnl": 0.0
+          }
+        }
+      }
+    },
+    "oos_45d_all": {
+      "v24": {
+        "n": 441,
+        "wr_pct": 47.62,
+        "cost": 1138.04,
+        "pnl": 254.15,
+        "roi_pct": 22.33,
+        "sharpe": 9.6,
+        "max_dd": -24.91,
+        "worst_trade": -4.2,
+        "avg_pnl": 0.576,
+        "win_days": 27,
+        "lose_days": 15,
+        "recycle_cost": 1.35
+      },
+      "v25": {
+        "n": 444,
+        "wr_pct": 47.52,
+        "cost": 1146.5,
+        "pnl": 264.59,
+        "roi_pct": 23.08,
+        "sharpe": 10.3,
+        "max_dd": -27.19,
+        "worst_trade": -4.2,
+        "avg_pnl": 0.596,
+        "win_days": 30,
+        "lose_days": 12,
+        "recycle_cost": 1.36
+      },
+      "vs_v24": {
+        "retention_pct": 100.68,
+        "delta_n": 3,
+        "delta_pnl": 10.44,
+        "boot_p_gt0_pct": 78.8,
+        "boot_ci95": [
+          -15.65,
+          36.46
+        ],
+        "dropped_n": 10,
+        "miskilled_winners_n": 3,
+        "miskilled_winners_pnl": 7.2,
+        "avoided_losers_n": 7,
+        "avoided_losers_pnl": -14.03,
+        "added_n": 13,
+        "added_winners_n": 4,
+        "added_winners_pnl": 18.57,
+        "added_losers_n": 9,
+        "added_losers_pnl": -20.71,
+        "focus_stations": {
+          "KLAX": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -16.85,
+            "cand_pnl": -16.12,
+            "delta_pnl": 0.73
+          },
+          "KSFO": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -4.32,
+            "cand_pnl": -4.32,
+            "delta_pnl": 0.0
+          },
+          "KLGA": {
+            "base_n": 12,
+            "cand_n": 12,
+            "base_pnl": -19.77,
+            "cand_pnl": -19.77,
+            "delta_pnl": 0.0
+          },
+          "RJTT": {
+            "base_n": 13,
+            "cand_n": 12,
+            "base_pnl": 2.76,
+            "cand_pnl": 3.96,
+            "delta_pnl": 1.2
+          },
+          "RCSS": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": -6.54,
+            "cand_pnl": -6.54,
+            "delta_pnl": 0.0
+          },
+          "FACT": {
+            "base_n": 10,
+            "cand_n": 10,
+            "base_pnl": -1.1,
+            "cand_pnl": -1.1,
+            "delta_pnl": 0.0
+          },
+          "LLBG": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -10.45,
+            "cand_pnl": -10.45,
+            "delta_pnl": 0.0
+          },
+          "LTFM": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": 18.28,
+            "cand_pnl": 18.28,
+            "delta_pnl": 0.0
+          },
+          "KAUS": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": -8.75,
+            "cand_pnl": -8.75,
+            "delta_pnl": 0.0
+          },
+          "ZUCK": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": -1.04,
+            "cand_pnl": -1.04,
+            "delta_pnl": 0.0
+          },
+          "ZUUU": {
+            "base_n": 15,
+            "cand_n": 14,
+            "base_pnl": 14.98,
+            "cand_pnl": 12.58,
+            "delta_pnl": -2.4
+          },
+          "LTAC": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": 22.74,
+            "cand_pnl": 22.74,
+            "delta_pnl": 0.0
+          }
+        }
+      }
+    },
+    "oos_45d_seb": {
+      "v24": {
+        "n": 325,
+        "wr_pct": 47.69,
+        "cost": 902.4,
+        "pnl": 190.79,
+        "roi_pct": 21.14,
+        "sharpe": 8.36,
+        "max_dd": -24.45,
+        "worst_trade": -3.6,
+        "avg_pnl": 0.587,
+        "win_days": 28,
+        "lose_days": 14,
+        "recycle_cost": 1.05
+      },
+      "v25": {
+        "n": 329,
+        "wr_pct": 47.42,
+        "cost": 912.16,
+        "pnl": 196.93,
+        "roi_pct": 21.59,
+        "sharpe": 8.77,
+        "max_dd": -26.73,
+        "worst_trade": -3.6,
+        "avg_pnl": 0.599,
+        "win_days": 29,
+        "lose_days": 13,
+        "recycle_cost": 1.06
+      },
+      "vs_v24": {
+        "retention_pct": 101.23,
+        "delta_n": 4,
+        "delta_pnl": 6.14,
+        "boot_p_gt0_pct": 70.2,
+        "boot_ci95": [
+          -14.07,
+          28.78
+        ],
+        "dropped_n": 4,
+        "miskilled_winners_n": 1,
+        "miskilled_winners_pnl": 1.55,
+        "avoided_losers_n": 3,
+        "avoided_losers_pnl": -7.54,
+        "added_n": 8,
+        "added_winners_n": 2,
+        "added_winners_pnl": 8.54,
+        "added_losers_n": 6,
+        "added_losers_pnl": -14.14,
+        "focus_stations": {
+          "KLAX": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -16.85,
+            "cand_pnl": -16.12,
+            "delta_pnl": 0.73
+          },
+          "KSFO": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -4.32,
+            "cand_pnl": -4.32,
+            "delta_pnl": 0.0
+          },
+          "KLGA": {
+            "base_n": 11,
+            "cand_n": 11,
+            "base_pnl": -22.57,
+            "cand_pnl": -22.57,
+            "delta_pnl": 0.0
+          },
+          "RJTT": {
+            "base_n": 10,
+            "cand_n": 10,
+            "base_pnl": 4.61,
+            "cand_pnl": 4.61,
+            "delta_pnl": 0.0
+          },
+          "RCSS": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -5.42,
+            "cand_pnl": -5.42,
+            "delta_pnl": 0.0
+          },
+          "FACT": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": 4.02,
+            "cand_pnl": 4.02,
+            "delta_pnl": 0.0
+          },
+          "LLBG": {
+            "base_n": 5,
+            "cand_n": 5,
+            "base_pnl": -9.43,
+            "cand_pnl": -9.43,
+            "delta_pnl": 0.0
+          },
+          "LTFM": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": 12.65,
+            "cand_pnl": 12.65,
+            "delta_pnl": 0.0
+          },
+          "KAUS": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": -10.77,
+            "cand_pnl": -10.77,
+            "delta_pnl": 0.0
+          },
+          "ZUCK": {
+            "base_n": 7,
+            "cand_n": 7,
+            "base_pnl": -0.02,
+            "cand_pnl": -0.02,
+            "delta_pnl": 0.0
+          },
+          "ZUUU": {
+            "base_n": 8,
+            "cand_n": 8,
+            "base_pnl": 0.57,
+            "cand_pnl": 0.57,
+            "delta_pnl": 0.0
+          },
+          "LTAC": {
+            "base_n": 6,
+            "cand_n": 6,
+            "base_pnl": 19.89,
+            "cand_pnl": 19.89,
+            "delta_pnl": 0.0
+          }
+        }
+      }
+    },
+    "winter_11d_all": {
+      "v24": {
+        "n": 44,
+        "wr_pct": 38.64,
+        "cost": 116.38,
+        "pnl": 2.02,
+        "roi_pct": 1.74,
+        "sharpe": 0.41,
+        "max_dd": -24.91,
+        "worst_trade": -3.0,
+        "avg_pnl": 0.046,
+        "win_days": 3,
+        "lose_days": 5,
+        "recycle_cost": 0.12
+      },
+      "v25": {
+        "n": 47,
+        "wr_pct": 36.17,
+        "cost": 124.18,
+        "pnl": -4.59,
+        "roi_pct": -3.7,
+        "sharpe": -0.87,
+        "max_dd": -27.19,
+        "worst_trade": -3.0,
+        "avg_pnl": -0.098,
+        "win_days": 3,
+        "lose_days": 5,
+        "recycle_cost": 0.12
+      }
+    }
+  },
+  "G4_three_way_parity": {
+    "pass": true,
+    "n_frames_checked_per_mode": 22383,
+    "full_sat_max_lane_pseb_diff": 7.905420762455151e-11,
+    "full_sat_max_waterfall_exact_c": 4.999733960175945e-11,
+    "full_sat_max_waterfall_board_display_c": 3.872814785310652e-05,
+    "metar_only_max_lane_pseb_diff": 7.898481868551244e-11,
+    "metar_only_max_waterfall_exact_c": 4.998312874704425e-11,
+    "metar_only_max_waterfall_board_display_c": 3.898539980440319e-05
+  }
+}
