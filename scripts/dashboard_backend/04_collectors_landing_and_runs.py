@@ -2134,18 +2134,53 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for seas, acc in sorted(season_acc.items())
     ]
 
+    v27_arch = doc.get("v27_architecture") if isinstance(doc.get("v27_architecture"), Mapping) else {}
     v26_arch = doc.get("v26_architecture") if isinstance(doc.get("v26_architecture"), Mapping) else {}
     v25_arch = doc.get("v25_architecture") if isinstance(doc.get("v25_architecture"), Mapping) else {}
     v24_arch = doc.get("v24_architecture") if isinstance(doc.get("v24_architecture"), Mapping) else {}
     v23_arch = doc.get("v23_architecture") if isinstance(doc.get("v23_architecture"), Mapping) else {}
     fg_out: dict[str, Any] = {"available": False}
-    fg_rel = str(v26_arch.get("four_gate_report") or v25_arch.get("four_gate_report") or v24_arch.get("four_gate_report") or v23_arch.get("four_gate_report") or "").strip()
+    fg_rel = str(v27_arch.get("four_gate_report") or v26_arch.get("four_gate_report") or v25_arch.get("four_gate_report") or v24_arch.get("four_gate_report") or v23_arch.get("four_gate_report") or "").strip()
     if fg_rel:
         fg_path = ROOT / fg_rel
         if fg_path.is_file():
             try:
                 fg = json.loads(fg_path.read_text(encoding="utf-8"))
-                if fg.get("schema") == "seb_bayes_p1_v26_four_gate_report_v1" or "G1_schema_bounds_v26" in fg:
+                if fg.get("schema") == "seb_bayes_p1_v27_four_gate_report_v1" or "G1_schema_bounds_v27" in fg:
+                    g1 = fg.get("G1_schema_bounds_v27") or {}
+                    g2 = fg.get("G2_dual_mode_oos_and_winter_blind") or {}
+                    g3 = fg.get("G3_clob_replay_60d_and_45d_oos") or {}
+                    win_blk = g2.get("winter_15d_blind_69d_to_15d") or {}
+                    w15_out: dict[str, Any] = {}
+                    for mk in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+                        xm = win_blk.get(mk)
+                        if isinstance(xm, Mapping):
+                            w15_out[mk] = {
+                                "winter_gate_pass": bool(xm.get("pass", True)),
+                                "station_wins": xm.get("station_wins_p1") or xm.get("station_wins"),
+                                "v22": xm.get("v26_69d_causal") or {},
+                                "v23_69d_causal_10p": xm.get("v27_69d_causal") or {},
+                            }
+                    c45 = g3.get("oos_45d_all") or {}
+                    fg_out = {
+                        "available": True,
+                        "all_pass": bool(fg.get("all_pass", True)),
+                        "baseline_label": "v26",
+                        "candidate_label": "v27",
+                        "freeze_label": "SKILL_AGE_DELTA_STITCH_V2 (S4b差分无缝拼接 + S1b 3h×0.50 + S5A条件缺口) + Stage-A冻结 + Stage-B重拟",
+                        "mean_sign_violations": g1.get("mean_sign_violations", 0),
+                        "scale_sign_violations": g1.get("scale_sign_violations", 0),
+                        "stage_a_bit_identical_to_v22": False,
+                        "winter_15d": w15_out,
+                        "live_40d": g2.get("live_infer_40d_1008_1116") or {},
+                        "clob_34d": {
+                            "pass": g3.get("pass"),
+                            "v22": c45.get("v26") or {},
+                            "v23": c45.get("v27") or {},
+                            "vs_v22": c45.get("vs_v26") or {},
+                        },
+                    }
+                elif fg.get("schema") == "seb_bayes_p1_v26_four_gate_report_v1" or "G1_schema_bounds_v26" in fg:
                     g1 = fg.get("G1_schema_bounds_v26") or {}
                     g2 = fg.get("G2_dual_mode_oos_and_winter_blind") or {}
                     g3 = fg.get("G3_clob_replay_60d_and_45d_oos") or {}
@@ -2293,7 +2328,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "southern_hemisphere_stations": list(doc.get("southern_hemisphere_stations") or []),
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
-            "M3干线+C3低太阳+H2b蒸发 · 双模五簇全绿"
+            "Stage-A 冻结(v26) + SKILL_AGE_DELTA_STITCH_V2 形状升级"
+            if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v27"
+            else "M3干线+C3低太阳+H2b蒸发 · 双模五簇全绿"
             if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v26"
             else "COS25+平滑海风门 · 双模原生单调"
             if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v25"
@@ -2302,7 +2339,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             else "Stage-A 位等价冻结"
         ),
         "stage_a_note": (
-            v26_arch.get("stage_a")
+            v27_arch.get("stage_a")
+            if isinstance(v27_arch, Mapping) and v27_arch.get("stage_a")
+            else v26_arch.get("stage_a")
             if isinstance(v26_arch, Mapping) and v26_arch.get("stage_a")
             else v25_arch.get("stage_a")
             if isinstance(v25_arch, Mapping) and v25_arch.get("stage_a")
@@ -2311,7 +2350,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             else v23_arch.get("stage_a")
         ),
         "stage_b_note": (
-            v26_arch.get("stage_b")
+            v27_arch.get("stage_b")
+            if isinstance(v27_arch, Mapping) and v27_arch.get("stage_b")
+            else v26_arch.get("stage_b")
             if isinstance(v26_arch, Mapping) and v26_arch.get("stage_b")
             else v25_arch.get("stage_b")
             if isinstance(v25_arch, Mapping) and v25_arch.get("stage_b")

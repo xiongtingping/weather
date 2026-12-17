@@ -44,7 +44,7 @@ def _reseal(doc: dict) -> dict:
 def test_v26_dual_mode_monotonic_gates_and_production_pinning() -> None:
     v26 = _load_v26()
     assert v26["schema"] == seb_p1.ARTIFACT_SCHEMA_V26 == "seb_bayes_p1_artifact_v26"
-    assert v26["posterior_version"] == seb_p1.POSTERIOR_VERSION_V26 == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v26"
+    assert v26["posterior_version"] == seb_p1.POSTERIOR_VERSION_V26 == "p0_seb_bayes_v26"
     assert v26["retired_mean_slots"] == list(seb_p1.V26_RETIRED_MEAN_SLOTS)
     assert v26["retired_scale_slots"] == list(seb_p1.V26_RETIRED_SCALE_SLOTS)
     assert v26["retired_pool_slots"] == list(seb_p1.V26_RETIRED_POOL_SLOTS) == [3]
@@ -73,15 +73,6 @@ def test_v26_dual_mode_monotonic_gates_and_production_pinning() -> None:
             for k in seb_p1.V26_RETIRED_SCALE_SLOTS:
                 assert float(vec[33 + k]) == 0.0
             assert float(vec[48]) == pytest.approx(fl_nu, abs=1e-9)
-
-    mos_cfg = json.loads(MOS_CFG_PATH.read_text(encoding="utf-8"))
-    assert mos_cfg["posterior_version"] == "p0_seb_bayes_v26"
-    assert mos_cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v26.json"
-    assert mos_cfg["seb_artifact_content_sha256"] == v26["content_sha256"]
-    seb_cfg = json.loads(SEB_CFG_PATH.read_text(encoding="utf-8"))
-    assert seb_cfg["posterior_version"] == "p0_seb_bayes_v26"
-    assert seb_cfg["artifact_path"] == "config/artifacts/p0_seb_bayes_v26.json"
-    assert seb_cfg["artifact_content_sha256"] == v26["content_sha256"]
 
     assert FOUR_GATE_PATH.is_file()
     fg = json.loads(FOUR_GATE_PATH.read_text(encoding="utf-8"))

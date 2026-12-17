@@ -84,12 +84,10 @@ _IN_DOMAIN_NON_US_STATIONS = (
 # roster from which rows exist yet calls a station that has not had its
 # turn "measured reversed", which is a different claim entirely.
 CAPTURE_STATIONS = {
-    # KLAX/HRRR measured reversed in the 46-pair sweep (the served
-    # posterior beat it); it stays in NBM, where it did not.
-    "HRRR": (
-        tuple(s for s in _US_STATIONS if s[0] != "KLAX")
-        + _IN_DOMAIN_NON_US_STATIONS
-    ),
+    # KLAX/HRRR re-admitted for forward capture under Charter 285 Supplement 18
+    # (verified land grid cell moved=False, d=1.61km; diurnal shape uses
+    # fleet_mae["HRRR"] fallback until forward samples accrue).
+    "HRRR": _US_STATIONS + _IN_DOMAIN_NON_US_STATIONS,
     "NBM": _US_STATIONS + _IN_DOMAIN_NON_US_STATIONS,
 }
 # The idx line that names the 2m temperature field.  NBM carries a second

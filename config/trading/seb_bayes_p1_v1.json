@@ -1,10 +1,10 @@
 {
-  "artifact_content_sha256": "0ccd64e70a0aecd81ca86a7f8d5691ea0531cda9e2129c4003756bbf0f2edd60",
-  "artifact_path": "config/artifacts/p0_seb_bayes_v26.json",
+  "artifact_content_sha256": "19da807d7c82922d31be9f5bd8874fb32aab8cf31efdbda92178996dc871b42a",
+  "artifact_path": "config/artifacts/p0_seb_bayes_v27.json",
   "live_runtime_config_path": "config/trading/mos_bayes_production_v1.json",
   "mode": "LIVE",
   "notes": "Active live production artifact pinned via config/trading/mos_bayes_production_v1.json.",
   "obs_vs_fc_shift_timp_source": "raw_expected_tmax_c",
-  "posterior_version": "p0_seb_bayes_v26",
+  "posterior_version": "p0_seb_bayes_v27",
   "schema": "seb_bayes_p1_production_config_v1"
 }

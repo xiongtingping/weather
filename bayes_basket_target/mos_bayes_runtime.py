@@ -685,6 +685,8 @@ def compute_scope(config,station,*,target_db=DEFAULT_TARGET_DB,archive_db=SHARED
         'p0_committed_at_utc':committed}
     if isinstance(seb_artifact, dict) and bool(seb_artifact.get('continuous_obs_clock', False)):
         request['continuous_obs_clock']=True
+    if isinstance(seb_artifact, dict) and isinstance(seb_artifact.get('shape_aggregation_mode'), str):
+        request['shape_aggregation_mode']=str(seb_artifact['shape_aggregation_mode'])
     if config.get('metar_only_model_pair_key') is not None:
         request['metar_only_model_pair_key']=config['metar_only_model_pair_key']
     if scope.get('fallback_satellite_product') is not None:

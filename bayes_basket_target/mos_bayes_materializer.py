@@ -25,7 +25,8 @@ from .mos_increment_likelihood import (
 )
 from .mos_base_model_reference import RMAX_SCOPE_ALL_SETTLING
 from .mos_native_shape import (
-    SHAPE_AGGREGATION_SKILL_AGE, TEMPERATURE_REFERENCE_MODE_NATIVE, p0_discrete_mean_c, p0_unmasked_mean_c,
+    SHAPE_AGGREGATION_SKILL_AGE, SHAPE_AGGREGATION_SKILL_MODES, TEMPERATURE_REFERENCE_MODE_NATIVE,
+    p0_discrete_mean_c, p0_unmasked_mean_c,
 )
 from .metar_trajectory import hard_bound_excluded_buckets
 from . import seb_bayes_p1 as _seb_p1
@@ -482,9 +483,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         ex_idx = [ordered.index(k) for k in excluded]
         prior_vec = [root.probabilities[k] for k in ordered]
         gear_key = 'rho_gear_seq_full' if seb_mode == 'FULL_SAT' else 'rho_gear_seq_metar'
-        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26}
-        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26}
-        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26}
+        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
+        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
+        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
         if is_v12_seb:
             phi_arg = list(
                 seb_state.get('phi_29')
@@ -700,8 +701,13 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         })
     if is_v6:
         receipt_payload['rmax_observation_scope'] = RMAX_SCOPE_ALL_SETTLING
+    eff_shape_agg_mode = (
+        doc['shape_aggregation_mode']
+        if doc.get('shape_aggregation_mode') in SHAPE_AGGREGATION_SKILL_MODES
+        else SHAPE_AGGREGATION_SKILL_AGE
+    )
     if is_v9:
-        receipt_payload['shape_aggregation_mode'] = SHAPE_AGGREGATION_SKILL_AGE
+        receipt_payload['shape_aggregation_mode'] = eff_shape_agg_mode
     if is_v10:
         receipt_payload['sky_forcing_c'] = sky_fc_c
         receipt_payload['allow_sat_lag_hours'] = int(weight['allow_sat_lag_hours'])
@@ -743,7 +749,7 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
     if is_v6:
         lineage['mos_bayes_rmax_observation_scope']=RMAX_SCOPE_ALL_SETTLING
     if is_v9:
-        lineage['mos_bayes_shape_aggregation_mode']=SHAPE_AGGREGATION_SKILL_AGE
+        lineage['mos_bayes_shape_aggregation_mode']=eff_shape_agg_mode
     if is_v10:
         lineage['mos_bayes_sky_forcing_c']=format(sky_fc_c,'g')
         lineage['mos_bayes_allow_sat_lag_hours']=str(int(weight['allow_sat_lag_hours']))
@@ -973,10 +979,10 @@ def _assert_execution(lineage,*,envelope,p0_root):
     elif line.get('mos_bayes_rmax_observation_scope') == RMAX_SCOPE_ALL_SETTLING:
         raise ContractError('mos_execution_rmax_scope_mismatch')
     if is_v9:
-        if (receipt.get('shape_aggregation_mode') != SHAPE_AGGREGATION_SKILL_AGE
-                or line.get('mos_bayes_shape_aggregation_mode') != SHAPE_AGGREGATION_SKILL_AGE):
+        if (receipt.get('shape_aggregation_mode') not in SHAPE_AGGREGATION_SKILL_MODES
+                or line.get('mos_bayes_shape_aggregation_mode') != receipt.get('shape_aggregation_mode')):
             raise ContractError('mos_execution_shape_aggregation_mismatch')
-    elif line.get('mos_bayes_shape_aggregation_mode') == SHAPE_AGGREGATION_SKILL_AGE:
+    elif line.get('mos_bayes_shape_aggregation_mode') in SHAPE_AGGREGATION_SKILL_MODES:
         raise ContractError('mos_execution_shape_aggregation_mismatch')
     if is_v10:
         if (receipt.get('allow_sat_lag_hours') != artifact['allow_sat_lag_hours']

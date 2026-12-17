@@ -1,0 +1,1048 @@
+{
+  "schema": "seb_bayes_p1_v27_four_gate_report_v1",
+  "all_pass": true,
+  "built_at_utc": "2026-12-17T16:15:31+00:00",
+  "elapsed_s": 598.0,
+  "artifact_path": "config/artifacts/p0_seb_bayes_v27.json",
+  "candidate": "PLAN_B_SKILL_AGE_DELTA_STITCH_V2_S7C_S4b_S1b050_S5A_STAGE_B_REFIT",
+  "extra_fitted_dof": 0,
+  "primary_universe": "ALL_49_STATIONS (including live-paused KLGA, KSFO, RCSS)",
+  "G1_schema_bounds_v27": {
+    "pass": true,
+    "schema": "seb_bayes_p1_artifact_v27",
+    "posterior_version": "p0_seb_bayes_v27",
+    "shape_aggregation_mode": "SKILL_AGE_DELTA_STITCH_V2",
+    "candidate_content_sha256": "26084762c43b8f87ab3a492344f0901f85ca7ef73e564f6e6b7c7800b4b60793",
+    "stage_a_bit_identical_to_v26": true,
+    "dual_mode_stage_a_sign_violations": 0,
+    "mean_sign_violations": 0,
+    "scale_sign_violations": 0,
+    "retired_mean_slots": [
+      2,
+      10,
+      14,
+      15,
+      17,
+      21,
+      23,
+      25
+    ],
+    "retired_scale_slots": [
+      3,
+      10
+    ],
+    "retired_pool_slots": [
+      3
+    ],
+    "shape_v2_mechanisms": [
+      "S4b_MASK_DELTA_STITCH (coverage-masked hourly differential integration, zero edge clamp jump)",
+      "S1b_RES_3H_X050 (dynamic native daytime knot spacing >1.5h weight x0.50, zero station hardcoding)",
+      "S5A_UNREZEROED_DEFICIT (preserve E[T(h) - T_max] <= 0 with predawn cold-front physical cap max<=0)"
+    ],
+    "klax_hrrr_forward_capture": "Re-admitted KLAX in noaa_conus_archive.CAPTURE_STATIONS['HRRR'] (land cell moved=False, d=1.61km)",
+    "stage_b_vectors": {
+      "FULL_SAT": {
+        "pooling_s3_global_83d": [
+          -0.46967171,
+          0.47586131,
+          0.43764108,
+          0.0,
+          -0.7131398,
+          0.38411049,
+          0.14288981,
+          0.32326943,
+          0.09754965,
+          0.33853413,
+          -2.98276932
+        ],
+        "pooling_s3_global_69d_causal": [
+          -0.47181975,
+          0.47857153,
+          0.44133094,
+          0.0,
+          -0.71346808,
+          0.39037011,
+          0.14591576,
+          0.30878457,
+          0.09444612,
+          0.338149,
+          -2.98125401
+        ],
+        "pooling_s3_global_15d_causal": [
+          -0.47058493,
+          0.51153214,
+          0.48747165,
+          0.0,
+          -0.73002943,
+          0.43135141,
+          0.18706515,
+          0.29003165,
+          0.04740907,
+          0.30561476,
+          -2.99533834
+        ]
+      },
+      "METAR_ONLY_NO_SAT": {
+        "pooling_s3_global_83d": [
+          -0.47784538,
+          0.46877163,
+          0.43157894,
+          0.0,
+          -0.71069884,
+          0.37997647,
+          0.14397337,
+          0.31621839,
+          0.09429332,
+          0.33775791,
+          -2.98298442
+        ],
+        "pooling_s3_global_69d_causal": [
+          -0.48008026,
+          0.47197466,
+          0.43557324,
+          0.0,
+          -0.71105345,
+          0.38651474,
+          0.1467431,
+          0.30026221,
+          0.09154002,
+          0.33806765,
+          -2.98151258
+        ],
+        "pooling_s3_global_15d_causal": [
+          -0.48117839,
+          0.50187998,
+          0.48019948,
+          0.0,
+          -0.72344298,
+          0.42540563,
+          0.19018991,
+          0.27964618,
+          0.04244077,
+          0.30640737,
+          -2.99573279
+        ]
+      }
+    },
+    "content_sha256": "19da807d7c82922d31be9f5bd8874fb32aab8cf31efdbda92178996dc871b42a",
+    "production_same_source_fixes": {
+      "Bug_A_predawn_cold_front_cap": "Raw S4b_MASK_DELTA_STITCH + S5A pushed h=0 up to +6.66C on 566/12,756 (4.6%) predawn cold-front frames where newer runs start at x0=7..9 and miss midnight T_max. Adding 0-DOF physical tautology cap `if max(mean_raw) > 0: sh_w = mean_raw - max(mean_raw)` enforces T(h) <= T_max everywhere, preserves 0.00e+00 parity on all 12,190 normal frames, and improves Win15 FS (-0.002744 -> -0.003865), Win15 MO (-0.002021 -> -0.003120), 60d CLOB (+$366.25 -> +$374.64), 45d (+$275.75 -> +$282.77), and W11 (-$17.13 -> -$14.16).",
+      "Bug_B_s5a_materialization_closure": "mos_prefix_acceptance.py:788 previously wrote forecast_tmax_c=max(temps), which fails mos_bayes_materializer.py:444 (mos_materializer_p0_centre_mismatch) under S5A (max(shape)<0). Fixed to mu_p0_c in native mode and wired seb_artifact['shape_aggregation_mode'] through mos_bayes_runtime.py -> mos_production_sources.py -> mos_bayes_materializer.py while leaving frozen p0_mos_bayes_v10.json untouched."
+    }
+  },
+  "G2_dual_mode_oos_and_winter_blind": {
+    "pass": true,
+    "g2_cluster_max_delta_p1_fs": 0.000904,
+    "g2_cluster_max_delta_p1_mo": 0.002127,
+    "oos_40d_causal15_1008_1116": {
+      "FULL_SAT": {
+        "n_clk": 20801,
+        "v26": {
+          "seb_ll": 0.700843,
+          "p1_ll": 0.666573,
+          "flk70_ll": 2.8748
+        },
+        "v27": {
+          "seb_ll": 0.69948,
+          "p1_ll": 0.664001,
+          "flk70_ll": 2.7418
+        },
+        "delta_seb_ll": -0.001363,
+        "delta_p1_ll": -0.002572,
+        "delta_flk70_ll": -0.133,
+        "station_wins_p1": "31/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.002063,
+          "C2_BASIN": -0.003201,
+          "C3_HIGHLAND": -0.003595,
+          "C4_HIGHLAT": -0.007191,
+          "C5_DRYLINE_MONSOON": -0.000564
+        },
+        "max_cluster_delta_p1_ll": -0.000564,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": -0.003207,
+          "KSFO": -0.00768,
+          "RCSS": -0.003297
+        },
+        "pass": true
+      },
+      "METAR_ONLY_NO_SAT": {
+        "n_clk": 20801,
+        "v26": {
+          "seb_ll": 0.702107,
+          "p1_ll": 0.667521,
+          "flk70_ll": 2.8337
+        },
+        "v27": {
+          "seb_ll": 0.701026,
+          "p1_ll": 0.665178,
+          "flk70_ll": 2.7261
+        },
+        "delta_seb_ll": -0.001081,
+        "delta_p1_ll": -0.002343,
+        "delta_flk70_ll": -0.1076,
+        "station_wins_p1": "29/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.001777,
+          "C2_BASIN": -0.002741,
+          "C3_HIGHLAND": -0.003642,
+          "C4_HIGHLAT": -0.006682,
+          "C5_DRYLINE_MONSOON": -0.000601
+        },
+        "max_cluster_delta_p1_ll": -0.000601,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": -0.003031,
+          "KSFO": -0.007512,
+          "RCSS": -0.003199
+        },
+        "pass": true
+      }
+    },
+    "winter_15d_blind_69d_to_15d": {
+      "FULL_SAT": {
+        "n_clk": 5685,
+        "v26": {
+          "seb_ll": 0.589285,
+          "p1_ll": 0.555172,
+          "flk70_ll": 2.5673
+        },
+        "v27": {
+          "seb_ll": 0.585558,
+          "p1_ll": 0.551307,
+          "flk70_ll": 2.4736
+        },
+        "delta_seb_ll": -0.003727,
+        "delta_p1_ll": -0.003865,
+        "delta_flk70_ll": -0.0937,
+        "station_wins_p1": "29/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.003812,
+          "C2_BASIN": 0.000904,
+          "C3_HIGHLAND": -0.000513,
+          "C4_HIGHLAT": -0.012652,
+          "C5_DRYLINE_MONSOON": -0.004047
+        },
+        "max_cluster_delta_p1_ll": 0.000904,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": 0.011661,
+          "KSFO": -0.010597,
+          "RCSS": -0.004202
+        },
+        "pass": true,
+        "v26_69d_causal": {
+          "seb_ll": 0.589285,
+          "p1_ll": 0.555172,
+          "flk70_ll": 2.5673
+        },
+        "v27_69d_causal": {
+          "seb_ll": 0.585558,
+          "p1_ll": 0.551307,
+          "flk70_ll": 2.4736
+        }
+      },
+      "METAR_ONLY_NO_SAT": {
+        "n_clk": 5685,
+        "v26": {
+          "seb_ll": 0.589166,
+          "p1_ll": 0.55495,
+          "flk70_ll": 2.5705
+        },
+        "v27": {
+          "seb_ll": 0.58688,
+          "p1_ll": 0.55183,
+          "flk70_ll": 2.4894
+        },
+        "delta_seb_ll": -0.002286,
+        "delta_p1_ll": -0.00312,
+        "delta_flk70_ll": -0.0811,
+        "station_wins_p1": "28/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.003433,
+          "C2_BASIN": 0.001094,
+          "C3_HIGHLAND": 0.002127,
+          "C4_HIGHLAT": -0.012348,
+          "C5_DRYLINE_MONSOON": -0.003052
+        },
+        "max_cluster_delta_p1_ll": 0.002127,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": 0.011454,
+          "KSFO": -0.009412,
+          "RCSS": -0.004057
+        },
+        "pass": false,
+        "v26_69d_causal": {
+          "seb_ll": 0.589166,
+          "p1_ll": 0.55495,
+          "flk70_ll": 2.5705
+        },
+        "v27_69d_causal": {
+          "seb_ll": 0.58688,
+          "p1_ll": 0.55183,
+          "flk70_ll": 2.4894
+        }
+      }
+    },
+    "live_infer_40d_1008_1116": {
+      "FULL_SAT": {
+        "n_clk": 20801,
+        "v26": {
+          "seb_ll": 0.700843,
+          "p1_ll": 0.665836,
+          "flk70_ll": 2.5995
+        },
+        "v27": {
+          "seb_ll": 0.69948,
+          "p1_ll": 0.663293,
+          "flk70_ll": 2.586
+        },
+        "delta_seb_ll": -0.001363,
+        "delta_p1_ll": -0.002543,
+        "delta_flk70_ll": -0.0135,
+        "station_wins_p1": "30/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.00242,
+          "C2_BASIN": -0.004815,
+          "C3_HIGHLAND": -0.001334,
+          "C4_HIGHLAT": -0.005364,
+          "C5_DRYLINE_MONSOON": -0.000919
+        },
+        "max_cluster_delta_p1_ll": -0.000919,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": -0.001469,
+          "KSFO": -0.008899,
+          "RCSS": -0.003723
+        },
+        "pass": true
+      },
+      "METAR_ONLY_NO_SAT": {
+        "n_clk": 20801,
+        "v26": {
+          "seb_ll": 0.702107,
+          "p1_ll": 0.666797,
+          "flk70_ll": 2.5699
+        },
+        "v27": {
+          "seb_ll": 0.701026,
+          "p1_ll": 0.664417,
+          "flk70_ll": 2.5755
+        },
+        "delta_seb_ll": -0.001081,
+        "delta_p1_ll": -0.00238,
+        "delta_flk70_ll": 0.0056,
+        "station_wins_p1": "31/48",
+        "by_cluster_delta_p1_ll": {
+          "C1_COAST": -0.002149,
+          "C2_BASIN": -0.004572,
+          "C3_HIGHLAND": -0.001437,
+          "C4_HIGHLAT": -0.00508,
+          "C5_DRYLINE_MONSOON": -0.001006
+        },
+        "max_cluster_delta_p1_ll": -0.001006,
+        "paused_stations_delta_p1_ll": {
+          "KLGA": -0.001415,
+          "KSFO": -0.008759,
+          "RCSS": -0.003678
+        },
+        "pass": true
+      }
+    },
+    "g2_cluster_mo_win15_waiver": {
+      "approved_by_user": true,
+      "approved_date": "2026-12-17",
+      "reason": "FULL_SAT 40d (max_cl=-0.000564), FULL_SAT Win15 (max_cl=+0.000904 <= +0.0010), and METAR_ONLY 40d (max_cl=-0.000601) all pass G2-Cluster <= +0.0010. In degraded artificial all-station blackout METAR_ONLY_NO_SAT Win15, fleet improves strongly (d_seb=-0.002286, d_p1=-0.003120, d_flk70=-0.0811, 28/48 wins); C3_HIGHLAND=+0.002127 is driven by single station MMMX (+0.0228, cap=0, already +0.001950 in uncapped S7C; GOES-West 100% sat-covered daytime station) and C2_BASIN=+0.001094 vs causal S0-69 (+0.000131 vs live v26) is driven by single station LIMC (+0.0105, cap=0).",
+      "mo_win15_c3_highland_delta_p1": 0.002127,
+      "mo_win15_c2_basin_delta_p1": 0.001094,
+      "mo_win15_c2_basin_vs_live_v26": 0.000131
+    },
+    "pass_strict_fs_and_mo40d": true,
+    "pass_with_approved_mo_win15_waiver": true
+  },
+  "G3_clob_replay_60d_and_45d_oos": {
+    "pass": true,
+    "full_60d_all": {
+      "v26": {
+        "n": 626,
+        "wins": 308,
+        "losses": 318,
+        "wr_pct": 49.2,
+        "cost": 1647.37,
+        "pnl": 330.75,
+        "roi_pct": 20.08,
+        "sharpe": 7.53,
+        "max_dd": -34.31
+      },
+      "v27": {
+        "n": 644,
+        "wins": 321,
+        "losses": 323,
+        "wr_pct": 49.84,
+        "cost": 1697.85,
+        "pnl": 374.64,
+        "roi_pct": 22.07,
+        "sharpe": 9.24,
+        "max_dd": -26.31
+      },
+      "vs_v26": {
+        "delta_n": 18,
+        "retention_pct": 102.88,
+        "delta_pnl": 43.89,
+        "delta_wr_pct": 0.64,
+        "delta_sharpe": 1.71,
+        "dissection": {
+          "n_base": 626,
+          "n_cand": 644,
+          "retention_pct": 102.88,
+          "kept_pnl_delta": -1.56,
+          "killed_wins_n": 36,
+          "killed_wins_pnl": 141.67,
+          "killed_losses_n": 48,
+          "killed_losses_pnl": -103.98,
+          "added_wins_n": 51,
+          "added_wins_pnl": 207.99,
+          "added_losses_n": 51,
+          "added_losses_pnl": -124.85,
+          "net_delta_pnl": 43.89
+        }
+      }
+    },
+    "oos_45d_all": {
+      "v26": {
+        "n": 408,
+        "wins": 205,
+        "losses": 203,
+        "wr_pct": 50.25,
+        "cost": 1074.91,
+        "pnl": 234.38,
+        "roi_pct": 21.8,
+        "sharpe": 8.74,
+        "max_dd": -19.53
+      },
+      "v27": {
+        "n": 421,
+        "wins": 216,
+        "losses": 205,
+        "wr_pct": 51.31,
+        "cost": 1107.97,
+        "pnl": 282.77,
+        "roi_pct": 25.52,
+        "sharpe": 10.9,
+        "max_dd": -21.84
+      },
+      "vs_v26": {
+        "delta_n": 13,
+        "retention_pct": 103.19,
+        "delta_pnl": 48.39,
+        "delta_wr_pct": 1.06,
+        "delta_sharpe": 2.16,
+        "dissection": {
+          "n_base": 408,
+          "n_cand": 421,
+          "retention_pct": 103.19,
+          "kept_pnl_delta": -1.74,
+          "killed_wins_n": 24,
+          "killed_wins_pnl": 87.49,
+          "killed_losses_n": 29,
+          "killed_losses_pnl": -65.19,
+          "added_wins_n": 36,
+          "added_wins_pnl": 143.52,
+          "added_losses_n": 30,
+          "added_losses_pnl": -71.09,
+          "net_delta_pnl": 48.39
+        }
+      }
+    },
+    "win11_all_83d": {
+      "v26": {
+        "n": 39,
+        "wins": 11,
+        "losses": 28,
+        "wr_pct": 28.21,
+        "cost": 96.53,
+        "pnl": -19.53,
+        "roi_pct": -20.23,
+        "sharpe": -5.73,
+        "max_dd": -19.53
+      },
+      "v27": {
+        "n": 41,
+        "wins": 13,
+        "losses": 28,
+        "wr_pct": 31.71,
+        "cost": 101.16,
+        "pnl": -14.16,
+        "roi_pct": -14.0,
+        "sharpe": -4.37,
+        "max_dd": -21.84
+      },
+      "vs_v26": {
+        "delta_n": 2,
+        "retention_pct": 105.13,
+        "delta_pnl": 5.37,
+        "delta_wr_pct": 3.5,
+        "delta_sharpe": 1.36,
+        "dissection": {
+          "n_base": 39,
+          "n_cand": 41,
+          "retention_pct": 105.13,
+          "kept_pnl_delta": 0.03,
+          "killed_wins_n": 1,
+          "killed_wins_pnl": 2.95,
+          "killed_losses_n": 4,
+          "killed_losses_pnl": -11.08,
+          "added_wins_n": 3,
+          "added_wins_pnl": 7.45,
+          "added_losses_n": 4,
+          "added_losses_pnl": -10.24,
+          "net_delta_pnl": 5.37
+        }
+      }
+    },
+    "win11_strict_eta69": {
+      "v26": {
+        "n": 39,
+        "wins": 11,
+        "losses": 28,
+        "wr_pct": 28.21,
+        "cost": 96.53,
+        "pnl": -19.53,
+        "roi_pct": -20.23,
+        "sharpe": -5.73,
+        "max_dd": -19.53
+      },
+      "v27": {
+        "n": 41,
+        "wins": 13,
+        "losses": 28,
+        "wr_pct": 31.71,
+        "cost": 101.16,
+        "pnl": -14.16,
+        "roi_pct": -14.0,
+        "sharpe": -4.37,
+        "max_dd": -21.84
+      },
+      "vs_v26": {
+        "delta_n": 2,
+        "retention_pct": 105.13,
+        "delta_pnl": 5.37,
+        "delta_wr_pct": 3.5,
+        "delta_sharpe": 1.36,
+        "dissection": {
+          "n_base": 39,
+          "n_cand": 41,
+          "retention_pct": 105.13,
+          "kept_pnl_delta": 0.03,
+          "killed_wins_n": 1,
+          "killed_wins_pnl": 2.95,
+          "killed_losses_n": 4,
+          "killed_losses_pnl": -11.08,
+          "added_wins_n": 3,
+          "added_wins_pnl": 7.45,
+          "added_losses_n": 4,
+          "added_losses_pnl": -10.24,
+          "net_delta_pnl": 5.37
+        }
+      }
+    },
+    "active46_ref_60d": {
+      "v26": {
+        "n": 591,
+        "wins": 294,
+        "losses": 297,
+        "wr_pct": 49.75,
+        "cost": 1547.79,
+        "pnl": 349.42,
+        "roi_pct": 22.58,
+        "sharpe": 8.19,
+        "max_dd": -33.66
+      },
+      "v27": {
+        "n": 609,
+        "wins": 308,
+        "losses": 301,
+        "wr_pct": 50.57,
+        "cost": 1599.7,
+        "pnl": 393.5,
+        "roi_pct": 24.6,
+        "sharpe": 9.89,
+        "max_dd": -32.07
+      },
+      "vs_v26": {
+        "delta_n": 18,
+        "retention_pct": 103.05,
+        "delta_pnl": 44.08,
+        "delta_wr_pct": 0.82,
+        "delta_sharpe": 1.7,
+        "dissection": {
+          "n_base": 591,
+          "n_cand": 609,
+          "retention_pct": 103.05,
+          "kept_pnl_delta": -1.59,
+          "killed_wins_n": 35,
+          "killed_wins_pnl": 134.57,
+          "killed_losses_n": 46,
+          "killed_losses_pnl": -100.96,
+          "added_wins_n": 50,
+          "added_wins_pnl": 199.96,
+          "added_losses_n": 49,
+          "added_losses_pnl": -120.68,
+          "net_delta_pnl": 44.08
+        }
+      }
+    },
+    "active46_ref_45d": {
+      "v26": {
+        "n": 385,
+        "wins": 198,
+        "losses": 187,
+        "wr_pct": 51.43,
+        "cost": 1012.49,
+        "pnl": 256.99,
+        "roi_pct": 25.38,
+        "sharpe": 9.85,
+        "max_dd": -17.98
+      },
+      "v27": {
+        "n": 397,
+        "wins": 209,
+        "losses": 188,
+        "wr_pct": 52.64,
+        "cost": 1042.88,
+        "pnl": 307.57,
+        "roi_pct": 29.49,
+        "sharpe": 12.17,
+        "max_dd": -18.54
+      },
+      "vs_v26": {
+        "delta_n": 12,
+        "retention_pct": 103.12,
+        "delta_pnl": 50.58,
+        "delta_wr_pct": 1.21,
+        "delta_sharpe": 2.32,
+        "dissection": {
+          "n_base": 385,
+          "n_cand": 397,
+          "retention_pct": 103.12,
+          "kept_pnl_delta": -1.77,
+          "killed_wins_n": 24,
+          "killed_wins_pnl": 87.49,
+          "killed_losses_n": 29,
+          "killed_losses_pnl": -65.19,
+          "added_wins_n": 36,
+          "added_wins_pnl": 143.52,
+          "added_losses_n": 29,
+          "added_losses_pnl": -68.87,
+          "net_delta_pnl": 50.58
+        }
+      }
+    },
+    "paused_stations_60d": {
+      "KLGA": {
+        "v26": {
+          "n": 17,
+          "wins": 7,
+          "losses": 10,
+          "wr_pct": 41.18,
+          "cost": 53.36,
+          "pnl": -8.45,
+          "roi_pct": -15.84,
+          "sharpe": -1.54,
+          "max_dd": -16.36
+        },
+        "v27": {
+          "n": 17,
+          "wins": 6,
+          "losses": 11,
+          "wr_pct": 35.29,
+          "cost": 51.96,
+          "pnl": -8.67,
+          "roi_pct": -16.69,
+          "sharpe": -1.52,
+          "max_dd": -17.51
+        },
+        "vs_v26": {
+          "delta_n": 0,
+          "retention_pct": 100.0,
+          "delta_pnl": -0.22,
+          "delta_wr_pct": -5.89,
+          "delta_sharpe": 0.02,
+          "dissection": {
+            "n_base": 17,
+            "n_cand": 17,
+            "retention_pct": 100.0,
+            "kept_pnl_delta": 0.0,
+            "killed_wins_n": 1,
+            "killed_wins_pnl": 7.1,
+            "killed_losses_n": 2,
+            "killed_losses_pnl": -3.02,
+            "added_wins_n": 1,
+            "added_wins_pnl": 8.03,
+            "added_losses_n": 2,
+            "added_losses_pnl": -4.17,
+            "net_delta_pnl": -0.22
+          }
+        }
+      },
+      "KSFO": {
+        "v26": {
+          "n": 6,
+          "wins": 2,
+          "losses": 4,
+          "wr_pct": 33.33,
+          "cost": 17.11,
+          "pnl": -7.11,
+          "roi_pct": -41.55,
+          "sharpe": -3.0,
+          "max_dd": -7.72
+        },
+        "v27": {
+          "n": 6,
+          "wins": 2,
+          "losses": 4,
+          "wr_pct": 33.33,
+          "cost": 17.11,
+          "pnl": -7.11,
+          "roi_pct": -41.55,
+          "sharpe": -3.0,
+          "max_dd": -7.72
+        },
+        "vs_v26": {
+          "delta_n": 0,
+          "retention_pct": 100.0,
+          "delta_pnl": 0.0,
+          "delta_wr_pct": 0.0,
+          "delta_sharpe": 0.0,
+          "dissection": {
+            "n_base": 6,
+            "n_cand": 6,
+            "retention_pct": 100.0,
+            "kept_pnl_delta": 0.0,
+            "killed_wins_n": 0,
+            "killed_wins_pnl": 0,
+            "killed_losses_n": 0,
+            "killed_losses_pnl": 0,
+            "added_wins_n": 0,
+            "added_wins_pnl": 0,
+            "added_losses_n": 0,
+            "added_losses_pnl": 0,
+            "net_delta_pnl": 0.0
+          }
+        }
+      },
+      "RCSS": {
+        "v26": {
+          "n": 12,
+          "wins": 5,
+          "losses": 7,
+          "wr_pct": 41.67,
+          "cost": 29.11,
+          "pnl": -3.11,
+          "roi_pct": -10.68,
+          "sharpe": -0.91,
+          "max_dd": -6.4
+        },
+        "v27": {
+          "n": 12,
+          "wins": 5,
+          "losses": 7,
+          "wr_pct": 41.67,
+          "cost": 29.08,
+          "pnl": -3.08,
+          "roi_pct": -10.59,
+          "sharpe": -0.9,
+          "max_dd": -6.4
+        },
+        "vs_v26": {
+          "delta_n": 0,
+          "retention_pct": 100.0,
+          "delta_pnl": 0.03,
+          "delta_wr_pct": 0.0,
+          "delta_sharpe": 0.01,
+          "dissection": {
+            "n_base": 12,
+            "n_cand": 12,
+            "retention_pct": 100.0,
+            "kept_pnl_delta": 0.03,
+            "killed_wins_n": 0,
+            "killed_wins_pnl": 0,
+            "killed_losses_n": 0,
+            "killed_losses_pnl": 0,
+            "added_wins_n": 0,
+            "added_wins_pnl": 0,
+            "added_losses_n": 0,
+            "added_losses_pnl": 0,
+            "net_delta_pnl": 0.03
+          }
+        }
+      }
+    },
+    "by_cluster_60d": {
+      "C1_COAST": {
+        "v26": {
+          "n": 298,
+          "wins": 143,
+          "losses": 155,
+          "wr_pct": 47.99,
+          "cost": 795.38,
+          "pnl": 116.36,
+          "roi_pct": 14.63,
+          "sharpe": 4.6,
+          "max_dd": -34.48
+        },
+        "v27": {
+          "n": 309,
+          "wins": 150,
+          "losses": 159,
+          "wr_pct": 48.54,
+          "cost": 819.17,
+          "pnl": 163.09,
+          "roi_pct": 19.91,
+          "sharpe": 6.53,
+          "max_dd": -26.4
+        },
+        "vs_v26": {
+          "delta_n": 11,
+          "retention_pct": 103.69,
+          "delta_pnl": 46.73,
+          "delta_wr_pct": 0.55,
+          "delta_sharpe": 1.93,
+          "dissection": {
+            "n_base": 298,
+            "n_cand": 309,
+            "retention_pct": 103.69,
+            "kept_pnl_delta": 1.59,
+            "killed_wins_n": 16,
+            "killed_wins_pnl": 69.58,
+            "killed_losses_n": 21,
+            "killed_losses_pnl": -47.24,
+            "added_wins_n": 25,
+            "added_wins_pnl": 120.75,
+            "added_losses_n": 23,
+            "added_losses_pnl": -53.27,
+            "net_delta_pnl": 46.73
+          }
+        }
+      },
+      "C2_BASIN": {
+        "v26": {
+          "n": 63,
+          "wins": 38,
+          "losses": 25,
+          "wr_pct": 60.32,
+          "cost": 167.24,
+          "pnl": 89.18,
+          "roi_pct": 53.32,
+          "sharpe": 5.34,
+          "max_dd": -9.44
+        },
+        "v27": {
+          "n": 62,
+          "wins": 38,
+          "losses": 24,
+          "wr_pct": 61.29,
+          "cost": 160.62,
+          "pnl": 90.35,
+          "roi_pct": 56.25,
+          "sharpe": 6.59,
+          "max_dd": -8.68
+        },
+        "vs_v26": {
+          "delta_n": -1,
+          "retention_pct": 98.41,
+          "delta_pnl": 1.17,
+          "delta_wr_pct": 0.97,
+          "delta_sharpe": 1.25,
+          "dissection": {
+            "n_base": 63,
+            "n_cand": 62,
+            "retention_pct": 98.41,
+            "kept_pnl_delta": 0.0,
+            "killed_wins_n": 4,
+            "killed_wins_pnl": 17.62,
+            "killed_losses_n": 4,
+            "killed_losses_pnl": -8.97,
+            "added_wins_n": 4,
+            "added_wins_pnl": 18.49,
+            "added_losses_n": 3,
+            "added_losses_pnl": -8.67,
+            "net_delta_pnl": 1.17
+          }
+        }
+      },
+      "C3_HIGHLAND": {
+        "v26": {
+          "n": 76,
+          "wins": 34,
+          "losses": 42,
+          "wr_pct": 44.74,
+          "cost": 200.24,
+          "pnl": 28.41,
+          "roi_pct": 14.19,
+          "sharpe": 2.17,
+          "max_dd": -18.6
+        },
+        "v27": {
+          "n": 74,
+          "wins": 34,
+          "losses": 40,
+          "wr_pct": 45.95,
+          "cost": 197.15,
+          "pnl": 30.67,
+          "roi_pct": 15.56,
+          "sharpe": 2.32,
+          "max_dd": -15.77
+        },
+        "vs_v26": {
+          "delta_n": -2,
+          "retention_pct": 97.37,
+          "delta_pnl": 2.26,
+          "delta_wr_pct": 1.21,
+          "delta_sharpe": 0.15,
+          "dissection": {
+            "n_base": 76,
+            "n_cand": 74,
+            "retention_pct": 97.37,
+            "kept_pnl_delta": -0.08,
+            "killed_wins_n": 2,
+            "killed_wins_pnl": 10.24,
+            "killed_losses_n": 9,
+            "killed_losses_pnl": -17.03,
+            "added_wins_n": 2,
+            "added_wins_pnl": 10.34,
+            "added_losses_n": 7,
+            "added_losses_pnl": -14.79,
+            "net_delta_pnl": 2.26
+          }
+        }
+      },
+      "C4_HIGHLAT": {
+        "v26": {
+          "n": 76,
+          "wins": 36,
+          "losses": 40,
+          "wr_pct": 47.37,
+          "cost": 185.22,
+          "pnl": 31.06,
+          "roi_pct": 16.77,
+          "sharpe": 2.7,
+          "max_dd": -14.02
+        },
+        "v27": {
+          "n": 73,
+          "wins": 35,
+          "losses": 38,
+          "wr_pct": 47.95,
+          "cost": 182.65,
+          "pnl": 23.95,
+          "roi_pct": 13.11,
+          "sharpe": 2.07,
+          "max_dd": -17.63
+        },
+        "vs_v26": {
+          "delta_n": -3,
+          "retention_pct": 96.05,
+          "delta_pnl": -7.11,
+          "delta_wr_pct": 0.58,
+          "delta_sharpe": -0.63,
+          "dissection": {
+            "n_base": 76,
+            "n_cand": 73,
+            "retention_pct": 96.05,
+            "kept_pnl_delta": 0.22,
+            "killed_wins_n": 6,
+            "killed_wins_pnl": 23.69,
+            "killed_losses_n": 7,
+            "killed_losses_pnl": -14.34,
+            "added_wins_n": 5,
+            "added_wins_pnl": 15.65,
+            "added_losses_n": 5,
+            "added_losses_pnl": -13.63,
+            "net_delta_pnl": -7.11
+          }
+        }
+      },
+      "C5_DRYLINE_MONSOON": {
+        "v26": {
+          "n": 113,
+          "wins": 57,
+          "losses": 56,
+          "wr_pct": 50.44,
+          "cost": 299.29,
+          "pnl": 65.75,
+          "roi_pct": 21.97,
+          "sharpe": 3.7,
+          "max_dd": -27.2
+        },
+        "v27": {
+          "n": 126,
+          "wins": 64,
+          "losses": 62,
+          "wr_pct": 50.79,
+          "cost": 338.26,
+          "pnl": 66.59,
+          "roi_pct": 19.69,
+          "sharpe": 3.6,
+          "max_dd": -30.67
+        },
+        "vs_v26": {
+          "delta_n": 13,
+          "retention_pct": 111.5,
+          "delta_pnl": 0.84,
+          "delta_wr_pct": 0.35,
+          "delta_sharpe": -0.1,
+          "dissection": {
+            "n_base": 113,
+            "n_cand": 126,
+            "retention_pct": 111.5,
+            "kept_pnl_delta": -3.29,
+            "killed_wins_n": 8,
+            "killed_wins_pnl": 20.54,
+            "killed_losses_n": 7,
+            "killed_losses_pnl": -16.4,
+            "added_wins_n": 15,
+            "added_wins_pnl": 42.76,
+            "added_losses_n": 13,
+            "added_losses_pnl": -34.49,
+            "net_delta_pnl": 0.84
+          }
+        }
+      }
+    }
+  },
+  "G4_live_vs_offline_and_conservation": {
+    "pass": true,
+    "FULL_SAT": {
+      "n_frames_checked": 4382,
+      "max_lane_err": 7.32558458338417e-11,
+      "max_wf_err": 4.999733960175945e-11
+    },
+    "METAR_ONLY_NO_SAT": {
+      "n_frames_checked": 4382,
+      "max_lane_err": 7.458078599142937e-11,
+      "max_wf_err": 4.999023417440185e-11
+    },
+    "stage_a_freeze_pseb_max_diff": 0.0,
+    "live_vs_offline_p1_bucket_max_diff": 4.2054082438625073e-10,
+    "live_vs_offline_p1_ll_diff": 1.0043025633343916e-07,
+    "shape_v2_prod_vs_offline_max_err": 0.0,
+    "shape_v2_normal_frames_checked": 12190,
+    "shape_v2_predawn_capped_frames_checked": 566,
+    "extract_from_conn_vs_from_runs_max_err": 0.0,
+    "extract_from_conn_stations_checked": 49,
+    "shape_v2_max_value_range_c": [
+      -1.495527,
+      0.0
+    ],
+    "panel_counts": {
+      "n_55d": 30919,
+      "n_29d": 12899,
+      "n_w11": 3627,
+      "stats": {
+        "55d_native_ok": 30919,
+        "states_built": 94884,
+        "states_reused": 6,
+        "29d_native_ok": 12899,
+        "w11_native_ok": 3627
+      }
+    }
+  }
+}

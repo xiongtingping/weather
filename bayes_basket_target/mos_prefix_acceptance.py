@@ -774,7 +774,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                        cooling_from_peak_c=cooling_from_peak_c,
                        hours_since_peak=hours_since_peak,
                        station_resid_sd_c=effective.get('station_resid_sd_c'),
-                       forecast_tmax_c=max(temps),delta_total_c=round(total,2),delta_unrounded_c=total,
+                       forecast_tmax_c=(mu_p0_c if temp_ref_mode == TEMPERATURE_REFERENCE_MODE_NATIVE else max(temps)),delta_total_c=round(total,2),delta_unrounded_c=total,
                        seb_physical_state=seb_physical_state,
                        **extra_rmax_details)
         return sealed({**base_result,**details,'state':'READY_CANDIDATE','reasons':[],
