@@ -1,0 +1,1778 @@
+function copyFollowLane(){
+  const T=D.copy_follow_lane||{};
+  if(!T.available) return `<div class="muted">跟单线读数这一轮没有生成。</div>`;
+  const S=T.settings||{}, SR=T.sources||{}, E=T.evaluations||{}, R=T.trades||{};
+  const usd=v=>v==null?"—":"$"+(+v).toFixed(2);
+  const pct=v=>v==null?"—":((+v)*100).toFixed(1)+"%";
+  const p3=v=>v==null?"—":(+v).toFixed(3);
+  const tile=(name,value,note)=>`<div class="card"><div class="muted">${name}</div><div class="mono" style="font-size:1.35em">${value}</div><div class="muted">${note}</div></div>`;
+  const lead=Array.isArray(S.lead_hours)?`${h(S.lead_hours[0])}–${h(S.lead_hours[1])}h`:"—";
+  const settings=`<div class="card"><b>跟单线</b> <span class="pill ${S.enabled?"green":"red"}">${S.enabled?"运行中":"已关闭"}</span>
+    <span class="muted">规则 <span class="mono">${h(S.rule||"—")}</span>；跟 ${h(T.source_wallets)} 个钱包的吃单首笔（同桶 ${S.episode_gap_seconds==null?"—":Math.round(S.episode_gap_seconds/60)} 分钟内只跟第一笔，不跟卖出）；距事件日当地正午 ${lead}，站别 ${h((S.station_units||[]).join("/")||"—")}，${S.rule==="cluster_taker_first_yes_flat_stake_v4"?`只跟 YES，不看我方概率与方向（宪章 268）；上限 = 对方价 + ${pct(S.max_slippage)}。`:`我方 ${h((S.model_stages||[]).join("/")||"—")} 概率须高于对方价 + ${pct(S.model_margin)}；上限 = min(对方价 + ${pct(S.max_slippage)}, 我方 p − ${pct(S.model_margin)})。`}每腿 ${usd(S.stake_usdc)}（顶部「跟单每笔」旋钮${S.rule==="cluster_taker_first_yes_flat_stake_v4"?"，不足 5 股补到 5 股":""}），${S.max_daily_cost_usdc==null?"每天不设上限（10-09 裁决）":"每天最多 "+usd(S.max_daily_cost_usdc)}，每轮最多 ${h(S.max_sends_per_pass)} 笔。</span>
+    <div class="muted">开启 ${h(S.enabled_at_utc||"—")} · 跟单起点 ${(T.follow_from||[]).length?h(T.follow_from[0].follow_from_utc):"未盖戳"} · 赢腿由 0.998 回收线卖出。</div></div>`;
+  const totals=`<div class="grid g3" style="margin-top:8px">
+    ${tile("对方吃单 看到 / 通过",`${SR.available?SR.total:"—"} / ${SR.available?SR.admitted:"—"}`,`${SR.available?SR.wallets:"—"} 个钱包 · 最近 ${h(SR.last_at_utc||"—")}`)}
+    ${tile("计划 / 发单 / 成交",`${E.available?E.total:"—"} / ${R.available?R.sent:"—"} / ${R.available?R.filled:"—"}`,`吃单 ${R.available?R.taken:"—"} · 挂单 ${R.available?R.rested:"—"} · YES ${R.available?R.yes_legs:"—"} / NO ${R.available?R.no_legs:"—"}`)}
+    ${tile("实付 / 未结算",`${R.available?usd(R.spent_usdc):"—"} / ${R.available?usd(R.in_flight_usdc):"—"}`,`成交股 ${R.available?(+R.filled_shares).toFixed(2):"—"}`)}
+    ${tile("已结束盈亏 / ROI",`${R.available?usd(R.pnl_usdc):"—"} / ${R.closed?pct(R.roi):"—"}`,`已结束 ${R.available?R.closed:"—"} 笔 · 投入 ${R.available?usd(R.stake_usdc):"—"}`)}
+    ${tile("胜率 / 实付均价",`${R.closed?pct(R.win_rate):"—"} / ${R.closed?p3(R.avg_paid_price):"—"}`,`盈利 ${R.available?R.wins:"—"} 笔`)}
+  </div>`;
+  const refusals=(SR.refusals||[]).map(r=>`<tr><td>${h(r.reason)}</td><td class="mono">${h(r.count)}</td></tr>`).join("");
+  const wallets=(SR.by_wallet||[]).map(w=>`<tr><td class="mono">${h(w.source_user.slice(0,10))}</td><td class="mono">${h(w.seen)}</td><td class="mono">${h(w.admitted)}</td><td class="mono">${h(w.last_at_utc||"—")}</td></tr>`).join("");
+  const funnel=`<div class="grid g2" style="margin-top:8px">
+    <div class="card"><b>拒因（对方吃单）</b>${refusals?`<table><thead><tr><th>原因</th><th>笔</th></tr></thead><tbody>${refusals}</tbody></table>`:"<div class='muted'>还没有读到成交。</div>"}</div>
+    <div class="card"><b>按钱包</b>${wallets?`<table><thead><tr><th>钱包</th><th>看到</th><th>通过</th><th>最近</th></tr></thead><tbody>${wallets}</tbody></table>`:"<div class='muted'>—</div>"}</div>
+  </div>`;
+  const days=(R.by_day||[]).map(d=>`<tr><td class="mono">${h(d.event_date)}</td><td class="mono">${h(d.legs)}</td><td class="mono">${h(d.wins)}</td><td class="mono">${usd(d.stake_usdc)}</td><td class="mono ${(+d.pnl_usdc)>=0?"up":"down"}">${usd(d.pnl_usdc)}</td></tr>`).join("");
+  const byDay=days?`<div class="card" style="margin-top:8px"><b>按事件日（已结束）</b><table><thead><tr><th>事件日</th><th>腿</th><th>赢</th><th>投入</th><th>盈亏</th></tr></thead><tbody>${days}</tbody></table></div>`:"";
+  const legs=(R.rows||[]).map(t=>`<tr><td class="mono">${h((t.created_at||"").slice(5,16))}</td><td>${h(t.station_id)}</td><td class="mono">${h(t.event_date)}</td><td>${h(t.bucket)} ${h(t.side)}</td>
+    <td class="mono">${p3(t.source_price)}</td><td class="mono">${p3(t.our_p)} <span class="muted">${h(t.model_stage||"")}</span></td><td class="mono">${p3(t.price_cap)}</td>
+    <td>${h(t.order_kind||"—")} @ ${p3(t.limit_price)}</td><td class="mono">${(+t.filled_size).toFixed(2)} / ${usd(t.filled_notional_usdc)}</td>
+    <td>${h(t.state||t.reconciliation_state||"—")}</td><td>${t.settled_bucket?h(t.settled_bucket):"未结算"}</td><td class="mono ${t.pnl_usdc==null?"muted":((+t.pnl_usdc)>=0?"up":"down")}">${t.pnl_usdc==null?"—":usd(t.pnl_usdc)}</td></tr>`).join("");
+  const legsTable=`<details style="margin-top:8px;min-width:0;max-width:100%" open><summary>本线订单（${(R.rows||[]).length} 笔）</summary>
+    ${legs?`<div class="scroll" style="min-width:0;max-width:100%;max-height:520px"><table><thead><tr><th>时间</th><th>站</th><th>事件日</th><th>桶 / 边</th><th>对方价</th><th>我方 p</th><th>上限</th><th>单</th><th>成交股 / 实付</th><th>状态</th><th>结算桶</th><th>盈亏</th></tr></thead><tbody>${legs}</tbody></table></div>`:"<div class='muted'>还没有发单。</div>"}</details>`;
+  const recent=(SR.recent||[]).map(r=>`<tr><td class="mono">${h((r.source_at_utc||"").slice(5,16))}</td><td class="mono">${h(r.source_user)}</td><td>${h(r.station_id||"—")}</td><td class="mono">${h(r.event_date||"—")}</td><td>${h(r.bucket||"—")} ${h(r.side||"")}</td><td class="mono">${p3(r.price)}</td><td class="mono">${r.size==null?"—":(+r.size).toFixed(1)}</td><td class="mono">${p3(r.our_p)}</td><td>${r.refusal?h(r.refusal):"<span class='pill green'>通过</span>"}</td></tr>`).join("");
+  const recentTable=`<details style="margin-top:8px;min-width:0;max-width:100%"><summary>对方最近吃单（${(SR.recent||[]).length} 笔）</summary>
+    ${recent?`<div class="scroll" style="min-width:0;max-width:100%;max-height:520px"><table><thead><tr><th>时间</th><th>钱包</th><th>站</th><th>事件日</th><th>桶 / 边</th><th>对方价</th><th>股</th><th>我方 p</th><th>结果</th></tr></thead><tbody>${recent}</tbody></table></div>`:"<div class='muted'>—</div>"}</details>`;
+  return settings+totals+funnel+byDay+legsTable+recentTable;
+}
+
+// 「Proper 下注线」(charter 231): p is the weather model, q the market's
+// normalised mid, and s = log(p/q) on every bucket is each leg's direction
+// and size -- YES where s > 0, NO where s < 0.  Its own page, like every
+// lane's (user ruling 2026-09-26 「前端没有proper线相关内容」).
+// 「每个桶与买入的桶（二元 LogLoss）」(user 2026-10-09 「前端合适位置增加“校准
+// 每个桶的发生概率”统计，用指标binary logloss」「增加“评价实际买入的桶”，用买入
+// 样本binary logloss」): one ruler on two samples -- every bucket of the
+// ladder (data/board_readings/bucket_calibration.json) and the buckets the
+// lanes bought (traded_calibration's filled population, the next section's).
+// A reliability diagram (user 2026-10-10 「把logloss的可靠性图画出来显式」): x is
+// what a bin said on average, y how often it landed, the diagonal is "said
+// 30%, landed 30%".  Series slots are the page's --th-claim (ours) /
+// --th-price (market) / --series-3 (paid), validated on both surfaces (light
+// aqua 2.82:1, so each series also has its own marker shape and the legend
+// names it; the tables under the charts hold every value).  Each point
+// carries its bin's 95% interval and a hover title with the count; its size
+// grows with the count, and the joining line stays faint, so a bin of two
+// legs does not read like a bin of two hundred.
+const REL_SHAPES = {circle:(x,y,c,r=4.5)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" stroke="var(--card)" stroke-width="2"/>`,
+  square:(x,y,c,r=4.5)=>`<rect x="${x-r}" y="${y-r}" width="${2*r}" height="${2*r}" rx="1.5" fill="${c}" stroke="var(--card)" stroke-width="2"/>`,
+  diamond:(x,y,c,r=4.5)=>`<path d="M${x} ${y-r*1.2}L${x+r*1.2} ${y}L${x} ${y+r*1.2}L${x-r*1.2} ${y}Z" fill="${c}" stroke="var(--card)" stroke-width="2"/>`};
+const REL_SERIES = {ours:{name:"我方 p",color:"var(--th-claim)",shape:"circle",said:"said_ours"},
+  market:{name:"市场 q",color:"var(--th-price)",shape:"square",said:"said_market"},
+  paid:{name:"实付价",color:"var(--series-3)",shape:"diamond",said:"paid"},
+  b:{name:"兑现层 b",color:"var(--th-claim)",shape:"circle",said:"said"}};
+function reliabilityChart(cfg){
+  // cfg: {title, sub, unit, sets: {ours: {bins, summary}, market: {...}, paid?: {...}}}
+  const W=300, H=286, L=40, R=14, T=10, B=36, pw=W-L-R, ph=H-T-B;
+  const x=v=>L+v*pw, y=v=>T+(1-v)*ph;
+  const pc=v=>v==null?"—":(v*100).toFixed(v<0.1?1:0)+"%";
+  const keys=Object.keys(REL_SERIES).filter(k=>cfg.sets[k]&&(cfg.sets[k].bins||[]).length);
+  const legend=keys.map(k=>{const S=REL_SERIES[k], sm=cfg.sets[k].summary||{};
+    return `<span class="rel-key"><svg width="14" height="14" aria-hidden="true">${REL_SHAPES[S.shape](7,7,S.color)}</svg>${S.name}
+      ${sm.logloss==null&&sm.rel==null?"":`<span class="mono muted">LL ${sm.logloss==null?"—":(+sm.logloss).toFixed(4)} · REL ${sm.rel==null?"—":(+sm.rel).toFixed(4)} · ECE ${sm.ece==null?"—":(+sm.ece).toFixed(3)}</span>`}</span>`;}).join("");
+  const diagKey=`<span class="rel-key"><svg width="16" height="10" aria-hidden="true"><line x1="1" y1="9" x2="15" y2="1" stroke="var(--muted)" stroke-width="1"/></svg><span class="muted">说＝中</span></span>`;
+  const head=`<div class="trend-t">${h(cfg.title)}</div>${cfg.sub?`<div class="muted trend-s">${h(cfg.sub)}</div>`:""}<div class="rel-legend">${legend}${diagKey}</div>`;
+  if(!keys.length) return `<div class="card trend">${head}<div class="muted" style="padding:18px 0">还没有可画的数据。</div></div>`;
+  const ticks=[0,0.25,0.5,0.75,1];
+  const grid=ticks.map(t=>`<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" stroke-width="1"/>
+    <text x="${L-6}" y="${y(t)+3.5}" text-anchor="end" class="trend-ax">${t*100}%</text>
+    <text x="${x(t)}" y="${H-B+14}" text-anchor="middle" class="trend-ax">${t*100}%</text>`).join("");
+  const diag=`<line x1="${x(0)}" y1="${y(0)}" x2="${x(1)}" y2="${y(1)}" stroke="var(--muted)" stroke-width="1"/>`;
+  const countOf=b=>+(b[cfg.unit==="桶"?"buckets":"legs"]||0);
+  const nmax=Math.max(1,...keys.flatMap(k=>(cfg.sets[k].bins||[]).map(countOf)));
+  const axes=`<text x="${L+pw/2}" y="${H-4}" text-anchor="middle" class="trend-ax">档内平均说的概率</text>
+    <text x="10" y="${T+ph/2}" text-anchor="middle" class="trend-ax" transform="rotate(-90 10 ${T+ph/2})">实际发生率</text>`;
+  const marks=keys.map(k=>{const S=REL_SERIES[k];
+    const pts=(cfg.sets[k].bins||[]).filter(b=>b[S.said]!=null&&b.landed!=null).map(b=>({b,px:x(+b[S.said]),py:y(+b.landed)})).sort((a,c)=>a.px-c.px);
+    const line=pts.length>1?`<path d="${pts.map((q,i)=>(i?"L":"M")+q.px.toFixed(1)+" "+q.py.toFixed(1)).join(" ")}" fill="none" stroke="${S.color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" opacity=".45"/>`:"";
+    const whisk=pts.map(q=>Array.isArray(q.b.landed_ci)?`<line x1="${q.px}" x2="${q.px}" y1="${y(q.b.landed_ci[0])}" y2="${y(q.b.landed_ci[1])}" stroke="${S.color}" stroke-width="1" opacity=".55"/>`:"").join("");
+    const dots=pts.map(q=>{const n=countOf(q.b), r=3+4*Math.sqrt(n/nmax);
+      const tip=`${S.name} · 档 ${pc(q.b.bin[0])}–${pc(q.b.bin[1])} · ${n} ${cfg.unit||"腿"} · 说 ${pc(+q.b[S.said])} · 中 ${pc(+q.b.landed)}${Array.isArray(q.b.landed_ci)?` [${pc(q.b.landed_ci[0])}–${pc(q.b.landed_ci[1])}]`:""}`;
+      return `<g>${REL_SHAPES[S.shape](+q.px.toFixed(1),+q.py.toFixed(1),S.color,+r.toFixed(1))}<circle cx="${q.px.toFixed(1)}" cy="${q.py.toFixed(1)}" r="${Math.max(11,r+4).toFixed(1)}" fill="transparent"><title>${h(tip)}</title></circle></g>`;}).join("");
+    return line+whisk+dots;}).join("");
+  return `<div class="card trend">${head}<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${h(cfg.title)}：可靠性图">${grid}${diag}${axes}${marks}</svg></div>`;
+}
+
+// The lanes' names on the two charter-259 sections, in a fixed order; a lane
+// the board has no name for prints its key and sorts last.
+const TC_LANE_NAMES={proper_bet:"Proper",tail_short:"远尾做空",tiebreak:"秤砣线",basket:"篮子",copy_follow:"跟单线",pair_maker:"配对挂单",
+  fade_p0m:"反向A",fade_p0:"反向B",consensus_noon:"共识线",p1_consensus:"同心线",p1_tail:"P1 尾段",mos_v3_maker:"MOS 直连挂单",obs_vs_fc_shift:"实况偏移线",seb_edge_stop:"SEB众数混合线",tail_overpriced_no:"双模证伪NO线"};
+const TC_LANE_ORDER=["obs_vs_fc_shift","seb_edge_stop","tail_overpriced_no","proper_bet","tail_short","fade_p0m","fade_p0","consensus_noon","tiebreak","basket","copy_follow","pair_maker","p1_consensus","p1_tail"];
+const tcLaneSort=(a,b)=>{const i=TC_LANE_ORDER.indexOf(a),j=TC_LANE_ORDER.indexOf(b);
+  return (i<0?99:i)-(j<0?99:j)||String(a).localeCompare(String(b));};
+function currentModelReading(value){
+  const expected=D.model_version_scope, actual=(value||{}).model_version_scope;
+  return !!expected && !!actual && actual.p0_ngr_rule===expected.p0_ngr_rule
+    && actual.p1_posterior_version===expected.p1_posterior_version;
+}
+function currentMarginal(){
+  const raw=D.bucket_calibration||{}, B=currentModelReading(raw)?raw:{};
+  const S=(B.distribution||{}).all, A=B.all;
+  const head=`<h2>边际层 · 当前版本</h2>`;
+  if(!B.available||!S||!A) return head+`<div class="card muted">当前版本样本积累中。</div>`;
+  const n=v=>v==null?"—":((+v)>=0?"+":"")+(+v).toFixed(4);
+  return head+`<div class="grid g2"><div class="card"><div class="muted">分布 LogScore（模型−市场）</div>
+    <div class="mono" style="font-size:26px">${n(S.logscore_diff)}</div><div class="muted">${S.samples} 时点 · ${S.event_days} 日</div></div>
+    <div class="card"><div class="muted">逐桶 LogLoss（模型−市场）</div><div class="mono" style="font-size:26px">${n(A.logloss_diff)}</div>
+    <div class="muted">${A.buckets} 桶 · 负＝模型更准</div></div></div>`;
+}
+function currentRealisationLayer(){
+  const T=D.realisation_layer||{}, head=`<h2>兑现层 · 当前版本</h2>`;
+  if(!T.available||!currentModelReading(T)) return head+`<div class="card muted">当前版本样本积累中。</div>`;
+  const stages=T.stages||{}, words={ACCUMULATING:"待积累",WAITING_CURRENT_VERSION:"待拟合",
+    ADMITTED:"已过门",REFUSED:"未过门"};
+  return head+`<div class="grid g2">${["P0","P1"].map(stage=>{const s=stages[stage]||{}, g=s.gate||{}, p=s.population||{};
+    const value=words[s.state]||"待拟合";
+    return `<div class="card"><div class="muted">${stage} 兑现层</div><div style="font-size:22px">${h(value)}</div>
+      <div class="muted">${s.available?`训练 ${p.station_days??"—"} 站日 · 前推 ${g.scored_days??"—"} 日`:"样本积累中"}</div></div>`;}).join("")}</div>`;
+}
+// 「交易概率校准（第二层）」(charter 259): layer A judges the whole served
+// distribution (charters 211/240: LogScore, CRPS, Brier, PIT); this layer
+// judges only the bucket a lane actually bought -- binary log loss and
+// reliability of our served p beside the market's mid on the same legs.
+// Read from data/board_readings/traded_calibration.json; nothing here trades.
+function calibrationTradedDetail(){
+  const raw=D.traded_calibration||{}, T=currentModelReading(raw)?raw:{available:false,error:"当前版本待积累"};
+  if(!T.available) return `<div class="muted">交易概率校准读数这一轮没有生成${T.error?"："+h(T.error):""}。</div>`;
+  const P=T.populations||{}; const F=P.filled||{}, I=P.intended||{}; const C=T.counts||{};
+  const n4=v=>v==null?"—":(+v).toFixed(4);
+  const n3=v=>v==null?"—":(+v).toFixed(3);
+  const pct=(v,d=1)=>v==null?"—":((+v)*100).toFixed(d)+"%";
+  const sgn=(v,d=4)=>v==null?"—":((+v)>=0?"+":"")+(+v).toFixed(d);
+  const ci=(v,a)=>Array.isArray(a)?`${sgn(v)} [${sgn(a[0])}, ${sgn(a[1])}]${(a[0]>0||a[1]<0)?"*":""}`:sgn(v);
+  const row=r=>`<tr><td>${h(r.group)}</td><td>${h(r.slice)}</td><td class="mono">${r.legs}</td><td class="mono">${r.event_days}</td>
+     <td class="mono">${n4(r.logloss_ours)}</td><td class="mono">${n4(r.logloss_market)}</td><td class="mono">${n4(r.logloss_paid)}</td>
+     <td class="mono ${r.logloss_diff==null?"":((+r.logloss_diff)<0?"up":"down")}">${ci(r.logloss_diff,r.logloss_diff_ci)}</td>
+     <td class="mono">${n4(r.brier_ours)} / ${n4(r.brier_market)}</td>
+     <td class="mono">${pct(r.said_ours)} / ${pct(r.said_market)} / ${pct(r.paid)} → ${pct(r.landed)}</td>
+     <td class="mono">${pct(r.ours_closer_share,0)}</td><td class="mono">${r.return==null?"—":sgn(r.return*100,1)+"%"}</td></tr>`;
+  const head=`<thead><tr><th>组</th><th>切片</th><th>腿</th><th>日</th><th>LL 我方</th><th>LL 市场</th><th>LL 实付</th><th>Δ 我方−市场 [95%]</th><th>Brier 我/市</th><th>说 我/市/付 → 中</th><th>我更近</th><th>回报</th></tr></thead>`;
+  const slices=(pop,label,open)=>{const rows=(pop.slices||[]).map(row).join("");
+    return `<details ${open?"open":""} style="margin-top:8px"><summary>${label}：按条件切片（每片 ≥ ${h(T.min_legs)} 腿，车道行不设下限；共 ${pop.legs??0} 腿）</summary>${rows?`<div class="scroll" style="max-height:560px"><table>${head}<tbody>${pop.all?row({group:"全部",slice:"—",...pop.all}):""}${rows}</tbody></table></div>`:"<div class='muted'>样本不足。</div>"}</details>`;};
+  const rel=pop=>{const mk=rows=>rows.map(b=>`<tr><td class="mono">${n3(b.bin[0])}–${n3(b.bin[1])}</td><td class="mono">${b.legs}</td><td class="mono">${pct(b.said_ours)}</td><td class="mono">${pct(b.said_market)}</td><td class="mono">${pct(b.paid)}</td><td class="mono">${pct(b.landed)}</td></tr>`).join("");
+    const tbl=(rows,title)=>`<div class="card"><b>${title}</b>${rows?`<table><thead><tr><th>档</th><th>腿</th><th>我方说</th><th>市场说</th><th>实付</th><th>中</th></tr></thead><tbody>${rows}</tbody></table>`:"<div class='muted'>—</div>"}</div>`;
+    // Per lane (user 2026-10-09 「可靠性图（已成交腿），按照车道区分」): the
+    // same two diagrams on each lane's own legs, in a fixed order; a lane the
+    // board has no name for prints its key.
+    const block=(title,r)=>`<div style="margin-top:10px"><b>${h(title)}</b> <span class="muted">${r.legs} 腿 / ${r.event_days??"—"} 日；说 我 ${pct(r.said_ours)} · 市 ${pct(r.said_market)} · 付 ${pct(r.paid)} → 中 ${pct(r.landed)}</span>
+      <div class="grid g2">${tbl(mk(r.reliability_ours||[]),"按我方 p 的十分档")}${tbl(mk(r.reliability_market||[]),"按市场 q 的十分档")}</div></div>`;
+    const lanes=[...(pop.reliability_by_lane||[])].sort((a,b)=>tcLaneSort(a.lane,b.lane));
+    const A=pop.all||{};
+    const whole=block("全部车道",{legs:pop.legs??0,event_days:A.event_days,said_ours:A.said_ours,said_market:A.said_market,paid:A.paid,landed:A.landed,
+      reliability_ours:pop.reliability_ours,reliability_market:pop.reliability_market});
+    const byLane=lanes.length?lanes.map(r=>block(TC_LANE_NAMES[r.lane]||r.lane,r)).join(""):`<div class="muted" style="margin-top:8px">按车道的读数要等后端读数任务下一轮重算。</div>`;
+    return `<details style="margin-top:8px"><summary>可靠性图（已成交腿）：全部车道与按车道分开，按我方 p 分档 / 按市场 q 分档，各档说多少、中多少</summary>${whole}${byLane}</details>`;};
+  const recent=(T.recent||[]).map(l=>`<tr><td class="mono">${h((l.created_at||"").slice(5,16))}</td><td>${h(l.lane)}</td><td>${h(l.station_id)}</td><td class="mono">${h(l.event_date)}</td><td>${h(l.bucket)} ${h(l.side)}</td><td>${h(l.stage||"—")}</td><td class="mono">${n3(l.p)}</td><td class="mono">${n3(l.q)}</td><td class="mono">${n3(l.paid)}</td><td>${l.filled?"成交 "+(+l.shares).toFixed(2):"未成交"}</td><td class="${l.win?"up":"down"}">${l.win?"中":"未中"}</td></tr>`).join("");
+  const recentTbl=`<details style="margin-top:8px"><summary>最近 ${(T.recent||[]).length} 条已结算腿（含未成交的意图）</summary><div class="scroll" style="max-height:520px"><table><thead><tr><th>时间</th><th>车道</th><th>站</th><th>事件日</th><th>桶 / 边</th><th>阶段</th><th>我方 p</th><th>市场 q</th><th>实付</th><th>状态</th><th>结果</th></tr></thead><tbody>${recent}</tbody></table></div></details>`;
+  const foot=`<div class="muted" style="margin-top:6px">读数由后端读数任务每小时写出（data/board_readings/traded_calibration.json，算于 ${h(T.computed_at_utc||"—")}，${T.build_sec==null?"—":T.build_sec+" 秒"}）。</div>`;
+  return slices(F,"已成交",false)+slices(I,"全部意图（含未成交）",false)+rel(F)+recentTbl+foot;
+}
+
+function calibrationLadderDetail(){
+  const b=D.bucket_calibration||{}, t=D.traded_calibration||{};
+  const B=currentModelReading(b)?b:{available:false,error:"当前版本待积累"}, T=currentModelReading(t)?t:{available:false};
+  const n4=v=>v==null?"—":(+v).toFixed(4);
+  const n3=v=>v==null?"—":(+v).toFixed(3);
+  const pct=(v,d=1)=>v==null?"—":((+v)*100).toFixed(d)+"%";
+  const sgn=(v,d=4)=>v==null?"—":((+v)>=0?"+":"")+(+v).toFixed(d);
+  const ci=(v,a)=>Array.isArray(a)?`${sgn(v)} [${sgn(a[0])}, ${sgn(a[1])}]${(a[0]>0||a[1]<0)?"*":""}`:sgn(v);
+  const tone=v=>v==null?"":((+v)<0?"up":"down");
+  const A=B.all, F=((T.populations||{}).filled||{}).all;
+  const row=(name,sample,r,paid)=>`<tr><td><b>${name}</b></td><td class="mono">${sample}</td><td class="mono">${n4(r.logloss_ours)}</td><td class="mono">${n4(r.logloss_market)}</td><td class="mono">${paid}</td>
+     <td class="mono ${tone(r.logloss_diff)}">${ci(r.logloss_diff,r.logloss_diff_ci)}</td><td class="mono">${n4(r.brier_ours)} / ${n4(r.brier_market)}</td>
+     <td class="mono">${pct(r.said_ours)} / ${pct(r.said_market)} → ${pct(r.landed)}</td></tr>`;
+  const both=`<div class="scroll" style="margin-top:8px"><table><thead><tr><th>统计</th><th>样本</th><th>LL 我方</th><th>LL 市场</th><th>LL 实付</th><th>Δ 我方−市场 [95%]</th><th>Brier 我/市</th><th>说 我/市 → 中</th></tr></thead><tbody>
+    ${B.available&&A?row("校准每个桶的发生概率",`${A.buckets} 桶 · ${A.samples} 时点 · ${A.event_days} 日`,A,"—"):`<tr><td><b>校准每个桶的发生概率</b></td><td colspan="7" class="muted">读数这一轮没有生成${B.error?"："+h(B.error):""}</td></tr>`}
+    ${F?row("评价实际买入的桶",`${F.legs} 腿 · ${F.event_days} 日`,F,n4(F.logloss_paid)):`<tr><td><b>评价实际买入的桶</b></td><td colspan="7" class="muted">买入样本不足或第二层读数没有生成</td></tr>`}
+    </tbody></table></div>`;
+  // By lane (user 2026-10-09 「校准每个桶的发生概率和实际买入的桶：按照车道区分」):
+  // the whole ladder at the instants each lane bought, beside the bucket it bought.
+  const FP=(T.populations||{}).filled||{}, LB=FP.ladder_by_lane||{};
+  const ladderOf=Object.fromEntries((LB.lanes||[]).map(r=>[r.lane,r]));
+  const boughtOf=Object.fromEntries((FP.slices||[]).filter(r=>r.group==="车道").map(r=>[r.slice,r]));
+  const laneKeys=[...new Set([...Object.keys(ladderOf),...Object.keys(boughtOf)])].sort(tcLaneSort);
+  const lrow=(name,l,b)=>`<tr><td><b>${h(name)}</b></td>
+     <td class="mono">${l&&l.buckets?`${l.buckets} 桶 · ${l.samples} 时点 · ${l.event_days} 日`:"—"}</td>
+     <td class="mono">${n4(l&&l.logloss_ours)}</td><td class="mono">${n4(l&&l.logloss_market)}</td>
+     <td class="mono ${tone(l&&l.logloss_diff)}">${l?ci(l.logloss_diff,l.logloss_diff_ci):"—"}</td>
+     <td class="mono">${b&&b.legs?`${b.legs} 腿 · ${b.event_days} 日`:"—"}</td>
+     <td class="mono">${n4(b&&b.logloss_ours)}</td><td class="mono">${n4(b&&b.logloss_market)}</td><td class="mono">${n4(b&&b.logloss_paid)}</td>
+     <td class="mono ${tone(b&&b.logloss_diff)}">${b?ci(b.logloss_diff,b.logloss_diff_ci):"—"}</td>
+     <td class="mono">${b?`${pct(b.said_ours)} / ${pct(b.said_market)} / ${pct(b.paid)} → ${pct(b.landed)}`:"—"}</td></tr>`;
+  const LC=LB.counts||{};
+  const lanesTbl=laneKeys.length?`<details open style="margin-top:8px"><summary>按车道：该车道买入时点的整条梯子（每个桶） · 该车道实际买入的桶</summary>
+    <div class="scroll"><table><thead>
+      <tr><th rowspan="2">车道</th><th colspan="4">校准每个桶的发生概率（该车道买入时点的整条梯子）</th><th colspan="6">评价实际买入的桶（买入样本）</th></tr>
+      <tr><th>样本</th><th>LL 我方</th><th>LL 市场</th><th>Δ [95%]</th><th>样本</th><th>LL 我方</th><th>LL 市场</th><th>LL 实付</th><th>Δ [95%]</th><th>说 我/市/付 → 中</th></tr></thead>
+    <tbody>${lrow("全部车道",LB.all,FP.all)}${laneKeys.map(k=>lrow(TC_LANE_NAMES[k]||k,ladderOf[k],boughtOf[k])).join("")}</tbody></table></div>
+    <div class="muted">左半：每个车道买入那一刻它读到的服务向量，在整条梯子的每个桶上对同刻市场参考向量打分；同一站日同一份向量与盘口只算一次（全部车道一行也只算一次）。右半：同一批买入腿上被买的那个桶（第二层口径）。
+    买入腿 ${LC.legs??"—"} 条，买入时点没有 ${Math.round((+B.book_window_sec||1800)/60)} 分钟内完整盘口的 ${LC.no_market_reference??"—"} 条，梯子对不上 ${LC.ladder_mismatch??"—"} 条。车道行不设腿数下限，样本薄的车道请看样本数。</div></details>`:"";
+  // The paired diagnosis (user 2026-10-09 「下一步继续切」): where the gap is
+  // born and where it widens -- the P0 layers, the funnel from every bucket
+  // to the filled ones, the whole distribution, and each bought leg paired.
+  const NL=v=>v==null?"—":(+v).toFixed(4);
+  const dcell=(v,c)=>`<td class="mono ${tone(v)}">${v==null?"—":ci(v,c)}</td>`;
+  const FN=T.funnel||{};
+  const frow=(name,dir,r,unit)=>r?`<tr><td>${name}</td><td>${dir}</td><td class="mono">${r.buckets} ${unit} · ${r.event_days} 日</td><td class="mono">${NL(r.logloss_ours)}</td><td class="mono">${NL(r.logloss_market)}</td>${dcell(r.logloss_diff,r.logloss_diff_ci)}<td class="mono">${pct(r.said_ours)} / ${pct(r.said_market)} → ${pct(r.landed)}</td></tr>`:"";
+  const bdir=d=>(B.slices||[]).find(r=>r.group==="分歧方向"&&r.slice===d);
+  const fget=(pop,d)=>(FN.rows||[]).find(r=>r.population===pop&&r.direction===d);
+  const funnel=`<details open style="margin-top:8px"><summary>漏斗：全部候选桶 → 策略信号桶 → 实际成交桶，劣势从哪一步扩大（同一把市场参考向量）</summary><div class="scroll"><table>
+    <thead><tr><th>样本</th><th>分歧方向</th><th>样本数</th><th>LL 我方</th><th>LL 市场</th><th>Δ 我方−市场 [95%]</th><th>说 我/市 → 中</th></tr></thead><tbody>
+    ${[["<b>全部候选桶</b>",d=>d==="全部"?A:bdir(d),"桶"],["<b>策略信号桶</b>（全部意图）",d=>fget("信号桶（全部意图）",d),"腿"],
+       ["其中没到交易所（被拒／没发出）",d=>fget("其中没到交易所",d),"腿"],["其中挂上未成交",d=>fget("其中挂上未成交",d),"腿"],
+       ["<b>实际成交桶</b>",d=>fget("其中成交",d),"腿"]].map(([label,get,unit])=>
+      ["全部","p > q","p ≤ q"].map(d=>[d,get(d)]).filter(([_d,r])=>r).map(([d,r],i)=>frow(i===0?label:"",d,r,unit)).join("")).join("")}
+    </tbody></table></div><div class="muted">信号桶＝各车道发出的每条买单（Proper 每 15 分钟重挂各算一条），按方向记（NO 腿取 NO 一侧的 p、q、结果）；没到交易所＝从未收到交易所任何回执（被拒、暂停旗、现金不足），没有成交机会，不进成交对照；市场 q 与「全部候选桶」同一把：下单时刻 30 分钟内整条梯子的市场参考向量。
+    意图 ${FN.counts?.legs??"—"} 条，下单时刻没有完整盘口的 ${FN.counts?.no_market_reference??"—"} 条。全部候选桶的样本单位是桶，各桶多为远尾、LogLoss 天然低，跨行比 Δ 不比绝对值。</div></details>`;
+  const PL=B.p0_layers||{}, PA=PL.all, C0=B.counts||{};
+  const LNM={pool:"融合池（分布层之前）",input:"分布层输入（共识桥＋辐射之后）",served:"服务 P0",market:"市场"};
+  const lrow3=r=>["pool","input","served","market"].map(k=>`<tr><td><b>${LNM[k]}</b></td><td class="mono">${NL(r[`logloss_${k}`])}</td>${k==="market"?"<td>—</td>":dcell(r[`logloss_${k}_vs_market`],r[`logloss_${k}_vs_market_ci`])}
+      <td class="mono">${NL(r[`logscore_${k}`])}</td>${k==="market"?"<td>—</td>":dcell(r[`logscore_${k}_vs_market`],r[`logscore_${k}_vs_market_ci`])}
+      <td class="mono">${NL(r[`crps_${k}`])}</td>${k==="market"?"<td>—</td>":dcell(r[`crps_${k}_vs_market`],r[`crps_${k}_vs_market_ci`])}</tr>`).join("")
+    +[["bridge_radiation","这一步：共识桥＋辐射（输入−池）"],["distribution_layer","这一步：中心/宽度、远端尾、压顶（服务−输入）"]].map(([k,label])=>`<tr><td class="muted">${label}</td><td></td>${dcell(r[`logloss_step_${k}`],r[`logloss_step_${k}_ci`])}<td></td>${dcell(r[`logscore_step_${k}`],r[`logscore_step_${k}_ci`])}<td></td>${dcell(r[`crps_step_${k}`],r[`crps_step_${k}_ci`])}</tr>`).join("");
+  const lslice=r=>`<tr><td>${h(r.group)}</td><td>${h(r.slice)}</td><td class="mono">${r.buckets}</td><td class="mono">${NL(r.logloss_pool)}</td><td class="mono">${NL(r.logloss_input)}</td><td class="mono">${NL(r.logloss_served)}</td><td class="mono">${NL(r.logloss_market)}</td>
+      ${dcell(r.logloss_pool_vs_market,r.logloss_pool_vs_market_ci)}${dcell(r.logloss_step_bridge_radiation,r.logloss_step_bridge_radiation_ci)}${dcell(r.logloss_step_distribution_layer,r.logloss_step_distribution_layer_ci)}</tr>`;
+  const layers=PA?`<details open style="margin-top:8px"><summary>原始 → 校准：同一时点 P0 信封的三层各自对市场（${PA.buckets} 桶 · ${PA.samples} 时点 · ${PA.event_days} 日）</summary>
+    <div class="scroll"><table><thead><tr><th>层</th><th>二元 LL/桶</th><th>Δ 对市场 [95%]</th><th>LogScore/时点</th><th>Δ 对市场</th><th>CRPS °C/时点</th><th>Δ 对市场</th></tr></thead><tbody>${lrow3(PA)}</tbody></table></div>
+    <div class="scroll" style="margin-top:6px"><table><thead><tr><th>组</th><th>切片</th><th>桶</th><th>LL 池</th><th>LL 输入</th><th>LL 服务</th><th>LL 市场</th><th>池−市场</th><th>桥＋辐射这一步</th><th>分布层这一步</th></tr></thead><tbody>${(PL.slices||[]).map(lslice).join("")}</tbody></table></div>
+    <div class="muted">融合池＝六家向量按服务权重线性合成（各家已过单系统订正；未订正的原始成员分布信封不存）；三层都过宪章 224 下限后打分。信封自 2026-09-22 起才留各家向量，此前的时点不进这张表（${C0.p0_layers_missing??"—"} 个时点）。Δ 负＝这一层／这一步更准。</div></details>`:"";
+  const DS=B.distribution||{};
+  const drow=r=>`<tr><td>${h(r.group)}</td><td>${h(r.slice)}</td><td class="mono">${r.samples} · ${r.event_days} 日</td><td class="mono">${NL(r.logscore_ours)}</td><td class="mono">${NL(r.logscore_market)}</td>${dcell(r.logscore_diff,r.logscore_diff_ci)}<td class="mono">${NL(r.crps_ours)}</td><td class="mono">${NL(r.crps_market)}</td>${dcell(r.crps_diff,r.crps_diff_ci)}</tr>`;
+  const dist=DS.all?`<details style="margin-top:8px"><summary>完整分布：同一批时点的 LogScore 与 CRPS（桶级劣势是否也在整体分布里）</summary><div class="scroll"><table>
+    <thead><tr><th>组</th><th>切片</th><th>时点</th><th>LogScore 我方</th><th>LogScore 市场</th><th>Δ [95%]</th><th>CRPS °C 我方</th><th>CRPS °C 市场</th><th>Δ [95%]</th></tr></thead>
+    <tbody>${drow({group:"全部",slice:"—",...DS.all})}${(DS.slices||[]).map(drow).join("")}</tbody></table></div><div class="muted">CRPS＝梯子上的 RPS × 该站桶宽（从桶边界现算，宪章 53）。</div></details>`:"";
+  const PG=T.paired_legs||{}, PS=PG.summary||{};
+  const prow=l=>`<tr><td class="mono">${h((l.created_at||"").slice(5,16))}</td><td class="mono">${h((l.filled_at||"").slice(11,16))}</td><td>${h(TC_LANE_NAMES[l.lane]||l.lane)}</td><td>${h(l.station_id)}</td><td class="mono">${h(l.event_date)}</td><td>${h(l.bucket)} ${h(l.side)}</td><td>${h(l.stage||"—")}${l.stage_at_fill&&l.stage_at_fill!==l.stage?"→"+h(l.stage_at_fill):""}</td>
+     <td class="mono">${n3(l.p)}</td><td class="mono">${n3(l.p_ladder)}</td><td class="mono">${n3(l.p_at_fill)}</td><td class="mono">${n3(l.q_mid)}</td><td class="mono">${n3(l.q_ref)}</td><td class="mono">${n3(l.paid)}</td><td>${h(l.settled_bucket)}</td><td class="${l.win?"up":"down"}">${l.win?"中":"未中"}</td>
+     <td class="mono">${n3(l.ll_p)}</td><td class="mono">${n3(l.ll_q_mid)}</td><td class="mono">${n3(l.ll_paid)}</td></tr>`;
+  const pairing=PS.legs?`<details style="margin-top:8px"><summary>逐笔配对：${PS.legs} 条成交腿的成交前模型概率、市场中价、结算结果，二元 LogLoss 的计算对象与口径核对</summary>
+    <div class="grid g3" style="margin-top:6px">
+      <div class="card"><div class="muted">我方 p：第二层所用 = 同刻梯子所读</div><div class="mono" style="font-size:1.25em">${PS.p_same_vector} / ${PS.legs}</div><div class="muted">最大差 ${PS.p_max_abs_gap==null?"—":(+PS.p_max_abs_gap).toExponential(1)}；结果与结算桶一致 ${PS.outcome_consistent} / ${PS.legs}</div></div>
+      <div class="card"><div class="muted">市场 q：双边中价 vs 整条梯子参考向量</div><div class="mono" style="font-size:1.25em">平均差 ${PS.q_mean_abs_gap==null?"—":(+PS.q_mean_abs_gap).toFixed(4)}</div><div class="muted">${PS.q_ref_available} 腿可比；LL 中价 ${NL(PS.ll_q_mid_on_ref_legs)} / 参考 ${NL(PS.ll_q_ref_on_ref_legs)}</div></div>
+      <div class="card"><div class="muted">下单 → 首次成交</div><div class="mono" style="font-size:1.25em">中位 ${PS.minutes_to_fill_median==null?"—":(+PS.minutes_to_fill_median).toFixed(1)} 分钟</div><div class="muted">阶段变了 ${PS.stage_changed_by_fill} 腿；p 动 >0.01 的 ${PS.p_moved_by_fill_over_0_01} 腿（平均 ${PS.p_mean_abs_move_by_fill==null?"—":(+PS.p_mean_abs_move_by_fill).toFixed(3)}）；LL 下单时 ${NL(PS.ll_p_at_intent_on_fill_legs)} / 成交时 ${NL(PS.ll_p_at_fill_on_fill_legs)}</div></div>
+    </div>
+    <div class="scroll" style="max-height:560px;margin-top:6px"><table><thead><tr><th>下单</th><th>成交</th><th>车道</th><th>站</th><th>事件日</th><th>桶 / 边</th><th>阶段</th><th>p 第二层</th><th>p 梯子</th><th>p 成交时</th><th>q 中价</th><th>q 参考</th><th>实付</th><th>结算桶</th><th>结果</th><th>LL 我</th><th>LL 市</th><th>LL 付</th></tr></thead>
+    <tbody>${(PG.legs||[]).map(prow).join("")}</tbody></table></div><div class="muted">p、q、实付与结果都按腿的方向记（NO 腿取 NO 一侧）；结算桶是正式真值（宪章 225）。</div></details>`:"";
+  // The reliability diagrams, drawn (user 2026-10-10 「把logloss的可靠性图画出来显式」).
+  const relSet=(o,keys)=>Object.fromEntries(keys.map(k=>[k,{bins:(o||{})[`reliability_${k}`]||[],summary:((o||{}).reliability_summary||{})[k]||{}}]));
+  const IP=(T.populations||{}).intended||{};
+  const relCharts=`<details open style="margin-top:8px"><summary>可靠性图（二元 LogLoss 这一层）：预测 30% 的桶是否约有 30% 发生——全部候选桶 · 策略信号桶 · 实际成交桶</summary>
+    <div class="grid g3">${reliabilityChart({title:"全部候选桶",sub:A?`${A.buckets} 桶 · ${A.samples} 时点 · ${A.event_days} 日`:"",unit:"桶",sets:relSet(B,["ours","market"])})}
+      ${reliabilityChart({title:"策略信号桶（全部意图）",sub:`${IP.legs??0} 腿`,unit:"腿",sets:relSet(IP,["ours","market","paid"])})}
+      ${reliabilityChart({title:"实际成交桶",sub:`${FP.legs??0} 腿`,unit:"腿",sets:relSet(FP,["ours","market","paid"])})}</div>
+    <div class="muted">每点＝一个概率档（0–5%、5–10%，之后每 10%）：横轴是档内平均说的概率，纵轴是实际发生率，竖线是发生率的 95% 区间（Wilson），点越大档内个数越多，对角线上＝说多少中多少；悬停看档、个数与区间。
+    REL＝Σ n·(说−中)²/N，ECE＝Σ n·|说−中|/N，越小越校准；LL＝该样本上的二元 LogLoss。信号桶与成交桶按腿的方向记；实付价那条按实付价分档。各档数值见下方表格。</div></details>`;
+  const laneRel=(rows,unit,keys,label)=>{const sorted=[...(rows||[])].sort((a,b)=>tcLaneSort(a.lane,b.lane));
+    return sorted.length?`<details style="margin-top:8px"><summary>${label}</summary><div class="grid g3">${sorted.map(r=>reliabilityChart({
+      title:TC_LANE_NAMES[r.lane]||r.lane,sub:unit==="桶"?`${r.buckets??0} 桶 · ${r.samples??0} 时点 · ${r.event_days??0} 日`:`${r.legs??0} 腿 · ${r.event_days??0} 日`,
+      unit,sets:relSet(r,keys)})).join("")}</div></details>`:"";};
+  const relLanes=laneRel(FP.reliability_by_lane,"腿",["ours","market","paid"],"可靠性图按车道：实际买入的桶（已成交腿）")
+    +laneRel((FP.ladder_by_lane||{}).lanes,"桶",["ours","market"],"可靠性图按车道：该车道买入时点的整条梯子（每个桶）");
+  // Filled against rested-unfilled on one signal set (user 2026-10-10 四项验证).
+  const FS=T.fill_selection||{}, FI=FS.in_sample||{}, FF=FS.forward||{};
+  const est=(name,v,c,note)=>`<tr><td><b>${name}</b></td><td class="mono ${tone(v)}">${v==null?"—":ci(v,c)}</td><td class="muted">${note}</td></tr>`;
+  const estTbl=r=>`<table><thead><tr><th>估计（成交 − 挂上未成交，d＝我方−市场二元 LogLoss）</th><th>值 [95%]</th><th>口径</th></tr></thead><tbody>
+    ${est("原始差",r.raw_gap,r.raw_gap_ci,`成交 ${r.filled??0} 腿（d 均值 ${NL(r.mean_d_filled)}）对挂上未成交 ${r.unfilled??0} 腿（${NL(r.mean_d_unfilled)}），不控制组成`)}
+    ${est("分层差（主指标）",(r.stratified||{}).estimate,(r.stratified||{}).ci,`层＝车道×提前量×市场价×分歧方向，两组都有的层才计，权重 n_f·n_u/(n_f+n_u)；${(r.stratified||{}).strata??0} 层，覆盖成交 ${(r.stratified||{}).filled_covered??0}、未成交 ${(r.stratified||{}).unfilled_covered??0} 腿`)}
+    ${est("配对差",(r.matched||{}).gap,(r.matched||{}).gap_ci,`同车道同站日同桶同方向、两组都有：${(r.matched||{}).groups??0} 组（成交 ${(r.matched||{}).filled??0} / 未成交 ${(r.matched||{}).unfilled??0} 腿）；组内结果相同，差拆成我方 ${NL((r.matched||{}).gap_ll_p)}、市场 ${NL((r.matched||{}).gap_ll_q)}`)}
+    ${est("回归：成交系数",(r.regression||{}).coefficient,(r.regression||{}).ci,`d ~ 成交 + 车道 + 提前量档 + 市场价档 + 方向 + |p−q|，最小二乘（${(r.regression||{}).columns??0} 列）`)}
+    </tbody></table>`;
+  const O2=FI.order_to_fill||{};
+  const orow=(name,o)=>o?`<tr><td>${name}</td><td class="mono">${o.legs} · ${o.event_days} 日</td><td class="mono">${(+o.minutes_median).toFixed(1)} 分</td>
+     <td class="mono">${n3(o.q_order)} → ${n3(o.q_end)}</td><td class="mono">${sgn(o.move,3)}</td><td class="mono">${pct(o.share_down,0)} / ${pct(o.share_up,0)}</td>
+     <td class="mono">${n3(o.p_order)} → ${n3(o.p_end)}</td><td class="mono">${n3(o.paid)}</td><td class="mono">${pct(o.landed)}</td>
+     <td class="mono">${NL(o.ll_q_order)} → ${NL(o.ll_q_end)}</td><td class="mono">${NL(o.ll_paid)}</td><td class="mono ${tone(o.d_order)}">${sgn(o.d_order)}</td><td class="mono ${tone(o.d_end)}">${sgn(o.d_end)}</td></tr>`:"";
+  const otf=`<table style="margin-top:6px"><thead><tr><th>腿</th><th>样本</th><th>中位间隔</th><th>市场 q 下单 → 成交/撤单</th><th>Δq</th><th>q 降 / 升 &gt;${(+O2.flat||0.01).toFixed(2)}</th><th>我方 p 下单 → 末</th><th>实付</th><th>中</th><th>LL 市场 下单 → 末</th><th>LL 实付</th><th>d 下单</th><th>d 末</th></tr></thead><tbody>
+    ${orow(`立即成交（≤ ${O2.instant_minutes??1} 分钟，吃单）`,O2.filled_instant)}${orow("挂单等待后成交",O2.filled_waited)}${orow("挂上未成交（到撤单/过期）",O2.unfilled)}
+    ${(O2.waited_by_move||[]).map(r=>orow("　└ 等待后成交："+h(r.move_class),r)).join("")}</tbody></table>
+    <div class="muted">「末」＝成交腿的首次成交时刻、未成交腿的最后一条回执（撤单/过期）。已提交盘口只在生产读这个站日时才有，等了半小时以上的挂单常常成交前 30 分钟内没有盘口：取到成交前的 ${O2.books?.before??"—"} 条、改用成交后 30 分钟内第一份的 ${O2.books?.after??"—"} 条、两边都没有的 ${O2.books?.none??"—"} 条不进表。</div>`;
+  const J=FF.judgement||{};
+  const jtxt=J.verdict?`<b>${h(J.verdict)}</b>（${h(J.judged_at||"")} 判，分层差 ${J.estimate==null?"—":ci(J.estimate,J.ci)}，成交 ${J.filled??"—"} 腿 / ${J.filled_event_days??"—"} 日）`
+    :(J.state==="deferred"?`首次检查 ${h(J.first_check_at||"")} 样本不足，顺延到 ${h(FS.read_fallback)} 判一次`:`累计中，${h(FS.read_on)} 后第一次读数且成交 ≥ ${FS.min_filled} 腿、≥ ${FS.min_days} 个事件日时判一次`);
+  const fwd=`<div class="card" style="margin-top:8px"><b>前瞻样本外（事先登记，<span class="mono">${h(FS.protocol||"")}</span>）</b>
+    <div class="muted">事件日 ≥ ${h(FS.forward_from)}；分组、主指标（分层差）与排除规则已在样本到来前提交，只判一次，之后只报告不改判。</div>
+    <div style="margin-top:4px">判读：${jtxt}</div>
+    <div class="muted">累计：成交 ${FF.filled??0} 腿 / ${FF.filled_event_days??0} 日，挂上未成交 ${FF.unfilled??0} 腿${(FF.stratified||{}).estimate!=null?`；当前分层差 ${ci(FF.stratified.estimate,FF.stratified.ci)}（判读前只作报告）`:""}。</div></div>`;
+  const fillSel=FI.filled!=null?`<details open style="margin-top:8px"><summary>成交与未成交：同一信号集合、控制组成之后，成交与否还说不说明我方对市场更差（样本内：事件日 &lt; ${h(FS.forward_from)}）</summary>
+    <div class="scroll">${estTbl(FI)}</div><div class="muted">只比到过交易所的腿；d 按腿方向记，市场 q 是下单时刻整条梯子的参考向量；区间按事件日整块自助。</div>
+    <div style="margin-top:8px"><b>下单 → 成交期间的变化</b></div><div class="scroll">${otf}</div>${fwd}</details>`:"";
+  if(!B.available||!A) return both+relCharts+funnel+fillSel+lanesTbl+relLanes+pairing;
+  const C=B.counts||{};
+  const srow=r=>`<tr><td>${h(r.group)}</td><td>${h(r.slice)}</td><td class="mono">${r.buckets}</td><td class="mono">${r.samples}</td><td class="mono">${r.event_days}</td>
+     <td class="mono">${n4(r.logloss_ours)}</td><td class="mono">${n4(r.logloss_market)}</td><td class="mono ${tone(r.logloss_diff)}">${ci(r.logloss_diff,r.logloss_diff_ci)}</td>
+     <td class="mono">${n4(r.brier_ours)} / ${n4(r.brier_market)}</td><td class="mono">${pct(r.said_ours)} / ${pct(r.said_market)} → ${pct(r.landed)}</td></tr>`;
+  const slices=`<details open style="margin-top:8px"><summary>校准每个桶的发生概率：按条件切片（桶位置按市场众数的档距；我方对市场＝该桶 p−q）</summary><div class="scroll" style="max-height:620px"><table>
+    <thead><tr><th>组</th><th>切片</th><th>桶</th><th>时点</th><th>日</th><th>LL 我方</th><th>LL 市场</th><th>Δ 我方−市场 [95%]</th><th>Brier 我/市</th><th>说 我/市 → 中</th></tr></thead>
+    <tbody>${srow({group:"全部",slice:"—",...A})}${(B.slices||[]).map(srow).join("")}</tbody></table></div></details>`;
+  const mk=rows=>rows.map(b=>`<tr><td class="mono">${n3(b.bin[0])}–${n3(b.bin[1])}</td><td class="mono">${b.buckets}</td><td class="mono">${pct(b.said_ours,2)}</td><td class="mono">${pct(b.said_market,2)}</td><td class="mono">${pct(b.landed,2)}</td></tr>`).join("");
+  const tbl=(rows,title)=>`<div class="card"><b>${title}</b>${rows?`<table><thead><tr><th>档</th><th>桶</th><th>我方说</th><th>市场说</th><th>中</th></tr></thead><tbody>${rows}</tbody></table>`:"<div class='muted'>—</div>"}</div>`;
+  const rel=`<details style="margin-top:8px"><summary>校准每个桶的发生概率：可靠性图（全部桶），按我方 p 分档 / 按市场 q 分档，各档说多少、中多少</summary><div class="grid g2">${tbl(mk(B.reliability_ours||[]),"按我方 p 分档")}${tbl(mk(B.reliability_market||[]),"按市场 q 分档")}</div></details>`;
+  const foot=`<div class="muted" style="margin-top:6px">自 ${h(B.since)}：已结算站日 ${C.station_days??"—"}，取到时点 ${C.samples??"—"}，档内前 ${h(B.tries_per_band)} 个决策时点都没有 ${Math.round((+B.book_window_sec||0)/60)} 分钟内完整盘口的档 ${C.band_unpaired??"—"}，梯子对不上 ${C.ladder_mismatch??"—"}。
+    读数由后端读数任务写出（data/board_readings/bucket_calibration.json，算于 ${h(B.computed_at_utc||"—")}，${B.build_sec==null?"—":(+B.build_sec).toFixed(0)+" 秒"}）。</div>`;
+  return both+relCharts+funnel+fillSel+layers+dist+lanesTbl+relLanes+pairing+slices+rel+foot;
+}
+
+// 「每个桶与买入的桶（二元 LogLoss）」, the summary (user 2026-10-17 「优化前端，
+// 太多数据太多内容了，提炼主要内容，极简！」): two numbers -- every bucket of the
+// ladder and the buckets bought, each ours minus the market's binary log loss
+// -- where disagreeing with the market goes wrong, the two reliability
+// diagrams, the lanes, and the forward read's state.  Every table the two
+// charter-259 sections carried before sits folded under 「明细」.
+function bucketCalibration(){
+  const b=D.bucket_calibration||{}, t=D.traded_calibration||{};
+  const B=currentModelReading(b)?b:{available:false,error:"当前版本待积累"}, T=currentModelReading(t)?t:{available:false};
+  const A=B.available?B.all:null, FP=(T.populations||{}).filled||{}, F=FP.all||null;
+  const pct=(v,d=0)=>v==null?"—":((+v)*100).toFixed(d)+"%";
+  const sgn=(v,d=3)=>v==null?"—":((+v)>=0?"+":"")+(+v).toFixed(d);
+  const sig=a=>Array.isArray(a)&&(a[0]>0||a[1]<0);
+  const tone=r=>!r||!sig(r.logloss_diff_ci)?"flat":((+r.logloss_diff)>0?"down":"up");
+  const verdict=r=>!r?"—":!sig(r.logloss_diff_ci)?"打平":((+r.logloss_diff)>0?"市场更准":"我方更准");
+  const ciTip=r=>r&&Array.isArray(r.logloss_diff_ci)?`二元 LogLoss 我方−市场 ${sgn(r.logloss_diff,4)} [${sgn(r.logloss_diff_ci[0],4)}, ${sgn(r.logloss_diff_ci[1],4)}]，按事件日自助 95%；负＝我方更准`:"";
+  const big=(label,r,sample,line)=>`<div class="card" title="${h(ciTip(r))}"><div class="muted">${label}</div>
+    <div class="mono ${tone(r)}" style="font-size:30px;font-weight:700;line-height:1.25">${r?sgn(r.logloss_diff):"—"}</div>
+    <div><b class="${tone(r)}">${verdict(r)}</b> <span class="muted">${sample}</span></div>${line?`<div class="muted mono" style="margin-top:2px">${line}</div>`:""}</div>`;
+  const RS=B.reliability_summary||{};
+  const ece=k=>(RS[k]||{}).ece==null?"—":(+RS[k].ece).toFixed(3);
+  const cards=`<div class="grid g2">
+    ${big("每个桶",A,A?`${A.buckets} 桶 · ${A.event_days} 日`:"读数未生成",A?`校准 ECE 我 ${ece("ours")} · 市 ${ece("market")}`:"")}
+    ${big("买入的桶",F,F?`${F.legs} 腿 · ${F.event_days} 日`:"成交腿不足",F?`说 我 ${pct(F.said_ours)} · 市 ${pct(F.said_market)} → 中 ${pct(F.landed)} · 回报 ${F.return==null?"—":sgn(F.return*100,1)+"%"}`:"")}</div>`;
+  // Where the gap is: bucket position against the market's mode, and Δ by how
+  // far our p sits from the market's q.
+  const sl=g=>(B.slices||[]).filter(r=>r.group===g);
+  const pos=sl("桶位置");
+  const posCards=pos.length?`<div class="grid g4" style="margin-top:8px">${pos.map(r=>`<div class="card" title="${h(ciTip(r))}"><div class="muted">${h(r.slice)}</div>
+    <div class="mono" style="font-size:22px;font-weight:700">中 ${pct(r.landed)}</div><div class="muted mono">我 ${pct(r.said_ours)} · 市 ${pct(r.said_market)}</div></div>`).join("")}</div>`:"";
+  const gap=sl("我方对市场");
+  const bars=(()=>{if(!gap.length) return "";
+    const W=420, L=104, R=56, RH=22, H=gap.length*RH+8, mid=L+(W-L-R)/2, half=(W-L-R)/2;
+    const m=Math.max(1e-9,...gap.map(r=>Math.abs(+r.logloss_diff||0)));
+    const rows=gap.map((r,i)=>{const v=+r.logloss_diff||0, w=half*Math.abs(v)/m, y=4+i*RH;
+      const c=!sig(r.logloss_diff_ci)?"var(--muted)":(v>0?"var(--down)":"var(--up)");
+      return `<g><title>${h(r.slice)} · ${r.buckets} 桶 · ${h(ciTip(r))}</title>
+        <text x="${L-8}" y="${y+14}" text-anchor="end" class="trend-ax">${h(String(r.slice).replace("p−q ","").replace(/(\d)–/,"$1 ~ "))}</text>
+        <rect x="${(v>0?mid:mid-w).toFixed(1)}" y="${y+4}" width="${Math.max(1,w).toFixed(1)}" height="${RH-8}" rx="2" fill="${c}"/>
+        <text x="${W-R+6}" y="${y+14}" class="trend-ax">${sgn(v)}</text></g>`;}).join("");
+    return `<div class="card"><div class="trend-t">分歧 ΔLogLoss</div><div class="muted trend-s">p−q 分档（右＝市场更准）</div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="按 p−q 分档的 LogLoss 差"><line x1="${mid}" x2="${mid}" y1="0" y2="${H}" stroke="var(--line)"/>${rows}</svg></div>`;})();
+  const relSet=(o,keys)=>Object.fromEntries(keys.map(k=>[k,{bins:(o||{})[`reliability_${k}`]||[],summary:((o||{}).reliability_summary||{})[k]||{}}]));
+  const rel=`<div class="grid g2" style="margin-top:8px">${reliabilityChart({title:"可靠性 · 每个桶",unit:"桶",sets:relSet(B,["ours","market"])})}
+    ${reliabilityChart({title:"可靠性 · 买入的桶",unit:"腿",sets:relSet(FP,["ours","market"])})}</div>`;
+  const lanes=(FP.slices||[]).filter(r=>r.group==="车道").sort((a,b)=>tcLaneSort(a.slice,b.slice));
+  const laneTbl=lanes.length?`<div class="card"><div class="trend-t">按车道 · 买入的桶</div><table><thead><tr><th>车道</th><th>腿</th><th>Δ</th><th>回报</th></tr></thead><tbody>
+    ${lanes.map(r=>`<tr title="${h(ciTip(r))}"><td>${h(TC_LANE_NAMES[r.slice]||r.slice)}</td><td class="mono">${r.legs}</td>
+      <td class="mono ${tone(r)}">${sgn(r.logloss_diff)}${sig(r.logloss_diff_ci)?"*":""}</td><td class="mono">${r.return==null?"—":sgn(r.return*100,1)+"%"}</td></tr>`).join("")}</tbody></table></div>`:"";
+  const head=`<h2 title="宪章 259：只评价，不改下单。二元 LogLoss 低者好；Δ＝我方−市场，正＝市场更准">二元校准 · 每个桶 / 买入的桶</h2>`;
+  const foot=`<div class="muted" style="margin-top:4px;font-size:11.5px">算于 ${h(String(B.computed_at_utc||"—").slice(0,16).replace("T"," "))}Z</div>`;
+  return head+cards+posCards+`<div class="grid g2" style="margin-top:8px">${bars}${laneTbl}</div>`+rel+foot
+    +`<details style="margin-top:8px"><summary>明细</summary>${calibrationLadderDetail()}${T.available?calibrationTradedDetail():""}</details>`;
+}
+
+
+// 「兑现层（影子）」, the summary (user 2026-10-17 「继续改：兑现层」, after
+// 「优化前端，太多数据太多内容了，提炼主要内容，极简！」): three verdicts -- the
+// calibration gate, b against the market as it stands, and the go-live call
+// -- each check as a lamp, the walk-forward reliability drawn, and the
+// settled shadow legs.  Every former table sits folded under 「明细」.
+function realisationLayer(){
+  const T=D.realisation_layer||{};
+  if(!T.available) return `<div class="muted">兑现层读数这一轮没有生成。</div>`;
+  const F=T.fit||{}, G=F.gate||{}, L=G.logscore||{}, V=T.go_live||{}, R=F.realised||{};
+  const pct=(v,d=0)=>v==null?"—":((+v)*100).toFixed(d)+"%";
+  const sgn=(v,d=3)=>v==null?"—":((+v)>=0?"+":"")+(+v).toFixed(d);
+  const ivl=a=>Array.isArray(a)&&a.length>=3?`${sgn(a[0],4)} [${sgn(a[1],4)}, ${sgn(a[2],4)}]`:"";
+  const sig=a=>Array.isArray(a)&&a.length>=3&&(a[1]>0||a[2]<0);
+  const big=(label,value,cls,sub,tip)=>`<div class="card" title="${h(tip||"")}"><div class="muted">${label}</div>
+    <div class="${cls}" style="font-size:30px;font-weight:700;line-height:1.25">${value}</div><div class="muted mono">${sub}</div></div>`;
+  const gateWord={ADMITTED:["up","通过"],REFUSED:["down","未过"],ACCUMULATING:["flat","样本不足"]}[G.state]||["flat",F.available?h(G.state||"—"):"无拟合"];
+  const slope=(G.calibration_line||{}).slope;
+  const vm=L.layer_minus_market;
+  const vmWord=!Array.isArray(vm)?["flat","—"]:(!sig(vm)?["flat","打平"]:(vm[0]<0?["up","b 更准"]:["down","市场更准"]));
+  const tradeWord={ready:["up","可以上线"],blocked:["down","不上线"],waiting:["flat","等结算"]}[V.trade]||["flat","—"];
+  const cards=`<div class="grid g3">
+    ${big("校准门",gateWord[1],gateWord[0],`出区间 ${G.cells_outside??"—"}/${G.cells_allowed??"—"} 格 · 斜率 ${Array.isArray(slope)?(+slope[0]).toFixed(2):"—"}`,"前推可靠性：完全校准时出区间的格数在允许数以内，斜率含 1、截距含 0")}
+    ${big("b 对市场（LogScore）",`<span class="mono" style="font-size:inherit">${Array.isArray(vm)?sgn(vm[0]):"—"}</span> <span style="font-size:16px">${vmWord[1]}</span>`,vmWord[0],`前推 ${G.scored_days??"—"} 天 · ${G.scored_decisions??"—"} 决策`,`兑现层−市场 ${ivl(vm)} nat/决策；负＝b 更准`)}
+    ${big("Proper 改读 b",tradeWord[1],tradeWord[0],`b 作信念：${V.belief_ready?"合格":"未合格"}`,"上线需要信念两项全过，且改下单四项全过")}</div>`;
+  const lamp={pass:["up","✓"],fail:["down","✕"],wait:["flat","…"]};
+  const short={gate:"校准门",vs_market:"比市场准",model_increment:"模型增量",event_days:"结算事件日",
+    filled_realised:"成交兑现",belief_on_legs:"b 说≈中",replay_vs_current:"回放不差于现行"};
+  const val={event_days:v=>`${v.days}/${v.need}`};
+  const chips=(V.checks||[]).length?`<div class="card" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px 18px">${V.checks.map(c=>{const [cls,mark]=lamp[c.state]||["flat","?"];
+    return `<span title="${h(c.label)}"><b class="${cls}">${mark}</b> ${short[c.key]||h(c.label)}${val[c.key]&&c.value?` <span class="mono muted">${val[c.key](c.value)}</span>`:""}</span>`;}).join("")}</div>`:"";
+  const bins=(F.cells||[]).filter(c=>c.group==="all").map(c=>({bin:c.bin,buckets:c.buckets,said:c.said,landed:c.landed,
+    landed_ci:Array.isArray(c.gap)&&c.gap.length>=3?[c.said+c.gap[1],c.said+c.gap[2]]:null}));
+  const rel=bins.length?reliabilityChart({title:"前推可靠性 · b",sub:`${h(G.first_scored_day||"")} – ${h(G.last_scored_day||"")}`,unit:"桶",sets:{b:{bins,summary:{}}}}):"";
+  const LANE={proper_bet:"Proper",tail_short:"远尾做空"};
+  const leg=(r,which)=>`<tr title="兑现 ${ivl(r.realised)}（份额计，已扣费）"><td>${h(LANE[r.lane]||r.lane)} ${h(r.side)}</td><td class="muted">${which}</td><td class="mono">${r.legs} · ${r.event_days} 日</td>
+    <td class="mono">${pct(r.belief_side)} → ${pct(r.landed_side)}</td><td class="mono ${sig(r.realised)?(r.realised[0]>0?"up":"down"):"flat"}">${r.realised?sgn(r.realised[0]*100,1)+"¢":"—"}</td></tr>`;
+  const legRows=[...(R.decided||[]).map(r=>leg(r,"首判")),...(R.filled||[]).map(r=>leg(r,"成交"))].join("");
+  const legs=`<div class="card"><div class="trend-t">影子腿对结算</div>${legRows?`<table><thead><tr><th>车道</th><th></th><th>腿</th><th>b 说 → 中</th><th>兑现/份</th></tr></thead><tbody>${legRows}</tbody></table>`:`<div class="muted">尚无已结算的影子腿</div>`}</div>`;
+  const head=`<h2 title="宪章 254：b＝P(Y | p, q)，看到天气模型 p 又看到市场 q 之后各桶的兑现概率；每晚按已结算 P0（>36h）重拟、逐日前推过校准门；只记录，不改下单">兑现层（影子）</h2>`;
+  const foot=`<div class="muted" style="margin-top:6px">拟合于 ${h(String(F.fitted_at_utc||"—").slice(0,16).replace("T"," "))}Z · 只记录，不改下单</div>`;
+  return head+cards+chips+`<div class="grid g2" style="margin-top:8px">${rel}${legs}</div>`+foot
+    +`<details style="margin-top:10px"><summary>明细</summary>${realisationLayerDetail()}</details>`;
+}
+
+// 「兑现层（影子）」(charter 254): b = P(Y | p, q), the belief an edge is
+// priced on -- the market sharpened, its modal bucket and the two beside it
+// lifted, and the weather model's width and shape where the two centres
+// agree.  Read only: the nightly fit's file and the shadow rows the lanes
+// wrote; nothing on this page trades.
+function realisationLayerDetail(){
+  const T=D.realisation_layer||{};
+  if(!T.available) return "";
+  const F=T.fit||{}, S=T.shadow||{};
+  const pct=(v,d=1)=>v==null?"—":((+v)*100).toFixed(d)+"%";
+  const pt=(v,d=1)=>v==null?"—":((+v)>=0?"+":"")+((+v)*100).toFixed(d);
+  const num=(v,d=3)=>v==null?"—":(+v).toFixed(d);
+  const ci=(a,scale=100,d=1)=>Array.isArray(a)?`${pt(a[0]/100*scale,d)} [${pt(a[1]/100*scale,d)}, ${pt(a[2]/100*scale,d)}]${(a[1]>0||a[2]<0)?"*":""}`:"—";
+  const nat=a=>Array.isArray(a)?`${(+a[0]).toFixed(4)} [${(+a[1]).toFixed(4)}, ${(+a[2]).toFixed(4)}]${(a[1]>0||a[2]<0)?"*":""}`:"—";
+  const tile=(name,value,note)=>`<div class="card"><div class="muted">${name}</div><div class="mono" style="font-size:1.35em">${value}</div><div class="muted">${note}</div></div>`;
+  const verdict=goLive();
+  if(!F.available) return verdict+`<div class="card muted">尚无拟合文件（data/realisation_layer/active.json）。后端读数任务每小时检查一次，满 20 小时或代码变更即重拟。</div>`+shadowBlock();
+  const G=F.gate||{}, L=G.logscore||{}, line=G.calibration_line||{}, top=G.top_bucket||{}, pop=F.population||{};
+  const state=G.state||"—";
+  const pill=state==="ADMITTED"?"green":(state==="REFUSED"?"red":"amber");
+  const stateText={ADMITTED:"校准门通过",REFUSED:"校准门未过",ACCUMULATING:"样本不足"}[state]||state;
+  const theta=F.theta||{};
+  const names={market_power:"市场拉尖",modal_bucket:"众数桶",beside_mode:"众数隔壁",width_agree:"宽度·中心一致",shape_agree:"形状·中心一致",width_disagree:"宽度·中心不一致",shape_disagree:"形状·中心不一致"};
+  const params=Object.keys(names).map(k=>`${names[k]} <span class="mono">${theta[k]==null?"—":(+theta[k]).toFixed(3)}</span>`).join(" · ");
+  const head=`<div class="card"><span class="pill ${pill}">${h(stateText)}</span>
+    <span class="muted">拟合于 ${h(F.fitted_at_utc||"—")}（${F.age_hours==null?"—":F.age_hours+" 小时前"}），窗口 ${h(pop.floor_day||"—")} 之后至 ${h(pop.latest_day||"—")}，
+    ${pop.decisions==null?"—":pop.decisions} 个决策 / ${pop.station_days==null?"—":pop.station_days} 个站日；前推计分 ${G.scored_days==null?"—":G.scored_days} 天（${h(G.first_scored_day||"—")} 至 ${h(G.last_scored_day||"—")}）。</span>
+    <div class="muted" style="margin-top:4px">参数：${params}</div></div>`;
+  const slope=line.slope||[], icpt=line.intercept||[];
+  const tiles=`<div class="grid g3" style="margin-top:8px">
+    ${tile("出区间的格 / 允许", `${G.cells_outside==null?"—":G.cells_outside} / ${G.cells_allowed==null?"—":G.cells_allowed}`, `共判 ${G.cells_judged==null?"—":G.cells_judged} 格（十个概率档 × 全部/众数桶/隔壁/≥2档，桶数≥200）；完全校准时出区间的格数在允许数以内`)}
+    ${tile("校准线斜率", slope.length?`${num(slope[0])} [${num(slope[1])}, ${num(slope[2])}]`:"—", `截距 ${icpt.length?`${num(icpt[0])} [${num(icpt[1])}, ${num(icpt[2])}]`:"—"}；斜率含 1、截距含 0 才算校准`)}
+    ${tile("清晰度：平均最高桶", `${pct(top.layer)} / ${pct(top.market)}`, "兑现层 / 市场原样；校准之内越高越好")}
+    ${tile("LogScore：兑现层 − 市场", nat(L.layer_minus_market), "负＝比市场原样准（nat/决策）")}
+    ${tile("模型的信息增量", nat(L.layer_minus_market_only_pool), "兑现层 − 不含模型的同形状池；负＝天气模型在市场之外还带信息")}
+    ${tile("LogScore 绝对值", `${nat(L.layer)}`, `市场原样 ${nat(L.market)}`)}
+  </div>`;
+  const cells=(F.cells||[]).map(c=>`<tr${c.outside?' style="color:#ff7b72"':""}><td>${h({all:"全部",modal:"众数桶",beside:"隔壁",far:"≥2档"}[c.group]||c.group)}</td>
+    <td class="mono">${num(c.bin[0])}–${num(c.bin[1])}</td><td class="mono">${c.buckets}</td>
+    <td class="mono">${pct(c.said,1)}</td><td class="mono">${pct(c.landed,1)}</td>
+    <td class="mono">${ci(c.gap)}</td><td>${c.judged?(c.outside?"出区间":"在区间内"):"桶数不足，不判"}</td></tr>`).join("");
+  const reliability=`<details open style="margin-top:8px"><summary>前推可靠性：说多少、中多少（全部桶十个概率档，另列出其它位置组里出区间的格）</summary>
+    <table><thead><tr><th>位置</th><th>b 档</th><th>桶数</th><th>说</th><th>中</th><th>中−说（点）[95%]</th><th>判</th></tr></thead><tbody>${cells||"<tr><td colspan=7 class='muted'>无</td></tr>"}</tbody></table></details>`;
+  const R=F.realised||{};
+  const realisedRows=(which,label)=>(R[which]||[]).map(r=>`<tr><td>${label}</td><td>${h(r.lane)}</td><td>${h(r.side)}</td>
+    <td class="mono">${r.legs}</td><td class="mono">${r.event_days}</td><td class="mono">${pct(r.belief_side)}</td>
+    <td class="mono">${pct(r.landed_side)}</td><td class="mono">${num(r.price)}</td><td class="mono">${pt(r.claimed,2)}</td>
+    <td class="mono">${ci(r.realised,100,2)}</td><td class="mono">${r.sure_legs}</td><td class="mono">${ci(r.sure_realised,100,2)}</td></tr>`).join("");
+  const settledRows=realisedRows("decided","每腿首判")+realisedRows("filled","已成交");
+  const realised=`<details open style="margin-top:8px"><summary>影子腿对结算：b 说的、实际中的、edge 声称与兑现（¢/份，已扣费；区间按事件日自助）</summary>
+    ${settledRows?`<table><thead><tr><th>口径</th><th>车道</th><th>方向</th><th>腿</th><th>事件日</th><th>b（本方向）</th><th>实际</th><th>均价</th><th>声称 edge</th><th>兑现 [95%]</th><th>有把握的腿</th><th>有把握兑现</th></tr></thead><tbody>${settledRows}</tbody></table>`
+      :`<div class="muted">尚无已结算的影子腿（${R.available===false?"影子表还没建":"等第一批站日结算"}）。</div>`}</details>`;
+  return verdict+head+tiles+reliability+realised+shadowBlock();
+  // 上线判定 (user 2026-10-05 「兑现层：给我一个可以上线的明确看板或总结」):
+  // the backend's criteria, each with its reading and a lamp; two verdicts --
+  // b as the betting belief, and the Proper lane posting on b instead of p.
+  function goLive(){
+    const V=T.go_live||{};
+    if(!(V.checks||[]).length) return "";
+    const lampOf={pass:["green","过"],fail:["red","不过"],wait:["amber","等待"]};
+    const ivl=(a,scale,d,unit)=>Array.isArray(a)?`${(+a[0]*scale).toFixed(d)} [${(+a[1]*scale).toFixed(d)}, ${(+a[2]*scale).toFixed(d)}]${unit}`:"—";
+    const show={
+      gate:v=>v?`${h(v.state||"—")} · 出区间 ${v.outside??"—"}/${v.allowed??"—"} 格 · 斜率 ${Array.isArray(v.slope)?(+v.slope[0]).toFixed(3):"—"}`:"尚无拟合",
+      vs_market:v=>ivl(v,1,4," nat"),
+      model_increment:v=>ivl(v,1,4," nat"),
+      event_days:v=>`${v.days} / ${v.need} 天`,
+      filled_realised:v=>ivl(v,100,2,"¢"),
+      belief_on_legs:v=>ivl(v,100,1," 点"),
+      replay_vs_current:v=>`现行 ${v.current_days} 站日 每腿 +${v.current_margin_pts} 点 [${v.current_ci}] ｜ 改读 b ${v.b_days} 站日 +${v.b_margin_pts} 点 [${v.b_ci}] ｜ 多放进来的 ${v.added_days} 站日 +${v.added_margin_pts} 点 [${v.added_ci}]`,
+    };
+    const want={gate:"ADMITTED",vs_market:"上界 < 0",model_increment:"仅参考，不作门",event_days:`≥ ${V.min_event_days} 天`,
+      filled_realised:"下界 > 0",belief_on_legs:"区间含 0",replay_vs_current:"每腿不差于现行，且多放的那批下界 > 0"};
+    const group={belief:"信念",info:"参考",trade:"改下单"};
+    const rows=V.checks.map(c=>{const [tone,word]=lampOf[c.state]||["muted",c.state];
+      return `<tr><td class="muted">${group[c.group]||c.group}</td><td>${h(c.label)}</td><td class="muted">${h(want[c.key]||"")}</td>
+        <td class="mono">${c.value==null?"—":(show[c.key]?show[c.key](c.value):h(JSON.stringify(c.value)))}</td>
+        <td><span class="dot ${tone}"></span>${word}</td></tr>`;}).join("");
+    const tradeWord={ready:["green","可以上线"],blocked:["red","不上线"],waiting:["amber","等结算"]}[V.trade]||["muted","—"];
+    return `<div class="card" style="margin-top:8px"><b>上线判定</b>
+      <div style="margin:6px 0">
+        <span class="pill ${V.belief_ready?"green":"amber"}">b 作下注信念：${V.belief_ready?"合格":"未合格"}</span>
+        <span class="pill ${tradeWord[0]}">Proper 改读 b 下单：${tradeWord[1]}</span>
+      </div>
+      <table data-grouped="1"><thead><tr><th>类</th><th>判据</th><th>门槛</th><th>当前</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  function shadowBlock(){
+    if(!S.available) return `<div class="card muted" style="margin-top:8px">影子表 realisation_layer_shadow 还没有行：两条线下一次判腿时写入。</div>`;
+    const counts=(S.counts||[]).map(c=>`<tr><td>${h(c.lane)}</td><td>${h(c.kind)}</td><td>${h(c.state)}</td><td class="mono">${c.rows}</td><td class="mono">${h(c.last_at_utc||"—")}</td></tr>`).join("");
+    // One row per leg (user 2026-10-06「合并同一站点」): a rung re-posted ten
+    // times was ten rows.  Grouped on lane, station, day, bucket and
+    // side (the plan and its rungs together); the newest judgement leads, the spread of price / q / edge and
+    // the order outcomes are summed up, every judgement is one click down.
+    const groups=new Map();
+    (S.recent||[]).forEach(r=>{
+      const k=[r.lane,r.station_id,r.event_date,r.bucket,r.side].join("|");
+      if(!groups.has(k)) groups.set(k,[]);
+      groups.get(k).push(r);
+    });
+    const span=(xs,f)=>{const v=xs.map(f).filter(x=>x!=null&&isFinite(+x)).map(Number); if(!v.length) return null; return [Math.min(...v),Math.max(...v)];};
+    const rng=(a,fmt)=>!a?"—":(Math.abs(a[1]-a[0])<1e-9?fmt(a[0]):`${fmt(a[0])}–${fmt(a[1])}`);
+    const rows=[...groups.values()].map(list=>{
+      list.sort((a,b)=>String(b.judged_at_utc).localeCompare(String(a.judged_at_utc)));
+      const r=list[0], n=list.length;
+      const settled=r.settled_bucket?(r.settled_bucket===r.bucket?`<b>${h(r.settled_bucket)}</b>`:h(r.settled_bucket)):"未结算";
+      const edgeColor=r.edge==null?"":(+r.edge>0?' style="color:#3fb950"':' style="color:#8b949e"');
+      // A plan row has no order of its own: only the rungs' outcomes are counted.
+      const orders={}; list.forEach(x=>{if(!x.order_state) return; orders[x.order_state]=(orders[x.order_state]||0)+1;});
+      if(!Object.keys(orders).length) orders["—"]=1;
+      const filled=list.reduce((a,x)=>a+(+x.filled_size>0?+x.filled_size:0),0);
+      const first=String(list[n-1].judged_at_utc||"").slice(11,16), last=String(r.judged_at_utc||"").slice(5,16);
+      const when=n>1?`<details><summary class="mono">${h(last)} <span class="muted">· ${n} 次（${h(first)} 起）</span></summary>${
+        list.map(x=>`<div class="mono sd-sub">${h(String(x.judged_at_utc||"").slice(11,16))} ${h(x.kind)} 价 ${num(x.price)} q ${pct(x.q)} edge ${pt(x.edge,1)} ${h(x.order_state||"")}</div>`).join("")}</details>`
+        :`<span class="mono">${h(last)}</span>`;
+      const kinds=[...new Set(list.map(x=>x.kind))].reverse().join("+");
+      return `<tr><td>${when}</td><td>${h(r.lane==="proper_bet"?"Proper":(r.lane==="tail_short"?"远尾":r.lane))}·${h(kinds)}</td>
+        <td>${h(r.station_id)}</td><td class="mono">${h(r.event_date)}</td><td>${h(r.bucket)}</td><td>${h(r.side)}</td>
+        <td class="mono">${rng(span(list,x=>x.price),num)}</td><td class="mono">${pct(r.p)}</td><td class="mono">${rng(span(list,x=>x.q),pct)}</td>
+        <td class="mono">${pct(r.b)} [${pct(r.b_low)}, ${pct(r.b_high)}]</td>
+        <td class="mono"${edgeColor}>${pt(r.edge,1)}${n>1?`<div class="muted sd-sub">${rng(span(list,x=>x.edge),v=>pt(v,1))}</div>`:""}</td><td class="mono">${pt(r.edge_sure,1)}</td>
+        <td>${h(r.outcome||"—")}</td><td>${Object.entries(orders).map(([o,c])=>h(o)+(c>1?"×"+c:"")).join(" · ")}${filled>0?" · 累计成交 "+filled.toFixed(2)+" 份":""}</td>
+        <td>${settled}</td><td class="muted">${h(r.state)}</td></tr>`;}).join("");
+    return `<details open style="margin-top:8px"><summary>两条线判过的腿，按兑现层读（最近 60 条，同一条腿多次判定合成一行；价 / q / edge 写成区间，点「判于」展开每一次；edge 单位：点/份，已扣手续费；正＝b 说这条腿有利）</summary>
+      <div class="scroll" style="max-height:520px"><table><thead><tr><th>判于</th><th>车道</th><th>站</th><th>事件日</th><th>桶</th><th>方向</th><th>价</th><th>模型 p</th><th>市场 q</th><th>兑现层 b [10%, 90%]</th><th>edge</th><th>有把握 edge</th><th>车道的决定</th><th>订单</th><th>结算桶</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div></details>
+      <details style="margin-top:8px"><summary>影子行计数</summary><table><thead><tr><th>车道</th><th>种类</th><th>状态</th><th>行数</th><th>最近</th></tr></thead><tbody>${counts}</tbody></table></details>`;
+  }
+}
+
+function properBetLane(){
+  const T=D.proper_bet_lane||{};
+  if(!T.available) return `<div class="muted">Proper 下注线读数这一轮没有生成（这一节随整库渲染出数）。</div>`;
+  const S=T.settings||{}, E=T.evaluations||{}, R=T.trades||{};
+  const usd=v=>v==null?"—":((v<0?"−":"")+"$"+Math.abs(+v).toFixed(2));
+  const pc=v=>v==null?"—":(Math.round(+v*1000)/10)+"%";
+  const n2=v=>v==null?"—":(+v).toFixed(2);
+  const n3=v=>v==null?"—":(+v).toFixed(3);
+  const sg=v=>v==null?"—":((+v>=0?"+":"−")+Math.abs(+v).toFixed(2));
+  const secs=v=>v==null?"—":(Math.round(+v)+"s");
+  const cnt=v=>v==null?"—":v;
+  const tile=(label,val,sub)=>`<div class="card"><div class="muted">${label}</div>
+    <div class="mono" style="font-size:1.35em">${val}</div>${sub?`<div class="muted">${sub}</div>`:""}</div>`;
+  const settings=`<div class="card"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <b>Proper 下注线</b> <span class="muted">（LogScore 仓位 s = log(p/q)，YES/NO 双边）</span>
+      <span class="pill ${S.enabled?"green":"red"}">${S.enabled?"运行中":"已关闭"}</span>
+      <span class="pill">开仓阶段 ${h((S.opening_stages||[]).join("·")||"—")}</span>
+      <span class="pill">距结算 &gt; ${n2(S.min_hours_to_settlement)}h</span>
+      <span class="pill">首决策新鲜窗 ${secs(S.first_decision_fresh_seconds)}</span>
+      <span class="pill">下单盘口 ≤ ${secs(S.send_book_fresh_seconds)}</span>
+      <span>每笔 <b class="mono">${usd(S.stake_usdc)}</b>（顶部「Proper每笔」旋钮可调）</span>
+      <span class="muted">规则 <b class="mono">${h(S.rule||"—")}</b></span>
+    </div>
+    <div class="muted" style="margin-top:6px">规则：在站日的首个开仓阶段决策上、距本站结算时钟还有 ${n2(S.min_hours_to_settlement)} 小时以上时，
+    p＝这个决策读到的天气模型服务向量，q＝一本新鲜盘口的归一中价，整条梯子上 s<sub>k</sub>＝log(p<sub>k</sub>/q<sub>k</sub>)，D＝KL(q‖p)。
+    s＞0 的桶买 YES、s＜0 的桶买 NO；每条腿在自己那一侧盘口的买一加一跳挂 post-only（YES 挂价须低于 p<sub>k</sub>，NO 挂价须低于 1−p<sub>k</sub>，不守就这一轮不挂），
+    有效期取交易所最短，没成交就在新盘口上重挂，直到这条腿成交、站日离开 P0 或出了窗口。份数 x<sub>k</sub>＝λ·|s<sub>k</sub>|，
+    λ 把整仓挂满每笔预算 ${usd(S.stake_usdc)}（宪章 252），但不低于交易所最小单量（|s| 最小的腿恰为最小单量）；可用现金不够时预算压到现金，连最小单都撑不起时按 |s| 从大到小取撑得起的最长前缀。持有到结算。</div></div>`;
+  const rules=E.by_rule||[];
+  const byRule=rules.map((r,i)=>`<span class="pill ${i===rules.length-1?"green":"amber"}" title="${h(r.first_at_utc||"")} → ${h(r.last_at_utc||"")}">${h(String(r.rule_version||"").replace("proper_bet_lane_",""))}：评估 ${r.evaluated} · 出计划 ${r.planned}</span>`).join(" ");
+  const ps=E.plan_states||{};
+  const evalTiles=E.available?`<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><span class="muted">按规则版本：</span>${byRule}</div>
+    <div class="grid g3" style="margin-top:8px">
+    ${tile("判过的首决策",E.total,`${E.event_days} 个事件日 · 最近 ${h((E.last_at_utc||"").slice(0,16).replace("T"," "))}Z`)}
+    ${tile("出计划 / 计划腿 / 计划成本",`${E.planned} / ${E.planned_legs} / ${usd(E.planned_cost_usdc)}`,`计划中 ${cnt(ps.active||0)} · 已完成 ${cnt(ps.done||0)} · 已关闭 ${cnt(ps.closed||0)}`)}
+    ${tile("订单 / 成交（YES·NO）/ 已结算",`${cnt(R.orders)} / ${cnt(R.filled)} / ${cnt(R.settled)}`,`YES ${cnt(R.filled_yes)} · NO ${cnt(R.filled_no)} · 在飞 ${usd(R.in_flight_usdc)}`)}
+  </div>`:`<div class="muted" style="margin-top:8px">评估表尚未建立（常驻重启后第一轮才写）。</div>`;
+  const excluded=R.stats_excluded||[];
+  const excludedNote=excluded.length?`<div class="muted" style="margin-top:4px">以上统计不含 ${excluded.map(x=>`${h(x.station_id)} ${h(x.event_date)} ${h(x.bucket)} ${h(x.side)}`).join("、")}（熊先生裁决不计入统计，逐笔表里照常列出并标注）。</div>`:"";
+  const money=R.available&&R.settled?`<div class="grid g3" style="margin-top:8px">
+    ${tile("投入 → 赔付",`${usd(R.stake_usdc)} → ${usd(R.payout_usdc)}`,`已结算 ${cnt(R.settled)} 笔`)}
+    ${tile("盈亏 / ROI",`${usd(R.pnl_usdc)} / ${pc(R.roi)}`,`命中 ${cnt(R.hits)} / ${R.settled}`)}
+    ${tile("命中率",pc(R.hit_rate),"按订单计：YES 单桶落中算中，NO 单桶没落中算中")}
+  </div>`:"";
+  // One row per order (station day × bucket × side), its reposted rungs
+  // summed by the backend; orders that never filled and have nothing
+  // working are not trades and are not sent.
+  const shown=R.rows||[];
+  const STATE_ZH={filled:"已成交", partially_filled:"部分成交", submitted:"挂单中"};
+  const stateTxt=t=>{
+    const word=STATE_ZH[t.state]||h(t.state||"");
+    return t.state!=="filled"&&t.state!=="partially_filled"&&+t.filled_size>0?`部分成交 · ${word}`:word;
+  };
+  const rows=shown.map(t=>`<tr>
+    <td>${h(t.station_id)}</td><td class="mono">${h(t.event_date)}</td><td>${h(t.bucket)}</td>
+    <td><span class="pill ${t.side==="NO"?"amber":"green"}">${h(t.side)}</span></td>
+    <td class="mono">${t.avg_fill_price==null?`<span class="muted">挂 ${n3(t.last_limit_price)}</span>`:n3(t.avg_fill_price)}</td>
+    <td class="mono">${t.requested_size==null?"—":(+t.requested_size).toFixed(2)}</td>
+    <td class="mono">${(+t.filled_size).toFixed(2)}</td><td class="mono">${usd(t.filled_notional_usdc)}</td>
+    <td>${stateTxt(t)}</td><td>${t.settled_bucket?h(t.settled_bucket):"<span class='muted'>未结算</span>"}</td>
+    <td>${t.hit==null?"—":(t.hit?"<span class='pill green'>中</span>":"<span class='pill red'>未中</span>")}</td>
+    <td class="mono">${t.pnl_usdc==null?"—":usd(t.pnl_usdc)}${t.stats_excluded?` <span class="pill amber">不计入统计</span>`:""}</td></tr>`).join("");
+  const tradeTable=`<details style="margin-top:8px"><summary>逐笔订单（全部 ${shown.length} 笔${excluded.length?`，其中 ${excluded.length} 笔不计入统计`:""}，同站日同桶同方向合并为一笔，新的在上）</summary>
+    ${rows?`<table><thead><tr><th>站</th><th>事件日</th><th>桶</th><th>方向</th><th>成交均价</th><th>目标股</th><th>成交股</th><th>成交额</th><th>状态</th><th>结算桶</th><th>命中</th><th>盈亏</th></tr></thead><tbody>${rows}</tbody></table>`:`<div class="muted">还没有一笔。</div>`}</details>`;
+  return settings+evalTiles+money+excludedNote+tradeTable;
+}
+
+// 「秤砣线」(charter 146): the lane's switch and stake, the first decisions it
+// scored, and its trades -- on their own page, never mixed into the basket
+// book's numbers (user ruling 2026-09-18: 单独的统计).
+function mbSwitchTab(key){
+  try { localStorage.setItem("mb_active_pane", key); } catch(_){}
+  const root = document.getElementById("mb-board");
+  if(!root) return;
+  root.querySelectorAll("[data-mb-tab]").forEach(btn => {
+    const on = btn.getAttribute("data-mb-tab") === key;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  root.querySelectorAll("[data-mb-pane]").forEach(el => {
+    el.hidden = el.getAttribute("data-mb-pane") !== key;
+  });
+}
+function moneyBoard(){
+  const allPanes = MONEY_BOARD.flatMap(c => c.panes);
+  if(!allPanes.length) return "";
+  let active = allPanes[0][0];
+  try {
+    const saved = localStorage.getItem("mb_active_pane");
+    if(saved && allPanes.some(p => p[0] === saved)) active = saved;
+  } catch(_){}
+  const metaFor = key => {
+    if(key === "obsvsfcshift"){
+      const T = D.obs_vs_fc_shift_lane || {}, S = T.settings || {}, E = T.evaluations || {};
+      const HT = D.seb_edge_stop_lane || {}, HS = HT.settings || {}, HE = HT.evaluations || {};
+      const hasPnl = E.live_pnl_usdc != null || HE.live_pnl_usdc != null;
+      return {
+        on: Boolean(S.enabled || HS.enabled),
+        entries: (E.live_entries ?? 0) + (HE.live_entries ?? 0),
+        pnl: hasPnl ? Number(E.live_pnl_usdc || 0) + Number(HE.live_pnl_usdc || 0) : null,
+      };
+    }
+    return {on: false, entries: 0, pnl: null};
+  };
+  const sUsd = v => v == null ? "" : ((+v)>=0 ? "+" : "-") + "$" + Math.abs(+v).toFixed(2);
+  const tabBtns = allPanes.map(([key, label]) => {
+    const m = metaFor(key);
+    const shortName = key === "obsvsfcshift" ? "实况偏移线策略（A/B ＋ SEB-BSM×P1 众数混合线）" : label;
+    const pnlCls = m.pnl > 0 ? "up" : (m.pnl < 0 ? "down" : "muted");
+    const badge = m.entries ? `<span class="mb-tab-meta mono">${m.entries}笔${m.pnl!=null?` · <span class="${pnlCls}">${sUsd(m.pnl)}</span>`:""}</span>` : `<span class="mb-tab-meta muted">待触发</span>`;
+    return `<button type="button" role="tab" class="mb-tab${key===active?" on":""}" data-mb-tab="${h(key)}" aria-selected="${key===active?"true":"false"}" onclick="mbSwitchTab('${h(key)}')">
+      <i class="mb-dot${m.on?" on":""}"></i><span>${h(shortName)}</span>${badge}
+    </button>`;
+  }).join("");
+  const paneHtml = allPanes.map(([key, label, fn, id]) =>
+    `<div class="mb-pane" id="${h(id)}" data-mb-pane="${h(key)}"${key===active?"":" hidden"}>${safe(fn, label)}</div>`
+  ).join("");
+  return `<div class="card mb-board" id="mb-board">
+    <div class="mb-bar">
+      <div class="mb-bar-title">策略数据看板</div>
+      <div class="mb-tabs" role="tablist" aria-label="策略车道切换">${tabBtns}</div>
+    </div>
+    ${paneHtml}
+  </div>`;
+}
+
+
+// The three-state comparison is a portfolio reading, not a control: it
+// says in money what the bars cost or saved, on the same book the strip at
+// the top of the page counts.  It moved out of the live control section
+// and onto the main board (user ruling, 2026-08-31) -- it answers "how is
+// the account doing", not "may this book go live".  The prose that
+// justifies the split folds: it is read once, and it was pushing the four
+// numbers it explains below the fold.
+// The three live knobs (user ruling, 2026-09-11: top right of the nav, not
+// in the page).  They are a CONTROL, not a reading -- the one thing on this
+// page that changes what production does next -- and a control belongs
+// where it is always reachable rather than five thousand pixels down inside
+// the section that explains it.  Same ids as before, because the control
+// server's own script paints into them and enables the buttons; only the
+// layout moved.
+// The knobs, their names, and how each one reads back out of the control
+// server's answer.  One table, because the stepper that draws a knob, the
+// paint that fills it and the click that moves it all have to agree on
+// which field is which -- the cap's "unset means the default" rule used to
+// be written out twice.
+const LC_KNOBS = {
+  // Charter 141 (2026-09-17): four capital dials.  Kelly is the share of full
+  // Kelly a basket stakes; the other three are shares of the real account,
+  // shown as percentages.  ``decimals`` is how finely a step may land.
+  kelly:  {id:"lc-kelly", name:"凯利", path:"/api/kelly-fraction",
+    field:"kelly_fraction", spec:s=>s.kelly, decimals:2,
+    read:s=>s.kelly.kelly_fraction,
+    fmt:v=>Number(v).toFixed(2)},
+  exposure: {id:"lc-exposure", name:"总敞口", path:"/api/exposure",
+    field:"portfolio_risk_fraction", spec:s=>s.exposure, decimals:2, pct:true,
+    read:s=>s.exposure.portfolio_risk_fraction,
+    fmt:v=>`${Math.round(Number(v)*100)}%`},
+  sizing: {id:"lc-sizing", name:"定注", path:"/api/station-sizing",
+    field:"station_day_sizing_fraction", spec:s=>s.station_sizing, decimals:3, pct:true,
+    read:s=>s.station_sizing.station_day_sizing_fraction,
+    fmt:v=>`${Math.round(Number(v)*1000)/10}%`},
+  ceiling: {id:"lc-ceiling", name:"上限", path:"/api/station-ceiling",
+    field:"station_day_ceiling_fraction", spec:s=>s.station_ceiling, decimals:3, pct:true,
+    read:s=>s.station_ceiling.station_day_ceiling_fraction,
+    fmt:v=>`${Math.round(Number(v)*1000)/10}%`},
+  // Whole multiples of 5 (operator ruling, 2026-09-16; the server refuses
+  // anything else).  A value still off the grid -- 114.29 from before the
+  // ruling -- is shown as it is, and its first step lands on the grid.
+  budget: {id:"lc-budget", name:"预算", path:"/api/budget", unit:" USDC",
+    field:"target_remaining_budget_usdc", spec:s=>s.budget, grid:5,
+    read:s=>s.budget.target_remaining_budget_usdc,
+    fmt:v=>{const r=Math.round(Number(v)*100)/100;
+      return Number.isInteger(r) ? String(r) : r.toFixed(2);}},
+  // Active lane per-trade stake & daily budget ceiling knobs.
+  obs_vs_fc_shift_a: lcStakeKnob("obs_vs_fc_shift_a", "lc-obs-vs-fc-shift-a", "实况偏移 A 单笔"),
+  obs_vs_fc_shift_b: lcStakeKnob("obs_vs_fc_shift_b", "lc-obs-vs-fc-shift-b", "实况偏移 B 单笔"),
+  obs_vs_fc_shift_daily: lcDailyCostKnob("obs_vs_fc_shift", "lc-obs-vs-fc-shift-daily", "实况偏移日上限"),
+  seb_edge_stop: lcStakeKnob("seb_edge_stop", "lc-seb-edge-stop", "SEB混合单笔"),
+  seb_edge_stop_daily: lcDailyCostKnob("seb_edge_stop", "lc-seb-edge-stop-daily", "SEB混合日上限"),
+  tail_overpriced_no: lcStakeKnob("tail_overpriced_no", "lc-tail-overpriced-no", "证伪NO单笔"),
+  tail_overpriced_no_daily: lcDailyCostKnob("tail_overpriced_no", "lc-tail-overpriced-no-daily", "证伪NO日上限"),
+};
+function lcStakeKnob(lane, id, name){
+  return {id, name, path:"/api/lane-stake", body:{lane}, unit:" USDC",
+    field:"stake_usdc", spec:s=>(s.lane_stakes||{})[lane]||{bounds:[1,100],step:1}, grid:1,
+    read:s=>((s.lane_stakes||{})[lane]||{}).stake_usdc,
+    fmt:v=>{const r=Math.round(Number(v)*100)/100;
+      return Number.isInteger(r) ? String(r) : r.toFixed(2);}};
+}
+function lcDailyCostKnob(lane, id, name){
+  return {id, name, path:"/api/lane-daily-cost", body:{lane}, unit:" USDC",
+    field:"max_daily_cost_usdc", spec:s=>(s.lane_daily_costs||{})[lane]||{bounds:[10,10000],step:10}, grid:10,
+    read:s=>((s.lane_daily_costs||{})[lane]||{}).max_daily_cost_usdc,
+    fmt:v=>{const r=Math.round(Number(v)*100)/100;
+      return Number.isInteger(r) ? String(r) : r.toFixed(2);}};
+}
+// Where one click takes a knob.  On a grid, a step goes to the grid line
+// that far away in its direction, so 114.29 +5 is 115 and −5 is 110, and
+// +50 is 160 rather than an off-grid 164.29.
+function lcNext(K, cur, delta){
+  if(!K.grid){
+    const scale = Math.pow(10, K.decimals == null ? 2 : K.decimals);
+    return Math.round((cur + delta) * scale) / scale;
+  }
+  const g = K.grid, units = delta / g;
+  const base = delta > 0 ? Math.floor(cur / g + 1e-9) : Math.ceil(cur / g - 1e-9);
+  return Math.round((base + units) * g * 100) / 100;
+}
+function liveControlStrip(){
+  // Drawn always, like liveSwitch (2026-10-15): the strip carries the LIVE
+  // flag and every lane switch, and the control service paints their states
+  // once connected; a dial with no kept value shows "—" until then.
+  const L = D.live_readiness || {};
+  const b=(knob,delta,text,coarse)=>`<button type="button" disabled
+    class="lc-w${coarse?" coarse":""}" data-knob="${knob}" data-delta="${delta}"
+    aria-label="${LC_KNOBS[knob].name} ${delta>0?"+":"−"}${Math.abs(delta)}"
+    onclick="lcAdjust('${knob}',${delta})">${text}</button>`;
+  const knob=(key,title,buttons,label)=>`<span class="navctl-k" data-knob="${key}"
+    title="${title}"><span class="navctl-l">${label||LC_KNOBS[key].name}</span>
+    <span class="stp">${buttons}</span></span>`;
+  const stakes = L.lane_stakes || {};
+  const dailyCosts = L.lane_daily_costs || {};
+  const stakeKnob=(key,title)=>knob(key, title,
+    `${b(key,-5,"−5",true)}${b(key,-1,"−")}<b id="${LC_KNOBS[key].id}">${
+      stakes[key]==null?"—":LC_KNOBS[key].fmt(stakes[key])}</b>${
+      b(key,1,"+")}${b(key,5,"+5",true)}`, "每笔").replace('class="navctl-l"', 'class="navctl-l lc-l-min"');
+  const obsStakeKnob=(key,title,label)=>knob(key, title,
+    `${b(key,-1,"−")}<b id="${LC_KNOBS[key].id}" style="cursor:pointer" title="点击直接输入单笔金额" onclick="lcPromptValue('${key}')">${
+      stakes[key]==null?"—":LC_KNOBS[key].fmt(stakes[key])}</b>${
+      b(key,1,"+")}`, label||"单笔").replace('class="navctl-l"', label ? 'class="navctl-l"' : 'class="navctl-l lc-l-min"');
+  const dailyCostKnob=(lane,key,title)=>knob(key, title,
+    `${b(key,-10,"−")}<b id="${LC_KNOBS[key].id}" style="cursor:pointer" title="点击直接输入日预算上限（10 USDC 步进）" onclick="lcPromptValue('${key}')">${
+      dailyCosts[lane]==null?"—":LC_KNOBS[key].fmt(dailyCosts[lane])}</b>${
+      b(key,10,"+")}`, "日限");
+  // One group per strategy, its name first and then its own switch and
+  // dials (user ruling 2026-10-04 「重新布局，分别按照策略+按钮的形式」).
+  const group=(title,lane,body)=>`<span class="navctl-g" role="group" aria-label="${title}">
+    <span class="navctl-gh">${title}${lane?`<small class="lc-lane-st" data-lc-lane-stages="${lane}"></small>`:""}</span><span class="navctl-gb">${body}</span></span>`;
+  // 2026-12-01 (user「前端顶部增加开关和单笔金额调整」「实况偏移线最多2u每单」):
+  return `<div class="navctl" id="lc-strip" data-lc="down" role="group"
+    aria-label="实盘旋钮">
+    <span class="navctl-s" id="lc-status"
+      title="控制服务未连接——launchd 常驻 com.weather.live_control；重启请走：bash scripts/restart_resident.sh &quot;理由&quot; --who <会话名>"
+      ><i></i><span id="lc-status-t">控制服务未连接</span></span>
+    ${liveSwitch()}
+    ${group("实况偏移线策略", "", laneSwitch("obs_vs_fc_shift") + obsStakeKnob("obs_vs_fc_shift_a", "实况偏移线子车道 A 单桶上限（1/4 凯利 bankroll=100U，单腿硬顶由此按钮控制，下限锁死 1 USDC；点击数字可直接输入）", "A") + obsStakeKnob("obs_vs_fc_shift_b", "实况偏移线子车道 B 午后双桶上限（下限锁死 2 USDC，硬封顶 ≥ 4.5/5.5 USDC 且随单笔放大；点击数字可直接输入）", "B") + dailyCostKnob("obs_vs_fc_shift", "obs_vs_fc_shift_daily", "实况偏移线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）") + `<span class="navctl-l lc-l-min" style="margin-left:4px;padding-left:6px;border-left:1px solid var(--line,rgba(148,163,184,.3));font-weight:600">混合线</span>` + laneSwitch("seb_edge_stop") + obsStakeKnob("seb_edge_stop", "SEB-BSM×P1 众数混合线单笔上限（1/4 凯利 bankroll=100U，单腿硬顶由此按钮控制，下限锁死 3 USDC，0.65–0.76 高价桶不拦截；点击数字可直接输入）") + dailyCostKnob("seb_edge_stop", "seb_edge_stop_daily", "SEB-BSM×P1 众数混合线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
+    ${group("双模证伪 NO", "", laneSwitch("tail_overpriced_no") + obsStakeKnob("tail_overpriced_no", "双模证伪 NO 线单腿上限预算（1/4 凯利 bankroll=100U，下限 2.5U，单腿硬顶由此按钮控制，默认 6U；点击数字可直接输入）") + dailyCostKnob("tail_overpriced_no", "tail_overpriced_no_daily", "双模证伪 NO 线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
+    ${group("0.999 回收", "", laneSwitch("certain_win_recycle"))}
+  </div>`;
+}
+// Charter 229 (user rulings 2026-09-26 「篮子策略单独在前端加开关」「秤砣线也
+// 是单独加开关」「停同心线」): one switch per lane that opens positions, beside
+// that lane's own dials, written through POST /api/lane.  What each reaches
+// -- the stages it opens on -- is painted from the control server's answer
+// (``opening_stages``, read where each rule lives), never written here.
+const LC_LANES = {
+  obs_vs_fc_shift: {name:"实况偏移线",
+    on:"实盘举旗时，按现行 P1 + 三态物理 P_seb 入场：A 8–15h（τ∈[0.12,0.50)，冷偏移 τ≥0.25）偏移单桶（ΔP≥+5%、净边际≥11%/9%、卖一 0.05–0.55，1/4 凯利上限由单笔按钮控，0桶对照）、B 12–18h（τ≥0.60）午后锁底相邻双桶 ≤0.86，与众数混合线活仓同桶共振/异桶互斥（已物理死桶不阻塞）",
+    off:"整条车道跳过：不评估、不发新单；已买到的腿照常持有到结算"},
+  seb_edge_stop: {name:"SEB-BSM×P1 众数混合线",
+    on:"实盘举旗时，融合现行 P1 与 SEB-BSM 三态状态机执行严格第一众数 TAKER_1B（备用双桶 TAKER_2B）入场，叠加刀锋/宽分布/峰前>3h 与 STEADY 卖盘厚墙+全凯利≥28% 门控，支持双模证伪 FAK 止损 SELL_STOP；首笔止损清仓或物理死桶后下小时解锁独立第 2 轮（≤2 轮，禁重买旧桶）",
+    off:"整条车道跳过：不评估、不发新单"},
+  tail_overpriced_no: {name:"双模证伪 NO 线",
+    on:"实盘举旗时，全 49 站当地 10–17h 对双模同时判低（max(P1,P_seb)≤0.10）而盘口买一虚高（YES_bid∈[0.18,0.85]、点差≤0.12、不与己方 YES 同桶对冲）的桶 FOK 买入 NO（1/4 凯利，单腿硬顶由单笔按钮控，默认 6U），锁胜后由 0.999 回收",
+    off:"整条车道跳过：不评估、不发新单（默认关闭，待人工拨开）"},
+  certain_win_recycle: {name:"0.999 回收",
+    on:"对持有的 YES/NO 腿，在交易所允许 0.999 刻度时挂回收卖单；低于 0.999 的旧单（0.99、0.998）先确认撤销及成交（宪章 264）",
+    off:"停止新增回收卖单；已在交易所的卖单仍须按订单页核对"},
+};
+// Drawn disabled from the page snapshot, like every control here: only the
+// server's answer enables a switch, and ``lcPaintLanes`` repaints it from
+// that answer, never from the click.
+function laneSwitch(key){
+  const L = D.live_readiness || {}, spec = LC_LANES[key];
+  const on = !!((L.strategy_lanes||{})[key]);
+  // The lane's name and stages are its group's heading (liveControlStrip).
+  return `<span class="navctl-k navctl-lane" data-lc-lane-box="${key}"
+    title="${h(spec.name)}车道开关（开：${h(spec.on)}；关：${h(spec.off)}）· 每次改动写 data/live_control_audit.jsonl"
+    ><span class="navctl-l lc-l-min">开关</span><button type="button"
+      class="lc-sw lc-lane" role="switch" data-lc-lane="${key}"
+      aria-checked="${on}" aria-label="${spec.name}车道开关" disabled
+      onclick="lcLane(this)"></button></span>`;
+}
+
+function liveReadiness(){
+  const L = D.live_readiness || {};
+  if(!L.available) return "";
+  const allow = new Set(L.station_allowlist||[]);
+  const barred = new Set(L.station_exclusions||[]);
+  const waived = new Set(L.station_probation_waivers||[]);
+  const heldSet = new Set(L.station_probation_holds||[]);
+  // Probation of either kind gets the hourglass: a station kept out because
+  // its settlement count has not got there yet reads the same to a trader as
+  // one the operator is holding, and the row's switches say which it is.
+  const waiting = new Set(L.station_probation||[]);
+  const autoBar = new Set(L.auto_barred||[]);
+  // Three states, not two: on the allowlist, merely unselected, or barred.
+  // An unselected station can still be added; a barred one is refused by
+  // the control server, so it must not read as simply "not chosen".
+  //
+  // And each of the three is now a switch rather than a reading.  The bar
+  // was editable only by hand in JSON until 2026-09-02 -- which is why it
+  // moved four times in one day through a text editor and why one of those
+  // days is recorded in the file as a same-day round trip -- while probation
+  // had no control at all: an operator who wanted a station recorded but not
+  // traded had the bar as the only tool, and the bar is a verdict.
+  const EDGE = 'style="border-left:1px solid var(--line)"';
+  // The station's lanes, each its own money (user ruling 2026-10-05), and
+  // where the station sits on the globe; the fleet completeness card stays.
+  // Lanes in the order they matter now: the two that trade, then the
+  // closed ones whose history is still on the book; any other lane the book
+  // names is appended under its own id.
+  const lpct = v => v==null ? "—" : (v>=0?"+":"")+(100*v).toFixed(1)+"%";
+  const lsign = v => v==null ? "" : (v>=0?"up":"down");
+  // Per-station live stats: obs_vs_fc_shift_lane.by_station + seb_edge_stop_lane.by_station,
+  // plus P0/P1 model calibration (P0_LS, P1_LS, ΔLS, P1 偏差, P1 MAE) from model_accuracy_trend.
+  const OBS = D.obs_vs_fc_shift_lane || {};
+  const OBS_ST = OBS.by_station || {};
+  const OBS_E = OBS.evaluations || {};
+  const HYB = D.seb_edge_stop_lane || {};
+  const HYB_ST = HYB.by_station || {};
+  const HYB_E = HYB.evaluations || {};
+  const TREND = D.model_accuracy_trend || {};
+  const TLS = TREND.landing_stations || {};
+  const CLV_STAGES = Object.fromEntries(((D.center_landing_version || {}).stages || []).map(s => [s.stage, s.stations || {}]));
+  const p0CalTbl = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length) ? TLS.P0 : (CLV_STAGES.P0 || {});
+  const p1CalTbl = (TLS.P1 && Array.isArray(TLS.P1.rows) && TLS.P1.rows.length) ? TLS.P1 : (CLV_STAGES.P1 || {});
+  const p0CalBySt = Object.fromEntries((p0CalTbl.rows || []).map(r => [r.station, r]));
+  const p1CalBySt = Object.fromEntries((p1CalTbl.rows || []).map(r => [r.station, r]));
+  const calWindowLabel = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length && TREND.days)
+    ? `近 ${TREND.days} 天` : "本版";
+  const obsOf = sid => OBS_ST[sid] || {
+    entries:0, a_entries:0, b_entries:0, pending_entries:0, settled_entries:0,
+    filled_legs:0, pending_legs:0, settled_legs:0, wins:0, hit_rate:null,
+    staked_usdc:0, cost_usdc:0, pnl_usdc:0, roi:null,
+    a_cost_usdc:0, a_pnl_usdc:0, a_roi:null, a_settled_entries:0, a_pending_entries:0,
+    b_cost_usdc:0, b_pnl_usdc:0, b_roi:null, b_settled_entries:0, b_pending_entries:0,
+    zone0_controls:0, zone0_roi:null,
+  };
+  const hybOf = sid => HYB_ST[sid] || {
+    entries:0, settled_entries:0, pending_entries:0,
+    filled_legs:0, settled_legs:0, pending_legs:0, wins:0, hit_rate:null,
+    staked_usdc:0, cost_usdc:0, pnl_usdc:0, roi:null,
+  };
+  const pnlCell = (pnl, cost, settled, pending, extraTip = "", bold = false) => {
+    if(!(settled || pending)) return ['class="mono muted" data-sort=""', "—"];
+    if(!settled) return [`class="mono muted" data-sort="" title="${extraTip ? extraTip + " · " : ""}待结算 ${pending} 笔"`, `${pending}待`];
+    const roi = cost > 0 ? pnl / cost : null;
+    const tip = `${extraTip ? extraTip + " · " : ""}已结算投入 $${cost.toFixed(2)} · 盈亏 ${(pnl>=0?"+":"")}${pnl.toFixed(2)} U · 已结 ${settled} 笔${pending?` · 待结 ${pending} 笔`:""}`;
+    const main = `${(pnl>=0?"+":"")+pnl.toFixed(2)}`;
+    const sub = `${lpct(roi)}${pending?`·${pending}待`:""}`;
+    return [`class="mono ${lsign(pnl)}" data-sort="${pnl}" title="${tip}"`,
+      `<div class="lc-cell2"><span>${bold ? `<b>${main}</b>` : main}</span><span class="lc-cell2-sub">${sub}</span></div>`];
+  };
+  const totHitCell = (x, y) => {
+    const settled = Number(x.settled_entries || 0) + Number(y.settled_entries || 0);
+    const pending = Number(x.pending_entries || 0) + Number(y.pending_entries || 0);
+    const wins = Number(x.wins || 0) + Number(y.wins || 0);
+    if(!(settled || pending)) return ['class="mono muted" data-sort="-1"', "—"];
+    if(!settled) return [`class="mono muted" data-sort="-1" title="待结算 ${pending} 笔"`, `${pending}待`];
+    const hr = wins / settled;
+    const tip = `总命中 ${wins}/${settled} (${(100*hr).toFixed(1)}%) · 偏移线 ${x.wins}/${x.settled_entries} · 混合线 ${y.wins}/${y.settled_entries}${pending ? ` · 待结 ${pending} 笔` : ""}`;
+    return [`class="mono ${hr>=0.5?"up":"down"}" data-sort="${hr.toFixed(4)}" title="${tip}"`,
+      `<div class="lc-cell2"><span>${(100*hr).toFixed(1)}%</span><span class="lc-cell2-sub">${wins}/${settled}</span></div>`];
+  };
+  const fmtDegShort = v => {
+    const num = Number(v);
+    if(Math.abs(num) < 0.05) return "0°";
+    const s = Math.abs(num - Math.round(num)) < 0.05 ? String(Math.round(num)) : num.toFixed(1);
+    return `${num > 0 ? "+" : ""}${s}°`;
+  };
+  const orderTruthRangeCell = (minC, maxC, n, label = "该站") => {
+    if(!n || minC == null || maxC == null) return ['class="mono muted" data-sort=""', "—"];
+    const lo = Number(minC), hi = Number(maxC);
+    const maxAbs = Math.max(Math.abs(lo), Math.abs(hi));
+    const cls = maxAbs < 0.05 ? "up" : "";
+    const same = Math.abs(hi - lo) < 0.05;
+    const rangeTxt = same ? fmtDegShort(lo) : `${fmtDegShort(lo)}~${fmtDegShort(hi)}`;
+    const tip = `${label}已结算 ${n} 腿：订单桶 − 真值桶偏移范围 ${rangeTxt}（正＝买高/偏暖，负＝买低/偏冷）`;
+    return [`class="mono ${cls}" data-sort="${maxAbs.toFixed(4)}" title="${tip}"`,
+      `<div class="lc-cell2"><span>${rangeTxt}</span><span class="lc-cell2-sub">${n}腿</span></div>`];
+  };
+  const orderTruthVarCell = (diffSum, sqSum, n, label = "该站") => {
+    if(!n) return ['class="mono muted" data-sort=""', "—"];
+    const mean = Number(diffSum) / n;
+    const variance = Math.max(0, Number(sqSum) / n - mean * mean);
+    const sd = Math.sqrt(variance);
+    const cls = variance < 0.01 ? "up" : "";
+    const tip = `${label}已结算 ${n} 腿：偏移方差 σ²=${variance.toFixed(2)}°C² · 标准差 σ=${sd.toFixed(2)}°C · 均值 ${mean>=0?"+":""}${mean.toFixed(2)}°C`;
+    return [`class="mono ${cls}" data-sort="${variance.toFixed(4)}" title="${tip}"`,
+      `<div class="lc-cell2"><span>${variance.toFixed(2)}</span><span class="lc-cell2-sub">σ ${sd.toFixed(2)}°</span></div>`];
+  };
+  const lsCell = (row, stage) => {
+    if(!row || row.nll == null) return ['class="mono muted" data-sort=""', "—"];
+    const v = Number(row.nll);
+    return [`class="mono" data-sort="${v.toFixed(4)}" title="${stage} LogScore（NLL，越小越准）· ${calWindowLabel} ${row.station_days} 站日"`,
+      v.toFixed(3)];
+  };
+  const dLsCell = (p0, p1) => {
+    if(!p0 || !p1 || p0.nll == null || p1.nll == null) return ['class="mono muted" data-sort=""', "—"];
+    const d = Number(p1.nll) - Number(p0.nll);
+    const cls = d < 0 ? "up" : d > 0 ? "down" : "";
+    return [`class="mono ${cls}" data-sort="${d.toFixed(4)}" title="ΔLS = P1_LS − P0_LS（负＝P1 比 P0 准）· P0 ${Number(p0.nll).toFixed(3)} (${p0.station_days}日) → P1 ${Number(p1.nll).toFixed(3)} (${p1.station_days}日)"`,
+      `${d >= 0 ? "+" : ""}${d.toFixed(3)}`];
+  };
+  const p1BiasCell = p1 => {
+    if(!p1 || p1.bias_c == null) return ['class="mono muted" data-sort=""', "—"];
+    const v = Number(p1.bias_c);
+    return [`class="mono" data-sort="${v.toFixed(4)}" title="P1 中心偏差 = 真值 − P1 均值（°C，正＝模型偏冷、负＝模型偏暖）· ${calWindowLabel} ${p1.station_days} 站日"`,
+      `${v >= 0 ? "+" : ""}${v.toFixed(2)}°`];
+  };
+  const p1MaeCell = p1 => {
+    if(!p1 || p1.mae_c == null) return ['class="mono muted" data-sort=""', "—"];
+    const v = Number(p1.mae_c);
+    return [`class="mono" data-sort="${v.toFixed(4)}" title="P1 平均绝对误差 MAE = |真值 − P1 均值|（°C，越小越准）· ${calWindowLabel} ${p1.station_days} 站日"`,
+      `${v.toFixed(2)}°`];
+  };
+  // Station roster: prefer backend-supplied L.stations; fall back to the union
+  // of control-plane station lists (and GEO) so a cached empty array never
+  // blanks out the 49-station gate table.
+  const stationRows = (Array.isArray(L.stations) && L.stations.length)
+    ? L.stations
+    : [...new Set([
+        ...(L.station_allowlist || []),
+        ...(L.station_probation || []),
+        ...(L.station_exclusions || []),
+        ...(L.station_probation_waivers || []),
+        ...(L.station_probation_holds || []),
+        ...Object.keys(GEO || {}),
+      ])].sort().map(sid => ({
+        station: sid,
+        station_label: "",
+        climate_jump_c: null,
+        shape_gap_buckets: null,
+      }));
+  // Group subtotals by climate band and coast: obs_vs_fc_shift + seb_edge_stop.
+  const groups = new Map();
+  stationRows.forEach(r=>{
+    const g = GEO[r.station]; if(!g) return;
+    const k = bandOf(g[0])+"·"+(g[1]?"沿海":"内陆");
+    const a = groups.get(k) || {n:0, entries:0, settled:0, pending:0, wins:0, cost:0, pnl:0, a_cost:0, a_pnl:0, a_set:0, a_pend:0, b_cost:0, b_pnl:0, b_set:0, b_pend:0, h_entries:0, h_set:0, h_pend:0, h_wins:0, h_cost:0, h_pnl:0};
+    const x = obsOf(r.station);
+    const y = hybOf(r.station);
+    a.n++;
+    a.entries += x.entries; a.settled += x.settled_entries; a.pending += x.pending_entries;
+    a.wins += x.wins; a.cost += x.cost_usdc; a.pnl += x.pnl_usdc;
+    a.a_cost += x.a_cost_usdc; a.a_pnl += x.a_pnl_usdc; a.a_set += x.a_settled_entries; a.a_pend += x.a_pending_entries;
+    a.b_cost += x.b_cost_usdc; a.b_pnl += x.b_pnl_usdc; a.b_set += x.b_settled_entries; a.b_pend += x.b_pending_entries;
+    a.h_entries += y.entries; a.h_set += y.settled_entries; a.h_pend += y.pending_entries;
+    a.h_wins += y.wins; a.h_cost += y.cost_usdc; a.h_pnl += y.pnl_usdc;
+    groups.set(k, a);
+  });
+  const tdOf = ([attrs, content]) => `<td ${attrs}>${content}</td>`;
+  const groupRows = BAND_ORDER.flatMap(bd=>["沿海","内陆"].map(cl=>{
+    const a = groups.get(bd+"·"+cl); if(!a) return "";
+    return `<tr><td>${h(bd)}</td><td>${cl}</td><td>${a.n}</td>
+      <td class="mono">${a.entries||"—"}</td>
+      <td class="mono">${a.settled?`${(100*a.wins/a.settled).toFixed(1)}% (${a.wins}/${a.settled})`:"—"}</td>
+      ${tdOf(pnlCell(a.a_pnl, a.a_cost, a.a_set, a.a_pend))}
+      ${tdOf(pnlCell(a.b_pnl, a.b_cost, a.b_set, a.b_pend))}
+      ${tdOf(pnlCell(a.pnl, a.cost, a.settled, a.pending))}
+      <td class="mono">${a.h_entries||"—"}</td>
+      ${tdOf(pnlCell(a.h_pnl, a.h_cost, a.h_set, a.h_pend))}</tr>`;
+  })).join("");
+  const subHeadStyle = 'font-size:13.5px;font-weight:700;color:var(--text);padding:7px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-left:4px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);letter-spacing:0.2px;cursor:pointer';
+  const groupBlock = groupRows ? `<details class="note" open style="margin-top:14px">
+    <summary style="${subHeadStyle}">🌡️ 按气候带 × 海陆分组小计 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">实况偏移线 ＋ 混合线 · 点击表头排序</span></summary>
+    <div class="scroll"><table><thead><tr>
+      <th>气候带</th><th>海陆</th><th>站数</th><th>偏移订单</th><th>偏移命中</th><th>子车道 A</th><th>子车道 B</th><th>偏移合计</th><th>混合订单</th><th>混合线盈亏</th>
+      </tr></thead><tbody>${groupRows}</tbody></table></div>
+    <div class="muted" style="margin-top:6px">统计实况偏移线（obs_vs_fc_shift）与 SEB×P1 众数混合线（seb_edge_stop），每格：已结算盈亏(U) 与 ROI；点击表头可排序。</div>
+    </details>` : "";
+  // Group subtotals by geographic region (北美/东亚/欧洲等): obs_vs_fc_shift + seb_edge_stop.
+  const REGION_DEF = [
+    ["北美（美/加）", new Set(["KATL","KAUS","KBKF","KDAL","KDEN","KHOU","KLAX","KLGA","KMIA","KORD","KSEA","KSFO","CYYZ"])],
+    ["东亚（中/日/韩/台）", new Set(["ZBAA","ZGGG","ZGSZ","ZHHH","ZSPD","ZSQD","ZUCK","ZUUU","RCSS","RJTT","RKSI","RKPK"])],
+    ["欧洲（含俄/土）", new Set(["EDDM","EFHK","EGLC","EHAM","EPWA","LEMD","LFPB","LIMC","LTFM","LTAC","UUWW"])],
+    ["东南亚", new Set(["RPLL","WMKK","WSSS"])],
+    ["南亚", new Set(["OPKC","VILK"])],
+    ["中东", new Set(["LLBG","OEJN"])],
+    ["拉美（含墨/巴）", new Set(["MMMX","MPMG","SAEZ","SBGR"])],
+    ["非洲·大洋洲", new Set(["FACT","NZWN"])],
+  ];
+  const regionOf = st => {
+    for(const [name, set] of REGION_DEF) if(set.has(st)) return name;
+    return "其他";
+  };
+  const regMap = new Map();
+  stationRows.forEach(r => {
+    const rk = regionOf(r.station);
+    const a = regMap.get(rk) || {n:0, obs_e:0, obs_s:0, obs_p:0, obs_w:0, obs_c:0, obs_pnl:0, a_c:0, a_pnl:0, a_s:0, a_p:0, b_c:0, b_pnl:0, b_s:0, b_p:0, h_e:0, h_s:0, h_p:0, h_w:0, h_c:0, h_pnl:0};
+    const x = obsOf(r.station), y = hybOf(r.station);
+    a.n++;
+    a.obs_e += Number(x.entries||0); a.obs_s += Number(x.settled_entries||0); a.obs_p += Number(x.pending_entries||0);
+    a.obs_w += Number(x.wins||0); a.obs_c += Number(x.cost_usdc||0); a.obs_pnl += Number(x.pnl_usdc||0);
+    a.a_c += Number(x.a_cost_usdc||0); a.a_pnl += Number(x.a_pnl_usdc||0); a.a_s += Number(x.a_settled_entries||0); a.a_p += Number(x.a_pending_entries||0);
+    a.b_c += Number(x.b_cost_usdc||0); a.b_pnl += Number(x.b_pnl_usdc||0); a.b_s += Number(x.b_settled_entries||0); a.b_p += Number(x.b_pending_entries||0);
+    a.h_e += Number(y.entries||0); a.h_s += Number(y.settled_entries||0); a.h_p += Number(y.pending_entries||0);
+    a.h_w += Number(y.wins||0); a.h_c += Number(y.cost_usdc||0); a.h_pnl += Number(y.pnl_usdc||0);
+    regMap.set(rk, a);
+  });
+  const regOrder = [...REGION_DEF.map(([name]) => name), ...(regMap.has("其他") ? ["其他"] : [])];
+  const regRows = regOrder.map(rk => {
+    const a = regMap.get(rk); if(!a) return "";
+    const totE = a.obs_e + a.h_e, totS = a.obs_s + a.h_s, totP = a.obs_p + a.h_p;
+    const totW = a.obs_w + a.h_w, totC = a.obs_c + a.h_c, totPnl = a.obs_pnl + a.h_pnl;
+    const hr = totS > 0 ? totW / totS : null;
+    return `<tr><td data-sort-text="${h(rk)}">${h(rk)}</td><td class="mono" data-sort="${a.n}">${a.n}</td>
+      <td class="mono" data-sort="${totE}">${totE ? `${totE} (${totS}${totP ? `/${totP}待` : ""})` : "—"}</td>
+      <td class="mono" data-sort="${hr != null ? hr.toFixed(4) : ""}">${totS ? `${(100*hr).toFixed(1)}% (${totW}/${totS})` : "—"}</td>
+      ${tdOf(pnlCell(a.a_pnl, a.a_c, a.a_s, a.a_p))}
+      ${tdOf(pnlCell(a.b_pnl, a.b_c, a.b_s, a.b_p))}
+      ${tdOf(pnlCell(a.obs_pnl, a.obs_c, a.obs_s, a.obs_p))}
+      ${tdOf(pnlCell(a.h_pnl, a.h_c, a.h_s, a.h_p))}
+      ${tdOf(pnlCell(totPnl, totC, totS, totP, `${rk}总计`, true))}
+      <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
+  }).join("");
+  const regionBlock = regRows ? `<details class="note" open style="margin-top:12px">
+    <summary style="${subHeadStyle}">🌍 按地理大区分组小计：北美、东亚、欧洲等 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">实况偏移线 ＋ 混合线 · 点击表头排序</span></summary>
+    <div class="scroll"><table><thead><tr>
+      <th>区域</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>偏移 A</th><th>偏移 B</th><th>偏移合计</th><th>混合线</th><th>总盈亏</th><th>总投入</th>
+      </tr></thead><tbody>${regRows}</tbody></table></div>
+    <div class="muted" style="margin-top:6px">按地理大区汇总实况偏移线（obs_vs_fc_shift）与混合线（seb_edge_stop）已结算盈亏(U) 与 ROI；点击表头可排序。</div>
+    </details>` : "";
+  const MISS = ['class="mono muted"', "—"];
+  const COLUMN_GROUPS = [
+    ["站点与开关", [
+      {th:['title="点击城市/站点代码可直接跳转到下方站点看板；悬停查看气候带、海陆、跳变/日与形状gap"', "站"], td:r=>{
+        const ordered = obsOf(r.station).entries > 0 || hybOf(r.station).entries > 0;
+        const g = GEO[r.station];
+        const geoPart = g ? `${bandOf(g[0]).replace("半球·","")}·${g[1]?"沿海":"内陆"}` : "";
+        const attrPart = [
+          geoPart,
+          r.climate_jump_c != null ? `跳变 ${r.climate_jump_c.toFixed(2)}°C/日` : "",
+          r.shape_gap_buckets != null ? `形状gap ${r.shape_gap_buckets.toFixed(2)}` : "",
+        ].filter(Boolean).join(" · ");
+        const stTip = `${r.station_label||r.station}（${r.station}）${attrPart ? " · " + attrPart : ""} · 点击跳转站点看板`;
+        return [`class="mono" style="white-space:nowrap" data-sort-text="${h(r.station)}"`,
+          `<button type="button" class="lc-st-link lc-st-cell${ordered?" ordered":""}" onclick="sdJumpToStation('${h(r.station)}')" title="${h(stTip)}"><span><span data-lc-state="${h(r.station)}">${allow.has(r.station)?"✔ ":(barred.has(r.station)?"⛔ ":(waiting.has(r.station)?"⏳ ":""))}</span>${h(r.station)}</span>${r.station_label?`<small>${h(r.station_label)}</small>`:""}</button>`];
+      }},
+      {th:['title="人工闸门图标开关（三者互斥，点击即写盘并记审计）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察"', "闸门"],
+        td:r=>['style="white-space:nowrap"', lcGateButtons(r.station, barred.has(r.station),
+          waived.has(r.station), heldSet.has(r.station), autoBar.has(r.station))]},
+    ]],
+    ["实盘盈亏（上：U · 下：ROI）", [
+      {th:['title="该站全部在役车道（实况偏移线＋混合线）合并命中率（上：命中率 · 下：胜/已结）"', "命中率"],
+        td:r=>totHitCell(obsOf(r.station), hybOf(r.station))},
+      {th:['title="实况偏移线子车道 A（10–12h 单桶）已结算盈亏与 ROI"', "偏移A"],
+        td:r=>{ const x=obsOf(r.station); return pnlCell(x.a_pnl_usdc, x.a_cost_usdc, x.a_settled_entries, x.a_pending_entries, `子车道 A ${x.a_entries} 笔`); }},
+      {th:['title="实况偏移线子车道 B（13–17h 午后双桶 ≤0.86）已结算盈亏与 ROI"', "偏移B"],
+        td:r=>{ const x=obsOf(r.station); return pnlCell(x.b_pnl_usdc, x.b_cost_usdc, x.b_settled_entries, x.b_pending_entries, `子车道 B ${x.b_entries} 笔`); }},
+      {th:['title="实况偏移线（A＋B）合计盈亏与 ROI（悬停看 A/B 笔数、命中与 0 桶对照）"', "偏移合"],
+        td:r=>{
+          const x=obsOf(r.station);
+          const extra = `偏移线 ${x.wins}/${x.settled_entries} · A ${x.a_entries}/B ${x.b_entries}${x.zone0_controls ? ` · 0桶对照 ${x.zone0_controls}${x.zone0_roi!=null?" ("+lpct(x.zone0_roi)+")":""}` : ""}`;
+          return pnlCell(x.pnl_usdc, x.cost_usdc, x.settled_entries, x.pending_entries, extra);
+        }},
+      {th:['title="SEB-BSM×P1 众数混合线（seb_edge_stop）已结算盈亏与 ROI（悬停看笔数与命中）"', "混合线"],
+        td:r=>{
+          const y=hybOf(r.station);
+          return pnlCell(y.pnl_usdc, y.cost_usdc, y.settled_entries, y.pending_entries, `混合线 ${y.wins}/${y.settled_entries} · ${y.entries} 笔`);
+        }},
+      {th:['title="该站总盈亏与总 ROI（实况偏移线 ＋ 混合线合并）"', "总盈亏"],
+        td:r=>{
+          const x=obsOf(r.station), y=hybOf(r.station);
+          const pnl = Number(x.pnl_usdc||0) + Number(y.pnl_usdc||0);
+          const cost = Number(x.cost_usdc||0) + Number(y.cost_usdc||0);
+          const settled = Number(x.settled_entries||0) + Number(y.settled_entries||0);
+          const pending = Number(x.pending_entries||0) + Number(y.pending_entries||0);
+          const extra = `总计（偏移线 ${(x.pnl_usdc>=0?"+":"")}${Number(x.pnl_usdc||0).toFixed(2)} + 混合线 ${(y.pnl_usdc>=0?"+":"")}${Number(y.pnl_usdc||0).toFixed(2)}）`;
+          return pnlCell(pnl, cost, settled, pending, extra, true);
+        }},
+    ]],
+    [`模型校准（${calWindowLabel}）`, [
+      {th:[`title="P0 LogScore（NLL，越小越准）· ${calWindowLabel}已结算站日"`, "P0_LS"],
+        td:r=>lsCell(p0CalBySt[r.station], "P0")},
+      {th:[`title="P1 LogScore（NLL，越小越准）· ${calWindowLabel}已结算站日"`, "P1_LS"],
+        td:r=>lsCell(p1CalBySt[r.station], "P1")},
+      {th:[`title="ΔLS = P1_LS − P0_LS（负＝P1 比 P0 准，绿色表示改善）"`, "ΔLS"],
+        td:r=>dLsCell(p0CalBySt[r.station], p1CalBySt[r.station])},
+      {th:[`title="P1 偏差 = 真值 − P1 服务均值（°C，正＝模型偏冷、负＝模型偏暖）"`, "P1偏差"],
+        td:r=>p1BiasCell(p1CalBySt[r.station])},
+      {th:[`title="P1 MAE = |真值 − P1 服务均值|（°C，越小越准）"`, "P1 MAE"],
+        td:r=>p1MaeCell(p1CalBySt[r.station])},
+      {th:['title="该站已结算订单桶与真值桶的偏移范围（订单−真值 °C，正＝买高/偏暖，负＝买低/偏冷；下排为已结算腿数）"', "单偏°C"],
+        td:r=>{
+          const x=obsOf(r.station), y=hybOf(r.station);
+          const n = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
+          const mins = [x.order_truth_min_c, y.order_truth_min_c].filter(v => v != null).map(Number);
+          const maxs = [x.order_truth_max_c, y.order_truth_max_c].filter(v => v != null).map(Number);
+          const lo = mins.length ? Math.min(...mins) : null;
+          const hi = maxs.length ? Math.max(...maxs) : null;
+          return orderTruthRangeCell(lo, hi, n, `${r.station_label||r.station}`);
+        }},
+      {th:['title="该站已结算订单偏移的方差 σ²（°C²，越小越稳；下排为标准差 σ）"', "偏方差"],
+        td:r=>{
+          const x=obsOf(r.station), y=hybOf(r.station);
+          const n = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
+          const ds = Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
+          const sq = Number(x.order_truth_sq_sum_c||0) + Number(y.order_truth_sq_sum_c||0);
+          return orderTruthVarCell(ds, sq, n, `${r.station_label||r.station}`);
+        }},
+      {th:['title="多模日变化曲线分歧度 shape_spread_c（上：当前 °C，越大表示多模型走势分歧越大；下：Stage-A sc4 动态尺度乘数 ×）"', "分歧°C"],
+        td:r=>{
+          const sp = r.shape_spread_c != null ? Number(r.shape_spread_c) : null;
+          const sc4 = r.shape_spread_sc4 != null ? Number(r.shape_spread_sc4) : null;
+          const mult = r.shape_spread_mult != null ? Number(r.shape_spread_mult) : null;
+          if(sp == null) return ['class="mono muted" data-sort="-999"', sc4 != null ? `—<br><span style="font-size:10.5px">w=${sc4.toFixed(2)}</span>` : "—"];
+          const cls = sp >= 0.90 ? "down" : (sp <= 0.35 ? "up" : "");
+          const sub = mult != null ? `×${mult.toFixed(2)}` : (sc4 != null ? `w=${sc4.toFixed(2)}` : "");
+          const tip = `${r.station_label||r.station} · shape_spread_c ${sp.toFixed(3)}°C${sc4!=null?` · sc4=${sc4.toFixed(3)}`:""}${mult!=null?` · 动态尺度 ×${mult.toFixed(3)}`:""}`;
+          return [`class="mono" data-sort="${sp.toFixed(4)}" title="${h(tip)}"`,
+            `<span class="${cls}">${sp.toFixed(2)}°</span>${sub?`<br><span class="muted" style="font-size:10.5px">${sub}</span>`:""}`];
+        }},
+    ]],
+  ];
+  const cell = (tag, [attrs, content], edge) => {
+    let a = String(attrs||"");
+    if(edge) a = a.includes('style="') ? a.replace('style="', 'style="border-left:1px solid var(--line);') : `${a} ${EDGE}`;
+    return `<${tag}${a?" "+a:""}>${content}</${tag}>`;
+  };
+  const UNTITLED_GROUPS = new Set(["站点与开关"]);
+  const groupHead = COLUMN_GROUPS.map(([name, cols], gi) =>
+    `<th colspan="${cols.length}" style="text-align:center;font-weight:normal${gi?";border-left:1px solid var(--line)":""}" class="muted">${UNTITLED_GROUPS.has(name)?"":name}</th>`).join("");
+  const columnHead = COLUMN_GROUPS.flatMap(([_, cols], gi) =>
+    cols.map((c, ci) => cell("th", c.th, gi>0 && ci===0))).join("");
+  const rows = stationRows.map(r=>`<tr class="${barred.has(r.station)?"muted":""}">${
+    COLUMN_GROUPS.flatMap(([_, cols], gi) =>
+      cols.map((c, ci) => cell("td", c.td(r), gi>0 && ci===0))).join("")}</tr>`).join("");
+  // Fleet totals for the 站点闸门 footer & top summary bar (obs_vs_fc_shift + seb_edge_stop).
+  const tot = {
+    obs_entries:0, obs_set:0, obs_pend:0, obs_wins:0, obs_cost:0, obs_pnl:0,
+    a_set:0, a_pend:0, a_cost:0, a_pnl:0, b_set:0, b_pend:0, b_cost:0, b_pnl:0,
+    hyb_entries:0, hyb_set:0, hyb_pend:0, hyb_wins:0, hyb_cost:0, hyb_pnl:0,
+    ot_n:0, ot_min:null, ot_max:null, ot_diff_sum:0, ot_sq_sum:0,
+    sp_n:0, sp_sum:0, sp_mult_n:0, sp_mult_sum:0,
+  };
+  stationRows.forEach(r => {
+    if(r.shape_spread_c != null && Number.isFinite(Number(r.shape_spread_c))){ tot.sp_n += 1; tot.sp_sum += Number(r.shape_spread_c); }
+    if(r.shape_spread_mult != null && Number.isFinite(Number(r.shape_spread_mult))){ tot.sp_mult_n += 1; tot.sp_mult_sum += Number(r.shape_spread_mult); }
+    const x = obsOf(r.station), y = hybOf(r.station);
+    tot.obs_entries += Number(x.entries||0); tot.obs_set += Number(x.settled_entries||0); tot.obs_pend += Number(x.pending_entries||0);
+    tot.obs_wins += Number(x.wins||0); tot.obs_cost += Number(x.cost_usdc||0); tot.obs_pnl += Number(x.pnl_usdc||0);
+    tot.a_set += Number(x.a_settled_entries||0); tot.a_pend += Number(x.a_pending_entries||0); tot.a_cost += Number(x.a_cost_usdc||0); tot.a_pnl += Number(x.a_pnl_usdc||0);
+    tot.b_set += Number(x.b_settled_entries||0); tot.b_pend += Number(x.b_pending_entries||0); tot.b_cost += Number(x.b_cost_usdc||0); tot.b_pnl += Number(x.b_pnl_usdc||0);
+    tot.hyb_entries += Number(y.entries||0); tot.hyb_set += Number(y.settled_entries||0); tot.hyb_pend += Number(y.pending_entries||0);
+    tot.hyb_wins += Number(y.wins||0); tot.hyb_cost += Number(y.cost_usdc||0); tot.hyb_pnl += Number(y.pnl_usdc||0);
+    tot.ot_n += Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
+    tot.ot_diff_sum += Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
+    tot.ot_sq_sum += Number(x.order_truth_sq_sum_c||0) + Number(y.order_truth_sq_sum_c||0);
+    [x.order_truth_min_c, y.order_truth_min_c].forEach(v => { if(v != null) tot.ot_min = tot.ot_min == null ? Number(v) : Math.min(tot.ot_min, Number(v)); });
+    [x.order_truth_max_c, y.order_truth_max_c].forEach(v => { if(v != null) tot.ot_max = tot.ot_max == null ? Number(v) : Math.max(tot.ot_max, Number(v)); });
+  });
+  const allEntries = tot.obs_entries + tot.hyb_entries;
+  const allSettled = tot.obs_set + tot.hyb_set;
+  const allPending = tot.obs_pend + tot.hyb_pend;
+  const allWins = tot.obs_wins + tot.hyb_wins;
+  const allHitRate = allSettled > 0 ? allWins / allSettled : null;
+  const allCost = tot.obs_cost + tot.hyb_cost;
+  const allPnl = tot.obs_pnl + tot.hyb_pnl;
+  const allRoi = allCost > 0 ? allPnl / allCost : null;
+  const p0Fleet = p0CalTbl.fleet || {}, p1Fleet = p1CalTbl.fleet || {};
+  const fleetDls = (p0Fleet.nll != null && p1Fleet.nll != null) ? (Number(p1Fleet.nll) - Number(p0Fleet.nll)) : null;
+  const footCells = [
+    ['class="mono"', `合计 (${stationRows.length}站)`],
+    ['class="muted"', "—"],
+    totHitCell({settled_entries:tot.obs_set, pending_entries:tot.obs_pend, wins:tot.obs_wins}, {settled_entries:tot.hyb_set, pending_entries:tot.hyb_pend, wins:tot.hyb_wins}),
+    pnlCell(tot.a_pnl, tot.a_cost, tot.a_set, tot.a_pend, "全队子车道 A"),
+    pnlCell(tot.b_pnl, tot.b_cost, tot.b_set, tot.b_pend, "全队子车道 B"),
+    pnlCell(tot.obs_pnl, tot.obs_cost, tot.obs_set, tot.obs_pend, "全队偏移线合计"),
+    pnlCell(tot.hyb_pnl, tot.hyb_cost, tot.hyb_set, tot.hyb_pend, "全队混合线合计"),
+    pnlCell(allPnl, allCost, allSettled, allPending, "站点闸门总计（偏移线＋混合线）", true),
+    lsCell(p0Fleet, "P0"),
+    lsCell(p1Fleet, "P1"),
+    dLsCell(p0Fleet, p1Fleet),
+    p1BiasCell(p1Fleet),
+    p1MaeCell(p1Fleet),
+    orderTruthRangeCell(tot.ot_min, tot.ot_max, tot.ot_n, "全队"),
+    orderTruthVarCell(tot.ot_diff_sum, tot.ot_sq_sum, tot.ot_n, "全队"),
+    tot.sp_n > 0
+      ? [`class="mono" title="全队 ${tot.sp_n} 站当前 shape_spread_c 均值"`,
+         `${(tot.sp_sum/tot.sp_n).toFixed(2)}°<br><span class="muted" style="font-size:10.5px">${tot.sp_mult_n>0?`×${(tot.sp_mult_sum/tot.sp_mult_n).toFixed(2)}`:`${tot.sp_n}站`}</span>`]
+      : ['class="mono muted"', "—"],
+  ];
+  const footRow = `<tr>${footCells.map((c, idx) => cell("td", c, idx === 2 || idx === 8)).join("")}</tr>`;
+  const CT = L.contracts || {};
+  const authorised = CT.live_submit_authorized === true;
+  return `<h2>站点闸门与各站实盘明细（实况偏移线 ＋ 混合线）</h2>
+  <p class="sub">统计 <b>实况偏移线（obs_vs_fc_shift：A / B）</b> 与 <b>SEB-BSM×P1 众数混合线（seb_edge_stop）</b> 的各站命中率、双排盈亏/ROI 与总盈亏，以及 ${h(calWindowLabel)} <b>P0_LS / P1_LS / ΔLS / P1 偏差 / P1 MAE</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  <div class="card" style="margin-top:12px">
+    <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
+      <button type="button" class="lc-bulk" data-bulk="waive_all" disabled
+        onclick="lcBulk(this)"
+        title="点击＝全部站一起开：放出所有禁入站、撤掉所有待观察、给全部站写豁免。一次写盘、一条审计。">✅ 一键全部开（豁免）</button>
+      <button type="button" class="lc-bulk" data-bulk="bar_all" disabled
+        onclick="lcBulk(this)"
+        title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button></div>
+    ${regionBlock}
+    ${groupBlock}
+    <div class="scroll" style="max-height:480px;margin-top:6px">
+    <table class="lc-gate-tbl" style="white-space:nowrap"><thead><tr>${groupHead}</tr><tr>${columnHead}</tr></thead><tbody>${rows}</tbody><tfoot>${footRow}</tfoot></table></div>
+  </div>`;
+}
+
+// Every request is numbered and every write is counted while it is out, so
+// an answer that is not the newest -- or that lands while a click is still
+// in flight -- can tell, and does not paint over a state that has moved.
+let lcSeq = 0, lcBusy = 0, lcSynced = 0, lcRetry = null;
+function lcApi(path, body){
+  lcSeq += 1;
+  if(body) lcBusy += 1;
+  return fetch("http://127.0.0.1:8788"+path, body?{
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body)}:{}).catch(()=>{
+      // A refused connection surfaced as "TypeError: Failed to fetch", which
+      // names neither the server nor how to bring it back.
+      const err = new Error("控制服务未连接（127.0.0.1:8788）——"
+        + "launchctl kickstart -k gui/$(id -u)/com.weather.live_control");
+      // Marked, so a caller can tell "nobody is listening" (every control
+      // goes back to disabled) from "the server refused this one".
+      err.lcDown = true;
+      throw err;
+    }).finally(()=>{ if(body) lcBusy -= 1; }).then(r=>r.json()).then(j=>{
+      // A refused or half-applied request answers with {error}.  Returning
+      // it as if it were state let lcRender die on a TypeError whose alert
+      // named a missing property instead of the server's reason -- which
+      // matters most for the one case that can now half-apply: intent
+      // armed, gateway pause flag not lifted.
+      if(j && j.error) throw new Error(j.error);
+      return j;
+    });
+}
+function lcRender(s){
+  if(!s) return;
+  const live=document.getElementById("lc-live");
+  lcPaintKnobs(s);
+  lcPaintStatus(s);
+  if(live) live.textContent = s.live.enabled?"ARMED":"OFF";
+  // The switch is repainted from the server's answer, never from the click:
+  // an optimistic flip would show ARMED over a refused arm, which is the one
+  // lie this control must never tell.
+  const sw=document.getElementById("lc-live-btn");
+  if(sw){
+    sw.setAttribute("aria-checked", String(!!s.live.enabled));
+    // The hover text carries what a dialog used to say, so it has to follow
+    // the flag: left alone it would keep offering to arm a lane that is
+    // already armed.
+    sw.title = s.live.enabled
+      ? "点击落旗：立刻落下网关暂停旗并停止发单"
+      : lcArmEffect(D.live_readiness || {});
+  }
+  // The banner switch carries the same state; paint it red only when the
+  // flag is actually up, so a glance at the top of the page answers "may
+  // this book go live".
+  const head=document.getElementById("lc-head");
+  if(head) head.className = "pill lc-livesw" + (s.live.enabled?" red":"");
+  const headNote=document.getElementById("lc-head-note");
+  if(headNote){
+    const L = D.live_readiness || {};
+    const C = L.contracts || {};
+    const compiled = L.execution_mode === "production_live";
+    const authorized = C.live_submit_authorized === true;
+    // The pause flag is read from the control server's answer, not from
+    // L: the page snapshot was taken at render time and the switch moves
+    // the flag on this very click, so L would keep reporting the state the
+    // click just left.  Since the switch owns the flag, an armed-and-paused
+    // reading no longer means "now go delete a file" -- it means the two
+    // disagree, which only a hand `touch` or a failed lift can cause, and
+    // the note says so instead of describing a step that no longer exists.
+    const paused = s.live.submission_paused === true;
+    headNote.textContent = headNote.title = head.title = !s.live.enabled ? "控制服务已连接"
+      : compiled && authorized && !paused
+        ? "实盘中 · 网关正在下单"
+        : compiled && authorized
+          ? "已举旗但暂停旗仍在位 —— 有人手动放了它，网关不发单"
+          : compiled
+            ? "旗已举起 · 代码 live，合同未授权发单"
+            : "旗已举起 · 代码仍编译为 no-live";
+  }
+  if(sw) sw.disabled = false;
+  // The station gate repaints from the server's answer like the rest: an
+  // optimistic flip would show a bar the server refused, which is the one
+  // lie a control that stops orders must never tell.
+  lcPaintGates(s);
+  lcPaintLanes(s);
+  window.__lcState = s;
+  lcSynced = Date.now();
+}
+// The three steppers, from the server's answer.  A button whose step would
+// leave the server's own bounds is drawn disabled rather than left to be
+// refused by an alert, and every button's hover names the exact move --
+// "预算 114.29 → 64.29" -- because a bare minus that takes fifty dollars off
+// is not something a reader should have to learn by clicking it.
+function lcPaintKnobs(s){
+  const prev = window.__lcState;
+  // Charter 141: the station-day's two numbers off the latest real account
+  // read, shown beside the dials rather than as one (they are code, not
+  // an operator setting).
+  const cap = (s && s.capital_layer) || {};
+  const capEl = document.getElementById("lc-capital-v");
+  if(capEl){
+    const eq = cap.account && Number(cap.account.equity_usdc);
+    capEl.textContent = (eq && isFinite(eq))
+      ? `$${(eq*cap.sizing_fraction).toFixed(1)}/${(eq*cap.ceiling_fraction).toFixed(1)}`
+      : "—";
+    const capBox = document.getElementById("lc-capital");
+    if(capBox && eq && isFinite(eq)){
+      capBox.title = `每站日 定注 $${(eq*cap.sizing_fraction).toFixed(2)} / 上限 $${(eq*cap.ceiling_fraction).toFixed(2)}`
+        + `（真实余额 $${eq.toFixed(2)}，读于 ${cap.account.observed_at_utc||"—"}；宪章 141）`;
+    }
+  }
+  Object.entries(LC_KNOBS).forEach(([key, K])=>{
+    const cur = K.read(s);
+    const spec = K.spec(s) || {};
+    const [lo, hi] = spec.bounds || [-Infinity, Infinity];
+    const unit = K.unit || "";
+    const el = document.getElementById(K.id);
+    if(el){
+      el.textContent = K.fmt(cur);
+      // A value the answer moved blinks once, so a click that landed is
+      // seen landing -- and one that did not is seen not to.
+      if(prev && K.read(prev) !== cur){
+        el.classList.remove("lc-flash");
+        void el.offsetWidth;
+        el.classList.add("lc-flash");
+      }
+    }
+    const box = document.querySelector(`.navctl-k[data-knob="${key}"]`);
+    if(box){
+      if(!box.dataset.base) box.dataset.base = box.title;
+      const unset = false;
+      box.title = `${box.dataset.base} · 当前 ${K.fmt(cur)}${unit}${
+        unset ? "（未设置，按默认值）" : ""}${isFinite(lo)
+        ? ` · 范围 ${K.fmt(lo)}–${K.fmt(hi)}` : ""} · 每次改动写 data/live_control_audit.jsonl`;
+      box.removeAttribute("aria-busy");
+    }
+    document.querySelectorAll(`.lc-w[data-knob="${key}"]`).forEach(btn=>{
+      const delta = Number(btn.dataset.delta);
+      const next = lcNext(K, cur, delta);
+      const out = next < lo - 1e-9 || next > hi + 1e-9;
+      btn.disabled = out;
+      btn.title = out
+        ? `${K.name} ${delta < 0 ? "再减会低于下限" : "再加会超过上限"} ${
+            K.fmt(delta < 0 ? lo : hi)}${unit}`
+        : `${K.name} ${K.fmt(cur)} → ${K.fmt(next)}${unit}`;
+    });
+  });
+}
+// One word in front of the knobs for what a click on them reaches.  It is
+// read from the same answer as the LIVE switch, so the bar that stays on
+// screen says what the switch at the page head says: the same click moves
+// paper on one day and money on the next.
+function lcPaintStatus(s){
+  const strip = document.getElementById("lc-strip");
+  const status = document.getElementById("lc-status");
+  const text = document.getElementById("lc-status-t");
+  const mode = !s ? "down"
+    : s.live.submitting ? "live" : s.live.enabled ? "armed" : "idle";
+  const WORD = {down:"控制服务未连接", live:"实盘发单中",
+    armed:"已举旗 · 未发单", idle:"未举旗"};
+  const NOTE = {
+    live:"网关正在用真实资金下单，旋钮改的是下一轮真钱的注码",
+    armed:"旗已举起但网关没有发单，原因见页首 LIVE 开关旁",
+    idle:"没有举旗，旋钮改的是生产下一轮的注码，不发单",
+  };
+  if(strip) strip.dataset.lc = mode;
+  if(text) text.textContent = WORD[mode];
+  if(status) status.title = mode === "down"
+    ? "控制服务未连接——launchd 常驻 com.weather.live_control；拉起：launchctl kickstart -k gui/$(id -u)/com.weather.live_control"
+    : `控制服务已连接（127.0.0.1:8788）· ${NOTE[mode]} · LIVE 开关在页首`;
+}
+// Nobody is listening.  Every control goes back to the disabled state it
+// was drawn in -- one that looks clickable while the server is down would
+// let an operator believe a click did something -- and the page keeps
+// asking, so launchd bringing the server back needs no reload.
+function lcDown(){
+  window.__lcState = null;
+  lcPaintStatus(null);
+  document.querySelectorAll(".lc-w, #lc-live-btn, .lc-gate, .lc-bulk, .lc-lane")
+    .forEach(b=>{ b.disabled = true; });
+  document.querySelectorAll(".navctl-k[aria-busy]")
+    .forEach(k=>k.removeAttribute("aria-busy"));
+  const headNote = document.getElementById("lc-head-note");
+  if(headNote) headNote.textContent = "控制服务未连接";
+  if(!lcRetry) lcRetry = setTimeout(()=>{ lcRetry = null; lcInit(); }, 10000);
+}
+function lcAdjust(knob, delta){
+  const s = window.__lcState, K = LC_KNOBS[knob];
+  if(!s || !K) return;
+  const next = lcNext(K, K.read(s), delta);
+  lcSubmitKnob(knob, next);
+}
+function lcPromptValue(knob){
+  const s = window.__lcState, K = LC_KNOBS[knob];
+  if(!s || !K) return;
+  const cur = K.read(s);
+  const spec = K.spec(s) || {};
+  const [lo, hi] = spec.bounds || [1, 10000];
+  const step = spec.step || K.grid || 1;
+  const raw = window.prompt(
+    `设置 ${K.name}（范围 ${K.fmt(lo)}–${K.fmt(hi)}${K.unit||""}，步进 ${step}）:`,
+    cur == null ? "" : K.fmt(cur)
+  );
+  if(raw === null) return;
+  const val = Number(String(raw).trim());
+  if(!isFinite(val)){ alert("请输入有效数字"); return; }
+  if(val < lo - 1e-9 || val > hi + 1e-9){
+    alert(`数值超出范围：${K.fmt(lo)}–${K.fmt(hi)}${K.unit||""}`);
+    return;
+  }
+  lcSubmitKnob(knob, Math.round(val * 100) / 100);
+}
+function lcSubmitKnob(knob, next){
+  const K = LC_KNOBS[knob];
+  if(!K) return;
+  // Held down for the round trip, like the LIVE switch.  A second click
+  // before the answer computed its step from the state the first had not
+  // yet replaced, so it sent the same value again: two clicks, one step,
+  // and nothing on screen said so.
+  const box = document.querySelector(`.navctl-k[data-knob="${knob}"]`);
+  if(box) box.setAttribute("aria-busy", "true");
+  document.querySelectorAll(`.lc-w[data-knob="${knob}"]`)
+    .forEach(b=>{ b.disabled = true; });
+  lcApi(K.path, {...(K.body||{}), value: next}).then(lcRender).catch(e=>{
+    if(e && e.lcDown) lcDown();
+    else if(window.__lcState) lcPaintKnobs(window.__lcState);
+    alert("失败: "+e);
+  });
+}
+function lcLive(){
+  const s = window.__lcState; if(!s) return;
+  const next = !s.live.enabled;
+  // One click, both directions, no dialog -- operator ruling 2026-09-01,
+  // reaffirmed after I shipped a confirmation on the arming half.  What the
+  // switch is about to do is written beside it in the banner: the state
+  // word, the note naming which downstream gates are open, and the readiness
+  // section directly beneath.  A modal would repeat what the reader is
+  // already looking at, and it would sit in the way of the one action that
+  // must never be slowed -- the same click, a moment later, is the stop.
+  const btn = document.getElementById("lc-live-btn");
+  // Held down for the round trip: the switch is one control over one piece
+  // of state, and a second click while the first is in flight sends the
+  // opposite instruction against a state that has already moved.
+  if(btn) btn.disabled = true;
+  // The server still refuses an arm that presents no token; the switch is
+  // the confirmation now, so the switch carries it.
+  lcApi("/api/live", next
+      ? {enabled:true, confirm:"LIVE", by:"dashboard"}
+      : {enabled:false, by:"dashboard"})
+    .then(lcRender)
+    .catch(e=>{
+      if(e && e.lcDown) lcDown(); else if(btn) btn.disabled=false;
+      alert("失败: "+e);
+    });
+}
+// Charter 229: one lane's switch.  One click, both directions, no dialog --
+// the LIVE switch's contract -- and held down for the round trip, so a
+// second click cannot send the opposite instruction against a state that
+// has already moved.
+function lcLane(btn){
+  const s = window.__lcState; if(!s || !btn) return;
+  const key = btn.dataset.lcLane;
+  const cur = (((s.strategy_lanes||{}).lanes)||{})[key];
+  if(!cur) return;
+  btn.disabled = true;
+  lcApi("/api/lane", {lane:key, enabled:cur.enabled!==true, by:"dashboard"})
+    .then(lcRender)
+    .catch(e=>{
+      if(e && e.lcDown) lcDown(); else lcPaintLanes(window.__lcState);
+      alert("失败: "+e);
+    });
+}
+function lcPaintLanes(s){
+  const lanes = ((s && s.strategy_lanes) || {}).lanes || {};
+  document.querySelectorAll(".lc-lane").forEach(btn=>{
+    const key = btn.dataset.lcLane, spec = LC_LANES[key], cur = lanes[key];
+    // An answer that does not name the lane enables nothing: a switch the
+    // server cannot vouch for must not look clickable.
+    if(!spec || !cur){ btn.disabled = true; return; }
+    const on = cur.enabled === true;
+    btn.setAttribute("aria-checked", String(on));
+    const stages = (cur.opening_stages || []).join("·");
+    const tag = document.querySelector(`[data-lc-lane-stages="${key}"]`);
+    if(tag) tag.textContent = stages ? " " + stages : "";
+    btn.title = (on ? `运行中 · 点击关闭：${spec.off}` : `已关闭 · 点击打开：${spec.on}`)
+      + (stages ? `（开仓阶段 ${stages}）` : "");
+    btn.disabled = false;
+  });
+}
+// The station gate: three switches per row, one click each.
+//
+// They are drawn disabled and only the control server's answer enables them
+// -- same contract as every other control on this page.  A gate that looks
+// clickable while nothing is listening would let an operator believe a
+// station was barred because the pill turned red.
+const LC_GATES = {
+  bar:   {path:"/api/station-bar",     key:"barred", label:"⛔", name:"禁入"},
+  waive: {path:"/api/station-waiver",  key:"waived", label:"✅", name:"豁免"},
+  hold:  {path:"/api/station-hold",    key:"held",   label:"⏳", name:"待观察"},
+};
+function lcGateTip(kind, on, isAuto){
+  if(kind==="bar") return on
+    ? (isAuto?"自动层禁的。点击＝人工放出，并记一条操作者裁定，让 sweep 不再碰它"
+            :"点击＝人工放出（记 released_stations，自动层从此不碰）")
+    : "点击＝人工禁入：不再给这个站下单，账本照常记账";
+  if(kind==="waive") return on
+    ? "点击＝撤销豁免，回到按结算笔数判"
+    : "点击＝豁免：结算笔数不够也上线";
+  return on ? "点击＝解除按住，回到按结算笔数判"
+            : "点击＝按住：够格也先不下单，不占禁入席位";
+}
+function lcGateButtons(station, isBarred, isWaived, isHeld, isAuto){
+  const state = {bar:isBarred, waive:isWaived, hold:isHeld};
+  return Object.keys(LC_GATES).map(kind=>{
+    const on = !!state[kind];
+    return `<button type="button" class="lc-gate" data-station="${station}"
+      data-gate="${kind}" data-owner="${kind==="bar"&&isAuto?"auto":"operator"}"
+      role="switch" aria-checked="${on}" aria-label="${LC_GATES[kind].name}" disabled
+      title="${lcGateTip(kind,on,isAuto)}"
+      onclick="lcGate(this)">${LC_GATES[kind].label}</button>`;
+  }).join("");
+}
+function lcGate(btn){
+  const kind = btn.dataset.gate, station = btn.dataset.station;
+  const spec = LC_GATES[kind]; if(!spec) return;
+  const on = btn.getAttribute("aria-checked")==="true";
+  // Every switch is held down for the round trip, not only the one clicked:
+  // the server clears the other two on the station it moves, so more than
+  // one of them may be about to change and none may show a state that has
+  // not come back yet.
+  document.querySelectorAll(".lc-gate, .lc-bulk").forEach(b=>{b.disabled=true;});
+  const body = {station: station, by: "dashboard"};
+  body[spec.key] = !on;
+  lcApi(spec.path, body).then(lcRender).catch(e=>{
+    // Repaint from the last state the server confirmed, then say why.  A
+    // refusal here is usually the server enforcing the exclusivity the row
+    // shows (no waiver or hold on a barred station), and leaving the row
+    // disabled would look like the page had broken instead.
+    if(e && e.lcDown) lcDown(); else lcPaintGates(window.__lcState);
+    alert("失败: "+e);
+  });
+}
+// The two bulk switches (user, 2026-09-16): every station open on a waiver,
+// or every station barred, in one write and one audit line.  Same contract
+// as the per-row switches -- drawn disabled, enabled only by the server's
+// answer, every switch on the table held down for the round trip, and the
+// table repainted from what comes back rather than from the click.  No
+// dialog, as with the LIVE switch: the hover names exactly what it does.
+function lcBulk(btn){
+  const action = btn.dataset.bulk;
+  if(action!=="waive_all" && action!=="bar_all") return;
+  document.querySelectorAll(".lc-gate, .lc-bulk").forEach(b=>{b.disabled=true;});
+  lcApi("/api/station-bulk", {action: action, by: "dashboard"})
+    .then(lcRender).catch(e=>{
+      if(e && e.lcDown) lcDown(); else lcPaintGates(window.__lcState);
+      alert("失败: "+e);
+    });
+}
+function lcPaintGates(s){
+  const live = s && s.live; if(!live) return;
+  document.querySelectorAll(".lc-bulk").forEach(b=>{ b.disabled = false; });
+  const barred = new Set(live.station_exclusions||[]);
+  const waived = new Set(live.station_probation_waivers||[]);
+  const held   = new Set(live.station_probation_holds||[]);
+  const allow  = new Set(live.station_allowlist||[]);
+  const auto   = new Set((live.station_bar_sources||{}).auto||[]);
+  document.querySelectorAll(".lc-gate").forEach(b=>{
+    const station = b.dataset.station, kind = b.dataset.gate;
+    const on = kind==="bar" ? barred.has(station)
+             : kind==="waive" ? waived.has(station) : held.has(station);
+    const isAuto = kind==="bar" && auto.has(station);
+    b.setAttribute("aria-checked", String(on));
+    b.dataset.owner = isAuto ? "auto" : "operator";
+    b.title = lcGateTip(kind, on, isAuto);
+    // The server refuses a waiver or a hold on a barred station rather than
+    // accepting one that would be inert, so those two must not look
+    // available while the bar is up.
+    b.disabled = kind!=="bar" && barred.has(station);
+  });
+  const waiting = new Set(live.station_probation||[]);
+  document.querySelectorAll("[data-lc-state]").forEach(el=>{
+    const station = el.dataset.lcState;
+    el.textContent = barred.has(station) ? "⛔ "
+      : allow.has(station) ? "✔ " : (waiting.has(station) ? "⏳ " : "");
+    const row = el.closest("tr");
+    if(row) row.className = barred.has(station) ? "muted" : "";
+  });
+}
+function lcInit(){
+  if(!document.getElementById("lc-status")) return;
+  // Keep asking until the server answers.  One attempt at load meant a page
+  // opened while the server was down stayed disabled until a manual reload,
+  // even after launchd had it back -- and the switch that cannot be clicked
+  // is also the one that stops orders.  Only a failed connection retries: a
+  // render error is thrown past this handler rather than hidden behind a
+  // silent retry loop.
+  lcApi("/api/state").then(lcRender, lcDown);
+}
+// Read again when the tab comes back into view, at most once a minute --
+// not on a timer.  Every answer walks the SSOT for the station scope (about
+// half a second), and a board left open all day would ask thousands of
+// times for numbers that move a few times a day.  What it catches is the
+// case a timer was wanted for: a knob or the flag moved from another tab
+// or by hand while this one sat in the background.
+document.addEventListener("visibilitychange", ()=>{
+  if(document.visibilityState !== "visible") return;
+  if(!document.getElementById("lc-status") || lcRetry) return;
+  if(Date.now() - lcSynced < 60000) return;
+  const request = lcApi("/api/state");
+  const at = lcSeq;
+  request.then(s=>{ if(lcSeq === at && !lcBusy) lcRender(s); },
+    e=>{ if(lcSeq === at && e && e.lcDown) lcDown(); });
+});
+
+// Click a header to sort by that column.  Numbers, percentages, prices and
+// odds all read as numbers; anything else falls back to text, and an em dash
+// always sinks so empty cells never crowd the top of either direction.
+function makeSortable(table){
+  // Some tables carry meaning in their row order and cannot be sorted at
+  // all: the live order book groups legs under a basket header row, so any
+  // column sort interleaves headers with legs from other baskets and the
+  // grouping silently becomes a lie.  Those tables opt out here rather
+  // than growing a group-aware comparator, and they opt out before the
+  // headers are made to look clickable -- a pointer cursor on a header
+  // that does nothing is its own small deception.
+  if(table.dataset.grouped==="1"||table.dataset.sortBound==="1") return;
+  table.dataset.sortBound="1";
+  // Direct children only.  A stage cell now carries its own per-leg table,
+  // so a descendant selector reaches into it: the outer table's header
+  // collected the inner table's `th`, and sorting collected the inner
+  // table's rows and re-appended them into the outer `tbody`.  The page
+  // showed bucket names under the station column and rung counts under the
+  // stage columns -- the inner table's rows, wearing the outer table's
+  // header.
+  //
+  // A header can span rows -- a group title over its columns -- so a
+  // header's column is read off the grid its rows lay out, not off its
+  // place in a flat list of every th: that list counted a group title as a
+  // column and sorted each header on a neighbour's cells.  Only a header
+  // that ends on the last header row and covers one column sorts.
+  const headRows=[...table.querySelectorAll(":scope > thead > tr")];
+  const taken=headRows.map(()=>[]);
+  const heads=[];
+  headRows.forEach((tr,ri)=>{
+    let col=0;
+    [...tr.children].forEach(th=>{
+      while(taken[ri][col]) col++;
+      const cs=Math.max(1,th.colSpan||1), rs=Math.max(1,th.rowSpan||1);
+      for(let dr=0;dr<rs&&ri+dr<headRows.length;dr++)
+        for(let dc=0;dc<cs;dc++) taken[ri+dr][col+dc]=true;
+      if(cs===1&&ri+rs>=headRows.length) heads.push({th,index:col});
+      col+=cs;
+    });
+  });
+  heads.forEach(({th,index})=>{
+    th.style.cursor="pointer";
+    // Appended, not assigned: assigning wiped every header's own hover
+    // text, so no column on a sortable table could say what it counts.
+    th.title=th.title ? th.title+"（点击排序）" : "点击排序";
+    th.addEventListener("click",()=>{
+      const body=table.querySelector(":scope > tbody");
+      if(!body) return;
+      const rows=[...body.querySelectorAll(":scope > tr")];
+      const asc=th.dataset.sortDir!=="asc";
+      heads.forEach(({th:o})=>{o.dataset.sortDir="";o.dataset.sorted="";});
+      th.dataset.sortDir=asc?"asc":"desc";
+      th.dataset.sorted="1";
+      const value=(row)=>{
+        const cell=row.cells[index];
+        if(!cell) return {n:null,s:""};
+        // A cell that shows two numbers says which one it sorts on.  "8/9
+        // 89%" read as its first number sorted the hit columns by hit count,
+        // so 1/1 sat under 8/9; the cell carries the rate instead, and an
+        // empty value sinks like a dash.
+        // A cell whose shown text leads with a marker names its own text
+        // key (the gate table's station cell reads "✔ KLGA").
+        if(cell.dataset.sortText!==undefined) return {n:null,s:cell.dataset.sortText};
+        // A cell of switches sorts on which switch is on, read live: the
+        // gate buttons repaint in place after a click.
+        const sw=[...cell.querySelectorAll('[role="switch"]')];
+        if(sw.length){
+          const on=sw.findIndex(b=>b.getAttribute("aria-checked")==="true");
+          return {n:on<0?sw.length:on,s:""};
+        }
+        if(cell.dataset.sort!==undefined){
+          const n=cell.dataset.sort===""?NaN:parseFloat(cell.dataset.sort);
+          return Number.isFinite(n)?{n:n,s:""}:{n:null,s:""};
+        }
+        // Sort on what the cell shows, not on what it hides.  ``textContent``
+        // is recursive, so a folded-away per-leg table contributes its share
+        // counts and rung prices to the sort key -- and the first number in
+        // the cell is then whichever one the DOM happens to reach first.
+        const shown=cell.cloneNode(true);
+        shown.querySelectorAll("details,table").forEach(n=>n.remove());
+        const text=shown.textContent.trim();
+        if(!text||text==="—") return {n:null,s:""};
+        const m=text.replace(/[,\s]/g,"").match(/-?\d+(\.\d+)?/);
+        return {n:m?parseFloat(m[0]):null,s:text};
+      };
+      rows.sort((a,b)=>{
+        const x=value(a),y=value(b);
+        if(x.n===null&&y.n===null) return x.s.localeCompare(y.s)*(asc?1:-1);
+        if(x.n===null) return 1;   // blanks sink either way
+        if(y.n===null) return -1;
+        return (x.n-y.n)*(asc?1:-1);
+      });
+      rows.forEach(r=>body.appendChild(r));
+    });
+  });
+}
+// Delegated lazy initializer: avoids scanning every table on initial paint
+// while making any table (including lazily mounted ones) sortable on first click.
+function initDelegatedTableSort(){
+  if(typeof document==="undefined"||document.__tableSortDelegated) return;
+  document.__tableSortDelegated=true;
+  document.addEventListener("click",(ev)=>{
+    const th=ev.target&&ev.target.closest?ev.target.closest("th"):null;
+    if(!th) return;
+    const thead=th.closest("thead");
+    const table=thead&&thead.parentElement;
+    if(!table||table.tagName!=="TABLE"||table.dataset.grouped==="1"||table.dataset.sortBound==="1") return;
+    makeSortable(table);
+  },true);
+}
+
+// P0-M is the one stage with no output at all, and the page used to say
+// nothing about why.  It is not broken: the training lane runs every cycle
+// for every station and refuses to fit on evidence it does not have.  Show
+// the distance, per station, so the wait is a number instead of a mystery.
+
+// One section throwing used to blank the whole page: the assembly is a
+// single expression, so a ReferenceError anywhere in it means nothing is
+// ever assigned to #app and the reader gets a white screen with no clue.
+// A section that cannot render says so, in place, and the other twelve
+// still render.

@@ -58,7 +58,7 @@ SCHEMA = "seb_bsm_board_v2"
 LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v20', 'p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ('p0_seb_bayes_v24', 'p0_seb_bayes_v23', 'p0_seb_bayes_v22', 'p0_seb_bayes_v21', 'p0_seb_bayes_v20', 'p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -75,6 +75,72 @@ T8_CHANNEL_INDICES: dict[str, tuple[int, ...]] = {
     "nowcast_trend_c": (26,),               # 对流冷池预警: v19纯雷暴CB/SPECI强降水冷池（<=0，退役TREND）
     "traj_base_c": (7, 8, 12, 13, 28),      # 热力初值与轨迹/过峰锁顶 (+ rho*t_dev_eff + b0*rem + th[8]*yday*(1-rho)；v15退役15、v19退役10/14)
 }
+
+
+T8_SLOT_LABELS: dict[int, str] = {
+    0: "持久辐射异常",
+    1: "实时短波异常",
+    3: "雾霾视障遮光",
+    4: "日间降水吸热",
+    5: "海/湖风降温",
+    6: "焚风下坡增温",
+    7: "升温斜率异常",
+    8: "昨日误差项",
+    9: "干热鲍文增温",
+    11: "2h低云消散",
+    12: "过峰回落压温",
+    13: "后段预报余温",
+    16: "低云覆盖遮挡",
+    18: "浅逆温盖压制",
+    19: "深混合冲顶",
+    20: "高空冷暖平流",
+    22: "0°C融雪钉温",
+    24: "破雾夹卷增温",
+    26: "雷暴/强降水冷池",
+    27: "过峰暖平流",
+    28: "过峰热力衰减",
+}
+
+
+def _compute_t8_subitems(
+    *,
+    phi: list[float] | tuple[float, ...],
+    th: list[float] | tuple[float, ...],
+    rho_eff: float,
+    t_dev_eff: float,
+    yday_err_c: float,
+    b0_rem_c: float = 0.0,
+) -> dict[str, list[dict[str, str | float]]]:
+    """Exact per-channel sub-item °C breakdown closing to ``sum == t8_channels[ch]``."""
+    n_p = min(len(phi), len(th))
+    yd = max(-4.0, min(4.0, float(yday_err_c)))
+    th8 = float(th[8]) if len(th) > 8 else 0.0
+    assigned = {j for idxs in T8_CHANNEL_INDICES.values() for j in idxs}
+    unassigned = tuple(j for j in range(n_p) if j not in assigned)
+
+    out: dict[str, list[dict[str, str | float]]] = {}
+    for ch_key, idxs in T8_CHANNEL_INDICES.items():
+        items: list[dict[str, str | float]] = []
+        if ch_key == "traj_base_c":
+            for lbl, val in (
+                ("实况温差留存", float(rho_eff) * float(t_dev_eff)),
+                ("站点剩余升温偏置", float(b0_rem_c)),
+                ("昨日误差延续", th8 * (yd * (1.0 - float(rho_eff)))),
+            ):
+                if abs(val) >= 0.0005:
+                    items.append({"label": lbl, "val": round(val, 5)})
+        for j in idxs:
+            if j < n_p:
+                val = float(phi[j]) * float(th[j])
+                if abs(val) >= 0.0005:
+                    items.append({"label": T8_SLOT_LABELS.get(j, f"物理槽#{j}"), "val": round(val, 5)})
+        if ch_key == "traj_base_c":
+            rem_un = float(sum((float(phi[j]) * float(th[j]) for j in unassigned), 0.0))
+            if abs(rem_un) >= 0.0005:
+                items.append({"label": "其他轨迹项", "val": round(rem_un, 5)})
+        items.sort(key=lambda x: -abs(float(x["val"])))
+        out[ch_key] = items
+    return out
 
 
 def _compute_t8_channels(
@@ -217,14 +283,20 @@ def _compute_stage_a_bsm_fusion(
     art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20}
+    is_v24_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V24
+    is_v23_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
+    is_v22_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
+    is_v21_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
+    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
     is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
     is_v18_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V18
-    is_v19_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20}
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20}
+    is_v19_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21}
+    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
+    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24}
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
+    adv_par_raw = mode_doc.get("adv_mixture_params") if is_v21_art else None
+    has_adv_branch = bool(isinstance(adv_par_raw, (list, tuple)) and len(adv_par_raw) == seb_p1.N_ADV_MIXTURE_PARAMS_V21)
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"
     phys_map = mode_doc["physics_by_station_season"]
     st_up = str(station).strip().upper()
@@ -255,6 +327,7 @@ def _compute_stage_a_bsm_fusion(
     last_rho_eff = 0.5
     last_feats = [0.0] * seb_p1.N_RHO_GEARBOX_FEATS
     last_channels: dict[str, float] = {k: 0.0 for k in T8_CHANNEL_INDICES}
+    last_subitems: dict[str, list[dict[str, str | float]]] = {k: [] for k in T8_CHANNEL_INDICES}
     last_f16: dict = {}
     last_raw_text: str | None = None
     last_act = 0.0
@@ -368,6 +441,8 @@ def _compute_stage_a_bsm_fusion(
                 if is_v14_art
                 else 0.0
             ),
+            ua_adv_raw=st_i.get("ua_adv_raw"),
+            raw_slope_anom=st_i.get("raw_slope_anom"),
         )
         tau_i = max(0.0, min(1.0, float(st_i["tau_24h"]) if is_v12_art else float(st_i["tau"])))
         tau_orig_i = max(0.0, min(1.0, float(st_i["tau"])))
@@ -381,14 +456,24 @@ def _compute_stage_a_bsm_fusion(
         td_01_i = st_i.get("t_dev_01_c")
         td_used_i = float(td_01_i) if (is_v11_art and td_01_i is not None) else td_i
         tv_reb_i = tau_orig_i if is_v12_art else tau_i
-        t_dev_eff_i = td_used_i + (
-            0.65 * cool_used_i
-            if ((is_v11_art or is_int_i) and 0.35 <= tv_reb_i < 0.78 and 0.0 < cool_used_i <= 1.05 and hrs_used_i <= 1.5)
-            else 0.0
-        )
+        if is_v24_art or (is_v22_art and not metar_only):
+            t_dev_eff_i = td_used_i + seb_p1.compute_v22_midday_rebound_c(
+                tau_orig=tv_reb_i, cool=cool_used_i, hrs=hrs_used_i, is_integer_metar=is_int_i
+            )
+        else:
+            t_dev_eff_i = td_used_i + (
+                0.65 * cool_used_i
+                if ((is_v11_art or is_int_i) and 0.35 <= tv_reb_i < 0.78 and 0.0 < cool_used_i <= 1.05 and hrs_used_i <= 1.5)
+                else 0.0
+            )
         b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
         phi_used_i = st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"])
-        if is_v19_art:
+        if is_v24_art:
+            phi_used_i = seb_p1.v24_purify_phi(phi_used_i, st_up, metar_only=metar_only)
+        elif is_v22_art:
+            # Same dual-mode symmetric in-place slot freeze seb_p1.infer applies, closing waterfall on mu_lock exactly.
+            phi_used_i = seb_p1.v22_purify_phi(phi_used_i, st_up, metar_only=metar_only)
+        elif is_v19_art:
             # Same in-place slot freeze seb_p1.infer applies (FULL_SAT 8 retired slots; METAR_ONLY guards phi[26] sign), closing waterfall on mu_lock.
             phi_used_i = seb_p1.v19_purify_phi(phi_used_i, st_up, metar_only=metar_only)
         elif is_v18_art:
@@ -410,6 +495,9 @@ def _compute_stage_a_bsm_fusion(
         pi_brk_i = float(res_i.get("mixture_pi_break") or 0.0)
         dmu_brk_i = float(res_i.get("mixture_dmu_break_c") or 0.0)
         mu_brk_i = float(res_i.get("mixture_mu_break_c", res_i.get("mu_fut_c", 0.0)))
+        pi_adv_i = float(res_i.get("mixture_pi_adv") or 0.0)
+        dmu_adv_i = float(res_i.get("mixture_dmu_adv_c") or 0.0)
+        mu_adv_i = float(res_i.get("mixture_mu_adv_c", res_i.get("mu_fut_c", 0.0)))
         phi27_i = st_i.get("phi_27") or ()
         z_brk_i = max(-2.0, min(2.5, float(phi27_i[24]) / max(act_i, 1e-4))) if len(phi27_i) > 24 else 0.0
         cbase_i = f16_i.get("ceiling_ft") if f16_i.get("ceiling_ft") is not None else f16_i.get("lowest_base_ft")
@@ -447,6 +535,9 @@ def _compute_stage_a_bsm_fusion(
                 "pi_brk": round(pi_brk_i, 4),
                 "dmu_brk": round(dmu_brk_i, 3),
                 "mu_brk": round(mu_brk_i, 3),
+                "pi_adv": round(pi_adv_i, 4),
+                "dmu_adv": round(dmu_adv_i, 3),
+                "mu_adv": round(mu_adv_i, 3),
                 "ch_sw": round(ch_i["sw_rad_c"], 3),
                 "ch_le": round(ch_i["le_wet_c"], 3),
                 "ch_ent": round(ch_i["entrain_break_c"], 3),
@@ -475,6 +566,14 @@ def _compute_stage_a_bsm_fusion(
             last_rho_eff = rho_eff_i
             last_feats = feats_i
             last_channels = ch_i
+            last_subitems = _compute_t8_subitems(
+                phi=phi_used_i,
+                th=th_params,
+                rho_eff=rho_exact_i,
+                t_dev_eff=t_dev_eff_i,
+                yday_err_c=yday_err_c,
+                b0_rem_c=b0_rem_i,
+            )
             last_f16 = f16_i
             last_raw_text = rep.get("raw_text")
             last_act = act_i
@@ -490,6 +589,11 @@ def _compute_stage_a_bsm_fusion(
     dmu_bk_last = float(last_res.get("mixture_dmu_break_c") or 0.0)
     mu_bk_last = float(last_res.get("mixture_mu_break_c", mu_lk_last + dmu_bk_last))
     pi_bk_last = float(last_res.get("mixture_pi_break") or 0.0)
+    dmu_adv_last = float(last_res.get("mixture_dmu_adv_c") or 0.0)
+    mu_adv_last = float(last_res.get("mixture_mu_adv_c", mu_lk_last + dmu_adv_last))
+    pi_adv_last = float(last_res.get("mixture_pi_adv") or 0.0)
+    w_lk_last = max(0.0, 1.0 - pi_bk_last - pi_adv_last)
+    w_tail_last = float(last_res.get("a2floor_w_tail") or 0.0)
     sig_eff_last = float(last_res.get("sigma_fut_eff_c", last_res.get("sigma_fut_c", 0.5)))
     m16_last = last_state.get("metar_16cat_channels") if isinstance(last_state.get("metar_16cat_channels"), dict) else {}
     phi27_last = last_state.get("phi_27") or ()
@@ -530,6 +634,13 @@ def _compute_stage_a_bsm_fusion(
         "mixture_dmu_break_c": last_res.get("mixture_dmu_break_c"),
         "mixture_mu_lock_c": last_res.get("mixture_mu_lock_c"),
         "mixture_mu_break_c": last_res.get("mixture_mu_break_c"),
+        "mixture_pi_adv": last_res.get("mixture_pi_adv"),
+        "mixture_dmu_adv_c": last_res.get("mixture_dmu_adv_c"),
+        "mixture_mu_adv_c": last_res.get("mixture_mu_adv_c"),
+        "a2floor_w_tail": last_res.get("a2floor_w_tail"),
+        "a2floor_loc_c": last_res.get("a2floor_loc_c"),
+        "a2floor_sigma_c": last_res.get("a2floor_sigma_c"),
+        "a2floor_nu": last_res.get("a2floor_nu"),
         "climate_group": last_res.get("climate_group"),
         "rho_static": round(last_rho_0, 4),
         "rho_effective": round(last_rho_eff, 4),
@@ -542,14 +653,22 @@ def _compute_stage_a_bsm_fusion(
         "post_pk_adv": last_state.get("post_pk_adv"),
         "local_hour_now": last_state.get("local_hour_for_tail"),
         "t8_channels": last_channels,
+        "t8_subitems": last_subitems,
         "mixture": {
             "mu_lock_c": round(mu_lk_last, 5),
             "mu_break_c": round(mu_bk_last, 5),
             "dmu_break_c": round(dmu_bk_last, 5),
             "pi_break": round(pi_bk_last, 5),
+            "mu_adv_c": round(mu_adv_last, 5),
+            "dmu_adv_c": round(dmu_adv_last, 5),
+            "pi_adv": round(pi_adv_last, 5),
+            "w_lock": round(w_lk_last, 5),
+            "w_tail": round(w_tail_last, 5),
+            "has_adv_branch": bool(has_adv_branch),
             "sigma_eff_c": round(sig_eff_last, 5),
             "t_dev_01_c": round(float(last_state["t_dev_01_c"]), 4) if last_state.get("t_dev_01_c") is not None else None,
             "is_v11": bool(is_v11_art),
+            "is_three_state": bool(is_v21_art),
         },
         "metar_16cat": {
             "matched": bool(m16_last.get("matched")),
@@ -574,6 +693,11 @@ def _compute_stage_a_bsm_fusion(
             "lam_lin": round(float(last_res.get("lam_lin") or 0.0), 4),
             "p_peak_locked": round(float(last_res.get("p_peak_locked", 0.0)), 4),
             "n_params": int(seb_p1.N_POOL_S3_V11 if is_v11_art else seb_p1.N_POOL_PARAMS),
+            "n_active_params": int(
+                (seb_p1.N_POOL_S3_V11 - len(seb_p1.V23_RETIRED_POOL_SLOTS))
+                if is_v23_art
+                else (seb_p1.N_POOL_S3_V11 if is_v11_art else seb_p1.N_POOL_PARAMS)
+            ),
             "schema": "S3_COND_M1_PRESERVE_P0_11" if is_v11_art else "LEGACY_STAGE_B",
             "prior_p0": [round(float(v), 6) for v in prior_p0],
         },
@@ -691,9 +815,15 @@ def _compute_board_seb_and_exec(
     mix_dmu_bk = seb_doc.get("mixture_dmu_break_c")
     if mix_dmu_bk is None:
         mix_dmu_bk = math_rec.get("mixture_dmu_break_c")
+    mix_pi_adv = seb_doc.get("mixture_pi_adv")
+    if mix_pi_adv is None:
+        mix_pi_adv = math_rec.get("mixture_pi_adv")
+    mix_dmu_adv = seb_doc.get("mixture_dmu_adv_c")
+    if mix_dmu_adv is None:
+        mix_dmu_adv = math_rec.get("mixture_dmu_adv_c")
 
     if mix_pi_bk is not None and mix_dmu_bk is not None:
-        # Canonical v11 A2_TWO_STATE_MIXTURE single-authority P_seb (ZERO 0.14 magic bias)
+        # Canonical v11/v21 Stage-A mixture single-authority P_seb (ZERO 0.14 magic bias)
         sig_eff_v = seb_doc.get("sigma_fut_eff_c")
         if sig_eff_v is None:
             sig_eff_v = math_rec.get("sigma_fut_eff_c")
@@ -708,6 +838,8 @@ def _compute_board_seb_and_exec(
             mu_lock_c=float(mu_fut_c),
             dmu_break_c=float(mix_dmu_bk),
             pi_break=float(mix_pi_bk),
+            dmu_adv_c=float(mix_dmu_adv or 0.0),
+            pi_adv=float(mix_pi_adv or 0.0),
             sigma_fut_eff_c=float(sig_eff_v),
             nu=float(nu),
             tau=float(tau) if tau is not None else None,
@@ -1477,7 +1609,10 @@ def _build_unlocked(
                     and isinstance(prev.get("stage_a_bsm"), dict)
                     and "alpha_mem" not in prev["stage_a_bsm"]
                     and isinstance(prev["stage_a_bsm"].get("t8_channels"), dict)
+                    and isinstance(prev["stage_a_bsm"].get("t8_subitems"), dict)
                     and isinstance(prev["stage_a_bsm"].get("mixture"), dict)
+                    and "pi_adv" in prev["stage_a_bsm"]["mixture"]
+                    and "w_lock" in prev["stage_a_bsm"]["mixture"]
                     and "cutoff_hour" in prev and "dominant_regime" in prev
                     and "timeline" in prev and isinstance(prev.get("upper_air"), dict)
                     and prev["upper_air"].get("active")

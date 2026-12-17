@@ -821,6 +821,103 @@ def observation_transit_or_stale_floor_refusal(
     return None
 
 
+def madis_soft_bucket_exceeded_refusal(
+    canonical_conn: sqlite3.Connection | None,
+    *,
+    station_id: str,
+    bucket_upper_c: float | None,
+    now_utc: str | None,
+    max_madis_age_seconds: float = 1200.0,
+) -> str | None:
+    """Soft-path intra-hour MADIS 5-min bucket-exceedance guard (never alters hard ``b0``).
+
+    Inspects only ``qc_eligible=1`` MADIS 5-min observations strictly *after* the
+    latest committed AWC report (``observed_at_utc > latest_awc_valid_at``) and
+    no older than ``max_madis_age_seconds``.  When the intra-hour MADIS peak has
+    already reached or exceeded the target bucket's exact upper settlement
+    boundary ``bucket_upper_c`` (e.g. ``hi + 0.5°F`` on US ASOS markets), defers
+    entry (``'madis_soft_bucket_exceeded'``) until the next formal AWC report
+    settles.  Fails soft (returns ``None``) whenever MADIS data are absent or
+    the target bucket has no upper bound.
+    """
+    if (
+        canonical_conn is None
+        or not now_utc
+        or bucket_upper_c is None
+        or not math.isfinite(float(bucket_upper_c))
+    ):
+        return None
+    try:
+        has_madis = canonical_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table'"
+            " AND name='reported_trajectory_madis_hfmetar_observations'"
+        ).fetchone()
+        has_obs = canonical_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table'"
+            " AND name='reported_trajectory_observations'"
+        ).fetchone()
+        if has_madis is None or has_obs is None:
+            return None
+        now_dt = _utc(now_utc)
+        now_hi = (now_dt + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        awc_rows = canonical_conn.execute(
+            "SELECT valid_at, canonical_committed_at"
+            " FROM reported_trajectory_observations"
+            " WHERE source_lane='awc' AND station_id=? AND valid_at<=?"
+            " ORDER BY valid_at DESC LIMIT 8",
+            (str(station_id), now_hi),
+        ).fetchall()
+        latest_awc_dt: datetime | None = None
+        for va_raw, ca_raw in awc_rows:
+            if not va_raw:
+                continue
+            va_dt = _utc(str(va_raw))
+            if va_dt > now_dt:
+                continue
+            if ca_raw and _utc(str(ca_raw)) > now_dt:
+                continue
+            if latest_awc_dt is None or va_dt > latest_awc_dt:
+                latest_awc_dt = va_dt
+        if latest_awc_dt is None:
+            return None
+
+        madis_rows = canonical_conn.execute(
+            "SELECT observed_at_utc, temperature_c, canonical_committed_at_utc"
+            " FROM reported_trajectory_madis_hfmetar_observations"
+            " WHERE station_id=? AND qc_eligible=1 AND observed_at_utc<=?"
+            " ORDER BY observed_at_utc DESC LIMIT 24",
+            (str(station_id), now_hi),
+        ).fetchall()
+        if not madis_rows:
+            return None
+        latest_madis_dt: datetime | None = None
+        since_awc_temps: list[float] = []
+        for obs_raw, temp_raw, comm_raw in madis_rows:
+            if not obs_raw or temp_raw is None:
+                continue
+            obs_dt = _utc(str(obs_raw))
+            if obs_dt > now_dt:
+                continue
+            if comm_raw and _utc(str(comm_raw)) > now_dt:
+                continue
+            if latest_madis_dt is None or obs_dt > latest_madis_dt:
+                latest_madis_dt = obs_dt
+            if obs_dt > latest_awc_dt:
+                temp_v = float(temp_raw)
+                if math.isfinite(temp_v):
+                    since_awc_temps.append(temp_v)
+        if latest_madis_dt is None or not since_awc_temps:
+            return None
+        madis_age = (now_dt - latest_madis_dt).total_seconds()
+        if madis_age < 0.0 or madis_age > float(max_madis_age_seconds):
+            return None
+        if max(since_awc_temps) >= float(bucket_upper_c) - 1e-4:
+            return "madis_soft_bucket_exceeded"
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Frozen Morning Solar-Progress Gate (Combination 1: SEB_2 + OBS_3b)
 # PARAMETER BUDGET FROZEN: shared breakup constant tau = 0.12, SEB dawn floor

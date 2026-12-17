@@ -806,7 +806,8 @@ def collect_live_readiness(
     except Exception:
         pass
     try:
-        art_path = ROOT / "config" / "artifacts" / "p0_seb_bayes_v11.json"
+        from bayes_basket_target.contracts import P0_MOS_POSTERIOR_VERSION as _ACTIVE_P1_VER
+        art_path = ROOT / "config" / "artifacts" / f"{_ACTIVE_P1_VER}.json"
         seb_cfg_path = ROOT / "config" / "trading" / "seb_bayes_p1_v1.json"
         if seb_cfg_path.is_file():
             seb_cfg = json.loads(seb_cfg_path.read_text(encoding="utf-8"))
@@ -816,27 +817,13 @@ def collect_live_readiness(
                 art_path = cand_art if cand_art.is_absolute() else (ROOT / cand_art)
         if art_path.is_file():
             from bayes_basket_target.seb_bayes_p1 import (
-                ARTIFACT_SCHEMA_V11 as _SEB_SCHEMA_V11,
-                ARTIFACT_SCHEMA_V12 as _SEB_SCHEMA_V12,
-                ARTIFACT_SCHEMA_V13 as _SEB_SCHEMA_V13,
-                ARTIFACT_SCHEMA_V14 as _SEB_SCHEMA_V14,
-                ARTIFACT_SCHEMA_V15 as _SEB_SCHEMA_V15,
-                ARTIFACT_SCHEMA_V16 as _SEB_SCHEMA_V16,
-                ARTIFACT_SCHEMA_V17 as _SEB_SCHEMA_V17,
-                ARTIFACT_SCHEMA_V18 as _SEB_SCHEMA_V18,
-                N_MEAN_FLUX as _SEB_N_FLUX_V9,
-                N_MEAN_FLUX_V11 as _SEB_N_FLUX_V11,
-                N_MEAN_FLUX_V12 as _SEB_N_FLUX_V12,
+                _artifact_dims as _seb_artifact_dims,
                 is_cool_season as _seb_is_cool,
             )
             art_doc = json.loads(art_path.read_text(encoding="utf-8"))
             art_sch = str(art_doc.get("schema") or "")
-            if art_sch in {_SEB_SCHEMA_V12, _SEB_SCHEMA_V13, _SEB_SCHEMA_V14, _SEB_SCHEMA_V15, _SEB_SCHEMA_V16, _SEB_SCHEMA_V17, _SEB_SCHEMA_V18}:
-                sc4_idx = 4 + _SEB_N_FLUX_V12 + 4
-            elif art_sch == _SEB_SCHEMA_V11:
-                sc4_idx = 4 + _SEB_N_FLUX_V11 + 4
-            else:
-                sc4_idx = 4 + _SEB_N_FLUX_V9 + 4
+            _n_phys, _n_flux, _n_sc, _n_pool = _seb_artifact_dims(art_sch)
+            sc4_idx = 4 + _n_flux + 4
             phys_full = ((art_doc.get("modes") or {}).get("FULL_SAT") or {}).get("physics_by_station_season") or {}
             today_iso = datetime.now(timezone.utc).date().isoformat()
             for sid in all_station_ids:

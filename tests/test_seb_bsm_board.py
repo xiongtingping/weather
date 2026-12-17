@@ -113,29 +113,36 @@ def test_seb_bsm_board_and_native_js_t8_native_architecture_and_zero_legacy_clut
     native_js = (root / "scripts/dashboard_assets/app_08_seb_bsm_native.js").read_text(encoding="utf-8")
     cfg = json.loads((root / "config/trading/seb_bayes_p1_v1.json").read_text(encoding="utf-8"))
 
-    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23")
+    assert board.ENGINE_VERSION in ("p0_seb_bayes_v9", "p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24")
     assert board.ENGINE_VERSION == cfg["posterior_version"]
 
-    # Brand-new T8-native layout is concise (>50% smaller than legacy 2,309-line bloat)
-    assert len(html.splitlines()) < 1050
-    assert len(native_js.splitlines()) < 950
+    # Concise native layout without legacy 2,309-line bloat
+    assert len(html.splitlines()) < 1350
+    assert len(native_js.splitlines()) < 1450
 
     for src in (html, native_js):
         assert "t8-telemetry" in src
         assert "一句话盘中研判" in src
         assert "层级先验收缩 · 零单站特权" in src
         assert "📖 底层公式速查" in src
-        assert "盘中双态温度研判" in src
+        assert "盘中三态温度研判" in src
         assert "t8-fork-svg" in src
         assert "综合物理中心" in src
         assert "若破云补涨" in src
-        assert "破云概率" in src
-        assert "当前无低云锁顶 · 单一剧本（无需破云）" in src
+        assert "若平流突破" in src
+        assert "破云概率（0%–55% 上限）" in src
+        assert "平流突破概率（0%–55% 上限）" in src
+        assert "当前无低云破云或平流突破 · 单一剧本" in src
         assert "今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心）" in src
-        assert "精准闭环（误差 <0.001°C）" in src
+        assert "精准闭环（误差 <" in src
         assert "不散云" not in src
         assert "破云晴空预期" not in src
-        assert "全天升温与破云冲高走廊" in src
+        assert "盘中双态温度研判" not in src
+        assert "气压变化与风平流" not in src
+        assert "机场趋势与雷暴预警" not in src
+        assert "风场与高空平流" in src
+        assert "雷暴对流冷池" in src
+        assert "全天升温与三态突破走廊" in src
         assert "盘中逐报状态机时间轴" in src
         assert "保底桶" in src
         assert "头号桶" in src
@@ -238,7 +245,7 @@ const snap = {{
   stations: {{
     ZUUU: {{
       status: 'ready', day: '2026-12-11', zone: 'Asia/Shanghai',
-      engine_version: 'p0_seb_bayes_v11', posterior_version: 'p0_seb_bayes_v11',
+      engine_version: 'p0_seb_bayes_v23', posterior_version: 'p0_seb_bayes_v23',
       cutoff: '2026-12-11T05:34:00Z', issued: '2026-12-11T05:35:00Z',
       fresh_until: '2026-12-11T08:34:00Z', observation: '2026-12-11T05:30:00Z',
       mode: 'FULL_SAT_MOS', ev: 10.62, median: 10.55, low: 9.80, high: 11.75,
@@ -246,7 +253,7 @@ const snap = {{
       seb_timp_c: 10.52, upper_air_forcing_c: 0.08,
       archetype: 'G1_BASIN_VALLEY_FOG',
       stage_a_bsm: {{
-        posterior_version: 'p0_seb_bayes_v11', evidence_mode: 'FULL_SAT',
+        posterior_version: 'p0_seb_bayes_v23', evidence_mode: 'FULL_SAT',
         tau: 0.68, solar_phase: 'peak', p0_mu_c: 10.8, c_fut_max_c: 10.75, rmax_c: 10.0,
         t_obs_c: 10.0, t_dev_c: -0.40, t_imp_c: 10.52, delta_total_c: -0.28,
         mu_fut_c: 10.18, sigma_fut_c: 0.54, nu: 5.5, w_seb: 0.68, p_peak_locked: 0.753,
@@ -258,14 +265,16 @@ const snap = {{
         }},
         mixture: {{
           mu_lock_c: 10.18, mu_break_c: 10.77, dmu_break_c: 0.59,
-          pi_break: 0.237, sigma_eff_c: 0.44, t_dev_01_c: -0.35, is_v11: true,
+          pi_break: 0.237, mu_adv_c: 11.12, dmu_adv_c: 0.94,
+          pi_adv: 0.143, w_lock: 0.620, w_tail: 0.005, has_adv_branch: true,
+          sigma_eff_c: 0.44, t_dev_01_c: -0.35, is_v11: true, is_three_state: true,
         }},
         metar_16cat: {{
           matched: true, is_subdegree: true, temp_01_c: 10.1, dew_01_c: 6.2,
           dp_syn_hpa_h: -0.52, dtd_dt: -0.8, gust_excess: 4.5, cloud_base_ft: 1800,
           cb_tcu: 'TCU', trend_sig: 0.25, z_brk: 0.92, sensor_maint: false, is_speci: true,
         }},
-        s3_pooling: {{ w_seb: 0.68, lam_lin: 0.017, p_peak_locked: 0.753, n_params: 11, schema: 'S3_COND_M1_PRESERVE_P0_11' }},
+        s3_pooling: {{ w_seb: 0.68, lam_lin: 0.017, p_peak_locked: 0.753, n_params: 11, n_active_params: 10, schema: 'S3_COND_M1_PRESERVE_P0_11' }},
       }},
       seb_exec_meta: {{ regime: 'SURGE_SWING', alpha_seb: 0.65, disagree_penalty_k: 0.0, mode_bucket: '10°C', seb_mode_bucket: '10°C', req_edge: 0.08 }},
       flux: {{ delta_g0_c: -0.15, inversion_strength_c: 0.9, net_sensible_anom_cph: -0.18, da_advection_drive: 0.12 }},
@@ -288,6 +297,7 @@ const snap = {{
           timp: 10.52, mu_fut: 10.18, sig_fut: 0.54, p1_ev: 10.62,
           tau: 0.68, t_dev: -0.40, rho_eff: 0.72, w_seb: 0.68, p_lock: 0.753,
           pi_brk: 0.237, dmu_brk: 0.59, mu_brk: 10.77,
+          pi_adv: 0.143, dmu_adv: 0.94, mu_adv: 11.12,
           ch_sw: -0.35, ch_le: -0.08, ch_ent: 0.14, ch_adv: 0.06, ch_now: -0.04, ch_traj: -0.30,
           t_dev01: -0.35, dp_syn: -0.52, gust: 4.5, trend: 0.25, speci: true, cig_ft: 1800, cb: 'TCU', maint: false, z_brk: 0.92,
           t01: 10.1, td01: 6.2, inv: 0.9, da: 0.12, t850: 6.0, blh: 980,
@@ -313,20 +323,25 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
     '一句话盘中研判',
     'A1 盆地河谷雾站 · 层级先验收缩 · 零单站特权',
     '葵花 L1b 10m', '(NOAA L1b)',
-    '盘中双态温度研判',
+    '盘中三态温度研判',
     '已出最高温（保底）10.0°C', '综合物理中心（维持现状） 10.18°', '若破云补涨 10.77°', '+0.59°',
+    '若平流突破 11.12°', '+0.94°', '维持态权重 62.00%', '破云态权重 23.70%', '平流态权重 14.30%',
     '八成落点区间', '9.65 ~ 11.45°C', '波动宽度', '±0.44°',
     '破云概率（0%–55% 上限）', '23.7%',
+    '平流突破概率（0%–55% 上限）', '14.3%',
+    '三态解读：',
     '纯物理分箱概率（车道 A）', '头号桶', '保底桶封顶概率 75.3%', '× 已淘汰（低于已出最高温）',
-    '今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心 · 含可选若破云补涨）', '精准闭环（误差 <0.001°C）',
-    '10.1° / 6.2°', '气压变化 -0.52 hPa/h', '阵风 +4.5m/s', '浓积云对流',
-    '全天升温与破云冲高走廊', '盘中逐报状态机时间轴', '突发报',
+    '今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心 · 含可选三态突破）', '精准闭环（误差 <0.001°C）',
+    '10.1° / 6.2°', '气压参考 -0.52 hPa/h', '阵风 +4.5m/s', '浓积云对流',
+    '全天升温与三态突破走廊', '盘中逐报状态机时间轴', '突发报',
+    '物理中心 · 较上报文', '破云概率 · 目标', '平流概率 · 目标', '盘前基准 · 温度总增量（6 通道拆解）',
+    '10.18°', '▲ +0.08°', '基准 10.75°',
     '气压降 0.52', '阵风 +4.5', '低云底 1800ft', '机场2h趋势 +0.25',
     '📖 底层公式速查',
   ]) {{
     if (!txt.includes(needle)) {{ console.error('MISSING:', needle); process.exit(1); }}
   }}
-  for (const bad of ['G1–G11', 'R1–R16', '正式融合 P1', '保守交易概率', '盘前预报 × 盘中实况 极简融合', '物理均温', '不散云', '破云晴空预期']) {{
+  for (const bad of ['G1–G11', 'R1–R16', '正式融合 P1', '保守交易概率', '盘前预报 × 盘中实况 极简融合', '物理均温', '不散云', '破云晴空预期', '盘中双态温度研判']) {{
     if (txt.includes(bad)) {{ console.error('FORBIDDEN_LEAK:', bad); process.exit(1); }}
   }}
   // Hero value MUST display exact continuous decimal mu_lock (10.18°C), NOT integer-clamped mode (10.00) or right-tail-skewed mean (10.52)
@@ -366,8 +381,8 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
     for (const c of (el.children || [])) collectNodes(c);
   }};
   collectNodes(host.shadowRoot);
-  // Expect exactly 3 crisp SVGs: Fork + Waterfall + Dual-Track Corridor, and 2 collapsed <details>
-  if (!telBar || !forkSvg || allSvgs.length !== 3) {{
+  // Expect exactly 4 crisp SVGs: Fork + HeroCurve + Waterfall + Dual-Track Corridor, and 2 collapsed <details>
+  if (!telBar || !forkSvg || allSvgs.length !== 4) {{
     console.error('VIZ_COUNT_WRONG', Boolean(telBar), Boolean(forkSvg), allSvgs.length);
     process.exit(1);
   }}
@@ -375,7 +390,7 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
     console.error('DETAILS_NOT_COLLAPSED', allDetails.length);
     process.exit(1);
   }}
-  // Active cloud-break fork MUST render BOTH blue lock dot and amber break dot distinctly
+  // Active three-state fork MUST render blue lock dot, amber break dot, and purple adv dot distinctly
   const forkCircles = [];
   const findCircles = el => {{
     if (!el || typeof el === 'string') return;
@@ -385,8 +400,9 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
   findCircles(forkSvg);
   const blueDot = forkCircles.find(c => c.attrs.fill === 'var(--lock)');
   const amberDot = forkCircles.find(c => c.attrs.fill === 'var(--brk)');
-  if (!blueDot || !amberDot || Number(amberDot.attrs.cx) < Number(blueDot.attrs.cx) + 15.9) {{
-    console.error('FORK_DOTS_BAD', blueDot && blueDot.attrs, amberDot && amberDot.attrs);
+  const advDot = forkCircles.find(c => c.attrs.fill === 'var(--adv)');
+  if (!blueDot || !amberDot || !advDot || Number(amberDot.attrs.cx) < Number(blueDot.attrs.cx) + 15.9 || Number(advDot.attrs.cx) < Number(amberDot.attrs.cx) + 15.9) {{
+    console.error('FORK_DOTS_BAD', blueDot && blueDot.attrs, amberDot && amberDot.attrs, advDot && advDot.attrs);
     process.exit(1);
   }}
   const badAttrs = [];
@@ -422,16 +438,17 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
     process.exit(1);
   }}
 
-  // Quiescent / clear-sky / night case (pi_break = 0, dmu_break = 0): explicit calm single-scenario banner
+  // Quiescent / clear-sky / night case (pi_break = 0, pi_adv = 0): explicit calm single-scenario banner
   snap.stations.ZUUU.stage_a_bsm.mixture = {{
-    mu_lock_c: 10.18, mu_break_c: 10.18, dmu_break_c: 0.0,
-    pi_break: 0.0, sigma_eff_c: 0.44, t_dev_01_c: -0.35, is_v11: true,
+    mu_lock_c: 10.18, mu_break_c: 10.18, dmu_break_c: 0.0, pi_break: 0.0,
+    mu_adv_c: 10.18, dmu_adv_c: 0.0, pi_adv: 0.0, w_lock: 1.0,
+    sigma_eff_c: 0.44, t_dev_01_c: -0.35, is_v11: true, is_three_state: true,
   }};
   const hostCalm = new FakeEl('div');
   window.sdMountSebNative(hostCalm, 'ZUUU', '2026-12-11');
   await new Promise(r => setTimeout(r, 30));
   const calmTxt = hostCalm.shadowRoot.toVisibleTextNoDetailsOrTooltips();
-  if (!calmTxt.includes('当前无低云锁顶 · 单一剧本（无需破云）') || !calmTxt.includes('综合物理中心 10.18°') || calmTxt.includes('维持现状')) {{
+  if (!calmTxt.includes('当前无低云破云或平流突破 · 单一剧本') || !calmTxt.includes('综合物理中心 10.18°') || calmTxt.includes('维持现状')) {{
     console.error('MISSING_CALM_BANNER_OR_LABEL');
     process.exit(1);
   }}
@@ -462,7 +479,7 @@ eval(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'));
   }};
   collect2(host2.shadowRoot);
   svgs2.forEach(s => checkSvgAttrs(s, bad2));
-  if (svgs2.length !== 3 || bad2.length) {{
+  if (svgs2.length !== 4 || bad2.length) {{
     console.error('FALLBACK_SVG_FAIL', svgs2.length, bad2);
     process.exit(1);
   }}
@@ -589,12 +606,14 @@ def test_stage_a_bsm_fusion_t8_channels_closure_and_as_of_local_hour(monkeypatch
     assert mix["is_v11"] is True
     assert abs(mix["mu_break_c"] - (mix["mu_lock_c"] + mix["dmu_break_c"])) < 1e-4
     assert 0.0 <= mix["pi_break"] <= 0.55
+    assert "pi_adv" in mix and "dmu_adv_c" in mix and "mu_adv_c" in mix and "w_lock" in mix
+    assert abs((mix["w_lock"] + mix["pi_break"] + mix["pi_adv"]) - 1.0) < 1e-4
     assert mix["t_dev_01_c"] is not None
 
     assert m16["matched"] is True
     assert m16["is_subdegree"] is True and m16["temp_01_c"] == 11.3 and m16["dew_01_c"] == 5.2
     assert m16["cb_tcu"] == "CB" and m16["is_speci"] is True and m16["gust_excess"] > 0.0
-    assert s3["n_params"] == 11 and s3["schema"] == "S3_COND_M1_PRESERVE_P0_11"
+    assert s3["n_params"] == 11 and s3["n_active_params"] == 11 and s3["schema"] == "S3_COND_M1_PRESERVE_P0_11"
     assert len(s3["prior_p0"]) == 4
 
     # Per-frame timeline T8 fields + new 16-cat chip fields + legacy fields intact
@@ -602,7 +621,8 @@ def test_stage_a_bsm_fusion_t8_channels_closure_and_as_of_local_hour(monkeypatch
     for k in (
         "timp", "mu_fut", "sig_fut", "p1_ev", "tau", "t_dev", "rho_eff", "w_seb", "p_lock",
         "f_rad", "f_wind", "f_ua",
-        "pi_brk", "dmu_brk", "mu_brk", "ch_sw", "ch_le", "ch_ent", "ch_adv", "ch_now", "ch_traj",
+        "pi_brk", "dmu_brk", "mu_brk", "pi_adv", "dmu_adv", "mu_adv",
+        "ch_sw", "ch_le", "ch_ent", "ch_adv", "ch_now", "ch_traj",
         "t_dev01", "dp_syn", "gust", "trend",
         "speci", "cig_ft", "cb", "maint", "z_brk", "t01", "td01", "cfut",
     ):

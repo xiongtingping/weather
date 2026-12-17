@@ -1,20 +1,20 @@
-// Native Shadow-DOM renderer for T8 SEB-BSM (plain-Chinese edition, zero iframe; user ruling 2026-12-08).
+// Native Shadow-DOM renderer for SEB-BSM (plain-Chinese three-state edition, zero iframe).
 (function(){
 const SEB_NATIVE_CSS = `:host{display:block;max-width:100%}
 :host{
   color-scheme:light dark;
   --bg:transparent;--surf:#ffffff;--surf2:#f1f5f9;--bd:#e2e8f0;--fg:#0f172a;--muted:#64748b;
-  --lock:#1d4ed8;--lock-bg:#dbeafe;--brk:#d97706;--brk-bg:#fef3c7;
+  --lock:#1d4ed8;--lock-bg:#dbeafe;--brk:#d97706;--brk-bg:#fef3c7;--adv:#9333ea;--adv-bg:#f3e8ff;
   --teal:#0f766e;--teal-bg:#ccfbf1;--ok:#15803d;--ok-bg:#dcfce7;
-  --bad:#b91c1c;--bad-bg:#fee2e2;--speci:#7c3aed;--speci-bg:#ede9fe;--off:#94a3b8;
+  --bad:#b91c1c;--bad-bg:#fee2e2;--speci:#7c3aed;--speci-bg:#ede9fe;--mkt:#db2777;--off:#94a3b8;
   font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 }
 @media (prefers-color-scheme:dark){
   :host{
     --surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;
-    --lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;
+    --lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;
     --teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;
-    --bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--off:#64748b;
+    --bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--mkt:#f472b6;--off:#64748b;
   }
 }
 *{box-sizing:border-box}
@@ -27,6 +27,7 @@ a{color:var(--lock);text-decoration:none}
 .pill{display:inline-flex;align-items:center;gap:4px;padding:1.5px 7px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--bd);background:var(--surf2);color:var(--fg);white-space:nowrap}
 .pill.lock{border-color:color-mix(in srgb,var(--lock) 40%,var(--bd));background:var(--lock-bg);color:var(--lock)}
 .pill.brk{border-color:color-mix(in srgb,var(--brk) 45%,var(--bd));background:var(--brk-bg);color:var(--brk)}
+.pill.adv{border-color:color-mix(in srgb,var(--adv) 45%,var(--bd));background:var(--adv-bg);color:var(--adv)}
 .pill.ok{border-color:color-mix(in srgb,var(--ok) 45%,var(--bd));background:var(--ok-bg);color:var(--ok)}
 .pill.bad{border-color:color-mix(in srgb,var(--bad) 45%,var(--bd));background:var(--bad-bg);color:var(--bad)}
 .pill.teal{border-color:color-mix(in srgb,var(--teal) 45%,var(--bd));background:var(--teal-bg);color:var(--teal)}
@@ -37,10 +38,12 @@ a{color:var(--lock);text-decoration:none}
 .t8-tel-left,.t8-tel-right{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .t8-summary-banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:9px 13px;border-radius:10px;margin-bottom:10px;border:1px solid var(--bd);border-left:4px solid var(--lock);background:linear-gradient(90deg,color-mix(in srgb,var(--lock-bg) 52%,var(--surf)),var(--surf));font-size:12.5px;line-height:1.45}
 .t8-summary-banner.tone-brk{border-left-color:var(--brk);background:linear-gradient(90deg,color-mix(in srgb,var(--brk-bg) 60%,var(--surf)),var(--surf))}
+.t8-summary-banner.tone-adv{border-left-color:var(--adv);background:linear-gradient(90deg,color-mix(in srgb,var(--adv-bg) 60%,var(--surf)),var(--surf))}
 .t8-summary-banner.tone-bad{border-left-color:var(--bad);background:linear-gradient(90deg,color-mix(in srgb,var(--bad-bg) 50%,var(--surf)),var(--surf))}
 .t8-summary-banner.tone-ok{border-left-color:var(--ok);background:linear-gradient(90deg,color-mix(in srgb,var(--ok-bg) 52%,var(--surf)),var(--surf))}
 .t8-summary-tag{font-size:11px;font-weight:800;padding:1.5px 8px;border-radius:999px;background:var(--lock);color:#fff;white-space:nowrap}
 .t8-summary-banner.tone-brk .t8-summary-tag{background:var(--brk)}
+.t8-summary-banner.tone-adv .t8-summary-tag{background:var(--adv)}
 .t8-summary-banner.tone-bad .t8-summary-tag{background:var(--bad)}
 .t8-summary-banner.tone-ok .t8-summary-tag{background:var(--ok)}
 .t8-fold{display:inline-block}
@@ -62,17 +65,20 @@ a{color:var(--lock);text-decoration:none}
 .hero-main-temp{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .hero-val{font-size:2.25rem;font-weight:850;line-height:1;letter-spacing:-0.03em;color:var(--teal)}
 .hero-val small{font-size:1rem;font-weight:700;opacity:.85}
-.hero-kv-row{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--muted);padding-bottom:8px;border-bottom:1px dashed var(--bd);margin-bottom:8px}
+.hero-kv-row{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--muted);padding-bottom:8px;border-bottom:1px dashed var(--bd);margin-bottom:8px}.seb-mv-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 8px}.seb-mv-card{padding:8px 11px;border-radius:9px;border:1.5px solid color-mix(in srgb,var(--mv-c,var(--teal)) 48%,var(--bd));background:linear-gradient(135deg,color-mix(in srgb,var(--mv-c,var(--teal)) 13%,var(--surf)),var(--surf2));display:flex;flex-direction:column;gap:2px;min-width:0}.seb-mv-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:700;color:var(--muted)}.seb-mv-val{font-size:1.45rem;font-weight:850;line-height:1.15;letter-spacing:-0.02em;color:var(--mv-c,var(--teal));font-variant-numeric:tabular-nums}.seb-mv-val small{font-size:.82rem;font-weight:700;opacity:.85;margin-left:2px}.seb-mv-sub{font-size:10.5px;color:var(--muted)}
 .peak-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:7px 11px;border-radius:8px;background:linear-gradient(90deg,rgba(245,158,11,.17),rgba(56,189,248,.09));border:1px solid rgba(245,158,11,.55);box-shadow:0 0 12px rgba(245,158,11,.12)}.peak-banner .pk-time{font-size:15px;font-weight:850;color:#fbbf24;font-variant-numeric:tabular-nums}.peak-banner .pk-meta{font-size:11px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .hero-kv-row b{color:var(--fg);font-weight:700}
 .fork-wrap{padding:6px 8px;border-radius:8px;background:var(--surf2);border:1px solid var(--bd);margin-bottom:8px}
-.fork-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--bd);font-size:11px;line-height:1.35}.fork-lg-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.fork-lg-dot{width:8px;height:8px;border-radius:50%;flex:none}.fork-lg-bar{width:2px;height:10px;border-radius:1px;flex:none}.fork-lg-dash{width:0;height:10px;border-left:1.5px dashed var(--muted);flex:none}.fork-lg-wt{padding:1px 5px;border-radius:999px;font-size:10px;font-weight:700;font-variant-numeric:tabular-nums}.fork-lg-wt.lock{background:color-mix(in srgb,var(--lock) 12%,transparent);color:var(--lock)}.fork-lg-wt.brk{background:color-mix(in srgb,var(--brk) 14%,transparent);color:var(--brk)}
+.fork-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--bd);font-size:11px;line-height:1.35}.fork-lg-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.fork-lg-dot{width:8px;height:8px;border-radius:50%;flex:none}.fork-lg-bar{width:2px;height:10px;border-radius:1px;flex:none}.fork-lg-dash{width:0;height:10px;border-left:1.5px dashed var(--muted);flex:none}.fork-lg-wt{padding:1px 5px;border-radius:999px;font-size:10px;font-weight:700;font-variant-numeric:tabular-nums}.fork-lg-wt.lock{background:color-mix(in srgb,var(--lock) 12%,transparent);color:var(--lock)}.fork-lg-wt.brk{background:color-mix(in srgb,var(--brk) 14%,transparent);color:var(--brk)}.fork-lg-wt.adv{background:color-mix(in srgb,var(--adv) 14%,transparent);color:var(--adv)}
 .fork-calm{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--lock-bg) 45%,var(--surf));font-size:11px;color:var(--lock);font-weight:600}
-.tension-box{display:flex;flex-direction:column;gap:4px;margin-top:auto}
-.tension-hd{display:flex;justify-content:space-between;align-items:center;font-size:11.5px}
-.tension-track{position:relative;height:9px;border-radius:999px;background:color-mix(in srgb,var(--lock) 15%,var(--surf2));border:1px solid var(--bd);overflow:hidden}
+.tension-box{display:flex;flex-direction:column;gap:5px;margin-top:auto}
+.tension-subrow{display:flex;flex-direction:column;gap:3px}
+.tension-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px}
+.tension-track{position:relative;height:8px;border-radius:999px;background:color-mix(in srgb,var(--lock) 14%,var(--surf2));border:1px solid var(--bd);overflow:hidden}
 .tension-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--lock),var(--brk))}
 .tension-fill.active{background:linear-gradient(90deg,#f59e0b,#d97706)}
+.tension-fill.adv{background:linear-gradient(90deg,var(--lock),var(--adv))}
+.tension-fill.adv.active{background:linear-gradient(90deg,#a855f7,#7e22ce)}
 .tension-ticks{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
 .tension-note{font-size:11.5px;color:var(--muted);line-height:1.4;padding-top:2px}
 .tension-note strong{color:var(--fg)}
@@ -86,11 +92,20 @@ a{color:var(--lock);text-decoration:none}
 .bkt-row.is-mode .bkt-fill{background:var(--teal)}
 .bkt-pct{text-align:right;font-weight:700;color:var(--muted)}
 .bkt-row.is-mode .bkt-pct{color:var(--teal)}
+.hero-curve-wrap{margin-top:10px;padding-top:9px;border-top:1px dashed var(--bd)}
+.hero-curve-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;margin-bottom:5px;font-size:11.5px;font-weight:700}
+.hero-curve-leg{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:10.5px;font-weight:500;color:var(--muted)}
+.hero-curve-box{padding:4px 6px;border-radius:8px;background:var(--surf2);border:1px solid var(--bd)}
 .wf-ev-table{width:100%;border-collapse:collapse;margin-top:8px;font-size:11.5px}
-.wf-ev-table th,.wf-ev-table td{padding:5px 7px;border-top:1px solid var(--bd);text-align:left;vertical-align:middle}
-.wf-ev-table th{color:var(--muted);font-weight:600;border-top:0;padding-top:2px}
-.wf-ev-table td.num{text-align:right;font-weight:700;white-space:nowrap;width:74px}
-.ev-chips{display:flex;flex-wrap:wrap;gap:4px}
+.wf-ev-table th,.wf-ev-table td{padding:6px 8px;border-top:1px solid var(--bd);text-align:left;vertical-align:middle}
+.wf-ev-table th{color:var(--muted);font-weight:600;border-top:0;padding-top:2px;white-space:nowrap}
+.wf-ev-table td.wf-ch{font-weight:650;white-space:nowrap;width:1%}
+.wf-ev-table td.num{text-align:right;font-weight:700;white-space:nowrap;width:72px;padding-right:12px}
+.wf-ev-table th.wf-sub-col,.wf-ev-table td.wf-sub-col{width:46%}
+.wf-ev-table th.wf-raw-col,.wf-ev-table td.wf-raw-col{width:auto;border-left:1px solid color-mix(in srgb,var(--bd) 65%,transparent);padding-left:12px}
+.wf-sub-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.wf-ev-raw{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.ev-chips{display:inline-flex;flex-direction:column;align-items:flex-start;gap:3px}
 .ev-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:10.5px;background:var(--surf2);color:var(--muted);border:1px solid transparent}
 .ev-chip.hot-warm{background:var(--bad-bg);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 35%,transparent);font-weight:650}
 .ev-chip.hot-cool{background:var(--ok-bg);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 35%,transparent);font-weight:650}
@@ -103,17 +118,40 @@ a{color:var(--lock);text-decoration:none}
 .leg-sw.box{height:8px}.leg-sw.dash{border-top:2px dashed currentColor;height:0;background:transparent!important}
 .scroll{overflow-x:auto;border:1px solid var(--bd);border-radius:8px;max-width:100%;-webkit-overflow-scrolling:touch}
 table.tl{border-collapse:collapse;width:100%;font-size:11.5px}
-table.tl th,table.tl td{padding:5px 7px;border-bottom:1px solid var(--bd);text-align:right;white-space:nowrap}
+table.tl th,table.tl td{padding:5px 8px;border-bottom:1px solid var(--bd);text-align:right;white-space:nowrap}
+table.tl th.c-fit,table.tl td.c-fit{width:1%}
+table.tl th.c-grow,table.tl td.c-grow{width:auto;min-width:260px;white-space:normal;padding-left:18px;padding-right:16px;border-left:1px solid color-mix(in srgb,var(--bd) 65%,transparent)}
 table.tl th{background:var(--surf2);position:sticky;top:0;z-index:1;color:var(--muted);font-weight:650}
 table.tl th.l,table.tl td.l{text-align:left}
+table.tl th.tl-mu-col{color:var(--fg);font-weight:750;border-left:1px solid var(--bd);border-right:1px solid var(--bd)}
+table.tl td.tl-mu-col{border-left:1px solid color-mix(in srgb,var(--bd) 70%,transparent);border-right:1px solid color-mix(in srgb,var(--bd) 70%,transparent)}
+table.tl .ev-chip{background:transparent;color:var(--muted);border-color:var(--bd);font-weight:500}
+.tl-mu-wrap{display:inline-flex;align-items:center;gap:6px}
+.tl-mu-val{display:inline-block;min-width:56px;text-align:center;padding:2px 7px;border-radius:5px;font-size:12.5px;font-weight:850;color:var(--teal);background:color-mix(in srgb,var(--teal-bg) 75%,transparent);border:1px solid color-mix(in srgb,var(--teal) 42%,transparent);letter-spacing:-0.01em}
+.tl-mu-chg{display:inline-flex;align-items:center;gap:2px;font-size:11px;font-weight:750;line-height:1.25}
+.tl-mu-chg.warm{color:var(--bad)}
+.tl-mu-chg.cool{color:var(--ok)}
+.tl-mu-chg.flat{color:var(--muted);font-weight:600}
 table.tl tr:last-child td{border-bottom:0}
-table.tl tr.is-speci{background:color-mix(in srgb,var(--speci-bg) 35%,transparent)}
-.mini-pi{display:inline-flex;align-items:center;gap:4px;margin-left:5px}
-.mini-pi-tr{display:inline-block;width:32px;height:5px;border-radius:999px;background:var(--surf2);border:1px solid var(--bd);overflow:hidden;vertical-align:middle}
-.mini-pi-fl{display:block;height:100%;background:var(--brk)}
-.attr-mini{display:inline-flex;align-items:center;gap:5px}
-.attr-tag{padding:0.5px 5px;border-radius:4px;font-size:10.5px;font-weight:650}
+table.tl tr.is-speci{background:color-mix(in srgb,var(--speci-bg) 25%,transparent)}
+.mini-pi{display:inline-flex;align-items:center;gap:4px}
+.mini-pi-tr{display:inline-block;width:28px;height:5px;border-radius:999px;background:var(--surf2);border:1px solid var(--bd);overflow:hidden;vertical-align:middle}
+.mini-pi-fl{display:block;height:100%;background:var(--brk);opacity:.78}
+.mini-pi-fl.adv{background:var(--adv);opacity:.78}
+.tl-hd-dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:0 0 6px;opacity:.8}
+.tl-hd-dot.brk{background:var(--brk)}.tl-hd-dot.adv{background:var(--adv)}
+.tl-brk-stack{display:inline-flex;flex-direction:column;gap:2px;line-height:1.25}
+.tl-brk-hd{display:inline-flex;flex-direction:column;gap:1px;line-height:1.25}
+.tl-brk-hd-row{display:inline-flex;align-items:center;gap:4px}
+.attr-mini{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:flex-start;gap:4px 7px;white-space:nowrap}
+.attr-base{display:inline-flex;align-items:center;flex-shrink:0;font-size:11px;font-weight:600;color:var(--muted);padding-right:2px}
+.attr-tot{display:inline-block;flex-shrink:0;min-width:54px;text-align:center;padding:2px 7px;border-radius:5px;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.01em;background:rgba(148,163,184,.14);color:var(--fg,#e2e8f0);border:1px solid rgba(148,163,184,.32)}
+.attr-tot.pos{background:rgba(248,113,113,.22);color:#ff6b6b;border-color:rgba(248,113,113,.65);box-shadow:0 0 0 1px rgba(248,113,113,.14)}
+.attr-tot.neg{background:rgba(52,211,153,.20);color:#34d399;border-color:rgba(52,211,153,.60);box-shadow:0 0 0 1px rgba(52,211,153,.14)}
+.attr-eq{flex-shrink:0;color:var(--muted);font-size:11px;font-weight:700;margin:0 1px}
+.attr-tag{flex-shrink:0;padding:0.5px 5px;border-radius:4px;font-size:10.5px;font-weight:600;opacity:.88;white-space:nowrap}
 .attr-tag.pos{background:var(--bad-bg);color:var(--bad)}.attr-tag.neg{background:var(--ok-bg);color:var(--ok)}
+.attr-tag.plain{padding:0;border-radius:0;background:transparent;color:var(--muted);border:0;font-weight:500;opacity:1}
 @media (max-width:860px){.t8-hero-grid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:600px){.hero-val{font-size:1.95rem}.bkt-row{grid-template-columns:80px 1fr 46px}}`;
 
@@ -132,15 +170,15 @@ const CH_ORDER=[
   {key:'sw_rad_c',tl:'ch_sw',name:'辐射与云光学',short:'日照云光'},
   {key:'le_wet_c',tl:'ch_le',name:'潜热/降水/融雪',short:'湿雨融雪'},
   {key:'entrain_break_c',tl:'ch_ent',name:'破雾与垂直混合',short:'破雾混合'},
-  {key:'adv_press_c',tl:'ch_adv',name:'气压变化与风平流',short:'气压风场'},
-  {key:'nowcast_trend_c',tl:'ch_now',name:'机场趋势与雷暴预警',short:'临近预警'}
+  {key:'adv_press_c',tl:'ch_adv',name:'风场与高空平流',short:'风场平流'},
+  {key:'nowcast_trend_c',tl:'ch_now',name:'雷暴对流冷池',short:'对流冷池'}
 ];
 
 function el(tag,attrs,children){
   const n=document.createElement(tag);
   if(attrs)for(const[k,v]of Object.entries(attrs)){
     if(k==='class')n.className=v;
-    else if(k==='style')n.setAttribute('style',v);
+    else if(k==='style'){if(v!=null && v!==false)n.setAttribute('style',String(v));}
     else if(k.startsWith('on'))n[k]=v;
     else if(v!=null && v!==false)n.setAttribute(k,String(v));
   }
@@ -196,6 +234,15 @@ function distModeC(bkts,probs,fallback){
   }
   return cur.c;
 }
+function distMomentsC(bkts,probs){
+  if(!Array.isArray(bkts)||!Array.isArray(probs)||!bkts.length||bkts.length!==probs.length)return null;
+  const g=bucketGeom(bkts),items=[];let wSum=0,mSum=0,vSum=0;
+  for(let i=0;i<bkts.length;i++){const p=Math.max(0,Number(probs[i])||0),c=g[i]?.c;if(c!=null&&Number.isFinite(c)&&p>0){wSum+=p;mSum+=p*c;items.push({c,p});}}
+  if(wSum<=1e-12)return null;const mean=mSum/wSum;
+  for(const it of items)vSum+=it.p*(it.c-mean)*(it.c-mean);
+  const variance=Math.max(0,vSum/wSum);return {mean,variance,sd:Math.sqrt(variance)};
+}
+const varBand=v=>v<0.03?{lbl:'完全锁死',cls:'ok'}:(v<0.18?{lbl:'高度收敛',cls:'ok'}:(v<0.45?{lbl:'双桶拉锯',cls:'lock'}:(v<1.35?{lbl:'常规宽度',cls:'brk'}:{lbl:'宽分布',cls:'bad'})));
 
 function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh){
   const prevScroll=main.querySelector('.tl-scroll');
@@ -231,8 +278,20 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const l2Fresh=Boolean(l2Lat && l2Lat.fresh!==false);
   const l2IsL1b=Boolean(l2Lat && l2Lat.source==='himawari_l1b');
   const l2Badge=l2Lat?(l2Fresh?(l2Lat.badge||(l2IsL1b?'葵花 L1b 10m':'葵花 L2 10m')):'葵花 10m 离线'):null;
-  const engVer=r.engine_version||'p0_seb_bayes_v20';
+  const engVer=r.engine_version||(typeof curP1Ver==='function'?curP1Ver():'P1');
   const bkts=Array.isArray(r.buckets)?r.buckets:[];
+  const isF=(r.unit==='F')||bkts.some(b=>/°F/.test(String(b)));
+  const tU=isF?'°F':'°C', tU2=isF?'°F²':'°C²';
+  const toDispT=c=>(typeof c==='number'&&Number.isFinite(c))?(isF?c*9/5+32:c):null;
+  const toDispD=dc=>(typeof dc==='number'&&Number.isFinite(dc))?(isF?dc*9/5:dc):null;
+  const fmtT=(c,d=2)=>{const x=toDispT(c);return x==null?'—':`${x.toFixed(d)}${tU}`;};
+  const fmtTV=(c,d=2)=>{const x=toDispT(c);return x==null?'—':`${x.toFixed(d)}°`;};
+  const fmtTN=(c,d=2)=>{const x=toDispT(c);return x==null?'—':x.toFixed(d);};
+  const fmtDT=(dc,d=2)=>{const x=toDispD(dc);return x==null?'—':`${fmtS(x,d)}${tU}`;};
+  const fmtDTV=(dc,d=2)=>{const x=toDispD(dc);return x==null?'—':`${fmtS(x,d)}°`;};
+  const fmtAbsD=(dc,d=2)=>{const x=toDispD(dc);return x==null?'—':`${Math.abs(x).toFixed(d)}${tU}`;};
+  const fmtAbsDV=(dc,d=2)=>{const x=toDispD(dc);return x==null?'—':`${Math.abs(x).toFixed(d)}°`;};
+  const fmtVar=(v,d=3)=>(typeof v==='number'&&Number.isFinite(v))?(v*(isF?3.24:1)).toFixed(d):'—';
   const hasSeb=Array.isArray(r.p_seb)&&r.p_seb.length===bkts.length;
   const sebVec=hasSeb?r.p_seb:(Array.isArray(r.probabilities)?r.probabilities:[]);
   const execMeta=r.seb_exec_meta||{};
@@ -242,18 +301,32 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const rmaxVal=typeof sab.rmax_c==='number'&&isFinite(sab.rmax_c)?sab.rmax_c:(lastF&&typeof lastF.t==='number'?lastF.t:null);
   const muLock=typeof mix.mu_lock_c==='number'?mix.mu_lock_c:(typeof sab.mixture_mu_lock_c==='number'?sab.mixture_mu_lock_c:(typeof sab.mu_fut_c==='number'?sab.mu_fut_c:null));
   const dmuBreak=Math.max(0,Number(mix.dmu_break_c??sab.mixture_dmu_break_c??0)||0);
-  const muBreak=typeof mix.mu_break_c==='number'?mix.mu_break_c:(muLock!=null?muLock+dmuBreak:null);
+  const muBreak=typeof mix.mu_break_c==='number'?mix.mu_break_c:(typeof sab.mixture_mu_break_c==='number'?sab.mixture_mu_break_c:(muLock!=null?muLock+dmuBreak:null));
   const piBreak=Math.max(0,Math.min(0.55,Number(mix.pi_break??sab.mixture_pi_break??0)||0));
+  const dmuAdv=Math.max(0,Number(mix.dmu_adv_c??sab.mixture_dmu_adv_c??0)||0);
+  const muAdv=typeof mix.mu_adv_c==='number'?mix.mu_adv_c:(typeof sab.mixture_mu_adv_c==='number'?sab.mixture_mu_adv_c:(muLock!=null?muLock+dmuAdv:null));
+  const piAdv=Math.max(0,Math.min(0.55,Number(mix.pi_adv??sab.mixture_pi_adv??0)||0));
+  const wLock=typeof mix.w_lock==='number'&&isFinite(mix.w_lock)?Math.max(0,Math.min(1,mix.w_lock)):Math.max(0,1-piBreak-piAdv);
+  const wTail=Math.max(0,Number(mix.w_tail??sab.a2floor_w_tail??0)||0);
   const hasBreakFork=(dmuBreak>0.005 || piBreak>0.005);
+  const hasAdvFork=(dmuAdv>0.005 || piAdv>0.005);
+  const hasAnyFork=hasBreakFork || hasAdvFork;
+  const isThreeStateVer=(mix.is_three_state===true) || /^p0_seb_bayes_v(2[1-9]|[3-9]\d)/.test(String(engVer)) || (sab.mixture_pi_adv!=null);
+  const isDualAdvVer=/^p0_seb_bayes_v(2[4-9]|[3-9]\d)/.test(String(engVer));
+  const advBranchEnabled=mix.has_adv_branch===true ? true : (mix.has_adv_branch===false ? false : (isDualAdvVer || (isThreeStateVer && typeof r.mode==='string' && r.mode.startsWith('FULL_SAT'))));
   const sigEff=typeof mix.sigma_eff_c==='number'?mix.sigma_eff_c:(typeof sab.sigma_fut_c==='number'?sab.sigma_fut_c:null);
   const wSeb=typeof s3.w_seb==='number'?s3.w_seb:(typeof sab.w_seb==='number'?sab.w_seb:null);
   const lamLin=typeof s3.lam_lin==='number'?s3.lam_lin:(typeof sab.lam_lin==='number'?sab.lam_lin:null);
   const pLock=typeof s3.p_peak_locked==='number'?s3.p_peak_locked:(typeof sab.p_peak_locked==='number'?sab.p_peak_locked:null);
   const nParams=typeof s3.n_params==='number'?s3.n_params:11;
+  const nActiveParams=typeof s3.n_active_params==='number'?s3.n_active_params:(/^p0_seb_bayes_v(2[3-9]|[3-9]\d)/.test(String(engVer))?10:nParams);
   const timpVal=typeof r.seb_timp_c==='number'?r.seb_timp_c:(typeof sab.t_imp_c==='number'?sab.t_imp_c:null);
   const sebEv=typeof r.seb_ev==='number'?r.seb_ev:(typeof r.ev==='number'?r.ev:timpVal);
   const sebLow=typeof r.seb_low==='number'?r.seb_low:(r.low??0);
   const sebHigh=typeof r.seb_high==='number'?r.seb_high:(r.high??0);
+  const sebMom=distMomentsC(bkts,sebVec), sebMean=sebMom?sebMom.mean:(sebEv!=null?sebEv:null), sebVar=sebMom?sebMom.variance:null, sebSd=sebMom?sebMom.sd:null, sebVb=sebVar!=null?varBand(sebVar):null;
+  const sebMeanTip=sebMean!=null?`纯物理分箱分布均值 Σ(p·t) = ${fmtT(sebMean,3)}（与站日概率表“分布均值”同口径${muLock!=null?`，综合物理中心 μ_lock=${fmtT(muLock,2)}`:''}）`:'';
+  const sebVarTip=sebVar!=null?`纯物理分箱分布方差 σ² = Σp(t−均值)²（标准差 σ = ${fmtAbsD(sebSd,2)}，均值 ${fmtT(sebMean,2)}）；${isF?'2°F 桶宽':'1°C 桶宽'}五档标尺：${isF?'<0.10 完全锁死 · 0.10–0.58 高度收敛 · 0.58–1.46 双桶拉锯 · 1.46–4.37 常规宽度 · ≥4.37 宽分布':'<0.03 完全锁死 · 0.03–0.18 高度收敛 · 0.18–0.45 双桶拉锯 · 0.45–1.35 常规宽度 · ≥1.35 宽分布'}`:'';
   const heroModeC=distModeC(bkts,sebVec,sebEv??timpVal??0);
   const dT=(muLock!=null&&p0Mu!=null)?(muLock-p0Mu):(typeof sab.delta_total_c==='number'?sab.delta_total_c:((timpVal!=null&&p0Mu!=null)?(timpVal-p0Mu):0));
 
@@ -294,11 +367,11 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     el('div',{class:'t8-fold-panel'},[
       el('div',{class:'t8-clim-kv'},[
         clim.koppen?el('span',null,['柯本只读',el('b',null,`${clim.koppen} ${clim.label_zh||''}`)]):null,
-        typeof mc.tmax10_p50==='number'?el('span',null,['10年日高P50',el('b',null,`${mc.tmax10_p50.toFixed(1)}°C`)]):null,
+        typeof mc.tmax10_p50==='number'?el('span',null,['10年日高P50',el('b',null,fmtT(mc.tmax10_p50,1))]):null,
         typeof mc.kt_p50==='number'?el('span',null,['10年晴空Kt',el('b',null,mc.kt_p50.toFixed(2))]):null,
         typeof mc.soil_wetness_p50==='number'?el('span',null,['10年土湿',el('b',null,`${Math.round(mc.soil_wetness_p50*100)}%`)]):null,
         typeof mc.blh_p50_m==='number'?el('span',null,['午间混合高',el('b',null,`${Math.round(mc.blh_p50_m)}m`)]):null,
-        typeof mc.onshore_dt_cph==='number'?el('span',null,[mc.onshore_dt_cph>=0.05?'当月向岸保温':'当月海/湖风冷',el('b',null,`${fmtS(mc.onshore_dt_cph,2)}°C/h`)]):null
+        typeof mc.onshore_dt_cph==='number'?el('span',null,[mc.onshore_dt_cph>=0.05?'当月向岸保温':'当月海/湖风冷',el('b',null,`${fmtDT(mc.onshore_dt_cph,2)}/h`)]):null
       ])
     ])
   ]);
@@ -307,16 +380,16 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     el('div',{class:'t8-fold-panel'},[
       el('div',{class:'t8-gloss-grid'},[
         el('div',null,[
-          el('h4',null,'1. A2 二元闭合混合核 (A2_TWO_STATE_MIXTURE)'),
-          el('p',null,'T_fut ~ (1−π_break)·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff)，经已出最高温 R_max 左删失得到纯物理权威 P_seb（零 0.14 偏置）。')
+          el('h4',null,'1. 三态物理混合与左删失积分 (P_seb)'),
+          el('p',null,'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得纯物理概率 P_seb 与闭式预期最高温。')
         ]),
         el('div',null,[
-          el('h4',null,'2. SEB 6 大正交通道闭环'),
-          el('p',null,'μ_lock = c_fut_max + 6 大无重叠物理通道（27 维 φ 完全划分），叠加破云补涨 Δμ_break 得 μ_break。')
+          el('h4',null,'2. SEB 6 大正交通道与单调约束'),
+          el('p',null,'μ_lock = c_fut_max + ρ_eff·t_dev_eff + b0·(1−τ) + θ_8·e_yday·(1−ρ_eff) + Σθ_j·φ_j；29 维固定槽位中 21 维活跃单调锁定（8 维原地冻结退役）无重叠划分进 6 大通道，严格算术闭环。')
         ]),
         el('div',null,[
           el('h4',null,'3. 纯物理视角隔离'),
-          el('p',null,'本面板聚焦不掺盘前预报的纯实况物理状态机与权威概率；融合后的正式服务概率请见上方融合卡片。')
+          el('p',null,'本面板聚焦不掺盘前先验融合的纯实况物理状态机与权威概率 P_seb；与盘前 P0 经 Stage-B（10 活跃标量）融合后的正式服务概率 P1 请见下方融合卡片。')
         ])
       ])
     ])
@@ -324,7 +397,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
 
   main.appendChild(el('div',{class:'t8-telemetry'},[
     el('div',{class:'t8-tel-left'},[
-      el('span',{class:'pill lock',title:`引擎版本 ${engVer} · A2_TWO_STATE_MIXTURE + S3_COND_M1_PRESERVE_P0_11 (${nParams}全局标量)`},`T8 盘中物理引擎（双态混合 · ${nParams}标量极简融合）`),
+      el('span',{class:'pill lock',title:`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
       el('span',{class:'pill '+(obsExp?'brk':'ok'),title:`地面 AWC 16 类全字段报文，最新观测 ${fmt(r.observation||r.cutoff)}`},[el('span',{class:'dot'}),`地面报文 ${fmt(r.observation||r.cutoff)}${m16.is_speci?' · 突发报':''}`]),
       el('span',{class:'pill '+satCls,title:MODE_ZH[r.mode]||r.mode},[el('span',{class:'dot'}),satPillTxt]),
       el('span',{class:'pill '+uaCls,title:'850/700hPa 高空廓线与边界层混合高度 BLH'},[el('span',{class:'dot'}),uaTxt])
@@ -334,24 +407,30 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
 
   // 0b. PROMINENT 1-LINE PLAIN-CHINESE VERDICT BANNER ("一句话盘中研判")
   const topDriver=[...CH_ORDER].map(c=>({name:c.name,v:chVals[c.key]})).sort((a,b)=>Math.abs(b.v)-Math.abs(a.v))[0];
-  const dirTxt=dT>=0.20?`较盘前偏暖 ${fmtS(dT,2)}°C`:(dT<=-0.20?`较盘前偏冷 ${fmtS(dT,2)}°C`:'与盘前预报基本持平');
-  const drvTxt=(topDriver && Math.abs(topDriver.v)>=0.06)?`主因「${topDriver.name}」${topDriver.v>0?'推温':'压温'} ${fmtS(topDriver.v,2)}°C`:'各物理通道基本平衡';
-  const brkTxt=hasBreakFork
-    ?`存在 ${(piBreak*100).toFixed(1)}% 破云冲高风险（破云可多涨 +${dmuBreak.toFixed(2)}°C 至 ${muBreak!=null?muBreak.toFixed(2)+'°C':'—'}），谨防低估高温桶`
-    :'当前无低云锁顶，走单一剧本';
+  const dirTxt=dT>=0.20?`较盘前偏暖 ${fmtDT(dT,2)}`:(dT<=-0.20?`较盘前偏冷 ${fmtDT(dT,2)}`:'与盘前预报基本持平');
+  const drvTxt=(topDriver && Math.abs(topDriver.v)>=0.06)?`主因「${topDriver.name}」${topDriver.v>0?'推温':'压温'} ${fmtDT(topDriver.v,2)}`:'各物理通道基本平衡';
+  const brkTxt=(hasBreakFork && hasAdvFork)
+    ?`同时存在 ${(piBreak*100).toFixed(1)}% 破云冲高（+${fmtAbsD(dmuBreak,2)} 至 ${muBreak!=null?fmtT(muBreak,2):'—'}）与 ${(piAdv*100).toFixed(1)}% 平流突破（+${fmtAbsD(dmuAdv,2)} 至 ${muAdv!=null?fmtT(muAdv,2):'—'}），谨防低估高温桶`
+    :(hasBreakFork
+      ?`存在 ${(piBreak*100).toFixed(1)}% 破云冲高风险（破云可多涨 +${fmtAbsD(dmuBreak,2)} 至 ${muBreak!=null?fmtT(muBreak,2):'—'}），谨防低估高温桶`
+      :(hasAdvFork
+        ?`存在 ${(piAdv*100).toFixed(1)}% 暖平流突破冷垫风险（突破可多涨 +${fmtAbsD(dmuAdv,2)} 至 ${muAdv!=null?fmtT(muAdv,2):'—'}），谨防低估高温桶`
+        :'当前无低云锁顶或平流突破分叉，走单一剧本'));
   const lockNote=pLock!=null?(pLock>=0.72?`封顶概率 ${(pLock*100).toFixed(0)}%，大概率已见顶、慎追高`:`封顶概率 ${(pLock*100).toFixed(0)}%，头号桶指向 ${modeBkt||'—'}`):`头号桶指向 ${modeBkt||'—'}`;
-  const bannerTone=hasBreakFork&&piBreak>=0.08?'tone-brk':(dT>=0.25?'tone-bad':(dT<=-0.25||(pLock!=null&&pLock>=0.75)?'tone-ok':''));
+  const bannerTone=(hasAdvFork&&piAdv>=0.08&&piAdv>=piBreak)?'tone-adv':(hasBreakFork&&piBreak>=0.08?'tone-brk':(dT>=0.25?'tone-bad':(dT<=-0.25||(pLock!=null&&pLock>=0.75)?'tone-ok':'')));
   main.appendChild(el('div',{class:`t8-summary-banner ${bannerTone}`},[
     el('span',{class:'t8-summary-tag'},'一句话盘中研判'),
     el('span',null,[el('strong',null,dirTxt),'；',drvTxt,'；',brkTxt,'；',lockNote,'。'])
   ]));
 
-  // 1. SECTION 1 — T8 HERO SPLIT (Plain-Chinese Two-State Fork + Pure-Physical Buckets)
+  // 1. SECTION 1 — HERO SPLIT (Plain-Chinese Three-State Fork + Pure-Physical Buckets)
+  const lockRoleName=(hasBreakFork && !hasAdvFork)?'锁云态':'维持态';
   const buildForkSvg=()=>{
-    const pts=[rmaxVal,p0Mu,muLock,hasBreakFork?muBreak:null].filter(v=>typeof v==='number'&&isFinite(v));
+    const pts=[rmaxVal,p0Mu,muLock,hasBreakFork?muBreak:null,hasAdvFork?muAdv:null].filter(v=>typeof v==='number'&&isFinite(v));
     if(!pts.length)return null;
     const rawMin=Math.min(...pts),rawMax=Math.max(...pts),pad=Math.max(1.2,(rawMax-rawMin)*0.34),lo=rawMin-pad,hi=rawMax+pad;
-    const W=520,H=98,padL=28,padR=28,axisY=50,plotW=W-padL-padR;
+    const bothFork=hasBreakFork && hasAdvFork && muBreak!=null && muAdv!=null;
+    const W=520,H=bothFork?112:98,padL=28,padR=28,axisY=bothFork?60:50,plotW=W-padL-padR;
     const xOf=v=>padL+plotW*Math.max(0,Math.min(1,(v-lo)/Math.max(0.5,hi-lo))),clampX=(x,m)=>Math.max(padL+m,Math.min(W-padR-m,x)),nodes=[];
     nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:axisY,y2:axisY,stroke:'var(--bd)','stroke-width':3,'stroke-linecap':'round'}));
     const xR=rmaxVal!=null?xOf(rmaxVal):null,xP0=p0Mu!=null?xOf(p0Mu):null;
@@ -359,37 +438,83 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     if(xP0!=null)nodes.push(svgEl('line',{x1:nf(xP0),x2:nf(xP0),y1:axisY-10,y2:axisY+10,stroke:'var(--muted)','stroke-width':1.3,'stroke-dasharray':'3 2'}));
     const botY1=axisY+27,botY2=axisY+43;
     if(xR!=null&&xP0!=null){
-      if(Math.abs(xR-xP0)>=102){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${rmaxVal.toFixed(1)}°`),svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${p0Mu.toFixed(2)}°`));}
-      else{const rL=xR<=xP0,xLt=rL?xR:xP0,xRt=rL?xP0:xR;if(xLt>=padL+84&&xRt<=W-padR-84){nodes.push(svgEl('text',{x:nf(xR+(rL?-6:6)),y:botY1,'text-anchor':rL?'end':'start','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${rmaxVal.toFixed(1)}°`),svgEl('text',{x:nf(xP0+(rL?6:-6)),y:botY1,'text-anchor':rL?'start':'end','font-size':10,fill:'var(--muted)'},`盘前 ${p0Mu.toFixed(2)}°`));}else{nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${rmaxVal.toFixed(1)}°`),svgEl('line',{x1:nf(xP0),x2:nf(xP0),y1:axisY+11,y2:botY2-10,stroke:'var(--muted)','stroke-width':0.9,'stroke-dasharray':'2 2','stroke-opacity':0.6}),svgEl('text',{x:nf(clampX(xP0,36)),y:botY2,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${p0Mu.toFixed(2)}°`));}}
-    }else if(xR!=null){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${rmaxVal.toFixed(1)}°`));}
-    else if(xP0!=null){nodes.push(svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${p0Mu.toFixed(2)}°`));}
-    const xL=muLock!=null?xOf(muLock):null,xBReal=(hasBreakFork&&muBreak!=null)?xOf(muBreak):null,xBVis=(xBReal!=null&&xL!=null)?Math.min(W-padR,Math.max(xBReal,xL+18)):xBReal;
-    if(xL!=null&&xBVis!=null){nodes.push(svgEl('line',{x1:nf(xL),x2:nf(xBVis),y1:axisY,y2:axisY,stroke:'var(--brk)','stroke-width':4.5,'stroke-dasharray':'5 3'}));if(xBVis-xL>=34)nodes.push(svgEl('text',{x:nf((xL+xBVis)/2),y:axisY-11,'text-anchor':'middle','font-size':9.5,'font-weight':800,fill:'var(--brk)'},`+${dmuBreak.toFixed(2)}°`));}
-    const lockWtPct=(1-piBreak)*100,brkWtPct=piBreak*100;
-    if(xL!=null&&xBVis!=null&&muBreak!=null){
-      const midX=(xL+xBVis)/2,topY=18,lxA=Math.max(padL+128,Math.min(xL-4,midX-8)),bxA=Math.min(W-padR-128,Math.max(xBVis+4,midX+8));
-      nodes.push(svgEl('line',{x1:nf(xL),x2:nf(Math.min(xL,lxA)),y1:axisY-8,y2:topY+4,stroke:'var(--lock)','stroke-width':1,'stroke-opacity':0.45}),svgEl('line',{x1:nf(xBVis),x2:nf(Math.max(xBVis,bxA)),y1:axisY-8,y2:topY+4,stroke:'var(--brk)','stroke-width':1,'stroke-opacity':0.45}));
-      nodes.push(svgEl('text',{x:nf(lxA),y:topY,'text-anchor':'end','font-size':10.5,'font-weight':800,fill:'var(--lock)'},`锁云态 ${muLock.toFixed(2)}° (${lockWtPct.toFixed(1)}%)`),svgEl('text',{x:nf(bxA),y:topY,'text-anchor':'start','font-size':10.5,'font-weight':800,fill:'var(--brk)'},`破云态 ${muBreak.toFixed(2)}° (${brkWtPct.toFixed(1)}%)`));
-    }else if(xL!=null){const anc=xL>W-padR-85?'end':(xL<padL+85?'start':'middle');nodes.push(svgEl('text',{x:nf(xL),y:20,'text-anchor':anc,'font-size':10.5,'font-weight':800,fill:'var(--lock)'},`综合物理中心 ${muLock.toFixed(2)}° (100%)`));}
-    if(xL!=null)nodes.push(svgEl('circle',{cx:nf(xL),cy:axisY,r:6.5,fill:'var(--lock)',stroke:'var(--surf)','stroke-width':2},[svgEl('title',null,`${hasBreakFork?'锁云态（维持现状）':'综合物理中心'} (μ_lock) ${muLock.toFixed(2)}°C，权重 ${lockWtPct.toFixed(2)}%`)]));
-    if(xBVis!=null&&muBreak!=null)nodes.push(svgEl('circle',{cx:nf(xBVis),cy:axisY,r:6.5,fill:'var(--brk)',stroke:'var(--surf)','stroke-width':2},[svgEl('title',null,`破云态（若破云补涨 μ_break）${muBreak.toFixed(2)}°C（+${dmuBreak.toFixed(2)}°C），权重 ${brkWtPct.toFixed(2)}%`)]));
-    return svgEl('svg',{class:'viz-svg t8-fork-svg',viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'锁云态与破云态温度轴'},nodes);
+      if(Math.abs(xR-xP0)>=102){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`),svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}
+      else{const rL=xR<=xP0,xLt=rL?xR:xP0,xRt=rL?xP0:xR;if(xLt>=padL+84&&xRt<=W-padR-84){nodes.push(svgEl('text',{x:nf(xR+(rL?-6:6)),y:botY1,'text-anchor':rL?'end':'start','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`),svgEl('text',{x:nf(xP0+(rL?6:-6)),y:botY1,'text-anchor':rL?'start':'end','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}else{nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`),svgEl('line',{x1:nf(xP0),x2:nf(xP0),y1:axisY+11,y2:botY2-10,stroke:'var(--muted)','stroke-width':0.9,'stroke-dasharray':'2 2','stroke-opacity':0.6}),svgEl('text',{x:nf(clampX(xP0,36)),y:botY2,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}}
+    }else if(xR!=null){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`));}
+    else if(xP0!=null){nodes.push(svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}
+
+    const xL=muLock!=null?xOf(muLock):null;
+    const lockWtPct=wLock*100, brkWtPct=piBreak*100, advWtPct=piAdv*100;
+    const forks=[];
+    if(hasBreakFork&&muBreak!=null)forks.push({kind:'brk',name:'破云态',mu:muBreak,dmu:dmuBreak,wt:brkWtPct,col:'var(--brk)',xReal:xOf(muBreak)});
+    if(hasAdvFork&&muAdv!=null)forks.push({kind:'adv',name:'平流突破态',mu:muAdv,dmu:dmuAdv,wt:advWtPct,col:'var(--adv)',xReal:xOf(muAdv)});
+    forks.sort((a,b)=>a.mu-b.mu);
+    let prevX=xL;
+    forks.forEach((f,i)=>{
+      const minX=prevX!=null?(prevX+18):padL;
+      const maxX=W-padR-(forks.length-1-i)*18;
+      f.xVis=Math.max(minX,Math.min(maxX,f.xReal));
+      prevX=f.xVis;
+    });
+
+    if(xL!=null&&forks.length){
+      forks.forEach((f,i)=>{
+        const yOff=forks.length===2?(i===0?-2.5:2.5):0;
+        nodes.push(svgEl('line',{x1:nf(xL),x2:nf(f.xVis),y1:nf(axisY+yOff),y2:nf(axisY+yOff),stroke:f.col,'stroke-width':forks.length===2?3.2:4.5,'stroke-dasharray':'5 3'}));
+        if(forks.length===1 && f.xVis-xL>=34){
+          nodes.push(svgEl('text',{x:nf((xL+f.xVis)/2),y:axisY-11,'text-anchor':'middle','font-size':9.5,'font-weight':800,fill:f.col},`+${fmtAbsDV(f.dmu,2)}`));
+        }
+      });
+    }
+    if(xL!=null&&forks.length===1){
+      const f=forks[0], midX=(xL+f.xVis)/2, topY=18;
+      const lxA=Math.max(padL+128,Math.min(xL-4,midX-8)), fxA=Math.min(W-padR-138,Math.max(f.xVis+4,midX+8));
+      nodes.push(svgEl('line',{x1:nf(xL),x2:nf(Math.min(xL,lxA)),y1:axisY-8,y2:topY+4,stroke:'var(--lock)','stroke-width':1,'stroke-opacity':0.45}),svgEl('line',{x1:nf(f.xVis),x2:nf(Math.max(f.xVis,fxA)),y1:axisY-8,y2:topY+4,stroke:f.col,'stroke-width':1,'stroke-opacity':0.45}));
+      nodes.push(svgEl('text',{x:nf(lxA),y:topY,'text-anchor':'end','font-size':10.5,'font-weight':800,fill:'var(--lock)'},`${lockRoleName} ${fmtTV(muLock,2)} (${lockWtPct.toFixed(1)}%)`),svgEl('text',{x:nf(fxA),y:topY,'text-anchor':'start','font-size':10.5,'font-weight':800,fill:f.col},`${f.name} ${fmtTV(f.mu,2)} (${f.wt.toFixed(1)}%)`));
+    }else if(xL!=null&&forks.length===2){
+      const [f1,f2]=forks;
+      const topY1=15, topY2=32;
+      const lxA=Math.max(padL+126,Math.min(xL-6,W*0.44));
+      const f1A=Math.max(lxA+16,Math.min(W-padR-148,f1.xVis));
+      const f2A=Math.max(lxA+16,Math.min(W-padR-148,f2.xVis+4));
+      nodes.push(svgEl('line',{x1:nf(xL),x2:nf(Math.min(xL,lxA)),y1:axisY-8,y2:topY2+3,stroke:'var(--lock)','stroke-width':1,'stroke-opacity':0.45}));
+      nodes.push(svgEl('line',{x1:nf(f1.xVis),x2:nf(f1A),y1:axisY-8,y2:topY1+4,stroke:f1.col,'stroke-width':1,'stroke-opacity':0.45}));
+      nodes.push(svgEl('line',{x1:nf(f2.xVis),x2:nf(f2A),y1:axisY-8,y2:topY2+4,stroke:f2.col,'stroke-width':1,'stroke-opacity':0.45}));
+      nodes.push(svgEl('text',{x:nf(lxA),y:topY2,'text-anchor':'end','font-size':10,'font-weight':800,fill:'var(--lock)'},`${lockRoleName} ${fmtTV(muLock,2)} (${lockWtPct.toFixed(1)}%)`));
+      nodes.push(svgEl('text',{x:nf(f1A),y:topY1,'text-anchor':'start','font-size':10,'font-weight':800,fill:f1.col},`${f1.name} ${fmtTV(f1.mu,2)} (${f1.wt.toFixed(1)}%)`));
+      nodes.push(svgEl('text',{x:nf(f2A),y:topY2,'text-anchor':'start','font-size':10,'font-weight':800,fill:f2.col},`${f2.name} ${fmtTV(f2.mu,2)} (${f2.wt.toFixed(1)}%)`));
+    }else if(xL!=null){const anc=xL>W-padR-85?'end':(xL<padL+85?'start':'middle');nodes.push(svgEl('text',{x:nf(xL),y:20,'text-anchor':anc,'font-size':10.5,'font-weight':800,fill:'var(--lock)'},`综合物理中心 ${fmtTV(muLock,2)} (100%)`));}
+    if(xL!=null)nodes.push(svgEl('circle',{cx:nf(xL),cy:axisY,r:6.5,fill:'var(--lock)',stroke:'var(--surf)','stroke-width':2},[svgEl('title',null,`${hasAnyFork?`${lockRoleName}（维持现状）`:'综合物理中心'} (μ_lock) ${fmtT(muLock,2)}，权重 ${lockWtPct.toFixed(2)}%`)]));
+    forks.forEach(f=>{
+      const tip=f.kind==='brk'?`破云态（若破云补涨 μ_break）${fmtT(f.mu,2)}（+${fmtAbsD(f.dmu,2)}），权重 ${f.wt.toFixed(2)}%`:`平流突破态（若暖平流突破冷垫 μ_adv）${fmtT(f.mu,2)}（+${fmtAbsD(f.dmu,2)}），权重 ${f.wt.toFixed(2)}%`;
+      nodes.push(svgEl('circle',{cx:nf(f.xVis),cy:axisY,r:6.5,fill:f.col,stroke:'var(--surf)','stroke-width':2},[svgEl('title',null,tip)]));
+    });
+    return svgEl('svg',{class:'viz-svg t8-fork-svg',viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'三态温度分叉轴'},nodes);
   };
   const buildForkLegend=()=>{
-    const lockWtPct=(1-piBreak)*100,brkWtPct=piBreak*100,items=[];
-    if(muLock!=null)items.push(el('span',{class:'fork-lg-item',title:`锁云态（维持现状）权重 ${lockWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--lock)'}),el('span',{style:'color:var(--lock);font-weight:700'},hasBreakFork?`综合物理中心（维持现状） ${muLock.toFixed(2)}°C`:`综合物理中心 ${muLock.toFixed(2)}°C`),el('span',{class:'fork-lg-wt lock'},`锁云态权重 ${lockWtPct.toFixed(2)}%`)]));
-    if(hasBreakFork&&muBreak!=null)items.push(el('span',{class:'fork-lg-item',title:`破云态（若破云补涨）权重 ${brkWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--brk)'}),el('span',{style:'color:var(--brk);font-weight:700'},`若破云补涨 ${muBreak.toFixed(2)}°C (+${dmuBreak.toFixed(2)}°)`),el('span',{class:'fork-lg-wt brk'},`破云态权重 ${brkWtPct.toFixed(2)}%`)]));
-    if(rmaxVal!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-bar',style:'background:var(--bad)'}),el('span',{style:'color:var(--bad);font-weight:600'},`已出最高 ${rmaxVal.toFixed(1)}°C`)]));
-    if(p0Mu!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-dash'}),el('span',{style:'color:var(--muted)'},`盘前 P0 ${p0Mu.toFixed(2)}°C`)]));
+    const lockWtPct=wLock*100,brkWtPct=piBreak*100,advWtPct=piAdv*100,items=[];
+    if(muLock!=null)items.push(el('span',{class:'fork-lg-item',title:`${lockRoleName}（维持现状）权重 ${lockWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--lock)'}),el('span',{style:'color:var(--lock);font-weight:700'},hasAnyFork?`综合物理中心（维持现状） ${fmtT(muLock,2)}`:`综合物理中心 ${fmtT(muLock,2)}`),el('span',{class:'fork-lg-wt lock'},`${lockRoleName}权重 ${lockWtPct.toFixed(2)}%`)]));
+    if(hasBreakFork&&muBreak!=null)items.push(el('span',{class:'fork-lg-item',title:`破云态（若破云补涨）权重 ${brkWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--brk)'}),el('span',{style:'color:var(--brk);font-weight:700'},`若破云补涨 ${fmtT(muBreak,2)} (+${fmtAbsDV(dmuBreak,2)})`),el('span',{class:'fork-lg-wt brk'},`破云态权重 ${brkWtPct.toFixed(2)}%`)]));
+    if(hasAdvFork&&muAdv!=null)items.push(el('span',{class:'fork-lg-item',title:`平流突破态（若暖平流突破冷垫）权重 ${advWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--adv)'}),el('span',{style:'color:var(--adv);font-weight:700'},`若平流突破 ${fmtT(muAdv,2)} (+${fmtAbsDV(dmuAdv,2)})`),el('span',{class:'fork-lg-wt adv'},`平流态权重 ${advWtPct.toFixed(2)}%`)]));
+    if(rmaxVal!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-bar',style:'background:var(--bad)'}),el('span',{style:'color:var(--bad);font-weight:600'},`已出最高 ${fmtT(rmaxVal,1)}`)]));
+    if(p0Mu!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-dash'}),el('span',{style:'color:var(--muted)'},`盘前 P0 ${fmtT(p0Mu,2)}`)]));
     return items.length?el('div',{class:'fork-legend'},items):null;
   };
 
   const piPct=piBreak*100;
   const piBarPct=Math.max(0,Math.min(100,(piBreak/0.55)*100));
   const piActive=piBreak>0.05;
-  const tensionNote=hasBreakFork
-    ?`破云概率 ${piPct.toFixed(1)}%，若云散放晴可补涨 +${dmuBreak.toFixed(2)}°C 至 ${muBreak!=null?muBreak.toFixed(2)+'°C':'—'}，模型主动保留高温桶概率、拒绝过早锁死。`
-    :`当前无低云锁顶，破云分叉不激活，温度走势按单一剧本收敛于综合物理中心 ${muLock!=null?muLock.toFixed(2)+'°C':'—'}。`;
+  const advPct=piAdv*100;
+  const advBarPct=Math.max(0,Math.min(100,(piAdv/0.55)*100));
+  const advActive=piAdv>0.05;
+  const totBreakPct=(piBreak+piAdv)*100;
+  const tensionNote=(hasBreakFork && hasAdvFork)
+    ?`破云概率 ${piPct.toFixed(1)}%（+${fmtAbsD(dmuBreak,2)} 至 ${muBreak!=null?fmtT(muBreak,2):'—'}）＋ 平流突破 ${advPct.toFixed(1)}%（+${fmtAbsD(dmuAdv,2)} 至 ${muAdv!=null?fmtT(muAdv,2):'—'}），合计上尾突破权重 ${totBreakPct.toFixed(1)}%（引擎总上限 65%），模型主动保留高温桶质量、拒绝过早锁死。`
+    :(hasBreakFork
+      ?`破云概率 ${piPct.toFixed(1)}%，若云散放晴可补涨 +${fmtAbsD(dmuBreak,2)} 至 ${muBreak!=null?fmtT(muBreak,2):'—'}，模型主动保留高温桶概率、拒绝过早锁死。`
+      :(hasAdvFork
+        ?`平流突破概率 ${advPct.toFixed(1)}%，若暖平流或锋面突破冷垫可补涨 +${fmtAbsD(dmuAdv,2)} 至 ${muAdv!=null?fmtT(muAdv,2):'—'}，模型主动保留高温桶上尾质量。`
+        :`当前无低云锁顶或平流突破分叉，温度走势按单一剧本收敛于综合物理中心 ${muLock!=null?fmtT(muLock,2):'—'}。`));
 
   const regKey=execMeta.regime?String(execMeta.regime):null;
   const regCls=regKey==='LOCK_CAP'?'ok':(regKey==='SURGE_SWING'?'bad':'');
@@ -400,11 +525,11 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const pkRegZh={NORMAL_SOLAR:'午后日照峰',NOCTURNAL_WARM_ADV:'⚡夜间暖锋延后',EARLY_COLD_FRONT:'❄凌晨冷锋早峰'}[sab.peak_regime]||'午后日照峰';
   const pkRegCls=sab.peak_regime==='NOCTURNAL_WARM_ADV'?'bad':(sab.peak_regime==='EARLY_COLD_FRONT'?'lock':'brk');
   const pkStatus=h2p==null?'':(Math.abs(h2p)<=0.5?'🎯 临近见顶窗口':(h2p>0?`距见顶还有 ${h2p.toFixed(1)}h`:`已过预计峰 ${Math.abs(h2p).toFixed(1)}h`));
-  const pkBanner=pkH!=null?el('div',{class:'peak-banner',title:`v12 24h 抛物线推算最高温时刻（当地 ${fmtHM(pkH)}${sab.peak_hour_day_local!=null?`，白昼主峰 ${String(sab.peak_hour_day_local).padStart(2,'0')}:00`:''}${sab.post_pk_adv>0.15?`，后续暖平流 +${Number(sab.post_pk_adv).toFixed(1)}°C`:''}）`},[el('div',{class:'pk-meta'},[el('span',{style:'color:var(--muted);font-weight:600'},'推算最高温时刻'),el('span',{class:'pk-time'},fmtHM(pkH)),el('span',{class:'pill '+pkRegCls},pkRegZh)]),pkStatus?el('span',{class:'pill '+(h2p!=null&&h2p<-0.5?'ok':'brk')},pkStatus):null]):null;
+  const pkBanner=pkH!=null?el('div',{class:'peak-banner',title:`24h 抛物线与白昼主峰推算最高温时刻（当地 ${fmtHM(pkH)}${sab.peak_hour_day_local!=null?`，白昼主峰 ${String(sab.peak_hour_day_local).padStart(2,'0')}:00`:''}${sab.post_pk_adv>0.15?`，后续暖平流 +${fmtAbsD(Number(sab.post_pk_adv),1)}`:''}）`},[el('div',{class:'pk-meta'},[el('span',{style:'color:var(--muted);font-weight:600'},'推算最高温时刻'),el('span',{class:'pk-time'},fmtHM(pkH)),el('span',{class:'pill '+pkRegCls},pkRegZh)]),pkStatus?el('span',{class:'pill '+(h2p!=null&&h2p<-0.5?'ok':'brk')},pkStatus):null]):null;
 
   const leftHero=el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
-      el('h2',{title:'A2_TWO_STATE_MIXTURE 二元闭合混合状态机'},'盘中双态温度研判'),
+      el('h2',{title:'Stage-A 三态物理混合状态机（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv）'},'盘中三态温度研判'),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
         regKey?el('span',{class:'pill '+regCls,title:`执行三态 ${regKey}`},EXEC_REG_ZH[regKey]||regKey):null,
         typeof sab.tau==='number'?el('span',{class:'pill lock',title:`太阳累积升温进度 τ=${(sab.tau*100).toFixed(1)}%`},`白天进度 ${Math.round(sab.tau*100)}% · ${PH_ZH[sab.solar_phase]||''}`):null
@@ -412,33 +537,54 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     ]),
     el('div',{class:'hero-top'},[
       el('div',{class:'hero-main-temp'},[
-        el('div',{class:'hero-val',title:`综合物理中心 μ_lock（维持现状核心峰值${timpVal!=null?`；含保底与破云期望均值 ${timpVal.toFixed(2)}°C`:''}）`},[heroTempC.toFixed(2),el('small',null,'°C')]),
+        el('div',{class:'hero-val',title:`综合物理中心 μ_lock（维持现状核心峰值${timpVal!=null?`；含保底与三态突破期望均值 ${fmtT(timpVal,2)}`:''}）`},[fmtTN(heroTempC,2),el('small',null,tU)]),
         modeBkt?el('span',{class:'pill teal',title:'纯物理概率第一名的主力温度桶 (MODE)'},`头号桶 ${modeBkt}`):null,
-        el('span',{class:'pill '+(dT>=0.15?'bad':(dT<=-0.15?'ok':'')),title:'综合物理中心相对盘前 P0 的修正'},`较盘前 ${fmtS(dT,2)}°C`)
+        el('span',{class:'pill '+(dT>=0.15?'bad':(dT<=-0.15?'ok':'')),title:'综合物理中心相对盘前 P0 的修正'},`较盘前 ${fmtDT(dT,2)}`)
       ]),
-      rmaxVal!=null?el('span',{class:'pill bad',title:'今日已报实况最高温硬下界 R_max'},`已出最高温（保底）${rmaxVal.toFixed(1)}°C`):null
+      rmaxVal!=null?el('span',{class:'pill bad',title:'今日已报实况最高温硬下界 R_max'},`已出最高温（保底）${fmtT(rmaxVal,1)}`):null
     ]),
     pkBanner,
+    (sebMean!=null||sebVar!=null)?el('div',{class:'seb-mv-strip'},[
+      el('div',{class:'seb-mv-card',style:'--mv-c:var(--teal)',title:sebMeanTip},[
+        el('div',{class:'seb-mv-hd'},[el('span',null,'分布均值'),el('span',{class:'pill teal',style:'padding:0 6px;font-size:10px'},modeBkt?`众数 ${modeBkt}`:'纯物理均值')]),
+        el('div',{class:'seb-mv-val'},sebMean!=null?[fmtTN(sebMean,2),el('small',null,tU)]:'—'),
+        el('div',{class:'seb-mv-sub'},`按纯物理分箱加权期望${typeof r.seb_median==='number'?` · 中位 ${fmtT(r.seb_median,2)}`:''}`)
+      ]),
+      el('div',{class:'seb-mv-card',style:`--mv-c:var(--${sebVb?sebVb.cls:'muted'})`,title:sebVarTip},[
+        el('div',{class:'seb-mv-hd'},[el('span',null,'分布方差'),sebVb?el('span',{class:`pill ${sebVb.cls}`,style:'padding:0 6px;font-size:10px'},sebVb.lbl):null]),
+        el('div',{class:'seb-mv-val'},sebVar!=null?[fmtVar(sebVar,3),el('small',null,tU2)]:'—'),
+        el('div',{class:'seb-mv-sub'},sebSd!=null?`标准差 ${fmtAbsD(sebSd,2)} · ${isF?'2°F':'1°C'}桶宽五档标尺`:'暂无分箱方差')
+      ])
+    ]):null,
     el('div',{class:'hero-kv-row'},[
-      el('span',{title:'80% 把握落点区间 (P10–P90)'},['八成落点区间 ',el('b',null,`${sebLow.toFixed(2)} ~ ${sebHigh.toFixed(2)}°C`)]),
-      sigEff!=null?el('span',{title:`校准后有效波动尺度 σ_eff（厚尾自由度 ν=${(sab.nu??6).toFixed(1)}）`},['波动宽度 ',el('b',null,`±${sigEff.toFixed(2)}°`)]):null
+      el('span',{title:'80% 把握落点区间 (P10–P90)'},['八成落点区间 ',el('b',null,`${fmtTN(sebLow,2)} ~ ${fmtT(sebHigh,2)}`)]),
+      sigEff!=null?el('span',{title:`校准后有效波动尺度 σ_eff（σ_eff²=${fmtVar(sigEff*sigEff,3)}${tU2}，厚尾自由度 ν=${(sab.nu??6).toFixed(1)}${wTail>0?`，A2FLOOR 重尾垫 ${(wTail*100).toFixed(2)}%`:''}）`},['波动宽度 ',el('b',null,`±${fmtAbsDV(sigEff,2)}`)]):null
     ]),
     el('div',{class:'fork-wrap'},[
       buildForkSvg(),
       buildForkLegend(),
-      !hasBreakFork?el('div',{class:'fork-calm',title:'低云未锁顶或夜间无云散冲高分叉（π_break ≤ 0.5% 且 Δμ_break ≤ 0.005°C）'},[
-        el('span',null,'当前无低云锁顶 · 单一剧本（无需破云）'),
-        el('span',{class:'muted'},'橙点仅在低云可能破散时出现')
+      !hasAnyFork?el('div',{class:'fork-calm',title:`当前未触发破云或平流突破分叉（π_break ≤ 0.5% 且 π_adv ≤ 0.5%）`},[
+        el('span',null,'当前无低云破云或平流突破 · 单一剧本'),
+        el('span',{class:'muted'},'橙点表破云 · 紫点表暖平流突破')
       ]):null
     ]),
     el('div',{class:'tension-box'},[
-      el('div',{class:'tension-hd'},[
-        el('strong',{style:piActive?'color:var(--brk)':undefined,title:'π_break：低云撕裂转晴的概率（上限 55%）'},'破云概率（0%–55% 上限）'),
-        el('strong',{style:piActive?'color:var(--brk)':'color:var(--lock)'},`${piPct.toFixed(1)}%${hasBreakFork?` · 破云可多涨 +${dmuBreak.toFixed(2)}°C`:''}`)
+      el('div',{class:'tension-subrow'},[
+        el('div',{class:'tension-hd'},[
+          el('strong',{style:piActive?'color:var(--brk)':undefined,title:'π_break：低云撕裂转晴的突破概率（单支上限 55%）'},'破云概率（0%–55% 上限）'),
+          el('strong',{style:piActive?'color:var(--brk)':'color:var(--lock)'},`${piPct.toFixed(1)}%${hasBreakFork?` · 破云可多涨 +${fmtAbsD(dmuBreak,2)}`:''}`)
+        ]),
+        el('div',{class:'tension-track'},[el('div',{class:'tension-fill'+(piActive?' active':''),style:`width:${piBarPct.toFixed(1)}%`})])
       ]),
-      el('div',{class:'tension-track'},[el('div',{class:'tension-fill'+(piActive?' active':''),style:`width:${piBarPct.toFixed(1)}%`})]),
-      el('div',{class:'tension-ticks'},[el('span',null,'0% 无破云'),el('span',null,'15% 留意'),el('span',null,'35% 高风险'),el('span',null,'55% 上限')]),
-      el('div',{class:'tension-note'},[el('strong',null,'双态解读：'),tensionNote])
+      el('div',{class:'tension-subrow'},[
+        el('div',{class:'tension-hd'},[
+          el('strong',{style:advActive?'color:var(--adv)':undefined,title:'π_adv：暖平流或锋面突破冷垫的概率（单支上限 55%，与破云合计上限 65%）'},'平流突破概率（0%–55% 上限）'),
+          el('strong',{style:advActive?'color:var(--adv)':(advBranchEnabled?'color:var(--lock)':'color:var(--muted)')},hasAdvFork?`${advPct.toFixed(1)}% · 突破可多涨 +${fmtAbsD(dmuAdv,2)}`:(advBranchEnabled?`${advPct.toFixed(1)}% · 未触发`:'0.0% · 仅卫星模式启用'))
+        ]),
+        el('div',{class:'tension-track'},[el('div',{class:'tension-fill adv'+(advActive?' active':''),style:`width:${advBarPct.toFixed(1)}%`})])
+      ]),
+      el('div',{class:'tension-ticks'},[el('span',null,'0% 无突破'),el('span',null,'15% 留意'),el('span',null,'35% 高风险'),el('span',null,(hasBreakFork&&hasAdvFork)?`合计 ${totBreakPct.toFixed(1)}% / 65%总上限`:'55% 单支上限')]),
+      el('div',{class:'tension-note'},[el('strong',null,'三态解读：'),tensionNote])
     ])
   ]);
 
@@ -455,10 +601,149 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const shownBkts=allBktRows.slice(startIdx,endIdx+1);
   const maxBktP=Math.max(...shownBkts.map(x=>x.p),0.15);
 
+  const buildHeroTempCurve=()=>{
+    const pts=tl.filter(x=>x&&typeof x.h==='number'&&isFinite(x.h));
+    const dayKey=evDate || r.day || '';
+    const mktInfo=(()=>{
+      const sdObj=typeof SD!=='undefined'?SD:(typeof window!=='undefined'?window.SD:null);
+      const sdData=sdObj&&sdObj.data&&sdObj.data.available&&(sdObj.data.station_id===station)?sdObj.data:null;
+      if(!sdData||!dayKey)return {pts:[], curMean:null, curMode:null, curModeP:null};
+      const sdDay=(sdData.days||[]).find(x=>x&&x.event_date===dayKey);
+      const mk=(sdDay&&sdDay.market)||null;
+      const curStats=(mk&&mk.stats)||null;
+      const curMean=(curStats&&curStats.mean_c!=null&&isFinite(curStats.mean_c))?Number(curStats.mean_c):null;
+      const curMode=(curStats&&curStats.mode)||null;
+      const curModeP=(curStats&&curStats.mode_p!=null&&isFinite(curStats.mode_p))?Number(curStats.mode_p):null;
+      const tr=((mk&&mk.trend)||[]).filter(p=>p&&p.at_utc&&(p.vector||(p.stats&&p.stats.mean_c!=null)));
+      const axis=(sdDay&&sdDay.axis)||[];
+      const centre=Object.fromEntries(axis.map(a=>[a.bucket,a.centre_c]));
+      const order=axis.map(a=>a.bucket);
+      const tz=sdData.timezone||r.zone||r.timezone||'UTC';
+      const fmtLocal=iso=>{
+        try{
+          const parts=new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date(iso));
+          const get=k=>(parts.find(p=>p.type===k)||{}).value||'';
+          const hh=Number(get('hour'))%24, mm=Number(get('minute'))||0;
+          return {ymd:`${get('year')}-${get('month')}-${get('day')}`, h:hh+mm/60};
+        }catch(_e){return null;}
+      };
+      const out=[];
+      for(const p of tr){
+        const loc=fmtLocal(p.at_utc);
+        if(!loc||loc.ymd!==dayKey)continue;
+        let mean=(p.stats&&p.stats.mean_c!=null&&isFinite(p.stats.mean_c))?Number(p.stats.mean_c):null;
+        let mode=(p.stats&&p.stats.mode)||null, modeP=(p.stats&&p.stats.mode_p!=null)?Number(p.stats.mode_p):null;
+        if(mean==null&&p.vector&&order.length){
+          const tot=order.reduce((a,b)=>a+(Number(p.vector[b])||0),0);
+          if(tot>0){
+            let m=0, bp=-1, bm=null;
+            for(const b of order){
+              const q=(Number(p.vector[b])||0)/tot;
+              m+=q*(centre[b]??0);
+              if(q>bp){bp=q;bm=b;}
+            }
+            mean=m; if(!mode){mode=bm;modeP=bp;}
+          }
+        }
+        if(mean!=null&&isFinite(mean))out.push({h:loc.h, mean, mode, modeP});
+      }
+      out.sort((a,b)=>a.h-b.h);
+      let ptsOut=out;
+      if(out.length>48){
+        const keep=[out[0]];
+        const stride=(out.length-1)/46;
+        for(let i=1;i<47;i++)keep.push(out[Math.round(i*stride)]);
+        keep.push(out[out.length-1]);
+        ptsOut=keep;
+      }
+      if(!ptsOut.length&&curMean!=null){
+        const loc=mk&&mk.observed_at_utc?fmtLocal(mk.observed_at_utc):null;
+        const hNow=loc&&loc.ymd===dayKey?loc.h:(pts.length?pts[pts.length-1].h:12);
+        ptsOut=[{h:hNow, mean:curMean, mode:curMode, modeP:curModeP}];
+      }
+      return {pts:ptsOut, curMean:ptsOut.length?ptsOut[ptsOut.length-1].mean:curMean, curMode, curModeP};
+    })();
+    const mlPts=pts
+      .map(p=>({
+        h:p.h,
+        t:typeof p.t==='number'&&isFinite(p.t)?p.t:null,
+        ml:typeof p.mu_fut==='number'&&isFinite(p.mu_fut)?p.mu_fut:null,
+        speci:Boolean(p.speci)
+      }))
+      .filter(p=>p.ml!=null);
+    if(!mlPts.length){
+      return el('div',{class:'hero-curve-wrap'},[
+        el('div',{class:'hero-curve-hd'},[el('span',null,'盘中温度变化曲线')]),
+        el('div',{class:'muted',style:'padding:6px 2px'},'尚无盘中逐报综合物理中心轨迹')
+      ]);
+    }
+    const tVals=mlPts.map(p=>p.ml);
+    const tMinR=Math.min(...tVals), tMaxR=Math.max(...tVals);
+    let tMin=Math.floor(tMinR*2)/2;
+    let tMax=Math.ceil(tMaxR*2)/2;
+    if(tMinR-tMin<0.08)tMin-=0.5;
+    if(tMax-tMaxR<0.08)tMax+=0.5;
+    if(tMax-tMin<1.0){tMin-=0.5;tMax+=0.5;}
+    const yTicks=[];
+    for(let v=tMin;v<=tMax+1e-6;v=Math.round((v+0.5)*10)/10)yTicks.push(v);
+    const yLabStep=yTicks.length>9?2:1;
+
+    const W=420, H=152, padL=38, padR=14, padT=14, padB=20, plotW=W-padL-padR, plotH=H-padT-padB;
+    const allH=mlPts.map(x=>x.h);
+    const hMin=Math.min(...allH), hMax=Math.max(...allH);
+    const xOf=h=>allH.length<=1||hMax<=hMin?(padL+plotW*0.5):(padL+plotW*(h-hMin)/Math.max(0.5,hMax-hMin));
+    const yOf=v=>padT+plotH*(1-(v-tMin)/(tMax-tMin));
+
+    const nodes=[];
+    yTicks.forEach((v,idx)=>{
+      const yy=yOf(v);
+      const isBase=idx===0;
+      nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:'var(--bd)','stroke-width':isBase?1:0.7,'stroke-dasharray':isBase?null:'2 3'}));
+      if(idx%yLabStep===0||idx===yTicks.length-1){
+        nodes.push(svgEl('text',{x:padL-5,y:nf(yy+3),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},fmtTV(v,1)));
+      }
+    });
+    const tickSrc=mlPts.map(x=>x.h);
+    const step=Math.max(1,Math.floor((tickSrc.length-1)/5));
+    const xTicks=[];
+    for(let i=0;i<tickSrc.length;i+=step)xTicks.push(tickSrc[i]);
+    if(xTicks[xTicks.length-1]!==tickSrc[tickSrc.length-1])xTicks.push(tickSrc[tickSrc.length-1]);
+    xTicks.forEach(h=>nodes.push(svgEl('text',{x:nf(xOf(h)),y:nf(H-5),'text-anchor':'middle','font-size':9.5,fill:'var(--muted)'},fmtH(h))));
+
+    if(mlPts.length>=2){
+      nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--teal)','stroke-width':2.2,points:mlPts.map(p=>`${nf(xOf(p.h))},${nf(yOf(p.ml))}`).join(' ')}));
+    }
+    mlPts.forEach((p,idx)=>{
+      const xx=xOf(p.h);
+      const isLast=idx===mlPts.length-1;
+      const tip=`${fmtH(p.h)}${p.speci?' [突发报]':''} · 综合物理中心 ${fmtT(p.ml,2)}${p.t!=null?` · 实况 ${fmtT(p.t,1)}`:''}`;
+      nodes.push(svgEl('circle',{cx:nf(xx),cy:nf(yOf(p.ml)),r:isLast?3.6:2.2,fill:'var(--teal)'},svgEl('title',null,tip)));
+    });
+    const lp=mlPts[mlPts.length-1];
+    const mlLabelY=Math.max(padT+9,yOf(lp.ml)-6);
+    nodes.push(svgEl('text',{x:nf(W-padR-2),y:nf(mlLabelY),'text-anchor':'end','font-size':9.5,'font-weight':750,fill:'var(--teal)'},`中心 ${fmtTV(lp.ml,2)}`));
+
+    const legItems=[
+      el('span',{class:'leg-i'},[el('i',{class:'leg-sw',style:'background:var(--teal)'}),isF?'综合物理中心（°F）':'综合物理中心（0.5°/格）'])
+    ];
+
+    return el('div',{class:'hero-curve-wrap'},[
+      el('div',{class:'hero-curve-hd'},[
+        el('span',{title:`盘中各报综合物理中心 μ_lock 变化曲线（${tU}）`},'盘中温度变化曲线'),
+        el('div',{class:'hero-curve-leg'},legItems)
+      ]),
+      el('div',{class:'hero-curve-box'},[
+        svgEl('svg',{class:'viz-svg',viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'盘中综合物理中心变化曲线图'},nodes)
+      ])
+    ]);
+  };
+
   const rightHero=el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
       el('h2',{title:'单一权威纯物理分箱概率 P_seb（不掺盘前预报，车道 A 参考）'},'纯物理分箱概率（车道 A）'),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
+        sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,
+        sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,
         pLock!=null?el('span',{class:'pill '+(pLock>=0.70?'ok':(pLock>=0.40?'brk':'lock')),title:'p_peak_locked：最高温停在当前保底桶不再破顶的概率'},`保底桶封顶概率 ${(pLock*100).toFixed(1)}%`):null
       ])
     ]),
@@ -476,7 +761,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
           :el('div',{class:'bkt-track'},[el('div',{class:'bkt-fill',style:`width:${Math.max(2,(row.p/maxBktP)*100).toFixed(1)}%`})]),
         el('span',{class:'bkt-pct'},row.dead?'0.0%':`${(row.p*100).toFixed(1)}%`)
       ]);
-    }))
+    })),
+    buildHeroTempCurve()
   ]);
   main.appendChild(el('div',{class:'t8-hero-grid'},[leftHero, rightHero]));
 
@@ -492,9 +778,12 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       cur=next;
     });
     const lockT=muLock!=null?muLock:cur;
-    rowsW.push({label:hasBreakFork?'综合物理中心（维持现状）':'综合物理中心',kind:'lock',s:lockT,e:lockT,v:lockT});
+    rowsW.push({label:hasAnyFork?'综合物理中心（维持现状）':'综合物理中心',kind:'lock',s:lockT,e:lockT,v:lockT});
     if(hasBreakFork && muBreak!=null){
       rowsW.push({label:`若破云补涨 (${(piBreak*100).toFixed(0)}%)`,kind:'brk',s:lockT,e:muBreak,v:dmuBreak});
+    }
+    if(hasAdvFork && muAdv!=null){
+      rowsW.push({label:`若平流突破 (${(piAdv*100).toFixed(0)}%)`,kind:'adv',s:lockT,e:muAdv,v:dmuAdv});
     }
     const allX=[];
     rowsW.forEach(rw=>{allX.push(rw.s,rw.e);});
@@ -509,32 +798,34 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     for(let k=0;k<=4;k++){
       const tv=xMin+(xMax-xMin)*(k/4), xx=xOf(tv);
       nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:padT,y2:nf(H-padB),stroke:'var(--bd)','stroke-width':0.7,'stroke-dasharray':'2 3'}));
-      nodes.push(svgEl('text',{x:nf(xx),y:nf(H-7),'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`${tv.toFixed(1)}°`));
+      nodes.push(svgEl('text',{x:nf(xx),y:nf(H-7),'text-anchor':'middle','font-size':10,fill:'var(--muted)'},fmtTV(tv,1)));
     }
     rowsW.forEach((rw,idx)=>{
       const ry=padT+idx*rowH, cy=ry+rowH*0.5;
       if(rw.kind==='lock')nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--lock)','fill-opacity':0.08}));
       else if(rw.kind==='brk')nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--brk)','fill-opacity':0.08}));
+      else if(rw.kind==='adv')nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--adv)','fill-opacity':0.08}));
       else if(idx%2===1)nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--fg)','fill-opacity':0.024}));
 
-      nodes.push(svgEl('text',{x:lblW-10,y:nf(cy+3.5),'text-anchor':'end','font-size':11,'font-weight':(rw.kind==='base'||rw.kind==='lock'||rw.kind==='brk')?700:500,fill:rw.kind==='brk'?'var(--brk)':(rw.kind==='lock'?'var(--lock)':'var(--fg)')},rw.label));
+      nodes.push(svgEl('text',{x:lblW-10,y:nf(cy+3.5),'text-anchor':'end','font-size':11,'font-weight':(rw.kind==='base'||rw.kind==='lock'||rw.kind==='brk'||rw.kind==='adv')?700:500,fill:rw.kind==='adv'?'var(--adv)':(rw.kind==='brk'?'var(--brk)':(rw.kind==='lock'?'var(--lock)':'var(--fg)'))},rw.label));
       const x1=xOf(rw.s), x2=xOf(rw.e);
       if(rw.kind==='base'||rw.kind==='lock'){
         const col=rw.kind==='lock'?'var(--lock)':'var(--muted)';
         nodes.push(svgEl('line',{x1:nf(x1),x2:nf(x1),y1:nf(ry+3),y2:nf(ry+rowH-3),stroke:col,'stroke-width':2.5}));
         nodes.push(svgEl('circle',{cx:nf(x1),cy:nf(cy),r:4,fill:col}));
-        nodes.push(svgEl('text',{x:nf(x1+8),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:col},`${rw.v.toFixed(2)}°C`));
-      } else if(rw.kind==='brk'){
+        nodes.push(svgEl('text',{x:nf(x1+8),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:col},fmtT(rw.v,2)));
+      } else if(rw.kind==='brk'||rw.kind==='adv'){
+        const col=rw.kind==='adv'?'var(--adv)':'var(--brk)';
         const bx=Math.min(x1,x2), bw=Math.max(4,Math.abs(x2-x1));
-        nodes.push(svgEl('rect',{x:nf(bx),y:nf(ry+5),width:nf(bw),height:rowH-10,rx:3,fill:'var(--brk)','fill-opacity':0.22,stroke:'var(--brk)','stroke-width':1.5,'stroke-dasharray':'4 2'}));
-        nodes.push(svgEl('text',{x:nf(bx+bw+7),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:'var(--brk)'},`+${rw.v.toFixed(2)}° → ${rw.e.toFixed(2)}°C`));
+        nodes.push(svgEl('rect',{x:nf(bx),y:nf(ry+5),width:nf(bw),height:rowH-10,rx:3,fill:col,'fill-opacity':0.22,stroke:col,'stroke-width':1.5,'stroke-dasharray':'4 2'}));
+        nodes.push(svgEl('text',{x:nf(bx+bw+7),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:col},`+${fmtAbsDV(rw.v,2)} → ${fmtT(rw.e,2)}`));
       } else {
         const isPos=rw.v>0.004, isNeg=rw.v<-0.004;
         const col=isPos?'var(--bad)':(isNeg?'var(--ok)':'var(--off)');
         if(isPos||isNeg){
           const bx=Math.min(x1,x2), bw=Math.max(3,Math.abs(x2-x1));
           nodes.push(svgEl('rect',{x:nf(bx),y:nf(ry+5),width:nf(bw),height:rowH-10,rx:3,fill:col,'fill-opacity':0.85}));
-          nodes.push(svgEl('text',{x:nf(isPos?(bx+bw+6):(bx-6)),y:nf(cy+3.5),'text-anchor':isPos?'start':'end','font-size':10,'font-weight':700,fill:col},`${fmtS(rw.v,2)}°`));
+          nodes.push(svgEl('text',{x:nf(isPos?(bx+bw+6):(bx-6)),y:nf(cy+3.5),'text-anchor':isPos?'start':'end','font-size':10,'font-weight':700,fill:col},fmtDTV(rw.v,2)));
         } else {
           nodes.push(svgEl('circle',{cx:nf(x1),cy:nf(cy),r:2.5,fill:'var(--off)'}));
           nodes.push(svgEl('text',{x:nf(x1+6),y:nf(cy+3.5),'text-anchor':'start','font-size':9.5,fill:'var(--muted)'},'0.00°'));
@@ -548,7 +839,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   };
 
   const chip=(txt,hotCls,tip)=>el('span',{class:'ev-chip'+(hotCls?' '+hotCls:''),title:tip},txt);
-  const t01Txt=m16.temp_01_c!=null?`${Number(m16.temp_01_c).toFixed(m16.is_subdegree?1:0)}° / ${m16.dew_01_c!=null?Number(m16.dew_01_c).toFixed(m16.is_subdegree?1:0)+'°':'—'}`:(lastF?`${(lastF.t??0).toFixed(0)}° / ${(lastF.td??0).toFixed(0)}°`:'—');
+  const t01Txt=m16.temp_01_c!=null?`${fmtTV(Number(m16.temp_01_c),m16.is_subdegree?1:0)} / ${m16.dew_01_c!=null?fmtTV(Number(m16.dew_01_c),m16.is_subdegree?1:0):'—'}`:(lastF?`${fmtTV(lastF.t??0,0)} / ${fmtTV(lastF.td??0,0)}`:'—');
   const tdev01=typeof mix.t_dev_01_c==='number'?mix.t_dev_01_c:(typeof sab.t_dev_c==='number'?sab.t_dev_c:null);
   const dpSyn=typeof m16.dp_syn_hpa_h==='number'?m16.dp_syn_hpa_h:0;
   const gustEx=typeof m16.gust_excess==='number'?m16.gust_excess:0;
@@ -562,10 +853,10 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
 
   const evByKey={
     traj_base_c:[
-      chip(`${m16.is_subdegree?'0.1°C 高精':'实况'}温露 ${t01Txt}`,m16.is_subdegree?'hot-cool':'','最新实况气温与露点'),
-      tdev01!=null?chip(`较预期${tdev01>=0?'偏暖':'偏冷'} ${Math.abs(tdev01).toFixed(2)}°`,Math.abs(tdev01)>=0.8?(tdev01>0?'hot-warm':'hot-cool'):'','t_dev 实况相对盘前曲线温差'):null,
+      chip(`${m16.is_subdegree?'高精':'实况'}温露 ${t01Txt}`,m16.is_subdegree?'hot-cool':'','最新实况气温与露点'),
+      tdev01!=null?chip(`较预期${tdev01>=0?'偏暖':'偏冷'} ${fmtAbsDV(tdev01,2)}`,Math.abs(tdev01)>=0.8?(tdev01>0?'hot-warm':'hot-cool'):'','t_dev 实况相对盘前曲线温差'):null,
       typeof sab.rho_effective==='number'?chip(`实况留存度 ${(sab.rho_effective*100).toFixed(0)}%${(typeof sab.m4_convergence_gate==='number'&&sab.m4_convergence_gate>0.05)?' M4↓':''}`,'',(typeof sab.m4_convergence_gate==='number'&&sab.m4_convergence_gate>0.05)?`ρ_eff(τ) 经 M4 晴空收敛动态阻尼下调：静态 ρ_0 ${(typeof sab.rho_static==='number'?(sab.rho_static*100).toFixed(0):'—')}% → ${(sab.rho_effective*100).toFixed(0)}%（g_m4=${(sab.m4_convergence_gate*100).toFixed(0)}%，κ=${typeof sab.m4_rho_damp_kappa==='number'?sab.m4_rho_damp_kappa.toFixed(2):'0.45'}）`:'ρ(τ) 当前温差保留到收盘最高温的比例'):null,
-      typeof sab.yday_err_c==='number'&&Math.abs(sab.yday_err_c)>=0.2?chip(`昨日误差 ${fmtS(sab.yday_err_c,2)}°`,'','昨日实况与预报误差'):null
+      typeof sab.yday_err_c==='number'&&Math.abs(sab.yday_err_c)>=0.2?chip(`昨日误差 ${fmtDTV(sab.yday_err_c,2)}`,'','昨日实况与预报误差'):null
     ],
     sw_rad_c:[
       l2Lat&&l2Fresh?chip(`${l2Badge} ${Math.round(l2Lat.sw_wm2)}W/m²`,l2Lat.sw_wm2>=450?'hot-warm':'','卫星实测落地阳光功率'):chip(MODE_ZH[r.mode]||'仅地面报',''),
@@ -573,50 +864,72 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       chip(`日照截止 ${fmtH(typeof r.cutoff_hour==='number'?r.cutoff_hour:16.75)}`,'','午后停止日照净增温的时刻')
     ],
     le_wet_c:[
-      (lastF&&typeof lastF.t==='number'&&typeof lastF.td==='number')?chip(`温露差 ${(lastF.t-lastF.td).toFixed(1)}°C`,(lastF.t-lastF.td)<=2.0?'hot-cool':'','温露差越小空气越潮湿'):null,
-      (typeof sab.snow_melt_pin==='number'&&sab.snow_melt_pin>=0.02)?chip(`0°C 融雪吸热 ${sab.snow_melt_pin.toFixed(2)}`,'hot-cool','冰雪融化吸热钉死 0°C'):chip('无融雪相变','')
+      (lastF&&typeof lastF.t==='number'&&typeof lastF.td==='number')?chip(`温露差 ${fmtAbsD(lastF.t-lastF.td,1)}`,(lastF.t-lastF.td)<=2.0?'hot-cool':'','温露差越小空气越潮湿'):null,
+      (typeof sab.snow_melt_pin==='number'&&sab.snow_melt_pin>=0.02)?chip(`${isF?'32°F':'0°C'} 融雪吸热 ${sab.snow_melt_pin.toFixed(2)}`,'hot-cool',`冰雪融化吸热钉死 ${isF?'32°F':'0°C'}`):chip('无融雪相变','')
     ],
     entrain_break_c:[
       chip(`破雾信号 ${fmtS(zBrk,2)}`,zBrk>=0.45?'hot-warn':(zBrk<=-0.45?'hot-cool':''),'z_brk 综合露点/云底/能见度/阵风破雾指数'),
       gustEx>0.05?chip(`阵风 +${gustEx.toFixed(1)}m/s`,gustEx>=3.5?'hot-warn':'','阵风超额增强垂直混合'):chip('无阵风',''),
-      typeof flux.inversion_strength_c==='number'?chip(`头顶逆温 ${fmtS(flux.inversion_strength_c,1)}°`,flux.inversion_strength_c>=1.5?'hot-cool':'','低空逆温暖盖压制强度'):null,
+      typeof flux.inversion_strength_c==='number'?chip(`头顶逆温 ${fmtDTV(flux.inversion_strength_c,1)}`,flux.inversion_strength_c>=1.5?'hot-cool':'','低空逆温暖盖压制强度'):null,
       lastF&&lastF.blh!=null?chip(`混合高度 ${Math.round(lastF.blh)}m`,'','边界层垂直混合高度 BLH'):null
     ],
     adv_press_c:[
-      chip(`气压变化 ${fmtS(dpSyn,2)} hPa/h`,dpSyn<=-0.4?'hot-warm':(dpSyn>=0.4?'hot-cool':''),'扣太阳潮汐后天气尺度变压 dP_syn/dt'),
-      typeof flux.da_advection_drive==='number'?chip(`地面风输送 ${fmtS(flux.da_advection_drive,2)}°/h`,Math.abs(flux.da_advection_drive)>=0.25?(flux.da_advection_drive>0?'hot-warm':'hot-cool'):''):null,
-      dt850!=null?chip(`高空温变 ${fmtS(dt850,1)}°`,Math.abs(dt850)>=0.4?(dt850>0?'hot-warm':'hot-cool'):'','850hPa 相对早间冷暖变化'):null
+      typeof flux.da_advection_drive==='number'?chip(`地面风输送 ${fmtDTV(flux.da_advection_drive,2)}/h`,Math.abs(flux.da_advection_drive)>=0.25?(flux.da_advection_drive>0?'hot-warm':'hot-cool'):''):null,
+      dt850!=null?chip(`高空温变 ${fmtDTV(dt850,1)}`,Math.abs(dt850)>=0.4?(dt850>0?'hot-warm':'hot-cool'):'','850hPa 相对早间冷暖变化'):null,
+      (typeof sab.post_pk_adv==='number'&&sab.post_pk_adv>=0.08)?chip(`峰后暖平流 +${fmtAbsDV(sab.post_pk_adv,2)}`,'hot-warm','峰后暖平流驱动信号（入模并触发平流突破态）'):null,
+      Math.abs(dpSyn)>=0.01?chip(`气压参考 ${fmtS(dpSyn,2)} hPa/h`,'','扣太阳潮汐后变压 dP_syn/dt（参考读数，v18 气压槽已退役）'):null
     ],
     nowcast_trend_c:[
-      m16.cb_tcu?chip(m16.cb_tcu==='CB'?'雷暴积雨云':'浓积云对流',m16.cb_tcu==='CB'?'hot-warm':'hot-warn','报文 CB/TCU 对流云提示'):chip('无对流雷暴',''),
-      Math.abs(trSig)>=0.05?chip(`机场2h趋势 ${fmtS(trSig,2)}`,trSig>0?'hot-warm':'hot-cool','TREND 未来两小时临近预报'):chip('机场2h趋势平稳',''),
+      m16.cb_tcu?chip(m16.cb_tcu==='CB'?'雷暴积雨云':'浓积云对流',m16.cb_tcu==='CB'?'hot-warm':'hot-warn','报文 CB/TCU 对流冷池提示'):chip('无对流雷暴',''),
       m16.is_speci?chip('突发报','hot-speci','最新报文为 SPECI 特殊天气报'):null,
+      Math.abs(trSig)>=0.05?chip(`机场2h趋势 ${fmtS(trSig,2)}`,'','TREND 临近预报参考读数（v19 已从线性槽退役）'):null,
       m16.sensor_maint?chip('⚠ 传感器维护告警','hot-warm','报文含 $ 或 /// 缺测'):chip('传感器正常','')
     ]
   };
 
   const warmTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0);
   const coolTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0);
+  const t8Subs=(sab.t8_subitems && typeof sab.t8_subitems==='object')?sab.t8_subitems:null;
   const wfEvTbl=el('table',{class:'wf-ev-table'},[
-    el('thead',null,el('tr',null,[el('th',null,'物理通道'),el('th',{style:'text-align:right'},'温度贡献'),el('th',null,'触发的实况证据')])),
+    el('thead',null,el('tr',null,[
+      el('th',null,'物理通道'),
+      el('th',{style:'text-align:right;padding-right:12px'},'温度贡献'),
+      t8Subs?el('th',{class:'wf-sub-col',title:'彩色胶囊为各子项精确温度贡献，合计严格等于左侧通道贡献'},'子项拆解（合计 = 通道贡献）'):null,
+      el('th',{class:t8Subs?'wf-raw-col':null,title:'对应通道的原始实况气象读数'},'原始实况读数')
+    ])),
     el('tbody',null,CH_ORDER.map(c=>{
       const v=chVals[c.key];
       const vCol=v>=0.05?'color:var(--bad)':(v<=-0.05?'color:var(--ok)':'color:var(--muted)');
+      const subs=t8Subs && Array.isArray(t8Subs[c.key]) ? t8Subs[c.key].filter(x=>x && Math.abs(Number(x.val)||0)>=0.005) : null;
+      const subCell=t8Subs
+        ? el('td',{class:'wf-sub-col'},[
+            el('div',{class:'wf-sub-row'},(subs && subs.length)
+              ? subs.map(x=>{
+                  const sv=Number(x.val)||0;
+                  return el('span',{class:`attr-tag ${sv>0?'pos':'neg'}`,title:`${x.label}: ${fmtDT(sv,4)}`},`${x.label} ${fmtDTV(sv,2)}`);
+                })
+              : [el('span',{class:'muted',style:'font-size:10.5px'},'0.00°（当前无激活子项）')])
+          ])
+        : null;
+      const rawChips=(evByKey[c.key]||[]).filter(Boolean);
       return el('tr',null,[
-        el('td',{style:'font-weight:650;white-space:nowrap'},c.name),
-        el('td',{class:'num',style:vCol},`${fmtS(v,2)}°C`),
-        el('td',null,el('div',{class:'ev-chips'},(evByKey[c.key]||[]).filter(Boolean)))
+        el('td',{class:'wf-ch'},c.name),
+        el('td',{class:'num',style:vCol},fmtDT(v,2)),
+        subCell,
+        el('td',{class:t8Subs?'wf-raw-col':null},rawChips.length?el('div',{class:'wf-ev-raw'},rawChips):el('span',{class:'muted'},'—'))
       ]);
     }))
   ]);
 
   main.appendChild(el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
-      el('h2',{title:'盘前基准高点 c_fut_max + Σ6通道 = 综合物理中心 μ_lock；仅在白天低云锁顶时叠可选右尾若破云补涨 Δμ_break'},hasBreakFork?'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心 · 含可选若破云补涨）':'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心）'),
+      el('h2',{title:'盘前基准高点 c_fut_max + Σ6通道 = 综合物理中心 μ_lock；触发破云或平流突破时叠可选右尾补涨 Δμ_break / Δμ_adv'},hasAnyFork?'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心 · 含可选三态突破）':'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心）'),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
-        el('span',{class:'pill bad'},`推温 ${fmtS(warmTot,2)}°`),
-        el('span',{class:'pill ok'},`压温 ${fmtS(coolTot,2)}°`),
-        el('span',{class:'pill lock'},hasT8Ch?(closureErr!=null&&closureErr<0.001?'精准闭环（误差 <0.001°C）':`净贡献 ${fmtS(chSum,2)}°`):'旧快照估算')
+        sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,
+        sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,
+        el('span',{class:'pill bad'},`推温 ${fmtDTV(warmTot,2)}`),
+        el('span',{class:'pill ok'},`压温 ${fmtDTV(coolTot,2)}`),
+        el('span',{class:'pill lock'},hasT8Ch?(closureErr!=null&&closureErr<0.001?`精准闭环（误差 <${isF?'0.002°F':'0.001°C'}）`:`净贡献 ${fmtDTV(chSum,2)}`):'旧快照估算')
       ])
     ]),
     buildWaterfallSvg(),
@@ -638,8 +951,10 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       if(tv!=null&&tv>rmaxRun)rmaxRun=tv;
       const ml=typeof p.mu_fut==='number'&&isFinite(p.mu_fut)?p.mu_fut:null;
       const mb=typeof p.mu_brk==='number'&&isFinite(p.mu_brk)?p.mu_brk:(ml!=null?ml+(Number(p.dmu_brk)||0):null);
+      const ma=typeof p.mu_adv==='number'&&isFinite(p.mu_adv)?p.mu_adv:(ml!=null?ml+(Number(p.dmu_adv)||0):null);
       const pi=Math.max(0,Math.min(0.55,Number(p.pi_brk)||0));
-      return {...p, rmaxRun:rmaxRun>-1e8?rmaxRun:null, ml, mb, pi};
+      const pa=Math.max(0,Math.min(0.55,Number(p.pi_adv)||0));
+      return {...p, rmaxRun:rmaxRun>-1e8?rmaxRun:null, ml, mb, ma, pi, pa};
     });
 
     const tVals=[];
@@ -648,6 +963,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       if(typeof p.t==='number'&&isFinite(p.t))tVals.push(p.t);
       if(p.ml!=null)tVals.push(p.ml);
       if(p.mb!=null)tVals.push(p.mb);
+      if(p.ma!=null)tVals.push(p.ma);
       if(p.rmaxRun!=null)tVals.push(p.rmaxRun);
     });
     const tMinR=tVals.length?Math.min(...tVals):0, tMaxR=tVals.length?Math.max(...tVals):10;
@@ -660,7 +976,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     for(let k=0;k<=4;k++){
       const v=tMin+(tMax-tMin)*(k/4), yy=yUp(v);
       nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:'var(--bd)','stroke-width':k===0?1:0.7,'stroke-dasharray':k===0?null:'2 3'}));
-      nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3.5),'text-anchor':'end','font-size':10,fill:'var(--muted)'},`${v.toFixed(1)}°`));
+      nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3.5),'text-anchor':'end','font-size':10,fill:'var(--muted)'},fmtTV(v,1)));
     }
     [0,0.5,1].forEach((v,k)=>{
       const yy=yLo(v);
@@ -682,20 +998,26 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     if(p0Mu!=null){
       const y0=yUp(p0Mu);
       nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(y0),y2:nf(y0),stroke:'var(--muted)','stroke-width':1,'stroke-dasharray':'5 3','stroke-opacity':0.75}));
-      nodes.push(svgEl('text',{x:W-padR-2,y:nf(Math.max(upTop+10,y0-3)),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`盘前预报 ${p0Mu.toFixed(1)}°`));
+      nodes.push(svgEl('text',{x:W-padR-2,y:nf(Math.max(upTop+10,y0-3)),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`盘前预报 ${fmtTV(p0Mu,1)}`));
     }
 
     for(let i=0;i<enriched.length-1;i++){
       const a=enriched[i], b=enriched[i+1];
       if(a.ml!=null&&a.mb!=null&&b.ml!=null&&b.mb!=null&&(a.mb-a.ml>0.005||b.mb-b.ml>0.005)){
-        const op=Math.min(0.62,0.08+0.55*Math.min(1,0.5*(a.pi+b.pi)/0.35));
+        const op=Math.min(0.55,0.08+0.48*Math.min(1,0.5*(a.pi+b.pi)/0.35));
         const ptsStr=`${nf(xOf(a.h))},${nf(yUp(a.mb))} ${nf(xOf(b.h))},${nf(yUp(b.mb))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`;
         nodes.push(svgEl('polygon',{points:ptsStr,fill:'var(--brk)','fill-opacity':nf(op,2)}));
       }
+      if(a.ml!=null&&a.ma!=null&&b.ml!=null&&b.ma!=null&&(a.ma-a.ml>0.005||b.ma-b.ml>0.005)){
+        const opA=Math.min(0.45,0.07+0.38*Math.min(1,0.5*(a.pa+b.pa)/0.35));
+        const ptsStrA=`${nf(xOf(a.h))},${nf(yUp(a.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`;
+        nodes.push(svgEl('polygon',{points:ptsStrA,fill:'var(--adv)','fill-opacity':nf(opA,2)}));
+      }
     }
-    if(enriched.length===1 && enriched[0].ml!=null && enriched[0].mb!=null && enriched[0].mb>enriched[0].ml+0.005){
+    if(enriched.length===1 && enriched[0].ml!=null){
       const p=enriched[0], xx=xOf(p.h);
-      nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:nf(yUp(p.mb)),y2:nf(yUp(p.ml)),stroke:'var(--brk)','stroke-width':8,'stroke-opacity':0.35,'stroke-linecap':'round'}));
+      if(p.mb!=null && p.mb>p.ml+0.005)nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:nf(yUp(p.mb)),y2:nf(yUp(p.ml)),stroke:'var(--brk)','stroke-width':8,'stroke-opacity':0.35,'stroke-linecap':'round'}));
+      if(p.ma!=null && p.ma>p.ml+0.005)nodes.push(svgEl('line',{x1:nf(xx+5),x2:nf(xx+5),y1:nf(yUp(p.ma)),y2:nf(yUp(p.ml)),stroke:'var(--adv)','stroke-width':6,'stroke-opacity':0.35,'stroke-linecap':'round'}));
     }
 
     const rPts=enriched.filter(p=>p.rmaxRun!=null);
@@ -713,6 +1035,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     if(mlPts.length>=2)nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--teal)','stroke-width':2.3,points:mlPts.map(p=>`${nf(xOf(p.h))},${nf(yUp(p.ml))}`).join(' ')}));
     const mbPts=enriched.filter(p=>p.mb!=null&&p.ml!=null&&p.mb>p.ml+0.005);
     if(mbPts.length>=2)nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--brk)','stroke-width':1.9,'stroke-dasharray':'5 3',points:mbPts.map(p=>`${nf(xOf(p.h))},${nf(yUp(p.mb))}`).join(' ')}));
+    const maPts=enriched.filter(p=>p.ma!=null&&p.ml!=null&&p.ma>p.ml+0.005);
+    if(maPts.length>=2)nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--adv)','stroke-width':1.8,'stroke-dasharray':'3 2',points:maPts.map(p=>`${nf(xOf(p.h))},${nf(yUp(p.ma))}`).join(' ')}));
 
     const tPts=enriched.filter(p=>typeof p.t==='number'&&isFinite(p.t));
     const pkT=tPts.length?Math.max(...tPts.map(p=>p.t)):null;
@@ -724,60 +1048,71 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     if(mlPts.length){
       const lp=mlPts[mlPts.length-1];
       nodes.push(svgEl('circle',{cx:nf(xOf(lp.h)),cy:nf(yUp(lp.ml)),r:3.5,fill:'var(--teal)'}));
-      nodes.push(svgEl('text',{x:nf(W-padR-2),y:nf(Math.max(upTop+10,yUp(lp.ml)-5)),'text-anchor':'end','font-size':10,'font-weight':750,fill:'var(--teal)'},`综合中心 ${lp.ml.toFixed(2)}°`));
+      nodes.push(svgEl('text',{x:nf(W-padR-2),y:nf(Math.max(upTop+10,yUp(lp.ml)-5)),'text-anchor':'end','font-size':10,'font-weight':750,fill:'var(--teal)'},`综合中心 ${fmtTV(lp.ml,2)}`));
     }
 
     const bw=Math.max(5,Math.min(18,plotW/Math.max(enriched.length,4)*0.45));
     enriched.forEach(p=>{
       const xx=xOf(p.h), yy=yLo(p.pi), bh=Math.max(0,loBot-yy);
       if(bh>0.5)nodes.push(svgEl('rect',{x:nf(xx-bw/2),y:nf(yy),width:nf(bw),height:nf(bh),rx:2,fill:'var(--brk)','fill-opacity':0.75}));
+      if(p.pa>0.005){
+        const yyA=yLo(Math.min(1,p.pi+p.pa)), bhA=Math.max(0,yy-yyA);
+        if(bhA>0.5)nodes.push(svgEl('rect',{x:nf(xx-bw/2),y:nf(yyA),width:nf(bw),height:nf(bhA),rx:2,fill:'var(--adv)','fill-opacity':0.75}));
+      }
     });
     const rhoPts=enriched.filter(p=>typeof p.rho_eff==='number'&&isFinite(p.rho_eff));
     if(rhoPts.length>=2)nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--lock)','stroke-width':2,points:rhoPts.map(p=>`${nf(xOf(p.h))},${nf(yLo(p.rho_eff))}`).join(' ')}));
     if(rhoPts.length){
       const lr=rhoPts[rhoPts.length-1];
       nodes.push(svgEl('circle',{cx:nf(xOf(lr.h)),cy:nf(yLo(lr.rho_eff)),r:3,fill:'var(--lock)'}));
-      nodes.push(svgEl('text',{x:nf(W-padR-2),y:nf(loTop+10),'text-anchor':'end','font-size':9.5,'font-weight':700,fill:'var(--lock)'},`留存度 ${Math.round(lr.rho_eff*100)}% · 破云 ${(piBreak*100).toFixed(1)}%`));
+      nodes.push(svgEl('text',{x:nf(W-padR-2),y:nf(loTop+10),'text-anchor':'end','font-size':9.5,'font-weight':700,fill:'var(--lock)'},`留存度 ${Math.round(lr.rho_eff*100)}% · 破云 ${(piBreak*100).toFixed(1)}% · 平流 ${(piAdv*100).toFixed(1)}%`));
     }
-    return svgEl('svg',{class:'viz-svg',viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'全天升温与破云冲高走廊'},nodes);
+    return svgEl('svg',{class:'viz-svg',viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'全天升温与三态突破走廊'},nodes);
   };
 
   const corrSvg=buildCorridorSvg();
   if(corrSvg){
     main.appendChild(el('div',{class:'panel'},[
       el('div',{class:'panel-hd'},[
-        el('h2',null,'全天升温与破云冲高走廊'),
+        el('h2',null,'全天升温与三态突破走廊'),
         el('div',{class:'viz-leg'},[
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw',style:'background:var(--lock)'}),'实况气温 / 实况留存度']),
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--bad)'}),'已出最高温（保底）']),
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw',style:'background:var(--teal)'}),'综合物理中心']),
-          el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--brk)'}),'若破云补涨 / 破云冲高带']),
-          el('span',{class:'leg-i'},[el('span',{class:'leg-sw box',style:'background:var(--brk)'}),'破云概率柱'])
+          el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--brk)'}),'破云补涨带']),
+          el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--adv)'}),'平流突破带']),
+          el('span',{class:'leg-i'},[el('span',{class:'leg-sw box',style:'background:var(--brk)'}),'破云率柱']),
+          el('span',{class:'leg-i'},[el('span',{class:'leg-sw box',style:'background:var(--adv)'}),'平流率柱'])
         ])
       ]),
       corrSvg
     ]));
   }
 
-  // 4. SECTION 4 — PLAIN-CHINESE TIMELINE TABLE (7 Pure-Physical Columns)
+  // 4. SECTION 4 — PLAIN-CHINESE TIMELINE TABLE (8 Pure-Physical Columns)
   const orderedRows=state.sortNewestFirst?[...rows].reverse():rows;
   const maxObsT=tl.length?Math.max(...tl.map(x=>typeof x.t==='number'?x.t:-999)):null;
   const tlTbl=el('table',{class:'tl'},[
     el('thead',null,el('tr',null,[
-      el('th',{class:'l'},'时刻 / 报型'),
-      el('th',{class:'l'},'实况温/露 · 较预期'),
-      el('th',{class:'l'},'报文异动信号'),
-      el('th',null,'综合物理中心 → 若破云补涨（破云率）'),
-      el('th',{title:'本报相对预报基准的总物理温度增量 ΔT（6 通道合计，含日照/云、潜热、混合/能见度、风/气压、临近趋势与轨迹传导）'},'总增量 ΔT'),
-      el('th',null,'主导推温 / 压温因素'),
-      el('th',null,'留存度 · 白天进度'),
-      el('th',null,'封顶概率 · 物理预期')
+      el('th',{class:'l c-fit'},'时刻'),
+      el('th',{class:'l c-fit'},'实况温/露 · 较预期'),
+      el('th',{class:'l c-fit'},'报文异动信号'),
+      el('th',{class:'l c-fit tl-mu-col',title:'综合物理中心（维持现状核心峰值 μ_lock = 盘前基准 + 总增量）及较上一报的冷暖变化（▲升温偏暖 / ▼降温偏冷）'},'物理中心 · 较上报文'),
+      el('th',{class:'l c-fit',title:'上行（橙）：低云破云补涨概率（0%–55%）及破云目标温度；下行（紫）：暖平流突破概率（0%–55%）及平流目标温度'},el('span',{class:'tl-brk-hd'},[
+        el('span',{class:'tl-brk-hd-row'},[el('span',{class:'tl-hd-dot brk'}),'破云概率 · 目标']),
+        el('span',{class:'tl-brk-hd-row'},[el('span',{class:'tl-hd-dot adv'}),'平流概率 · 目标'])
+      ])),
+      el('th',{class:'l c-grow',title:'盘前基准高点 c_fut_max（当前时刻及之后的盘前预报曲线最高点）+ 温度总增量 ΔT = 物理中心；右侧为 6 个正交通道全部非零分项（|Δ|≥0.005°），分项之和严格等于总增量（差 ±0.01° 仅来自两位小数舍入）'},'盘前基准 · 温度总增量（6 通道拆解）'),
+      el('th',{class:'c-fit'},'留存度 · 白天进度'),
+      el('th',{class:'c-fit'},'封顶概率 · 物理预期')
     ])),
     el('tbody',null,orderedRows.map(row=>{
+      const tlIdx=tl.indexOf(row);
+      const prevRow=tlIdx>0?tl[tlIdx-1]:null;
       const isPk=maxObsT!=null&&typeof row.t==='number'&&row.t>=maxObsT-1e-6;
       const isHalf=Math.abs((row.h-Math.floor(row.h))-0.5)<0.12;
-      const tDisp=row.t01!=null?`${row.t01.toFixed(1)}°`:`${(row.t??0).toFixed(0)}°`;
-      const tdDisp=row.td01!=null?`${row.td01.toFixed(1)}°`:`${(row.td??0).toFixed(0)}°`;
+      const tDisp=row.t01!=null?fmtTV(row.t01,1):fmtTV(row.t??0,0);
+      const tdDisp=row.td01!=null?fmtTV(row.td01,1):fmtTV(row.td??0,0);
       const devV=row.t_dev01!=null?row.t_dev01:row.t_dev;
 
       const sigs=[];
@@ -788,7 +1123,6 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       if(typeof row.cig_ft==='number'&&row.cig_ft<=2500)sigs.push(chip(`低云底 ${Math.round(row.cig_ft)}ft`,'hot-warn','云底高度'));
       if(typeof row.vis_m==='number'&&row.vis_m<5000)sigs.push(chip(`低能见度 ${(row.vis_m/1000).toFixed(1)}k`,'hot-cool','实况水平能见度 < 5 km（雾/霾遮蔽）'));
       else if(typeof row.vis_m==='number'){
-        const prevRow=tl[tl.indexOf(row)-1];
         if(prevRow&&typeof prevRow.vis_m==='number'&&prevRow.vis_m<=8000&&row.vis_m>=prevRow.vis_m+1500){
           sigs.push(chip(`能见度升 ${(prevRow.vis_m/1000).toFixed(0)}k→${(row.vis_m/1000).toFixed(0)}k`,'hot-warm','实况能见度较上报文明显抬升（雾霾消散/通透）'));
         }
@@ -801,46 +1135,70 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
       const piR=Math.max(0,Math.min(0.55,Number(row.pi_brk)||0));
       const dmuR=Math.max(0,Number(row.dmu_brk)||0);
       const mbR=typeof row.mu_brk==='number'?row.mu_brk:((typeof row.mu_fut==='number'?row.mu_fut:0)+dmuR);
+      const paR=Math.max(0,Math.min(0.55,Number(row.pi_adv)||0));
+      const dmuAdvR=Math.max(0,Number(row.dmu_adv)||0);
+      const maR=typeof row.mu_adv==='number'?row.mu_adv:((typeof row.mu_fut==='number'?row.mu_fut:0)+dmuAdvR);
+      const muDiff=(typeof row.mu_fut==='number'&&prevRow&&typeof prevRow.mu_fut==='number')?(row.mu_fut-prevRow.mu_fut):null;
+      const muChgNode=(()=>{
+        if(muDiff==null)return el('span',{class:'muted',style:'font-size:10px'},'首报');
+        if(muDiff>=0.015)return el('span',{class:'tl-mu-chg warm',title:`较上一报 ${fmtH(prevRow.h)} (${fmtT(prevRow.mu_fut,2)}) 升温偏暖 ${fmtDT(muDiff,2)}`},`▲ ${fmtDTV(muDiff,2)}`);
+        if(muDiff<=-0.015)return el('span',{class:'tl-mu-chg cool',title:`较上一报 ${fmtH(prevRow.h)} (${fmtT(prevRow.mu_fut,2)}) 降温偏冷 ${fmtDT(muDiff,2)}`},`▼ ${fmtDTV(muDiff,2)}`);
+        return el('span',{class:'tl-mu-chg flat',title:`较上一报 ${fmtH(prevRow.h)} (${fmtT(prevRow.mu_fut,2)}) 基本持平`},'→ 0.00°');
+      })();
 
       const chList=typeof row.ch_sw==='number'
         ?CH_ORDER.map(c=>({short:c.short,v:Number(row[c.tl])||0}))
         :(typeof row.f_rad==='number'?[{short:'日照',v:row.f_rad},{short:'风场',v:row.f_wind||0},{short:'高空',v:row.f_ua||0}]:[]);
-      const topWarm=chList.filter(x=>x.v>=0.04).sort((a,b)=>b.v-a.v)[0];
-      const topCool=chList.filter(x=>x.v<=-0.04).sort((a,b)=>a.v-b.v)[0];
+      const nonzeroChs=chList.filter(x=>Math.abs(x.v)>=0.005).sort((a,b)=>Math.abs(b.v)-Math.abs(a.v));
       const fEnt=typeof row.f_ent==='number'?row.f_ent:null;
       const fPrs=typeof row.f_prs==='number'?row.f_prs:null;
-      const extraTip=[fEnt!=null?`混合/能见度 ${fmtS(fEnt,2)}°`:'',fPrs!=null?`气压 ${fmtS(fPrs,2)}°`:''].filter(Boolean).join(' · ');
-      const chTip=[chList.map(x=>`${x.short} ${fmtS(x.v,2)}°`).join(' · '),extraTip].filter(Boolean).join(' | ');
+      const extraTip=[fEnt!=null?`混合/能见度 ${fmtDTV(fEnt,2)}`:'',fPrs!=null?`气压 ${fmtDTV(fPrs,2)}`:''].filter(Boolean).join(' · ');
       const totDelta=typeof row.ch_sw==='number'
         ?chList.reduce((acc,x)=>acc+x.v,0)
         :(typeof row.mu_fut==='number'&&typeof row.cfut==='number'?(row.mu_fut-row.cfut):null);
-      const attrNodes=[];
-      if(topWarm)attrNodes.push(el('span',{class:'attr-tag pos'},`${topWarm.short} ${fmtS(topWarm.v,2)}°`));
-      if(topCool)attrNodes.push(el('span',{class:'attr-tag neg'},`${topCool.short} ${fmtS(topCool.v,2)}°`));
+      const rowCfut=(typeof row.cfut==='number'&&isFinite(row.cfut))
+        ?row.cfut
+        :((typeof row.mu_fut==='number'&&totDelta!=null)?(row.mu_fut-totDelta):cfutVal);
+      const baseTip=rowCfut!=null?`盘前基准高点 ${fmtT(rowCfut,2)} + 总增量 ${totDelta!=null?fmtDT(totDelta,2):'—'} = 物理中心 ${typeof row.mu_fut==='number'?fmtT(row.mu_fut,2):'—'}`:'';
+      const chTip=[baseTip,chList.map(x=>`${x.short} ${fmtDTV(x.v,2)}`).join(' · '),extraTip].filter(Boolean).join(' | ');
+      const attrNodes=nonzeroChs.map(x=>el('span',{class:'attr-tag plain'},`${x.short} ${fmtDTV(x.v,2)}`));
 
       return el('tr',{class:row.speci?'is-speci':''},[
-        el('td',{class:'l',style:'font-weight:700'},[
+        el('td',{class:'l c-fit',style:'font-weight:700'},[
           fmtH(row.h),
           row.speci?el('span',{class:'pill speci',style:'margin-left:4px;padding:0 5px;font-size:9.5px',title:'SPECI 特殊天气报'},'突发报'):(isHalf?el('span',{class:'muted',style:'margin-left:3px;font-size:10px'},'半点'):null)
         ]),
-        el('td',{class:'l'},[
+        el('td',{class:'l c-fit'},[
           isPk?el('strong',{style:'color:var(--bad);background:var(--bad-bg);padding:1px 4px;border-radius:4px'},tDisp):el('strong',null,tDisp),
           el('span',{class:'muted'},` / ${tdDisp}`),
-          devV!=null?el('span',{class:'muted',style:'margin-left:4px'},`(${fmtS(devV,1)}°)`):null
+          devV!=null?el('span',{class:'muted',style:'margin-left:4px'},`(${fmtDTV(devV,1)})`):null
         ]),
-        el('td',{class:'l'},sigs.length?el('div',{class:'ev-chips'},sigs):el('span',{class:'muted'},'—')),
-        el('td',null,typeof row.mu_fut==='number'?[
-          el('strong',{style:'color:var(--teal)'},`${row.mu_fut.toFixed(1)}°`),
-          (dmuR>0.005||piR>0.005)?el('span',{style:'color:var(--brk);font-weight:650'},` → ${mbR.toFixed(1)}°`):null,
-          el('span',{class:'mini-pi',title:`破云概率 ${(piR*100).toFixed(1)}%`},[
+        el('td',{class:'l c-fit'},sigs.length?el('div',{class:'ev-chips'},sigs):el('span',{class:'muted'},'—')),
+        el('td',{class:'l c-fit tl-mu-col'},typeof row.mu_fut==='number'?el('span',{class:'tl-mu-wrap'},[
+          el('strong',{class:'tl-mu-val',title:`综合物理中心 μ_lock = ${fmtT(row.mu_fut,2)}`},fmtTV(row.mu_fut,2)),
+          muChgNode
+        ]):el('span',{class:'muted'},'—')),
+        el('td',{class:'l c-fit'},typeof row.mu_fut==='number'?el('div',{class:'tl-brk-stack'},[
+          el('span',{class:'mini-pi',title:`破云概率 ${(piR*100).toFixed(1)}%${(dmuR>0.005||piR>0.005)?`，破云目标 ${fmtT(mbR,2)}（+${fmtAbsD(dmuR,2)}）`:'（无破云分叉）'}`},[
+            el('span',{class:'tl-hd-dot brk'}),
             el('span',{class:'mini-pi-tr'},[el('span',{class:'mini-pi-fl',style:`width:${Math.min(100,(piR/0.55)*100).toFixed(0)}%`})]),
-            el('span',{class:'muted',style:piR>0.05?'color:var(--brk);font-weight:700':undefined},`${(piR*100).toFixed(0)}%`)
+            el('span',{class:'muted',style:`min-width:26px;${piR>0.05?'color:var(--fg);font-weight:650':''}`},`${(piR*100).toFixed(0)}%`),
+            (dmuR>0.005||piR>0.005)?el('span',{class:'muted',style:piR>0.05?'color:var(--fg);font-weight:600':undefined},`→ ${fmtTV(mbR,1)}`):null
+          ]),
+          el('span',{class:'mini-pi',title:`平流突破概率 ${(paR*100).toFixed(1)}%${(dmuAdvR>0.005||paR>0.005)?`，平流目标 ${fmtT(maR,2)}（+${fmtAbsD(dmuAdvR,2)}）`:'（无平流分叉）'}`},[
+            el('span',{class:'tl-hd-dot adv'}),
+            el('span',{class:'mini-pi-tr'},[el('span',{class:'mini-pi-fl adv',style:`width:${Math.min(100,(paR/0.55)*100).toFixed(0)}%`})]),
+            el('span',{class:'muted',style:`min-width:26px;${paR>0.05?'color:var(--fg);font-weight:650':''}`},`${(paR*100).toFixed(0)}%`),
+            (dmuAdvR>0.005||paR>0.005)?el('span',{class:'muted',style:paR>0.05?'color:var(--fg);font-weight:600':undefined},`→ ${fmtTV(maR,1)}`):null
           ])
-        ]:el('span',{class:'muted'},'—')),
-        el('td',{title:chTip||'无总增量数据'},totDelta!=null?el('span',{class:`attr-tag ${totDelta>=0.04?'pos':(totDelta<=-0.04?'neg':'')}`,style:'font-weight:700'},`${fmtS(totDelta,2)}°`):el('span',{class:'muted'},'—')),
-        el('td',{title:chTip||'无通道拆分'},attrNodes.length?el('span',{class:'attr-mini'},attrNodes):el('span',{class:'muted'},'均衡')),
-        el('td',{title:(typeof row.g_m4==='number'&&row.g_m4>0.05)?`M4 晴空收敛动态阻尼生效：ρ_0 ${typeof row.rho_0==='number'?(row.rho_0*100).toFixed(0):'—'}% → ρ_eff ${(row.rho_eff*100).toFixed(0)}%（g_m4=${(row.g_m4*100).toFixed(0)}%，κ=${typeof row.m4_kap==='number'?row.m4_kap.toFixed(2):'0.45'}）`:undefined},typeof row.rho_eff==='number'?`${(row.rho_eff*100).toFixed(0)}%${(typeof row.g_m4==='number'&&row.g_m4>0.05)?'↓':''} · ${Math.round((row.tau||0)*100)}%`:'—'),
-        el('td',null,`${typeof row.p_lock==='number'?Math.round(row.p_lock*100)+'%':'—'} · ${typeof row.timp==='number'?row.timp.toFixed(2)+'°':'—'}`)
+        ]):el('span',{class:'muted'},'—')),
+        el('td',{class:'l c-grow',title:chTip||'无总增量数据'},totDelta!=null?el('span',{class:'attr-mini'},[
+          rowCfut!=null?el('span',{class:'attr-base',title:`盘前基准高点 c_fut_max = ${fmtT(rowCfut,2)}（${fmtH(row.h)} 及之后盘前曲线最高点）`},`基准 ${fmtTV(rowCfut,2)}`):null,
+          el('span',{class:`attr-tot ${totDelta>=0.04?'pos':(totDelta<=-0.04?'neg':'')}`},fmtDTV(totDelta,2)),
+          ...(attrNodes.length?[el('span',{class:'attr-eq'},'='),...attrNodes]:[el('span',{class:'muted',style:'font-size:10.5px'},'均衡')])
+        ]):el('span',{class:'muted'},'—')),
+        el('td',{class:'c-fit',title:(typeof row.g_m4==='number'&&row.g_m4>0.05)?`M4 晴空收敛动态阻尼生效：ρ_0 ${typeof row.rho_0==='number'?(row.rho_0*100).toFixed(0):'—'}% → ρ_eff ${(row.rho_eff*100).toFixed(0)}%（g_m4=${(row.g_m4*100).toFixed(0)}%，κ=${typeof row.m4_kap==='number'?row.m4_kap.toFixed(2):'0.45'}）`:undefined},typeof row.rho_eff==='number'?`${(row.rho_eff*100).toFixed(0)}%${(typeof row.g_m4==='number'&&row.g_m4>0.05)?'↓':''} · ${Math.round((row.tau||0)*100)}%`:'—'),
+        el('td',{class:'c-fit'},`${typeof row.p_lock==='number'?Math.round(row.p_lock*100)+'%':'—'} · ${typeof row.timp==='number'?fmtTV(row.timp,2):'—'}`)
       ]);
     }))
   ]);
@@ -856,6 +1214,18 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     tlWrap
   ]));
   if(savedTop>0)tlWrap.scrollTop=savedTop;
+
+  // Sync latest SEB-BSM hero temperature into top nav bar button so it matches the live panel
+  if(typeof document!=='undefined' && typeof document.querySelectorAll==='function' && typeof heroTempC==='number' && isFinite(heroTempC)){
+    const curNavDay=(typeof SD!=='undefined' && SD && SD.dayTab) ? SD.dayTab : '';
+    const thisDay=evDate || r.day || '';
+    if(!curNavDay || !thisDay || curNavDay===thisDay){
+      document.querySelectorAll('button[data-sd-part=".sd-box-h|SEB-BSM 盘中物理状态机"]').forEach(b=>{
+        b.textContent=`SEB-BSM 状态机（${fmtT(heroTempC,2)}）`;
+        b.title=`SEB-BSM 盘中物理状态机 · ${thisDay||'当日'} 综合物理中心 ${fmtT(heroTempC,2)}${timpVal!=null?` · 物理预期 ${fmtT(timpVal,2)}`:''}`;
+      });
+    }
+  }
 
   // Sync Stage-B pooling info into sibling P1 slot ONLY if server did not already render it
   if(sab && typeof document!=='undefined' && typeof document.querySelector==='function'){

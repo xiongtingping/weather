@@ -33,25 +33,26 @@ function sdWrfHourChart(d, word, loc, opts){
   const X = x => pl + x * (Wd - pl - pr) / 24, Y = v => pt + (hi - v) * (Hh - pt - pb) / (hi - lo);
   let g = "";
   const half = (Hh - pt - pb) / (hi - lo) / 2 >= 12;
+  const isF = sdIsF(d);
   const fz = compact ? 10.5 : 10;
-  for(let v = lo; v <= hi; v += 0.5) g += `<line x1="${pl}" x2="${Wd - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"${v % 1 ? ` stroke-opacity=".55"` : ""}/>${half || !(v % 1) ? `<text x="${pl - 4}" y="${Y(v) + 3.5}" text-anchor="end" font-size="${fz}" fill="var(--muted)">${v}°</text>` : ""}`;
+  for(let v = lo; v <= hi; v += 0.5) g += `<line x1="${pl}" x2="${Wd - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"${v % 1 ? ` stroke-opacity=".55"` : ""}/>${half || !(v % 1) ? `<text x="${pl - 4}" y="${Y(v) + 3.5}" text-anchor="end" font-size="${fz}" fill="var(--muted)">${sdTempV(v, isF ? 0 : (v % 1 ? 1 : 0), d)}°</text>` : ""}`;
   for(let x = 0; x <= 24; x += (compact ? 6 : 3)) g += `<text x="${X(x)}" y="${Hh - 6}" text-anchor="middle" font-size="${fz}" fill="var(--muted)">${String(x).padStart(2, "0")}:00</text>`;
   const nowX = hr(Date.now());
   if(nowX > 0 && nowX < 24) g += `<line x1="${X(nowX)}" x2="${X(nowX)}" y1="${pt}" y2="${Hh - pb}" stroke="var(--muted)" stroke-dasharray="2 3"/><text x="${X(nowX) + 3}" y="${pt + 9}" font-size="${fz}" fill="var(--muted)">现在</text>`;
-  if(truth != null) g += `<line x1="${pl}" x2="${Wd - pr}" y1="${Y(truth)}" y2="${Y(truth)}" stroke="var(--text)" stroke-dasharray="5 3"/><text x="${Wd - pr}" y="${Y(truth) - 4}" text-anchor="end" font-size="${fz}" fill="var(--text)">实测最高 ${sdN(truth, 0)}°</text>`;
+  if(truth != null) g += `<line x1="${pl}" x2="${Wd - pr}" y1="${Y(truth)}" y2="${Y(truth)}" stroke="var(--text)" stroke-dasharray="5 3"/><text x="${Wd - pr}" y="${Y(truth) - 4}" text-anchor="end" font-size="${fz}" fill="var(--text)">实测最高 ${sdTemp(truth, 0, d)}</text>`;
   L2.forEach(l => { g += `<polyline fill="none" stroke="${l.c}" stroke-width="${l.w}"${l.dash ? ` stroke-dasharray="${l.dash}"` : ""} points="${l.xy.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ")}"><title>${sdEsc(l.name)}</title></polyline>`; });
   const placed = [], hm = x => `${String(Math.floor(x)).padStart(2, "0")}:${String(Math.round((x - Math.floor(x)) * 60)).padStart(2, "0")}`;
   L2.filter(l => l.peak).map(l => ({l, p: l.xy.reduce((a, b) => b[1] > a[1] ? b : a)})).sort((a, b) => b.p[1] - a.p[1]).forEach(({l, p}) => {
     let ly = Math.max(pt + 9, Y(p[1]) - 7);
     placed.filter(o => Math.abs(o.x - X(p[0])) < 40).forEach(o => { if(Math.abs(o.ly - ly) < 12) ly = o.ly + 12; });
     placed.push({x: X(p[0]), ly});
-    g += `<g><title>${sdEsc(`${l.name} · ${hm(p[0])} 最高 ${sdN(p[1], 1)}°C`)}</title><circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3.2" fill="${l.c}"/><text x="${X(p[0])}" y="${ly}" text-anchor="middle" font-size="11" font-weight="700" fill="${l.c}" stroke="var(--card,#fff)" stroke-width="3" paint-order="stroke">${sdN(p[1], 1)}</text></g>`; });
+    g += `<g><title>${sdEsc(`${l.name} · ${hm(p[0])} 最高 ${sdTemp(p[1], 1, d)}`)}</title><circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3.2" fill="${l.c}"/><text x="${X(p[0])}" y="${ly}" text-anchor="middle" font-size="11" font-weight="700" fill="${l.c}" stroke="var(--card,#fff)" stroke-width="3" paint-order="stroke">${sdTempV(p[1], 1, d)}</text></g>`; });
   const segs = O.reduce((a, p, i) => { if(!i || p[0] - O[i - 1][0] > 2) a.push([]); a[a.length - 1].push(p); return a; }, []);
   segs.filter(sg => sg.length > 1).forEach(sg => { g += `<polyline fill="none" stroke="var(--text)" stroke-width="1.4" points="${sg.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ")}"/>`; });
-  O.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.8" fill="var(--text)"><title>${sdEsc(`机场报文 ${hm(p[0])} · ${sdN(p[1], 0)}°C`)}</title></circle>`; });
+  O.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.8" fill="var(--text)"><title>${sdEsc(`机场报文 ${hm(p[0])} · ${sdTemp(p[1], 0, d)}`)}</title></circle>`; });
   const key = L2.map(l => `<span><i style="width:14px;height:0;border-top:${Math.max(2, Math.round(l.w))}px ${l.dash ? "dashed" : "solid"} ${l.c};display:inline-block"></i>${sdEsc(l.name)}</span>`).join("")
-    + (O.length ? `<span><i style="width:7px;height:7px;border-radius:50%;background:var(--text);display:inline-block"></i>机场报文（${truth == null ? "至今" : "全天"}最高 ${sdN(Math.max(...O.map(p => p[1])), 0)}°）</span>` : "");
-  const tt = {t0: 0, t1: 24, W: Wd, H: Hh, L: pl, R: pr, T: pt, B: pb, i: 1, u: "h",
+    + (O.length ? `<span><i style="width:7px;height:7px;border-radius:50%;background:var(--text);display:inline-block"></i>机场报文（${truth == null ? "至今" : "全天"}最高 ${sdTemp(Math.max(...O.map(p => p[1])), 0, d)}）</span>` : "");
+  const tt = {t0: 0, t1: 24, W: Wd, H: Hh, L: pl, R: pr, T: pt, B: pb, i: 1, u: "h", f: isF ? 1 : 0,
     s: L2.map(l => ({n: l.name, c: l.c, dg: 1, p: l.xy.map(q => [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 100) / 100])}))
       .concat(O.length ? [{n: "机场实测", c: "var(--text)", hold: 1.5, dg: 0, p: O.map(q => [Math.round(q[0] * 1000) / 1000, q[1]])}] : [])};
   const early = d.role !== "ahead" && !R.ig && !R.gfs && R.fcst;
@@ -60,8 +61,8 @@ function sdWrfHourChart(d, word, loc, opts){
     : "两路临近预报（GFS / IFS+GDPS，卫星实测云）与机场报文";
   const igV = (W.nowcast_ig_updates || []).filter(r => r.ready_utc && r.sat_c != null);
   const gV = [W.nowcast_first, ...(W.nowcast_updates || [])].filter(r => r && r.ready_utc && r.sat_c != null).sort((a, b) => String(a.ready_utc).localeCompare(String(b.ready_utc)));
-  const vLines = [...(igV.length ? [{pts: igV.map(r => [r.ready_utc, r.sat_c]), stroke: SD_WRF_COL.ig, width: 2, label: "IFS+GDPS 各版", marks: igV.map(r => [r.ready_utc, r.sat_c, `IFS+GDPS · 云图 ${r.last_scan_utc ? loc(`${day}T${r.last_scan_utc}:00Z`) : "—"} · ${loc(r.ready_utc)} 出数 · ${sdN(r.sat_c, 1)}°C`])}] : []),
-    ...(gV.length ? [{pts: gV.map(r => [r.ready_utc, r.sat_c]), stroke: SD_WRF_COL.gfs, width: 2, label: "GFS 各版", marks: gV.map(r => [r.ready_utc, r.sat_c, `GFS · 云图 ${r.last_scan_utc ? loc(`${day}T${r.last_scan_utc}:00Z`) : "—"} · ${loc(r.ready_utc)} 出数 · ${sdN(r.sat_c, 1)}°C`])}] : []),
+  const vLines = [...(igV.length ? [{pts: igV.map(r => [r.ready_utc, r.sat_c]), stroke: SD_WRF_COL.ig, width: 2, label: "IFS+GDPS 各版", marks: igV.map(r => [r.ready_utc, r.sat_c, `IFS+GDPS · 云图 ${r.last_scan_utc ? loc(`${day}T${r.last_scan_utc}:00Z`) : "—"} · ${loc(r.ready_utc)} 出数 · ${sdTemp(r.sat_c, 1, d)}`])}] : []),
+    ...(gV.length ? [{pts: gV.map(r => [r.ready_utc, r.sat_c]), stroke: SD_WRF_COL.gfs, width: 2, label: "GFS 各版", marks: gV.map(r => [r.ready_utc, r.sat_c, `GFS · 云图 ${r.last_scan_utc ? loc(`${day}T${r.last_scan_utc}:00Z`) : "—"} · ${loc(r.ready_utc)} 出数 · ${sdTemp(r.sat_c, 1, d)}`])}] : []),
     ...(gV.some(r => r.metar_max_so_far_c != null) ? [{pts: gV.filter(r => r.metar_max_so_far_c != null).map(r => [r.ready_utc, r.metar_max_so_far_c]), stroke: "#6e7781", dash: true, label: "出数时已报最高"}] : [])];
   const versions = igV.length + gV.length > 2 ? `<details style="margin-top:4px"><summary class="muted sd-sub" style="cursor:pointer">${word}各版最高温（按出数时间，IFS+GDPS ${igV.length} 版 · GFS ${gV.length} 版）</summary>${sdTimeTempChart(vLines, null, null, {h: 150, ...sdAxisOpts(d)})}</details>` : "";
   return `<div class="muted sd-sub" style="margin-top:4px" title="${sdEsc(what)}">${word} ${sdEsc(day.slice(5))} 逐小时气温（当地时）</div>
@@ -79,7 +80,7 @@ function sdTafDayCard(day){
   const caps = (day.taf || {}).captures || [], txs = caps.filter(c => c.tx_c != null);
   const last = txs[txs.length - 1], first = txs[0];
   const txSummary = last
-    ? `<span class="sd-mc-mode" style="margin-left:auto">TAF TX <b>${sdN(last.tx_c, 0)}°C</b>（${sdEsc(sdLocal(last.issued_at_utc, true))} 签发）${first !== last ? ` · 首次 ${sdN(first.tx_c, 0)}°C` : ""}</span>`
+    ? `<span class="sd-mc-mode" style="margin-left:auto">TAF TX <b>${sdTemp(last.tx_c, 0, day)}</b>（${sdEsc(sdLocal(last.issued_at_utc, true))} 签发）${first !== last ? ` · 首次 ${sdTemp(first.tx_c, 0, day)}` : ""}</span>`
     : `<span class="muted sd-sub" style="margin-left:auto">${caps.length ? "当日 TAF 暂未带 TX" : "当日暂无 TAF"}</span>`;
   const rawHtml = sdTafRaw(SD.data || {}, "", day);
   if(!rawHtml && !txs.length) return "";
@@ -196,13 +197,13 @@ function sdNgrRadFormula(G, T, radZ, stationId){
     const sideName = isWarm ? "bw" : "bc";
     const sideVal = isWarm ? bw : bc;
     const calcLine = radZ != null
-      ? `<br>本次生效：c0 <b>${sdSg(c0, 3)}</b> ＋ ${sideName} <b>${sdSg(sideVal, 3)}</b> × radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b>${sdSg(radC, 2)}°C</b>` : ""}`
+      ? `<br>本次生效：c0 <b>${sdTempDiffV(c0, 3)}</b> ＋ ${sideName} <b>${sdTempDiffV(sideVal, 3)}</b> × radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b>${sdTempSg(radC, 2)}</b>` : ""}`
       : "";
     const fleetNote = (rWarm != null || rCold != null)
-      ? ` <span class="muted">（全队基线 r_warm ${sdSg(rWarm, 3)} / r_cold ${sdSg(rCold, 3)} 未用）</span>`
+      ? ` <span class="muted">（全队基线 r_warm ${sdTempDiffV(rWarm, 3)} / r_cold ${sdTempDiffV(rCold, 3)} 未用）</span>`
       : "";
     return `<div class="sd-rad-formula" title="盆地逆温专属双侧因果辐射公式（ZUUU/ZUCK/ZBAA）：radiation_c = c0 + bw·max(radZ,0) + bc·min(radZ,0)">`
-      + `P0 辐射斜率（<b>盆地专属双侧</b>）：截距 c0 <b>${sdSg(c0, 3)}°C</b> · 暖斜率 bw <b>${sdSg(bw, 3)}</b> / 冷斜率 bc <b>${sdSg(bc, 3)}</b> °C/σ`
+      + `P0 辐射斜率（<b>盆地专属双侧</b>）：截距 c0 <b>${sdTempSg(c0, 3)}</b> · 暖斜率 bw <b>${sdTempDiffV(bw, 3)}</b> / 冷斜率 bc <b>${sdTempDiffV(bc, 3)}</b> ${sdTempU()}/σ`
       + `${calcLine}${fleetNote}</div>`;
   }
   if(radZ == null && rWarm == null && rCold == null) return "";
@@ -218,19 +219,19 @@ function sdNgrRadFormula(G, T, radZ, stationId){
   if(hasPrior){
     const effSlope = (sideVal != null ? Number(sideVal) : 0) + priorSlope;
     const splitTip = (radZ != null && sideVal != null)
-      ? `全队项 ${sdSg(Number(sideVal) * radZ, 3)}°C ＋ 站点先验项 ${sdSg(ct.rad_prior_c != null ? ct.rad_prior_c : priorSlope * radZ, 3)}°C`
+      ? `全队项 ${sdTempSg(Number(sideVal) * radZ, 3)} ＋ 站点先验项 ${sdTempSg(ct.rad_prior_c != null ? ct.rad_prior_c : priorSlope * radZ, 3)}`
       : "";
     const calcLine = (radZ != null && sideVal != null)
-      ? `<br>本次生效：（${sideName} <b>${sdSg(sideVal, 3)}</b> ＋ 站点先验 <b>${sdSg(priorSlope, 3)}</b> ＝ 合成斜率 <b>${sdSg(effSlope, 3)}</b>）× radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b title="${sdEsc(splitTip)}">${sdSg(radC, 2)}°C</b>` : ""}`
+      ? `<br>本次生效：（${sideName} <b>${sdTempDiffV(sideVal, 3)}</b> ＋ 站点先验 <b>${sdTempDiffV(priorSlope, 3)}</b> ＝ 合成斜率 <b>${sdTempDiffV(effSlope, 3)}</b>）× radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b title="${sdEsc(splitTip)}">${sdTempSg(radC, 2)}</b>` : ""}`
       : "";
     return `<div class="sd-rad-formula" title="普通站辐射公式：radiation_c = (r_side + α_rad × δ_r) × radZ；其中 α_rad·δ_r 为 2 年纯原生确定性残差 EB 站点辐射斜率偏离先验">`
-      + `P0 辐射斜率（<b>普通站</b>，°C/σ）：全队 r_warm <b>${sdSg(rWarm, 3)}</b> / r_cold <b>${sdSg(rCold, 3)}</b> ＋ 站点先验 α <b>${sdN(alpha, 3)}</b> × δ<sub>r</sub> <b>${sdSg(deltaR, 3)}</b>（＝<b>${sdSg(priorSlope, 3)}</b>）`
+      + `P0 辐射斜率（<b>普通站</b>，${sdTempU()}/σ）：全队 r_warm <b>${sdTempDiffV(rWarm, 3)}</b> / r_cold <b>${sdTempDiffV(rCold, 3)}</b> ＋ 站点先验 α <b>${sdN(alpha, 3)}</b> × δ<sub>r</sub> <b>${sdSg(deltaR, 3)}</b>（＝<b>${sdTempDiffV(priorSlope, 3)}</b>）`
       + `${calcLine}</div>`;
   }
   const calcLine = radZ != null
-    ? ` · 本次生效 <b>${sideName}</b> × radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b>${sdSg(radC, 2)}°C</b>` : ""}`
+    ? ` · 本次生效 <b>${sideName}</b> × radZ <b>${sdSg(radZ, 2)}σ</b>${radC != null ? ` ＝ <b>${sdTempSg(radC, 2)}</b>` : ""}`
     : "";
-  return `<div class="sd-rad-formula" title="辐射斜率：预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 °C">P0 辐射斜率（°C/σ）：r_warm <b>${sdSg(rWarm, 3)}</b> / r_cold <b>${sdSg(rCold, 3)}</b>${calcLine}</div>`;
+  return `<div class="sd-rad-formula" title="辐射斜率：预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 ${sdTempU()}">P0 辐射斜率（${sdTempU()}/σ）：r_warm <b>${sdTempDiffV(rWarm, 3)}</b> / r_cold <b>${sdTempDiffV(rCold, 3)}</b>${calcLine}</div>`;
 }
 const SD_RADZ_BINS = [
   {lo: -Infinity, hi: -1.2, range: "< −1.2σ", label: "极阴/雨雾", tone: "cold4", mLo: -2.0, mHi: -1.2},
@@ -272,25 +273,25 @@ function sdInvFogInterpretation(F, kt, radZ, radC, stationId){
   const strongInv = inv != null && invP65 != null && Number(inv) >= Number(invP65);
   const isSunny = (kt != null && Number(kt) >= 0.50) || (radZ != null && Number(radZ) >= 0.50);
   if(isSunny && inv != null && Number(inv) >= 1.0 && dep != null && Number(dep) <= 2.5 && prcp < 1.0){
-    return {tag: "晴空辐射破雾", color: "var(--amber)", text: `晴空清晨辐射冷却 + 午后破雾强增温（08h 贴地逆温 ${sdSg(inv, 1)}°C、清晨露点差 ${sdN(dep, 2)}°C 易起晨雾，白天强直射迅速烤散晨雾、打穿浅逆温${radC != null ? `，P0 正向拉升 ${sdSg(radC, 2)}°C` : ""}）`};
+    return {tag: "晴空辐射破雾", color: "var(--amber)", text: `晴空清晨辐射冷却 + 午后破雾强增温（08h 贴地逆温 ${sdTempSg(inv, 1)}、清晨露点差 ${sdTempDiff(dep, 2)} 易起晨雾，白天强直射迅速烤散晨雾、打穿浅逆温${radC != null ? `，P0 正向拉升 ${sdTempSg(radC, 2)}` : ""}）`};
   }
   if(isSunny && inv != null && Number(inv) >= 2.0){
-    return {tag: "晴空清晨强逆温", color: "var(--amber)", text: `晴朗清晨强逆温（T850−T2m ${sdSg(inv, 1)}°C），白天光照充足、午后混合层抬升充分`};
+    return {tag: "晴空清晨强逆温", color: "var(--amber)", text: `晴朗清晨强逆温（T850−T2m ${sdTempSg(inv, 1)}），白天光照充足、午后混合层抬升充分`};
   }
   if(radZ != null && Number(radZ) <= -0.80 && strongInv){
     if(st === "ZUUU"){
-      return {tag: "深阴强逆温 · 防低估", color: "var(--amber)", text: `深阴（radZ ${sdSg(radZ, 2)}σ）+ 强 850hPa 逆温（${sdSg(inv, 1)}°C ≥ P65 ${sdSg(invP65, 1)}°C）：历史实测成都模式报出强逆温时往往过度悲观，警惕实测午后偏暖`};
+      return {tag: "深阴强逆温 · 防低估", color: "var(--amber)", text: `深阴（radZ ${sdSg(radZ, 2)}σ）+ 强 850hPa 逆温（${sdTempSg(inv, 1)} ≥ P65 ${sdTempSg(invP65, 1)}）：历史实测成都模式报出强逆温时往往过度悲观，警惕实测午后偏暖`};
     }
-    return {tag: "极阴强逆温 · 防冷超跌", color: "#1d4ed8", text: `极阴/深阴（radZ ${sdSg(radZ, 2)}σ）+ 强 850hPa 逆温（${sdSg(inv, 1)}°C ≥ P65 ${sdSg(invP65, 1)}°C）：触及历史深阴冷偏区，警惕实测偏冷超跌风险`};
+    return {tag: "极阴强逆温 · 防冷超跌", color: "#1d4ed8", text: `极阴/深阴（radZ ${sdSg(radZ, 2)}σ）+ 强 850hPa 逆温（${sdTempSg(inv, 1)} ≥ P65 ${sdTempSg(invP65, 1)}）：触及历史深阴冷偏区，警惕实测偏冷超跌风险`};
   }
   if(radZ != null && Number(radZ) <= -0.80 && dayRh != null && Number(dayRh) >= 82 && dayWind != null && Number(dayWind) <= 8.0){
     return {tag: "白天湿冷低风", color: "#1d4ed8", text: `白天 10–15h 持续湿冷低风（均湿 ${sdN(dayRh, 0)}%、均风 ${sdN(dayWind, 1)} km/h）：低空水汽与冷池不易扩散，防午后升温不及预期`};
   }
   if(kt != null && Number(kt) < 0.45 && radZ != null && Number(radZ) <= -0.30 && prcp < 0.5){
-    return {tag: "标准云盖干阴", color: SD_COL.P0, text: `标准云盖干阴（${strongInv ? `逆温 ${sdSg(inv, 1)}°C ≥ P65` : "未触发强逆温"}，云层遮蔽直射光${radC != null ? `，P0 纠偏 ${sdSg(radC, 2)}°C` : ""}）`};
+    return {tag: "标准云盖干阴", color: SD_COL.P0, text: `标准云盖干阴（${strongInv ? `逆温 ${sdTempSg(inv, 1)} ≥ P65` : "未触发强逆温"}，云层遮蔽直射光${radC != null ? `，P0 纠偏 ${sdTempSg(radC, 2)}` : ""}）`};
   }
   if(kt != null && Number(kt) < 0.50 && rh != null && Number(rh) >= 88 && dep != null && Number(dep) <= 1.5){
-    return {tag: "微阴高湿轻雾", color: SD_COL.P0, text: `微阴高湿轻雾（清晨 RH ${sdN(rh, 1)}%、露点差 ${sdN(dep, 2)}°C），上午散雾节奏决定午后升温幅度`};
+    return {tag: "微阴高湿轻雾", color: SD_COL.P0, text: `微阴高湿轻雾（清晨 RH ${sdN(rh, 1)}%、露点差 ${sdTempDiff(dep, 2)}），上午散雾节奏决定午后升温幅度`};
   }
   if(prcp >= 1.0 && kt != null && Number(kt) < 0.50){
     return {tag: "阴雨压温", color: SD_COL.P0, text: `预报降雨 ${sdN(prcp, 1)} mm 伴厚云遮挡，白天升温明显受抑`};
@@ -308,7 +309,7 @@ function sdInvFogPanel(day, R, G, liveKt, liveRadZ, stationId){
   const inv = F.inversion_850_2m_08h_c, invP65 = F.inv_p65_c;
   const strongInv = inv != null && invP65 != null && Number(inv) >= Number(invP65);
   const invSub = invP65 != null
-    ? `vs 2年 P65 ${sdSg(invP65, 1)}°C${strongInv ? " · 达到强逆温" : " · 弱于强逆温"}`
+    ? `vs 2年 P65 ${sdTempSg(invP65, 1, day)}${strongInv ? " · 达到强逆温" : " · 弱于强逆温"}`
     : "正值＝上暖下冷逆温盖";
   const windSub = F.wind_med_kmh != null
     ? `历史日最大风中位 ${sdN(F.wind_med_kmh, 1)} km/h · 降水 ${sdN(F.precipitation_sum, 1)} mm`
@@ -324,12 +325,304 @@ function sdInvFogPanel(day, R, G, liveKt, liveRadZ, stationId){
     + `<span class="muted" style="font-size:11px">${srcNote}${F.captured_at_utc ? ` · ${sdEsc(sdLocal(F.captured_at_utc, true))}` : ""}</span></div>`
     + `<div class="sd-invfog-note"><b>${roleLabel}：</b>${sdEsc(interp.text)}</div>`
     + `<div class="sd-invfog-grid">`
-    + `<div class="sd-invfog-item"><span>清晨 06–10h RH / 露点差</span><b>${F.morning_rh_mean_pct != null ? `${sdN(F.morning_rh_mean_pct, 1)}%` : "—"} · ${F.morning_dewpoint_dep_c != null ? `${sdN(F.morning_dewpoint_dep_c, 2)}°C` : "—"}</b><i>露点差 ≤1.5°C 易起晨雾</i></div>`
-    + `<div class="sd-invfog-item"><span>08h T2m / T850</span><b>${F.morning_temp_2m_08h_c != null ? `${sdN(F.morning_temp_2m_08h_c, 1)}°C` : "—"} / ${F.temp_850hpa_08h_c != null ? `${sdN(F.temp_850hpa_08h_c, 1)}°C` : "—"}</b><i>地面 2m 对比 850hPa 高空</i></div>`
-    + `<div class="sd-invfog-item"><span>逆温 T850−T2m</span><b>${inv != null ? `${sdSg(inv, 1)}°C` : "—"}</b><i>${sdEsc(invSub)}</i></div>`
+    + `<div class="sd-invfog-item"><span>清晨 06–10h RH / 露点差</span><b>${F.morning_rh_mean_pct != null ? `${sdN(F.morning_rh_mean_pct, 1)}%` : "—"} · ${F.morning_dewpoint_dep_c != null ? sdTempDiff(F.morning_dewpoint_dep_c, 2, day) : "—"}</b><i>露点差 ≤${sdTempDiff(1.5, 1, day)} 易起晨雾</i></div>`
+    + `<div class="sd-invfog-item"><span>08h T2m / T850</span><b>${F.morning_temp_2m_08h_c != null ? sdTemp(F.morning_temp_2m_08h_c, 1, day) : "—"} / ${F.temp_850hpa_08h_c != null ? sdTemp(F.temp_850hpa_08h_c, 1, day) : "—"}</b><i>地面 2m 对比 850hPa 高空</i></div>`
+    + `<div class="sd-invfog-item"><span>逆温 T850−T2m</span><b>${inv != null ? sdTempSg(inv, 1, day) : "—"}</b><i>${sdEsc(invSub)}</i></div>`
     + `<div class="sd-invfog-item"><span>白天 10–15h wind_speed_10m / RH</span><b>${F.daytime_wind_10_15h_kmh != null ? `${sdN(F.daytime_wind_10_15h_kmh, 1)} km/h` : "—"} · ${F.daytime_rh_10_15h_pct != null ? `${sdN(F.daytime_rh_10_15h_pct, 0)}%` : "—"}</b><i>监测白天持续湿冷低风</i></div>`
     + `<div class="sd-invfog-item"><span>日最大风 / 降水</span><b>${F.windspeed_10m_max != null ? `${sdN(F.windspeed_10m_max, 1)} km/h` : "—"} · ${F.precipitation_sum != null ? `${sdN(F.precipitation_sum, 1)} mm` : "—"}</b><i>${sdEsc(windSub)}</i></div>`
     + `</div>`
+    + `</div>`;
+}
+function sdPremarketPriorsPanel(day){
+  const P = day && day.premarket_priors;
+  if(!P) return "";
+  const isToday = day && day.role === "today";
+  const roleLabel = isToday ? "今日"
+    : day && day.role === "ahead" ? "明日"
+    : day && day.role === "yesterday" ? "昨日"
+    : day && day.role === "ahead2" ? "后日" : "当日";
+
+  const warmReasons = [], coldReasons = [], narrowReasons = [], wideReasons = [];
+  const cards = [];
+  const CP = P.capture_progress || null;
+  const cpUp = CP && CP.upper_air, cpLc = CP && CP.lowcloud, cpPh = CP && CP.physics;
+  const totalSt = (CP && CP.total_stations) || 49;
+  const upFoot = "GFS 74天验算已收口 · 仅作盘前只读参考（不入 P0）";
+  const lcFoot = "GFS 74天验算已收口（弱于现役云量项）· 仅作盘前参考";
+  const p0RuleLive = (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  const phFoot = `已上线 ${p0RuleLive}（74天四门过门）`;
+
+  // 1) 低空层结稳定度 T925(14h) - T850(14h)
+  const lapse = P.lapse_925_850_14h_c;
+  let lapseTag = "中心·无数据", lapseTone = "neutral", lapseDesc = "待高空预报存档";
+  if(lapse != null){
+    if(lapse >= 5.5){
+      lapseTag = "中心·偏暖"; lapseTone = "warm";
+      lapseDesc = "层结不稳定、对流混合顺畅，历史显著偏暖";
+      warmReasons.push(`低空层结偏强（温差 ${sdTempSg(lapse, 1, day)}，对流混合顺畅）`);
+    } else if(lapse <= 2.5){
+      lapseTag = "中心·偏冷"; lapseTone = "cold";
+      lapseDesc = "低空强稳定/逆温盖压制，实况易较预报偏冷";
+      coldReasons.push(`低空强稳定/逆温盖（温差仅 ${sdTempSg(lapse, 1, day)}）`);
+    } else {
+      lapseTag = "中心·中性"; lapseTone = "neutral";
+      lapseDesc = "低空垂直混合常规，无明显逆温锁冷";
+    }
+  }
+  const lapseSub = (P.t925_14h_c != null && P.t850_14h_c != null)
+    ? `14h 925hPa ${sdTemp(P.t925_14h_c, 1, day)} / 850hPa ${sdTemp(P.t850_14h_c, 1, day)}`
+    : "925hPa 对比 850hPa（14h）";
+  cards.push({
+    title: "低空层结稳定度（T925−T850）",
+    tag: lapseTag, tone: lapseTone,
+    val: lapse != null ? sdTempSg(lapse, 2, day) : "—",
+    sub: lapseSub,
+    desc: `${lapseDesc} · ${upFoot}`,
+  });
+
+  // 2) 午后峰值边界层高度 blh_pk (11-16h max)
+  const blh = P.blh_pk_m;
+  let blhTag = "中心·无数据", blhTone = "neutral", blhDesc = "待高空边界层存档";
+  if(blh != null){
+    if(blh >= 1300){
+      blhTag = "中心·偏暖"; blhTone = "warm";
+      blhDesc = "边界层深厚、垂直通风充分，利好午后冲高";
+      warmReasons.push(`边界层深厚（${Math.round(blh)} m，通风充分）`);
+    } else if(blh <= 500){
+      blhTag = "中心·偏冷"; blhTone = "cold";
+      blhDesc = "浅薄边界层闷盖锁冷，冷湿空气难散";
+      coldReasons.push(`边界层浅薄闷盖（仅 ${Math.round(blh)} m）`);
+    } else {
+      blhTag = "中心·中性"; blhTone = "neutral";
+      blhDesc = "边界层高度适中，垂直交换正常";
+    }
+  }
+  const blhSub = P.blh_vent != null
+    ? `11–16h 峰值 · 通风指数 ${sdSg(P.blh_vent, 2)}`
+    : "11–16h 预报最高边界层厚度";
+  cards.push({
+    title: "午后峰值边界层高度",
+    tag: blhTag, tone: blhTone,
+    val: blh != null ? `${Math.round(blh)} m` : "—",
+    sub: blhSub,
+    desc: `${blhDesc} · ${upFoot}`,
+  });
+
+  // 3) 分层低云量 fc_low (09-15h mean)
+  const fcl = P.fc_low_09_15h_pct;
+  let fclTag = "中心·无数据", fclTone = "neutral", fclDesc = "待分层低云采集";
+  if(fcl != null){
+    if(fcl >= 55){
+      fclTag = "中心·偏冷"; fclTone = "cold";
+      fclDesc = "低云厚重强遮阳（反照率远高于高云），实况易偏冷";
+      coldReasons.push(`09–15h 低云厚重（${sdN(fcl, 0)}%）`);
+    } else if(fcl >= 20){
+      fclTag = "中心·轻压"; fclTone = "neutral";
+      fclDesc = "存在局部低云遮挡，留意午间透光变化";
+    } else {
+      fclTag = "中心·透光"; fclTone = "warm";
+      fclDesc = "低云稀薄不挡光，利于地面辐射升温";
+      warmReasons.push(`白天低云稀薄（${sdN(fcl, 0)}%）`);
+    }
+  }
+  const hasMidHigh = P.fc_mid_09_15h_pct != null || P.fc_high_09_15h_pct != null;
+  const fclSub = hasMidHigh
+    ? `中云 ${P.fc_mid_09_15h_pct != null ? `${sdN(P.fc_mid_09_15h_pct, 0)}%` : "—"} · 高云 ${P.fc_high_09_15h_pct != null ? `${sdN(P.fc_high_09_15h_pct, 0)}%` : "—"}`
+    : (P.lowcloud_source === "hourly_sky_fallback" ? "来自逐小时预报低云（09–15h 均值）" : "09–15h 低层云覆盖均值");
+  cards.push({
+    title: "分层低云量（09–15h）",
+    tag: fclTag, tone: fclTone,
+    val: fcl != null ? `${sdN(fcl, 0)}%` : "—",
+    sub: fclSub,
+    desc: `${fclDesc} · ${lcFoot}`,
+  });
+
+  // 4) 预报日较差（T2m 振幅）与峰值时点偏移
+  const dtr = P.t2m_dtr_c, pkHr = P.peak_local_hour, pkOff = P.peak_off_noon_h;
+  const isOffPeak = pkOff != null && pkOff > 0;
+  let dtrTag = "中心·常规", dtrTone = "neutral", dtrDesc = "常规太阳日循环峰值";
+  if(isOffPeak){
+    dtrTag = "宽度·拉宽"; dtrTone = "wide";
+    dtrDesc = "非午后异常峰值（锋面/平流主导），预报易偏离或误差放大";
+    wideReasons.push(`峰值出现在 ${String(pkHr).padStart(2, "0")}:00（偏离正午 ${sdN(pkOff, 1)}h）`);
+  } else if(dtr != null && dtr >= 11){
+    dtrTag = "中心·大振幅"; dtrTone = "warm";
+    dtrDesc = "晴干辐射主导大日较差，午后升温弹性较高";
+    warmReasons.push(`大日较差辐射升温（${sdTempDiff(dtr, 1, day)}）`);
+  } else if(dtr != null && dtr <= 5){
+    dtrTag = "中心·小振幅"; dtrTone = "cold";
+    dtrDesc = "日较差偏窄（阴湿或平流控温），升温空间受限";
+  }
+  const dtrVal = (dtr != null ? sdTempDiff(dtr, 1, day) : "—")
+    + (pkHr != null ? ` · ${String(pkHr).padStart(2, "0")}:00` : "");
+  const dtrSub = pkHr != null
+    ? `预报最高温峰值 ${String(pkHr).padStart(2, "0")}:00${isOffPeak ? `（偏离午后 ${sdN(pkOff, 1)}h）` : "（正常午后窗）"}`
+    : "全天 2m 气温最高减最低";
+  cards.push({
+    title: "预报日较差与峰值时点",
+    tag: dtrTag, tone: dtrTone,
+    val: dtrVal,
+    sub: dtrSub,
+    desc: `${dtrDesc} · 峰值偏移 ${phFoot}`,
+  });
+
+  // 5) 高空 850hPa 日内冷暖平流 T850(15h) - T850(06h)
+  const adv = P.t850_adv_day_c;
+  let advTag = "宽度·无数据", advTone = "neutral", advDesc = "待高空 850hPa 存档";
+  if(adv != null){
+    if(adv >= 1.5){
+      advTag = "宽度·收窄"; advTone = "narrow";
+      advDesc = "白天高空暖平流/稳定下沉，预报误差趋于收敛";
+      narrowReasons.push(`850hPa 暖平流（${sdTempSg(adv, 1, day)}）`);
+    } else if(adv <= -1.5){
+      advTag = "宽度·拉宽"; advTone = "wide";
+      advDesc = "白天高空冷平流切入，冷空气过境时点差易放大误差";
+      wideReasons.push(`850hPa 冷平流切入（${sdTempSg(adv, 1, day)}）`);
+    } else {
+      advTag = "宽度·常规"; advTone = "neutral";
+      advDesc = "850hPa 高空平流平稳，误差宽度正常";
+    }
+  }
+  const advSub = (P.t850_06h_c != null && P.t850_15h_c != null)
+    ? `850hPa 06h ${sdTemp(P.t850_06h_c, 1, day)} → 15h ${sdTemp(P.t850_15h_c, 1, day)}`
+    : "15h 对比 06h 高空气团变温";
+  cards.push({
+    title: "高空 850hPa 日内平流",
+    tag: advTag, tone: advTone,
+    val: adv != null ? sdTempSg(adv, 2, day) : "—",
+    sub: advSub,
+    desc: `${advDesc} · ${upFoot}`,
+  });
+
+  // 6) 地面预报日最大风速
+  const wind = P.windspeed_10m_max_kmh, wMed = P.wind_med_kmh;
+  const wRatio = (wind != null && wMed != null && wMed > 0) ? (wind / wMed) : null;
+  let windTag = "宽度·无数据", windTone = "neutral", windDesc = "待日最大风速预报";
+  if(wind != null){
+    if(wind >= 22 || (wRatio != null && wRatio >= 1.35)){
+      windTag = "宽度·收窄"; windTone = "narrow";
+      windDesc = "强风混合充分，打破局地微气候与逆温，分布更集中";
+      narrowReasons.push(`强风充分混合（${sdN(wind, 1)} km/h）`);
+    } else if(wind <= 10 || (wRatio != null && wRatio <= 0.70)){
+      windTag = "宽度·拉宽"; windTone = "wide";
+      windDesc = "静风微风易现局地雾冷或热岛分化，需防尾部偏离";
+      wideReasons.push(`静风微风易分化（${sdN(wind, 1)} km/h）`);
+    } else {
+      windTag = "宽度·常规"; windTone = "neutral";
+      windDesc = "地面风力适中，误差宽度处于常年水平";
+    }
+  }
+  const windSub = wMed != null
+    ? `对比本站中位 ${sdN(wMed, 1)} km/h${wRatio != null ? `（${sdN(wRatio, 2)}×）` : ""}`
+    : "当日 10m 预报最大风速";
+  cards.push({
+    title: "地面日最大风速",
+    tag: windTag, tone: windTone,
+    val: wind != null ? `${sdN(wind, 1)} km/h` : "—",
+    sub: windSub,
+    desc: `${windDesc} · ${phFoot}`,
+  });
+
+  // GFS 74 天验算收口结论与本地归档健康条
+  let progHtml = "";
+  const p0RuleCur = (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  const milestonePill = `<span class="sd-priors-badge is-ready">${sdEsc(p0RuleCur)} 已上线 · 74天验算收口</span>`;
+  if(CP){
+    const streamDefs = [
+      {
+        label: "日最大风速 / 峰值时点偏移",
+        obj: cpPh,
+        stCls: "ready",
+        badge: `已上线 ${p0RuleCur}`,
+        note: "74天四门全过（P0 -0.00137 / CLOB 0误杀），已并入现役 P0",
+      },
+      {
+        label: "高空层结 / 边界层 / 850hPa 平流",
+        obj: cpUp,
+        stCls: "closed",
+        badge: "74天验算收口 · 只读参考",
+        note: "GFS 74天全样本已验（权重归零），仅作冬季逆温人工参考、不入 P0",
+      },
+      {
+        label: "分层低云 / 日较差（Phase 1）",
+        obj: cpLc,
+        stCls: "closed",
+        badge: "74天验算收口 · 只读参考",
+        note: "GFS 74天全样本已验（弱于现役云量项），持续存档供盘前参考、不入 P0",
+      },
+    ];
+    const bannerText = `GFS 74 天严格验算已收口：非午后峰值偏移 ＋ 地面日最大风速（C2_WIND_SD+PEAK）全四门通过，已正式上线 ${p0RuleCur}；高空层结 / 边界层 / 分层低云 / 850hPa 平流经 74 天全样本实测仅冬季寒潮偶发、全季无稳健增益，保留为盘前只读气象参考、不写入 P0。`;
+
+    const progCards = streamDefs.map(sd => {
+      const o = sd.obj || {};
+      const days = o.days_collected || 0;
+      const todaySt = o.today_stations || 0;
+      const since = o.first_date ? `${o.first_date} 起 · ` : "";
+      return `<div class="sd-priors-prog-card st-${sd.stCls}">`
+        + `<div class="sd-priors-prog-top"><span>${sdEsc(sd.label)}</span><em class="sd-priors-prog-st st-${sd.stCls}">${sdEsc(sd.badge)}</em></div>`
+        + `<div class="sd-priors-prog-meta"><b>本地已存 ${days} 天</b><span>今日覆盖 ${todaySt}/${totalSt} 站</span></div>`
+        + `<div class="sd-priors-prog-eta">${sdEsc(since + sd.note)}</div>`
+        + `</div>`;
+    }).join("");
+
+    progHtml = `<div class="sd-priors-prog st-ready">`
+      + `<div class="sd-priors-prog-banner"><b>GFS 74 天验算收口结论：</b>${sdEsc(bannerText)}</div>`
+      + `<div class="sd-priors-prog-grid">${progCards}</div>`
+      + `</div>`;
+  }
+
+  // 综合解读
+  let overallTag = "中心中性", overallColor = "#64748b", centerText = "各项盘前中心因子大体中性，未见单边强偏差";
+  if(warmReasons.length > 0 && coldReasons.length === 0){
+    overallTag = "中心偏暖倾向"; overallColor = "#d97706";
+    centerText = `中心偏暖驱动：${warmReasons.join("、")}`;
+  } else if(coldReasons.length > 0 && warmReasons.length === 0){
+    overallTag = "中心偏冷压制"; overallColor = "#2563eb";
+    centerText = `中心偏冷压制：${coldReasons.join("、")}`;
+  } else if(warmReasons.length > 0 && coldReasons.length > 0){
+    overallTag = "中心多空并存"; overallColor = "#7c3aed";
+    centerText = `偏暖（${warmReasons.join("、")}）与偏冷（${coldReasons.join("、")}）并存，关注盘中实况确认`;
+  }
+
+  let spreadPill = "", spreadText = "误差宽度处于常规区间";
+  if(wideReasons.length > 0 && narrowReasons.length === 0){
+    spreadPill = `<span class="sd-priors-badge is-wide">误差警惕拉宽</span>`;
+    spreadText = `误差宽度警惕拉宽：${wideReasons.join("、")}`;
+  } else if(narrowReasons.length > 0 && wideReasons.length === 0){
+    spreadPill = `<span class="sd-priors-badge is-narrow">误差趋于收窄</span>`;
+    spreadText = `误差宽度趋于收窄：${narrowReasons.join("、")}`;
+  } else if(wideReasons.length > 0 && narrowReasons.length > 0){
+    spreadPill = `<span class="sd-priors-badge is-neutral">宽度因子互抵</span>`;
+    spreadText = `收窄（${narrowReasons.join("、")}）与拉宽（${wideReasons.join("、")}）因子并存`;
+  }
+
+  const srcParts = [];
+  if(P.upper_air_captured_at_utc) srcParts.push(`高空 ${sdLocal(P.upper_air_captured_at_utc, true)}`);
+  if(P.lowcloud_source === "ssot_forward"){
+    srcParts.push(`低云 SSOT${P.lowcloud_captured_at_utc ? ` ${sdLocal(P.lowcloud_captured_at_utc, true)}` : ""}`);
+  } else if(P.lowcloud_source === "hourly_sky_fallback"){
+    srcParts.push("低云 逐小时预报回退");
+  }
+  const srcLine = srcParts.length ? srcParts.join(" · ") : "只读盘前先验";
+
+  const cardsHtml = cards.map(c =>
+    `<div class="sd-priors-item tone-${c.tone}">`
+    + `<div class="sd-priors-item-hd"><span>${sdEsc(c.title)}</span><em class="sd-priors-tag tone-${c.tone}">${sdEsc(c.tag)}</em></div>`
+    + `<b>${sdEsc(c.val)}</b>`
+    + `<div class="sd-priors-sub">${sdEsc(c.sub)}</div>`
+    + `<i>${sdEsc(c.desc)}</i>`
+    + `</div>`
+  ).join("");
+
+  return `<div class="sd-priors${isToday ? " is-today" : ""}" style="--pr-c:${overallColor}">`
+    + `<div class="sd-priors-hd">`
+    + `<span class="sd-priors-title">${roleLabel}盘前物理先验信号（高空层结 · 边界层 · 分层低云 · 峰值与平流）`
+    + `<span class="sd-priors-badge">${sdEsc(overallTag)}</span>${spreadPill}${milestonePill}</span>`
+    + `<span class="muted" style="font-size:11px">${sdEsc(srcLine)}</span>`
+    + `</div>`
+    + `<div class="sd-priors-note"><b>${roleLabel}先验综合解读：</b>${sdEsc(centerText)}；${sdEsc(spreadText)}。</div>`
+    + `<div class="sd-priors-grid">${cardsHtml}</div>`
+    + progHtml
     + `</div>`;
 }
 function sdNgrRadShiftAt(radZ, G, T, stationId){
@@ -471,10 +764,10 @@ function sdRadTrend(R, H, G, T, stationId){
       refs: [{v: 0.0, label: "常年 0σ", color: "var(--muted)", align: "left", includeNear: true}],
     }),
     sdRadMiniChart(pts, {
-      title: "P0 纠偏曲线", unit: "°C", digits: 2, signed: true, eps: 0.005, minSpan: 0.15,
-      get: p => p.p0Shift,
+      title: "P0 纠偏曲线", unit: sdTempU(), digits: 2, signed: true, eps: 0.005, minSpan: sdIsF() ? 0.27 : 0.15,
+      get: p => sdDeltaNum(p.p0Shift),
       color: v => v >= 0 ? "var(--amber)" : SD_COL.P0,
-      refs: [{v: 0.0, label: "0°C", color: "var(--muted)", align: "left", includeNear: true}],
+      refs: [{v: 0.0, label: `0${sdTempU()}`, color: "var(--muted)", align: "left", includeNear: true}],
     }),
   ].filter(Boolean);
   const chartsHtml = charts.length ? `<div class="sd-rad-charts-grid">${charts.join("")}</div>` : "";
@@ -486,7 +779,7 @@ function sdRadTrend(R, H, G, T, stationId){
       : Math.abs(p.deltaKt) < 0.0005 ? `<span class="muted">0.000</span>`
       : `<b class="${kCls(p.deltaKt)}">${sdSg(p.deltaKt, 3)}</b>`;
     const rzTxt = p.radZ != null ? `${sdSg(p.radZ, 2)}σ` : "—";
-    const shTxt = p.p0Shift != null ? `<b>${sdSg(p.p0Shift, 2)}°C</b>` : "—";
+    const shTxt = p.p0Shift != null ? `<b>${sdTempSg(p.p0Shift, 2)}</b>` : "—";
     const dmjTxt = p.delta == null ? ""
       : Math.abs(p.delta) < 0.005 ? ` <span class="muted">(0.00)</span>`
       : ` <span class="${dCls(p.delta)}">(${sdSg(p.delta, 2)})</span>`;
@@ -520,7 +813,7 @@ function sdEvidence(day){
   // shifts cooler (user 2026-10-13 「都是负数，为什么都是偏暖？」).
   const radColor = R && R.shift_c > 0 ? "var(--amber)" : R && R.shift_c < 0 ? SD_COL.P0 : "var(--muted)";
   const rad = sdEvidenceCard("辐射偏移与辐射斜率", radColor,
-    R ? `<b title="今天预报日照（晴空指数）对本站常年：radZ ${sdSg(radZ,2)}σ">${sdEsc(R.side === "WARM" ? "日照多于常年" : R.side === "COLD" ? "日照少于常年" : R.side === "NEUTRAL" ? "日照同常年" : R.side || "—")}</b><b class="sd-evidence-primary" title="辐射标准分 radZ：当天预报晴空指数相对本站过去 180 天历史的标准差倍数；>0 偏晴，<0 偏阴">radZ ${sdSg(radZ,2)}σ</b>${radC != null ? `<b title="现行 P0 分布回归辐射总纠偏（见下方公式明细）">P0 纠偏 ${sdSg(radC,2)}°C</b>` : ""}` : `<b>无记录</b>`,
+    R ? `<b title="今天预报日照（晴空指数）对本站常年：radZ ${sdSg(radZ,2)}σ">${sdEsc(R.side === "WARM" ? "日照多于常年" : R.side === "COLD" ? "日照少于常年" : R.side === "NEUTRAL" ? "日照同常年" : R.side || "—")}</b><b class="sd-evidence-primary" title="辐射标准分 radZ：当天预报晴空指数相对本站过去 180 天历史的标准差倍数；>0 偏晴，<0 偏阴">radZ ${sdSg(radZ,2)}σ</b>${radC != null ? `<b title="现行 P0 分布回归辐射总纠偏（见下方公式明细）">P0 纠偏 ${sdTempSg(radC, 2, day)}</b>` : ""}` : `<b>无记录</b>`,
     R ? `${sdKtHero(day, R, P, day.hourly_sky)}${sdRadZScale(liveRadZ)}${sdInvFogPanel(day, R, G, liveKt, liveRadZ)}${sdRadTotal(R, day.hourly_sky)}${sdRadTrend(R, day.hourly_sky, G, T)}<details open><summary>晴空指数与辐射斜率明细（普通站 / 盆地专属站）</summary>晴空指数 ${sdN(R.clearness_index,3)}（本站 180d 历史 ${sdN(R.clearness_mean,3)} ± ${sdN(R.clearness_sd,3)}，radZ <b>${sdSg(radZ,2)}σ</b>）${radSlopeLine}</details>` : "P0 回执没有辐射偏移记录");
   const O = sdRainObs(day);
   const fiveMin = O.madis ? `<b class="${O.madis.latest.wet ? "down" : "up"}" title="NOAA MADIS 5 分钟；本小时累计＝上一份整点报文之后的降水">5 分钟 ${sdEsc(O.madis.latest.local)} ${O.madis.latest.wet ? sdEsc(O.madis.latest.wx) : "无降水"}${O.madis.latest.accum_mm != null ? ` · 本小时累计 ${sdN(O.madis.latest.accum_mm, 2)} mm` : ""}</b>`
@@ -544,7 +837,7 @@ function sdEvidence(day){
   // User 2026-12-08: SEB-BSM 看板改用原生 Shadow DOM 直接渲染（无 iframe）
   // User 2026-12-09: P1 概率（P0＋SEB）置于「SEB-BSM 盘中物理状态机与时间轴」下方；
   // 「实况偏移线」与「SEB-BSM×P1 众数混合线」合并为独立「执行层」板块置于其下方。
-  const activeP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "p0_seb_bayes_v20";
+  const activeP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
   const sebNativeSection = day.role === "today"
     ? `<section class="sd-box sd-box-seb" style="margin-top:10px"><div class="sd-box-h">SEB-BSM 盘中物理状态机与时间轴 <small>Stage-A × SEB-BSM 深度融合（${sdEsc(activeP1Ver)}）· 实时日照/云雨/风向/高空推演今日最高温（卡片主显结论，内附全部术语白话说明）</small></div><div class="sd-seb-native-host" data-seb-day="${sdEsc(day.event_date)}"></div></section>`
     : "";
@@ -557,7 +850,8 @@ function sdEvidence(day){
     ? `<section class="sd-box sd-box-exec" style="margin-top:10px"><div class="sd-box-h">执行层 <small>实况偏移线策略（子车道 A 概率偏移 · 子车道 B 午后双桶 · SEB-BSM×P1 众数混合线）</small></div>${obsHtml}</section>`
     : "";
   const tropicalHtml = typeof sdTropicalRules === "function" ? sdTropicalRules(day) : "";
-  return `<section class="sd-box sd-box-forecast"><div class="sd-box-h">预测（盘前预报） <small>辐射偏移与斜率 · 云雨逐小时降水 · 市场趋势 · 当日 TAF${tropicalHtml ? " · 热带规律" : ""}</small></div><div class="sd-evidence-top">${rad}</div><div class="sd-evidence-row2">${rain}${sdMarketTrendCard(day)}</div>${sdTafDayCard(day)}${tropicalHtml}</section><div class="sd-sky-slot" data-sky-day="${sdEsc(day.event_date)}">${sdSky(day)}</div>${sebNativeSection}${p1Section}${execSection}`;
+  const priorsHtml = typeof sdPremarketPriorsPanel === "function" ? sdPremarketPriorsPanel(day) : "";
+  return `<section class="sd-box sd-box-forecast"><div class="sd-box-h">预测（盘前预报） <small>辐射偏移与斜率${priorsHtml ? " · 盘前物理先验" : ""} · 云雨逐小时降水 · 市场趋势 · 当日 TAF${tropicalHtml ? " · 热带规律" : ""}</small></div><div class="sd-evidence-top">${rad}</div>${priorsHtml}<div class="sd-evidence-row2">${rain}${sdMarketTrendCard(day)}</div>${sdTafDayCard(day)}${tropicalHtml}</section><div class="sd-sky-slot" data-sky-day="${sdEsc(day.event_date)}">${sdSky(day)}</div>${sebNativeSection}${p1Section}${execSection}`;
 }
 // Newest five rows shown, the rest folded (user 2026-10-09「只显示最近最新的5条，
 // 其他默认折叠」): ``rows`` are already newest first.
@@ -617,20 +911,23 @@ function sdNightSummary(reports, endMin){
     const fog = count(o => o.fog), haze = count(o => o.haze), wet = count(o => o.wet);
     const humid = count(o => o.humid), overcast = count(o => o.cloud_cover_low >= 0.75);
     const signal = [];
+    const tu = typeof sdTempU === "function" ? sdTempU() : "°C";
+    const tArr = arr => typeof sdTempNum === "function" ? arr.map(v => sdTempNum(v)) : arr;
+    const tFmt = (v, d) => typeof sdTemp === "function" ? sdTemp(v, d) : `${sdN(v, d)}°C`;
     if(temps.length){
       const start = temps[0], end = temps[temps.length - 1];
       if(temps.length > 1 && Math.max(...temps) - Math.min(...temps) <= 1){
         const atEnd = temps.filter(t => Math.abs(t - end) < 0.05).length;
-        signal.push(atEnd === temps.length ? `所报气温稳定在 ${sdN(end, 1)}°C` : atEnd * 4 >= temps.length * 3
-          ? `气温多在 ${sdN(end, 1)}°C（${atEnd}/${temps.length} 条，范围 ${range(temps, 1, "°C")}）`
-          : `气温波动小（${range(temps, 1, "°C")}）`);
+        signal.push(atEnd === temps.length ? `所报气温稳定在 ${tFmt(end, 1)}` : atEnd * 4 >= temps.length * 3
+          ? `气温多在 ${tFmt(end, 1)}（${atEnd}/${temps.length} 条，范围 ${range(tArr(temps), 1, tu)}）`
+          : `气温波动小（${range(tArr(temps), 1, tu)}）`);
       } else {
-        const trend = Math.abs(end - start) >= 1 ? `，从 ${sdN(start, 1)}°C ${end < start ? "降至" : "升至"} ${sdN(end, 1)}°C` : "";
-        signal.push(`气温 ${range(temps, 1, "°C")}${trend}`);
+        const trend = Math.abs(end - start) >= 1 ? `，从 ${tFmt(start, 1)} ${end < start ? "降至" : "升至"} ${tFmt(end, 1)}` : "";
+        signal.push(`气温 ${range(tArr(temps), 1, tu)}${trend}`);
       }
     }
     if(rh.length) signal.push(`相对湿度 ${range(rh, 0, "%")}`);
-    if(dew.length) signal.push(`露点 ${range(dew, 1, "°C")}`);
+    if(dew.length) signal.push(`露点 ${range(tArr(dew), 1, tu)}`);
     if(humid) signal.push(`高湿近饱和 ${humid}/${n} 条`);
     if(fog || haze) signal.push([fog ? `雾或轻雾 ${fog}/${n} 条` : "", haze ? `霾或浮尘等 ${haze}/${n} 条` : ""].filter(Boolean).join("、"));
     if(vis.length){
@@ -680,7 +977,7 @@ function sdNightSummary(reports, endMin){
       const cover = recent.every(o => o.cloud_cover_low >= 0.75);
       const foggy = recent.every(obscured);
       const damp = recent.every(o => o.humid);
-      const warmingBase = Number.isFinite(last.obs.temp_c) ? `从 ${sdN(last.obs.temp_c, 1)}°C 起步，` : "";
+      const warmingBase = Number.isFinite(last.obs.temp_c) ? `从 ${tFmt(last.obs.temp_c, 1)} 起步，` : "";
       impact = signal.length ? "末段没有足够证据确定最高温方向，日出后的日照和低云变化更关键。" : impact;
       if(foggy || cover || (recent.every(o => Number.isFinite(o.visibility_m) && o.visibility_m < 5000) && damp)){
         const shade = [foggy ? "雾霾" : "", cover ? "低云" : ""].filter(Boolean).join("和") || "低能见度与高湿";
@@ -702,15 +999,185 @@ function sdNightSummary(reports, endMin){
     <p><b>对白天最高温的影响</b> ${sdEsc(impact)}</p>
     ${evidence ? `<p class="sd-night-evidence">${sdEsc(evidence)}</p>` : ""}</aside>`;
 }
-function sdSkyTable(rows, _nFuture, head, earlyRows, night){
+function sdMetarDateBar(baseDay, viewDate, opts){
+  const b = String(baseDay || "").trim();
+  const v = String(viewDate || b || "").trim();
+  if(!b || !v) return "";
+  const isHist = v !== b;
+  const maxDay = (() => {
+    const days = (typeof SD !== "undefined" && SD && SD.data && Array.isArray(SD.data.days)) ? SD.data.days : [];
+    const ds = days.map(x => String((x && x.event_date) || "")).filter(Boolean).sort();
+    const hi = ds.length ? ds[ds.length - 1] : b;
+    return hi >= b ? hi : b;
+  })();
+  const disNext = v >= maxDay ? " disabled" : "";
+  const disAll = opts && opts.loading ? " disabled" : "";
+  const badge = isHist
+    ? `<span class="pill sd-metar-badge" title="当前正在查看跨日期历史实况（非当前页默认日期）">历史 · ${sdEsc(v)}</span>`
+    : `<span class="muted sd-metar-badge-day">${sdEsc(v)} · 全天 24h</span>`;
+  return `<div class="sd-metar-nav">${badge}`
+    + `<button type="button" class="sd-btn sd-metar-btn" onclick="sdSkyStepDay('${sdEsc(b)}',-1)" title="查看前一天"${disAll}>‹ 前一天</button>`
+    + `<input type="date" class="sd-in sd-metar-date" value="${sdEsc(v)}" max="${sdEsc(maxDay)}" onchange="sdSkyPickDay('${sdEsc(b)}',this.value)" title="选择跨日期历史 METAR 实况"${disAll}>`
+    + `<button type="button" class="sd-btn sd-metar-btn" onclick="sdSkyStepDay('${sdEsc(b)}',1)" title="查看后一天"${disNext}${disAll}>后一天 ›</button>`
+    + (isHist ? `<button type="button" class="sd-btn sd-metar-btn sd-metar-back" onclick="sdSkyPickDay('${sdEsc(b)}','${sdEsc(b)}')" title="返回当前页日期 ${sdEsc(b)}">回到当日</button>` : "")
+    + `</div>`;
+}
+function sdSkyTable(rows, _nFuture, head, _earlyRows, night, navHtml){
   const table = body => `<div class="scroll sd-sky-wrap"><table class="sd-tab sd-sky">${head}<tbody>${body.join("")}</tbody></table></div>`;
-  return `<h3 class="sd-t">METAR 实况</h3>${rows.length ? table(rows) : ""}
-    ${night ? sdNightSummary(night.reports, night.endMin) : ""}
-    ${earlyRows.length
-      ? (typeof lazyDetails === "function"
-        ? lazyDetails(`<span class="muted">展开日出前逐小时记录（${earlyRows.length} 条）</span>`, () => table(earlyRows), 'class="sd-older" data-sd-fold="sky-early"')
-        : `<details class="sd-older" data-sd-fold="sky-early"><summary class="muted">展开日出前逐小时记录（${earlyRows.length} 条）</summary>${table(earlyRows)}</details>`)
-      : ""}`;
+  const heading = navHtml
+    ? `<div class="sd-metar-head"><h3 class="sd-t">METAR 实况</h3>${navHtml}</div>`
+    : `<h3 class="sd-t">METAR 实况</h3>`;
+  return `${heading}${rows.length ? table(rows) : ""}
+    ${night ? sdNightSummary(night.reports, night.endMin) : ""}`;
+}
+const SD_REFUSAL_ZH = {
+  // 实况偏移线 子车道 A / 通用
+  sky_forcing_opposes: "辐射/云强迫反向",
+  wind_forcing_opposes: "风场强迫反向",
+  ask_outside: "卖一价超区间",
+  seb_shift_lead_weak: "SEB偏移领先不足",
+  seb_net_edge_low: "净边际Edge不足",
+  above_leg_notional_cap: "单腿名义超上限",
+  below_min_notional: "低于最小下单金额",
+  below_min_size: "低于最小下单份数",
+  spread_too_wide: "买卖价差过宽",
+  cross_lane_seb_conflict_bucket: "与混合线异桶冲突",
+  thin_ask_depth: "卖一深度不足",
+  thin_ask: "卖盘可买份数不足",
+  no_ask: "盘口无卖一",
+  zone_0_locked_for_hour: "本小时0桶已锁",
+  obs_vs_p0_mismatch: "实况偏离方向不一致",
+  cold_shift_tau_too_early: "偏冷信号过早(τ不足)",
+  max_orders_reached: "同桶订单数达上限",
+  target_is_mkt_mode: "目标桶即市场众数",
+  target_past_mkt_mode: "目标桶越过市场众数",
+  persistence_unconfirmed: "持续性门控未确认",
+  seb_posterior_below_price: "SEB后验低于卖一",
+  prev_hour_evidence_missing: "上小时实况证据缺失",
+  target_clamped_dead_bucket: "目标桶已被实况淘汰",
+  account_equity_stale: "账户权益读数过期",
+  // 双桶（子车道 B / TAKER_2B）
+  pair_cost_above_cap: "双桶总成本超上限",
+  pair_leg_ask_low: "双桶单腿卖一过低",
+  pair_no_ask: "双桶缺卖盘",
+  pair_lower_bound_unlocked: "午后下界尚未锁定",
+  pair_thin_ask_1: "主桶卖盘深度不足",
+  pair_thin_ask_2: "副桶卖盘深度不足",
+  pair_thin_depth_for_min_q: "双桶最小量深度不足",
+  pair_second_bucket_unavailable: "相邻副桶不可用",
+  pair_aborted_first_leg_unfilled: "首腿未成中止双桶",
+  seb_pair_edge_low: "双桶SEB净边际不足",
+  pair_share_ev_low: "双桶单股EV不足",
+  pair_primary_bucket_excluded: "主桶已被实况淘汰",
+  pair_leg_above_notional_cap: "双桶单腿名义超上限",
+  pair_above_notional_cap: "双桶总金额超上限",
+  pair_below_min_notional: "双桶低于最小金额",
+  pair_non_positive_min_payout: "双桶保底收益非正",
+  pair_grid_illegal: "双桶价档不合法",
+  // 执行 / 资金 / 挂单 / 止损
+  insufficient_cash: "可用现金不足",
+  daily_budget_exhausted: "车道日预算耗尽",
+  attempt_cap_reached: "同桶尝试次数达上限",
+  open_order: "已有未结挂单",
+  maker_expired_or_cancelled: "挂单过期或撤销",
+  maker_grid_illegal: "挂单价档不合法",
+  maker_spread_narrow: "挂单价差过窄",
+  maker_no_ask: "挂单盘口无卖一",
+  maker_no_bid: "挂单盘口无买一",
+  maker_bid_already_above_cap: "买一已超挂单上限",
+  maker_bid_above_cap: "挂单价超上限",
+  maker_bid_below_floor: "买一低于挂单下限",
+  maker_would_cross_ask: "挂单将穿透卖一",
+  unsent_retry_cooldown: "未发单重试冷却",
+  stop_no_venue_shares: "止损无交易所持仓",
+  stop_below_min_size: "止损份数不足下限",
+  stop_position_read_failed: "止损读取持仓失败",
+  stop_thin_bid_depth: "止损买盘深度不足",
+  // 预评估 / 混合线门控
+  evidence_hour_stale: "实况小时落后",
+  ground_observation_report_stale: "地面报文过期",
+  due_metar_report_in_transit: "正点METAR在途等待",
+  envelope_behind_canonical_observation: "模型信封落后实况",
+  morning_solar_tau_below_breakup: "早盘τ未达破晓门",
+  outside_entry_hours: "非入场时段",
+  outside_window: "非入场时段",
+  already_filled_station_day: "本站日已成交",
+  held: "本站日已持仓",
+  v10_satellite_degraded_wait: "卫星数据退化等待",
+  sat_mode_degraded_dropout: "卫星数据退化等待",
+  adj_edge_below_req: "调整Edge低于门槛",
+  edge_below_min: "Edge低于下限",
+  dual_model_mode_mismatch: "双模众数不一致",
+  mode_ask_outside: "众数卖一超区间",
+  mode_spread_wide: "众数价差过宽",
+  mode_p_exec_below_min: "众数P_exec低于下限",
+  dual_model_confirm_failed: "双模确认未通过",
+  hours_to_peak_too_early: "距峰值过早(未进峰前窗)",
+  mode_hard_excluded: "众数桶已被实况淘汰",
+  mode_no_ask: "众数桶盘口无卖一",
+  no_two_sided_book: "盘口缺双边报价",
+  no_bucket_in_ask_spread_window: "无桶满足价差与卖一窗口",
+  parallel_same_bucket_held: "同桶已持仓互斥",
+  reentry_wait_next_evidence_hour: "复入等待下一实况小时",
+  resting_maker_open_station_day: "本站日已有挂单",
+  fok_retry_cooldown: "FOK重试冷却",
+  fok_retry_wait: "FOK重试等待",
+  unsent_retry_wait: "未发单重试等待",
+  own_order_inflight: "已有在途订单",
+  cross_lane_seb_held: "混合线已持仓互斥",
+  residual_station_day_held: "跨车道同站日互斥",
+  book_unavailable: "盘口不可用",
+  book_stale: "盘口数据过期",
+  model_envelope_stale: "模型信封过期",
+  sent: "已发单",
+  skip: "跳过",
+};
+function sdRefusalZh(raw){
+  const s = String(raw || "").trim();
+  if(!s) return "跳过";
+  const ci = s.indexOf(":");
+  const head = ci >= 0 ? s.slice(0, ci).trim() : s;
+  const tail = ci >= 0 ? s.slice(ci + 1).trim() : "";
+  const headL = head.toLowerCase();
+  if(headL === "send" || headL === "stop_send" || headL === "tp_send"){
+    const px = headL === "stop_send" ? "止损" : (headL === "tp_send" ? "止盈" : "");
+    const tl = tail.toLowerCase();
+    if(tl.includes("fok") || tl.includes("fully filled")) return `${px}FOK吃单未满成`;
+    if(tl.includes("region") || tl.includes("geoblock")) return `${px}地区限制(Geoblock)`;
+    if(tl.includes("signature")) return `${px}代理签名无效`;
+    if(tl.includes("not enough balance") || tl.includes("allowance")) return `${px}余额或授权不足`;
+    if(tl.includes("insufficient_collateral")){
+      const v = tail.split(":")[1];
+      return `${px}CLOB保证金不足${v ? ` (${Number(v).toFixed(2)})` : ""}`;
+    }
+    if(tl.includes("collateral_evidence_unavailable")) return `${px}保证金读数不可用`;
+    if(tl.includes("order_rejected")){
+      const v = tail.split(":")[1];
+      return `${px}交易所拒单${v ? ` (${v})` : ""}`;
+    }
+    if(tl.includes("unknown_post")) return `${px}发单回执未知`;
+    if(tl.includes("resolved_cancelled")) return `${px}挂单已撤`;
+    if(tl.includes("resolved_not_placed")) return `${px}未实际挂单`;
+    return `${px}发单失败${tail ? ` (${tail})` : ""}`;
+  }
+  if(headL === "station_not_admitted"){
+    const tl = tail.toLowerCase();
+    if(tl.includes("barred")) return "站点人工禁入";
+    if(tl.includes("probation")) return "站点观察期未放行";
+    return "站点未放行";
+  }
+  if(headL === "shadow_control"){
+    return tail === "zone_0" ? "0桶影子对照" : "影子对照";
+  }
+  if(headL === "open_order"){
+    const tl = tail.toLowerCase();
+    if(tl.includes("reconcile")) return "已有未结挂单(待对账)";
+    if(tl.includes("submitted")) return "已有在途挂单";
+    return "已有未结挂单";
+  }
+  const zh = SD_REFUSAL_ZH[head] || SD_REFUSAL_ZH[headL];
+  if(zh) return tail ? `${zh} (${tail})` : zh;
+  return s;
 }
 // 实况偏移线 P_seb 概率偏移门槛面板 (2026-12-09 v13 + p0_seb_bayes_v7 + B1):
 // Reads calibrated B1 P_seb distribution, mode shift vs P0 base, and net edge built by
@@ -834,9 +1301,27 @@ function sdObsShiftPanel(day){
   const hybCxTop = hybCx && Array.isArray(hybCx.buckets) && hybCx.buckets.length
     ? hybCx.buckets.slice().sort((a, b) => (b.p || 0) - (a.p || 0))[0] : null;
   const hybRecentAll = Array.isArray(HT.recent) ? HT.recent : [];
-  const hybStationRecs = hybStation
-    ? hybRecentAll.filter(r => r.station_id === hybStation && (!hybEvDate || r.event_date === hybEvDate))
-    : [];
+  const hybDayRecs = Array.isArray(O.seb_edge_stop_records) ? O.seb_edge_stop_records : [];
+  const hybStationRecs = (() => {
+    const byKey = new Map();
+    const keyOf = r => `${String(r.evaluated_at_utc || "")}|${String(r.action || "BUY").toUpperCase()}|${String(r.bucket || "")}|${r.pair_leg_index ?? ""}`;
+    if(hybStation){
+      for(const r of hybRecentAll){
+        if(!r || r.station_id !== hybStation) continue;
+        if(hybEvDate && r.event_date !== hybEvDate) continue;
+        byKey.set(keyOf(r), r);
+      }
+    }
+    for(const r of hybDayRecs){
+      if(!r) continue;
+      if(hybEvDate && r.event_date && r.event_date !== hybEvDate) continue;
+      const k = keyOf(r);
+      const prev = byKey.get(k);
+      // 实时站日接口优先补充最新订单，同时保留主看板已算好的结算盈亏字段
+      byKey.set(k, prev ? {...r, realised_cost_usdc: prev.realised_cost_usdc ?? r.realised_cost_usdc, realised_pnl_usdc: prev.realised_pnl_usdc ?? r.realised_pnl_usdc, closed: prev.closed ?? r.closed, hit: prev.hit ?? r.hit, settled_bucket: prev.settled_bucket ?? r.settled_bucket} : r);
+    }
+    return [...byKey.values()].sort((a, b) => String(b.evaluated_at_utc || "").localeCompare(String(a.evaluated_at_utc || "")));
+  })();
   const hybLatest = hybStationRecs.length ? hybStationRecs[0] : null;
   const hybActLab = a => a === "SELL_STOP" ? "止损" : (a === "SELL_TP" ? "止盈" : "买入");
   const hybRegLab = r => r === "LOCK_CAP" ? "LOCK_CAP 锁顶" : r === "SURGE_SWING" ? "SURGE_SWING 催化" : r === "STEADY" ? "STEADY 稳态" : (r || "STEADY");
@@ -874,10 +1359,10 @@ function sdObsShiftPanel(day){
   const above = R.min_live_bucket && orderedAll.includes(R.min_live_bucket)
     && orderedAll.indexOf(hybTargetBucket) > orderedAll.indexOf(R.min_live_bucket)
     && orderedAll.indexOf(hybTargetBucket) >= orderedAll.indexOf(R.p0_mu_bucket);
-  const nightWarm = hybSeb.peak_regime === "NOCTURNAL_WARM_ADV" || hybSeb.post_pk_adv > 0.15;
+  const nightWarm = hybSeb.peak_regime === "NOCTURNAL_WARM_ADV" || hybSeb.post_pk_adv > 0.05;
   const coolMidMin = regIsInt ? 1.10 : 0.85;
   const coolMidTau = regIsInt ? 0.50 : 0.55;
-  const lockConfirmed = regPLock != null ? regPLock >= 0.65
+  const lockConfirmed = regPLock != null ? regPLock >= 0.72
     : (regTv >= 0.72 && regCool >= 0.40) || (regTv >= coolMidTau && regCool >= coolMidMin);
   const anyLockHit = floor && !nightWarm && lockConfirmed;
   const warmHit = above && regNetF >= 0.15 && (regRadF >= 0.25 || regWindF >= 0.20 || regUaF >= 0.25 || regNetF >= 0.30);
@@ -902,25 +1387,53 @@ function sdObsShiftPanel(day){
   const hybEdgeGate = hybCurRegime === "LOCK_CAP" ? hybGateLock
     : hybCurRegime === "SURGE_SWING" ? hybGateSurge
     : hybGateSteady;
+  const steadyMinKellyF = Number(HS.steady_min_kelly_f ?? 0.28);
+  const steadyWallK = Number(HS.steady_ask_depth_wall_k ?? 0.08);
+  const prepeakK = Number(HS.prepeak_horizon_penalty_k ?? 0.025);
+  const knifeK = Number(HS.knife_edge_penalty_k ?? 0.045);
+  const uncensoredK = Number(HS.uncensored_sigma_penalty_k ?? 0.06);
+  const spFree = Number(HS.spread_free_allowance ?? 0.04);
+  const spK = Number(HS.spread_penalty_k ?? 0.35);
+  const h2pVal = hybSeb.hours_to_peak != null && isFinite(Number(hybSeb.hours_to_peak)) ? Number(hybSeb.hours_to_peak) : null;
+  const prepeakAdd = (h2pVal != null && h2pVal > 3.0 && prepeakK > 0) ? prepeakK * (h2pVal - 3.0) : 0;
+  const steadyKellyFloor = (hybLiveAsk != null && hybLiveAsk > 0 && hybLiveAsk < 1 && steadyMinKellyF > 0)
+    ? steadyMinKellyF * (1 - hybLiveAsk) : null;
+  const steadyEffGate = (steadyKellyFloor != null && steadyKellyFloor > hybGateSteady)
+    ? steadyKellyFloor : hybGateSteady;
+  const steadyStakeRef = Math.max(15, 5 * Number(HS.stake_usdc ?? 3));
+  const askDepthU = hybMRow && hybMRow.yes_ask_depth_usdc != null && isFinite(Number(hybMRow.yes_ask_depth_usdc))
+    ? Number(hybMRow.yes_ask_depth_usdc) : null;
+  const steadyWallAdd = (askDepthU != null && askDepthU > steadyStakeRef && steadyWallK > 0)
+    ? steadyWallK * Math.log(askDepthU / steadyStakeRef) : 0;
   const fmtF2 = v => v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}°`;
   const lockConds = [
-    {hit: regPLock != null && anyLockHit, label: "保底桶且无夜间暖平流（锁峰概率 ≥65%）", val: fmtPct(regPLock)},
+    {hit: regPLock != null && anyLockHit, label: "保底桶且无夜间暖平流（锁峰概率 ≥72%，post_pk_adv ≤0.05）", val: fmtPct(regPLock)},
     {hit: regPLock == null && anyLockHit, label: `缺锁峰概率时看回落（τ≥0.72 且 ≥0.4°C，或 τ≥${coolMidTau} 且 ≥${coolMidMin}°C）`, val: fmtF2(regCool)},
     {hit: hybIsLateLock && anyLockHit, label: `确认锁顶后，15 时起或 τ≥0.78（常规 ${fmtPct(hybGateLockEarly)}，晚期 ${fmtPct(hybGateLockLate)}）`, val: ""},
   ];
   const surgeConds = [
     {hit: warmHit, label: "暖推高桶（高于下界且不低于 P0 基准，净 ≥0.15，辐射/风/高空/净任一 ≥0.25/0.20/0.25/0.30°C）", val: fmtF2(regNetF)},
     {hit: coldHit, label: "冷压保底桶（无夜间暖平流，净 ≤−0.15，辐射/风/高空/净任一 ≤−0.25/−0.18/−0.20/−0.30°C）", val: fmtF2(regNetF)},
+    {hit: anySurgeHit && prepeakAdd > 1e-6, label: `峰前视界溢价（全三态统一，距峰值 >3h 按 k=${prepeakK.toFixed(3)} 抬门）`, val: h2pVal != null ? (prepeakAdd > 1e-6 ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(prepeakAdd)}` : `距峰 ${h2pVal.toFixed(1)}h · 0`) : "—"},
   ];
   const steadyConds = [
     {hit: hybCurRegime === "STEADY" && !anyLockHit, label: "未触发锁顶（LOCK_CAP 0 条命中）", val: anyLockHit ? "已锁顶" : "✓ 未锁顶"},
     {hit: hybCurRegime === "STEADY" && !anySurgeHit, label: "无同向催化（SURGE_SWING 0 条命中）", val: anySurgeHit ? "有催化" : "✓ 无催化"},
+    {hit: hybCurRegime === "STEADY" && steadyKellyFloor != null && steadyKellyFloor > hybGateSteady + 1e-9,
+      label: `全凯利底线 ≥${fmtPct(steadyMinKellyF)}（adj_edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一)，卖一≥0.52 零加码）`,
+      val: steadyKellyFloor != null ? (steadyKellyFloor > hybGateSteady + 1e-9 ? `抬至 ${fmtPct(steadyKellyFloor)}` : `${fmtPct(steadyKellyFloor)} (零加码)`) : "待盘口"},
+    {hit: hybCurRegime === "STEADY" && steadyWallAdd > 1e-6,
+      label: `卖盘厚墙弹性（卖一深度 > ${fmtUsd(steadyStakeRef)} 按 k=${steadyWallK.toFixed(2)} 抬门）`,
+      val: askDepthU != null ? (steadyWallAdd > 1e-6 ? `${fmtUsd(askDepthU)} · +${fmtPct(steadyWallAdd)}` : `${fmtUsd(askDepthU)} · +0.0%`) : "—"},
+    {hit: hybCurRegime === "STEADY" && prepeakAdd > 1e-6,
+      label: `峰前视界弹性（距峰值 >3h 按 +${(prepeakK * 100).toFixed(1)}%/h 抬门）`,
+      val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(prepeakAdd)}` : "—"},
   ];
 
   const hybRegimeSpecs = [
     {code: "LOCK_CAP", cls: "reg-lock", name: "LOCK_CAP 锁顶", ruleHint: "保底桶且无夜间暖平流", gate: hybGateLock, conds: lockConds},
     {code: "SURGE_SWING", cls: "reg-surge", name: "SURGE_SWING 催化", ruleHint: "未锁顶且满足任一", gate: hybGateSurge, conds: surgeConds},
-    {code: "STEADY", cls: "reg-steady", name: "STEADY 稳态", ruleHint: "默认兜底高门槛", gate: hybGateSteady, conds: steadyConds},
+    {code: "STEADY", cls: "reg-steady", name: "STEADY 稳态", ruleHint: steadyEffGate > hybGateSteady + 1e-9 ? `基础 ${fmtPct(hybGateSteady)} · 全凯利抬至 ${fmtPct(steadyEffGate)}` : "默认兜底高门槛", gate: hybGateSteady, conds: steadyConds},
   ];
   const curSpec = hybRegimeSpecs.find(x => x.code === hybCurRegime) || hybRegimeSpecs[2];
   const curHits = curSpec.conds.filter(c => c.hit).map(c => c.label.split("（")[0]);
@@ -932,6 +1445,7 @@ function sdObsShiftPanel(day){
     ? "待盘口"
     : (curEdgePass ? "✓ 达标" : `差 ${fmtPct(curSpec.gate - hybLiveEdge)}`);
   const curEdgeStCls = hybLiveEdge == null ? "" : (curEdgePass ? "up" : "down");
+  const hybAddonFoot = `<div class="muted mono" style="margin-top:6px;font-size:11px;line-height:1.45">通用附加溢价：扣点差超 ${fmtAsk(spFree)} 部分×${spK.toFixed(2)} · 刀锋边界 k=${knifeK.toFixed(3)} · 未删失宽分布 k=${uncensoredK.toFixed(2)} · 峰前 &gt;3h +${(prepeakK * 100).toFixed(1)}%/h（全三态统一）· STEADY 叠卖盘厚墙 k=${steadyWallK.toFixed(2)} 与全凯利底线 ≥${fmtPct(steadyMinKellyF)}（与厚墙/峰前取大、不双重叠加）。</div>`;
   const hybRegimeCard = `<details class="sd-os-regcard">
     <summary class="sd-os-regcard-sum">
       <span class="sd-os-regcard-hl">
@@ -964,7 +1478,7 @@ function sdObsShiftPanel(day){
         <div class="sd-os-reg-b mono"><span>门 ≥${fmtPct(rg.gate)} · ${sdEsc(rg.ruleHint)}</span><span class="sd-os-reg-st ${stCls}">${sdEsc(stTxt)}</span></div>
         <div class="sd-os-reg-conds">${condHtml}</div>
       </div>`;
-    }).join("")}</div>
+    }).join("")}</div>${hybAddonFoot}
   </details>`;
   const hybEdgePass = hybLiveEdge != null && hybLiveEdge >= hybEdgeGate - 1e-9;
   const hybP1Mode = hybP1St.mode || null;
@@ -1002,7 +1516,7 @@ function sdObsShiftPanel(day){
       hybVerdictTxt = `已发单 · ${hybLatest.execution_mode || "TAKER_1B"}`;
       hybVerdictCls = "up";
     } else {
-      hybVerdictTxt = hybLatest.refusal || "跳过";
+      hybVerdictTxt = hybLatest.refusal ? sdRefusalZh(hybLatest.refusal) : "跳过";
       hybVerdictCls = "";
     }
   }
@@ -1140,15 +1654,25 @@ function sdObsShiftPanel(day){
   const rowStateCls = isAct => isAct ? " active" : (hasAnyActive ? " dim" : "");
   const actBadge = isAct => isAct ? `<i class="sd-os-act">生效中</i>` : "";
 
-  // 统一 5 桶矩阵：融合温度桶、偏移档位、概率进度条与车道落点（原 2 排 10 框 + 3 行指针合并为 1 排 5 框）
+  // 统一温度桶矩阵：基准 5 档 + 超出 ±2 档的活跃/目标温度桶全量展示
   const unifiedBucketGrid = hasReading && zoneBucketList.length ? (() => {
-    const cards = zones.map(item => {
-      const zb = byZ.get(item.z) || {};
-      const isCurZone = curZoneA === item.z;
+    const zoneMetaOf = z => {
+      const hit = zones.find(x => x.z === z);
+      if(hit) return hit;
+      if(z < -2) return {z, label: "极冷偏移", desc: `P_seb 众数 = ${baseLabelShort} − ${Math.abs(z)} 档`};
+      return {z, label: "极暖偏移", desc: `P_seb 众数 = ${baseLabelShort} + ${z} 档`};
+    };
+    const cardList = zoneBucketList
+      .slice()
+      .sort((a, b) => Number(a.z) - Number(b.z));
+    const cards = cardList.map(zb => {
+      const zNum = Number(zb.z);
+      const item = zoneMetaOf(zNum);
+      const isCurZone = Boolean(zb.is_seb_mode) || (!cardList.some(x => x.is_seb_mode) && curZoneA === zNum);
       const deadCls = zb.dead ? " dead" : "";
       const refTags = [];
       const stratTags = [];
-      const isBaseCard = zb.is_p0_base != null ? Boolean(zb.is_p0_base) : (item.z === 0);
+      const isBaseCard = zb.is_p0_base != null ? Boolean(zb.is_p0_base) : (zNum === 0);
       const isATarget = Boolean(zb.is_seb_mode || (zb.bucket && R.target_a_bucket && String(zb.bucket) === String(R.target_a_bucket)));
       const isBTarget = Boolean(zb.bucket && targetBSet.has(String(zb.bucket)));
       const isHybTarget = Boolean(zb.bucket && hybTargetBucket && String(zb.bucket) === String(hybTargetBucket));
@@ -1186,7 +1710,7 @@ function sdObsShiftPanel(day){
       return `<div class="sd-os-tcard${hasLivePick ? " has-live" : ""}${isCurZone ? " is-zone-cur" : ""}${deadCls}">
         <div class="sd-os-tc-head">
           <b class="sd-os-tc-temp">${sdEsc(zb.bucket || "—")}</b>
-          <span class="sd-os-tc-z mono${isCurZone ? " on" : ""}" title="${sdEsc(item.desc)}">${zTag(item.z)} ${sdEsc(item.label)}</span>
+          <span class="sd-os-tc-z mono${isCurZone ? " on" : ""}" title="${sdEsc(item.desc)}">${zTag(zNum)} ${sdEsc(item.label)}</span>
         </div>
         ${refTags.length ? `<div class="sd-os-tc-refs">${refTags.join("")}</div>` : ""}
         <div class="sd-os-tc-px muted">${askStr}</div>
@@ -1216,7 +1740,7 @@ function sdObsShiftPanel(day){
     const edgeOkA = netEdgeA != null && netEdgeA >= reqEdgeA - 1e-9;
     const stA = !hasReading ? {cls: "", txt: waitReasonMap[R.reason] || "等待读数"}
       : isZ0A ? {cls: "", txt: "0 桶对照"}
-      : !obsP0OkA ? {cls: "down", txt: `ΔT ${fmtSigned(R.delta_v10_c)}°C 反号拦截`}
+      : !obsP0OkA ? {cls: "down", txt: `ΔT ${sdTempSg(R.delta_v10_c, 2, day)} 反号拦截`}
       : !leadOkA ? {cls: "", txt: `ΔP ${fmtSPct(sebLead)} 领先不足`}
       : askA == null ? {cls: "", txt: "无卖一"}
       : !askOkA ? {cls: "down", txt: `卖一 ${fmtAsk(askA)} 超限`}
@@ -1239,7 +1763,7 @@ function sdObsShiftPanel(day){
 
     const tipA = `子车道 A（本站当地 ${dynSchedA.label}${dynSchedA.shifted ? " · 按 τ≥12% 动态顺延" : " · τ≥12%"} · 仅 37 C 站）：P_seb(B1) 概率众数偏移 · obs_vs_p0_b 禁反号 · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 净边际≥${(minEdge10A * 100).toFixed(0)}%(首槽${dynSchedA.hStart != null ? dynSchedA.hStart + "h" : ""})/${(minEdgeA * 100).toFixed(0)}% · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 上限 ${fmtUsd(S.max_leg_notional_usdc_a ?? 2.75)}`;
     const tipB = `子车道 B（当地 ${fmtHrs(S.entry_local_hours_b, [13, 14, 15, 16, 17])} · 49 站）：0 档 [${fmtT(mNegBC)},${fmtT(mPosBC)}] 午后锁底相邻双桶 · 合计卖一 ≤ ${maxPairB.toFixed(2)} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
-    const tipM = `SEB-BSM×P1 众数混合线（当地 ${fmtHrs(hybHrs, [10, 17])} · 49 站）：P_exec 众数单桶 TAKER_1B · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (≤${fmtUsd(HS.max_leg_notional_usdc ?? 3.2)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 双模证伪止损 ${HS.enable_stop_loss === false ? "关" : "开"}`;
+    const tipM = `SEB-BSM×P1 众数混合线（当地 ${fmtHrs(hybHrs, [10, 17])} · 49 站）：P_exec 众数单桶 TAKER_1B · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (≤${fmtUsd(HS.max_leg_notional_usdc ?? 3.2)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 双模证伪止损 ${HS.enable_stop_loss === false ? "关" : "开"} · 首笔止损清仓或物理死桶后下小时解锁第2轮（禁重买旧桶）`;
 
     const hybLiveQk = (() => {
       const pv = Number(hybPExec), cv = Number(hybLiveAsk);
@@ -1329,8 +1853,8 @@ function sdObsShiftPanel(day){
       if(sp.pair_cost_sum != null) bookBits.push(`双桶合 <b class="mono">${fmtAsk(sp.pair_cost_sum)}</b>`);
       if(bookBits.length) chips.push(`<span>${bookBits.join(" · ")}</span>`);
       const physBits = [];
-      if(sp.sky_forcing_c != null) physBits.push(`辐射 <b class="mono">${fmtSigned(sp.sky_forcing_c)}°C</b>`);
-      if(sp.cooling_from_peak_c != null) physBits.push(`回落 <b class="mono">${sdN(sp.cooling_from_peak_c, 1)}°C</b>`);
+      if(sp.sky_forcing_c != null) physBits.push(`辐射 <b class="mono">${sdTempSg(sp.sky_forcing_c, 2, day)}</b>`);
+      if(sp.cooling_from_peak_c != null) physBits.push(`回落 <b class="mono">${sdTempDiff(sp.cooling_from_peak_c, 1, day)}</b>`);
       if(sp.evidence_mode) physBits.push(sdEsc(sp.evidence_mode));
       if(physBits.length) chips.push(`<span class="muted">${physBits.join(" · ")}</span>`);
       const tip = [
@@ -1434,6 +1958,7 @@ function sdObsShiftPanel(day){
         refusal: r.refusal || null,
         sent: Boolean(r.sent),
         realised_pnl_usdc: r.realised_pnl_usdc ?? null,
+        round2_reentry_reason: r.round2_reentry_reason || null,
         kelly_bankroll: Number(HS.kelly_bankroll_usdc ?? 100),
         kelly_cap: isFinite(cap) && cap > 0 ? cap : null,
       };
@@ -1463,7 +1988,8 @@ function sdObsShiftPanel(day){
             const tip = `实盘成交 ${filled.toFixed(4)} 股${cost != null ? `，实付 $${cost.toFixed(2)}` : ""}${avgPx != null ? `，实际均价 ${avgPx.toFixed(4)}` : ""}${r.price != null ? `（下单限价 ${Number(r.price).toFixed(3)}）` : ""}`;
             return `<span class="pill green" title="${sdEsc(tip)}">成 ${filled.toFixed(1)}${detail}</span>`;
           }
-          return `<span class="pill">${sdEsc(r.refusal || (r.sent ? "sent" : "skip"))}</span>`;
+          const rawRef = r.refusal || (r.sent ? "sent" : "skip");
+          return `<span class="pill" title="${sdEsc(rawRef)}">${sdEsc(sdRefusalZh(rawRef))}</span>`;
         })();
         const pnl = r.realised_pnl_usdc == null ? "—" : `${Number(r.realised_pnl_usdc) >= 0 ? "+" : "−"}$${Math.abs(Number(r.realised_pnl_usdc)).toFixed(2)}`;
         const qkCell = (() => {
@@ -1479,7 +2005,14 @@ function sdObsShiftPanel(day){
           const tip = `1/4 凯利 (${r.prob_kind}) = 0.25 × max(0, (${(100*pv).toFixed(1)}% − ${cv.toFixed(3)}) / (1 − ${cv.toFixed(3)})) = ${(100*qk).toFixed(2)}%（全凯利 ${(100*Math.max(0,full)).toFixed(1)}%） · 按基准本金 $${bk.toFixed(0)} 原始 $${rawUsd.toFixed(2)}${r.kelly_cap != null ? `，受当前旋钮封顶 $${r.kelly_cap.toFixed(1)} → $${cappedUsd.toFixed(2)}` : ""}${liveEq != null ? ` · 按当前账户权益 $${liveEq.toFixed(2)} 约 $${(qk*liveEq).toFixed(2)}` : ""}`;
           return `<td class="mono${qk > 0 ? " up" : " muted"}" title="${sdEsc(tip)}">${(100 * qk).toFixed(1)}%${usdStr}</td>`;
         })();
-        return `<tr><td class="mono">${sdEsc(String(r.evaluated_at_utc || "").slice(5, 16))}</td><td>${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
+        const r2Tag = r.round2_reentry_reason === "stop"
+          ? ` <span class="pill" title="首笔止损清仓后，下一实况小时独立复入第 2 轮">止损复入</span>`
+          : r.round2_reentry_reason === "dead_bucket"
+            ? ` <span class="pill" title="首笔物理死桶后，下一实况小时独立复入第 2 轮">死桶复入</span>`
+            : r.round2_reentry_reason === "tp"
+              ? ` <span class="pill" title="首笔止盈后，下一实况小时独立复入第 2 轮">止盈复入</span>`
+              : "";
+        return `<tr><td class="mono">${sdEsc(String(r.evaluated_at_utc || "").slice(5, 16))}</td><td>${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}${r2Tag}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
       }).join("")
     }</tbody></table></div></div>`;
   })() : "";
@@ -1489,7 +2022,7 @@ function sdObsShiftPanel(day){
     const laneName = E.sub_lane === "C_postpeak_0_1b" ? "子车道 C" : E.sub_lane === "B_afternoon_2b" ? "子车道 B" : "子车道 A";
     const status = E.shadow_control ? "0 桶对照"
       : E.filled_shares > 0 ? `已成交 ${sdN(E.filled_shares, 1)} 股`
-      : (E.refusal ? `拦截：${E.refusal}` : "已评估");
+      : (E.refusal ? `拦截：${sdRefusalZh(E.refusal)}` : "已评估");
     const tgt = E.bucket ? (E.pair_other_bucket ? `${E.bucket}+${E.pair_other_bucket}` : E.bucket) : "—";
     const px = E.pair_cost_sum != null ? `合计 ${fmtAsk(E.pair_cost_sum)}` : (E.yes_ask != null ? `卖一 ${fmtAsk(E.yes_ask)}` : "");
     const probPart = E.seb_target_prob != null
@@ -1507,22 +2040,31 @@ function sdObsShiftPanel(day){
       ${line("买入", buy)}${line("卖出", sell)}</section>`;
     const hold = "无独立止损或止盈，锁胜后可回收，否则持有至结算。";
     const pairEdge = fmtPct(S.min_seb_pair_edge_b);
+    const maxTauA = S.max_tau_a ?? 0.5;
+    const minTauB = S.min_tau_b ?? 0.6;
+    const maxH2p = HS.max_entry_hours_to_peak ?? 6.0;
+    const comodeTxt = (HS.comode_max_gap != null && Number(HS.comode_max_gap) > 0) ? "P_exec 第一或并列第一桶" : "严格第一众数桶";
+    const entryGateTxt = HS.enable_morning_solar_tau_gate === true
+      ? "13 时及以前日照进度 ≥5%，霜冻或融雪锁温时 ≥12%。"
+      : `距预计峰值 ≤${maxH2p}h（非夜间暖平流且锁峰概率 ≥65% 豁免，缺值回退 10–17 时）。`;
+    const coldTauNoteA = S.min_tau_neg_a != null ? `（冷偏移 z<0 须 τ≥${fmtPct(S.min_tau_neg_a)}）` : "";
     const a = card("A · 早盘偏移", dynSchedA.label,
-      `仅 °C 站，日照进度 ≥12%。P_seb 众数偏离 ${baseLabelShort} ±1 或 ±2 档，领先 ≥${fmtPct(minLeadA)}，0 档仅对照。实况、辐射和风向信号不得反向。单桶买 YES，卖一 ${fmtAsk(minAskA)}–${fmtAsk(maxAskA)}，点差 ≤${fmtAsk(maxSpreadA)}，深度 ≥${fmtUsd(S.min_ask_depth_usdc_a)}。净边际首槽 ≥${fmtPct(minEdge10A)}，后续 ≥${fmtPct(minEdgeA)}。`, hold);
+      `仅 °C 站，日照进度 τ ∈ [12%, ${fmtPct(maxTauA)})${coldTauNoteA}。P_seb 众数偏离 ${baseLabelShort} ±1 或 ±2 档，领先 ≥${fmtPct(minLeadA)}，0 档仅对照。实况、辐射和风向信号不得反向。单桶买 YES，卖一 ${fmtAsk(minAskA)}–${fmtAsk(maxAskA)}，点差 ≤${fmtAsk(maxSpreadA)}，深度 ≥${fmtUsd(S.min_ask_depth_usdc_a)}。净边际首槽 ≥${fmtPct(minEdge10A)}，后续 ≥${fmtPct(minEdgeA)}。`, hold);
     const b = card("B · 午后锁底", fmtHrs([...hrsB], []),
-      `A 未入场，以盘口众数为基准，偏移为 0 且下界锁死。相邻双桶独立算股买 YES。每腿卖一 ≥${fmtAsk(S.afternoon_min_leg_ask)}，深度 ≥${fmtUsd(S.afternoon_min_leg_depth_usdc)}，合价 ≤${fmtAsk(maxPairB)}。组合 SEB 边际和按股数加权的预期收益率均 ≥${pairEdge}，有 P1 时取双模较低收益。`, hold);
+      `A 未入场且日照进度 τ ≥ ${fmtPct(minTauB)}，以盘口众数为基准，偏移为 0 且下界锁死。相邻双桶独立算股买 YES。每腿卖一 ≥${fmtAsk(S.afternoon_min_leg_ask)}，深度 ≥${fmtUsd(S.afternoon_min_leg_depth_usdc)}，合价 ≤${fmtAsk(maxPairB)}。组合 SEB 边际和按股数加权的预期收益率均 ≥${pairEdge}，有 P1 时取双模较低收益。`, hold);
+    const maxEntriesM = HS.max_entries_per_station_day ?? 2;
     const stop = HS.enable_stop_loss === true
-      ? `${fmtHrs(HS.stop_local_hours, [])}，${HS.stop_require_newer_evidence_hour ? "证据小时更新后，" : ""}买一低于入场价，且死桶或 P1、P_seb 均 ≤ 止损中价。中价按点差上限 ${fmtAsk(HS.max_stop_spread)} 计算。买一 ≥${fmtAsk(HS.stop_min_bid)}、深度 ≥${HS.stop_min_bid_depth_shares ?? "—"} 股，FOK 止损。`
+      ? `${fmtHrs(HS.stop_local_hours, [])}，${HS.stop_require_newer_evidence_hour ? "证据小时更新后，" : ""}买一低于入场价，且死桶或 P1、P_seb 均 ≤ 止损中价。中价按点差上限 ${fmtAsk(HS.max_stop_spread)} 计算。买一 ≥${fmtAsk(HS.stop_min_bid)}、深度 ≥${HS.stop_min_bid_depth_shares ?? "—"} 股，FAK 止损（发单前自动撤同 token 0.999 挂单）。首笔单桶已止损清仓或物理死桶（无活仓且无在途卖单）时，下一实况小时解锁独立第 2 轮（每站日 ≤${maxEntriesM} 轮，禁重买已退出/死桶，须全过原正 EV 门槛）。`
       : HS.enable_stop_loss === false ? "止损关闭。" : "止损配置待更新。";
     const mixed = card("混合线 · 众数优先", fmtHrs(hybHrs, []),
-      `13 时及以前日照进度 ≥5%，霜冻或融雪锁温时 ≥12%。双模同桶，选 P_exec 第一或并列第一桶 ≥${fmtPct(HS.min_p_exec_mode)} 买 YES。卖一 ${fmtAsk(hybMinAsk)}–${fmtAsk(baseMaxAsk)}，°F 站 ${HS.f_afternoon_start_hour ?? "—"} 时起上限 ${fmtAsk(HS.f_afternoon_max_ask)}。点差 ≤${fmtAsk(HS.max_spread)}，双模各自边际 ≥${fmtPct(HS.min_model_confirm_edge)}，扣点差后须过三态门槛及附加溢价。`,
+      `${entryGateTxt}双模同桶，选 ${comodeTxt} ≥${fmtPct(HS.min_p_exec_mode)} 买 YES。卖一 ${fmtAsk(hybMinAsk)}–${fmtAsk(baseMaxAsk)}，°F 站 ${HS.f_afternoon_start_hour ?? "—"} 时起上限 ${fmtAsk(HS.f_afternoon_max_ask)}。点差 ≤${fmtAsk(HS.max_spread)}，双模各自边际 ≥${fmtPct(HS.min_model_confirm_edge)}，扣点差后须过三态基础门及刀锋/宽分布/峰前 >3h 溢价（STEADY 叠卖盘厚墙与全凯利底线 ≥${fmtPct(steadyMinKellyF)}）。`,
       stop + (HS.enable_overpriced_tp === false ? "溢价止盈关闭。" : ""));
     const cover = HS.enable_2b_cover === true ? line("混合线备用双桶",
       `单桶未触发才评估。当地 ${HS.min_hour_2b ?? "—"} 时起，日照进度 ≥${fmtPct(HS.min_tau_2b)}。相邻两桶 P_exec 各 ≥${fmtPct(HS.min_leg_p_exec_2b)}，合计 ≥${fmtPct(HS.min_pair_p_exec)}。合价 ${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}，总点差 ≤${fmtAsk(HS.max_pair_spread_sum_2b)}。双模组合边际各 ≥6%，调整后边际含下界桶 ≥8.5%，其余 ≥10.5%，双模股数加权预期收益率均 ≥${fmtPct(HS.min_pair_share_ev_roi_2b)}。`) : "";
     return `<details class="sd-os-regcard">
-      <summary class="sd-os-regcard-sum"><b>车道策略与买卖条件</b><span class="muted">A / B · 混合线 · 锁胜回收 ▾</span></summary>
+      <summary class="sd-os-regcard-sum"><b>车道策略与买卖条件</b><span class="muted">A / B · 混合线 · 复入与锁胜回收 ▾</span></summary>
       <div class="sd-os-guide">
-        ${line("共同条件", "按站点当地时间，开仓须有当小时证据和新鲜盘口。同站日两线同桶可共振，异桶互斥。— 表示配置待更新。")}
+        ${line("共同条件", "按站点当地时间，开仓须有当小时证据和新鲜盘口。同站日两线活仓同桶可共振、异桶互斥；已物理死桶（hard_excluded）的旧持仓不再阻挡对侧车道买入新活桶。— 表示配置待更新。")}
         <div class="sd-os-regimes">${a}${b}${mixed}</div>
         ${cover}
         ${line("锁胜回收", "只卖不买。已锁胜的可卖份额，官方盘口新鲜且最小报价单位为 0.001 时，以 0.999 挂 GTC 卖单。己方卖一 ≤0.01 的死腿跳过。")}
@@ -1549,10 +2091,45 @@ function sdSky(day){
   // User 2026-10-09「内容排版太复杂、有重复内容」: one summary line, one table
   // whose cells read 实况 · 预报 with the off-forecast cells tinted, the
   // differences written once (the table's last column), and a two-line note.
+  const baseDay = String((day && day.event_date) || "");
+  const hist = (typeof SD !== "undefined" && SD && SD.skyHist && baseDay) ? SD.skyHist[baseDay] : null;
+  const isHistoryView = Boolean(hist && hist.date && hist.date !== baseDay);
+  const viewDate = isHistoryView ? hist.date : baseDay;
+  const navHtml = typeof sdMetarDateBar === "function" ? sdMetarDateBar(baseDay, viewDate, {loading: Boolean(isHistoryView && hist.loading)}) : "";
+  if(isHistoryView && hist.loading){
+    return `<details open class="sd-skybox"><summary><b>实况（真实观测）</b> <span class="sd-sub">正在读取 ${sdEsc(viewDate)} 历史数据…</span></summary>
+      <div class="sd-metar-section"><div class="sd-metar-head"><h3 class="sd-t">METAR 实况</h3>${navHtml}</div>
+      <div class="muted sd-metar-status">正在读取 ${sdEsc(viewDate)} 全部 24 小时 METAR 实况与预报…</div></div></details>`;
+  }
+  if(isHistoryView && hist.error){
+    return `<details open class="sd-skybox"><summary><b>实况（真实观测）</b> <span class="sd-sub down">${sdEsc(viewDate)} 读取失败</span></summary>
+      <div class="sd-metar-section"><div class="sd-metar-head"><h3 class="sd-t">METAR 实况</h3>${navHtml}</div>
+      <div class="down sd-metar-status">${sdEsc(hist.error)} <button type="button" class="sd-btn sd-metar-btn" onclick="sdSkyPickDay('${sdEsc(baseDay)}','${sdEsc(viewDate)}')">重试</button></div></div></details>`;
+  }
+  const activeDay = (isHistoryView && hist.payload) ? {
+    ...day,
+    event_date: hist.payload.event_date || viewDate,
+    role: hist.payload.role || "history",
+    metar: hist.payload.metar || [],
+    running_high_c: hist.payload.running_high_c,
+    precip_sat: hist.payload.precip_sat || null,
+    hourly_sky: hist.payload.hourly_sky || null,
+  } : day;
+  day = activeDay;
   const H = day.hourly_sky;
-  if(!H) return "";
+  if(!H){
+    return isHistoryView
+      ? `<details open class="sd-skybox"><summary><b>实况（真实观测）</b> <span class="sd-sub">${sdEsc(viewDate)} 暂无数据</span></summary>
+        <div class="sd-metar-section"><div class="sd-metar-head"><h3 class="sd-t">METAR 实况</h3>${navHtml}</div>
+        <div class="muted sd-metar-status">${sdEsc(viewDate)} 暂无 METAR 实况记录</div></div></details>`
+      : "";
+  }
   if(!H.available && ![...(H.rows || []), ...(H.subhourly_obs || [])].some(r => r.obs)){
-    return `<div class="sd-ev muted">实况（真实观测）：预报读不到（${sdEsc(H.reason || "—")}）</div>`;
+    return isHistoryView
+      ? `<details open class="sd-skybox"><summary><b>实况（真实观测）</b> <span class="sd-sub">${sdEsc(viewDate)} 无实况与预报</span></summary>
+        <div class="sd-metar-section"><div class="sd-metar-head"><h3 class="sd-t">METAR 实况</h3>${navHtml}</div>
+        <div class="muted sd-metar-status">${sdEsc(viewDate)} 暂无 METAR 实况与预报（${sdEsc(H.reason || "—")}）</div></div></details>`
+      : `<div class="sd-ev muted">实况（真实观测）：预报读不到（${sdEsc(H.reason || "—")}）</div>`;
   }
   const sat = H.satellite || {};
   const isP0Temp = H.temp_ref_mode === "P0_CENTRE_PLUS_NATIVE_ROLL_SHAPE";
@@ -1563,7 +2140,7 @@ function sdSky(day){
   const satLimbBias = Boolean(sat.limb_biased || (sat.fallback_from === "jaxa_ptree_himawari" && sat.product === "eumetsat_lsa_saf_iodc" && sat.vza_deg != null && Number(sat.vza_deg) >= 70));
   const pc0 = v => v == null ? "—" : Math.round(v) + "%";
   const w = v => v == null ? "—" : String(Math.round(v));
-  const deg = v => v == null ? "—" : sdN(v, 1) + "°";
+  const deg = v => v == null ? "—" : `${typeof sdTempV === "function" ? sdTempV(v, 1, day) : sdN(v, 1)}°`;
   // Colour is the direction it pushes the temperature (user 2026-10-10「实况的云
   // 比预报的多，不应该偏暖……统一为冷暖两个方向的颜色」): red warm, blue cold.
   // More cloud, weaker sun, haze and rain are cold; less cloud, stronger sun
@@ -1594,8 +2171,9 @@ function sdSky(day){
   const latestDayHigh = timeline.filter(r => r.obs && r.is_day_high).sort(obsOrder).at(-1);
   const sortSky = (a, b) => Number(isFuture(b)) - Number(isFuture(a)) || b._sortMin - a._sortMin || obsOrder(b, a);
   const earlyOrdered = timeline.filter(beforeSunrise).sort(sortSky);
-  const ordered = timeline.filter(r => !beforeSunrise(r) && (daylit(r) || r.sun_elev_deg == null || r === latestDayHigh)).sort(sortSky);
-  const allOrdered = ordered.concat(earlyOrdered);
+  // Show full 24 hours (pre-sunrise, daylight, post-sunset) plus all sub-hourly reports in the main METAR table.
+  const ordered = timeline.slice().sort(sortSky);
+  const allOrdered = ordered;
   const subVisible = allOrdered.filter(r => r._sub);
   const reports = new Map();
   for(const r of timeline.filter(r => r.obs).sort(obsOrder)){
@@ -1655,7 +2233,10 @@ function sdSky(day){
   };
   const tempDeltaOf = r => {
     const m = metarForRow(r), prev = m ? metarPrevByRef.get(m) : null;
-    return (m && prev && m.temp_c != null && prev.temp_c != null) ? sdDelta(m.temp_c, prev.temp_c, 1, true) : "";
+    if(!(m && prev && m.temp_c != null && prev.temp_c != null)) return "";
+    const tn = typeof sdTempNum === "function" ? sdTempNum(m.temp_c, day) : m.temp_c;
+    const tp = typeof sdTempNum === "function" ? sdTempNum(prev.temp_c, day) : prev.temp_c;
+    return sdDelta(tn, tp, 1, true);
   };
   const fmtCloudHeightFirst = s => String(s || "").replace(/(少云|疏云|多云|阴天|垂直能见度)\s*(\d+)\s*m/g, "$2m $1");
   const fmtCloudAlignedHtml = s => {
@@ -1909,7 +2490,7 @@ function sdSky(day){
     }
     const dep = (o.temp_c != null && o.dew_c != null) ? Number(o.temp_c) - Number(o.dew_c) : null;
     if(!o.precip && dep != null && dep <= 1.5 && o.rh_pct != null && Number(o.rh_pct) >= 88){
-      out.push({label: "高湿", html: `<span class="pill sd-cold" title="实况 RH ${pc0(o.rh_pct)}、露点差 ${sdN(dep, 1)}°C（高湿近饱和）">高湿</span>`});
+      out.push({label: "高湿", html: `<span class="pill sd-cold" title="实况 RH ${pc0(o.rh_pct)}、露点差 ${sdTempDiff(dep, 1, day)}（高湿近饱和）">高湿</span>`});
     } else if(!o.precip && Number(r.hour) >= 10 && Number(r.hour) <= 15 && o.wind_mps != null && Number(o.wind_mps) <= 1.5 && o.rh_pct != null && Number(o.rh_pct) >= 82){
       out.push({label: "静湿", html: `<span class="pill sd-cold" title="实况白天低风 ${sdN(Number(o.wind_mps) * 3.6, 1)} km/h + 高湿 ${pc0(o.rh_pct)}">静湿</span>`});
     }
@@ -2200,15 +2781,19 @@ function sdSky(day){
   const diffCard = (icon, label, key, unit, digits, why, extra) => {
     const r = newest(key);
     if(!r) return "";
-    const ob = r.obs[key], d1Val = r.forecast[key + "_d1"], nowVal = r.forecast[key];
+    const isTempKey = key === "temp_c" || key === "dew_c";
+    const convAbs = v => isTempKey && typeof sdTempNum === "function" ? sdTempNum(v, day) : v;
+    const convDiff = v => isTempKey && typeof sdDeltaNum === "function" ? sdDeltaNum(v, day) : v;
+    const u = isTempKey && typeof sdTempU === "function" ? sdTempU(day) : unit;
+    const ob = convAbs(r.obs[key]), d1Val = r.forecast[key + "_d1"] != null ? convAbs(r.forecast[key + "_d1"]) : null, nowVal = r.forecast[key] != null ? convAbs(r.forecast[key]) : null;
     const useD1 = d1Val != null;
     const fc = useD1 ? d1Val : nowVal, d = ob - fc;
-    const shiftTol = key === "rh_pct" ? 5 : 0.5;
+    const shiftTol = key === "rh_pct" ? 5 : convDiff(0.5);
     const rows = [["实况", sdN(ob, digits)], ["预报", sdN(fc, digits)]];
     if(useD1 && !H.hourly_snapshot_overwritten && nowVal != null && Math.abs(nowVal - d1Val) >= shiftTol) rows.push(["最新", sdN(nowVal, digits)]);
     // A difference that rounds to zero reads 0, not −0.
-    return sdSunCard(icon, label, `${hh(r.hour)} 点${useD1 ? " · 对 D1" : ""} · ${unit}`, `${Math.abs(d) < 0.5 * Math.pow(10, -digits) ? "0" : sdSg(d, digits)} ${unit}`, "",
-      rows.concat(extra || []), `${why}：${hh(r.hour)}:00 报文对同一小时的${useD1 ? "提前 1 天（D1，与 MOS 同基准）" : "最新"}预报（Open-Meteo 逐小时）${useD1 && nowVal != null ? `；最新一轮 ${sdN(nowVal, digits)} ${unit}` : ""}`);
+    return sdSunCard(icon, label, `${hh(r.hour)} 点${useD1 ? " · 对 D1" : ""} · ${u}`, `${Math.abs(d) < 0.5 * Math.pow(10, -digits) ? "0" : sdSg(d, digits)} ${u}`, "",
+      rows.concat(extra || []), `${why}：${hh(r.hour)}:00 报文对同一小时的${useD1 ? "提前 1 天（D1，与 MOS 同基准）" : "最新"}预报（Open-Meteo 逐小时）${useD1 && nowVal != null ? `；最新一轮 ${sdN(nowVal, digits)} ${u}` : ""}`);
   };
   // Observed against forecast only (user 2026-10-21 「其他卡片不再拟合温度，比如
   // 低云、露点等，其他卡片只对比实况vs预报的数值」): the per-variable ΔT lines
@@ -2230,18 +2815,19 @@ function sdSky(day){
   const tempNowUseP0 = Boolean(isP0Temp && tempNow && tempNow.forecast.temp_c_p0 != null);
   const tempNowUseD1 = !tempNowUseP0 && !!(tempNow && tempNow.forecast.temp_c_d1 != null);
   const tempNowFc = tempNow ? fcVal(tempNow.forecast, "temp_c") : null;
+  const tempU = sdTempU(day);
   const tempCard = isP0Temp && p0Mu != null
-    ? sdSunCard("temp", "气温 · P0", "P0 + 原生日型 · °C", `${sdN(p0Mu, 1)} °C`, "",
-        (tempNow ? [[`${hh(tempNow.hour)} 点实况 · P0`, `${sdN(tempNow.obs.temp_c, 1)} · ${sdN(tempNowFc, 1)}`]] : [])
-          .concat(peakNow == null ? [] : [["best_match 最新", sdN(peakNow, 1)]])
-          .concat(peakD1 == null ? [] : [["best_match D1", sdN(peakD1, 1)]]),
-        `P0 无掩码均值 μ_P0 (${sdN(p0Mu, 2)}°C) + 纯原生多模型滚动日型（${p0Sys || "原生确定性"}），与生产 p0_mos_bayes_v10 及左侧观测更新型 MOS 同基准；best_match 仅作只读参考`
+    ? sdSunCard("temp", "气温 · P0", `P0 + 原生日型 · ${tempU}`, `${sdTempV(p0Mu, 1, day)} ${tempU}`, "",
+        (tempNow ? [[`${hh(tempNow.hour)} 点实况 · P0`, `${sdTempV(tempNow.obs.temp_c, 1, day)} · ${sdTempV(tempNowFc, 1, day)}`]] : [])
+          .concat(peakNow == null ? [] : [["best_match 最新", sdTempV(peakNow, 1, day)]])
+          .concat(peakD1 == null ? [] : [["best_match D1", sdTempV(peakD1, 1, day)]]),
+        `P0 无掩码均值 μ_P0 (${sdTemp(p0Mu, 2, day)}) + 纯原生多模型滚动日型（${p0Sys || "原生确定性"}），与生产 p0_mos_bayes_v10 及左侧观测更新型 MOS 同基准；best_match 仅作只读参考`
           + (tempNow ? `。${hh(tempNow.hour)}:00 报文气温对同一小时的 ${tempNowUseP0 ? "P0+滚动日型" : "预报"}` : ""))
-    : peakNow == null ? diffCard("temp", "气温 · 实况对比预报", "temp_c", "°C", 1, "报文气温")
-    : sdSunCard("temp", "气温", `best_match${H.forecast_frozen ? " · 冻结" : ""} · °C`, `${sdN(peakNow, 1)} °C`, "",
-      (peakRev == null ? [] : [["预报", sdN(peakD1, 1)], ["变化", `<span class="${peakRev === 0 ? "" : sdWarmCls(peakRev) + "-t"}">${peakRev === 0 ? "0" : sdSg(peakRev, 1)}</span>`]])
-        .concat(tempNow ? [["实况", `${sdN(tempNow.obs.temp_c, 1)} / ${sdN(tempNowFc, 1)}`]] : []),
-      `Open-Meteo best_match 逐小时预报的当天最高（整点最大值）：${H.forecast_frozen ? "午间前事前终版" : "最新一轮"} ${sdN(peakNow, 1)}°C${H.forecast_tmax_changed_at_utc ? `（定格于 ${sdLocal(H.forecast_tmax_changed_at_utc, true)}）` : ""}${peakD1 == null ? "" : `，提前 1 天那一轮 ${sdN(peakD1, 1)}°C`}；当地 12:00 起按午间前最后一版冻结，防止午后事后回填；表格「预报」列与观测更新型 MOS 均对提前 1 天（D1）`
+    : peakNow == null ? diffCard("temp", "气温 · 实况对比预报", "temp_c", tempU, 1, "报文气温")
+    : sdSunCard("temp", "气温", `best_match${H.forecast_frozen ? " · 冻结" : ""} · ${tempU}`, `${sdTempV(peakNow, 1, day)} ${tempU}`, "",
+      (peakRev == null ? [] : [["预报", sdTempV(peakD1, 1, day)], ["变化", `<span class="${peakRev === 0 ? "" : sdWarmCls(peakRev) + "-t"}">${peakRev === 0 ? "0" : sdTempDiffV(peakRev, 1, day)}</span>`]])
+        .concat(tempNow ? [["实况", `${sdTempV(tempNow.obs.temp_c, 1, day)} / ${sdTempV(tempNowFc, 1, day)}`]] : []),
+      `Open-Meteo best_match 逐小时预报的当天最高（整点最大值）：${H.forecast_frozen ? "午间前事前终版" : "最新一轮"} ${sdTemp(peakNow, 1, day)}${H.forecast_tmax_changed_at_utc ? `（定格于 ${sdLocal(H.forecast_tmax_changed_at_utc, true)}）` : ""}${peakD1 == null ? "" : `，提前 1 天那一轮 ${sdTemp(peakD1, 1, day)}`}；当地 12:00 起按午间前最后一版冻结，防止午后事后回填；表格「预报」列与观测更新型 MOS 均对提前 1 天（D1）`
         + (tempNow ? `。${hh(tempNow.hour)}:00 报文气温对同一小时的${tempNowUseD1 ? " D1 " : "最新"}预报` : ""));
   // Dew point read against the air temperature (user 2026-10-21 「露点要和温度对比才
   // 有比较的意义吧」): the spread T − Td at the newest hour with both in the report
@@ -2256,12 +2842,12 @@ function sdSky(day){
   const spreadD = spreadRow ? (spreadRow.obs.temp_c - spreadRow.obs.dew_c) - (spreadFcT - spreadFcD) : null;
   const spreadNow = spreadUseD1 && spreadRow.forecast.temp_c != null && spreadRow.forecast.dew_c != null
     ? spreadRow.forecast.temp_c - spreadRow.forecast.dew_c : null;
-  let dewCard = !spreadRow ? "" : sdSunCard("dew", "露点差", `${hh(spreadRow.hour)} 点${spreadUseD1 ? " · 对 D1" : ""} · °C`,
-    `${Math.abs(spreadD) < 0.05 ? "0" : sdSg(spreadD, 1)} °C`, "",
-    [["实况", `${sdN(spreadRow.obs.temp_c - spreadRow.obs.dew_c, 1)}`],
-     ["预报", `${sdN(spreadFcT - spreadFcD, 1)}`]]
-      .concat(!H.hourly_snapshot_overwritten && spreadNow != null && Math.abs(spreadNow - (spreadFcT - spreadFcD)) >= 0.5 ? [["最新", `${sdN(spreadNow, 1)}`]] : []),
-    `气温减露点：${hh(spreadRow.hour)}:00 报文对同一小时的${spreadUseD1 ? "提前 1 天（Open-Meteo D1 同源气温−露点）" : "最新"}预报（Open-Meteo 逐小时）${spreadNow != null ? `；最新一轮 ${sdN(spreadNow, 1)}°C` : ""}。差越大空气越干，比预报大＝比预报干，利于升温；比预报小＝比预报湿，接近饱和，易云雾`);
+  let dewCard = !spreadRow ? "" : sdSunCard("dew", "露点差", `${hh(spreadRow.hour)} 点${spreadUseD1 ? " · 对 D1" : ""} · ${tempU}`,
+    `${Math.abs(sdDeltaNum(spreadD, day)) < 0.05 ? "0" : sdTempDiffV(spreadD, 1, day)} ${tempU}`, "",
+    [["实况", `${sdN(sdDeltaNum(spreadRow.obs.temp_c - spreadRow.obs.dew_c, day), 1)}`],
+     ["预报", `${sdN(sdDeltaNum(spreadFcT - spreadFcD, day), 1)}`]]
+      .concat(!H.hourly_snapshot_overwritten && spreadNow != null && Math.abs(spreadNow - (spreadFcT - spreadFcD)) >= 0.5 ? [["最新", `${sdN(sdDeltaNum(spreadNow, day), 1)}`]] : []),
+    `气温减露点：${hh(spreadRow.hour)}:00 报文对同一小时的${spreadUseD1 ? "提前 1 天（Open-Meteo D1 同源气温−露点）" : "最新"}预报（Open-Meteo 逐小时）${spreadNow != null ? `；最新一轮 ${sdTempDiff(spreadNow, 1, day)}` : ""}。差越大空气越干，比预报大＝比预报干，利于升温；比预报小＝比预报湿，接近饱和，易云雾`);
   const rhCard = diffCard("dew", "湿度", "rh_pct", "%", 0, "报文湿度（由气温与露点算）");
   let windCard = diffCard("wind", "风速", "wind_mps", "m/s", 1, "报文风速（10 分钟平均）");
   // Rain so far: hours whose report carries precipitation against hours the
@@ -2288,13 +2874,13 @@ function sdSky(day){
   const peak = fcRows.reduce((a, r) => r.forecast.temp_c != null && (!a || r.forecast.temp_c > a.forecast.temp_c) ? r : a, null);
   if(!(H.composite_tmax_shift && H.composite_tmax_shift.state === "ok") && peak){
     const d1 = fcRows.reduce((m, r) => r.forecast.temp_c_d1 != null && (m == null || r.forecast.temp_c_d1 > m) ? r.forecast.temp_c_d1 : m, null);
-    fcOnly.push(sdSunCard("temp", "预报最高温", `逐小时 · ${hh(peak.hour)} 点`, `${sdN(peak.forecast.temp_c, 1)}°C`, "",
-      d1 == null ? [] : [["提前 1 天", `${sdN(d1, 1)}°C`], ["变化", `${sdSg(peak.forecast.temp_c - d1, 1)}°C`]],
+    fcOnly.push(sdSunCard("temp", "预报最高温", `逐小时 · ${hh(peak.hour)} 点`, sdTemp(peak.forecast.temp_c, 1, day), "",
+      d1 == null ? [] : [["提前 1 天", sdTemp(d1, 1, day)], ["变化", sdTempSg(peak.forecast.temp_c - d1, 1, day)]],
       "最新逐小时预报里当天气温最高的整点；提前 1 天＝每小时取约 24 小时前那一轮"));
   }
   if(!dewCard && peak && peak.forecast.dew_c != null)
-    dewCard = sdSunCard("dew", "露点 · 预报", `${hh(peak.hour)} 点（最高温时）`, `${sdN(peak.forecast.dew_c, 1)}°C`, "",
-      [["气温−露点", `${sdN(peak.forecast.temp_c - peak.forecast.dew_c, 1)}°C`]], "最新逐小时预报在当天最高温那个整点的露点");
+    dewCard = sdSunCard("dew", "露点 · 预报", `${hh(peak.hour)} 点（最高温时）`, sdTemp(peak.forecast.dew_c, 1, day), "",
+      [["气温−露点", sdTempDiff(peak.forecast.temp_c - peak.forecast.dew_c, 1, day)]], "最新逐小时预报在当天最高温那个整点的露点");
   // Soil temperature (user 2026-10-24「增加土壤温度」): the forecast surface and
   // 6 cm at the day's warmest hour.  Where GOES sees the station (the Americas,
   // user 2026-10-24「先接地表皮温」) the newest clear hour's satellite skin
@@ -2308,17 +2894,17 @@ function sdSky(day){
   const skinN = skin.normal || {};
   const skinD = skinRaw != null && skinN.offset_c != null && skinN.hour === skinRow.hour ? skinRaw - skinN.offset_c : null;
   const soilCard = skinRow
-    ? sdSunCard("soil", "地表皮温 · 实况对比预报", `${hh(skinRow.hour)} 点 · 扣常态差 · °C`,
-        skinD == null ? "—" : `${Math.abs(skinD) < 0.05 ? "0" : sdSg(skinD, 1)} °C`, "",
-        [["卫星皮温", `${sdN(skinRow.sat_skin_c, 1)}°C`], ["预报地表", `${sdN(skinRow.forecast.soil0_c, 1)}°C`],
-         ["今天差 · 常态差", `${sdSg(skinRaw, 1)} · ${skinN.offset_c == null ? (skinN.unread ? "读取中" : "样本不足") : sdSg(skinN.offset_c, 1)}`]],
+    ? sdSunCard("soil", "地表皮温 · 实况对比预报", `${hh(skinRow.hour)} 点 · 扣常态差 · ${tempU}`,
+        skinD == null ? "—" : `${Math.abs(sdDeltaNum(skinD, day)) < 0.05 ? "0" : sdTempDiffV(skinD, 1, day)} ${tempU}`, "",
+        [["卫星皮温", sdTemp(skinRow.sat_skin_c, 1, day)], ["预报地表", sdTemp(skinRow.forecast.soil0_c, 1, day)],
+         ["今天差 · 常态差", `${sdTempDiffV(skinRaw, 1, day)} · ${skinN.offset_c == null ? (skinN.unread ? "读取中" : "样本不足") : sdTempDiffV(skinN.offset_c, 1, day)}`]],
         `${sdEsc(skin.label || "NOAA GOES LST")}：卫星测的地表皮温（2 km 像元、站点周围约 6 km 平均、只取高/中质量），每小时一张、扫描后约 15 分钟公开；有云的小时测不到，所以取最近一个晴的整点。今天差＝卫星皮温 − 同一整点的最新逐小时预报地表（0 cm）土温（Open-Meteo）；常态差＝本站前 ${skinN.days || 7} 天同一整点的今天差平均（晴的 ${skinN.pairs ?? 0} 天，至少 3 天才算）。大数字＝今天差 − 常态差：为正＝地面比平常晒得更热，利于升温；为负＝比平常凉；取于 ${sdLocal(skin.fetched_at_utc, true)}`)
     : !(peak && peak.forecast.soil0_c != null) ? "" : (() => {
     const s6 = peak.forecast.soil6_c;
     const dawn = fcRows.find(r => Number(r.hour) === 6);
-    return sdSunCard("soil", "土壤温度", `${hh(peak.hour)} 点 · 地表`, `${sdN(peak.forecast.soil0_c, 1)}°C`, "",
-      [["6 cm", s6 == null ? "—" : `${sdN(s6, 1)}°C`]]
-        .concat(dawn && dawn.forecast.soil6_c != null ? [["6 cm · 06 点", `${sdN(dawn.forecast.soil6_c, 1)}°C`]] : [])
+    return sdSunCard("soil", "土壤温度", `${hh(peak.hour)} 点 · 地表`, sdTemp(peak.forecast.soil0_c, 1, day), "",
+      [["6 cm", s6 == null ? "—" : sdTemp(s6, 1, day)]]
+        .concat(dawn && dawn.forecast.soil6_c != null ? [["6 cm · 06 点", sdTemp(dawn.forecast.soil6_c, 1, day)]] : [])
         .concat(skin.covered ? [["卫星皮温", skin.reason === "day_not_started" ? "未到" : "有云或未到"]] : []),
       "最新逐小时预报（Open-Meteo）在当天最高温那个整点的地表（0 cm）与 6 cm 土壤温度；06 点＝清晨未升温时。机场报文不测土温，Open-Meteo 也不存前一天那轮的土温，所以只有最新预报" +
       (skin.covered ? "；卫星皮温（NOAA GOES LST）只在晴的整点测得到" : "；这个站没有免账号的卫星地表皮温（GOES 只看得到美洲）"));
@@ -2420,24 +3006,24 @@ function sdSky(day){
     const stepY = 0.5, pxPerStep = (y1 - y0) / (2 * top / stepY), labelEvery = pxPerStep >= 13 ? 1 : 2;
     const ticksY = Array.from({length: Math.round(2 * top / stepY) + 1}, (_, i) => top - i * stepY).map((v, i) =>
       `<line x1="${x0}" x2="${x1}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width=".6" opacity="${v === 0 ? 0 : .7}"/>`
-      + (i % labelEvery === 0 ? `<text x="${x0 - 4}" y="${Y(v) + 4}" text-anchor="end">${Math.abs(v) < 1e-9 ? "0" : sdSg(v, 1)}</text>` : "")).join("");
+      + (i % labelEvery === 0 ? `<text x="${x0 - 4}" y="${Y(v) + 4}" text-anchor="end">${Math.abs(v) < 1e-9 ? "0" : sdTempDiffV(v, 1, day)}</text>` : "")).join("");
     const parts = p => Object.entries(p.parts_c || {}).filter(([, v]) => Math.abs(v) >= 0.05).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-      .map(([k, v]) => `${CX_NAMES[k] || k} ${sdSg(v, 1)}`).join("、");
+      .map(([k, v]) => `${CX_NAMES[k] || k} ${sdTempDiffV(v, 1, day)}`).join("、");
     // A click on a point opens that hour's detail under the chart (user 2026-10-21
     // 「点击可以查看明细」): the estimate as it stood then and its parts.
     const detail = p => {
       const fc = cxBaseVal();
       const rows = Object.entries(p.parts_c || {}).filter(([, v]) => Math.abs(v) >= 0.01).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-        .map(([k, v]) => `<span class="${sdWarmCls(v)}">${sdEsc(CX_NAMES[k] || k)} ${sdSg(v, 2)}</span>`).join("");
+        .map(([k, v]) => `<span class="${sdWarmCls(v)}">${sdEsc(CX_NAMES[k] || k)} ${sdTempDiffV(v, 2, day)}</span>`).join("");
       const bias = p.total_c - Object.values(p.parts_c || {}).reduce((a, v) => a + v, 0);
-      return `<b>${hh(p.hour)}:00</b> 推算 <b class="${sdWarmCls(p.total_c)}">${fc == null ? "—" : sdN(fc + p.total_c, 1) + "°C"}</b>`
-        + ` · ΔT ${sdSg(p.total_c, 2)}°C · 个日上下约 ±${sdN(p.resid_sd_c, 1)}°C`
-        + `<div class="sd-cx-dparts">${rows}${Math.abs(bias) >= 0.01 ? `<span class="${sdWarmCls(bias)}">站点偏差 ${sdSg(bias, 2)}</span>` : ""}</div>`;
+      return `<b>${hh(p.hour)}:00</b> 推算 <b class="${sdWarmCls(p.total_c)}">${fc == null ? "—" : sdTemp(fc + p.total_c, 1, day)}</b>`
+        + ` · ΔT ${sdTempSg(p.total_c, 2, day)} · 个日上下约 ±${sdTempDiff(p.resid_sd_c, 1, day)}`
+        + `<div class="sd-cx-dparts">${rows}${Math.abs(bias) >= 0.01 ? `<span class="${sdWarmCls(bias)}">站点偏差 ${sdTempDiffV(bias, 2, day)}</span>` : ""}</div>`;
     };
-    const dots = series.map((p, i) => `<g class="sd-cx-pt" data-cx-hour="${p.hour}" data-cx-detail="${sdEsc(detail(p))}"><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="9" fill="transparent"/><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="${i === series.length - 1 ? 4.6 : 3.4}" fill="${p.total_c >= 0 ? "var(--pill-red-fg)" : "var(--accent)"}"/><title>${sdEsc(`${hh(p.hour)}:00 时的推算：ΔT ${sdSg(p.total_c, 1)}°C（个日上下约 ±${sdN(p.resid_sd_c, 1)}°C）${parts(p) ? "；" + parts(p) : ""}；点击看明细`)}</title></g>`).join("");
+    const dots = series.map((p, i) => `<g class="sd-cx-pt" data-cx-hour="${p.hour}" data-cx-detail="${sdEsc(detail(p))}"><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="9" fill="transparent"/><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="${i === series.length - 1 ? 4.6 : 3.4}" fill="${p.total_c >= 0 ? "var(--pill-red-fg)" : "var(--accent)"}"/><title>${sdEsc(`${hh(p.hour)}:00 时的推算：ΔT ${sdTempSg(p.total_c, 1, day)}（个日上下约 ±${sdTempDiff(p.resid_sd_c, 1, day)}）${parts(p) ? "；" + parts(p) : ""}；点击看明细`)}</title></g>`).join("");
     const last = series[series.length - 1];
     const fcTmax = cxBaseVal();
-    const projTip = p => `${hh(p.hour)}:00 外推：ΔT ${sdSg(p.total_c, 1)}°C${fcTmax == null ? "" : `（→ ${sdN(fcTmax + p.total_c, 1)}°C）`}${parts(p) ? "；" + parts(p) : ""}。假设今天实况相对${cxIsP0 ? "P0＋原生滚动日型（气温）与 D1（其余因子）" : "日前预报"}的偏差延续并按历史速度回落（日照约 3 小时、气温湿度约 6 小时），未验证`;
+    const projTip = p => `${hh(p.hour)}:00 外推：ΔT ${sdTempSg(p.total_c, 1, day)}${fcTmax == null ? "" : `（→ ${sdTemp(fcTmax + p.total_c, 1, day)}）`}${parts(p) ? "；" + parts(p) : ""}。假设今天实况相对${cxIsP0 ? "P0＋原生滚动日型（气温）与 D1（其余因子）" : "日前预报"}的偏差延续并按历史速度回落（日照约 3 小时、气温湿度约 6 小时），未验证`;
     const dashed = proj.length ? `<polyline points="${[last].concat(proj).map(p => `${X(p.hour)},${Y(p.total_c)}`).join(" ")}" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="4 3" opacity=".8"/>`
       + proj.map(p => `<g class="sd-cx-proj"><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="8" fill="transparent"/><circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="2.2" fill="var(--card)" stroke="var(--muted)" stroke-width="1"/><title>${sdEsc(projTip(p))}</title></g>`).join("")
       // Its highest point carries the maximum it points to (user 2026-10-21
@@ -2452,7 +3038,7 @@ function sdSky(day){
           // No hour on it (user 2026-10-26 「最高不是20:00吧」): the axis is when an
           // estimate was made, so the hour of the dashed line's top is not when the
           // day peaks -- only the value it points to is shown.
-          + `<text class="sd-cx-projlab" x="${x1 - 2}" y="${pk.total_c < 0 ? y0 + 10 : y1 - 6}" text-anchor="end">往后推算最高温 ${fcTmax == null ? sdSg(pk.total_c, 1) : sdN(fcTmax + pk.total_c, 1) + "°C"}（外推）</text>`;
+          + `<text class="sd-cx-projlab" x="${x1 - 2}" y="${pk.total_c < 0 ? y0 + 10 : y1 - 6}" text-anchor="end">往后推算最高温 ${fcTmax == null ? sdTempSg(pk.total_c, 1, day) : sdTemp(fcTmax + pk.total_c, 1, day)}（外推）</text>`;
       })() : "";
     // The day's highest and lowest ΔT so far, marked (user 2026-10-21 「图表上标记最高
     // 和最低的ΔT」): a ring and a label above the highest, below the lowest; the
@@ -2463,7 +3049,7 @@ function sdSky(day){
       const x = X(p.hour), y = Y(p.total_c);
       const anchor = x < x0 + 30 ? "start" : x > x1 - 30 ? "end" : "middle";
       return `<circle cx="${x}" cy="${y}" r="7" fill="none" stroke="${p.total_c >= 0 ? "var(--pill-red-fg)" : "var(--accent)"}" stroke-width="1.4"/>`
-        + (p === last ? "" : `<text class="sd-cx-ext" x="${x}" y="${up ? Math.max(y - 11, y0 + 10) : Math.min(y + 20, y1 - 4)}" text-anchor="${anchor}">${word} ${sdSg(p.total_c, 1)}</text>`);
+        + (p === last ? "" : `<text class="sd-cx-ext" x="${x}" y="${up ? Math.max(y - 11, y0 + 10) : Math.min(y + 20, y1 - 4)}" text-anchor="${anchor}">${word} ${sdTempDiffV(p.total_c, 1, day)}</text>`);
     };
     // 「推算最高/最低」: the highest and lowest estimate made so far, at the hour it was
     // made -- not the hour the temperature peaked.
@@ -2483,10 +3069,10 @@ function sdSky(day){
       const end = both[both.length - 1];
       const gap = end ? end.total_c - byHour[end.hour].total_c : null;
       const pl = `<polyline points="${[start].concat(pts).map(p => `${X(p.hour)},${Y(p.total_c)}`).join(" ")}" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3"/>`;
-      const ends = pts.map(p => `<circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="2.2" fill="var(--card)" stroke="var(--accent)" stroke-width="1"><title>${sdEsc(`${hh(h)}:00 时外推的 ${hh(p.hour)}:00：ΔT ${sdSg(p.total_c, 1)}°C${byHour[p.hour] ? `；实际推算 ${sdSg(byHour[p.hour].total_c, 1)}°C` : ""}`)}</title></circle>`).join("");
+      const ends = pts.map(p => `<circle cx="${X(p.hour)}" cy="${Y(p.total_c)}" r="2.2" fill="var(--card)" stroke="var(--accent)" stroke-width="1"><title>${sdEsc(`${hh(h)}:00 时外推的 ${hh(p.hour)}:00：ΔT ${sdTempSg(p.total_c, 1, day)}${byHour[p.hour] ? `；实际推算 ${sdTempSg(byHour[p.hour].total_c, 1, day)}` : ""}`)}</title></circle>`).join("");
       // Both dashed lines named (user 2026-10-28 「这里不是一条实线和一条虚线，是两条虚线」):
       // the grey one is the newest hour's what-if, the blue one the past hour's.
-      const lab = `<text class="sd-cx-pastlab" x="${x0 + 4}" y="${y0 + 10}">实线＝实际推算${proj.length ? ` · 灰虚线＝${hh(last.hour)}:00 现在的外推` : ""} · <tspan fill="var(--accent)">蓝虚线＝${hh(h)}:00 时的外推</tspan>${gap == null ? "" : ` · 到 ${hh(end.hour)}:00 蓝虚线比实际 ${sdSg(gap, 1)}°C`}</text>`;
+      const lab = `<text class="sd-cx-pastlab" x="${x0 + 4}" y="${y0 + 10}">实线＝实际推算${proj.length ? ` · 灰虚线＝${hh(last.hour)}:00 现在的外推` : ""} · <tspan fill="var(--accent)">蓝虚线＝${hh(h)}:00 时的外推</tspan>${gap == null ? "" : ` · 到 ${hh(end.hour)}:00 蓝虚线比实际 ${sdTempSg(gap, 1, day)}`}</text>`;
       return `<g class="sd-cx-past" data-cx-anchor="${h}"${h === pick ? "" : ` style="display:none"`}>${pl}${ends}${lab}</g>`;
     }).join("");
     return `<svg class="sd-cx-chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="合成 ΔT 逐小时">
@@ -2495,7 +3081,7 @@ function sdSky(day){
       <line x1="${x0}" x2="${x1}" y1="${y1}" y2="${y1}" stroke="var(--line)"/>
       <g class="sd-cx-ax">${ticksX}${ticksY}<text x="${x1}" y="${y1 + 28}" text-anchor="end">横轴＝做这次推算的钟点（时）</text></g>
       ${line}${dashed}${pastLines}${extremes}${dots}
-      <text class="sd-cx-last" x="${Math.min(X(last.hour) + 5, x1 - 2)}" y="${Y(last.total_c) - 6}" text-anchor="${last.hour >= 16 ? "end" : "start"}">${sdSg(last.total_c, 1)}</text>
+      <text class="sd-cx-last" x="${Math.min(X(last.hour) + 5, x1 - 2)}" y="${Y(last.total_c) - 6}" text-anchor="${last.hour >= 16 ? "end" : "start"}">${sdTempDiffV(last.total_c, 1, day)}</text>
     </svg>`;
   };
   // Total, then parts (user 2026-10-21 「重新设计排版，突出"合成推算最高温"卡片，
@@ -2537,10 +3123,10 @@ function sdSky(day){
            ...(swUseD1 && !H.hourly_snapshot_overwritten && swFcNow != null && (Math.abs(swFcNow - swFc) >= 0.3 || (swPctNow != null && swPct != null && Math.abs(swPctNow - swPct) >= 8))
              ? [["最新", `${sdN(swFcNow, 1)}`]] : []),
            ...(!satLimbBias && swPct != null && (H.sun_pct_slope || {}).c_per_pct != null
-             ? [["对高温", `<b class="${sdWarm0(swPct)}">≈${Math.abs(swPct * H.sun_pct_slope.c_per_pct) < 0.005 ? "0.00" : sdSg(swPct * H.sun_pct_slope.c_per_pct, 2)}°C</b>`]] : [])],
+             ? [["对高温", `<b class="${sdWarm0(swPct)}">≈${Math.abs(sdDeltaNum(swPct * H.sun_pct_slope.c_per_pct, day)) < 0.005 ? "0.00" : sdTempDiffV(swPct * H.sun_pct_slope.c_per_pct, 2, day)}${tempU}</b>`]] : [])],
           `卫星实测（${sat.label}），${sat.via || "约晚 1 小时"}；对${swUseD1 ? "提前 1 天（D1，与 MOS 同基准）" : "最新"}预报同一段小时（今天 00:00 至 ${hh(swTo)}:00）的加总${swUseD1 && swFcNow != null ? `（最新一轮同期 ${sdN(swFcNow, 2)} MJ/m²，对最新 ${sdPct0(swPctNow)}）` : ""}；卫星每小时数据约在该小时开始后 75 分钟公开${
             satLimbBias ? `\n因备选 IODC 处于边缘大斜视角（天顶角 ${sdN(sat.vza_deg, 1)}°）且与基于 JAXA 拟合的温度斜率口径不匹配，已淡化着色并隐藏单变量「对最高温」换算`
-            : (H.sun_pct_slope || {}).c_per_pct != null ? `\n对最高温：偏离 ${sdPct0(swPct)} × ${H.sun_pct_slope.station_fit ? "本站" : "全队"}每 1% ${sdN(H.sun_pct_slope.c_per_pct, 3)}°C（历史 ${H.sun_pct_slope.n || "—"} 天只看日照一项的统计，全队 ${sdN(H.sun_pct_slope.fleet_c_per_pct, 3)}°C；少晒比多晒影响略大；同样的影响多半已体现在报文气温里，不要与 MOS 相加）` : ""}`),
+            : (H.sun_pct_slope || {}).c_per_pct != null ? `\n对最高温：偏离 ${sdPct0(swPct)} × ${H.sun_pct_slope.station_fit ? "本站" : "全队"}每 1% ${sdTempDiff(H.sun_pct_slope.c_per_pct, 3, day)}（历史 ${H.sun_pct_slope.n || "—"} 天只看日照一项的统计，全队 ${sdTempDiff(H.sun_pct_slope.fleet_c_per_pct, 3, day)}；少晒比多晒影响略大；同样的影响多半已体现在报文气温里，不要与 MOS 相加）` : ""}`),
       satLimbBias ? "neutral" : toneOf(["sw", "phys"], swPct, true, 10)),
     toned(cloudCard, cloudTone),
     ...fcOnly,
@@ -2559,8 +3145,9 @@ function sdSky(day){
   const basisNote = isP0Temp
     ? "气温与观测更新型 MOS 以 P0 中心＋纯原生滚动日型为基准（与生产 p0_mos_bayes_v10 一致），日照/云/湿/露/风以提前 1 天（D1）为基准，悬停单格可看 D1 与最新轮预报；非整点例行报（半点等）直接插入时间轴并计入已观测最高温 rmax 与结算最高"
     : "表格与卡片均以提前 1 天（D1，与 MOS 同基准）对比，悬停单格可看最新轮预报；非整点例行报（半点等）直接插入时间轴并计入已观测最高温 rmax 与结算最高";
-  const metarSection = `<div class="sd-metar-section">${sdSkyTable(rows, ordered.filter(isFuture).length, `<thead><tr><th class="sd-sky-time">当地</th><th class="sd-sky-num" title="该时刻太阳离地平线的高度角（按站点经纬度计算）与当日太阳加热进度 τ（日出 0% 至午后升温截止 100%，早盘破逆温门槛 ≥12%）">太阳<small>高度角 / 进度τ</small></th><th class="sd-sky-num" title="${bySat ? `卫星实测（${sdEsc(sat.label)}，${sdEsc(sat.via || "经 Open-Meteo 转发，约晚 1 小时")}）/ 提前 1 天（D1）预报（悬停看最新轮）` : sat.upstream_suspended ? `${sdEsc(sat.label || "JAXA P-Tree")} 官方服务暂停维护，无卫星实测日照 / 提前 1 天（D1）预报` : "无卫星覆盖，不使用报文低云推算 / 提前 1 天（D1）预报"}">日照 W/m²<small>${bySat ? "卫星" : "无卫星"} / D1</small></th><th class="sd-sky-num" title="报文低云：云底 ≤ 3 km（约 10000 ft）的云层里最多的一层（FEW 19%、SCT 44%、BKN 75%、OVC 100%，垂直能见度 VV 算 100%，云底未报的不计）/ 预报低云（云底 ≤ 3 km，同量纲对照；缺失时回退 D1 总云，悬停看最新总云与 D1 总云）">云<small>低云 / 预报低</small></th>${satCloud ? `<th class="sd-sky-num" title="JAXA Himawari 云产品（P-Tree 官方）：该小时中点那次 10 分钟扫描，站点周围约 25 km 内判为有云的格点占比与最常见云型；卫星看得到中高云和薄云，报文只报低云；后面是最新预报的总云（低中高云合计），悬停看提前 1 天的预报总云">云<small>卫星 / 预报总云</small></th>` : ""}<th class="sd-sky-num" title="报文天气现象（RA 雨、DZ 毛毛雨、SH 阵性、TS 雷暴…，附近 VC 不算）与 JAXA GSMaP 卫星雨量（mm）/ 预报雨量（mm）；后面是这一小时的降雨命中/漏报/空报">雨 mm<small>实况 / 预报</small></th><th class="sd-sky-num" title="相对湿度（2 m）：报文湿度由报文气温与露点算出 / D1 预报湿度（悬停看最新轮）">湿度<small>实况 / D1</small></th><th class="sd-sky-num" title="报文露点 / D1 预报露点（悬停看最新轮）">露点<small>实况 / D1</small></th>${tempTh}<th class="sd-sky-wind" title="METAR 实况风向（中文）与风速；摆动/阵风折行显示">风<small>METAR</small></th><th class="sd-sky-num" title="METAR 实况海平面气压（hPa）及相对上一报 Δ">气压<small>hPa / Δ</small></th><th class="sd-sky-num" title="METAR 实况水平能见度（≥10k 为 10 km 及以上）">能见度<small>m / km</small></th><th class="sd-sky-tags" title="实况对预报的偏离方向与该小时 METAR 实况物理状态（雾霾遮蔽、降雨/地表湿冷、高湿近饱和、低云覆顶、实况晴透）">状态</th></tr></thead>`, earlyRows, night)}${bandsBar}</div>`;
-  return `<details open class="sd-skybox"><summary><b>${isP0Temp ? "实况（真实观测）：气温对 P0 · 其余对 D1" : "实况（真实观测）：对 D1"}</b> <span class="sd-sub">${headline}</span></summary>
+  const metarSection = `<div class="sd-metar-section">${sdSkyTable(rows, ordered.filter(isFuture).length, `<thead><tr><th class="sd-sky-time">当地</th><th class="sd-sky-num" title="该时刻太阳离地平线的高度角（按站点经纬度计算）与当日太阳加热进度 τ（日出 0% 至午后升温截止 100%，早盘破逆温门槛 ≥12%）">太阳<small>高度角 / 进度τ</small></th><th class="sd-sky-num" title="${bySat ? `卫星实测（${sdEsc(sat.label)}，${sdEsc(sat.via || "经 Open-Meteo 转发，约晚 1 小时")}）/ 提前 1 天（D1）预报（悬停看最新轮）` : sat.upstream_suspended ? `${sdEsc(sat.label || "JAXA P-Tree")} 官方服务暂停维护，无卫星实测日照 / 提前 1 天（D1）预报` : "无卫星覆盖，不使用报文低云推算 / 提前 1 天（D1）预报"}">日照 W/m²<small>${bySat ? "卫星" : "无卫星"} / D1</small></th><th class="sd-sky-num" title="报文低云：云底 ≤ 3 km（约 10000 ft）的云层里最多的一层（FEW 19%、SCT 44%、BKN 75%、OVC 100%，垂直能见度 VV 算 100%，云底未报的不计）/ 预报低云（云底 ≤ 3 km，同量纲对照；缺失时回退 D1 总云，悬停看最新总云与 D1 总云）">云<small>低云 / 预报低</small></th>${satCloud ? `<th class="sd-sky-num" title="JAXA Himawari 云产品（P-Tree 官方）：该小时中点那次 10 分钟扫描，站点周围约 25 km 内判为有云的格点占比与最常见云型；卫星看得到中高云和薄云，报文只报低云；后面是最新预报的总云（低中高云合计），悬停看提前 1 天的预报总云">云<small>卫星 / 预报总云</small></th>` : ""}<th class="sd-sky-num" title="报文天气现象（RA 雨、DZ 毛毛雨、SH 阵性、TS 雷暴…，附近 VC 不算）与 JAXA GSMaP 卫星雨量（mm）/ 预报雨量（mm）；后面是这一小时的降雨命中/漏报/空报">雨 mm<small>实况 / 预报</small></th><th class="sd-sky-num" title="相对湿度（2 m）：报文湿度由报文气温与露点算出 / D1 预报湿度（悬停看最新轮）">湿度<small>实况 / D1</small></th><th class="sd-sky-num" title="报文露点 / D1 预报露点（悬停看最新轮）">露点<small>实况 / D1</small></th>${tempTh}<th class="sd-sky-wind" title="METAR 实况风向（中文）与风速；摆动/阵风折行显示">风<small>METAR</small></th><th class="sd-sky-num" title="METAR 实况海平面气压（hPa）及相对上一报 Δ">气压<small>hPa / Δ</small></th><th class="sd-sky-num" title="METAR 实况水平能见度（≥10k 为 10 km 及以上）">能见度<small>m / km</small></th><th class="sd-sky-tags" title="实况对预报的偏离方向与该小时 METAR 实况物理状态（雾霾遮蔽、降雨/地表湿冷、高湿近饱和、低云覆顶、实况晴透）">状态</th></tr></thead>`, [], night, navHtml)}${bandsBar}</div>`;
+  const histTag = isHistoryView ? ` <span class="pill sd-metar-badge">历史 · ${sdEsc(viewDate)}</span>` : "";
+  return `<details open class="sd-skybox"><summary><b>${isP0Temp ? "实况（真实观测）：气温对 P0 · 其余对 D1" : "实况（真实观测）：对 D1"}</b>${histTag} <span class="sd-sub">${headline}</span></summary>
     <div class="sd-sub"><span class="pill sd-warm">偏暖</span> <span class="muted">少云 · 日照强 · 气温高</span>　<span class="pill sd-cold">偏冷</span> <span class="muted">多云 · 日照弱 · 气温低 · 霾雾 · 降水</span></div>
     ${metarSection}
     <div class="sd-pnl-g sd-sun-g">${cards}</div></details>`;
@@ -2593,9 +3180,10 @@ function sdMetarTable(day){
   const back = list.find(m => t0 - Date.parse(m.valid_at_utc) >= 3 * 3600e3 - 600e3) || list[list.length - 1];
   const hrs = Math.round((t0 - Date.parse(back.valid_at_utc)) / 3600e3);
   const card = (label, value, d) => `<div class="sd-pnl-c"><span>${label}</span><b>${value}</b><i>${d || "持平"}</i></div>`;
+  const tDelta = (a, b, d, w) => sdDelta(sdTempNum(a, day), sdTempNum(b, day), d, w);
   const trend = back !== head ? `<div class="sd-pnl-g sd-trend-g">
-    ${card(`气温 · ${hrs}h`, head.temp_c == null ? "—" : sdN(head.temp_c, 1) + "°C", sdDelta(head.temp_c, back.temp_c, 1, true))}
-    ${card(`露点 · ${hrs}h`, head.dew_c == null ? "—" : sdN(head.dew_c, 0) + "°C", sdDelta(head.dew_c, back.dew_c, 0, null))}
+    ${card(`气温 · ${hrs}h`, head.temp_c == null ? "—" : sdTemp(head.temp_c, 1, day), tDelta(head.temp_c, back.temp_c, 1, true))}
+    ${card(`露点 · ${hrs}h`, head.dew_c == null ? "—" : sdTemp(head.dew_c, 0, day), tDelta(head.dew_c, back.dew_c, 0, null))}
     ${card(`云量 · ${hrs}h`, sdPc(head.cloud_cover, 0), sdDelta(head.cloud_cover == null ? null : 100 * head.cloud_cover, back.cloud_cover == null ? null : 100 * back.cloud_cover, 0, false))}
     ${card(`风 · ${hrs}h`, wind(head) == null ? "—" : sdN(wind(head), 0) + " m/s", sdDelta(wind(head), wind(back), 0, null))}
     ${card(`气压 · ${hrs}h`, qnh(head) == null ? "—" : sdN(qnh(head), 0) + " hPa", sdDelta(qnh(head), qnh(back), 0, null))}
@@ -2606,12 +3194,12 @@ function sdMetarTable(day){
     const kind = (/SPECI|COR/.test(m.kind) ? ` <span class="pill red">${sdEsc(m.kind)}</span>` : "")
       + (m.settles === false ? ` <span class="pill muted" title="宪章 276：自 10-23 起按 AWC 例行 METAR 结算，以 SPECI 开头的报文不计入当天最高温">不计结算</span>` : "");
     return `<tr><td class="mono" title="${sdEsc(m.raw)}"><b>${sdEsc(m.local)}</b>${kind}</td>
-      <td class="mono"><b>${m.temp_c == null ? "—" : sdN(m.temp_c, 1) + "°"}</b>${prev ? sdDelta(m.temp_c, prev.temp_c, 1, true) : ""}${sdCode(tg.raw)}</td>
-      <td class="mono">${m.dew_c == null ? "—" : sdN(m.dew_c, 0) + "°"}${prev ? sdDelta(m.dew_c, prev.dew_c, 0, null) : ""}</td>
+      <td class="mono"><b>${m.temp_c == null ? "—" : sdTempV(m.temp_c, 1, day) + "°"}</b>${prev ? tDelta(m.temp_c, prev.temp_c, 1, true) : ""}${sdCode(tg.raw)}</td>
+      <td class="mono">${m.dew_c == null ? "—" : sdTempV(m.dew_c, 0, day) + "°"}${prev ? tDelta(m.dew_c, prev.dew_c, 0, null) : ""}</td>
       ${sdGroupCell(g.cloud)}${sdGroupCell(g.wx)}${sdGroupCell(g.wind)}${sdGroupCell(g.vis)}
       <td class="mono">${qnh(m) == null ? "—" : sdN(qnh(m), 0)}${prev ? sdDelta(qnh(m), qnh(prev), 0, null) : ""}${sdCode((g.qnh || {}).raw)}</td>
       ${sdGroupCell(g.trend)}
-      <td class="mono">${m.running_high_c == null ? "—" : sdN(m.running_high_c, 1) + "°"}</td></tr>`;
+      <td class="mono">${m.running_high_c == null ? "—" : sdTempV(m.running_high_c, 1, day) + "°"}</td></tr>`;
   });
   return trend + sdNewestFive(rows, `<thead><tr><th>当地</th><th>气温</th><th>露点</th><th>云</th><th>天气</th><th>风</th><th>能见度</th><th>气压 hPa</th><th>趋势组</th><th>已报最高</th></tr></thead>`, "sd-tab sd-rep", n => `更早的 ${n} 份`);
 }

@@ -992,12 +992,17 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
         mix_break_v = _float(seb_src.get("mixture_mu_break_c"))
         if mix_break_v is None and mix_lock_v is not None and mix_dmu_v is not None:
             mix_break_v = round(mix_lock_v + mix_dmu_v, 5)
+        mix_pi_adv_v = _float(seb_src.get("mixture_pi_adv") if seb_src.get("mixture_pi_adv") is not None else math_receipt.get("mixture_pi_adv"))
+        mix_dmu_adv_v = _float(seb_src.get("mixture_dmu_adv_c") if seb_src.get("mixture_dmu_adv_c") is not None else math_receipt.get("mixture_dmu_adv_c"))
+        mix_adv_v = _float(seb_src.get("mixture_mu_adv_c"))
+        if mix_adv_v is None and mix_lock_v is not None and mix_dmu_adv_v is not None:
+            mix_adv_v = round(mix_lock_v + mix_dmu_adv_v, 5)
         b0_bucket_v = None
         geom_ordered = (mos.get("geometry") or {}).get("ordered_buckets") if isinstance(mos.get("geometry"), Mapping) else None
         b0_idx_raw = seb_src.get("b0_index")
         if isinstance(geom_ordered, list) and isinstance(b0_idx_raw, int) and 0 <= b0_idx_raw < len(geom_ordered):
             b0_bucket_v = str(geom_ordered[b0_idx_raw])
-        is_v11_flag = bool(str(head.get("version") or "") in {"p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20"} or mix_pi_v is not None)
+        is_v11_flag = bool(str(head.get("version") or "") in {"p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24"} or mix_pi_v is not None)
         seb_payload = (
             {
                 "is_v11": is_v11_flag,
@@ -1012,6 +1017,10 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
                 "mixture_mu_break_c": mix_break_v,
                 "mixture_pi_break": mix_pi_v,
                 "mixture_dmu_break_c": mix_dmu_v,
+                "mixture_mu_adv_c": mix_adv_v,
+                "mixture_pi_adv": mix_pi_adv_v,
+                "mixture_dmu_adv_c": mix_dmu_adv_v,
+                "a2floor_w_tail": _float(seb_src.get("a2floor_w_tail") if seb_src.get("a2floor_w_tail") is not None else math_receipt.get("a2floor_w_tail")),
                 "peak_hour_local": _float(seb_src.get("peak_hour_local")),
                 "peak_hour_day_local": seb_src.get("peak_hour_day_local"),
                 "peak_regime": seb_src.get("peak_regime"),
@@ -1178,6 +1187,8 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
     sig_fut_eff = _float(seb_doc.get("sigma_fut_eff_c") if seb_doc.get("sigma_fut_eff_c") is not None else math_rec.get("sigma_fut_eff_c"))
     mix_pi_bk = _float(seb_doc.get("mixture_pi_break") if seb_doc.get("mixture_pi_break") is not None else math_rec.get("mixture_pi_break"))
     mix_dmu_bk = _float(seb_doc.get("mixture_dmu_break_c") if seb_doc.get("mixture_dmu_break_c") is not None else math_rec.get("mixture_dmu_break_c"))
+    mix_pi_adv = _float(seb_doc.get("mixture_pi_adv") if seb_doc.get("mixture_pi_adv") is not None else math_rec.get("mixture_pi_adv")) or 0.0
+    mix_dmu_adv = _float(seb_doc.get("mixture_dmu_adv_c") if seb_doc.get("mixture_dmu_adv_c") is not None else math_rec.get("mixture_dmu_adv_c")) or 0.0
     a2f_w = _float(seb_doc.get("a2floor_w_tail")) or 0.0
     a2f_loc = _float(seb_doc.get("a2floor_loc_c"))
     a2f_sig = _float(seb_doc.get("a2floor_sigma_c"))
@@ -1193,6 +1204,8 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
         "sig_fut_eff": sig_fut_eff,
         "mixture_pi_break": mix_pi_bk,
         "mixture_dmu_break_c": mix_dmu_bk,
+        "mixture_pi_adv": mix_pi_adv,
+        "mixture_dmu_adv_c": mix_dmu_adv,
         "a2floor_w_tail": a2f_w,
         "a2floor_loc_c": a2f_loc,
         "a2floor_sigma_c": a2f_sig if a2f_sig is not None else 1.25,
@@ -1232,6 +1245,8 @@ def _pure_seb_vector_from_lineage(
                 mu_lock_c=float(p["mu_fut_eff"] if p.get("mu_fut_eff") is not None else p["mu_fut"]),
                 dmu_break_c=float(p["mixture_dmu_break_c"]),
                 pi_break=float(p["mixture_pi_break"]),
+                dmu_adv_c=float(p.get("mixture_dmu_adv_c") or 0.0),
+                pi_adv=float(p.get("mixture_pi_adv") or 0.0),
                 sigma_fut_eff_c=float(p["sig_fut_eff"] if p.get("sig_fut_eff") is not None else p["sig_fut"]),
                 nu=float(p["nu"]),
                 tau=p["tau"],
@@ -1289,6 +1304,8 @@ def _joint_exec_from_lineage(
                 mu_lock_c=float(p["mu_fut_eff"] if p.get("mu_fut_eff") is not None else p["mu_fut"]),
                 dmu_break_c=float(p["mixture_dmu_break_c"]),
                 pi_break=float(p["mixture_pi_break"]),
+                dmu_adv_c=float(p.get("mixture_dmu_adv_c") or 0.0),
+                pi_adv=float(p.get("mixture_pi_adv") or 0.0),
                 sigma_fut_eff_c=float(p["sig_fut_eff"] if p.get("sig_fut_eff") is not None else p["sig_fut"]),
                 nu=float(p["nu"]),
                 tau=p["tau"],
@@ -1427,6 +1444,135 @@ def _p1_root_center(conn, head: Mapping[str, Any], station: str, day: str) -> fl
     return _float(_json(row[0], {}).get("model_center_c"))
 
 
+def _p1_timeline_meta(upd_raw: Any, rep_type: Any, reported_high_c: Any) -> dict[str, Any]:
+    """Extract compact physical state fields and canonical P_seb vector from a P1 row."""
+    upd = _json(upd_raw, {}) or {}
+    sb = upd.get("seb_bayes_p1") if isinstance(upd.get("seb_bayes_p1"), Mapping) else {}
+    ev_h = upd.get("evidence_hour")
+    try:
+        ev_h_int = int(ev_h) if ev_h is not None else None
+    except (TypeError, ValueError):
+        ev_h_int = None
+    rmax = _float(sb.get("rmax_c"))
+    if rmax is None:
+        rmax = _float(reported_high_c)
+    raw_pseb = sb.get("canonical_pseb_bucket_probabilities")
+    seb_vec: dict[str, float] | None = None
+    if isinstance(raw_pseb, Mapping) and raw_pseb:
+        norm_seb = _norm(raw_pseb)
+        if norm_seb:
+            seb_vec = {str(k): round(float(v), 5) for k, v in norm_seb.items()}
+    return {
+        "ev_h": ev_h_int,
+        "rep_type": str(rep_type or "").strip().upper(),
+        "fc_c": _float(upd.get("forecast_tmax_c") if upd.get("forecast_tmax_c") is not None else sb.get("forecast_tmax_c")),
+        "mu_fut_c": _float(sb.get("mu_fut_c")),
+        "t_imp_c": _float(sb.get("raw_expected_tmax_c")),
+        "tau": _float(sb.get("tau")),
+        "w_seb": _float(sb.get("w_seb")),
+        "p_lock": _float(sb.get("p_peak_locked")),
+        "rad_c": _float(sb.get("rad_forcing_c")),
+        "wind_c": _float(sb.get("wind_forcing_c")),
+        "ua_c": _float(sb.get("upper_air_forcing_c")),
+        "ent_c": _float(sb.get("entrain_forcing_c")),
+        "pi_brk": _float(sb.get("mixture_pi_break")),
+        "pi_adv": _float(sb.get("mixture_pi_adv")),
+        "rmax_c": rmax,
+        "seb_vector": seb_vec,
+    }
+
+
+def _p1_detailed_cause(
+    now: Mapping[str, Any],
+    before: Mapping[str, Any],
+    *,
+    root_changed: bool,
+    p0_root_cause: Sequence[str] | None,
+    has_sat_event: bool,
+    has_sky_shift: bool,
+    has_rmax_shift: bool,
+) -> list[str]:
+    """Concrete, plain-Chinese P1 change breakdown: exact trigger + physical deltas."""
+    out: list[str] = []
+
+    ev0, ev1 = before.get("ev_h"), now.get("ev_h")
+    tau0, tau1 = before.get("tau"), now.get("tau")
+    fc0, fc1 = before.get("fc_c"), now.get("fc_c")
+    mu0, mu1 = before.get("mu_fut_c"), now.get("mu_fut_c")
+    w0, w1 = before.get("w_seb"), now.get("w_seb")
+    pl0, pl1 = before.get("p_lock"), now.get("p_lock")
+    pb0, pb1 = before.get("pi_brk"), now.get("pi_brk")
+    pa0, pa1 = before.get("pi_adv"), now.get("pi_adv")
+    rep1 = str(now.get("rep_type") or "")
+
+    # 1) Identify upstream P0 root update with concrete P0 reason & baseline shift
+    if root_changed:
+        p0_bits = [
+            c for c in (p0_root_cause or ())
+            if c and c not in {"同一批 run 重算", "当日首次决策"}
+        ]
+        detail_parts: list[str] = []
+        if p0_bits:
+            detail_parts.append("、".join(p0_bits[:2]))
+        if fc0 is not None and fc1 is not None and abs(fc1 - fc0) >= 0.01:
+            detail_parts.append(f"盘前基准 {fc0:.2f}→{fc1:.2f}°C")
+        elif fc1 is not None and not detail_parts:
+            detail_parts.append(f"盘前基准 {fc1:.2f}°C 持平")
+        out.append(f"P0 根更新（{'；'.join(detail_parts)}）" if detail_parts else "P0 根更新")
+
+    # 2) Detect real observation advancement vs unchanged periodic re-check
+    hour_advanced = ev0 is not None and ev1 is not None and ev1 != ev0
+    tau_advanced = tau0 is not None and tau1 is not None and abs(tau1 - tau0) >= 0.002
+    forcing_deltas: list[tuple[float, str]] = []
+    for key, label in (
+        ("rad_c", "辐射"),
+        ("wind_c", "风场"),
+        ("ua_c", "高空"),
+        ("ent_c", "破雾夹卷"),
+    ):
+        v0, v1 = before.get(key), now.get(key)
+        if v0 is not None and v1 is not None and abs(v1 - v0) >= 0.02:
+            if key == "rad_c" and has_sky_shift:
+                continue
+            forcing_deltas.append((abs(v1 - v0), f"{label} {v0:+.2f}→{v1:+.2f}°C"))
+    forcing_deltas.sort(key=lambda x: -x[0])
+
+    mu_changed = mu0 is not None and mu1 is not None and abs(mu1 - mu0) >= 0.005
+    obs_moved = hour_advanced or tau_advanced or has_rmax_shift or mu_changed or bool(forcing_deltas)
+
+    if hour_advanced and ev1 is not None:
+        if rep1 == "SPECI":
+            out.append(f"{ev1:02d}h 突发报 SPECI")
+        else:
+            out.append(f"{ev1:02d}:00 整点报")
+    elif obs_moved:
+        h_lbl = f"{ev1:02d}h " if ev1 is not None else ""
+        if rep1 == "SPECI":
+            out.append(f"{h_lbl}突发报 SPECI")
+        elif rep1 == "ASOS_HF":
+            out.append(f"{h_lbl}加密观测")
+        else:
+            out.append(f"{h_lbl}区间新报（半点/更新）")
+    elif not root_changed and not has_sat_event and not has_sky_shift:
+        out.append("定时巡检复算（实况与物理输入未变）")
+
+    # 3) Quantify key physical state movements that actually moved probabilities
+    if mu0 is not None and mu1 is not None and abs(mu1 - mu0) >= 0.02:
+        out.append(f"物理中心 {mu0:.2f}→{mu1:.2f}°C ({mu1 - mu0:+.2f}°)")
+    for _, txt in forcing_deltas[:2]:
+        out.append(txt)
+    if pb0 is not None and pb1 is not None and abs(pb1 - pb0) >= 0.015:
+        out.append(f"破云率 {pb0 * 100:.0f}%→{pb1 * 100:.0f}%")
+    if pa0 is not None and pa1 is not None and abs(pa1 - pa0) >= 0.015:
+        out.append(f"平流突破 {pa0 * 100:.0f}%→{pa1 * 100:.0f}%")
+    if w0 is not None and w1 is not None and abs(w1 - w0) >= 0.015:
+        out.append(f"实况权重 {w0 * 100:.0f}%→{w1 * 100:.0f}%")
+    if pl0 is not None and pl1 is not None and abs(pl1 - pl0) >= 0.03:
+        out.append(f"封顶概率 {pl0 * 100:.0f}%→{pl1 * 100:.0f}%")
+
+    return out
+
+
 def _timeline(conn, station: str, day: str, axis) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT stage, decision_at_utc, probabilities_json, posterior_version,"
@@ -1446,7 +1592,10 @@ def _timeline(conn, station: str, day: str, axis) -> list[dict[str, Any]]:
         " json_extract(lineage_json,'$.mos_bayes_evidence_mode'),"
         " json_extract(lineage_json,'$.mos_satellite_source_mode'),"
         " json_extract(lineage_json,'$.mos_satellite_selected_product'),"
-        " json_extract(lineage_json,'$.mos_bayes_sky_forcing_c')"
+        " json_extract(lineage_json,'$.mos_bayes_sky_forcing_c'),"
+        " checkpoint_id,"
+        " json_extract(lineage_json,'$.report_type'),"
+        " CASE WHEN stage='P1' THEN json_extract(lineage_json,'$.mos_bayes_update_json') ELSE NULL END"
         " FROM basket_probability_envelope WHERE station_id=? AND event_date=?"
         " AND state='COMMITTED' AND (stage='P0' OR (stage='P1' AND posterior_version LIKE 'p0_seb_bayes_%'))"
         " ORDER BY decision_at_utc",
@@ -1462,21 +1611,50 @@ def _timeline(conn, station: str, day: str, axis) -> list[dict[str, Any]]:
     out = []
     before: dict[str, tuple] = {}
     before_ver: dict[str, str] = {}
-    for key, (stage, at, probs, version, center, *why) in sorted(keep.items(), key=lambda kv: str(kv[1][1])):
-        cause = _timeline_cause(stage, why, before.get(stage))
+    before_p1_meta: dict[str, Any] | None = None
+    p0_cause_by_ckpt: dict[str, list[str]] = {}
+    p0_vec_by_ckpt: dict[str, dict[str, float]] = {}
+    last_p0_vec: dict[str, float] | None = None
+    for key, row in sorted(keep.items(), key=lambda kv: str(kv[1][1])):
+        stage, at, probs, version, center = row[0], row[1], row[2], row[3], row[4]
+        why = row[5:18]
+        ckpt_id = str(row[18] or "")
+        rep_type = row[19]
+        upd_raw = row[20]
+        vec_pre = _norm(_json(probs, {}))
+        p1_meta = _p1_timeline_meta(upd_raw, rep_type, why[3]) if stage == "P1" else None
+        root_ckpt = str(why[4] or "") if len(why) > 4 else ""
+        cause = _timeline_cause(
+            stage,
+            why,
+            before.get(stage),
+            p1_now=p1_meta,
+            p1_prev=before_p1_meta if stage == "P1" else None,
+            p0_root_cause=p0_cause_by_ckpt.get(root_ckpt) if (stage == "P1" and root_ckpt) else None,
+        )
         prev_v = before_ver.get(stage)
         cur_v = str(version or "")
         if stage == "P1" and prev_v and cur_v and prev_v != cur_v:
             ver_note = f"模型切换 {prev_v}→{cur_v}"
-            if cause == ["新报文"] or cause == ["前序阶段更新"]:
+            if cause in (["新报文"], ["前序阶段更新"], ["定时巡检复算（实况与物理输入未变）"]):
                 cause = [ver_note]
             else:
                 cause = [ver_note] + cause
         before[stage] = tuple(why)
         before_ver[stage] = cur_v
+        if stage == "P0":
+            if ckpt_id:
+                p0_cause_by_ckpt[ckpt_id] = list(cause)
+            if vec_pre:
+                rounded_p0 = {k: round(v, 5) for k, v in vec_pre.items()}
+                if ckpt_id:
+                    p0_vec_by_ckpt[ckpt_id] = rounded_p0
+                last_p0_vec = rounded_p0
+        if stage == "P1":
+            before_p1_meta = p1_meta
         if key in drop:
             continue
-        vec = _norm(_json(probs, {}))
+        vec = vec_pre
         stats = vector_stats(vec, axis)
         if stats is None:
             continue
@@ -1485,6 +1663,19 @@ def _timeline(conn, station: str, day: str, axis) -> list[dict[str, Any]]:
                 "vector": {k: round(v, 5) for k, v in vec.items()}, "stats": stats}
         if stage == "P1" and len(why) > 9 and why[9]:
             item["evidence_mode"] = str(why[9])
+        if stage == "P1" and p1_meta is not None:
+            item["p1_meta"] = {
+                k: p1_meta[k]
+                for k in ("ev_h", "mu_fut_c", "w_seb", "p_lock", "pi_brk", "pi_adv", "rmax_c")
+                if p1_meta.get(k) is not None
+            }
+            if p1_meta.get("seb_vector"):
+                item["seb_vector"] = p1_meta["seb_vector"]
+            p0_vec_bound = p0_vec_by_ckpt.get(root_ckpt) if root_ckpt else None
+            if p0_vec_bound is None:
+                p0_vec_bound = last_p0_vec
+            if p0_vec_bound:
+                item["p0_vector"] = p0_vec_bound
         out.append(item)
     out.sort(key=lambda e: (e["at_utc"], STAGES.index(e["stage"]) if e["stage"] in STAGES else 9))
     return out
@@ -1495,11 +1686,19 @@ _SYSTEM_SHORT = {"ECMWF_IFS_ENS_OPEN_PF50": "IFS", "ECMWF_AIFS_ENS_GLOBAL": "AIF
                  "NOAA_GEFS_05": "GEFS", "ECCC_GEM_GLOBAL_ENS": "GEM", "NOAA_AIGEFS_OPS_025": "AIGEFS"}
 
 
-def _timeline_cause(stage: str, why: Sequence[Any], prev: tuple | None) -> list[str]:
+def _timeline_cause(
+    stage: str,
+    why: Sequence[Any],
+    prev: tuple | None,
+    *,
+    p1_now: Mapping[str, Any] | None = None,
+    p1_prev: Mapping[str, Any] | None = None,
+    p0_root_cause: Sequence[str] | None = None,
+) -> list[str]:
     """What changed into this decision against the stage's one before (user
     2026-10-18 「曲线上增加曲线变化原因，比如模型run更新等」), read off the two
     lineages: the runs each system was read at, the TAF revision, the reported
-    high, the root it was built on.  [] when nothing it records moved."""
+    high, the root it was built on, and for P1 the concrete SEB physical deltas."""
 
     runs_now = _json(why[0], {}) or {}
     if prev is None:
@@ -1519,14 +1718,42 @@ def _timeline_cause(stage: str, why: Sequence[Any], prev: tuple | None) -> list[
             out.append(f"{name} {str(a)[11:13]}Z→{str(b)[11:13]}Z")
     if stage == "P0":
         out += _ngr_cause(why[5:9], prev[5:9])
+    sat_causes: list[str] = []
+    sat_sky_causes: list[str] = []
     if stage == "P1":
-        out += _mos_satellite_cause(why[9:], prev[9:])
-    if stage == "P1" and why[3] != prev[3] and why[3] is not None:
+        raw_sat = _mos_satellite_cause(why[9:], prev[9:])
+        for c in raw_sat:
+            if c.startswith("天空强迫 "):
+                sat_sky_causes.append(c)
+            else:
+                sat_causes.append(c)
+        out += sat_causes
+    rmax_changed = bool(stage == "P1" and why[3] != prev[3] and why[3] is not None)
+    if rmax_changed:
         out.append(f"已报最高 {prev[3] if prev[3] is not None else '—'}→{why[3]}°C")
-    if stage != "P0" and why[4] != prev[4] and not out:
-        out.append("前序阶段更新")
-    if stage == "P1" and not out:
-        out.append("新报文")
+    root_changed = bool(stage != "P0" and len(why) > 4 and len(prev) > 4 and why[4] != prev[4])
+    if stage == "P1" and p1_now is not None and p1_prev is not None:
+        has_sky_shift = bool(sat_sky_causes)
+        has_sat_event = bool(sat_causes)
+        det = _p1_detailed_cause(
+            p1_now,
+            p1_prev,
+            root_changed=root_changed,
+            p0_root_cause=p0_root_cause,
+            has_sat_event=has_sat_event,
+            has_sky_shift=has_sky_shift,
+            has_rmax_shift=rmax_changed,
+        )
+        if det and sat_sky_causes:
+            out += [det[0]] + sat_sky_causes + det[1:]
+        else:
+            out += det + sat_sky_causes
+    else:
+        out += sat_sky_causes
+        if root_changed and not out:
+            out.append("前序阶段更新")
+        if stage == "P1" and not out:
+            out.append("新报文")
     if stage == "P0" and not out:
         out.append("同一批 run 重算")
     return out
@@ -1635,6 +1862,93 @@ _WS_ROOT_UNSET = object()
 _BOARD_WS_MANIFEST_CACHE: dict[str, tuple[float, tuple[int, int, int], Mapping[str, Any] | None]] = {}
 _BOARD_WS_MANIFEST_TTL_SECONDS = 2.0
 _MARKET_TREND_CACHE: dict[tuple[Any, str, str], dict[str, Any]] = {}
+_MARKET_TREND_LOCK = threading.Lock()
+_MARKET_TREND_DISK_LOADED = False
+_MARKET_TREND_DISK: dict[str, list[dict[str, Any]]] = {}
+_MARKET_TREND_LAST_FLUSH = 0.0
+_MARKET_TREND_MAX_POINTS = 192
+_MARKET_TREND_MIN_GAP_SEC = 300.0
+_HOT_RUNTIME_DIR = Path("/Users/xiong/weather_hot/runtime")
+MARKET_TREND_PERSIST_PATH = (
+    (_HOT_RUNTIME_DIR / "market_trend_cache_v1.json")
+    if _HOT_RUNTIME_DIR.is_dir()
+    else (ROOT / "data" / "runtime" / "market_trend_cache_v1.json")
+)
+
+
+def _market_trend_load_disk() -> None:
+    global _MARKET_TREND_DISK_LOADED
+    if _MARKET_TREND_DISK_LOADED:
+        return
+    _MARKET_TREND_DISK_LOADED = True
+    try:
+        if not MARKET_TREND_PERSIST_PATH.is_file():
+            return
+        raw = json.loads(MARKET_TREND_PERSIST_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            cutoff = (datetime.now(timezone.utc).date() - timedelta(days=3)).isoformat()
+            for k, v in raw.items():
+                if not isinstance(k, str) or "|" not in k or not isinstance(v, list):
+                    continue
+                _st, ev_day = k.split("|", 1)
+                if ev_day < cutoff:
+                    continue
+                _MARKET_TREND_DISK[k] = [p for p in v if isinstance(p, dict) and p.get("at_utc")][-_MARKET_TREND_MAX_POINTS:]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _market_trend_save_disk(key: str, pts: list[dict[str, Any]], *, force: bool = False) -> None:
+    global _MARKET_TREND_LAST_FLUSH
+    now_m = time.monotonic()
+    with _MARKET_TREND_LOCK:
+        _market_trend_load_disk()
+        _MARKET_TREND_DISK[key] = list(pts[-_MARKET_TREND_MAX_POINTS:])
+        if not force and (now_m - _MARKET_TREND_LAST_FLUSH) < 30.0:
+            return
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=3)).isoformat()
+        payload = {
+            k: v[-_MARKET_TREND_MAX_POINTS:]
+            for k, v in _MARKET_TREND_DISK.items()
+            if "|" in k and k.split("|", 1)[1] >= cutoff and v
+        }
+        _MARKET_TREND_LAST_FLUSH = now_m
+    try:
+        MARKET_TREND_PERSIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = MARKET_TREND_PERSIST_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, MARKET_TREND_PERSIST_PATH)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _merge_market_trend_point(trend: list[dict[str, Any]], pt: dict[str, Any]) -> bool:
+    """Append a new trend point every >=5m, or update the latest point in-place within 5m."""
+    at_new = str(pt.get("at_utc") or "")
+    if not at_new:
+        return False
+    if not trend:
+        trend.append(pt)
+        return True
+    last = trend[-1]
+    at_last = str(last.get("at_utc") or "")
+    if at_new <= at_last:
+        return False
+    t_new = _utc(at_new)
+    t_last = _utc(at_last)
+    if len(trend) >= 2 and t_new is not None and t_last is not None:
+        t_prev = _utc(str(trend[-2].get("at_utc") or ""))
+        if t_prev is not None and (t_new - t_prev).total_seconds() < _MARKET_TREND_MIN_GAP_SEC:
+            trend[-1] = pt
+            return True
+    elif len(trend) == 1 and t_new is not None and t_last is not None:
+        if (t_new - t_last).total_seconds() < 60.0:
+            trend[-1] = pt
+            return True
+    trend.append(pt)
+    if len(trend) > _MARKET_TREND_MAX_POINTS:
+        del trend[:-_MARKET_TREND_MAX_POINTS]
+    return True
 
 
 def _board_ws_manifest_root() -> Mapping[str, Any] | None:
@@ -1670,7 +1984,14 @@ def _market(conn, station: str, day: str, axis, *, ws_root: Any = _WS_ROOT_UNSET
 
     db_id = _db_identity(conn)
     mkey = (db_id, station, day)
+    disk_key = f"{station}|{day}"
+    use_disk = (str(db_id) == str(DEFAULT_DB) or str(db_id) == str(DEFAULT_DB.resolve()))
     cached_m = _MARKET_TREND_CACHE.get(mkey)
+    disk_pts: list[dict[str, Any]] = []
+    if cached_m is None and use_disk:
+        with _MARKET_TREND_LOCK:
+            _market_trend_load_disk()
+            disk_pts = list(_MARKET_TREND_DISK.get(disk_key) or [])
     min_rowid = int(cached_m["last_rowid"]) if cached_m is not None else 0
     if min_rowid > 0:
         stamps = conn.execute(
@@ -1684,8 +2005,8 @@ def _market(conn, station: str, day: str, axis, *, ws_root: Any = _WS_ROOT_UNSET
             " WHERE station_id=? AND event_date=? AND state='COMMITTED' ORDER BY observed_at",
             (station, day),
         ).fetchall()
-    had_snapshot = bool(stamps) or (cached_m is not None)
-    trend = list(cached_m["trend"]) if cached_m is not None else []
+    had_snapshot = bool(stamps) or (cached_m is not None) or bool(disk_pts)
+    trend = list(cached_m["trend"]) if cached_m is not None else list(disk_pts)
     latest = cached_m["latest"] if cached_m is not None else None
     last_slot = cached_m["last_slot"] if cached_m is not None else None
     if stamps:
@@ -1744,17 +2065,20 @@ def _market(conn, station: str, day: str, axis, *, ws_root: Any = _WS_ROOT_UNSET
         if live_ref.get("state") == "complete":
             vec = {str(k): float(v) for k, v in live_ref["vector"].items()}
             stats = vector_stats(vec, axis)
-            if stats and (not trend or trend[-1]["at_utc"] < str(live["observed_at"])):
-                trend.append({"at_utc": str(live["observed_at"]),
-                              "vector": {k: round(v, 5) for k, v in vec.items()}, "stats": stats})
-                _MARKET_TREND_CACHE[mkey] = {
-                    "last_rowid": int(cached_m["last_rowid"]) if cached_m is not None else 0,
-                    "last_slot": last_slot,
-                    "trend": list(trend[-96:]),
-                    "latest": latest,
-                }
-                if len(_MARKET_TREND_CACHE) > 256:
-                    _MARKET_TREND_CACHE.pop(next(iter(_MARKET_TREND_CACHE)))
+            if stats:
+                pt = {"at_utc": str(live["observed_at"]),
+                      "vector": {k: round(v, 5) for k, v in vec.items()}, "stats": stats}
+                if _merge_market_trend_point(trend, pt):
+                    _MARKET_TREND_CACHE[mkey] = {
+                        "last_rowid": int(cached_m["last_rowid"]) if cached_m is not None else 0,
+                        "last_slot": last_slot,
+                        "trend": list(trend[-_MARKET_TREND_MAX_POINTS:]),
+                        "latest": latest,
+                    }
+                    if len(_MARKET_TREND_CACHE) > 256:
+                        _MARKET_TREND_CACHE.pop(next(iter(_MARKET_TREND_CACHE)))
+                    if use_disk:
+                        _market_trend_save_disk(disk_key, trend)
     if latest is None:
         if not had_snapshot:
             return {"available": False, "reason": "no_ws_snapshot"}
@@ -4334,7 +4658,7 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
             "wind_mps_d1": val("wind_speed_10m", True),
             "soil0_c": val("soil_temperature_0cm"), "soil6_c": val("soil_temperature_6cm"),
         } if times else {}
-        if times and p0_temp_curve is not None:
+        if p0_temp_curve is not None:
             fc_row["temp_c_p0"] = p0_temp_curve[h]
         obs = by_hour.get(h)
         sat_sw = sat_values[h] if h < len(sat_values) else None
@@ -4906,6 +5230,9 @@ def _day(conn, station: str, day: str, role: str, zone: ZoneInfo, *, taf_inbox: 
     day_obj = _with_composite_buckets(day_obj)
     day_obj["obs_vs_fc_shift"] = _obs_vs_fc_shift_view(conn, station, day_obj)
     day_obj["inversion_fog"] = _inversion_fog_brief(conn, station, day, role=role, tz_name=zone.key)
+    day_obj["premarket_priors"] = _premarket_priors_brief(
+        conn, station, day, inv_fog=day_obj["inversion_fog"], hourly_sky=day_obj.get("hourly_sky"),
+    )
     return day_obj
 
 
@@ -5384,6 +5711,8 @@ def _obs_vs_fc_shift_view(
                 cool_v = max(0.0, float(cooling_from_peak_c or 0.0))
                 mix_pi_b = _float(seb_p1.get("mixture_pi_break"))
                 mix_dmu_b = _float(seb_p1.get("mixture_dmu_break_c"))
+                mix_pi_a = _float(seb_p1.get("mixture_pi_adv")) or 0.0
+                mix_dmu_a = _float(seb_p1.get("mixture_dmu_adv_c")) or 0.0
                 if mix_pi_b is not None and mix_dmu_b is not None:
                     sig_eff_b = _float(seb_p1.get("sigma_fut_eff_c")) or float(sigma_fut_c)
                     mu_lk_b = _float(seb_p1.get("mu_fut_eff_c")) or float(mu_fut_c)
@@ -5402,6 +5731,8 @@ def _obs_vs_fc_shift_view(
                         mu_lock_c=float(mu_lk_b),
                         dmu_break_c=float(mix_dmu_b),
                         pi_break=float(mix_pi_b),
+                        dmu_adv_c=float(mix_dmu_a),
+                        pi_adv=float(mix_pi_a),
                         sigma_fut_eff_c=float(sig_eff_b),
                         nu=float(nu_seb),
                         tau=tau_c,
@@ -5417,7 +5748,7 @@ def _obs_vs_fc_shift_view(
                         seb_probs_by_b = {b_nm: float(pv) for b_nm, pv in comp_axis[1].items()}
                         seb_prob_kind = (
                             "seb_canonical_mixture_v12"
-                            if (str(seb_p1.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20"} or a2f_w_b > 0.0)
+                            if (str(seb_p1.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24"} or a2f_w_b > 0.0)
                             else "seb_canonical_mixture_v11"
                         )
                 else:
@@ -5624,19 +5955,37 @@ def _obs_vs_fc_shift_view(
         lower_open = bool(axis and axis[0].get("lo_c") is None)
         upper_open = bool(axis and axis[k_max].get("hi_c") is None)
         if p0_base_idx is not None:
-            for z_off in (-2, -1, 0, 1, 2):
+            z_lo, z_hi = -2, 2
+            active_idxs: list[int] = []
+            for idx_cand in (seb_mode_idx, mkt_mode_idx, min_live_idx):
+                if idx_cand is not None and 0 <= idx_cand <= k_max:
+                    active_idxs.append(int(idx_cand))
+            for tb_name in target_b_buckets:
+                if tb_name in ordered:
+                    active_idxs.append(ordered.index(tb_name))
+            for idx_cand, b_name in enumerate(ordered):
+                if idx_cand >= min_live_idx and float(seb_probs_by_b.get(b_name) or 0.0) >= 0.01:
+                    active_idxs.append(idx_cand)
+            if active_idxs:
+                z_lo = min(z_lo, min(active_idxs) - p0_base_idx)
+                z_hi = max(z_hi, max(active_idxs) - p0_base_idx)
+            seen_eff: set[int] = set()
+            for z_off in range(z_lo, z_hi + 1):
                 r_idx = p0_base_idx + z_off
                 open_tail = False
                 eff_idx: int | None = None
                 if 0 <= r_idx <= k_max:
                     eff_idx = r_idx
-                elif r_idx > k_max and upper_open:
+                elif r_idx > k_max and upper_open and z_off <= 2:
                     eff_idx = k_max
                     open_tail = True
-                elif r_idx < 0 and lower_open:
+                elif r_idx < 0 and lower_open and z_off >= -2:
                     eff_idx = 0
                     open_tail = True
                 if eff_idx is not None:
+                    if (z_off < -2 or z_off > 2) and eff_idx in seen_eff:
+                        continue
+                    seen_eff.add(eff_idx)
                     zb = ordered[eff_idx]
                     zb_row = book_by.get(zb) or {}
                     zb_ask = _float(zb_row.get("best_ask"))
@@ -5660,7 +6009,7 @@ def _obs_vs_fc_shift_view(
                             initial_mkt_mode_idx is not None and eff_idx == initial_mkt_mode_idx
                         ),
                     })
-                else:
+                elif -2 <= z_off <= 2:
                     zone_buckets.append({
                         "z": z_off, "bucket": None, "ask": None, "bid": None,
                         "p_seb": None, "p_seb_edge": None,
@@ -5741,6 +6090,7 @@ def _obs_vs_fc_shift_view(
 
     latest_eval: dict[str, Any] | None = None
     order_snapshots: list[dict[str, Any]] = []
+    seb_edge_stop_records: list[dict[str, Any]] = []
     event_date = str(day_obj.get("event_date") or "")
     if conn is not None and station and event_date:
         try:
@@ -5831,12 +6181,68 @@ def _obs_vs_fc_shift_view(
         except sqlite3.Error:
             latest_eval = None
             order_snapshots = []
+        try:
+            seb_rows = conn.execute(
+                "SELECT evaluated_at_utc, action, execution_mode, seb_regime,"
+                " pair_group_id, pair_leg_index, pair_other_bucket, pair_cost_sum,"
+                " station_id, event_date, local_hour, evidence_hour, bucket, side,"
+                " evidence_mode, p1_prob, p_seb, p_exec, yes_bid, yes_ask, yes_mid,"
+                " spread, edge, adj_edge, price, shares, cost_usdc, refusal, sent,"
+                " filled_shares, order_intent_id"
+                " FROM seb_edge_stop_lane_evaluation"
+                " WHERE lane='seb_edge_stop' AND station_id=? AND event_date=?"
+                " ORDER BY evaluated_at_utc DESC, COALESCE(pair_leg_index, 0) ASC LIMIT 25",
+                (station, event_date),
+            ).fetchall()
+            for r in seb_rows:
+                act = str(r[1] or "BUY").upper()
+                yes_bid = _float(r[18])
+                yes_ask = _float(r[19])
+                px = _float(r[24])
+                if px is None:
+                    px = yes_ask if act == "BUY" else yes_bid
+                seb_edge_stop_records.append({
+                    "evaluated_at_utc": r[0],
+                    "action": act,
+                    "execution_mode": str(r[2] or ("TAKER_1B" if act == "BUY" else act)),
+                    "seb_regime": str(r[3] or "UNKNOWN"),
+                    "pair_group_id": r[4],
+                    "pair_leg_index": r[5],
+                    "pair_other_bucket": r[6],
+                    "pair_cost_sum": _float(r[7]),
+                    "station_id": str(r[8] or station),
+                    "event_date": str(r[9] or event_date),
+                    "local_hour": r[10],
+                    "evidence_hour": r[11],
+                    "bucket": str(r[12] or ""),
+                    "side": r[13] or "YES",
+                    "evidence_mode": r[14] or "UNKNOWN",
+                    "p1_prob": _float(r[15]),
+                    "p_seb": _float(r[16]),
+                    "p_exec": _float(r[17]),
+                    "yes_bid": yes_bid,
+                    "yes_ask": yes_ask,
+                    "yes_mid": _float(r[20]),
+                    "spread": _float(r[21]),
+                    "edge": _float(r[22]),
+                    "adj_edge": _float(r[23]),
+                    "price": px,
+                    "shares": _float(r[25]),
+                    "cost_usdc": _float(r[26]),
+                    "refusal": r[27],
+                    "sent": int(r[28] or 0),
+                    "filled_shares": _float(r[29]) or 0.0,
+                    "order_intent_id": r[30],
+                })
+        except sqlite3.Error:
+            seb_edge_stop_records = []
 
     return {
         "settings": settings,
         "reading": reading,
         "latest_eval": latest_eval,
         "order_snapshots": order_snapshots,
+        "seb_edge_stop_records": seb_edge_stop_records,
     }
 
 
@@ -6163,6 +6569,115 @@ _INV_FOG_BASELINES_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" 
 _INV_FOG_BASELINES_CACHE: dict[str, Any] = {}
 _INV_FOG_LIVE_CACHE: dict[tuple[str, str], tuple[float, str, dict[str, dict[str, float | None]]]] = {}
 _INV_FOG_LIVE_TTL_SECONDS = 900.0
+_PREMARKET_PROGRESS_CACHE: dict[str, Any] = {}
+_PREMARKET_PROGRESS_TTL_SECONDS = 300.0
+_PREMARKET_PILOT_TARGET_DAYS = 30
+_PREMARKET_FULL_TARGET_DAYS = 60
+_PREMARKET_TOTAL_STATIONS = 49
+
+
+def _premarket_capture_progress(conn: sqlite3.Connection | None) -> dict[str, Any] | None:
+    """Cached read-only SSOT collection progress and readiness status for the
+    three pre-market physical prior streams (upper_air, lowcloud, physics).
+    Strictly counts forward captures with local_date <= today_utc so future
+    ahead forecasts never inflate collected days."""
+
+    if conn is None:
+        return None
+    today_dt = datetime.now(timezone.utc).date()
+    today_utc = today_dt.isoformat()
+    db_file = ""
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if len(row) >= 3 and row[1] == "main":
+                db_file = str(row[2] or "")
+                break
+    except sqlite3.Error:
+        db_file = ""
+
+    now_mono = time.monotonic()
+    if (
+        db_file
+        and _PREMARKET_PROGRESS_CACHE.get("db") == db_file
+        and _PREMARKET_PROGRESS_CACHE.get("today") == today_utc
+        and now_mono - float(_PREMARKET_PROGRESS_CACHE.get("ts") or 0.0) < _PREMARKET_PROGRESS_TTL_SECONDS
+    ):
+        return _PREMARKET_PROGRESS_CACHE.get("data")
+
+    streams = (
+        ("upper_air", "calibration_station_forecast_upper_air_hourly_version"),
+        ("lowcloud", "calibration_station_forecast_lowcloud_hourly_version"),
+        ("physics", "calibration_station_forecast_physics"),
+    )
+    out: dict[str, Any] = {
+        "as_of_utc_date": today_utc,
+        "pilot_target_days": _PREMARKET_PILOT_TARGET_DAYS,
+        "full_target_days": _PREMARKET_FULL_TARGET_DAYS,
+        "total_stations": _PREMARKET_TOTAL_STATIONS,
+    }
+    any_table = False
+    for key, tbl in streams:
+        try:
+            row = conn.execute(
+                f"SELECT COUNT(DISTINCT local_date), MIN(local_date), MAX(local_date),"
+                f" COUNT(DISTINCT CASE WHEN local_date=? THEN station_id END)"
+                f" FROM {tbl} WHERE capture_mode='forward' AND local_date <= ?",
+                (today_utc, today_utc),
+            ).fetchone()
+            any_table = True
+        except sqlite3.Error:
+            row = None
+        if row is None:
+            out[key] = {
+                "days_collected": 0,
+                "first_date": None,
+                "latest_date": None,
+                "today_stations": 0,
+                "pilot_target_days": _PREMARKET_PILOT_TARGET_DAYS,
+                "full_target_days": _PREMARKET_FULL_TARGET_DAYS,
+                "pct_full": 0.0,
+                "status": "not_started",
+                "days_to_pilot": _PREMARKET_PILOT_TARGET_DAYS,
+                "days_to_full": _PREMARKET_FULL_TARGET_DAYS,
+                "eta_pilot_date": None,
+                "eta_full_date": None,
+            }
+            continue
+        days = int(row[0] or 0)
+        first_date = str(row[1]) if row[1] else None
+        latest_date = str(row[2]) if row[2] else None
+        today_st = int(row[3] or 0)
+        d_pilot = max(0, _PREMARKET_PILOT_TARGET_DAYS - days)
+        d_full = max(0, _PREMARKET_FULL_TARGET_DAYS - days)
+        pct_full = round(min(100.0, (days / float(_PREMARKET_FULL_TARGET_DAYS)) * 100.0), 1)
+        if days >= _PREMARKET_FULL_TARGET_DAYS:
+            status = "ready"
+        elif days >= _PREMARKET_PILOT_TARGET_DAYS:
+            status = "pilot_ready"
+        elif days > 0:
+            status = "collecting"
+        else:
+            status = "not_started"
+        out[key] = {
+            "days_collected": days,
+            "first_date": first_date,
+            "latest_date": latest_date,
+            "today_stations": today_st,
+            "pilot_target_days": _PREMARKET_PILOT_TARGET_DAYS,
+            "full_target_days": _PREMARKET_FULL_TARGET_DAYS,
+            "pct_full": pct_full,
+            "status": status,
+            "days_to_pilot": d_pilot,
+            "days_to_full": d_full,
+            "eta_pilot_date": (today_dt + timedelta(days=d_pilot)).isoformat() if (days > 0 and d_pilot > 0) else None,
+            "eta_full_date": (today_dt + timedelta(days=d_full)).isoformat() if (days > 0 and d_full > 0) else None,
+        }
+
+    if not any_table:
+        return None
+    if db_file:
+        _PREMARKET_PROGRESS_CACHE.update(db=db_file, today=today_utc, ts=now_mono, data=out)
+    return out
 
 
 def _inv_fog_baselines() -> dict[str, dict[str, float]]:
@@ -6285,6 +6800,218 @@ def _inversion_fog_brief(
         "captured_at_utc": cap_at,
         **metrics,
         **base,
+    }
+
+
+def _premarket_priors_brief(
+    conn: sqlite3.Connection | None,
+    station: str,
+    day: str,
+    *,
+    inv_fog: Mapping[str, Any] | None = None,
+    hourly_sky: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read-only pre-market physical prior signals for the station-day board's
+    '预测（盘前预报）' section:
+      1. Low-level lapse rate: T925(14h) - T850(14h) (center)
+      2. Afternoon peak boundary layer height: blh_pk (11-16h max, center)
+      3. Layered low cloud cover: fc_low 09-15h mean + mid/high clouds (center)
+      4. Forecast diurnal temp range (t2m_dtr_c) & peak-hour off-noon shift (center/spread)
+      5. 850hPa daytime thermal advection: T850(15h) - T850(06h) (spread)
+      6. Daily max 10m wind speed vs station median (spread)
+    Strictly read-only: at most 2 indexed 1-row SQLite lookups + in-memory reuse.
+    Zero DB writes and zero blocking network fetches."""
+
+    st_u = str(station).upper()
+    day_s = str(day)
+
+    # 1) Upper-air hourly forward capture (T925, T850, BLH)
+    t925_14h_c: float | None = None
+    t850_14h_c: float | None = None
+    lapse_925_850_14h_c: float | None = None
+    blh_pk_m: float | None = None
+    blh_vent: float | None = None
+    t850_06h_c: float | None = None
+    t850_15h_c: float | None = None
+    t850_adv_day_c: float | None = None
+    upper_air_captured_at_utc: str | None = None
+
+    if conn is not None:
+        try:
+            urow = conn.execute(
+                "SELECT captured_at_utc, hourly_upper_air_json"
+                " FROM calibration_station_forecast_upper_air_hourly_version"
+                " WHERE station_id=? AND local_date=? AND capture_mode='forward'"
+                " ORDER BY captured_at_utc DESC LIMIT 1",
+                (st_u, day_s),
+            ).fetchone()
+        except sqlite3.Error:
+            urow = None
+        if urow is not None and urow[1]:
+            upper_air_captured_at_utc = str(urow[0]) if urow[0] else None
+            try:
+                udoc = json.loads(urow[1]) if isinstance(urow[1], str) else {}
+            except (TypeError, ValueError):
+                udoc = {}
+            if isinstance(udoc, dict):
+                t925 = udoc.get("t925_c") or []
+                t850 = udoc.get("t850_c") or []
+                blh = udoc.get("blh_m") or []
+                if len(t925) > 14 and len(t850) > 14:
+                    v925 = _float(t925[14])
+                    v850 = _float(t850[14])
+                    if v925 is not None and v850 is not None:
+                        t925_14h_c = round(v925, 1)
+                        t850_14h_c = round(v850, 1)
+                        lapse_925_850_14h_c = round(v925 - v850, 2)
+                if len(t850) > 15:
+                    v06 = _float(t850[6])
+                    v15 = _float(t850[15])
+                    if v06 is not None and v15 is not None:
+                        t850_06h_c = round(v06, 1)
+                        t850_15h_c = round(v15, 1)
+                        t850_adv_day_c = round(v15 - v06, 2)
+                if len(blh) >= 17:
+                    blh_vals = [_float(v) for v in blh[11:17]]
+                    blh_clean = [v for v in blh_vals if v is not None]
+                    if blh_clean:
+                        blh_pk_m = round(max(blh_clean), 0)
+                        blh_vent = round(max(-1.2, min(1.8, (blh_pk_m - 950.0) / 750.0)), 2)
+
+    # 2) Phase-1 low-cloud & DTR forward capture (SSOT preferred, hourly_sky fallback)
+    fc_low_09_15h_pct: float | None = None
+    fc_mid_09_15h_pct: float | None = None
+    fc_high_09_15h_pct: float | None = None
+    t2m_dtr_c: float | None = None
+    lowcloud_captured_at_utc: str | None = None
+    lowcloud_source: str | None = None
+
+    if conn is not None:
+        try:
+            lrow = conn.execute(
+                "SELECT captured_at_utc, fc_low_09_15h_pct, fc_mid_09_15h_pct,"
+                " fc_high_09_15h_pct, t2m_dtr_c"
+                " FROM calibration_station_forecast_lowcloud_hourly_version"
+                " WHERE station_id=? AND local_date=? AND capture_mode='forward'"
+                " ORDER BY captured_at_utc DESC LIMIT 1",
+                (st_u, day_s),
+            ).fetchone()
+        except sqlite3.Error:
+            lrow = None
+        if lrow is not None:
+            lowcloud_captured_at_utc = str(lrow[0]) if lrow[0] else None
+            fc_low_09_15h_pct = round(v, 1) if (v := _float(lrow[1])) is not None else None
+            fc_mid_09_15h_pct = round(v, 1) if (v := _float(lrow[2])) is not None else None
+            fc_high_09_15h_pct = round(v, 1) if (v := _float(lrow[3])) is not None else None
+            t2m_dtr_c = round(v, 1) if (v := _float(lrow[4])) is not None else None
+            lowcloud_source = "ssot_forward"
+
+    # 3) Derive peak_local_hour (+ fallback fc_low / t2m_dtr_c / wind) from in-memory hourly_sky
+    peak_local_hour: int | None = None
+    peak_off_noon_h: float | None = None
+    sky_max_wind_kmh: float | None = None
+
+    sky_rows = (hourly_sky or {}).get("rows") if isinstance(hourly_sky, Mapping) else None
+    if isinstance(sky_rows, list) and sky_rows:
+        temps_by_hr: list[tuple[int, float]] = []
+        low_clouds_09_15: list[float] = []
+        winds_kmh: list[float] = []
+        for item in sky_rows:
+            if not isinstance(item, Mapping):
+                continue
+            hr = item.get("hour")
+            fc = item.get("forecast")
+            if not isinstance(fc, Mapping) or hr is None:
+                continue
+            try:
+                hr_i = int(hr)
+            except (TypeError, ValueError):
+                continue
+            tc = _float(fc.get("temp_c"))
+            if tc is not None:
+                temps_by_hr.append((hr_i, tc))
+            if 9 <= hr_i <= 15:
+                cl = _float(fc.get("cloud_low"))
+                if cl is not None:
+                    low_clouds_09_15.append(cl)
+            wm = _float(fc.get("wind_mps"))
+            if wm is not None:
+                winds_kmh.append(wm * 3.6)
+        if temps_by_hr:
+            max_t = max(t for _, t in temps_by_hr)
+            min_t = min(t for _, t in temps_by_hr)
+            # Peak hour: first hour reaching daily forecast max temp
+            peak_local_hour = next(h for h, t in temps_by_hr if t == max_t)
+            peak_off_noon_h = round(max(0.0, abs(peak_local_hour - 14.5) - 1.0), 2)
+            if t2m_dtr_c is None:
+                t2m_dtr_c = round(max_t - min_t, 1)
+        if fc_low_09_15h_pct is None and low_clouds_09_15:
+            fc_low_09_15h_pct = round(sum(low_clouds_09_15) / len(low_clouds_09_15), 1)
+            lowcloud_source = "hourly_sky_fallback"
+        if winds_kmh:
+            sky_max_wind_kmh = round(max(winds_kmh), 1)
+
+    # 4) Daily max 10m wind speed (reuse inversion_fog; fallback to forecast_physics / hourly_sky)
+    windspeed_10m_max_kmh: float | None = None
+    wind_med_kmh: float | None = None
+    if isinstance(inv_fog, Mapping):
+        windspeed_10m_max_kmh = _float(inv_fog.get("windspeed_10m_max"))
+        wind_med_kmh = _float(inv_fog.get("wind_med_kmh"))
+    if wind_med_kmh is None:
+        wind_med_kmh = _float((_inv_fog_baselines().get(st_u) or {}).get("wind_med_kmh"))
+    if windspeed_10m_max_kmh is None and conn is not None:
+        try:
+            prow = conn.execute(
+                "SELECT windspeed_10m_max FROM calibration_station_forecast_physics"
+                " WHERE station_id=? AND local_date=?"
+                " ORDER BY CASE WHEN capture_mode='forward' THEN 0 ELSE 1 END, captured_at_utc DESC LIMIT 1",
+                (st_u, day_s),
+            ).fetchone()
+            if prow is not None:
+                windspeed_10m_max_kmh = _float(prow[0])
+        except sqlite3.Error:
+            pass
+    if windspeed_10m_max_kmh is None:
+        windspeed_10m_max_kmh = sky_max_wind_kmh
+    if windspeed_10m_max_kmh is not None:
+        windspeed_10m_max_kmh = round(windspeed_10m_max_kmh, 1)
+
+    has_any = any(
+        v is not None
+        for v in (
+            lapse_925_850_14h_c,
+            blh_pk_m,
+            fc_low_09_15h_pct,
+            t2m_dtr_c,
+            peak_local_hour,
+            t850_adv_day_c,
+            windspeed_10m_max_kmh,
+        )
+    )
+    if not has_any:
+        return None
+
+    return {
+        "lapse_925_850_14h_c": lapse_925_850_14h_c,
+        "t925_14h_c": t925_14h_c,
+        "t850_14h_c": t850_14h_c,
+        "blh_pk_m": blh_pk_m,
+        "blh_vent": blh_vent,
+        "fc_low_09_15h_pct": fc_low_09_15h_pct,
+        "fc_mid_09_15h_pct": fc_mid_09_15h_pct,
+        "fc_high_09_15h_pct": fc_high_09_15h_pct,
+        "t2m_dtr_c": t2m_dtr_c,
+        "peak_local_hour": peak_local_hour,
+        "peak_off_noon_h": peak_off_noon_h,
+        "t850_06h_c": t850_06h_c,
+        "t850_15h_c": t850_15h_c,
+        "t850_adv_day_c": t850_adv_day_c,
+        "windspeed_10m_max_kmh": windspeed_10m_max_kmh,
+        "wind_med_kmh": wind_med_kmh,
+        "upper_air_captured_at_utc": upper_air_captured_at_utc,
+        "lowcloud_captured_at_utc": lowcloud_captured_at_utc,
+        "lowcloud_source": lowcloud_source,
+        "capture_progress": _premarket_capture_progress(conn),
     }
 
 
@@ -6483,6 +7210,28 @@ def _token(conn, station: str, days: Sequence[tuple[str, str]], zone: ZoneInfo) 
         parts.append(f"taf:{TAF_INBOX_PATH.stat().st_mtime_ns}")
     except OSError:
         parts.append("taf:absent")
+    for _role, day in days:
+        if _role != "today":
+            continue
+        try:
+            s_row = conn.execute(
+                "SELECT MAX(evaluated_at_utc), COUNT(*) FROM seb_edge_stop_lane_evaluation"
+                " WHERE lane='seb_edge_stop' AND station_id=? AND event_date=?",
+                (station, day),
+            ).fetchone()
+            parts.append(f"seb{day}:{s_row[0]}:{s_row[1]}")
+        except sqlite3.Error:
+            pass
+        try:
+            o_row = conn.execute(
+                "SELECT MAX(evaluated_at_utc), COUNT(*) FROM obs_vs_fc_shift_lane_evaluation"
+                " WHERE lane='obs_vs_fc_shift' AND station_id=? AND event_date=?"
+                " AND (sent=1 OR filled_shares>0 OR order_intent_id IS NOT NULL)",
+                (station, day),
+            ).fetchone()
+            parts.append(f"obso{day}:{o_row[0]}:{o_row[1]}")
+        except sqlite3.Error:
+            pass
     return "|".join(parts)
 
 
@@ -6604,6 +7353,7 @@ def build(station: str = "ZUUU", *, db: Path = DEFAULT_DB, now: datetime | None 
             if day["event_date"] == today:
                 day["peak"] = peak_today
                 day["convergence"] = convergence_now(conn, station, day, zone, now)
+        p0_history_30d = _p0_history_30d(conn, station, now.astimezone(zone).date())
     finally:
         conn.close()
     finished = datetime.now(timezone.utc)
@@ -6619,6 +7369,7 @@ def build(station: str = "ZUUU", *, db: Path = DEFAULT_DB, now: datetime | None 
         "days": days,
         "estimate_hit": estimate_hit_view(station),
         "first_forecast": first_forecast_view(station),
+        "p0_history_30d": p0_history_30d,
         "mos_runtime_wait": _mos_runtime_wait(station),
     }
 
@@ -6678,6 +7429,104 @@ def estimate_hit_view(station: str) -> dict[str, Any] | None:
             # TAF TX's first and updated TAF (user 2026-11-02 「改为taf的tx真值命中率（首次和更新（如有）」)
             "taf": {"fleet": (v.get("taf") or {}).get("fleet"),
                     "stations": {station: ((v.get("taf") or {}).get("stations") or {}).get(station)}} if v.get("taf") else None}
+
+
+_P0_HIST30_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_P0_HIST30_TTL_SECONDS = 300.0
+
+
+def _p0_history_30d(conn: sqlite3.Connection, station: str, today: date) -> dict[str, Any]:
+    """Per-day P0 prediction vs formal settled truth hit stats for the past 30 days.
+
+    Prefers SSOT's newest committed P0 envelope (mode bucket) for days still in hot
+    storage, and falls back to ``first_forecast_view`` for earlier days already
+    offloaded from hot envelopes. Read-only, display-only.
+    """
+    ck = (station, today.isoformat())
+    now_m = time.monotonic()
+    cached = _P0_HIST30_CACHE.get(ck)
+    if cached is not None and (now_m - cached[0]) < _P0_HIST30_TTL_SECONDS:
+        return cached[1]
+
+    from .canonical_contract import FORMAL_TRUTH_LANES_SQL  # noqa: PLC0415
+    from .listing_forecast_f import _rung_edges, _rung_of, station_day_rungs  # noqa: PLC0415
+
+    since = (today - timedelta(days=30)).isoformat()
+    until = today.isoformat()
+    truths: dict[str, float] = {}
+    for d_str, val in conn.execute(
+        "SELECT local_date, official_tmax_c FROM calibration_station_daily_high_truth"
+        f" WHERE station_id=? AND local_date>=? AND local_date<? AND source_lane IN {FORMAL_TRUTH_LANES_SQL}"
+        " AND qc_status='ACCEPTED' ORDER BY revision_no",
+        (station, since, until),
+    ):
+        truths[str(d_str)] = float(val)
+
+    ff_days = ((first_forecast_view(station) or {}).get("days") or {})
+    out: list[dict[str, Any]] = []
+    for off in range(30, 0, -1):
+        day_dt = today - timedelta(days=off)
+        d_str = day_dt.isoformat()
+        tr = truths.get(d_str)
+        h = _envelope_head(conn, station, d_str, "P0")
+        p0_bucket: str | None = None
+        p0_mean: float | None = None
+        p0_mode_p: float | None = None
+        truth_bucket: str | None = None
+        src: str | None = None
+        if h:
+            axis = ladder_axis(h["ordinals"], _json(h["lineage"].get("bucket_intervals_c_json"), {}))
+            st_stats = vector_stats(h["vector"], axis)
+            p0_bucket = st_stats.get("mode")
+            p0_mean = _float(st_stats.get("mean_c"))
+            p0_mode_p = _float(st_stats.get("mode_p"))
+            src = "envelope"
+            if tr is not None and axis:
+                for rung in axis:
+                    lo, hi = rung.get("lo_c"), rung.get("hi_c")
+                    if (lo is None or tr >= lo - 1e-9) and (hi is None or tr < hi - 1e-9):
+                        truth_bucket = str(rung["bucket"])
+                        break
+        elif d_str in ff_days and isinstance((ff_days[d_str].get("methods") or {}).get("P0"), list):
+            p0_arr = ff_days[d_str]["methods"]["P0"]
+            if len(p0_arr) >= 3:
+                p0_mean = _float(p0_arr[1])
+                p0_bucket = str(p0_arr[2]) if p0_arr[2] is not None else None
+                src = "first_forecast"
+            if tr is not None:
+                rungs = station_day_rungs(conn, station_id=station, event_date=day_dt, prefer_registry=False)
+                edges = _rung_edges(rungs) if rungs else None
+                if edges:
+                    truth_bucket = str(rungs[_rung_of(edges[0], tr)][0])
+        hit = (p0_bucket == truth_bucket) if (p0_bucket and truth_bucket) else None
+        out.append({
+            "date": d_str,
+            "p0_bucket": p0_bucket,
+            "p0_mean_c": None if p0_mean is None else round(p0_mean, 2),
+            "p0_mode_p": None if p0_mode_p is None else round(p0_mode_p, 4),
+            "truth_c": None if tr is None else round(tr, 2),
+            "truth_bucket": truth_bucket,
+            "hit": hit,
+            "source": src,
+        })
+
+    scored = [r for r in out if r["hit"] is not None]
+    hits = [r for r in scored if r["hit"] is True]
+    err_rows = [r for r in out if r["truth_c"] is not None and r["p0_mean_c"] is not None]
+    res: dict[str, Any] = {
+        "window_days": 30,
+        "scored": len(scored),
+        "hits": len(hits),
+        "misses": len(scored) - len(hits),
+        "hit_rate": round(len(hits) / len(scored), 4) if scored else None,
+        "mae_c": round(sum(abs(r["truth_c"] - r["p0_mean_c"]) for r in err_rows) / len(err_rows), 2) if err_rows else None,
+        "bias_c": round(sum(r["truth_c"] - r["p0_mean_c"] for r in err_rows) / len(err_rows), 2) if err_rows else None,
+        "days": out,
+    }
+    _P0_HIST30_CACHE[ck] = (now_m, res)
+    if len(_P0_HIST30_CACHE) > 128:
+        _P0_HIST30_CACHE.pop(next(iter(_P0_HIST30_CACHE)))
+    return res
 
 
 def first_forecast_view(station: str) -> dict[str, Any] | None:
@@ -6848,8 +7697,12 @@ def fleet_shape(*, db: Path = DEFAULT_DB, now: datetime | None = None) -> dict[s
             "stations": len(stations), "days": days}
 
 
-def build_sky_fast(station_id: str, db_path: Path = DEFAULT_DB) -> dict[str, Any]:
-    """Read-only fast path for today's 「逐小时天气实况与预报」 table only.
+def build_sky_fast(
+    station_id: str,
+    db_path: Path = DEFAULT_DB,
+    event_date: str | None = None,
+) -> dict[str, Any]:
+    """Read-only fast path for 「逐小时天气实况与预报」 table (today or any historical date).
 
     Bypasses 4-day P0/P1/WRF/market/deterministic/member_bayes builds so the
     hourly observed-vs-forecast table loads and refreshes in ~100-200ms.
@@ -6858,6 +7711,11 @@ def build_sky_fast(station_id: str, db_path: Path = DEFAULT_DB) -> dict[str, Any
     station = str(station_id or "").strip().upper()
     if not re.fullmatch(r"[A-Z]{4}", station):
         raise ValueError(f"station must be four letters: {station!r}")
+    req_day = str(event_date or "").strip()
+    if req_day:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", req_day):
+            raise ValueError(f"event_date must be YYYY-MM-DD: {req_day!r}")
+        datetime.fromisoformat(req_day)
     conn = _open_target_read_only(Path(db_path))
     try:
         conn.execute("PRAGMA query_only=1")
@@ -6870,7 +7728,9 @@ def build_sky_fast(station_id: str, db_path: Path = DEFAULT_DB) -> dict[str, Any
                 "reason": "unknown_station_timezone",
             }
         zone = ZoneInfo(tz_name)
-        day = started.astimezone(zone).date().isoformat()
+        today_local = started.astimezone(zone).date().isoformat()
+        day = req_day or today_local
+        role = "today" if day == today_local else ("history" if day < today_local else "future")
         metar = _metar(station, day, zone)
         sky = _hourly_vs_forecast(conn, station, day, zone, metar, extras=False, fast_sky_only=True)
         precip_sat = _precip_sat(station, day, zone)
@@ -6897,7 +7757,8 @@ def build_sky_fast(station_id: str, db_path: Path = DEFAULT_DB) -> dict[str, Any
         "station_id": station,
         "timezone": tz_name,
         "event_date": day,
-        "role": "today",
+        "today_date": today_local,
+        "role": role,
         "available": True,
         "built_at_utc": _iso(finished),
         "build_sec": round((finished - started).total_seconds(), 3),

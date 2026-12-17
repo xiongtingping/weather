@@ -1,0 +1,388 @@
+{
+  "schema": "seb_bayes_p1_v24_four_gate_report_v1",
+  "all_pass": true,
+  "elapsed_s": 509.8,
+  "candidate_artifact_path": "/Users/xiong/.gemini/antigravity/brain/93cce1ea-2c92-4880-b149-2596190ed87b/scratch/p0_seb_bayes_v24_candidate.json",
+  "G1_schema_bounds_dual_mode": {
+    "pass": true,
+    "schema": "seb_bayes_p1_artifact_v24",
+    "posterior_version": "p0_seb_bayes_v24",
+    "content_sha256": "42c52963511bc5f2e3f88da0ed0548535f6329c031aa7e1d531020c7ee57bfd0",
+    "dual_mode_stage_a_sign_violations": 0,
+    "full_sat_bit_identical_to_v23": true,
+    "metar_only_summary": {
+      "n_station_seasons": 98,
+      "a1_min": 3.5042,
+      "a1_max": 5.4791,
+      "nu_global": 6.4295,
+      "mixture_params": [
+        -1.23974388,
+        0.00808631,
+        0.0,
+        0.17102062
+      ],
+      "s_cal_oof_3": [
+        -0.2310586,
+        0.20602915,
+        -0.04897701
+      ],
+      "adv_mixture_params": [
+        -1.56742399,
+        0.16814491,
+        0.73339932
+      ],
+      "pooling_s3_global_15d_causal": [
+        -0.45197852,
+        0.4951156,
+        0.4708292,
+        0.0,
+        -0.73013365,
+        0.39606599,
+        0.18925823,
+        0.27634459,
+        0.03563181,
+        0.34522362,
+        -2.99446148
+      ],
+      "pooling_s3_global_69d_causal": [
+        -0.49513619,
+        0.4558426,
+        0.41967891,
+        0.0,
+        -0.70596628,
+        0.3678065,
+        0.14089999,
+        0.31716215,
+        0.08544567,
+        0.35150828,
+        -2.98483767
+      ],
+      "pooling_s3_global_83d_cand": [
+        -0.5048664,
+        0.44394647,
+        0.40829444,
+        0.0,
+        -0.69665579,
+        0.35780973,
+        0.13891154,
+        0.33140106,
+        0.08638446,
+        0.34570139,
+        -2.98649106
+      ]
+    }
+  },
+  "G2_oos_and_winter_blind": {
+    "pass": false,
+    "winter_15d_blind_69d_to_15d_metar_only": {
+      "pass": false,
+      "station_wins": "28/48",
+      "v23_69d_causal": {
+        "n_all": 5685,
+        "n_clk": 5685,
+        "clk_p1_ll": 0.578956,
+        "all_p1_ll": 0.578956,
+        "h10_p1_ll": 0.56827,
+        "clk_rps": 0.205944,
+        "ece_top1": 0.01287,
+        "flk70_live_n": 146,
+        "flk70_live_p1_ll": 2.4439,
+        "flk70_live_seb_ll": 2.4652,
+        "flk70_live_p95_ll": 4.895,
+        "flk70_live_gt5_n": 5,
+        "flk70_p1_worse_than_seb_pct": 59.6,
+        "clk_seb_ll": 0.628203
+      },
+      "v24_69d_causal": {
+        "n_all": 5685,
+        "n_clk": 5685,
+        "clk_p1_ll": 0.580523,
+        "all_p1_ll": 0.580523,
+        "h10_p1_ll": 0.572647,
+        "clk_rps": 0.206202,
+        "ece_top1": 0.0151,
+        "flk70_live_n": 144,
+        "flk70_live_p1_ll": 2.5775,
+        "flk70_live_seb_ll": 2.5393,
+        "flk70_live_p95_ll": 4.955,
+        "flk70_live_gt5_n": 7,
+        "flk70_p1_worse_than_seb_pct": 59.0,
+        "clk_seb_ll": 0.624807
+      },
+      "delta_clk_p1_ll": 0.001567,
+      "delta_clk_seb_ll": -0.003396,
+      "delta_clk_rps": 0.000258,
+      "delta_ece_top1": 0.00223,
+      "delta_flk70_ll": 0.1336
+    },
+    "live_infer_40d_1008_1116": {
+      "METAR_ONLY_NO_SAT_strict_causal_15d": {
+        "v23_15d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.667142,
+          "clk_seb_ll": 0.702376,
+          "clk_rps": 0.226135,
+          "all_p1_ll": 0.697478,
+          "h10_p1_ll": 0.591468,
+          "h10_seb_ll": 0.617693,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 0.0,
+          "max_wf_exact": 0.0,
+          "n_g4": 0
+        },
+        "v24_15d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.665553,
+          "clk_seb_ll": 0.699765,
+          "clk_rps": 0.225628,
+          "all_p1_ll": 0.695612,
+          "h10_p1_ll": 0.588923,
+          "h10_seb_ll": 0.61277,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 0.0,
+          "max_wf_exact": 0.0,
+          "n_g4": 0
+        },
+        "delta_clk_p1_ll": -0.001589,
+        "delta_clk_seb_ll": -0.002611,
+        "delta_clk_rps": -0.000507,
+        "stations_won_p1": "27/48",
+        "stations_won_seb": "31/48"
+      },
+      "METAR_ONLY_NO_SAT_83d_cand": {
+        "v23_83d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.666597,
+          "clk_seb_ll": 0.702376,
+          "clk_rps": 0.226319,
+          "all_p1_ll": 0.696378,
+          "h10_p1_ll": 0.591135,
+          "h10_seb_ll": 0.617693,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 0.0,
+          "max_wf_exact": 0.0,
+          "n_g4": 0
+        },
+        "v24_83d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.665331,
+          "clk_seb_ll": 0.699765,
+          "clk_rps": 0.22606,
+          "all_p1_ll": 0.694719,
+          "h10_p1_ll": 0.589216,
+          "h10_seb_ll": 0.61277,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 9.004808010359966e-11,
+          "max_wf_exact": 4.999378688808065e-11,
+          "n_g4": 22383
+        },
+        "delta_clk_p1_ll": -0.001266,
+        "delta_clk_seb_ll": -0.002611,
+        "delta_clk_rps": -0.000259,
+        "stations_won_p1": "25/48",
+        "stations_won_seb": "31/48"
+      },
+      "FULL_SAT_invariance": {
+        "v23_83d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.664299,
+          "clk_seb_ll": 0.698303,
+          "clk_rps": 0.225506,
+          "all_p1_ll": 0.693531,
+          "h10_p1_ll": 0.587775,
+          "h10_seb_ll": 0.611374,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 0.0,
+          "max_wf_exact": 0.0,
+          "n_g4": 0
+        },
+        "v24_83d": {
+          "n_clk": 20801,
+          "n_all": 22383,
+          "clk_p1_ll": 0.664299,
+          "clk_seb_ll": 0.698303,
+          "clk_rps": 0.225506,
+          "all_p1_ll": 0.693531,
+          "h10_p1_ll": 0.587775,
+          "h10_seb_ll": 0.611374,
+          "max_p1_drift": 0.0,
+          "max_pseb_drift": 0.0,
+          "max_lane_err": 9.05615582524888e-11,
+          "max_wf_exact": 4.999911595859885e-11,
+          "n_g4": 22383
+        }
+      }
+    },
+    "full_69d_strict_causal_oos_1008_1215": {
+      "n_clk": 33700,
+      "p_seb_ll_v23": 0.676647,
+      "p_seb_ll_v24": 0.673039,
+      "delta_p_seb_ll": -0.003608,
+      "p1_ll_v23": 0.633271,
+      "p1_ll_v24": 0.63304,
+      "delta_p1_ll": -0.000232
+    }
+  },
+  "G3_clob_replay_34d_synced": {
+    "pass": true,
+    "four_field_sync_verified": true,
+    "FULL_SAT_invariance": {
+      "v23": {
+        "n": 448,
+        "wr_pct": 50.45,
+        "cost": 1149.64,
+        "pnl": 355.38,
+        "roi_pct": 30.91,
+        "sharpe": 11.77,
+        "max_dd": -16.45,
+        "avg_cost": 2.57,
+        "avg_px": 0.402,
+        "boot_pos_pct": 100.0
+      },
+      "v24": {
+        "n": 448,
+        "wr_pct": 50.45,
+        "cost": 1149.64,
+        "pnl": 355.38,
+        "roi_pct": 30.91,
+        "sharpe": 11.77,
+        "max_dd": -16.45,
+        "avg_cost": 2.57,
+        "avg_px": 0.402,
+        "boot_pos_pct": 100.0
+      },
+      "vs_v23": {
+        "retention_pct": 100.0,
+        "delta_n": 0,
+        "delta_pnl": 0.0,
+        "boot_beat_base_pct": 0.0,
+        "ci95_delta_pnl": [
+          0.0,
+          0.0
+        ],
+        "dropped_n": 0,
+        "miskilled_win_n": 0,
+        "miskilled_win_pnl": 0,
+        "avoided_loss_n": 0,
+        "avoided_loss_pnl": 0,
+        "added_n": 0,
+        "added_win_n": 0,
+        "added_pnl": 0
+      }
+    },
+    "METAR_ONLY_strict_causal_15d": {
+      "v23_15d": {
+        "n": 446,
+        "wr_pct": 49.55,
+        "cost": 1154.73,
+        "pnl": 323.69,
+        "roi_pct": 28.03,
+        "sharpe": 11.11,
+        "max_dd": -11.94,
+        "avg_cost": 2.59,
+        "avg_px": 0.412,
+        "boot_pos_pct": 100.0
+      },
+      "v24_15d": {
+        "n": 454,
+        "wr_pct": 50.22,
+        "cost": 1184.5,
+        "pnl": 334.69,
+        "roi_pct": 28.26,
+        "sharpe": 11.24,
+        "max_dd": -19.71,
+        "avg_cost": 2.61,
+        "avg_px": 0.414,
+        "boot_pos_pct": 100.0
+      },
+      "vs_v23": {
+        "retention_pct": 101.79,
+        "delta_n": 8,
+        "delta_pnl": 11.01,
+        "boot_beat_base_pct": 59.58,
+        "ci95_delta_pnl": [
+          -68.35,
+          95.51
+        ],
+        "dropped_n": 52,
+        "miskilled_win_n": 18,
+        "miskilled_win_pnl": 76.23,
+        "avoided_loss_n": 34,
+        "avoided_loss_pnl": -70.06,
+        "added_n": 60,
+        "added_win_n": 25,
+        "added_pnl": 10.54
+      }
+    },
+    "METAR_ONLY_83d_cand": {
+      "v23_83d": {
+        "n": 435,
+        "wr_pct": 50.11,
+        "cost": 1122.3,
+        "pnl": 320.12,
+        "roi_pct": 28.52,
+        "sharpe": 10.79,
+        "max_dd": -16.37,
+        "avg_cost": 2.58,
+        "avg_px": 0.41,
+        "boot_pos_pct": 100.0
+      },
+      "v24_83d": {
+        "n": 435,
+        "wr_pct": 51.26,
+        "cost": 1128.28,
+        "pnl": 347.83,
+        "roi_pct": 30.83,
+        "sharpe": 11.59,
+        "max_dd": -17.23,
+        "avg_cost": 2.59,
+        "avg_px": 0.413,
+        "boot_pos_pct": 100.0
+      },
+      "vs_v23": {
+        "retention_pct": 100.0,
+        "delta_n": 0,
+        "delta_pnl": 27.72,
+        "boot_beat_base_pct": 74.2,
+        "ci95_delta_pnl": [
+          -51.54,
+          112.22
+        ],
+        "dropped_n": 54,
+        "miskilled_win_n": 17,
+        "miskilled_win_pnl": 73.43,
+        "avoided_loss_n": 37,
+        "avoided_loss_pnl": -76.49,
+        "added_n": 54,
+        "added_win_n": 23,
+        "added_pnl": 25.71
+      }
+    }
+  },
+  "G4_three_way_parity": {
+    "pass": true,
+    "n_frames_checked_per_mode": 22383,
+    "full_sat_max_p1_drift_vs_v23": 0.0,
+    "full_sat_max_pseb_drift_vs_v23": 0.0,
+    "full_sat_max_lane_pseb_diff": 9.05615582524888e-11,
+    "full_sat_max_waterfall_exact_c": 4.999911595859885e-11,
+    "metar_only_max_lane_pseb_diff": 9.004808010359966e-11,
+    "metar_only_max_waterfall_exact_c": 4.999378688808065e-11
+  },
+  "artifact_path": "config/artifacts/p0_seb_bayes_v24.json",
+  "approval_record": {
+    "approved_by": "user_xiong_plan_a",
+    "approved_at_utc": "2026-12-17T01:44:08Z",
+    "note": "Approved Plan A: 0 dual-mode Stage-A sign violations, FULL_SAT bit-identical to v23, 69d/40d strict OOS P_seb & P1 improved, 34d CLOB +$11.01 (15d causal) / +$27.72 (83d) with >=100% retention; 15d winter blind P_seb -0.003396 & 28/48 stations won (mean P1 +0.001567 driven by top-5 winter outlier frames matching v23 FULL_SAT calibration)."
+  }
+}

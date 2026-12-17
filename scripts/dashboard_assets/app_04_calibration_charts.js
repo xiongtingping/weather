@@ -64,7 +64,7 @@ const BOX_KIND = {
 // server's read-only GET /api/station-day (bayes_basket_target.station_day_board),
 // so it moves every minute while the rest of the page waits for its render.
 const SD = {station:"ZUUU", data:null, err:null, timer:null, busy:false, polling:false,
-  every:30, fetchedAt:null, checkedAt:null, calc:{}, pendingRender:false};
+  every:30, fetchedAt:null, checkedAt:null, calc:{}, pendingRender:false, skyHist:{}, skyHistSeq:0};
 try{ const raw = localStorage.getItem("sd-every"); const v = Number(raw); if(raw != null && raw !== "" && [0, 15, 30, 60].includes(v)) SD.every = v; }catch(e){}
 try{ const s = localStorage.getItem("sd-station"); if(s && /^[A-Z]{4}$/.test(s)) SD.station = s; }catch(e){}
 // The calculator's inputs, the trend choices: kept for this tab, so a reload
@@ -162,11 +162,158 @@ function sdStationName(){
   const r = (SD.fleet || []).find(x => x.station_id === SD.station);
   return r && r.name ? r.name : SD.station;
 }
+function sdCurrentDayObj(){
+  const d = SD.data;
+  const days = (d && d.available && d.station_id === SD.station && Array.isArray(d.days)) ? d.days : [];
+  return days.find(x => x.event_date === SD.dayTab)
+    || days.find(x => x.role === "today")
+    || days[0]
+    || null;
+}
+function sdCurrentP0Summary(){
+  const day = sdCurrentDayObj();
+  const p0 = day && day.stages ? day.stages.P0 : null;
+  const st = (p0 && p0.stats) || {};
+  let tempC = st.mean_c != null ? Number(st.mean_c)
+    : (p0 && p0.model_center_c != null ? Number(p0.model_center_c)
+      : (day && day.hourly_sky && day.hourly_sky.temp_ref_p0_mu_c != null ? Number(day.hourly_sky.temp_ref_p0_mu_c) : null));
+  let eventDate = (day && day.event_date) || "";
+  if((tempC == null || !isFinite(tempC)) && SD.skyFast && SD.skyFast.station_id === SD.station){
+    const mu = SD.skyFast.hourly_sky && SD.skyFast.hourly_sky.temp_ref_p0_mu_c;
+    if(mu != null && isFinite(Number(mu))){
+      tempC = Number(mu);
+      eventDate = SD.skyFast.event_date || eventDate;
+    }
+  }
+  if(tempC == null || !isFinite(tempC)) return null;
+  const modeC = p0 && typeof sdContinuousModeC === "function" ? sdContinuousModeC(p0) : null;
+  const tipParts = [`${eventDate || "当日"} P0 均值 ${sdTemp(tempC, 2, day)}`];
+  if(modeC != null && isFinite(modeC)) tipParts.push(`连续众数 ${sdTemp(modeC, 2, day)}`);
+  if(st.mode) tipParts.push(`众数桶 ${st.mode}${st.mode_p != null ? " " + sdPc(st.mode_p, 1) : ""}`);
+  return {tempC, text: sdTemp(tempC, 2, day), tip: tipParts.join(" · ")};
+}
+function sdCurrentSebSummary(){
+  const day = sdCurrentDayObj();
+  const eventDate = (day && day.event_date) || "";
+  const p1 = day && day.stages ? day.stages.P1 : null;
+  const seb = (p1 && p1.seb) || {};
+  let tempC = seb.mixture_mu_lock_c != null ? Number(seb.mixture_mu_lock_c)
+    : (seb.mu_fut_c != null ? Number(seb.mu_fut_c)
+      : (seb.raw_expected_tmax_c != null ? Number(seb.raw_expected_tmax_c) : null));
+  if(tempC == null || !isFinite(tempC)) return null;
+  const tipParts = [`${eventDate || "当日"} SEB-BSM 综合物理中心 ${sdTemp(tempC, 2, day)}`];
+  if(seb.raw_expected_tmax_c != null && isFinite(Number(seb.raw_expected_tmax_c))){
+    tipParts.push(`物理预期 ${sdTemp(Number(seb.raw_expected_tmax_c), 2, day)}`);
+  }
+  return {tempC, text: sdTemp(tempC, 2, day), tip: tipParts.join(" · ")};
+}
+function sdCurrentP1Summary(){
+  const day = sdCurrentDayObj();
+  const eventDate = (day && day.event_date) || "";
+  const p1 = day && day.stages ? day.stages.P1 : null;
+  const st = (p1 && p1.stats) || {};
+  let tempC = st.mean_c != null ? Number(st.mean_c)
+    : (p1 && p1.model_center_c != null ? Number(p1.model_center_c) : null);
+  if(tempC == null || !isFinite(tempC)) return null;
+  const tipParts = [`${eventDate || "当日"} P1 均值 ${sdTemp(tempC, 2, day)}`];
+  if(st.mode) tipParts.push(`众数桶 ${st.mode}${st.mode_p != null ? " " + sdPc(st.mode_p, 1) : ""}`);
+  return {tempC, text: sdTemp(tempC, 2, day), tip: tipParts.join(" · ")};
+}
+function sdCurrentMarketSummary(){
+  const day = sdCurrentDayObj();
+  const eventDate = (day && day.event_date) || "";
+  const mk = day && day.market ? day.market : null;
+  const st = (mk && mk.stats) || {};
+  const mode = st.mode || (day && day.obs_vs_fc_shift && day.obs_vs_fc_shift.reading && day.obs_vs_fc_shift.reading.mkt_mode_bucket) || null;
+  if(!mode) return null;
+  const tipParts = [`${eventDate || "当日"} 市场众数桶 ${mode}${st.mode_p != null ? " " + sdPc(st.mode_p, 1) : ""}`];
+  if(st.mean_c != null && isFinite(Number(st.mean_c))) tipParts.push(`市场均值 ${sdTemp(Number(st.mean_c), 2, day)}`);
+  return {mode: String(mode), text: String(mode), tip: tipParts.join(" · ")};
+}
+function sdCurrentExecLanesSummary(){
+  const day = sdCurrentDayObj();
+  if(!day) return null;
+  const O = day.obs_vs_fc_shift || {};
+  const S = O.settings || {};
+  const R = O.reading || {};
+  const p1 = day.stages ? day.stages.P1 : null;
+  const HS = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
+  const evH = R.evidence_hour != null ? Number(R.evidence_hour)
+    : (p1 && p1.evidence_hour != null ? Number(p1.evidence_hour) : null);
+  if(evH == null || !isFinite(evH)) return null;
+  const baseA = (S.entry_local_hours_a || [8, 9, 10, 11, 12, 13, 14, 15]).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  const hrsB = new Set((S.entry_local_hours_b || [12, 13, 14, 15, 16, 17, 18]).map(Number));
+  const hrsM = new Set((HS.entry_local_hours || [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]).map(Number));
+  const hrsA = (() => {
+    if(!baseA.length) return new Set();
+    const skyRows = (day.hourly_sky && Array.isArray(day.hourly_sky.rows)) ? day.hourly_sky.rows : [];
+    const tauByH = new Map();
+    for(const sr of skyRows){
+      if(sr && sr.hour != null && sr.solar_tau != null && isFinite(Number(sr.solar_tau))){
+        tauByH.set(Number(sr.hour), Number(sr.solar_tau));
+      }
+    }
+    const baseMin = baseA[0], baseMax = baseA[baseA.length - 1];
+    if(S.enable_morning_solar_tau_gate_a === false || !tauByH.has(baseMin)) return new Set(baseA);
+    let hStart = null;
+    for(let h = baseMin; h <= baseMax; h++){
+      const tv = tauByH.get(h);
+      if(tv != null && tv >= 0.12 - 1e-9){ hStart = h; break; }
+    }
+    if(hStart == null) return new Set();
+    const laterMin = hrsB.size ? Math.min(...hrsB) : (baseMax + 2);
+    const endH = Math.min(hStart + baseA.length - 1, Math.min(baseMax + 1, laterMin - 1));
+    const s = new Set();
+    for(let h = hStart; h <= endH; h++) s.add(h);
+    return s;
+  })();
+  const isCUnit = String(((day.axis || []).find(a => a && a.bucket) || {}).bucket || "").includes("°C");
+  const actA = S.enabled !== false && S.enable_sub_lane_a !== false && (isCUnit || !day.axis || !day.axis.length) && hrsA.has(evH);
+  const actB = S.enabled !== false && S.enable_sub_lane_b !== false && hrsB.has(evH);
+  const actM = HS.enabled !== false && hrsM.has(evH);
+  const shortNames = [], fullNames = [];
+  if(actA){ shortNames.push("A"); fullNames.push("子车道 A"); }
+  if(actB){ shortNames.push("B"); fullNames.push("子车道 B"); }
+  if(actM){ shortNames.push("混合"); fullNames.push("SEB-BSM×P1 众数混合线"); }
+  const hh = `${String(evH).padStart(2, "0")}:00`;
+  if(!shortNames.length){
+    return {text: "待窗", tip: `${day.event_date || "当日"} ${hh} · 当前无生效中车道`};
+  }
+  return {
+    text: shortNames.join("·"),
+    tip: `${day.event_date || "当日"} ${hh} · 生效中：${fullNames.join("、")}`,
+  };
+}
 function sdNavStation(){
   const name = sdStationName();
   document.querySelectorAll('[data-goto="sec-station-day"]').forEach(b => {
     b.textContent = `站点看板 · ${name}`;
     b.title = `站点看板：${name}（${SD.station}）`;
+  });
+  const p0 = sdCurrentP0Summary();
+  document.querySelectorAll('button[data-sd-part=".sd-box-h|模型预测"]').forEach(b => {
+    b.textContent = p0 ? `模型预测（${p0.text}）` : "模型预测";
+    b.title = p0 ? `模型预测 · ${p0.tip}` : "模型预测";
+  });
+  const seb = sdCurrentSebSummary();
+  document.querySelectorAll('button[data-sd-part=".sd-box-h|SEB-BSM 盘中物理状态机"]').forEach(b => {
+    b.textContent = seb ? `SEB-BSM 状态机（${seb.text}）` : "SEB-BSM 状态机";
+    b.title = seb ? `SEB-BSM 盘中物理状态机 · ${seb.tip}` : "SEB-BSM 盘中物理状态机";
+  });
+  const p1 = sdCurrentP1Summary();
+  document.querySelectorAll('button[data-sd-part=".sd-p1-hero-title|P1 概率"]').forEach(b => {
+    b.textContent = p1 ? `P1 概率（${p1.text}）` : "P1 概率";
+    b.title = p1 ? `P1 概率 · ${p1.tip}` : "P1 概率";
+  });
+  const execLanes = sdCurrentExecLanesSummary();
+  document.querySelectorAll('button[data-sd-part=".sd-box-h|执行层"]').forEach(b => {
+    b.textContent = execLanes ? `执行层（${execLanes.text}）` : "执行层";
+    b.title = execLanes ? `执行层 · ${execLanes.tip}` : "执行层";
+  });
+  const mkt = sdCurrentMarketSummary();
+  document.querySelectorAll('button[data-sd-part=".sd-market-h|市场和下单"]').forEach(b => {
+    b.textContent = mkt ? `市场和下单（${mkt.text}）` : "市场和下单";
+    b.title = mkt ? `市场和下单 · ${mkt.tip}` : "市场和下单";
   });
 }
 const SD_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
@@ -612,7 +759,7 @@ function sdSwitchStation(v){
   // 「切换站点后会有遗留购买记录」): dropped; a holdings read still running for
   // it is abandoned, and once the new station's data (a fresh book) is in,
   // the shown day's holdings are read (「切换站点后同步刷新盘口和持仓」).
-  SD.station = v; SD.dayTab = null; SD.calc = {}; SD.data = null; SD.orders = {}; SD.building = false; SD.err = null; SD.skyToken = null; SD.skyFast = null;
+  SD.station = v; SD.dayTab = null; SD.calc = {}; SD.data = null; SD.orders = {}; SD.building = false; SD.err = null; SD.skyToken = null; SD.skyFast = null; SD.skyHist = {}; SD.skyHistSeq = (SD.skyHistSeq || 0) + 1;
   if(SD.retryTimer){ clearTimeout(SD.retryTimer); SD.retryTimer = null; }
   SD.holding = false; SD.holdSeq = (SD.holdSeq || 0) + 1; SD.syncAfterSwitch = true;
   try{ localStorage.setItem("sd-station", v); }catch(err){}
@@ -869,6 +1016,7 @@ function sdFetchSkyFast(force){
       if(!changed && !dataBehind && SD.data && SD.data.station_id === reqStation) return;
       SD.skyToken = j.sky_token;
       sdApplySkyFast(j);
+      sdNavStation();
     })
     .catch(() => {})
     .finally(() => { clearTimeout(timer); SD.skyBusy = false; });
@@ -916,6 +1064,70 @@ function sdPatchSkySlot(slot, nextHtml){
   });
   return true;
 }
+function sdSkyShiftDate(ymd, deltaDays){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
+  if(!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(deltaDays || 0)));
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const da = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${mo}-${da}`;
+}
+function sdRepaintSkySlot(baseDay){
+  const body = document.getElementById("sd-body");
+  if(!body || !SD.data || !SD.data.available) return;
+  const day = (SD.data.days || []).find(x => x.event_date === baseDay);
+  if(!day) return;
+  const slot = body.querySelector(`.sd-sky-slot[data-sky-day="${CSS.escape(baseDay)}"]`);
+  if(slot && typeof sdSky === "function") sdPatchSkySlot(slot, sdSky(day));
+}
+function sdSkyPickDay(baseDay, targetDate){
+  const b = String(baseDay || "").trim();
+  const t = String(targetDate || "").trim();
+  if(!b || !/^\d{4}-\d{2}-\d{2}$/.test(t)) return;
+  if(!SD.skyHist) SD.skyHist = {};
+  if(t === b){
+    delete SD.skyHist[b];
+    SD.skyHistSeq = (SD.skyHistSeq || 0) + 1;
+    sdRepaintSkySlot(b);
+    return;
+  }
+  const reqStation = SD.station;
+  if(!/^[A-Z]{4}$/.test(reqStation || "")) return;
+  const seq = (SD.skyHistSeq || 0) + 1;
+  SD.skyHistSeq = seq;
+  SD.skyHist[b] = {date: t, loading: true, error: "", payload: null};
+  sdRepaintSkySlot(b);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  fetch(`http://127.0.0.1:8788/api/station-day-sky?station=${encodeURIComponent(reqStation)}&event_date=${encodeURIComponent(t)}`, {
+    signal: controller.signal, cache: "no-store", priority: "high"
+  })
+    .then(r => r.json().then(j => ({ok: r.ok, j})))
+    .then(({ok, j}) => {
+      if(SD.station !== reqStation || SD.skyHistSeq !== seq) return;
+      if(!ok || !j || j.error){
+        SD.skyHist[b] = {date: t, loading: false, error: (j && j.error) || "读取历史实况失败", payload: null};
+      } else {
+        SD.skyHist[b] = {date: t, loading: false, error: "", payload: j};
+      }
+      sdRepaintSkySlot(b);
+    })
+    .catch(err => {
+      if(SD.station !== reqStation || SD.skyHistSeq !== seq) return;
+      const msg = err && err.name === "AbortError" ? "读取超时（20s）" : (err && err.message) || "控制服务未连接";
+      SD.skyHist[b] = {date: t, loading: false, error: msg, payload: null};
+      sdRepaintSkySlot(b);
+    })
+    .finally(() => { clearTimeout(timer); });
+}
+function sdSkyStepDay(baseDay, deltaDays){
+  const b = String(baseDay || "").trim();
+  if(!b) return;
+  const cur = (SD.skyHist && SD.skyHist[b] && SD.skyHist[b].date) || b;
+  const next = sdSkyShiftDate(cur, deltaDays);
+  if(next) sdSkyPickDay(b, next);
+}
 function sdApplySkyFast(j){
   const body = document.getElementById("sd-body");
   if(!body) return;
@@ -924,6 +1136,8 @@ function sdApplySkyFast(j){
     const tdy = (d.days || []).find(x => x.event_date === j.event_date || x.role === "today");
     if(tdy){
       if(!sdMergeSkyFastIntoDay(tdy, j, d.built_at_utc)) return;
+      const hist = SD.skyHist && SD.skyHist[tdy.event_date];
+      if(hist && hist.date && hist.date !== tdy.event_date) return;
       const slot = body.querySelector(`.sd-sky-slot[data-sky-day="${CSS.escape(tdy.event_date)}"]`);
       if(slot && typeof sdSky === "function"){
         sdPatchSkySlot(slot, sdSky(tdy));
@@ -1075,8 +1289,8 @@ function sdRender(){
   const tdy = (d.days || []).find(x => x.role === "today");
   const pk = tdy && tdy.peak && tdy.peak.past ? {event_date: tdy.event_date, ...tdy.peak} : null;
   const pastNote = pk ? `<div class="card muted sd-sub" style="margin:8px 0">今日 ${sdEsc(pk.event_date)} 已过峰：模型温度曲线最高点在当地 ${
-    sdEsc((pk.peak || {}).peak_local || "—")}（${sdN((pk.peak || {}).curve_peak_c, 2)}°C，逐 3 小时曲线），已报最高 <b>${sdN(pk.running_high_c, 2)}°C</b>，最新 METAR ${
-    sdEsc(pk.latest_local || "—")} ${sdN(pk.latest_temp_c, 2)}°C 已回落。</div>` : "";
+    sdEsc((pk.peak || {}).peak_local || "—")}（${sdTemp((pk.peak || {}).curve_peak_c, 2, tdy)}，逐 3 小时曲线），已报最高 <b>${sdTemp(pk.running_high_c, 2, tdy)}</b>，最新 METAR ${
+    sdEsc(pk.latest_local || "—")} ${sdTemp(pk.latest_temp_c, 2, tdy)} 已回落。</div>` : "";
   // A redraw on new data keeps the reader where they were: the first panel
   // element on screen stays at the same height. Skip DOM geometry reads on
   // initial mount or station switch to avoid forced synchronous layout.
@@ -1281,13 +1495,13 @@ function sdTropicalCurve(T){
   const step = [1, 2, 3, 5, 10].find(s => s >= rawStep) || Math.ceil(rawStep);
   const firstTick = Math.ceil(lo / step) * step;
   for(let v = firstTick; v <= hi + 1e-6; v += step){
-    g += `<text x="${L - 4}" y="${(y(v) + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="var(--muted)">${Math.round(v)}</text>`;
+    g += `<text x="${L - 4}" y="${(y(v) + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="var(--muted)">${Math.round(sdTempNum(v))}</text>`;
   }
   const done = pts.filter(p => !p.live);
   g += `<polyline points="${done.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--text)" stroke-width="1.4"/>`;
   pts.forEach((p, i) => {
     const c = T.base_c == null ? "var(--text)" : p.v <= T.base_c - 1 ? SD_COL.P0 : p.v >= T.base_c + 1 ? "var(--amber)" : "var(--text)";
-    g += `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${p.live ? 4 : 3}" fill="${p.live ? "none" : c}" stroke="${c}" stroke-width="1.5"><title>${sdEsc(p.live ? `当日已报最高 ${p.v}°C（盘中，未结算）` : `${p.d} 最高 ${p.v}°C`)}</title></circle>`;
+    g += `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${p.live ? 4 : 3}" fill="${p.live ? "none" : c}" stroke="${c}" stroke-width="1.5"><title>${sdEsc(p.live ? `当日已报最高 ${sdTemp(p.v, 1)}（盘中，未结算）` : `${p.d} 最高 ${sdTemp(p.v, 1)}`)}</title></circle>`;
   });
   [0, pts.length - 1].forEach(i => g += `<text x="${x(i).toFixed(1)}" y="${Hh - 3}" font-size="9" text-anchor="${i ? "end" : "start"}" fill="var(--muted)">${sdEsc(pts[i].live ? "当日" : String(pts[i].d).slice(5))}</text>`);
   return `<svg class="sd-svg" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="xMinYMin meet" role="img" aria-label="过去 15 天最高温">${g}</svg>`;
@@ -1303,9 +1517,9 @@ function sdTropicalRules(day){
   const mk = ma == null ? null : ma <= -1 ? "morning_cold" : ma >= 1 ? "morning_warm" : "morning_usual";
   const pk = pa == null ? null : pa <= -1 ? "prev_low" : pa >= 1 ? "prev_high" : "prev_usual";
   const rows = [
-    row("基准（前 10 天中位）", T.base_c == null ? "—" : `${sdN(T.base_c, 0)}°C`, "base", `降温日＝最高温 ≤ ${T.cool_at_or_below_c}°C，突破日＝≥ ${T.warm_at_or_above_c}°C`),
-    row("昨天", T.prev_c == null ? "未结算" : `${T.prev_c}°C（${sdSg(pa, 0)}）`, pk),
-    row("早上 8–9 点", ma == null ? (T.morning_due ? "10 点前到" : "—") : `${sdSg(ma, 1)}°C`, mk, "对前 10 天同时段的中位"),
+    row("基准（前 10 天中位）", T.base_c == null ? "—" : sdTemp(T.base_c, 0, day), "base", `降温日＝最高温 ≤ ${sdTemp(T.cool_at_or_below_c, 0, day)}，突破日＝≥ ${sdTemp(T.warm_at_or_above_c, 0, day)}`),
+    row("昨天", T.prev_c == null ? "未结算" : `${sdTemp(T.prev_c, 0, day)}（${sdTempDiffV(pa, 0, day)}）`, pk),
+    row("早上 8–9 点", ma == null ? (T.morning_due ? "10 点前到" : "—") : sdTempSg(ma, 1, day), mk, "对前 10 天同时段的中位"),
     // Daytime rain only (user 2026-10-18「只统计白天开始的降雨，夜里的残雨不算"10 点前下雨"」).
     // A payload from before the change (no day_from_local) still counts the night: old words.
     row(T.day_from_local ? `${sdEsc(T.day_from_local)}–10 点下雨` : "10 点前下雨", T.rain_before_10 ? "是" : "否", T.rain_before_10 ? "rain_lt10" : null,
@@ -1335,7 +1549,7 @@ function sdDay(day){
   // rain and read-only models still draw (user 2026-10-18「不要影响其他内容显示，
   // 比如taf、metar、实况等」).  An older payload carries none of them.
   if(!day.available) return `<div class="sd-day card" data-day="${sdEsc(day.event_date)}"><h3>${roleWord} ${sdEsc(day.event_date)}
-      <span class="muted sd-sub">${day.running_high_c != null ? `已报最高 <b>${sdN(day.running_high_c, 0)}°C</b> · ` : ""}这一天还没有任何已提交的概率信封，下面是实况、TAF、云雨、只读模型${(day.axis || []).length && (day.market || {}).available ? "与市场盘口下单器" : ""}。</span></h3>
+      <span class="muted sd-sub">${day.running_high_c != null ? `已报最高 <b>${sdTemp(day.running_high_c, 0, day)}</b> · ` : ""}这一天还没有任何已提交的概率信封，下面是实况、TAF、云雨、只读模型${(day.axis || []).length && (day.market || {}).available ? "与市场盘口下单器" : ""}。</span></h3>
     ${sdTropicalRules(day)}
     ${"metar" in day ? `<div class="sd-four${sdWrf(day) ? " sd-five" : ""}">${sdLegacyMosP1(day)}${sdLegacyP1(day)}${sdDeterministic(day)}${sdMemberBayes(day)}${sdMos(day)}${sdWrf(day)}${sdTafMetar(day)}</div>${sdEvidence(day)}` : ""}
     ${(day.axis || []).length && (day.market || {}).available ? sdMarketBox(sdCalc(day)) : ""}
@@ -1349,7 +1563,7 @@ function sdDay(day){
     <h3>${roleWord} ${sdEsc(day.event_date)} <span class="pill">当日口径 ${sdEsc(headLabel)}</span>
       <span class="sd-decided">最新决策 <b>${sdLocal(head.decided_at_utc, true)}</b> ${sdAgeSpan(head.decided_at_utc, "sd-age")}</span>
       <span class="muted sd-sub">${[
-      day.running_high_c != null ? `已报最高 <b>${sdN(day.running_high_c, 0)}°C</b>` : "",
+      day.running_high_c != null ? `已报最高 <b>${sdTemp(day.running_high_c, 0, day)}</b>` : "",
       head.fresh_until_utc ? `信封有效至 ${sdLocal(head.fresh_until_utc, true)}${isMosHead ? "（零宽限）" : ""}` : ""].filter(Boolean).join(" · ")}</span></h3>
     ${sdChain(day)}
     <!-- 各阶段统计表与它的说明不再显示 (user 2026-11-06 「这块内容不显示」) -->
@@ -1368,7 +1582,7 @@ function sdDay(day){
 function sdTrendBadge(d, tip){
   if(d == null || !isFinite(d)) return "";
   const k = d >= 0.05 ? "warm" : d <= -0.05 ? "cold" : "flat";
-  return `<span class="sd-trend-badge sd-trend-${k}" title="${sdEsc(`${tip}：${sdSg(d, 2)}°C`)}">${{warm: "↑ 变暖", cold: "↓ 变冷", flat: "→ 持平"}[k]}</span>`;
+  return `<span class="sd-trend-badge sd-trend-${k}" title="${sdEsc(`${tip}：${sdTempSg(d, 2)}`)}">${{warm: "↑ 变暖", cold: "↓ 变冷", flat: "→ 持平"}[k]}</span>`;
 }
 const SD_MOS_SAT_NAME = {
   jaxa_himawari_l3_swr: "JAXA Himawari（原生）",
@@ -1437,7 +1651,7 @@ function sdMosSatCorner(e){
   if(!sdIsProdP1(e)) return "";
   const ev = e.evidence_mode;
   const mode = e.satellite_source_mode;
-  const sky = e.sky_forcing_c != null ? ` · 天空强迫 ${sdSg(e.sky_forcing_c, 2)}°C` : "";
+  const sky = e.sky_forcing_c != null ? ` · 天空强迫 ${sdTempSg(e.sky_forcing_c, 2)}` : "";
   const obs = sdMosObsName(e);
   let badge = "";
   if(mode === "PRE_DAWN_NO_SATELLITE"){
@@ -1492,7 +1706,7 @@ function sdMosSatInline(e){
     parts.push(`当前使用 <b>${sdEsc(label)}</b>`);
   }
   if(e.sky_forcing_c != null){
-    parts.push(`天空强迫 <b class="${sdWarmCls(e.sky_forcing_c)}">${sdSg(e.sky_forcing_c, 2)}°C</b>`);
+    parts.push(`天空强迫 <b class="${sdWarmCls(e.sky_forcing_c)}">${sdTempSg(e.sky_forcing_c, 2)}</b>`);
   }
   return parts.join(" · ");
 }
@@ -1509,7 +1723,7 @@ function sdStageVersionTag(stage, e){
   }
   if(stage === "P1"){
     if(e && e.version) return String(e.version);
-    const activeMos = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v20";
+    const activeMos = (typeof curP1Ver === "function") ? curP1Ver() : ((typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "P1");
     return activeMos;
   }
   return "";
@@ -1589,15 +1803,15 @@ function sdSideTempStrip(day){
     const detTip = detDed
       ? `确定性预报（${detDed.station ? `${detDed.station} 单站专属 F v2` : "单站专属 F v2"}）${detF && detF.computed_at_utc ? ` · 算于 ${sdLocal(detF.computed_at_utc, true)}` : ""}`
       : (detNgr.f_c != null ? "确定性预报（全队链入 P0 回归基值 F）" : `确定性预报（挂牌前 F）${detF && detF.computed_at_utc ? ` · 算于 ${sdLocal(detF.computed_at_utc, true)}` : ""}`);
-    add("确定性预报", `${sdN(detVal, 2)}°C`, SD_COL.DET, detTip);
+    add("确定性预报", sdTemp(detVal, 2, day), SD_COL.DET, detTip);
   }
   const tafCaps = (day.taf || {}).captures || [];
   const tafTxs = tafCaps.filter(c => c.tx_c != null);
   const tafLast = tafTxs[tafTxs.length - 1];
   if(tafLast){
     const tafFirst = tafTxs[0];
-    const tafTip = `TAF 报文最高温 TX（${sdLocal(tafLast.issued_at_utc, true)} 签发）${tafFirst !== tafLast ? ` · 首次 ${sdN(tafFirst.tx_c, 0)}°C` : ""}`;
-    add("TAF TX", `${sdN(tafLast.tx_c, 0)}°C`, SD_COL.TX, tafTip);
+    const tafTip = `TAF 报文最高温 TX（${sdLocal(tafLast.issued_at_utc, true)} 签发）${tafFirst !== tafLast ? ` · 首次 ${sdTemp(tafFirst.tx_c, 0, day)}` : ""}`;
+    add("TAF TX", sdTemp(tafLast.tx_c, 0, day), SD_COL.TX, tafTip);
   }
   const lm = day.legacy_mos_p1;
   if(lm){
@@ -1619,7 +1833,7 @@ function sdSideTempStrip(day){
   if(mx && mx.state === "ok"){
     const base = mx.forecast_tmax_ref_c ?? mx.forecast_tmax_d1_c;
     if(base != null && mx.total_c != null){
-      add(mx.engine === "p0_seb_bayes" ? "MOS (SEB)" : "观测更新 MOS", `${sdN(base + mx.total_c, 1)}°C`, SD_COL.MOS);
+      add(mx.engine === "p0_seb_bayes" ? "MOS (SEB)" : "观测更新 MOS", sdTemp(base + mx.total_c, 1, day), SD_COL.MOS);
     }
   }
   const W = day.wrf;
@@ -1627,16 +1841,16 @@ function sdSideTempStrip(day){
     const RT = sdWrfRoutes(W);
     const newest = [RT.ig, RT.gfs].filter(Boolean).sort((a, b) => String(a.at).localeCompare(String(b.at))).pop();
     const pick = day.role === "ahead" ? RT.fcst : newest || RT.fcst;
-    if(pick && pick.v != null) add("WRF 最高温", `${sdN(pick.v, 1)}°C`, SD_COL.WRF);
+    if(pick && pick.v != null) add("WRF 最高温", sdTemp(pick.v, 1, day), SD_COL.WRF);
   }
   const rows = ((day.hourly_sky || {}).rows) || [];
   const bmVals = rows.map(r => (r.forecast || {}).temp_c);
   if(bmVals.length && bmVals.every(x => x != null)){
-    add("best_match", `${sdN(Math.max(...bmVals), 1)}°C`, "#e36209");
+    add("best_match", sdTemp(Math.max(...bmVals), 1, day), "#e36209");
   }
   const C = day.climatology;
   if(C && C.n && C.mean_c != null){
-    add("历史同日", `${sdN(C.mean_c, 1)}°C`, "var(--muted)");
+    add("历史同日", sdTemp(C.mean_c, 1, day), "var(--muted)");
   }
   if(!items.length) return "";
   return `<div class="sd-p1-side-strip">${items.join("")}</div>`;
@@ -1663,6 +1877,390 @@ function sdP1WaitReasonText(day){
   if(day && day.role === "today" && !(day.metar || []).length) return "等待当天首份 METAR 报文（当前由 P0 服务）";
   return "等待 P0＋SEB 贝叶斯信封（当前由 P0 服务）";
 }
+function _sdTriPickBuckets(frames, day){
+  const all = new Set();
+  frames.forEach(f => {
+    [f.p0, f.seb, f.p1].forEach(v => { if(v) Object.keys(v).forEach(k => all.add(k)); });
+  });
+  const ordered = Array.from(all).sort((a, b) => sdBucketTempOrder(a) - sdBucketTempOrder(b));
+  if(!ordered.length) return [];
+  let lo = ordered.length - 1, hi = 0;
+  ordered.forEach((b, idx) => {
+    const mx = frames.reduce((m, f) => Math.max(m, Number((f.p0 || {})[b]) || 0, Number((f.seb || {})[b]) || 0, Number((f.p1 || {})[b]) || 0), 0);
+    if(mx >= 0.008){ if(idx < lo) lo = idx; if(idx > hi) hi = idx; }
+  });
+  if(lo > hi){ lo = 0; hi = ordered.length - 1; }
+  lo = Math.max(0, lo - 1);
+  hi = Math.min(ordered.length - 1, hi + 1);
+  while(hi - lo + 1 < Math.min(5, ordered.length)){
+    if(lo > 0) lo--;
+    if(hi - lo + 1 < Math.min(5, ordered.length) && hi < ordered.length - 1) hi++;
+  }
+  return ordered.slice(lo, hi + 1);
+}
+function _sdTriBuildFrames(day, e){
+  const sm = (e && e.stage_move) || {};
+  const latestP0 = {}, latestSeb = {}, latestP1 = {};
+  (sm.buckets || []).forEach(b => {
+    if(!b || !b.bucket) return;
+    if(b.pre != null) latestP0[b.bucket] = Number(b.pre) || 0;
+    if(b.seb != null) latestSeb[b.bucket] = Number(b.seb) || 0;
+    if(b.post != null) latestP1[b.bucket] = Number(b.post) || 0;
+  });
+  const p0Cur = ((day.stages || {}).P0 || {}).vector || latestP0;
+  const rawP1 = (day.timeline || []).filter(t => t && t.stage === "P1" && t.vector && Object.keys(t.vector).length);
+  const frames = [];
+  const vecDiff = (a, b) => {
+    if(!a || !b) return 1;
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    let mx = 0;
+    keys.forEach(k => { mx = Math.max(mx, Math.abs((Number(a[k]) || 0) - (Number(b[k]) || 0))); });
+    return mx;
+  };
+  rawP1.forEach((t, idx) => {
+    const isLast = idx === rawP1.length - 1;
+    const p1v = t.vector || {};
+    const sebv = t.seb_vector || (isLast && Object.keys(latestSeb).length ? latestSeb : null);
+    const p0v = t.p0_vector || (isLast && Object.keys(latestP0).length ? latestP0 : p0Cur);
+    if(!sebv || !Object.keys(sebv).length) return;
+    const causes = Array.isArray(t.cause) ? t.cause : [];
+    const prev = frames.length ? frames[frames.length - 1] : null;
+    if(prev && !isLast && causes.length === 1 && /定时巡检复算/.test(String(causes[0]))
+      && vecDiff(prev.p1, p1v) < 0.002 && vecDiff(prev.seb, sebv) < 0.002 && vecDiff(prev.p0, p0v) < 0.002){
+      return;
+    }
+    const pm = t.p1_meta || {};
+    frames.push({
+      at_utc: t.at_utc,
+      evidence_mode: t.evidence_mode || "",
+      p0: p0v,
+      seb: sebv,
+      p1: p1v,
+      w_seb: pm.w_seb != null ? Number(pm.w_seb) : null,
+      mu_fut_c: pm.mu_fut_c != null ? Number(pm.mu_fut_c) : null,
+      p_lock: pm.p_lock != null ? Number(pm.p_lock) : null,
+      rmax_c: pm.rmax_c != null ? Number(pm.rmax_c) : null,
+      cause: causes,
+      mode: (t.stats || {}).mode || null,
+      mode_p: (t.stats || {}).mode_p != null ? Number(t.stats.mode_p) : null,
+      mean_c: (t.stats || {}).mean_c != null ? Number(t.stats.mean_c) : null,
+    });
+  });
+  // Ensure latest committed head frame is always present and exact
+  if(Object.keys(latestP1).length && Object.keys(latestSeb).length){
+    const seb = (e && e.seb) || {};
+    const headFrame = {
+      at_utc: e.decided_at_utc,
+      evidence_mode: e.evidence_mode || "",
+      p0: Object.keys(latestP0).length ? latestP0 : p0Cur,
+      seb: latestSeb,
+      p1: latestP1,
+      w_seb: seb.w_seb != null ? Number(seb.w_seb) : null,
+      mu_fut_c: seb.mixture_mu_lock_c != null ? Number(seb.mixture_mu_lock_c) : (seb.mu_fut_c != null ? Number(seb.mu_fut_c) : null),
+      p_lock: seb.p_peak_locked != null ? Number(seb.p_peak_locked) : null,
+      rmax_c: e.running_high_c != null ? Number(e.running_high_c) : null,
+      cause: frames.length ? frames[frames.length - 1].cause : ["最新已提交决策"],
+      mode: (e.stats || {}).mode || null,
+      mode_p: (e.stats || {}).mode_p != null ? Number(e.stats.mode_p) : null,
+      mean_c: (e.stats || {}).mean_c != null ? Number(e.stats.mean_c) : null,
+      excluded: Array.isArray(e.excluded) ? e.excluded : [],
+      b0_bucket: seb.b0_bucket || null,
+    };
+    const last = frames.length ? frames[frames.length - 1] : null;
+    if(last && String(last.at_utc || "").slice(0, 19) === String(headFrame.at_utc || "").slice(0, 19)){
+      frames[frames.length - 1] = {...last, ...headFrame, cause: last.cause && last.cause.length ? last.cause : headFrame.cause};
+    } else if(!last || vecDiff(last.p1, headFrame.p1) >= 0.0005 || vecDiff(last.seb, headFrame.seb) >= 0.0005){
+      frames.push(headFrame);
+    } else {
+      frames[frames.length - 1] = {...last, excluded: headFrame.excluded, b0_bucket: headFrame.b0_bucket};
+    }
+  }
+  return frames;
+}
+function _sdTriComputeLayout(buckets, frames){
+  let maxP = 0.35;
+  frames.forEach(f => {
+    buckets.forEach(b => {
+      maxP = Math.max(maxP, Number((f.p0 || {})[b]) || 0, Number((f.seb || {})[b]) || 0, Number((f.p1 || {})[b]) || 0);
+    });
+  });
+  const yMax = Math.min(1.0, Math.max(0.4, Math.ceil((maxP * 1.12) * 10) / 10));
+  const W = 760, H = 196, padL = 38, padR = 16, padT = 20, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const n = Math.max(1, buckets.length);
+  const slotW = plotW / n;
+  const barW = Math.max(6, Math.min(18, (slotW * 0.72) / 3));
+  const gap = Math.max(1.5, Math.min(3.5, barW * 0.22));
+  const grpW = barW * 3 + gap * 2;
+  const xCenter = i => padL + slotW * (i + 0.5);
+  const yOf = p => padT + plotH * (1 - Math.max(0, Math.min(yMax, Number(p) || 0)) / yMax);
+  return {W, H, padL, padR, padT, padB, plotW, plotH, slotW, barW, gap, grpW, yMax, xCenter, yOf};
+}
+function _sdTriRenderSvgInner(buckets, frame, lay, keyId){
+  const {W, H, padL, padR, padT, padB, plotH, slotW, barW, gap, grpW, yMax, xCenter, yOf} = lay;
+  const baseY = padT + plotH;
+  const exSet = new Set(frame.excluded || []);
+  const liveBkts = buckets.filter(b => !exSet.has(b) && ((Number((frame.p1 || {})[b]) || 0) >= 0.0005 || (Number((frame.seb || {})[b]) || 0) >= 0.0005));
+  const b0 = frame.b0_bucket || (liveBkts.length ? liveBkts[0] : null);
+  const modeBkt = frame.mode || buckets.reduce((best, b) => ((Number((frame.p1 || {})[b]) || 0) > (Number((frame.p1 || {})[best]) || 0) ? b : best), buckets[0]);
+  const parts = [];
+  // Horizontal grid lines (4 ticks)
+  for(let k = 0; k <= 4; k++){
+    const pv = yMax * (k / 4), yy = yOf(pv);
+    parts.push(`<line x1="${padL}" x2="${W - padR}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" stroke="var(--line)" stroke-width="${k === 0 ? 1 : 0.7}"${k === 0 ? "" : ` stroke-dasharray="3 3"`}/>`);
+    parts.push(`<text x="${padL - 5}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--muted)">${Math.round(pv * 100)}%</text>`);
+  }
+  const pts0 = [], ptsS = [], pts1 = [];
+  buckets.forEach((b, i) => {
+    const p0 = Number((frame.p0 || {})[b]) || 0;
+    const ps = Number((frame.seb || {})[b]) || 0;
+    const p1 = Number((frame.p1 || {})[b]) || 0;
+    const cx = xCenter(i), x0 = cx - grpW / 2;
+    const xB0 = x0, xBS = x0 + barW + gap, xB1 = x0 + (barW + gap) * 2;
+    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1);
+    const h0 = Math.max(0, baseY - y0), hS = Math.max(0, baseY - yS), h1 = Math.max(0, baseY - y1);
+    const isDead = exSet.has(b) || (p1 < 0.0005 && ps < 0.0005 && b0 != null && sdBucketTempOrder(b) < sdBucketTempOrder(b0));
+    const isMode = b === modeBkt && p1 >= 0.005;
+    if(isDead){
+      parts.push(`<rect x="${(cx - slotW * 0.44).toFixed(1)}" y="${padT}" width="${(slotW * 0.88).toFixed(1)}" height="${plotH}" rx="3" fill="#ef4444" fill-opacity="0.06"/>`);
+    } else if(isMode){
+      parts.push(`<rect x="${(cx - slotW * 0.44).toFixed(1)}" y="${padT}" width="${(slotW * 0.88).toFixed(1)}" height="${plotH}" rx="4" fill="var(--c)" fill-opacity="0.07"/>`);
+    }
+    parts.push(`<rect class="sd-tri-bar" data-s="p0" data-i="${i}" x="${xB0.toFixed(1)}" y="${y0.toFixed(1)}" width="${barW.toFixed(1)}" height="${h0.toFixed(1)}" rx="2" fill="#64748b" fill-opacity="0.52"/>`);
+    parts.push(`<rect class="sd-tri-bar" data-s="seb" data-i="${i}" x="${xBS.toFixed(1)}" y="${yS.toFixed(1)}" width="${barW.toFixed(1)}" height="${hS.toFixed(1)}" rx="2" fill="#2563eb" fill-opacity="0.78"/>`);
+    parts.push(`<rect class="sd-tri-bar" data-s="p1" data-i="${i}" x="${xB1.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${h1.toFixed(1)}" rx="2" fill="var(--c)" fill-opacity="${isMode ? "0.96" : "0.84"}"/>`);
+    if(isMode && p1 >= 0.01){
+      parts.push(`<text class="sd-tri-lbl" data-i="${i}" x="${(xB1 + barW / 2).toFixed(1)}" y="${Math.max(padT + 9, y1 - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--c)">${(p1 * 100).toFixed(1)}%</text>`);
+    }
+    const shortB = String(b).replace(/\s+or\s+below/i, "↓").replace(/\s+or\s+higher/i, "↑");
+    parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="${buckets.length > 10 ? 9 : 10}" font-weight="${isMode ? 800 : 600}" fill="${isDead ? "#b91c1c" : (isMode ? "var(--c)" : "var(--text)")}"${isDead ? ` text-decoration="line-through" opacity="0.65"` : ""}>${sdEsc(shortB)}</text>`);
+    if(b === b0 && !isDead){
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1d4ed8">保底</text>`);
+    } else if(isMode){
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--c)">众数</text>`);
+    }
+    pts0.push(`${(xB0 + barW / 2).toFixed(1)},${y0.toFixed(1)}`);
+    ptsS.push(`${(xBS + barW / 2).toFixed(1)},${yS.toFixed(1)}`);
+    pts1.push(`${(xB1 + barW / 2).toFixed(1)},${y1.toFixed(1)}`);
+    const tip = `${b}\nP0 盘前先验: ${(p0 * 100).toFixed(1)}%\nP_seb 盘中物理: ${(ps * 100).toFixed(1)}%\nP1 正式融合: ${(p1 * 100).toFixed(1)}%\n融合较盘前: ${((p1 - p0) * 100 >= 0 ? "+" : "−") + Math.abs((p1 - p0) * 100).toFixed(1)}%`;
+    parts.push(`<rect class="sd-tri-hit" x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 28}" onmouseenter="sdTriHover('${sdEsc(keyId)}',${i})" onmouseleave="sdTriHover('${sdEsc(keyId)}',-1)"><title>${sdEsc(tip)}</title></rect>`);
+  });
+  if(buckets.length >= 2){
+    parts.push(`<polyline class="sd-tri-line" data-s="p0" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.85" points="${pts0.join(" ")}" style="pointer-events:none"/>`);
+    parts.push(`<polyline class="sd-tri-line" data-s="seb" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-opacity="0.85" points="${ptsS.join(" ")}" style="pointer-events:none"/>`);
+    parts.push(`<polyline class="sd-tri-line" data-s="p1" fill="none" stroke="var(--c)" stroke-width="2.2" points="${pts1.join(" ")}" style="pointer-events:none"/>`);
+  }
+  buckets.forEach((b, i) => {
+    const cx = xCenter(i), x0 = cx - grpW / 2;
+    const p1 = Number((frame.p1 || {})[b]) || 0;
+    const y1 = yOf(p1);
+    parts.push(`<circle class="sd-tri-dot" data-s="p1" data-i="${i}" cx="${(x0 + (barW + gap) * 2 + barW / 2).toFixed(1)}" cy="${y1.toFixed(1)}" r="${b === modeBkt ? 3.5 : 2.3}" fill="var(--c)" stroke="var(--card,#fff)" stroke-width="1.2" style="pointer-events:none"/>`);
+  });
+  return parts.join("");
+}
+function _sdTriFootMetaHtml(frame, isLatest, day){
+  const modeTag = frame.evidence_mode === "METAR_ONLY_NO_SAT"
+    ? `<span class="sd-mode-nosat-tag">无卫星</span>`
+    : (frame.evidence_mode === "FULL_SAT_MOS" || frame.evidence_mode === "FULL_SAT")
+    ? `<span class="sd-mode-sat-tag">卫星</span>`
+    : "";
+  const bits = [
+    `<span>${isLatest ? `<span class="sd-tri-live-dot"></span>` : ""}<b>${sdEsc(sdLocal(frame.at_utc, true))}</b>${modeTag}</span>`,
+    frame.w_seb != null ? `<span>实况权重 <b>${Math.round(frame.w_seb * 100)}%</b></span>` : "",
+    frame.mu_fut_c != null ? `<span>物理中心 <b>${sdTemp(frame.mu_fut_c, 2, day)}</b></span>` : "",
+    frame.cause && frame.cause.length ? `<span>${sdEsc(frame.cause.slice(0, 2).join(" · "))}</span>` : "",
+  ].filter(Boolean);
+  return bits.join(" · ");
+}
+function _sdTriApplyFrame(keyId, newIdx, fromUser){
+  const store = (typeof window !== "undefined" && window.__SD_TRI_STORE) || {};
+  const st = store[keyId];
+  if(!st || !st.frames.length) return;
+  const n = st.frames.length;
+  const idx = Math.max(0, Math.min(n - 1, Number(newIdx) || 0));
+  st.idx = idx;
+  if(fromUser) st.followLatest = (idx === n - 1);
+  if(typeof document === "undefined") return;
+  const box = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"]`);
+  if(!box) return;
+  const frame = st.frames[idx];
+  const {buckets, lay, day} = st;
+  const svg = box.querySelector("svg.sd-tri-svg");
+  if(svg){
+    const baseY = lay.padT + lay.plotH;
+    const pts0 = [], ptsS = [], pts1 = [];
+    const modeBkt = frame.mode || buckets.reduce((best, b) => ((Number((frame.p1 || {})[b]) || 0) > (Number((frame.p1 || {})[best]) || 0) ? b : best), buckets[0]);
+    buckets.forEach((b, i) => {
+      const p0 = Number((frame.p0 || {})[b]) || 0;
+      const ps = Number((frame.seb || {})[b]) || 0;
+      const p1 = Number((frame.p1 || {})[b]) || 0;
+      const cx = lay.xCenter(i), x0 = cx - lay.grpW / 2;
+      const y0 = lay.yOf(p0), yS = lay.yOf(ps), y1 = lay.yOf(p1);
+      const r0 = svg.querySelector(`.sd-tri-bar[data-s="p0"][data-i="${i}"]`);
+      const rS = svg.querySelector(`.sd-tri-bar[data-s="seb"][data-i="${i}"]`);
+      const r1 = svg.querySelector(`.sd-tri-bar[data-s="p1"][data-i="${i}"]`);
+      if(r0){ r0.setAttribute("y", y0.toFixed(1)); r0.setAttribute("height", Math.max(0, baseY - y0).toFixed(1)); }
+      if(rS){ rS.setAttribute("y", yS.toFixed(1)); rS.setAttribute("height", Math.max(0, baseY - yS).toFixed(1)); }
+      if(r1){ r1.setAttribute("y", y1.toFixed(1)); r1.setAttribute("height", Math.max(0, baseY - y1).toFixed(1)); r1.setAttribute("fill-opacity", b === modeBkt ? "0.96" : "0.84"); }
+      const d1 = svg.querySelector(`.sd-tri-dot[data-s="p1"][data-i="${i}"]`);
+      if(d1){ d1.setAttribute("cy", y1.toFixed(1)); d1.setAttribute("r", b === modeBkt ? "3.5" : "2.3"); }
+      pts0.push(`${(x0 + lay.barW / 2).toFixed(1)},${y0.toFixed(1)}`);
+      ptsS.push(`${(x0 + lay.barW + lay.gap + lay.barW / 2).toFixed(1)},${yS.toFixed(1)}`);
+      pts1.push(`${(x0 + (lay.barW + lay.gap) * 2 + lay.barW / 2).toFixed(1)},${y1.toFixed(1)}`);
+      const hit = svg.querySelectorAll(".sd-tri-hit")[i];
+      if(hit){
+        const titleEl = hit.querySelector("title");
+        if(titleEl) titleEl.textContent = `${b}\nP0 盘前先验: ${(p0 * 100).toFixed(1)}%\nP_seb 盘中物理: ${(ps * 100).toFixed(1)}%\nP1 正式融合: ${(p1 * 100).toFixed(1)}%\n融合较盘前: ${((p1 - p0) * 100 >= 0 ? "+" : "−") + Math.abs((p1 - p0) * 100).toFixed(1)}%`;
+      }
+    });
+    const l0 = svg.querySelector('.sd-tri-line[data-s="p0"]');
+    const lS = svg.querySelector('.sd-tri-line[data-s="seb"]');
+    const l1 = svg.querySelector('.sd-tri-line[data-s="p1"]');
+    if(l0) l0.setAttribute("points", pts0.join(" "));
+    if(lS) lS.setAttribute("points", ptsS.join(" "));
+    if(l1) l1.setAttribute("points", pts1.join(" "));
+    // Update single mode peak label
+    svg.querySelectorAll(".sd-tri-lbl").forEach(el => el.remove());
+    const mIdx = buckets.indexOf(modeBkt);
+    if(mIdx >= 0){
+      const p1m = Number((frame.p1 || {})[modeBkt]) || 0;
+      if(p1m >= 0.01){
+        const ns = "http://www.w3.org/2000/svg";
+        const tx = document.createElementNS(ns, "text");
+        const xM = lay.xCenter(mIdx) - lay.grpW / 2 + (lay.barW + lay.gap) * 2 + lay.barW / 2;
+        tx.setAttribute("class", "sd-tri-lbl");
+        tx.setAttribute("x", xM.toFixed(1));
+        tx.setAttribute("y", Math.max(lay.padT + 9, lay.yOf(p1m) - 4).toFixed(1));
+        tx.setAttribute("text-anchor", "middle");
+        tx.setAttribute("font-size", "9.5");
+        tx.setAttribute("font-weight", "800");
+        tx.setAttribute("fill", "var(--c)");
+        tx.textContent = `${(p1m * 100).toFixed(1)}%`;
+        svg.appendChild(tx);
+      }
+    }
+  }
+  const slider = box.querySelector(".sd-tri-slider");
+  if(slider) slider.value = String(idx);
+  const idxEl = box.querySelector(".sd-tri-idx");
+  if(idxEl) idxEl.textContent = `${idx + 1}/${n}`;
+  const latestBtn = box.querySelector(".sd-tri-latest");
+  if(latestBtn) latestBtn.classList.toggle("active", idx === n - 1);
+  const metaEl = box.querySelector(".sd-tri-meta");
+  if(metaEl) metaEl.innerHTML = _sdTriFootMetaHtml(frame, idx === n - 1, day);
+}
+if(typeof window !== "undefined"){
+  window.__SD_TRI_STORE = window.__SD_TRI_STORE || {};
+  window.sdTriSeek = function(keyId, val){
+    window.sdTriStop(keyId);
+    _sdTriApplyFrame(keyId, Number(val), true);
+  };
+  window.sdTriStep = function(keyId, delta){
+    window.sdTriStop(keyId);
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(!st) return;
+    _sdTriApplyFrame(keyId, st.idx + delta, true);
+  };
+  window.sdTriLatest = function(keyId){
+    window.sdTriStop(keyId);
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(!st) return;
+    _sdTriApplyFrame(keyId, st.frames.length - 1, true);
+  };
+  window.sdTriStop = function(keyId){
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(st && st.timer){ clearInterval(st.timer); st.timer = null; }
+    if(typeof document !== "undefined"){
+      const btn = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"] .sd-tri-play`);
+      if(btn){ btn.textContent = "▶ 播放演变"; btn.classList.remove("active"); }
+    }
+  };
+  window.sdTriPlay = function(keyId){
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(!st || st.frames.length < 2) return;
+    if(st.timer){ window.sdTriStop(keyId); return; }
+    if(st.idx >= st.frames.length - 1) _sdTriApplyFrame(keyId, 0, false);
+    const btn = typeof document !== "undefined" ? document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"] .sd-tri-play`) : null;
+    if(btn){ btn.textContent = "⏸ 暂停"; btn.classList.add("active"); }
+    st.timer = setInterval(() => {
+      const cur = (window.__SD_TRI_STORE || {})[keyId];
+      if(!cur || typeof document === "undefined" || !document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"]`)){
+        if(cur && cur.timer){ clearInterval(cur.timer); cur.timer = null; }
+        return;
+      }
+      if(cur.idx + 1 >= cur.frames.length){
+        _sdTriApplyFrame(keyId, cur.frames.length - 1, true);
+        window.sdTriStop(keyId);
+        return;
+      }
+      _sdTriApplyFrame(keyId, cur.idx + 1, false);
+    }, 520);
+  };
+  window.sdTriHover = function(keyId, bIdx){
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(!st || typeof document === "undefined") return;
+    const el = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"] .sd-tri-hover`);
+    if(!el) return;
+    if(bIdx < 0 || bIdx >= st.buckets.length){
+      el.textContent = "悬停温度桶看 P0 / P_seb / P1 精确对比";
+      return;
+    }
+    const b = st.buckets[bIdx], f = st.frames[st.idx] || st.frames[st.frames.length - 1];
+    const p0 = (Number((f.p0 || {})[b]) || 0) * 100;
+    const ps = (Number((f.seb || {})[b]) || 0) * 100;
+    const p1 = (Number((f.p1 || {})[b]) || 0) * 100;
+    const d10 = p1 - p0;
+    el.innerHTML = `<b>${sdEsc(b)}</b>：P0 ${p0.toFixed(1)}% · P_seb <span style="color:#2563eb">${ps.toFixed(1)}%</span> · P1 <b style="color:var(--c)">${p1.toFixed(1)}%</b>（${d10 >= 0 ? "+" : "−"}${Math.abs(d10).toFixed(1)}%）`;
+  };
+}
+function sdP1TriDistChart(day, e){
+  if(!day || !e) return "";
+  const frames = _sdTriBuildFrames(day, e);
+  if(!frames.length) return "";
+  const buckets = _sdTriPickBuckets(frames, day);
+  if(!buckets.length) return "";
+  const lay = _sdTriComputeLayout(buckets, frames);
+  const stPrefix = (typeof SD !== "undefined" && SD && SD.data && SD.data.station_id) ? String(SD.data.station_id) + "_" : "";
+  const keyId = String(stPrefix + (day.event_date || "day") + "_p1_tri").replace(/[^a-zA-Z0-9_-]/g, "_");
+  let activeIdx = frames.length - 1;
+  if(typeof window !== "undefined"){
+    window.__SD_TRI_STORE = window.__SD_TRI_STORE || {};
+    const prev = window.__SD_TRI_STORE[keyId];
+    if(prev && prev.timer){ clearInterval(prev.timer); prev.timer = null; }
+    const follow = prev ? (prev.followLatest !== false) : true;
+    activeIdx = follow ? (frames.length - 1) : Math.max(0, Math.min(frames.length - 1, prev.idx || 0));
+    window.__SD_TRI_STORE[keyId] = {frames, buckets, lay, day, idx: activeIdx, followLatest: follow, timer: null};
+  }
+  const frame = frames[activeIdx];
+  const n = frames.length;
+  const ctrlHtml = n >= 2
+    ? `<div class="sd-tri-ctrl">`
+      + `<button type="button" class="sd-tri-btn sd-tri-play" onclick="sdTriPlay('${sdEsc(keyId)}')" title="按盘中时间顺序动态播放 P0 / P_seb / P1 概率分布演变">▶ 播放演变</button>`
+      + `<button type="button" class="sd-tri-btn" onclick="sdTriStep('${sdEsc(keyId)}',-1)" title="上一笔变化">‹</button>`
+      + `<input type="range" class="sd-tri-slider" min="0" max="${n - 1}" value="${activeIdx}" oninput="sdTriSeek('${sdEsc(keyId)}',this.value)" aria-label="盘中时点滑块">`
+      + `<button type="button" class="sd-tri-btn" onclick="sdTriStep('${sdEsc(keyId)}',1)" title="下一笔变化">›</button>`
+      + `<span class="sd-tri-idx">${activeIdx + 1}/${n}</span>`
+      + `<button type="button" class="sd-tri-btn sd-tri-latest${activeIdx === n - 1 ? " active" : ""}" onclick="sdTriLatest('${sdEsc(keyId)}')" title="跳回并跟随最新实时分布">最新</button>`
+      + `</div>`
+    : `<div class="sd-tri-ctrl"><span class="sd-tri-idx"><span class="sd-tri-live-dot"></span>实时</span></div>`;
+  const svgInner = _sdTriRenderSvgInner(buckets, frame, lay, keyId);
+  return `<div class="sd-tri-box" data-tri-key="${sdEsc(keyId)}">`
+    + `<div class="sd-tri-hd">`
+    + `<div class="sd-tri-title"><span>P0 · P_seb · P1 分桶概率分布对比</span>`
+    + `<span class="sd-tri-leg">`
+    + `<span class="sd-tri-leg-i"><i class="sd-tri-sw p0"></i>P0 盘前先验</span>`
+    + `<span class="sd-tri-leg-i"><i class="sd-tri-sw seb"></i>P_seb 盘中物理</span>`
+    + `<span class="sd-tri-leg-i"><i class="sd-tri-sw p1"></i>P1 正式融合</span>`
+    + `</span></div>`
+    + ctrlHtml
+    + `</div>`
+    + `<div class="sd-tri-svg-wrap"><svg class="sd-tri-svg" viewBox="0 0 ${lay.W} ${lay.H}" role="img" aria-label="P0、P_seb 与 P1 三分布分桶概率对比图">${svgInner}</svg></div>`
+    + `<div class="sd-tri-foot">`
+    + `<div class="sd-tri-meta">${_sdTriFootMetaHtml(frame, activeIdx === n - 1, day)}</div>`
+    + `<div class="sd-tri-hover">悬停温度桶看 P0 / P_seb / P1 精确对比</div>`
+    + `</div>`
+    + `</div>`;
+}
 function sdP1HeroCard(day){
   const stage = "P1";
   const e = (day.stages || {})[stage], st = (e || {}).stats || {};
@@ -1686,7 +2284,7 @@ function sdP1HeroCard(day){
   const dRoot = preMean == null || st.mean_c == null ? null : st.mean_c - preMean;
   const meanP = st.mean_bucket ? (e.vector || {})[st.mean_bucket] : null;
   const corner = isMos ? sdMosSatCorner(e) : "";
-  const cmpBadge = (lab, d, tip) => d == null || !isFinite(d) ? "" : `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip)}">${lab} <b>${sdSg(d, 2)}°C</b></span>`;
+  const cmpBadge = (lab, d, tip) => d == null || !isFinite(d) ? "" : `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip)}">${lab} <b>${sdTempSg(d, 2, day)}</b></span>`;
   const cmps = [
     cmpBadge("比上次", dPrev, "本次分布均值减同阶段上一次决策的分布均值"),
     cmpBadge("比市场", dMkt, "分布均值减市场均值"),
@@ -1695,6 +2293,8 @@ function sdP1HeroCard(day){
   const hh2 = e.evidence_hour != null ? `${String(e.evidence_hour).padStart(2, "0")}:00` : "";
   const seb = (e && e.seb) || {};
   const isV11 = !!(isSeb && (/^p0_seb_bayes_v(1[1-9]|[2-9]\d)/.test(String(e.version || "")) || seb.is_v11 === true || seb.mixture_pi_break != null));
+  const isThreeState = !!(isSeb && (/^p0_seb_bayes_v(2[1-9]|[3-9]\d)/.test(String(e.version || "")) || seb.mixture_pi_adv != null));
+  const isV23Plus = !!(isSeb && /^p0_seb_bayes_v(2[3-9]|[3-9]\d)/.test(String(e.version || "")));
   const wSeb = seb.w_seb != null && isFinite(seb.w_seb) ? Math.max(0, Math.min(1, Number(seb.w_seb))) : null;
   const tauV = seb.tau != null && isFinite(seb.tau) ? Number(seb.tau) : null;
   const exList = Array.isArray(e.excluded) ? e.excluded : [];
@@ -1712,12 +2312,17 @@ function sdP1HeroCard(day){
   const muBreak = seb.mixture_mu_break_c != null && isFinite(seb.mixture_mu_break_c)
     ? Number(seb.mixture_mu_break_c)
     : (muLock != null && dmuBreak != null ? muLock + dmuBreak : null);
+  const piAdv = seb.mixture_pi_adv != null && isFinite(seb.mixture_pi_adv) ? Math.max(0, Math.min(1, Number(seb.mixture_pi_adv))) : null;
+  const dmuAdv = seb.mixture_dmu_adv_c != null && isFinite(seb.mixture_dmu_adv_c) ? Number(seb.mixture_dmu_adv_c) : null;
+  const muAdv = seb.mixture_mu_adv_c != null && isFinite(seb.mixture_mu_adv_c)
+    ? Number(seb.mixture_mu_adv_c)
+    : (muLock != null && dmuAdv != null ? muLock + dmuAdv : null);
   const meta = [
-    `<span title="${sdEsc(`分布均值（最终概率向量按桶代表温度加权）${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c)}</b></span>`,
-    st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdN(st.median_c, 2)}°C</b></span>` : "",
-    preMean != null ? `<span>根均值（${sdEsc(e.root_stage || "P0")}） <b>${sdN(preMean, 2)}°C</b></span>` : "",
+    `<span title="${sdEsc(`分布均值（最终概率向量按桶代表温度加权）${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
+    st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
+    preMean != null ? `<span>根均值（${sdEsc(e.root_stage || "P0")}） <b>${sdTemp(preMean, 2, day)}</b></span>` : "",
     hh2 ? `<span>证据 <b>${hh2}</b>${e.evidence_phase ? `（${sdEsc(e.evidence_phase)}）` : ""}</span>` : "",
-    e.running_high_c != null ? `<span>已报最高 <b>${sdN(e.running_high_c, 1)}°C</b></span>` : "",
+    e.running_high_c != null ? `<span>已报最高 <b>${sdTemp(e.running_high_c, 1, day)}</b></span>` : "",
   ].filter(Boolean).join(" · ");
   const kDisCold = seb.k_dis_cold_term != null && isFinite(seb.k_dis_cold_term) ? Number(seb.k_dis_cold_term) : null;
   const lamLin = seb.lam_lin != null && isFinite(seb.lam_lin) ? Number(seb.lam_lin) : null;
@@ -1733,18 +2338,28 @@ function sdP1HeroCard(day){
   const stageBProtSlot = isSeb
     ? `<span class="sd-p1-stageb-prot" data-p1-day="${sdEsc(day.event_date || "")}" data-has-server="${hasServerProt ? "1" : "0"}">${stageBProtParts}</span>`
     : "";
+  const poolActiveN = isV23Plus ? 10 : 11;
   const archPill = isV11
-    ? `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--c) 11%,transparent);color:var(--c);border-color:color-mix(in srgb,var(--c) 32%,transparent);font-weight:700" title="T8 锁定架构：A2_TWO_STATE_MIXTURE（持续锁顶态 μ_lock / 破云回暖态 μ_break）＋ S3_COND_M1_PRESERVE_P0_11（11 全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）">T8 极简融合（11 标量 · 零气象补丁）</span>`
+    ? `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--c) 11%,transparent);color:var(--c);border-color:color-mix(in srgb,var(--c) 32%,transparent);font-weight:700" title="${sdEsc(isThreeState ? `SEB-BSM 三态融合架构：Stage-A 三态物理混合（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫）＋ Stage-B S3_COND_M1_PRESERVE_P0_11（${poolActiveN} 活跃全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）` : `T8 锁定架构：二元混合（维持态 μ_lock / 破云态 μ_break）＋ S3_COND_M1_PRESERVE_P0_11（${poolActiveN} 全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）`)}">${isThreeState ? `SEB-BSM 三态融合（${poolActiveN} 标量 · 零气象补丁）` : `SEB-BSM 极简融合（${poolActiveN} 标量 · 零气象补丁）`}</span>`
     : "";
-  const supportText = `有效温度桶（已排除已超低温桶）${liveBkts != null ? ` · 有效 <b>${liveBkts}</b> 桶` : ""}${exList.length ? ` / 已排除 <b>${exList.length}</b> 桶` : " / 暂无排除"}${b0Bucket ? ` · 保底桶 <b>${sdEsc(b0Bucket)}</b>` : ""}${e.running_high_c != null ? ` · 已出最高 <b>${sdN(e.running_high_c, 1)}°C</b>` : ""}`;
-  const supportBadge = `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);border-color:color-mix(in srgb,var(--line) 90%,transparent)" title="${sdEsc(exList.length ? `S3 先条件化存活集 {b ≥ b_obs}（R_max ${e.running_high_c != null ? sdN(e.running_high_c, 1) : "—"}°C）：已排除温度桶 ${exList.join("、")}` : "S3 先条件化存活集 {b ≥ b_obs}：尚无桶被已报最高温截断")}">${supportText}</span>`;
+  const supportText = `有效温度桶（已排除已超低温桶）${liveBkts != null ? ` · 有效 <b>${liveBkts}</b> 桶` : ""}${exList.length ? ` / 已排除 <b>${exList.length}</b> 桶` : " / 暂无排除"}${b0Bucket ? ` · 保底桶 <b>${sdEsc(b0Bucket)}</b>` : ""}${e.running_high_c != null ? ` · 已出最高 <b>${sdTemp(e.running_high_c, 1, day)}</b>` : ""}`;
+  const supportBadge = `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);border-color:color-mix(in srgb,var(--line) 90%,transparent)" title="${sdEsc(exList.length ? `S3 先条件化存活集 {b ≥ b_obs}（R_max ${e.running_high_c != null ? sdTemp(e.running_high_c, 1, day) : "—"}）：已排除温度桶 ${exList.join("、")}` : "S3 先条件化存活集 {b ≥ b_obs}：尚无桶被已报最高温截断")}">${supportText}</span>`;
   const zeroPatchBadge = isV11
-    ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 85%,transparent)" title="Stage-B S3 纯信息论融合仅依赖白天进度与相对精度，严禁二次掺入气象特征补丁或单站特权">零单站特权</span>`
+    ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 85%,transparent)" title="Stage-B S3 纯信息论融合仅依赖白天进度与先验宽度/分歧度，严禁二次掺入气象特征补丁或单站特权">零单站特权</span>`
     : "";
-  const breakAlertPill = (isV11 && piBreak != null && piBreak > 0.01)
-    ? `<span class="sd-mc-cmp" style="background:rgba(217,119,6,.14);color:#b45309;border-color:rgba(217,119,6,.42);font-weight:600" title="${sdEsc(`T8 A2 二元混合破云态激活（π_break = ${(piBreak * 100).toFixed(1)}%，Δμ_break = ${dmuBreak != null ? sdSg(dmuBreak, 2) : "—"}°C）：P1 主动保留上尾破云补涨质量（综合物理中心 μ_lock ${muLock != null ? sdN(muLock, 2) : "—"}°C → 若破云补涨 μ_break ${muBreak != null ? sdN(muBreak, 2) : "—"}°C），防止过早锁死保底桶 b0`)}">破云冲高风险 <b>${(piBreak * 100).toFixed(1)}%</b>${muLock != null && muBreak != null ? `（综合物理中心 ${sdN(muLock, 2)}°C → 若破云补涨 ${sdN(muBreak, 2)}°C）` : ""}</span>`
+  const hasBkAlert = isV11 && piBreak != null && piBreak > 0.01;
+  const hasAdvAlert = isV11 && piAdv != null && piAdv > 0.01;
+  const breakAlertParts = [];
+  if(hasBkAlert){
+    breakAlertParts.push(`<span class="sd-mc-cmp" style="background:rgba(217,119,6,.14);color:#b45309;border-color:rgba(217,119,6,.42);font-weight:600" title="${sdEsc(`三态物理混合·破云态激活（π_break = ${(piBreak * 100).toFixed(1)}%，Δμ_break = ${dmuBreak != null ? sdTempSg(dmuBreak, 2, day) : "—"}）：P1 主动保留上尾破云补涨质量（维持态 μ_lock ${muLock != null ? sdTemp(muLock, 2, day) : "—"} → 破云态 μ_break ${muBreak != null ? sdTemp(muBreak, 2, day) : "—"}），防止过早锁死保底桶 b0`)}">破云冲高风险 <b>${(piBreak * 100).toFixed(1)}%</b>${muLock != null && muBreak != null ? `（${sdTemp(muLock, 2, day)} → ${sdTemp(muBreak, 2, day)}）` : ""}</span>`);
+  }
+  if(hasAdvAlert){
+    breakAlertParts.push(`<span class="sd-mc-cmp" style="background:rgba(147,51,234,.14);color:#7e22ce;border-color:rgba(147,51,234,.42);font-weight:600" title="${sdEsc(`三态物理混合·平流突破态激活（π_adv = ${(piAdv * 100).toFixed(1)}%，Δμ_adv = ${dmuAdv != null ? sdTempSg(dmuAdv, 2, day) : "—"}）：暖平流或锋面突破冷垫风险（维持态 μ_lock ${muLock != null ? sdTemp(muLock, 2, day) : "—"} → 平流突破态 μ_adv ${muAdv != null ? sdTemp(muAdv, 2, day) : "—"}），主动保留高温桶上尾概率`)}">平流突破风险 <b>${(piAdv * 100).toFixed(1)}%</b>${muLock != null && muAdv != null ? `（${sdTemp(muLock, 2, day)} → ${sdTemp(muAdv, 2, day)}）` : ""}</span>`);
+  }
+  const breakAlertPill = breakAlertParts.length
+    ? breakAlertParts.join("")
     : (isV11 && muLock != null)
-      ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 80%,transparent)" title="${sdEsc(`当前处于锁顶单态（π_break = ${piBreak != null ? (piBreak * 100).toFixed(1) : "0.0"}% ≤ 1%，μ_lock = ${sdN(muLock, 2)}°C）`)}">当前无低云锁顶 · 单一剧本</span>`
+      ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 80%,transparent)" title="${sdEsc(`当前处于单态收敛（π_break = ${piBreak != null ? (piBreak * 100).toFixed(1) : "0.0"}%，π_adv = ${piAdv != null ? (piAdv * 100).toFixed(1) : "0.0"}%，μ_lock = ${sdTemp(muLock, 2, day)}）`)}">当前无破云/平流突破 · 单一剧本</span>`
       : "";
   const p0Pct = wSeb != null ? Math.round((1 - wSeb) * 100) : null;
   const sebPct = wSeb != null ? Math.round(wSeb * 100) : null;
@@ -1767,9 +2382,10 @@ function sdP1HeroCard(day){
     : "";
   const modeC = sdContinuousModeC(e);
   const headlineVal = modeC != null ? sdTemperature(modeC) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c));
-  const centerTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode ? ` · 众数桶 ${st.mode}${st.mode_p != null ? ` (${sdPc(st.mode_p, 1)})` : ""}` : ""}；分布均值 ${sdTemperature(st.mean_c)}${st.median_c != null ? `；中位数 ${sdN(st.median_c, 2)}°C` : ""}；版本 ${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v20")}（零宽限）；决策于 ${sdLocal(e.decided_at_utc, true)}`;
+  const centerTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode ? ` · 众数桶 ${st.mode}${st.mode_p != null ? ` (${sdPc(st.mode_p, 1)})` : ""}` : ""}；分布均值 ${sdTemperature(st.mean_c, day)}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}；版本 ${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}（零宽限）；决策于 ${sdLocal(e.decided_at_utc, true)}`;
   const trendHtml = sdStageTrend(day, stage);
   const moveHtml = sdStageMove(e, stage);
+  const triDistHtml = isSeb ? sdP1TriDistChart(day, e) : "";
   const recentHtml = sdRecentRuns(day, stage);
   const recentFold = sdFoldRecent("p1-hero-recent", "最近 10 次 P1 变化", recentHtml);
   return `<div class="sd-p1-hero" style="--c:${SD_COL.P1}">`
@@ -1788,6 +2404,7 @@ function sdP1HeroCard(day){
     + `</div>`
     + `<div class="sd-p1-col sd-p1-col-phys">${moveHtml || `<div class="muted sd-sub">暂无阶段挪动详情</div>`}</div>`
     + `</div>`
+    + triDistHtml
     + (recentFold ? `<div class="sd-p1-runs-fold">${recentFold}</div>` : "")
     + `</div>`;
 }
@@ -1820,7 +2437,7 @@ function sdProbabilityCards(day, split){
     // root and the move box -- so a root reads the same on its own card and on
     // the card built on it.  P0's pool centre (before the width layers) is a
     // different quantity and lives in the tooltip only.
-    const centerLabel = `分布均值（最终概率向量按桶代表温度加权）${stage === "P0" && e.model_center_c != null ? `；模型中心 ${sdN(e.model_center_c, 2)}°C（服务分布回归时即回归中心 μ），与分布均值不同` : isSeb ? `；版本 ${e.version}（地表能量收支＋贝叶斯状态机，零宽限）` : isMos ? `；版本 ${e.version}（FROZEN_BASE_ONLY，零宽限）` : ""}`;
+    const centerLabel = `分布均值（最终概率向量按桶代表温度加权）${stage === "P0" && e.model_center_c != null ? `；模型中心 ${sdTemp(e.model_center_c, 2, day)}（服务分布回归时即回归中心 μ），与分布均值不同` : isSeb ? `；版本 ${e.version}（地表能量收支＋贝叶斯状态机，零宽限）` : isMos ? `；版本 ${e.version}（FROZEN_BASE_ONLY，零宽限）` : ""}`;
     const rootLabel = `根均值（${sdEsc(e.root_stage || "P0")}）`;
     const mosHour = isMos && e.evidence_hour != null ? `证据 ${String(e.evidence_hour).padStart(2, "0")}:00（${sdEsc(e.evidence_phase || "—")}）` : "";
     const mosSatSub = isMos ? sdMosSatInline(e) : "";
@@ -1829,8 +2446,8 @@ function sdProbabilityCards(day, split){
     // temperature (2 decimals, strictly inside the mode bucket) as the headline, paired
     // with the mode bucket and 1-decimal probability, keeping mean & median in sub-line.
     const modeC = sdContinuousModeC(e);
-    const headlineVal = modeC != null ? sdTemperature(modeC) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c));
-    const modeHeadlineTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode && st.mode_p != null ? ` · ${sdPc(st.mode_p, 1)}` : ""}；${centerLabel}${st.median_c != null ? `；中位数 ${sdN(st.median_c, 2)}°C` : ""}；决策于 ${sdLocal(e.decided_at_utc, true)}`;
+    const headlineVal = modeC != null ? sdTemperature(modeC, day) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c, day));
+    const modeHeadlineTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode && st.mode_p != null ? ` · ${sdPc(st.mode_p, 1)}` : ""}；${centerLabel}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}；决策于 ${sdLocal(e.decided_at_utc, true)}`;
     return (split ? sdChainCard : sdModelCard)({title, tag, color: SD_COL[stage], cls: cardCls, corner,
       fresh: sdAgeSpan(e.decided_at_utc, "sd-age sd-bare")
         + (split ? sdTrendBadge(pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值比同阶段上一次决策") : ""),
@@ -1839,12 +2456,12 @@ function sdProbabilityCards(day, split){
       modeLabel: "众数",
       cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
             ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "分布均值减市场均值"]],
-      sub: [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c)}</b></span>`,
-            st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdN(st.median_c, 2)}°C</b></span>` : "",
-            stage !== "P0" ? `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdN((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2)}°C</b></span>` : "",
+      sub: [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
+            st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
+            stage !== "P0" ? `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>` : "",
             mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
             mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? sdNgrBlock(e.ngr) : sdStageMove(e, stage), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+      trend: sdStageTrend(day, stage), body: stage === "P0" ? sdNgrBlock(e.ngr) + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -1853,6 +2470,39 @@ function sdProbabilityCards(day, split){
 // regression's move against the older layers' vector (the fallback) -- before
 // -> after, its inputs in one line, the daily fit's walk-forward verdict below
 // (D.p0_ngr).  When it is not served, one grey line says why.
+function sdP0History30dBlock(){
+  const H = (typeof SD !== "undefined" && SD && SD.data) ? SD.data.p0_history_30d : null;
+  if(!H || !Array.isArray(H.days) || !H.days.length) return "";
+  const scored = Number(H.scored || 0);
+  const hits = Number(H.hits || 0);
+  const misses = Number(H.misses || 0);
+  const pct = scored > 0 && H.hit_rate != null ? `${(Number(H.hit_rate) * 100).toFixed(1)}%` : "—";
+  const mae = H.mae_c != null ? ` · MAE ${sdTempDiff(H.mae_c, 2)}` : "";
+  const bias = H.bias_c != null ? ` · 偏差 ${sdTempSg(H.bias_c, 2)}` : "";
+  const cells = H.days.map(r => {
+    const cls = r.hit === true ? "hit" : r.hit === false ? "miss" : "none";
+    const dd = String(r.date || "").slice(8, 10) || "—";
+    const status = r.hit === true ? "命中" : r.hit === false ? "Miss" : "无数据";
+    const p0Txt = r.p0_bucket
+      ? `${r.p0_bucket}${r.p0_mean_c != null ? `（均值 ${sdTemp(r.p0_mean_c, 2)}` + (r.p0_mode_p != null ? `，众数 ${sdPc(r.p0_mode_p, 0)}` : "") + "）" : ""}`
+      : "—";
+    const trTxt = r.truth_c != null
+      ? `${sdTemp(r.truth_c, 1)}${r.truth_bucket ? `（${r.truth_bucket}）` : ""}`
+      : "未结算";
+    const errTxt = (r.truth_c != null && r.p0_mean_c != null) ? ` · 真值−P0 ${sdTempSg(r.truth_c - r.p0_mean_c, 2)}` : "";
+    const srcTxt = r.source === "envelope" ? "最新 P0" : r.source === "first_forecast" ? "首次 P0" : "";
+    const tip = `${r.date} · ${status}\nP0 预测：${p0Txt}${srcTxt ? ` [${srcTxt}]` : ""}\n正式真值：${trTxt}${errTxt}`;
+    return `<span class="sd-p0h-cell ${cls}" title="${sdEsc(tip)}">${sdEsc(dd)}</span>`;
+  }).join("");
+  const rangeStr = `${H.days[0].date.slice(5)} ~ ${H.days[H.days.length - 1].date.slice(5)}`;
+  return `<div class="sd-p0h-box">
+    <div class="sd-p0h-head">
+      <span class="sd-p0h-title">近 30 天 P0 命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
+      <span class="sd-p0h-legend"><i class="sd-p0h-dot hit"></i>命中 ${hits} <i class="sd-p0h-dot miss"></i>Miss ${misses} <span class="muted">· ${sdEsc(rangeStr)}</span></span>
+    </div>
+    <div class="sd-p0h-grid">${cells}</div>
+  </div>`;
+}
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
                        NO_HOURS_TO_SETTLEMENT: "距结算未知", GATE_NOT_PASSED: "每日前推未过 240 门", MODE_SHADOW: "影子模式", ERROR: "出错"};
 function sdNgrBlock(g){
@@ -1871,14 +2521,14 @@ function sdNgrBlock(g){
   const priorSlope = (T.alpha_rad != null && deltaR != null && isFinite(T.alpha_rad) && isFinite(deltaR))
     ? Number(T.alpha_rad) * deltaR : null;
   const radSlopeText = dedCfg
-    ? ` · 盆地专属 c0 ${sdSg(dedCfg.c0, 3)} / bw ${sdSg(dedCfg.bw, 3)} / bc ${sdSg(dedCfg.bc, 3)} °C/σ`
+    ? ` · 盆地专属 c0 ${sdTempDiffV(dedCfg.c0, 3)} / bw ${sdTempDiffV(dedCfg.bw, 3)} / bc ${sdTempDiffV(dedCfg.bc, 3)} ${sdTempU()}/σ`
     : (T.r_warm != null || T.r_cold != null)
-      ? ` · 辐射斜率 r_warm ${sdSg(T.r_warm, 3)} / r_cold ${sdSg(T.r_cold, 3)}${priorSlope != null ? ` ＋ 先验 ${sdSg(priorSlope, 3)}` : ""} °C/σ`
+      ? ` · 辐射斜率 r_warm ${sdTempDiffV(T.r_warm, 3)} / r_cold ${sdTempDiffV(T.r_cold, 3)}${priorSlope != null ? ` ＋ 先验 ${sdTempDiffV(priorSlope, 3)}` : ""} ${sdTempU()}/σ`
       : "";
   const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：P0＝一次分布回归——各家集合校准后的均值与离散度、纯原生确定性预报（7 家全球＋≤36h 区域高分，经 L1 地形与 L2 逐站去偏）、辐射标准分 radZ（普通站按全队 r_warm/r_cold＋站点先验 α·δ_r，盆地专属站按 c0＋bw/bc），中心与宽度一起按 LogScore 每日前推拟合，过 240 门才服务。\n`
-    + `中心 μ ${sdN(g.mu_c, 2)}°C · 宽度 σ ${sdN(g.sd_c, 2)}°C${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 距结算项 L ${sdN(g.L, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
-    + Object.entries(g.family_moments || {}).map(([f, v]) => `${f} ${sdN(v[0], 2)}±${sdN(v[1], 2)}°C`).join("\n")
-    + (names.length ? "\n" + names.map(k => `${k} ${sdN(det[k], 1)}°C`).join(" · ") : "");
+    + `中心 μ ${sdTemp(g.mu_c, 2)} · 宽度 σ ${sdTempDiff(g.sd_c, 2)}${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 距结算项 L ${sdN(g.L, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
+    + Object.entries(g.family_moments || {}).map(([f, v]) => `${f} ${sdTempV(v[0], 2)}±${sdTempDiff(v[1], 2)}`).join("\n")
+    + (names.length ? "\n" + names.map(k => `${k} ${sdTemp(det[k], 1)}`).join(" · ") : "");
   const wf = sdNgrFoot();
   if(g.state !== "SERVED") {
     return `<div class="sd-cons-sh" title="${sdEsc(tip)}">分布回归未服务 · ${sdEsc(SD_NGR_REASON[g.reason] || g.reason || "—")}（零回退停牌，不服务旧链）${wf ? " · " + wf : ""}</div>`;
@@ -1886,26 +2536,26 @@ function sdNgrBlock(g){
   const ct = g.centre_terms;
   const isDed = !!(g.station_dedicated || (ct && ct.dedicated_rad_c != null));
   const radTip = dedCfg
-    ? `盆地专属双侧辐射纠偏＝c0 ${sdSg(dedCfg.c0, 3)} ＋ ${g.radiation_standardised != null && g.radiation_standardised < 0 ? `bc ${sdSg(dedCfg.bc, 3)}` : `bw ${sdSg(dedCfg.bw, 3)}`} × radZ ${sdSg(g.radiation_standardised, 2)}σ`
-    : `普通站辐射纠偏＝(全队 r_warm ${sdSg(T.r_warm, 3)} / r_cold ${sdSg(T.r_cold, 3)}${priorSlope != null ? ` ＋ 站点先验 α ${sdN(T.alpha_rad, 3)}×δ_r ${sdSg(deltaR, 3)}＝${sdSg(priorSlope, 3)}` : ""}) × radZ ${sdSg(g.radiation_standardised, 2)}σ`;
+    ? `盆地专属双侧辐射纠偏＝c0 ${sdTempDiffV(dedCfg.c0, 3)} ＋ ${g.radiation_standardised != null && g.radiation_standardised < 0 ? `bc ${sdTempDiffV(dedCfg.bc, 3)}` : `bw ${sdTempDiffV(dedCfg.bw, 3)}`} × radZ ${sdSg(g.radiation_standardised, 2)}σ`
+    : `普通站辐射纠偏＝(全队 r_warm ${sdTempDiffV(T.r_warm, 3)} / r_cold ${sdTempDiffV(T.r_cold, 3)}${priorSlope != null ? ` ＋ 站点先验 α ${sdN(T.alpha_rad, 3)}×δ_r ${sdSg(deltaR, 3)}＝${sdTempDiffV(priorSlope, 3)}` : ""}) × radZ ${sdSg(g.radiation_standardised, 2)}σ`;
   // The centre as its parts, so the deterministic forecasts' share is a number.
   const pullWord = isDed ? "确定性拉" : "F 拉";
-  const detSummary = isDed ? `确定性基值 ${sdN(g.f_c, 1)}°C` : `F ${sdN(g.f_c, 1)}°C`;
+  const detSummary = isDed ? `确定性基值 ${sdTemp(g.f_c, 1)}` : `F ${sdTemp(g.f_c, 1)}`;
   const math = ct
-    ? `<span class="sd-ngr-terms"><span title="各入座集合家族的加权中心">集合 ${sdN(ct.ensemble_c, 2)}</span><b title="${detSummary}（${names.length} 家确定性去偏合成）与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%">＋ ${pullWord} ${sdSg(ct.f_pull_c, 2)}</b><span title="${sdEsc(radTip)}">＋ 辐射 ${sdSg(ct.radiation_c, 2)}</span><span>＋ 常数 ${sdSg(ct.constant_c, 2)}</span><b>＝ μ ${sdN(g.mu_c, 2)}°C</b></span><span class="muted"> · ${detSummary} 占差的 ${sdN(100 * ct.f_weight, 0)}% · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText} · σ ${sdN(g.sd_c, 2)}°C</span>`
-    : `${detSummary}（${names.length} 家，去偏后）· μ ${sdN(g.mu_c, 2)}°C · σ ${sdN(g.sd_c, 2)}°C · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}`;
+    ? `<span class="sd-ngr-terms"><span title="各入座集合家族的加权中心">集合 ${sdTempV(ct.ensemble_c, 2)}</span><b title="${detSummary}（${names.length} 家确定性去偏合成）与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%">＋ ${pullWord} ${sdTempDiffV(ct.f_pull_c, 2)}</b><span title="${sdEsc(radTip)}">＋ 辐射 ${sdTempDiffV(ct.radiation_c, 2)}</span><span>＋ 常数 ${sdTempDiffV(ct.constant_c, 2)}</span><b>＝ μ ${sdTemp(g.mu_c, 2)}</b></span><span class="muted"> · ${detSummary} 占差的 ${sdN(100 * ct.f_weight, 0)}% · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText} · σ ${sdTempDiff(g.sd_c, 2)}</span>`
+    : `${detSummary}（${names.length} 家，去偏后）· μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}`;
   const bList = ((g.move && g.move.buckets) || g.buckets || []).filter(b => b.post != null && b.post >= 0.005);
   const bMax = bList.reduce((m, b) => Math.max(m, b.post || 0), 0);
   const bChips = bList.map(b =>
     `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
   ).join("");
   const bTable = bChips ? `<div class="sd-ngr-buckets" title="P0 分布回归各桶概率">${bChips}</div>` : "";
-  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r"><span>分布回归（${sdEsc(g.rule || "p0_ngr_v11")}）</span><span class="sd-cons-v">μ ${sdN(g.mu_c, 2)}°C · σ ${sdN(g.sd_c, 2)}°C</span></div><div class="sd-cons-p">${math}</div>${bTable}</div>`;
+  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r"><span>分布回归（${sdEsc(g.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0"))}）</span><span class="sd-cons-v">μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)}</span></div><div class="sd-cons-p">${math}</div>${bTable}</div>`;
 }
 // User 2026-10-25 「…应该体现…挪动效果」: P1 shows its own update -- the root it
 // multiplied against what it serves (station_day_board._stage_move).  P0-M
 // is retired (charter 283); a P1 of the history before it rooted on P0-M.
-function sdStageMove(e, stage){
+function sdStageMove(e, stage, day){
   const S = e.stage_move;
   if(!S) return "";
   const root = S.root_stage || "P0";
@@ -1915,6 +2565,8 @@ function sdStageMove(e, stage){
   if(isSeb){
     const seb = e.seb || {};
     const isV11 = /^p0_seb_bayes_v(1[1-9]|[2-9]\d)/.test(String(e.version || "")) || seb.is_v11 === true || seb.mixture_pi_break != null;
+    const isThreeState = /^p0_seb_bayes_v(2[1-9]|[3-9]\d)/.test(String(e.version || "")) || seb.mixture_pi_adv != null;
+    const isV23Plus = /^p0_seb_bayes_v(2[3-9]|[3-9]\d)/.test(String(e.version || ""));
     const hh2 = e.evidence_hour == null ? "—" : `${String(e.evidence_hour).padStart(2, "0")}:00`;
     const lockP = seb.p_peak_locked;
     const lockHi = lockP != null && lockP >= 0.35;
@@ -1926,6 +2578,20 @@ function sdStageMove(e, stage){
       ? Number(seb.mixture_mu_break_c)
       : (muLock != null && dmuBreak != null ? muLock + dmuBreak : null);
     const piBreak = seb.mixture_pi_break != null && isFinite(seb.mixture_pi_break) ? Number(seb.mixture_pi_break) : null;
+    const dmuAdv = seb.mixture_dmu_adv_c != null && isFinite(seb.mixture_dmu_adv_c) ? Number(seb.mixture_dmu_adv_c) : null;
+    const muAdv = seb.mixture_mu_adv_c != null && isFinite(seb.mixture_mu_adv_c)
+      ? Number(seb.mixture_mu_adv_c)
+      : (muLock != null && dmuAdv != null ? muLock + dmuAdv : null);
+    const piAdv = seb.mixture_pi_adv != null && isFinite(seb.mixture_pi_adv) ? Number(seb.mixture_pi_adv) : null;
+    const hasBkKpi = piBreak != null && piBreak > 0.01 && muBreak != null;
+    const hasAdvKpi = piAdv != null && piAdv > 0.01 && muAdv != null;
+    const forkLabel = hasBkKpi && hasAdvKpi ? "维持 → 破云 / 平流" : (hasBkKpi ? "综合中心 → 若破云" : (hasAdvKpi ? "综合中心 → 若平流" : "综合物理中心"));
+    const forkVal = muLock == null ? "—" : (
+      hasBkKpi && hasAdvKpi ? `${sdTempV(muLock, 1, day)} → ${sdTempV(muBreak, 1, day)} / ${sdTemp(muAdv, 1, day)}`
+      : hasBkKpi ? `${sdTempV(muLock, 2, day)} → ${sdTemp(muBreak, 2, day)}`
+      : hasAdvKpi ? `${sdTempV(muLock, 2, day)} → ${sdTemp(muAdv, 2, day)}`
+      : sdTemp(muLock, 2, day)
+    );
     const sigEff = seb.sigma_fut_eff_c != null && isFinite(seb.sigma_fut_eff_c)
       ? Number(seb.sigma_fut_eff_c)
       : (seb.sigma_fut_c != null && isFinite(seb.sigma_fut_c) ? Number(seb.sigma_fut_c) : null);
@@ -1935,11 +2601,15 @@ function sdStageMove(e, stage){
     const pkHM = pkH == null ? null : (() => { const m = Math.round(((pkH % 24) + 24) % 24 * 60); return `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; })();
     const pkTag = seb.peak_regime === "NOCTURNAL_WARM_ADV" ? "⚡夜暖锋" : (seb.peak_regime === "EARLY_COLD_FRONT" ? "❄凌晨峰" : (h2p != null ? (Math.abs(h2p) <= 0.5 ? "见顶窗" : (h2p > 0 ? `余${h2p.toFixed(1)}h` : `已过${Math.abs(h2p).toFixed(1)}h`)) : ""));
     const evModeTag = e.evidence_mode === "FULL_SAT_MOS" || e.evidence_mode === "FULL_SAT" ? "卫星+报文" : (e.evidence_mode ? "纯报文" : "");
+    const forkTipParts = [`维持态 μ_lock ${muLock != null ? sdTemp(muLock, 2, day) : "—"}`];
+    if(hasBkKpi) forkTipParts.push(`破云态 μ_break ${sdTemp(muBreak, 2, day)}（π_break ${(piBreak * 100).toFixed(1)}%）`);
+    if(hasAdvKpi) forkTipParts.push(`平流突破态 μ_adv ${sdTemp(muAdv, 2, day)}（π_adv ${(piAdv * 100).toFixed(1)}%）`);
+    forkTipParts.push(`σ_eff ${sigEff != null ? sdTempDiff(sigEff, 2, day) : "—"}`);
     const kpi = isV11
       ? `<div class="sd-seb-kpi">`
-        + `<div class="sd-seb-k" title="二元删失 Student-t 物理闭式期望最高温（T_imp）"><span>物理预期最高温</span><b>${tImp == null ? (muLock == null ? "—" : `${sdN(muLock, 2)}°C`) : `${sdN(tImp, 2)}°C`}</b></div>`
-        + (pkHM != null ? `<div class="sd-seb-k hot" style="border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.10)" title="${sdEsc(`v12 24h 抛物线推算最高温时刻（当地 ${pkHM}${seb.peak_regime === "NOCTURNAL_WARM_ADV" ? " · 夜间暖锋延后" : (seb.peak_regime === "EARLY_COLD_FRONT" ? " · 凌晨冷锋早峰" : " · 午后日照峰")}${h2p != null ? (h2p > 0 ? ` · 距见顶还有 ${h2p.toFixed(1)}h` : ` · 已过预计峰 ${Math.abs(h2p).toFixed(1)}h`) : ""}）`)}"><span style="color:#fbbf24">推算见顶时刻</span><b style="color:#fbbf24">${pkHM}${pkTag ? ` · ${pkTag}` : ""}</b></div>` : "")
-        + `<div class="sd-seb-k" title="${sdEsc(piBreak != null && piBreak > 0.01 ? `A2 二元混合：综合物理中心 μ_lock ${muLock != null ? sdN(muLock, 2) : "—"}°C → 若破云补涨 μ_break ${muBreak != null ? sdN(muBreak, 2) : "—"}°C（π_break ${(piBreak * 100).toFixed(1)}%，σ_eff ${sigEff != null ? sdN(sigEff, 2) : "—"}°C）` : `单一剧本：综合物理中心 μ_lock ${muLock != null ? sdN(muLock, 2) : "—"}°C（σ_eff ${sigEff != null ? sdN(sigEff, 2) : "—"}°C）`)}"><span>${piBreak != null && piBreak > 0.01 && muBreak != null ? "综合中心 → 若破云" : "综合物理中心"}</span><b>${muLock == null ? "—" : (piBreak != null && piBreak > 0.01 && muBreak != null ? `${sdN(muLock, 2)} → ${sdN(muBreak, 2)}°C` : `${sdN(muLock, 2)}°C`)}</b></div>`
+        + `<div class="sd-seb-k" title="${sdEsc(isThreeState ? "三态删失 Student-t 物理闭式期望最高温（T_imp）" : "删失 Student-t 物理闭式期望最高温（T_imp）")}"><span>物理预期最高温</span><b>${tImp == null ? (muLock == null ? "—" : sdTemp(muLock, 2, day)) : sdTemp(tImp, 2, day)}</b></div>`
+        + (pkHM != null ? `<div class="sd-seb-k hot" style="border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.10)" title="${sdEsc(`24h 抛物线与白昼主峰推算最高温时刻（当地 ${pkHM}${seb.peak_regime === "NOCTURNAL_WARM_ADV" ? " · 夜间暖锋延后" : (seb.peak_regime === "EARLY_COLD_FRONT" ? " · 凌晨冷锋早峰" : " · 午后日照峰")}${h2p != null ? (h2p > 0 ? ` · 距见顶还有 ${h2p.toFixed(1)}h` : ` · 已过预计峰 ${Math.abs(h2p).toFixed(1)}h`) : ""}）`)}"><span style="color:#fbbf24">推算见顶时刻</span><b style="color:#fbbf24">${pkHM}${pkTag ? ` · ${pkTag}` : ""}</b></div>` : "")
+        + `<div class="sd-seb-k" title="${sdEsc(`${isThreeState ? "三态物理混合" : "物理状态机"}：${forkTipParts.join(" · ")}`)}"><span>${forkLabel}</span><b>${forkVal}</b></div>`
         + `<div class="sd-seb-k${lockHi ? " hot" : ""}" title="${sdEsc(`保底桶${seb.b0_bucket ? ` ${seb.b0_bucket}` : " b0"} 的物理封顶概率（p_peak_locked）`)}"><span>封顶概率</span><b>${lockP == null ? "—" : sdPc(lockP, 1)}</b></div>`
         + `<div class="sd-seb-k" title="${sdEsc(`白天升温太阳进度 τ（0% 日出 → 100% 过峰）与当前观测证据模式（${e.evidence_mode || "—"}）`)}"><span>白天进度 · 证据</span><b>${seb.tau == null ? sdEsc(sdSebPhaseLabel(seb.solar_phase)) : `${Math.round(seb.tau * 100)}%`}${evModeTag ? ` · ${evModeTag}` : ""}</b></div>`
         + `</div>`
@@ -1947,49 +2617,52 @@ function sdStageMove(e, stage){
         + `<div class="sd-seb-k"><span>SEB 权重</span><b>${seb.w_seb == null ? "—" : sdPc(seb.w_seb, 0)}</b></div>`
         + `<div class="sd-seb-k"><span>太阳阶段</span><b>${sdEsc(sdSebPhaseLabel(seb.solar_phase))}${seb.tau == null ? "" : ` · ${Math.round(seb.tau * 100)}%`}</b></div>`
         + `<div class="sd-seb-k${lockHi ? " hot" : ""}"><span>锁顶概率</span><b>${lockP == null ? "—" : sdPc(lockP, 1)}</b></div>`
-        + `<div class="sd-seb-k"><span>未来分布</span><b>${seb.mu_fut_c == null ? "—" : `${sdN(seb.mu_fut_c, 2)}±${sdN(seb.sigma_fut_c, 2)}°C`}</b></div>`
+        + `<div class="sd-seb-k"><span>未来分布</span><b>${seb.mu_fut_c == null ? "—" : `${sdTempV(seb.mu_fut_c, 2, day)}±${sdTempDiff(seb.sigma_fut_c, 2, day)}`}</b></div>`
         + `</div>`;
-    const radF = seb.rad_forcing_c != null ? `辐射 ${sdSg(seb.rad_forcing_c, 2)}` : "";
-    const windF = seb.wind_forcing_c != null ? `风场 ${sdSg(seb.wind_forcing_c, 2)}` : "";
-    const uaF = seb.upper_air_forcing_c != null ? `高空 ${sdSg(seb.upper_air_forcing_c, 2)}` : "";
-    const entF = seb.entrain_forcing_c != null ? `混合/能见度 ${sdSg(seb.entrain_forcing_c, 2)}` : "";
-    const prsF = seb.pressure_forcing_c != null ? `气压 ${sdSg(seb.pressure_forcing_c, 2)}` : "";
+    const radF = seb.rad_forcing_c != null ? `辐射 ${sdTempDiffV(seb.rad_forcing_c, 2, day)}` : "";
+    const windF = seb.wind_forcing_c != null ? `风场 ${sdTempDiffV(seb.wind_forcing_c, 2, day)}` : "";
+    const uaF = seb.upper_air_forcing_c != null ? `高空 ${sdTempDiffV(seb.upper_air_forcing_c, 2, day)}` : "";
+    const entF = seb.entrain_forcing_c != null ? `混合/能见度 ${sdTempDiffV(seb.entrain_forcing_c, 2, day)}` : "";
+    const prsF = seb.pressure_forcing_c != null ? `气压 ${sdTempDiffV(seb.pressure_forcing_c, 2, day)}` : "";
     const forcingSub = [radF, windF, uaF, entF, prsF].filter(Boolean).join(" · ");
     const satInfo = sdMosSatInline(e);
     const mathDetail = `<span class="sd-ngr-terms">`
-      + `<span title="P0 基准最高温 F">基准 ${sdN(e.forecast_tmax_c, 2)}</span>`
-      + `<b title="SEB 状态机相对 P0 基准的总偏移 ΔT">＋ 总偏移 ${sdSg(e.delta_total_c, 2)}</b>`
+      + `<span title="P0 基准最高温 F">基准 ${sdTempV(e.forecast_tmax_c, 2, day)}</span>`
+      + `<b title="SEB 状态机相对 P0 基准的总偏移 ΔT">＋ 总偏移 ${sdTempDiffV(e.delta_total_c, 2, day)}</b>`
       + (forcingSub ? `<span title="辐射、风场/地形、高空 T850/BLH、边界层混合（能见度/云底抬升/降湿）与扣潮汐气压变化强迫分解">（${forcingSub}）</span>` : "")
-      + (muLock != null ? `<b title="${isV11 ? "综合物理中心 μ_lock" : "未来核中心 μ_fut"}">＝ ${isV11 ? "综合物理中心" : "未来中心"} ${sdN(muLock, 2)}°C</b>` : "")
+      + (muLock != null ? `<b title="${isV11 ? "综合物理中心 μ_lock" : "未来核中心 μ_fut"}">＝ ${isV11 ? "综合物理中心" : "未来中心"} ${sdTemp(muLock, 2, day)}</b>` : "")
       + `</span>`
-      + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdN(e.running_high_c, 1)}°C${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdN(sigEff, 2)}°C</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
+      + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdTemp(e.running_high_c, 1, day)}${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdTempDiff(sigEff, 2, day)}</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
     const math = kpi + `<details class="sd-fold-recent sd-seb-detail" data-sd-fold="p1-seb-math"><summary>${isV11 ? "物理分解与卫星血统" : "物理分解与卫星血统"}</summary><div class="sd-cons-p">${mathDetail}</div></details>`;
     const tip = isV11
-      ? `P1（${e.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v20")}）＝A2 二元物理状态机（持续锁顶态 μ_lock / 破云回暖态 μ_break，16 类全字段 METAR 29 维正交通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（11 全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
-      : `P1（${e.version || "p0_seb_bayes_v9"}）＝P0 先验与地表能量收支状态机（SEB）按权重 w_seb 融合，叠加太阳阶段/辐射/风场/高空强迫、锁顶概率与 canonical 已报最高硬下界截断；左边是所绑定的 P0 根，右边是 P0＋SEB 服务向量（零宽限，不回退旧 P1）。`;
+      ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝${isThreeState ? "三态物理状态机（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫" : "物理状态机（维持态 μ_lock / 破云态 μ_break"}，16 类全字段 METAR 21 维活跃单调通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（${isV23Plus ? 10 : 11} 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
+      : `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝P0 先验与地表能量收支状态机（SEB）按权重 w_seb 融合，叠加太阳阶段/辐射/风场/高空强迫、锁顶概率与 canonical 已报最高硬下界截断；左边是所绑定的 P0 根，右边是 P0＋SEB 服务向量（零宽限，不回退旧 P1）。`;
+    const marketBook = {};
+    (((day && day.market && day.market.book) || [])).forEach(bk => { if(bk && bk.bucket) marketBook[bk.bucket] = bk; });
     return sdMoveBox("SEB 贝叶斯挪", S.delta_c, S, ["p0", "p1"], math, tip, "", true, {
       excluded: e.excluded || [],
       b0Bucket: seb.b0_bucket || null,
       lockP: lockP,
       isV11: isV11,
+      marketBook: marketBook,
     });
   }
   if(isMos){
     const hh2 = e.evidence_hour == null ? "—" : `${String(e.evidence_hour).padStart(2, "0")}:00`;
     const satInfo = sdMosSatInline(e);
-    const why = `MOS ${hh2}（${sdEsc(e.evidence_phase || "—")}）· ΔT ${sdSg(e.delta_total_c, 2)}°C · F ${sdN(e.forecast_tmax_c, 1)}°C · 实况最高 ${sdN(e.running_high_c, 1)}°C`
+    const why = `MOS ${hh2}（${sdEsc(e.evidence_phase || "—")}）· ΔT ${sdTempSg(e.delta_total_c, 2, day)} · F ${sdTemp(e.forecast_tmax_c, 1, day)} · 实况最高 ${sdTemp(e.running_high_c, 1, day)}`
       + (satInfo ? ` · ${satInfo}` : "")
       + (nx ? ` · 含实况下界排除 ${nx} 档` : "");
     const tip = `P1（${e.version || "p0_mos_bayes_v10"}，宪章 285）＝P0 先验 × MOS 条件似然（FROZEN_BASE_ONLY），再施 canonical 已报最高硬下界；左边是所绑定的 P0 根，右边是 P0＋MOS 贝叶斯服务向量（零宽限，不回退旧 P1）。`;
     return sdMoveBox("MOS 贝叶斯挪", S.delta_c, S, [`根（${root}）`, "P1 (MOS)"], why, tip, "");
   }
   const title = "实况挪";
-  const why = `实况最高 ${sdN(e.running_high_c, 1)}°C`;
+  const why = `实况最高 ${sdTemp(e.running_high_c, 1, day)}`;
   // Charter 282: a TX revision inside its window -- served, or the shadow's move.
   const tx = stage === "P1" ? e.tx_shift : null;
   const txLine = !tx ? "" : tx.state === "SERVED"
-    ? ` · 含 TX 修订挪 ${sdSg(tx.delta_c, 2)}°C（TX ${sdN(tx.previous_tx_c, 0)}→${sdN(tx.tx_c, 0)}°C）`
-    : ` · TX 修订影子 ${sdSg(tx.delta_c, 2)}°C 未用`;
+    ? ` · 含 TX 修订挪 ${sdTempSg(tx.delta_c, 2, day)}（TX ${sdTempV(tx.previous_tx_c, 0, day)}→${sdTemp(tx.tx_c, 0, day)}）`
+    : ` · TX 修订影子 ${sdTempSg(tx.delta_c, 2, day)} 未用`;
   const exLine = (nx ? ` · 含实况下界排除 ${nx} 档` : "") + txLine;
   const tip = `P1＝根（${root}）× 实况似然，再施观测下界；左边是根，右边是本阶段服务的向量，差就是实况更新的挪动。`;
   // Charter 241: P1 multiplies P0-M's proportional vector, so the root shown is that one --
@@ -2049,18 +2722,36 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
     const bktStyle = isDead ? ` style="text-decoration:line-through"` : "";
     const dCls = d > 0.0005 ? "sd-up" : d < -0.0005 ? "sd-dn" : "";
     const dStr = d == null ? "—" : (d >= 0 ? "+" : "−") + (Math.abs(d) * 100).toFixed(1);
-    return `<tr${isMode ? ` class="sd-cmv-mode"` : ""}${trStyle}><td class="sd-cmv-bkt"${bktStyle}>${sdEsc(b.bucket)}${modeTag}${b0Tag}${deadTag}</td><td class="sd-cmv-pre">${sdPc(b.pre, 1)}</td>${sebCell}<td class="sd-cmv-post" style="--p:${pct}%">${sdPc(b.post, 1)}</td>${execCell}<td class="sd-cmv-d ${dCls}" title="相对盘前 P0 的百分点变化 Δ(P1 − P0)">${dStr}</td></tr>`;
+    let lastCell;
+    if(opt.marketBook){
+      const mkRow = opt.marketBook[b.bucket] || null;
+      const ask = mkRow && mkRow.best_ask != null && isFinite(mkRow.best_ask) ? Number(mkRow.best_ask) : null;
+      const bid = mkRow && mkRow.best_bid != null && isFinite(mkRow.best_bid) ? Number(mkRow.best_bid) : null;
+      const edge = (pExecVal != null && ask != null) ? (pExecVal - ask) : null;
+      const askCls = edge != null && edge >= 0.05 ? "sd-up" : "";
+      const askTipParts = [ask != null ? `YES 卖一 ${ask.toFixed(3)}` : "暂无卖一报价"];
+      if(bid != null) askTipParts.push(`买一 ${bid.toFixed(3)}`);
+      if(edge != null) askTipParts.push(`P_exec − 卖一 ${edge >= 0 ? "+" : "−"}${(Math.abs(edge) * 100).toFixed(1)}%`);
+      if(d != null) askTipParts.push(`Δ(P1 − P0) ${dStr}%`);
+      lastCell = `<td class="sd-cmv-d mono ${askCls}" title="${sdEsc(askTipParts.join(" · "))}">${ask == null ? "—" : ask.toFixed(3)}</td>`;
+    } else {
+      lastCell = `<td class="sd-cmv-d ${dCls}" title="相对盘前 P0 的百分点变化 Δ(P1 − P0)">${dStr}</td>`;
+    }
+    return `<tr${isMode ? ` class="sd-cmv-mode"` : ""}${trStyle}><td class="sd-cmv-bkt"${bktStyle}>${sdEsc(b.bucket)}${modeTag}${b0Tag}${deadTag}</td><td class="sd-cmv-pre">${sdPc(b.pre, 1)}</td>${sebCell}<td class="sd-cmv-post" style="--p:${pct}%">${sdPc(b.post, 1)}</td>${execCell}${lastCell}</tr>`;
   }).join("");
-  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="纯盘中实况物理概率 P_seb（A2 二元混合删失 Student-t）">盘中物理</th>` : "";
+  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="纯盘中实况物理概率 P_seb（三态混合删失 Student-t ＋ A2FLOOR 重尾垫）">盘中物理</th>` : "";
   const execTh = hasSeb ? `<th class="sd-cmv-th-post" title="交易信念 P_exec（SEB-BSM×P1 众数混合线）">交易信念</th>` : "";
-  const table = rows ? `<div class="scroll sd-cmv-wrap"><table class="sd-cmv-t"><thead><tr><th>温度桶</th><th title="盘前先验分布 P0">${labels[0]}</th>${sebTh}<th class="sd-cmv-th-post">${labels[1]}</th>${execTh}<th title="P1 相对 P0 的百分点挪动 Δ(P1 − P0)">变化</th></tr></thead><tbody>${rows}</tbody></table></div>` : "";
+  const lastTh = opt.marketBook
+    ? `<th title="市场官方盘口 YES 卖一价（best_ask）；悬停单元格看买一价、P_exec 边际与 Δ(P1−P0)">卖一价</th>`
+    : `<th title="P1 相对 P0 的百分点挪动 Δ(P1 − P0)">变化</th>`;
+  const table = rows ? `<div class="scroll sd-cmv-wrap"><table class="sd-cmv-t"><thead><tr><th>温度桶</th><th title="盘前先验分布 P0">${labels[0]}</th>${sebTh}<th class="sd-cmv-th-post">${labels[1]}</th>${execTh}${lastTh}</tr></thead><tbody>${rows}</tbody></table></div>` : "";
   if(bucketFirst){
-    const compactShift = `<span class="sd-cmv-inline">${sdEsc(labels[0])} ${sdN(pre.mean_c, 2)}°C → <b>${sdN(post.mean_c, 2)}°C</b></span>`;
-    const head = `<div class="sd-cons-r sd-cons-r-compact" title="${sdEsc(tip)}"><span>${title} <b class="sd-cons-v">${sdSg(delta, 2)}°C</b></span>${compactShift}</div>`;
+    const compactShift = `<span class="sd-cmv-inline">${sdEsc(labels[0])} ${sdTemp(pre.mean_c, 2)} → <b>${sdTemp(post.mean_c, 2)}</b></span>`;
+    const head = `<div class="sd-cons-r sd-cons-r-compact" title="${sdEsc(tip)}"><span>${title} <b class="sd-cons-v">${sdTempSg(delta, 2)}</b></span>${compactShift}</div>`;
     return `<div class="sd-cons sd-cons-bucket-first">${head}${table}<div class="sd-seb-foot">${math}</div>${wf ? `<div class="sd-cons-wf">${wf}</div>` : ""}</div>`;
   }
-  const head = `<div class="sd-cons-r" title="${sdEsc(tip)}"><span>${title}</span><span class="sd-cons-v">${sdSg(delta, 2)}°C</span></div>`;
-  const side = (lab, x) => `<div class="sd-cmv-s"><span>${lab}</span><b>${sdN(x.mean_c, 2)}°C</b><i>众数 ${sdEsc(x.mode || "—")} ${x.mode_p == null ? "" : sdPc(x.mode_p, 0)}</i></div>`;
+  const head = `<div class="sd-cons-r" title="${sdEsc(tip)}"><span>${title}</span><span class="sd-cons-v">${sdTempSg(delta, 2)}</span></div>`;
+  const side = (lab, x) => `<div class="sd-cmv-s"><span>${lab}</span><b>${sdTemp(x.mean_c, 2)}</b><i>众数 ${sdEsc(x.mode || "—")} ${x.mode_p == null ? "" : sdPc(x.mode_p, 0)}</i></div>`;
   const move = `<div class="sd-cmv">${side(labels[0], pre)}<span class="sd-cmv-a">→</span>${side(labels[1], post)}</div>`;
   const mathLine = `<div class="sd-cons-p" title="${sdEsc(tip)}">${math}</div>`;
   return `<div class="sd-cons">${head}${move}${mathLine}${table}${wf ? `<div class="sd-cons-wf">${wf}</div>` : ""}</div>`;
@@ -2080,8 +2771,8 @@ function sdNgrFoot(){
   return `<span title="${sdEsc(tip)}">${word}</span>`;
 }
 function sdProbExplain(){
-  const curP1Ver = (typeof D !== "undefined" && D.p0_mos_bayes_version) ? String(D.p0_mos_bayes_version) : "p0_seb_bayes_v20";
-  return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1Ver)}</code>：A2 二元物理状态机 μ_lock/μ_break＋16 类全字段 METAR 29 维正交通道＋连续观测时钟＋M4 动态阻尼＋S3 纯信息论融合 11 全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
+  const curP1VerStr = (typeof curP1Ver === "function") ? curP1Ver() : ((typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "P1");
+  return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1VerStr)}</code>：Stage-A 三态物理状态机 μ_lock / μ_break / μ_adv ＋ A2FLOOR 轻重尾垫 ＋ 16 类全字段 METAR 21 维活跃单调正交通道＋连续观测时钟＋M4 动态阻尼 × Stage-B S3 纯信息论融合 10 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
 }
 // The estimates side by side on one clock (user 2026-10-18「放在一起对比」): the
 // three stages, F's median, the member-trajectory Bayes and D0, the market's
@@ -2123,7 +2814,7 @@ function sdTxSteps(day, marks){
   const caps = ((day.taf || {}).captures || []).filter(c => c.available_at_utc)
     .sort((a, b) => String(a.available_at_utc).localeCompare(String(b.available_at_utc)));
   const has = c => c.tx_available && c.tx_c != null;
-  if(marks) return caps.filter(has).map(c => [c.available_at_utc, c.tx_c, `TAF ${sdLocal(c.issued_at_utc, true)} 发布 · TX ${sdN(c.tx_c, 0)}°C`]);
+  if(marks) return caps.filter(has).map(c => [c.available_at_utc, c.tx_c, `TAF ${sdLocal(c.issued_at_utc, true)} 发布 · TX ${sdTemp(c.tx_c, 0, day)}`]);
   const pts = [];
   let held = null;
   caps.forEach(c => {
@@ -2152,7 +2843,7 @@ function sdStageLine(day, stage){
     const p = i ? T[i - 1].stats : null, q = t.stats;
     if(!p || (p.mode === q.mode && p.mean_bucket === q.mean_bucket)) return;
     const moved = [p.mode !== q.mode ? `众数 ${p.mode}→${q.mode}` : "", p.mean_bucket !== q.mean_bucket ? `均值桶 ${p.mean_bucket}→${q.mean_bucket}` : ""].filter(Boolean);
-    marks.push([t.at_utc, q.mean_c, `${sdLocal(t.at_utc, true)} ${stage} ${moved.join("，")}\n均值 ${sdN(q.mean_c, 2)}°C（${sdSg(q.mean_c - p.mean_c, 2)}）\n原因：${(t.cause || []).join("、") || "—"}`,
+    marks.push([t.at_utc, q.mean_c, `${sdLocal(t.at_utc, true)} ${stage} ${moved.join("，")}\n均值 ${sdTemp(q.mean_c, 2, day)}（${sdTempDiffV(q.mean_c - p.mean_c, 2, day)}）\n原因：${(t.cause || []).join("、") || "—"}`,
       {mode: [p.mode, q.mode], mean: [p.mean_bucket, q.mean_bucket]}]);
   });
   return {pts: T.map(t => [t.at_utc, t.stats.mean_c]), stroke: SD_COL[stage], width: 2, marks, label: `${stage} 均值`};
@@ -2199,12 +2890,13 @@ function sdFoldRecent(foldKey, label, html){
   }
   return `<details class="sd-fold-recent" data-sd-fold="${sdEsc(foldKey)}"><summary>${sdEsc(label)}</summary>${html}</details>`;
 }
-function sdRecentTable(key, heads, rows){
+function sdRecentTable(key, heads, rows, extraCls){
   if(!rows.length) return "";
   rows = rows.slice(0, 10);
   const open = SD_RECENT_OPEN.has(key), more = rows.slice(5);
   const k = sdEsc(JSON.stringify(key));
-  return `<div class="scroll sd-recent-wrap"><table class="sd-recent${open ? " open" : ""}"><thead><tr><th>最近 ${rows.length} 次</th>${heads.map(x => `<th>${x}</th>`).join("")}</tr></thead>`
+  const cls = `sd-recent${extraCls ? " " + extraCls : ""}${open ? " open" : ""}`;
+  return `<div class="scroll sd-recent-wrap"><table class="${cls}"><thead><tr><th>最近 ${rows.length} 次</th>${heads.map(x => typeof x === "string" ? `<th>${x}</th>` : `<th${x.cls ? ` class="${x.cls}"` : ""}>${x.label}</th>`).join("")}</tr></thead>`
     + `<tbody>${rows.slice(0, 5).join("")}</tbody>`
     + (more.length ? `<tbody class="sd-recent-more">${more.join("")}</tbody><tfoot><tr><td colspan="${heads.length + 1}"><a class="sd-recent-tg" onclick="sdRecentToggle(this, ${k})">${open ? "收起" : `展开更早 ${more.length} 次`}</a></td></tr></tfoot>` : "")
     + `</table></div>`;
@@ -2215,24 +2907,58 @@ function sdRecentToggle(a, key){
   if(open) SD_RECENT_OPEN.add(key); else SD_RECENT_OPEN.delete(key);
   a.textContent = open ? "收起" : `展开更早 ${t.querySelectorAll("tbody.sd-recent-more tr:not(.sd-why)").length} 次`;
 }
+function sdFormatCauseCell(causes){
+  const list = Array.isArray(causes) ? causes.filter(Boolean).map(String) : [];
+  if(!list.length) return `<span class="muted">—</span>`;
+  const head = list[0], rest = list.slice(1);
+  let tagCls = "obs";
+  if(/定时巡检复算|同一批 run 重算/.test(head)) tagCls = "quiet";
+  else if(/P0 根|前序阶段|入座|退出|确定性|提前量|辐射分/.test(head)) tagCls = "p0";
+  else if(/卫星|丢星|天空强迫|模式/.test(head)) tagCls = "sat";
+  const headHtml = `<span class="sd-rc-tag ${tagCls}">${sdEsc(head)}</span>`;
+  const restHtml = rest.length ? `<span class="sd-rc-detail">${rest.map(x => sdEsc(x)).join(" · ")}</span>` : "";
+  return headHtml + restHtml;
+}
 function sdRecentRuns(day, stage){
   const T = (day.timeline || []).filter(t => t.stage === stage);
+  const isP1 = stage === "P1";
   const rows = T.slice(-10).reverse().map(t => {
-    const i = T.indexOf(t), pv = i > 0 ? T[i - 1] : null, s = t.stats || {};
+    const i = T.indexOf(t), pv = i > 0 ? T[i - 1] : null, s = t.stats || {}, pvs = (pv && pv.stats) || {};
     const dp = pv && s.mode && (pv.vector || {})[s.mode] != null ? 100 * (s.mode_p - pv.vector[s.mode]) : null;
+    const dMean = s.mean_c != null && pvs.mean_c != null ? (s.mean_c - pvs.mean_c) : null;
     const tip = Object.entries(t.vector || {}).filter(([, v]) => v >= 0.005).map(([k, v]) => `${k} ${sdPc(v, 1)}`).join("\n");
-    const modeTag = stage === "P1" && t.evidence_mode === "METAR_ONLY_NO_SAT"
+    const modeTag = isP1 && t.evidence_mode === "METAR_ONLY_NO_SAT"
       ? ` <span class="sd-mode-nosat-tag" title="该笔决策处于无卫星独立基模（METAR_ONLY_NO_SAT）">无卫星</span>`
-      : stage === "P1" && t.evidence_mode === "FULL_SAT_MOS"
+      : isP1 && t.evidence_mode === "FULL_SAT_MOS"
       ? ` <span class="sd-mode-sat-tag" title="该笔决策处于卫星＋报文模式（FULL_SAT_MOS）">卫星</span>`
       : "";
-    return `<tr title="${sdEsc(sdLocal(t.at_utc, true) + " 概率向量\n" + tip)}"><td>${sdLocal(t.at_utc, true)}${modeTag}</td>`
-      + `<td>${sdEsc(s.mode || "—")} <b>${sdPc(s.mode_p, 1)}</b> ${sdMv(dp, "点")}</td></tr>` + sdWhyRow(2, "原因：" + ((t.cause || []).join("；") || "—"));
+    const causes = Array.isArray(t.cause) ? t.cause : [];
+    const isQuiet = causes.length === 1 && /定时巡检复算|同一批 run 重算/.test(String(causes[0])) && (dp == null || Math.abs(dp) < 0.05);
+    const pm = t.p1_meta || {};
+    const meanTxt = s.mean_c != null
+      ? `均值 ${sdTemp(s.mean_c, 2, day)}${dMean != null && Math.abs(dMean) >= 0.01 ? ` <span class="muted">(${sdTempSg(dMean, 2, day)})</span>` : ""}`
+      : "—";
+    const metaSubBits = [];
+    if(isP1 && pm.mu_fut_c != null && isFinite(pm.mu_fut_c)) metaSubBits.push(`中心 ${sdTemp(pm.mu_fut_c, 2, day)}`);
+    if(isP1 && pm.w_seb != null && isFinite(pm.w_seb)) metaSubBits.push(`权${Math.round(pm.w_seb * 100)}%`);
+    if(isP1 && pm.p_lock != null && isFinite(pm.p_lock)) metaSubBits.push(`封顶${Math.round(pm.p_lock * 100)}%`);
+    const statCell = `<td class="sd-rc-stat">${meanTxt}${metaSubBits.length ? `<span class="sd-rc-sub">· ${metaSubBits.join(" · ")}</span>` : ""}</td>`;
+    return `<tr${isQuiet ? ` class="sd-rc-quiet"` : ""} title="${sdEsc(sdLocal(t.at_utc, true) + " 概率向量\n" + tip)}">`
+      + `<td class="sd-rc-time">${sdLocal(t.at_utc, true)}${modeTag}</td>`
+      + `<td class="sd-rc-mode">${sdEsc(s.mode || "—")} <b>${sdPc(s.mode_p, 1)}</b> ${sdMv(dp, "点")}</td>`
+      + statCell
+      + `<td class="sd-rc-why">${sdFormatCauseCell(causes)}</td>`
+      + `</tr>`;
   });
-  return sdRecentTable(`${day.event_date}:${stage}`, ["众数 · 概率"], rows);
+  const heads = [
+    "众数 · 概率",
+    isP1 ? "分布均值 · 物理状态" : "分布均值",
+    {label: "触发原因与具体变动", cls: "sd-rc-why-h"},
+  ];
+  return sdRecentTable(`${day.event_date}:${stage}`, heads, rows, "sd-recent-wide");
 }
 
-function sdTemperature(value){ return value == null ? "—（未记录）" : `${sdN(value,2)}°C`; }
+function sdTemperature(value, day){ return value == null ? "—（未记录）" : sdTemp(value, 2, day); }
 
 // Every connected deterministic model's newest run for the day, beside the P0
 // card (user 2026-10-13 「增加目前已接入的"确定性预报模型"的数据」): the stored
@@ -2256,8 +2982,58 @@ function sdAxisOpts(day){
 // °F where the day's ladder (or any day's on the board) is in °F.
 function sdUnit(day){
   const board = typeof SD === "undefined" ? {} : (SD.data || {});
+  if(day && day.unit === "F") return "F";
+  if(board && board.unit === "F") return "F";
   const axes = [day && day.axis].concat((board.days || []).map(d => d.axis));
   return axes.some(a => (a || []).some(r => /°F/.test(r.bucket))) ? "F" : "C";
+}
+function sdIsF(day){
+  if(day === true) return true;
+  if(day === false) return false;
+  if(typeof day === "string") return day === "F";
+  if(day && (day.unit === "F" || (Array.isArray(day.buckets) && day.buckets.some(b => /°F/.test(String(b)))))) return true;
+  return sdUnit(day) === "F";
+}
+function sdTempU(day){ return sdIsF(day) ? "°F" : "°C"; }
+function sdTempNum(v, day){
+  if(v == null || !isFinite(Number(v))) return null;
+  const n = Number(v);
+  return sdIsF(day) ? n * 9 / 5 + 32 : n;
+}
+function sdDeltaNum(v, day){
+  if(v == null || !isFinite(Number(v))) return null;
+  const n = Number(v);
+  return sdIsF(day) ? n * 9 / 5 : n;
+}
+function sdTemp(v, d, day){
+  const x = sdTempNum(v, day);
+  return x == null ? "—" : `${x.toFixed(d == null ? 2 : d)}${sdTempU(day)}`;
+}
+function sdTempV(v, d, day){
+  const x = sdTempNum(v, day);
+  return x == null ? "—" : x.toFixed(d == null ? 2 : d);
+}
+function sdTempSg(v, d, day){
+  const x = sdDeltaNum(v, day);
+  return x == null ? "—" : `${sdSg(x, d == null ? 2 : d)}${sdTempU(day)}`;
+}
+function sdTempDiff(v, d, day){
+  const x = sdDeltaNum(v, day);
+  return x == null ? "—" : `${x.toFixed(d == null ? 2 : d)}${sdTempU(day)}`;
+}
+function sdTempDiffV(v, d, day){
+  const x = sdDeltaNum(v, day);
+  return x == null ? "—" : sdSg(x, d == null ? 2 : d);
+}
+function sdTempVar(v, d, day){
+  if(v == null || !isFinite(Number(v))) return "—";
+  const f = sdIsF(day);
+  const x = Number(v) * (f ? 3.24 : 1);
+  return `${x.toFixed(d == null ? 3 : d)}${f ? "°F²" : "°C²"}`;
+}
+function sdMvT(dx, day, unit){
+  const x = sdDeltaNum(dx, day);
+  return sdMv(x, unit != null ? unit : "");
 }
 // Local hour, minute and date of an instant in the station's zone.
 function sdLocalParts(){
@@ -2455,7 +3231,7 @@ function sdTTHover(e){
   if(!tip){ tip = document.createElement("div"); tip.id = "sd-tt-tip"; tip.className = "sd-tt-tip"; document.body.appendChild(tip); }
   const at = D.u === "h" ? `${String(Math.floor(t)).padStart(2, "0")}:${String(Math.floor((t % 1) * 60)).padStart(2, "0")}（当地）` : sdLocal(new Date(t).toISOString(), true);
   tip.innerHTML = `<div class="sd-tt-at">${sdEsc(at)}</div>` + (rows.length ? rows.sort((a, b) => b[1] - a[1]).map(([s, v]) =>
-    `<div><i style="background:${s.c}"></i>${sdEsc(s.n)}<b>${v.toFixed(s.dg != null ? s.dg : 2)}°C${D.f ? ` · ${(v * 9 / 5 + 32).toFixed(1)}°F` : ""}</b></div>`).join("") : `<div class="muted">此刻之前还没有读数</div>`);
+    `<div><i style="background:${s.c}"></i>${sdEsc(s.n)}<b>${D.f ? `${(v * 9 / 5 + 32).toFixed(s.dg != null ? s.dg : 1)}°F` : `${v.toFixed(s.dg != null ? s.dg : 2)}°C`}</b></div>`).join("") : `<div class="muted">此刻之前还没有读数</div>`);
   // On a numbered bucket change (within 6 px of its rule): what changed and why.
   const near = (D.e || []).filter(([ts]) => Math.abs(xOf(ts) - x) <= 6);
   if(near.length) tip.innerHTML += near.map(([, label, c, n]) => `<p class="sd-tt-ev"><b style="background:${c}">${n}</b>${sdEsc(label)}</p>`).join("");
@@ -2509,7 +3285,7 @@ function sdBeliefOf(day){
 }
 function sdModelCard(o){
   const cmp = (o.cmp || []).filter(c => c && c[1] != null && isFinite(c[1])).map(([label, d, tip]) =>
-    `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip || "")}">${label} <b>${sdSg(d, o.dg != null ? o.dg : 2)}°C</b></span>`).join("");
+    `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip || "")}">${label} <b>${sdTempSg(d, o.dg != null ? o.dg : 2)}</b></span>`).join("");
   const head = `<div class="sd-mc-h"><span class="sd-mc-t">${o.title}</span>${o.tag ? `<span class="sd-mc-tag">${o.tag}</span>` : ""}${o.fresh || ""}</div>${o.corner || ""}`;
   const extraCls = o.cls ? ` ${o.cls}` : "";
   if(o.empty != null) return `<div class="sd-evidence-card sd-det-card sd-mc${extraCls}" style="--c:${o.color || "var(--muted)"}">${head}<div class="muted sd-sub" title="${sdEsc(o.emptyTip || "")}">${sdEsc(o.empty)}</div>${o.trend || ""}</div>`;
@@ -2527,7 +3303,7 @@ function sdChainCard(o){
   if(o.empty != null) return sdModelCard(o);
   const extraCls = o.cls ? ` ${o.cls}` : "";
   const cmp = (o.cmp || []).filter(c => c && c[1] != null && isFinite(c[1])).map(([label, d, tip]) =>
-    `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip || "")}">${label} <b>${sdSg(d, o.dg != null ? o.dg : 2)}°C</b></span>`).join("");
+    `<span class="sd-mc-cmp ${d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}" title="${sdEsc(tip || "")}">${label} <b>${sdTempSg(d, o.dg != null ? o.dg : 2)}</b></span>`).join("");
   return `<div class="sd-evidence-card sd-det-card sd-mc sd-mc-slots${extraCls}" style="--c:${o.color}">`
     + `<div class="sd-slot"><div class="sd-mc-h"><span class="sd-mc-t">${o.title}</span>${o.tag ? `<span class="sd-mc-tag">${o.tag}</span>` : ""}${o.fresh || ""}</div>${o.corner || ""}</div>`
     + `<div class="sd-mc-main sd-slot" title="${sdEsc(o.valueTip || "")}"><b class="sd-mc-v">${o.value}</b>${o.mode ? `<span class="sd-mc-mode">${o.modeLabel || "众数"} <b>${sdEsc(o.mode)}</b>${o.modeP != null ? ` ${sdPc(o.modeP, o.modePDec != null ? o.modePDec : 1)}` : ""}</span>` : ""}</div>`
@@ -2546,15 +3322,15 @@ function sdMemberBayes(day){
   const title = "成员轨迹贝叶斯";
   if(M.state !== "ok") return sdModelCard({title, tag: "只读 · 未验证", empty: SD_MB_STATE[M.state] || M.state, emptyTip: M.reason});
   const P = M.posterior || {}, Q = M.prior || {}, B = M.belief || {}, X = M.belief_x_members || {};
-  const tip = `每个原生集合成员按最近 6 小时报文与自身逐步轨迹的吻合度加权（τ ${sdN(M.tau_c, 1)}°C，已扣 P0 系统偏差），`
+  const tip = `每个原生集合成员按最近 6 小时报文与自身逐步轨迹的吻合度加权（τ ${sdTempDiff(M.tau_c, 1, day)}，已扣 P0 系统偏差），`
     + `成员当天最高＝max(已测最高, 之后各步最高)；按 P0 系统权重合成。先验＝成员等权。`
     + `\n${M.belief_stage || "—"}×成员＝当前服务信念乘以「加权/等权」似然比。`
     + `\n比对报文 ${M.reports_in_window ?? 0} 条（最近 ${sdLocal(M.latest_report_utc, true) || "—"}）；算于 ${sdLocal(M.as_of_utc, true)}。`
     + `\n只显示，不进任何层；预登记 docs/research/member_trajectory_bayes_update_20261016，满 30 个事件日后严格前推检验。`;
   const shift = P.mean_c != null && Q.mean_c != null ? P.mean_c - Q.mean_c : null;
-  const chips = (M.systems || []).map(s => `<div class="sd-det" title="${sdEsc(`${s.system}\n起报 ${String(s.run_init_utc).slice(5, 16).replace("T", " ")}Z；成员 ${s.members}，有效成员 ${s.ess}\n偏差 ${sdSg(s.bias_c, 2)}°C${s.bias_from_p0 ? "（P0 同一轮）" : "（P0 用的不是这一轮，未扣）"}\n比对报文 ${s.reports_compared}${s.best_rmse_c == null ? "" : `，最吻合成员误差 ${sdN(s.best_rmse_c, 2)}°C`}\n池权重 ${sdPc(s.pool_weight, 0)}${s.value_kind === "t2m_period_max" ? "\n时段最高（mx2t）" : ""}`)}">`
+  const chips = (M.systems || []).map(s => `<div class="sd-det" title="${sdEsc(`${s.system}\n起报 ${String(s.run_init_utc).slice(5, 16).replace("T", " ")}Z；成员 ${s.members}，有效成员 ${s.ess}\n偏差 ${sdTempSg(s.bias_c, 2, day)}${s.bias_from_p0 ? "（P0 同一轮）" : "（P0 用的不是这一轮，未扣）"}\n比对报文 ${s.reports_compared}${s.best_rmse_c == null ? "" : `，最吻合成员误差 ${sdTempDiff(s.best_rmse_c, 2, day)}`}\n池权重 ${sdPc(s.pool_weight, 0)}${s.value_kind === "t2m_period_max" ? "\n时段最高（mx2t）" : ""}`)}">`
     + `<div class="sd-det-h"><span>${sdEsc(SD_MB_SYS[s.system] || s.system)}</span><span>${String(s.run_init_utc).slice(11, 13)}Z</span></div>`
-    + `<b>${sdN(s.post_mean_c, 1)}</b><div class="sd-det-f"><span class="${s.post_mean_c - s.prior_mean_c > 0.05 ? "up" : s.post_mean_c - s.prior_mean_c < -0.05 ? "down" : "flat"}">${sdSg(s.post_mean_c - s.prior_mean_c, 1)}</span><span>有效 ${sdN(s.ess, 0)}/${s.members}</span></div></div>`).join("");
+    + `<b>${sdTempV(s.post_mean_c, 1, day)}</b><div class="sd-det-f"><span class="${s.post_mean_c - s.prior_mean_c > 0.05 ? "up" : s.post_mean_c - s.prior_mean_c < -0.05 ? "down" : "flat"}">${sdTempDiffV(s.post_mean_c - s.prior_mean_c, 1, day)}</span><span>有效 ${sdN(s.ess, 0)}/${s.members}</span></div></div>`).join("");
   const H = M.history || [];
   let trend = "";
   if(H.length > 1){
@@ -2563,7 +3339,7 @@ function sdMemberBayes(day){
     // (user 2026-12-06「成员轨迹贝叶斯：突出当前使用的模型曲线」).
     const postPts = H.map(h => [h.as_of_utc, h.post_mean_c]);
     const lastPost = [...H].reverse().find(h => h.post_mean_c != null);
-    const postMark = lastPost ? [[lastPost.as_of_utc, lastPost.post_mean_c, `当前加权均值 ${sdN(lastPost.post_mean_c, 2)}°C`]] : [];
+    const postMark = lastPost ? [[lastPost.as_of_utc, lastPost.post_mean_c, `当前加权均值 ${sdTemp(lastPost.post_mean_c, 2, day)}`]] : [];
     const legend = `<div style="display:flex;align-items:center;gap:12px;font-size:11px;color:var(--muted);margin:2px 0 3px">`
       + `<span style="display:inline-flex;align-items:center;gap:5px;color:var(--text);font-weight:700"><i style="width:16px;height:3px;border-radius:2px;background:${SD_COL.MB};box-shadow:0 0 0 2px color-mix(in srgb,${SD_COL.MB} 22%,transparent);display:inline-block"></i>当前使用 · 加权均值</span>`
       + `<span style="display:inline-flex;align-items:center;gap:5px;opacity:.7"><i style="width:14px;height:0;border-top:1.5px dashed var(--muted);display:inline-block"></i>先验（等权）</span></div>`;
@@ -2575,9 +3351,9 @@ function sdMemberBayes(day){
   const bel = B.mean_c != null ? {stage: M.belief_stage || "信念", mean: B.mean_c} : sdBeliefOf(day);
   const mk = ((day.market || {}).stats || {}).mean_c;
   return sdModelCard({title, tag: "只读 · 未验证", color: SD_COL.MB, fresh: sdAgeSpan(M.as_of_utc, "sd-age sd-bare"),
-    value: `${sdN(P.mean_c, 2)}°C`, valueTip: tip, mode: P.mode, modeP: P.mode_p,
+    value: sdTemp(P.mean_c, 2, day), valueTip: tip, mode: P.mode, modeP: P.mode_p,
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? P.mean_c - bel.mean : null, "加权均值减当前服务信念均值"], ["比市场", mk == null ? null : P.mean_c - mk, "加权均值减市场均值"]],
-    sub: [shift == null ? "" : `<span title="加权均值减成员等权均值">比先验 ${sdSg(shift, 2)}°C</span>`,
+    sub: [shift == null ? "" : `<span title="加权均值减成员等权均值">比先验 ${sdTempSg(shift, 2, day)}</span>`,
           X.mode ? `<span title="当前服务信念 × 成员似然比">${sdEsc(M.belief_stage || "")}×成员 ${sdEsc(X.mode)} ${sdPc(X.mode_p, 0)}</span>` : ""].filter(Boolean).join(" · "),
     body: `<div class="sd-det-grid">${chips}</div>`, trend,
     foot: `比对报文 ${M.reports_in_window ?? 0} 条 · 算于 ${sdLocal(M.as_of_utc, true)}`});
@@ -2666,12 +3442,21 @@ function sdFirstChart(){
   const methods = (F.methods || []).filter(m => days.some(d => ((F.days[d].methods || {})[m])));
   const vals = days.flatMap(d => [F.days[d].truth_c, ...methods.map(m => ((F.days[d].methods || {})[m] || [])[1])]).filter(v => v != null && isFinite(v));
   if(!vals.length) return "";
-  const w = 1000, ht = 260, pl = 34, pr = 10, pt = 10, pb = 24;
+  const isF = sdIsF();
+  const w = 1000, ht = 260, pl = isF ? 42 : 34, pr = 10, pt = 10, pb = 24;
   const lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
   const X = i => pl + i * (w - pl - pr) / (days.length - 1), Y = v => pt + (hi - v) * (ht - pt - pb) / (hi - lo);
-  const step = Math.max(1, Math.ceil((hi - lo) / 8));
-  const grid = Array.from({length: Math.floor((hi - lo) / step) + 1}, (_, k) => lo + k * step)
-    .map(v => `<line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${pl - 4}" y="${Y(v) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${v}</text>`).join("");
+  let grid;
+  if(isF){
+    const loF = Math.floor(lo * 9 / 5 + 32), hiF = Math.ceil(hi * 9 / 5 + 32);
+    const stepF = Math.max(1, Math.ceil((hiF - loF) / 8));
+    grid = Array.from({length: Math.floor((hiF - loF) / stepF) + 1}, (_, k) => loF + k * stepF)
+      .map(f => { const vc = (f - 32) * 5 / 9; return `<line x1="${pl}" x2="${w - pr}" y1="${Y(vc)}" y2="${Y(vc)}" stroke="var(--line)"/><text x="${pl - 4}" y="${Y(vc) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${f}°F</text>`; }).join("");
+  } else {
+    const step = Math.max(1, Math.ceil((hi - lo) / 8));
+    grid = Array.from({length: Math.floor((hi - lo) / step) + 1}, (_, k) => lo + k * step)
+      .map(v => `<line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${pl - 4}" y="${Y(v) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${v}°C</text>`).join("");
+  }
   const today = new Date().toISOString().slice(0, 10);
   const xl = days.map((d, i) => i % 3 && i !== days.length - 1 ? "" : `<text x="${X(i)}" y="${ht - 6}" text-anchor="middle" font-size="10" fill="var(--muted)">${d.slice(5)}</text>`).join("");
   const futureX = days.findIndex(d => F.days[d].truth_c == null && d >= today);
@@ -2680,14 +3465,14 @@ function sdFirstChart(){
     const pts = days.map((d, i) => [i, ((F.days[d].methods || {})[m] || [])[1], ((F.days[d].methods || {})[m] || [])[0], d]).filter(p => p[1] != null);
     const c = SD_HIT_COL[m] || "var(--muted)";
     return `<g class="ff-${m.replace(/[^A-Za-z0-9]/g, "_")}"><polyline fill="none" stroke="${c}" stroke-width="1.8" points="${pts.map(p => `${X(p[0])},${Y(p[1])}`).join(" ")}"/>`
-      + pts.map(p => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.6" fill="${c}"><title>${sdEsc(SD_HIT_NAMES[m] || m)} ${p[3]}：${sdN(p[1], 1)}°C（首次 ${sdEsc(String(p[2] || "").slice(5, 16).replace("T", " "))}Z）${F.days[p[3]].truth_c == null ? "" : ` · 实测 ${sdN(F.days[p[3]].truth_c, 0)} · 差 ${sdSg(p[1] - F.days[p[3]].truth_c, 1)}`}</title></circle>`).join("") + `</g>`;
+      + pts.map(p => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.6" fill="${c}"><title>${sdEsc(SD_HIT_NAMES[m] || m)} ${p[3]}：${sdTemp(p[1], 1)}（首次 ${sdEsc(String(p[2] || "").slice(5, 16).replace("T", " "))}Z）${F.days[p[3]].truth_c == null ? "" : ` · 实测 ${sdTemp(F.days[p[3]].truth_c, 0)} · 差 ${sdTempSg(p[1] - F.days[p[3]].truth_c, 1)}`}</title></circle>`).join("") + `</g>`;
   };
-  const truth = days.map((d, i) => F.days[d].truth_c == null ? "" : `<rect x="${X(i) - 4}" y="${Y(F.days[d].truth_c) - 4}" width="8" height="8" fill="var(--text)"><title>实测 ${d} ${sdN(F.days[d].truth_c, 0)}°C</title></rect>`).join("");
+  const truth = days.map((d, i) => F.days[d].truth_c == null ? "" : `<rect x="${X(i) - 4}" y="${Y(F.days[d].truth_c) - 4}" width="8" height="8" fill="var(--text)"><title>实测 ${d} ${sdTemp(F.days[d].truth_c, 0)}</title></rect>`).join("");
   const sc = F.scores || {}, fl = F.fleet || {};
   const hideCls = methods.filter(m => !SD_FF_ON.has(m)).map(m => `ffh-${m.replace(/[^A-Za-z0-9]/g, "_")}`).join(" ");
   const css = methods.map(m => { const k = m.replace(/[^A-Za-z0-9]/g, "_"); return `.sd-ff.ffh-${k} .ff-${k}{display:none}.sd-ff.ffh-${k} [data-ff="${k}"]{opacity:.4}`; }).join("");
   const chips = methods.map(m => { const k = m.replace(/[^A-Za-z0-9]/g, "_"), x = sc[m] || {}, f = fl[m] || {};
-    return `<span data-ff="${k}" onclick="this.closest('.sd-ff').classList.toggle('ffh-${k}')" style="cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px" title="${sdEsc(`${SD_HIT_NAMES[m] || m}：首次预报减实测\n本站 ${x.n || 0} 天：平均误差 ${x.n ? sdN(x.mae_c, 2) : "—"}°C · 偏差 ${x.n ? sdSg(x.bias_c, 2) : "—"} · 同档 ${x.n ? Math.round(100 * x.hit) + "%" : "—"}\n全部站 ${f.n || 0} 站日：平均误差 ${f.n ? sdN(f.mae_c, 2) : "—"}°C · 偏差 ${f.n ? sdSg(f.bias_c, 2) : "—"}\n点击显示/隐藏`)}"><i style="width:14px;height:3px;border-radius:2px;display:inline-block;background:${SD_HIT_COL[m] || "var(--muted)"}"></i>${sdEsc(SD_HIT_NAMES[m] || m)} <b class="mono">${x.n ? sdN(x.mae_c, 2) + "°" : "—"}</b></span>`; }).join("");
+    return `<span data-ff="${k}" onclick="this.closest('.sd-ff').classList.toggle('ffh-${k}')" style="cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px" title="${sdEsc(`${SD_HIT_NAMES[m] || m}：首次预报减实测\n本站 ${x.n || 0} 天：平均误差 ${x.n ? sdTempDiff(x.mae_c, 2) : "—"} · 偏差 ${x.n ? sdTempSg(x.bias_c, 2) : "—"} · 同档 ${x.n ? Math.round(100 * x.hit) + "%" : "—"}\n全部站 ${f.n || 0} 站日：平均误差 ${f.n ? sdN(f.mae_c, 2) : "—"}°C · 偏差 ${f.n ? sdSg(f.bias_c, 2) : "—"}\n点击显示/隐藏`)}"><i style="width:14px;height:3px;border-radius:2px;display:inline-block;background:${SD_HIT_COL[m] || "var(--muted)"}"></i>${sdEsc(SD_HIT_NAMES[m] || m)} <b class="mono">${x.n ? sdTempDiff(x.mae_c, 2) : "—"}</b></span>`; }).join("");
   return `<div class="card sd-ff ${hideCls}" style="margin:4px 0 12px"><style>${css}</style>
     <div class="sd-hit-h">首次预报 vs 实测 <small>近 ${F.window_days || 30} 天 · 每个方法对这一天给出的第一个数 · 方块＝实测 · 灰底＝未结算 · 图例数字＝本站平均误差，点击开关</small></div>
     <svg viewBox="0 0 ${w} ${ht}" style="width:100%;height:auto">${shade}${grid}${xl}${methods.map(line).join("")}${truth}</svg>
@@ -2718,24 +3503,24 @@ function sdWrf(day){
     .sort((a, b) => String(a.ready_utc).localeCompare(String(b.ready_utc)));
   // User 2026-12-06: 下方 WRF 逐小时曲线（含 0.5° 网格、峰值标注、机场实测折线与各版最高温）移入上方模型概率 WRF 卡片
   const trend = `<div class="sd-d0-trend">${sdWrfHourChart(day, dayWord, loc, {compact: true})}</div>`;
-  const cell = (name, v, tip) => `<div class="sd-det" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${name}</span></div><b>${sdN(v, 1)}</b></div>`;
+  const cell = (name, v, tip) => `<div class="sd-det" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${name}</span></div><b>${sdTempV(v, 1, day)}</b></div>`;
   const body = `<div class="sd-det-grid">${[
-    RT.ig ? cell("临近·IFS+GDPS", RT.ig.v, `IFS+GDPS 一路临近预报最新一版（${loc(RT.ig.at)} 出数，共 ${RT.ig.n} 版）${RT.ig.m ? `；IFS ${sdN(RT.ig.m.ifs, 1)} · GDPS ${sdN(RT.ig.m.gdps, 1)}` : ""}`) : "",
+    RT.ig ? cell("临近·IFS+GDPS", RT.ig.v, `IFS+GDPS 一路临近预报最新一版（${loc(RT.ig.at)} 出数，共 ${RT.ig.n} 版）${RT.ig.m ? `；IFS ${sdTempV(RT.ig.m.ifs, 1, day)} · GDPS ${sdTempV(RT.ig.m.gdps, 1, day)}` : ""}`) : "",
     sat ? cell("卫星实测云", NC ? NC.sat_obs_c : sat.tmax_c, `WRF 算最高温时用卫星实际拍到的云（截至 ${satAt || "—"}，之后沿用）`) : "",
     ctl ? cell("模型自估云", NC ? NC.ctl_obs_c : ctl.tmax_c, "同一个 WRF、同一份数据，云由模型自己估；对比卫星云有没有用") : "",
-    prev ? cell("1 日预报", prev.tmax_c, `WRF 1 日预报，${String(prev.init_utc || "").slice(5, 13).replace("T", " ")}Z 起报，IFS 与 GDPS 两个成员的平均；每天 08:40Z 用 00Z 跑一次${prev.change_c == null ? "" : `；比上一轮 ${sdSg(prev.change_c, 1)}°C`}${(W.fcst_history || []).length > 1 ? `\n各轮：${W.fcst_history.slice(-4).map(x => `${String(x[0]).slice(11, 13)}Z ${sdN(x[1], 1)}`).join(" → ")}` : ""}`) : "",
+    prev ? cell("1 日预报", prev.tmax_c, `WRF 1 日预报，${String(prev.init_utc || "").slice(5, 13).replace("T", " ")}Z 起报，IFS 与 GDPS 两个成员的平均；每天 08:40Z 用 00Z 跑一次${prev.change_c == null ? "" : `；比上一轮 ${sdTempSg(prev.change_c, 1, day)}`}${(W.fcst_history || []).length > 1 ? `\n各轮：${W.fcst_history.slice(-4).map(x => `${String(x[0]).slice(11, 13)}Z ${sdTempV(x[1], 1, day)}`).join(" → ")}` : ""}`) : "",
     W.gfs ? cell("GFS 原始", W.gfs.tmax_c, "WRF 的输入：美国 GFS 自己的 2 m 气温，3 小时一个点") : ""].join("")}</div>`;
   const IGS = W.nowcast_ig_scores || {}, NS = W.nowcast_scores || {};
-  const sc = (x, word) => `${word} ${x && x.n ? `${sdN(x.mae_c, 1)}°（${x.n} 天）` : "积累中"}`;
+  const sc = (x, word) => `${word} ${x && x.n ? `${sdTempDiff(x.mae_c, 1, day)}（${x.n} 天）` : "积累中"}`;
   const tip = `用卫星实测云的 WRF：GFS 前一天 18Z 驱动、9 km，当地约 11 点起跑；卫星云量与云厚（葵花）放进辐射，最新一张之后沿用；已与当时机场报文最高取大。`
     + `\n只读，不进任何层；前向测试满 15 个闭日后判定。`;
   const wrfAt = pick && pick.at ? pick.at : issues.length ? issues[issues.length - 1].ready_utc : NC ? NC.ready_utc : null;
   return sdModelCard({title, tag, color: SD_COL.WRF, dg: 1, fresh: wrfAt ? sdAgeSpan(wrfAt, "sd-age sd-bare") : "",
-    value: `${sdN(lead, 1)}°C`, valueTip: tip,
+    value: sdTemp(lead, 1, day), valueTip: tip,
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? lead - bel.mean : null, "WRF 减当前服务信念均值"], ["比市场", mk == null ? null : lead - mk, "WRF 减市场均值"]],
-    sub: pick && pick === RT.ig ? `临近预报·IFS+GDPS · 当地 ${loc(RT.ig.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`
-      : pick && pick === RT.gfs ? `临近预报·GFS · 用卫星实测云（${satAt || "—"}）· 当地 ${loc(RT.gfs.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`
-      : `1 日预报 · ${String(prev.init_utc || "").slice(5, 10)} ${String(prev.init_utc || "").slice(11, 13)}Z 起报${prev.change_c == null ? "" : ` · 比上一轮 ${sdSg(prev.change_c, 1)}°C`}${W.truth_c == null ? "" : ` · 实测 ${sdN(W.truth_c, 0)}°C`}`,
+    sub: pick && pick === RT.ig ? `临近预报·IFS+GDPS · 当地 ${loc(RT.ig.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdTemp(W.truth_c, 0, day)}`}`
+      : pick && pick === RT.gfs ? `临近预报·GFS · 用卫星实测云（${satAt || "—"}）· 当地 ${loc(RT.gfs.at)} 出数${W.truth_c == null ? "" : ` · 实测 ${sdTemp(W.truth_c, 0, day)}`}`
+      : `1 日预报 · ${String(prev.init_utc || "").slice(5, 10)} ${String(prev.init_utc || "").slice(11, 13)}Z 起报${prev.change_c == null ? "" : ` · 比上一轮 ${sdTempSg(prev.change_c, 1, day)}`}${W.truth_c == null ? "" : ` · 实测 ${sdTemp(W.truth_c, 0, day)}`}`,
     body, trend,
     foot: `前向误差：${[sc(W.fcst_score, "1日"), sc(IGS.sat_obs_c, "临近IG"), sc(IGS.gfs_sat_obs_c, "临近GFS"), sc(NS.sat_obs_c, "GFS冻结")].join(" · ")}`});
 }
@@ -2760,8 +3545,8 @@ function sdMos(day){
   const isSeb = X.engine === "p0_seb_bayes";
   const isP0 = isSeb || X.temperature_reference_mode === "P0_CENTRE_PLUS_NATIVE_ROLL_SHAPE";
   const base = X.forecast_tmax_ref_c ?? X.forecast_tmax_d1_c;
-  const title = isSeb ? "观测更新型 MOS (SEB v5)" : "观测更新型 MOS";
-  const curSebVer = X.version || ((typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v20");
+  const title = isSeb ? "观测更新型 MOS (SEB)" : "观测更新型 MOS";
+  const curSebVer = X.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
   const tag = isSeb ? `生产同源 · ${curSebVer}` : isP0 ? "看板与生产同基准 · P0 基准" : "看板参考 · 含动态项";
   if(X.state !== "ok" || base == null)
     return sdModelCard({title, tag, empty: X.state === "waiting_satellite" ? `日照${sunGap.word}` : X.state === "unfitted" ? "还没有拟合" : "还没有报文"});
@@ -2781,32 +3566,32 @@ function sdMos(day){
     [{pts: P.map(x => [x[0], x[1]]), stroke: SD_COL.MOS, width: 2, label: "MOS 推算"}],
     P.map(x => [x[0], x[1] - x[2], x[1] + x[2]]), SD_COL.MOS, {day: day.event_date, ...sdAxisOpts(day)})}</div>` : "";
   const parts = Object.entries(X.parts_c || {}).filter(([, v]) => Math.abs(v) >= 0.05).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-    .map(([k, v]) => `<span class="sd-d0-part ${v > 0 ? "up" : "down"}" title="${sdEsc(`对 ΔT 的贡献 ${sdSg(v, 2)}°C`)}">${sdEsc(SD_MOS_NAMES[k] || k)} ${sdSg(v, 2)}</span>`).join("");
+    .map(([k, v]) => `<span class="sd-d0-part ${v > 0 ? "up" : "down"}" title="${sdEsc(`对 ΔT 的贡献 ${sdTempSg(v, 2, day)}`)}">${sdEsc(SD_MOS_NAMES[k] || k)} ${sdTempDiffV(v, 2, day)}</span>`).join("");
   const fwd = ((((X.forward || {}).versions || {})[X.version] || {}).by_hour || {})[String(X.hour)];
   const baseLabel = isP0 ? "P0 中心" : "日前预报";
   const tip = isSeb
-    ? `${baseLabel} ${sdN(base, 2)}°C ＋ 最新 ${hh2(X.hour)}:00 的 SEB 物理总偏移 ${sdSg(X.total_c, 2)}°C（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdSg(hi.total_c, 2)}°C）。与现行生产 ${curSebVer} 完全同源，采用删失 Student-t（σ ${sdN(X.resid_sd_c, 2)}°C，ν ${sdN(X.t_df, 1)}），上方众数为纯物理 P_seb 众数桶。`
+    ? `${baseLabel} ${sdTemp(base, 2, day)} ＋ 最新 ${hh2(X.hour)}:00 的 SEB 物理总偏移 ${sdTempSg(X.total_c, 2, day)}（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdTempSg(hi.total_c, 2, day)}）。与现行生产 ${curSebVer} 完全同源，采用删失 Student-t（σ ${sdTempDiff(X.resid_sd_c, 2, day)}，ν ${sdN(X.t_df, 1)}），上方众数为纯物理 P_seb 众数桶。`
     : isP0
-    ? `${baseLabel} ${sdN(base, 1)}°C ＋ 最新 ${hh2(X.hour)}:00 的 ΔT ${sdSg(X.total_c, 2)}°C（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdSg(hi.total_c, 2)}°C）。气温与已观测最高温对 P0 中心＋9 家纯原生滚动日型（${(X.native_shape_systems || []).join("/") || "原生确定性"}），其余因子（露点、湿度、风、降水、日照）对 D1；`
+    ? `${baseLabel} ${sdTemp(base, 1, day)} ＋ 最新 ${hh2(X.hour)}:00 的 ΔT ${sdTempSg(X.total_c, 2, day)}（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdTempSg(hi.total_c, 2, day)}）。气温与已观测最高温对 P0 中心＋9 家纯原生滚动日型（${(X.native_shape_systems || []).join("/") || "原生确定性"}），其余因子（露点、湿度、风、降水、日照）对 D1；`
       + `按站分层收缩拟合，0–23 点每小时一套系数；各档概率用 t 分布（自由度 ${X.t_df || "—"}）。\n`
       + `与生产 p0_mos_bayes_v10 同基准（FROZEN_BASE_ONLY，不含 night/M18 动态项）。`
-    : `日前预报最高温 ${sdN(base, 1)}°C ＋ 最新 ${hh2(X.hour)}:00 的 ΔT ${sdSg(X.total_c, 2)}°C（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdSg(hi.total_c, 2)}°C）。ΔT＝${String(X.hour).padStart(2, "0")}:00 前报文与卫星对日前预报的偏差（气温、露点、湿度、风、降水、日照，12 点起含已观测最高温）乘本站系数，再加站点偏差；`
+    : `日前预报最高温 ${sdTemp(base, 1, day)} ＋ 最新 ${hh2(X.hour)}:00 的 ΔT ${sdTempSg(X.total_c, 2, day)}（今天推算最高曾是 ${hh2(hi.hour)}:00 的 ${sdTempSg(hi.total_c, 2, day)}）。ΔT＝${String(X.hour).padStart(2, "0")}:00 前报文与卫星对日前预报的偏差（气温、露点、湿度、风、降水、日照，12 点起含已观测最高温）乘本站系数，再加站点偏差；`
       + `按站分层收缩拟合，0–23 点每小时一套系数；各档概率用 t 分布（自由度 ${X.t_df || "—"}）。`
       + `\n宪章 285 起生产 P1 已采用冻结基线版（FROZEN_BASE_ONLY）做 P0＋MOS 贝叶斯更新；本卡片保留看板实时动态版（含 night/M18），只读供对比参考。`;
   // The estimate stands as of the latest absorbed report (including sub-hourly
   // reports in the current hour), falling back to the hour boundary.
   const mosAt = X.as_of_utc || new Date(sdDayStartMs(day.event_date) + X.hour * 3600e3).toISOString();
   return sdModelCard({title, tag, color: SD_COL.MOS, fresh: sdAgeSpan(mosAt, "sd-age sd-bare"),
-    value: `${sdN(est, 2)}°C`, valueTip: tip, mode: top ? top.bucket : null, modeP: top ? top.p : null,
+    value: sdTemp(est, 2, day), valueTip: tip, mode: top ? top.bucket : null, modeP: top ? top.p : null,
     modeLabel: "众数",
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? est - bel.mean : null, "MOS 推算减当前服务信念均值"], ["比市场", mk == null ? null : est - mk, "MOS 推算减市场均值"]],
-    sub: `${baseLabel} ${sdN(base, 1)}°C ${sdSg(X.total_c, 1)}（最新 ${hh2(X.hour)}:00）${hi.hour === X.hour ? "" : ` · 今天推算最高 ${hh2(hi.hour)}:00 → ${sdN(base + hi.total_c, 1)}°C`} · σ ${sdN(X.resid_sd_c, 2)} · ${X.station_fit ? "本站系数" : "全队系数"}`,
+    sub: `${baseLabel} ${sdTemp(base, 1, day)} ${sdTempDiffV(X.total_c, 1, day)}（最新 ${hh2(X.hour)}:00）${hi.hour === X.hour ? "" : ` · 今天推算最高 ${hh2(hi.hour)}:00 → ${sdTemp(base + hi.total_c, 1, day)}`} · σ ${sdTempDiff(X.resid_sd_c, 2, day)} · ${X.station_fit ? "本站系数" : "全队系数"}`,
     body: (X.evidence_mode !== "METAR_ONLY_NO_SAT" && sunGap.failed ? `<div class="down" title="${sdEsc(sunGap.detail)}">日照采集异常 · MOS 数据到 ${hh2(X.hour)}:00</div>` : "")
       + (parts ? `<div class="sd-d0-parts">${parts}</div>` : ""), trend,
     foot: isSeb ? `与生产 ${curSebVer} 同源 · 纯物理 SEB 状态机逐小时推算（P_seb 众数）`
-      : fwd && fwd.n ? `前向误差（${fwd.days} 天）：MOS ${sdN(fwd.mae_composite_c, 2)} · 日前 ${sdN(fwd.mae_raw_c, 2)}°C`
+      : fwd && fwd.n ? `前向误差（${fwd.days} 天）：MOS ${sdTempDiff(fwd.mae_composite_c, 2, day)} · 日前 ${sdTempDiff(fwd.mae_raw_c, 2, day)}`
       : isP0 ? "看板与生产同基准 · P0 中心 + 纯原生滚动日型（FROZEN_BASE_ONLY）"
-      : `历史样本外误差：9 点 1.12 · 13 点 0.63 · 17 点 0.18°C`});
+      : `历史样本外误差：9 点 ${sdTempDiff(1.12, 2, day)} · 13 点 ${sdTempDiff(0.63, 2, day)} · 17 点 ${sdTempDiff(0.18, 2, day)}`});
 }
 // Charter 267 补记七 (user 2026-10-16 「照样上线：生产F文件写pick、看板确定性预报显示选桶，
 // 标注未验证、不接车道」): F's bucket, the one below or the one above, from the

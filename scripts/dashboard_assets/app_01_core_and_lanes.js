@@ -12,6 +12,26 @@ Object.keys(D).forEach(key => {
     set(value){ held = value; }});
 });
 const h = (s) => String(s == null ? "" : s);
+// Single source of truth for active production model versions (driven by backend D.model_version_scope;
+// never hardcode p0_ngr_vNN / p0_seb_bayes_vNN in frontend JS).
+function curP0Rule(){
+  if(typeof D === "undefined" || !D) return "P0";
+  return String(
+    (D.model_version_scope && D.model_version_scope.p0_ngr_rule)
+    || (D.p0_ngr && D.p0_ngr.rule)
+    || "P0"
+  );
+}
+function curP1Ver(){
+  if(typeof D === "undefined" || !D) return "P1";
+  return String(
+    (D.model_version_scope && D.model_version_scope.p1_posterior_version)
+    || (D.mos_bayes && D.mos_bayes.seb && D.mos_bayes.seb.posterior_version)
+    || (D.mos_bayes && D.mos_bayes.posterior_version)
+    || D.p0_mos_bayes_version
+    || "P1"
+  );
+}
 // Lazy-mount registry for closed <details> and hidden panes so initial paint
 // never constructs tens of thousands of off-screen DOM nodes.
 const __LAZY_HTML = Object.create(null);
@@ -1063,8 +1083,18 @@ function pnlCalendarRefresh(force){
   if(btn){ btn.disabled = true; btn.textContent = "刷新中…"; }
   const url = "http://127.0.0.1:8788/api/pnl-calendar" + (force ? "?force=1" : "");
   fetch(url).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(res => {
-    if(res && res.obs_vs_fc_shift_lane) D.obs_vs_fc_shift_lane = res.obs_vs_fc_shift_lane;
-    if(res && res.seb_edge_stop_lane) D.seb_edge_stop_lane = res.seb_edge_stop_lane;
+    if(res && res.obs_vs_fc_shift_lane){
+      if(!res.obs_vs_fc_shift_lane.top_blockers && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.top_blockers){
+        res.obs_vs_fc_shift_lane.top_blockers = D.obs_vs_fc_shift_lane.top_blockers;
+      }
+      D.obs_vs_fc_shift_lane = res.obs_vs_fc_shift_lane;
+    }
+    if(res && res.seb_edge_stop_lane){
+      if(!res.seb_edge_stop_lane.top_blockers && D.seb_edge_stop_lane && D.seb_edge_stop_lane.top_blockers){
+        res.seb_edge_stop_lane.top_blockers = D.seb_edge_stop_lane.top_blockers;
+      }
+      D.seb_edge_stop_lane = res.seb_edge_stop_lane;
+    }
     const cal = document.getElementById("pnl-cal");
     if(cal) cal.innerHTML = pnlCalendarBody();
     const sumBox = document.getElementById("pcal-stats-wrap");
@@ -2251,7 +2281,7 @@ function mosV3MakerLane(){
   const pausePill=RT.live_pause_present?` <span class="pill amber">全局急停 live_paused.flag 生效</span>`:"";
   const hrWin=Array.isArray(S.local_hour_window)?S.local_hour_window.join("–"):"9–20";
   const fmtRcpt=(label,rc)=>rc?`${label}:${h(rc.state||"—")}(新记${rc.recorded??"—"}/跳${rc.skipped_existing??"—"}/发${rc.sent??"—"}/窗${rc.scopes_in_window??"—"}/信封${rc.envelopes_valid??"—"}/盘口${rc.books_fresh??"—"})`:`${label}:—`;
-  const activeMosVer=(T.by_version&&T.by_version[0]&&T.by_version[0].posterior_version)||S.posterior_version||"p0_mos_bayes_v10";
+  const activeMosVer=(T.by_version&&T.by_version[0]&&T.by_version[0].posterior_version)||S.posterior_version||(typeof curP1Ver==="function"?curP1Ver():((typeof D!=="undefined"&&((D.model_version_scope&&D.model_version_scope.p1_posterior_version)||D.p0_mos_bayes_version))||"P1"));
   const head=`<div class="card"><b>mos_v3_maker（MOS 直连挂单线）</b> ${statusPill}${pausePill}
     <span class="muted">直连 <code>${h(activeMosVer)}</code>（不走旧兑现层 b）；实盘口径 ${h((S.sides||[]).join("/")||"—")} ≥ ${pct(S.min_edge)}，影子口径 ${h((S.shadow_sides||[]).join("/")||"—")} ≥ ${pct(S.shadow_min_edge)}；当地 ${h(hrWin)}h；单腿 ${usd(S.stake_min_usdc)}–${usd(S.stake_max_usdc)}（名义上限 ${usd(S.max_leg_notional_usdc)}），GTD ${h(S.rung_horizon_seconds)}s，午后锁顶吃单 ${S.cool_lock_taker_enabled?"开":"关"}；单站日 ≤ ${usd(S.max_station_day_usdc)} / ${h(S.max_legs_per_station_day)} 腿，全线日 ≤ ${usd(S.max_daily_cost_usdc)}。</span>
     <div class="muted">${fmtRcpt("周期头",RT.head_receipt)} · ${fmtRcpt("周期尾",RT.tail_receipt)} · 心跳 ${h(RT.daemon_heartbeat_at||"—")}${RT.daemon_stopped_at?` · 停止 ${h(RT.daemon_stopped_at)}`:""}</div></div>`;
@@ -2363,8 +2393,8 @@ function obsVsFcShiftLane(){
     return hs.length > 1 && hs[hs.length - 1] - hs[0] === hs.length - 1
       ? `${hs[0]}–${hs[hs.length - 1]}h` : hs.map(x => `${x}h`).join("/");
   };
-  const ruleEngVer=(typeof D!=="undefined"&&((D.model_version_scope&&D.model_version_scope.p1_posterior_version)||D.p0_mos_bayes_version))?String((D.model_version_scope&&D.model_version_scope.p1_posterior_version)||D.p0_mos_bayes_version):"p0_seb_bayes_v20";
-  const ruleTip=`引擎 ${ruleEngVer} (Stage-A × SEB-BSM 融合) + 全额 1/12 亚整数量化 · 同桶共振/异桶互斥 · 1/4 凯利单腿上限由单笔旋钮直控：\n1) 子车道 A（当地 ${(S.entry_local_hours_a||[8,9,10,11,12,13,14,15]).join("/")}h，τ∈[0.12, ${S.max_tau_a??0.5})，仅 37 C 站）：P_seb 概率众数偏离 P0均温桶（ΔP≥+${(minLeadA*100).toFixed(0)}%），净边际 ≥ ${(minEdge10A*100).toFixed(0)}%(早)/${(minEdgeA*100).toFixed(0)}%，卖一 0.05–${maxAskA.toFixed(2)}，单笔上限 ${usd(S.stake_usdc_a ?? 1)}；0 桶影子对照\n2) 子车道 B（当地 ${(S.entry_local_hours_b||[12,13,14,15,16,17,18]).join("/")}h，τ≥${S.min_tau_b??0.6}，A 未入场）：午后锁底相邻双桶，总成本 ≤ ${p3(S.afternoon_max_pair_cost)}（单腿 ≤ ${usd(S.afternoon_max_leg_notional_usdc ?? 4.5)} / 合计 ≤ ${usd(S.afternoon_max_pair_notional_usdc ?? 5.5)}）\n3) SEB-BSM×P1 众数混合线（当地 ${hrsSpan(HS.entry_local_hours,[9,10,11,12,13,14,15,16,17,18])}）：P_exec 众数/近并列众数单桶 TAKER_1B${HS.enable_2b_cover?" + 午后双桶 TAKER_2B":""}（卖一 ${p3(HS.min_ask??0.18)}–${p3(HS.max_ask??0.76)}，单笔上限 ${usd(HS.stake_usdc??3)}，≤${HS.max_entries_per_station_day??2}轮/站日），三态门槛 LOCK_CAP ${p3(HS.edge_late_lock??0.07)} / SURGE_SWING ${p3(HS.edge_catalyst??0.085)} / STEADY ${p3(HS.edge_steady??0.135)}，止损 ${HS.enable_stop_loss===false?"关":"开"} · 止盈 ${HS.enable_overpriced_tp?"开":"关"}\n子车道 C：${enableC ? `已开启（${(S.entry_local_hours_c||[14,15,16,17]).join("/")}h）` : "已退役（历史统计保留）"}`;
+  const ruleEngVer=(typeof curP1Ver==="function"?curP1Ver():((typeof D!=="undefined"&&((D.model_version_scope&&D.model_version_scope.p1_posterior_version)||D.p0_mos_bayes_version))||"P1"));
+  const ruleTip=`引擎 ${ruleEngVer} (Stage-A × SEB-BSM 融合) + 全额 1/12 亚整数量化 · 活仓同桶共振/异桶互斥（已物理死桶旧持仓不阻塞对侧） · 1/4 凯利单腿上限由单笔旋钮直控：\n1) 子车道 A（当地 ${(S.entry_local_hours_a||[8,9,10,11,12,13,14,15]).join("/")}h，τ∈[0.12, ${S.max_tau_a??0.5})，冷偏移 z<0 须 τ≥${S.min_tau_neg_a??0.25}，仅 37 C 站）：P_seb 概率众数偏离 P0均温桶（ΔP≥+${(minLeadA*100).toFixed(0)}%），净边际 ≥ ${(minEdge10A*100).toFixed(0)}%(早)/${(minEdgeA*100).toFixed(0)}%，卖一 0.05–${maxAskA.toFixed(2)}，单笔上限 ${usd(S.stake_usdc_a ?? 1)}；0 桶影子对照\n2) 子车道 B（当地 ${(S.entry_local_hours_b||[12,13,14,15,16,17,18]).join("/")}h，τ≥${S.min_tau_b??0.6}，A 未入场）：午后锁底相邻双桶，总成本 ≤ ${p3(S.afternoon_max_pair_cost)}（单腿 ≤ ${usd(S.afternoon_max_leg_notional_usdc ?? 4.5)} / 合计 ≤ ${usd(S.afternoon_max_pair_notional_usdc ?? 5.5)}）\n3) SEB-BSM×P1 众数混合线（当地 ${hrsSpan(HS.entry_local_hours,[9,10,11,12,13,14,15,16,17,18])}，距峰值 ≤${HS.max_entry_hours_to_peak??6}h）：严格第一众数单桶 TAKER_1B${HS.enable_2b_cover?" + 备用双桶 TAKER_2B":""}（卖一 ${p3(HS.min_ask??0.18)}–${p3(HS.max_ask??0.76)}，°F 站 ≥${HS.f_afternoon_start_hour??13}h 至 ${p3(HS.f_afternoon_max_ask??0.86)}，单笔上限 ${usd(HS.stake_usdc??3)}，≤${HS.max_entries_per_station_day??2}轮/站日），三态基础门 LOCK_CAP ${p3(HS.edge_late_lock??0.07)}/${p3(HS.edge_catalyst??0.085)} · SURGE_SWING ${p3(HS.edge_surge??0.115)} · STEADY ${p3(HS.edge_steady??0.135)}（叠加刀锋/宽分布/峰前>3h 与 STEADY 卖盘厚墙 + 全凯利 ≥${((HS.steady_min_kelly_f??0.28)*100).toFixed(0)}%），FAK 止损 ${HS.enable_stop_loss===false?"关":"开"} · 止盈 ${HS.enable_overpriced_tp?"开":"关"}；首笔止损清仓或物理死桶后下小时解锁独立第 2 轮（禁重买旧桶）\n子车道 C：${enableC ? `已开启（${(S.entry_local_hours_c||[14,15,16,17]).join("/")}h）` : "已退役（历史统计保留）"}`;
   const rtTip=`[A/B] ${fmtRcpt("周期头",RT.head_receipt)} · ${fmtRcpt("周期尾",RT.tail_receipt)}\n[混合线] ${fmtHybRcpt("周期头",HRT.head_receipt)} · ${fmtHybRcpt("周期尾",HRT.tail_receipt)}\n心跳 ${RT.daemon_heartbeat_at||HRT.daemon_heartbeat_at||"—"}`;
   const hbRaw=RT.daemon_heartbeat_at||HRT.daemon_heartbeat_at;
   const hbShort=hbRaw?String(hbRaw).slice(5,16).replace("T"," "):"—";
@@ -2477,27 +2507,132 @@ function obsVsFcShiftLane(){
     ? lazyDetails(dayAndRefSummary, buildDayAndRef, 'class="os-fold"')
     : `<details class="os-fold"><summary>${dayAndRefSummary}</summary>${buildDayAndRef()}</details>`;
 
-  const verRows=(T.by_version||[]).map(v=>{
+  const verList = T.by_version || [];
+  const verHistCount = Math.max(0, verList.length - 3);
+  const verRows = verList.map((v, idx) => {
     const span=v.first_date&&v.last_date?(v.first_date===v.last_date?v.first_date.slice(5):`${v.first_date.slice(5)}–${v.last_date.slice(5)}`):"—";
     const vpx=lanePx(v), vevu=laneEvUsd(v);
-    return `<tr><td class="mono">${h(v.version)}</td><td class="mono muted">${h(span)}</td>
+    const histAttr = idx >= 3 ? ` data-ver-hist="1" hidden` : "";
+    return `<tr${histAttr}><td class="mono">${h(v.version)}</td><td class="mono muted">${h(span)}</td>
       <td class="mono">${h(v.entries)}</td><td class="mono">${h(v.settled_entries)}(${h(v.wins)})</td>
       <td class="mono">${v.settled_entries?pct(v.hit_rate):"—"}</td><td class="mono" title="${attr(evTip(v, v.version))}">${p3(vpx)}</td>
       <td class="mono ${pnlCls(vevu)}" title="${attr(evTip(v, v.version))}"><b>${sUsd(vevu)}</b></td>
       <td class="mono">${usd(v.cost_usdc)}</td>
       <td class="mono ${pnlCls(v.pnl_usdc)}">${v.settled_entries?`${sUsd(v.pnl_usdc)} (${sPct(v.roi)})`:"—"}</td></tr>`;
   }).join("");
-  const verCard=verRows?`<div class="os-box" style="margin-top:8px"><div class="os-box-t">按版本统计盈亏</div>
+  const verToggleBtn = verHistCount > 0
+    ? `<button type="button" class="os-blk-btn" data-hist-count="${verHistCount}" aria-expanded="false" onclick="toggleOsVerHist(this)">显示历史版本 (+${verHistCount})</button>`
+    : "";
+  const verCard=verRows?`<div class="os-box" data-ver-box="1" style="margin-top:8px"><div class="os-blk-head" style="margin-bottom:5px"><div class="os-box-t" style="margin-bottom:0">按版本统计盈亏${verHistCount>0?` <span class="muted" style="font-weight:400;font-size:11.5px">默认近 3 版</span>`:""}</div>${verToggleBtn}</div>
     <div class="scroll"><table class="os-tab"><thead><tr><th>规则版本</th><th>日期段</th><th>笔</th><th>结(中)</th><th>胜率</th><th>均价</th><th title="实盘总盈亏 ÷ 已结算笔数（悬停看票面/按股 EV）">每笔 EV</th><th>成本</th><th>盈亏 (ROI)</th></tr></thead><tbody>${verRows}</tbody></table></div></div>`:"";
 
+  const blockersSection = renderLaneTopBlockers(T.top_blockers, HT.top_blockers);
   const dirSection = renderObsShiftDirCurves(T.direction_curves);
   const hybSection = HT.available
     ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line,rgba(148,163,184,0.22))">${sebEdgeStopLane({embedded:true})}</div>`
     : "";
-  return head+totals+dirSection+zoneCard+verCard+dayAndRef+hybSection;
+  return head+totals+blockersSection+dirSection+zoneCard+verCard+dayAndRef+hybSection;
 }
 
 const _osRoot = typeof window !== "undefined" ? window : globalThis;
+_osRoot.toggleOsVerHist = function(btn){
+  if(!btn || typeof btn.closest !== "function") return;
+  const box = btn.closest("[data-ver-box]");
+  if(!box) return;
+  const rows = box.querySelectorAll('tr[data-ver-hist="1"]');
+  const show = btn.getAttribute("aria-expanded") !== "true";
+  rows.forEach(tr => { tr.hidden = !show; });
+  btn.setAttribute("aria-expanded", show ? "true" : "false");
+  btn.classList.toggle("on", show);
+  const n = btn.getAttribute("data-hist-count") || rows.length;
+  btn.textContent = show ? "收起历史版本" : `显示历史版本 (+${n})`;
+};
+
+_osRoot._osBlockerWin = _osRoot._osBlockerWin || "d7";
+_osRoot._osBlockerWinUserSet = Boolean(_osRoot._osBlockerWinUserSet);
+_osRoot.setOsBlockerWin = function(win){
+  const valid = (win === "h24" || win === "today_et" || win === "d7" || win === "all") ? win : "d7";
+  _osRoot._osBlockerWin = valid;
+  _osRoot._osBlockerWinUserSet = true;
+  const host = typeof document !== "undefined" ? document.getElementById("os-lane-blockers-host") : null;
+  if(host){
+    const T = (typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane) || {};
+    const HT = (typeof D !== "undefined" && D && D.seb_edge_stop_lane) || {};
+    const html = renderLaneTopBlockers(T.top_blockers, HT.top_blockers);
+    if(html) host.outerHTML = html;
+  }
+};
+
+function renderLaneTopBlockers(obsBlk, sebBlk){
+  const ob = obsBlk || {}, sb = sebBlk || {};
+  const bySub = ob.by_sub_lane || {};
+  const cards = [
+    {key:"A", title:"实况偏移线 · 子车道 A", cls:"", data:bySub.A_morning_1b || null, empty:"该窗口无阻断（不含0桶对照）"},
+    {key:"B", title:"实况偏移线 · 子车道 B", cls:"is-b", data:bySub.B_afternoon_2b || null, empty:"该窗口无阻断"},
+    {key:"SEB", title:"SEB-BSM×P1 众数混合线", cls:"is-hyb", data:sb.buy || null, empty:"该窗口无 BUY 下单阻断"},
+  ].filter(c => c.data != null);
+  if(!cards.length) return "";
+
+  const winCount = w => cards.reduce((acc, c) => acc + Number((((c.data || {}).windows || {})[w] || {}).total || 0), 0);
+  let win = _osRoot._osBlockerWin || "d7";
+  if(!_osRoot._osBlockerWinUserSet && win === "d7" && winCount("d7") === 0 && winCount("all") > 0){
+    win = "all";
+  }
+  const todayEt = ob.today_et_date || sb.today_et_date || "";
+  const winDefs = [
+    ["h24", "近 24 小时"],
+    ["today_et", todayEt ? `今日 ET (${todayEt.slice(5)})` : "今日 (ET)"],
+    ["d7", "近 7 天"],
+    ["all", "全部"],
+  ];
+  const tabs = winDefs.map(([k, lbl]) =>
+    `<button type="button" class="os-blk-btn${win===k?" on":""}" onclick="setOsBlockerWin('${k}')">${h(lbl)} <span class="mono">${winCount(k)}</span></button>`
+  ).join("");
+
+  const renderCard = c => {
+    const wData = ((c.data || {}).windows || {})[win] || {total:0, station_days:0, items:[]};
+    const items = Array.isArray(wData.items) ? wData.items.slice(0, 5) : [];
+    const body = items.length ? `<div class="os-blk-list">${items.map((it, idx) => {
+      const pctNum = Math.max(0, Math.min(100, Number(it.share || 0) * 100));
+      const tip = `${it.label} (${it.code})\n次数：${it.count}（占本车道 ${pctNum.toFixed(1)}%）· 涉及 ${it.station_days ?? 0} 站日\n最近原值：${it.sample || it.code}`;
+      return `<div class="os-blk-item" title="${attr(tip)}">
+        <div class="os-blk-row">
+          <span class="os-blk-left"><span class="os-blk-rk${idx===0?" top1":""}">${idx+1}</span><span class="os-blk-lbl">${h(it.label || it.code)}</span></span>
+          <span class="os-blk-val mono"><b>${h(it.count)}</b> · ${pctNum.toFixed(0)}% · ${h(it.station_days ?? 0)}日</span>
+        </div>
+        <div class="os-blk-track"><div class="os-blk-fill" style="width:${Math.max(2, pctNum).toFixed(1)}%"></div></div>
+      </div>`;
+    }).join("")}</div>` : `<div class="muted" style="font-size:11.5px;padding:6px 0">${h(c.empty)}</div>`;
+    const meta = wData.total ? `${wData.total} 次 · ${wData.station_days ?? 0} 站日` : "0 次";
+    return `<div class="os-blk-card ${c.cls}">
+      <div class="os-blk-ch"><span class="os-blk-cn">${h(c.title)}</span><span class="os-blk-cm mono">${h(meta)}</span></div>
+      ${body}
+    </div>`;
+  };
+
+  const fmtSkipped = (prefix, list) => {
+    const arr = Array.isArray(list) ? list.slice(0, 5) : [];
+    if(!arr.length) return "";
+    const tip = arr.map(x => `${x.label} (${x.code}) ×${x.count}`).join(" · ");
+    const short = arr.slice(0, 3).map(x => `${h(x.label)} <b class="mono">×${h(x.count)}</b>`).join(" · ");
+    return `<span title="${attr(tip)}">${h(prefix)}：${short}${arr.length > 3 ? ` <span class="muted">等${arr.length}项</span>` : ""}</span>`;
+  };
+  const skipParts = [
+    fmtSkipped("偏移线本轮前置跳过", ob.latest_skipped),
+    fmtSkipped("混合线本轮前置跳过", sb.latest_skipped),
+  ].filter(Boolean);
+  const foot = skipParts.length ? `<div class="os-blk-foot">${skipParts.join("")}</div>` : "";
+
+  return `<div id="os-lane-blockers-host" class="os-box os-blk-wrap">
+    <div class="os-blk-head">
+      <div class="os-blk-title">各车道阻断下单 Top 5 <span class="muted" style="font-weight:400;font-size:11.5px">按原因归并 · 含次数 / 占比 / 涉及站日（悬停看原值样例）</span></div>
+      <div class="os-blk-tabs" role="group" aria-label="阻断统计时间窗">${tabs}</div>
+    </div>
+    <div class="os-blk-grid3">${cards.map(renderCard).join("")}</div>
+    ${foot}
+  </div>`;
+}
+
 _osRoot._osDirMode = _osRoot._osDirMode || "vs_p0";
 _osRoot.setOsDirMode = function(mode){
   _osRoot._osDirMode = mode === "vs_mkt" ? "vs_mkt" : "vs_p0";
@@ -2620,7 +2755,7 @@ function sebEdgeStopLane(opts){
   const statusPill=S.enabled?`<span class="pill green">实盘运行中</span>`:`<span class="pill red">已关闭</span>`;
   const pausePill=RT.live_pause_present?`<span class="pill amber">急停生效</span>`:"";
   const fmtRcpt=(label,rc)=>rc?`${label} ${rc.state||"—"}（评${rc.evaluated??0}/发${rc.submitted??0}/成${rc.filled??0}）`:`${label} —`;
-  const ruleTip=`SEB-BSM × P1 众数体制混合执行线 (${S.rule||"seb_bsm_p1_mode_hybrid_v3"}) · 每站日最多 ${S.max_entries_per_station_day??2} 轮 · 日上限 ${usd(S.max_daily_cost_usdc)}\n入场窗口：当地 ${(S.entry_local_hours||[9,10,11,12,13,14,15,16,17,18]).join("/")}h · 止损窗口：当地 ${(S.stop_local_hours||[10,21]).slice(0,1)}–${(S.stop_local_hours||[10,21]).slice(-1)}h\n执行：TAKER_1B 吃单${S.enable_2b_cover?" + TAKER_2B 午后双桶":""}（卖一 ${p3(S.min_ask)}–${p3(S.max_ask)}，1/4 凯利单笔上限 ${usd(S.stake_usdc??3)}）\n三态体制动态 Edge：LOCK_CAP ${p3(S.edge_late_lock)} / SURGE_SWING ${p3(S.edge_catalyst)} / STEADY ${p3(S.edge_steady)}\n出场：双模证伪止损 SELL_STOP(${S.enable_stop_loss===false?"关":"开"}) · 溢价止盈 SELL_TP(${S.enable_overpriced_tp?"开":"关"})`;
+  const ruleTip=`SEB-BSM × P1 众数体制混合执行线 (${S.rule||"seb_bsm_p1_mode_hybrid_v3"}) · 每站日最多 ${S.max_entries_per_station_day??2} 轮 · 日上限 ${usd(S.max_daily_cost_usdc)}\n入场窗口：当地 ${(S.entry_local_hours||[9,10,11,12,13,14,15,16,17,18]).join("/")}h · 止损窗口：当地 ${(S.stop_local_hours||[10,21]).slice(0,1)}–${(S.stop_local_hours||[10,21]).slice(-1)}h\n执行：TAKER_1B 吃单${S.enable_2b_cover?" + TAKER_2B 午后双桶":""}（卖一 ${p3(S.min_ask)}–${p3(S.max_ask)}，1/4 凯利单笔上限 ${usd(S.stake_usdc??3)}）\n三态体制动态 Edge：LOCK_CAP ${p3(S.edge_late_lock)} / SURGE_SWING ${p3(S.edge_surge??0.115)} / STEADY ${p3(S.edge_steady)}\n出场与复入：双模证伪止损 SELL_STOP(${S.enable_stop_loss===false?"关":"开"}) · 溢价止盈 SELL_TP(${S.enable_overpriced_tp?"开":"关"}) · 首笔止损清仓或物理死桶后下小时解锁独立第 2 轮（禁重买旧桶）`;
   const rtTip=`${fmtRcpt("周期头",RT.head_receipt)}\n${fmtRcpt("周期尾",RT.tail_receipt)}\n心跳 ${RT.daemon_heartbeat_at||"—"}`;
   const hbShort=RT.daemon_heartbeat_at?String(RT.daemon_heartbeat_at).slice(5,16).replace("T"," "):"—";
   const head=`<div class="os-head is-hyb">
@@ -2701,17 +2836,23 @@ function sebEdgeStopLane(opts){
     ? lazyDetails(sebDayRefSummary, buildSebDayAndRef, 'class="os-fold"')
     : `<details class="os-fold"><summary>${sebDayRefSummary}</summary>${buildSebDayAndRef()}</details>`;
 
-  const verRows=(T.by_version||[]).map(v=>{
+  const verList = T.by_version || [];
+  const verHistCount = Math.max(0, verList.length - 3);
+  const verRows = verList.map((v, idx) => {
     const span=v.first_date&&v.last_date?(v.first_date===v.last_date?v.first_date.slice(5):`${v.first_date.slice(5)}–${v.last_date.slice(5)}`):"—";
     const vpx=sPx(v), vevu=sEvUsd(v);
-    return `<tr><td class="mono">${h(v.version)}</td><td class="mono muted">${h(span)}</td>
+    const histAttr = idx >= 3 ? ` data-ver-hist="1" hidden` : "";
+    return `<tr${histAttr}><td class="mono">${h(v.version)}</td><td class="mono muted">${h(span)}</td>
       <td class="mono">${h(v.entries)}</td><td class="mono">${h(v.settled_entries)}(${h(v.wins)})</td>
       <td class="mono">${v.settled_entries?pct(v.hit_rate):"—"}</td><td class="mono" title="${attr(sEvTip(v, v.version))}">${p3(vpx)}</td>
       <td class="mono ${pnlCls(vevu)}" title="${attr(sEvTip(v, v.version))}"><b>${sUsd(vevu)}</b></td>
       <td class="mono">${usd(v.cost_usdc)}</td>
       <td class="mono ${pnlCls(v.pnl_usdc)}">${v.settled_entries?`${sUsd(v.pnl_usdc)} (${sPct(v.roi)})`:"—"}</td></tr>`;
   }).join("");
-  const verCard=verRows?`<div class="os-box" style="margin-top:8px"><div class="os-box-t">按版本统计盈亏</div>
+  const verToggleBtn = verHistCount > 0
+    ? `<button type="button" class="os-blk-btn" data-hist-count="${verHistCount}" aria-expanded="false" onclick="toggleOsVerHist(this)">显示历史版本 (+${verHistCount})</button>`
+    : "";
+  const verCard=verRows?`<div class="os-box" data-ver-box="1" style="margin-top:8px"><div class="os-blk-head" style="margin-bottom:5px"><div class="os-box-t" style="margin-bottom:0">按版本统计盈亏${verHistCount>0?` <span class="muted" style="font-weight:400;font-size:11.5px">默认近 3 版</span>`:""}</div>${verToggleBtn}</div>
     <div class="scroll"><table class="os-tab"><thead><tr><th>规则版本</th><th>日期段</th><th>笔</th><th>结(盈)</th><th>胜率</th><th>均价</th><th title="实盘总盈亏 ÷ 已结算笔数（悬停看票面/按股 EV）">每笔 EV</th><th>成本</th><th>盈亏 (ROI)</th></tr></thead><tbody>${verRows}</tbody></table></div></div>`:"";
 
   const hitSection = renderSebHitCurves(T.hit_curves);

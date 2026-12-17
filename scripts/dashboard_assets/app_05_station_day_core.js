@@ -4,7 +4,7 @@ function sdDetPick(P){
   if(P.state !== "READY") return `<b class="muted" title="保 F 倾斜选桶（未验证）">选桶 ${sdEsc(SD_PICK_STATE[P.state] || P.state)}</b>`;
   const name = P.offset > 0 ? "F+1" : P.offset < 0 ? "F−1" : "F";
   const probs = Object.entries(P.probabilities || {}).map(([k, v]) => `${k} ${sdPc(v, 0)}`).join(" · ");
-  const tip = `保 F 倾斜选桶（宪章 267 补记七）：N(F, σ ${sdN(P.sigma_c, 2)}°C) 上 F 桶概率不动，按成员结构与轮次改动在两侧之间搬质量，取最可能一档。`
+  const tip = `保 F 倾斜选桶（宪章 267 补记七）：N(F, σ ${sdTempDiff(P.sigma_c, 2)}) 上 F 桶概率不动，按成员结构与轮次改动在两侧之间搬质量，取最可能一档。`
     + `\n三档：${probs}\nP(暖) ${sdPc(P.p_warm, 0)}（只看 F 位置 ${sdPc(P.p_warm_position, 0)}）`
     + `\n未验证：生产代码按挂牌时刻严格重放 09-22..10-14 命中 33.5% 对 F 33.3%，无增益；只显示，不接任何车道。`;
   return `<b class="sd-det-pick${P.offset ? " moved" : ""}" title="${sdEsc(tip)}">选桶 ${name} · ${sdEsc(P.bucket)} <span class="sd-sub">未验证</span></b>`;
@@ -101,7 +101,7 @@ function sdDetMedian(day, basis){
       if(e.val == null) return;
       const prev = out.length ? out[out.length - 1][1] : null;
       out.push([e.at, e.val, prev != null && Math.round(prev) !== Math.round(e.val)
-        ? `${sdLocal(e.at, true)} ${SD_DET_LABEL[e.p] || e.p} 新一轮到货 ${sdN(e.v, 1)}°C${e.prevRaw == null ? "（首轮）" : `（上一轮 ${sdN(e.prevRaw, 1)}）`}\n专属预报 ${Math.round(prev)}°C→${Math.round(e.val)}°C 桶` : null]);
+        ? `${sdLocal(e.at, true)} ${SD_DET_LABEL[e.p] || e.p} 新一轮到货 ${sdTemp(e.v, 1, day)}${e.prevRaw == null ? "（首轮）" : `（上一轮 ${sdTempV(e.prevRaw, 1, day)}）`}\n专属预报 ${sdTemp(prev, 0, day)}→${sdTemp(e.val, 0, day)} 桶` : null]);
     });
     return out;
   }
@@ -118,7 +118,7 @@ function sdDetMedian(day, basis){
     const prev = out.length ? out[out.length - 1][1] : null;
     // Only an arrival that moved the median into another bucket gets a dot.
     out.push([at, m, prev != null && Math.round(prev) !== Math.round(m)
-      ? `${sdLocal(at, true)} ${SD_DET_LABEL[p] || p} 新一轮到货 ${sdN(v, 1)}°C${was == null ? "（首轮）" : `（上一轮 ${sdN(was, 1)}）`}\n中位 ${Math.round(prev)}°C→${Math.round(m)}°C 桶` : null]);
+      ? `${sdLocal(at, true)} ${SD_DET_LABEL[p] || p} 新一轮到货 ${sdTemp(v, 1, day)}${was == null ? "（首轮）" : `（上一轮 ${sdTempV(was, 1, day)}）`}\n中位 ${sdTemp(prev, 0, day)}→${sdTemp(m, 0, day)} 桶` : null]);
   });
   return out;
 }
@@ -147,14 +147,14 @@ function sdLegacyMosP1(day){
   const chips = [
     ml ? `模式 ${ml}` : "",
     hh2 ? `证据 ${hh2}` : "",
-    M.delta_total_c != null ? `ΔT ${sdSg(M.delta_total_c, 2)}°C` : "",
-    M.sky_forcing_c != null ? `天空强迫 ${sdSg(M.sky_forcing_c, 2)}°C` : "",
-    M.forecast_tmax_c != null ? `F ${sdN(M.forecast_tmax_c, 1)}°C` : "",
-    M.running_high_c != null ? `已报最高 ${sdN(M.running_high_c, 1)}°C` : "",
+    M.delta_total_c != null ? `ΔT ${sdTempSg(M.delta_total_c, 2, day)}` : "",
+    M.sky_forcing_c != null ? `天空强迫 ${sdTempSg(M.sky_forcing_c, 2, day)}` : "",
+    M.forecast_tmax_c != null ? `F ${sdTemp(M.forecast_tmax_c, 1, day)}` : "",
+    M.running_high_c != null ? `已报最高 ${sdTemp(M.running_high_c, 1, day)}` : "",
     nx ? `硬下界排除 ${nx} 档` : "",
   ].filter(Boolean).map(t => `<span class="sd-d0-part">${sdEsc(t)}</span>`).join("");
   const satInline = sdMosSatInline(M);
-  const prodP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v20";
+  const prodP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
   const tip = `旧 P1（P0＋MOS · ${M.version || "p0_mos_bayes_v10"}）：已降级为只读观测对照，不作生产概率；生产 P1 由 ${prodP1Ver} 服务。决策于 ${sdLocal(M.decided_at_utc, true)}。`;
   const modeC = typeof sdContinuousModeC === "function" ? sdContinuousModeC(M) : null;
   return sdModelCard({
@@ -189,17 +189,17 @@ function sdLegacyP1(day){
   const meanP = st.mean_bucket ? (L.vector || {})[st.mean_bucket] : null;
   const nx = (L.excluded || []).length;
   const chips = [
-    L.running_high_c != null ? `已报最高 ${sdN(L.running_high_c, 1)}°C` : "",
+    L.running_high_c != null ? `已报最高 ${sdTemp(L.running_high_c, 1, day)}` : "",
     L.rise_probability != null ? `再升 ${sdPc(L.rise_probability, 0)}` : "",
     F.cloud_cover_fraction != null ? `云量 ${sdPc(F.cloud_cover_fraction, 0)}` : "",
     F.precipitation_present != null ? `降水 ${F.precipitation_present ? "有" : "无"}` : "",
     F.wind_speed_mps != null ? `风 ${sdN(F.wind_speed_mps, 1)} m/s` : "",
-    F.dewpoint_depression_c != null ? `露点差 ${sdN(F.dewpoint_depression_c, 1)}°C` : "",
+    F.dewpoint_depression_c != null ? `露点差 ${sdTempDiff(F.dewpoint_depression_c, 1, day)}` : "",
     F.remaining_hours != null ? `剩余 ${sdN(F.remaining_hours, 1)} h` : "",
     nx ? `硬下界排除 ${nx} 档` : "",
   ].filter(Boolean).map(t => `<span class="sd-d0-part">${sdEsc(t)}</span>`).join("");
   const tx = L.tx_shift;
-  const txNote = tx ? ` · TX 修订${tx.state === "SERVED" ? "" : "影子"} ${sdSg(tx.delta_c, 2)}°C` : "";
+  const txNote = tx ? ` · TX 修订${tx.state === "SERVED" ? "" : "影子"} ${sdTempSg(tx.delta_c, 2, day)}` : "";
   const tip = `宪章 285 已退役旧 P1（${L.version || "—"}）：不再作为生产概率服务或回退，仅保留 canonical 观测身份、硬下界与报文旁证。决策于 ${sdLocal(L.decided_at_utc, true)}。`;
   const modeC = typeof sdContinuousModeC === "function" ? sdContinuousModeC(L) : null;
   return sdModelCard({
@@ -217,7 +217,7 @@ function sdLegacyP1(day){
       [`比 ${bel ? bel.stage : "口径"}`, bel && st.mean_c != null ? st.mean_c - bel.mean : null, "退役旧 P1 分布均值减当前生产口径均值"],
       ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "退役旧 P1 分布均值减市场均值"],
     ],
-    sub: `<span title="分布均值${st.mean_bucket ? `（均值桶 ${sdEsc(st.mean_bucket)}${meanP != null ? " " + sdPc(meanP, 0) : ""}）` : ""}">均值 <b>${sdTemperature(st.mean_c)}</b></span> · 已报最高 ${sdN(L.running_high_c, 1)}°C · 再升 ${sdPc(L.rise_probability, 0)}${txNote}`,
+    sub: `<span title="分布均值${st.mean_bucket ? `（均值桶 ${sdEsc(st.mean_bucket)}${meanP != null ? " " + sdPc(meanP, 0) : ""}）` : ""}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span> · 已报最高 ${sdTemp(L.running_high_c, 1, day)} · 再升 ${sdPc(L.rise_probability, 0)}${txNote}`,
     body: chips ? `<div class="sd-d0-parts">${chips}</div>` : "",
     foot: `宪章 285 已退役（${sdEsc(L.version || "—")}），不作生产概率；保留硬下界与观测旁证`,
   });
@@ -229,25 +229,25 @@ function sdChain(day){
   // moved P0's centre -- its share of the gap between F and the ensemble centre.
   const ngrObj = (((day.stages || {})["P0"] || {}).ngr) || {};
   const ct = ngrObj.centre_terms;
-  const ngrRuleLabel = ngrObj.rule || "p0_ngr_v11";
+  const ngrRuleLabel = ngrObj.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
   const hasDedDet = !!((((day.deterministic || {}).f) || {}).dedicated);
-  const fWord = ct ? `${hasDedDet ? "确定性拉" : "F 拉"} ${sdSg(ct.f_pull_c, 2)}°C` : "回归输入";
+  const fWord = ct ? `${hasDedDet ? "确定性拉" : "F 拉"} ${sdTempSg(ct.f_pull_c, 2, day)}` : "回归输入";
   const fTip = ct
     ? (hasDedDet
-        ? `P0 中心＝集合中心 ${sdN(ct.ensemble_c, 2)}°C ＋ 确定性拉动 ${sdSg(ct.f_pull_c, 2)}°C（确定性去偏基值与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdSg(ct.radiation_c, 2)}°C ＋ 常数 ${sdSg(ct.constant_c, 2)}°C（宪章 281 · ${ngrRuleLabel}）`
-        : `P0 中心＝集合中心 ${sdN(ct.ensemble_c, 2)}°C ＋ F 拉动 ${sdSg(ct.f_pull_c, 2)}°C（F 与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdSg(ct.radiation_c, 2)}°C ＋ 常数 ${sdSg(ct.constant_c, 2)}°C（宪章 281 · ${ngrRuleLabel}）`)
+        ? `P0 中心＝集合中心 ${sdTemp(ct.ensemble_c, 2, day)} ＋ 确定性拉动 ${sdTempSg(ct.f_pull_c, 2, day)}（确定性去偏基值与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdTempSg(ct.radiation_c, 2, day)} ＋ 常数 ${sdTempSg(ct.constant_c, 2, day)}（宪章 281 · ${ngrRuleLabel}）`
+        : `P0 中心＝集合中心 ${sdTemp(ct.ensemble_c, 2, day)} ＋ F 拉动 ${sdTempSg(ct.f_pull_c, 2, day)}（F 与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdTempSg(ct.radiation_c, 2, day)} ＋ 常数 ${sdTempSg(ct.constant_c, 2, day)}（宪章 281 · ${ngrRuleLabel}）`)
     : "纯原生确定性预报（7 家全球＋≤36h 区域高分）经 L1 地形与 L2 逐站去偏后的中位数 F，与各家集合一起进 P0 的分布回归（宪章 281）";
   const p1 = (day.stages || {})["P1"];
   const isSebP1 = !!(p1 && (p1.probability_method === "P0_SEB_BAYES" || String(p1.version || "").startsWith("p0_seb_bayes_") || p1.seb));
   const sebW = isSebP1 && p1.seb && p1.seb.w_seb != null ? ` · w ${Math.round(p1.seb.w_seb * 100)}%` : "";
   const mosWord = isSebP1 && p1.delta_total_c != null
-    ? `× SEB ${sdSg(p1.delta_total_c, 2)}°C${sebW}`
+    ? `× SEB ${sdTempSg(p1.delta_total_c, 2, day)}${sebW}`
     : p1 && p1.probability_method === "P0_MOS_BAYES" && p1.delta_total_c != null
-    ? `× MOS ${sdSg(p1.delta_total_c, 2)}°C`
+    ? `× MOS ${sdTempSg(p1.delta_total_c, 2, day)}`
     : "× SEB 贝叶斯";
-  const p1VerChain = (p1 && p1.version) || (typeof D !== "undefined" && D.p0_mos_bayes_version) || "p0_seb_bayes_v20";
+  const p1VerChain = (p1 && p1.version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
   const mosTip = isSebP1
-    ? `P1（${p1VerChain}）＝盘中综合物理中心/若破云补涨双态推演（全字段机场报文＋卫星日照）× 极简融合（11 标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`
+    ? `P1（${p1VerChain}）＝盘中三态物理推演（维持态 / 破云态 / 平流突破态，全字段机场报文＋卫星日照）× 极简融合（10 活跃标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`
     : `P1（${p1VerChain} / p0_mos_bayes_v10）＝盘前预报 × 盘中实况更新，并排除低于已出最高温的温度桶；零宽限，不回退旧 P1。`;
   const det = sdDeterministic(day, true);
   const p = sdProbabilityCards(day, true);
@@ -287,21 +287,21 @@ function sdClimatology(day){
   const y = v => T + (H - T - B) * (hi - v) / Math.max(hi - lo, 1);
   const path = last5.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.high_c).toFixed(1)}`).join(" ");
   const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin:4px 0">
-    ${lines.map(([v, c, n]) => `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${c}" stroke-width="${n.endsWith("平均") ? 1 : 1.6}"${n.endsWith("平均") ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdN(v, 1)}°C`)}</title></line>`).join("")}
-    <text x="2" y="${(y(hi) + 4).toFixed(1)}" font-size="9" fill="var(--muted)">${hi}°</text><text x="2" y="${(y(lo) + 3).toFixed(1)}" font-size="9" fill="var(--muted)">${lo}°</text>
+    ${lines.map(([v, c, n]) => `<line x1="${L}" x2="${W - R}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="${c}" stroke-width="${n.endsWith("平均") ? 1 : 1.6}"${n.endsWith("平均") ? ' stroke-dasharray="3 2"' : ""}><title>${sdEsc(`${n} ${sdTemp(v, 1, day)}`)}</title></line>`).join("")}
+    <text x="2" y="${(y(hi) + 4).toFixed(1)}" font-size="9" fill="var(--muted)">${sdTempV(hi, 0, day)}°</text><text x="2" y="${(y(lo) + 3).toFixed(1)}" font-size="9" fill="var(--muted)">${sdTempV(lo, 0, day)}°</text>
     <path d="${path}" fill="none" stroke="#8b6f47" stroke-width="2"/>
-    ${last5.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.high_c).toFixed(1)}" r="3.4" fill="#8b6f47"><title>${p.year} 年 ${C.month_day} 日最高 ${sdN(p.high_c, 1)}°C</title></circle>
-      <text x="${x(i).toFixed(1)}" y="${(y(p.high_c) - 6).toFixed(1)}" font-size="10" font-weight="700" fill="#8b6f47" text-anchor="middle">${sdN(p.high_c, 0)}</text>
+    ${last5.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.high_c).toFixed(1)}" r="3.4" fill="#8b6f47"><title>${p.year} 年 ${C.month_day} 日最高 ${sdTemp(p.high_c, 1, day)}</title></circle>
+      <text x="${x(i).toFixed(1)}" y="${(y(p.high_c) - 6).toFixed(1)}" font-size="10" font-weight="700" fill="#8b6f47" text-anchor="middle">${sdTempV(p.high_c, 0, day)}</text>
       <text x="${x(i).toFixed(1)}" y="${H - 3}" font-size="9" fill="var(--muted)" text-anchor="middle">${last5.length > 6 ? `'${String(p.year).slice(2)}` : p.year}</text>`).join("")}
   </svg>`;
   // The warmest year as the number (user 2026-11-06 「历史同日显示最高」); the mean and the coldest under it.
   // All three stand out, the warmest most (user 2026-11-06 「三个温度都要突出显示，其中突出最高」):
   // 平均 and 最低 as large numbers of their own, a size under the headline.
-  const big = (label, v, note) => `<div class="sd-clim-stat"><span>${label}</span><b>${sdN(v, 1)}°C</b>${note ? `<small>${note}</small>` : ""}</div>`;
+  const big = (label, v, note) => `<div class="sd-clim-stat"><span>${label}</span><b>${sdTemp(v, 1, day)}</b>${note ? `<small>${note}</small>` : ""}</div>`;
   const body = `<div class="sd-clim-rest" title="${sdEsc(`${span} 共 ${C.n} 年 ${C.month_day} 的日最高温`)}">${big("日最高温 · 平均", C.mean_c, `${C.n} 年`)}${big("日最高温 · 最低的一年", C.min_c, `${C.min_year} 年`)}</div>`;
   const metar = C.source_id === "IEM_METAR_AIRPORT";
   return sdModelCard({title: "历史同日", tag: metar ? "只读 · 机场实测" : "只读 · ERA5", color: "#8b6f47", dg: 1,
-    value: `${sdN(C.max_c, 1)}°C`, valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
+    value: sdTemp(C.max_c, 1, day), valueTip: `${span} 共 ${C.n} 年里 ${C.month_day} 最热的一年：${C.max_year} 年`,
     cmp: [[`${bel ? bel.stage : "信念"} 比历史最高`, bel ? bel.mean - C.max_c : null, "当前服务信念均值减历史同日最高"],
       ["市场比历史最高", mk == null ? null : mk - C.max_c, "市场均值减历史同日最高"],
       ...(seen != null ? [["实测比历史最高", seen - C.max_c, "这一天的已报最高减历史同日最高"]] : [])],
@@ -332,9 +332,9 @@ function sdBestMatch(day){
   const trend = `<div class="sd-d0-trend">${sdTimeTempChart(lines, null, null, {day: day.event_date, ...sdAxisOpts(day)})}</div>`;
   const rev = d1 == null ? null : now - d1;
   return sdModelCard({title, tag, color, fresh: fetched ? sdAgeSpan(fetched, "sd-age sd-bare") : "",
-    value: `${sdN(now, 1)}°C`, valueTip: "Open-Meteo best_match 最新一轮逐小时预报的当天最高（整点最大值）",
+    value: sdTemp(now, 1, day), valueTip: "Open-Meteo best_match 最新一轮逐小时预报的当天最高（整点最大值）",
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? now - bel.mean : null, "best_match 最新减当前服务信念均值"], ["比市场", mk == null ? null : now - mk, "best_match 最新减市场均值"]],
-    sub: `提前 1 天 ${sdN(d1, 1)}°C${rev == null ? "" : ` · 变化 ${sdSg(rev, 1)}`} · ${loc(fetched)} 拉取`,
+    sub: `提前 1 天 ${sdTemp(d1, 1, day)}${rev == null ? "" : ` · 变化 ${sdTempDiffV(rev, 1, day)}`} · ${loc(fetched)} 拉取`,
     trend,
     foot: "Open-Meteo 自动选模型（不注明来源模型）；每小时拉一次；只读参考，不进任何层（生产 p0_mos_bayes_v10 与气温对照已切至 P0 中心 + 纯原生滚动日型）"});
 }
@@ -348,9 +348,9 @@ function sdDetRecent(day, rows, basis){
   if(dedRes) {
     const out = dedRes.events.map(e => {
       const dm = e.val != null && e.prevVal != null ? e.val - e.prevVal : null;
-      return `<tr title="${sdEsc(`${SD_DET_LABEL[e.p] || e.p} ${String(e.init || "").slice(5, 16).replace("T", " ")}Z 起报，${sdLocal(e.at, true)}（当地）到货；无收缩偏置 ${sdSg(e.b, 2)}°C，权重 ${(e.w * 100).toFixed(1)}%，辐射 ${sdSg(dedRes.radShift, 2)}°C`)}"><td>${sdLocal(e.at, true)}</td>`
-        + `<td>${sdN(e.v, 1)}°C ${e.prevRaw == null ? '<span class="flat">首轮</span>' : sdMv(e.v - e.prevRaw, "")}</td>`
-        + `<td>${e.val == null ? "—" : `<b>${sdN(e.val, 2)}°C</b> ${sdMv(dm, "")}`}</td></tr>`
+      return `<tr title="${sdEsc(`${SD_DET_LABEL[e.p] || e.p} ${String(e.init || "").slice(5, 16).replace("T", " ")}Z 起报，${sdLocal(e.at, true)}（当地）到货；无收缩偏置 ${sdTempSg(e.b, 2, day)}，权重 ${(e.w * 100).toFixed(1)}%，辐射 ${sdTempSg(dedRes.radShift, 2, day)}`)}"><td>${sdLocal(e.at, true)}</td>`
+        + `<td>${sdTemp(e.v, 1, day)} ${e.prevRaw == null ? '<span class="flat">首轮</span>' : sdMvT(e.v - e.prevRaw, day)}</td>`
+        + `<td>${e.val == null ? "—" : `<b>${sdTemp(e.val, 2, day)}</b> ${sdMvT(dm, day)}`}</td></tr>`
         + sdWhyRow(3, `原因：${SD_DET_LABEL[e.p] || e.p} ${e.init ? String(e.init).slice(11, 13) + "Z " : ""}到货`);
     });
     return sdRecentTable(`${day.event_date}:DET`, ["最高温", "专属预报"], out.reverse());
@@ -369,8 +369,8 @@ function sdDetRecent(day, rows, basis){
     const dm = m != null && median != null ? m - median : null;
     median = m == null ? median : m;
     return `<tr title="${sdEsc(`${e.p} ${String(e.init || "").slice(5, 16).replace("T", " ")}Z 起报，${sdLocal(e.at, true)}（当地）到货${e.inF ? (basis.dedicated ? "；参与合成" : "；进 F") : (basis.dedicated ? "；不参与合成" : "；不进 F")}`)}"><td>${sdLocal(e.at, true)}</td>`
-      + `<td>${sdN(e.v, 1)}°C ${was == null ? '<span class="flat">首轮</span>' : sdMv(e.v - was, "")}</td>`
-      + `<td>${m == null ? "—" : `<b>${sdN(m, 2)}°C</b> ${sdMv(dm, "")}`}</td></tr>`
+      + `<td>${sdTemp(e.v, 1, day)} ${was == null ? '<span class="flat">首轮</span>' : sdMvT(e.v - was, day)}</td>`
+      + `<td>${m == null ? "—" : `<b>${sdTemp(m, 2, day)}</b> ${sdMvT(dm, day)}`}</td></tr>`
       + sdWhyRow(3, `原因：${SD_DET_LABEL[e.p] || e.p} ${e.init ? String(e.init).slice(11, 13) + "Z " : ""}到货`);
   });
   return sdRecentTable(`${day.event_date}:DET`, ["最高温", basis.dedicated ? "去偏中位" : (basis.ngr ? "F（去偏中位）" : "F 中位")], out.reverse());
@@ -416,17 +416,17 @@ function sdDeterministic(day, chain){
       : (basis.ngr ? (setters.has(r.product) ? "定 F" : "进 P0") : r.in_f ? "进 F" : r.relay ? "转发" : "只采集");
     const b = ded && dedBiases[wKey] != null ? Number(dedBiases[wKey]) : basis.bias[r.product];
     const debiasNote = ded && dedBiases[wKey] != null
-      ? `\n无收缩联合去辐射偏置 ${sdSg(b, 2)}°C → 去偏后 ${sdN(r.tmax_c + (b || 0), 2)}°C${wVal != null ? `；单站逆 MAE² 权重 ${(wVal * 100).toFixed(1)}%` : ""}`
+      ? `\n无收缩联合去辐射偏置 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${wVal != null ? `；单站逆 MAE² 权重 ${(wVal * 100).toFixed(1)}%` : ""}`
       : basis.hasStationOffsets
-      ? `\nL1 地形 ${sdSg(basis.l1[r.product] || 0, 2)}°C · L2 逐站偏置 ${sdSg(basis.l2[r.product] || 0, 2)}°C（合计 ${sdSg(b, 2)}°C）→ 去偏后 ${sdN(r.tmax_c + (b || 0), 2)}°C${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : (wVal != null ? `；单站专属权重 ${(wVal * 100).toFixed(1)}%` : "")}`
-      : `\n全队偏差 ${sdSg(b, 2)}°C → 去偏后 ${sdN(r.tmax_c + (b || 0), 2)}°C${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : ""}`;
+      ? `\nL1 地形 ${sdTempSg(basis.l1[r.product] || 0, 2, day)} · L2 逐站偏置 ${sdTempSg(basis.l2[r.product] || 0, 2, day)}（合计 ${sdTempSg(b, 2, day)}）→ 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : (wVal != null ? `；单站专属权重 ${(wVal * 100).toFixed(1)}%` : "")}`
+      : `\n全队偏差 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : ""}`;
     const labelKey = r.displayProduct || r.product;
     const tip = `${r.system_id}\n起报 ${String(r.run_init_utc).slice(5, 16).replace("T", " ")}Z，到货 ${sdLocal(r.knowable_at_utc, true)}（当地）`
-      + (r.prev_run_init_utc ? `\n上一轮 ${run(r.prev_run_init_utc)}：${sdN(r.prev_tmax_c, 2)}°C` : "")
+      + (r.prev_run_init_utc ? `\n上一轮 ${run(r.prev_run_init_utc)}：${sdTemp(r.prev_tmax_c, 2, day)}` : "")
       + (basis.ngr ? debiasNote
         : r.in_f ? "\n挂牌前 F 读这一家" : r.relay ? "\n经 Open-Meteo 转发，不进 F" : "\n采集了，不进 F");
     return `<div class="sd-det${basis.ngr ? (!ded && setters.has(r.product) ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
-      + `<b>${sdN(r.tmax_c, 1)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdSg(d, 1)}</span><span>${tag}</span></div></div>`;
+      + `<b>${sdTempV(r.tmax_c, 1, day)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdTempDiffV(d, 1, day)}</span><span>${tag}</span></div></div>`;
   }).join("");
   const title = "确定性预报";
   // Every run on the clock it arrived: each F system thin, and the median of
@@ -453,28 +453,28 @@ function sdDeterministic(day, chain){
     const p0Ref = ngr.mu_c != null ? ngr.mu_c : p0;
     const dedRule = ded.rule || "station_dedicated_unpooled_7native_rad_v2";
     const dedTip = `${ded.station || ""} 单站去池化专属确定性最高温预报（F v2 · ${dedRule}，宪章 267 补记十二）：`
-      + `${ded.n_systems || 7} 家纯原生全球确定性（含 UKMO${useSflux ? "、GFS 取 13km 通量格" : ""}），无收缩联合去辐射偏置订正（hl=${ded.hl ?? 25}d）＋ 逆 MAE^${ded.power ?? 2} 加权基值 ${sdN(ded.base_f_c, 2)}°C`
-      + ` ＋ 2 年纯原生双侧因果辐射订正 ${sdSg(ded.rad_shift_c, 2)}°C（γ=${ded.gamma ?? "—"}，radZ ${sdSg(ded.rad_z, 2)}σ）＝ ${sdN(F.f_c, 2)}°C`
-      + (ngr.f_c != null ? `\n进入 P0 回归的去偏确定性基值：${sdN(ngr.f_c, 2)}°C` : "")
-      + (ded.chain_f_c != null ? `\n全队池化链对照：${sdN(ded.chain_f_c, 2)}°C` : "")
+      + `${ded.n_systems || 7} 家纯原生全球确定性（含 UKMO${useSflux ? "、GFS 取 13km 通量格" : ""}），无收缩联合去辐射偏置订正（hl=${ded.hl ?? 25}d）＋ 逆 MAE^${ded.power ?? 2} 加权基值 ${sdTemp(ded.base_f_c, 2, day)}`
+      + ` ＋ 2 年纯原生双侧因果辐射订正 ${sdTempSg(ded.rad_shift_c, 2, day)}（γ=${ded.gamma ?? "—"}，radZ ${sdSg(ded.rad_z, 2)}σ）＝ ${sdTemp(F.f_c, 2, day)}`
+      + (ngr.f_c != null ? `\n进入 P0 回归的去偏确定性基值：${sdTemp(ngr.f_c, 2, day)}` : "")
+      + (ded.chain_f_c != null ? `\n全队池化链对照：${sdTemp(ded.chain_f_c, 2, day)}` : "")
       + `\n算于 ${sdLocal(F.computed_at_utc, true)}`;
     const p0RadC = ngr.centre_terms && ngr.centre_terms.dedicated_rad_c != null ? ngr.centre_terms.dedicated_rad_c : null;
     const subParts = [
       `<span title="${sdEsc(dedTip)}">${ded.n_systems || 7} 家原生（含 UKMO${useSflux ? "＋GFS 通量格 13km" : ""}）</span>`,
-      ded.base_f_c != null ? `<span title="单站无收缩去辐射偏置订正后的逆 MAE 加权基值">去偏基值 ${sdN(ded.base_f_c, 2)}°C</span>` : "",
-      ded.rad_shift_c != null ? `<span title="2 年纯原生双侧因果辐射订正（γ=${ded.gamma ?? "—"}）">辐射 ${sdSg(ded.rad_shift_c, 2)}°C</span>` : "",
-      ngr.f_c != null ? `<span title="进入 P0 分布回归的无辐射确定性输入；不加辐射是为了避免与 P0 中心单计的因果辐射项重复计入">P0 无辐射输入 ${sdN(ngr.f_c, 2)}°C${p0RadC != null ? `（P0 中心另计辐射 ${sdSg(p0RadC, 2)}°C）` : ""}</span>` : "",
+      ded.base_f_c != null ? `<span title="单站无收缩去辐射偏置订正后的逆 MAE 加权基值">去偏基值 ${sdTemp(ded.base_f_c, 2, day)}</span>` : "",
+      ded.rad_shift_c != null ? `<span title="2 年纯原生双侧因果辐射订正（γ=${ded.gamma ?? "—"}）">辐射 ${sdTempSg(ded.rad_shift_c, 2, day)}</span>` : "",
+      ngr.f_c != null ? `<span title="进入 P0 分布回归的无辐射确定性输入；不加辐射是为了避免与 P0 中心单计的因果辐射项重复计入">P0 无辐射输入 ${sdTemp(ngr.f_c, 2, day)}${p0RadC != null ? `（P0 中心另计辐射 ${sdTempSg(p0RadC, 2, day)}）` : ""}</span>` : "",
     ].filter(Boolean).join(" · ");
     if(chain) {
       return sdChainCard({title, tag: dedTag, color: SD_COL.DET, trend, body2,
         fresh: fresh + sdTrendBadge(mv, "确定性预报最近一次到货的变化"),
-        value: `${sdN(F.f_c, 2)}°C`, valueTip: dedTip,
+        value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
         cmp: [["比 P0", p0Ref == null ? null : F.f_c - p0Ref, "确定性最高温预报减 P0 中心"], ["比市场", mk == null ? null : F.f_c - mk, "确定性最高温预报减市场均值"]],
         sub: subParts,
         body, foot: "各家最新一轮当日最高温（原值，悬停看单站地形与偏置订正）；角标＝单站历史精度权重"});
     }
     return sdModelCard({title, tag: dedTag, color: SD_COL.DET, fresh, trend, body2,
-      value: `${sdN(F.f_c, 2)}°C`, valueTip: dedTip,
+      value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
       cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? F.f_c - bel.mean : null, "确定性最高温预报减当前服务信念均值"], ["比市场", mk == null ? null : F.f_c - mk, "确定性最高温预报减市场均值"]],
       sub: subParts,
       body, foot: "各家最新一轮当日最高温（原值）；角标＝单站历史精度权重"});
@@ -489,16 +489,16 @@ function sdDeterministic(day, chain){
       : `${rows.length} 家确定性逐家去偏`;
     return sdChainCard({title, tag: "F v2 · 全队链", color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
-      value: `F ${sdN(ngr.f_c, 2)}°C`, valueTip: `${scopeNote}后的加权中心，P0 分布回归的输入（${ngr.rule || "p0_ngr_v11"}）；本站挂牌前 F 维持全队基线链（F v2 · 零回退保底）`,
+      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，P0 分布回归的输入（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；本站挂牌前 F 维持全队基线链（F v2 · 零回退保底）`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 回归中心 μ"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后取中位数，每家一票`)}">${rows.length} 家去偏中位 · 定 F：${sdEsc([...setters].map(p => SD_DET_LABEL[p] || p).join("、") || "—")}</span> · <span title="挂牌前 F（宪章 267 · F v2 全队链）：执行层数字，不进 P0">挂牌前 F ${sdN(F.f_c, 2)}°C</span>`,
+      sub: `<span title="${sdEsc(`${scopeNote}后取中位数，每家一票`)}">${rows.length} 家去偏中位 · 定 F：${sdEsc([...setters].map(p => SD_DET_LABEL[p] || p).join("、") || "—")}</span> · <span title="挂牌前 F（宪章 267 · F v2 全队链）：执行层数字，不进 P0">挂牌前 F ${sdTemp(F.f_c, 2, day)}</span>`,
       body, foot: "P0 这一期读到的各家当日最高温（原值）；箭头＝比该家上一轮；描边＝排在中间、此刻定 F"});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
-    value: `F ${sdN(F.f_c, 2)}°C`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,
+    value: `F ${sdTemp(F.f_c, 2, day)}`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? F.f_c - bel.mean : null, "F 减当前服务信念均值"], ["比市场", mk == null ? null : F.f_c - mk, "F 减市场均值"]],
-    sub: [`<span title="进 F 的 ${sdEsc(F.n_systems ?? "—")} 家原始最高温的中位">中位 ${sdN(F.raw_median_c, 2)}°C</span>`,
-          p0 != null ? `<span title="F 减 P0 模型加权温度中心">比 P0 ${sdSg(F.f_c - p0, 2)}°C</span>` : "", sdDetPick(F.pick)].filter(Boolean).join(" · "),
+    sub: [`<span title="进 F 的 ${sdEsc(F.n_systems ?? "—")} 家原始最高温的中位">中位 ${sdTemp(F.raw_median_c, 2, day)}</span>`,
+          p0 != null ? `<span title="F 减 P0 模型加权温度中心">比 P0 ${sdTempSg(F.f_c - p0, 2, day)}</span>` : "", sdDetPick(F.pick)].filter(Boolean).join(" · "),
     body, foot: "各家最新一轮的当日最高温；箭头＝比上一轮"});
 }
 
@@ -512,21 +512,21 @@ function sdStatsTable(day, S){
     const dm = mk && s.key !== "MKT" && st.mean_c != null ? st.mean_c - mk.mean_c : null;
     return `<tr><td><b style="color:${SD_COL[s.key]}">${sdEsc(s.label)}</b></td>
       <td class="mono">${sdLocal(s.at, true)}</td>
-      <td class="mono sd-key" style="color:${SD_COL[s.key]}">${sdN(st.mean_c, 2)}°C</td>
+      <td class="mono sd-key" style="color:${SD_COL[s.key]}">${sdTemp(st.mean_c, 2, day)}</td>
       <td class="sd-key">${sdEsc(st.mean_bucket || "—")}</td>
       <td class="sd-key">${sdEsc(st.mode || "—")}</td>
       <td class="mono${s.key === "MKT" ? "" : " sd-prob-main"}" style="--c:${SD_COL[s.key]}">${sdPc(st.mode_p)}</td>
-      <td class="mono">${sdN(st.var_c2, 3)}</td><td class="mono">${sdN(st.sd_c, 2)}°C</td>
+      <td class="mono">${sdN(st.var_c2 == null ? null : st.var_c2 * (sdIsF(day) ? 3.24 : 1), 3)}</td><td class="mono">${sdTempDiff(st.sd_c, 2, day)}</td>
       <td class="mono">${sdN(st.skew, 2)}</td>
       <td class="mono">${sdN(st.entropy_bits, 2)} / ${sdN(st.effective_rungs, 1)}</td>
       <td>${sdEsc((st.interval80 || [])[0] || "—")} ~ ${sdEsc((st.interval80 || [])[1] || "—")}</td>
       <td class="mono">${sdPc(st.mass_mode_pm1)}</td>
-      <td class="mono ${dm == null ? "" : Math.abs(dm) >= 0.5 ? "down" : ""}">${s.key === "MKT" ? "—" : sdSg(dm, 2) + (dm == null ? "" : "°C")}</td></tr>`;
+      <td class="mono ${dm == null ? "" : Math.abs(dm) >= 0.5 ? "down" : ""}">${s.key === "MKT" ? "—" : sdTempSg(dm, 2, day)}</td></tr>`;
   }).join("");
   const modes = S.filter(s => s.key !== "MKT").map(s => s.stats && s.stats.mode);
   const agree = mk ? modes.map((m, i) => `${S[i].label}${m === mk.mode ? "＝" : "≠"}市场`).join(" · ") : "市场盘口不可读";
   return `<div class="scroll"><table class="sd-tab"><thead><tr><th>概率阶段 / 市场</th><th title="这一行概率是什么时候算出来的；预测的对象是卡片标题的日期">产出时刻（当地）</th><th class="sd-key">分布均值</th><th class="sd-key" title="生产口径（mean_center_bucket_v1，宪章 75）：按桶概率加权的平均档位最近的桶">均值桶</th><th class="sd-key">众数桶</th><th class="sd-prob-main" title="最高温落在这一行众数桶的概率；完整分布见下方逐桶表。市场行是归一中价。">众数桶概率</th>
-    <th title="Σp(t−均值)²，t 取桶中点（开口桶取向内半档）">方差 °C²</th><th>标准差</th><th title="三阶矩/σ³；正＝暖尾长">偏度</th>
+    <th title="Σp(t−均值)²，t 取桶中点（开口桶取向内半档）">方差 ${sdIsF(day) ? "°F²" : "°C²"}</th><th>标准差</th><th title="三阶矩/σ³；正＝暖尾长">偏度</th>
     <th title="熵（bit）/ 有效档数 2^熵：多少档在分概率">离散度 熵/有效档</th><th>80% 区间</th><th>众数±1 档</th><th>均值−市场</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
     <div class="muted sd-sub">众数桶对市场：${agree}</div>`;
@@ -573,7 +573,7 @@ function sdDistSvg(day, S){
   S.forEach((s, k) => {
     const y = yOf(s.stats && s.stats.mean_c);
     if(y == null) return;
-    g += `<line x1="${left - 2}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${SD_COL[s.key]}" stroke-dasharray="${s.key === "MKT" ? "2 3" : "6 3"}" opacity=".7"><title>${sdEsc(s.label)} 均值 ${sdN(s.stats.mean_c, 2)}°C</title></line>`;
+    g += `<line x1="${left - 2}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${SD_COL[s.key]}" stroke-dasharray="${s.key === "MKT" ? "2 3" : "6 3"}" opacity=".7"><title>${sdEsc(s.label)} 均值 ${sdTemp(s.stats.mean_c, 2, day)}</title></line>`;
   });
   const marks = [];
   if(day.running_high_c != null) marks.push([day.running_high_c, "已报最高", "var(--red)"]);
@@ -582,7 +582,7 @@ function sdDistSvg(day, S){
   marks.forEach(([t, label, col]) => {
     const y = yOf(t);
     if(y == null) return;
-    g += `<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.5"/><text x="${W - right + 2}" y="${y + 3}" font-size="9" fill="${col}">${label} ${sdN(t, 0)}</text>`;
+    g += `<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.5"/><text x="${W - right + 2}" y="${y + 3}" font-size="9" fill="${col}">${label} ${sdTempV(t, 0, day)}</text>`;
   });
   for(let p = 0; p <= pmax + 1e-9; p += pmax / 4){
     g += `<line x1="${x(p)}" x2="${x(p)}" y1="${top}" y2="${H - 18}" stroke="var(--line)"/><text x="${x(p)}" y="${H - 6}" text-anchor="middle" class="trend-ax">${Math.round(p * 100)}%</text>`;
@@ -652,13 +652,13 @@ function sdNgrDetTable(day, G){
     const nextInit = cyc && inits.length ? new Date(inits[inits.length - 1] + cyc * 3600e3) : null;
     const due = nextInit && lag != null ? new Date(nextInit.getTime() + lag * 3600e3) : null;
     const late = due ? (Date.now() - due.getTime()) / 3600e3 : null;
-    const one = (x, i) => `<span class="${Math.abs(x[1]) < 0.05 ? "flat" : x[1] > 0 ? "up" : "down"}">${i ? "" : "<b>"}${String(x[0]).slice(11, 13)}Z ${sdSg(x[1], 1)}${i ? "" : "</b>"}</span>`;
-    const bTip = hasStationOffsets ? `L1 地形 ${sdSg(L1[p] || 0, 2)}°C ＋ L2 逐站收缩偏置 ${sdSg(L2[p] || 0, 2)}°C` : "全队偏差";
+    const one = (x, i) => `<span class="${Math.abs(x[1]) < 0.05 ? "flat" : x[1] > 0 ? "up" : "down"}">${i ? "" : "<b>"}${String(x[0]).slice(11, 13)}Z ${sdTempDiffV(x[1], 1, day)}${i ? "" : "</b>"}</span>`;
+    const bTip = hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 逐站收缩偏置 ${sdTempSg(L2[p] || 0, 2, day)}` : "全队偏差";
     return `<tr><td><b>${sdEsc(SD_DET_LABEL[p] || p)}</b><div class="muted sd-sub">${sdEsc(p)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮：起报当地 ${init ? sdLocal(init, true) : "—"}（${init ? `${String(init).slice(11, 13)}Z` : "—"}）`)}">${init ? sdLocal(init, true) : "—"}</div>${nextInit ? `<div class="muted sd-sub sd-next" title="${sdEsc(`下一轮（${nextInit.toISOString().slice(11, 13)}Z）：预计被 P0 用上的当地时间（按这家在本站的节奏推算）`)}">${sdLocal(due.toISOString(), true)}${late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>` : ""}</td>
-      <td class="mono">${sdN(v, 1)}°C${prev ? `<div class="muted sd-sub">上一轮 ${sdN(prev[1], 1)}</div>` : ""}</td>
-      <td class="mono ${b > 0 ? "up" : "down"}" title="${sdEsc(bTip)}">${b == null ? "—" : sdSg(b, 2)}</td>
-      <td class="mono"><b>${v == null ? "—" : sdN(v + (b || 0), 2)}°C</b></td>
+      <td class="mono">${sdTemp(v, 1, day)}${prev ? `<div class="muted sd-sub">上一轮 ${sdTempV(prev[1], 1, day)}</div>` : ""}</td>
+      <td class="mono ${b > 0 ? "up" : "down"}" title="${sdEsc(bTip)}">${b == null ? "—" : sdTempDiffV(b, 2, day)}</td>
+      <td class="mono"><b>${v == null ? "—" : sdTemp(v + (b || 0), 2, day)}</b></td>
       <td class="mono">${steps.length ? `<div>${one(steps[0], 0)}</div>${steps.length > 1 ? `<div class="sd-last5">${steps.slice(1).map((x, i) => one(x, i + 1)).join(" ")}</div>` : ""}` : "—"}</td></tr>`;
   }).join("");
   const ct = G.centre_terms || {};
@@ -674,15 +674,15 @@ function sdNgrDetTable(day, G){
   const priorSlope = (T.alpha_rad != null && deltaR != null && isFinite(T.alpha_rad) && isFinite(deltaR))
     ? Number(T.alpha_rad) * deltaR : null;
   const radDetail = dedCfg
-    ? `（radZ ${sdSg(G.radiation_standardised, 2)}σ，盆地专属 c0 ${sdSg(dedCfg.c0, 3)} / bw ${sdSg(dedCfg.bw, 3)} / bc ${sdSg(dedCfg.bc, 3)} °C/σ）`
+    ? `（radZ ${sdSg(G.radiation_standardised, 2)}σ，盆地专属 c0 ${sdTempDiffV(dedCfg.c0, 3, day)} / bw ${sdTempDiffV(dedCfg.bw, 3, day)} / bc ${sdTempDiffV(dedCfg.bc, 3, day)} ${sdTempU(day)}/σ）`
     : (G.radiation_standardised != null || T.r_warm != null || T.r_cold != null)
-      ? `（radZ ${sdSg(G.radiation_standardised, 2)}σ，全队 ${sdSg(T.r_warm, 3)}/${sdSg(T.r_cold, 3)}${priorSlope != null ? ` ＋ 先验 ${sdSg(priorSlope, 3)}` : ""} °C/σ）`
+      ? `（radZ ${sdSg(G.radiation_standardised, 2)}σ，全队 ${sdTempDiffV(T.r_warm, 3, day)}/${sdTempDiffV(T.r_cold, 3, day)}${priorSlope != null ? ` ＋ 先验 ${sdTempDiffV(priorSlope, 3, day)}` : ""} ${sdTempU(day)}/σ）`
       : "";
   const isV3Plus = /^p0_ngr_v([3-9]|\d{2,})$/.test(String(G.rule || ""));
   const exclNote = excluded.length ? ` · 另 ${excluded.length} 家区域高分（${sdEsc(excluded.map(p => SD_DET_LABEL[p] || p).join("、"))}）距结算 >36 h 暂未并入` : "";
   return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</div>
     <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th>当日最高</th><th title="${hasStationOffsets ? "L1 地形海拔订正＋L2 25天衰减逐站收缩偏置；悬停单格看拆分" : "全队偏差，每日随分布回归拟合；正＝惯常报冷、往上抬"}">${hasStationOffsets ? "去偏订正" : "全队偏差"}</th><th>去偏后</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">F（去偏后中位）<b>${sdN(G.f_c, 2)}°C</b> · 分歧 Z ${sdN(G.z, 2)}（进宽度）· 集合中心 μ<sub>E</sub> ${sdN(ct.ensemble_c, 2)}°C · F 取差的 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 <b>${sdSg(ct.f_pull_c, 2)}°C</b> · 辐射 ${sdSg(ct.radiation_c, 2)}°C${radDetail} · 常数 ${sdSg(ct.constant_c, 2)}°C ＝ μ <b>${sdN(G.mu_c, 2)}°C</b>，σ ${sdN(G.sd_c, 2)}°C${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
+    <div class="muted sd-sub">F（去偏后中位）<b>${sdTemp(G.f_c, 2, day)}</b> · 分歧 Z ${sdN(G.z, 2)}（进宽度）· 集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} · F 取差的 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 <b>${sdTempSg(ct.f_pull_c, 2, day)}</b> · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ <b>${sdTemp(G.mu_c, 2, day)}</b>，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -738,7 +738,7 @@ function sdModels(day){
     const R = (MR[sid] || {}).runs || [];
     const steps = R.filter(r => r.change_c != null);
     if(!steps.length) return "—";
-    const one = (r, i) => `<span class="${Math.abs(r.change_c) < 0.05 ? "flat" : r.change_c > 0 ? "up" : "down"}" title="${sdEsc(`${String(r.init_utc).slice(5, 13).replace("T", " ")}Z 校准中心 ${sdN(r.centre_c, 2)}°C，比上一轮 ${sdSg(r.change_c, 2)}°C；P0 首次用于 ${sdLocal(r.first_used_utc, true)}（当地）`)}">${i ? "" : "<b>"}${String(r.init_utc).slice(11, 13)}Z ${sdSg(r.change_c, 2)}${i ? "" : "</b>"}</span>`;
+    const one = (r, i) => `<span class="${Math.abs(r.change_c) < 0.05 ? "flat" : r.change_c > 0 ? "up" : "down"}" title="${sdEsc(`${String(r.init_utc).slice(5, 13).replace("T", " ")}Z 校准中心 ${sdTemp(r.centre_c, 2, day)}，比上一轮 ${sdTempSg(r.change_c, 2, day)}；P0 首次用于 ${sdLocal(r.first_used_utc, true)}（当地）`)}">${i ? "" : "<b>"}${String(r.init_utc).slice(11, 13)}Z ${sdTempDiffV(r.change_c, 2, day)}${i ? "" : "</b>"}</span>`;
     return `<div>${one(steps[0], 0)}</div>` + (steps.length > 1 ? `<div class="sd-last5">${steps.slice(1).map((r, i) => one(r, i + 1)).join(" ")}</div>` : "");
   };
   const nextRun = sid => {
@@ -761,7 +761,7 @@ function sdModels(day){
       <td class="mono"><div title="${sdEsc(`这一轮（${m.run_cycle || "—"}）：起报的当地时间${newRun ? `；上期 ${sdLocal(pv.run_init_utc, true)}` : ""}`)}">${sdLocal(m.run_init_utc, true)}${newRun ? ' <span class="pill">新 run</span>' : ""}</div>${nextRun(m.system_id)}</td>
       <td class="mono">${sdEsc(m.lead_bucket || "—")}</td>
       <td title="${sdEsc(served ? "分布回归的家族权重（宪章 281，每日拟合），在入座家族里归一" : weightWhy)}"><div class="sd-wbar"><i style="width:${(100 * (shownW(m) || 0) / wmax).toFixed(1)}%"></i></div><span class="mono">${sdPc(shownW(m))}</span>${served ? "" : pv ? dv(m.weight, pv.weight, 1, "点", 100) : ""}${m.seated || m.dropped ? "" : ' <span class="pill red">未入座</span>'}</td>
-      <td class="mono"><b>${sdN(m.calibrated_centre_c, 2)}°C</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "") : ""}</td>
+      <td class="mono"><b>${sdTemp(m.calibrated_centre_c, 2, day)}</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "", sdIsF(day) ? 9 / 5 : 1) : ""}</td>
       <td class="mono">${runSteps(m.system_id)}</td>
       <td class="sd-raw-c sd-gl">${raw ? `${sdEsc(raw.mode || "—")} <span class="muted">${sdPc(raw.mode_p)}</span><div class="muted sd-sub">${raw.members} 成员</div>` : "—"}</td>
       <td>${raw && raw.mode && st.mode && raw.mode !== st.mode ? `<b title="校准把众数桶从 ${sdEsc(raw.mode)} 挪到了这里">${sdEsc(st.mode)}</b>` : sdEsc(st.mode || "—")} <span class="muted">${sdPc(st.mode_p)}</span>${pv && pv.mode && st.mode && pv.mode !== st.mode ? ` <span class="sd-sub" style="color:var(--amber)">原 ${sdEsc(pv.mode)}</span>` : ""}${last5(m.system_id)}</td>
@@ -771,14 +771,14 @@ function sdModels(day){
   const changed = models.filter(m => m.dropped || !m.prev || (m.prev.run_init_utc !== m.run_init_utc)
     || Math.abs((m.weight || 0) - (m.prev.weight || 0)) >= 0.0005).length;
   const vsPrev = p0.previous_decided_at_utc
-    ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 °C；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重是分布回归的家族权重，每日拟合才变。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
+    ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 ${sdTempU(day)}；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重是分布回归的家族权重，每日拟合才变。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
   return `${sdNgrDetTable(day, G)}
     <div class="sd-t">模型 run 与权重（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</div>
     ${vsPrev}
     <div class="scroll"><table class="sd-tab"><thead><tr><th rowspan="2">系统</th><th rowspan="2" title="起报时次与当地时间；下一轮按本站日内节奏推算（起报与被 P0 用上的当地时间）">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th rowspan="2">校准提前量</th><th rowspan="2" title="分布回归在服务时：它的家族权重（宪章 281）；回退时是站点混合（宪章 199/242）的权重">权重</th><th rowspan="2" title="校准层给出的分布中心（加宽核前）；P0 模型加权温度中心＝各家权重 × 校准中心之和">校准中心</th><th rowspan="2" title="每一轮的校准中心减这家上一轮的，新的在上（粗体＝最新一轮）">每轮增量</th><th colspan="2" class="sd-grp sd-gl">众数桶 · 概率</th></tr>
       <tr><th class="sd-raw-c sd-gl" title="按当天的桶统计，原始成员占比最大的桶">校准前</th><th title="这家模型校准后分布概率最大的桶；加粗＝校准挪动了众数桶，「原」＝对上一期 P0">校准后</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">P0 模型加权温度中心 ${sdN(p0.model_center_c, 2)}°C（各模型校准中心的加权值） · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))} · 宽度 λ ${sdN(W.lambda, 2)}、入座 ${sdEsc(W.seated == null ? "—" : W.seated)} 家、距结算 ${sdN(W.hours_to_settlement, 1)} h${
-      Bg.lambda != null ? ` · 共识桥 λ ${sdN(Bg.lambda, 2)}、共识中心 ${sdN(Bg.consensus_center_c, 2)}°C、中心差 ${sdN(Bg.center_gap_c, 2)}°C` : ""}</div>`;
+    <div class="muted sd-sub">P0 模型加权温度中心 ${sdTemp(p0.model_center_c, 2, day)}（各模型校准中心的加权值） · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))} · 宽度 λ ${sdN(W.lambda, 2)}、入座 ${sdEsc(W.seated == null ? "—" : W.seated)} 家、距结算 ${sdN(W.hours_to_settlement, 1)} h${
+      Bg.lambda != null ? ` · 共识桥 λ ${sdN(Bg.lambda, 2)}、共识中心 ${sdTemp(Bg.consensus_center_c, 2, day)}、中心差 ${sdTempDiff(Bg.center_gap_c, 2, day)}` : ""}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,7 +1272,7 @@ function sdMarketTrendCard(day){
   const pts = tr.map(read).sort((a, b) => String(a.at).localeCompare(String(b.at)));
   if(pts.length < 2){
     const now = pts[0];
-    const main = `<b class="sd-evidence-primary" style="color:var(--muted)">当前盘口</b><b style="color:var(--text)">均值 ${sdN(now.mean, 2)}°C</b><b class="muted">众数 ${sdEsc(now.mode || "—")} (${sdPc(now.modeP, 0)})</b>`;
+    const main = `<b class="sd-evidence-primary" style="color:var(--muted)">当前盘口</b><b style="color:var(--text)">均值 ${sdTemp(now.mean, 2, day)}</b><b class="muted">众数 ${sdEsc(now.mode || "—")} (${sdPc(now.modeP, 0)})</b>`;
     const body = `<div class="muted sd-sub">中位数 ${sdEsc(now.median || "—")} · 仅 1 份实时快照（${sdLocal(now.at, true)}），待后续快照进入后显示走势</div>`;
     return sdEvidenceCard("市场趋势", SD_COL.MKT, main, body);
   }
@@ -1292,7 +1292,7 @@ function sdMarketTrendCard(day){
   const rows = head
     + row("众数桶", p => sdEsc(p.mode || "—"), moveB(ago.mode, now.mode))
     + row("众数概率", p => sdPc(p.modeP, 0), dd(100 * (now.modeP - ago.modeP), 0, " 点"))
-    + row("均值", p => `${sdN(p.mean, 2)}°C`, dd(now.mean - ago.mean, 2, "°C"))
+    + row("均值", p => sdTemp(p.mean, 2, day), dd(sdDeltaNum(now.mean - ago.mean, day), 2, sdTempU(day)))
     + row("中位数", p => sdEsc(p.median || "—"), moveB(ago.median, now.median));
   // The mean over every snapshot, the 3-hour window shaded.
   const W = 300, H = 60, t0 = Date.parse(first.at), t1 = Date.parse(now.at);
@@ -1301,8 +1301,8 @@ function sdMarketTrendCard(day){
   const spark = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin-top:6px">
     <rect x="${X(Date.parse(ago.at)).toFixed(1)}" y="0" width="${(W - 4 - X(Date.parse(ago.at))).toFixed(1)}" height="${H}" fill="${col}" opacity=".08"/>
     <polyline fill="none" stroke="${SD_COL.MKT}" stroke-width="1.8" points="${pts.map(p => `${X(Date.parse(p.at)).toFixed(1)},${Y(p.mean).toFixed(1)}`).join(" ")}"/>
-    <text x="4" y="10" font-size="9" fill="var(--muted)">${sdN(hi - 0.1, 1)}°</text><text x="4" y="${H - 2}" font-size="9" fill="var(--muted)">${sdN(lo + 0.1, 1)}°</text></svg>`;
-  const main = `<b class="sd-evidence-primary" style="color:${col}">${word}</b><b style="color:var(--text)">均值近 ${SD_MKT_TREND_HOURS} 小时 ${sdSg(d3, 2)}°C</b><b class="muted">门槛 ±${SD_MKT_TREND_GATE}</b>`;
+    <text x="4" y="10" font-size="9" fill="var(--muted)">${sdTempV(hi - 0.1, 1, day)}°</text><text x="4" y="${H - 2}" font-size="9" fill="var(--muted)">${sdTempV(lo + 0.1, 1, day)}°</text></svg>`;
+  const main = `<b class="sd-evidence-primary" style="color:${col}">${word}</b><b style="color:var(--text)">均值近 ${SD_MKT_TREND_HOURS} 小时 ${sdTempSg(d3, 2, day)}</b><b class="muted">门槛 ±${sdTempDiff(SD_MKT_TREND_GATE, 2, day)}</b>`;
   return sdEvidenceCard(`<span title="市场的归一中价概率，每份盘口快照一行；均值按各档代表温度加权，中位数＝累计概率过半的档，众数概率＝最大一档的概率">市场趋势</span>`,
     col, main, `<div class="sd-shape-rows sd-mkt-rows">${rows}</div>`, false,
     `${spark}<div class="muted sd-sub">市场均值 · ${pts.length} 份快照（${sdLocal(first.at, true)} 起）· 底色＝近 ${SD_MKT_TREND_HOURS} 小时</div>`);
@@ -1384,7 +1384,11 @@ const SD_THIN_TAU = 3.6;
 // 2026-10-18「日照列加卫星/预报日照比」); not when the sun is too low to say.
 // A temperature shift in the cards' big type: two decimals under 0.1 °C so a
 // small shift does not read as zero.
-const sdDeltaT = v => `${sdSg(v, Math.abs(v) < 0.1 ? 2 : 1)}°C`;
+const sdDeltaT = (v, day) => {
+  const x = typeof sdDeltaNum === "function" ? sdDeltaNum(v, day) : v;
+  const u = typeof sdTempU === "function" ? sdTempU(day) : "°C";
+  return `${sdSg(x, Math.abs(x) < 0.1 ? 2 : 1)}${u}`;
+};
 function sdSunRatio(obs, fc){
   if(obs == null || fc == null || fc < 20) return "";
   const r = 100 * obs / fc;

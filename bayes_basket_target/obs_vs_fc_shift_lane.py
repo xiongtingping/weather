@@ -1371,7 +1371,7 @@ def _latest_v10_physical_inputs(
             seb_probabilities = computed_mix[1]
             seb_prob_kind = (
                 "seb_canonical_mixture_v12"
-                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23"} or w_tail_seb > 0.0)
+                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24"} or w_tail_seb > 0.0)
                 else "seb_canonical_mixture_v11"
             )
 
@@ -2371,6 +2371,11 @@ def plan_obs_vs_fc_shift(
             skip(str(err or "v10_evidence_missing"))
             continue
 
+        hard_ex_set_obs = {str(b) for b in (inputs.get("hard_excluded_buckets") or ())}
+        live_seb_active_buckets = {
+            str(b) for b in cross_seb["active_buckets"] if str(b) not in hard_ex_set_obs
+        }
+
         ev_hour = int(inputs["evidence_hour"])
         if bool(cfg.get("require_current_evidence_hour", True)):
             max_ev_lag = 0
@@ -2712,10 +2717,10 @@ def plan_obs_vs_fc_shift(
                     continue
             is_resonance_a = False
             if dedup_mode == "same_bucket_resonance":
-                if cross_seb["active_buckets"] and bucket not in cross_seb["active_buckets"]:
+                if live_seb_active_buckets and bucket not in live_seb_active_buckets:
                     refuse_a("cross_lane_seb_conflict_bucket")
                     continue
-                is_resonance_a = bucket in cross_seb["active_buckets"]
+                is_resonance_a = bucket in live_seb_active_buckets
             elif bucket in cross_seb["active_buckets"]:
                 refuse_a("cross_lane_seb_bucket_held")
                 continue
@@ -3012,8 +3017,8 @@ def plan_obs_vs_fc_shift(
                     refuse_b("pair_second_bucket_unavailable")
                 elif (
                     dedup_mode == "same_bucket_resonance"
-                    and bool(cross_seb["active_buckets"])
-                    and not cross_seb["active_buckets"].issubset({b1_name, b2_name})
+                    and bool(live_seb_active_buckets)
+                    and not live_seb_active_buckets.issubset({b1_name, b2_name})
                 ):
                     refuse_b("cross_lane_seb_conflict_bucket")
                 elif (

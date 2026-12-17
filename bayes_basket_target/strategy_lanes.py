@@ -169,7 +169,7 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_evidence_lag_hours": 0,
     "stop_max_evidence_lag_hours": 1,
     "max_model_age_seconds": 1800.0,
-    "max_observation_age_seconds": 3420.0,
+    "max_observation_age_seconds": 2100.0,
     "enable_subint_quantization": True,
     "max_stop_spread": 0.05,
     "min_p_exec_mode": 0.32,

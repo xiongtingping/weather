@@ -16,8 +16,8 @@ Replaces the starved v1 pure-``P_seb`` narrow-gate taker rule with a unified
    applying single-parameter symmetric inter-model ambiguity discount
    ``P_exec(B_k) = max(0, P1(B_k) - 0.25 * |P1(B_k) - P_seb(B_k)|)``, modulated by
    ``SEB-BSM`` regimes:
-     - ``LOCK_CAP`` (``p0_seb_bayes_v12`` native ``p_peak_locked >= 0.65`` guarded
-       against ``NOCTURNAL_WARM_ADV`` / ``post_pk_adv > 0.15``, or verified cooling
+     - ``LOCK_CAP`` (``p0_seb_bayes_v12`` native ``p_peak_locked >= 0.72`` guarded
+       against ``NOCTURNAL_WARM_ADV`` / ``post_pk_adv > 0.05``, or verified cooling
        lock / onshore sea-breeze / rain-cloud cap / shallow BLH inversion):
        lowers required edge hurdle on dual-model-confirmed Mode / Co-Mode buckets.
      - ``SURGE_SWING`` (cloud breakup / Foehn & warm advection /
@@ -69,6 +69,7 @@ from .lane_common import (
     _ws_manifest_root,
     book_features,
     canonical_observation_freshness_refusal,
+    madis_soft_bucket_exceeded_refusal,
     morning_solar_tau_refusal,
     observation_transit_or_stale_floor_refusal,
     open_buy_orders_on_station_day,
@@ -126,6 +127,8 @@ MODE_MAKER_1B = "MAKER_1B"
 REGIME_LOCK_CAP = "LOCK_CAP"
 REGIME_SURGE_SWING = "SURGE_SWING"
 REGIME_STEADY = "STEADY"
+LOCK_CAP_MIN_PEAK_LOCKED: float = 0.72
+LOCK_CAP_MAX_POST_PK_ADV: float = 0.05
 
 EVALUATION_TABLE = "seb_edge_stop_lane_evaluation"
 INTENT_PREFIX = "sebedge"
@@ -330,13 +333,14 @@ def classify_seb_bsm_regime(
 ) -> str:
     """Classify the directionally-aligned 3-state SEB-BSM execution regime (v14 P5).
 
-    2026-12-12 v14 alignment (prunes 11 redundant outer physical magic constants;
-    34d strict OOS FULL_SAT +$49.51, METAR_ONLY_NO_SAT +$21.4, 95.4% retention):
-    - ``LOCK_CAP``: trusts ``v14`` native ``p_peak_locked >= 0.65`` (guarded against
-      ``NOCTURNAL_WARM_ADV`` / ``post_pk_adv > 0.15``) and binds strictly to the
-      left-censored floor bucket ``b0`` (``is_floor_bucket is not False``). Only
-      falls back to daytime ``cool_lock`` when ``p_peak_locked`` is absent in legacy
-      synthetic fixtures.
+    2026-12-17 CAND-1 alignment (60d strict OOS +$57.86, Sharpe 6.31->7.91,
+    winter flipped +$2.02, 94.8% retention, 0 extra DOF):
+    - ``LOCK_CAP``: trusts native ``p_peak_locked >= 0.72`` (guarded against
+      ``NOCTURNAL_WARM_ADV`` / ``post_pk_adv > 0.05``) and binds strictly to the
+      left-censored floor bucket ``b0`` (``is_floor_bucket is not False``). Shallow
+      locks ``[0.65, 0.72)`` and weak post-peak advection ``(0.05, 0.15]`` demote
+      cleanly to ``STEADY``. Only falls back to daytime ``cool_lock`` when
+      ``p_peak_locked`` is absent in legacy synthetic fixtures.
     - ``SURGE_SWING``: directionally aligned so warm forcing (``net_f >= +0.15``)
       only discounts upward/uncapped targets (``not is_floor_bucket`` and
       ``is_upward_vs_p0 is not False``), never un-cooled floor ``b0`` cap bets;
@@ -355,9 +359,9 @@ def classify_seb_bsm_regime(
     padv = max(0.0, float(_finite_float(post_pk_adv) or 0.0))
     net_f = rad_f + wind_f + ua_f - inv_overlap
 
-    is_noct_adv = (pk_reg == "NOCTURNAL_WARM_ADV") or (padv > 0.15)
+    is_noct_adv = (pk_reg == "NOCTURNAL_WARM_ADV") or (padv > LOCK_CAP_MAX_POST_PK_ADV)
     if p_lk is not None:
-        lock_trigger = p_lk >= 0.65
+        lock_trigger = p_lk >= LOCK_CAP_MIN_PEAK_LOCKED
     else:
         if is_integer_metar:
             lock_trigger = (tv >= 0.72 and cool >= 0.40) or (tv >= 0.50 and cool >= 1.10)
@@ -512,7 +516,7 @@ def compute_seb_bsm_p1_joint_belief(
         is_upward_vs_p0=(mode_idx >= p0_base_idx if p0_base_idx is not None else None),
     )
     if p_lk_v is not None:
-        lock_late_confirmed = bool(p_lk_v >= 0.65)
+        lock_late_confirmed = bool(p_lk_v >= LOCK_CAP_MIN_PEAK_LOCKED)
     else:
         if eff_int_metar:
             lock_late_confirmed = bool((tv >= 0.72 and cool_v >= 0.40) or (tv >= 0.50 and cool_v >= 1.10))
@@ -771,20 +775,21 @@ def prepeak_horizon_penalty(
     horizon_k: float,
     anchor_hours: float = PREPEAK_HORIZON_ANCHOR_HOURS,
 ) -> float:
-    """1-DOF continuous pre-peak horizon elasticity for non-``SURGE_SWING`` regimes (T3).
+    """1-DOF continuous pre-peak horizon elasticity across all regimes (T3 + CAND-1).
 
-    Activates when ``seb_regime != REGIME_SURGE_SWING`` (i.e. ``STEADY`` / ``LOCK_CAP``)
-    and ``hours_to_peak > anchor_hours`` (default ``3.0h``):
+    Activates for all regimes (``STEADY`` / ``LOCK_CAP`` / ``SURGE_SWING``; CAND-1
+    removes the ``SURGE_SWING`` exemption, -1 special-case branch) whenever
+    ``hours_to_peak > anchor_hours`` (default ``3.0h``):
     ``horizon_k * (hours_to_peak - anchor_hours)``.
-    Returns ``0.0`` for ``SURGE_SWING``, missing/non-finite ``hours_to_peak``,
+    Returns ``0.0`` for missing/non-finite ``hours_to_peak``,
     ``hours_to_peak <= anchor_hours``, or ``horizon_k <= 0``.
     """
+    _ = seb_regime
     k = _finite_float(horizon_k)
     h2p = _finite_float(hours_to_peak)
     anc = _finite_float(anchor_hours)
     if (
-        seb_regime == REGIME_SURGE_SWING
-        or k is None
+        k is None
         or k <= 0.0
         or h2p is None
         or anc is None
@@ -1967,6 +1972,7 @@ def _history(conn: sqlite3.Connection, station_id: str, event_date: str) -> dict
         "stop_filled_count": 0,
         "exited_buckets": set(),
         "last_buy_ev_hour": None,
+        "last_exit_ev_hour": None,
         "resting_maker_open": False,
         "sends_by_bucket": {},
         "orders_by_bucket": {},
@@ -2024,6 +2030,10 @@ def _history(conn: sqlite3.Connection, station_id: str, event_date: str) -> dict
             if f_sh > 0.0:
                 if b:
                     out["exited_buckets"].add(b)
+                if ev_h is not None:
+                    eh_i = int(ev_h)
+                    if out["last_exit_ev_hour"] is None or eh_i > out["last_exit_ev_hour"]:
+                        out["last_exit_ev_hour"] = eh_i
                 if act == ACTION_SELL_TP:
                     out["tp_filled_count"] += 1
                 else:
@@ -2954,12 +2964,15 @@ def plan_seb_edge_stop(
     is_legacy_v1 = str(cfg.get("rule")) == LEGACY_RULE_V1
     enable_tp_reentry = bool(cfg.get("enable_overpriced_tp", True)) and not is_legacy_v1
     max_entries_sd = 1 if is_legacy_v1 else max(1, int(cfg.get("max_entries_per_station_day", 2)))
-    open_1b_scopes = {
-        (p["station_id"], p["event_date"])
-        for p in _open_own_positions(
-            target_conn, now_utc=now_utc, lookback_days=int(cfg.get("lookback_days", 1))
-        )
-    }
+    open_1b_buckets_by_scope: dict[tuple[str, str], set[str]] = {}
+    open_sell_scopes: set[tuple[str, str]] = set()
+    for p in _open_own_positions(
+        target_conn, now_utc=now_utc, lookback_days=int(cfg.get("lookback_days", 1))
+    ):
+        sc_key = (p["station_id"], p["event_date"])
+        open_1b_buckets_by_scope.setdefault(sc_key, set()).add(str(p["bucket"]))
+        if p.get("open_sell"):
+            open_sell_scopes.add(sc_key)
 
     plans: list[dict[str, Any]] = []
     evaluations: list[dict[str, Any]] = []
@@ -3003,16 +3016,16 @@ def plan_seb_edge_stop(
         n_filled_groups = len(history["entry_groups_filled"])
         if n_filled_groups == 0 and (history["filled_buy_shares"] > 0.0 or history["ledger_filled"]):
             n_filled_groups = 1
-        round2_unlocked = (
-            enable_tp_reentry
-            and n_filled_groups >= 1
-            and n_filled_groups < max_entries_sd
-            and history["tp_filled_count"] >= n_filled_groups
-            and history["stop_filled_count"] == 0
-            and not history["has_filled_2b_pair"]
-            and (station_id, event_date) not in open_1b_scopes
-        )
-        if n_filled_groups >= 1 and not round2_unlocked:
+        # Hard station-day cap checks that do not require model inputs:
+        # - Legacy v1 caps at 1 entry;
+        # - Non-legacy caps at max_entries_sd (default 2) and never re-enters after a filled 2B pair;
+        # - Never re-enters while a stop/TP sell order is still open in flight.
+        if n_filled_groups >= 1 and (
+            is_legacy_v1
+            or n_filled_groups >= max_entries_sd
+            or history["has_filled_2b_pair"]
+            or (station_id, event_date) in open_sell_scopes
+        ):
             skip("already_filled_station_day")
             continue
 
@@ -3021,8 +3034,46 @@ def plan_seb_edge_stop(
             skip(err or "seb_inputs_unavailable")
             continue
 
+        hard_ex_set = {str(b) for b in (inputs.get("hard_excluded_buckets") or ())}
+        scope_open_bkts = open_1b_buckets_by_scope.get((station_id, event_date), set())
+        live_open_1b_bkts = scope_open_bkts - hard_ex_set
+        dead_open_1b_bkts = scope_open_bkts & hard_ex_set
+
+        round2_reason: str | None = None
+        if n_filled_groups >= 1:
+            tp_reentry_ok = (
+                enable_tp_reentry
+                and history["tp_filled_count"] >= n_filled_groups
+                and history["stop_filled_count"] == 0
+                and not scope_open_bkts
+            )
+            stop_reentry_ok = (
+                (not is_legacy_v1)
+                and history["stop_filled_count"] > 0
+                and not live_open_1b_bkts
+            )
+            dead_reentry_ok = (
+                (not is_legacy_v1)
+                and bool(dead_open_1b_bkts)
+                and not live_open_1b_bkts
+            )
+            if tp_reentry_ok:
+                round2_reason = "tp"
+            elif stop_reentry_ok:
+                round2_reason = "stop"
+            elif dead_reentry_ok:
+                round2_reason = "dead_bucket"
+            else:
+                skip("already_filled_station_day")
+                continue
+
+        round2_unlocked = round2_reason is not None
         ev_hour = int(inputs["evidence_hour"])
-        if round2_unlocked and history["last_buy_ev_hour"] is not None and ev_hour <= int(history["last_buy_ev_hour"]):
+        last_action_ev_hour = max(
+            (h for h in (history["last_buy_ev_hour"], history["last_exit_ev_hour"]) if h is not None),
+            default=None,
+        )
+        if round2_unlocked and last_action_ev_hour is not None and ev_hour <= int(last_action_ev_hour):
             skip("reentry_wait_next_evidence_hour")
             continue
         ev_err = _evidence_clock_refusal(
@@ -3105,11 +3156,13 @@ def plan_seb_edge_stop(
             continue
         own_held_bkts = set(overlap_state["own_held"])
         obs_held_bkts = set(overlap_state["obs_held"])
+        live_obs_held_bkts = obs_held_bkts - hard_ex_set
         if dedup_mode == "same_bucket_resonance":
-            # Same-bucket resonance allowed; conflicting different buckets are blocked.
+            # Same-bucket resonance allowed; conflicting different buckets are blocked,
+            # while physically dead (hard_excluded) obs_vs_fc_shift holds no longer block live buckets.
             conflict_bkts = (
-                {str(b) for b in inputs["ordered_buckets"] if str(b) not in obs_held_bkts}
-                if obs_held_bkts
+                {str(b) for b in inputs["ordered_buckets"] if str(b) not in live_obs_held_bkts}
+                if live_obs_held_bkts
                 else set()
             )
             held_bkts = own_held_bkts | conflict_bkts
@@ -3166,7 +3219,7 @@ def plan_seb_edge_stop(
                 belief=belief,
                 book_buckets=book["buckets"],
                 hard_excluded_buckets=inputs["hard_excluded_buckets"],
-                blocked_buckets=sorted(held_bkts | set(history["exited_buckets"])),
+                blocked_buckets=sorted(held_bkts | set(history["exited_buckets"]) | dead_open_1b_bkts),
                 local_hour=local_hour,
                 settlement_unit=st_unit,
                 hours_to_peak=_finite_float(inputs.get("hours_to_peak")),
@@ -3191,6 +3244,42 @@ def plan_seb_edge_stop(
             )
             if floor_err:
                 skip(floor_err)
+                continue
+        geom_intervals = (
+            (inputs.get("geometry") or {}).get("bucket_intervals_c")
+            if isinstance(inputs.get("geometry"), Mapping)
+            else None
+        )
+        target_upper_c: float | None = None
+        if isinstance(geom_intervals, Mapping):
+            target_bkts = (
+                list(selected.get("buckets") or ())
+                if exec_mode == MODE_TAKER_2B
+                else ([selected.get("bucket")] if selected.get("bucket") else [])
+            )
+            upper_vals: list[float] = []
+            open_upper_tail = False
+            for tb in target_bkts:
+                iv = geom_intervals.get(str(tb))
+                if not isinstance(iv, Sequence) or len(iv) < 2 or iv[1] is None:
+                    open_upper_tail = True
+                    break
+                uv = _finite_float(iv[1])
+                if uv is None:
+                    open_upper_tail = True
+                    break
+                upper_vals.append(uv)
+            if (not open_upper_tail) and upper_vals:
+                target_upper_c = max(upper_vals)
+        if target_upper_c is not None:
+            madis_err = madis_soft_bucket_exceeded_refusal(
+                canonical_conn,
+                station_id=station_id,
+                bucket_upper_c=target_upper_c,
+                now_utc=now_utc,
+            )
+            if madis_err:
+                skip(madis_err)
                 continue
         hours_left = hours_to_settlement(event_date, as_of_utc=now_utc, settlement_timezone=tz_name)
         common_eval = {
@@ -3224,10 +3313,11 @@ def plan_seb_edge_stop(
             "features_json": json.dumps(
                 {
                     "dedup_mode": dedup_mode,
+                    "round2_reentry_reason": round2_reason,
                     "cross_lane_resonance": bool(
                         dedup_mode == "same_bucket_resonance"
                         and selected.get("bucket") is not None
-                        and str(selected.get("bucket")) in obs_held_bkts
+                        and str(selected.get("bucket")) in live_obs_held_bkts
                     ),
                     "tau": belief["tau"],
                     "alpha_seb": belief["alpha_seb"],
@@ -3243,6 +3333,7 @@ def plan_seb_edge_stop(
                     "rad_forcing_c": inputs.get("rad_forcing_c"),
                     "wind_forcing_c": inputs.get("wind_forcing_c"),
                     "upper_air_forcing_c": inputs.get("upper_air_forcing_c"),
+                    "shallow_inv_forcing_c": inputs.get("shallow_inv_forcing_c"),
                     "bucket_width_c": inputs.get("bucket_width_c"),
                     "settlement_unit": st_unit,
                     "effective_max_ask": eff_max_ask,

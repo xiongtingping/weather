@@ -1,0 +1,204 @@
+"""Tests for updated Model tab layers (P0 v13 29-dim/Copula + white-box P_seb Stage-A + P1 Stage-B v23)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT, ROOT / "scripts"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import calibration_dashboard as C  # noqa: E402
+
+
+def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
+    p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
+    assert p0["available"] is True
+    assert p0["rule"] == "p0_ngr_v13"
+    assert p0["theta_dim"] == 29
+    assert isinstance(p0["copula_calibrator"], dict)
+    assert "C" in p0["copula_calibrator"] and "F" in p0["copula_calibrator"]
+    assert p0["station_sd_mult_summary"]["count"] >= 48
+    assert p0["all_band_ens_skill"] is True
+
+    mb = C.collect_mos_bayes(live={
+        "hours": 18, "served_stations": 48, "total_stations": 48,
+        "versions": {"p0_seb_bayes_v24": 48},
+        "evidence_modes": {"FULL_SAT_MOS": 48},
+        "rmax_scopes": {"ALL_SETTLING_REPORTS_UP_TO_CEILING": 48},
+        "pseb_live": {
+            "station_count": 1,
+            "summary": {
+                "delta_mu_c": {"n": 1, "nonzero": 1, "mean": 0.12, "sd": 0.0, "median": 0.12, "p10": 0.12, "p90": 0.12, "min": 0.12, "max": 0.12},
+                "floor_lift_c": {"n": 1, "nonzero": 1, "mean": 0.08, "sd": 0.0, "median": 0.08, "p10": 0.08, "p90": 0.08, "min": 0.08, "max": 0.08},
+                "sigma_fut_c": {"n": 1, "nonzero": 1, "mean": 1.28, "sd": 0.0, "median": 1.28, "p10": 1.28, "p90": 1.28, "min": 1.28, "max": 1.28},
+                "sigma_eff_c": {"n": 1, "nonzero": 1, "mean": 1.23, "sd": 0.0, "median": 1.23, "p10": 1.23, "p90": 1.23, "min": 1.23, "max": 1.23},
+                "var_eff_c2": {"n": 1, "nonzero": 1, "mean": 1.513, "sd": 0.0, "median": 1.513, "p10": 1.513, "p90": 1.513, "min": 1.513, "max": 1.513},
+                "theo_var_c2": {"n": 1, "nonzero": 1, "mean": 2.189, "sd": 0.0, "median": 2.189, "p10": 2.189, "p90": 2.189, "min": 2.189, "max": 2.189},
+                "nu": {"n": 1, "nonzero": 1, "mean": 6.47, "sd": 0.0, "median": 6.47, "p10": 6.47, "p90": 6.47, "min": 6.47, "max": 6.47},
+                "rho_eff": {"n": 1, "nonzero": 1, "mean": 0.12, "sd": 0.0, "median": 0.12, "p10": 0.12, "p90": 0.12, "min": 0.12, "max": 0.12},
+                "w_seb": {"n": 1, "nonzero": 1, "mean": 0.48, "sd": 0.0, "median": 0.48, "p10": 0.48, "p90": 0.48, "min": 0.48, "max": 0.48},
+                "p_peak_locked": {"n": 1, "nonzero": 1, "mean": 0.17, "sd": 0.0, "median": 0.17, "p10": 0.17, "p90": 0.17, "min": 0.17, "max": 0.17},
+                "pi_break": {"n": 1, "nonzero": 1, "mean": 0.098, "sd": 0.0, "median": 0.098, "p10": 0.098, "p90": 0.098, "min": 0.098, "max": 0.098},
+                "pi_adv": {"n": 1, "nonzero": 0, "mean": 0.0, "sd": 0.0, "median": 0.0, "p10": 0.0, "p90": 0.0, "min": 0.0, "max": 0.0},
+                "sky_c": {"n": 1, "nonzero": 1, "mean": -0.15, "sd": 0.0, "median": -0.15, "p10": -0.15, "p90": -0.15, "min": -0.15, "max": -0.15},
+            },
+            "stations": [{
+                "station_id": "ZUUU", "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
+                "solar_phase": "growth", "c_fut_c": 7.73, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
+                "expected_tmax_c": 7.90, "floor_lift_c": 0.10, "rmax_c": 6.0, "sigma_eff_c": 1.23,
+                "var_eff_c2": 1.513, "nu": 6.47, "theo_var_c2": 2.189, "sky_c": -0.15, "wind_c": 0.0,
+                "upper_air_c": 0.02, "rho_eff": 0.12, "w_seb": 0.48, "pseb_mode_bucket": "8°C",
+                "pseb_mode_prob": 0.29, "p1_mode_bucket": "8°C", "p1_mode_prob": 0.40,
+            }],
+        },
+    })
+    assert mb["available"] is True
+    sb = mb["seb"]
+    assert sb["available"] is True
+    assert sb["posterior_version"] == "p0_seb_bayes_v24"
+    assert len(sb["mean_slots"]) == 29
+    assert sb["active_mean_count"] == 21 and sb["retired_mean_count"] == 8
+    assert len(sb["scale_slots"]) == 15
+    assert sb["active_scale_count"] == 13 and sb["retired_scale_count"] == 2
+    assert len(sb["pool_slots"]) == 11
+    assert sb["active_pool_count"] == 10 and sb["retired_pool_count"] == 1
+    assert sb["pool_slots"][3]["retired"] is True
+    assert sb["pool_slots"][3]["w_full_sat"] == 0.0
+    assert [r["bound"] for r in sb["pool_slots"]] == [
+        "截距/logit", "无硬锁(同向)", "曲率", "=0",
+        "截距/logit", "无硬锁(同向)", "曲率", "无硬锁(同向)",
+        ">=0", "无硬锁(同向)", "截距/logit",
+    ]
+    assert len(sb["channels"]) == 6
+    assert sb["mean_slots"][0]["ss_median"] is not None and sb["mean_slots"][0]["ss_sd"] is not None
+    assert sb["scale_slots"][1]["ss_median"] is not None and sb["scale_slots"][1]["ss_sd"] is not None
+    assert sb["four_gate"]["available"] is True
+    assert sb["four_gate"]["all_pass"] is True
+    assert sb["four_gate"]["mean_sign_violations"] == 0
+    assert sb["four_gate"]["scale_sign_violations"] == 0
+
+
+def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required")
+
+    src_03 = (C.DASHBOARD_ASSETS_DIR / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+    src_07 = (C.DASHBOARD_ASSETS_DIR / "app_07_station_day_trade_and_boot.js").read_text(encoding="utf-8")
+
+    # Sidebar must follow unified hierarchy: 总览 -> P0(单系统/多系统/分布层) -> P_seb(均值与方差/通道与算子/逐站账本) -> P1·SEB(融合参数/四门验收)
+    for token in (
+        'nav:"总览"',
+        'nav:"P0"',
+        '["sec-model-1-0","单系统"]',
+        '["sec-model-1-2","多系统"]',
+        '["sec-model-1-3","分布层"]',
+        'nav:"P_seb"',
+        '["pseb-mv","均值与方差"]',
+        '["pseb-ops","通道与算子"]',
+        '["pseb-ledger","逐站账本"]',
+        'nav:"P1·SEB"',
+        '["p1-pool","融合参数"]',
+        '["p1-gates","四门验收"]',
+        '[psebPhysicsBoard,"P_seb 物理层"]',
+    ):
+        assert token in src_07, f"missing sidebar token {token}"
+
+    p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
+    mb = C.collect_mos_bayes(live={
+        "hours": 18, "served_stations": 48, "total_stations": 48,
+        "versions": {"p0_seb_bayes_v24": 48},
+        "evidence_modes": {"FULL_SAT_MOS": 48},
+        "rmax_scopes": {"ALL_SETTLING_REPORTS_UP_TO_CEILING": 48},
+        "pseb_live": {
+            "station_count": 1,
+            "summary": {
+                "delta_mu_c": {"n": 1, "nonzero": 1, "mean": 0.12, "sd": 0.0, "median": 0.12, "p10": 0.12, "p90": 0.12, "min": 0.12, "max": 0.12},
+                "floor_lift_c": {"n": 1, "nonzero": 1, "mean": 0.08, "sd": 0.0, "median": 0.08, "p10": 0.08, "p90": 0.08, "min": 0.08, "max": 0.08},
+                "sigma_fut_c": {"n": 1, "nonzero": 1, "mean": 1.28, "sd": 0.0, "median": 1.28, "p10": 1.28, "p90": 1.28, "min": 1.28, "max": 1.28},
+                "sigma_eff_c": {"n": 1, "nonzero": 1, "mean": 1.23, "sd": 0.0, "median": 1.23, "p10": 1.23, "p90": 1.23, "min": 1.23, "max": 1.23},
+                "var_eff_c2": {"n": 1, "nonzero": 1, "mean": 1.513, "sd": 0.0, "median": 1.513, "p10": 1.513, "p90": 1.513, "min": 1.513, "max": 1.513},
+                "theo_var_c2": {"n": 1, "nonzero": 1, "mean": 2.189, "sd": 0.0, "median": 2.189, "p10": 2.189, "p90": 2.189, "min": 2.189, "max": 2.189},
+                "nu": {"n": 1, "nonzero": 1, "mean": 6.47, "sd": 0.0, "median": 6.47, "p10": 6.47, "p90": 6.47, "min": 6.47, "max": 6.47},
+                "rho_eff": {"n": 1, "nonzero": 1, "mean": 0.12, "sd": 0.0, "median": 0.12, "p10": 0.12, "p90": 0.12, "min": 0.12, "max": 0.12},
+                "w_seb": {"n": 1, "nonzero": 1, "mean": 0.48, "sd": 0.0, "median": 0.48, "p10": 0.48, "p90": 0.48, "min": 0.48, "max": 0.48},
+                "p_peak_locked": {"n": 1, "nonzero": 1, "mean": 0.17, "sd": 0.0, "median": 0.17, "p10": 0.17, "p90": 0.17, "min": 0.17, "max": 0.17},
+                "pi_break": {"n": 1, "nonzero": 1, "mean": 0.098, "sd": 0.0, "median": 0.098, "p10": 0.098, "p90": 0.098, "min": 0.098, "max": 0.098},
+                "pi_adv": {"n": 1, "nonzero": 0, "mean": 0.0, "sd": 0.0, "median": 0.0, "p10": 0.0, "p90": 0.0, "min": 0.0, "max": 0.0},
+                "sky_c": {"n": 1, "nonzero": 1, "mean": -0.15, "sd": 0.0, "median": -0.15, "p10": -0.15, "p90": -0.15, "min": -0.15, "max": -0.15},
+            },
+            "stations": [{
+                "station_id": "ZUUU", "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
+                "solar_phase": "growth", "c_fut_c": 7.73, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
+                "expected_tmax_c": 7.90, "floor_lift_c": 0.10, "rmax_c": 6.0, "sigma_eff_c": 1.23,
+                "var_eff_c2": 1.513, "nu": 6.47, "theo_var_c2": 2.189, "sky_c": -0.15, "wind_c": 0.0,
+                "upper_air_c": 0.02, "rho_eff": 0.12, "w_seb": 0.48, "pseb_mode_bucket": "8°C",
+                "pseb_mode_prob": 0.29, "p1_mode_bucket": "8°C", "p1_mode_prob": 0.40,
+            }],
+        },
+    })
+    payload = {
+        "p0_ngr": p0,
+        "mos_bayes": mb,
+        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v13", "p1_posterior_version": "p0_seb_bayes_v24"},
+    }
+    script = (
+        "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+        "const attr = h;\n"
+        "const whenZ = s => String(s || '—');\n"
+        "const famJia = () => '六家';\n"
+        "const satelliteCoverage = L => ({satFull:48, satNo:0, satTot:48, satPct:'100%'});\n"
+        f"const D = {json.dumps(payload, ensure_ascii=False)};\n"
+        + src_03[src_03.index("function modelChainSummary(){"):src_03.index("function modelAccuracyBoard(){")]
+        + "\n"
+        + src_03[src_03.index("const NGR_FAM_LABEL ="):src_03.index("function consensusBridgeSection(){")]
+        + "\n"
+        + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
+        + "\n"
+        "const s1 = modelChainSummary();\n"
+        "const s2 = ngrWeightsSection();\n"
+        "const s3 = ngrCoreSection();\n"
+        "const s4 = psebPhysicsBoard();\n"
+        "const s5 = mosBayesBoard();\n"
+        "const all = s1 + s2 + s3 + s4 + s5;\n"
+        "for (const needle of ['P_seb 物理层（Stage-A）', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', '15 天冬季盲测验收', '34 天全链路同步 CLOB 回放', 'ALL PASS']) {\n"
+        "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
+        "}\n"
+        "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"
+        "console.log('OK', s1.length, s2.length, s3.length, s4.length, s5.length);\n"
+    )
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_frontend_assets_have_zero_hardcoded_active_model_versions() -> None:
+    """Guard against hardcoded active p0_seb_bayes_vNN / p0_ngr_vNN literals in frontend JS/HTML.
+
+    Frontend must read active model versions from backend payload (`D.model_version_scope`,
+    `curP0Rule()`, `curP1Ver()`, `r.engine_version`) so future version upgrades never leave
+    stale strings in the UI.
+    """
+    import re
+
+    pat = re.compile(r"\b(?:p0_seb_bayes_v\d+|p0_ngr_v\d+|calibrated_native_cross_ensemble_p0_v\d+)\b")
+    files = sorted(C.DASHBOARD_ASSETS_DIR.glob("*.js")) + [ROOT / "scripts" / "seb_bsm_assets" / "board.html"]
+    offenders: list[str] = []
+    for fpath in files:
+        for lineno, line in enumerate(fpath.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                continue
+            code_part = line.split("//", 1)[0] if "://" not in line else line
+            m = pat.search(code_part)
+            if m:
+                offenders.append(f"{fpath.name}:{lineno}:{m.group(0)}")
+    assert offenders == [], f"Hardcoded active model versions found in frontend: {offenders}"
+

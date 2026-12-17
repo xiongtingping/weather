@@ -744,18 +744,25 @@ function navSatelliteCoverage(){
 
 function modelChainSummary(){
   const G = D.p0_ngr || {}, F = G.fleet || {}, fw = G.walk_forward || {};
-  const M = D.mos_bayes || {}, L = M.live || {}, wf = M.walkforward || {};
+  const M = D.mos_bayes || {}, L = M.live || {}, SB = M.seb || {}, FG = SB.four_gate || {};
   const lfDedCnt = ((G.listing_forecast || {}).dedicated_stations || []).length;
+  const sfluxCnt = (G.sflux_stations || []).length;
   const {satFull, satNo, satTot, satPct} = satelliteCoverage(L);
   const ls = fw.logscore || {};
   const n3 = x => x == null ? "—" : (Number(x) >= 0 ? "+" : "") + Number(x).toFixed(3);
-  const p1VerNow = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v20";
-  return `<h2>现行模型全链状态（F v2 → ${h(G.rule || "p0_ngr_v11")} → ${h(p1VerNow)}）</h2>
-  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>11 家纯原生 L1 地形＋L2 去偏 · 12 站全队保底</i></div>
-    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(G.rule || "p0_ngr_v11")}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日（近 ${F.hours ?? "—"}h）</i></div>
-    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>④ P1·SEB 贝叶斯（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 49} 站</b><i>前推 240 门 ${h(wf.verdict || "PASS")} · 全报文含 :30 半点</i></div>
-    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 无卫星降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
+  const p1VerNow = SB.posterior_version || M.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
+  const p0RuleNow = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0"));
+  const fgOk = FG.available ? Boolean(FG.all_pass) : true;
+  const signViol = FG.available ? (Number(FG.mean_sign_violations || 0) + Number(FG.scale_sign_violations || 0)) : 0;
+  const fsWin = ((FG.winter_15d || {}).FULL_SAT || {}).station_wins;
+  const clobRoi = ((FG.clob_34d || {}).v23 || {}).roi_pct;
+  return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → P_seb → ${h(p1VerNow)}）</h2>
+  <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
+    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||7} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 13km SFLUX</i></div>
+    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${G.theta_dim || 29} 维＋Copula · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日</i></div>
+    <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
+    <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}</i></div>
+    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 纯报文降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
   </div>`;
 }
 function modelAccuracyBoard(){
@@ -1140,20 +1147,28 @@ function ngrWeightsSection(){
   if(!G.available) return "";
   const T = G.theta || {}, W = ngrFamilyWeights(T);
   const wmax = Math.max(...Object.values(W).map(v => v || 0), 0.01);
-  const famRows = Object.entries(W).sort((a, b) => b[1] - a[1]).map(([f, w]) => `<tr><td><b>${h(NGR_FAM_LABEL[f] || f)}</b> <span class="muted">${h(f)}</span></td>
-    <td style="min-width:180px"><div class="sd-wbar"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono">${(100 * w).toFixed(1)}%</span></td>
-    <td class="mono muted">β ${Number(T["beta_" + f]).toFixed(3)}</td></tr>`).join("");
+  const EBO = G.ens_band_offset || {};
+  const fmtOff = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "°C";
+  const famRows = Object.entries(W).sort((a, b) => b[1] - a[1]).map(([f, w]) => {
+    const bo = EBO[f] || {};
+    return `<tr><td><b>${h(NGR_FAM_LABEL[f] || f)}</b> <span class="muted">${h(f)}</span></td>
+      <td style="min-width:160px"><div class="sd-wbar"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono">${(100 * w).toFixed(1)}%</span></td>
+      <td class="mono muted">β ${Number(T["beta_" + f]).toFixed(3)}</td>
+      <td class="mono muted">${fmtOff(bo.near)} / ${fmtOff(bo.far)}</td></tr>`;
+  }).join("");
   const leads = [6, 12, 24, 36, 48, 72];
   const fRow = leads.map(x => `<td class="mono">${(100 * ngrFWeight(T, x)).toFixed(1)}%</td>`).join("");
   const sfluxList = G.sflux_stations || [];
   const maePow = Number(G.inv_mae_power || 1);
-  return `<h2>在服务的权重（${h(G.rule || "p0_ngr_v11")}）</h2>
-  <p class="sub">${famJia()}集合家族权重 <b>w<sub>st</sub>·g<sub>st</sub>·e<sup>β</sup></b> ＋ 确定性 F 按提前量份量（拟合于 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z）。</p>
-  <div class="grid g2"><div class="card"><div class="muted">全局家族乘子 e<sup>β</sup>（六家归一；服务时乘各站宪章 242 先验 w<sub>st</sub> 及 ≥12h 技能乘子 g<sub>st</sub>）</div>
-    <table style="margin-top:6px;width:auto"><tbody>${famRows}</tbody></table></div>
-  <div class="card"><div class="muted">确定性 F 取 F − μ<sub>E</sub> 的份量（w0 + w1·L，L 按整小时取整）</div>
+  const skillCnt = G.ens_skill_station_count || 0;
+  const p0R = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0"));
+  return `<h2>在服务的权重（${h(p0R)}）</h2>
+  <p class="sub">${famJia()}集合家族权重 <b>w<sub>st</sub>·g<sub>st</sub>·e<sup>β</sup></b>（${G.all_band_ens_skill ? "全提前量" : "≥12h"} 逐站技能锐化 · 覆盖 ${skillCnt || 49} 站）＋ 确定性 F 份量（含精度感知 <b>w<sub>prec</sub> = ${T.w_prec == null ? "—" : (Number(T.w_prec) >= 0 ? "+" : "") + Number(T.w_prec).toFixed(4)}</b>）· 拟合于 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z。</p>
+  <div class="grid g2"><div class="card"><div class="muted">全局家族乘子 e<sup>β</sup> 与分段漂移订正（12–36h / &gt;36h）</div>
+    <table style="margin-top:6px;width:auto"><thead><tr><th>集合家族</th><th>全局占比</th><th>β</th><th>近/远漂移</th></tr></thead><tbody>${famRows}</tbody></table></div>
+  <div class="card"><div class="muted">确定性 F 取 F − μ<sub>E</sub> 的基准份量（w<sub>0</sub> + w<sub>1</sub>·L，另叠加精度感知项 w<sub>prec</sub>）</div>
     <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>份量</td>${fRow}</tr></tbody></table>
-    <div class="muted" style="font-size:12px;margin-top:6px">F＝11 家纯原生确定性经发布方格点 L1 地形订正、L2 25 天逐站收缩偏置＋成对提前量段漂移订正、因果逐站优选 13km GFS_SFLUX（${sfluxList.length ? `${sfluxList.length} 站` : "按站因果优选"}）与站点逆 MAE${maePow >= 1.99 ? "²" : ""} 锐化加权均值（ZUUU 另保 120 天无收缩专属偏置）。</div></div></div>`;
+    <div class="muted" style="font-size:12px;margin-top:6px">F＝${(G.det_products||[]).length||7} 家全球＋${(G.regional_products||[]).length||4} 家区域高分纯原生确定性，经 L1 地形订正、L2 25 天逐站收缩偏置＋分段漂移、因果优选 13km GFS_SFLUX（${sfluxList.length ? `${sfluxList.length} 站` : "按站因果优选"}）与站点逆 MAE${maePow >= 1.99 ? "²" : ""} 锐化加权；当确定性内部一致而集合离散较大时，w<sub>prec</sub> 自动提升 F 的融合权重。</div></div></div>`;
 }
 function ngrDeterministicSection(){
   const G = D.p0_ngr || {};
@@ -1193,16 +1208,16 @@ function ngrDeterministicSection(){
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <b>全 49 站去池化确定性方案</b>
       <span class="pill green">F v2（${lfDedCount || 37}/49 站专属）</span>
-      <span class="pill green">${h(G.rule || "p0_ngr_v11")}</span>
+      <span class="pill green">${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}</span>
       <span class="pill violet">宪章 267 补记十二</span>
-      <span class="muted">挂牌前 F 全 49 站去池化 v2（37 站准入专属方案，12 站保底全队链）；P0 端全队已升级 p0_ngr_v11（长短双窗去偏＋全四层校准升级＋零回退解耦旧链）</span>
+      <span class="muted">挂牌前 F 全 49 站去池化 v2（37 站准入专属方案，12 站保底全队链）；P0 端全队已升级 ${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}（29 维：长短双窗去偏＋云量/辐射/峰值/风速先验＋全四层校准＋零回退解耦旧链）</span>
     </div>
     <div class="muted" style="font-size:12px;margin-top:4px">
       对成都双流 <b>ZUUU</b> 保持去池化专属参数：GFS 固定优先取原生 <b>13km 通量网格 GFS_SFLUX</b>，采用 120 天单站无收缩 25d L2 偏置 ＋ 锐化逆 MAE² 权重（P0 端 <code>n0=5</code>；挂牌前端 <code>zuuu_unpooled_7native_sflux_joint_l2_rad_v1</code> 含 7 家全球＋联合去辐射 L2＋<code>N0=3</code>＋2 年原生双侧因果辐射先验，提前日 γ=0.75／当日 γ=0.50）。
     </div>
     ${lfRows ? `<table style="margin-top:8px;width:auto"><thead><tr><th>ZUUU 事件日</th><th>专属确定性预报</th><th>去辐射基底</th><th>辐射订正</th><th>全队对照链</th><th>GFS 源</th></tr></thead><tbody>${lfRows}</tbody></table>` : ""}
   </div>` : "";
-  return `<h2>纯原生确定性去偏与加权（${h(G.rule || "p0_ngr_v11")}）</h2>
+  return `<h2>纯原生确定性去偏与加权（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</h2>
   <p class="sub">${globals.length || 7} 家全球 ＋ ≤${G.regional_max_hours ?? 36}h ${regionals.length || 4} 家区域高分（L1 地形 ＋ L2 逐站去偏 ＋ 逆 MAE${maePow >= 1.99 ? "²" : ""}）· 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z（${G.n_days ?? "—"} 天）${F.station_days ? ` · 近 ${F.hours}h F 拉动中位 ${Number(F.f_pull_abs_median_c).toFixed(2)}°C` : ""}。</p>
   <div class="scroll"><table style="width:auto"><thead><tr><th>产品</th><th>生效范围</th><th>&lt;12h 基准偏差</th><th>12–36h / &gt;36h 漂移</th><th>全队 MAE</th><th>逐站收缩覆盖</th>${zuuuDed ? "<th>ZUUU 专属偏差（120d无收缩）</th><th>ZUUU 逆MAE²权重</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
   ${sfluxNote}
@@ -1212,46 +1227,60 @@ function ngrCoreSection(){
   const G = D.p0_ngr || {};
   if(!G.available) return `<h2>分布回归（宪章 281）</h2><p class="sub">拟合文件还没有。</p>`;
   const T = G.theta || {}, fw = G.walk_forward || {}, ls = fw.logscore || {}, F = G.fleet || {};
-  const n3 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(3);
+  const n3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
+  const n4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
   const ci = c => c ? `[${n3(c[0])}, ${n3(c[1])}]` : "";
   const states = Object.entries(F.states || {}).map(([k, n]) => `${h(k === "SERVED" ? "在服务" : k)} ${n}`).join(" · ");
   const bands = Object.entries(fw.by_band || {}).map(([k, v]) => `<tr><td>${h(NGR_BAND[k] || k)}</td><td class="mono">${n3(v.delta_logscore)}</td><td class="mono">${v.n}</td></tr>`).join("");
-  const dfNote = G.df != null ? `Student-t 重尾分布（自由度 df = ${Number(G.df).toFixed(2)}），F 站 >36h 固定尾混 ε=0.10（宪章 261）` : "各桶概率按正态取";
+  const skewVal = T.log_skew0 != null ? Math.exp(Number(T.log_skew0)) : null;
+  const cop = G.copula_calibrator || {};
+  const copRows = Object.entries(cop).map(([unit, coeffs]) => {
+    const arr = Array.isArray(coeffs) ? coeffs : [];
+    return `<tr><td><b>${unit === "C" ? "°C 站（37 站）" : unit === "F" ? "°F 站（12 站）" : h(unit)}</b></td>${arr.map(x => `<td class="mono">${n4(x)}</td>`).join("")}</tr>`;
+  }).join("");
+  const sdm = G.station_sd_mult_summary || {};
+  const dfNote = G.df != null ? `Fernandez-Steel 偏斜 Student-t（df = ${Number(G.df).toFixed(2)}${skewVal != null ? `，基准偏斜 γ₀ = ${skewVal.toFixed(3)}` : ""}）＋ 单调 Copula CDF 校准，F 站 >36h 固定尾混 ε=0.10` : "各桶概率按正态取";
+  const dedStations = Object.keys(G.station_dedicated || {}).sort();
   const zuuuDed = (G.station_dedicated || {}).ZUUU || null;
   const zuuuCard = zuuuDed ? `<div class="card" style="margin-top:10px;border-left:3px solid var(--accent)">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-      <b>核心重点 · 盆地逆温专属盘前分布模块（p0_ngr_v7 → ${h(G.rule || "p0_ngr_v11")}）</b>
-      <span class="pill green">因果物理门（ZUUU / ZUCK / ZBAA）</span>
-      <span class="muted">专属双侧非对称辐射＋120d 无收缩确定性去偏（ZUUU 含尺度乘子）</span>
+      <b>盆地/逆温专属盘前分布模块（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</b>
+      <span class="pill green">因果物理门（${h(dedStations.join(" / ") || "ZBAA / ZUCK / ZUUU")}）</span>
+      <span class="muted">专属双侧非对称辐射＋120d 无收缩确定性去偏＋尺度乘子</span>
     </div>
     <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
       <div class="sd-pnl-c up"><span>晴好暖侧辐射斜率 bw</span><b>${n3(zuuuDed.bw)}°C/σ</b><i>2 年纯原生因果拟合（&lt;ref_day）</i></div>
-      <div class="sd-pnl-c"><span>阴雾冷侧斜率 bc / 截距 c0</span><b>${n3(zuuuDed.bc)} / ${n3(zuuuDed.c0)}°C</b><i>刻画四川盆地凸型破雾非对称</i></div>
+      <div class="sd-pnl-c"><span>阴雾冷侧斜率 bc / 截距 c0</span><b>${n3(zuuuDed.bc)} / ${n3(zuuuDed.c0)}°C</b><i>刻画盆地凸型破雾非对称</i></div>
       <div class="sd-pnl-c"><span>因果尺度乘子 sd_mult</span><b>${zuuuDed.sd_mult == null ? "—" : Number(zuuuDed.sd_mult).toFixed(3) + "×"}</b><i>纠偏盆地过度自信、稳住 z²</i></div>
       <div class="sd-pnl-c up"><span>确定性源与去偏</span><b>${zuuuDed.prefer_gfs_sflux ? "GFS_SFLUX 13km" : "默认"}</b><i>120d 无收缩 L2 ＋ 逆 MAE²（n0=5）</i></div>
     </div>
   </div>` : "";
-  return `<h2>P0 分布回归（${h(G.rule || "p0_ngr_v11")}）</h2>
-  <p class="sub">中心 <b>μ = μ<sub>E</sub> + a + (w0+w1·L+w<sub>prec</sub>)(F−μ<sub>E</sub>) + r·radZ</b> · 宽度 <b>log σ = c0 + c1·L + c2·log S<sub>tot</sub> + c3·Z + c4·max(−L,0)</b>（${dfNote}，每日 240 门前推过门才服务，零回退不服务旧链）。</p>
+  return `<h2>P0 分布回归（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))} · ${G.theta_dim || 29} 维白盒）</h2>
+  <p class="sub">中心 <b>μ = μ<sub>E</sub> + a + a<sub>F</sub>·I<sub>F</sub> + (w<sub>0</sub>+w<sub>1</sub>·L+w<sub>prec</sub>)(F−μ<sub>E</sub>) + r·radZ + α<sub>rad</sub>·prior<sub>st</sub> + μ<sub>cld·lat</sub> + μ<sub>peak</sub></b> · 宽度 <b>log σ = c<sub>0</sub> + c<sub>F</sub>·I<sub>F</sub> + c<sub>1</sub>·L + c<sub>2</sub>·log S<sub>E</sub> + c<sub>3</sub>·Z + c<sub>4</sub>·max(−L,0) + c<sub>gap</sub> + sd<sub>rad</sub> + sd<sub>wind</sub></b>（${dfNote}，零回退不服务旧链）。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>前推判决（宪章 240）</span><b>${h(fw.verdict || "—")}</b><i>${fw.n_days ?? "—"} 天里 ${fw.days_better ?? "—"} 天更准 · ${fw.n ?? "—"} 个决策</i></div>
-    <div class="sd-pnl-c"><span>LogScore（对纯集合基准池，负＝更准）</span><b>${n3(ls.delta)}</b><i>${ci(ls.ci)}</i></div>
+    <div class="sd-pnl-c"><span>LogScore（对集合基准池，负＝更准）</span><b>${n3(ls.delta)}</b><i>${ci(ls.ci)}</i></div>
     <div class="sd-pnl-c"><span>CRPS / Brier</span><b>${n3((fw.crps || {}).delta)} / ${n3((fw.brier || {}).delta)}</b><i>${ci((fw.crps || {}).ci)}</i></div>
     <div class="sd-pnl-c ${F.station_days && F.served < F.station_days ? "down" : "up"}"><span>全队在服务（最近 ${F.hours ?? "—"} h）</span><b>${F.served ?? "—"} / ${F.station_days ?? "—"}</b><i>${states || "—"}</i></div>
   </div>
-  <div class="grid g2" style="margin-top:8px"><div class="card"><div class="muted">中心参数（全队基准）</div>
+  <div class="grid g2" style="margin-top:8px"><div class="card"><div class="muted">中心与物理先验参数（全 29 维白盒 · 中心部分）</div>
     <table style="margin-top:6px;width:auto"><tbody>
-      <tr><td>常数 a</td><td class="mono">${n3(T.a)}°C</td></tr>
-      <tr><td>确定性份量 w0 / 随提前量 w1</td><td class="mono">${n3(T.w0)} / ${n3(T.w1)}</td></tr>
-      <tr title="预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 °C"><td>全队辐射斜率 r_warm / r_cold（°C/σ）</td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)}</td></tr>
-      <tr title="2 年纯原生确定性残差 EB 站点辐射斜率偏离先验权重（180d 滚动 Kt 对齐）"><td>站点辐射先验权重 α<sub>rad</sub>（${G.station_rad_prior_count || 49} 站）</td><td class="mono"><b>${n3(T.alpha_rad)}</b></td></tr></tbody></table></div>
-  <div class="card"><div class="muted">宽度与重尾参数（log σ &amp; Student-t）</div>
+      <tr><td>常数截距 a / F 站偏移 a<sub>F</sub></td><td class="mono">${n3(T.a)} / ${n3(T.a_f)}°C</td></tr>
+      <tr><td>确定性份量 w<sub>0</sub> / 提前量 w<sub>1</sub> / 精度感知 w<sub>prec</sub></td><td class="mono">${n3(T.w0)} / ${n3(T.w1)} / <b>${n3(T.w_prec)}</b></td></tr>
+      <tr title="预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 °C"><td>全队辐射斜率 r<sub>warm</sub> / r<sub>cold</sub>（°C/σ）</td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)}</td></tr>
+      <tr title="2 年纯原生确定性残差 EB 站点辐射斜率偏离先验权重（180d 滚动 Kt 对齐）"><td>站点辐射先验权重 α<sub>rad</sub>（${G.station_rad_prior_count || 49} 站）</td><td class="mono"><b>${n3(T.alpha_rad)}</b></td></tr>
+      <tr><td>云量×纬度先验 μ<sub>cld·lat</sub> / 峰偏正午 μ<sub>peak</sub></td><td class="mono">${n3(T.mu_cld_lat)} / ${n3(T.mu_peak_off_noon)}</td></tr>
+    </tbody></table></div>
+  <div class="card"><div class="muted">宽度、偏斜与重尾参数（Fernandez-Steel Student-t）</div>
     <table style="margin-top:6px;width:auto"><tbody>
-      <tr><td>常数 c0 / 提前量 c1</td><td class="mono">${n3(T.c0)} / ${n3(T.c1)}</td></tr>
-      <tr><td>集合离散度 c2（log S<sub>E</sub>）</td><td class="mono">${n3(T.c2)}</td></tr>
-      <tr><td>确定性分歧 c3（Z）</td><td class="mono">${n3(T.c3)}</td></tr>
-      <tr title="距结算小于 36h 时的额外短提前量尺度项 c4·max(-L, 0)"><td>短提前量尺度 c4（max(−L, 0)）</td><td class="mono"><b>${n3(T.c4)}</b></td></tr>
-      <tr><td>Student-t 自由度 df</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b></td></tr></tbody></table></div></div>
+      <tr><td>常数 c<sub>0</sub> / F 站偏移 c<sub>F</sub> / 提前量 c<sub>1</sub></td><td class="mono">${n3(T.c0)} / ${n3(T.c_f)} / ${n3(T.c1)}</td></tr>
+      <tr><td>集合离散 c<sub>2</sub> / 确定性分歧 c<sub>3</sub> / 短提前量 c<sub>4</sub></td><td class="mono">${n3(T.c2)} / ${n3(T.c3)} / ${n3(T.c4)}</td></tr>
+      <tr><td>辐射尺度 sd<sub>rad</sub> / 风速尺度 sd<sub>log_wind</sub> / 缺口 c<sub>gap</sub></td><td class="mono">${n3(T.sd_rad)} / ${n3(T.sd_log_wind)} / ${n3(T.c_gap)}</td></tr>
+      <tr><td>偏斜 log_skew0（γ₀） / 非对称 k<sub>asym</sub> / 地板 sd<sub>floor</sub></td><td class="mono">${n3(T.log_skew0)}${skewVal != null ? ` (${skewVal.toFixed(3)})` : ""} / ${n3(T.k_asym)} / ${n3(T.sd_floor)}</td></tr>
+      <tr><td>Student-t 自由度 df / 站级尺度乘子（${sdm.count || 0} 站）</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b>${sdm.count ? ` · [${sdm.min}×, ${sdm.max}×] 中位 ${sdm.median}×` : ""}</td></tr>
+    </tbody></table></div></div>
+  ${copRows ? `<div class="card" style="margin-top:8px"><div class="muted">单调 Copula CDF 校准器（按结算单位独立校准桶边缘概率）</div>
+    <table style="margin-top:6px;width:auto"><thead><tr><th>单位组</th><th>基函数 1</th><th>基函数 2</th><th>基函数 3</th><th>基函数 4</th></tr></thead><tbody>${copRows}</tbody></table></div>` : ""}
   ${zuuuCard}
   ${bands ? `<table style="margin-top:8px;width:auto"><thead><tr><th>分段</th><th>LogScore 差</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table>` : ""}
   <div class="muted" style="font-size:12px;margin-top:6px">拟合于 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z · 窗口 ${h((G.window || []).join(" ~ "))} · ${G.n_days ?? "—"} 天 ${G.n_records ?? "—"} 条 · 模式 ${h(G.mode || "—")} · 前推自 ${h(String(G.score_from_decision_utc || "").slice(0, 10))}</div>`;
@@ -1308,81 +1337,290 @@ function consensusBridgeSection(){
       <th>中心差 °C</th><th>共识桥</th><th>共识中心</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
 }
 
-// Charter 285 (2026-11-19 -> 2026-11-28 p0_mos_bayes_v8): production intraday
-// probability P1 = P0 + MOS Bayes update (zero-grace, no fallback to retired
-// legacy P1).  Combines pure-native P0 unmasked mean + 9-model rolling diurnal
-// shape (Nat_Roll), 2yr L1+L2 dual base (FULL_SAT_MOS / METAR_ONLY_NO_SAT),
-// ALL_SETTLING_REPORTS_UP_TO_CEILING (incl. :30 half-hourly METARs & SPECI for
-// rmax / cooling_from_peak_c / hours_since_peak), Student-t heteroscedastic +
-// Stage-2 b0 Hurdle likelihood, and ZUUU cool-season + fog-break + Sichuan
-// Basin x6 override.
+function psebPhysicsBoard(){
+  const M = D.mos_bayes || {}, SB = M.seb || {}, L = M.live || {};
+  if(!SB.available) return `<h2>P_seb 物理层（Stage-A 白盒）</h2><div class="card muted">未加载 SEB 物理工件（${h(SB.reason || "等待采集")}）。</div>`;
+  const DYN = SB.dynamics || {}, FS = DYN.FULL_SAT || {}, MO = DYN.METAR_ONLY_NO_SAT || {};
+  const FG = SB.four_gate || {}, A2 = SB.a2floor_params || {};
+  const PL = L.pseb_live || {}, PS = PL.summary || {}, PST = PL.stations || [];
+  const f4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
+  const f3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
+  const n3 = v => v == null ? "—" : Number(v).toFixed(3);
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const fmtArr = arr => (Array.isArray(arr) && arr.length) ? arr.map(x => Number(x).toFixed(3)).join(" / ") : "—";
+  const signViol = FG.available ? (Number(FG.mean_sign_violations || 0) + Number(FG.scale_sign_violations || 0)) : 0;
+  const bndBadge = (bnd, retired) => retired
+    ? `<span class="pill" style="opacity:.65">=0 退役</span>`
+    : bnd === ">=0" ? `<span class="pill green">≥ 0</span>`
+    : bnd === "<=0" ? `<span class="pill amber">≤ 0</span>`
+    : `<span class="pill">free</span>`;
+
+  // 1) Live 18h P_seb mean / variance / mixture summary cards (strictly decoupled prior vs censored floor)
+  const sStat = k => PS[k] || {};
+  const liveMvBox = PL.station_count ? `<div id="pseb-mv" class="os-box" style="margin-top:10px">
+    <div class="os-box-t">实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²（最近 ${L.hours ?? 18}h · ${PL.station_count} 站 · 物理先验与截断期望严格解耦）</div>
+    <div class="sd-pnl-g" style="margin-top:6px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
+      <div class="sd-pnl-c"><span>物理均值偏移 Δμ (μ<sub>fut</sub>−c<sub>fut</sub>)</span><b>${f3(sStat("delta_mu_c").mean)}°C</b><i>SD ${n3(sStat("delta_mu_c").sd)}°C · [P10,P90] [${f3(sStat("delta_mu_c").p10)}, ${f3(sStat("delta_mu_c").p90)}]</i></div>
+      <div class="sd-pnl-c"><span>截断下界抬升 (E[T|≥obs]−μ<sub>fut</sub>)</span><b>${f3(sStat("floor_lift_c").mean)}°C</b><i>中位 ${f3(sStat("floor_lift_c").median)}°C · 最大 ${f3(sStat("floor_lift_c").max)}°C</i></div>
+      <div class="sd-pnl-c"><span>校准标准差 σ<sub>e</sub>（原始 σ<sub>fut</sub>）</span><b>${n3(sStat("sigma_eff_c").median)}°C</b><i>均值 ${n3(sStat("sigma_eff_c").mean)}° · 原始中位 ${n3(sStat("sigma_fut_c").median)}° · [${n2(sStat("sigma_eff_c").p10)}, ${n2(sStat("sigma_eff_c").p90)}]</i></div>
+      <div class="sd-pnl-c"><span>实盘尺度方差 σ<sub>e</sub>²（°C²）</span><b>${n3(sStat("var_eff_c2").median)}°C²</b><i>均值 ${n3(sStat("var_eff_c2").mean)} · [P10,P90] [${n2(sStat("var_eff_c2").p10)}, ${n2(sStat("var_eff_c2").p90)}]</i></div>
+      <div class="sd-pnl-c"><span>Student-t 理论总方差 ν/(ν−2)·σ<sub>e</sub>²</span><b>${n3(sStat("theo_var_c2").median)}°C²</b><i>均值 ${n3(sStat("theo_var_c2").mean)} · ν 中位 ${n2(sStat("nu").median)}（重尾放大）</i></div>
+      <div class="sd-pnl-c"><span>传导 ρ<sub>eff</sub> / 权 w<sub>seb</sub> / 三态混合</span><b>ρ ${n2(sStat("rho_eff").median)} · w ${n2(sStat("w_seb").median)}</b><i>破雾 π<sub>bk</sub> 均 ${n3(sStat("pi_break").mean)} · 平流 π<sub>adv</sub> 均 ${n3(sStat("pi_adv").mean)} · 锁顶中位 ${n2(sStat("p_peak_locked").median)}</i></div>
+    </div>
+  </div>` : "";
+
+  // 2) Six orthogonal physical channels overview table (Channel -> Operators -> Live 18h Mean/SD/Range)
+  const liveKeyLabel = {
+    sky_c: "辐射+云总强迫", rad_c: "太阳辐射", entrain_c: "夹卷破盖",
+    snow_pin: "融雪钉死", wind_c: "海风/焚风", post_pk_adv: "峰后暖平流",
+    upper_air_c: "高空强迫", shallow_inv_c: "浅层逆温", p_peak_locked: "锁顶概率",
+  };
+  const chRows = (SB.channels || []).map(ch => {
+    const retiredCh = ch.active_count === 0;
+    const opsTxt = (ch.slot_indices || []).map((idx, i) => `[${idx}]${(ch.codes || [])[i] || ""}`).join(" · ");
+    const liveItems = (ch.live_keys || []).map(lk => {
+      const st = sStat(lk);
+      if(!st.n) return null;
+      const isProb = lk === "p_peak_locked";
+      const unit = isProb ? "" : "°C";
+      const meanTxt = isProb ? n3(st.mean) : f3(st.mean);
+      const rngTxt = isProb ? `${n2(st.min)}~${n2(st.max)}` : `${f3(st.min)}~${f3(st.max)}`;
+      return `<div><b>${h(liveKeyLabel[lk] || lk)}</b>：均 <span class="mono">${meanTxt}${unit}</span> ± <span class="mono">${n3(st.sd)}</span> · 范围 <span class="mono">[${rngTxt}]</span> <span class="muted">(${st.nonzero}/${st.n} 站触发)</span></div>`;
+    }).filter(Boolean).join("");
+    return `<tr${retiredCh ? ' class="muted" style="opacity:.65"' : ""}>
+      <td><b>${h(ch.channel)}</b></td>
+      <td class="mono">${ch.active_count} 活 / ${ch.retired_count} 退</td>
+      <td class="mono" style="white-space:normal;min-width:220px;text-align:left;font-size:11px">${h(opsTxt)}</td>
+      <td class="mono">${h(ch.bounds || "—")}</td>
+      <td style="white-space:normal;text-align:left;font-size:11.5px">${retiredCh ? '<span class="muted">全部原地归零，不参与计算</span>' : (liveItems || '<span class="muted">通道内算子由 φ·θ 直接叠加</span>')}</td>
+    </tr>`;
+  }).join("");
+
+  // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD & [P10, P90])
+  const meanRows = (SB.mean_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
+    <td class="mono">[${r.idx}]</td>
+    <td><span class="pill">${h(r.channel)}</span></td>
+    <td class="mono">${h(r.code)}</td>
+    <td>${h(r.label)}</td>
+    <td>${bndBadge(r.bound, r.retired)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
+    <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
+    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td></tr>`).join("");
+
+  const scaleRows = (SB.scale_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
+    <td class="mono">[${r.idx}]</td>
+    <td class="mono">${h(r.code)}</td>
+    <td>${h(r.label)}</td>
+    <td>${bndBadge(r.bound, r.retired)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
+    <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
+    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td></tr>`).join("");
+
+  // 4) Per-station live 18h P_seb channel / mean / variance ledger table
+  const stLedgerRows = PST.map(r => {
+    const chTip = `辐射 ${f3(r.rad_c)} · 天空总 ${f3(r.sky_c)} · 夹卷 ${f3(r.entrain_c)} · 风场 ${f3(r.wind_c)} · 高空 ${f3(r.upper_air_c)} · 浅逆温 ${f3(r.shallow_inv_c)} · 融雪 ${n3(r.snow_pin)} · 峰后平流 ${n3(r.post_pk_adv)}`;
+    return `<tr>
+      <td class="mono"><b>${h(r.station_id)}</b></td>
+      <td class="mono">${h(String(r.event_date || "").slice(5))} ${r.evidence_hour == null ? "" : String(r.evidence_hour).padStart(2, "0") + "h"}</td>
+      <td class="mono">${r.tau == null ? "—" : Number(r.tau).toFixed(2)} <span class="muted">${h(r.solar_phase || "")}</span></td>
+      <td class="mono">${n2(r.c_fut_c)}°</td>
+      <td class="mono"><b>${n2(r.mu_fut_c)}°</b></td>
+      <td class="mono ${r.delta_mu_c > 0 ? "up" : (r.delta_mu_c < 0 ? "down" : "muted")}">${f3(r.delta_mu_c)}°</td>
+      <td class="mono" title="截断下界抬升 ${f3(r.floor_lift_c)}°C（实测已报最高 ${r.rmax_c ?? "—"}°C）">${n2(r.expected_tmax_c)}°</td>
+      <td class="mono">${n3(r.sigma_eff_c)}°</td>
+      <td class="mono"><b>${n3(r.var_eff_c2)}</b></td>
+      <td class="mono muted" title="Student-t 自由度 ν=${n2(r.nu)}">${n3(r.theo_var_c2)}</td>
+      <td class="mono" title="${attr(chTip)}">${f3(r.sky_c)} / ${f3(r.wind_c)} / ${f3(r.upper_air_c)}</td>
+      <td class="mono">${n2(r.rho_eff)} / ${n2(r.w_seb)}</td>
+      <td class="mono">${h(r.pseb_mode_bucket || "—")} <span class="muted">${r.pseb_mode_prob == null ? "" : (100 * r.pseb_mode_prob).toFixed(0) + "%"}</span></td>
+      <td class="mono">${h(r.p1_mode_bucket || "—")} <span class="muted">${r.p1_mode_prob == null ? "" : (100 * r.p1_mode_prob).toFixed(0) + "%"}</span></td>
+    </tr>`;
+  }).join("");
+
+  const seasRows = (SB.season_summary || []).map(s => `<tr>
+    <td class="mono"><b>${h(s.season)}</b></td>
+    <td class="mono">${s.stations} 站</td>
+    <td class="mono">${s.rho05_median == null ? "—" : Number(s.rho05_median).toFixed(3)}</td>
+    <td class="mono">${f3(s.b0_median)}°C</td>
+    <td class="mono">${s.nu_median == null ? "—" : Number(s.nu_median).toFixed(2)}</td></tr>`).join("");
+
+  const formulaBox = `<div${PL.station_count ? "" : ' id="pseb-mv"'} class="card" style="margin-top:8px;border-left:3px solid #38bdf8;font-size:12.5px;line-height:1.65">
+    <div style="font-weight:700;margin-bottom:4px">白盒前向方程（无黑箱 · 算术守恒 · 单次左删失）</div>
+    <div class="mono" style="font-size:12px">
+      <div><b>① 物理均值</b>：μ<sub>fut</sub> = c<sub>fut</sub> + ρ(τ)·T<sub>dev</sub> + b<sub>0</sub>·rem + Σ<sub>j=0..28</sub> φ<sub>j</sub>·θ<sub>j</sub> + θ<sub>8</sub>·y<sub>day</sub>·(1−ρ)，其中 ρ(τ) = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²)·(1 − κ·g<sub>m4</sub>)</div>
+      <div><b>② 尺度与方差</b>：σ<sub>fut</sub> = σ<sub>fl</sub> + exp(Σ<sub>k=0..14</sub> x<sub>k</sub>·s<sub>k</sub>) → σ<sub>b</sub> = σ<sub>fut</sub>·exp(s<sub>0</sub>+s<sub>1</sub>rem+s<sub>2</sub>τ·rem) → 尺度方差 σ<sub>e</sub>² = σ<sub>b</sub>² + (rem/12)·I<sub>整度</sub>，Student-t 理论总方差 Var(T) = [ν/(ν−2)]·σ<sub>e</sub>²</div>
+      <div><b>③ 三态突破混合 + A2Floor + 硬下界</b>：P<sub>seb</sub> = (1−w<sub>tail</sub>)·[(1−π<sub>bk</sub>−π<sub>adv</sub>)·t<sub>ν</sub>(μ<sub>lk</sub>,σ<sub>e</sub>) + π<sub>bk</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>bk</sub>,σ<sub>e</sub>) + π<sub>adv</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>adv</sub>,σ<sub>e</sub>)] + w<sub>tail</sub>·t<sub>ν_tail</sub>(max(μ<sub>lk</sub>,T<sub>obs</sub>),σ<sub>tail</sub>)，对 T &lt; T<sub>obs</sub> 做单次左删失归并至最低活桶。</div>
+    </div>
+  </div>`;
+
+  const p1VerS = SB.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
+  return `<h2>P_seb 物理层 · Stage-A 通道 / 算子 / 均值 / 方差白盒（${h(p1VerS)}）</h2>
+  <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；输出纯物理先验分布 <code>P_seb</code>，严格与 Stage-B 信息融合解耦。</p>
+  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+    <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>49 维槽位与单调符号检验</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · 退役槽原地归零</i></div>
+    <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
+    <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(FS.mixture_params)}] · 平流 [${fmtArr(FS.adv_mixture_params)}]</i></div>
+    <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>
+  </div>
+  ${liveMvBox}
+  ${formulaBox}
+  ${chRows ? `<div id="pseb-ops" class="os-box" style="margin-top:10px">
+    <div class="os-box-t">6 大正交物理通道总览（通道 → 所含算子 → 单调方向 → 最近 ${L.hours ?? 18}h 全站实盘贡献均值 ± SD）</div>
+    <div class="scroll"><table class="os-tab">
+      <thead><tr><th>物理通道</th><th>算子数</th><th>包含槽位与算子</th><th>方向约束</th><th>实盘通道贡献（均值 ± SD · 范围 · 触发站数）</th></tr></thead>
+      <tbody>${chRows}</tbody>
+    </table></div>
+  </div>` : ""}
+  <div class="grid g2" style="margin-top:8px">
+    <div class="card"><div class="muted">全队动力学与标定参数（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
+      <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
+        <tr><td class="mono">a0 / a1 / a2</td><td class="mono">${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)}</td><td class="mono">${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</td><td class="muted">实况偏离传导率 ρ(τ)</td></tr>
+        <tr><td class="mono">b0_rem</td><td class="mono">${f4(FS.b0_rem)}</td><td class="mono">${f4(MO.b0_rem)}</td><td class="muted">剩余日照基准项 b₀·rem</td></tr>
+        <tr><td class="mono">m4_kappa / ν</td><td class="mono">${FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
+        <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
+      </tbody></table>
+    </div>
+    <div class="card"><div class="muted">三态突破混合分支（辐射破雾 + 冷垫平流 + 重尾垫层）</div>
+      <table style="margin-top:6px;width:auto"><thead><tr><th>分支</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理机制</th></tr></thead><tbody>
+        <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(FS.mixture_params)}</td><td class="mono">${fmtArr(MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
+        <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(FS.adv_mixture_params)}</td><td class="mono">${fmtArr(MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
+        <tr><td><b>A2Floor</b> [ε,σ,ν]</td><td class="mono" colspan="2">${A2.eps_tail ?? "—"} / ${A2.sigma_tail_c ?? "—"}°C / ${A2.nu_tail ?? "—"}（0-DOF 固定）</td><td class="muted">早中盘极端突变重尾垫层，23h 归零</td></tr>
+      </tbody></table>
+    </div>
+  </div>
+  <div class="os-box" style="margin-top:10px">
+    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 96 站季组中位 ± SD）</div>
+    <div class="scroll" style="max-height:420px"><table class="os-tab">
+      <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th></tr></thead>
+      <tbody>${meanRows}</tbody>
+    </table></div>
+  </div>
+  <div class="os-box" style="margin-top:10px">
+    <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（13 活跃 + 2 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
+    <div class="scroll" style="max-height:360px"><table class="os-tab">
+      <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th></tr></thead>
+      <tbody>${scaleRows}</tbody>
+    </table></div>
+  </div>
+  ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击表头排序）</summary>
+    <div class="scroll" style="max-height:420px;margin-top:6px"><table class="os-tab">
+      <thead><tr><th>站</th><th>日·时</th><th>τ·阶段</th><th>基准 c<sub>fut</sub></th><th>物理均值 μ<sub>fut</sub></th><th>Δμ</th><th title="后验截断期望 E[T|T≥obs]">截断期望</th><th>标准差 σ<sub>e</sub></th><th title="尺度方差 σ_e² (°C²)">方差 σ<sub>e</sub>²</th><th title="Student-t 理论总方差 ν/(ν-2)·σ_e² (°C²)">理论方差</th><th title="辐射云 / 风场 / 高空 通道贡献 (°C)，悬停看全部子通道">辐射/风/高空</th><th>ρ<sub>eff</sub> / w<sub>seb</sub></th><th>P_seb 众数</th><th>P1 众数</th></tr></thead>
+      <tbody>${stLedgerRows}</tbody>
+    </table></div>
+  </details>` : ""}
+  ${seasRows ? `<details class="note" style="margin-top:10px"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
+    <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
+  </details>` : ""}
+  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;
+}
+
+// Charter 285 (SEB-Bayes P1): Stage-B pure information pooling (P0 x P_seb -> P1)
+// with zero single-station overrides, plus live 18h serving state & four-gate verification.
 function mosBayesBoard(){
   const M = D.mos_bayes || {};
-  if(!M.available) return `<h2>P0＋MOS 贝叶斯更新（宪章 285）</h2><div class="card muted">本轮未加载 MOS 贝叶斯状态（${h(M.reason || "等待首次采集")}）。</div>`;
-  const L = M.live || {}, Z = L.zuuu_latest || null;
-  const wf = M.walk_forward_summary || {};
-  const sh = M.subhourly_walk_forward_summary || {};
-  const shDiff = sh.rmax_differs_slice || {};
-  const shVsV4 = shDiff.vs_V4_Nat2yr_Hourly || {};
-  const zWf = M.zuuu_walk_forward_summary || {};
-  const zH12 = (zWf.by_hour || {})["12"] || {};
+  if(!M.available) return `<h2>P1·SEB 融合层（宪章 285）</h2><div class="card muted">本轮未加载 P1 状态（${h(M.reason || "等待首次采集")}）。</div>`;
+  const L = M.live || {}, SB = M.seb || {}, FG = SB.four_gate || {};
+  const DYN = SB.dynamics || {}, FS = DYN.FULL_SAT || {}, MO = DYN.METAR_ONLY_NO_SAT || {};
+  const f4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
+  const n4 = v => v == null ? "—" : Number(v).toFixed(4);
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
-  const n3 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(3);
-  const n4 = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(4);
-  const pct1 = v => v == null ? "—" : (100 * Number(v)).toFixed(1) + "%";
+  const p1VerM = SB.posterior_version || M.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
 
   const verPills = Object.entries(L.versions || {}).sort((a, b) => b[1] - a[1])
-    .map(([k, n]) => `<span class="pill ${k === M.posterior_version ? "green" : "amber"}">${h(k)} × ${n}</span>`).join(" ");
+    .map(([k, n]) => `<span class="pill ${k === p1VerM ? "green" : "amber"}">${h(k)} × ${n}</span>`).join(" ");
   const modePills = Object.entries(L.evidence_modes || {}).sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `<span class="pill">${k === "FULL_SAT_MOS" ? "卫星＋报文" : k === "METAR_ONLY_NO_SAT" ? "纯报文降级" : h(k)} ${n}</span>`).join(" ");
-  const scopeOk = (L.rmax_scopes || {})[M.rmax_observation_scope] || 0;
-
-  const zuuuLiveText = Z
-    ? `<b>${h(Z.mode_bucket || "—")}</b>（${pct1(Z.mode_prob)}）`
-    : "等待今日信封";
-  const zuuuLiveSub = Z
-    ? `${h(Z.event_date)} · H=${Z.evidence_hour ?? "—"} · 已报最高 ${h(Z.reported_high_c ?? "—")}°C · 回落 ${n2(Z.cooling_from_peak_c)}°C · 距峰 ${n2(Z.hours_since_peak)}h · ${Z.rmax_observation_scope === "ALL_SETTLING_REPORTS_UP_TO_CEILING" ? "全报文含半点 ✓" : h(Z.rmax_observation_scope || "—")}`
-    : "无最近 18h ZUUU 记录";
-
-  const hrs = M.key_hours || [];
-  const paramRow = (hr, label, fl, zu) => {
-    const flL = (fl && fl.likelihood) || {}, flH = (fl && fl.hurdle) || {};
-    const zuL = (zu && zu.likelihood) || {}, zuH = (zu && zu.hurdle) || {};
-    return `<tr>
-      <td class="mono"><b>${h(hr)}:00</b> <span class="muted">${h(label)}</span></td>
-      <td class="mono">${n2(flL.residual_slope)} / <b>${n2(zuL.residual_slope)}</b></td>
-      <td class="mono">${n2(flL.station_sd_scale)} / <b>${n2(zuL.station_sd_scale)}</b></td>
-      <td class="mono">${n2(flL.t_df)} / <b>${n2(zuL.t_df)}</b></td>
-      <td class="mono">${n2(flH.cool_slope)} / <b>${n2(zuH.cool_slope)}</b></td>
-      <td class="mono">${n2(flH.hours_since_peak_slope)} / <b>${n2(zuH.hours_since_peak_slope)}</b></td>
-    </tr>`;
-  };
-  const fullRows = hrs.map(hr => paramRow(hr, "卫星", (M.fleet_full || {})[hr], (M.zuuu_full || {})[hr])).join("");
-  const moRows = hrs.map(hr => paramRow(hr, "纯报文", (M.fleet_metar_only || {})[hr], (M.zuuu_metar_only || {})[hr])).join("");
-
+  const scopeOk = (L.rmax_scopes || {})[M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING"] || 0;
   const {satFull, satNo, satTot, satPct: satCovText} = satelliteCoverage(L);
-  const satCovSub = `FULL_SAT ${satFull} · METAR_ONLY ${satNo}`;
-  const p1VerM = M.posterior_version || (D.model_version_scope && D.model_version_scope.p1_posterior_version) || "p0_seb_bayes_v20";
-  return `<h2>P0＋SEB/MOS 贝叶斯（${h(p1VerM)}）</h2>
-  <p class="sub">现行唯一日内生产概率 P1：P0 先验 ＋ 实况/卫星贝叶斯更新 ＋ canonical 硬下界（零宽限，不回退旧 P1）。</p>
+
+  const bndBadge = (bnd, retired) => {
+    if(retired || bnd === "=0") return `<span class="pill" style="opacity:.65" title="v23 零值原地退役（固定 11 维下标不顺移）">=0 退役</span>`;
+    if(bnd === ">=0") return `<span class="pill green" title="拟合器与校验器硬锁单调 ≥ 0">≥ 0</span>`;
+    if(bnd === "截距/logit") return `<span class="pill" title="基线截距 / 对数几率，物理允许正负">截距/logit</span>`;
+    if(bnd === "曲率") return `<span class="pill" title="二次 / 中盘弯曲项，物理允许正负">曲率</span>`;
+    if(bnd === "无硬锁(同向)") return `<span class="pill amber" title="当前拟合器未硬锁边界，但 FULL_SAT 与 METAR_ONLY 实测同号且符合先验方向">无硬锁(同向)</span>`;
+    return `<span class="pill">${h(bnd || "free")}</span>`;
+  };
+  const poolRows = (SB.pool_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
+    <td class="mono">[${r.idx}]</td>
+    <td><span class="pill">${h(r.group)}</span></td>
+    <td class="mono">${h(r.code)}</td>
+    <td>${h(r.label)}</td>
+    <td>${bndBadge(r.bound, r.retired)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
+    <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td></tr>`).join("");
+
+  const w15 = FG.winter_15d || {}, l40 = FG.live_40d || {}, cl = FG.clob_34d || {};
+  const w15Rows = ["FULL_SAT", "METAR_ONLY_NO_SAT"].map(mk => {
+    const x = w15[mk]; if(!x) return "";
+    const oldM = x.v22 || {}, newM = x.v23_69d_causal_10p || {};
+    const dLL = (newM.clk_p1_ll != null && oldM.clk_p1_ll != null) ? (newM.clk_p1_ll - oldM.clk_p1_ll) : null;
+    const dFlk = (newM.flk70_live_p1_ll != null && oldM.flk70_live_p1_ll != null) ? (newM.flk70_live_p1_ll - oldM.flk70_live_p1_ll) : null;
+    return `<tr><td><b>${mk === "FULL_SAT" ? "FULL_SAT（卫星＋报文）" : "METAR_ONLY（纯报文）"}</b></td>
+      <td class="mono">${h(x.station_wins || "—")}</td>
+      <td class="mono">${n4(oldM.clk_p1_ll)} → <b>${n4(newM.clk_p1_ll)}</b> <span class="${dLL != null && dLL < 0 ? "up" : "down"}">(${dLL == null ? "—" : f4(dLL)})</span></td>
+      <td class="mono">${n4(oldM.clk_rps)} → <b>${n4(newM.clk_rps)}</b></td>
+      <td class="mono">${n4(oldM.ece_top1)} → <b>${n4(newM.ece_top1)}</b></td>
+      <td class="mono">${n2(oldM.flk70_live_p1_ll)} → <b class="${dFlk != null && dFlk < 0 ? "up" : "down"}">${n2(newM.flk70_live_p1_ll)}</b>（&gt;5 灾单 ${oldM.flk70_live_gt5_n ?? "—"}→<b>${newM.flk70_live_gt5_n ?? "—"}</b>）</td>
+      <td><span class="pill ${x.winter_gate_pass ? "green" : "red"}">${x.winter_gate_pass ? "PASS" : "FAIL"}</span></td></tr>`;
+  }).filter(Boolean).join("");
+
+  const baseLbl = FG.baseline_label || "基线", candLbl = FG.candidate_label || p1VerM;
+  const c22 = cl.v22 || {}, c23 = cl.v23 || {}, cvs = cl.vs_v22 || {};
+  const clobBlock = (c23.n != null) ? `<div class="card" style="margin-top:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+      <b>G3 · 34 天全链路同步 CLOB 回放（${h(baseLbl)} → ${h(candLbl)}）</b>
+      <span class="pill ${cl.pass ? "green" : "red"}">${cl.pass ? "PASS" : "FAIL"} · 订单保留率 ${n2(cvs.retention_pct)}%（门槛 ≥90%）</span>
+    </div>
+    <div class="scroll"><table class="os-tab"><thead><tr><th>版本</th><th>笔数</th><th>胜率</th><th>投入</th><th>净利</th><th>ROI</th><th>Sharpe</th><th>最大回撤</th><th>增量拆解</th></tr></thead><tbody>
+      <tr><td class="mono">${h(baseLbl)} 基线</td><td class="mono">${c22.n ?? "—"}</td><td class="mono">${n2(c22.wr_pct)}%</td><td class="mono">$${n2(c22.cost)}</td><td class="mono">$${n2(c22.pnl)}</td><td class="mono">${n2(c22.roi_pct)}%</td><td class="mono">${n2(c22.sharpe)}</td><td class="mono">$${n2(c22.max_dd)}</td><td class="muted">—</td></tr>
+      <tr><td class="mono"><b>${h(candLbl)} (83d 跨季)</b></td><td class="mono"><b>${c23.n ?? "—"}</b> (${cvs.delta_n ?? 0})</td><td class="mono"><b>${n2(c23.wr_pct)}%</b></td><td class="mono">$${n2(c23.cost)}</td><td class="mono up"><b>$${n2(c23.pnl)}</b> (+$${n2(cvs.delta_pnl)})</td><td class="mono up"><b>${n2(c23.roi_pct)}%</b></td><td class="mono">${n2(c23.sharpe)}</td><td class="mono">$${n2(c23.max_dd)}</td><td class="muted">避亏 ${cvs.avoided_loss_n ?? 0} 笔 / 误杀赢 ${cvs.miskilled_win_n ?? 0} 笔 / 新增赢 ${cvs.added_win_n ?? 0} 笔</td></tr>
+    </tbody></table></div>
+  </div>` : "";
+
+  const stageBFormula = `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
+    <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
+    <div class="mono" style="font-size:12px">
+      <div><b>① 先条件截断 P0</b>：先按实测硬下界 {b ≥ b<sub>obs</sub>} 重归一得到 P<sub>0|L</sub>（保留原温度 1.0），计算 μ<sub>0|L</sub>、σ<sub>0|L</sub></div>
+      <div><b>② 信息权重与精度门控</b>：w<sub>raw</sub> = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²+0·rprec<sub>L</sub>)，log g = g<sub>0</sub>+g<sub>1</sub>rem+g<sub>mid</sub>τ·rem+g<sub>sig0</sub>rem·log(σ<sub>0|L</sub>/1.2)+k<sub>dis</sub>·|μ<sub>seb</sub>−μ<sub>0|L</sub>|</div>
+      <div><b>③ 中心去收缩与对数-线性融合</b>：shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·(μ<sub>seb</sub>−μ<sub>0|L</sub>)，λ<sub>lin</sub> = 0.35·σ(raw_lam)（FULL_SAT=${FS.lam_lin ?? "—"} / METAR_ONLY=${MO.lam_lin ?? "—"}），合并 P<sub>0|L</sub> 与 P<sub>seb</sub> 输出校准后 P1。</div>
+    </div>
+  </div>`;
+
+  const fgPass = FG.available ? Boolean(FG.all_pass) : true;
+  const fs15 = (w15.FULL_SAT || w15.METAR_ONLY_NO_SAT || {});
+  return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
+  <p class="sub">现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "—")}"><span>现行唯一版本与观测口径</span><b>${h(p1VerM)}</b><i>全报文含 :30 半点及晚发结算报</i></div>
-    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 49} 站</b><i>全报文口径已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
-    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>${satCovSub}</i></div>
-    <div class="sd-pnl-c up"><span>前推 240 门验证</span><b>${h(wf.verdict || "PASS")}</b><i>全站 dLS ${n4(wf.dls ?? shVsV4.dLS)} · CRPS ${n4(wf.dcrps)} · Brier ${n4(wf.dbr)}</i></div>
+    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）</i></div>
+    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
+    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>FULL_SAT ${satFull} · METAR_ONLY ${satNo}</i></div>
+    <div class="sd-pnl-c ${fgPass ? "up" : "down"}"><span>四门验收（G1–G4）</span><b>${fgPass ? "ALL PASS" : "FAIL"}</b><i>15d 盲测 ${h(fs15.station_wins || "—")} · CLOB ROI ${c23.roi_pct != null ? n2(c23.roi_pct) + "%" : "—"}</i></div>
   </div>
   <div class="card" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
     <b>最近 ${L.hours ?? 18}h 实盘分布：</b>${verPills || `<span class="muted">—</span>`}
     <span class="muted">｜</span>${modePills || `<span class="muted">—</span>`}
-    <span style="flex:1"></span><span class="muted">训练窗 ${h((M.native_train_window || []).join(" ~ "))} · 重叠窗 ${h((M.overlap_window || []).join(" ~ "))}</span>
+    <span style="flex:1"></span><span class="muted">池化训练窗 ${h(SB.pool_train_window || "—")} · 拟合于 ${whenZ(SB.fitted_at_utc || M.available_at_utc)}</span>
   </div>
-  <details class="note" style="margin-top:10px"><summary>逐小时似然与 Hurdle 参数对照（09–18h：全队 / <b>ZUUU 川渝盆地覆写</b>）</summary>
-    <div class="scroll" style="max-height:360px;margin-top:6px"><table>
-      <thead><tr><th>当地时 · 模式</th><th>residual_slope</th><th>station_sd_scale</th><th>Student-t df</th><th>Hurdle cool_slope</th><th>Hurdle hrs_since_peak</th></tr></thead>
-      <tbody>${fullRows}${moRows}</tbody>
+  ${stageBFormula}
+  ${poolRows ? `<div class="os-box" style="margin-top:10px">
+    <div class="os-box-t">Stage-B 全局融合参数全表：pooling_s3_global[0..10]（10 活跃 + 1 退役 · 零单站特权）</div>
+    <div class="scroll"><table class="os-tab">
+      <thead><tr><th>槽位</th><th>分组</th><th>参数名</th><th>物理角色</th><th>约束</th><th>FULL_SAT</th><th>METAR_ONLY</th></tr></thead>
+      <tbody>${poolRows}</tbody>
     </table></div>
-  </details>
-  <div class="muted" style="font-size:12px;margin-top:6px">包版本 ${h(M.model_id || "—")} · 生效于 ${whenZ(M.available_at_utc)} · 专属覆写站：${h((M.dedicated_stations || []).join("、") || "—")}</div>`;
+  </div>` : ""}
+  ${w15Rows ? `<div id="p1-gates" class="os-box" style="margin-top:10px">
+    <div class="os-box-t">G2 · 15 天冬季盲测验收（69d 因果训练 → 2026-12-01..12-15 盲测 · ${h(baseLbl)} → ${h(candLbl)}）</div>
+    <div class="scroll"><table class="os-tab">
+      <thead><tr><th>模式</th><th>站胜出</th><th>Clock LogLoss</th><th>Clock RPS</th><th>Top1 ECE</th><th>高分歧极端态 LL</th><th>判决</th></tr></thead>
+      <tbody>${w15Rows}</tbody>
+    </table></div>
+  </div>` : ""}
+  ${clobBlock}
+  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || M.model_id || "—")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(FG.freeze_label || "位等价冻结校验")}：${FG.stage_a_bit_identical_to_v22 === true ? "PASS（max_drift = 0.0）" : "—"} · ${h(SB.stage_b_note || "")}</div>`;
 }
 
 // The newest day of a daily series is drawn only once its sample reaches

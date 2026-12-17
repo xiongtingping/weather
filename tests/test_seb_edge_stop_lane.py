@@ -1026,7 +1026,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["stop_max_evidence_lag_hours"] == 1
     assert cfg["max_model_age_seconds"] == 1800.0
-    assert cfg["max_observation_age_seconds"] == 3420.0
+    assert cfg["max_observation_age_seconds"] == 2100.0
     assert cfg["disagree_penalty_k"] == 0.25
     assert cfg["comode_max_gap"] == 0.0
     assert cfg["knife_edge_penalty_k"] == 0.045
@@ -1457,12 +1457,16 @@ def test_fix1_early_forcing_cap_blocks_klga_and_preserves_snow_and_frontal_inver
         is_floor_bucket=False,
     ) == L.REGIME_STEADY
 
-    # 3) LOCK_CAP requires v14 p_peak_locked >= 0.65 AND floor bucket b0 (never > b0!)
+    # 3) LOCK_CAP requires CAND-1 p_peak_locked >= 0.72 AND floor bucket b0 (never > b0!);
+    #    shallow lock [0.65, 0.72) demotes cleanly to STEADY.
     assert L.classify_seb_bsm_regime(
         tau=0.60, p_peak_locked=0.70, is_floor_bucket=True,
+    ) == L.REGIME_STEADY
+    assert L.classify_seb_bsm_regime(
+        tau=0.60, p_peak_locked=0.72, is_floor_bucket=True,
     ) == L.REGIME_LOCK_CAP
     assert L.classify_seb_bsm_regime(
-        tau=0.60, p_peak_locked=0.70, is_floor_bucket=False,
+        tau=0.60, p_peak_locked=0.72, is_floor_bucket=False,
     ) == L.REGIME_STEADY
 
 
@@ -2236,21 +2240,30 @@ def test_v12_lock_cap_replaces_standalone_tau80_and_guards_nocturnal_advection()
         p_peak_locked=None, peak_regime="NORMAL_SOLAR", post_pk_adv=0.0,
     ) == L.REGIME_STEADY
 
-    # 2) v12 native p_peak_locked >= 0.65 triggers LOCK_CAP even when tau < 0.80 and cool == 0.
+    # 2) CAND-1 native p_peak_locked >= 0.72 triggers LOCK_CAP even when tau < 0.80 and cool == 0;
+    #    shallow lock 0.65..0.71 demotes to STEADY.
     assert L.classify_seb_bsm_regime(
         tau=0.55, cooling_from_peak_c=0.0, is_integer_metar=True,
         p_peak_locked=0.65, peak_regime="NORMAL_SOLAR", post_pk_adv=0.0,
+    ) == L.REGIME_STEADY
+    assert L.classify_seb_bsm_regime(
+        tau=0.55, cooling_from_peak_c=0.0, is_integer_metar=True,
+        p_peak_locked=0.72, peak_regime="NORMAL_SOLAR", post_pk_adv=0.0,
     ) == L.REGIME_LOCK_CAP
 
-    # 3) NOCTURNAL_WARM_ADV or post_pk_adv > 0.15 vetoes LOCK_CAP even with high tau / p_peak_locked / cool.
+    # 3) NOCTURNAL_WARM_ADV or post_pk_adv > 0.05 vetoes LOCK_CAP even with high tau / p_peak_locked / cool.
     assert L.classify_seb_bsm_regime(
         tau=0.88, cooling_from_peak_c=1.2, is_integer_metar=True,
         p_peak_locked=0.85, peak_regime="NOCTURNAL_WARM_ADV", post_pk_adv=0.0,
     ) == L.REGIME_STEADY
     assert L.classify_seb_bsm_regime(
         tau=0.88, cooling_from_peak_c=0.0, is_integer_metar=False,
-        p_peak_locked=0.80, peak_regime="NORMAL_SOLAR", post_pk_adv=0.22,
+        p_peak_locked=0.80, peak_regime="NORMAL_SOLAR", post_pk_adv=0.08,
     ) == L.REGIME_STEADY
+    assert L.classify_seb_bsm_regime(
+        tau=0.88, cooling_from_peak_c=0.0, is_integer_metar=False,
+        p_peak_locked=0.80, peak_regime="NORMAL_SOLAR", post_pk_adv=0.05,
+    ) == L.REGIME_LOCK_CAP
 
     # 4) P5 v14 alignment: p_peak_locked < 0.65 does NOT trigger LOCK_CAP from rad_forcing alone
     #    (maps to symmetric cold-cap SURGE_SWING on floor b0, or STEADY on > b0);
@@ -2858,10 +2871,10 @@ def test_t3_prepeak_horizon_penalty_formula_and_surge_exemption():
     assert L.prepeak_horizon_penalty(
         seb_regime=L.REGIME_LOCK_CAP, hours_to_peak=5.44, horizon_k=0.025
     ) == round(0.025 * 2.44, 6)
-    # SURGE_SWING is completely exempt (preserves early forcing winners)
+    # CAND-1: SURGE_SWING is no longer exempt from T3 pre-peak horizon elasticity
     assert L.prepeak_horizon_penalty(
         seb_regime=L.REGIME_SURGE_SWING, hours_to_peak=5.8, horizon_k=0.025
-    ) == 0.0
+    ) == round(0.025 * 2.8, 6)
 
 
 def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_and_surge():
@@ -2939,7 +2952,8 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
     assert res_huge_pass["selected"]["prepeak_horizon_penalty"] == 0.05
     assert res_huge_pass["selected"]["req_edge"] == 0.185
 
-    # Case 4: Early SURGE_SWING (h2p=5.5) -> EXEMPT (0 horizon penalty, passes at 0.115)
+    # Case 4: Early SURGE_SWING (h2p=5.5) -> CAND-1 applies T3 (+0.0625 -> req 0.1775),
+    #         blocking thin edge (0.16 < 0.1775), while strong SURGE edge (0.24 >= 0.1775) still passes!
     belief_surge = L.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ordered, geometry=geom,
         p1_probabilities={"<=17°C": 0.15, "18°C": 0.47, ">=19°C": 0.38},
@@ -2947,14 +2961,30 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
         mu_fut_c=18.0, tau=0.25, rad_forcing_c=0.35, wind_forcing_c=0.10, p0_mu_c=17.5,
     )
     assert belief_surge is not None
-    res_surge = L.select_seb_bsm_p1_action(
+    res_surge_thin = L.select_seb_bsm_p1_action(
         ordered_buckets=ordered, belief=belief_surge, book_buckets=book,
         local_hour=9, hours_to_peak=5.5, cfg=base_cfg,
     )
-    assert res_surge["selected"] is not None
-    assert res_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
-    assert res_surge["selected"]["prepeak_horizon_penalty"] == 0.0
-    assert res_surge["selected"]["req_edge"] == 0.115
+    assert res_surge_thin["selected"] is None
+    assert res_surge_thin["best_raw"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert res_surge_thin["best_raw"]["prepeak_horizon_penalty"] == 0.0625
+    assert res_surge_thin["best_raw"]["req_edge"] == 0.1775
+
+    belief_surge_strong = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.12, "18°C": 0.55, ">=19°C": 0.33},
+        p_seb={"<=17°C": 0.12, "18°C": 0.55, ">=19°C": 0.33},
+        mu_fut_c=18.0, tau=0.25, rad_forcing_c=0.35, wind_forcing_c=0.10, p0_mu_c=17.5,
+    )
+    assert belief_surge_strong is not None
+    res_surge_strong = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_surge_strong, book_buckets=book,
+        local_hour=9, hours_to_peak=5.5, cfg=base_cfg,
+    )
+    assert res_surge_strong["selected"] is not None
+    assert res_surge_strong["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert res_surge_strong["selected"]["prepeak_horizon_penalty"] == 0.0625
+    assert res_surge_strong["selected"]["req_edge"] == 0.1775
 
     # Case 5: Early LOCK_CAP (b0 floor, h2p=5.0) -> penalized (0.085 + 0.05 = 0.135)
     book_b0 = [
@@ -3122,5 +3152,102 @@ def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_
     assert r_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
     assert r_surge["selected"]["steady_kelly_floor"] == 0.0
     assert r_surge["selected"]["req_edge"] == 0.115
+
+
+def test_madis_soft_bucket_exceeded_refusal_since_awc_and_fail_soft() -> None:
+    """A1: Soft-path MADIS 5m guard only triggers on fresh qc_eligible=1 rows strictly after latest AWC."""
+    from bayes_basket_target.lane_common import madis_soft_bucket_exceeded_refusal
+
+    conn = sqlite3.connect(":memory:")
+    # 1) Fail-soft when tables do not exist
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
+    ) is None
+
+    conn.execute(
+        "CREATE TABLE reported_trajectory_observations ("
+        " station_id TEXT, source_lane TEXT, valid_at TEXT, canonical_committed_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE reported_trajectory_madis_hfmetar_observations ("
+        " station_id TEXT, observed_at_utc TEXT, temperature_c REAL,"
+        " qc_eligible INTEGER, canonical_committed_at_utc TEXT)"
+    )
+    # Latest AWC at 16:51Z
+    conn.execute(
+        "INSERT INTO reported_trajectory_observations VALUES (?,?,?,?)",
+        ("KLGA", "awc", "2026-12-09T16:51:00.000Z", "2026-12-09T16:56:00.000Z"),
+    )
+    # 2) Pre-AWC MADIS spike (16:40Z, 12.0C) must NOT trigger (prevents whole-day round-up false kills)
+    conn.execute(
+        "INSERT INTO reported_trajectory_madis_hfmetar_observations VALUES (?,?,?,?,?)",
+        ("KLGA", "2026-12-09T16:40:00.000Z", 12.0, 1, "2026-12-09T16:43:00.000Z"),
+    )
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
+    ) is None
+
+    # 3) Post-AWC MADIS row with qc_eligible=0 must NOT trigger
+    conn.execute(
+        "INSERT INTO reported_trajectory_madis_hfmetar_observations VALUES (?,?,?,?,?)",
+        ("KLGA", "2026-12-09T17:40:00.000Z", 11.999994, 0, "2026-12-09T17:41:00.000Z"),
+    )
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
+    ) is None
+
+    # 4) Post-AWC fresh qc_eligible=1 MADIS row at 10.999994C (>= 50-51F upper 10.8333C) -> MUST trigger!
+    conn.execute(
+        "INSERT INTO reported_trajectory_madis_hfmetar_observations VALUES (?,?,?,?,?)",
+        ("KLGA", "2026-12-09T17:40:00.000Z", 10.999994, 1, "2026-12-09T17:41:00.000Z"),
+    )
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
+    ) == "madis_soft_bucket_exceeded"
+
+    # 5) Open upper tail (bucket_upper_c=None) -> never refuses
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=None, now_utc="2026-12-09T17:41:55Z"
+    ) is None
+
+    # 6) Stale MADIS (>20m old at 18:05Z) -> fails soft (returns None)
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T18:05:00Z"
+    ) is None
+
+    # 7) Strict as-of: before MADIS committed_at (17:40:30Z < 17:41:00Z) -> must NOT leak future row
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:40:30Z"
+    ) is None
+
+    # 8) Once newer formal AWC lands at 17:51Z, earlier 17:40Z MADIS is superseded -> returns None
+    conn.execute(
+        "INSERT INTO reported_trajectory_observations VALUES (?,?,?,?)",
+        ("KLGA", "awc", "2026-12-09T17:51:00.000Z", "2026-12-09T17:55:00.000Z"),
+    )
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:56:00Z"
+    ) is None
+
+    # 9) Non-US station with no MADIS rows -> fail-soft None
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="LEMD", bucket_upper_c=10.5, now_utc="2026-12-09T17:41:55Z"
+    ) is None
+
+    # 10) Historical as-of call must still work when many later-day rows exist in the DB
+    for day_off in range(10, 20):
+        conn.execute(
+            "INSERT INTO reported_trajectory_observations VALUES (?,?,?,?)",
+            ("KLGA", "awc", f"2026-12-{day_off}T16:51:00.000Z", f"2026-12-{day_off}T16:55:00.000Z"),
+        )
+        conn.execute(
+            "INSERT INTO reported_trajectory_madis_hfmetar_observations VALUES (?,?,?,?,?)",
+            ("KLGA", f"2026-12-{day_off}T17:40:00.000Z", 5.0, 1, f"2026-12-{day_off}T17:41:00.000Z"),
+        )
+    assert madis_soft_bucket_exceeded_refusal(
+        conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
+    ) == "madis_soft_bucket_exceeded"
+    conn.close()
+
 
 

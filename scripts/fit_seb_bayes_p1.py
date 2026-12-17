@@ -734,6 +734,50 @@ def apply_astronomical_clear_sky_scale(
                 xsc[ri, 5] = min(crit_trans, 1.5)
 
 
+def _assert_stage_a_bounds_monotonic(
+    bounds: Sequence[tuple[float, float]],
+    *,
+    n_mean: int,
+    n_sc: int,
+    metar_only: bool,
+) -> None:
+    """Fail-closed guard: every Stage-A L-BFGS-B solve MUST natively carry monotonic bounds
+    on BOTH FULL_SAT and METAR_ONLY_NO_SAT:
+      - dynamics[1] (a1) >= 0.0
+      - scale V22_SCALE_SIGN_BOUNDS (widening slots >= 0.0) & retired scale [3, 10] == (0.0, 0.0)
+      - METAR_ONLY_NO_SAT satellite slots [0, 1] == (0.0, 0.0)
+      - mean V22_THETA_SIGN_BOUNDS (when n_mean == 29)
+    """
+    expected_dim = 4 + int(n_mean) + int(n_sc) + 1
+    if len(bounds) != expected_dim:
+        raise ValueError(f"stage_a_bounds_dim_mismatch: got {len(bounds)} expected {expected_dim}")
+    for i, (lo, hi) in enumerate(bounds):
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
+            raise ValueError(f"stage_a_bound_invalid: idx={i} ({lo}, {hi})")
+    if float(bounds[1][0]) < 0.0:
+        raise ValueError(f"stage_a_a1_bound_not_nonnegative: {bounds[1]}")
+    if metar_only:
+        for sj in seb_p1.METAR_ONLY_SAT_MEAN_SLOTS:
+            if sj < n_mean and (float(bounds[4 + sj][0]) != 0.0 or float(bounds[4 + sj][1]) != 0.0):
+                raise ValueError(f"stage_a_metar_only_sat_slot_not_frozen: phi[{sj}]={bounds[4 + sj]}")
+    if int(n_mean) == seb_p1.N_MEAN_FLUX_V12:
+        for j, (s_lo, s_hi) in seb_p1.V22_THETA_SIGN_BOUNDS.items():
+            lo, hi = bounds[4 + j]
+            if s_lo is not None and float(lo) < float(s_lo) - 1e-12:
+                raise ValueError(f"stage_a_mean_bound_violates_v22: phi[{j}]={bounds[4 + j]} req_lo={s_lo}")
+            if s_hi is not None and float(hi) > float(s_hi) + 1e-12:
+                raise ValueError(f"stage_a_mean_bound_violates_v22: phi[{j}]={bounds[4 + j]} req_hi={s_hi}")
+    sc_base = 4 + int(n_mean)
+    for k, (s_lo, s_hi) in seb_p1.V22_SCALE_SIGN_BOUNDS.items():
+        if k >= int(n_sc):
+            continue
+        lo, hi = bounds[sc_base + k]
+        if s_lo is not None and float(lo) < float(s_lo) - 1e-12:
+            raise ValueError(f"stage_a_scale_bound_violates_v22: xsc[{k}]={bounds[sc_base + k]} req_lo={s_lo}")
+        if s_hi is not None and float(hi) > float(s_hi) + 1e-12:
+            raise ValueError(f"stage_a_scale_bound_violates_v22: xsc[{k}]={bounds[sc_base + k]} req_hi={s_hi}")
+
+
 def _fit_tobit_v7(
     data: dict[str, np.ndarray],
     mask: np.ndarray,
@@ -750,9 +794,16 @@ def _fit_tobit_v7(
     metar_only: bool,
     maxiter: int = 70,
 ) -> np.ndarray:
+    _assert_stage_a_bounds_monotonic(bounds, n_mean=n_mean, n_sc=n_sc, metar_only=metar_only)
+    lo_arr = np.array([float(b[0]) for b in bounds], dtype=float)
+    hi_arr = np.array([float(b[1]) for b in bounds], dtype=float)
+    fixed_mask = np.abs(hi_arr - lo_arr) <= 1e-12
+
     idx = np.where(mask)[0]
     if len(idx) < 40:
-        return prior_mean.copy()
+        out_p = np.clip(prior_mean.copy(), lo_arr, hi_arr)
+        out_p[fixed_mask] = lo_arr[fixed_mask]
+        return out_p
     n_par = 4 + n_mean + n_sc + 1
     sl_th = slice(4, 4 + n_mean)
     sl_sc = slice(4 + n_mean, 4 + n_mean + n_sc)
@@ -841,17 +892,25 @@ def _fit_tobit_v7(
         if metar_only:
             grad[4] = 0.0
             grad[5] = 0.0
+        grad[fixed_mask] = 0.0
         return dloss + rloss, grad
 
-    x0 = prior_mean.copy()
+    x0 = np.clip(prior_mean.copy(), lo_arr, hi_arr)
+    x0[fixed_mask] = lo_arr[fixed_mask]
     if metar_only:
         x0[4] = 0.0
         x0[5] = 0.0
     res = minimize(_nll_grad, x0, method="L-BFGS-B", jac=True, bounds=bounds, options={"maxiter": maxiter, "ftol": 1e-7})
     out = res.x.copy()
+    out[fixed_mask] = lo_arr[fixed_mask]
     if metar_only:
         out[4] = 0.0
         out[5] = 0.0
+    if float(out[1]) < -1e-9:
+        raise RuntimeError(f"stage_a_lbfgsb_a1_violation: {out[1]}")
+    for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
+        if k < n_sc and abs(float(out[4 + n_mean + k])) > 1e-12:
+            raise RuntimeError(f"stage_a_lbfgsb_retired_scale_nonzero: xsc[{k}]={out[4 + n_mean + k]}")
     return out
 
 
@@ -919,6 +978,159 @@ def _fit_stage_a_v9(
         if ("KDEN", cf) not in theta_map and ("KBKF", cf) in theta_map:
             theta_map[("KDEN", cf)] = theta_map[("KBKF", cf)].copy()
     return theta_map
+
+
+def build_stage_a_fitter_bounds(
+    *,
+    evidence_mode: str,
+    n_mean: int = seb_p1.N_MEAN_FLUX_V12,
+    n_sc: int = seb_p1.N_SCALE_FEAT_V12,
+    foehn_enabled: bool = True,
+    fixed_raw_nu: float | None = None,
+) -> tuple[list[tuple[float, float]], dict[str, list[tuple[float, float]]]]:
+    """Single canonical Stage-A L-BFGS-B bounds pair (physics, mixture) for BOTH FULL_SAT & METAR_ONLY_NO_SAT.
+
+    Symmetrically locks on BOTH evidence modes:
+      - a1 (dynamics[1]) >= 0.0
+      - V22_THETA_SIGN_BOUNDS (29 mean slots; + [0, 1] == 0.0 for METAR_ONLY_NO_SAT)
+      - V22_SCALE_SIGN_BOUNDS (8 uncertainty-widening cols >= 0.0) & retired scale [3, 10] == (0.0, 0.0)
+      - mixture_params[1] >= 0.0 (a1_zbrk), [2] == 0.0, [3] >= 0.0; adv_mixture_params[1..2] >= 0.0
+    """
+    phys_bounds = seb_p1.build_stage_a_physics_bounds(
+        evidence_mode=evidence_mode,
+        n_mean=n_mean,
+        n_sc=n_sc,
+        foehn_enabled=foehn_enabled,
+        fixed_raw_nu=fixed_raw_nu,
+        enforce_v22_mean_bounds=(int(n_mean) == seb_p1.N_MEAN_FLUX_V12),
+    )
+    mix_bounds = seb_p1.build_stage_a_mixture_bounds(evidence_mode=evidence_mode)
+    return phys_bounds, mix_bounds
+
+
+def _fit_stage_a_v22_mode(
+    panel: dict[str, np.ndarray],
+    *,
+    cutoff_date: str,
+    evidence_mode: str,
+    p_init: np.ndarray,
+    cfut_key: str = "c_fut_max_pre_re",
+    phi_key: str = "phi_v12",
+    xsc_key: str = "xsc_v22",
+    cbnd_key: str = "c_bound_45",
+) -> tuple[np.ndarray, dict[tuple[str, bool], np.ndarray]]:
+    """Hierarchical Stage-A 49-dim Tobit fitter (Fleet -> 7 Archetypes -> Station x Season) with
+    native v22 monotonic bounds & pooled nu enforced identically on FULL_SAT and METAR_ONLY_NO_SAT.
+    """
+    if evidence_mode not in seb_p1.EVIDENCE_MODES:
+        raise ValueError(f"invalid evidence_mode={evidence_mode!r}")
+    metar_only = (evidence_mode == "METAR_ONLY_NO_SAT")
+    n_mean, n_sc = seb_p1.N_MEAN_FLUX_V12, seb_p1.N_SCALE_FEAT_V12
+    n_par = seb_p1.N_PHYSICS_PARAMS_V12
+    sl_sc = slice(4 + n_mean, 4 + n_mean + n_sc)
+    idx_nu = 4 + n_mean + n_sc
+
+    bounds_fl = seb_p1.build_stage_a_physics_bounds(
+        evidence_mode=evidence_mode, n_mean=n_mean, n_sc=n_sc, foehn_enabled=True, fixed_raw_nu=None,
+    )
+    base_mask = panel["date"] < cutoff_date
+    reg_fl = np.full(n_par, 1e-3, dtype=float)
+    th_fl = _fit_tobit_v7(
+        panel, base_mask, p_init, reg_fl,
+        cfut_key=cfut_key, phi_key=phi_key, xsc_key=xsc_key, cbnd_key=cbnd_key,
+        n_mean=n_mean, n_sc=n_sc, bounds=bounds_fl, metar_only=metar_only, maxiter=95,
+    )
+    fl_nu = float(th_fl[idx_nu])
+    bounds_arch = seb_p1.build_stage_a_physics_bounds(
+        evidence_mode=evidence_mode, n_mean=n_mean, n_sc=n_sc, foehn_enabled=True, fixed_raw_nu=fl_nu,
+    )
+    reg_arch = np.full(n_par, 2e-3, dtype=float)
+    reg_arch[idx_nu] = 5e-3
+    th_arch: dict[int, np.ndarray] = {}
+    for ai in range(len(panel["arch_list"])):
+        am = base_mask & (panel["arch_idx"] == ai)
+        th_arch[ai] = _fit_tobit_v7(
+            panel, am, th_fl, reg_arch,
+            cfut_key=cfut_key, phi_key=phi_key, xsc_key=xsc_key, cbnd_key=cbnd_key,
+            n_mean=n_mean, n_sc=n_sc, bounds=bounds_arch, metar_only=metar_only, maxiter=70,
+        )
+    reg_st = np.full(n_par, 5e-3, dtype=float)
+    reg_st[idx_nu] = 2e-2
+    reg_st[sl_sc] = 1e-2
+    reg_st[4 + 18 : 4 + n_mean] = 1.2e-2
+
+    is_cool_hem = panel["is_cool_hem"]
+    theta_map: dict[tuple[str, bool], np.ndarray] = {}
+    for si, st in enumerate(panel["st_list"]):
+        sm_all = base_mask & (panel["st_idx"] == si)
+        if not np.any(sm_all):
+            continue
+        ai = int(panel["arch_idx"][np.where(sm_all)[0][0]])
+        prior_a = th_arch[ai]
+        bounds_st = seb_p1.build_stage_a_physics_bounds(
+            evidence_mode=evidence_mode,
+            n_mean=n_mean,
+            n_sc=n_sc,
+            foehn_enabled=seb_p1.v15_foehn_warm_configured(str(st)),
+            fixed_raw_nu=fl_nu,
+        )
+        for cf in (True, False):
+            sm = sm_all & (is_cool_hem == cf)
+            n_s = int(np.sum(sm))
+            if n_s >= 300:
+                eb = min(1.5, max(0.25, 2500.0 / float(n_s)))
+                theta_map[(str(st), cf)] = _fit_tobit_v7(
+                    panel, sm, prior_a, reg_st * eb,
+                    cfut_key=cfut_key, phi_key=phi_key, xsc_key=xsc_key, cbnd_key=cbnd_key,
+                    n_mean=n_mean, n_sc=n_sc, bounds=bounds_st, metar_only=metar_only, maxiter=65,
+                )
+            else:
+                theta_map[(str(st), cf)] = _fit_tobit_v7(
+                    panel, sm_all, prior_a, reg_st * 1.5,
+                    cfut_key=cfut_key, phi_key=phi_key, xsc_key=xsc_key, cbnd_key=cbnd_key,
+                    n_mean=n_mean, n_sc=n_sc, bounds=bounds_st, metar_only=metar_only, maxiter=45,
+                )
+    for cf in (True, False):
+        if ("KDEN", cf) not in theta_map and ("KBKF", cf) in theta_map:
+            theta_map[("KDEN", cf)] = theta_map[("KBKF", cf)].copy()
+    return th_fl, theta_map
+
+
+def fit_stage_a_mixture_lbfgsb(
+    loss_grad_fn: Any,
+    x0: Sequence[float],
+    *,
+    evidence_mode: str,
+    include_adv: bool = True,
+    maxiter: int = 80,
+) -> np.ndarray:
+    """Native L-BFGS-B Stage-A mixture & s_cal optimizer symmetrically locking
+    ``mixture_params[1] >= 0.0`` (``a1_zbrk``), ``k_brk >= 0.0``, and advection bounds on BOTH
+    ``FULL_SAT`` and ``METAR_ONLY_NO_SAT`` (zero post-hoc clipping).
+    """
+    mix_bounds_map = seb_p1.build_stage_a_mixture_bounds(evidence_mode=evidence_mode)
+    key = "x9" if include_adv else "x6"
+    bounds = mix_bounds_map[key]
+    x0_arr = np.asarray(x0, dtype=float)
+    if x0_arr.shape != (len(bounds),):
+        raise ValueError(f"stage_a_mixture_x0_dim_mismatch: got {x0_arr.shape} expected ({len(bounds)},)")
+    lo_arr = np.array([b[0] for b in bounds], dtype=float)
+    hi_arr = np.array([b[1] for b in bounds], dtype=float)
+    x0_cl = np.clip(x0_arr, lo_arr, hi_arr)
+    res = minimize(
+        loss_grad_fn,
+        x0_cl,
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        options={"maxiter": maxiter, "ftol": 1e-7},
+    )
+    out = np.asarray(res.x, dtype=float).copy()
+    if float(out[1]) < -1e-9 or float(out[2]) < -1e-9:
+        raise RuntimeError(f"stage_a_mixture_monotonic_violation:{evidence_mode}:{out.tolist()}")
+    if include_adv and (float(out[7]) < -1e-9 or float(out[8]) < -1e-9 or float(out[8]) > 3.0 + 1e-9):
+        raise RuntimeError(f"stage_a_adv_mixture_monotonic_violation:{evidence_mode}:{out.tolist()}")
+    return out
 
 
 def _predict_seb_for_pooling_v9(
@@ -1135,7 +1347,8 @@ def _fit_one_mode_worker(spec: tuple[str, bool, str, str, str]) -> tuple[str, di
     m3_row_map = _FIT_G["m3_row_map"]
     station_climate_groups = _FIT_G["station_climate_groups"]
     p5_init = _FIT_G["p5_init"]
-    bounds_v5 = _FIT_G["bounds_v5"]
+    bounds_by_mode = _FIT_G.get("bounds_by_mode")
+    bounds_v5 = bounds_by_mode[mode_name] if isinstance(bounds_by_mode, Mapping) else _FIT_G["bounds_v5"]
 
     # 1. Fit out-of-fold Stage-A (< stage_a_oof_cutoff, strictly before pooling window)
     #    so Stage-B pooling & standalone q_seb calibration learn scale on genuine OOS residuals.
@@ -1419,6 +1632,7 @@ def seal_v11_from_locked(
     return sealed_doc
 
 
+
 def seal_v12_artifact(
     *,
     full_sat_fit: Mapping[str, Any],
@@ -1564,6 +1778,7 @@ def seal_v12_artifact(
     return sealed_doc
 
 
+
 DEFAULT_OUT_V15 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v15.json"
 DEFAULT_V15_BASE = ROOT / "config" / "artifacts" / "p0_seb_bayes_v14.json"
 DEFAULT_OUT_V16 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v16.json"
@@ -1587,18 +1802,36 @@ DEFAULT_V21_BASE = DEFAULT_OUT_V20
 V21_DEFAULT_MODEL = "E2d_ADV_COLDPAD"
 DEFAULT_OUT_V22 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v22.json"
 DEFAULT_OUT_V23 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v23.json"
+DEFAULT_OUT_V24 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v24.json"
 DEFAULT_V22_BASE = DEFAULT_OUT_V21
 V22_DEFAULT_MODEL = "V22_W1_ZERO_COMP"
 
 
-def count_v22_mean_sign_violations(doc: Mapping[str, Any]) -> int:
-    """Number of mean theta values outside the v22 complete 29-slot monotonic sign bounds (both modes)."""
-    return len(seb_p1.v22_mean_sign_violations(doc))
+def count_v22_mean_sign_violations(
+    doc: Mapping[str, Any],
+    *,
+    dual_mode_v22: bool = False,
+) -> int:
+    """Number of mean theta values outside the v22 complete 29-slot monotonic sign bounds."""
+    return len(seb_p1.v22_mean_sign_violations(doc, dual_mode_v22=dual_mode_v22))
 
 
-def count_v22_scale_sign_violations(doc: Mapping[str, Any]) -> int:
-    """Number of scale weights outside V22_SCALE_SIGN_BOUNDS, nonzero retired [3,10], or non-pooled nu (both modes)."""
-    return len(seb_p1.v22_scale_sign_violations(doc))
+def count_v22_scale_sign_violations(
+    doc: Mapping[str, Any],
+    *,
+    modes: Sequence[str] | None = None,
+) -> int:
+    """Number of scale weights outside V22_SCALE_SIGN_BOUNDS, nonzero retired [3,10], or non-pooled nu."""
+    return len(seb_p1.v22_scale_sign_violations(doc, modes=modes))
+
+
+def count_stage_a_dual_mode_sign_violations(
+    doc: Mapping[str, Any],
+    *,
+    modes: Sequence[str] = ("FULL_SAT", "METAR_ONLY_NO_SAT"),
+) -> int:
+    """Total Stage-A monotonic violations across FULL_SAT + METAR_ONLY_NO_SAT (a1, mean, scale, mixture)."""
+    return len(seb_p1.stage_a_dual_mode_sign_violations(doc, modes=modes))
 
 
 def count_v19_sign_violations(doc: Mapping[str, Any]) -> int:
@@ -1690,6 +1923,7 @@ def seal_v15_artifact(
     return sealed_doc
 
 
+
 def seal_v16_artifact(
     *,
     fits_pkl: Path,
@@ -1776,6 +2010,7 @@ def seal_v16_artifact(
     return sealed_doc
 
 
+
 def seal_v17_artifact(
     *,
     fits_pkl: Path,
@@ -1851,6 +2086,7 @@ def seal_v17_artifact(
     return sealed_doc
 
 
+
 def seal_v18_artifact(
     *,
     fits_pkl: Path,
@@ -1924,6 +2160,7 @@ def seal_v18_artifact(
         flush=True,
     )
     return sealed_doc
+
 
 
 def seal_v19_artifact(
@@ -2024,6 +2261,7 @@ def seal_v19_artifact(
     return sealed_doc
 
 
+
 def seal_v20_artifact(
     *,
     fits_pkl: Path,
@@ -2115,6 +2353,7 @@ def seal_v20_artifact(
     return sealed_doc
 
 
+
 def seal_v21_artifact(
     *,
     fits_pkl: Path,
@@ -2203,6 +2442,7 @@ def seal_v21_artifact(
     return sealed_doc
 
 
+
 def seal_v22_artifact(
     *,
     fits_pkl: Path,
@@ -2242,49 +2482,78 @@ def seal_v22_artifact(
     else:
         raise RuntimeError(f"v22 model {model_name!r} (+SB_EXACT) not found in {fits_pkl}")
 
-    th_fl = np.asarray(fobj["th_fl"], dtype=float)
-    if th_fl.shape != (seb_p1.N_PHYSICS_PARAMS_V12,) or not np.all(np.isfinite(th_fl)):
-        raise RuntimeError(f"v22 FULL_SAT invalid fleet theta shape={th_fl.shape}")
-    x_arr = np.asarray(fobj["x9"], dtype=float)
-    if x_arr.shape != (9,) or not np.all(np.isfinite(x_arr)):
-        raise RuntimeError(f"v22 FULL_SAT expected 9-element finite mix vector, got shape={x_arr.shape}")
-    if eta_arr.shape != (seb_p1.N_POOL_S3_V11,) or not np.all(np.isfinite(eta_arr)):
-        raise RuntimeError(f"v22 FULL_SAT expected 11-element finite Stage-B S3 vector, got shape={eta_arr.shape}")
+    def _pack_v22_mode(fobj_m: Mapping[str, Any], eta_m: np.ndarray, *, mode_name: str) -> tuple[dict[str, Any], float]:
+        th_fl_m = np.asarray(fobj_m["th_fl"], dtype=float)
+        if th_fl_m.shape != (seb_p1.N_PHYSICS_PARAMS_V12,) or not np.all(np.isfinite(th_fl_m)):
+            raise RuntimeError(f"v22 {mode_name} invalid fleet theta shape={th_fl_m.shape}")
+        x_m = np.asarray(fobj_m["x9"], dtype=float)
+        if x_m.shape not in ((9,), (6,)) or not np.all(np.isfinite(x_m)):
+            raise RuntimeError(f"v22 {mode_name} expected 6 or 9-element finite mix vector, got shape={x_m.shape}")
+        if eta_m.shape != (seb_p1.N_POOL_S3_V11,) or not np.all(np.isfinite(eta_m)):
+            raise RuntimeError(f"v22 {mode_name} expected 11-element finite Stage-B S3 vector, got shape={eta_m.shape}")
 
-    fl_nu_raw = round(float(th_fl[48]), 8)
+        fl_nu_m = round(float(th_fl_m[48]), 8)
+        metar_only_m = (mode_name == "METAR_ONLY_NO_SAT")
 
-    def _clean_vec(raw_v: np.ndarray) -> list[float]:
-        v = [round(float(x), 8) for x in raw_v]
-        for j in seb_p1.V22_RETIRED_MEAN_SLOTS:
-            v[4 + j] = 0.0
-        for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
-            v[33 + k] = 0.0
-        v[48] = fl_nu_raw
-        return v
+        def _clean_vec(raw_v: np.ndarray) -> list[float]:
+            v = [round(float(x), 8) for x in raw_v]
+            if float(v[1]) < 0.0:
+                raise RuntimeError(f"v22 {mode_name} dynamics a1<0 monotonicity gate failed: {v[1]}")
+            for j in seb_p1.V22_RETIRED_MEAN_SLOTS:
+                v[4 + j] = 0.0
+            if metar_only_m:
+                for sj in seb_p1.METAR_ONLY_SAT_MEAN_SLOTS:
+                    v[4 + sj] = 0.0
+            for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
+                v[33 + k] = 0.0
+            v[48] = fl_nu_m
+            return v
 
-    fl_clean = _clean_vec(th_fl)
-    phys_map_clean: dict[str, list[float]] = {}
-    for sk, rv in sorted(fobj["theta_map"].items()):
-        phys_map_clean[str(sk)] = _clean_vec(np.asarray(rv, dtype=float))
+        fl_c = _clean_vec(th_fl_m)
+        pmap_c: dict[str, list[float]] = {}
+        for sk, rv in sorted(fobj_m["theta_map"].items()):
+            pmap_c[str(sk)] = _clean_vec(np.asarray(rv, dtype=float))
 
-    mix_par = [round(float(x_arr[0]), 8), round(float(x_arr[1]), 8), 0.0, round(float(x_arr[2]), 8)]
-    s_cal = [round(float(x_arr[3]), 8), round(float(x_arr[4]), 8), round(float(x_arr[5]), 8)]
-    adv_mix = [round(float(x_arr[6]), 8), round(float(x_arr[7]), 8), round(float(x_arr[8]), 8)]
-    if mix_par[1] < 0.0 or mix_par[3] < 0.0 or adv_mix[1] < 0.0 or adv_mix[2] < 0.0:
-        raise RuntimeError(f"v22 FULL_SAT mixture monotonicity gate failed: mix={mix_par}, adv={adv_mix}")
-    s3_clean = [round(float(x), 8) for x in eta_arr]
-    if s3_clean[3] < 0.0 or s3_clean[8] < 0.0:
-        raise RuntimeError(f"v22 FULL_SAT Stage-B S3 sign gate failed: s3={s3_clean}")
+        mix_c = [round(float(x_m[0]), 8), round(float(x_m[1]), 8), 0.0, round(float(x_m[2]), 8)]
+        scal_c = [round(float(x_m[3]), 8), round(float(x_m[4]), 8), round(float(x_m[5]), 8)]
+        adv_c = [round(float(x_m[6]), 8), round(float(x_m[7]), 8), round(float(x_m[8]), 8)] if x_m.shape == (9,) else None
+        if mix_c[1] < 0.0 or mix_c[3] < 0.0:
+            raise RuntimeError(f"v22 {mode_name} mixture monotonicity gate failed: mix={mix_c}")
+        if adv_c is not None and (adv_c[1] < 0.0 or adv_c[2] < 0.0 or adv_c[2] > 3.0):
+            raise RuntimeError(f"v22 {mode_name} adv_mixture monotonicity gate failed: adv={adv_c}")
+        s3_c = [round(float(x), 8) for x in eta_m]
+        if s3_c[3] < 0.0 or s3_c[8] < 0.0:
+            raise RuntimeError(f"v22 {mode_name} Stage-B S3 sign gate failed: s3={s3_c}")
+        packed_m: dict[str, Any] = {
+            "physics_fleet": fl_c,
+            "physics_by_station_season": pmap_c,
+            "mixture_params": mix_c,
+            "s_cal_oof_3": scal_c,
+            "pooling_s3_global": s3_c,
+        }
+        if adv_c is not None:
+            packed_m["adv_mixture_params"] = adv_c
+        return packed_m, fl_nu_m
+
+    fs_packed, fl_nu_raw = _pack_v22_mode(fobj, eta_arr, mode_name="FULL_SAT")
+    phys_map_clean = fs_packed["physics_by_station_season"]
+    mix_par = fs_packed["mixture_params"]
+    s_cal = fs_packed["s_cal_oof_3"]
+    adv_mix = fs_packed.get("adv_mixture_params")
+    s3_clean = fs_packed["pooling_s3_global"]
 
     doc = json.loads(json.dumps({k: v for k, v in base.items() if k not in ("content_sha256", "v21_architecture")}))
     md = doc["modes"]["FULL_SAT"]
-    md["physics_fleet"] = fl_clean
-    md["physics_by_station_season"] = phys_map_clean
-    md["mixture_params"] = mix_par
-    md["s_cal_oof_3"] = s_cal
-    md["adv_mixture_params"] = adv_mix
-    md["pooling_s3_global"] = s3_clean
-    # METAR_ONLY_NO_SAT carried forward strictly untouched from sealed p0_seb_bayes_v21.
+    md.update(fs_packed)
+
+    has_metar_only_fit = f"METAR_ONLY_NO_SAT__{model_name}" in fits
+    mo_nu_raw: float | None = None
+    if has_metar_only_fit:
+        fobj_mo = fits[f"METAR_ONLY_NO_SAT__{model_name}"]
+        eta_mo = np.asarray(fobj_mo["s3_eta"], dtype=float)
+        mo_packed, mo_nu_raw = _pack_v22_mode(fobj_mo, eta_mo, mode_name="METAR_ONLY_NO_SAT")
+        doc["modes"]["METAR_ONLY_NO_SAT"].update(mo_packed)
+    # Else: METAR_ONLY_NO_SAT carried forward untouched from sealed base (legacy v22 single-mode seal).
 
     nu_global = round(2.5 + math.exp(max(-2.0, min(3.0, fl_nu_raw))), 4)
     doc.update({
@@ -2313,7 +2582,11 @@ def seal_v22_artifact(
             "stage_a_mixture": "3-state orthogonal dual-breakthrough L-BFGS-B refit on FULL_SAT",
             "stage_b": "Exact production S3_COND_M1_PRESERVE_P0_11 OOF refit (09-23..10-07) on FULL_SAT",
             "hours_to_peak": "H2_DAY_PRIMARY daytime solar primary peak anti-jitter under NORMAL_SOLAR",
-            "metar_only_no_sat": "Frozen carry-forward from sealed p0_seb_bayes_v21",
+            "metar_only_no_sat": (
+                "Native dual-mode refit under V22_SCALE_SIGN_BOUNDS + retired [3,10]=0 + mixture_params[1]>=0 + a1>=0"
+                if has_metar_only_fit
+                else "Frozen carry-forward from sealed p0_seb_bayes_v21"
+            ),
             "full_sat_summary": {
                 "n_station_seasons": len(phys_map_clean),
                 "nu_global": nu_global,
@@ -2326,30 +2599,49 @@ def seal_v22_artifact(
         },
     })
 
-    mean_sign_violations = count_v22_mean_sign_violations(doc)
-    scale_sign_violations = count_v22_scale_sign_violations(doc)
+    checked_modes = ("FULL_SAT", "METAR_ONLY_NO_SAT") if has_metar_only_fit else ("FULL_SAT",)
+    mean_sign_violations = count_v22_mean_sign_violations(doc, dual_mode_v22=has_metar_only_fit)
+    scale_sign_violations = count_v22_scale_sign_violations(doc, modes=checked_modes)
+    dual_stage_a_violations = count_stage_a_dual_mode_sign_violations(doc, modes=checked_modes)
     if mean_sign_violations != 0:
-        raise RuntimeError(f"v22 mean sign gate failed: {mean_sign_violations} violations {seb_p1.v22_mean_sign_violations(doc)[:5]}")
+        raise RuntimeError(
+            f"v22 mean sign gate failed: {mean_sign_violations} violations "
+            f"{seb_p1.v22_mean_sign_violations(doc, dual_mode_v22=has_metar_only_fit)[:5]}"
+        )
     if scale_sign_violations != 0:
-        raise RuntimeError(f"v22 scale sign gate failed: {scale_sign_violations} violations {seb_p1.v22_scale_sign_violations(doc)[:5]}")
+        raise RuntimeError(f"v22 scale sign gate failed: {scale_sign_violations} violations {seb_p1.v22_scale_sign_violations(doc, modes=checked_modes)[:5]}")
+    if dual_stage_a_violations != 0:
+        raise RuntimeError(
+            f"v22 Stage-A dual-mode monotonic gate failed: {dual_stage_a_violations} violations "
+            f"{seb_p1.stage_a_dual_mode_sign_violations(doc, modes=checked_modes)[:5]}"
+        )
     assert mean_sign_violations == 0
     assert scale_sign_violations == 0
-    for key, vec in [("fleet", md["physics_fleet"])] + list(md["physics_by_station_season"].items()):
-        for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
-            assert float(vec[33 + k]) == 0.0, f"v22 retired scale slot {k} nonzero in FULL_SAT:{key}"
-        assert abs(float(vec[48]) - fl_nu_raw) <= 1e-9, f"v22 nu not pooled in FULL_SAT:{key}"
+    assert dual_stage_a_violations == 0
+    for mode_chk, nu_chk in [("FULL_SAT", fl_nu_raw)] + ([("METAR_ONLY_NO_SAT", mo_nu_raw)] if has_metar_only_fit and mo_nu_raw is not None else []):
+        m_chk = doc["modes"][mode_chk]
+        for key, vec in [("fleet", m_chk["physics_fleet"])] + list(m_chk["physics_by_station_season"].items()):
+            assert float(vec[1]) >= 0.0, f"v22 a1<0 in {mode_chk}:{key}"
+            for k in seb_p1.V22_RETIRED_SCALE_SLOTS:
+                assert float(vec[33 + k]) == 0.0, f"v22 retired scale slot {k} nonzero in {mode_chk}:{key}"
+            assert abs(float(vec[48]) - nu_chk) <= 1e-9, f"v22 nu not pooled in {mode_chk}:{key}"
 
     sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
-    seb_p1.validate_artifact(sealed_doc)
+    seb_p1.validate_artifact(sealed_doc, strict_dual_mode_stage_a=has_metar_only_fit)
     _atomic_write_json(Path(out_path), sealed_doc)
     reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
-    seb_p1.validate_artifact(reloaded, expected_sha256=sealed_doc["content_sha256"])
+    seb_p1.validate_artifact(
+        reloaded,
+        expected_sha256=sealed_doc["content_sha256"],
+        strict_dual_mode_stage_a=has_metar_only_fit,
+    )
     print(
         f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, mean_sv=0, scale_sv=0, "
         f"nu_fs={nu_global}, sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
         flush=True,
     )
     return sealed_doc
+
 
 
 def seal_v23_artifact(
@@ -2448,6 +2740,66 @@ def seal_v23_artifact(
     return sealed_doc
 
 
+def seal_v24_artifact(
+    *,
+    candidate_json: Path,
+    base_artifact_path: Path = DEFAULT_OUT_V23,
+    out_path: Path = DEFAULT_OUT_V24,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v24` (Dual-mode Stage-A full monotonic closure).
+
+    Hard sealing gates:
+      - `FULL_SAT` 100% bit-identical to sealed `p0_seb_bayes_v23`.
+      - `METAR_ONLY_NO_SAT` refitted natively under `V22_THETA_SIGN_BOUNDS` (+ sat `[0,1]==0`),
+        `V22_SCALE_SIGN_BOUNDS` (+ retired `[3,10]==0`, globally pooled `nu`), `a1 >= 0`,
+        `mixture_params[1] >= 0`, `adv_mixture_params[1..2] >= 0`, and Stage-B `bp[3]==0`, `k_dis[8]>=0`.
+      - `assert count_stage_a_dual_mode_sign_violations(doc) == 0` across BOTH modes before atomic write.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(json.loads(Path(base_artifact_path).read_text(encoding="utf-8")))
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V23:
+        raise RuntimeError(f"v24 base must be a sealed v23 artifact, got {base.get('schema')}")
+    cand = seb_p1.validate_artifact(
+        json.loads(Path(candidate_json).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if cand.get("schema") != seb_p1.ARTIFACT_SCHEMA_V24:
+        raise RuntimeError(f"v24 candidate schema mismatch: got {cand.get('schema')}")
+
+    doc = json.loads(json.dumps({k: v for k, v in cand.items() if k != "content_sha256"}))
+    # Guarantee FULL_SAT is bit-identical to sealed v23
+    if doc["modes"]["FULL_SAT"] != base["modes"]["FULL_SAT"]:
+        raise RuntimeError("v24 FULL_SAT drift vs sealed v23 detected")
+    v24_arch = dict(doc.get("v24_architecture") or {})
+    v24_arch["base"] = f"p0_seb_bayes_v23 ({base['content_sha256']})"
+    v24_arch["four_gate_report"] = four_gate_report
+    doc["v24_architecture"] = v24_arch
+    doc["fitted_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    dual_sv = count_stage_a_dual_mode_sign_violations(doc)
+    assert dual_sv == 0, f"v24 dual-mode Stage-A monotonic gate failed: {dual_sv}"
+    for mode_name in seb_p1.EVIDENCE_MODES:
+        s3_chk = doc["modes"][mode_name]["pooling_s3_global"]
+        assert float(s3_chk[3]) == 0.0 and float(s3_chk[8]) >= 0.0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc, strict_dual_mode_stage_a=True)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(
+        reloaded,
+        expected_sha256=sealed_doc["content_sha256"],
+        strict_dual_mode_stage_a=True,
+    )
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, dual_sv=0, "
+        f"sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2525,7 +2877,23 @@ def main() -> int:
     ap.add_argument("--seal-v23", action="store_true", help="Seal p0_seb_bayes_v23 (frozen v22 Stage-A + dual-mode 10-param 83d Stage-B S3).")
     ap.add_argument("--v23-stage-b-fit-json", default=None, help="v23 dual-mode winter blind + 83d Stage-B fit JSON.")
     ap.add_argument("--v23-four-gate-report", default=None, help="Repo-relative path of the v23 four-gate verification record.")
+    ap.add_argument("--seal-v24", action="store_true", help="Seal p0_seb_bayes_v24 (frozen v23 FULL_SAT + dual-mode monotonic METAR_ONLY_NO_SAT).")
+    ap.add_argument("--v24-candidate-json", default=None, help="Verified v24 candidate JSON path.")
+    ap.add_argument("--v24-four-gate-report", default=None, help="Repo-relative path of the v24 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v24:
+        if not args.v24_candidate_json:
+            raise SystemExit("--seal-v24 requires --v24-candidate-json")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V24
+        sealed = seal_v24_artifact(
+            candidate_json=Path(args.v24_candidate_json),
+            out_path=out_path,
+            four_gate_report=args.v24_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v23:
         if not args.v23_stage_b_fit_json:
@@ -2787,22 +3155,16 @@ def main() -> int:
     p5_init[4 + n_mean : 4 + n_mean + 11] = p3_init[4 + 24 : 4 + 24 + 11]
     p5_init[idx_nu] = p3_init[v3_mod.IDX_NU_V3]
 
-    bounds_v5 = [(-6.0, 6.0)] * n_par
-    bounds_v5[0] = (-7.0, 2.0); bounds_v5[1] = (0.0, 12.0); bounds_v5[2] = (-5.0, 5.0); bounds_v5[3] = (-2.0, 2.0)
-    for j, b in enumerate([
-        (0.0, 2.5), (0.0, 2.5), (-2.5, 0.0), (-2.0, 0.5), (-2.5, 0.0), (-3.0, 0.0),
-        (0.0, 3.0), (-0.5, 2.5), (0.0, 0.25), (0.0, 2.0), (-1.5, 0.0), (0.0, 2.0),
-        (-1.2, 0.0), (-0.8, 0.6), (0.0, 0.90), (-0.2, 0.8), (-1.5, 1.5), (-1.0, 1.0),
-        (-2.5, 0.0), (0.0, 2.5), (0.0, 2.0), (-1.2, 1.2), (-2.5, 0.0), (0.0, 2.0),
-    ]):
-        bounds_v5[4 + j] = b
-    for j, b in enumerate([
-        (-4.0, 1.0), (0.0, 4.0), (-2.5, 2.5), (-1.5, 0.0), (0.0, 2.0), (0.0, 1.5),
-        (-1.5, 0.0), (-0.8, 0.0), (-1.0, 1.0), (0.0, 1.5), (0.0, 1.5),
-        (-0.6, 1.2), (0.0, 1.0),
-    ]):
-        bounds_v5[4 + n_mean + j] = b
-    bounds_v5[idx_nu] = (-2.0, 3.0)
+    bounds_by_mode = {
+        mode_name: seb_p1.build_stage_a_physics_bounds(
+            evidence_mode=mode_name,
+            n_mean=n_mean,
+            n_sc=n_sc,
+            enforce_v22_mean_bounds=(n_mean == seb_p1.N_MEAN_FLUX_V12),
+        )
+        for mode_name in ("FULL_SAT", "METAR_ONLY_NO_SAT")
+    }
+    bounds_v5 = bounds_by_mode["FULL_SAT"]
 
     _FIT_G.update(
         panel_v7=panel_v7,
@@ -2815,6 +3177,7 @@ def main() -> int:
         station_climate_groups=station_climate_groups,
         p5_init=p5_init,
         bounds_v5=bounds_v5,
+        bounds_by_mode=bounds_by_mode,
     )
 
     specs = [
