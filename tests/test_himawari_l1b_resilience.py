@@ -170,3 +170,205 @@ def test_schedule_native_himawari_l1b_includes_local_hour_18(
     mbr._schedule_native_himawari_l1b_swr(cfg)
     assert datetime(2026, 12, 16, 9, 0, tzinfo=timezone.utc) in queued_hours
     assert intra_called == [True]
+
+
+def test_fetch_frame_isolates_single_segment_transient_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient network failure on S0910 (NZWN) must not abort East Asia S0210/S0310."""
+    import bz2
+
+    scan_dt = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
+    fake_bz2 = bz2.compress(b"dummy")
+
+    def _fake_fetcher(url: str, *, max_bytes: int = 0):
+        if "_S0910." in url:
+            raise RuntimeError("himawari_l1b_http_503")
+        return fake_bz2, {"last-modified": "Thu, 17 Dec 2026 03:11:00 GMT"}
+
+    def _fake_decode(raw_bytes: bytes, *, stations, scan_utc):
+        return (
+            {s: 320.0 for s in stations},
+            {s: {"latitude": 31.1, "longitude": 121.8} for s in stations},
+        )
+
+    monkeypatch.setattr(hima, "decode_hsd_segment", _fake_decode)
+    res = hima.fetch_frame(scan_dt, stations=("ZBAA", "ZSPD", "NZWN"), fetcher=_fake_fetcher)
+    assert res["values"]["ZBAA"] == 320.0
+    assert res["values"]["ZSPD"] == 320.0
+    assert "NZWN" not in res["values"]
+    assert res["failed_segments"] == ["S0910"]
+    assert res["missing_segments"] == []
+
+
+def test_fetch_frame_raises_when_all_daytime_segments_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When every daytime segment fails transiently, fetch_frame must still raise."""
+    scan_dt = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
+
+    def _always_fail(url: str, *, max_bytes: int = 0):
+        raise RuntimeError("himawari_l1b_fetch_failed:TimeoutError")
+
+    with pytest.raises(RuntimeError, match="himawari_l1b_fetch_failed"):
+        hima.fetch_frame(scan_dt, stations=("ZBAA", "ZSPD"), fetcher=_always_fail)
+
+
+def test_capture_hour_preserves_decoded_frames_on_partial_slot_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient RuntimeError on one scan must preserve all other newly decoded frames
+    and return waiting_frames rather than aborting and discarding decoded scans."""
+    hour_start = datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc)
+    fake_now = datetime(2026, 12, 17, 3, 3, tzinfo=timezone.utc)
+
+    class _FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fake_now if tz else fake_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(hima, "datetime", _FakeDatetime)
+    monkeypatch.setattr(hima, "CACHE_PATH", tmp_path / "himawari_l1b.json")
+
+    def _fake_fetch_frame(dt_utc: datetime, *, stations, fetcher=None):
+        if dt_utc.minute == 20:
+            raise RuntimeError("transient_timeout_0220Z")
+        return {
+            "scan_utc": hima._scan_key(dt_utc),
+            "segments": [{"segment": "S0310"}],
+            "missing_segments": [],
+            "failed_segments": [],
+            "request_started_at_utc": "2026-12-17T03:02:40Z",
+            "response_completed_at_utc": "2026-12-17T03:02:50Z",
+            "values": {s: 350.0 for s in stations},
+            "grid_meta": {s: {"latitude": 31.1, "longitude": 121.8} for s in stations},
+        }
+
+    monkeypatch.setattr(hima, "fetch_frame", _fake_fetch_frame)
+    res = hima.capture_physical_hour(hour_start, stations=("ZSPD",), store=SimpleNamespace())
+    assert res is not None
+    assert res["status"] == "waiting_frames"
+    assert res["missing_scans"] == ["2026-12-17T02:20Z"]
+    assert len(res["newly_decoded_frames"]) == 5
+    assert "2026-12-17T02:50Z" in res["newly_decoded_frames"]
+
+
+def test_capture_hour_partial_segment_grace_waits_then_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a lagging S3 segment (e.g. S0410/S0910) is 404 right at :02:45Z, wait up to
+    PARTIAL_SEGMENT_GRACE (90s) with partial frames saved; after 90s commit so East Asia
+    is never stalled."""
+    hour_start = datetime(2026, 12, 17, 1, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(hima, "CACHE_PATH", tmp_path / "himawari_l1b.json")
+
+    cached = {
+        f"2026-12-17T01:{m:02d}Z": {"ZSPD": 200.0, "RPLL": 500.0}
+        for m in (0, 10, 20, 30, 40)
+    }
+
+    def _fake_fetch_partial(dt_utc: datetime, *, stations, fetcher=None):
+        return {
+            "scan_utc": hima._scan_key(dt_utc),
+            "segments": [{"segment": "S0310"}],
+            "missing_segments": ["S0410"],
+            "failed_segments": [],
+            "request_started_at_utc": "2026-12-17T02:02:40Z",
+            "response_completed_at_utc": "2026-12-17T02:02:45Z",
+            "values": {"ZSPD": 210.0},
+            "grid_meta": {"ZSPD": {"latitude": 31.1, "longitude": 121.8}},
+        }
+
+    monkeypatch.setattr(hima, "fetch_frame", _fake_fetch_partial)
+
+    # 1) Within 90s grace (02:02:45Z): wait and preserve partial frame
+    early_now = datetime(2026, 12, 17, 2, 2, 45, tzinfo=timezone.utc)
+
+    class _EarlyDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return early_now if tz else early_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(hima, "datetime", _EarlyDatetime)
+    res_wait = hima.capture_physical_hour(
+        hour_start, stations=("ZSPD", "RPLL"), store=SimpleNamespace(), cached_frames=cached
+    )
+    assert res_wait is not None
+    assert res_wait["status"] == "waiting_frames"
+    assert res_wait["newly_decoded_frames"]["2026-12-17T01:50Z"] == {"ZSPD": 210.0}
+
+    # 2) Past 90s grace (02:04:30Z): commit cleanly using 6 frames for ZSPD & 5 cached frames for RPLL
+    late_now = datetime(2026, 12, 17, 2, 4, 30, tzinfo=timezone.utc)
+
+    class _LateDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return late_now if tz else late_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(hima, "datetime", _LateDatetime)
+    committed = []
+
+    class _FakeStore:
+        def commit(self, *args, **kwargs):
+            committed.append(kwargs)
+            return {"fact": {"fact_key_sha256": "cafebabe"}}
+
+    res_commit = hima.capture_physical_hour(
+        hour_start, stations=("ZSPD", "RPLL"), store=_FakeStore(), cached_frames=cached
+    )
+    assert res_commit is not None
+    assert res_commit["status"] == "committed"
+    assert res_commit["values"]["ZSPD"] == round((200.0 * 5 + 210.0) / 6.0, 2)
+    assert res_commit["values"]["RPLL"] == 500.0
+    assert len(committed) == 1
+
+
+def test_capture_hour_cached_partial_scan_does_not_stall_25min_when_lagging_seg_404s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When East Asia stations are already cached for :50Z and only a lagging segment
+    (e.g. NZWN S0910) keeps returning 404 past PARTIAL_SEGMENT_GRACE (90s), commit
+    immediately using cached East Asia values instead of stalling 25 minutes."""
+    hour_start = datetime(2026, 12, 17, 1, 0, tzinfo=timezone.utc)
+    late_now = datetime(2026, 12, 17, 2, 4, 30, tzinfo=timezone.utc)
+
+    class _LateDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return late_now if tz else late_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(hima, "datetime", _LateDatetime)
+    monkeypatch.setattr(hima, "CACHE_PATH", tmp_path / "himawari_l1b.json")
+
+    cached = {
+        f"2026-12-17T01:{m:02d}Z": {"ZSPD": 200.0, "NZWN": 800.0}
+        for m in (0, 10, 20, 30, 40)
+    }
+    cached["2026-12-17T01:50Z"] = {"ZSPD": 260.0}  # ZSPD already cached; NZWN still missing
+
+    def _always_404(dt_utc: datetime, *, stations, fetcher=None):
+        assert stations == ("NZWN",)
+        raise FileNotFoundError("s0910_still_404")
+
+    monkeypatch.setattr(hima, "fetch_frame", _always_404)
+    committed = []
+
+    class _FakeStore:
+        def commit(self, *args, **kwargs):
+            committed.append(kwargs)
+            return {"fact": {"fact_key_sha256": "feedface"}}
+
+    res = hima.capture_physical_hour(
+        hour_start, stations=("ZSPD", "NZWN"), store=_FakeStore(), cached_frames=cached
+    )
+    assert res is not None
+    assert res["status"] == "committed"
+    assert res["values"]["ZSPD"] == 210.0  # (200*5 + 260) / 6
+    assert res["values"]["NZWN"] == 800.0  # 5/6 cached frames
+    assert len(committed) == 1
+
+
+def test_proxy_sticky_and_connect_timeout_bounds() -> None:
+    """Proxy stickiness must cover >=3 10-minute scans and connect timeout must stay bounded."""
+    assert hima.PROXY_STICKY_SECONDS >= 1800.0
+    assert hima.CONNECT_TIMEOUT_SECONDS <= 12.0

@@ -93,6 +93,7 @@ FRAME_MINUTES: tuple[int, ...] = (0, 10, 20, 30, 40, 50)
 MIN_VALID_FRAMES = 4
 PUBLISH_AFTER_FRAME = timedelta(minutes=12, seconds=30)
 PUBLISH_AFTER_HOUR_START = timedelta(minutes=62, seconds=30)
+PARTIAL_SEGMENT_GRACE = timedelta(seconds=90)
 FRAME_FETCH_CONCURRENCY = 3
 
 CACHE_PATH = ROOT / "data" / "runtime" / "himawari_l1b_heliosat_v1.json"
@@ -103,9 +104,10 @@ MAX_SEG_RAW_BYTES = 32 * 1024 * 1024
 MIN_FREE_BYTES = 2 * 1024 ** 3
 MAX_RSS_BYTES = 1024 ** 3
 RESIDENT_MAX_RSS_BYTES = 4 * 1024 ** 3
+CONNECT_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 30.0
 MAX_ATTEMPT_WALL_SECONDS = 45.0
-PROXY_STICKY_SECONDS = 600.0
+PROXY_STICKY_SECONDS = 1800.0
 MISS_RETRY_SECONDS = 25.0
 
 _LOCK = threading.Lock()
@@ -248,7 +250,7 @@ def _client(route: str):
         client = httpx.Client(
             verify=certifi.where(),
             trust_env=(route == "proxy"),
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
             headers={"User-Agent": "weather-himawari-l1b/1.0"},
         )
         setattr(_LOCAL, key, client)
@@ -428,6 +430,10 @@ def fetch_frame(
         del raw_bytes, bz2_bytes
         return started, completed, seg_vals, seg_meta, rec
 
+    missing_segments: list[str] = []
+    failed_segments: list[str] = []
+    last_seg_err: Exception | None = None
+
     if len(seg_tasks) <= 1:
         seg_results = []
         for task in seg_tasks:
@@ -435,15 +441,23 @@ def fetch_frame(
                 seg_results.append(_run_seg(task))
             except FileNotFoundError:
                 missing_any = True
+                missing_segments.append(task[0])
+            except Exception as exc:  # noqa: BLE001
+                failed_segments.append(task[0])
+                last_seg_err = exc
     else:
         seg_results = []
         with ThreadPoolExecutor(max_workers=min(4, len(seg_tasks))) as pool:
-            futs = [pool.submit(_run_seg, task) for task in seg_tasks]
-            for fut in futs:
+            futs = [(task[0], pool.submit(_run_seg, task)) for task in seg_tasks]
+            for seg_name, fut in futs:
                 try:
                     seg_results.append(fut.result())
                 except FileNotFoundError:
                     missing_any = True
+                    missing_segments.append(seg_name)
+                except Exception as exc:  # noqa: BLE001
+                    failed_segments.append(seg_name)
+                    last_seg_err = exc
 
     for started, completed, seg_vals, seg_meta, rec in seg_results:
         if req_started is None or started < req_started:
@@ -454,12 +468,19 @@ def fetch_frame(
         grid_meta.update(seg_meta)
         seg_records.append(rec)
 
-    if missing_any and not seg_records:
-        raise FileNotFoundError(f"himawari_l1b_frame_missing:{_scan_key(dt_utc)}")
+    if not seg_records and seg_tasks:
+        if missing_any and not failed_segments:
+            raise FileNotFoundError(f"himawari_l1b_frame_missing:{_scan_key(dt_utc)}")
+        if last_seg_err is not None:
+            raise last_seg_err
+        if missing_any:
+            raise FileNotFoundError(f"himawari_l1b_frame_missing:{_scan_key(dt_utc)}")
     now_u = _utc_iso(datetime.now(timezone.utc))
     return {
         "scan_utc": _scan_key(dt_utc),
         "segments": seg_records,
+        "missing_segments": missing_segments,
+        "failed_segments": failed_segments,
         "request_started_at_utc": req_started or now_u,
         "response_completed_at_utc": resp_completed or now_u,
         "values": values,
@@ -601,9 +622,11 @@ def capture_physical_hour(
         def _fetch_slot(slot: tuple[datetime, str, dict[str, float | None] | None, tuple[str, ...]]):
             fdt, skey, cached_vals, missing_stations = slot
             try:
-                return fdt, skey, cached_vals, fetch_frame(fdt, stations=missing_stations, fetcher=fetcher), False
+                return fdt, skey, cached_vals, fetch_frame(fdt, stations=missing_stations, fetcher=fetcher), False, None
             except FileNotFoundError:
-                return fdt, skey, cached_vals, None, True
+                return fdt, skey, cached_vals, None, True, None
+            except Exception as exc:  # noqa: BLE001
+                return fdt, skey, cached_vals, None, False, exc
 
         if fetcher is _http_get and len(uncached_slots) > 1:
             workers = min(FRAME_FETCH_CONCURRENCY, len(uncached_slots))
@@ -612,9 +635,24 @@ def capture_physical_hour(
         else:
             fetched_slots = [_fetch_slot(slot) for slot in uncached_slots]
 
-        for _fdt, skey, cached_vals, fres, is_missing in fetched_slots:
-            if is_missing or fres is None:
-                missing_scans.append(skey)
+        errored_scans: list[str] = []
+        partial_segment_scans: list[str] = []
+        last_slot_err: Exception | None = None
+        for _fdt, skey, cached_vals, fres, is_missing, slot_err in fetched_slots:
+            if is_missing or slot_err is not None or fres is None:
+                if cached_vals:
+                    partial_segment_scans.append(skey)
+                    frame_records.append({"scan_utc": skey, "from_cache_partial": True})
+                    for sid in stations:
+                        v = cached_vals.get(sid)
+                        if v is not None:
+                            per_station_vals[sid].append(float(v))
+                elif is_missing:
+                    missing_scans.append(skey)
+                else:
+                    errored_scans.append(skey)
+                    if slot_err is not None:
+                        last_slot_err = slot_err
                 continue
             if req_started is None or fres["request_started_at_utc"] < req_started:
                 req_started = fres["request_started_at_utc"]
@@ -623,6 +661,8 @@ def capture_physical_hour(
             merged_vals = dict(cached_vals) if cached_vals is not None else {}
             merged_vals.update(fres["values"])
             newly_decoded_frames[skey] = merged_vals
+            if fres.get("missing_segments") or fres.get("failed_segments"):
+                partial_segment_scans.append(skey)
             frame_records.append({
                 "scan_utc": skey,
                 "segments": fres["segments"],
@@ -638,6 +678,9 @@ def capture_physical_hour(
                 if v is not None:
                     per_station_vals[sid].append(float(v))
 
+        if errored_scans and not frame_records and not newly_decoded_frames and last_slot_err is not None:
+            raise last_slot_err
+
         last_frame_dt = start + timedelta(minutes=FRAME_MINUTES[-1])
         present_scans = [str(r.get("scan_utc") or "") for r in frame_records if r.get("scan_utc")]
         latest_present_scan = max(present_scans) if present_scans else ""
@@ -647,16 +690,32 @@ def capture_physical_hour(
         # instead of stalling 25 minutes past the publication grace window.
         only_skipped_earlier_scans = bool(
             missing_scans
+            and not errored_scans
             and latest_present_scan
             and all(ms < latest_present_scan for ms in missing_scans)
             and len(present_scans) >= MIN_VALID_FRAMES
         )
+        # Wait briefly (up to PARTIAL_SEGMENT_GRACE = 90s after :02:30) when sequential
+        # S3 segment uploads (e.g. S0410/S0910) or a transient segment error leave a scan
+        # incomplete; save all decoded frames so retry fetches only the lagging segment.
         if (
-            missing_scans
-            and not only_skipped_earlier_scans
+            partial_segment_scans
+            and now_dt < last_frame_dt + PUBLISH_AFTER_FRAME + PARTIAL_SEGMENT_GRACE
+        ):
+            return {
+                "status": "waiting_frames",
+                "missing_scans": sorted(set(missing_scans + errored_scans + partial_segment_scans)),
+                "newly_decoded_frames": newly_decoded_frames,
+            }
+        if (
+            (errored_scans or (missing_scans and not only_skipped_earlier_scans))
             and now_dt < last_frame_dt + PUBLISH_AFTER_FRAME + timedelta(minutes=25)
         ):
-            return {"status": "waiting_frames", "missing_scans": missing_scans, "newly_decoded_frames": newly_decoded_frames}
+            return {
+                "status": "waiting_frames",
+                "missing_scans": sorted(set(missing_scans + errored_scans)),
+                "newly_decoded_frames": newly_decoded_frames,
+            }
 
         decoded_values = {}
         for sid in stations:
@@ -744,16 +803,33 @@ def _work() -> None:
         if kind == "SCAN":
             skey = _scan_key(target_dt)
             try:
-                if all(_is_station_night(sid, target_dt) for sid in EAST_ASIA_STATIONS):
-                    vals: dict[str, float | None] | None = {sid: 0.0 for sid in EAST_ASIA_STATIONS}
+                with _LOCK:
+                    state = _load_state()
+                    cached_row = (state.get("frames") or {}).get(skey)
+                    missing_sts = (
+                        tuple(sid for sid in EAST_ASIA_STATIONS if sid not in cached_row)
+                        if isinstance(cached_row, dict)
+                        else EAST_ASIA_STATIONS
+                    )
+                if not missing_sts:
+                    continue
+                partial_scan = False
+                if all(_is_station_night(sid, target_dt) for sid in missing_sts):
+                    vals: dict[str, float | None] | None = {sid: 0.0 for sid in missing_sts}
                 else:
-                    fres = fetch_frame(target_dt, stations=EAST_ASIA_STATIONS)
+                    fres = fetch_frame(target_dt, stations=missing_sts)
                     vals = dict(fres["values"])
+                    partial_scan = bool(fres.get("missing_segments") or fres.get("failed_segments"))
                 with _LOCK:
                     state = _load_state()
                     if vals is not None:
-                        state["frames"][skey] = vals
-                        _MISSES.pop(skey, None)
+                        prev_row = dict((state.get("frames") or {}).get(skey) or {})
+                        prev_row.update(vals)
+                        state["frames"][skey] = prev_row
+                        if partial_scan:
+                            _MISSES[skey] = time.monotonic()
+                        else:
+                            _MISSES.pop(skey, None)
                         _persist_state(state)
                     else:
                         _MISSES[skey] = time.monotonic()
@@ -771,6 +847,13 @@ def _work() -> None:
         try:
             with _LOCK:
                 state = _load_state()
+                existing_row = (state.get("hours") or {}).get(hkey)
+                if (
+                    hkey in set(state.get("committed") or [])
+                    and isinstance(existing_row, dict)
+                    and all(st in existing_row for st in EAST_ASIA_STATIONS)
+                ):
+                    continue
                 cached_frames = dict(state.get("frames") or {})
             res = capture_physical_hour(hour_start, cached_frames=cached_frames)
             now_mono = time.monotonic()
@@ -778,7 +861,9 @@ def _work() -> None:
                 state = _load_state()
                 if isinstance(res, dict) and res.get("newly_decoded_frames"):
                     for skey, vals in res["newly_decoded_frames"].items():
-                        state["frames"][skey] = vals
+                        prev_row = dict((state.get("frames") or {}).get(skey) or {})
+                        prev_row.update(vals)
+                        state["frames"][skey] = prev_row
                 if isinstance(res, dict) and res.get("status") == "committed":
                     state["hours"][hkey] = res["values"]
                     if hkey not in state["committed"]:
