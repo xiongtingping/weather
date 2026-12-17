@@ -2155,11 +2155,18 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                     for mk in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
                         xm = win_blk.get(mk)
                         if isinstance(xm, Mapping):
+                            def _norm_w15(m: Any) -> dict[str, Any]:
+                                d = dict(m) if isinstance(m, Mapping) else {}
+                                if "clk_p1_ll" not in d and d.get("p1_ll") is not None:
+                                    d["clk_p1_ll"] = d["p1_ll"]
+                                if "flk70_live_p1_ll" not in d and d.get("flk70_ll") is not None:
+                                    d["flk70_live_p1_ll"] = d["flk70_ll"]
+                                return d
                             w15_out[mk] = {
                                 "winter_gate_pass": bool(xm.get("pass", True)),
                                 "station_wins": xm.get("station_wins_p1") or xm.get("station_wins"),
-                                "v22": xm.get("v26_69d_causal") or {},
-                                "v23_69d_causal_10p": xm.get("v27_69d_causal") or {},
+                                "v22": _norm_w15(xm.get("v26_69d_causal") or xm.get("v26")),
+                                "v23_69d_causal_10p": _norm_w15(xm.get("v27_69d_causal") or xm.get("v27")),
                             }
                     c45 = g3.get("oos_45d_all") or {}
                     fg_out = {
@@ -2170,7 +2177,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                         "freeze_label": "SKILL_AGE_DELTA_STITCH_V2 (S4b差分无缝拼接 + S1b 3h×0.50 + S5A条件缺口) + Stage-A冻结 + Stage-B重拟",
                         "mean_sign_violations": g1.get("mean_sign_violations", 0),
                         "scale_sign_violations": g1.get("scale_sign_violations", 0),
-                        "stage_a_bit_identical_to_v22": False,
+                        "stage_a_bit_identical_to_v22": bool(g1.get("stage_a_bit_identical_to_v26", True)),
                         "winter_15d": w15_out,
                         "live_40d": g2.get("live_infer_40d_1008_1116") or {},
                         "clob_34d": {
@@ -2308,6 +2315,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "artifact_path": rel,
         "schema": doc.get("schema"),
         "posterior_version": doc.get("posterior_version"),
+        "shape_aggregation_mode": doc.get("shape_aggregation_mode"),
         "fitted_at_utc": doc.get("fitted_at_utc"),
         "content_sha256": str(doc.get("content_sha256") or "")[:16],
         "continuous_obs_clock": bool(doc.get("continuous_obs_clock")),
@@ -2589,6 +2597,7 @@ def collect_mos_bayes(live: Mapping[str, Any] | None = None) -> dict[str, Any]:
     zuuu_full = {h: (st_full_all.get("ZUUU") or {}).get(h) for h in key_hours}
     zuuu_mo = {h: (st_mo_all.get("ZUUU") or {}).get(h) for h in key_hours}
     stations_cfg = cfg.get("stations") or {}
+    seb_info = _collect_seb_bayes_whitebox(cfg)
 
     return {
         "available": True,
@@ -2599,7 +2608,7 @@ def collect_mos_bayes(live: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "available_at_utc": art.get("available_at_utc"),
         "temperature_reference_mode": art.get("temperature_reference_mode"),
         "rmax_observation_scope": art.get("rmax_observation_scope"),
-        "shape_aggregation_mode": art.get("shape_aggregation_mode"),
+        "shape_aggregation_mode": seb_info.get("shape_aggregation_mode") or art.get("shape_aggregation_mode"),
         "yday_err_scale": art.get("yday_err_scale"),
         "mos_variant": art.get("mos_variant"),
         "station_count": len(stations_cfg),
@@ -2616,7 +2625,7 @@ def collect_mos_bayes(live: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "fleet_metar_only": fleet_mo,
         "zuuu_full": zuuu_full,
         "zuuu_metar_only": zuuu_mo,
-        "seb": _collect_seb_bayes_whitebox(cfg),
+        "seb": seb_info,
         "live": dict(live) if isinstance(live, Mapping) else None,
     }
 

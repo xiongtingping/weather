@@ -498,6 +498,9 @@ RENDER_EVERY_RUN_SECTIONS = frozenset({
     "member_admission", "recent_runs",
     # The live book: what the page is opened for mid-session.
     "live_readiness", "live_days", "live_money",
+    # Live 18h P1/SEB serving version distribution (~0.2s); stale version pills
+    # after a model upgrade mislead the operator (2026-12-18 v27 rollout fix).
+    "mos_bayes_live",
     # The remaining strategy lanes' money pages: the same live book, cut
     # by each lane's decision rows.  As
     # page-backed sections with a four-minute lifetime they were reached at
