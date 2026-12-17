@@ -105,6 +105,7 @@ def test_v20_d2a_phi9_bidirectional_dewpoint_zero_tobs_leak_and_d3a_phi12_cool_o
             swobs_by_hour={h: 480.0 for h in range(8, 15)},
             running_max_c=max(t_obs_v + cool_v, 18.0), cooling_from_peak_c=cool_v, hours_since_peak=hrs_v,
             yday_err_c=0.0, shape_spread_c=0.5,
+            apply_v26_dry_gates=False,
         )
 
     # D2a: phi[9] must be strictly invariant to T_obs (0% T_obs algebraic leak!), positive when dry, negative when moist

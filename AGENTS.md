@@ -3,14 +3,14 @@
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
 - **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`，与 `seb_edge_stop` 同站日残差去重；子车道 A（37 `C` 站早盘，`p0_mu_bucket`±1/±2 单桶买 YES，`0` 桶 `shadow_control=1`），子车道 B（49 站午后且 A 未入，`MKT_mode` 相邻双桶买 YES；时窗门槛见代码）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v25`）与删失 Student-t `P_seb` 保守信念 `P_exec`，按 `LOCK_CAP`/`SURGE_SWING`/`STEADY` 三态控仓；49 站 `TAKER_1B` 单桶买 YES（`max_evidence_lag_hours=0`，时窗与早盘门见代码）；浮亏且双模证伪（`P1,P_seb≤mid`）或死桶 FOK `SELL_STOP`。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v26`）与删失 Student-t `P_seb` 保守信念 `P_exec`，按 `LOCK_CAP`/`SURGE_SWING`/`STEADY` 三态控仓；49 站 `TAKER_1B` 单桶买 YES（`max_evidence_lag_hours=0`，时窗与早盘门见代码）；浮亏且双模证伪（`P1,P_seb≤mid`）或死桶 FOK `SELL_STOP`。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源
 - **盘前 P0（宪章 281，现行 `p0_ngr_v13` / `calibrated_native_cross_ensemble_p0_v39`）**：
   - 6 套原生全球集合＋11 家原生确定性四层全规范见 `docs/P0_FULL_CHAIN_CALIBRATION_V11.md`（训练/门控/服务共用 `p0_ngr.predict_batch`，宪章 224 地板 `1e-3`）。
   - **零回退与解耦重拟**：`fallback_probabilities` 已删，未过宪章 240 门或缺输入抛 `FAIL_CLOSED_NO_P0` 停牌；每日 `03:36Z` 只读 `fit_p0_ngr` 走增量缓存与 SSD 侧车库，零 HDD IOPS。
-- **日内 P1（宪章 285，现行 `p0_seb_bayes_v25`）**：
+- **日内 P1（宪章 285，现行 `p0_seb_bayes_v26`）**：
   - 状态空间贝叶斯引擎（`seb_bayes_p1.py` / `mos_bayes_production_v1.json`，协同 `p0_mos_bayes_v10`），以无掩码 P0 为先验根。
   - 融合全结算报文（含 `:30` 及 `:31–:59` 晚发结算报，`ALL_SETTLING_REPORTS_UP_TO_CEILING`）、卫星辐射与边界层强迫，输出校准概率与闭式预期最高温；缺证据/过期/换根即等待。
 - **概率读取与双层校准**：
@@ -38,6 +38,12 @@
   6. **拟合器锁单调边界与卡零回溯**：所有参数拟合器须在优化求解期原生锁定物理单调/符号边界（`>=0` 或 `<=0`，禁无约束拟合后事后硬截断或放开约束）；除显式备案双向先验项外，活跃算子落盘前强校验 `sign_violations == 0` 且 6 大通道各自满足物理方向；权重卡死 `0` 边界须回溯剥离上游混杂/共线或原地冻结退役（固定 29 维下标不顺移）。
   7. **训练-推理同源与统一精度**：训练与线上须同源存原始报文、共用唯一全字段无损解码器（覆盖半点/`SPECI`、主报、近期天气、`TREND`、`RMK` 亚度/变压/极值/降水/告警，禁漏列截断）、同一结算报文序列与纯函数特征核及 strict-as-of 连续 `P0` 锚点，黄金样本逐槽误差 `< 1e-9`；有 `RMK` 必用亚度值，仅整度时保留舍入不确定性（两整度差 `2°C` 实为 `1–3°C`，禁单凭差值判跨 `1.5°C` 硬阈值）；入模经高精度恒等替换（0 增参）、SEB 正交通道聚合与逐通道 OOS 消融淘汰。
   8. **禁单站特权与严苛 OOS**：普适斜率全局/气候原型共享，禁全特征单站分裂、单站特权正则或对站点代码（如 `if station == 'ZUUU'`）开后门；单站调优仅走两级分水岭：（1）连续物理/地形坐标（优先），（2）分层贝叶斯收缩（Empirical Bayes / 部分池化）。任何算子/门控/约束变更禁凭单场案例上线，必经全站 strict-as-of 前向消融（CRPS / LogLoss、分桶校准度、反号消除率）并获批后落盘。
+- **反全局平均掩护与地形分簇门禁（`verify_four_gate` 固化）**：
+  1. **`G2-Cluster` 分簇无短板**：全局算子/先验改动除过 49 站 `ΔP_seb_LL ≤ 0`、`ΔP1_LL ≤ 0` 与 `Win15` 冬季门外，须披露五大地形簇（`C1` 海岸冷涌、`C2` 封闭盆地、`C3` 高原焚风对流、`C4` 高纬锋面、`C5` 干线季风）分簇 OOS LogLoss 与 CLOB 损益；禁以大盘微增掩盖局部退化，任一簇盲测 `ΔP1_LL > +0.0010` 或核心盈利站结构性失血即一票否决封版。
+  2. **`G1-Regime` 三维相态解耦**：地面云/雾/风/温湿效应依赖边界层三维结构（`BLH`、逆温顶盖、`ρ/ρ₀`、`sin α☉`）；涉边界层相变（破雾/锁盖、高空平流下传/冷池阻隔、干对流/湿冷池下击）算子须用连续无量纲物理交叉坐标显式解耦，并在深/浅 `BLH`、干/湿露点亏缺等条件切片验残差无偏性，破除正负相抵的线性折叠误差。
+  3. **`G1-Forcing` 源体制隔离与激活审计**：引入依赖 NWP 廓线/卫星字段的门控前，须审计 49 站高分区域 vs 全球网格的真实非零激活率与缓存回填完整性，严禁拿默认死值（`blh=700m`）或恒零字段（`s_inv=0`）作门控；分层经验贝叶斯（稀疏槽 `L_{s,k} < 25` 收缩）仅限同 NWP 高空源分辨率体制与同构物理原型内，禁跨洲/跨分辨率混池。
+  4. **`G1-Dynamics` 单调/反代偿/防鞭打三重锁**：乘性门控高值区裸耦合斜率须经删失 MLE 实证大于低值区，禁拍脑袋阻尼；高杠杆槽（`L_{s,k} ≥ 25`）若季内稳健离群 `|Z_rob| > 3.5` 且平均门控压制比 `< 0.4×`，判门控错配代偿须修门控禁放任极值；站内高共线同向算子（`|corr| > 0.85`）须监控 2h 摆动 `|Δ_2h μ_lock|`，防局部微扰共振洗盘。
+- **单站物理机制解剖与 Atlas 连续泛化**：以亏损单站为显微镜，定位缺失的局地静态地形参数或边界层结构相态，遵循「单站诊断找病根 → 提取客观地形/边界层连续坐标 → 全网通用 0 增参（或极低维）连续物理方程零特判验证」闭环；靠静态客观地理常数（Atlas）而非拟合自由参数实现千站千面，严禁单站手调特判（如 `if station == 'ZUCK'`）或单站独立过拟合。
 - **单写者调度法（2026-08-29）**：
   - 写者轮转只放真写 SSOT 车道；**只读工作走独立 executor，不占写者槽**；新增 sweep 不写或超长不进队。
   - 维护车道在生产到期时**禁连占两槽**；单槽 `>300s` 须拆分或移出；WAL `>256M` 且空闲自动 `TRUNCATE`。

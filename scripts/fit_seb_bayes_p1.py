@@ -1804,6 +1804,7 @@ DEFAULT_OUT_V22 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v22.json"
 DEFAULT_OUT_V23 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v23.json"
 DEFAULT_OUT_V24 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v24.json"
 DEFAULT_OUT_V25 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v25.json"
+DEFAULT_OUT_V26 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v26.json"
 DEFAULT_V22_BASE = DEFAULT_OUT_V21
 V22_DEFAULT_MODEL = "V22_W1_ZERO_COMP"
 
@@ -2867,6 +2868,72 @@ def seal_v25_artifact(
     return sealed_doc
 
 
+def seal_v26_artifact(
+    *,
+    candidate_json: Path,
+    base_artifact_path: Path = DEFAULT_OUT_V25,
+    out_path: Path = DEFAULT_OUT_V26,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v26` (`GRAND_3_M3_C3_H2b`, 0 extra fitted DOF, dual-mode full monotonic closure).
+
+    Hard sealing gates:
+      - BOTH `FULL_SAT` and `METAR_ONLY_NO_SAT` natively refitted on `GRAND_3_M3_C3_H2b`
+        (`M3_PHI9_DD_DRYLINE` + `C3_LOWSUN_ADV` + `H2b_CB_EVAP` on top of `v25 COS25 + SB_TAU_SMOOTH`)
+        with 83d cross-season 99.91% Full-UA Stage-B `S3` (10 active scalars, `bp[3]==0.0`, `k_dis[8]>=0.0`, all 49 stations).
+      - `assert count_stage_a_dual_mode_sign_violations(doc) == 0`,
+        `assert count_v22_mean_sign_violations(doc, dual_mode_v22=True) == 0`,
+        `assert count_v22_scale_sign_violations(doc, modes=seb_p1.EVIDENCE_MODES) == 0` across BOTH modes.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(
+        json.loads(Path(base_artifact_path).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V25:
+        raise RuntimeError(f"v26 base must be a sealed v25 artifact, got {base.get('schema')}")
+    cand = seb_p1.validate_artifact(
+        json.loads(Path(candidate_json).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if cand.get("schema") != seb_p1.ARTIFACT_SCHEMA_V26:
+        raise RuntimeError(f"v26 candidate schema mismatch: got {cand.get('schema')}")
+
+    doc = json.loads(json.dumps({k: v for k, v in cand.items() if k != "content_sha256"}))
+    v26_arch = dict(doc.get("v26_architecture") or {})
+    v26_arch["base"] = f"p0_seb_bayes_v25 ({base['content_sha256']})"
+    if four_gate_report is not None:
+        v26_arch["four_gate_report"] = four_gate_report
+    doc["v26_architecture"] = v26_arch
+    doc["fitted_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    dual_sv = count_stage_a_dual_mode_sign_violations(doc)
+    mean_sv = count_v22_mean_sign_violations(doc, dual_mode_v22=True)
+    scale_sv = count_v22_scale_sign_violations(doc, modes=seb_p1.EVIDENCE_MODES)
+    assert dual_sv == 0, f"v26 dual-mode Stage-A monotonic gate failed: {dual_sv}"
+    assert mean_sv == 0, f"v26 mean sign gate failed: {mean_sv}"
+    assert scale_sv == 0, f"v26 scale sign gate failed: {scale_sv}"
+    for mode_name in seb_p1.EVIDENCE_MODES:
+        s3_chk = doc["modes"][mode_name]["pooling_s3_global"]
+        assert float(s3_chk[3]) == 0.0 and float(s3_chk[8]) >= 0.0
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc, strict_dual_mode_stage_a=True)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(
+        reloaded,
+        expected_sha256=sealed_doc["content_sha256"],
+        strict_dual_mode_stage_a=True,
+    )
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, dual_sv=0, "
+        f"mean_sv=0, scale_sv=0, sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -2950,7 +3017,23 @@ def main() -> int:
     ap.add_argument("--seal-v25", action="store_true", help="Seal p0_seb_bayes_v25 (S2_COS25_SBSMOOTH dual-mode Stage-A + 83d Stage-B S3).")
     ap.add_argument("--v25-candidate-json", default=None, help="Verified v25 candidate JSON path.")
     ap.add_argument("--v25-four-gate-report", default=None, help="Repo-relative path of the v25 four-gate verification record.")
+    ap.add_argument("--seal-v26", action="store_true", help="Seal p0_seb_bayes_v26 (GRAND_3_M3_C3_H2b dual-mode Stage-A + 83d Full-UA Stage-B S3).")
+    ap.add_argument("--v26-candidate-json", default=None, help="Verified v26 candidate JSON path.")
+    ap.add_argument("--v26-four-gate-report", default=None, help="Repo-relative path of the v26 four-gate verification record.")
     args = ap.parse_args()
+
+    if args.seal_v26:
+        if not args.v26_candidate_json:
+            raise SystemExit("--seal-v26 requires --v26-candidate-json")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V26
+        sealed = seal_v26_artifact(
+            candidate_json=Path(args.v26_candidate_json),
+            out_path=out_path,
+            four_gate_report=args.v26_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
+        return 0
 
     if args.seal_v25:
         if not args.v25_candidate_json:

@@ -58,7 +58,7 @@ SCHEMA = "seb_bsm_board_v2"
 LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v25', 'p0_seb_bayes_v24', 'p0_seb_bayes_v23', 'p0_seb_bayes_v22', 'p0_seb_bayes_v21', 'p0_seb_bayes_v20', 'p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ('p0_seb_bayes_v26', 'p0_seb_bayes_v25', 'p0_seb_bayes_v24', 'p0_seb_bayes_v23', 'p0_seb_bayes_v22', 'p0_seb_bayes_v21', 'p0_seb_bayes_v20', 'p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -283,16 +283,16 @@ def _compute_stage_a_bsm_fusion(
     art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v24_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
-    is_v23_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
-    is_v22_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
-    is_v21_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
-    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
+    is_v24_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
+    is_v23_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
+    is_v22_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
+    is_v21_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
+    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
     is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
     is_v18_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V18
     is_v19_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21}
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25}
+    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
+    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26}
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
     adv_par_raw = mode_doc.get("adv_mixture_params") if is_v21_art else None
@@ -443,6 +443,7 @@ def _compute_stage_a_bsm_fusion(
             ),
             ua_adv_raw=st_i.get("ua_adv_raw"),
             raw_slope_anom=st_i.get("raw_slope_anom"),
+            solar_elev_deg=st_i.get("solar_elev_deg"),
         )
         tau_i = max(0.0, min(1.0, float(st_i["tau_24h"]) if is_v12_art else float(st_i["tau"])))
         tau_orig_i = max(0.0, min(1.0, float(st_i["tau"])))
