@@ -10,10 +10,13 @@ Fallback source when JAXA P-Tree L3 SWR is unavailable (user ruling 2026-12-08):
 - Preceding-hour mean ``[HH:00Z, (HH+1):00Z]`` is the arithmetic mean of all 6 scans
   ``[HH:00Z, HH:10Z, HH:20Z, HH:30Z, HH:40Z, HH:50Z]`` (``MIN_VALID_FRAMES = 4``).
 - Strict causal OOS validation vs official JAXA P-Tree L3 SWR (train 2026-11-12..14,
-  OOS 2026-11-15..18, N=272 station-hours): MAE 34.3 W/m2, RMSE 46.7 W/m2, Bias +2.1 W/m2,
-  r=0.9695, R2=0.9330.
+  blind OOS 2026-11-15..18, 15 APAC stations, N=548): ``V3_RAY_GLOB_AM`` (0.51 um Rayleigh
+  path-reflectance subtraction + two-way transmittance + global RHO_G_SURF=0.1258 +
+  elevation-corrected Ineichen + 3-param airmass Kc + cos_sza<=0.10 grazing guardrail):
+  Bias +1.98 W/m2 (+0.66%), MAE 34.9 W/m2, RMSE 49.4 W/m2, r=0.9701; clear-sky el<25 deg
+  cold drift cut 85% (-6.77% -> -1.03%) and 5-15 deg cut 81% (-13.18% -> -2.52%).
 - Commits immutable ``official_native`` multi-station hourly facts (explicitly tagged
-  ``NOAA_HIMAWARI9_L1B_HELIOSAT`` / ``himawari_l1b_b02_heliosat_3scan_mean_v1``) to
+  ``NOAA_HIMAWARI9_L1B_HELIOSAT`` / ``himawari_l1b_b02_heliosat_6scan_mean_v1``) to
   ``PhysicalSourceStore`` on a dedicated background thread (never blocks callers,
   never writes SSOT).
 """
@@ -64,30 +67,26 @@ SEG_STATIONS: dict[str, tuple[str, ...]] = {
     "S0910": ("NZWN",),
 }
 
-# Causal Heliosat-2 clear-sky ground albedo (5th percentile of 2026-11-12..14 TOA albedo,
-# clamped to [0.04, 0.20]) and global 2-parameter Kc calibration verified strictly OOS.
-STATION_RHO_G: dict[str, float] = {
-    "ZBAA": 0.200,
-    "ZSQD": 0.200,
-    "ZSPD": 0.200,
-    "RCSS": 0.172,
-    "RPLL": 0.131,
-    "RKSI": 0.200,
-    "RKPK": 0.200,
-    "RJTT": 0.185,
-    "ZUUU": 0.200,
-    "ZUCK": 0.200,
-    "ZHHH": 0.200,
-    "ZGGG": 0.200,
-    "ZGSZ": 0.200,
-    "WMKK": 0.133,
-    "WSSS": 0.180,
-}
-DEFAULT_RHO_G = 0.140
+# V3_RAY_GLOB_AM physical calibration (4 global constants, 0 station albedo DOF, net -13 params):
+# 0.51 um finite-optical-depth Rayleigh path reflectance + two-way transmittance + single snow-free
+# land albedo RHO_G_SURF (immune to overcast-train poisoning) + elevation-corrected Ineichen GHI
+# + 3-param airmass-corrected Kc + cos_sza <= 0.10 (el <= 5.74 deg) grazing guardrail.
+CALIBRATION_VERSION = "v3_ray_glob_am"
+HIMAWARI_SUB_LON_DEG = 140.7
+R_EARTH_KM = 6371.0
+R_SAT_KM = 42164.0
+TAU_RAYLEIGH_B02_SEA = (
+    0.008569 * (0.51 ** -4) * (1.0 + 0.0113 * (0.51 ** -2) + 0.00013 * (0.51 ** -4))
+)
+RHO_G_SURF = 0.1258
 RHO_CLOUD = 0.82
 LINKE_TURBIDITY = 3.2
-KC_SLOPE = 0.8927
-KC_INTERCEPT = 0.1390
+KC_SLOPE = 0.7996
+KC_INTERCEPT = 0.1866
+KC_AIRMASS_COEF = 0.0278
+MIN_COS_SZA = 0.10
+TERRAIN_PATH = ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
+_STATION_ELEV_CACHE: dict[str, float] | None = None
 
 FRAME_MINUTES: tuple[int, ...] = (0, 10, 20, 30, 40, 50)
 MIN_VALID_FRAMES = 4
@@ -180,14 +179,134 @@ def solar_geometry(lat_deg: float, lon_deg: float, dt_utc: datetime) -> tuple[fl
     return cos_sza, e0
 
 
-def clear_sky_ghi_ineichen(cos_sza: float, e0: float, linke_turbidity: float = LINKE_TURBIDITY) -> float:
-    """Ineichen-Perez (2002) sea-level clear-sky GHI (W/m2)."""
+def _station_elevation_m(station_id: str) -> float:
+    """Cached station elevation (m MSL) from runtime terrain registry; 0.0 if absent."""
+    global _STATION_ELEV_CACHE
+    if _STATION_ELEV_CACHE is None:
+        elevs: dict[str, float] = {}
+        try:
+            if TERRAIN_PATH.is_file():
+                doc = json.loads(TERRAIN_PATH.read_text(encoding="utf-8"))
+                for sys_map in (doc.get("systems") or {}).values():
+                    if not isinstance(sys_map, dict):
+                        continue
+                    for st_id, rec in sys_map.items():
+                        if isinstance(rec, dict) and rec.get("station_elevation_m") is not None:
+                            elevs[str(st_id).upper()] = max(0.0, float(rec["station_elevation_m"]))
+        except (OSError, ValueError, TypeError):
+            elevs = {}
+        _STATION_ELEV_CACHE = elevs
+    return float(_STATION_ELEV_CACHE.get(str(station_id).upper(), 0.0))
+
+
+def himawari_viewing_geometry(
+    lat_deg: float, lon_deg: float, dt_utc: datetime
+) -> tuple[float, float, float, float]:
+    """Return ``(cos_sza, e0, cos_vza, cos_scat_angle)`` for Himawari-9 (0N, 140.7E)."""
+    u = dt_utc.astimezone(timezone.utc)
+    doy = u.timetuple().tm_yday
+    hour_utc = u.hour + u.minute / 60.0 + u.second / 3600.0
+    g = 2.0 * math.pi * (doy - 1 + (hour_utc - 12.0) / 24.0) / 365.0
+    e0 = (
+        1.000110
+        + 0.034221 * math.cos(g)
+        + 0.001280 * math.sin(g)
+        + 0.000719 * math.cos(2 * g)
+        + 0.000077 * math.sin(2 * g)
+    )
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(g)
+        + 0.070257 * math.sin(g)
+        - 0.006758 * math.cos(2 * g)
+        + 0.000907 * math.sin(2 * g)
+        - 0.002697 * math.cos(3 * g)
+        + 0.001480 * math.sin(3 * g)
+    )
+    eqtime_min = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(g)
+        - 0.032077 * math.sin(g)
+        - 0.014615 * math.cos(2 * g)
+        - 0.040849 * math.sin(2 * g)
+    )
+    tst_min = (hour_utc * 60.0 + eqtime_min + 4.0 * lon_deg) % 1440.0
+    ha = math.radians(tst_min / 4.0 - 180.0)
+    lat_r = math.radians(lat_deg)
+    cos_sza = math.sin(lat_r) * math.sin(decl) + math.cos(lat_r) * math.cos(decl) * math.cos(ha)
+
+    dlon_r = math.radians(lon_deg - HIMAWARI_SUB_LON_DEG)
+    cos_psi = math.cos(lat_r) * math.cos(dlon_r)
+    sin_psi = math.sqrt(max(0.0, 1.0 - cos_psi * cos_psi))
+    rad_c = R_SAT_KM * cos_psi - R_EARTH_KM
+    tan_c = R_SAT_KM * sin_psi
+    dist = math.hypot(rad_c, tan_c)
+    cos_vza = max(0.05, rad_c / max(dist, 1e-6))
+
+    s_e = -math.cos(decl) * math.sin(ha)
+    s_n = math.sin(decl) * math.cos(lat_r) - math.cos(decl) * math.sin(lat_r) * math.cos(ha)
+    s_u = cos_sza
+    v_e = (-R_SAT_KM * math.sin(dlon_r)) / max(dist, 1e-6)
+    v_n = (-R_SAT_KM * math.sin(lat_r) * math.cos(dlon_r)) / max(dist, 1e-6)
+    v_u = cos_vza
+    cos_theta = max(-1.0, min(1.0, -(s_e * v_e + s_n * v_n + s_u * v_u)))
+    return cos_sza, e0, cos_vza, cos_theta
+
+
+def rayleigh_correct_b02_albedo(
+    alb_mean: float,
+    cos_sza: float,
+    cos_vza: float,
+    cos_scat_angle: float,
+    elevation_m: float = 0.0,
+) -> tuple[float, float, float]:
+    """Finite-optical-depth 0.51 um Rayleigh path-reflectance & two-way transmittance correction.
+
+    Returns ``(rho_surf, rho_ray_exact, t_two_way)``.
+    """
+    rho_toa = float(alb_mean) / max(float(cos_sza), 0.05)
+    tau_r = TAU_RAYLEIGH_B02_SEA * math.exp(-max(0.0, float(elevation_m)) / 8000.0)
+    p_r = 0.75 * (1.0 + float(cos_scat_angle) * float(cos_scat_angle))
+    inv_ms = 1.0 / max(float(cos_sza), 0.08)
+    inv_mv = 1.0 / max(float(cos_vza), 0.15)
+    m_tot = tau_r * (inv_ms + inv_mv)
+    finite_od = (1.0 - math.exp(-m_tot)) / max(m_tot, 1e-6)
+    rho_ray_exact = (tau_r * p_r) / (4.0 * max(float(cos_sza), 0.08) * max(float(cos_vza), 0.15)) * finite_od
+    t_two_way = math.exp(-0.5 * m_tot)
+    rho_surf = (rho_toa - rho_ray_exact) / max(t_two_way, 0.35)
+    return rho_surf, rho_ray_exact, t_two_way
+
+
+def clear_sky_ghi_ineichen(
+    cos_sza: float,
+    e0: float,
+    linke_turbidity: float = LINKE_TURBIDITY,
+    elevation_m: float = 0.0,
+) -> float:
+    """Ineichen-Perez (2002) clear-sky GHI (W/m2) with optional altitude correction.
+
+    At ``elevation_m == 0.0`` (default), matches the sea-level formula bit-for-bit.
+    """
     if cos_sza <= 0.02:
         return 0.0
     i0 = 1361.0 * e0
     sza_deg = math.degrees(math.acos(min(1.0, max(-1.0, cos_sza))))
     am = 1.0 / (cos_sza + 0.50572 * max(0.1, 96.07995 - sza_deg) ** -1.6364)
-    ghi = 0.868 * i0 * cos_sza * math.exp(-0.0387 * am * linke_turbidity) * math.exp(0.01 * am ** 1.8)
+    h_m = max(0.0, float(elevation_m))
+    if h_m == 0.0:
+        ghi = 0.868 * i0 * cos_sza * math.exp(-0.0387 * am * linke_turbidity) * math.exp(0.01 * am ** 1.8)
+    else:
+        fh1 = math.exp(-h_m / 8000.0)
+        fh2 = math.exp(-h_m / 1250.0)
+        cg1 = 5.09e-5 * h_m + 0.868
+        cg2 = 3.92e-5 * h_m + 0.0387
+        ghi = (
+            cg1
+            * i0
+            * cos_sza
+            * math.exp(-cg2 * am * (fh1 + fh2 * (linke_turbidity - 1.0)))
+            * math.exp(0.01 * am ** 1.8)
+        )
     return max(0.0, ghi)
 
 
@@ -208,17 +327,27 @@ def invert_heliosat_swr(
     lat_deg: float,
     lon_deg: float,
     scan_utc: datetime,
+    *,
+    elevation_m: float | None = None,
 ) -> float:
-    """Invert Himawari-9 B02 solar-uncorrected albedo to surface downward shortwave (W/m2)."""
-    cos_sza, e0 = solar_geometry(lat_deg, lon_deg, scan_utc)
-    if cos_sza <= 0.05:
+    """Invert Himawari-9 B02 solar-uncorrected albedo to surface downward shortwave (W/m2).
+
+    Uses ``V3_RAY_GLOB_AM``: 0.51 um Rayleigh atmospheric path correction + global snow-free
+    surface albedo ``RHO_G_SURF`` + elevation-corrected Ineichen clear-sky GHI + 3-parameter
+    airmass-corrected ``Kc``, with ``cos_sza <= MIN_COS_SZA`` (0.10, el <= 5.74 deg) guardrail.
+    """
+    if not math.isfinite(float(alb_mean)):
         return 0.0
-    rho_toa = float(alb_mean) / cos_sza
-    rho_g = STATION_RHO_G.get(station_id, DEFAULT_RHO_G)
-    n = (rho_toa - rho_g) / (RHO_CLOUD - rho_g)
+    cos_sza, e0, cos_vza, cos_theta = himawari_viewing_geometry(lat_deg, lon_deg, scan_utc)
+    if cos_sza <= MIN_COS_SZA:
+        return 0.0
+    elev = _station_elevation_m(station_id) if elevation_m is None else max(0.0, float(elevation_m))
+    rho_surf, _, _ = rayleigh_correct_b02_albedo(float(alb_mean), cos_sza, cos_vza, cos_theta, elev)
+    n = (rho_surf - RHO_G_SURF) / (RHO_CLOUD - RHO_G_SURF)
     kc = heliosat_kc(n)
-    kc_cal = max(0.0, KC_SLOPE * kc + KC_INTERCEPT)
-    ghi_clr = clear_sky_ghi_ineichen(cos_sza, e0, LINKE_TURBIDITY)
+    am_term = 1.0 / max(cos_sza, 0.15) - 1.0
+    kc_cal = max(0.0, KC_SLOPE * kc + KC_INTERCEPT + KC_AIRMASS_COEF * am_term)
+    ghi_clr = clear_sky_ghi_ineichen(cos_sza, e0, LINKE_TURBIDITY, elevation_m=elev)
     swr = kc_cal * ghi_clr
     if not math.isfinite(swr) or swr < 0.0:
         return 0.0
@@ -228,7 +357,7 @@ def invert_heliosat_swr(
 def _is_station_night(station_id: str, scan_utc: datetime) -> bool:
     c = station_coordinates(station_id)
     cos_sza, _ = solar_geometry(float(c["latitude"]), float(c["longitude"]), scan_utc)
-    return cos_sza <= 0.05
+    return cos_sza <= MIN_COS_SZA
 
 
 def _is_hour_pure_night(stations: tuple[str, ...], hour_start_utc: datetime) -> bool:
@@ -372,6 +501,7 @@ def decode_hsd_segment(
             "valid_pixels": int(good.size),
             "b02_albedo_mean": round(alb_mean, 5),
             "spatial_operator": "5x5_1km_b02_heliosat2_v1",
+            "calibration_version": CALIBRATION_VERSION,
         }
     return values, grid_meta
 

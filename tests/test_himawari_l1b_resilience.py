@@ -372,3 +372,71 @@ def test_proxy_sticky_and_connect_timeout_bounds() -> None:
     """Proxy stickiness must cover >=3 10-minute scans and connect timeout must stay bounded."""
     assert hima.PROXY_STICKY_SECONDS >= 1800.0
     assert hima.CONNECT_TIMEOUT_SECONDS <= 12.0
+
+
+def test_v3_ray_glob_am_retired_station_rho_g_and_constants() -> None:
+    """V3_RAY_GLOB_AM replaces the 15-station STATION_RHO_G table with 4 global physical constants."""
+    assert not hasattr(hima, "STATION_RHO_G")
+    assert hima.CALIBRATION_VERSION == "v3_ray_glob_am"
+    assert 0.08 <= hima.RHO_G_SURF <= 0.16
+    assert hima.MIN_COS_SZA == pytest.approx(0.10)
+    assert 0.12 <= hima.TAU_RAYLEIGH_B02_SEA <= 0.15
+
+
+def test_v3_rayleigh_correction_physics_and_grazing_guardrail() -> None:
+    """Verify Rayleigh path reflectance subtraction, finite-OD bounds, and cos_sza <= 0.10 zero cutoff."""
+    # Clear-sky low-sun ZBAA geometry (Dec winter morning, el ~ 12 deg -> cos_sza ~ 0.21)
+    dt_low = datetime(2026, 12, 16, 1, 30, tzinfo=timezone.utc)
+    cos_sza, e0, cos_vza, cos_th = hima.himawari_viewing_geometry(40.082, 116.603, dt_low)
+    assert 0.15 < cos_sza < 0.35
+    assert 0.50 < cos_vza < 0.85
+    assert -1.0 <= cos_th <= 1.0
+
+    # Rayleigh path reflectance must be positive and reduce rho_surf below raw rho_toa on clear low sun
+    alb_clear = 0.28 * cos_sza
+    rho_surf, rho_ray, t2w = hima.rayleigh_correct_b02_albedo(alb_clear, cos_sza, cos_vza, cos_th, elevation_m=31.0)
+    assert 0.05 < rho_ray < 0.30
+    assert 0.40 < t2w < 0.95
+    assert rho_surf < (alb_clear / cos_sza)
+
+    # Higher elevation must have smaller Rayleigh optical depth -> smaller rho_ray at same angles
+    _, rho_ray_sea, _ = hima.rayleigh_correct_b02_albedo(alb_clear, cos_sza, cos_vza, cos_th, elevation_m=0.0)
+    _, rho_ray_hi, _ = hima.rayleigh_correct_b02_albedo(alb_clear, cos_sza, cos_vza, cos_th, elevation_m=2000.0)
+    assert rho_ray_hi < rho_ray_sea
+
+    # Grazing guardrail: cos_sza <= 0.10 (el <= 5.74 deg) must return 0.0 and count as night
+    dt_grazing = datetime(2026, 12, 16, 0, 5, tzinfo=timezone.utc)  # ZBAA ~08:05 local, el ~ 4 deg
+    cs_g, _ = hima.solar_geometry(40.082, 116.603, dt_grazing)
+    assert 0.03 < cs_g <= 0.10
+    assert hima.invert_heliosat_swr("ZBAA", 0.05, 40.082, 116.603, dt_grazing) == 0.0
+    assert hima._is_station_night("ZBAA", dt_grazing) is True
+
+
+def test_v3_invert_heliosat_swr_finite_nonnegative_and_clear_vs_cloudy_monotonic() -> None:
+    """invert_heliosat_swr must never produce NaN/negative/unbounded values and must decrease with cloud albedo."""
+    dt_noon = datetime(2026, 12, 16, 4, 0, tzinfo=timezone.utc)  # ZBAA ~12:00 local
+    cs, _ = hima.solar_geometry(40.082, 116.603, dt_noon)
+    assert cs > 0.35
+
+    sw_clear = hima.invert_heliosat_swr("ZBAA", 0.22 * cs, 40.082, 116.603, dt_noon)
+    sw_mid = hima.invert_heliosat_swr("ZBAA", 0.50 * cs, 40.082, 116.603, dt_noon)
+    sw_thick = hima.invert_heliosat_swr("ZBAA", 0.85 * cs, 40.082, 116.603, dt_noon)
+    assert 0.0 < sw_thick < sw_mid < sw_clear < 1500.0
+
+    # Extreme / pathological inputs (NaN, inf, negative, huge albedo) remain finite in [0, 1500]
+    for bad_alb in (float("nan"), float("inf"), float("-inf"), -0.5, 0.0, 5.0):
+        v = hima.invert_heliosat_swr("ZBAA", bad_alb, 40.082, 116.603, dt_noon)
+        assert isinstance(v, float) and 0.0 <= v <= 1500.0
+
+    # Sea-level clear_sky_ghi_ineichen backward compatibility (used by seb_bayes_p1)
+    g_default = hima.clear_sky_ghi_ineichen(0.65, 1.01)
+    g_zero = hima.clear_sky_ghi_ineichen(0.65, 1.01, elevation_m=0.0)
+    g_high = hima.clear_sky_ghi_ineichen(0.65, 1.01, elevation_m=500.0)
+    assert g_default == g_zero
+    assert g_high > g_zero
+
+    # New station NZWN works seamlessly without any per-station STATION_RHO_G entry
+    dt_nz = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)  # NZWN ~13:00 local summer
+    cs_nz, _ = hima.solar_geometry(-41.331, 174.806, dt_nz)
+    sw_nz = hima.invert_heliosat_swr("NZWN", 0.18 * cs_nz, -41.331, 174.806, dt_nz)
+    assert 600.0 < sw_nz < 1200.0
