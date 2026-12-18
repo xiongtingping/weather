@@ -756,6 +756,46 @@ function modelChainSummary(){
   const signViol = FG.available ? (Number(FG.mean_sign_violations || 0) + Number(FG.scale_sign_violations || 0)) : 0;
   const fsWin = ((FG.winter_15d || {}).FULL_SAT || {}).station_wins;
   const clobRoi = ((FG.clob_34d || {}).v23 || {}).roi_pct;
+
+  // Unified Model-Layer Unhealthy / Special-Attention Triage Banner
+  const chainReds = [], chainAmbers = [];
+  if(fw.verdict && fw.verdict !== "PASS") chainReds.push({tag: "P0", msg: `宪章 240 前推未通过 (${fw.verdict})`, href: "#p0-ngr-triage"});
+  if(G.age_days != null && Number(G.age_days) > 2) chainAmbers.push({tag: "P0", msg: `拟合工件已过 ${Number(G.age_days).toFixed(1)} 天未刷新`, href: "#p0-ngr-triage"});
+  if(F.station_days && F.served != null && F.served < F.station_days) chainAmbers.push({tag: "P0", msg: `在服缺口 ${F.station_days - F.served} 个站日 (${F.served}/${F.station_days})`, href: "#p0-ngr-triage"});
+  if(signViol > 0) chainReds.push({tag: "Stage-A", msg: `物理符号约束违例 ${signViol} 项`, href: "#pseb-triage"});
+  const pstAll = (L.pseb_live && L.pseb_live.stations) || [];
+  const pPaused = pstAll.filter(r => r.is_paused).map(r => r.station_id);
+  const pWhip = pstAll.filter(r => r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8).map(r => r.station_id);
+  const pOut5 = (SB.outlier_radar || []).filter(o => Math.abs(o.z_rob) >= 5.0);
+  if(pWhip.length) chainReds.push({tag: "Stage-A", msg: `${pWhip.length} 站近2h大幅洗盘 (${pWhip.slice(0, 5).join("/")})`, href: "#pseb-triage"});
+  if(pOut5.length) chainAmbers.push({tag: "Stage-A", msg: `${pOut5.length} 项单站参数严重偏离全网 (|Z|≥5，如 ${pOut5[0].station_id}:${pOut5[0].season} [${pOut5[0].slot}])`, href: "#pseb-triage"});
+  if(pPaused.length) chainAmbers.push({tag: "交易闸门", msg: `${pPaused.length} 站当前暂停交易 (${pPaused.join("/")})`, href: "#pseb-triage"});
+  if(!fgOk) chainReds.push({tag: "Stage-B", msg: `P1 四门验收未全过`, href: "#p1-triage"});
+  if(L.total_stations && L.served_stations != null && L.served_stations < L.total_stations) chainReds.push({tag: "Stage-B", msg: `P1 在服缺口 ${L.total_stations - L.served_stations} 站 (${L.served_stations}/${L.total_stations})`, href: "#p1-triage"});
+  const staleVers = Object.entries(L.versions || {}).filter(([k, n]) => k !== p1VerNow && n > 0);
+  if(staleVers.length) chainAmbers.push({tag: "Stage-B", msg: `实盘残留旧版 P1：${staleVers.map(([k, n]) => `${k}×${n}`).join("、")}`, href: "#p1-triage"});
+  if(satNo > 0) (satTot && satFull / satTot < 0.8 ? chainReds : chainAmbers).push({tag: "卫星覆盖", msg: `${satNo} 站纯报文降级 (${(L.metar_only_stations || []).slice(0, 6).join("/") || satNo + "站"})`, href: "#p1-triage"});
+  const scLayers = (D.scorecard && D.scorecard.layers) || [];
+  scLayers.forEach(ly => {
+    if(ly.health === "red") chainReds.push({tag: "记分牌", msg: `${ly.name || ly.key}：${ly.verdict || "红灯异常"}`, href: "#model-accuracy"});
+    else if(ly.health === "amber") chainAmbers.push({tag: "记分牌", msg: `${ly.name || ly.key}：${ly.verdict || "需关注"}`, href: "#model-accuracy"});
+  });
+  const chainAlertItems = [
+    ...chainReds.map(x => `<a href="${x.href}" style="text-decoration:none;color:inherit;padding:5px 10px;border-radius:6px;border-left:3px solid #ef4444;background:rgba(239,68,68,.09);display:flex;align-items:center;gap:6px;font-size:12px"><span class="pill red">红灯</span><b>${h(x.tag)}</b><span>${h(x.msg)}</span></a>`),
+    ...chainAmbers.map(x => `<a href="${x.href}" style="text-decoration:none;color:inherit;padding:5px 10px;border-radius:6px;border-left:3px solid #f59e0b;background:rgba(245,158,11,.08);display:flex;align-items:center;gap:6px;font-size:12px"><span class="pill amber">关注</span><b>${h(x.tag)}</b><span>${h(x.msg)}</span></a>`),
+  ].join("");
+  const chainTriageBox = `<div id="model-chain-triage" class="card" style="margin-top:8px;border-left:4px solid ${chainReds.length ? "#ef4444" : (chainAmbers.length ? "#f59e0b" : "#22c55e")}">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:${chainAlertItems ? "6px" : "0"}">
+      <b style="font-size:13.5px">全模型链异常雷达（F → P0 → P_seb → P1）：只看不健康与特别关注</b>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="pill ${chainReds.length ? "red" : ""}">红灯异常 ${chainReds.length}</span>
+        <span class="pill ${chainAmbers.length ? "amber" : ""}">特别关注 ${chainAmbers.length}</span>
+        ${!chainReds.length && !chainAmbers.length ? `<span class="pill green">全链健康</span>` : ""}
+      </div>
+    </div>
+    ${chainAlertItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px">${chainAlertItems}</div>` : `<div class="muted" style="font-size:12px">确定性 F、P0 分布回归、Stage-A 物理层、Stage-B P1 融合层与校准记分牌当前全部绿灯。</div>`}
+  </div>`;
+
   return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → P_seb → ${h(p1VerNow)}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
     <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||7} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 13km SFLUX</i></div>
@@ -763,7 +803,8 @@ function modelChainSummary(){
     <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
     <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 纯报文降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
-  </div>`;
+  </div>
+  ${chainTriageBox}`;
 }
 function modelAccuracyBoard(){
   const S = D.scorecard || {}, P = D.scorecard_previous || {};
@@ -1255,8 +1296,26 @@ function ngrCoreSection(){
       <div class="sd-pnl-c up"><span>确定性源与去偏</span><b>${zuuuDed.prefer_gfs_sflux ? "GFS_SFLUX 13km" : "默认"}</b><i>120d 无收缩 L2 ＋ 逆 MAE²（n0=5）</i></div>
     </div>
   </div>` : "";
+  const p0Reds = [], p0Ambers = [];
+  if(fw.verdict && fw.verdict !== "PASS") p0Reds.push(`宪章 240 前推未过 (${fw.verdict})`);
+  if(G.age_days != null && Number(G.age_days) > 2) p0Ambers.push(`拟合工件已 ${Number(G.age_days).toFixed(1)} 天未重拟`);
+  if(F.station_days && F.served != null && F.served < F.station_days) p0Ambers.push(`全队在服缺口 ${F.station_days - F.served} 站日 (${F.served}/${F.station_days})`);
+  if(T.a != null && Math.abs(Number(T.a)) >= 0.12) p0Ambers.push(`全局常数截距偏大 (a=${n3(T.a)}°C)`);
+  if(sdm.max != null && Number(sdm.max) >= 1.35) p0Ambers.push(`存在高尺度放大站 (sd_mult 最大 ${sdm.max}×)`);
+  Object.entries(fw.by_band || {}).forEach(([k, v]) => {
+    if(v && v.delta_logscore != null && Number(v.delta_logscore) >= 0) p0Reds.push(`${NGR_BAND[k] || k} 分段 LogScore 未优于基准 (${n3(v.delta_logscore)})`);
+  });
+  const p0TriageBox = `<div id="p0-ngr-triage" class="card" style="margin-top:8px;border-left:4px solid ${p0Reds.length ? "#ef4444" : (p0Ambers.length ? "#f59e0b" : "#22c55e")}">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
+      <b>P0 体检：</b>
+      ${p0Reds.map(x => `<span class="pill red">红灯 · ${h(x)}</span>`).join("")}
+      ${p0Ambers.map(x => `<span class="pill amber">关注 · ${h(x)}</span>`).join("")}
+      ${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部健康（宪章 240 PASS · 三分段全负 · 在服满编）</span>` : ""}
+    </div>
+  </div>`;
   return `<h2>P0 分布回归（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))} · ${G.theta_dim || 29} 维白盒）</h2>
   <p class="sub">中心 <b>μ = μ<sub>E</sub> + a + a<sub>F</sub>·I<sub>F</sub> + (w<sub>0</sub>+w<sub>1</sub>·L+w<sub>prec</sub>)(F−μ<sub>E</sub>) + r·radZ + α<sub>rad</sub>·prior<sub>st</sub> + μ<sub>cld·lat</sub> + μ<sub>peak</sub></b> · 宽度 <b>log σ = c<sub>0</sub> + c<sub>F</sub>·I<sub>F</sub> + c<sub>1</sub>·L + c<sub>2</sub>·log S<sub>E</sub> + c<sub>3</sub>·Z + c<sub>4</sub>·max(−L,0) + c<sub>gap</sub> + sd<sub>rad</sub> + sd<sub>wind</sub></b>（${dfNote}，零回退不服务旧链）。</p>
+  ${p0TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>前推判决（宪章 240）</span><b>${h(fw.verdict || "—")}</b><i>${fw.n_days ?? "—"} 天里 ${fw.days_better ?? "—"} 天更准 · ${fw.n ?? "—"} 个决策</i></div>
     <div class="sd-pnl-c"><span>LogScore（对集合基准池，负＝更准）</span><b>${n3(ls.delta)}</b><i>${ci(ls.ci)}</i></div>
@@ -1853,8 +1912,25 @@ function mosBayesBoard(){
 
   const fgPass = FG.available ? Boolean(FG.all_pass) : true;
   const fs15 = (w15.FULL_SAT || w15.METAR_ONLY_NO_SAT || {});
+  const p1Reds = [], p1Ambers = [];
+  if(!fgPass) p1Reds.push("四门验收未全过");
+  if(L.total_stations && L.served_stations != null && L.served_stations < L.total_stations) p1Reds.push(`在服缺口 ${L.total_stations - L.served_stations} 站 (${L.served_stations}/${L.total_stations})`);
+  Object.entries(L.versions || {}).forEach(([k, n]) => {
+    if(k !== p1VerM && n > 0) p1Ambers.push(`仍有 ${n} 站停留在旧版 ${k}`);
+  });
+  if(satNo > 0) (satTot && satFull / satTot < 0.8 ? p1Reds : p1Ambers).push(`${satNo} 站纯报文降级 (${(L.metar_only_stations || []).slice(0, 6).join("/") || satNo + "站"})`);
+  if(w15.METAR_ONLY_NO_SAT && w15.METAR_ONLY_NO_SAT.winter_gate_pass === false) p1Ambers.push("人工全网断星冬季盲测 (MO Win15) 存在单站分簇离群（已备案放行，实盘主模式 FULL_SAT 全绿）");
+  const p1TriageBox = `<div id="p1-triage" class="card" style="margin-top:8px;border-left:4px solid ${p1Reds.length ? "#ef4444" : (p1Ambers.length ? "#f59e0b" : "#22c55e")}">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
+      <b>P1 融合层体检：</b>
+      ${p1Reds.map(x => `<span class="pill red">红灯 · ${h(x)}</span>`).join("")}
+      ${p1Ambers.map(x => `<span class="pill amber">关注 · ${h(x)}</span>`).join("")}
+      ${!p1Reds.length && !p1Ambers.length ? `<span class="pill green">全部健康（48/48 满编最新 ${h(p1VerM)} · 卫星覆盖 ${satCovText} · 四门 ALL PASS）</span>` : ""}
+    </div>
+  </div>`;
   return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
   <p class="sub">现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。</p>
+  ${p1TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）</i></div>
     <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
