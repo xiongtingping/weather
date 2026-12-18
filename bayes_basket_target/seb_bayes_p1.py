@@ -875,6 +875,129 @@ def compute_p7_peak_hour_features(
     return float(tau_24), float(min(6.0, post24)), float(fut_g), float(post_pk_adv), float(thermal_exh)
 
 
+def compute_true_post_peak_risk_labels(
+    c_nat_24h: Sequence[float] | np.ndarray | None,
+    hour: float,
+    t_sunrise: float,
+    t_sunset: float,
+) -> tuple[float, str | None, float | None]:
+    """Decoupled downstream risk-control labels (0 DOF, permanently decoupled from Stage-A ``phi[27]``).
+
+    Measures true post-day-peak secondary warm advection relative to the daytime primary peak
+    ``c_pk_day = c_arr[h_pk_day]`` (instead of current-hour ``c_h``), eliminating ~97.5% midday
+    clear-sky ``NOCTURNAL_WARM_ADV`` false triggers while leaving ``phi[27]``/``xsc[13]``/``tau_24h``
+    and all ``P_seb``/``P1`` probabilities bit-identical.
+
+    Returns ``(post_pk_adv_true, peak_regime_true, hours_to_peak_true)``.
+    """
+    if c_nat_24h is None or len(c_nat_24h) != 24:
+        return 0.0, None, None
+    c_arr = np.asarray(c_nat_24h, dtype=float)
+    if not np.isfinite(c_arr).all():
+        return 0.0, None, None
+
+    h_f = max(0.0, min(23.99, float(hour)))
+    h_i = max(0, min(23, int(math.floor(h_f))))
+    h_hi = min(23, h_i + 1)
+    frac = h_f - float(h_i)
+    c_h = (1.0 - frac) * float(c_arr[h_i]) + frac * float(c_arr[h_hi])
+    sr = float(t_sunrise)
+    ss = float(t_sunset)
+    noon = 0.5 * (sr + ss)
+    fut_g = (float(np.max(c_arr[h_i + 1 :])) - c_h) if h_i < 23 else 0.0
+    t_pk_24h = parabolic_peak_24h(c_arr)
+    h_star = int(np.argmax(c_arr))
+
+    day_lo = max(0, int(math.floor(sr)))
+    day_hi = min(23, int(math.ceil(ss + 1.0)))
+    if day_hi < day_lo:
+        day_lo, day_hi = 8, 18
+    h_pk_day = max(range(day_lo, day_hi + 1), key=lambda u: float(c_arr[u]))
+    c_pk_day = float(c_arr[h_pk_day])
+
+    gate_pm = float(expit(max(-20.0, min(20.0, (h_f - (noon + 0.5)) / 0.6))))
+    u_start = max(h_i, h_pk_day) + 1
+    if u_start < 24:
+        sec_gain_true = max(0.0, float(np.max(c_arr[u_start:])) - c_pk_day)
+    else:
+        sec_gain_true = 0.0
+    post_pk_adv_true = max(0.0, min(5.0, gate_pm * sec_gain_true))
+
+    if post_pk_adv_true > 0.15 or t_pk_24h >= ss + 1.5:
+        peak_regime_true = "NOCTURNAL_WARM_ADV"
+    elif h_star < 7 and fut_g <= -0.3:
+        peak_regime_true = "EARLY_COLD_FRONT"
+    else:
+        peak_regime_true = "NORMAL_SOLAR"
+
+    if peak_regime_true == "NORMAL_SOLAR":
+        t_pk_eff = float(h_pk_day)
+        if day_lo < h_pk_day < day_hi:
+            ym = float(c_arr[h_pk_day - 1])
+            y0 = float(c_arr[h_pk_day])
+            yp = float(c_arr[h_pk_day + 1])
+            den = ym - 2.0 * y0 + yp
+            if abs(den) > 1e-9 and den < 0.0:
+                t_pk_eff = float(h_pk_day) + max(-0.5, min(0.5, 0.5 * (ym - yp) / den))
+        hours_to_peak_true = round(t_pk_eff - h_f, 2)
+    else:
+        hours_to_peak_true = round(t_pk_24h - h_f, 2)
+
+    return float(post_pk_adv_true), peak_regime_true, float(hours_to_peak_true)
+
+
+def compute_discrete_bucket_expectation_c(
+    *,
+    ordered_buckets: Sequence[str],
+    bucket_intervals_c: Mapping[str, Sequence[float | None]],
+    probabilities_vec: Sequence[float] | np.ndarray,
+) -> float:
+    """Axiom-5 SSOT discrete bucket expectation ``E_disc(P) = sum_k P_k * m_k`` (0 DOF).
+
+    Uses the exact ``finite_geometry`` midpoint convention (median interior width ``w`` for
+    open lower/upper tail cells: ``hi - 0.5*w`` and ``lo + 0.5*w``), matching both
+    ``p0_mu_c`` and ``obs_vs_fc_shift_lane._geometry_width_and_centers`` across 1°C and 2°F ladders.
+    """
+    k_cnt = len(ordered_buckets)
+    if k_cnt == 0 or len(probabilities_vec) != k_cnt:
+        raise ContractError("seb_p1_ssot_expectation_axis_mismatch")
+    widths: list[float] = []
+    parsed_ivs: list[tuple[float | None, float | None]] = []
+    for b in ordered_buckets:
+        raw = bucket_intervals_c.get(b)
+        if not isinstance(raw, Sequence) or len(raw) != 2:
+            raise ContractError("seb_p1_ssot_expectation_interval_invalid")
+        lo = None if raw[0] is None else _finite_float(raw[0], "seb_p1_ssot_expectation_lo_nonfinite")
+        hi = None if raw[1] is None else _finite_float(raw[1], "seb_p1_ssot_expectation_hi_nonfinite")
+        if lo is None and hi is None:
+            raise ContractError("seb_p1_ssot_expectation_open_both_ends")
+        if lo is not None and hi is not None:
+            w = hi - lo
+            if w <= 0.0 or not math.isfinite(w):
+                raise ContractError("seb_p1_ssot_expectation_width_invalid")
+            widths.append(w)
+        parsed_ivs.append((lo, hi))
+    if not widths:
+        raise ContractError("seb_p1_ssot_expectation_finite_width_required")
+    widths.sort()
+    tail_w = widths[len(widths) // 2]
+
+    p_arr = np.asarray(probabilities_vec, dtype=float)
+    if not np.isfinite(p_arr).all() or np.any(p_arr < 0.0):
+        raise ContractError("seb_p1_ssot_expectation_probs_invalid")
+    p_sum = float(p_arr.sum())
+    if p_sum <= 0.0 or not math.isfinite(p_sum):
+        raise ContractError("seb_p1_ssot_expectation_probs_empty")
+    p_norm = p_arr / p_sum
+
+    centers = np.empty(k_cnt, dtype=float)
+    for i, (lo, hi) in enumerate(parsed_ivs):
+        low_c = (hi - tail_w) if lo is None else lo  # type: ignore[operator]
+        high_c = (lo + tail_w) if hi is None else hi  # type: ignore[operator]
+        centers[i] = 0.5 * (low_c + high_c)
+    return float(np.dot(p_norm, centers))
+
+
 def compute_canonical_mixture_seb_bucket_probabilities(
     *,
     geometry: Mapping[str, Any],
@@ -1385,6 +1508,9 @@ def infer(
     peak_regime: str | None = None,
     hours_to_peak: float | None = None,
     post_pk_adv: float | None = None,
+    peak_regime_true: str | None = None,
+    hours_to_peak_true: float | None = None,
+    post_pk_adv_true: float | None = None,
     m4_convergence_gate: float = 0.0,
     ua_adv_raw: float | None = None,
     raw_slope_anom: float | None = None,
@@ -1781,7 +1907,13 @@ def infer(
             t_imp_mix += pi_bk * censored_student_t_expectation(mu_bk, sig_e, nu, rm)
         if pi_adv > 0.0:
             t_imp_mix += pi_adv * censored_student_t_expectation(mu_adv, sig_e, nu, rm)
-        delta_total = t_imp_mix - p0_mu
+        # Axiom-5 SSOT (A3_PSEB_DISC): derive implied_tmax_c / delta_total_c uniquely from E_disc(P_seb)
+        t_imp_ssot = compute_discrete_bucket_expectation_c(
+            ordered_buckets=ordered_buckets,
+            bucket_intervals_c=bucket_intervals_c,
+            probabilities_vec=p_seb_v,
+        )
+        delta_total = float(t_imp_ssot - p0_mu)
         shallow_inv_forcing = float(phi[18] * th[18])
         entrain_forcing = float(phi[24] * th[24])
         pressure_forcing = float(phi[25] * th[25])
@@ -1854,9 +1986,11 @@ def infer(
             "rmax_c": round(rm, 5),
             "rem_climb_c": round(cfut - rm, 5),
             "snow_melt_pin": round(eff_snow_pin, 5),
-            "raw_expected_tmax_c": round(t_imp_mix, 5),
-            "expected_tmax_eff_c": round(t_imp_mix, 5),
-            "delta_total_c": round(delta_total, 5),
+            "raw_expected_tmax_c": float(t_imp_ssot),
+            "expected_tmax_eff_c": float(t_imp_ssot),
+            "implied_tmax_c": float(t_imp_ssot),
+            "continuous_censored_tmax_c": round(t_imp_mix, 5),
+            "delta_total_c": float(delta_total),
             "sky_forcing_c": round(rad_forcing, 5),
             "rad_forcing_c": round(rad_forcing, 5),
             "wind_forcing_c": round(wind_forcing, 5),
@@ -1882,6 +2016,9 @@ def infer(
             "peak_regime": str(peak_regime) if peak_regime else None,
             "hours_to_peak": round(float(hours_to_peak), 2) if (hours_to_peak is not None and math.isfinite(float(hours_to_peak))) else None,
             "post_pk_adv": round(float(post_pk_adv), 4) if (post_pk_adv is not None and math.isfinite(float(post_pk_adv))) else None,
+            "peak_regime_true": str(peak_regime_true) if peak_regime_true else None,
+            "hours_to_peak_true": round(float(hours_to_peak_true), 2) if (hours_to_peak_true is not None and math.isfinite(float(hours_to_peak_true))) else None,
+            "post_pk_adv_true": round(float(post_pk_adv_true), 4) if (post_pk_adv_true is not None and math.isfinite(float(post_pk_adv_true))) else None,
             "sigma_fut_c": round(sigma_fut, 6),
             "sigma_fut_eff_c": round(sb, 10),
             "sigma_fut_half_eff_c": round(sb, 10),
@@ -3686,6 +3823,11 @@ def build_live_seb_state(
             hours_to_peak_val = round(t_pk_eff - float(clock_h_float), 2)
         else:
             hours_to_peak_val = round(t_pk_24h_val - float(clock_h_float), 2)
+    # A2_PLUS_H2P (0 DOF): permanently decoupled downstream risk-control labels relative to c_pk_day;
+    # NEVER modifies phi_29[27], x_scale_v12[13], tau_24h, or Stage-A/B probabilities.
+    post_pk_adv_true, peak_regime_true_val, hours_to_peak_true_val = compute_true_post_peak_risk_labels(
+        c24, clock_h_float, float(sch["t_sunrise"]), float(sch["t_sunset"]),
+    )
     phi_29 = list(phi_27) + [round(post_pk_adv, 6), round(thermal_exh, 6)]
     phi_29[12] = round(post_peak_signal_day, 6)
     phi_29[14] = round(rmax_warm_mem_day, 6)
@@ -3747,6 +3889,9 @@ def build_live_seb_state(
         "peak_hour_day_local": h_pk_day_val,
         "peak_regime": peak_regime_val,
         "hours_to_peak": hours_to_peak_val,
+        "post_pk_adv_true": round(post_pk_adv_true, 6),
+        "peak_regime_true": peak_regime_true_val,
+        "hours_to_peak_true": hours_to_peak_true_val,
         "cool_day_c": round(cool_day_val, 5),
         "hrs_since_day_peak": round(hrs_day_val, 4),
         "cooling_uncertainty_c": round(cool_unc_c, 4),
@@ -4051,6 +4196,9 @@ def build_canonical_infer_kwargs(
         "peak_regime": seb_state.get("peak_regime"),
         "hours_to_peak": seb_state.get("hours_to_peak"),
         "post_pk_adv": seb_state.get("post_pk_adv"),
+        "peak_regime_true": seb_state.get("peak_regime_true"),
+        "hours_to_peak_true": seb_state.get("hours_to_peak_true"),
+        "post_pk_adv_true": seb_state.get("post_pk_adv_true"),
         "m4_convergence_gate": m4_gate,
         "ua_adv_raw": seb_state.get("ua_adv_raw"),
         "raw_slope_anom": seb_state.get("raw_slope_anom"),

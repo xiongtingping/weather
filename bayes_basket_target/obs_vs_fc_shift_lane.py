@@ -1467,6 +1467,20 @@ def _latest_v10_physical_inputs(
     snow_pin_seb = _finite_float(seb_rec.get("snow_melt_pin")) or 0.0
     if tau_seb is None:
         tau_seb = _finite_float(math_rec.get("tau"))
+    # A2_PLUS_H2P (0 DOF): prefer permanently decoupled true post-day-peak risk-control labels
+    # relative to c_pk_day; gracefully fall back to legacy fields on older committed envelopes.
+    hours_to_peak_seb = _finite_float(seb_rec.get("hours_to_peak_true"))
+    if hours_to_peak_seb is None:
+        hours_to_peak_seb = _finite_float(seb_rec.get("hours_to_peak"))
+    if hours_to_peak_seb is None:
+        hours_to_peak_seb = _finite_float(math_rec.get("hours_to_peak"))
+    peak_regime_raw = seb_rec.get("peak_regime_true") or seb_rec.get("peak_regime")
+    peak_regime_seb = str(peak_regime_raw).strip().upper() if peak_regime_raw else None
+    post_pk_adv_seb = _finite_float(seb_rec.get("post_pk_adv_true"))
+    if post_pk_adv_seb is None:
+        post_pk_adv_seb = _finite_float(seb_rec.get("post_pk_adv"))
+    if post_pk_adv_seb is None:
+        post_pk_adv_seb = 0.0
 
     return {
         "model_envelope_id": env.checkpoint_id,
@@ -1483,6 +1497,9 @@ def _latest_v10_physical_inputs(
         "geometry": geometry,
         "p0_mu_c": float(p0_mu_c),
         "tau": tau_seb,
+        "hours_to_peak": round(float(hours_to_peak_seb), 3) if hours_to_peak_seb is not None else None,
+        "peak_regime": peak_regime_seb,
+        "post_pk_adv": float(post_pk_adv_seb),
         "rmax_c": rmax_seb,
         "snow_melt_pin": float(snow_pin_seb),
         "delta_v10_c": float(delta_v10_c),

@@ -1,0 +1,1286 @@
+#!/usr/bin/env python3
+"""Permanent, Strictly Read-Only Live-Regime Multi-Point L2 CLOB Replay Judge.
+
+Upgrades offline CLOB replay from single end-of-hour snapshots (and synthetic 1-level
+100-share Autumn L1 books) to the **true live continuous-scan multi-point L2 regime**:
+  1. 100% REAL multi-level L2 official Polymarket CLOB WS books for ALL 60 days:
+     - AUTUMN_49D (2026-09-23..2026-11-10; strict OOS AUTUMN_34D = 2026-10-08..2026-11-10)
+       from cold_main (`basket_official_ws_snapshot.sqlite`)
+     - WINTER_11D (2026-11-26..2026-12-09; strict OOS)
+       from cold_main + cold_dec + hot_mws (`basket_official_ws_snapshot`)
+  2. 3 intra-hour real L2 checkpoints per local hour H in [8..21]:
+     - sub=0 (`H:03`, window [H:00, H:10]): captures morning window-open burst & early falling knives
+     - sub=1 (`H:25`, window [H:11, H:35]): captures mid-hour / post-:20 report
+     - sub=2 (`H:45`, window [H:36, H:58]): captures post-half-hour / end-of-hour state
+  3. Strict-as-of causal METAR guard (`metar_raw_2yr_full_v1.sqlite` valid_utc <= book_obs_ts - 60s):
+     - Recomputes `rmax_asof` and `ex_idx` strictly as-of each checkpoint's exact `obs_ts` (ZERO future leakage).
+     - Selects `frame(H)` only when hour-H settling METAR already arrived <= `obs_ts - 60s`,
+       else falls back causally to `frame(H-1)` (or skips when `max_evidence_lag_hours=0`).
+  4. Strict-as-of pre-entry price trajectory / falling-knife features per bucket:
+     - `ask_drop_60m`, `ask_drop_30m`, `ask_drop_prev`, `mid_drop_60m` (<= 0 means market fell before entry).
+  5. Strictly imports production `seb_edge_stop_lane.py`, `obs_vs_fc_shift_lane.py`, and
+     `strategy_lanes.py` (ZERO duplicated equations, ZERO edits to live configs/SSOT).
+
+Usage:
+  /Users/xiong/weather_hot/.venv/bin/python scripts/replay_live_regime_clob.py --build
+  /Users/xiong/weather_hot/.venv/bin/python scripts/replay_live_regime_clob.py --audit
+  /Users/xiong/weather_hot/.venv/bin/python scripts/replay_live_regime_clob.py --ablate
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import os
+import pickle
+import sqlite3
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+for _ek in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_ek, "1")
+
+import numpy as np
+
+ROOT = Path("/Users/xiong/weather_ssd")
+HOT = Path("/Users/xiong/weather_hot")
+COLD_WS_DIR = Path("/Volumes/weather_data/weather_cold/ssot_rows")
+COLD_MAIN_WS = COLD_WS_DIR / "basket_official_ws_snapshot.sqlite"
+COLD_DEC_WS = COLD_WS_DIR / "basket_official_ws_snapshot_2026_12.sqlite"
+HOT_MWS_WS = HOT / "market_ws_official_evidence.sqlite"
+METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
+META_PATH = ROOT / "config/stations/station_archetypes_and_regimes_v1.json"
+
+V23_FRESH_PKL = Path("/Users/xiong/.gemini/antigravity/brain/a7ce077f-d95a-4218-a172-3fd466729251/scratch/stage_c_cross_season_clob_v23_fresh.pkl")
+DEFAULT_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d.pkl"
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bayes_basket_target import seb_edge_stop_lane as seb_lane
+from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
+from bayes_basket_target.strategy_lanes import load_strategy_lanes, resolve_kelly_leg_sizing
+
+
+SUB_TARGETS = (
+    (0, 3, 0, 10),    # sub=0: :00..:10, target :03
+    (1, 25, 11, 35),  # sub=1: :11..:35, target :25
+    (2, 45, 36, 58),  # sub=2: :36..:58, target :45
+)
+
+CLUSTERS_5 = {
+    "C1_COAST": (
+        "KLAX", "KSFO", "FACT", "LLBG", "LTFM", "RJTT", "RCSS", "RKSI", "NZWN", "OEJN", "KLGA",
+        "CYYZ", "EGLC", "EHAM", "KHOU", "KORD", "KSEA", "RKPK", "RPLL", "SAEZ", "WMKK", "WSSS", "ZSPD", "ZSQD",
+    ),
+    "C2_BASIN": ("ZUCK", "ZUUU", "ZHHH", "LIMC"),
+    "C3_HIGHLAND": ("MMMX", "KBKF", "KDEN", "LTAC", "SBGR", "LEMD", "ZBAA"),
+    "C4_HIGHLAT": ("EDDM", "EFHK", "EPWA", "LFPB", "UUWW"),
+    "C5_DRYLINE_MONSOON": ("KAUS", "KDAL", "KATL", "VILK", "OPKC", "MPMG", "ZGGG", "ZGSZ", "KMIA"),
+}
+ST_TO_CLUSTER5 = {st: cname for cname, sts in CLUSTERS_5.items() for st in sts}
+
+
+def _parse_iso(ts: str) -> datetime:
+    s = str(ts).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _normalize_l2_book(raw_rows: list[dict[str, Any]], ordered: list[str], top_n: int = 3) -> dict[str, Any]:
+    """Parse real multi-level L2 WS book aligned to `ordered` into compact tuples (bounded RSS <150MB)."""
+    by_bkt: dict[str, dict[str, Any]] = {}
+    for r in raw_rows:
+        if isinstance(r, dict) and r.get("bucket") is not None:
+            by_bkt[str(r["bucket"])] = r
+    ticks: list[float] = []
+    ask_lvls_all: list[tuple[tuple[float, float], ...]] = []
+    bid_lvls_all: list[tuple[tuple[float, float], ...]] = []
+    asks: list[float | None] = []
+    bids: list[float | None] = []
+    ask_depth_usd: list[float] = []
+    bid_depth_sh: list[float] = []
+    for b in ordered:
+        r = by_bkt.get(b)
+        if not r:
+            ticks.append(0.01)
+            ask_lvls_all.append(())
+            bid_lvls_all.append(())
+            asks.append(None)
+            bids.append(None)
+            ask_depth_usd.append(0.0)
+            bid_depth_sh.append(0.0)
+            continue
+        tick = float(r.get("price_tick_size") or 0.01)
+        ask_lvls: list[tuple[float, float]] = []
+        for lv in (r.get("ask_levels") or ()):
+            try:
+                px, sh = float(lv["price"]), float(lv["shares"])
+                if 0.0 < px < 1.0 and sh > 0.0:
+                    ask_lvls.append((round(px, 4), round(sh, 4)))
+            except Exception:
+                pass
+        ask_lvls.sort(key=lambda x: x[0])
+        ask_t = tuple(ask_lvls[:top_n])
+        bid_lvls: list[tuple[float, float]] = []
+        for lv in (r.get("bid_levels") or ()):
+            try:
+                px, sh = float(lv["price"]), float(lv["shares"])
+                if 0.0 < px < 1.0 and sh > 0.0:
+                    bid_lvls.append((round(px, 4), round(sh, 4)))
+            except Exception:
+                pass
+        bid_lvls.sort(key=lambda x: -x[0])
+        bid_t = tuple(bid_lvls[:2])
+        ba = ask_t[0][0] if ask_t else None
+        bb = bid_t[0][0] if bid_t else None
+        dep_usd = round(ask_t[0][0] * ask_t[0][1], 4) if ask_t else 0.0
+        b_sh = round(bid_t[0][1], 4) if bid_t else 0.0
+        ticks.append(tick)
+        ask_lvls_all.append(ask_t)
+        bid_lvls_all.append(bid_t)
+        asks.append(ba)
+        bids.append(bb)
+        ask_depth_usd.append(dep_usd)
+        bid_depth_sh.append(b_sh)
+    return {
+        "asks": tuple(asks),
+        "bids": tuple(bids),
+        "ask_depth_usd": tuple(ask_depth_usd),
+        "bid_depth_sh": tuple(bid_depth_sh),
+        "ticks": tuple(ticks),
+        "ask_lvls": tuple(ask_lvls_all),
+        "bid_lvls": tuple(bid_lvls_all),
+    }
+
+
+def materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Materialize production-schema `book_rows` on the fly from compact tuple L2 book."""
+    if "book_rows" in bk:
+        return list(bk["book_rows"])
+    ticks = bk["ticks"]
+    ask_lvls = bk["ask_lvls"]
+    bid_lvls = bk["bid_lvls"]
+    return [
+        {
+            "bucket": str(b),
+            "price_tick_size": float(ticks[i]),
+            "ask_available": bool(ask_lvls[i]),
+            "ask_levels": [{"price": px, "shares": sh} for px, sh in ask_lvls[i]],
+            "bid_levels": [{"price": px, "shares": sh} for px, sh in bid_lvls[i]],
+        }
+        for i, b in enumerate(ordered)
+    ]
+
+
+def _load_metar_day_series(
+    stations_days: Sequence[tuple[str, str]],
+    meta_all: Mapping[str, Any],
+) -> dict[tuple[str, str], list[tuple[float, int, float]]]:
+    """Load strictly-causal METAR (valid_ts, local_hour, temp_c) per (station, day) from SSD cache."""
+    t0 = time.time()
+    con = sqlite3.connect(f"file:{METAR_2YR_DB}?mode=ro", uri=True, timeout=15.0)
+    by_st_days: dict[str, set[str]] = defaultdict(set)
+    for st, d in stations_days:
+        by_st_days[st].add(d)
+
+    out: dict[tuple[str, str], list[tuple[float, int, float]]] = defaultdict(list)
+    zi_cache: dict[str, ZoneInfo] = {}
+    for st, dset in sorted(by_st_days.items()):
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+        if tz_s not in zi_cache:
+            zi_cache[tz_s] = ZoneInfo(tz_s)
+        tz = zi_cache[tz_s]
+        d_min = min(dset)
+        d_max = max(dset)
+        t_lo = (datetime.fromisoformat(d_min) - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
+        t_hi = (datetime.fromisoformat(d_max) + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
+        for v_utc, tmp_c in con.execute(
+            "SELECT valid_utc, tmp_c FROM metar_full_reports WHERE station=? AND valid_utc>=? AND valid_utc<=? AND tmp_c IS NOT NULL ORDER BY valid_utc ASC",
+            (st, t_lo, t_hi),
+        ):
+            dt = _parse_iso(v_utc)
+            loc = dt.astimezone(tz)
+            d_loc = loc.strftime("%Y-%m-%d")
+            if d_loc in dset:
+                out[(st, d_loc)].append((dt.timestamp(), int(loc.hour), float(tmp_c)))
+    con.close()
+    print(f"[METAR] Loaded {sum(len(v) for v in out.values())} obs across {len(out)} station-days in {time.time()-t0:.1f}s", flush=True)
+    return dict(out)
+
+
+def _extract_multipoint_l2_books(
+    sd_meta: Mapping[tuple[str, str], Mapping[str, Any]],
+    meta_all: Mapping[str, Any],
+) -> dict[tuple[str, str, int, int], dict[str, Any]]:
+    """Fast 2-phase covering-index + sorted-rowid extraction of 3 intra-hour real L2 books
+    per (station, day, local_hour in 8..21) across cold_main + cold_dec + hot_mws.
+    """
+    t0 = time.time()
+    zi_cache: dict[str, ZoneInfo] = {}
+
+    def get_zi(st: str) -> ZoneInfo:
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+        if tz_s not in zi_cache:
+            zi_cache[tz_s] = ZoneInfo(tz_s)
+        return zi_cache[tz_s]
+
+    # Route each day to its authoritative real L2 WS DB
+    day_to_sds: dict[str, list[str]] = defaultdict(list)
+    for st, d in sorted(sd_meta.keys()):
+        day_to_sds[d].append(st)
+
+    sources = [
+        ("cold_main", COLD_MAIN_WS, [d for d in sorted(day_to_sds) if d <= "2026-12-03"]),
+        ("cold_dec", COLD_DEC_WS, [d for d in sorted(day_to_sds) if "2026-12-04" <= d <= "2026-12-08"]),
+        ("hot_mws", HOT_MWS_WS, [d for d in sorted(day_to_sds) if d >= "2026-12-08"]),
+    ]
+
+    books_out: dict[tuple[str, str, int, int], dict[str, Any]] = {}
+    for src_name, db_path, days in sources:
+        if not days or not db_path.exists():
+            continue
+        t_src = time.time()
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30.0)
+        # Phase 1: Covering-index scan (station_id, event_date, state, observed_at) -> pick rowids ONLY
+        chosen_rowids: dict[int, tuple[str, str, int, int, float, str, int]] = {}
+        for d in days:
+            d_obj = datetime.fromisoformat(d).date()
+            for st in day_to_sds[d]:
+                tz = get_zi(st)
+                # Include 07:00..21:59 so H=8..21 all have 60m lookback!
+                t_day0 = datetime(d_obj.year, d_obj.month, d_obj.day, 7, 0, tzinfo=tz).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                t_day1 = datetime(d_obj.year, d_obj.month, d_obj.day, 21, 59, 59, tzinfo=tz).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                best_for_sd: dict[tuple[int, int], tuple[float, int, float, str, int]] = {}
+                for rid, obs_at in con.execute(
+                    "SELECT rowid, observed_at FROM basket_official_ws_snapshot "
+                    "WHERE station_id=? AND event_date=? AND state='COMMITTED' "
+                    "AND observed_at>=? AND observed_at<=? ORDER BY observed_at ASC",
+                    (st, d, t_day0, t_day1),
+                ):
+                    dt = _parse_iso(obs_at)
+                    loc = dt.astimezone(tz)
+                    if loc.date() != d_obj:
+                        continue
+                    H, m = int(loc.hour), int(loc.minute)
+                    if not (7 <= H <= 21):
+                        continue
+                    sub = 0 if m <= 10 else (1 if m <= 35 else 2)
+                    tgt = 3 if sub == 0 else (25 if sub == 1 else 45)
+                    score = abs((m + loc.second / 60.0) - tgt)
+                    k_hs = (H, sub)
+                    cur = best_for_sd.get(k_hs)
+                    if cur is None or score < cur[0]:
+                        best_for_sd[k_hs] = (score, int(rid), dt.timestamp(), str(obs_at), m)
+                for (H, sub), (_sc, rid, obs_ts, obs_iso, minute) in best_for_sd.items():
+                    if (st, d, H, sub) not in books_out:
+                        chosen_rowids[rid] = (st, d, H, sub, obs_ts, obs_iso, minute)
+        t_idx = time.time() - t_src
+        print(f"  [{src_name}] Phase-1 covering-index: {len(days)} days -> {len(chosen_rowids)} checkpoints in {t_idx:.1f}s", flush=True)
+
+        # Phase 2: Globally sorted rowid ASC sequential fetch of buckets_json!
+        sorted_rids = sorted(chosen_rowids.keys())
+        fetched = 0
+        t_f0 = time.time()
+        chunk_sz = 500
+        for i in range(0, len(sorted_rids), chunk_sz):
+            chunk = sorted_rids[i : i + chunk_sz]
+            ph = ",".join("?" for _ in chunk)
+            for rid, bj in con.execute(
+                f"SELECT rowid, buckets_json FROM basket_official_ws_snapshot WHERE rowid IN ({ph})",
+                chunk,
+            ):
+                if not bj:
+                    continue
+                st, d, H, sub, obs_ts, obs_iso, minute = chosen_rowids[int(rid)]
+                ordered = list(sd_meta[(st, d)]["ordered"])
+                try:
+                    raw_rows = json.loads(bj)
+                except Exception:
+                    continue
+                if not isinstance(raw_rows, list) or not raw_rows:
+                    continue
+                norm = _normalize_l2_book(raw_rows, ordered, top_n=5)
+                norm["obs_ts"] = obs_ts
+                norm["obs_iso"] = obs_iso
+                norm["local_minute"] = minute
+                books_out[(st, d, H, sub)] = norm
+                fetched += 1
+            if (i // chunk_sz) % 40 == 39:
+                print(f"    [{src_name}] fetched {fetched}/{len(sorted_rids)} books ({time.time()-t_f0:.1f}s)...", flush=True)
+        con.close()
+        print(f"  [{src_name}] Phase-2 sequential L2 fetch done: {fetched} real L2 books in {time.time()-t_f0:.1f}s", flush=True)
+
+    print(f"[L2 BOOKS] Total extracted: {len(books_out)} multi-point real L2 books in {time.time()-t0:.1f}s", flush=True)
+    return books_out
+
+
+def _attach_price_momentum_and_causal_metar(
+    mp_books: dict[tuple[str, str, int, int], dict[str, Any]],
+    sd_meta: Mapping[tuple[str, str], Mapping[str, Any]],
+    metar_by_sd: Mapping[tuple[str, str], list[tuple[float, int, float]]],
+) -> None:
+    """Attach strictly-causal pre-entry price drops (falling-knife features) and causal METAR rmax_asof."""
+    t0 = time.time()
+    by_sd: dict[tuple[str, str], list[tuple[int, int, dict[str, Any]]]] = defaultdict(list)
+    for (st, d, H, sub), bk in mp_books.items():
+        by_sd[(st, d)].append((H, sub, bk))
+
+    for (st, d), items in by_sd.items():
+        items.sort(key=lambda x: x[2]["obs_ts"])
+        ordered = list(sd_meta[(st, d)]["ordered"])
+        ivs = dict(zip(ordered, sd_meta[(st, d)]["intervals"]))
+        hi_map = {b: ivs[b][1] for b in ordered}
+        K = len(ordered)
+        m_series = metar_by_sd.get((st, d), ())
+
+        for idx, (H, sub, bk) in enumerate(items):
+            ts_now = bk["obs_ts"]
+            asks_now = bk["asks"]
+            bids_now = bk["bids"]
+
+            # Strictly-causal pre-entry price trajectory (only checkpoints strictly <= ts_now - 300s)
+            drop_60m = [0.0] * K
+            drop_30m = [0.0] * K
+            drop_prev = [0.0] * K
+            mid_drop_60m = [0.0] * K
+
+            prev_items = [items[j][2] for j in range(idx) if 300.0 <= (ts_now - items[j][2]["obs_ts"]) <= 4500.0]
+            prev_30 = [p for p in prev_items if (ts_now - p["obs_ts"]) <= 2400.0]
+            prev_one = items[idx - 1][2] if idx > 0 and (ts_now - items[idx - 1][2]["obs_ts"]) <= 2400.0 else None
+
+            for k in range(K):
+                a_now = asks_now[k]
+                b_now = bids_now[k]
+                m_now = 0.5 * (a_now + b_now) if (a_now is not None and b_now is not None) else a_now
+                if a_now is not None:
+                    a60 = [p["asks"][k] for p in prev_items if p["asks"][k] is not None]
+                    if a60:
+                        drop_60m[k] = round(a_now - max(a60), 4)
+                    a30 = [p["asks"][k] for p in prev_30 if p["asks"][k] is not None]
+                    if a30:
+                        drop_30m[k] = round(a_now - max(a30), 4)
+                    if prev_one is not None and prev_one["asks"][k] is not None:
+                        drop_prev[k] = round(a_now - prev_one["asks"][k], 4)
+                if m_now is not None:
+                    m60 = []
+                    for p in prev_items:
+                        pa, pb = p["asks"][k], p["bids"][k]
+                        pm = 0.5 * (pa + pb) if (pa is not None and pb is not None) else pa
+                        if pm is not None:
+                            m60.append(pm)
+                    if m60:
+                        mid_drop_60m[k] = round(m_now - max(m60), 4)
+
+            bk["ask_drop_60m"] = drop_60m
+            bk["ask_drop_30m"] = drop_30m
+            bk["ask_drop_prev"] = drop_prev
+            bk["mid_drop_60m"] = mid_drop_60m
+
+            # Strictly-causal METAR running max <= ts_now - 60s
+            rmax_asof = None
+            last_m_h = None
+            last_m_ts = None
+            for mts, mh, tc in m_series:
+                if mts <= ts_now - 60.0:
+                    if rmax_asof is None or tc > rmax_asof:
+                        rmax_asof = tc
+                    last_m_h = mh
+                    last_m_ts = mts
+                else:
+                    break
+            bk["rmax_asof"] = rmax_asof
+            bk["last_metar_h"] = last_m_h
+            bk["metar_age_min"] = round((ts_now - last_m_ts) / 60.0, 2) if last_m_ts is not None else None
+            if rmax_asof is not None:
+                ex_keys = set(hard_bound_excluded_buckets(ordered, hi_map, rmax_asof))
+                bk["causal_ex_idx"] = [i for i, b in enumerate(ordered) if b in ex_keys]
+            else:
+                bk["causal_ex_idx"] = []
+
+    print(f"[CAUSAL] Attached falling-knife price trajectories & strict-as-of METAR bounds in {time.time()-t0:.1f}s", flush=True)
+
+
+def build_panel(cache_path: Path = DEFAULT_CACHE_PKL) -> dict[str, Any]:
+    import gc
+    t0 = time.time()
+    print(f"[BUILD] Loading base synced frames from {V23_FRESH_PKL}...", flush=True)
+    with V23_FRESH_PKL.open("rb") as fh:
+        base = pickle.load(fh)
+    meta_all = json.loads(META_PATH.read_text())["stations"]
+    sd_meta = base["sd_meta"]
+    metar_by_sd = _load_metar_day_series(list(sd_meta.keys()), meta_all)
+    mp_books = _extract_multipoint_l2_books(sd_meta, meta_all)
+    _attach_price_momentum_and_causal_metar(mp_books, sd_meta, metar_by_sd)
+    del metar_by_sd
+    gc.collect()
+
+    # Drop H=7 helper books in-place after momentum calculation (keep H=8..21 only)
+    for k in [k for k in mp_books if k[2] < 8]:
+        del mp_books[k]
+
+    # Build station cluster map
+    st_cluster = {}
+    for st, info in meta_all.items():
+        st_cluster[st] = str(info.get("archetype") or info.get("cluster") or "UNKNOWN")
+
+    out = {
+        "schema": "live_regime_multipoint_l2_clob_v2_compact",
+        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "windows": base["windows"],
+        "sd_meta": sd_meta,
+        "frames": base["frames"],
+        "legacy_books": base["books"],
+        "mp_books": mp_books,
+        "st_cluster": st_cluster,
+    }
+    del base
+    gc.collect()
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_path.with_suffix(".pkl.tmp")
+    with tmp_path.open("wb") as fh:
+        pickle.dump(out, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp_path.replace(cache_path)
+    sz_mb = cache_path.stat().st_size / (1024 * 1024)
+    print(f"[BUILD DONE] Saved {cache_path} ({sz_mb:.1f} MB) in {time.time()-t0:.1f}s", flush=True)
+    return out
+
+
+def _renorm_causal_probs(vec: Sequence[float], ex_set: set[int]) -> list[float]:
+    raw = [0.0 if i in ex_set else float(v) for i, v in enumerate(vec)]
+    s = sum(raw)
+    if s > 1e-12:
+        return [v / s for v in raw]
+    return list(vec)
+
+
+def _logit(p: float) -> float:
+    pc = min(max(float(p), 1e-4), 1.0 - 1e-4)
+    return math.log(pc / (1.0 - pc))
+
+
+def _expit(x: float) -> float:
+    if x >= 0:
+        z = math.exp(-x)
+        return 1.0 / (1.0 + z)
+    z = math.exp(x)
+    return z / (1.0 + z)
+
+
+def resolve_live_disagree_penalty_k() -> float:
+    """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json` (never stale 0.25)."""
+    cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
+    return float(cfg.get("disagree_penalty_k", 0.0))
+
+
+def precompute_multipoint_joints(panel: Mapping[str, Any], disagree_k: float | None = None) -> dict[tuple[str, str, int, int], dict[str, Any]]:
+    """Precompute `compute_seb_bsm_p1_joint_belief` once per active multi-point checkpoint (~15s total)."""
+    t0 = time.time()
+    eff_disagree_k = resolve_live_disagree_penalty_k() if disagree_k is None else float(disagree_k)
+    frames = panel["frames"]
+    mp_books = panel["mp_books"]
+    sd_meta = panel["sd_meta"]
+    cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
+    for (st, day, H, sub), bk in mp_books.items():
+        if H < 9 or H > 18:
+            continue
+        last_mh = bk.get("last_metar_h")
+        if last_mh is not None and int(last_mh) >= H:
+            fr = frames.get((st, day, H))
+            ev_h = H
+        else:
+            fr = frames.get((st, day, H - 1))
+            ev_h = H - 1
+        if fr is None or (sub > 0 and ev_h < H):
+            continue
+        meta = sd_meta[(st, day)]
+        ordered = meta["ordered"]
+        K = len(ordered)
+        ex_set = set(bk.get("causal_ex_idx") or ())
+        if ev_h < H:
+            ex_set |= set(fr["ex_idx"])
+        if len(ex_set) >= K:
+            continue
+        p1_vec = _renorm_causal_probs(fr["p1_vec"], ex_set)
+        pseb_vec = _renorm_causal_probs(fr["pseb_vec"], ex_set)
+        hard_ex = [ordered[i] for i in sorted(ex_set)]
+        joint = seb_lane.compute_seb_bsm_p1_joint_belief(
+            ordered_buckets=ordered,
+            geometry=meta["geom"],
+            p1_probabilities=dict(zip(ordered, p1_vec)),
+            p_seb=dict(zip(ordered, pseb_vec)),
+            mu_fut_c=fr["mu_fut_c"],
+            tau=fr["tau"],
+            cooling_from_peak_c=fr["raw_cool_c"],
+            rad_forcing_c=fr["rad_forcing_c"],
+            wind_forcing_c=fr["wind_forcing_c"],
+            upper_air_forcing_c=fr["upper_air_forcing_c"],
+            shallow_inv_forcing_c=fr["shallow_inv_forcing_c"],
+            snow_melt_pin=fr["snow_melt_pin"],
+            rem_climb_c=fr["rem_climb_c"],
+            p_peak_locked=fr["p_peak_locked"],
+            peak_regime=fr["peak_regime"],
+            post_pk_adv=fr["post_pk_adv"],
+            hard_excluded_buckets=hard_ex,
+            is_integer_metar=bool(meta["is_int"]),
+            disagree_penalty_k=eff_disagree_k,
+            sigma_fut_eff_c=fr["sigma_fut_eff_c"],
+            p0_mu_c=fr["p0_mu_c"],
+        )
+        if joint is not None:
+            cache[(st, day, H, sub)] = joint
+    print(f"[PRECOMP] Precomputed {len(cache)} multi-point joint beliefs in {time.time()-t0:.1f}s", flush=True)
+    return cache
+
+
+def simulate_seb_regime(
+    panel: Mapping[str, Any],
+    days_subset: Sequence[str],
+    *,
+    mode: str = "live_multipoint",  # "legacy_eoh" | "real_l2_eoh" | "live_multipoint"
+    cfg_overrides: Mapping[str, Any] | None = None,
+    ablation: Mapping[str, Any] | None = None,
+    joint_cache: Mapping[tuple[str, str, int, int], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Simulate `seb_edge_stop` strictly aligned with live production `seb_edge_stop_lane.py`
+    and `strategy_lanes_v1.json`, supporting:
+      - `legacy_eoh`: original 1-snap/hr panel books (fake 100-share Autumn L1)
+      - `real_l2_eoh`: real multi-level L2 WS books, single sub=2 (:45) checkpoint/hr
+      - `live_multipoint`: real multi-level L2 WS books, 3 checkpoints/hr (:03, :25, :45),
+        strictly causal frame selection & METAR hard bounds, real L2 bid-depth stop-loss.
+    """
+    lanes_doc = load_strategy_lanes()["lanes"]
+    cfg = copy.deepcopy(lanes_doc["seb_edge_stop"])
+    if cfg_overrides:
+        cfg.update(cfg_overrides)
+    abl = dict(ablation or {})
+
+    frames = panel["frames"]
+    sd_meta = panel["sd_meta"]
+    legacy_books = panel["legacy_books"]
+    mp_books = panel["mp_books"]
+    st_cluster = panel.get("st_cluster") or {}
+    days_set = set(days_subset)
+
+    entry_hours = {int(h) for h in cfg.get("entry_local_hours", range(9, 19))}
+    stop_hours = {int(h) for h in cfg.get("stop_local_hours", range(10, 22))}
+    daily_cap = float(cfg.get("max_daily_cost_usdc", 50.0))
+    disagree_k = float(cfg.get("disagree_penalty_k", 0.0))
+    min_ask_base = float(abl.get("min_ask", cfg.get("min_ask", 0.18)))
+    max_ask_base = float(cfg.get("max_ask", 0.76))
+    max_ask_us_pm = float(cfg.get("us_f_afternoon_max_ask", 0.86))
+    max_spread = float(cfg.get("max_spread", 0.12))
+    min_ask_depth = float(cfg.get("min_ask_depth_usdc", 1.50))
+    stop_min_bid = float(cfg.get("stop_min_bid", 0.02))
+    stop_min_bid_sh = float(cfg.get("stop_min_bid_depth_shares", 1.0))
+    max_stop_spread = float(cfg.get("max_stop_spread", 0.05))
+    stop_walk = int(cfg.get("stop_walk_ticks", 1))
+
+    # Edge threshold parameters (exact production defaults from strategy_lanes_v1.json / seb_edge_stop_lane.py)
+    knife_k = float(cfg.get("knife_edge_penalty_k", 0.045))
+    uncens_k = float(cfg.get("uncensored_sigma_penalty_k", 0.06))
+    wall_k = float(cfg.get("steady_ask_depth_wall_k", 0.08))
+    h2p_k = float(cfg.get("prepeak_horizon_penalty_k", 0.025))
+    steady_kelly_f = float(abl.get("steady_min_kelly_f", cfg.get("steady_min_kelly_f", 0.28)))
+    lock_min_p = float(abl.get("lock_cap_min_p_peak_locked", 0.72))
+    lock_min_tau = float(abl.get("lock_cap_min_tau", 0.0))
+
+    # Ablation knobs (0 = baseline off)
+    fk60_k = float(abl.get("fk60_pen_k", 0.0))           # continuous penalty k * max(0, -ask_drop_60m)
+    fk60_low_k = float(abl.get("fk60_low_k", 0.0))       # low-px weighted falling-knife penalty k * max(0, -d60) * max(0, 1 - ba/0.45)
+    fk30_k = float(abl.get("fk30_pen_k", 0.0))           # continuous penalty k * max(0, -ask_drop_30m)
+    fk_hard_60 = abl.get("fk_hard_60", None)             # hard veto if ask_drop_60m <= fk_hard_60
+    skip_open_sub0 = bool(abl.get("skip_open_sub0", False))  # skip 09-10h sub=0 opening burst
+    skip_all_sub0 = bool(abl.get("skip_all_sub0", False))    # skip all sub=0
+    min_hour_abl = int(abl.get("min_hour", min(entry_hours)))
+    max_h2p_abl = float(abl.get("max_h2p", cfg.get("max_entry_hours_to_peak", 6.0)))
+    mkt_shrink_w = float(abl.get("mkt_shrink_w", 0.0))       # linear shrinkage p_eff = (1-w)*p_exec + w*mid
+    mkt_logit_w = float(abl.get("mkt_logit_w", 0.0))         # log-odds shrinkage toward mid
+    dis_quad_k = float(abl.get("dis_quad_k", 0.0))           # convex penalty k * max(0, p_exec - ask - 0.15)^2
+    low_px_shrink_w = float(abl.get("low_px_shrink_w", 0.0)) # continuous shrinkage weighted by (1 - mid)^2 toward mid
+    all_regime_kelly_f = float(abl.get("all_regime_kelly_f", 0.0)) # apply Kelly floor f*(1-ask) across all regimes (incl SURGE_SWING)
+
+    by_day_sds: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for st, d in sd_meta:
+        if d in days_set:
+            by_day_sds[d].append((st, d))
+
+    trades: list[dict[str, Any]] = []
+    sub_list = (2,) if mode in ("legacy_eoh", "real_l2_eoh") else (0, 1, 2)
+
+    for day in sorted(by_day_sds):
+        day_spend = 0.0
+        for st, _ in sorted(by_day_sds[day]):
+            meta = sd_meta[(st, day)]
+            ordered = meta["ordered"]
+            K = len(ordered)
+            geom = meta["geom"]
+            is_int = bool(meta["is_int"])
+            st_unit = str(meta["unit"])
+            winner_k = int(meta["winner"])
+            cluster = ST_TO_CLUSTER5.get(st, st_cluster.get(st, "UNKNOWN"))
+
+            open_pos: dict[str, Any] | None = None
+            rounds_used = 0
+            has_2b = False
+            exited_bkts: set[int] = set()
+
+            for H in range(8, 22):
+                for sub in sub_list:
+                    if mode == "legacy_eoh":
+                        bk = legacy_books.get((st, day, H))
+                        fr = frames.get((st, day, H))
+                        if bk is None or fr is None:
+                            continue
+                        ex_set = set(fr["ex_idx"])
+                        p1_vec = list(fr["p1_vec"])
+                        pseb_vec = list(fr["pseb_vec"])
+                        ev_h = H
+                        loc_min = 45
+                        drop60 = [0.0] * K
+                        drop30 = [0.0] * K
+                        bid_sh_arr = [100.0 if b is not None else 0.0 for b in bk["bids"]]
+                    else:
+                        bk = mp_books.get((st, day, H, sub))
+                        if bk is None:
+                            continue
+                        last_mh = bk.get("last_metar_h")
+                        # Strictly causal frame choice: use H only if hour-H METAR landed <= obs_ts-60s
+                        if last_mh is not None and int(last_mh) >= H:
+                            fr = frames.get((st, day, H))
+                            ev_h = H
+                        else:
+                            # Hour-H METAR not landed yet: strictly causal prior hour H-1 frame
+                            fr = frames.get((st, day, H - 1))
+                            ev_h = H - 1
+                        if fr is None:
+                            continue
+                        # Strict-as-of causal hard excluded buckets from rmax_asof <= obs_ts - 60s
+                        ex_set = set(bk.get("causal_ex_idx") or ())
+                        # Never un-exclude buckets already dead in causal prior frame
+                        if ev_h < H:
+                            ex_set |= set(fr["ex_idx"])
+                        if len(ex_set) >= K:
+                            continue
+                        p1_vec = _renorm_causal_probs(fr["p1_vec"], ex_set)
+                        pseb_vec = _renorm_causal_probs(fr["pseb_vec"], ex_set)
+                        loc_min = int(bk.get("local_minute", 45))
+                        drop60 = bk.get("ask_drop_60m") or ([0.0] * K)
+                        drop30 = bk.get("ask_drop_30m") or ([0.0] * K)
+                        bid_sh_arr = bk.get("bid_depth_sh") or ([0.0] * K)
+
+                    p1_map = dict(zip(ordered, p1_vec))
+                    pseb_map = dict(zip(ordered, pseb_vec))
+                    hard_ex = [ordered[i] for i in sorted(ex_set)]
+
+                    # 1) STOP-LOSS CHECK on open 1B position (real L2 bid & depth!)
+                    if open_pos is not None and len(open_pos["buckets"]) == 1 and H in stop_hours and ev_h > open_pos["entry_ev_h"]:
+                        bk_i = open_pos["buckets"][0]
+                        bb = bk["bids"][bk_i]
+                        ba = bk["asks"][bk_i]
+                        bsh = float(bid_sh_arr[bk_i])
+                        is_dead = bk_i in ex_set
+                        st_ev = seb_lane.evaluate_stop_loss_mid(
+                            entry_px=open_pos["eff_price"],
+                            p_seb_bucket=float(pseb_vec[bk_i]),
+                            best_bid=bb,
+                            best_ask=ba,
+                            p1_bucket=float(p1_vec[bk_i]),
+                            is_dead_bucket=is_dead,
+                            stop_min_bid=stop_min_bid,
+                            max_stop_spread=max_stop_spread,
+                        )
+                        if st_ev["trigger"] and bb is not None and bsh >= stop_min_bid_sh:
+                            spx = max(stop_min_bid, round(float(bb) - 0.01 * stop_walk, 4))
+                            sold_sh = min(open_pos["shares"], bsh)
+                            rem_sh = open_pos["shares"] - sold_sh
+                            rem_pay = rem_sh if open_pos["hit"] else 0.0
+                            stop_pnl = round(spx * sold_sh + rem_pay - open_pos["cost_net"], 4)
+                            open_pos["pnl_net"] = stop_pnl
+                            open_pos["exit_type"] = "SELL_STOP"
+                            open_pos["exit_price"] = spx
+                            open_pos["stopped_h"] = H
+                            exited_bkts.add(bk_i)
+                            open_pos = None
+
+                    # H2c reentry unlock if all open buckets became physically dead
+                    if open_pos is not None and all(bi in ex_set for bi in open_pos["buckets"]) and H > open_pos["entry_h"]:
+                        for bi in open_pos["buckets"]:
+                            exited_bkts.add(bi)
+                        open_pos = None
+
+                    # 2) ENTRY CHECK (100% LIVE-HEAD `select_seb_bsm_p1_action` + `resolve_kelly_leg_sizing` + `small_stake_taker_take` / `dual_bucket_equal_payout_take`)
+                    if open_pos is not None or rounds_used >= 2 or has_2b:
+                        continue
+                    if H not in entry_hours or H < min_hour_abl:
+                        continue
+                    if day_spend >= daily_cap:
+                        continue
+                    # Mirror live continuous-clock: allow lag<=1 at sub=0 (:00:13 P1 envelope roll); require ev_h==H at sub>0
+                    if mode == "live_multipoint" and sub > 0 and ev_h < H:
+                        continue
+                    if skip_all_sub0 and sub == 0:
+                        continue
+                    if skip_open_sub0 and sub == 0 and H in (9, 10):
+                        continue
+
+                    # Dynamic hours_to_peak gate (100% live production function)
+                    h2p = fr.get("hours_to_peak")
+                    h2p_ref = seb_lane.hours_to_peak_entry_refusal(
+                        local_hour=H,
+                        hours_to_peak=h2p,
+                        max_entry_hours_to_peak=max_h2p_abl,
+                        p_peak_locked=fr["p_peak_locked"],
+                        peak_regime=fr["peak_regime"],
+                        post_pk_adv=fr["post_pk_adv"],
+                    )
+                    if h2p_ref is not None:
+                        continue
+
+                    joint = (
+                        joint_cache.get((st, day, H, sub))
+                        if (joint_cache is not None and mode == "live_multipoint")
+                        else seb_lane.compute_seb_bsm_p1_joint_belief(
+                            ordered_buckets=ordered,
+                            geometry=geom,
+                            p1_probabilities=p1_map,
+                            p_seb=pseb_map,
+                            mu_fut_c=fr["mu_fut_c"],
+                            tau=fr["tau"],
+                            cooling_from_peak_c=fr["raw_cool_c"],
+                            rad_forcing_c=fr["rad_forcing_c"],
+                            wind_forcing_c=fr["wind_forcing_c"],
+                            upper_air_forcing_c=fr["upper_air_forcing_c"],
+                            shallow_inv_forcing_c=fr["shallow_inv_forcing_c"],
+                            snow_melt_pin=fr["snow_melt_pin"],
+                            rem_climb_c=fr["rem_climb_c"],
+                            p_peak_locked=fr["p_peak_locked"],
+                            peak_regime=fr["peak_regime"],
+                            post_pk_adv=fr["post_pk_adv"],
+                            hard_excluded_buckets=hard_ex,
+                            is_integer_metar=is_int,
+                            disagree_penalty_k=disagree_k,
+                            sigma_fut_eff_c=fr["sigma_fut_eff_c"],
+                            p0_mu_c=fr["p0_mu_c"],
+                        )
+                    )
+                    if joint is None:
+                        continue
+
+                    # Optional ablation on LOCK_CAP strictness
+                    if lock_min_p > 0.72 or lock_min_tau > 0.0:
+                        if str(joint.get("seb_regime") or joint.get("regime")) == "LOCK_CAP":
+                            if float(fr["p_peak_locked"]) < lock_min_p or float(fr["tau"]) < lock_min_tau:
+                                joint = dict(joint)
+                                joint["seb_regime"] = "STEADY"
+                                joint["regime"] = "STEADY"
+
+                    # Optional Ablation Axis 2: Bayesian market-prior shrinkage on p_exec before selection
+                    if mkt_shrink_w > 0.0 or mkt_logit_w > 0.0 or low_px_shrink_w > 0.0:
+                        joint = dict(joint)
+                        new_pexec = dict(joint.get("p_exec") or {})
+                        for k_i, b_nm in enumerate(ordered):
+                            pe0 = float(new_pexec.get(b_nm, 0.0))
+                            ba_k = bk["asks"][k_i]
+                            bb_k = bk["bids"][k_i]
+                            if ba_k is None:
+                                continue
+                            mid_k = 0.5 * (ba_k + bb_k) if bb_k is not None else ba_k
+                            pe1 = pe0
+                            if mkt_shrink_w > 0.0:
+                                pe1 = (1.0 - mkt_shrink_w) * pe1 + mkt_shrink_w * mid_k
+                            if mkt_logit_w > 0.0:
+                                pe1 = _expit((1.0 - mkt_logit_w) * _logit(pe1) + mkt_logit_w * _logit(mid_k))
+                            if low_px_shrink_w > 0.0:
+                                w_eff = low_px_shrink_w * (max(0.0, 1.0 - mid_k / 0.50) ** 2)
+                                pe1 = (1.0 - w_eff) * pe1 + w_eff * mid_k
+                            new_pexec[b_nm] = round(pe1, 6)
+                        joint["p_exec"] = new_pexec
+                        live_pe = [float(new_pexec.get(ordered[i], 0.0)) for i in range(K) if i not in ex_set]
+                        if live_pe:
+                            joint["mode_p_exec"] = max(live_pe)
+                            best_idx = max([i for i in range(K) if i not in ex_set], key=lambda idx: (float(new_pexec.get(ordered[idx], 0.0)), -idx))
+                            joint["mode_bucket"] = ordered[best_idx]
+
+                    cfg_sel = cfg
+                    if "min_ask" in abl or "steady_min_kelly_f" in abl:
+                        cfg_sel = {**cfg, "min_ask": min_ask_base, "steady_min_kelly_f": steady_kelly_f}
+
+                    book_rows_cur = materialize_book_rows(ordered, bk)
+                    sel_wrap = seb_lane.select_seb_bsm_p1_action(
+                        ordered_buckets=ordered,
+                        belief=joint,
+                        book_buckets=book_rows_cur,
+                        hard_excluded_buckets=hard_ex,
+                        blocked_buckets=[ordered[i] for i in exited_bkts],
+                        local_hour=H,
+                        settlement_unit=st_unit,
+                        hours_to_peak=h2p,
+                        cfg=cfg_sel,
+                    )
+                    selected = sel_wrap.get("selected") if isinstance(sel_wrap, Mapping) else None
+                    if not isinstance(selected, Mapping):
+                        continue
+
+                    if selected.get("execution_mode") == "TAKER_1B":
+                        bk_name = str(selected["bucket"])
+                        bk_i = ordered.index(bk_name)
+                        ba = float(selected["best_ask"])
+                        bb = bk["bids"][bk_i]
+                        mid = 0.5 * (ba + bb) if bb is not None else ba
+                        sp = (ba - bb) if bb is not None else float(selected.get("spread") or 0.0)
+                        dep_usd = float(bk["ask_depth_usd"][bk_i])
+                        p1_b = float(p1_vec[bk_i])
+                        ps_b = float(pseb_vec[bk_i])
+                        p_exec_orig = max(0.0, p1_b - disagree_k * abs(p1_b - ps_b))
+                        p_eff = float(selected["p_exec"])
+                        regime = str(selected.get("seb_regime") or joint.get("seb_regime") or "STEADY")
+
+                        # Optional Ablation Axis 1 & quadratic disagreement check
+                        d60 = float(drop60[bk_i])
+                        d30 = float(drop30[bk_i])
+                        if fk_hard_60 is not None and d60 <= float(fk_hard_60):
+                            continue
+                        low_fk_w = max(0.0, 1.0 - ba / 0.45)
+                        extra_pen = (
+                            fk60_k * max(0.0, -d60)
+                            + fk60_low_k * max(0.0, -d60) * low_fk_w
+                            + fk30_k * max(0.0, -d30)
+                            + dis_quad_k * (max(0.0, p_exec_orig - ba - 0.15) ** 2)
+                        )
+                        adj_ed = float(selected.get("adj_edge") or 0.0)
+                        req_ed = float(selected.get("req_edge") or 0.08)
+                        if all_regime_kelly_f > 0.0:
+                            req_ed = max(req_ed, round(all_regime_kelly_f * (1.0 - ba), 6))
+                        wall_pen_1b = max(0.0, float(selected.get("steady_wall_penalty") or 0.0))
+                        h2p_pen_1b = max(0.0, float(selected.get("prepeak_horizon_penalty") or 0.0))
+                        # Note: `selected["req_edge"]` from `select_seb_bsm_p1_action` ALREADY includes `wall_pen_1b + h2p_pen_1b`!
+                        req_ed_eff = round(req_ed + extra_pen, 6)
+                        if (extra_pen > 0.0 or all_regime_kelly_f > 0.0) and adj_ed < req_ed_eff - 1e-9:
+                            continue
+
+                        # Exact production Kelly sizing + L2 book sweep
+                        kelly_eff_edge = adj_ed - wall_pen_1b - h2p_pen_1b - extra_pen
+                        eff_max_ask, scope_max_leg = seb_lane.effective_1b_caps(
+                            cfg=cfg_sel,
+                            settlement_unit=st_unit,
+                            local_hour=H,
+                            stake_usdc=float(cfg_sel.get("stake_usdc", 3.0)),
+                        )
+                        max_buy_cap = min(eff_max_ask, round(p_eff - req_ed_eff, 6))
+                        target_stake, hard_cap = resolve_kelly_leg_sizing(
+                            eff_edge=kelly_eff_edge,
+                            price=ba,
+                            cfg=cfg_sel,
+                            fallback_stake=float(cfg_sel.get("stake_usdc", 3.0)),
+                            fallback_max_leg_notional=scope_max_leg,
+                        )
+                        sized = seb_lane.small_stake_taker_take(
+                            selected["book_row"],
+                            target_stake,
+                            tick_size=selected["book_row"].get("price_tick_size") or 0.01,
+                            min_shares=float(cfg_sel.get("min_shares", 5.0)),
+                            walk_ticks=int(cfg_sel.get("walk_ticks", 1)),
+                            min_ask_depth_usdc=min_ask_depth,
+                            max_leg_notional_usdc=hard_cap,
+                            max_price_cap=max_buy_cap,
+                            walk_only_when_needed=False,
+                        )
+                        if sized.get("refusal"):
+                            continue
+                        eff_px = float(sized["limit_price"])
+                        shares = float(sized["shares"])
+                        cost_net = round(float(sized["cost_usdc"]), 4)
+                        if cost_net <= 0.0 or cost_net > (daily_cap - day_spend) + 1e-6:
+                            continue
+
+                        hit = (bk_i == winner_k)
+                        recycle_cost = round(0.001 * shares, 4) if hit else 0.0
+                        hold_pnl = round((shares - recycle_cost if hit else 0.0) - cost_net, 4)
+
+                        tr = {
+                            "station": st,
+                            "day": day,
+                            "season": meta["season"],
+                            "cluster": cluster,
+                            "unit": st_unit,
+                            "H": H,
+                            "entry_h": H,
+                            "entry_ev_h": ev_h,
+                            "sub": sub,
+                            "minute": loc_min,
+                            "regime": regime,
+                            "buckets": (bk_i,),
+                            "bucket_k": bk_i,
+                            "bucket": ordered[bk_i],
+                            "winner": ordered[winner_k],
+                            "hit": hit,
+                            "p1": round(p1_b, 4),
+                            "p_seb": round(ps_b, 4),
+                            "p_exec": round(p_exec_orig, 4),
+                            "p_eff": round(p_eff, 4),
+                            "eff_price": round(eff_px, 4),
+                            "mid": round(mid, 4),
+                            "spread": round(sp, 4),
+                            "ask_depth_usdc": round(dep_usd, 2),
+                            "drop60": round(d60, 4),
+                            "drop30": round(d30, 4),
+                            "tau": round(float(fr["tau"]), 4),
+                            "shares": round(shares, 4),
+                            "cost_net": cost_net,
+                            "pnl_net": hold_pnl,
+                            "hold_pnl": hold_pnl,
+                            "exit_type": "HOLD",
+                            "exit_price": None,
+                            "stopped_h": None,
+                        }
+                        trades.append(tr)
+                        open_pos = tr
+                        rounds_used += 1
+                        day_spend += cost_net
+
+                    elif selected.get("execution_mode") == "TAKER_2B" and rounds_used == 0:
+                        b1_nm, b2_nm = selected["buckets"]
+                        i1, i2 = ordered.index(b1_nm), ordered.index(b2_nm)
+                        d60_2b = min(float(drop60[i1]), float(drop60[i2]))
+                        if fk_hard_60 is not None and d60_2b <= float(fk_hard_60):
+                            continue
+                        extra_2b = fk60_k * max(0.0, -d60_2b)
+                        if extra_2b > 0.0 and float(selected["adj_edge"]) < float(selected["req_edge"]) + extra_2b - 1e-9:
+                            continue
+                        pair_stake = float(cfg_sel.get("pair_stake_usdc", 3.0))
+                        max_leg_n = float(cfg_sel.get("max_leg_notional_usdc", 3.85))
+                        eff_pair_stake, kelly_leg_cap_2b = resolve_kelly_leg_sizing(
+                            eff_edge=float(selected["adj_edge"]) - extra_2b,
+                            price=float(selected["pair_cost_sum"]),
+                            cfg=cfg_sel,
+                            fallback_stake=pair_stake,
+                            fallback_max_leg_notional=max(4.5, max_leg_n),
+                        )
+                        eff_leg_cap_2b = max(4.5, max_leg_n, kelly_leg_cap_2b)
+                        eff_pair_cap_2b = (
+                            max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
+                            if bool(cfg_sel.get("kelly_sizing_enabled", False))
+                            else float(cfg_sel.get("max_pair_notional_usdc", 4.5))
+                        )
+                        min_leg_2b = float(abl.get("pair_min_leg_ask", 0.04))
+                        pt2 = seb_lane.dual_bucket_equal_payout_take(
+                            book_rows_cur[i1],
+                            book_rows_cur[i2],
+                            eff_pair_stake,
+                            tick_size_1=book_rows_cur[i1].get("price_tick_size") or 0.01,
+                            tick_size_2=book_rows_cur[i2].get("price_tick_size") or 0.01,
+                            min_shares_1=5.0,
+                            min_shares_2=5.0,
+                            walk_ticks=int(cfg_sel.get("walk_ticks", 1)),
+                            max_pair_cost=float(cfg_sel.get("max_pair_cost_2b", 0.85)),
+                            min_leg_ask=min_leg_2b,
+                            min_leg_depth_usdc=min_ask_depth,
+                            max_leg_notional_usdc=eff_leg_cap_2b,
+                            max_pair_notional_usdc=eff_pair_cap_2b,
+                        )
+                        if pt2.get("refusal"):
+                            continue
+                        q1_s = float(pt2["legs"][0]["shares"])
+                        q2_s = float(pt2["legs"][1]["shares"])
+                        tot_c_s = round(float(pt2["total_cost_usdc"]), 4)
+                        min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))
+                        ev_p1_2b = q1_s * float(p1_vec[i1]) + q2_s * float(p1_vec[i2])
+                        ev_ps_2b = q1_s * float(pseb_vec[i1]) + q2_s * float(pseb_vec[i2])
+                        if tot_c_s <= 0.0 or min(ev_p1_2b, ev_ps_2b) < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
+                            continue
+                        if tot_c_s > (daily_cap - day_spend) + 1e-6:
+                            continue
+                        hit2 = winner_k in (i1, i2)
+                        win_sh = q1_s if winner_k == i1 else (q2_s if winner_k == i2 else 0.0)
+                        rec2 = round(0.001 * win_sh, 4) if hit2 else 0.0
+                        pnl2 = round((win_sh - rec2 if hit2 else 0.0) - tot_c_s, 4)
+                        p1_sum = float(p1_vec[i1] + p1_vec[i2])
+                        ps_sum = float(pseb_vec[i1] + pseb_vec[i2])
+                        pe_orig_2b = float(
+                            max(0.0, p1_vec[i1] - disagree_k * abs(p1_vec[i1] - pseb_vec[i1]))
+                            + max(0.0, p1_vec[i2] - disagree_k * abs(p1_vec[i2] - pseb_vec[i2]))
+                        )
+                        tr2 = {
+                            "station": st,
+                            "day": day,
+                            "season": meta["season"],
+                            "cluster": cluster,
+                            "unit": st_unit,
+                            "H": H,
+                            "entry_h": H,
+                            "entry_ev_h": ev_h,
+                            "sub": sub,
+                            "minute": loc_min,
+                            "regime": "TAKER_2B",
+                            "buckets": (i1, i2),
+                            "bucket_k": i1,
+                            "bucket": f"{b1_nm}+{b2_nm}",
+                            "winner": ordered[winner_k],
+                            "hit": hit2,
+                            "p1": round(p1_sum, 4),
+                            "p_seb": round(ps_sum, 4),
+                            "p_exec": round(pe_orig_2b, 4),
+                            "p_eff": round(float(selected["p_exec"]), 4),
+                            "eff_price": round(float(pt2["pair_cost_sum"]), 4),
+                            "mid": round(float(pt2["pair_cost_sum"]), 4),
+                            "spread": round(float(selected.get("spread") or 0.0), 4),
+                            "ask_depth_usdc": round(min(float(bk["ask_depth_usd"][i1]), float(bk["ask_depth_usd"][i2])), 2),
+                            "drop60": round(d60_2b, 4),
+                            "drop30": round(min(float(drop30[i1]), float(drop30[i2])), 4),
+                            "tau": round(float(fr["tau"]), 4),
+                            "shares": round(min(q1_s, q2_s), 4),
+                            "cost_net": tot_c_s,
+                            "pnl_net": pnl2,
+                            "hold_pnl": pnl2,
+                            "exit_type": "HOLD",
+                            "exit_price": None,
+                            "stopped_h": None,
+                        }
+                        trades.append(tr2)
+                        open_pos = tr2
+                        rounds_used += 1
+                        has_2b = True
+                        day_spend += tot_c_s
+
+    return {"trades": trades}
+
+
+def summarize(trades: Sequence[Mapping[str, Any]], days_list: Sequence[str]) -> dict[str, Any]:
+    n = len(trades)
+    if n == 0:
+        return {"n": 0, "wr": 0.0, "cost": 0.0, "pnl": 0.0, "roi": 0.0, "sharpe": 0.0, "max_dd": 0.0, "avg_px": 0.0, "avg_pe": 0.0}
+    w = sum(1 for t in trades if t["hit"])
+    cost = sum(float(t["cost_net"]) for t in trades)
+    pnl = sum(float(t["pnl_net"]) for t in trades)
+    by_d = defaultdict(float)
+    for t in trades:
+        by_d[t["day"]] += float(t["pnl_net"])
+    daily = [by_d.get(d, 0.0) for d in sorted(days_list)]
+    mu = float(np.mean(daily)) if daily else 0.0
+    sd = float(np.std(daily, ddof=1)) if len(daily) > 1 else 0.0
+    sharpe = (mu / sd * math.sqrt(365.0)) if sd > 1e-9 else 0.0
+    eq = peak = max_dd = 0.0
+    for v in daily:
+        eq += v
+        if eq > peak:
+            peak = eq
+        if eq - peak < max_dd:
+            max_dd = eq - peak
+    avg_px = sum(float(t["eff_price"]) for t in trades) / n
+    avg_pe = sum(float(t["p_exec"]) for t in trades) / n
+    lt40 = sum(1 for t in trades if float(t["eff_price"]) < 0.40) / n * 100.0
+    stopped = sum(1 for t in trades if t["exit_type"] == "SELL_STOP")
+    return {
+        "n": n,
+        "wr": round(w / n * 100.0, 2),
+        "cost": round(cost, 2),
+        "pnl": round(pnl, 2),
+        "roi": round(pnl / cost * 100.0, 2) if cost > 0 else 0.0,
+        "sharpe": round(sharpe, 2),
+        "max_dd": round(max_dd, 2),
+        "avg_px": round(avg_px * 100.0, 1),
+        "avg_pe": round(avg_pe * 100.0, 1),
+        "overconf": round((avg_pe - w / n) * 100.0, 1),
+        "lt40_pct": round(lt40, 1),
+        "stopped": stopped,
+    }
+
+
+def compare_trades(base_trades: Sequence[Mapping[str, Any]], cand_trades: Sequence[Mapping[str, Any]], days_list: Sequence[str]) -> dict[str, Any]:
+    b_map = {(t["day"], t["station"], t["bucket"]): t for t in base_trades}
+    c_map = {(t["day"], t["station"], t["bucket"]): t for t in cand_trades}
+    dropped = [b_map[k] for k in b_map if k not in c_map]
+    added = [c_map[k] for k in c_map if k not in b_map]
+    miskilled_w = [t for t in dropped if t["pnl_net"] > 0]
+    avoided_l = [t for t in dropped if t["pnl_net"] <= 0]
+
+    # Paired daily bootstrap P(delta_pnl > 0)
+    bd = defaultdict(float); cd = defaultdict(float)
+    for t in base_trades: bd[t["day"]] += float(t["pnl_net"])
+    for t in cand_trades: cd[t["day"]] += float(t["pnl_net"])
+    diffs = np.array([cd.get(d, 0.0) - bd.get(d, 0.0) for d in sorted(days_list)], float)
+    rng = np.random.default_rng(20261217)
+    boot = rng.choice(diffs, size=(4000, len(diffs)), replace=True).sum(axis=1)
+    p_gt0 = float(np.mean(boot > 0.0) * 100.0)
+
+    ret_pct = (len(cand_trades) / len(base_trades) * 100.0) if base_trades else 100.0
+    return {
+        "retention_pct": round(ret_pct, 1),
+        "delta_pnl": round(sum(t["pnl_net"] for t in cand_trades) - sum(t["pnl_net"] for t in base_trades), 2),
+        "boot_p_gt0": round(p_gt0, 1),
+        "dropped_n": len(dropped),
+        "miskilled_w_n": len(miskilled_w),
+        "miskilled_w_pnl": round(sum(t["pnl_net"] for t in miskilled_w), 2),
+        "avoided_l_n": len(avoided_l),
+        "avoided_l_pnl": round(sum(t["pnl_net"] for t in avoided_l), 2),
+        "added_n": len(added),
+        "added_pnl": round(sum(t["pnl_net"] for t in added), 2),
+    }
+
+
+def run_audit(panel: Mapping[str, Any]) -> None:
+    aut49 = sorted(panel["windows"]["AUTUMN_49D"])
+    aut34 = sorted(panel["windows"]["AUTUMN_34D"])
+    win11 = sorted(panel["windows"]["WINTER_11D"])
+    oos45 = sorted(set(aut34) | set(win11))
+    all60 = sorted(set(aut49) | set(win11))
+
+    print("\n================ 1. THREE-REGIME ALIGNMENT AUDIT (45d STRICT OOS & 60d) ================")
+    for mode in ("legacy_eoh", "real_l2_eoh", "live_multipoint"):
+        res = simulate_seb_regime(panel, all60, mode=mode)["trades"]
+        s60 = summarize(res, all60)
+        s45 = summarize([t for t in res if t["day"] in set(oos45)], oos45)
+        s34 = summarize([t for t in res if t["day"] in set(aut34)], aut34)
+        s11 = summarize([t for t in res if t["day"] in set(win11)], win11)
+        print(f"\n  [{mode.upper()}]")
+        for lbl, s, nd in [("ALL 60d", s60, 60), ("OOS 45d", s45, 45), ("AUT 34d", s34, 34), ("WIN 11d", s11, 11)]:
+            print(f"    {lbl:<8}: n={s['n']:>3} ({s['n']/nd:>4.1f}/d) | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% (<40c:{s['lt40_pct']:>4.1f}%) | AvgPe={s['avg_pe']:>4.1f}% (Overconf {s['overconf']:>+5.1f}pp) | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+5.1f}%) | Sh={s['sharpe']:>+5.2f} | DD=${s['max_dd']:>+6.2f} | Stop={s['stopped']}")
+
+    # Detailed microstructure slices on REAL_L2_LIVE_MULTIPOINT (OOS 45d)
+    mp_all = simulate_seb_regime(panel, all60, mode="live_multipoint")["trades"]
+    mp_45 = [t for t in mp_all if t["day"] in set(oos45)]
+
+    print("\n================ 2. LIVE_MULTIPOINT (45d STRICT OOS) MICROSTRUCTURE SLICES ================")
+    print("  --- By Intra-Hour Checkpoint (sub=0 :00-:10 vs sub=1 :11-:35 vs sub=2 :36-:58) ---")
+    for sub, lbl in ((0, ":00-:10 (sub=0)"), (1, ":11-:35 (sub=1)"), (2, ":36-:58 (sub=2)")):
+        sub_t = [t for t in mp_45 if t["sub"] == sub]
+        s = summarize(sub_t, oos45)
+        fk_n = sum(1 for t in sub_t if t["drop60"] <= -0.05)
+        print(f"    {lbl:<18}: n={s['n']:>3} | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% | FK(<=-5c)={fk_n:>2} | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+6.1f}%)")
+
+    print("  --- By Pre-Entry 60m Market Drop (Falling Knife Slice, 45d OOS) ---")
+    for lbl, pred in [
+        ("Crash    (drop60 <= -0.10)", lambda t: t["drop60"] <= -0.10),
+        ("Drop     (-0.10 < d <= -0.05)", lambda t: -0.10 < t["drop60"] <= -0.05),
+        ("Mild     (-0.05 < d <= -0.01)", lambda t: -0.05 < t["drop60"] <= -0.01),
+        ("Flat/Up  (drop60 > -0.01)", lambda t: t["drop60"] > -0.01),
+    ]:
+        sub_t = [t for t in mp_45 if pred(t)]
+        s = summarize(sub_t, oos45)
+        print(f"    {lbl:<30}: n={s['n']:>3} | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% | AvgPe={s['avg_pe']:>4.1f}% | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+6.1f}%)")
+
+    print("  --- By Entry Price Bucket (45d OOS) ---")
+    for lbl, lo, hi in [("<0.20", 0, 0.20), ("0.20-0.30", 0.20, 0.30), ("0.30-0.40", 0.30, 0.40), ("0.40-0.55", 0.40, 0.55), (">=0.55", 0.55, 1.01)]:
+        sub_t = [t for t in mp_45 if lo <= t["eff_price"] < hi]
+        s = summarize(sub_t, oos45)
+        print(f"    px {lbl:<10}: n={s['n']:>3} | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% | AvgPe={s['avg_pe']:>4.1f}% (Overconf {s['overconf']:>+5.1f}pp) | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+6.1f}%)")
+
+    print("  --- By 09-10h Opening Burst (:00-:10 vs :11-:58, 45d OOS) ---")
+    for hl, hpred in [("09-10h", lambda t: t["H"] in (9, 10)), ("11-12h", lambda t: t["H"] in (11, 12)), ("13-18h", lambda t: t["H"] >= 13)]:
+        s0 = summarize([t for t in mp_45 if hpred(t) and t["sub"] == 0], oos45)
+        s1 = summarize([t for t in mp_45 if hpred(t) and t["sub"] > 0], oos45)
+        print(f"    {hl} | sub=0(:00-:10): n={s0['n']:>2} WR={s0['wr']:>5.1f}% PnL=${s0['pnl']:>+6.2f} ({s0['roi']:>+5.1f}%) || sub>0(:11-:58): n={s1['n']:>3} WR={s1['wr']:>5.1f}% PnL=${s1['pnl']:>+7.2f} ({s1['roi']:>+5.1f}%)")
+
+
+def run_ablations(panel: Mapping[str, Any], out_json: Path | None = None) -> dict[str, Any]:
+    aut49 = sorted(panel["windows"]["AUTUMN_49D"])
+    aut34 = sorted(panel["windows"]["AUTUMN_34D"])
+    win11 = sorted(panel["windows"]["WINTER_11D"])
+    oos45 = sorted(set(aut34) | set(win11))
+    all60 = sorted(set(aut49) | set(win11))
+
+    jcache = precompute_multipoint_joints(panel)
+    base_60 = simulate_seb_regime(panel, all60, mode="live_multipoint", joint_cache=jcache)["trades"]
+    base_45 = [t for t in base_60 if t["day"] in set(oos45)]
+
+    candidates = [
+        ("BASE_LIVE_HEAD", {}),
+        # Axis 1: Entry Timing & Low-Px Falling-Knife Protection
+        ("A1_MINH10", {"min_hour": 10}),
+        ("A2_MINH10_SKIP_10OPEN", {"min_hour": 10, "skip_open_sub0": True}),
+        ("A3_MINH11", {"min_hour": 11}),
+        ("A4_H2P_5.0", {"max_h2p": 5.0}),
+        ("A5_FK60_LOWPX_k0.35", {"fk60_low_k": 0.35}),
+        ("A5_FK60_LOWPX_k0.60", {"fk60_low_k": 0.60}),
+        ("A6_FK60_ALL_k0.25", {"fk60_pen_k": 0.25}),
+        ("A7_FK60_HARD_-15c", {"fk_hard_60": -0.15}),
+        # Axis 2: 20-40c Overconfidence, Market-Prior Shrinkage & 2B Dying-Leg Guard
+        ("B1_LIN_SHRINK_w0.10", {"mkt_shrink_w": 0.10}),
+        ("B1_LIN_SHRINK_w0.15", {"mkt_shrink_w": 0.15}),
+        ("B2_LOGIT_SHRINK_w0.15", {"mkt_logit_w": 0.15}),
+        ("B3_LOWPX_SHRINK_w0.20", {"low_px_shrink_w": 0.20}),
+        ("B3_LOWPX_SHRINK_w0.30", {"low_px_shrink_w": 0.30}),
+        ("B4_ALLREG_KELLY_f0.26", {"all_regime_kelly_f": 0.26}),
+        ("B4_ALLREG_KELLY_f0.30", {"all_regime_kelly_f": 0.30}),
+        ("B5_MIN_ASK_0.24", {"min_ask": 0.24}),
+        ("B5_MIN_ASK_0.28", {"min_ask": 0.28}),
+        ("B6_2B_MIN_LEG_0.15", {"pair_min_leg_ask": 0.15}),
+        # Axis 3: High-Retention Orthogonal Combos
+        ("C1_H10_SKIP0+KELLY0.26+FKL0.4", {"min_hour": 10, "skip_open_sub0": True, "all_regime_kelly_f": 0.26, "fk60_low_k": 0.40}),
+        ("C2_H11+KELLY0.26+FKL0.35", {"min_hour": 11, "all_regime_kelly_f": 0.26, "fk60_low_k": 0.35}),
+        ("C3_H10_SKIP0+LOWPX0.25+FKL0.35", {"min_hour": 10, "skip_open_sub0": True, "low_px_shrink_w": 0.25, "fk60_low_k": 0.35}),
+        ("C4_H11+LOWPX0.25+FKL0.35", {"min_hour": 11, "low_px_shrink_w": 0.25, "fk60_low_k": 0.35}),
+    ]
+
+    print("\n================ 3. CROSS-SEASON ABLATIONS ON LIVE_MULTIPOINT REAL L2 (45d STRICT OOS) ================")
+    hdr = f"{'Candidate':<28} | {'45d n(Ret%)':>12} {'WR%':>5} {'PnL($)':>8} {'ROI%':>6} {'Sh':>5} {'P>0':>5} | {'AUT34($/n)':>12} {'WIN11($/n)':>11} | {'Drop W/L':>9} {'Miskill$':>8}"
+    print(hdr)
+    print("-" * len(hdr))
+    report = {}
+    for name, abl in candidates:
+        t60 = base_60 if not abl else simulate_seb_regime(panel, all60, mode="live_multipoint", ablation=abl, joint_cache=jcache)["trades"]
+        t45 = [t for t in t60 if t["day"] in set(oos45)]
+        t34 = [t for t in t60 if t["day"] in set(aut34)]
+        t11 = [t for t in t60 if t["day"] in set(win11)]
+        s45 = summarize(t45, oos45)
+        s34 = summarize(t34, aut34)
+        s11 = summarize(t11, win11)
+        s60 = summarize(t60, all60)
+        cmp45 = compare_trades(base_45, t45, oos45)
+        # Cluster breakdown on 45d OOS
+        by_cl = {}
+        for cl in sorted({t["cluster"] for t in base_45} | {t["cluster"] for t in t45}):
+            sc_b = summarize([t for t in base_45 if t["cluster"] == cl], oos45)
+            sc_c = summarize([t for t in t45 if t["cluster"] == cl], oos45)
+            by_cl[cl] = {"base_pnl": sc_b["pnl"], "cand_pnl": sc_c["pnl"], "delta_pnl": round(sc_c["pnl"] - sc_b["pnl"], 2), "n": sc_c["n"]}
+        report[name] = {"ablation": abl, "oos45": s45, "aut34": s34, "win11": s11, "all60": s60, "cmp45": cmp45, "clusters45": by_cl}
+        print(
+            f"{name:<28} | {s45['n']:>3} ({cmp45['retention_pct']:>5.1f}%) {s45['wr']:>5.1f} {s45['pnl']:>+8.2f} {s45['roi']:>+5.1f}% {s45['sharpe']:>+5.2f} {cmp45['boot_p_gt0']:>4.1f}% | "
+            f"{s34['pnl']:>+6.1f}/{s34['n']:<3d}  {s11['pnl']:>+6.1f}/{s11['n']:<2d}  | "
+            f"{cmp45['miskilled_w_n']:>2}W/{cmp45['avoided_l_n']:<2d}L   {cmp45['miskilled_w_pnl']:>+7.2f}"
+        )
+
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        print(f"\nSaved full ablation report to {out_json}")
+    return report
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build", action="store_true", help="Build & cache 60d real multi-point L2 CLOB panel")
+    ap.add_argument("--audit", action="store_true", help="Run 3-regime alignment audit & microstructure slices")
+    ap.add_argument("--ablate", action="store_true", help="Run cross-season ablations on both core issues")
+    ap.add_argument("--cache", default=str(DEFAULT_CACHE_PKL))
+    ap.add_argument("--out-json", default=str(HOT / "cache" / "live_regime_l2_ablation_report.json"))
+    args = ap.parse_args()
+
+    cache_p = Path(args.cache)
+    if args.build or not cache_p.exists():
+        panel = build_panel(cache_p)
+    else:
+        with cache_p.open("rb") as fh:
+            panel = pickle.load(fh)
+        print(f"[LOAD] Loaded {cache_p} ({len(panel['mp_books'])} multi-point real L2 books)", flush=True)
+
+    if args.audit:
+        run_audit(panel)
+    if args.ablate:
+        run_ablations(panel, Path(args.out_json))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

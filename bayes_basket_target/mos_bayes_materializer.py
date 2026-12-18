@@ -557,6 +557,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
             peak_regime=seb_state.get('peak_regime'),
             hours_to_peak=seb_state.get('hours_to_peak'),
             post_pk_adv=seb_state.get('post_pk_adv'),
+            peak_regime_true=seb_state.get('peak_regime_true'),
+            hours_to_peak_true=seb_state.get('hours_to_peak_true'),
+            post_pk_adv_true=seb_state.get('post_pk_adv_true'),
             m4_convergence_gate=(
                 number(seb_state.get('g_m4_sat' if seb_mode == 'FULL_SAT' else 'g_m4_nosat', 0.0))
                 if is_v14_seb
@@ -572,12 +575,24 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         m_sum = math.fsum(masked_raw)
         masked_prior = [v / m_sum for v in masked_raw] if m_sum > 0 else list(prior_vec)
         sky_fc_c = number(seb_res['rad_forcing_c'])
+        if 'canonical_pseb_vec' in seb_res:
+            # Axiom-5 SSOT (A3_PSEB_DISC): derive mu_c / delta_total_out uniquely from E_disc(P_seb)
+            ssot_tmax_c = _seb_p1.compute_discrete_bucket_expectation_c(
+                ordered_buckets=ordered,
+                bucket_intervals_c=intervals,
+                probabilities_vec=seb_res['canonical_pseb_vec'],
+            )
+            if abs(ssot_tmax_c - number(seb_res['raw_expected_tmax_c'])) > 1e-12:
+                raise ContractError('mos_execution_ssot_expectation_mismatch')
+            mu_c_out = ssot_tmax_c
+        else:
+            mu_c_out = number(seb_res['raw_expected_tmax_c'])
         delta_total_out = number(seb_res['delta_total_c'])
         math_body = {
             'schema': MATH_SCHEMA_SEB,
             'probabilities': list(seb_res['probabilities_vec']),
             'masked_prior': masked_prior,
-            'mu_c': number(seb_res['raw_expected_tmax_c']),
+            'mu_c': mu_c_out,
             'delta_c': delta_total_out,
             'reference_forecast_c': number(doc['forecast_tmax_c']),
             'effective_noise_sd_c': number(seb_res['sigma_fut_c']),

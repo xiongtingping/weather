@@ -1701,12 +1701,18 @@ def _latest_seb_physical_inputs(
         live_bkts = [b for b in ordered_buckets if b not in hard_ex_set]
         if live_bkts:
             p_peak_locked = _finite_float(p_seb.get(live_bkts[0]))
-    peak_regime_raw = seb_rec.get("peak_regime")
+    # A2_PLUS_H2P (0 DOF): prefer permanently decoupled true post-day-peak risk-control labels
+    # relative to c_pk_day; gracefully fall back to legacy fields on older committed envelopes.
+    peak_regime_raw = seb_rec.get("peak_regime_true") or seb_rec.get("peak_regime")
     peak_regime = str(peak_regime_raw).strip().upper() if peak_regime_raw else None
-    post_pk_adv = _finite_float(seb_rec.get("post_pk_adv"))
+    post_pk_adv = _finite_float(seb_rec.get("post_pk_adv_true"))
+    if post_pk_adv is None:
+        post_pk_adv = _finite_float(seb_rec.get("post_pk_adv"))
     if post_pk_adv is None:
         post_pk_adv = 0.0
-    hours_to_peak = _finite_float(seb_rec.get("hours_to_peak"))
+    hours_to_peak = _finite_float(seb_rec.get("hours_to_peak_true"))
+    if hours_to_peak is None:
+        hours_to_peak = _finite_float(seb_rec.get("hours_to_peak"))
     if hours_to_peak is None:
         hours_to_peak = _finite_float(math_rec.get("hours_to_peak"))
     peak_hour_local = _finite_float(seb_rec.get("peak_hour_local"))
