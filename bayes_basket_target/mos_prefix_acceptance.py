@@ -359,7 +359,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             fc, forecast = _forecast(
                 weather_store, forecast_key, station, day, zone, axis, cutoff,
                 required_fields=req_fields,
-                optional_fields=('temp_c',),
+                optional_fields=('temp_c', 'cloud_pct'),
             )
             for h_idx in range(24):
                 if fc[h_idx].get('temp_c') is not None:
