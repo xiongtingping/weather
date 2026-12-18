@@ -2244,104 +2244,6 @@ def compute_upper_air_operators_v3(
     )
 
 
-def compute_upper_air_operators(
-    *,
-    elevation_m: float,
-    hour: int,
-    tau: float,
-    rem: float,
-    act: float,
-    t_obs_c: float,
-    c_fut_max_c: float,
-    low_obs: float,
-    rh_obs_pct: float | None,
-    upper_air_24h: Mapping[str, Sequence[float | None]] | None,
-) -> tuple[tuple[float, float, float, float], tuple[float, float]]:
-    """Exact pure upper-air & BLH physical operator builder shared by offline training and live P1."""
-    if not upper_air_24h:
-        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
-
-    t850 = upper_air_24h.get("t850_c") or ()
-    t925 = upper_air_24h.get("t925_c") or ()
-    t700 = upper_air_24h.get("t700_c") or ()
-    blh = upper_air_24h.get("blh_m") or ()
-    if len(t850) < 24 and len(t700) < 24:
-        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
-
-    h_c = max(0, min(23, int(hour)))
-    elev = float(elevation_m)
-
-    if elev >= 950.0:
-        up_arr, z_up = (t700, 3010.0) if (len(t700) == 24 and t700[h_c] is not None) else (t850, 1500.0)
-        if elev >= 1350.0 or len(t850) < 24 or t850[h_c] is None:
-            low_arr, z_low = up_arr, z_up
-        else:
-            low_arr, z_low = t850, 1500.0
-    else:
-        up_arr, z_up = t850, 1460.0
-        if elev < 550.0 and len(t925) == 24 and t925[h_c] is not None:
-            low_arr, z_low = t925, 760.0
-        else:
-            low_arr, z_low = t850, 1460.0
-
-    t_low_now = low_arr[h_c] if h_c < len(low_arr) else None
-    if t_low_now is None:
-        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0)
-
-    blh_aft = [float(blh[k]) for k in range(11, 17) if k < len(blh) and blh[k] is not None]
-    blh_pk = max(blh_aft) if blh_aft else 900.0
-
-    dz_low = max(100.0, z_low - elev)
-    inv_excess_c = (float(t_low_now) + 0.0060 * dz_low) - float(t_obs_c)
-    s_inv = max(0.0, min(2.0, (inv_excess_c - 1.0) / 4.0))
-
-    rh_wet = max(0.0, min(1.0, (float(rh_obs_pct) - 60.0) / 40.0)) if rh_obs_pct is not None else 0.3
-    moist_trap = 0.30 + 0.70 * max(max(0.0, min(1.0, float(low_obs))), rh_wet)
-    f_shallow = max(0.0, min(1.3, (800.0 - blh_pk) / 550.0))
-    shallow_inv_trap = max(0.0, min(2.0, s_inv * f_shallow * moist_trap)) * float(act)
-
-    dz_up = max(200.0, z_up - elev)
-    pk_start = min(16, max(11, h_c))
-    pot_vals = [
-        float(up_arr[k]) + 0.0095 * dz_up
-        for k in range(pk_start, 17)
-        if k < len(up_arr) and up_arr[k] is not None
-    ]
-    theta_up_pk = max(pot_vals) if pot_vals else (float(t_low_now) + 0.0095 * dz_low)
-    e_pot = max(0.0, min(1.8, (theta_up_pk - float(c_fut_max_c)) / 3.5))
-    f_deep = max(0.0, min(1.5, (blh_pk - 850.0) / 900.0))
-    # v20 CLEAN_CORE (D1c_P19_SQ_OVC): nonlinear overcast-zeroing optical gate (1 - lo^2)
-    # strictly zeros deep-mix surge under 100% overcast while preserving scattered-cloud convection.
-    lo_dm = max(0.0, min(1.0, float(low_obs)))
-    deep_mix_surge = max(0.0, min(2.0, f_deep * e_pot * max(0.0, 1.0 - lo_dm * lo_dm))) * float(act)
-
-    t_up_08 = up_arr[8] if len(up_arr) > 8 else None
-    t_up_15 = up_arr[15] if len(up_arr) > 15 else None
-    if t_up_08 is not None and t_up_15 is not None:
-        upper_adv_trend = max(-2.0, min(2.0, (float(t_up_15) - float(t_up_08)) / 3.5)) * float(act)
-    else:
-        upper_adv_trend = 0.0
-
-    blh_vent_anom = max(-1.2, min(1.8, (blh_pk - 950.0) / 750.0)) * float(act)
-
-    shallow_blh_sc = max(-1.0, min(1.2, (700.0 - blh_pk) / 550.0)) * float(rem)
-    z_brk = (blh_pk - 700.0) / 380.0
-    inv_breakup_uncert = max(0.0, min(1.8, s_inv * math.exp(-(z_brk * z_brk)))) * float(rem)
-
-    return (
-        (
-            round(shallow_inv_trap, 6),
-            round(deep_mix_surge, 6),
-            round(upper_adv_trend, 6),
-            round(blh_vent_anom, 6),
-        ),
-        (
-            round(shallow_blh_sc, 6),
-            round(inv_breakup_uncert, 6),
-        ),
-    )
-
-
 def _load_station_meta() -> dict[str, dict[str, Any]]:
     global _STATION_META_CACHE
     if _STATION_META_CACHE is None:
@@ -3210,7 +3112,7 @@ def build_live_seb_state(
     cooling_uncertainty_c: float | None = None,
     continuous_obs_clock: bool = False,
     apply_v26_dry_gates: bool = True,
-    _include_gear_history: bool = True,
+    _include_gear_history: bool = False,
 ) -> dict[str, Any]:
     """Build exact 18-op SEB physical state from verified live MOS prefix sources.
 
@@ -3222,7 +3124,6 @@ def build_live_seb_state(
     lat = float(meta.get("latitude", 35.0))
     lon = float(meta.get("longitude", 0.0))
     is_us_f = str(meta.get("unit", "C")).upper() == "F"
-    is_coastal = bool(meta.get("coastal_sea_breeze", False))
     hemi = str(meta.get("hemisphere", "N")).upper()
 
     taper_spec = station_sector_taper_spec(st, hemisphere=hemi)
@@ -3500,7 +3401,6 @@ def build_live_seb_state(
                     crit_trans += 0.6 * sw_day_scale
 
         if 7 <= h_clamped <= 17:
-            mid_c = max(0.0, min(1.0, max(0.0, float(co_now) - low_obs_val))) if co_now is not None else 0.0
             surps = []
             for hc in range(max(6, h_clamped - 3), h_clamped + 1):
                 co = _val(hc, "mos_eff_cloud_proxy")
@@ -3794,7 +3694,15 @@ def build_live_seb_state(
     # v14 M4 four-fold smooth convergence damping gates (FULL_SAT & METAR_ONLY_NO_SAT)
     act_m4 = (0.15 + 0.85 * min(1.0, tau / 0.18)) * (1.0 - tau)
     raw_slope_m4 = (float(phi_29[7]) / max(act_m4, 1e-4)) if act_m4 > 1e-4 else 0.0
-    td_raw_m4 = float(fx16["tdev_01"]) if fx16.get("tdev_01") is not None else float(t_dev)
+    tdev_01_clamped: float | None = float(fx16["tdev_01"]) if fx16.get("tdev_01") is not None else None
+    if tdev_01_clamped is not None and running_max_c is not None and math.isfinite(float(running_max_c)):
+        max_allowed_tdev = max(
+            -12.0,
+            min(12.0, (float(running_max_c) - max(0.0, float(cooling_from_peak_c))) - c_now),
+        )
+        if tdev_01_clamped > max_allowed_tdev + 1e-6:
+            tdev_01_clamped = max_allowed_tdev
+    td_raw_m4 = tdev_01_clamped if tdev_01_clamped is not None else float(t_dev)
     td_eff_m4 = td_raw_m4 + (
         0.65 * cool_day_val
         if (0.35 <= tau < 0.78 and 0.0 < cool_day_val <= 1.05 and hrs_day_val <= 1.5)
@@ -3849,7 +3757,7 @@ def build_live_seb_state(
         "t_obs_c": round(t_obs, 4),
         "eff_local_hour": round(eff_h_float, 4),
         "t_dev_c": round(t_dev, 5),
-        "t_dev_01_c": round(float(fx16["tdev_01"]), 5) if fx16.get("tdev_01") is not None else None,
+        "t_dev_01_c": round(tdev_01_clamped, 5) if tdev_01_clamped is not None else None,
         "yday_err_c": round(max(-4.0, min(4.0, float(yday_err_c))), 5),
         "shape_spread_c": round(max(0.0, min(2.5, float(shape_spread_c))), 5),
         "sw_day_scale": round(sw_day_scale, 5),
@@ -3976,3 +3884,205 @@ def build_live_seb_state(
         out_state["rho_gear_seq_full"] = rho_gear_seq_full
         out_state["rho_gear_seq_metar"] = rho_gear_seq_metar
     return out_state
+
+_M4_CAPABLE_SCHEMAS = frozenset({
+    ARTIFACT_SCHEMA_V14, ARTIFACT_SCHEMA_V15, ARTIFACT_SCHEMA_V16, ARTIFACT_SCHEMA_V17,
+    ARTIFACT_SCHEMA_V18, ARTIFACT_SCHEMA_V19, ARTIFACT_SCHEMA_V20, ARTIFACT_SCHEMA_V21,
+    ARTIFACT_SCHEMA_V22, ARTIFACT_SCHEMA_V23, ARTIFACT_SCHEMA_V24, ARTIFACT_SCHEMA_V25,
+    ARTIFACT_SCHEMA_V26, ARTIFACT_SCHEMA_V27,
+})
+_V12_PLUS_SCHEMAS = _M4_CAPABLE_SCHEMAS | frozenset({ARTIFACT_SCHEMA_V12, ARTIFACT_SCHEMA_V13})
+_V11_PLUS_SCHEMAS = _V12_PLUS_SCHEMAS | frozenset({ARTIFACT_SCHEMA_V11})
+
+
+def resolve_canonical_m4_gate(
+    artifact: Mapping[str, Any],
+    *,
+    evidence_mode: str,
+    seb_state: Mapping[str, Any],
+    require_present: bool = False,
+) -> float:
+    """Single canonical M4 convergence gate resolver shared by live materializer and offline G4 harnesses.
+
+    Mirrors ``mos_bayes_materializer.py:560-564`` verbatim:
+      - Returns ``0.0`` for pre-v14 schemas lacking M4 damping.
+      - Reads ``g_m4_sat`` for ``FULL_SAT`` and ``g_m4_nosat`` for ``METAR_ONLY_NO_SAT``.
+      - When ``require_present=True`` and ``mode_doc.get('m4_rho_damp_kappa') > 0``, fails closed
+        with ``ContractError`` if the corresponding gate key is absent or non-finite in ``seb_state``.
+    """
+    if evidence_mode not in EVIDENCE_MODES:
+        raise ContractError(f"seb_p1_invalid_evidence_mode:{evidence_mode}")
+    schema = str(artifact.get("schema") or "")
+    if schema not in _M4_CAPABLE_SCHEMAS:
+        return 0.0
+    gate_key = "g_m4_sat" if evidence_mode == "FULL_SAT" else "g_m4_nosat"
+    modes = artifact.get("modes")
+    mode_doc = modes.get(evidence_mode) if isinstance(modes, Mapping) else None
+    kappa = float(mode_doc.get("m4_rho_damp_kappa") or 0.0) if isinstance(mode_doc, Mapping) else 0.0
+    raw = seb_state.get(gate_key)
+    if raw is None:
+        if require_present and kappa > 0.0:
+            raise ContractError(f"seb_p1_m4_gate_missing:{evidence_mode}:{gate_key}")
+        return 0.0
+    return _finite_float(raw, f"seb_p1_m4_gate_nonfinite:{gate_key}")
+
+
+def build_canonical_infer_kwargs(
+    *,
+    artifact: Mapping[str, Any],
+    station_id: str,
+    event_date: str,
+    evidence_mode: str,
+    ordered_buckets: Sequence[str],
+    bucket_intervals_c: Mapping[str, Sequence[float | None]],
+    prior_p0: Sequence[float],
+    p0_mu_c: float,
+    excluded_indices: Sequence[int],
+    seb_state: Mapping[str, Any],
+    rmax_c: float,
+    cool_from_peak_c: float,
+    hours_since_peak: float,
+    floor: float = PROBABILITY_FLOOR,
+    require_m4_gate_present: bool = False,
+) -> dict[str, Any]:
+    """Assemble canonical ``seb_bayes_p1.infer(...)`` kwargs matching ``mos_bayes_materializer.py`` verbatim.
+
+    Ensures offline four-gate / ablation harnesses and live production materializer share the exact
+    same schema dispatch (``phi_29``, ``x_scale_v12``, ``tau_24h``, ``t_dev_01_c``, ``g_m4_sat`` /
+    ``g_m4_nosat``, ``ua_adv_raw``, ``raw_slope_anom``, ``solar_elev_deg``).
+    """
+    if evidence_mode not in EVIDENCE_MODES:
+        raise ContractError(f"seb_p1_invalid_evidence_mode:{evidence_mode}")
+    schema = str(artifact.get("schema") or "")
+    is_v12_seb = schema in _V12_PLUS_SCHEMAS
+    is_v11_seb = schema in _V11_PLUS_SCHEMAS
+    gear_key = "rho_gear_seq_full" if evidence_mode == "FULL_SAT" else "rho_gear_seq_metar"
+    if is_v12_seb:
+        phi_arg = list(
+            seb_state.get("phi_29")
+            or (list(seb_state.get("phi_27") or (list(seb_state["phi_24"]) + [0.0, 0.0, 0.0])) + [0.0, 0.0])
+        )
+        x_scale_arg = list(
+            seb_state.get("x_scale_v12")
+            or seb_state.get("x_scale_v5")
+            or seb_state.get("x_scale_v3")
+            or seb_state.get("x_scale_ua")
+            or (0.0, 0.0)
+        )
+        tau_arg = _finite_float(seb_state.get("tau_24h", seb_state["tau"]), "seb_p1_tau_nonfinite")
+        post_cut_arg = _finite_float(seb_state.get("post_cut_24h", seb_state["post_cut"]), "seb_p1_post_cut_nonfinite")
+        tau_orig_arg: float | None = _finite_float(seb_state["tau"], "seb_p1_tau_orig_nonfinite")
+        cool_arg = (
+            _finite_float(seb_state["cool_day_c"], "seb_p1_cool_nonfinite")
+            if seb_state.get("cool_day_c") is not None
+            else _finite_float(cool_from_peak_c, "seb_p1_cool_nonfinite")
+        )
+        hrs_arg = (
+            _finite_float(seb_state["hrs_since_day_peak"], "seb_p1_hrs_nonfinite")
+            if seb_state.get("hrs_since_day_peak") is not None
+            else _finite_float(hours_since_peak, "seb_p1_hrs_nonfinite")
+        )
+        local_h_arg: float | None = (
+            _finite_float(seb_state["local_hour_for_tail"], "seb_p1_local_hour_nonfinite")
+            if seb_state.get("local_hour_for_tail") is not None
+            else (
+                _finite_float(seb_state["eff_local_hour"], "seb_p1_local_hour_nonfinite")
+                if seb_state.get("eff_local_hour") is not None
+                else None
+            )
+        )
+    else:
+        phi_arg = (
+            list(seb_state.get("phi_27") or (list(seb_state["phi_24"]) + [0.0, 0.0, 0.0]))
+            if is_v11_seb
+            else list(seb_state.get("phi_24") or seb_state.get("phi_22") or seb_state["phi_18"])
+        )
+        x_scale_arg = list(
+            seb_state.get("x_scale_v5")
+            or seb_state.get("x_scale_v3")
+            or seb_state.get("x_scale_ua")
+            or (0.0, 0.0)
+        )
+        tau_arg = _finite_float(seb_state["tau"], "seb_p1_tau_nonfinite")
+        post_cut_arg = _finite_float(seb_state["post_cut"], "seb_p1_post_cut_nonfinite")
+        tau_orig_arg = None
+        cool_arg = _finite_float(cool_from_peak_c, "seb_p1_cool_nonfinite")
+        hrs_arg = _finite_float(hours_since_peak, "seb_p1_hrs_nonfinite")
+        local_h_arg = None
+    tdev_arg = (
+        _finite_float(seb_state["t_dev_01_c"], "seb_p1_tdev01_nonfinite")
+        if (is_v11_seb and seb_state.get("t_dev_01_c") is not None)
+        else _finite_float(seb_state["t_dev_c"], "seb_p1_tdev_nonfinite")
+    )
+    m4_gate = resolve_canonical_m4_gate(
+        artifact,
+        evidence_mode=evidence_mode,
+        seb_state=seb_state,
+        require_present=require_m4_gate_present,
+    )
+    return {
+        "artifact": artifact,
+        "station_id": station_id,
+        "event_date": event_date,
+        "evidence_mode": evidence_mode,
+        "ordered_buckets": list(ordered_buckets),
+        "bucket_intervals_c": bucket_intervals_c,
+        "prior_p0": list(prior_p0),
+        "p0_mu_c": _finite_float(p0_mu_c, "seb_p1_p0_mu_nonfinite"),
+        "excluded_indices": list(excluded_indices),
+        "is_integer_metar": bool(seb_state["is_integer_metar"]),
+        "tau": tau_arg,
+        "post_cut": post_cut_arg,
+        "c_fut_max_c": _finite_float(seb_state["c_fut_max_c"], "seb_p1_cfut_nonfinite"),
+        "t_dev_c": tdev_arg,
+        "rmax_c": _finite_float(rmax_c, "seb_p1_rmax_nonfinite"),
+        "cool_from_peak_c": cool_arg,
+        "hours_since_peak": hrs_arg,
+        "yday_err_c": _finite_float(seb_state["yday_err_c"], "seb_p1_yday_nonfinite"),
+        "shape_spread_c": _finite_float(seb_state["shape_spread_c"], "seb_p1_spread_nonfinite"),
+        "crit_trans": _finite_float(seb_state["crit_trans"], "seb_p1_crit_nonfinite"),
+        "phi_mean": phi_arg,
+        "x_scale_ua": x_scale_arg,
+        "rho_gear_seq": seb_state.get(gear_key) if gear_key in seb_state else None,
+        "tau_orig": tau_orig_arg,
+        "local_hour": local_h_arg,
+        "peak_hour_local": seb_state.get("peak_hour_local"),
+        "peak_hour_day_local": seb_state.get("peak_hour_day_local"),
+        "peak_regime": seb_state.get("peak_regime"),
+        "hours_to_peak": seb_state.get("hours_to_peak"),
+        "post_pk_adv": seb_state.get("post_pk_adv"),
+        "m4_convergence_gate": m4_gate,
+        "ua_adv_raw": seb_state.get("ua_adv_raw"),
+        "raw_slope_anom": seb_state.get("raw_slope_anom"),
+        "solar_elev_deg": seb_state.get("solar_elev_deg"),
+        "floor": floor,
+    }
+
+
+def assert_g4_materializer_m4_parity(
+    *,
+    artifact: Mapping[str, Any],
+    evidence_mode: str,
+    offline_m4_gate: float,
+    live_seb_state: Mapping[str, Any],
+    tol: float = 1e-9,
+) -> float:
+    """Fail-closed G4 guard catching offline-vs-live M4 convergence gate omissions (e.g. ``gm4=0.0``)."""
+    if evidence_mode not in EVIDENCE_MODES:
+        raise ContractError(f"seb_p1_invalid_evidence_mode:{evidence_mode}")
+    modes = artifact.get("modes")
+    mode_doc = modes.get(evidence_mode) if isinstance(modes, Mapping) else None
+    kappa = float(mode_doc.get("m4_rho_damp_kappa") or 0.0) if isinstance(mode_doc, Mapping) else 0.0
+    live_gate = resolve_canonical_m4_gate(
+        artifact,
+        evidence_mode=evidence_mode,
+        seb_state=live_seb_state,
+        require_present=(kappa > 0.0),
+    )
+    off_gate = _finite_float(offline_m4_gate, "seb_p1_offline_m4_gate_nonfinite")
+    if kappa > 0.0 and abs(off_gate - live_gate) > float(tol):
+        raise ContractError(
+            f"g4_m4_gate_parity_breach:{evidence_mode}:kappa={kappa:.4f}:"
+            f"offline={off_gate:.6f}:live={live_gate:.6f}"
+        )
+    return live_gate

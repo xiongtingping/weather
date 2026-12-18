@@ -449,6 +449,7 @@ def _compute_stage_a_bsm_fusion(
         tau_orig_i = max(0.0, min(1.0, float(st_i["tau"])))
         rem_i = 1.0 - tau_i
         act_i = (0.15 + 0.85 * min(1.0, tau_i / 0.18)) * rem_i
+        act_orig_i = (0.15 + 0.85 * min(1.0, tau_orig_i / 0.18)) * (1.0 - tau_orig_i) if is_v12_art else act_i
         rho_0_i = float(expit(max(-15.0, min(15.0, a0 + a1 * tau_i + a2 * tau_i * tau_i))))
         rho_eff_i = float(res_i.get("rho_effective", rho_0_i))
         rho_exact_i = rho_eff_i if ("rho_effective" in res_i) else rho_0_i
@@ -500,18 +501,22 @@ def _compute_stage_a_bsm_fusion(
         dmu_adv_i = float(res_i.get("mixture_dmu_adv_c") or 0.0)
         mu_adv_i = float(res_i.get("mixture_mu_adv_c", res_i.get("mu_fut_c", 0.0)))
         phi27_i = st_i.get("phi_27") or ()
-        z_brk_i = max(-2.0, min(2.5, float(phi27_i[24]) / max(act_i, 1e-4))) if len(phi27_i) > 24 else 0.0
+        z_brk_i = max(-2.0, min(2.5, float(phi27_i[24]) / max(act_orig_i, 1e-4))) if len(phi27_i) > 24 else 0.0
         cbase_i = f16_i.get("ceiling_ft") if f16_i.get("ceiling_ft") is not None else f16_i.get("lowest_base_ft")
         cb_i = "CB" if (f16_i.get("has_cb") or f16_i.get("has_thunder")) else ("TCU" if f16_i.get("has_tcu") else "")
         maint_i = bool(f16_i.get("sensor_maint_dollar")) or ("///" in str(rep.get("raw_text") or ""))
         sub_t01_i = round(float(f16_i["temp_c"]), 1) if (f16_i.get("is_subdegree") and f16_i.get("temp_c") is not None) else None
         sub_td01_i = round(float(f16_i["dew_c"]), 1) if (f16_i.get("is_subdegree") and f16_i.get("dew_c") is not None) else None
-        feats_i = [
-            float(x)
-            for x in seb_p1.compute_rho_gearbox_features(
-                t_dev_eff_i, st_i["phi_24"], cool_i, metar_only=metar_only
-            )
-        ]
+        feats_i = (
+            [
+                float(x)
+                for x in seb_p1.compute_rho_gearbox_features(
+                    t_dev_eff_i, st_i["phi_24"], cool_i, metar_only=metar_only
+                )
+            ]
+            if is_last
+            else last_feats
+        )
 
         p1_ev_i = float(sum(p * c for p, c in zip(res_i["probabilities_vec"], centers)))
         if idx < len(tl_list) and isinstance(tl_list[idx], dict):
