@@ -765,10 +765,10 @@ function modelChainSummary(){
   if(signViol > 0) chainReds.push({tag: "Stage-A", msg: `物理符号约束违例 ${signViol} 项`, href: "#pseb-triage"});
   const pstAll = (L.pseb_live && L.pseb_live.stations) || [];
   const pPaused = pstAll.filter(r => r.is_paused).map(r => r.station_id);
-  const pWhip = pstAll.filter(r => r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8).map(r => r.station_id);
-  const pOut5 = (SB.outlier_radar || []).filter(o => Math.abs(o.z_rob) >= 5.0);
-  if(pWhip.length) chainReds.push({tag: "Stage-A", msg: `${pWhip.length} 站近2h大幅洗盘 (${pWhip.slice(0, 5).join("/")})`, href: "#pseb-triage"});
-  if(pOut5.length) chainAmbers.push({tag: "Stage-A", msg: `${pOut5.length} 项单站参数严重偏离全网 (|Z|≥5，如 ${pOut5[0].station_id}:${pOut5[0].season} [${pOut5[0].slot}])`, href: "#pseb-triage"});
+  const pWhip = pstAll.filter(r => (r.p_peak_locked == null || r.p_peak_locked < 0.85) && (r.tau == null || r.tau < 0.90) && r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8).map(r => r.station_id);
+  const pOut6 = (SB.outlier_radar || []).filter(o => Math.abs(o.z_rob) >= 6.0);
+  if(pWhip.length) chainReds.push({tag: "Stage-A", msg: `${pWhip.length} 站盘中未锁顶大幅洗盘 (${pWhip.slice(0, 5).join("/")})`, href: "#pseb-triage"});
+  if(pOut6.length) chainAmbers.push({tag: "Stage-A", msg: `${pOut6.length} 项单站参数显著偏离全网 (|Z|≥6，如 ${pOut6[0].station_id}:${pOut6[0].season} [${pOut6[0].slot}])`, href: "#pseb-triage"});
   if(pPaused.length) chainAmbers.push({tag: "交易闸门", msg: `${pPaused.length} 站当前暂停交易 (${pPaused.join("/")})`, href: "#pseb-triage"});
   if(!fgOk) chainReds.push({tag: "Stage-B", msg: `P1 四门验收未全过`, href: "#p1-triage"});
   if(L.total_stations && L.served_stations != null && L.served_stations < L.total_stations) chainReds.push({tag: "Stage-B", msg: `P1 在服缺口 ${L.total_stations - L.served_stations} 站 (${L.served_stations}/${L.total_stations})`, href: "#p1-triage"});
@@ -1422,9 +1422,10 @@ function psebPhysicsBoard(){
     const p = profsAll[sid] || {};
     const reds = [], ambers = [];
     const isMetar = String(r.evidence_mode || "").includes("METAR_ONLY");
+    const isPreLock = (r.p_peak_locked == null || r.p_peak_locked < 0.85) && (r.tau == null || r.tau < 0.90);
     if(isMetar) reds.push("无卫星(纯报文降级)");
-    if(r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8) reds.push(`近2h大幅洗盘(${n2(r.whipsaw_2h_c)}°)`);
-    else if(r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) ambers.push(`近2h摆动偏大(${n2(r.whipsaw_2h_c)}°)`);
+    if(isPreLock && r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8) reds.push(`盘中2h大幅洗盘(${n2(r.whipsaw_2h_c)}°)`);
+    else if(isPreLock && r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) ambers.push(`盘中2h摆动偏大(${n2(r.whipsaw_2h_c)}°)`);
     if(r.is_paused) reds.push("已暂停交易");
     let maxZ = 0, maxZSlot = "";
     ["warm", "cool"].forEach(s => {
@@ -1432,13 +1433,12 @@ function psebPhysicsBoard(){
         if(Math.abs(z) > maxZ){ maxZ = Math.abs(z); maxZSlot = `${s}:${k}`; }
       });
     });
-    if(maxZ >= 5.0) reds.push(`参数严重偏离全网(${maxZSlot} Z=${maxZ.toFixed(1)})`);
-    else if(maxZ >= 3.0) ambers.push(`参数偏离全网(${maxZSlot} Z=${maxZ.toFixed(1)})`);
+    if(maxZ >= 6.0) ambers.push(`静态参数偏离全网(${maxZSlot} Z=${maxZ.toFixed(1)})`);
     if(r.upper_air_status && r.upper_air_status !== "cached") ambers.push(`高空非缓存态(${r.upper_air_status})`);
     if(r.delta_flat_c != null && Math.abs(r.delta_flat_c) >= 0.25) ambers.push(`各模式峰时分歧大(${f3(r.delta_flat_c)}°)`);
-    if(r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket) ambers.push(`物理(${r.pseb_mode_bucket})与融合(${r.p1_mode_bucket})分歧`);
+    if(isPreLock && r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket) ambers.push(`物理(${r.pseb_mode_bucket})与融合(${r.p1_mode_bucket})分歧`);
     const b0Max = Math.max(Math.abs((p.warm && p.warm.b0) || 0), Math.abs((p.cool && p.cool.b0) || 0));
-    if(b0Max >= 0.40) ambers.push(`历史早盘偏置重(|b₀|=${b0Max.toFixed(2)}°)`);
+    if(b0Max >= 0.45) ambers.push(`历史早盘偏置重(|b₀|=${b0Max.toFixed(2)}°)`);
     const lvl = reds.length ? "red" : (ambers.length ? "amber" : "green");
     return {lvl, reds, ambers, reasons: [...reds, ...ambers]};
   };
