@@ -1576,6 +1576,13 @@ function psebPhysicsBoard(){
   const stLedgerRows = pstWithHealth.map(({r, hl}) => {
     const isMetar = String(r.evidence_mode || "").includes("METAR_ONLY");
     const isWhip = (r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) || (r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket);
+    const curSeas = _activeSeason(r.station_id, r.event_date);
+    const b0Val = ((profsAll[r.station_id] || {})[curSeas] || {}).b0;
+    const remVal = r.tau == null ? null : Math.max(0, 1 - Number(r.tau));
+    const b0RemVal = (b0Val != null && remVal != null) ? (Number(b0Val) * remVal) : null;
+    const b0Hi = b0Val != null && Math.abs(b0Val) >= 0.45;
+    const b0CellStyle = b0Hi ? 'background:rgba(245,158,11,.16);font-weight:700' : '';
+    const b0Txt = b0Val == null ? "—" : `${f3(b0Val)}°<br><span class="muted" style="font-size:10px;font-weight:400">实 ${b0RemVal == null ? "—" : f3(b0RemVal) + "°"}</span>`;
     const hlPill = hl.lvl === "red"
       ? `<span class="pill red" style="font-size:10px" title="${attr(hl.reasons.join("；"))}">红</span>`
       : hl.lvl === "amber"
@@ -1600,6 +1607,7 @@ function psebPhysicsBoard(){
       <td class="mono ${r.delta_flat_c != null && Math.abs(r.delta_flat_c) >= 0.5 ? "amber" : "muted"}">${f3(r.delta_flat_c)}°</td>
       <td class="mono"><b>${n2(r.mu_fut_c)}°</b></td>
       <td class="mono ${r.delta_mu_c > 0 ? "up" : (r.delta_mu_c < 0 ? "down" : "muted")}">${f3(r.delta_mu_c)}°</td>
+      <td class="mono" style="${b0CellStyle}" title="当季(${curSeas})静态早盘偏置 b₀=${b0Val == null ? "—" : f3(b0Val)}°C；当前时刻实际加减 b₀·rem = ${b0RemVal == null ? "—" : f3(b0RemVal)}°C（rem=${remVal == null ? "—" : remVal.toFixed(2)}）">${b0Txt}</td>
       <td class="mono" title="截断下界抬升 ${f3(r.floor_lift_c)}°C（实测已报最高 ${r.rmax_c ?? "—"}°C）">${n2(r.expected_tmax_c)}°</td>
       <td class="mono">${n3(r.sigma_eff_c)}°</td>
       <td class="mono"><b>${n3(r.var_eff_c2)}</b></td>
@@ -1612,7 +1620,7 @@ function psebPhysicsBoard(){
       <td class="mono">${h(r.p1_mode_bucket || "—")} <span class="muted">${r.p1_mode_prob == null ? "" : (100 * r.p1_mode_prob).toFixed(0) + "%"}</span></td>
     </tr>
     <tr id="pseb-det-${attr(r.station_id)}" class="pseb-det-row" style="display:none;background:rgba(148,163,184,.06)">
-      <td colspan="17" style="text-align:left;white-space:normal;padding:8px 12px;font-size:12px">
+      <td colspan="18" style="text-align:left;white-space:normal;padding:8px 12px;font-size:12px">
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px">
           <b>三态分支：</b>
           <span class="pill">锁态 μ_lock=${n2(r.mu_lock_c ?? r.mu_fut_c)}°C</span>
@@ -1712,7 +1720,7 @@ function psebPhysicsBoard(){
       <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('whipsaw',this)">高鞭打/高分歧</button>
     </div>
     <div class="scroll" style="max-height:480px;margin-top:4px"><table id="pseb-ledger-tbl" class="os-tab">
-      <thead><tr><th>站</th><th>日·时</th><th>τ·阶段</th><th>基准 c<sub>fut</sub></th><th>Δ<sub>flat</sub> (S5A)</th><th>物理均值 μ<sub>fut</sub></th><th>Δμ</th><th title="后验截断期望 E[T|T≥obs]">截断期望</th><th>标准差 σ<sub>e</sub></th><th title="尺度方差 σ_e² (°C²)">方差 σ<sub>e</sub>²</th><th title="Student-t 理论总方差 ν/(ν-2)·σ_e² (°C²)">理论方差</th><th>体制 / 距峰</th><th title="辐射云 / 风场 / 高空 通道贡献 (°C)，悬停看全部子通道">辐射/风/高空</th><th>ρ<sub>static</sub>→ρ<sub>eff</sub> (M4) / w</th><th>2h 鞭打</th><th>P_seb 众数</th><th>P1 众数</th></tr></thead>
+      <thead><tr><th>站</th><th>日·时</th><th>τ·阶段</th><th>基准 c<sub>fut</sub></th><th>Δ<sub>flat</sub> (S5A)</th><th>物理均值 μ<sub>fut</sub></th><th>Δμ</th><th style="background:rgba(245,158,11,.14)" title="当季早盘静态基准偏置 b₀，下方为当前时刻实际生效值 b₀·(1-τ)；|b₀|≥0.45°C 高亮">当季 b₀ / b₀·rem</th><th title="后验截断期望 E[T|T≥obs]">截断期望</th><th>标准差 σ<sub>e</sub></th><th title="尺度方差 σ_e² (°C²)">方差 σ<sub>e</sub>²</th><th title="Student-t 理论总方差 ν/(ν-2)·σ_e² (°C²)">理论方差</th><th>体制 / 距峰</th><th title="辐射云 / 风场 / 高空 通道贡献 (°C)，悬停看全部子通道">辐射/风/高空</th><th>ρ<sub>static</sub>→ρ<sub>eff</sub> (M4) / w</th><th>2h 鞭打</th><th>P_seb 众数</th><th>P1 众数</th></tr></thead>
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
