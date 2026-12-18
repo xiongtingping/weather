@@ -115,7 +115,7 @@ def test_population_uses_only_closed_current_version_evidence(evidence, monkeypa
         '2026-12-01T00:10:00Z','UTC',1,'ACCEPTED','AWC');
       UPDATE basket_probability_envelope SET decision_at_utc='2026-11-29T12:00:00Z',
         fresh_until_utc='2026-11-29T13:00:00Z',posterior_version='outer',
-        lineage_json='{"p0_ngr_json":{"rule":"p0_ngr_v13","state":"SERVED"}}',
+        lineage_json='{"p0_ngr_json":{"rule":"p0_ngr_v14","state":"SERVED"}}',
         probabilities_json='{"19°C":0.2,"20°C":0.5,"21°C":0.3}';
       UPDATE basket_probability_bridge_history SET decision_at_utc='2026-11-29T12:00:00Z',
         created_at_utc='2026-11-29T12:00:00Z';
@@ -132,6 +132,6 @@ def test_population_uses_only_closed_current_version_evidence(evidence, monkeypa
     rows, counts = realisation_store.population(evidence, cutoff_utc="2026-12-01T01:00:00Z", stage="P0")
     assert not rows and counts["invalid_current_evidence"] == 1
     evidence.execute("UPDATE basket_probability_envelope SET lineage_json=?",
-                     (json.dumps({"p0_ngr_json": {"rule": "p0_ngr_v13", "state": "SERVED"}}),))
+                     (json.dumps({"p0_ngr_json": {"rule": "p0_ngr_v14", "state": "SERVED"}}),))
     rows, _ = realisation_store.population(evidence, cutoff_utc="2026-12-01T01:00:00Z", stage="P0")
     assert len(rows) == 1

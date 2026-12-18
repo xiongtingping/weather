@@ -77,6 +77,15 @@ v9 (2026-11-28, user ruling 「p1+p2+p3」 single-system calibration & pooling u
     dedicated parameters; P3 extra spread/SLP un-shrink terms tested on 52d walk-forward
     and refused under Charter 240 LogScore).
 
+v14 (2026-12-18, user ruling 「改」, ``D3a_ENS_RMSE_P20``; 76d strict-as-of walk-forward
+n=10,389 vs v13: LogScore -0.00031, CRPS -0.00020, Brier -0.00011, 43/76 days, all 3 bands
+& 3 months & H1/H2 improved, max cluster dLS +0.00052 <= +0.0010, 0 extra DOF):
+  - Upgrades ``ens_skill_mult`` estimation in ``fit_v9_aux_stats`` (P2b) from ``>=12h``
+    ``1/MAE^1.25`` (``n0=25``, floor ``0.35 C``) to all-band including ``lt12``
+    ``1/RMSE^2.0`` (``n0=20``, floor ``0.40 C``), penalising large ensemble outliers
+    quadratically while keeping serving ``adjust_ensemble_inputs(..., all_band_skill=True)``
+    identical with 0 added parameters.
+
 Model (``predict_batch`` is the one implementation scored by the fit and called
 by serving):
 
@@ -108,7 +117,7 @@ from .materialization import PROBABILITY_MODEL_ZERO_FLOOR, floor_probabilities
 from .regional_point_lane import SYSTEM_IDS
 from .station_archetypes import F_UNIT_STATIONS
 
-RULE_VERSION = "p0_ngr_v13"
+RULE_VERSION = "p0_ngr_v14"
 CLOUD_LAT_REF_DEG = 45.0
 DEDICATED_SIDED_STATIONS: tuple[str, ...] = ("ZUUU",)
 DEDICATED_DET_STATIONS: frozenset[str] = frozenset(DEDICATED_SIDED_STATIONS)
@@ -132,8 +141,9 @@ BASIN_SEASONAL_KAPPA = 1.0
 BASIN_SEASONAL_C0_RIDGE = 100.0
 DET_BAND_OFFSET_SHRINK_N0 = 20.0
 ENS_BAND_OFFSET_SHRINK_N0 = 25.0
-ENS_SKILL_POWER = 1.25
-ENS_SKILL_SHRINK_N0 = 25.0
+ENS_SKILL_POWER = 2.0
+ENS_SKILL_SHRINK_N0 = 20.0
+ENS_SKILL_FLOOR_C = 0.40
 LINEAGE_KEY = "p0_ngr_json"
 INVERSION_FOG_TABLE = "calibration_station_forecast_inversion_fog_version"
 FIT_SCHEMA = "bayes_basket_target_p0_ngr_fit_v1"

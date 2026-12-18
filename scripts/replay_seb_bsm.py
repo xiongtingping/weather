@@ -403,7 +403,7 @@ def predict(inputs, conn, archive, meta, elevation, *, diagnose=False, upper_air
     station, day, zone = env['station_id'], env['event_date'], env['settlement_timezone']
     axis = hourly_axis(day, zone)
     ngr = json.loads(env['lineage']['p0_ngr_json'])
-    require(ngr.get('rule') in ('p0_ngr_v10', 'p0_ngr_v11', 'p0_ngr_v12', 'p0_ngr_v13'), 'p0_version')
+    require(ngr.get('rule') in ('p0_ngr_v10', 'p0_ngr_v11', 'p0_ngr_v12', 'p0_ngr_v13', 'p0_ngr_v14'), 'p0_version')
     decision_cut = instant(env['decision_at_utc'])
     terrain = preset(station, meta, elevation, cut=decision_cut)
     rain, rain_sha = previous_day_rain(conn, station, day, zone)

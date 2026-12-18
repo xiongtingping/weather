@@ -253,7 +253,12 @@ SCHEMA = "calibrated_native_cross_ensemble_p0_packet_v1"
 # 2 bounded physical scalars on non-dedicated stations: off-noon peak shift
 # mu_peak_off_noon <= 0 and log daily-max 10m wind mixing scale sd_log_wind <= 0
 # (74d strict-as-of 4-gate verified; upper-air/low-cloud refuted over 74d).
-POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v39"
+# 补记十六 (2026-12-18 「改」落地 D3a_ENS_RMSE_P20 为 p0_ngr_v14): 0-DOF upgrade
+# of station x family ensemble skill multiplier ens_skill_mult from >=12h
+# 1/MAE^1.25 (n0=25, floor=0.35 C) to all-band including lt12 1/RMSE^2.0
+# (n0=20, floor=0.40 C), 76d strict-as-of walk-forward verified across all 3
+# bands/months/halves and 5 clusters.
+POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v40"
 DEFAULT_FRESH_SECONDS = 6 * 60 * 60
 # Systems whose members enter cross-ensemble artifacts without being model
 # runs.  They carry an issuance instant, not a run initialisation, so they

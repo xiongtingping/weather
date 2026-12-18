@@ -441,6 +441,10 @@ STAGE_VERSION_EFFECTIVE_FROM: Mapping[str, Mapping[str, str]] = {
         # p0_ngr_v13 adds off-noon peak shift (mu_peak_off_noon <= 0) and
         # log daily-max 10m wind mixing scale (sd_log_wind <= 0).
         "calibrated_native_cross_ensemble_p0_v39": "2026-12-16T13:30:00Z",
+        # Charter 281 补记十六 (2026-12-18 「改」落地 D3a_ENS_RMSE_P20 为 p0_ngr_v14):
+        # 0-DOF upgrade of ens_skill_mult to all-band (incl. lt12) 1/RMSE^2.0
+        # (n0=20, floor=0.40 C).
+        "calibrated_native_cross_ensemble_p0_v40": "2026-12-18T00:25:00Z",
     },
     "P0-M": {
         "p0m_taf_observed_v3": "2026-09-06T04:18:00Z",

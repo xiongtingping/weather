@@ -7,7 +7,7 @@
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源
-- **盘前 P0（宪章 281，现行 `p0_ngr_v13` / `calibrated_native_cross_ensemble_p0_v39`）**：
+- **盘前 P0（宪章 281，现行 `p0_ngr_v14` / `calibrated_native_cross_ensemble_p0_v40`）**：
   - 6 套原生全球集合＋11 家原生确定性四层全规范见 `docs/P0_FULL_CHAIN_CALIBRATION_V11.md`（训练/门控/服务共用 `p0_ngr.predict_batch`，宪章 224 地板 `1e-3`）。
   - **零回退与解耦重拟**：`fallback_probabilities` 已删，未过宪章 240 门或缺输入抛 `FAIL_CLOSED_NO_P0` 停牌；每日 `03:36Z` 只读 `fit_p0_ngr` 走增量缓存与 SSD 侧车库，零 HDD IOPS。
 - **日内 P1（宪章 285，现行 `p0_seb_bayes_v27`）**：

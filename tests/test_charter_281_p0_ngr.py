@@ -216,7 +216,7 @@ def test_the_consensus_shift_is_gone_and_the_versions_moved():
         assert "deterministic_consensus" not in (ROOT / path).read_text(encoding="utf-8"), path
     from bayes_basket_target import native_ensemble_p0 as P0  # noqa: PLC0415
     from bayes_basket_target import serving_arithmetic as sa  # noqa: PLC0415
-    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v39"
+    assert P0.POSTERIOR_VERSION == "calibrated_native_cross_ensemble_p0_v40"
     for p0v, p0mv, p1v in (("v32", "v35", "v45"), ("v33", "v36", "v46")):
         declared = sa.version_effective_from("P0", f"calibrated_native_cross_ensemble_p0_{p0v}")
         assert declared and declared == sa.version_effective_from("P0-M", f"p0m_taf_likelihood_{p0mv}") \
@@ -303,7 +303,7 @@ def test_the_lead_term_is_floored_to_the_hour():
 
     assert NGR.lead_covariate(5.988) == NGR.lead_covariate(5.01) == (5 - 36.0) / 24.0
     assert NGR.lead_covariate(6.0) == (6 - 36.0) / 24.0
-    assert NGR.RULE_VERSION == "p0_ngr_v13"
+    assert NGR.RULE_VERSION == "p0_ngr_v14"
     root = Path(__file__).resolve().parents[1]
     for script in ("scripts/fit_p0_ngr.py", "scripts/build_p0_ngr_root_replay.py",
                    "bayes_basket_target/p0_ngr.py"):
@@ -460,7 +460,7 @@ def test_l1_terrain_and_l2_station_bias_and_station_weights_match_between_batch_
     assert receipt["family_priors"] == {"ECMWF": 0.15, "NOAA_GEFS": 0.85}
     assert receipt["station_rad_prior"] == pytest.approx(0.42, abs=1e-5)
     assert receipt["centre_terms"]["rad_prior_c"] == pytest.approx(0.25 * 0.42 * 0.8, abs=1e-4)
-    assert receipt["rule"] == "p0_ngr_v13" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
+    assert receipt["rule"] == "p0_ngr_v14" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
 
 
 def test_v8_zuuu_dedicated_det_prefers_gfs_sflux_and_matches_batch_and_serve():
@@ -1015,6 +1015,113 @@ def test_p0_ngr_v13_analytic_grad_bounds_and_serve_parity():
         assert r_leg["centre_terms"]["peak_off_noon_c"] == 0.0
         if n_leg == NGR.N_THETA_V11:
             assert r_leg["centre_terms"]["cloud_lat_c"] == 0.0
+
+
+def test_p0_ngr_v14_d3a_ens_rmse_p20_allband_skill_mult():
+    """Charter 281 补记十六 (2026-12-18 「改」落地 D3a_ENS_RMSE_P20 为 p0_ngr_v14):
+    1. Constants lock: ENS_SKILL_POWER == 2.0, ENS_SKILL_SHRINK_N0 == 20.0, ENS_SKILL_FLOOR_C == 0.40.
+    2. fit_v9_aux_stats P2b includes lt12 band alongside near/far, uses station-day mean squared error
+       sqrt with HALF_LIFE_DAYS=25.0, shrinks toward fleet_rmse (n0=20, floor=0.40 C), and squares the
+       inverse RMSE ratio — bit-for-bit identical (0.00e+00) to the D3a_ENS_RMSE_P20 reference formula.
+    3. adjust_ensemble_inputs applies ens_skill_mult on lt12 as well as near/far (all_band_skill=True).
+    """
+    from datetime import date, timedelta  # noqa: PLC0415
+    import fit_p0_ngr as FIT  # noqa: PLC0415
+
+    assert NGR.RULE_VERSION == "p0_ngr_v14"
+    assert NGR.ENS_SKILL_POWER == 2.0
+    assert NGR.ENS_SKILL_SHRINK_N0 == 20.0
+    assert NGR.ENS_SKILL_FLOOR_C == 0.40
+
+    # Synthetic multi-station, multi-band dataset where S_GOOD has tight errors (even on lt12),
+    # S_OUTLIER has an occasional large outlier on lt12 (heavily penalised by RMSE^2 vs MAE),
+    # S_FLOOR tests the 0.40 C floor, and S_MID sits near fleet average.
+    ref_day = date(2026, 12, 18)
+    stations_err = {
+        "S_GOOD": {"far": 0.60, "near": 0.50, "lt12": 0.45},
+        "S_MID": {"far": 1.10, "near": 1.00, "lt12": 0.90},
+        "S_OUTLIER": {"far": 1.00, "near": 1.00, "lt12": 3.50},
+        "S_FLOOR": {"far": 0.15, "near": 0.10, "lt12": 0.05},
+    }
+    records: list[dict] = []
+    for d_off in range(1, 16):
+        day_str = (ref_day - timedelta(days=d_off)).isoformat()
+        for st, band_errs in stations_err.items():
+            for band, hrs in (("far", 48.0), ("near", 24.0), ("lt12", 6.0)):
+                y_c = 20.0
+                err_e = band_errs[band] * (1.0 if d_off % 2 == 0 else -1.0)
+                records.append({
+                    "station": st,
+                    "day": day_str,
+                    "band": band,
+                    "hours": hrs,
+                    "y_c": y_c,
+                    "det": {"AIFS": y_c, "GFS": y_c, "ICON_GLOBAL": y_c},
+                    "moments": {
+                        "ECMWF": [y_c - err_e, 1.0],
+                        "NOAA_GEFS": [y_c - 1.2, 1.2],
+                    },
+                })
+
+    aux = FIT.fit_v9_aux_stats(records, ref_day=ref_day, terrain_table=None)
+    got = aux["ens_skill_mult"]
+    assert set(got["ECMWF"].keys()) == set(stations_err.keys())
+
+    # Exact independent reference computation (D3a_ENS_RMSE_P20)
+    decay_base = 0.5 ** (1.0 / NGR.HALF_LIFE_DAYS)
+    ref_ord = ref_day.toordinal()
+    bo_ec = aux["ens_band_offset"].get("ECMWF") or {}
+    all_sq, all_w = [], []
+    raw_stats = {}
+    for st, band_errs in stations_err.items():
+        by_o: dict[int, list[float]] = {}
+        for d_off in range(1, 16):
+            o_d = (ref_day - timedelta(days=d_off)).toordinal()
+            sqs = []
+            for band in ("far", "near", "lt12"):
+                err_e = band_errs[band] * (1.0 if d_off % 2 == 0 else -1.0)
+                mf = (20.0 - err_e) + float(bo_ec.get(band, 0.0))
+                e = 20.0 - mf
+                sqs.append(e * e)
+            by_o[o_d] = sqs
+        do_a = np.array(sorted(by_o), int)
+        sq_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
+        w = decay_base ** np.maximum(0, ref_ord - do_a)
+        all_sq.append(sq_a)
+        all_w.append(w)
+        ws = float(w.sum())
+        neff = float((ws * ws) / max(float((w * w).sum()), 1e-9))
+        raw_stats[st] = (float((w * sq_a).sum() / ws), neff)
+    asq, aw = np.concatenate(all_sq), np.concatenate(all_w)
+    fleet_rmse = max(math.sqrt(float((aw * asq).sum() / float(aw.sum()))), 0.40)
+    for st, (mse_s, neff) in raw_stats.items():
+        rmse_raw = math.sqrt(max(mse_s, 0.01))
+        rmse_shrunk = max(fleet_rmse + (neff / (neff + 20.0)) * (rmse_raw - fleet_rmse), 0.40)
+        expected = round(float((fleet_rmse / rmse_shrunk) ** 2.0), 5)
+        assert got["ECMWF"][st] == expected, f"parity mismatch for {st}: {got['ECMWF'][st]} != {expected}"
+
+    # Physical ordering: S_FLOOR >= S_GOOD > S_MID > S_OUTLIER (lt12 outlier MUST pull S_OUTLIER down!)
+    assert got["ECMWF"]["S_FLOOR"] >= got["ECMWF"]["S_GOOD"] > 1.0 > got["ECMWF"]["S_OUTLIER"]
+    assert got["ECMWF"]["S_OUTLIER"] < got["ECMWF"]["S_MID"]
+    for st, val in got["ECMWF"].items():
+        assert math.isfinite(val) and val > 0.0, st
+
+    # Serving adjust_ensemble_inputs applies ens_skill_mult uniformly across lt12, near, and far
+    moments = {"ECMWF": (20.0, 1.0), "NOAA_GEFS": (20.0, 1.0)}
+    base_priors = [1.0 / len(NGR.FAMILIES)] * len(NGR.FAMILIES)
+    _, p_lt12 = NGR.adjust_ensemble_inputs(
+        moments, base_priors, station_id="S_OUTLIER", hours_to_settlement=6.0,
+        ens_skill_mult=got, all_band_skill=True,
+    )
+    _, p_near = NGR.adjust_ensemble_inputs(
+        moments, base_priors, station_id="S_OUTLIER", hours_to_settlement=24.0,
+        ens_skill_mult=got, all_band_skill=True,
+    )
+    ec_idx = NGR.FAMILIES.index("ECMWF")
+    ge_idx = NGR.FAMILIES.index("NOAA_GEFS")
+    assert p_lt12 == pytest.approx(p_near, abs=1e-12)
+    assert p_lt12[ec_idx] < p_lt12[ge_idx]
+
 
 
 

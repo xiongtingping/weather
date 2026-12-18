@@ -905,36 +905,42 @@ def fit_v9_aux_stats(
         if bo_f["far"] != 0.0 or bo_f["near"] != 0.0:
             ens_band_offset[fam] = bo_f
 
-    # P2b: >=12h shrunk station x family inverse-MAE^p skill multiplier
+    # P2b (p0_ngr_v14 / D3a_ENS_RMSE_P20): all-band (including lt12) shrunk
+    # station x family inverse-RMSE^2.0 skill multiplier (n0=20, floor=0.40 C).
     ens_skill_mult: dict[str, dict[str, float]] = {}
     for fam in NGR.FAMILIES:
         bo_f = ens_band_offset.get(fam) or {}
-        st_errs: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+        st_sq: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
         for (st, day_str, b_nm), r_b in by_sdb.items():
             r_b_mom = r_b.get("moments") or {}
-            if b_nm == "lt12" or fam not in r_b_mom:
+            if fam not in r_b_mom:
                 continue
             mf = float(r_b_mom[fam][0]) + float(bo_f.get(b_nm, 0.0))
-            st_errs[st][date.fromisoformat(day_str).toordinal()].append(abs(float(r_b["y_c"]) - mf))
-        if len(st_errs) < 3:
+            err = float(r_b["y_c"]) - mf
+            st_sq[st][date.fromisoformat(day_str).toordinal()].append(err * err)
+        if len(st_sq) < 3:
             continue
-        all_a, all_w = [], []
+        all_sq, all_w = [], []
         raw_m_e: dict[str, tuple[float, float]] = {}
-        for st, by_o in st_errs.items():
+        for st, by_o in st_sq.items():
             do_a = np.array(sorted(by_o), int)
-            ae_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
+            sq_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
             w = decay_base ** np.maximum(0, ref_ord - do_a)
-            all_a.append(ae_a)
+            all_sq.append(sq_a)
             all_w.append(w)
             ws = float(w.sum())
-            neff = float((ws * ws) / float((w * w).sum()))
-            raw_m_e[st] = (float((w * ae_a).sum() / ws), neff)
-        aa, aw = np.concatenate(all_a), np.concatenate(all_w)
-        fm = max(float((aw * aa).sum() / float(aw.sum())), 0.35)
+            neff = float((ws * ws) / max(float((w * w).sum()), 1e-9))
+            raw_m_e[st] = (float((w * sq_a).sum() / ws), neff)
+        asq, aw = np.concatenate(all_sq), np.concatenate(all_w)
+        fleet_rmse = max(math.sqrt(float((aw * asq).sum() / float(aw.sum()))), NGR.ENS_SKILL_FLOOR_C)
         mult_map: dict[str, float] = {}
-        for st, (ms_raw, neff) in sorted(raw_m_e.items()):
-            ms_shrunk = max(fm + (neff / (neff + NGR.ENS_SKILL_SHRINK_N0)) * (ms_raw - fm), 0.35)
-            mult_map[st] = round(float((fm / ms_shrunk) ** NGR.ENS_SKILL_POWER), 5)
+        for st, (mse_s, neff) in sorted(raw_m_e.items()):
+            rmse_raw = math.sqrt(max(mse_s, 0.01))
+            rmse_shrunk = max(
+                fleet_rmse + (neff / (neff + NGR.ENS_SKILL_SHRINK_N0)) * (rmse_raw - fleet_rmse),
+                NGR.ENS_SKILL_FLOOR_C,
+            )
+            mult_map[st] = round(float((fleet_rmse / rmse_shrunk) ** NGR.ENS_SKILL_POWER), 5)
         ens_skill_mult[fam] = mult_map
 
     return {

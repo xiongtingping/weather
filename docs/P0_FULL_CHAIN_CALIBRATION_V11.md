@@ -2,13 +2,13 @@
 status: production
 authority: charter_240_281_zero_fallback
 owner: weather-system
-updated_at: 2026-12-16
-posterior_version: calibrated_native_cross_ensemble_p0_v38
-ngr_rule_version: p0_ngr_v12
+updated_at: 2026-12-18
+posterior_version: calibrated_native_cross_ensemble_p0_v40
+ngr_rule_version: p0_ngr_v14
 scope: Full-chain 4-layer P0 probability calibration architecture (Single-Model -> Deterministic Features -> Cross-Paradigm Fusion -> Skewed-t + Copula Distributional Layer) and zero-fallback decoupled serving/fitting specification
 ---
 
-# P0 全链四层校准升级与零回退架构技术规范（`p0_ngr_v12` / `v38`）
+# P0 全链四层校准升级与零回退架构技术规范（`p0_ngr_v14` / `v40`）
 
 > **生产铁律摘要**
 > 1. **零回退解耦（Fail-Closed）**：旧 P0 后处理链（共识桥、直方图辐射平移、邻站倾斜、`center_width` / `station_width` 表、`f_far_tail` / `mode_shoulder` / `peak_ceiling`、`fallback_probabilities`）已彻底删除。`p0_ngr.serve` 为生产 P0 唯一概率出口；拟合缺失、宪章 240 前推未过门或缺关键气象输入时一律抛 `ContractError("FAIL_CLOSED_NO_P0:p0_ngr_<reason>")` 停牌，**严禁静默退化至任何旧链**。
@@ -23,7 +23,7 @@ scope: Full-chain 4-layer P0 probability calibration architecture (Single-Model 
 flowchart TD
     subgraph L1["① 单模型校准层 (Single-Model Calibration)"]
         E1["6套官方原生全球集合 (IFS/AIFS/GEFS/AIGEFS/ICON/GEM)<br/>60d滚动: 5d矩去偏 + 15d整数桶LogLoss核宽度 + 3d前向OOS + 同网格准入 + SLP"]
-        E2["家族矩对齐: 同站日成对 ens_band_offset 去漂移<br/>+ 全提前量段站点x家族收缩技能乘子 ens_skill_mult (1/MAE^1.25)"]
+        E2["家族矩对齐: 同站日成对 ens_band_offset 去漂移<br/>+ 全提前量(含lt12)站点x家族收缩技能乘子 ens_skill_mult (1/RMSE^2.0, N0=20, 地板0.40°C)"]
         D1["11家纯原生确定性 (7全球 + <=36h 4区域高分)<br/>发布方陆地格点 L1高程递减率订正 + 因果优选 13km GFS_SFLUX (32站)"]
         D2["确定性单源对齐: 同站日成对 det_band_offset<br/>+ 全49站 120d长窗 + 6.5d短窗因果双窗去偏 (训练批单向LOO) + 收缩MAE"]
         E1 --> E2
@@ -54,7 +54,7 @@ flowchart TD
     F1 --> M2
     F2 --> P1
     M3 --> P1
-    P3 -->|"calibrated_native_cross_ensemble_p0_v37<br/>(缺证据直接 FAIL_CLOSED_NO_P0 停牌)"| DOWN["下游: 日内 P1 (p0_seb_bayes 先验根) & 交易兑现层 b"]
+    P3 -->|"calibrated_native_cross_ensemble_p0_v40<br/>(缺证据直接 FAIL_CLOSED_NO_P0 停牌)"| DOWN["下游: 日内 P1 (p0_seb_bayes 先验根) & 交易兑现层 b"]
 ```
 
 ---
@@ -73,9 +73,9 @@ flowchart TD
   * 将同家族在座系统的校准桶向量等权平均，按桶内均匀分布提取家族一阶矩 $m_f$ 与二阶标准差 $s_f$（开区间边桶按中位桶宽截断）；
   * **成对提前量段去漂移 `ens_band_offset`**：在训练集同一 `(station, event_date)` 成对提取 `<12h`（`lt12`）与 `near (12–36h)` / `far (>36h)` 的家族均值差 $\Delta_{f,b} = m_{f,\text{lt12}}(s,d) - m_{f,b}(s,d)$（结算真值精确抵消），取 25 天半衰加权中位数并按有效样本量 $N_0 = 25$ 收缩：
     $$m_f' = m_f + \text{ens\_band\_offset}[f][\text{band}]$$
-  * **全提前量段站点×家族技能乘子 `ens_skill_mult`（`v11` 升级 `all_band_ens_skill = True`）**：在扣除 `ens_band_offset` 后的历史残差上计算各站×家族 25 天衰减 MAE（以 $N_0 = 25$ 向全队家族 MAE 收缩，设物理下限 `0.35°C`），得到技能锐化乘子：
-    $$g_{\text{st},f} = \left(\frac{\text{MAE}_{\text{fleet},f}}{\text{MAE}_{\text{shrunk},s,f}}\right)^{1.25}$$
-    与宪章 242 站点先验权重 $w_{\text{st},f}$ 相乘，并在 `far / near / lt12` 全三段一致生效，消除 `12h` 切换边界处的先验跳变。
+  * **全提前量段站点×家族技能乘子 `ens_skill_mult`（`v14` / `D3a_ENS_RMSE_P20` 0 增参升级，全提前量含 `lt12` 均参与拟合与服务）**：在扣除 `ens_band_offset` 后的全三段历史残差上，对各站逐日残差平方均值施加 25 天半衰加权求得站点 $\text{RMSE}_{\text{raw},s,f} = \sqrt{\max(\text{MSE}_{s,f}, 0.01)}$，以 $N_0 = 20.0$ 向全队家族 $\text{RMSE}_{\text{fleet},f}$ 收缩并设物理下限 `0.40°C`（`ENS_SKILL_FLOOR_C = 0.40`），得到平方反比技能锐化乘子：
+    $$g_{\text{st},f} = \left(\frac{\text{RMSE}_{\text{fleet},f}}{\text{RMSE}_{\text{shrunk},s,f}}\right)^{2.0}$$
+    与宪章 242 站点先验权重 $w_{\text{st},f}$ 相乘，并在 `far / near / lt12` 全三段一致生效，既消除 `12h` 切换边界跳变又二次惩罚大偏差离群集合。
 
 #### 1.2 11 家纯原生确定性单模型去偏与长短双窗校准
 * **纯原生确定性名单**：
@@ -191,8 +191,8 @@ flowchart TD
 
 | 模块职责 | 路径与落点 |
 | :--- | :--- |
-| **P0 分布回归核心算子与零回退服务入口** | [bayes_basket_target/p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py)（`RULE_VERSION = "p0_ngr_v11"`, `THETA_NAMES` 25 维, `predict_batch`, `logscore_and_grad`, `apply_copula_cdf`, `serve`） |
-| **原生集合 P0 编译器（`v37` 解耦旧链）** | [bayes_basket_target/native_ensemble_p0.py](file:///Volumes/weather_data/weather/bayes_basket_target/native_ensemble_p0.py)（`POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v37"`, `compile_native_ensemble_p0`） |
+| **P0 分布回归核心算子与零回退服务入口** | [bayes_basket_target/p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py)（`RULE_VERSION = "p0_ngr_v14"`, `THETA_NAMES` 29 维, `ENS_SKILL_POWER = 2.0`, `ENS_SKILL_SHRINK_N0 = 20.0`, `ENS_SKILL_FLOOR_C = 0.40`, `predict_batch`, `logscore_and_grad`, `apply_copula_cdf`, `serve`） |
+| **原生集合 P0 编译器（`v40` 解耦旧链）** | [bayes_basket_target/native_ensemble_p0.py](file:///Users/xiong/weather_ssd/bayes_basket_target/native_ensemble_p0.py)（`POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v40"`, `compile_native_ensemble_p0`） |
 | **全球集合单系统 60d 滚动校准与 OOS 门** | [bayes_basket_target/native_ensemble_oos.py](file:///Volumes/weather_data/weather/bayes_basket_target/native_ensemble_oos.py) |
 | **每日只读前推拟合器（三阶段热冷隔离）** | [scripts/fit_p0_ngr.py](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr.py) & 托管脚本 [scripts/fit_p0_ngr_sweep.sh](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr_sweep.sh) |
 | **服务算术生效时刻与现行版本记分作用域** | [bayes_basket_target/serving_arithmetic.py](file:///Volumes/weather_data/weather/bayes_basket_target/serving_arithmetic.py) & [bayes_basket_target/current_model_scope.py](file:///Volumes/weather_data/weather/bayes_basket_target/current_model_scope.py) |

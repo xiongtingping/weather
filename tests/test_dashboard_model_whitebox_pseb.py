@@ -21,7 +21,7 @@ import calibration_dashboard as C  # noqa: E402
 def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
     assert p0["available"] is True
-    assert p0["rule"] == "p0_ngr_v13"
+    assert p0["rule"] == "p0_ngr_v14"
     assert p0["theta_dim"] == 29
     assert isinstance(p0["copula_calibrator"], dict)
     assert "C" in p0["copula_calibrator"] and "F" in p0["copula_calibrator"]
@@ -148,7 +148,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     payload = {
         "p0_ngr": p0,
         "mos_bayes": mb,
-        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v13", "p1_posterior_version": "p0_seb_bayes_v27"},
+        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v27"},
     }
     script = (
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
