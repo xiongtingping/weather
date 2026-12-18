@@ -1356,6 +1356,61 @@ function psebPhysicsBoard(){
     : bnd === "<=0" ? `<span class="pill amber">≤ 0</span>`
     : `<span class="pill">free</span>`;
 
+  // 0) Plain-Chinese Unhealthy Triage Banner (红黄绿灯一键体检)
+  const profsAll = SB.station_season_profiles || {};
+  const _stHealth = (r) => {
+    const sid = r.station_id || "";
+    const p = profsAll[sid] || {};
+    const reds = [], ambers = [];
+    const isMetar = String(r.evidence_mode || "").includes("METAR_ONLY");
+    if(isMetar) reds.push("无卫星(纯报文降级)");
+    if(r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.8) reds.push(`近2h大幅洗盘(${n2(r.whipsaw_2h_c)}°)`);
+    else if(r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) ambers.push(`近2h摆动偏大(${n2(r.whipsaw_2h_c)}°)`);
+    if(r.is_paused) reds.push("已暂停交易");
+    let maxZ = 0, maxZSlot = "";
+    ["warm", "cool"].forEach(s => {
+      ((p[s] && p[s].z_outliers) || []).forEach(([k, z]) => {
+        if(Math.abs(z) > maxZ){ maxZ = Math.abs(z); maxZSlot = `${s}:${k}`; }
+      });
+    });
+    if(maxZ >= 5.0) reds.push(`参数严重偏离全网(${maxZSlot} Z=${maxZ.toFixed(1)})`);
+    else if(maxZ >= 3.0) ambers.push(`参数偏离全网(${maxZSlot} Z=${maxZ.toFixed(1)})`);
+    if(r.upper_air_status && r.upper_air_status !== "cached") ambers.push(`高空非缓存态(${r.upper_air_status})`);
+    if(r.delta_flat_c != null && Math.abs(r.delta_flat_c) >= 0.25) ambers.push(`各模式峰时分歧大(${f3(r.delta_flat_c)}°)`);
+    if(r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket) ambers.push(`物理(${r.pseb_mode_bucket})与融合(${r.p1_mode_bucket})分歧`);
+    const b0Max = Math.max(Math.abs((p.warm && p.warm.b0) || 0), Math.abs((p.cool && p.cool.b0) || 0));
+    if(b0Max >= 0.40) ambers.push(`历史早盘偏置重(|b₀|=${b0Max.toFixed(2)}°)`);
+    const lvl = reds.length ? "red" : (ambers.length ? "amber" : "green");
+    return {lvl, reds, ambers, reasons: [...reds, ...ambers]};
+  };
+  const pstWithHealth = PST.map(r => ({r, hl: _stHealth(r)}));
+  const lvlRank = {red: 0, amber: 1, green: 2};
+  pstWithHealth.sort((a, b) => (lvlRank[a.hl.lvl] - lvlRank[b.hl.lvl]) || (b.hl.reds.length - a.hl.reds.length) || (b.hl.ambers.length - a.hl.ambers.length) || String(a.r.station_id).localeCompare(String(b.r.station_id)));
+  const nRed = pstWithHealth.filter(x => x.hl.lvl === "red").length;
+  const nAmb = pstWithHealth.filter(x => x.hl.lvl === "amber").length;
+  const nGrn = pstWithHealth.filter(x => x.hl.lvl === "green").length;
+  const badItems = pstWithHealth.filter(x => x.hl.lvl !== "green").map(({r, hl}) => {
+    const isR = hl.lvl === "red";
+    const bc = isR ? "#ef4444" : "#f59e0b";
+    return `<div onclick="window._psebInspectStation && window._psebInspectStation('${attr(r.station_id)}')" style="cursor:pointer;padding:6px 10px;border-radius:6px;border-left:3px solid ${bc};background:rgba(148,163,184,.07);display:flex;align-items:center;gap:8px;flex-wrap:wrap" title="点击跳转查看该站参数与实盘详情">
+      <span class="pill ${isR ? "red" : "amber"}">${isR ? "红灯" : "关注"}</span>
+      <b class="mono">${h(r.station_id)}</b>
+      <span style="font-size:12px">${h(hl.reasons.join(" · "))}</span>
+    </div>`;
+  }).join("");
+  const triageBox = PST.length ? `<div id="pseb-triage" class="card" style="margin-top:10px;border-left:4px solid ${nRed ? "#ef4444" : (nAmb ? "#f59e0b" : "#22c55e")}">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+      <b style="font-size:14px">Stage-A 一键体检：哪里不健康？（点站名直达诊断）</b>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="pill ${nRed ? "red" : ""}">高风险红灯 ${nRed} 站</span>
+        <span class="pill ${nAmb ? "amber" : ""}">需关注黄灯 ${nAmb} 站</span>
+        <span class="pill green">健康绿灯 ${nGrn} 站</span>
+        <span class="pill ${signViol === 0 ? "green" : "red"}">物理符号违例 ${signViol}</span>
+      </div>
+    </div>
+    ${badItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:6px;max-height:260px;overflow:auto">${badItems}</div>` : `<div class="muted" style="font-size:12.5px">全队 ${PST.length} 站当前均处于健康绿灯状态，无卫星降级、高洗盘或极端参数异常。</div>`}
+  </div>` : "";
+
   // 1) Live 18h P_seb mean / variance / mixture summary cards (strictly decoupled prior vs censored floor)
   const sStat = k => PS[k] || {};
   const liveMvBox = PL.station_count ? `<div id="pseb-mv" class="os-box" style="margin-top:10px">
@@ -1460,9 +1515,14 @@ function psebPhysicsBoard(){
 
   // 4) Per-station live 18h P_seb ledger table (Modules 3 & 4: filters + 4 new cols + click-to-expand detail row)
   const pausedNames = pausedList.length ? pausedList.join("/") : "KLGA/KSFO/RCSS/CYYZ";
-  const stLedgerRows = PST.map(r => {
+  const stLedgerRows = pstWithHealth.map(({r, hl}) => {
     const isMetar = String(r.evidence_mode || "").includes("METAR_ONLY");
     const isWhip = (r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) || (r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket);
+    const hlPill = hl.lvl === "red"
+      ? `<span class="pill red" style="font-size:10px" title="${attr(hl.reasons.join("；"))}">红</span>`
+      : hl.lvl === "amber"
+        ? `<span class="pill amber" style="font-size:10px" title="${attr(hl.reasons.join("；"))}">黄</span>`
+        : `<span class="pill green" style="font-size:10px" title="健康">绿</span>`;
     const chTip = `辐射 ${f3(r.rad_c)} · 天空总 ${f3(r.sky_c)} · 夹卷 ${f3(r.entrain_c)} · 风场 ${f3(r.wind_c)} · 高空 ${f3(r.upper_air_c)} · 浅逆温 ${f3(r.shallow_inv_c)} · 融雪 ${n3(r.snow_pin)} · 峰后平流 ${n3(r.post_pk_adv)}`;
     const subChips = (r.t8_subitems || []).length
       ? r.t8_subitems.map(it => `<span class="pill ${it.val > 0 ? "green" : "amber"}" style="margin:2px">${h(it.label || it.ch)} ${f3(it.val)}°</span>`).join("")
@@ -1474,8 +1534,8 @@ function psebPhysicsBoard(){
     const m4Txt = r.rho_static != null
       ? `${n2(r.rho_static)}→<b>${n2(r.rho_eff)}</b>${r.m4_gate != null && r.m4_gate > 0.01 ? ` <span class="muted">(g=${n2(r.m4_gate)})</span>` : ""}`
       : `${n2(r.rho_eff)}`;
-    return `<tr class="pseb-main-row" data-st="${attr(r.station_id)}" data-paused="${r.is_paused ? "1" : "0"}" data-metar="${isMetar ? "1" : "0"}" data-whipsaw="${isWhip ? "1" : "0"}" onclick="window._psebToggleRow && window._psebToggleRow('${attr(r.station_id)}')" style="cursor:pointer" title="点击展开原子特征瀑布与三态分支明细">
-      <td class="mono"><b>${h(r.station_id)}</b>${r.is_paused ? ' <span class="pill red" style="font-size:10px">停</span>' : ""}${isMetar ? ' <span class="pill amber" style="font-size:10px">纯报</span>' : ""}</td>
+    return `<tr class="pseb-main-row" data-st="${attr(r.station_id)}" data-health="${hl.lvl}" data-paused="${r.is_paused ? "1" : "0"}" data-metar="${isMetar ? "1" : "0"}" data-whipsaw="${isWhip ? "1" : "0"}" onclick="window._psebToggleRow && window._psebToggleRow('${attr(r.station_id)}')" style="cursor:pointer" title="点击展开原子特征瀑布与三态分支明细">
+      <td class="mono">${hlPill} <b>${h(r.station_id)}</b>${r.is_paused ? ' <span class="pill red" style="font-size:10px">停</span>' : ""}${isMetar ? ' <span class="pill amber" style="font-size:10px">纯报</span>' : ""}</td>
       <td class="mono">${h(String(r.event_date || "").slice(5))} ${r.evidence_hour == null ? "" : String(r.evidence_hour).padStart(2, "0") + "h"}</td>
       <td class="mono">${r.tau == null ? "—" : Number(r.tau).toFixed(2)} <span class="muted">${h(r.solar_phase || "")}</span></td>
       <td class="mono">${n2(r.c_fut_c)}°</td>
@@ -1542,6 +1602,7 @@ function psebPhysicsBoard(){
     <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(GMT_FS.mixture_params)}] · 平流 [${fmtArr(GMT_FS.adv_mixture_params)}]</i></div>
     <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>
   </div>
+  ${triageBox}
   ${liveMvBox}
   ${formulaBox}
   ${stInspectorBox}
@@ -1586,7 +1647,8 @@ function psebPhysicsBoard(){
   </div>
   ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">
-      <button type="button" class="pill pseb-flt-btn active" onclick="window._psebFilterLedger && window._psebFilterLedger('all',this)">全部 (${PST.length})</button>
+      <button type="button" class="pill pseb-flt-btn active" onclick="window._psebFilterLedger && window._psebFilterLedger('all',this)">全部 (${PST.length} · 异常置顶)</button>
+      <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('unhealthy',this)">仅看不健康 (${nRed + nAmb})</button>
       <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('paused',this)">暂停站 (${h(pausedNames)})</button>
       <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('metar',this)">纯报文降级</button>
       <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('whipsaw',this)">高鞭打/高分歧</button>
@@ -1679,6 +1741,18 @@ if(typeof window !== "undefined"){
     const el = document.getElementById("pseb-st-body");
     if(el) el.innerHTML = _psebStationProfileHTML(sid);
   };
+  window._psebInspectStation = function(sid){
+    const sel = document.getElementById("pseb-st-sel");
+    if(sel){ sel.value = sid; }
+    if(window._psebSelectStation) window._psebSelectStation(sid);
+    const det = document.getElementById("pseb-det-" + sid);
+    if(det){
+      det.style.display = "table-row";
+      const led = document.getElementById("pseb-ledger");
+      if(led) led.open = true;
+      det.scrollIntoView({behavior: "smooth", block: "center"});
+    }
+  };
   window._psebFilterLedger = function(mode, btn){
     const tbl = document.getElementById("pseb-ledger-tbl");
     if(!tbl) return;
@@ -1686,7 +1760,8 @@ if(typeof window !== "undefined"){
       const sid = tr.getAttribute("data-st") || "";
       const det = document.getElementById("pseb-det-" + sid);
       let show = true;
-      if(mode === "paused") show = tr.getAttribute("data-paused") === "1";
+      if(mode === "unhealthy") show = tr.getAttribute("data-health") !== "green";
+      else if(mode === "paused") show = tr.getAttribute("data-paused") === "1";
       else if(mode === "metar") show = tr.getAttribute("data-metar") === "1";
       else if(mode === "whipsaw") show = tr.getAttribute("data-whipsaw") === "1";
       tr.style.display = show ? "" : "none";
