@@ -2186,7 +2186,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for dk, dv in dyn_cur.items():
             med, mad = dyn_med_mad[dk]
             if mad > 1e-6:
-                zr = round((dv - med) / (1.4826 * mad), 2)
+                zr = round((dv - med) / max(1.4826 * mad, 0.05), 2)
                 if abs(zr) > z_max:
                     z_max = abs(zr)
                 if abs(zr) > 3.0:
@@ -2208,7 +2208,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                     pz["samples"].append(f"{st_code}:{seas}")
             med, mad = mean_med_mad[idx]
             if mad > 1e-6:
-                zr = round((val - med) / (1.4826 * mad), 2)
+                zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
                     z_max = abs(zr)
                 if abs(zr) > 3.0:
@@ -2230,7 +2230,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                     pz["samples"].append(f"{st_code}:{seas}")
             med, mad = scale_med_mad[idx]
             if mad > 1e-6:
-                zr = round((val - med) / (1.4826 * mad), 2)
+                zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
                     z_max = abs(zr)
                 if abs(zr) > 3.0:
@@ -2678,8 +2678,12 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 return _fnum(v)
 
             p0_mu = _sb_num("p0_mu_c")
-            delta_flat = (c_fut - p0_mu) if (c_fut is not None and p0_mu is not None) else None
             hours_to_peak = _sb_num("hours_to_peak")
+            delta_flat = None
+            if c_fut is not None and p0_mu is not None and hours_to_peak is not None and hours_to_peak > 0.0:
+                df_raw = c_fut - p0_mu
+                if -2.0 <= df_raw <= 0.05:
+                    delta_flat = df_raw
             rho_static = _sb_num("rho_static")
             m4_gate = _sb_num("m4_convergence_gate")
             mu_lock = _sb_num("mixture_mu_lock_c")
@@ -2692,7 +2696,7 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
 
             whipsaw_2h: float | None = None
             tl = bsm_st.get("timeline")
-            if isinstance(tl, list) and len(tl) >= 2:
+            if isinstance(tl, list) and len(tl) >= 2 and str(bsm_st.get("day") or "") == str(ev_date):
                 pts = [
                     (_fnum(pt.get("h")), _fnum(pt.get("mu_fut")))
                     for pt in tl
@@ -2701,7 +2705,7 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 if len(pts) >= 2:
                     h_last, mu_last = pts[-1]
                     target_h = float(h_last) - 2.0
-                    cand = [p for p in pts[:-1] if float(p[0]) <= float(h_last) - 0.5]
+                    cand = [p for p in pts[:-1] if 0.5 <= (float(h_last) - float(p[0])) <= 3.0]
                     if cand:
                         prev_p = min(cand, key=lambda p: abs(float(p[0]) - target_h))
                         whipsaw_2h = abs(float(mu_last) - float(prev_p[1]))
