@@ -51,11 +51,18 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
                 "sky_c": {"n": 1, "nonzero": 1, "mean": -0.15, "sd": 0.0, "median": -0.15, "p10": -0.15, "p90": -0.15, "min": -0.15, "max": -0.15},
             },
             "stations": [{
-                "station_id": "ZUUU", "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
-                "solar_phase": "growth", "c_fut_c": 7.73, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
+                "station_id": "ZUUU", "is_paused": False, "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
+                "solar_phase": "growth", "peak_regime": "NORMAL_SOLAR", "hours_to_peak": 5.5,
+                "c_fut_c": 7.73, "delta_flat_c": -0.12, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
                 "expected_tmax_c": 7.90, "floor_lift_c": 0.10, "rmax_c": 6.0, "sigma_eff_c": 1.23,
                 "var_eff_c2": 1.513, "nu": 6.47, "theo_var_c2": 2.189, "sky_c": -0.15, "wind_c": 0.0,
-                "upper_air_c": 0.02, "rho_eff": 0.12, "w_seb": 0.48, "pseb_mode_bucket": "8°C",
+                "upper_air_c": 0.02, "rho_static": 0.18, "m4_gate": 0.25, "rho_eff": 0.12, "w_seb": 0.48,
+                "mu_lock_c": 7.80, "mu_break_c": 8.40, "dmu_break_c": 0.60, "mu_adv_c": 7.95, "dmu_adv_c": 0.15,
+                "w_tail": 0.008, "a2_loc_c": 7.80, "a2_sig_c": 1.25, "whipsaw_2h_c": 0.22,
+                "t8_subitems": [{"ch": "traj_base_c", "label": "实况温差留存", "val": 0.12}],
+                "upper_air_status": "cached", "l2_swr_frames": 3, "metar_tags": ["RMK亚度"],
+                "shape_mode": "SKILL_AGE_DELTA_STITCH_V2",
+                "pseb_mode_bucket": "8°C",
                 "pseb_mode_prob": 0.29, "p1_mode_bucket": "8°C", "p1_mode_prob": 0.40,
             }],
         },
@@ -84,6 +91,19 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert sb["four_gate"]["all_pass"] is True
     assert sb["four_gate"]["mean_sign_violations"] == 0
     assert sb["four_gate"]["scale_sign_violations"] == 0
+    # New Stage-A white-box modules
+    gmt = sb["global_mixture_table"]
+    assert "FULL_SAT" in gmt and "METAR_ONLY_NO_SAT" in gmt and "a2floor_params" in gmt
+    assert len(gmt["FULL_SAT"]["mixture_params"]) == 4
+    assert len(gmt["FULL_SAT"]["adv_mixture_params"]) == 3
+    assert len(gmt["FULL_SAT"]["s_cal_oof_3"]) == 3
+    assert len(sb["station_season_profiles"]) >= 48
+    sample_st = next(iter(sb["station_season_profiles"].values()))
+    assert "warm" in sample_st and "cool" in sample_st
+    assert all(k in sample_st["warm"] for k in ("b0", "rho05", "nu", "s0", "c_tau", "mean", "scale", "z_rob_max"))
+    assert isinstance(sb["outlier_radar"], list) and len(sb["outlier_radar"]) <= 30
+    assert isinstance(sb["pinned_zero_radar"], list)
+    assert len(sb["station_atlas"]) >= 48
 
 
 def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
@@ -136,11 +156,18 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
                 "sky_c": {"n": 1, "nonzero": 1, "mean": -0.15, "sd": 0.0, "median": -0.15, "p10": -0.15, "p90": -0.15, "min": -0.15, "max": -0.15},
             },
             "stations": [{
-                "station_id": "ZUUU", "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
-                "solar_phase": "growth", "c_fut_c": 7.73, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
+                "station_id": "ZUUU", "is_paused": False, "event_date": "2026-12-17", "evidence_hour": 8, "tau": 0.01,
+                "solar_phase": "growth", "peak_regime": "NORMAL_SOLAR", "hours_to_peak": 5.5,
+                "c_fut_c": 7.73, "delta_flat_c": -0.12, "mu_fut_c": 7.80, "delta_mu_c": 0.07,
                 "expected_tmax_c": 7.90, "floor_lift_c": 0.10, "rmax_c": 6.0, "sigma_eff_c": 1.23,
                 "var_eff_c2": 1.513, "nu": 6.47, "theo_var_c2": 2.189, "sky_c": -0.15, "wind_c": 0.0,
-                "upper_air_c": 0.02, "rho_eff": 0.12, "w_seb": 0.48, "pseb_mode_bucket": "8°C",
+                "upper_air_c": 0.02, "rho_static": 0.18, "m4_gate": 0.25, "rho_eff": 0.12, "w_seb": 0.48,
+                "mu_lock_c": 7.80, "mu_break_c": 8.40, "dmu_break_c": 0.60, "mu_adv_c": 7.95, "dmu_adv_c": 0.15,
+                "w_tail": 0.008, "a2_loc_c": 7.80, "a2_sig_c": 1.25, "whipsaw_2h_c": 0.22,
+                "t8_subitems": [{"ch": "traj_base_c", "label": "实况温差留存", "val": 0.12}],
+                "upper_air_status": "cached", "l2_swr_frames": 3, "metar_tags": ["RMK亚度"],
+                "shape_mode": "SKILL_AGE_DELTA_STITCH_V2",
+                "pseb_mode_bucket": "8°C",
                 "pseb_mode_prob": 0.29, "p1_mode_bucket": "8°C", "p1_mode_prob": 0.40,
             }],
         },
@@ -169,7 +196,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "const s4 = psebPhysicsBoard();\n"
         "const s5 = mosBayesBoard();\n"
         "const all = s1 + s2 + s3 + s4 + s5;\n"
-        "for (const needle of ['P_seb 物理层（Stage-A）', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', '15 天冬季盲测验收', '34 天全链路同步 CLOB 回放', 'ALL PASS']) {\n"
+        "for (const needle of ['P_seb 物理层（Stage-A）', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', '15 天冬季盲测验收', '34 天全链路同步 CLOB 回放', 'ALL PASS']) {\n"
         "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
         "}\n"
         "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"

@@ -1341,7 +1341,8 @@ function psebPhysicsBoard(){
   const M = D.mos_bayes || {}, SB = M.seb || {}, L = M.live || {};
   if(!SB.available) return `<h2>P_seb 物理层（Stage-A 白盒）</h2><div class="card muted">未加载 SEB 物理工件（${h(SB.reason || "等待采集")}）。</div>`;
   const DYN = SB.dynamics || {}, FS = DYN.FULL_SAT || {}, MO = DYN.METAR_ONLY_NO_SAT || {};
-  const FG = SB.four_gate || {}, A2 = SB.a2floor_params || {};
+  const GMT = SB.global_mixture_table || {}, GMT_FS = GMT.FULL_SAT || FS, GMT_MO = GMT.METAR_ONLY_NO_SAT || MO;
+  const FG = SB.four_gate || {}, A2 = GMT.a2floor_params || SB.a2floor_params || {};
   const PL = L.pseb_live || {}, PS = PL.summary || {}, PST = PL.stations || [];
   const f4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
   const f3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
@@ -1365,7 +1366,7 @@ function psebPhysicsBoard(){
       <div class="sd-pnl-c"><span>校准标准差 σ<sub>e</sub>（原始 σ<sub>fut</sub>）</span><b>${n3(sStat("sigma_eff_c").median)}°C</b><i>均值 ${n3(sStat("sigma_eff_c").mean)}° · 原始中位 ${n3(sStat("sigma_fut_c").median)}° · [${n2(sStat("sigma_eff_c").p10)}, ${n2(sStat("sigma_eff_c").p90)}]</i></div>
       <div class="sd-pnl-c"><span>实盘尺度方差 σ<sub>e</sub>²（°C²）</span><b>${n3(sStat("var_eff_c2").median)}°C²</b><i>均值 ${n3(sStat("var_eff_c2").mean)} · [P10,P90] [${n2(sStat("var_eff_c2").p10)}, ${n2(sStat("var_eff_c2").p90)}]</i></div>
       <div class="sd-pnl-c"><span>Student-t 理论总方差 ν/(ν−2)·σ<sub>e</sub>²</span><b>${n3(sStat("theo_var_c2").median)}°C²</b><i>均值 ${n3(sStat("theo_var_c2").mean)} · ν 中位 ${n2(sStat("nu").median)}（重尾放大）</i></div>
-      <div class="sd-pnl-c"><span>传导 ρ<sub>eff</sub> / 权 w<sub>seb</sub> / 三态混合</span><b>ρ ${n2(sStat("rho_eff").median)} · w ${n2(sStat("w_seb").median)}</b><i>破雾 π<sub>bk</sub> 均 ${n3(sStat("pi_break").mean)} · 平流 π<sub>adv</sub> 均 ${n3(sStat("pi_adv").mean)} · 锁顶中位 ${n2(sStat("p_peak_locked").median)}</i></div>
+      <div class="sd-pnl-c"><span>M4 阻尼变速箱 ρ<sub>static</sub>→ρ<sub>eff</sub></span><b>${n2(sStat("rho_static").median)} → ${n2(sStat("rho_eff").median)}</b><i>g<sub>m4</sub> 均 ${n3(sStat("m4_gate").mean)} · w<sub>seb</sub> ${n2(sStat("w_seb").median)} · 2h 鞭打均 ${n3(sStat("whipsaw_2h_c").mean)}°</i></div>
     </div>
   </div>` : "";
 
@@ -1418,24 +1419,101 @@ function psebPhysicsBoard(){
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td></tr>`).join("");
 
-  // 4) Per-station live 18h P_seb channel / mean / variance ledger table
+  // Module 1: Single-station x season 49-dim inspector + Outlier/Pinned-zero Radar
+  const profKeys = Object.keys(SB.station_season_profiles || {}).sort();
+  const pausedList = PST.filter(r => r.is_paused).map(r => r.station_id);
+  const defSt = profKeys.includes("KLAX") ? "KLAX" : (pausedList.find(s => profKeys.includes(s)) || profKeys[0] || "");
+  const stInspectorBox = profKeys.length ? `<div id="pseb-st-inspector" class="os-box" style="margin-top:10px">
+    <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <span>模块 ① · 单站 × 季节 49 维参数透视（warm vs cool vs 全网中位 · 地理 Atlas 胶囊）</span>
+      <label style="font-size:12px;font-weight:400">选择站点：
+        <select id="pseb-st-sel" onchange="window._psebSelectStation && window._psebSelectStation(this.value)" style="font-family:monospace;padding:2px 6px;border-radius:4px">
+          ${profKeys.map(k => `<option value="${attr(k)}"${k === defSt ? " selected" : ""}>${h(k)}${pausedList.includes(k) ? " [暂停]" : ""}</option>`).join("")}
+        </select>
+      </label>
+    </div>
+    <div id="pseb-st-body">${_psebStationProfileHTML(defSt)}</div>
+  </div>` : "";
+
+  const outRows = (SB.outlier_radar || []).map(o => `<tr>
+    <td class="mono"><b>${h(o.station_id)}</b>:${h(o.season)}</td>
+    <td><span class="pill">${h(o.kind)}</span></td>
+    <td class="mono">[${h(o.slot)}] ${h(o.code)}</td>
+    <td class="mono">${f4(o.val)}</td>
+    <td class="mono muted">${f4(o.fleet_med)}</td>
+    <td class="mono"><span class="pill ${Math.abs(o.z_rob) >= 4 ? "red" : "amber"}">${o.z_rob > 0 ? "+" : ""}${Number(o.z_rob).toFixed(2)}</span></td>
+  </tr>`).join("");
+  const pzRows = (SB.pinned_zero_radar || []).map(p => `<tr>
+    <td><span class="pill">${h(p.kind)}</span></td>
+    <td class="mono">[${p.idx}] ${h(p.code)}</td>
+    <td>${h(p.label)}</td>
+    <td class="mono">${p.zero_count} / ${p.total}</td>
+    <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
+  </tr>`).join("");
+  const radarBox = (outRows || pzRows) ? `<details class="note" style="margin-top:8px">
+    <summary>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</summary>
+    <div class="grid g2" style="margin-top:6px;gap:8px">
+      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th>类</th><th>槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
+      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>类</th><th>槽位</th><th>物理机制</th><th>卡零站季</th><th>样例站点</th></tr></thead><tbody>${pzRows || '<tr><td colspan="5" class="muted">无卡零活跃槽</td></tr>'}</tbody></table></div>
+    </div>
+  </details>` : "";
+
+  // 4) Per-station live 18h P_seb ledger table (Modules 3 & 4: filters + 4 new cols + click-to-expand detail row)
+  const pausedNames = pausedList.length ? pausedList.join("/") : "KLGA/KSFO/RCSS/CYYZ";
   const stLedgerRows = PST.map(r => {
+    const isMetar = String(r.evidence_mode || "").includes("METAR_ONLY");
+    const isWhip = (r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4) || (r.pseb_mode_bucket && r.p1_mode_bucket && r.pseb_mode_bucket !== r.p1_mode_bucket);
     const chTip = `辐射 ${f3(r.rad_c)} · 天空总 ${f3(r.sky_c)} · 夹卷 ${f3(r.entrain_c)} · 风场 ${f3(r.wind_c)} · 高空 ${f3(r.upper_air_c)} · 浅逆温 ${f3(r.shallow_inv_c)} · 融雪 ${n3(r.snow_pin)} · 峰后平流 ${n3(r.post_pk_adv)}`;
-    return `<tr>
-      <td class="mono"><b>${h(r.station_id)}</b></td>
+    const subChips = (r.t8_subitems || []).length
+      ? r.t8_subitems.map(it => `<span class="pill ${it.val > 0 ? "green" : "amber"}" style="margin:2px">${h(it.label || it.ch)} ${f3(it.val)}°</span>`).join("")
+      : `<span class="muted">当前无显著非零原子子项（|Δ|&lt;0.005°C）</span>`;
+    const metarChips = (r.metar_tags || []).length
+      ? r.metar_tags.map(t => `<span class="pill" style="margin:2px">${h(t)}</span>`).join("")
+      : `<span class="muted">常规报文</span>`;
+    const htpTxt = r.hours_to_peak == null ? "" : ` ${r.hours_to_peak > 0 ? "+" : ""}${Number(r.hours_to_peak).toFixed(1)}h`;
+    const m4Txt = r.rho_static != null
+      ? `${n2(r.rho_static)}→<b>${n2(r.rho_eff)}</b>${r.m4_gate != null && r.m4_gate > 0.01 ? ` <span class="muted">(g=${n2(r.m4_gate)})</span>` : ""}`
+      : `${n2(r.rho_eff)}`;
+    return `<tr class="pseb-main-row" data-st="${attr(r.station_id)}" data-paused="${r.is_paused ? "1" : "0"}" data-metar="${isMetar ? "1" : "0"}" data-whipsaw="${isWhip ? "1" : "0"}" onclick="window._psebToggleRow && window._psebToggleRow('${attr(r.station_id)}')" style="cursor:pointer" title="点击展开原子特征瀑布与三态分支明细">
+      <td class="mono"><b>${h(r.station_id)}</b>${r.is_paused ? ' <span class="pill red" style="font-size:10px">停</span>' : ""}${isMetar ? ' <span class="pill amber" style="font-size:10px">纯报</span>' : ""}</td>
       <td class="mono">${h(String(r.event_date || "").slice(5))} ${r.evidence_hour == null ? "" : String(r.evidence_hour).padStart(2, "0") + "h"}</td>
       <td class="mono">${r.tau == null ? "—" : Number(r.tau).toFixed(2)} <span class="muted">${h(r.solar_phase || "")}</span></td>
       <td class="mono">${n2(r.c_fut_c)}°</td>
+      <td class="mono ${r.delta_flat_c != null && Math.abs(r.delta_flat_c) >= 0.5 ? "amber" : "muted"}">${f3(r.delta_flat_c)}°</td>
       <td class="mono"><b>${n2(r.mu_fut_c)}°</b></td>
       <td class="mono ${r.delta_mu_c > 0 ? "up" : (r.delta_mu_c < 0 ? "down" : "muted")}">${f3(r.delta_mu_c)}°</td>
       <td class="mono" title="截断下界抬升 ${f3(r.floor_lift_c)}°C（实测已报最高 ${r.rmax_c ?? "—"}°C）">${n2(r.expected_tmax_c)}°</td>
       <td class="mono">${n3(r.sigma_eff_c)}°</td>
       <td class="mono"><b>${n3(r.var_eff_c2)}</b></td>
       <td class="mono muted" title="Student-t 自由度 ν=${n2(r.nu)}">${n3(r.theo_var_c2)}</td>
+      <td class="mono" style="font-size:11px">${h(r.peak_regime || "—")}<span class="muted">${h(htpTxt)}</span></td>
       <td class="mono" title="${attr(chTip)}">${f3(r.sky_c)} / ${f3(r.wind_c)} / ${f3(r.upper_air_c)}</td>
-      <td class="mono">${n2(r.rho_eff)} / ${n2(r.w_seb)}</td>
+      <td class="mono">${m4Txt} / ${n2(r.w_seb)}</td>
+      <td class="mono ${r.whipsaw_2h_c != null && r.whipsaw_2h_c >= 0.4 ? "down" : "muted"}">${r.whipsaw_2h_c == null ? "—" : n2(r.whipsaw_2h_c) + "°"}</td>
       <td class="mono">${h(r.pseb_mode_bucket || "—")} <span class="muted">${r.pseb_mode_prob == null ? "" : (100 * r.pseb_mode_prob).toFixed(0) + "%"}</span></td>
       <td class="mono">${h(r.p1_mode_bucket || "—")} <span class="muted">${r.p1_mode_prob == null ? "" : (100 * r.p1_mode_prob).toFixed(0) + "%"}</span></td>
+    </tr>
+    <tr id="pseb-det-${attr(r.station_id)}" class="pseb-det-row" style="display:none;background:rgba(148,163,184,.06)">
+      <td colspan="17" style="text-align:left;white-space:normal;padding:8px 12px;font-size:12px">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px">
+          <b>三态分支：</b>
+          <span class="pill">锁态 μ_lock=${n2(r.mu_lock_c ?? r.mu_fut_c)}°C</span>
+          <span class="pill">破雾 μ_bk=${n2(r.mu_break_c)}°C (Δ=${f3(r.dmu_break_c)}°, π=${n3(r.pi_break)})</span>
+          <span class="pill">平流 μ_adv=${n2(r.mu_adv_c)}°C (Δ=${f3(r.dmu_adv_c)}°, π=${n3(r.pi_adv)})</span>
+          <span class="pill">A2Floor w=${r.w_tail == null ? "—" : Number(r.w_tail).toFixed(4)} (loc=${n2(r.a2_loc_c)}°, σ=${n2(r.a2_sig_c)}°)</span>
+        </div>
+        <div style="margin-bottom:6px"><b>原子算子瀑布与守恒校验：</b> c<sub>fut</sub>(${n2(r.c_fut_c)}°) + Δμ(${f3(r.delta_mu_c)}°) = μ<sub>fut</sub>(${n2(r.mu_fut_c)}°)，截断抬升 ${f3(r.floor_lift_c)}° → E[T|≥obs]=${n2(r.expected_tmax_c)}° ｜ ${subChips}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <b>新机制灯牌：</b>
+          <span class="pill green">${h(r.shape_mode || SB.shape_aggregation_mode || "SKILL_AGE_DELTA_STITCH_V2")}</span>
+          <span class="pill">Δ_flat(S5A) ${f3(r.delta_flat_c)}°C</span>
+          <span class="muted">｜</span>
+          <b>上游健康：</b>
+          <span class="pill ${r.upper_air_status === "cached" ? "green" : "amber"}">高空 ${h(r.upper_air_status || "—")}</span>
+          <span class="pill ${(r.l2_swr_frames || 0) > 0 ? "green" : ""}">L2卫星帧 ${r.l2_swr_frames ?? 0}</span>
+          ${metarChips}
+        </div>
+      </td>
     </tr>`;
   }).join("");
 
@@ -1460,12 +1538,14 @@ function psebPhysicsBoard(){
   <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；输出纯物理先验分布 <code>P_seb</code>，严格与 Stage-B 信息融合解耦。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>49 维槽位与单调符号检验</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · 退役槽原地归零</i></div>
-    <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
-    <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(FS.mixture_params)}] · 平流 [${fmtArr(FS.adv_mixture_params)}]</i></div>
+    <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${GMT_FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
+    <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(GMT_FS.mixture_params)}] · 平流 [${fmtArr(GMT_FS.adv_mixture_params)}]</i></div>
     <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>
   </div>
   ${liveMvBox}
   ${formulaBox}
+  ${stInspectorBox}
+  ${radarBox}
   ${chRows ? `<div id="pseb-ops" class="os-box" style="margin-top:10px">
     <div class="os-box-t">6 大正交物理通道总览（通道 → 所含算子 → 单调方向 → 最近 ${L.hours ?? 18}h 全站实盘贡献均值 ± SD）</div>
     <div class="scroll"><table class="os-tab">
@@ -1474,24 +1554,24 @@ function psebPhysicsBoard(){
     </table></div>
   </div>` : ""}
   <div class="grid g2" style="margin-top:8px">
-    <div class="card"><div class="muted">全队动力学与标定参数（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
+    <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
         <tr><td class="mono">a0 / a1 / a2</td><td class="mono">${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)}</td><td class="mono">${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</td><td class="muted">实况偏离传导率 ρ(τ)</td></tr>
         <tr><td class="mono">b0_rem</td><td class="mono">${f4(FS.b0_rem)}</td><td class="mono">${f4(MO.b0_rem)}</td><td class="muted">剩余日照基准项 b₀·rem</td></tr>
-        <tr><td class="mono">m4_kappa / ν</td><td class="mono">${FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
-        <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
+        <tr><td class="mono">m4_kappa / ν</td><td class="mono">${GMT_FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${GMT_MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
+        <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(GMT_FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(GMT_MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
       </tbody></table>
     </div>
-    <div class="card"><div class="muted">三态突破混合分支（辐射破雾 + 冷垫平流 + 重尾垫层）</div>
+    <div class="card"><div class="muted">模块 ② · 三态突破混合分支（辐射破雾 + 冷垫平流 + A2Floor 重尾垫层）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>分支</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理机制</th></tr></thead><tbody>
-        <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(FS.mixture_params)}</td><td class="mono">${fmtArr(MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
-        <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(FS.adv_mixture_params)}</td><td class="mono">${fmtArr(MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
+        <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(GMT_FS.mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
+        <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(GMT_FS.adv_mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
         <tr><td><b>A2Floor</b> [ε,σ,ν]</td><td class="mono" colspan="2">${A2.eps_tail ?? "—"} / ${A2.sigma_tail_c ?? "—"}°C / ${A2.nu_tail ?? "—"}（0-DOF 固定）</td><td class="muted">早中盘极端突变重尾垫层，23h 归零</td></tr>
       </tbody></table>
     </div>
   </div>
   <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 96 站季组中位 ± SD）</div>
+    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 98 站季组中位 ± SD）</div>
     <div class="scroll" style="max-height:420px"><table class="os-tab">
       <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th></tr></thead>
       <tbody>${meanRows}</tbody>
@@ -1504,9 +1584,15 @@ function psebPhysicsBoard(){
       <tbody>${scaleRows}</tbody>
     </table></div>
   </div>
-  ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击表头排序）</summary>
-    <div class="scroll" style="max-height:420px;margin-top:6px"><table class="os-tab">
-      <thead><tr><th>站</th><th>日·时</th><th>τ·阶段</th><th>基准 c<sub>fut</sub></th><th>物理均值 μ<sub>fut</sub></th><th>Δμ</th><th title="后验截断期望 E[T|T≥obs]">截断期望</th><th>标准差 σ<sub>e</sub></th><th title="尺度方差 σ_e² (°C²)">方差 σ<sub>e</sub>²</th><th title="Student-t 理论总方差 ν/(ν-2)·σ_e² (°C²)">理论方差</th><th title="辐射云 / 风场 / 高空 通道贡献 (°C)，悬停看全部子通道">辐射/风/高空</th><th>ρ<sub>eff</sub> / w<sub>seb</sub></th><th>P_seb 众数</th><th>P1 众数</th></tr></thead>
+  ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">
+      <button type="button" class="pill pseb-flt-btn active" onclick="window._psebFilterLedger && window._psebFilterLedger('all',this)">全部 (${PST.length})</button>
+      <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('paused',this)">暂停站 (${h(pausedNames)})</button>
+      <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('metar',this)">纯报文降级</button>
+      <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('whipsaw',this)">高鞭打/高分歧</button>
+    </div>
+    <div class="scroll" style="max-height:480px;margin-top:4px"><table id="pseb-ledger-tbl" class="os-tab">
+      <thead><tr><th>站</th><th>日·时</th><th>τ·阶段</th><th>基准 c<sub>fut</sub></th><th>Δ<sub>flat</sub> (S5A)</th><th>物理均值 μ<sub>fut</sub></th><th>Δμ</th><th title="后验截断期望 E[T|T≥obs]">截断期望</th><th>标准差 σ<sub>e</sub></th><th title="尺度方差 σ_e² (°C²)">方差 σ<sub>e</sub>²</th><th title="Student-t 理论总方差 ν/(ν-2)·σ_e² (°C²)">理论方差</th><th>体制 / 距峰</th><th title="辐射云 / 风场 / 高空 通道贡献 (°C)，悬停看全部子通道">辐射/风/高空</th><th>ρ<sub>static</sub>→ρ<sub>eff</sub> (M4) / w</th><th>2h 鞭打</th><th>P_seb 众数</th><th>P1 众数</th></tr></thead>
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
@@ -1514,6 +1600,107 @@ function psebPhysicsBoard(){
     <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
   </details>` : ""}
   <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;
+}
+
+// Helper: render single-station x season 49-dim profile body (zero network requests)
+function _psebStationProfileHTML(sid){
+  const M = D.mos_bayes || {}, SB = M.seb || {};
+  const profs = SB.station_season_profiles || {}, atlas = SB.station_atlas || {};
+  const p = profs[sid] || {}, w = p.warm || {}, c = p.cool || {}, at = atlas[sid] || {};
+  const f4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const zMap = obj => {
+    const m = {};
+    (obj && obj.z_outliers || []).forEach(([k, z]) => { m[k] = z; });
+    return m;
+  };
+  const zw = zMap(w), zc = zMap(c);
+  const zPill = z => z == null ? "" : ` <span class="pill ${Math.abs(z) >= 4 ? "red" : "amber"}" title="相对全网中位数稳健离群 Z_rob">Z=${z > 0 ? "+" : ""}${Number(z).toFixed(1)}</span>`;
+
+  const cov = at.coverage || {};
+  const atlasBar = at.terrain || at.climate ? `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:12px">
+    <span class="pill">${h(at.climate_zh || at.climate || "—")} (${h(at.koppen || "—")})</span>
+    <span class="pill">${h(at.terrain || "—")}</span>
+    ${(at.tags || []).map(t => `<span class="pill" style="opacity:.8">${h(t)}</span>`).join("")}
+    <span class="muted">海拔 ${at.elevation_m != null ? Math.round(at.elevation_m) + "m" : "—"} · ${at.hemisphere === "S" ? "南半球" : "北半球"} · 历史 ${cov.hourly_yrs ?? "—"}y / 卫星 ${cov.sat_obs ?? "—"} / 高空 ${cov.ua_days ?? "—"}d</span>
+  </div>` : "";
+
+  const dynRows = [
+    ["b0", "剩余日照基准 b₀", w.b0, c.b0, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.b0_rem : null],
+    ["rho05", "中盘传导 ρ(τ=0.5)", w.rho05, c.rho05, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.rho_at_tau05 : null],
+    ["nu", "Student-t 自由度 ν", w.nu, c.nu, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.nu : null],
+    ["s0", "基础对数尺度 s₀", w.s0, c.s0, (SB.scale_slots && SB.scale_slots[0]) ? SB.scale_slots[0].ss_median : null],
+    ["c_tau", "进度尺度斜率 c_τ", w.c_tau, c.c_tau, (SB.scale_slots && SB.scale_slots[1]) ? SB.scale_slots[1].ss_median : null],
+  ].map(([k, lbl, vw, vc, vf]) => `<tr>
+    <td class="mono"><b>${h(k)}</b></td><td>${h(lbl)}</td>
+    <td class="mono">${k === "nu" ? n2(vw) : f4(vw)}${zPill(zw[k])}</td>
+    <td class="mono">${k === "nu" ? n2(vc) : f4(vc)}${zPill(zc[k])}</td>
+    <td class="mono muted">${k === "nu" ? n2(vf) : f4(vf)}</td>
+  </tr>`).join("");
+
+  const activeMean = (SB.mean_slots || []).filter(s => !s.retired);
+  const mRows = activeMean.map(s => {
+    const vw = w.mean ? w.mean[String(s.idx)] : null;
+    const vc = c.mean ? c.mean[String(s.idx)] : null;
+    const mk = "m" + s.idx;
+    const hi = (zw[mk] != null || zc[mk] != null);
+    return `<tr${hi ? ' style="background:rgba(245,158,11,.08)"' : ""}>
+      <td class="mono">[${s.idx}] ${h(s.code)}</td>
+      <td class="mono">${f4(vw)}${zPill(zw[mk])}</td>
+      <td class="mono">${f4(vc)}${zPill(zc[mk])}</td>
+      <td class="mono muted">${f4(s.ss_median)}</td>
+    </tr>`;
+  }).join("");
+
+  const activeScale = (SB.scale_slots || []).filter(s => !s.retired);
+  const sRows = activeScale.map(s => {
+    const vw = w.scale ? w.scale[String(s.idx)] : null;
+    const vc = c.scale ? c.scale[String(s.idx)] : null;
+    const sk = "s" + s.idx;
+    const hi = (zw[sk] != null || zc[sk] != null);
+    return `<tr${hi ? ' style="background:rgba(245,158,11,.08)"' : ""}>
+      <td class="mono">[${s.idx}] ${h(s.code)}</td>
+      <td class="mono">${f4(vw)}${zPill(zw[sk])}</td>
+      <td class="mono">${f4(vc)}${zPill(zc[sk])}</td>
+      <td class="mono muted">${f4(s.ss_median)}</td>
+    </tr>`;
+  }).join("");
+
+  return `${atlasBar}
+  <div class="grid g3" style="margin-top:6px;gap:8px">
+    <div class="scroll"><table class="os-tab"><thead><tr><th>动力学</th><th>含义</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${dynRows}</tbody></table></div>
+    <div class="scroll" style="max-height:260px"><table class="os-tab"><thead><tr><th>活跃均值槽 (21)</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${mRows}</tbody></table></div>
+    <div class="scroll" style="max-height:260px"><table class="os-tab"><thead><tr><th>活跃尺度槽 (13)</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${sRows}</tbody></table></div>
+  </div>`;
+}
+
+if(typeof window !== "undefined"){
+  window._psebSelectStation = function(sid){
+    const el = document.getElementById("pseb-st-body");
+    if(el) el.innerHTML = _psebStationProfileHTML(sid);
+  };
+  window._psebFilterLedger = function(mode, btn){
+    const tbl = document.getElementById("pseb-ledger-tbl");
+    if(!tbl) return;
+    tbl.querySelectorAll("tr.pseb-main-row").forEach(tr => {
+      const sid = tr.getAttribute("data-st") || "";
+      const det = document.getElementById("pseb-det-" + sid);
+      let show = true;
+      if(mode === "paused") show = tr.getAttribute("data-paused") === "1";
+      else if(mode === "metar") show = tr.getAttribute("data-metar") === "1";
+      else if(mode === "whipsaw") show = tr.getAttribute("data-whipsaw") === "1";
+      tr.style.display = show ? "" : "none";
+      if(det && !show) det.style.display = "none";
+    });
+    if(btn && btn.parentElement){
+      btn.parentElement.querySelectorAll("button.pseb-flt-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    }
+  };
+  window._psebToggleRow = function(sid){
+    const det = document.getElementById("pseb-det-" + sid);
+    if(det) det.style.display = (det.style.display === "none" || !det.style.display) ? "table-row" : "none";
+  };
 }
 
 // Charter 285 (SEB-Bayes P1): Stage-B pure information pooling (P0 x P_seb -> P1)

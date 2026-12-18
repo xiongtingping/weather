@@ -2103,11 +2103,19 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     # Summarize station-season parameter matrix by season group (FULL_SAT)
     season_acc: dict[str, dict[str, list[float]]] = {}
-    for ss_key, vec in (fs.get("physics_by_station_season") or {}).items():
-        parts = str(ss_key).split("|", 1)
-        seas = parts[1] if len(parts) == 2 else "ALL"
+    ss_map = fs.get("physics_by_station_season") or {}
+    parsed_ss: list[tuple[str, str, Sequence[Any]]] = []
+    for ss_key, vec in sorted(ss_map.items()):
+        sk = str(ss_key)
+        if ":" in sk:
+            st_code, seas = sk.split(":", 1)
+        elif "|" in sk:
+            st_code, seas = sk.split("|", 1)
+        else:
+            st_code, seas = sk, "ALL"
         if not isinstance(vec, Sequence) or len(vec) < 49:
             continue
+        parsed_ss.append((st_code, seas, vec))
         acc = season_acc.setdefault(seas, {"rho05": [], "nu": [], "b0": []})
         a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
         z = max(-15.0, min(15.0, a0 + 0.5 * a1 + 0.25 * a2))
@@ -2122,6 +2130,180 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         m = len(s) // 2
         v = s[m] if len(s) % 2 == 1 else 0.5 * (s[m - 1] + s[m])
         return round(v, d)
+
+    def _med_mad(xs: list[float]) -> tuple[float, float]:
+        if not xs:
+            return 0.0, 0.0
+        s = sorted(xs)
+        m = len(s) // 2
+        med = s[m] if len(s) % 2 == 1 else 0.5 * (s[m - 1] + s[m])
+        devs = sorted(abs(x - med) for x in s)
+        mad = devs[m] if len(devs) % 2 == 1 else 0.5 * (devs[m - 1] + devs[m])
+        return med, mad
+
+    active_mean_specs = [(idx, code, lbl, bnd) for idx, code, _ch, lbl, bnd in _SEB_MEAN_SLOT_SPECS if idx not in ret_mean]
+    active_scale_specs = [(idx, code, lbl, bnd) for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS if idx not in ret_scale]
+
+    dyn_vals: dict[str, list[float]] = {"b0": [], "rho05": [], "nu": [], "s0": [], "c_tau": []}
+    mean_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_mean_specs}
+    scale_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_scale_specs}
+    for _st_code, _seas, vec in parsed_ss:
+        a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
+        z = max(-15.0, min(15.0, a0 + 0.5 * a1 + 0.25 * a2))
+        dyn_vals["b0"].append(b0)
+        dyn_vals["rho05"].append(1.0 / (1.0 + math.exp(-z)))
+        dyn_vals["nu"].append(2.5 + math.exp(max(-2.0, min(3.0, float(vec[48])))))
+        dyn_vals["s0"].append(float(vec[33]))
+        dyn_vals["c_tau"].append(float(vec[34]))
+        for idx, *_ in active_mean_specs:
+            mean_vals_by_idx[idx].append(float(vec[4 + idx]))
+        for idx, *_ in active_scale_specs:
+            scale_vals_by_idx[idx].append(float(vec[33 + idx]))
+
+    dyn_med_mad = {k: _med_mad(vs) for k, vs in dyn_vals.items()}
+    mean_med_mad = {idx: _med_mad(vs) for idx, vs in mean_vals_by_idx.items()}
+    scale_med_mad = {idx: _med_mad(vs) for idx, vs in scale_vals_by_idx.items()}
+
+    station_season_profiles: dict[str, dict[str, Any]] = {}
+    outlier_candidates: list[dict[str, Any]] = []
+    pinned_zero_acc: dict[tuple[str, int], dict[str, Any]] = {}
+    for idx, code, lbl, bnd in active_mean_specs:
+        pinned_zero_acc[("mean", idx)] = {"kind": "mean", "idx": idx, "code": code, "label": lbl, "bound": bnd, "zero_count": 0, "total": len(parsed_ss), "samples": []}
+    for idx, code, lbl, bnd in active_scale_specs:
+        pinned_zero_acc[("scale", idx)] = {"kind": "scale", "idx": idx, "code": code, "label": lbl, "bound": bnd, "zero_count": 0, "total": len(parsed_ss), "samples": []}
+
+    for st_code, seas, vec in parsed_ss:
+        a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
+        z = max(-15.0, min(15.0, a0 + 0.5 * a1 + 0.25 * a2))
+        rho05 = 1.0 / (1.0 + math.exp(-z))
+        nu_val = 2.5 + math.exp(max(-2.0, min(3.0, float(vec[48]))))
+        s0_val = float(vec[33])
+        ctau_val = float(vec[34])
+        dyn_cur = {"b0": b0, "rho05": rho05, "nu": nu_val, "s0": s0_val, "c_tau": ctau_val}
+        z_outliers: list[list[Any]] = []
+        z_max = 0.0
+
+        for dk, dv in dyn_cur.items():
+            med, mad = dyn_med_mad[dk]
+            if mad > 1e-6:
+                zr = round((dv - med) / (1.4826 * mad), 2)
+                if abs(zr) > z_max:
+                    z_max = abs(zr)
+                if abs(zr) > 3.0:
+                    z_outliers.append([dk, zr])
+                    outlier_candidates.append({
+                        "station_id": st_code, "season": seas, "kind": "dyn",
+                        "slot": dk, "code": dk, "val": round(dv, 4),
+                        "fleet_med": round(med, 4), "z_rob": zr,
+                    })
+
+        m_weights: dict[str, float] = {}
+        for idx, code, _lbl, _bnd in active_mean_specs:
+            val = float(vec[4 + idx])
+            m_weights[str(idx)] = round(val, 4)
+            if abs(val) <= 1e-6:
+                pz = pinned_zero_acc[("mean", idx)]
+                pz["zero_count"] += 1
+                if len(pz["samples"]) < 6:
+                    pz["samples"].append(f"{st_code}:{seas}")
+            med, mad = mean_med_mad[idx]
+            if mad > 1e-6:
+                zr = round((val - med) / (1.4826 * mad), 2)
+                if abs(zr) > z_max:
+                    z_max = abs(zr)
+                if abs(zr) > 3.0:
+                    z_outliers.append([f"m{idx}", zr])
+                    outlier_candidates.append({
+                        "station_id": st_code, "season": seas, "kind": "mean",
+                        "slot": idx, "code": code, "val": round(val, 4),
+                        "fleet_med": round(med, 4), "z_rob": zr,
+                    })
+
+        s_weights: dict[str, float] = {}
+        for idx, code, _lbl, _bnd in active_scale_specs:
+            val = float(vec[33 + idx])
+            s_weights[str(idx)] = round(val, 4)
+            if abs(val) <= 1e-6:
+                pz = pinned_zero_acc[("scale", idx)]
+                pz["zero_count"] += 1
+                if len(pz["samples"]) < 6:
+                    pz["samples"].append(f"{st_code}:{seas}")
+            med, mad = scale_med_mad[idx]
+            if mad > 1e-6:
+                zr = round((val - med) / (1.4826 * mad), 2)
+                if abs(zr) > z_max:
+                    z_max = abs(zr)
+                if abs(zr) > 3.0:
+                    z_outliers.append([f"s{idx}", zr])
+                    outlier_candidates.append({
+                        "station_id": st_code, "season": seas, "kind": "scale",
+                        "slot": idx, "code": code, "val": round(val, 4),
+                        "fleet_med": round(med, 4), "z_rob": zr,
+                    })
+
+        station_season_profiles.setdefault(st_code, {})[seas] = {
+            "b0": round(b0, 4),
+            "rho05": round(rho05, 4),
+            "nu": round(nu_val, 2),
+            "s0": round(s0_val, 4),
+            "c_tau": round(ctau_val, 4),
+            "mean": m_weights,
+            "scale": s_weights,
+            "z_rob_max": round(z_max, 2),
+            "z_outliers": sorted(z_outliers, key=lambda x: -abs(x[1]))[:8],
+        }
+
+    outlier_radar = sorted(outlier_candidates, key=lambda x: -abs(x["z_rob"]))[:30]
+    pinned_zero_radar = sorted(
+        [v for v in pinned_zero_acc.values() if v["zero_count"] > 0],
+        key=lambda x: (-x["zero_count"], x["kind"], x["idx"]),
+    )
+
+    station_atlas: dict[str, dict[str, Any]] = {}
+    atlas_path = ROOT / "config" / "stations" / "station_climate_terrain_atlas_v1.json"
+    if atlas_path.is_file():
+        try:
+            atlas_doc = json.loads(atlas_path.read_text(encoding="utf-8"))
+            for sid, info in (atlas_doc.get("stations") or {}).items():
+                if not isinstance(info, Mapping):
+                    continue
+                clim = info.get("climate") if isinstance(info.get("climate"), Mapping) else {}
+                terr = info.get("terrain") if isinstance(info.get("terrain"), Mapping) else {}
+                cov = info.get("coverage") if isinstance(info.get("coverage"), Mapping) else {}
+                station_atlas[str(sid)] = {
+                    "climate": clim.get("climate_group"),
+                    "climate_zh": clim.get("label_zh"),
+                    "koppen": clim.get("koppen"),
+                    "terrain": terr.get("archetype"),
+                    "tags": list(terr.get("tags") or [])[:3],
+                    "elevation_m": info.get("elevation_m"),
+                    "hemisphere": info.get("hemisphere"),
+                    "coverage": {
+                        "hourly_yrs": cov.get("n_hourly_years"),
+                        "sat_obs": cov.get("n_sat_sw_midday_obs"),
+                        "ua_days": cov.get("n_upper_air_days"),
+                    },
+                }
+        except Exception:  # noqa: BLE001
+            station_atlas = {}
+
+    dyn_full_sat = _mode_dyn(fs, pf_fs)
+    dyn_metar_only = _mode_dyn(mo, pf_mo)
+    global_mixture_table = {
+        "FULL_SAT": {
+            "mixture_params": dyn_full_sat.get("mixture_params") or [],
+            "adv_mixture_params": dyn_full_sat.get("adv_mixture_params") or [],
+            "s_cal_oof_3": dyn_full_sat.get("s_cal_oof_3") or [],
+            "m4_rho_damp_kappa": dyn_full_sat.get("m4_rho_damp_kappa"),
+        },
+        "METAR_ONLY_NO_SAT": {
+            "mixture_params": dyn_metar_only.get("mixture_params") or [],
+            "adv_mixture_params": dyn_metar_only.get("adv_mixture_params") or [],
+            "s_cal_oof_3": dyn_metar_only.get("s_cal_oof_3") or [],
+            "m4_rho_damp_kappa": dyn_metar_only.get("m4_rho_damp_kappa"),
+        },
+        "a2floor_params": doc.get("a2floor_params") or {},
+    }
 
     season_summary = [
         {
@@ -2367,9 +2549,14 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             else v23_arch.get("stage_b") or (v24_arch.get("full_sat") if isinstance(v24_arch, Mapping) else "")
         ),
         "dynamics": {
-            "FULL_SAT": _mode_dyn(fs, pf_fs),
-            "METAR_ONLY_NO_SAT": _mode_dyn(mo, pf_mo),
+            "FULL_SAT": dyn_full_sat,
+            "METAR_ONLY_NO_SAT": dyn_metar_only,
         },
+        "global_mixture_table": global_mixture_table,
+        "station_season_profiles": station_season_profiles,
+        "outlier_radar": outlier_radar,
+        "pinned_zero_radar": pinned_zero_radar,
+        "station_atlas": station_atlas,
         "channels": channels_summary,
         "mean_slots": mean_slots,
         "scale_slots": scale_slots,
@@ -2399,6 +2586,27 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
     served_stations = 0
     zuuu_latest: dict[str, Any] | None = None
     pseb_stations: list[dict[str, Any]] = []
+
+    paused_stations: set[str] = set()
+    excl_path = ROOT / "config" / "trading" / "live_station_exclusions_v1.json"
+    if excl_path.is_file():
+        try:
+            excl_doc = json.loads(excl_path.read_text(encoding="utf-8"))
+            for item in (excl_doc.get("excluded_stations") or []):
+                if isinstance(item, Mapping) and item.get("station"):
+                    paused_stations.add(str(item["station"]).upper())
+        except Exception:  # noqa: BLE001
+            paused_stations = set()
+
+    bsm_stations: dict[str, Any] = {}
+    bsm_path = ROOT / "tmp" / "seb_bsm_board.json"
+    if bsm_path.is_file():
+        try:
+            bsm_doc = json.loads(bsm_path.read_text(encoding="utf-8"))
+            if isinstance(bsm_doc.get("stations"), Mapping):
+                bsm_stations = dict(bsm_doc["stations"])
+        except Exception:  # noqa: BLE001
+            bsm_stations = {}
 
     def _fnum(v: Any) -> float | None:
         if v is None:
@@ -2459,15 +2667,105 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
             pseb_probs = sb.get("canonical_pseb_bucket_probabilities") if isinstance(sb.get("canonical_pseb_bucket_probabilities"), Mapping) else {}
             pseb_mb = max(pseb_probs, key=lambda k: (float(pseb_probs[k] or 0.0), -ords.get(str(k), 0))) if pseb_probs else None
             pseb_mp = float(pseb_probs[pseb_mb]) if pseb_mb is not None else None
+
+            bsm_st = bsm_stations.get(st) if isinstance(bsm_stations.get(st), Mapping) else {}
+            sab = bsm_st.get("stage_a_bsm") if isinstance(bsm_st.get("stage_a_bsm"), Mapping) else {}
+
+            def _sb_num(k: str) -> float | None:
+                v = sb.get(k)
+                if v is None:
+                    v = sab.get(k)
+                return _fnum(v)
+
+            p0_mu = _sb_num("p0_mu_c")
+            delta_flat = (c_fut - p0_mu) if (c_fut is not None and p0_mu is not None) else None
+            hours_to_peak = _sb_num("hours_to_peak")
+            rho_static = _sb_num("rho_static")
+            m4_gate = _sb_num("m4_convergence_gate")
+            mu_lock = _sb_num("mixture_mu_lock_c")
+            mu_break = _sb_num("mixture_mu_break_c")
+            dmu_break = _sb_num("mixture_dmu_break_c")
+            mu_adv = _sb_num("mixture_mu_adv_c")
+            dmu_adv = _sb_num("mixture_dmu_adv_c")
+            a2_loc = _sb_num("a2floor_loc_c")
+            a2_sig = _sb_num("a2floor_sigma_c")
+
+            whipsaw_2h: float | None = None
+            tl = bsm_st.get("timeline")
+            if isinstance(tl, list) and len(tl) >= 2:
+                pts = [
+                    (_fnum(pt.get("h")), _fnum(pt.get("mu_fut")))
+                    for pt in tl
+                    if isinstance(pt, Mapping) and _fnum(pt.get("h")) is not None and _fnum(pt.get("mu_fut")) is not None
+                ]
+                if len(pts) >= 2:
+                    h_last, mu_last = pts[-1]
+                    target_h = float(h_last) - 2.0
+                    cand = [p for p in pts[:-1] if float(p[0]) <= float(h_last) - 0.5]
+                    if cand:
+                        prev_p = min(cand, key=lambda p: abs(float(p[0]) - target_h))
+                        whipsaw_2h = abs(float(mu_last) - float(prev_p[1]))
+
+            t8_subitems: list[dict[str, Any]] = []
+            raw_t8 = sab.get("t8_subitems")
+            if isinstance(raw_t8, Mapping):
+                for ch_k, items in raw_t8.items():
+                    if not isinstance(items, list):
+                        continue
+                    for it in items:
+                        if not isinstance(it, Mapping):
+                            continue
+                        iv = _fnum(it.get("val"))
+                        if iv is not None and abs(iv) >= 0.005:
+                            t8_subitems.append({
+                                "ch": str(ch_k),
+                                "label": str(it.get("label") or ""),
+                                "val": round(iv, 3),
+                            })
+                t8_subitems.sort(key=lambda x: -abs(x["val"]))
+                t8_subitems = t8_subitems[:12]
+
+            ua_info = bsm_st.get("upper_air") if isinstance(bsm_st.get("upper_air"), Mapping) else {}
+            l2_info = bsm_st.get("l2_swr") if isinstance(bsm_st.get("l2_swr"), Mapping) else {}
+            m16 = sab.get("metar_16cat") if isinstance(sab.get("metar_16cat"), Mapping) else {}
+            metar_tags: list[str] = []
+            if m16.get("is_subdegree"):
+                metar_tags.append("RMK亚度")
+            if m16.get("is_speci"):
+                metar_tags.append("SPECI")
+            if m16.get("sensor_maint"):
+                metar_tags.append("传感器维护")
+            if m16.get("cb_tcu"):
+                metar_tags.append(str(m16["cb_tcu"]))
+            if (_fnum(m16.get("gust_excess")) or 0.0) > 0.0:
+                metar_tags.append("阵风")
+            if abs(_fnum(m16.get("dp_syn_hpa_h")) or 0.0) >= 1.0:
+                metar_tags.append("变压")
+            if abs(_fnum(m16.get("trend_sig")) or 0.0) > 0.0:
+                metar_tags.append("TREND")
+            if (_fnum(m16.get("z_brk")) or 0.0) > 0.0:
+                metar_tags.append("破雾")
+            if abs(_fnum(m16.get("phi_entrain")) or 0.0) > 0.0:
+                metar_tags.append("夹卷")
+            if abs(_fnum(m16.get("phi_adv_syn")) or 0.0) > 0.0:
+                metar_tags.append("平流")
+            if abs(_fnum(m16.get("phi_now")) or 0.0) > 0.0:
+                metar_tags.append("临近")
+
+            shape_mode = sb.get("shape_aggregation_mode") or sab.get("shape_aggregation_mode") or upd.get("shape_aggregation_mode")
+
             pseb_stations.append({
                 "station_id": st,
+                "is_paused": st in paused_stations,
                 "event_date": str(ev_date),
                 "evidence_hour": upd.get("evidence_hour"),
                 "tau": round(float(sb["tau"]), 3) if _fnum(sb.get("tau")) is not None else None,
                 "solar_phase": sb.get("solar_phase"),
-                "peak_regime": sb.get("peak_regime"),
+                "peak_regime": sb.get("peak_regime") or sab.get("peak_regime"),
+                "hours_to_peak": round(hours_to_peak, 2) if hours_to_peak is not None else None,
                 "evidence_mode": sb.get("evidence_mode") or str(ev_mode or ""),
                 "c_fut_c": round(c_fut, 2) if c_fut is not None else None,
+                "delta_flat_c": round(delta_flat, 3) if delta_flat is not None else None,
                 "mu_fut_c": round(mu_fut, 2) if mu_fut is not None else None,
                 "delta_mu_c": round(mu_fut - c_fut, 3) if (mu_fut is not None and c_fut is not None) else None,
                 "expected_tmax_c": round(exp_t, 2) if exp_t is not None else None,
@@ -2478,12 +2776,22 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 "var_eff_c2": round(var_eff, 3) if var_eff is not None else None,
                 "nu": round(nu_v, 2) if nu_v is not None else None,
                 "theo_var_c2": round(theo_var, 3) if theo_var is not None else None,
+                "rho_static": round(rho_static, 3) if rho_static is not None else None,
+                "m4_gate": round(m4_gate, 3) if m4_gate is not None else None,
                 "rho_eff": round(float(sb["rho_effective"]), 3) if _fnum(sb.get("rho_effective")) is not None else None,
                 "w_seb": round(float(sb["w_seb"]), 3) if _fnum(sb.get("w_seb")) is not None else None,
                 "p_peak_locked": round(float(sb["p_peak_locked"]), 3) if _fnum(sb.get("p_peak_locked")) is not None else None,
                 "pi_break": round(float(sb["mixture_pi_break"]), 3) if _fnum(sb.get("mixture_pi_break")) is not None else None,
                 "pi_adv": round(float(sb["mixture_pi_adv"]), 3) if _fnum(sb.get("mixture_pi_adv")) is not None else None,
+                "mu_lock_c": round(mu_lock, 2) if mu_lock is not None else None,
+                "mu_break_c": round(mu_break, 2) if mu_break is not None else None,
+                "dmu_break_c": round(dmu_break, 3) if dmu_break is not None else None,
+                "mu_adv_c": round(mu_adv, 2) if mu_adv is not None else None,
+                "dmu_adv_c": round(dmu_adv, 3) if dmu_adv is not None else None,
                 "w_tail": round(float(sb["a2floor_w_tail"]), 4) if _fnum(sb.get("a2floor_w_tail")) is not None else None,
+                "a2_loc_c": round(a2_loc, 2) if a2_loc is not None else None,
+                "a2_sig_c": round(a2_sig, 2) if a2_sig is not None else None,
+                "whipsaw_2h_c": round(whipsaw_2h, 3) if whipsaw_2h is not None else None,
                 "rad_c": round(float(sb["rad_forcing_c"]), 3) if _fnum(sb.get("rad_forcing_c")) is not None else None,
                 "sky_c": round(float(sb["sky_forcing_c"]), 3) if _fnum(sb.get("sky_forcing_c")) is not None else None,
                 "entrain_c": round(float(sb["entrain_forcing_c"]), 3) if _fnum(sb.get("entrain_forcing_c")) is not None else None,
@@ -2492,6 +2800,11 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 "shallow_inv_c": round(float(sb["shallow_inv_forcing_c"]), 3) if _fnum(sb.get("shallow_inv_forcing_c")) is not None else None,
                 "snow_pin": round(float(sb["snow_melt_pin"]), 3) if _fnum(sb.get("snow_melt_pin")) is not None else None,
                 "post_pk_adv": round(float(sb["post_pk_adv"]), 3) if _fnum(sb.get("post_pk_adv")) is not None else None,
+                "t8_subitems": t8_subitems,
+                "upper_air_status": ua_info.get("status"),
+                "l2_swr_frames": l2_info.get("filled_frames"),
+                "metar_tags": metar_tags,
+                "shape_mode": shape_mode,
                 "pseb_mode_bucket": pseb_mb,
                 "pseb_mode_prob": round(pseb_mp, 3) if pseb_mp is not None else None,
                 "p1_mode_bucket": mode_b,
@@ -2544,9 +2857,9 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
     pseb_live_summary = {
         k: _live_stat(k, d=3)
         for k in (
-            "delta_mu_c", "floor_lift_c", "sigma_fut_c", "sigma_eff_c",
-            "var_eff_c2", "theo_var_c2", "nu", "rho_eff", "w_seb",
-            "p_peak_locked", "pi_break", "pi_adv", "w_tail",
+            "delta_mu_c", "delta_flat_c", "floor_lift_c", "sigma_fut_c", "sigma_eff_c",
+            "var_eff_c2", "theo_var_c2", "nu", "rho_static", "m4_gate", "rho_eff", "w_seb",
+            "p_peak_locked", "pi_break", "pi_adv", "w_tail", "whipsaw_2h_c",
             "sky_c", "rad_c", "entrain_c", "wind_c", "upper_air_c",
             "shallow_inv_c", "snow_pin", "post_pk_adv",
         )
