@@ -1712,6 +1712,27 @@ function psebPhysicsBoard(){
     </table></div>
   </div>
   ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
+    <details class="note" style="margin:6px 0">
+      <summary style="font-size:12px;cursor:pointer">📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
+      <div class="scroll" style="margin-top:6px"><table class="os-tab" style="font-size:11.5px">
+        <thead><tr><th>列</th><th>大白话含义</th><th>怎么看 / 留意什么</th></tr></thead>
+        <tbody>
+          <tr><td><b>站</b></td><td>站点代码 + 红/黄/绿体检灯（停=暂停，纯报=无卫星）</td><td>红→黄→绿自动置顶；点整行展开三态分支与原子特征明细</td></tr>
+          <tr><td><b>日·时 / τ·阶段</b></td><td>当地日期·小时与日内升温进度 τ∈[0,1]</td><td>τ=0 刚日出，τ=1 已过峰；τ 越大不确定性越小</td></tr>
+          <tr><td><b>基准 c<sub>fut</sub></b></td><td>盘前预报曲线给出的当前往后预期最高温起点（°C）</td><td>Stage-A 一切加减项的基准线</td></tr>
+          <tr><td><b>Δ<sub>flat</sub> (S5A)</b></td><td>v27 峰前多模型峰值时刻分歧造成的曲线压扁量（°C）</td><td>仅峰前显示；≤-0.30° 说明各模式对几点出最高温分歧大</td></tr>
+          <tr><td><b>物理均值 μ<sub>fut</sub> / Δμ</b></td><td>加完实况与6大物理通道后的未截断预期最高温，及相对 c<sub>fut</sub> 偏移</td><td><b>过峰锁顶(τ=1)后 Δμ 出现 -3~-9° 属正常傍晚降温压温</b>，最终期望由截断期望锁在已出最高温</td></tr>
+          <tr><td><b>当季 b₀ / b₀·rem</b></td><td>当季静态早盘偏置 b₀，下方为当前时刻生效值 b₀·(1-τ)</td><td>|b₀|≥0.45° 琥珀高亮，说明该站该季历史偏置偏重</td></tr>
+          <tr><td><b>截断期望</b></td><td>E[T|T≥已报最高温]：加上“不能低于已出最高温”硬下界后的最终物理期望</td><td>过峰后紧贴实测已出最高温</td></tr>
+          <tr><td><b>σ<sub>e</sub> / σ<sub>e</sub>² / 理论方差</b></td><td>校准标准差、尺度方差、Student-t 重尾放大总方差</td><td>越小越有把握；理论方差反映防极端突变的重尾缓冲</td></tr>
+          <tr><td><b>体制 / 距峰</b></td><td>peak_regime + 距预期峰值剩余小时（+未到峰，-已过峰）</td><td>直连 seb_edge_stop 三态控仓节奏</td></tr>
+          <tr><td><b>辐射/风/高空</b></td><td>sky / wind / upper_air 三个核心物理通道贡献（°C）</td><td>悬停看全部 6 通道明细</td></tr>
+          <tr><td><b>ρ<sub>static</sub>→ρ<sub>eff</sub> / w</b></td><td>静态传导率 → M4 阻尼后实际传导率 / Stage-B 融合权重 w<sub>seb</sub></td><td>ρ 越高越信当下实况偏离；w 越高 P1 越听物理层</td></tr>
+          <tr><td><b>2h 鞭打</b></td><td>同一站日近 2 小时 μ<sub>fut</sub> 跳变幅度（°C）</td><td>仅盘中未锁顶(p_lock&lt;85%)大跳变才算洗盘风险</td></tr>
+          <tr><td><b>P<sub>seb</sub> / P1 众数</b></td><td>纯物理层 vs 最终融合生产概率 P1 最看好的温度桶及概率</td><td>实盘交易使用 P1 众数</td></tr>
+        </tbody>
+      </table></div>
+    </details>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">
       <button type="button" class="pill pseb-flt-btn active" onclick="window._psebFilterLedger && window._psebFilterLedger('all',this)">全部 (${PST.length} · 异常置顶)</button>
       <button type="button" class="pill pseb-flt-btn" onclick="window._psebFilterLedger && window._psebFilterLedger('unhealthy',this)">仅看不健康 (${nRed + nAmb})</button>
