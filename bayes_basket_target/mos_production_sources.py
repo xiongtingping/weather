@@ -1315,7 +1315,8 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
                         upper_air_evidence={'series':ua_series,'receipt':ua_rec}
             except Exception:
                 upper_air_evidence=None
-        if temp_ref_mode==TEMPERATURE_REFERENCE_MODE_NATIVE and local.hour<=14:
+        # v32 cleanup: remove hardcoded local.hour<=14 cliff; Stage-A phi[8] decays smoothly with rem=1-tau
+        if temp_ref_mode==TEMPERATURE_REFERENCE_MODE_NATIVE:
             try:
                 prev_day=(date.fromisoformat(reference['event_date'])-timedelta(days=1)).isoformat()
                 yday_tmax=None

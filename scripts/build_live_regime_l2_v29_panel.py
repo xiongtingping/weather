@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Build & Auto-Sync Sealed Active `p0_seb_bayes_vXX` 60-Day Real Multi-Point L2 Panel (Read-Only).
+
+Eliminates upstream model version lag (e.g. `v23` frozen while live ran `v29`) by keying the
+active panel manifest directly to `config/trading/mos_bayes_production_v1.json`:
+  - `seb_artifact_path`
+  - `seb_artifact_content_sha256`
+  - `posterior_version`
+
+When live upgrades to a new artifact SHA256:
+  - Calling `sync_active_l2_panel()` (from CLI `--auto`, `replay_live_regime_clob.py`, or
+    `optimize_joint_portfolio_l2.py`) detects the SHA256 mismatch in ~1ms and rebuilds
+    `/Users/xiong/weather_hot/cache/live_regime_l2_clob_60d_<version>.pkl` atomically,
+    updates symlink `live_regime_l2_clob_60d_current.pkl`, and writes metadata receipt
+    `live_regime_l2_clob_current.json`.
+  - **Fail-closed safety guard**: if a future artifact introduces a `feature_profile` not yet
+    supported by this builder, it raises `RuntimeError` immediately rather than silently feeding
+    stale features.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import os
+import pickle
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+for _ek in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_ek, "1")
+
+import numpy as np
+
+ROOT = Path("/Users/xiong/weather_ssd")
+HOT = Path("/Users/xiong/weather_hot")
+CACHE_DIR = HOT / "cache"
+SKELETON_PANEL_PKL = CACHE_DIR / "live_regime_l2_clob_60d.pkl"
+CURRENT_PANEL_LINK = CACHE_DIR / "live_regime_l2_clob_60d_current.pkl"
+CURRENT_MANIFEST_JSON = CACHE_DIR / "live_regime_l2_clob_current.json"
+MOS_PROD_PATH = ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
+
+SUPPORTED_BUILDER_PROFILES = frozenset({
+    "v29_smooth_w1bcd",
+    "v30_p3d_pure_no_gpm",
+    "v31_gfs_lowcloud_s1b_k1",
+})
+
+BRAIN_V29 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
+ABL_DIR = BRAIN_V29 / "scratch" / "v28_ablation"
+V29_DIR = BRAIN_V29 / "scratch" / "v29_clean"
+V30_DIR = BRAIN_V29 / "scratch" / "v30_core"
+V31_T2B_DIR = BRAIN_V29 / "scratch" / "v31_audit" / "task2b"
+
+
+def _ensure_builder_paths() -> None:
+    for _p in (ROOT, ROOT / "scripts", ABL_DIR, V29_DIR, V30_DIR, V31_T2B_DIR):
+        sp = str(_p)
+        if sp not in sys.path:
+            sys.path.insert(0, sp)
+
+
+def resolve_active_seb_artifact(mos_prod_path: Path = MOS_PROD_PATH) -> dict[str, Any]:
+    """Read active production SEB artifact pointer from `mos_bayes_production_v1.json`."""
+    mp = json.loads(mos_prod_path.read_text(encoding="utf-8"))
+    rel_path = str(mp["seb_artifact_path"])
+    art_path = (ROOT / rel_path).resolve()
+    version = str(mp["posterior_version"])
+    expected_sha = str(mp["seb_artifact_content_sha256"])
+    return {
+        "posterior_version": version,
+        "artifact_path": art_path,
+        "expected_sha256": expected_sha,
+    }
+
+
+def _update_current_pointer(panel_path: Path, meta: dict[str, Any]) -> None:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_link = CURRENT_PANEL_LINK.with_suffix(".pkl.linktmp")
+    if tmp_link.exists() or tmp_link.is_symlink():
+        tmp_link.unlink()
+    tmp_link.symlink_to(panel_path.resolve())
+    tmp_link.replace(CURRENT_PANEL_LINK)
+
+    tmp_json = CURRENT_MANIFEST_JSON.with_suffix(".json.tmp")
+    tmp_json.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_json.replace(CURRENT_MANIFEST_JSON)
+
+
+def register_existing_panel(
+    panel_path: Path,
+    *,
+    mos_prod_path: Path = MOS_PROD_PATH,
+) -> dict[str, Any]:
+    """Register an already-built panel into `live_regime_l2_clob_current.json` & symlink after SHA256 check."""
+    active = resolve_active_seb_artifact(mos_prod_path)
+    with panel_path.open("rb") as fh:
+        pan = pickle.load(fh)
+    pan_sha = str(pan.get("artifact_sha256") or "")
+    pan_ver = str(pan.get("artifact_version") or "")
+    if pan_sha != active["expected_sha256"] or pan_ver != active["posterior_version"]:
+        raise RuntimeError(
+            f"panel_artifact_mismatch: panel=({pan_ver}, {pan_sha[:12]}) != live=({active['posterior_version']}, {active['expected_sha256'][:12]})"
+        )
+    meta = {
+        "schema": "live_regime_l2_clob_current_manifest_v1",
+        "posterior_version": pan_ver,
+        "artifact_sha256": pan_sha,
+        "feature_profile": str(pan.get("feature_profile") or ""),
+        "panel_path": str(panel_path.resolve()),
+        "built_at_utc": str(pan.get("built_at_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        "n_frames": len(pan.get("frames") or {}),
+        "n_mp_books": len(pan.get("mp_books") or {}),
+        "n_frames_fallback": int(pan.get("n_frames_fallback_v23") or 0),
+        "a2_a3_contract_stats": pan.get("a2_a3_contract_stats") or {},
+    }
+    _update_current_pointer(panel_path, meta)
+    return meta
+
+
+def build_l2_panel_for_artifact(
+    *,
+    artifact_path: Path,
+    skeleton_panel_path: Path = SKELETON_PANEL_PKL,
+    out_path: Path | None = None,
+    expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    _ensure_builder_paths()
+    from bayes_basket_target import seb_bayes_p1 as seb_p1
+    import v28_eval_harness as eh
+    import wave1_transforms as w1t
+    import sprint2_live_eval_kit as s2k
+
+    t0 = time.time()
+    raw_art = json.loads(artifact_path.read_text(encoding="utf-8"))
+    art = seb_p1.validate_artifact(raw_art)
+    art_ver = str(art.get("posterior_version") or artifact_path.stem)
+    art_sha = str(art.get("content_sha256") or "")
+    feat_prof = str(art.get("feature_profile") or "")
+
+    if expected_sha256 and art_sha != expected_sha256:
+        raise RuntimeError(f"artifact_sha256_mismatch: file={art_sha[:12]} != pointer={expected_sha256[:12]}")
+    if feat_prof not in SUPPORTED_BUILDER_PROFILES:
+        raise RuntimeError(
+            f"unsupported_feature_profile_for_l2_panel_builder:{feat_prof!r} "
+            f"(supported={sorted(SUPPORTED_BUILDER_PROFILES)}); add feature adapter before rebuilding {art_ver}!"
+        )
+
+    if out_path is None:
+        out_path = CACHE_DIR / f"live_regime_l2_clob_60d_{art_ver.replace('p0_seb_bayes_', '')}.pkl"
+
+    print(f"[{art_ver}] Loaded sealed artifact: {art.get('schema')} / profile={feat_prof} / sha={art_sha[:12]}", flush=True)
+
+    # Phase 1: Load feature cache & profile-matched feature adapter
+    cache = eh.load_panel_cache()
+    ctx_idx = w1t.Wave1DayContextIndex(cache)
+    w1bcd = w1t.Wave1Flags(
+        c1b_s5a_dtr_tanh=False,
+        td_eff_m4_smooth=True,
+        phi5_no_tau_cliff=True,
+        tau24_smooth_b1=True,
+        tau24_smooth_b2=True,
+        sw_clr_m4_ineichen=True,
+        sat_bridge_v28=True,
+        fix_p27_subtrahend=False,
+    )
+    tf_active = ctx_idx.make_transform(w1bcd)
+    if feat_prof in {"v30_p3d_pure_no_gpm", "v31_gfs_lowcloud_s1b_k1"}:
+        import v30_p3d_ovc_core as p3d_mod
+        import eval_v30_ladder as ev30
+        import run_v30_showdown_stage_a as sd_sa
+        _dp_map, _ = p3d_mod.build_or_load_dp_syn_cache()
+        _sat2, _fc2, _ = sd_sa.load_iodc2_sat_and_fc_sw()
+        _win15_fix_p = V30_DIR / "win15_fixed_sat_clock.pkl"
+        if _win15_fix_p.is_file():
+            _w15_fix = pickle.loads(_win15_fix_p.read_bytes())
+            tf_active = ev30.make_sat_recomp_transform(
+                tf_active,
+                ctx_idx=ctx_idx,
+                sat_by_sd=_w15_fix["sat_by_sd"],
+                fc_sw_by_sd=_w15_fix["fc_sw_by_sd"],
+                day_lo="2026-11-17",
+                day_hi="2026-12-15",
+            )
+            _fc2 = {k: dict(v) for k, v in _fc2.items()}
+            for _k, _v in _w15_fix["fc_sw_by_sd"].items():
+                if _k[0] in {"OEJN", "LLBG"}:
+                    _fc2.setdefault(_k, {}).update(_v)
+        tf_active = ev30.make_sat_recomp_transform(
+            tf_active,
+            ctx_idx=ctx_idx,
+            sat_by_sd=_sat2,
+            fc_sw_by_sd=_fc2,
+            target_stations={"OEJN", "LLBG"},
+            day_lo="2026-09-01",
+            day_hi="2026-12-31",
+        )
+        tf_active = p3d_mod.make_p3d_eval_transform(
+            base_tf=tf_active,
+            dp_map=_dp_map,
+            variant=p3d_mod.VARIANT_PURE_NO_GPM,
+            recompute_m4=True,
+            ctx_idx=ctx_idx,
+        )
+        if feat_prof == "v31_gfs_lowcloud_s1b_k1":
+            import eval_task2b_showdown as ev31
+            import v30_p04_xsc8_lowcloud_core as lc_mod
+            import run_task2b_stage_a as t2b_sa
+            _gfs_map = lc_mod.load_gfs_day_map()
+            tf_active = lc_mod.make_arm3b_eval_transform(
+                base_tf=tf_active,
+                gfs_map=_gfs_map,
+                fc_low_map=None,
+                spec_3b=t2b_sa.SPEC_S1B_FLOOR_070,
+            )
+            _eff_h_map = ev31.build_eff_local_hour_map(cache)
+            tf_active = ev31.make_bugk1_dt_slope_transform(tf_active, eff_h_map=_eff_h_map, ctx_idx=ctx_idx)
+
+    state_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for r in cache["rows_55"]:
+        state_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = {
+            "st": str(r["st"]), "day": str(r["day"]), "H": int(r["H"]),
+            "rm": float(r["rm"]), "p0_mu": float(r["p0_mu"]),
+            "yday_err": float(np.clip(float(r["yday_err"]), -4.0, 4.0)),
+            "state": r["states"]["v27"], "ctx": r["ctx"],
+        }
+    for r in cache["rows_29"]:
+        state_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = {
+            "st": str(r["st"]), "day": str(r["day"]), "H": int(r["H"]),
+            "rm": float(r["rm"]), "p0_mu": float(r["p0_mu"]),
+            "yday_err": float(np.clip(float(r["yday_err"]), -4.0, 4.0)),
+            "state": r["states"]["v27"], "ctx": r["ctx"],
+        }
+    for (st_w, day_w, H_w), w in cache["rows_w11"].items():
+        state_lookup[(str(st_w), str(day_w), int(H_w))] = {
+            "st": str(st_w), "day": str(day_w), "H": int(H_w),
+            "rm": float(w["rm"]), "p0_mu": float(w["p0_mu"]),
+            "yday_err": float(np.clip(float(w["yday_err"]), -4.0, 4.0)),
+            "state": w["states"]["v27"], "ctx": w["ctx"],
+        }
+
+    with skeleton_panel_path.open("rb") as fh:
+        l2_panel = pickle.load(fh)
+    sd_meta = l2_panel["sd_meta"]
+    orig_frames = l2_panel["frames"]
+
+    sf_raw: dict[tuple[str, str, int], dict[str, Any]] = {}
+    n_upd = 0
+    n_fb = 0
+    for k, orig_fr in orig_frames.items():
+        st, day, H = k
+        src = state_lookup.get(k)
+        meta_sd = sd_meta.get((st, day))
+        if src is None or meta_sd is None:
+            sf_raw[k] = orig_fr
+            n_fb += 1
+            continue
+        ord_b = list(meta_sd["ordered"])
+        ivd = dict(zip(ord_b, list(meta_sd["intervals"])))
+        p0_u = [float(meta_sd["p0_probs"][b]) for b in ord_b]
+        ex_idx = sorted(int(x) for x in (orig_fr.get("ex_idx") or ()))
+        s_feat = tf_active(src, "FULL_SAT")
+        s_feat["feature_profile"] = feat_prof
+        s_feat["phi_29"] = [float(x) for x in s_feat["phi_29"]]
+        if s_feat.get("x_scale_v12") is not None:
+            s_feat["x_scale_v12"] = [float(x) for x in s_feat["x_scale_v12"]]
+        s_feat["yday_err_c"] = float(src["yday_err"])
+        kw = seb_p1.build_canonical_infer_kwargs(
+            artifact=art,
+            station_id=st,
+            event_date=day,
+            evidence_mode="FULL_SAT",
+            ordered_buckets=ord_b,
+            bucket_intervals_c=ivd,
+            prior_p0=p0_u,
+            p0_mu_c=float(src["p0_mu"]),
+            excluded_indices=ex_idx,
+            seb_state=s_feat,
+            rmax_c=float(src["rm"]),
+            cool_from_peak_c=float(s_feat["cool_day_c"]),
+            hours_since_peak=float(s_feat["hrs_since_day_peak"]),
+        )
+        res = seb_p1.infer(**kw)
+        sf = eh.sync_clob_replay_frame(
+            orig_fr,
+            ordered_buckets=ord_b,
+            p1_vec=list(res["probabilities_vec"]),
+            pseb_vec=list(res["canonical_pseb_vec"]),
+            extra_fields={
+                "tau": float(res["tau"]),
+                "hours_to_peak": s_feat.get("hours_to_peak"),
+                "peak_regime": str(s_feat.get("peak_regime") or ""),
+                "post_pk_adv": float(s_feat.get("post_pk_adv", 0.0)),
+                "mu_fut_c": float(res["mu_fut_c"]),
+                "sigma_fut_c": float(res["sigma_fut_c"]),
+                "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
+                "nu": float(res["nu"]),
+                "delta_total_c": float(res["delta_total_c"]),
+                "rad_forcing_c": float(res["rad_forcing_c"]),
+                "wind_forcing_c": float(res["wind_forcing_c"]),
+                "upper_air_forcing_c": float(res["upper_air_forcing_c"]),
+                "shallow_inv_forcing_c": float(res["shallow_inv_forcing_c"]),
+                "snow_melt_pin": float(res["snow_melt_pin"]),
+                "rem_climb_c": float(res["rem_climb_c"]),
+                "p_peak_locked": float(res["p_peak_locked"]),
+            },
+        )
+        eh.assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
+        sf_raw[k] = sf
+        n_upd += 1
+    del cache, ctx_idx, state_lookup
+    gc.collect()
+
+    sf_final, contract_stats = s2k.apply_live_3177f070e_contract(sf_raw, sd_meta)
+    built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out_panel = {
+        "schema": "live_regime_multipoint_l2_clob_current_compact_v1",
+        "built_at_utc": built_at,
+        "artifact_version": art_ver,
+        "artifact_sha256": art_sha,
+        "feature_profile": feat_prof,
+        "n_frames_updated": n_upd,
+        "n_frames_fallback": n_fb,
+        "a2_a3_contract_stats": contract_stats,
+        "windows": l2_panel["windows"],
+        "sd_meta": l2_panel["sd_meta"],
+        "frames": sf_final,
+        "legacy_books": l2_panel["legacy_books"],
+        "mp_books": l2_panel["mp_books"],
+        "st_cluster": l2_panel["st_cluster"],
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(".pkl.tmp")
+    with tmp_path.open("wb") as fh:
+        pickle.dump(out_panel, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp_path.replace(out_path)
+
+    meta = {
+        "schema": "live_regime_l2_clob_current_manifest_v1",
+        "posterior_version": art_ver,
+        "artifact_sha256": art_sha,
+        "feature_profile": feat_prof,
+        "panel_path": str(out_path.resolve()),
+        "built_at_utc": built_at,
+        "n_frames": len(sf_final),
+        "n_mp_books": len(l2_panel["mp_books"]),
+        "n_frames_fallback": n_fb,
+        "a2_a3_contract_stats": contract_stats,
+    }
+    _update_current_pointer(out_path, meta)
+    print(f"[DONE] Synced {out_path} ({out_path.stat().st_size/(1024*1024):.1f} MB, fallback={n_fb}) in {time.time()-t0:.1f}s", flush=True)
+    return meta
+
+
+def sync_active_l2_panel(
+    *,
+    auto_rebuild: bool = True,
+    mos_prod_path: Path = MOS_PROD_PATH,
+    manifest_path: Path = CURRENT_MANIFEST_JSON,
+) -> Path:
+    """Ensure `live_regime_l2_clob_60d_current.pkl` matches live `mos_bayes_production_v1.json` SHA256.
+
+    Fast-path (~1ms) when SHA256 already matches; auto-rebuilds (or fails closed) on version bump.
+    """
+    active = resolve_active_seb_artifact(mos_prod_path)
+    if manifest_path.exists():
+        try:
+            cur = json.loads(manifest_path.read_text(encoding="utf-8"))
+            p_path = Path(str(cur.get("panel_path") or ""))
+            if (
+                cur.get("artifact_sha256") == active["expected_sha256"]
+                and cur.get("posterior_version") == active["posterior_version"]
+                and p_path.exists()
+            ):
+                return p_path
+        except Exception:
+            pass
+
+    if not auto_rebuild:
+        raise RuntimeError(
+            f"l2_panel_stale_vs_live_artifact: live=({active['posterior_version']}, {active['expected_sha256'][:12]}); "
+            "run `scripts/build_live_regime_l2_v29_panel.py --auto`"
+        )
+    print(
+        f"[AUTO-SYNC] Detected active SEB artifact update -> {active['posterior_version']} ({active['expected_sha256'][:12]}); rebuilding L2 panel...",
+        flush=True,
+    )
+    meta = build_l2_panel_for_artifact(
+        artifact_path=active["artifact_path"],
+        expected_sha256=active["expected_sha256"],
+    )
+    return Path(meta["panel_path"])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build/auto-sync active p0_seb_bayes_vXX 60d real multi-point L2 panel")
+    ap.add_argument("--auto", action="store_true", help="Check active mos_bayes_production_v1.json SHA256 and rebuild only if stale")
+    ap.add_argument("--check-only", action="store_true", help="Fail closed if panel manifest SHA256 != live artifact SHA256")
+    ap.add_argument("--register-existing", type=Path, default=None, help="Verify SHA256 and register an already-built panel")
+    ap.add_argument("--out", type=Path, default=None)
+    args = ap.parse_args()
+
+    if args.register_existing is not None:
+        meta = register_existing_panel(args.register_existing)
+        print(json.dumps(meta, indent=2, ensure_ascii=False))
+        return 0
+    if args.check_only:
+        p = sync_active_l2_panel(auto_rebuild=False)
+        print(json.dumps({"ok": True, "panel_path": str(p)}, ensure_ascii=False))
+        return 0
+    if args.auto:
+        p = sync_active_l2_panel(auto_rebuild=True)
+        print(json.dumps({"ok": True, "panel_path": str(p)}, ensure_ascii=False))
+        return 0
+
+    active = resolve_active_seb_artifact()
+    meta = build_l2_panel_for_artifact(
+        artifact_path=active["artifact_path"],
+        out_path=args.out,
+        expected_sha256=active["expected_sha256"],
+    )
+    print(json.dumps(meta, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

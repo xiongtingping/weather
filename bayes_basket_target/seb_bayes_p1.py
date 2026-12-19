@@ -89,6 +89,7 @@ ARTIFACT_SCHEMA_V28 = "seb_bayes_p1_artifact_v28"
 ARTIFACT_SCHEMA_V29 = "seb_bayes_p1_artifact_v29"
 ARTIFACT_SCHEMA_V30 = "seb_bayes_p1_artifact_v30"
 ARTIFACT_SCHEMA_V31 = "seb_bayes_p1_artifact_v31"
+ARTIFACT_SCHEMA_V32 = "seb_bayes_p1_artifact_v32"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -112,11 +113,12 @@ POSTERIOR_VERSION_V28 = "p0_seb_bayes_v28"
 POSTERIOR_VERSION_V29 = "p0_seb_bayes_v29"
 POSTERIOR_VERSION_V30 = "p0_seb_bayes_v30"
 POSTERIOR_VERSION_V31 = "p0_seb_bayes_v31"
+POSTERIOR_VERSION_V32 = "p0_seb_bayes_v32"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
-    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 32)
+    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
-    f"p0_seb_bayes_v{i}" for i in range(1, 32)
+    f"p0_seb_bayes_v{i}" for i in range(1, 33)
 )
 BOXCAR_MODE_LEGACY: str = "LEGACY"
 BOXCAR_MODE_NONE: str = "NONE"
@@ -257,6 +259,14 @@ V31_S1B_SW_SOL_FLOOR: float = 0.72
 V31_S1B_SW_SOL_SPAN: float = 0.28
 V31_S1B_SW_SOL_MID: float = 0.35
 V31_S1B_SW_SOL_SCALE: float = 0.08
+# v32 (04B_PLUS_COMBO085 / 04A Form-3 decoupled architecture): Stage-A frozen from v31 +
+# optional 3-param fine-grid D3 temperature calibration (enable_d3=true/false) with 0-DOF
+# continuous narrow guard (c_nar=0.85) + 100% pure-NumPy Stage-B Fritsch-Carlson PCHIP
+# rigid CDF shift & outer-temp serial log-odds.
+V32_STAGE_B_POOLING_MODE: str = "S3_SERIAL_PCHIP_D3_V32"
+V32_D3_FINE_PAD: int = 6
+V32_D3_FINE_STEP_FRAC: float = 0.125
+V32_D3_CNAR_DEFAULT: float = 0.85
 _SCHEMA_OR_VER_RE = re.compile(r"^(?:seb_bayes_p1_artifact|p0_seb_bayes)_v(\d+)$")
 
 
@@ -275,6 +285,8 @@ class SchemaCapabilities:
     lock_xsc67_ge0: bool
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
+    serial_pchip_stage_b: bool
+    is_v32_plus: bool
     is_v31_plus: bool
     is_v30_plus: bool
     is_v29_plus: bool
@@ -318,6 +330,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
     ver = schema_version_num(raw_schema)
+    is_v32 = ver >= 32
     is_v31 = ver >= 31
     is_v30 = ver >= 30
     is_v29 = ver >= 29
@@ -341,6 +354,8 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         lock_xsc67_ge0=is_v29,
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
+        serial_pchip_stage_b=is_v32,
+        is_v32_plus=is_v32,
         is_v31_plus=is_v31,
         is_v30_plus=is_v30,
         is_v29_plus=is_v29,
@@ -1840,8 +1855,13 @@ def validate_artifact(
                 raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
             if caps.is_v27_plus and doc.get("shape_aggregation_mode") != V27_SHAPE_AGGREGATION_MODE:
                 raise ContractError("seb_p1_artifact_v27_shape_aggregation_mode_invalid")
-            if caps.is_v28_plus and doc.get("stage_b_pooling_mode") != V28_STAGE_B_POOLING_MODE:
-                raise ContractError("seb_p1_artifact_v28_stage_b_pooling_mode_invalid")
+            expected_sb_mode = V32_STAGE_B_POOLING_MODE if caps.is_v32_plus else V28_STAGE_B_POOLING_MODE
+            if caps.is_v28_plus and doc.get("stage_b_pooling_mode") != expected_sb_mode:
+                raise ContractError(
+                    "seb_p1_artifact_v32_stage_b_pooling_mode_invalid"
+                    if caps.is_v32_plus
+                    else "seb_p1_artifact_v28_stage_b_pooling_mode_invalid"
+                )
             if caps.is_v29_plus:
                 if doc.get("boxcar_mode") != V29_BOXCAR_MODE:
                     raise ContractError("seb_p1_artifact_v29_boxcar_mode_invalid")
@@ -1934,6 +1954,22 @@ def validate_artifact(
                 raise ContractError(f"seb_p1_artifact_v28_s3_h2p_sign_invalid:{mode_name}")
             if caps.is_v23_plus and any(float(s3_f[pi]) != 0.0 for pi in caps.retired_pool_slots):
                 raise ContractError(f"seb_p1_artifact_v23_frozen_pool_slot_nonzero:{mode_name}")
+            if caps.is_v32_plus:
+                if "enable_d3" in doc and not isinstance(doc.get("enable_d3"), bool):
+                    raise ContractError("seb_p1_artifact_v32_enable_d3_invalid")
+                d3_doc = m.get("d3_temp_params")
+                if not isinstance(d3_doc, Mapping) or not isinstance(d3_doc.get("params"), Sequence) or len(d3_doc["params"]) != 3:
+                    raise ContractError(f"seb_p1_artifact_v32_d3_params_invalid:{mode_name}")
+                for dv in d3_doc["params"]:
+                    if abs(_finite_float(dv, f"seb_p1_artifact_v32_d3_nonfinite:{mode_name}")) > 2.5:
+                        raise ContractError(f"seb_p1_artifact_v32_d3_range:{mode_name}")
+                cn_v = _finite_float(d3_doc.get("c_nar", V32_D3_CNAR_DEFAULT), f"seb_p1_artifact_v32_cnar_nonfinite:{mode_name}")
+                if not (0.0 <= cn_v <= 5.0):
+                    raise ContractError(f"seb_p1_artifact_v32_cnar_range:{mode_name}")
+                if "pooling_s3_global_no_d3" in m:
+                    s3_nd = m["pooling_s3_global_no_d3"]
+                    if isinstance(s3_nd, (str, bytes)) or not isinstance(s3_nd, Sequence) or len(s3_nd) != N_POOL_S3_V11:
+                        raise ContractError(f"seb_p1_artifact_v32_s3_nod3_dim:{mode_name}")
         if caps.is_v15_plus:
             expected_retired = (
                 list(V22_RETIRED_MEAN_SLOTS)
@@ -2437,72 +2473,125 @@ def infer(
             return c
 
         loc_tail_seb = max(mu_lk, rm)
-        c_hi_s = _mix_cdf(shi_raw, mu_lk)
-        c_lo_s = _mix_cdf(slo_raw, mu_lk)
-        q_u = np.maximum(c_hi_s - c_lo_s, 1e-12)
-        q_u /= max(float(q_u.sum()), 1e-300)
-        p_seb_v = np.zeros(k_cnt, dtype=float)
-        p_seb_v[live_mask] = q_u[live_mask]
-        p_seb_v[b0] += float(np.sum(q_u[~live_mask]))
-        p_seb_v /= max(float(p_seb_v[live_mask].sum()), 1e-300)
-        if floor > 0.0 and len(live_idx) > 1:
-            p_seb_v[live_mask] = np.maximum(p_seb_v[live_mask], float(floor))
-            p_seb_v[~live_mask] = 0.0
-            p_seb_v /= float(p_seb_v[live_mask].sum())
+        if caps.serial_pchip_stage_b:
+            # v32+ Form-3 decoupled path (supports enable_d3=True [04B_PLUS] & enable_d3=False [04A]):
+            # Stage-A evaluates _mix_cdf ONCE on uniform fine grid; Stage-B is 100% pure NumPy.
+            from . import stage_b_serial_pchip as _sb_pchip
 
-        # 2. Stage-B S3_COND_M1_PRESERVE_P0_11 / S3_ORTHO_H2P_SWAP_V28: Condition-First {b >= b_obs}
-        p0_n = np.maximum(p, 1e-12)
-        p0_n /= max(float(p0_n.sum()), 1e-300)
-        p0_L = np.where(live_mask, p0_n, 0.0)
-        p0_L_sum = float(p0_L.sum())
-        p0_L = (p0_L / p0_L_sum) if p0_L_sum > 0.0 else p0_n.copy()
-        mu0_L = float(np.dot(p0_L, mid))
-        sig0_L = math.sqrt(max(float(np.dot(p0_L, (mid - mu0_L) ** 2)), 0.04))
-
-        mid_tr = tv * rem
-        mm = mu_lk + pi_bk * dmu_bk + pi_adv * dmu_adv
-        rprec_L = max(-2.5, min(2.5, math.log(max(sig0_L, 0.15) / max(sig_e, 0.15))))
-        dis_L = min(4.0, abs(mm - mu0_L))
-        log_sig0_t = max(-1.6, min(1.4, math.log(max(sig0_L, 0.25) / 1.2)))
-
-        if is_v28_art:
-            # v28/v29 (C3_005): exact orthogonal weight/temperature factorization + monotonic causal hours_to_peak gate
+            p0_n = np.maximum(p, 1e-12)
+            p0_n /= max(float(p0_n.sum()), 1e-300)
+            p0_L = np.where(live_mask, p0_n, 0.0)
+            p0_L_sum = float(p0_L.sum())
+            p0_L = (p0_L / p0_L_sum) if p0_L_sum > 0.0 else p0_n.copy()
+            mu0_L = float(np.dot(p0_L, mid))
+            sig0_L = math.sqrt(max(float(np.dot(p0_L, (mid - mu0_L) ** 2)), 0.04))
+            d3_cfg = mode_doc.get("d3_temp_params") if isinstance(mode_doc.get("d3_temp_params"), Mapping) else {}
+            enable_d3 = bool(artifact.get("enable_d3", d3_cfg.get("enable_d3", True)))
+            pad_v = int(d3_cfg.get("pad", V32_D3_FINE_PAD))
+            step_v = float(d3_cfg.get("step_frac", V32_D3_FINE_STEP_FRAC))
+            x0_f, dx_f, w_bin_f, x_fine = _sb_pchip.build_fine_grid_1d(
+                shi_raw, slo_raw, k_cnt, pad=pad_v, step_frac=step_v,
+            )
+            F_u_fine = np.maximum.accumulate(np.clip(_mix_cdf(x_fine, mu_lk), 0.0, 1.0))
             g_pk_v28 = compute_v28_h2p_gate(hours_to_peak)
-            w_raw = float(expit(max(-12.0, min(12.0, s3_eta[0] + s3_eta[1] * tv + max(0.0, s3_eta[2]) * g_pk_v28))))
-            log_g = s3_eta[4] + s3_eta[5] * rem + s3_eta[6] * mid_tr + s3_eta[7] * rem * log_sig0_t + max(0.0, s3_eta[8]) * dis_L
-            inv_g = math.exp(-max(-0.95, min(1.15, log_g)))
-            a0_w = inv_g * (1.0 - w_raw)
-            as_w = inv_g * w_raw
-            w_eff = w_raw
+            eff_s3 = (
+                s3_eta
+                if enable_d3
+                else mode_doc.get("pooling_s3_global_no_d3", s3_eta)
+            )
+            v32_out = _sb_pchip.infer_v32_serial_pchip_frame(
+                x0=x0_f,
+                dx=dx_f,
+                w_bin=w_bin_f,
+                F_u_1d=F_u_fine,
+                shi_raw=shi_raw,
+                p0_L_1d=p0_L,
+                mu0_L=mu0_L,
+                sig0_L=sig0_L,
+                k_cnt=k_cnt,
+                live_mask_1d=live_mask,
+                b0=b0,
+                n_live=len(live_idx),
+                tau=tv,
+                g_pk=g_pk_v28,
+                s3=eff_s3,
+                d3_params=(d3_cfg if enable_d3 else None),
+                s_nar=(float(mode_doc.get("stage_b_s_nar", 0.0)) if enable_d3 else 0.0),
+                s_ent=(float(mode_doc.get("stage_b_s_ent", 0.0)) if enable_d3 else 0.0),
+                floor=float(floor),
+            )
+            p_seb_v = np.asarray(v32_out["p_seb_cal"], dtype=float)
+            out = np.asarray(v32_out["p1"], dtype=float)
+            w_eff = float(v32_out["w_raw"])
+            lam_lin = float(v32_out["lam_lin"])
         else:
-            w_raw = float(expit(max(-12.0, min(12.0, s3_eta[0] + s3_eta[1] * tv + s3_eta[2] * tv * tv + s3_eta[3] * rprec_L))))
-            log_g = s3_eta[4] + s3_eta[5] * rem + s3_eta[6] * mid_tr + s3_eta[7] * rem * log_sig0_t + s3_eta[8] * dis_L
-            inv_g = math.exp(-max(-0.95, min(1.15, log_g)))
-            a0_w = 1.0 - w_raw
-            as_w = w_raw * inv_g
-            w_eff = as_w / max(a0_w + as_w, 1e-6)
-        shift_c = s3_eta[9] * (1.0 - w_raw) * (mm - mu0_L)
-        lam_lin = 0.35 * float(expit(max(-12.0, min(12.0, s3_eta[10]))))
+            # Backward-compatible v11..v31 path: 100% bit-exact zero drift preserved.
+            c_hi_s = _mix_cdf(shi_raw, mu_lk)
+            c_lo_s = _mix_cdf(slo_raw, mu_lk)
+            q_u = np.maximum(c_hi_s - c_lo_s, 1e-12)
+            q_u /= max(float(q_u.sum()), 1e-300)
+            p_seb_v = np.zeros(k_cnt, dtype=float)
+            p_seb_v[live_mask] = q_u[live_mask]
+            p_seb_v[b0] += float(np.sum(q_u[~live_mask]))
+            p_seb_v /= max(float(p_seb_v[live_mask].sum()), 1e-300)
+            if floor > 0.0 and len(live_idx) > 1:
+                p_seb_v[live_mask] = np.maximum(p_seb_v[live_mask], float(floor))
+                p_seb_v[~live_mask] = 0.0
+                p_seb_v /= float(p_seb_v[live_mask].sum())
 
-        mlk_c = mu_lk + shift_c
-        c_hi_p = _mix_cdf(shi_raw, mlk_c)
-        c_lo_p = _mix_cdf(slo_raw, mlk_c)
-        c_hi_p[k_cnt - 1] = 1.0
-        c_lo_p[b0] = 0.0
-        ps_L = np.where(live_mask, np.maximum(c_hi_p - c_lo_p, 1e-12), 0.0)
-        ps_L /= max(float(ps_L.sum()), 1e-300)
+            # 2. Stage-B S3_COND_M1_PRESERVE_P0_11 / S3_ORTHO_H2P_SWAP_V28: Condition-First {b >= b_obs}
+            p0_n = np.maximum(p, 1e-12)
+            p0_n /= max(float(p0_n.sum()), 1e-300)
+            p0_L = np.where(live_mask, p0_n, 0.0)
+            p0_L_sum = float(p0_L.sum())
+            p0_L = (p0_L / p0_L_sum) if p0_L_sum > 0.0 else p0_n.copy()
+            mu0_L = float(np.dot(p0_L, mid))
+            sig0_L = math.sqrt(max(float(np.dot(p0_L, (mid - mu0_L) ** 2)), 0.04))
 
-        lp = np.full(k_cnt, -1e9, dtype=float)
-        lp[live_mask] = a0_w * np.log(np.maximum(p0_L[live_mask], 1e-12)) + as_w * np.log(np.maximum(ps_L[live_mask], 1e-12))
-        lp_m = float(logsumexp(lp[live_mask]))
-        p_geo = np.zeros(k_cnt, dtype=float)
-        p_geo[live_mask] = np.exp(lp[live_mask] - lp_m)
-        out = np.where(live_mask, (1.0 - lam_lin) * p_geo + lam_lin * ((1.0 - w_eff) * p0_L + w_eff * ps_L), 0.0)
-        out /= max(float(out.sum()), 1e-300)
-        if floor > 0.0 and len(live_idx) > 1:
-            out[live_mask] = np.maximum(out[live_mask], float(floor))
-            out[~live_mask] = 0.0
-            out /= float(out[live_mask].sum())
+            mid_tr = tv * rem
+            mm = mu_lk + pi_bk * dmu_bk + pi_adv * dmu_adv
+            rprec_L = max(-2.5, min(2.5, math.log(max(sig0_L, 0.15) / max(sig_e, 0.15))))
+            dis_L = min(4.0, abs(mm - mu0_L))
+            log_sig0_t = max(-1.6, min(1.4, math.log(max(sig0_L, 0.25) / 1.2)))
+
+            if is_v28_art:
+                # v28/v29 (C3_005): exact orthogonal weight/temperature factorization + monotonic causal hours_to_peak gate
+                g_pk_v28 = compute_v28_h2p_gate(hours_to_peak)
+                w_raw = float(expit(max(-12.0, min(12.0, s3_eta[0] + s3_eta[1] * tv + max(0.0, s3_eta[2]) * g_pk_v28))))
+                log_g = s3_eta[4] + s3_eta[5] * rem + s3_eta[6] * mid_tr + s3_eta[7] * rem * log_sig0_t + max(0.0, s3_eta[8]) * dis_L
+                inv_g = math.exp(-max(-0.95, min(1.15, log_g)))
+                a0_w = inv_g * (1.0 - w_raw)
+                as_w = inv_g * w_raw
+                w_eff = w_raw
+            else:
+                w_raw = float(expit(max(-12.0, min(12.0, s3_eta[0] + s3_eta[1] * tv + s3_eta[2] * tv * tv + s3_eta[3] * rprec_L))))
+                log_g = s3_eta[4] + s3_eta[5] * rem + s3_eta[6] * mid_tr + s3_eta[7] * rem * log_sig0_t + s3_eta[8] * dis_L
+                inv_g = math.exp(-max(-0.95, min(1.15, log_g)))
+                a0_w = 1.0 - w_raw
+                as_w = w_raw * inv_g
+                w_eff = as_w / max(a0_w + as_w, 1e-6)
+            shift_c = s3_eta[9] * (1.0 - w_raw) * (mm - mu0_L)
+            lam_lin = 0.35 * float(expit(max(-12.0, min(12.0, s3_eta[10]))))
+
+            mlk_c = mu_lk + shift_c
+            c_hi_p = _mix_cdf(shi_raw, mlk_c)
+            c_lo_p = _mix_cdf(slo_raw, mlk_c)
+            c_hi_p[k_cnt - 1] = 1.0
+            c_lo_p[b0] = 0.0
+            ps_L = np.where(live_mask, np.maximum(c_hi_p - c_lo_p, 1e-12), 0.0)
+            ps_L /= max(float(ps_L.sum()), 1e-300)
+
+            lp = np.full(k_cnt, -1e9, dtype=float)
+            lp[live_mask] = a0_w * np.log(np.maximum(p0_L[live_mask], 1e-12)) + as_w * np.log(np.maximum(ps_L[live_mask], 1e-12))
+            lp_m = float(logsumexp(lp[live_mask]))
+            p_geo = np.zeros(k_cnt, dtype=float)
+            p_geo[live_mask] = np.exp(lp[live_mask] - lp_m)
+            out = np.where(live_mask, (1.0 - lam_lin) * p_geo + lam_lin * ((1.0 - w_eff) * p0_L + w_eff * ps_L), 0.0)
+            out /= max(float(out.sum()), 1e-300)
+            if floor > 0.0 and len(live_idx) > 1:
+                out[live_mask] = np.maximum(out[live_mask], float(floor))
+                out[~live_mask] = 0.0
+                out /= float(out[live_mask].sum())
 
         if not np.isfinite(out).all() or np.any(out < 0.0) or abs(float(out.sum()) - 1.0) > 1e-9:
             raise ContractError("seb_p1_posterior_invalid")
