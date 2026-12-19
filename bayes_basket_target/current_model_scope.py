@@ -22,14 +22,14 @@ def version_scope() -> dict[str, str]:
 
 def event_floor() -> str:
     """A conservative event-day bound for this explicitly verified segment."""
-    if version_scope() != {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v27"}:
+    if version_scope() != {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v29"}:
         raise ValueError("current_model_segment_floor_unbound")
-    return "2026-12-18"
+    return "2026-12-19"
 
 
 def segment_start_utc() -> str:
     event_floor()  # Fail closed if a later version has not bound its segment.
-    return "2026-12-18T00:25:00.000000Z"
+    return "2026-12-19T02:00:00.000000Z"
 
 
 def scope_matches(value: Any) -> bool:
