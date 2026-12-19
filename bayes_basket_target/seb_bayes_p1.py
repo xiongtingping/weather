@@ -87,6 +87,7 @@ ARTIFACT_SCHEMA_V26 = "seb_bayes_p1_artifact_v26"
 ARTIFACT_SCHEMA_V27 = "seb_bayes_p1_artifact_v27"
 ARTIFACT_SCHEMA_V28 = "seb_bayes_p1_artifact_v28"
 ARTIFACT_SCHEMA_V29 = "seb_bayes_p1_artifact_v29"
+ARTIFACT_SCHEMA_V30 = "seb_bayes_p1_artifact_v30"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -108,11 +109,12 @@ POSTERIOR_VERSION_V26 = "p0_seb_bayes_v26"
 POSTERIOR_VERSION_V27 = "p0_seb_bayes_v27"
 POSTERIOR_VERSION_V28 = "p0_seb_bayes_v28"
 POSTERIOR_VERSION_V29 = "p0_seb_bayes_v29"
+POSTERIOR_VERSION_V30 = "p0_seb_bayes_v30"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
-    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 30)
+    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 31)
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
-    f"p0_seb_bayes_v{i}" for i in range(1, 30)
+    f"p0_seb_bayes_v{i}" for i in range(1, 31)
 )
 BOXCAR_MODE_LEGACY: str = "LEGACY"
 BOXCAR_MODE_NONE: str = "NONE"
@@ -120,7 +122,12 @@ BOXCAR_MODE_REM_SQRT: str = "REM_SQRT"
 SUPPORTED_BOXCAR_MODES: frozenset[str] = frozenset({BOXCAR_MODE_LEGACY, BOXCAR_MODE_NONE, BOXCAR_MODE_REM_SQRT})
 FEATURE_PROFILE_LEGACY_V28: str = "legacy_v28"
 FEATURE_PROFILE_V29_SMOOTH_W1BCD: str = "v29_smooth_w1bcd"
-SUPPORTED_FEATURE_PROFILES: frozenset[str] = frozenset({FEATURE_PROFILE_LEGACY_V28, FEATURE_PROFILE_V29_SMOOTH_W1BCD})
+FEATURE_PROFILE_V30_P3D_PURE_NO_GPM: str = "v30_p3d_pure_no_gpm"
+SUPPORTED_FEATURE_PROFILES: frozenset[str] = frozenset({
+    FEATURE_PROFILE_LEGACY_V28,
+    FEATURE_PROFILE_V29_SMOOTH_W1BCD,
+    FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
+})
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -201,6 +208,29 @@ V29_RETIRED_STATE2_MIXTURE_PARAMS: tuple[float, float, float, float] = (-20.0, 0
 V29_EXPECTED_STAGE_A_DOF: int = 1951
 V29_DELAYED_SAT_BRIDGE_PARAMS: tuple[float, float, float, float] = (0.65, 0.15, 0.72, 0.65)
 V29_M4_MIN_CLR_WM2: float = 30.0
+# v30 (RC1_ANCHOR_1A_IODC2, 0 extra fitted DOF): 1,951-DOF Boxcar REM_SQRT + P3D_PURE_NO_GPM
+# (0-DOF continuous OVC longwave-blanket x falling-pressure warm-front multiplicative gate on
+# phi[28] and conditional tau_24h holdback; no unconditional g_pm -> zero midnight cold-front
+# degradation, strictly 0.0 drift on clear-sky nights) + near-nadir IODC routing on OEJN/LLBG.
+V30_RETIRED_MEAN_SLOTS: tuple[int, ...] = V29_RETIRED_MEAN_SLOTS
+V30_RETIRED_SCALE_SLOTS: tuple[int, ...] = V29_RETIRED_SCALE_SLOTS
+V30_RETIRED_POOL_SLOTS: tuple[int, ...] = V29_RETIRED_POOL_SLOTS
+V30_SHAPE_AGGREGATION_MODE: str = V29_SHAPE_AGGREGATION_MODE
+V30_STAGE_B_POOLING_MODE: str = V29_STAGE_B_POOLING_MODE
+V30_BOXCAR_MODE: str = BOXCAR_MODE_REM_SQRT
+V30_FEATURE_PROFILE: str = FEATURE_PROFILE_V30_P3D_PURE_NO_GPM
+V30_EXPECTED_STAGE_A_DOF: int = V29_EXPECTED_STAGE_A_DOF
+V30_P3D_COOL0_SCALE_C: float = 0.80
+V30_P3D_OVC_LO_CUT: float = 0.25
+V30_P3D_OVC_SPAN: float = 0.65
+V30_P3D_DP3_MID_HPA: float = 1.20
+V30_P3D_DP3_SCALE_HPA: float = 0.65
+V30_P3D_DP3_S0: float = float(1.0 / (1.0 + math.exp(V30_P3D_DP3_MID_HPA / V30_P3D_DP3_SCALE_HPA)))
+V30_P3D_PM_OFFSET_H: float = 0.50
+V30_P3D_PM_SCALE_H: float = 0.60
+V30_P3D_TV_MID: float = 0.55
+V30_P3D_TV_SCALE: float = 0.06
+V30_P3D_HOLD_REM_MAX: float = 0.25
 _SCHEMA_OR_VER_RE = re.compile(r"^(?:seb_bayes_p1_artifact|p0_seb_bayes)_v(\d+)$")
 
 
@@ -219,6 +249,7 @@ class SchemaCapabilities:
     lock_xsc67_ge0: bool
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
+    is_v30_plus: bool
     is_v29_plus: bool
     is_v28_plus: bool
     is_v27_plus: bool
@@ -260,11 +291,11 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
     ver = schema_version_num(raw_schema)
+    is_v30 = ver >= 30
     is_v29 = ver >= 29
     boxcar_mode = str(doc_map.get("boxcar_mode") or (V29_BOXCAR_MODE if is_v29 else BOXCAR_MODE_LEGACY))
-    feature_profile = str(
-        doc_map.get("feature_profile") or (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28)
-    )
+    default_fp = V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28)
+    feature_profile = str(doc_map.get("feature_profile") or default_fp)
     post_ver = str(doc_map.get("posterior_version") or f"p0_seb_bayes_v{ver}")
     return SchemaCapabilities(
         version_num=ver,
@@ -278,6 +309,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         lock_xsc67_ge0=is_v29,
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
+        is_v30_plus=is_v30,
         is_v29_plus=is_v29,
         is_v28_plus=(ver >= 28),
         is_v27_plus=(ver >= 27),
@@ -1586,6 +1618,88 @@ def compute_v22_scale_hrs_post_peak(*, tau_orig: float, hrs: float) -> float:
     return float(g7 * min(max(float(hrs), 0.0), 8.0))
 
 
+def compute_exact_solar_noon_h(lat_deg: float, lon_deg: float, event_date: str, tz_name: str) -> float:
+    """Exact analytical local solar noon (hours), shared bit-for-bit by v30 train and live inference."""
+    del lat_deg
+    tz = ZoneInfo(str(tz_name or "UTC"))
+    d = date.fromisoformat(str(event_date))
+    doy = d.timetuple().tm_yday
+    dt_noon = datetime(d.year, d.month, d.day, 12, 0, tzinfo=tz)
+    tz_off_h = (dt_noon.utcoffset().total_seconds() / 3600.0) if dt_noon.utcoffset() else 0.0
+    b = 2.0 * math.pi * (doy - 81) / 364.0
+    eot_min = 9.87 * math.sin(2.0 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)
+    shift_h = (4.0 * (float(lon_deg) - 15.0 * tz_off_h) + eot_min) / 60.0
+    return float(12.0 - shift_h)
+
+
+def _v30_scalar_expit(x: float) -> float:
+    xc = max(-20.0, min(20.0, float(x)))
+    if xc >= 0.0:
+        z = math.exp(-xc)
+        return 1.0 / (1.0 + z)
+    z = math.exp(xc)
+    return z / (1.0 + z)
+
+
+def compute_v30_p3d_g_wf(
+    *,
+    low_obs: float,
+    cool_day_c: float,
+    dp_syn_dt: float | None,
+) -> float:
+    """v30 0-DOF continuous multiplicative OVC longwave-blanket x falling-pressure warm-front gate in [0, 1].
+
+    Strictly 0.0 whenever ``low_obs <= 0.25``, ``dp_syn_dt >= 0.0``, or ``dp_syn_dt`` is missing/non-finite.
+    """
+    lo = float(low_obs) if (low_obs is not None and math.isfinite(float(low_obs))) else 0.0
+    if lo <= V30_P3D_OVC_LO_CUT:
+        return 0.0
+    if dp_syn_dt is None:
+        return 0.0
+    dp_v = float(dp_syn_dt)
+    if (not math.isfinite(dp_v)) or dp_v >= 0.0:
+        return 0.0
+    cool = max(0.0, float(cool_day_c)) if (cool_day_c is not None and math.isfinite(float(cool_day_c))) else 0.0
+    g_cool0 = math.exp(-cool / V30_P3D_COOL0_SCALE_C)
+    g_ovc = min(1.0, (lo - V30_P3D_OVC_LO_CUT) / V30_P3D_OVC_SPAN)
+    dp3 = 3.0 * dp_v
+    raw_s = _v30_scalar_expit((-dp3 - V30_P3D_DP3_MID_HPA) / V30_P3D_DP3_SCALE_HPA)
+    g_dp = max(0.0, (raw_s - V30_P3D_DP3_S0) / (1.0 - V30_P3D_DP3_S0))
+    return max(0.0, min(1.0, g_cool0 * g_ovc * g_dp))
+
+
+def compute_v30_p3d_pure_no_gpm(
+    *,
+    phi28_orig: float,
+    tau_orig: float,
+    tau_24h_orig: float,
+    local_hour: float,
+    noon_h: float,
+    low_obs: float,
+    cool_day_c: float,
+    dp_syn_dt: float | None,
+) -> tuple[float, float, float]:
+    """Apply v30 ``P3D_PURE_NO_GPM`` operator returning ``(phi28_new, tau_24h_new, g_wf)``.
+
+    No unconditional ``g_pm`` multiplier on ``phi[28]`` (prevents high-latitude midnight cold-front
+    degradation); pure conditional damping ``phi[28] * (1 - g_wf)`` plus conditional afternoon/evening
+    warm-front holdback ``tau_24h_new = min(tau_24h_orig, 1 - 0.25 * g_wf * g_pm * g_tv)``.
+    """
+    p28 = float(phi28_orig)
+    tv0 = float(tau_orig)
+    tv24 = float(tau_24h_orig)
+    g_wf = compute_v30_p3d_g_wf(low_obs=low_obs, cool_day_c=cool_day_c, dp_syn_dt=dp_syn_dt)
+    p28_new = p28 * (1.0 - g_wf)
+    if g_wf > 0.0:
+        g_pm = _v30_scalar_expit((float(local_hour) - (float(noon_h) + V30_P3D_PM_OFFSET_H)) / V30_P3D_PM_SCALE_H)
+        g_tv = _v30_scalar_expit((tv0 - V30_P3D_TV_MID) / V30_P3D_TV_SCALE)
+        hold_wf = V30_P3D_HOLD_REM_MAX * g_wf * g_pm * g_tv
+        tv24_new = min(tv24, 1.0 - hold_wf)
+    else:
+        tv24_new = tv24
+    return float(p28_new), float(tv24_new), float(g_wf)
+
+
 def compute_v28_h2p_gate(hours_to_peak: float | None, *, scale_h: float = V28_H2P_GATE_SCALE_H) -> float:
     """0-DOF continuous causal peak-proximity gate ``expit(-hours_to_peak / 2.0)`` (fallback 0.50)."""
     if hours_to_peak is None:
@@ -1651,8 +1765,13 @@ def validate_artifact(
             if caps.is_v29_plus:
                 if doc.get("boxcar_mode") != V29_BOXCAR_MODE:
                     raise ContractError("seb_p1_artifact_v29_boxcar_mode_invalid")
-                if doc.get("feature_profile") != V29_FEATURE_PROFILE:
-                    raise ContractError("seb_p1_artifact_v29_feature_profile_invalid")
+                expected_fp = V30_FEATURE_PROFILE if caps.is_v30_plus else V29_FEATURE_PROFILE
+                if doc.get("feature_profile") != expected_fp:
+                    raise ContractError(
+                        "seb_p1_artifact_v30_feature_profile_invalid"
+                        if caps.is_v30_plus
+                        else "seb_p1_artifact_v29_feature_profile_invalid"
+                    )
                 if "dof_ledger" in doc:
                     dl = doc.get("dof_ledger")
                     if not isinstance(dl, Mapping) or int(dl.get("total_stage_a_dof") or 0) != V29_EXPECTED_STAGE_A_DOF:
@@ -3640,7 +3759,8 @@ def build_live_seb_state(
     eff_feature_profile = str(feature_profile or FEATURE_PROFILE_LEGACY_V28)
     if eff_feature_profile not in SUPPORTED_FEATURE_PROFILES:
         raise ContractError(f"seb_p1_feature_profile_invalid:{eff_feature_profile}")
-    is_v29_smooth = eff_feature_profile == FEATURE_PROFILE_V29_SMOOTH_W1BCD
+    is_v30_p3d = eff_feature_profile == FEATURE_PROFILE_V30_P3D_PURE_NO_GPM
+    is_v29_smooth = eff_feature_profile in {FEATURE_PROFILE_V29_SMOOTH_W1BCD, FEATURE_PROFILE_V30_P3D_PURE_NO_GPM}
     st = str(station_id).strip().upper()
     meta = _load_station_meta().get(st, {})
     lat = float(meta.get("latitude", 35.0))
@@ -4225,6 +4345,24 @@ def build_live_seb_state(
     phi_29[12] = round(post_peak_signal_day, 6)
     phi_29[14] = round(rmax_warm_mem_day, 6)
     x_scale_v12 = x_scale_v5 + [round(post_pk_adv * 0.25, 6), round(thermal_exh, 6)]
+    v30_p3d_g_wf = 0.0
+    if is_v30_p3d:
+        noon_exact_h = compute_exact_solar_noon_h(lat, lon, str(event_date), tz_name)
+        p28_v30, tv24_v30, v30_p3d_g_wf = compute_v30_p3d_pure_no_gpm(
+            phi28_orig=float(phi_29[28]),
+            tau_orig=float(tau),
+            tau_24h_orig=float(tau_24h),
+            local_hour=float(clock_h_float),
+            noon_h=noon_exact_h,
+            low_obs=float(low_obs_val),
+            cool_day_c=float(cool_day_val),
+            dp_syn_dt=fx16.get("dP_syn_dt"),
+        )
+        if abs(p28_v30 - float(phi_29[28])) > 1e-15:
+            phi_29[28] = round(p28_v30, 10)
+            thermal_exh = p28_v30
+        if abs(tv24_v30 - float(tau_24h)) > 1e-15:
+            tau_24h = tv24_v30
 
     # v14 M4 four-fold smooth convergence damping gates (FULL_SAT & METAR_ONLY_NO_SAT)
     act_m4 = (0.15 + 0.85 * min(1.0, tau / 0.18)) * (1.0 - tau)
@@ -4291,9 +4429,9 @@ def build_live_seb_state(
         "feature_profile": eff_feature_profile,
         "is_integer_metar": is_int_metar,
         "tau": round(tau, 6),
-        "tau_24h": round(tau_24h, 6),
-        "g_m4_sat": round(g_m4_sat, 6),
-        "g_m4_nosat": round(g_m4_nosat, 6),
+        "tau_24h": round(tau_24h, 10) if is_v30_p3d else round(tau_24h, 6),
+        "g_m4_sat": round(g_m4_sat, 10) if is_v30_p3d else round(g_m4_sat, 6),
+        "g_m4_nosat": round(g_m4_nosat, 10) if is_v30_p3d else round(g_m4_nosat, 6),
         "post_cut": round(min(post_cut, 6.0), 6),
         "post_cut_24h": round(min(post_cut_24h, 6.0), 6),
         "post_pk_adv": round(post_pk_adv, 6),
