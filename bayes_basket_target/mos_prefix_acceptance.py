@@ -5,6 +5,7 @@ availability from today's calculation. Missing features are never filled with
 zero. The supplied AWC export is a whole-prefix export, not a selected list of
 reports; its original receipt remains the parent of every derived value.
 """
+from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
@@ -281,7 +282,8 @@ def match_hours(reports, axis, H):
 def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_key, swr_keys,
                   awc_evidence, as_of_utc, hour, computed_at_utc, m18_yday_evidence=None, base_model_reference=None,
                   native_shape_evidence=None, yday_err_c=None, upper_air_evidence=None,
-                  sat_lag_hours_override=None, continuous_obs_clock=False, seb_feature_profile='legacy_v28'):
+                  sat_lag_hours_override=None, continuous_obs_clock=False, seb_feature_profile='legacy_v28',
+                  gfs_upper_air_profile=None):
     """Load raw-bound sources; return READY_CANDIDATE or a concrete WAITING reason.
 
     Even READY establishes only this prefix's evidence/arithmetic. Historical
@@ -739,7 +741,11 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
         else:
             total = linear_total
         if not math.isfinite(total): raise ContractError('MOS_COMPOSITE_NONFINITE')
-        from .seb_bayes_p1 import build_live_seb_state, resolve_obs_local_hour
+        from .seb_bayes_p1 import (
+            FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+            build_live_seb_state,
+            resolve_obs_local_hour,
+        )
         ua_series_verified = None
         if upper_air_evidence is not None:
             if not isinstance(upper_air_evidence, dict) or not isinstance(upper_air_evidence.get('series'), dict):
@@ -751,6 +757,65 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                 raise ContractError('MOS_UPPER_AIR_NOT_AVAILABLE_AS_OF')
             ua_series_verified = upper_air_evidence['series']
             details['upper_air_receipt'] = ua_rec
+        eff_seb_fp = str(seb_feature_profile or 'legacy_v28')
+        gfs_ua_profile_doc = dict(gfs_upper_air_profile) if isinstance(gfs_upper_air_profile, Mapping) else None
+        if eff_seb_fp == FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1 and gfs_ua_profile_doc is None:
+            legacy_ua_fb = None
+            if isinstance(ua_series_verified, Mapping):
+                try:
+                    blh_arr = ua_series_verified.get('blh_m') or ()
+                    t925_arr = ua_series_verified.get('t925_c') or ()
+                    t850_arr = ua_series_verified.get('t850_c') or ()
+                    t700_arr = ua_series_verified.get('t700_c') or ()
+                    day_idxs = [
+                        k for k in range(9, min(19, len(blh_arr)))
+                        if blh_arr[k] is not None and math.isfinite(float(blh_arr[k]))
+                    ]
+                    if day_idxs:
+                        k_pk = max(day_idxs, key=lambda k: float(blh_arr[k]))
+                        if k_pk < len(t925_arr) and k_pk < len(t850_arr) and k_pk < len(t700_arr):
+                            legacy_ua_fb = {
+                                'blh_pk_m': blh_arr[k_pk],
+                                't925_c': t925_arr[k_pk],
+                                't850_c': t850_arr[k_pk],
+                                't700_c': t700_arr[k_pk],
+                            }
+                except Exception:
+                    legacy_ua_fb = None
+            try:
+                from .gfs025_upper_air_live_stream import query_asof_upper_air_profile
+                _gfs_prof = query_asof_upper_air_profile(
+                    station_id=station,
+                    local_date=day,
+                    decision_utc=as_of_utc,
+                    settlement_timezone=zone,
+                    legacy_fallback=legacy_ua_fb,
+                )
+                gfs_ua_profile_doc = {
+                    'state': _gfs_prof.state,
+                    'g_deep': _gfs_prof.g_deep,
+                    'blh_pk_m': _gfs_prof.blh_pk_m,
+                    'dtdz_k_per_km': _gfs_prof.dtdz_k_per_km,
+                    'run_utc': _gfs_prof.run_utc,
+                    'published_at_utc': _gfs_prof.published_at_utc,
+                    'source_provider': _gfs_prof.source_provider,
+                    'run_age_hours': _gfs_prof.run_age_hours,
+                    'alert_level': _gfs_prof.alert_level,
+                    'detail': _gfs_prof.detail,
+                }
+            except Exception as _gfs_exc:
+                gfs_ua_profile_doc = {
+                    'state': 'L3_NEUTRAL_DEGRADED',
+                    'g_deep': 0.5,
+                    'blh_pk_m': 700.0,
+                    'dtdz_k_per_km': None,
+                    'run_utc': None,
+                    'published_at_utc': None,
+                    'source_provider': None,
+                    'run_age_hours': None,
+                    'alert_level': 'ALERT_RED',
+                    'detail': f'sidecar_query_exception:{type(_gfs_exc).__name__}',
+                }
         latest_seb_report = (
             latest_report
             if (rmax_scope == RMAX_SCOPE_ALL_SETTLING and latest_report is not None)
@@ -790,7 +855,8 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             as_of_local_hour=as_of_seb_local_hour,
             all_settling_reports=reports if rmax_scope == RMAX_SCOPE_ALL_SETTLING else None,
             continuous_obs_clock=bool(continuous_obs_clock),
-            feature_profile=str(seb_feature_profile or 'legacy_v28'),
+            feature_profile=eff_seb_fp,
+            gfs_upper_air_profile=gfs_ua_profile_doc,
             _include_gear_history=False,
         )
         guard()

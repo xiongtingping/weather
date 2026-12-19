@@ -1809,6 +1809,7 @@ DEFAULT_OUT_V27 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v27.json"
 DEFAULT_OUT_V28 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v28.json"
 DEFAULT_OUT_V29 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v29.json"
 DEFAULT_OUT_V30 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v30.json"
+DEFAULT_OUT_V31 = ROOT / "config" / "artifacts" / "p0_seb_bayes_v31.json"
 DEFAULT_V22_BASE = DEFAULT_OUT_V21
 V22_DEFAULT_MODEL = "V22_W1_ZERO_COMP"
 
@@ -3432,6 +3433,159 @@ def rollback_live_to_v29(
     return v29_doc
 
 
+def seal_v31_artifact(
+    *,
+    candidate_json: Path,
+    base_artifact_path: Path = DEFAULT_OUT_V30,
+    out_path: Path = DEFAULT_OUT_V31,
+    four_gate_report: str | None = None,
+) -> dict[str, Any]:
+    """Seal `p0_seb_bayes_v31` (`COMBO_S1B_S3`: 1,951-DOF Boxcar REM_SQRT + Pure-GFS S1B Floor 0.70 + BUG-K1 dt_slope).
+
+    Hard sealing gates (zero station-code hardcoding, strict fail-closed):
+      - Base artifact is a validated sealed `v30` artifact.
+      - `schema == 'seb_bayes_p1_artifact_v31'`, `posterior_version == 'p0_seb_bayes_v31'`.
+      - `shape_aggregation_mode == 'SKILL_AGE_DELTA_STITCH_V2'`,
+        `stage_b_pooling_mode == 'S3_ORTHO_H2P_SWAP_V28'`,
+        `boxcar_mode == 'REM_SQRT'`, `feature_profile == 'v31_gfs_lowcloud_s1b_k1'`.
+      - `retired_mean_slots == [2, 10, 14, 15, 17, 21, 23, 25]` (`th[8]` / `params[12]` ACTIVE for yday_err!).
+      - `retired_scale_slots == [3, 10, 14]`, `retired_pool_slots == [3]`.
+      - `dof_ledger['total_stage_a_dof'] == 1951` (exact 0 extra DOF vs v30).
+      - BOTH `FULL_SAT` and `METAR_ONLY_NO_SAT`:
+        * `mixture_params == [-20.0, 0.0, 0.0, 0.0]` (State-2 retired),
+        * `m4_rho_damp_kappa == 0.45` (sat) / `0.0` (metar-only),
+        * `s3[2] >= 0.0`, `s3[3] == 0.0`, `s3[8] >= 0.0`,
+        * `dual_sv == 0`, `mean_sv == 0`, `scale_sv == 0` (incl. `xsc[6,7] >= 0.0`, `xsc[14] == 0.0`).
+      - Atomic write + reload + pinned SHA-256 verification.
+    """
+    t0 = time.time()
+    base = seb_p1.validate_artifact(
+        json.loads(Path(base_artifact_path).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if base.get("schema") != seb_p1.ARTIFACT_SCHEMA_V30:
+        raise RuntimeError(f"v31 base must be a sealed v30 artifact, got {base.get('schema')}")
+    cand = seb_p1.validate_artifact(
+        json.loads(Path(candidate_json).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if cand.get("schema") != seb_p1.ARTIFACT_SCHEMA_V31:
+        raise RuntimeError(f"v31 candidate schema mismatch: got {cand.get('schema')}")
+    if cand.get("posterior_version") != seb_p1.POSTERIOR_VERSION_V31:
+        raise RuntimeError(f"v31 candidate posterior_version mismatch: got {cand.get('posterior_version')}")
+    if cand.get("shape_aggregation_mode") != seb_p1.V31_SHAPE_AGGREGATION_MODE:
+        raise RuntimeError(f"v31 candidate shape_aggregation_mode invalid: {cand.get('shape_aggregation_mode')}")
+    if cand.get("stage_b_pooling_mode") != seb_p1.V31_STAGE_B_POOLING_MODE:
+        raise RuntimeError(f"v31 candidate stage_b_pooling_mode invalid: {cand.get('stage_b_pooling_mode')}")
+    if cand.get("boxcar_mode") != seb_p1.V31_BOXCAR_MODE:
+        raise RuntimeError(f"v31 candidate boxcar_mode invalid: {cand.get('boxcar_mode')}")
+    if cand.get("feature_profile") != seb_p1.V31_FEATURE_PROFILE:
+        raise RuntimeError(f"v31 candidate feature_profile invalid: {cand.get('feature_profile')}")
+    if list(cand.get("retired_mean_slots") or []) != list(seb_p1.V31_RETIRED_MEAN_SLOTS):
+        raise RuntimeError(f"v31 candidate retired_mean_slots invalid: {cand.get('retired_mean_slots')}")
+    if list(cand.get("retired_scale_slots") or []) != list(seb_p1.V31_RETIRED_SCALE_SLOTS):
+        raise RuntimeError(f"v31 candidate retired_scale_slots invalid: {cand.get('retired_scale_slots')}")
+    if list(cand.get("retired_pool_slots") or []) != list(seb_p1.V31_RETIRED_POOL_SLOTS):
+        raise RuntimeError(f"v31 candidate retired_pool_slots invalid: {cand.get('retired_pool_slots')}")
+    dof_ledger = cand.get("dof_ledger")
+    if not isinstance(dof_ledger, Mapping) or int(dof_ledger.get("total_stage_a_dof") or 0) != int(seb_p1.V31_EXPECTED_STAGE_A_DOF):
+        raise RuntimeError(f"v31 candidate dof_ledger total_stage_a_dof invalid: {dof_ledger}")
+
+    doc = json.loads(json.dumps({k: v for k, v in cand.items() if k != "content_sha256"}))
+    v31_arch = dict(doc.get("v31_architecture") or {})
+    v31_arch["base"] = f"p0_seb_bayes_v30 ({base['content_sha256']})"
+    if four_gate_report is not None:
+        v31_arch["four_gate_report"] = four_gate_report
+    doc["v31_architecture"] = v31_arch
+    doc["fitted_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    dual_sv = count_stage_a_dual_mode_sign_violations(doc)
+    mean_sv = count_v22_mean_sign_violations(doc, dual_mode_v22=True)
+    scale_sv = count_v29_scale_sign_violations(doc, modes=seb_p1.EVIDENCE_MODES)
+    assert dual_sv == 0, f"v31 dual-mode Stage-A monotonic gate failed: {dual_sv}"
+    assert mean_sv == 0, f"v31 mean sign gate failed: {mean_sv}"
+    assert scale_sv == 0, f"v31 scale sign gate failed: {scale_sv}"
+
+    exp_mix = list(seb_p1.V29_RETIRED_STATE2_MIXTURE_PARAMS)
+    for mode_name in seb_p1.EVIDENCE_MODES:
+        m_doc = doc["modes"][mode_name]
+        mix_p = [float(x) for x in m_doc.get("mixture_params", [])]
+        assert mix_p == exp_mix, f"v31 {mode_name} mixture_params must be retired {exp_mix}, got {mix_p}"
+        exp_kap = 0.45 if mode_name == "FULL_SAT" else 0.0
+        kap = float(m_doc.get("m4_rho_damp_kappa", -1.0))
+        assert abs(kap - exp_kap) < 1e-12, f"v31 {mode_name} m4_rho_damp_kappa={kap} != {exp_kap}"
+        # Guard: th[8] (params[12]) is active yday_err persistence term and MUST remain positive on fleet
+        assert float(m_doc["physics_fleet"][12]) > 0.05, (
+            f"v31 {mode_name} physics_fleet[12] (th[8] yday_err) unexpectedly zeroed: {m_doc['physics_fleet'][12]}"
+        )
+        s3_chk = m_doc["pooling_s3_global"]
+        assert float(s3_chk[2]) >= 0.0 and float(s3_chk[3]) == 0.0 and float(s3_chk[8]) >= 0.0, (
+            f"v31 {mode_name} Stage-B S3 constraint failed: {s3_chk}"
+        )
+        all_vecs = [("fleet", m_doc["physics_fleet"])] + list(sorted(m_doc["physics_by_station_season"].items()))
+        for key, vec in all_vecs:
+            assert float(vec[33 + 14]) == 0.0, f"v31 {mode_name}:{key} xsc[14] must be 0.0"
+            assert float(vec[33 + 6]) >= 0.0, f"v31 {mode_name}:{key} xsc[6] must be >= 0.0"
+            assert float(vec[33 + 7]) >= 0.0, f"v31 {mode_name}:{key} xsc[7] must be >= 0.0"
+
+    sealed_doc = {**doc, "content_sha256": content_sha256(doc)}
+    seb_p1.validate_artifact(sealed_doc, strict_dual_mode_stage_a=True)
+    _atomic_write_json(Path(out_path), sealed_doc)
+    reloaded = json.loads(Path(out_path).read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(
+        reloaded,
+        expected_sha256=sealed_doc["content_sha256"],
+        strict_dual_mode_stage_a=True,
+    )
+    print(
+        f"[OK] Sealed & verified {out_path} (schema={sealed_doc['schema']}, dual_sv=0, "
+        f"mean_sv=0, scale_sv=0, dof={int(sealed_doc['dof_ledger']['total_stage_a_dof'])}, "
+        f"boxcar_mode={sealed_doc['boxcar_mode']}, feature_profile={sealed_doc['feature_profile']}, "
+        f"sha256={sealed_doc['content_sha256']}) in {time.time() - t0:.2f}s",
+        flush=True,
+    )
+    return sealed_doc
+
+
+def rollback_live_to_v30(
+    *,
+    v30_artifact_path: Path = DEFAULT_OUT_V30,
+) -> dict[str, Any]:
+    """Emergency non-git idempotent rollback of all four live production pointers back to p0_seb_bayes_v30."""
+    v30_doc = seb_p1.validate_artifact(
+        json.loads(Path(v30_artifact_path).read_text(encoding="utf-8")),
+        strict_dual_mode_stage_a=True,
+    )
+    if v30_doc.get("schema") != seb_p1.ARTIFACT_SCHEMA_V30:
+        raise RuntimeError(f"Expected sealed v30 artifact, got {v30_doc.get('schema')}")
+    pin_live_configs(Path(v30_artifact_path), v30_doc)
+
+    contracts_path = ROOT / "bayes_basket_target" / "contracts.py"
+    c_src = contracts_path.read_text(encoding="utf-8")
+    c_new = c_src.replace(
+        'P0_MOS_POSTERIOR_VERSION = "p0_seb_bayes_v31"',
+        'P0_MOS_POSTERIOR_VERSION = "p0_seb_bayes_v30"',
+    )
+    if c_new != c_src:
+        contracts_path.write_text(c_new, encoding="utf-8")
+
+    scope_path = ROOT / "bayes_basket_target" / "current_model_scope.py"
+    s_src = scope_path.read_text(encoding="utf-8")
+    s_new = s_src.replace(
+        '"p1_posterior_version": "p0_seb_bayes_v31"',
+        '"p1_posterior_version": "p0_seb_bayes_v30"',
+    )
+    if s_new != s_src:
+        scope_path.write_text(s_new, encoding="utf-8")
+
+    print(
+        f"[OK] Rolled back live production pointers to p0_seb_bayes_v30 ({v30_doc['content_sha256']}). "
+        f"Restart residents via scripts/restart_resident.sh.",
+        flush=True,
+    )
+    return v30_doc
+
+
 def pin_live_configs(out_path: Path, sealed_doc: Mapping[str, Any]) -> None:
     """Pin a sealed artifact as the live P1 engine in seb_bayes_p1_v1.json and mos_bayes_production_v1.json."""
     ver = str(sealed_doc["posterior_version"])
@@ -3532,7 +3686,15 @@ def main() -> int:
     ap.add_argument("--v30-candidate-json", default=None, help="Verified v30 candidate JSON path.")
     ap.add_argument("--v30-four-gate-report", default=None, help="Repo-relative path of the v30 four-gate verification record.")
     ap.add_argument("--rollback-to-v29", action="store_true", help="Emergency idempotent rollback of live production pointers back to sealed p0_seb_bayes_v29.")
+    ap.add_argument("--seal-v31", action="store_true", help="Seal p0_seb_bayes_v31 (COMBO_S1B_S3: 1,951-DOF Boxcar REM_SQRT + Pure-GFS S1B Floor 0.70 + BUG-K1 dt_slope).")
+    ap.add_argument("--v31-candidate-json", default=None, help="Verified v31 candidate JSON path.")
+    ap.add_argument("--v31-four-gate-report", default=None, help="Repo-relative path of the v31 four-gate verification record.")
+    ap.add_argument("--rollback-to-v30", action="store_true", help="Emergency idempotent rollback of live production pointers back to sealed p0_seb_bayes_v30.")
     args = ap.parse_args()
+
+    if args.rollback_to_v30:
+        rollback_live_to_v30()
+        return 0
 
     if args.rollback_to_v29:
         rollback_live_to_v29()
@@ -3540,6 +3702,19 @@ def main() -> int:
 
     if args.rollback_to_v28:
         rollback_live_to_v28()
+        return 0
+
+    if args.seal_v31:
+        if not args.v31_candidate_json:
+            raise SystemExit("--seal-v31 requires --v31-candidate-json")
+        out_path = Path(args.out) if args.out else DEFAULT_OUT_V31
+        sealed = seal_v31_artifact(
+            candidate_json=Path(args.v31_candidate_json),
+            out_path=out_path,
+            four_gate_report=args.v31_four_gate_report,
+        )
+        if args.update_live_config:
+            pin_live_configs(out_path, sealed)
         return 0
 
     if args.seal_v30:

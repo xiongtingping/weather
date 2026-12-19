@@ -141,6 +141,8 @@ def decode_metar_physics(raw_text: str) -> dict:
     if len(pairs) > 1:
         raise ContractError("mos_metar_multiple_temperature_pairs")
     tc, dc = (map(_temperature, pairs[0].groups()) if pairs else (None, None))
+    if tc is not None and dc is not None and dc > tc:
+        dc = tc
     # Preserve the original MOS Magnus constants and operation/rounding order.
     def vapour_pressure(t):
         return 6.112 * math.exp(17.62 * t / (243.12 + t))
@@ -666,6 +668,8 @@ def decode_full_metar_16cat(raw_text: str) -> dict[str, Any]:
 
     temp_c = rmk_temp_c if rmk_temp_c is not None else temp_body_c
     dew_c = rmk_dew_c if rmk_dew_c is not None else dew_body_c
+    if temp_c is not None and dew_c is not None and dew_c > temp_c:
+        dew_c = temp_c
     rh_pct = _magnus_rh_16cat(temp_c, dew_c)
     pressure_hpa = rmk_slp_hpa if rmk_slp_hpa is not None else qnh_hpa
     eff_gust = max([v for v in (gust_mps, rmk_peak_wind_mps) if v is not None], default=None)
@@ -839,12 +843,19 @@ def extract_seb_16cat_channels(
     if curr.get("rmk_dp3h_hpa") is not None:
         dp_obs_dt: float | None = float(curr["rmk_dp3h_hpa"]) / 3.0
     else:
-        p_xs, p_ys = [], []
         t0_3h = win_3h[0]["valid_ts"]
-        for r in win_3h:
-            if r.get("pressure_hpa") is not None:
-                p_xs.append((r["valid_ts"] - t0_3h) / 3600.0)
-                p_ys.append(float(r["pressure_hpa"]))
+        p_rows = [r for r in win_3h if r.get("pressure_hpa") is not None]
+        if p_rows and all(r.get("rmk_slp_hpa") is not None for r in p_rows):
+            p_xs = [(r["valid_ts"] - t0_3h) / 3600.0 for r in p_rows]
+            p_ys = [float(r["rmk_slp_hpa"]) for r in p_rows]
+        else:
+            qnh_rows = [r for r in win_3h if r.get("qnh_hpa") is not None]
+            if len(qnh_rows) >= 2:
+                p_xs = [(r["valid_ts"] - t0_3h) / 3600.0 for r in qnh_rows]
+                p_ys = [float(r["qnh_hpa"]) for r in qnh_rows]
+            else:
+                p_xs = [(r["valid_ts"] - t0_3h) / 3600.0 for r in p_rows]
+                p_ys = [float(r["pressure_hpa"]) for r in p_rows]
         dp_obs_dt = ols_slope_per_hour(p_xs, p_ys, min_span_h=0.85)
     dP_syn_dt = (dp_obs_dt - dp_tide) if dp_obs_dt is not None else 0.0
 

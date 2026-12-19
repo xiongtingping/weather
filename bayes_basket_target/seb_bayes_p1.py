@@ -88,6 +88,7 @@ ARTIFACT_SCHEMA_V27 = "seb_bayes_p1_artifact_v27"
 ARTIFACT_SCHEMA_V28 = "seb_bayes_p1_artifact_v28"
 ARTIFACT_SCHEMA_V29 = "seb_bayes_p1_artifact_v29"
 ARTIFACT_SCHEMA_V30 = "seb_bayes_p1_artifact_v30"
+ARTIFACT_SCHEMA_V31 = "seb_bayes_p1_artifact_v31"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -110,11 +111,12 @@ POSTERIOR_VERSION_V27 = "p0_seb_bayes_v27"
 POSTERIOR_VERSION_V28 = "p0_seb_bayes_v28"
 POSTERIOR_VERSION_V29 = "p0_seb_bayes_v29"
 POSTERIOR_VERSION_V30 = "p0_seb_bayes_v30"
+POSTERIOR_VERSION_V31 = "p0_seb_bayes_v31"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
-    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 31)
+    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 32)
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
-    f"p0_seb_bayes_v{i}" for i in range(1, 31)
+    f"p0_seb_bayes_v{i}" for i in range(1, 32)
 )
 BOXCAR_MODE_LEGACY: str = "LEGACY"
 BOXCAR_MODE_NONE: str = "NONE"
@@ -123,10 +125,12 @@ SUPPORTED_BOXCAR_MODES: frozenset[str] = frozenset({BOXCAR_MODE_LEGACY, BOXCAR_M
 FEATURE_PROFILE_LEGACY_V28: str = "legacy_v28"
 FEATURE_PROFILE_V29_SMOOTH_W1BCD: str = "v29_smooth_w1bcd"
 FEATURE_PROFILE_V30_P3D_PURE_NO_GPM: str = "v30_p3d_pure_no_gpm"
+FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1: str = "v31_gfs_lowcloud_s1b_k1"
 SUPPORTED_FEATURE_PROFILES: frozenset[str] = frozenset({
     FEATURE_PROFILE_LEGACY_V28,
     FEATURE_PROFILE_V29_SMOOTH_W1BCD,
     FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
+    FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
 })
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
@@ -231,6 +235,28 @@ V30_P3D_PM_SCALE_H: float = 0.60
 V30_P3D_TV_MID: float = 0.55
 V30_P3D_TV_SCALE: float = 0.06
 V30_P3D_HOLD_REM_MAX: float = 0.25
+# v31 (COMBO_S1B_S3, 0 extra fitted DOF): 1,951-DOF Boxcar REM_SQRT + P3D_PURE_NO_GPM +
+# S1B pure-GFS floor x solstice shortwave-floor low-cloud gate on phi[16] + S3 (BUG-K1) exact
+# obs-timestamp dt_slope denominator on phi[7] / g_m4 (th[8]/yday_err remains active).
+V31_RETIRED_MEAN_SLOTS: tuple[int, ...] = V30_RETIRED_MEAN_SLOTS
+V31_RETIRED_SCALE_SLOTS: tuple[int, ...] = V30_RETIRED_SCALE_SLOTS
+V31_RETIRED_POOL_SLOTS: tuple[int, ...] = V30_RETIRED_POOL_SLOTS
+V31_SHAPE_AGGREGATION_MODE: str = V30_SHAPE_AGGREGATION_MODE
+V31_STAGE_B_POOLING_MODE: str = V30_STAGE_B_POOLING_MODE
+V31_BOXCAR_MODE: str = BOXCAR_MODE_REM_SQRT
+V31_FEATURE_PROFILE: str = FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1
+V31_EXPECTED_STAGE_A_DOF: int = V30_EXPECTED_STAGE_A_DOF
+V31_S1B_BASE_MULT: float = 0.70
+V31_S1B_TRAP_BOOST: float = 0.30
+V31_S1B_G_DEEP_FALLBACK: float = 0.50
+V31_S1B_BLH_MID_M: float = 950.0
+V31_S1B_BLH_SCALE_M: float = 250.0
+V31_S1B_DTDZ_MID: float = 4.5
+V31_S1B_DTDZ_SCALE: float = 1.5
+V31_S1B_SW_SOL_FLOOR: float = 0.72
+V31_S1B_SW_SOL_SPAN: float = 0.28
+V31_S1B_SW_SOL_MID: float = 0.35
+V31_S1B_SW_SOL_SCALE: float = 0.08
 _SCHEMA_OR_VER_RE = re.compile(r"^(?:seb_bayes_p1_artifact|p0_seb_bayes)_v(\d+)$")
 
 
@@ -249,6 +275,7 @@ class SchemaCapabilities:
     lock_xsc67_ge0: bool
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
+    is_v31_plus: bool
     is_v30_plus: bool
     is_v29_plus: bool
     is_v28_plus: bool
@@ -291,10 +318,15 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
     ver = schema_version_num(raw_schema)
+    is_v31 = ver >= 31
     is_v30 = ver >= 30
     is_v29 = ver >= 29
     boxcar_mode = str(doc_map.get("boxcar_mode") or (V29_BOXCAR_MODE if is_v29 else BOXCAR_MODE_LEGACY))
-    default_fp = V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28)
+    default_fp = (
+        V31_FEATURE_PROFILE
+        if is_v31
+        else (V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28))
+    )
     feature_profile = str(doc_map.get("feature_profile") or default_fp)
     post_ver = str(doc_map.get("posterior_version") or f"p0_seb_bayes_v{ver}")
     return SchemaCapabilities(
@@ -309,6 +341,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         lock_xsc67_ge0=is_v29,
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
+        is_v31_plus=is_v31,
         is_v30_plus=is_v30,
         is_v29_plus=is_v29,
         is_v28_plus=(ver >= 28),
@@ -1700,6 +1733,53 @@ def compute_v30_p3d_pure_no_gpm(
     return float(p28_new), float(tv24_new), float(g_wf)
 
 
+def compute_v31_g_sw_sol(sw_day_scale: float | None) -> float:
+    """0-DOF continuous astronomical solstice shortwave-floor gate in [0.72, 1.00]."""
+    sw = float(sw_day_scale) if (sw_day_scale is not None and math.isfinite(float(sw_day_scale))) else 1.0
+    return float(
+        V31_S1B_SW_SOL_FLOOR
+        + V31_S1B_SW_SOL_SPAN * _v30_scalar_expit((sw - V31_S1B_SW_SOL_MID) / V31_S1B_SW_SOL_SCALE)
+    )
+
+
+def compute_v31_s1b_g_deep(blh_pk_m: float | None, dtdz_k_per_km: float | None) -> float:
+    """0-DOF continuous GFS deep-mixing gate g_deep(BLH_pk, dtheta/dz) in [0, 1] (0.5 fallback if missing)."""
+    if (
+        blh_pk_m is None
+        or dtdz_k_per_km is None
+        or (not math.isfinite(float(blh_pk_m)))
+        or (not math.isfinite(float(dtdz_k_per_km)))
+    ):
+        return V31_S1B_G_DEEP_FALLBACK
+    g_blh = _v30_scalar_expit((float(blh_pk_m) - V31_S1B_BLH_MID_M) / V31_S1B_BLH_SCALE_M)
+    g_un = _v30_scalar_expit((V31_S1B_DTDZ_MID - float(dtdz_k_per_km)) / V31_S1B_DTDZ_SCALE)
+    return float(g_blh * g_un)
+
+
+def compute_v31_s1b_lowcloud_phi16(
+    *,
+    phi16_orig: float,
+    sw_day_scale: float | None,
+    g_deep: float | None = None,
+    blh_pk_m: float | None = None,
+    dtdz_k_per_km: float | None = None,
+) -> tuple[float, float, float]:
+    """v31 S1B_B1_FLOOR_070 (0 DOF): pure-GFS floor x solstice shortwave-floor low-cloud gate on phi[16].
+
+    Returns ``(phi16_new, g_deep_eff, g_sw_sol)`` where:
+      ``phi16_new = phi16_orig * (0.70 + 0.30 * (1.0 - g_deep_eff)) * g_sw_sol``
+    """
+    if g_deep is not None and math.isfinite(float(g_deep)):
+        gd = max(0.0, min(1.0, float(g_deep)))
+    elif blh_pk_m is not None and dtdz_k_per_km is not None:
+        gd = compute_v31_s1b_g_deep(blh_pk_m, dtdz_k_per_km)
+    else:
+        gd = V31_S1B_G_DEEP_FALLBACK
+    g_sol = compute_v31_g_sw_sol(sw_day_scale)
+    mult = (V31_S1B_BASE_MULT + V31_S1B_TRAP_BOOST * (1.0 - gd)) * g_sol
+    return float(float(phi16_orig) * mult), float(gd), float(g_sol)
+
+
 def compute_v28_h2p_gate(hours_to_peak: float | None, *, scale_h: float = V28_H2P_GATE_SCALE_H) -> float:
     """0-DOF continuous causal peak-proximity gate ``expit(-hours_to_peak / 2.0)`` (fallback 0.50)."""
     if hours_to_peak is None:
@@ -1765,12 +1845,20 @@ def validate_artifact(
             if caps.is_v29_plus:
                 if doc.get("boxcar_mode") != V29_BOXCAR_MODE:
                     raise ContractError("seb_p1_artifact_v29_boxcar_mode_invalid")
-                expected_fp = V30_FEATURE_PROFILE if caps.is_v30_plus else V29_FEATURE_PROFILE
+                expected_fp = (
+                    V31_FEATURE_PROFILE
+                    if caps.is_v31_plus
+                    else (V30_FEATURE_PROFILE if caps.is_v30_plus else V29_FEATURE_PROFILE)
+                )
                 if doc.get("feature_profile") != expected_fp:
                     raise ContractError(
-                        "seb_p1_artifact_v30_feature_profile_invalid"
-                        if caps.is_v30_plus
-                        else "seb_p1_artifact_v29_feature_profile_invalid"
+                        "seb_p1_artifact_v31_feature_profile_invalid"
+                        if caps.is_v31_plus
+                        else (
+                            "seb_p1_artifact_v30_feature_profile_invalid"
+                            if caps.is_v30_plus
+                            else "seb_p1_artifact_v29_feature_profile_invalid"
+                        )
                     )
                 if "dof_ledger" in doc:
                     dl = doc.get("dof_ledger")
@@ -2005,6 +2093,8 @@ def infer(
     ua_adv_raw: float | None = None,
     raw_slope_anom: float | None = None,
     solar_elev_deg: float | None = None,
+    gfs_upper_air_state: str | None = None,
+    gfs_g_deep: float | None = None,
     floor: float = PROBABILITY_FLOOR,
 ) -> dict[str, Any]:
     """Single-step closed-form SEB-Bayes P1 inference (v26/v25..v11 default + read-only v9..v1 compatible)."""
@@ -2046,11 +2136,17 @@ def infer(
         p_m[i] = 0.0
     mass = float(p_m.sum())
     if mass <= 0.0 or not math.isfinite(mass):
-        p_m = p.copy()
-        mass = float(p_m.sum())
-        if mass <= 0.0:
+        if float(p.sum()) <= 0.0 or not math.isfinite(float(p.sum())):
             raise ContractError("seb_p1_prior_mass_zero")
-        ex_set = set()
+        live_idx_prior = [i for i in range(k_cnt) if i not in ex_set]
+        if live_idx_prior:
+            p_m = np.zeros(k_cnt, dtype=float)
+            p_m[live_idx_prior] = 1.0 / float(len(live_idx_prior))
+            mass = 1.0
+        else:
+            p_m = p.copy()
+            mass = float(p_m.sum())
+            ex_set = set()
     p_m /= mass
 
     slo = np.asarray(geom["slo"], dtype=float)
@@ -2441,7 +2537,7 @@ def infer(
         )
         ph_key = solar_phase_key(tv)
         post_ver = caps.posterior_version
-        return _seal({
+        receipt_v11: dict[str, Any] = {
             "schema": INFERENCE_SCHEMA,
             "posterior_version": post_ver,
             "boxcar_mode": caps.boxcar_mode,
@@ -2508,7 +2604,15 @@ def infer(
             "clim_rem_sd_log": round(float(x_scale[11]), 5),
             "clim_tail_ext": round(float(x_scale[12]), 5),
             "artifact_content_sha256": str(artifact.get("content_sha256") or ""),
-        })
+        }
+        if caps.is_v31_plus:
+            receipt_v11["gfs_upper_air_state"] = str(gfs_upper_air_state) if gfs_upper_air_state else None
+            receipt_v11["gfs_g_deep"] = (
+                round(float(gfs_g_deep), 6)
+                if (gfs_g_deep is not None and math.isfinite(float(gfs_g_deep)))
+                else V31_S1B_G_DEEP_FALLBACK
+            )
+        return _seal(receipt_v11)
 
     raw_expected_tmax = censored_student_t_expectation(mu_fut, sigma_fut, nu, rm)
     delta_total = raw_expected_tmax - p0_mu
@@ -3746,6 +3850,8 @@ def build_live_seb_state(
     continuous_obs_clock: bool = False,
     apply_v26_dry_gates: bool = True,
     feature_profile: str = FEATURE_PROFILE_LEGACY_V28,
+    gfs_g_deep: float | None = None,
+    gfs_upper_air_profile: Mapping[str, Any] | None = None,
     _include_gear_history: bool = False,
 ) -> dict[str, Any]:
     """Build exact 18-op SEB physical state from verified live MOS prefix sources.
@@ -3755,12 +3861,22 @@ def build_live_seb_state(
     ``feature_profile="v29_smooth_w1bcd"`` enables Wave 1b/1c 0-DOF smooth gates,
     altitude-corrected Ineichen-Perez ``[H-1,H]`` ``sw_clr_m4``, and recalibrated
     delayed-satellite bridge while ``"legacy_v28"`` preserves bit-exact v28 parity.
+    ``feature_profile="v31_gfs_lowcloud_s1b_k1"`` adds 0-DOF pure-GFS low-cloud
+    modulation (`S1B`) and exact observation-timestamp `dt_slope` (`S3`/`BUG-K1`).
     """
     eff_feature_profile = str(feature_profile or FEATURE_PROFILE_LEGACY_V28)
     if eff_feature_profile not in SUPPORTED_FEATURE_PROFILES:
         raise ContractError(f"seb_p1_feature_profile_invalid:{eff_feature_profile}")
-    is_v30_p3d = eff_feature_profile == FEATURE_PROFILE_V30_P3D_PURE_NO_GPM
-    is_v29_smooth = eff_feature_profile in {FEATURE_PROFILE_V29_SMOOTH_W1BCD, FEATURE_PROFILE_V30_P3D_PURE_NO_GPM}
+    is_v31_s1b_k1 = eff_feature_profile == FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1
+    is_v30_p3d = eff_feature_profile in {
+        FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
+        FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+    }
+    is_v29_smooth = eff_feature_profile in {
+        FEATURE_PROFILE_V29_SMOOTH_W1BCD,
+        FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
+        FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+    }
     st = str(station_id).strip().upper()
     meta = _load_station_meta().get(st, {})
     lat = float(meta.get("latitude", 35.0))
@@ -3923,7 +4039,26 @@ def build_live_seb_state(
     if h_clamped >= 8:
         t_prev = _val(h_clamped - 2, "temp_c")
         if t_prev is not None:
-            dt_slope = max(1.0, eff_h_float - float(h_clamped - 2))
+            if is_v31_s1b_k1:
+                prev_h_float: float | None = None
+                prev_rec = eff_reports.get(h_clamped - 2)
+                if isinstance(prev_rec, Mapping) and isinstance(prev_rec.get("valid_at"), datetime):
+                    try:
+                        tz_obj = ZoneInfo(str(tz_name))
+                        d_ev = date.fromisoformat(str(event_date))
+                        axis_prev = datetime(d_ev.year, d_ev.month, d_ev.day, h_clamped - 2, 0, tzinfo=tz_obj)
+                        prev_h_float = resolve_obs_local_hour(
+                            h_clamped - 2,
+                            axis_prev,
+                            prev_rec,
+                            continuous_obs_clock=bool(continuous_obs_clock),
+                        )
+                    except Exception:
+                        prev_h_float = None
+                dt_raw = (eff_h_float - prev_h_float) if prev_h_float is not None else None
+                dt_slope = max(1.0, dt_raw) if (dt_raw is not None and dt_raw >= 0.5) else 2.0
+            else:
+                dt_slope = max(1.0, eff_h_float - float(h_clamped - 2))
             slope_anom = max(
                 -3.5,
                 min(3.5, (t_obs - float(t_prev)) / dt_slope - (c_now - float(c24[h_clamped - 2])) / dt_slope),
@@ -4083,7 +4218,7 @@ def build_live_seb_state(
             wspd = float(wspd_v) if wspd_v is not None else 0.0
             tc_w = _val(hw, "temp_c")
             td_w = _val(hw, "dew_c", "dewpoint_c")
-            dd_w = (float(tc_w) - float(td_w)) if (tc_w is not None and td_w is not None) else 4.0
+            dd_w = max(0.0, float(tc_w) - float(td_w)) if (tc_w is not None and td_w is not None) else 4.0
             td_prev = _val(hw - 2, "dew_c", "dewpoint_c")
             if td_prev is None:
                 td_prev = _val(hw - 1, "dew_c", "dewpoint_c")
@@ -4121,8 +4256,17 @@ def build_live_seb_state(
 
         wdir_now = _val(h_clamped, "wind_direction_deg", "wind_dir_deg")
         wspd_now = float(_val(h_clamped, "wind_mps") or 0.0)
-        dd_now = (t_obs - float(td_obs)) if td_obs is not None else 4.0
+        dd_now = max(0.0, t_obs - float(td_obs)) if td_obs is not None else 4.0
         g_dir_wa = sector_cos_gate(float(wdir_now), warm_spec) if (wdir_now is not None and warm_spec is not None) else 0.0
+        if (
+            g_dir_wa > 0.0
+            and onshore_spec is not None
+            and wdir_now is not None
+            and sector_cos_gate(float(wdir_now), onshore_spec) > 0.0
+        ):
+            # Shared closed-endpoint tie-break (e.g. SAEZ 20.0 deg shared between onshore [20,130] and warm [290,20]):
+            # never activate opposing cooling & warm-offshore sectors simultaneously at a single boundary angle.
+            g_dir_wa = 0.0
         wa_eff = (
             g_dir_wa * min(1.2, (wspd_now / 7.0) * (1.1 if dd_now >= 4.0 else 0.7))
             if (g_dir_wa > 0.0 and wspd_now >= 2.0)
@@ -4199,7 +4343,7 @@ def build_live_seb_state(
 
     td_obs_now = _val(h_clamped, "dew_c", "dewpoint_c")
     dd_obs_now: float | None = (
-        (t_obs - float(td_obs_now))
+        max(0.0, t_obs - float(td_obs_now))
         if (td_obs_now is not None and math.isfinite(float(td_obs_now)))
         else None
     )
@@ -4363,6 +4507,36 @@ def build_live_seb_state(
             thermal_exh = p28_v30
         if abs(tv24_v30 - float(tau_24h)) > 1e-15:
             tau_24h = tv24_v30
+    v31_gfs_g_deep: float | None = None
+    v31_gfs_g_sw_sol: float | None = None
+    v31_gfs_ua_state: str | None = None
+    v31_gfs_blh_pk_m: float | None = None
+    v31_gfs_dtdz: float | None = None
+    if is_v31_s1b_k1:
+        gd_in: float | None = gfs_g_deep
+        blh_in: float | None = None
+        dtdz_in: float | None = None
+        if isinstance(gfs_upper_air_profile, Mapping):
+            if gd_in is None and gfs_upper_air_profile.get("g_deep") is not None:
+                gd_in = float(gfs_upper_air_profile["g_deep"])
+            if gfs_upper_air_profile.get("blh_pk_m") is not None:
+                blh_in = float(gfs_upper_air_profile["blh_pk_m"])
+            if gfs_upper_air_profile.get("dtdz_k_per_km") is not None:
+                dtdz_in = float(gfs_upper_air_profile["dtdz_k_per_km"])
+            if gfs_upper_air_profile.get("state") is not None:
+                v31_gfs_ua_state = str(gfs_upper_air_profile["state"])
+        p16_v31, v31_gfs_g_deep, v31_gfs_g_sw_sol = compute_v31_s1b_lowcloud_phi16(
+            phi16_orig=float(phi_29[16]),
+            sw_day_scale=sw_day_scale,
+            g_deep=gd_in,
+            blh_pk_m=blh_in,
+            dtdz_k_per_km=dtdz_in,
+        )
+        phi_29[16] = round(p16_v31, 10)
+        v31_gfs_blh_pk_m = blh_in
+        v31_gfs_dtdz = dtdz_in
+        if v31_gfs_ua_state is None:
+            v31_gfs_ua_state = "EXPLICIT_G_DEEP" if gd_in is not None else "L3_NEUTRAL_DEGRADED"
 
     # v14 M4 four-fold smooth convergence damping gates (FULL_SAT & METAR_ONLY_NO_SAT)
     act_m4 = (0.15 + 0.85 * min(1.0, tau / 0.18)) * (1.0 - tau)
@@ -4480,6 +4654,16 @@ def build_live_seb_state(
         "ua_adv_raw": round(float(ua_adv_raw), 6),
         "upper_air_active": bool(upper_air_24h is not None),
     }
+    if is_v31_s1b_k1:
+        out_state["gfs_upper_air_state"] = v31_gfs_ua_state
+        out_state["gfs_g_deep"] = (
+            round(float(v31_gfs_g_deep), 6) if v31_gfs_g_deep is not None else V31_S1B_G_DEEP_FALLBACK
+        )
+        out_state["gfs_g_sw_sol"] = (
+            round(float(v31_gfs_g_sw_sol), 6) if v31_gfs_g_sw_sol is not None else 1.0
+        )
+        out_state["gfs_blh_pk_m"] = v31_gfs_blh_pk_m
+        out_state["gfs_dtdz_k_per_km"] = v31_gfs_dtdz
     if _include_gear_history:
         rho_gear_seq_full: list[list[float]] = []
         rho_gear_seq_metar: list[list[float]] = []
@@ -4709,7 +4893,7 @@ def build_canonical_infer_kwargs(
         seb_state=seb_state,
         require_present=require_m4_gate_present,
     )
-    return {
+    kwargs_out: dict[str, Any] = {
         "artifact": artifact,
         "station_id": station_id,
         "event_date": event_date,
@@ -4749,6 +4933,10 @@ def build_canonical_infer_kwargs(
         "solar_elev_deg": seb_state.get("solar_elev_deg"),
         "floor": floor,
     }
+    if caps.is_v31_plus:
+        kwargs_out["gfs_upper_air_state"] = seb_state.get("gfs_upper_air_state")
+        kwargs_out["gfs_g_deep"] = seb_state.get("gfs_g_deep")
+    return kwargs_out
 
 
 def assert_g4_materializer_m4_parity(

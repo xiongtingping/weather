@@ -572,12 +572,19 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
                     floor=0.0,
                 )
                 merged_seb['canonical_pseb_vec'] = pseb_mix
+                merged_seb['canonical_pseb_bucket_probabilities'] = {
+                    ordered[i]: float(pseb_mix[i]) for i in range(len(ordered))
+                }
                 ssot_mix_tmax = _seb_p1.compute_discrete_bucket_expectation_c(
                     ordered_buckets=ordered,
                     bucket_intervals_c=intervals,
                     probabilities_vec=pseb_mix,
                 )
                 merged_seb['raw_expected_tmax_c'] = ssot_mix_tmax
+                if 'expected_tmax_eff_c' in merged_seb:
+                    merged_seb['expected_tmax_eff_c'] = ssot_mix_tmax
+                if 'implied_tmax_c' in merged_seb:
+                    merged_seb['implied_tmax_c'] = ssot_mix_tmax
                 merged_seb['delta_total_c'] = round(ssot_mix_tmax - number(doc['forecast_tmax_c']), 5)
             merged_seb['suspend_lock_cap'] = bool(soft_guard_doc['suspend_lock_cap'])
             merged_seb['soft_bound_guard'] = dict(soft_guard_doc)
@@ -605,7 +612,15 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         ex_set = set(seb_res['excluded_indices'])
         masked_raw = [0.0 if i in ex_set else float(prior_vec[i]) for i in range(len(ordered))]
         m_sum = math.fsum(masked_raw)
-        masked_prior = [v / m_sum for v in masked_raw] if m_sum > 0 else list(prior_vec)
+        if m_sum > 0:
+            masked_prior = [v / m_sum for v in masked_raw]
+        else:
+            live_cnt = len(ordered) - len(ex_set)
+            masked_prior = (
+                [0.0 if i in ex_set else (1.0 / live_cnt) for i in range(len(ordered))]
+                if live_cnt > 0
+                else list(prior_vec)
+            )
         sky_fc_c = number(seb_res['rad_forcing_c'])
         if 'canonical_pseb_vec' in seb_res:
             # Axiom-5 SSOT (A3_PSEB_DISC): derive mu_c / delta_total_out uniquely from E_disc(P_seb)
@@ -809,6 +824,10 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
     if seb_res is not None and seb_art is not None:
         lineage['mos_bayes_seb_artifact_sha256']=seb_art['content_sha256']
         lineage['mos_bayes_seb_inference_sha256']=seb_res['content_sha256']
+        if isinstance(seb_state, Mapping) and seb_state.get('gfs_upper_air_state'):
+            lineage['mos_bayes_gfs_upper_air_state'] = str(seb_state['gfs_upper_air_state'])
+            if seb_state.get('gfs_g_deep') is not None:
+                lineage['mos_bayes_gfs_g_deep'] = format(number(seb_state['gfs_g_deep']), 'g')
     if soft_guard_doc is not None:
         lineage['mos_bayes_soft_bound_guard']=soft_guard_doc['reason']
         lineage['mos_bayes_suspend_lock_cap']='true' if soft_guard_doc['suspend_lock_cap'] else 'false'

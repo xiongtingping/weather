@@ -135,7 +135,7 @@ from bayes_basket_target.strategy_lanes import (
     LANE_TIEBREAK,
     lane_enabled,
 )
-from bayes_basket_target import direction_signal, listing_forecast_f, nwp_arrival_probe
+from bayes_basket_target import direction_signal, gfs025_upper_air_live_stream, listing_forecast_f, nwp_arrival_probe
 from bayes_basket_target.copy_follow_feed import (
     FEED as COPY_FOLLOW_FEED,
     POLL_INTERVAL_SECONDS as COPY_FOLLOW_FEED_INTERVAL_SEC,
@@ -4253,6 +4253,11 @@ DIRECTION_PHYSICS_CHECK_SEC = 600.0
 #: forecast F (read-only SSOT reads, one runtime file; ~1 s once warm).
 LISTING_FORECAST_F_CHECK_SEC = 600.0
 
+#: Non-SSOT GFS 0.25° 4-field upper-air sidecar refresher (p0_seb_bayes_v31).
+#: Writes only to its isolated WAL sidecar (/Users/xiong/weather_hot/gfs025_upper_air_live.db);
+#: zero SSOT writer-slot contention, zero GRIB2 files on disk.
+GFS025_UPPER_AIR_CHECK_SEC = 1800.0
+
 
 def direction_physics_wanted() -> bool:
     """Charter 266: whether the live resident keeps the shared direction
@@ -6942,6 +6947,14 @@ def main() -> int:
         # a concurrent sweep fan-out through it would let maintenance consume
         # the worker a decision needs.  Same reasoning that moved the dashboard
         # render onto its own pool.
+        # Non-SSOT GFS 0.25° upper-air sidecar refresher (p0_seb_bayes_v31):
+        # isolated WAL DB, zero SSOT writer-slot contention, zero GRIB2 residue.
+        gfs025_upper_air_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="gfs025-upper-air-sidecar",
+        )
+        gfs025_upper_air_future: Any = None
+        next_gfs025_upper_air = 0.0
         sweep_executor = ThreadPoolExecutor(
             max_workers=HOSTED_SWEEP_MAX_CONCURRENCY,
             thread_name_prefix="reported-trajectory-hosted-sweep",
@@ -7908,6 +7921,19 @@ def main() -> int:
                     listing_f_future = None
                 listing_f_future = listing_f_executor.submit(listing_forecast_f.refresh, DEFAULT_TARGET_DB)
                 next_listing_f = time.monotonic() + LISTING_FORECAST_F_CHECK_SEC
+            if gfs025_upper_air_future is not None and gfs025_upper_air_future.done():
+                try:
+                    state["gfs025_upper_air"] = gfs025_upper_air_future.result()
+                except Exception as exc:  # noqa: BLE001 -- published, never raised
+                    state["gfs025_upper_air"] = {
+                        "state": "failed", "reason": f"{type(exc).__name__}:{exc}"[:160],
+                    }
+                gfs025_upper_air_future = None
+            if storage_ok and now_mono >= next_gfs025_upper_air and gfs025_upper_air_future is None:
+                gfs025_upper_air_future = gfs025_upper_air_executor.submit(
+                    gfs025_upper_air_live_stream.refresh_latest_gfs025_sidecar,
+                )
+                next_gfs025_upper_air = time.monotonic() + GFS025_UPPER_AIR_CHECK_SEC
             if storage_ok and "awc" in lane_workers and now_mono >= next_source.get("awc", now_mono) and "awc" not in lane_futures:
                 lane_futures["awc"] = executor.submit(lane_workers["awc"].poll)
                 next_source["awc"] = time.monotonic() + awc_poll_interval(config, datetime.now(timezone.utc))
@@ -8262,6 +8288,7 @@ def main() -> int:
             "copy_feed_executor",
             "direction_physics_executor",
             "listing_f_executor",
+            "gfs025_upper_air_executor",
             "registry_executor",
             "argmax_executor",
             "sweep_executor",

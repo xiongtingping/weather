@@ -336,6 +336,25 @@ def _compute_stage_a_bsm_fusion(
     last_raw_text: str | None = None
     last_act = 0.0
 
+    gfs_ua_profile_board: dict[str, Any] | None = None
+    if caps.is_v31_plus:
+        try:
+            from bayes_basket_target.gfs025_upper_air_live_stream import query_asof_upper_air_profile
+            _gfs_prof = query_asof_upper_air_profile(
+                station_id=station,
+                local_date=day,
+                decision_utc=cut_dt_final,
+                settlement_timezone=zone,
+            )
+            gfs_ua_profile_board = {
+                "state": _gfs_prof.state,
+                "g_deep": _gfs_prof.g_deep,
+                "blh_pk_m": _gfs_prof.blh_pk_m,
+                "dtdz_k_per_km": _gfs_prof.dtdz_k_per_km,
+            }
+        except Exception:
+            gfs_ua_profile_board = None
+
     n_rows = len(enriched_rows)
     for idx, rep in enumerate(enriched_rows):
         is_last = idx == (n_rows - 1)
@@ -411,6 +430,7 @@ def _compute_stage_a_bsm_fusion(
             cooling_uncertainty_c=cool_unc_i,
             continuous_obs_clock=continuous_obs_clock,
             feature_profile=caps.feature_profile,
+            gfs_upper_air_profile=gfs_ua_profile_board,
             _include_gear_history=False,
         )
         cool_used_i = float(st_i["cool_day_c"]) if (is_v12_art and st_i.get("cool_day_c") is not None) else cool_i
@@ -449,6 +469,8 @@ def _compute_stage_a_bsm_fusion(
             ua_adv_raw=st_i.get("ua_adv_raw"),
             raw_slope_anom=st_i.get("raw_slope_anom"),
             solar_elev_deg=st_i.get("solar_elev_deg"),
+            gfs_upper_air_state=st_i.get("gfs_upper_air_state") if caps.is_v31_plus else None,
+            gfs_g_deep=st_i.get("gfs_g_deep") if caps.is_v31_plus else None,
         )
         tau_i = max(0.0, min(1.0, float(st_i["tau_24h"]) if is_v12_art else float(st_i["tau"])))
         tau_orig_i = max(0.0, min(1.0, float(st_i["tau"])))
