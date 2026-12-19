@@ -37,6 +37,7 @@ from .awc_meteorology import (
 from .awc_observation_contract import official_origin_lineage_ok, RAW_OBJECT_KIND
 from .mos_satellite_reference_capture import SOURCE_IDS as SATELLITE_SOURCE_IDS, DECODER_VERSION as SATELLITE_DECODER, ENDPOINT as SATELLITE_ENDPOINT
 from .settlement_basis import report_settles
+from .dirty_metar_guard import evaluate_station_day_dirty_metar_guard
 
 SCHEMA = 'mos_complete_prefix_acceptance_v3'
 SW_SPEC = {'unit': 'W m-2', 'statistic': 'surface_downwelling_shortwave_interval_mean'}
@@ -194,6 +195,7 @@ def awc_prefix(evidence, *, station, event_date, zone, cutoff, computed_at):
         if r['observation_id'] in identities: raise ContractError('MOS_AWC_DUPLICATE_REPORT')
         identities.add(r['observation_id'])
         selected.append({'valid_at':at,'source_available_at':available,'observation_id':r['observation_id'],
+                         'report_type':eff_type,
                          'raw_sha256':decoded['raw_sha256'],'values':decoded['values'],
                          'raw_text':r['raw_text'],
                          'full_metar_16cat':decode_full_metar_16cat(r['raw_text']),
@@ -216,9 +218,35 @@ def awc_prefix(evidence, *, station, event_date, zone, cutoff, computed_at):
             excluded['superseded_slot'] = excluded.get('superseded_slot', 0) + 1
         else:
             raise ContractError('MOS_AWC_SLOT_CONFLICT')
+    # Mechanism A: filter isolated pending/quarantined needle spikes before
+    # trajectory running_max_c / cooling_from_peak_c computation. Zero-op on clean days.
+    guard_rows = []
+    for item in by_slot.values():
+        t_val, is_sub = extract_canonical_report_temperature(item)
+        if t_val is None:
+            continue
+        guard_rows.append({
+            'observation_id': item['observation_id'],
+            'report_type': item['report_type'],
+            'valid_at': item['valid_at'],
+            'committed_at': item['_committed_at'],
+            'precise_c': float(t_val),
+            'resolution_c': 0.1 if is_sub else 1.0,
+            'raw_text': item['raw_text'],
+        })
+    spike_excluded_ids: set[str] = set()
+    if len(guard_rows) >= 2:
+        guard_res = evaluate_station_day_dirty_metar_guard(
+            guard_rows,
+            settlement_timezone=zone,
+        )
+        spike_excluded_ids = set(guard_res.get('excluded_spike_obs_ids') or ())
+        if spike_excluded_ids:
+            excluded['dirty_metar_spike'] = excluded.get('dirty_metar_spike', 0) + len(spike_excluded_ids)
     cleaned = [
-        {k: v for k, v in item.items() if k != '_committed_at'}
+        {k: v for k, v in item.items() if k not in {'_committed_at', 'report_type'}}
         for item in by_slot.values()
+        if item['observation_id'] not in spike_excluded_ids
     ]
     return sorted(cleaned,key=lambda r:(r['valid_at'],r['observation_id'])), expected, excluded
 

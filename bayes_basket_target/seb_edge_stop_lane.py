@@ -330,6 +330,7 @@ def classify_seb_bsm_regime(
     post_pk_adv: float | None = 0.0,
     is_floor_bucket: bool | None = None,
     is_upward_vs_p0: bool | None = None,
+    suspend_lock_cap: bool = False,
 ) -> str:
     """Classify the directionally-aligned 3-state SEB-BSM execution regime (v14 P5).
 
@@ -368,7 +369,7 @@ def classify_seb_bsm_regime(
         else:
             lock_trigger = (tv >= 0.72 and cool >= 0.40) or (tv >= 0.55 and cool >= 0.85)
 
-    if (not is_noct_adv) and lock_trigger and (is_floor_bucket is not False):
+    if (not suspend_lock_cap) and (not is_noct_adv) and lock_trigger and (is_floor_bucket is not False):
         return REGIME_LOCK_CAP
 
     warm_surge_raw = (rad_f >= 0.25 or wind_f >= 0.20 or ua_f >= 0.25 or net_f >= 0.30) and net_f >= 0.15
@@ -412,6 +413,7 @@ def compute_seb_bsm_p1_joint_belief(
     disagree_penalty_k: float = 0.25,
     sigma_fut_eff_c: float | None = None,
     p0_mu_c: float | None = None,
+    suspend_lock_cap: bool = False,
 ) -> dict[str, Any] | None:
     """Compute P1-anchored conservative belief ``P_exec(B_k) = max(0, P1 - k * |P1 - P_seb|)``."""
     parsed = _geometry_width_and_centers(geometry)
@@ -514,15 +516,18 @@ def compute_seb_bsm_p1_joint_belief(
         post_pk_adv=padv_v,
         is_floor_bucket=(mode_idx == min_live_idx),
         is_upward_vs_p0=(mode_idx >= p0_base_idx if p0_base_idx is not None else None),
+        suspend_lock_cap=bool(suspend_lock_cap),
     )
-    if p_lk_v is not None:
+    if suspend_lock_cap:
+        lock_late_confirmed = False
+    elif p_lk_v is not None:
         lock_late_confirmed = bool(p_lk_v >= LOCK_CAP_MIN_PEAK_LOCKED)
     else:
         if eff_int_metar:
             lock_late_confirmed = bool((tv >= 0.72 and cool_v >= 0.40) or (tv >= 0.50 and cool_v >= 1.10))
         else:
             lock_late_confirmed = bool((tv >= 0.72 and cool_v >= 0.40) or (tv >= 0.55 and cool_v >= 0.85))
-    return {
+    out_belief = {
         "seb_regime": regime,
         "lock_late_confirmed": lock_late_confirmed,
         "p_peak_locked": round(p_lk_v, 5) if p_lk_v is not None else None,
@@ -551,6 +556,9 @@ def compute_seb_bsm_p1_joint_belief(
         "p_seb": ps_out,
         "p_exec": p_exec_map,
     }
+    if suspend_lock_cap:
+        out_belief["suspend_lock_cap"] = True
+    return out_belief
 
 
 def regime_required_edge(
@@ -898,6 +906,7 @@ def select_seb_bsm_p1_action(
                 post_pk_adv=_finite_float(belief.get("post_pk_adv")),
                 is_floor_bucket=(idx == min_live_idx),
                 is_upward_vs_p0=(idx >= int(p0_base_idx) if p0_base_idx is not None else None),
+                suspend_lock_cap=bool(belief.get("suspend_lock_cap", False)),
             )
         else:
             b_reg = seb_regime
@@ -1643,7 +1652,30 @@ def _latest_seb_physical_inputs(
     mix_dmu_adv = _finite_float(seb_rec.get("mixture_dmu_adv_c"))
     if mix_dmu_adv is None:
         mix_dmu_adv = _finite_float(math_rec.get("mixture_dmu_adv_c"))
-    if mix_pi_bk is not None and mix_dmu_bk is not None:
+    soft_guard_rec = (
+        seb_rec.get("soft_bound_guard")
+        if isinstance(seb_rec.get("soft_bound_guard"), Mapping)
+        else (upd.get("soft_bound_guard") if isinstance(upd.get("soft_bound_guard"), Mapping) else None)
+    )
+    suspend_lock_cap = bool(
+        seb_rec.get("suspend_lock_cap")
+        or math_rec.get("suspend_lock_cap")
+        or (soft_guard_rec is not None and bool(soft_guard_rec.get("suspend_lock_cap", True)))
+        or str(env.lineage.get("mos_bayes_suspend_lock_cap") or "").strip().lower() == "true"
+    )
+    ordered_geom = geometry.get("ordered_buckets") if isinstance(geometry.get("ordered_buckets"), Sequence) else None
+    canon_pseb = seb_rec.get("canonical_pseb_vec") if isinstance(seb_rec.get("canonical_pseb_vec"), Sequence) else None
+    if (
+        soft_guard_rec is not None
+        and bool(soft_guard_rec.get("active"))
+        and ordered_geom is not None
+        and canon_pseb is not None
+        and len(canon_pseb) == len(ordered_geom)
+    ):
+        ordered_buckets = [str(b) for b in ordered_geom]
+        p_seb = {ordered_buckets[i]: float(canon_pseb[i]) for i in range(len(ordered_buckets))}
+        computed = (ordered_buckets, p_seb)
+    elif mix_pi_bk is not None and mix_dmu_bk is not None:
         w_tail_seb = _finite_float(seb_rec.get("a2floor_w_tail")) or 0.0
         loc_tail_seb = _finite_float(seb_rec.get("a2floor_loc_c"))
         sig_tail_seb = _finite_float(seb_rec.get("a2floor_sigma_c"))
@@ -1744,6 +1776,7 @@ def _latest_seb_physical_inputs(
         disagree_penalty_k=disagree_penalty_k,
         sigma_fut_eff_c=sigma_fut_full_eff_c if sigma_fut_full_eff_c is not None else sigma_fut_c,
         p0_mu_c=p0_mu_val,
+        suspend_lock_cap=suspend_lock_cap,
     )
     if joint is None:
         return None, "seb_joint_belief_compute_failed"
@@ -1825,6 +1858,7 @@ def _latest_seb_physical_inputs(
         "tau": joint["tau"],
         "raw_expected_tmax_c": _finite_float(seb_rec.get("raw_expected_tmax_c")),
         "canonical_observation_event_id": str(env.lineage.get("canonical_observation_event_id") or ""),
+        "suspend_lock_cap": bool(suspend_lock_cap),
     }, None
 
 

@@ -15,10 +15,14 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
+from bayes_basket_target.awc_station_day_bounds import recompute_awc_station_day_bound
 from bayes_basket_target.contracts import (
     MAX_REPORT_TRANSMISSION_LEAD_SECONDS,
 )
+from bayes_basket_target.dirty_metar_guard import SPECI_SPIKE_MIN_JUMP_C
+from bayes_basket_target.metar_precision import official_temperature_c
 from bayes_basket_target.settlement_basis import report_settles
+from bayes_basket_target.settlement_time import settlement_day_window
 from bayes_basket_target.source_policy import source_policy_reason
 from weather_basket_yes_runtime import identity, parse_metar_temperature
 from reported_trajectory_sources import infer_ddhhmm_time, utc_now
@@ -362,6 +366,15 @@ class ReportedTrajectoryAwcIngress:
         station_id = str(observation["station_id"])
         results: list[dict[str, Any]] = []
         for event_date, settlement_timezone in self._station_day_scopes(observation):
+            # Charter 276: a SPECI does not settle a routine-only station-day,
+            # so it must neither raise the running high nor trigger a halt.
+            if not report_settles(station_id, event_date, observation.get("report_type")):
+                results.append({
+                    "event_date": event_date,
+                    "state": "report_does_not_settle",
+                    "reason": "speci_on_routine_metar_only_day",
+                })
+                continue
             if observation["correction_suspected"]:
                 self.conn.execute(
                     """INSERT INTO reported_trajectory_station_halts(
@@ -392,30 +405,135 @@ class ReportedTrajectoryAwcIngress:
                     "reason": str(halted[0]),
                 })
                 continue
-            # Charter 276: a SPECI does not settle a routine-only station-day,
-            # so it may not raise the running high the hard-fact floors read.
-            if not report_settles(station_id, event_date, observation.get("report_type")):
-                results.append({
-                    "event_date": event_date,
-                    "state": "report_does_not_settle",
-                    "reason": "speci_on_routine_metar_only_day",
-                })
-                continue
             existing = self.conn.execute(
-                """SELECT reported_max_c,bound_generation FROM reported_trajectory_station_day_bounds
+                """SELECT reported_max_c,bound_generation,max_observation_id,max_valid_at
+                   FROM reported_trajectory_station_day_bounds
                    WHERE source_lane=? AND station_id=? AND event_date=?""",
                 (source_lane, station_id, event_date),
             ).fetchone()
-            # Deliberately the whole-degree body group, not the tenths.  This
-            # bound feeds P1's conservative hard lower bound, which reads the
-            # value as the METAR's rounded integer and allows half a degree
-            # either side of it.  Handing it tenths would not be more precise
-            # there, it would be a different contract -- and truncating the
-            # tenths instead would move the bound by a degree for every report
-            # whose remark group rounds up.  The settled-truth lane reads the
-            # precise column directly and is where the tenths are needed.
+            valid_ms = _iso(observation["valid_at"])
+            if (
+                existing is not None
+                and str(existing[3] or "") == valid_ms
+                and str(existing[2] or "") != str(observation["observation_id"])
+            ):
+                prev_slot_row = self.conn.execute(
+                    """SELECT report_type FROM reported_trajectory_observations
+                       WHERE observation_id=?""",
+                    (existing[2],),
+                ).fetchone()
+                if (
+                    prev_slot_row is not None
+                    and str(prev_slot_row[0] or "").strip().upper()
+                    == str(observation.get("report_type") or "").strip().upper()
+                ):
+                    rebuilt = recompute_awc_station_day_bound(
+                        self.conn,
+                        station_id=station_id,
+                        event_date=event_date,
+                        settlement_timezone=settlement_timezone,
+                        now_utc=now,
+                    )
+                    if rebuilt is not None and rebuilt["changed"]:
+                        results.append({
+                            "event_date": event_date,
+                            "state": "running_max_recomputed",
+                            "reported_max_c": int(rebuilt["rebuilt_max_c"]),
+                            "bound_generation": int(rebuilt["bound_generation"]),
+                        })
+                    else:
+                        results.append({
+                            "event_date": event_date,
+                            "state": "running_max_unchanged",
+                            "reported_max_c": int(existing[0]),
+                        })
+                    continue
+            # ``reported_max_c`` stays the whole-degree body group to preserve
+            # legacy integer contracts.  When two reports tie on the same whole
+            # degree (common on US ASOS stations with 0.1C RMK T-groups, e.g.
+            # 20.6C -> 21.1C both rounding to 21C), advance ``max_observation_id``
+            # to the strictly warmer precise reading so consumers reading the
+            # precise observation column see the true daily high.
             temperature_c = int(observation["whole_degree_temperature_c"])
-            if existing is not None and temperature_c <= int(existing[0]):
+            precise_c = float(observation["reported_temperature_c"])
+            if existing is not None:
+                is_potential_spike = precise_c - float(existing[0]) >= (SPECI_SPIKE_MIN_JUMP_C - 0.5)
+                has_pending_higher = False
+                if not is_potential_spike and str(observation.get("report_type") or "").strip().upper() == "METAR":
+                    day_win = settlement_day_window(event_date, settlement_timezone)
+                    has_pending_higher = (
+                        self.conn.execute(
+                            """SELECT 1 FROM reported_trajectory_observations
+                                WHERE source_lane='awc' AND station_id=?
+                                  AND julianday(valid_at)>=julianday(?)
+                                  AND julianday(valid_at)<julianday(?)
+                                  AND reported_temperature_c > ?
+                                  AND COALESCE(correction_suspected, 0) = 0
+                                LIMIT 1""",
+                            (
+                                station_id,
+                                str(day_win["target_day_start_utc"]),
+                                str(day_win["target_day_end_utc"]),
+                                float(existing[0]) + 0.5,
+                            ),
+                        ).fetchone()
+                        is not None
+                    )
+                if is_potential_spike or has_pending_higher:
+                    rebuilt = recompute_awc_station_day_bound(
+                        self.conn,
+                        station_id=station_id,
+                        event_date=event_date,
+                        settlement_timezone=settlement_timezone,
+                        now_utc=now,
+                    )
+                    if rebuilt is not None:
+                        if rebuilt["changed"]:
+                            results.append({
+                                "event_date": event_date,
+                                "state": "running_max_advanced",
+                                "reported_max_c": int(rebuilt["rebuilt_max_c"]),
+                                "bound_generation": int(rebuilt["bound_generation"]),
+                            })
+                        elif str(observation["observation_id"]) in set(rebuilt.get("pending_spike_obs_ids") or ()):
+                            results.append({
+                                "event_date": event_date,
+                                "state": "running_max_pending_spike_confirmation",
+                                "reported_max_c": int(existing[0]),
+                            })
+                        else:
+                            results.append({
+                                "event_date": event_date,
+                                "state": "running_max_unchanged",
+                                "reported_max_c": int(existing[0]),
+                            })
+                        continue
+            advance = existing is None or temperature_c > int(existing[0])
+            if not advance and existing is not None and temperature_c == int(existing[0]):
+                prev_row = self.conn.execute(
+                    """SELECT reported_temperature_c, raw_text FROM reported_trajectory_observations
+                       WHERE observation_id=?""",
+                    (existing[2],),
+                ).fetchone()
+                if prev_row is not None and prev_row[0] is not None:
+                    prev_precise = float(prev_row[0])
+                    prev_raw = str(prev_row[1] or "")
+                    if prev_raw.strip():
+                        _, prev_res = official_temperature_c(
+                            prev_raw, whole_degree_c=int(existing[0])
+                        )
+                    else:
+                        prev_res = (
+                            0.1 if abs(prev_precise - round(prev_precise)) > 1e-6 else 1.0
+                        )
+                    new_res = float(observation["temperature_resolution_c"])
+                    if precise_c > prev_precise + 1e-9 or (
+                        prev_res >= 0.5
+                        and new_res < 0.5
+                        and precise_c > prev_precise - 0.5 + 1e-9
+                    ):
+                        advance = True
+            if not advance:
                 results.append({
                     "event_date": event_date,
                     "state": "running_max_unchanged",

@@ -29,6 +29,7 @@ from .mos_native_shape import (
     p0_discrete_mean_c, p0_unmasked_mean_c,
 )
 from .metar_trajectory import hard_bound_excluded_buckets
+from .dirty_metar_guard import blend_soft_floor_probability_vectors
 from . import seb_bayes_p1 as _seb_p1
 
 MATH_SCHEMA_SEB = 'seb_bayes_p1_math_receipt_v1'
@@ -357,7 +358,7 @@ def _bound(root,ordered,intervals,excluded_buckets,proof,decision):
 
 def materialize_mos_bayes(root, prefix, artifact, *, decision_at_utc, root_committed_at_utc,
                           excluded_buckets=(), hard_bound_proof=None, observation_evidence_lineage=None,
-                          satellite_source_lineage=None, seb_artifact=None):
+                          satellite_source_lineage=None, seb_artifact=None, soft_bound_guard=None):
     """Construct one deterministic P1 from P0 plus one verified full MOS prefix.
 
     The optional observation mapping is a whitelist of hard facts only. No
@@ -369,14 +370,14 @@ def materialize_mos_bayes(root, prefix, artifact, *, decision_at_utc, root_commi
                             excluded_buckets=excluded_buckets,hard_bound_proof=hard_bound_proof,
                             observation_evidence_lineage=observation_evidence_lineage,
                             satellite_source_lineage=satellite_source_lineage,
-                            seb_artifact=seb_artifact)
+                            seb_artifact=seb_artifact,soft_bound_guard=soft_bound_guard)
     except ContractError:raise
     except (KeyError,TypeError,ValueError,AttributeError,IndexError,OverflowError) as exc:
         raise ContractError('mos_materializer_input_malformed') from exc
 
 
 def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,excluded_buckets,hard_bound_proof,
-                 observation_evidence_lineage,satellite_source_lineage,seb_artifact=None):
+                 observation_evidence_lineage,satellite_source_lineage,seb_artifact=None,soft_bound_guard=None):
     reference=_root_reference(root,root_committed_at_utc)
     if not 0<len(root.probabilities)<=256:raise ContractError('mos_materializer_bucket_cap')
     decision=instant(decision_at_utc)
@@ -468,6 +469,25 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
             raise ContractError('mos_materializer_observation_bound_identity_mismatch')
     seb_res = None
     seb_art = None
+    soft_guard_doc = None
+    if isinstance(soft_bound_guard, Mapping) and bool(soft_bound_guard.get('active')):
+        sg_eps = number(soft_bound_guard['soft_floor_eps'])
+        sg_prim = number(soft_bound_guard['primary_bound_c'])
+        sg_alt = number(soft_bound_guard['soft_floor_alt_c'])
+        sg_reason = str(soft_bound_guard.get('reason') or '').strip()
+        if not (0.0 < sg_eps < 1.0) or not (sg_alt < sg_prim) or not sg_reason:
+            raise ContractError('mos_materializer_soft_bound_guard_invalid')
+        if proof is not None and abs(number(proof['hard_bound_c']) - sg_alt) > 1e-6:
+            raise ContractError('mos_materializer_soft_bound_proof_mismatch')
+        soft_guard_doc = {
+            'schema': str(soft_bound_guard.get('schema') or 'dirty_metar_hybrid_guard_v1'),
+            'active': True,
+            'reason': sg_reason,
+            'primary_bound_c': sg_prim,
+            'soft_floor_alt_c': sg_alt,
+            'soft_floor_eps': sg_eps,
+            'suspend_lock_cap': bool(soft_bound_guard.get('suspend_lock_cap', True)),
+        }
     if seb_artifact is not None:
         seb_art = _seb_p1.validate_artifact(seb_artifact)
         seb_state = doc.get('seb_physical_state')
@@ -482,25 +502,106 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         rmax_for_seb = hb_c if hb_c is not None else (number(seb_state['c_fut_max_c']) - 15.0)
         ex_idx = [ordered.index(k) for k in excluded]
         prior_vec = [root.probabilities[k] for k in ordered]
-        seb_infer_kwargs = _seb_p1.build_canonical_infer_kwargs(
-            artifact=seb_art,
-            station_id=root.station_id,
-            event_date=root.event_date,
-            evidence_mode=seb_mode,
-            ordered_buckets=ordered,
-            bucket_intervals_c=intervals,
-            prior_p0=prior_vec,
-            p0_mu_c=number(doc['forecast_tmax_c']),
-            excluded_indices=ex_idx,
-            seb_state=seb_state,
-            rmax_c=rmax_for_seb,
-            cool_from_peak_c=cool_c,
-            hours_since_peak=hrs_since,
-            floor=PROBABILITY_FLOOR,
-        )
-        cool_arg = number(seb_infer_kwargs['cool_from_peak_c'])
-        hrs_arg = number(seb_infer_kwargs['hours_since_peak'])
-        seb_res = _seb_p1.infer(**seb_infer_kwargs)
+        if soft_guard_doc is not None:
+            ex_prim_bkts = list(
+                hard_bound_excluded_buckets(
+                    ordered,
+                    {k: intervals[k][1] for k in ordered},
+                    soft_guard_doc['primary_bound_c'],
+                )
+            )
+            ex_prim = [ordered.index(k) for k in ex_prim_bkts]
+            kw_prim = _seb_p1.build_canonical_infer_kwargs(
+                artifact=seb_art,
+                station_id=root.station_id,
+                event_date=root.event_date,
+                evidence_mode=seb_mode,
+                ordered_buckets=ordered,
+                bucket_intervals_c=intervals,
+                prior_p0=prior_vec,
+                p0_mu_c=number(doc['forecast_tmax_c']),
+                excluded_indices=ex_prim,
+                seb_state=seb_state,
+                rmax_c=soft_guard_doc['primary_bound_c'],
+                cool_from_peak_c=cool_c,
+                hours_since_peak=hrs_since,
+                floor=PROBABILITY_FLOOR,
+            )
+            kw_alt = _seb_p1.build_canonical_infer_kwargs(
+                artifact=seb_art,
+                station_id=root.station_id,
+                event_date=root.event_date,
+                evidence_mode=seb_mode,
+                ordered_buckets=ordered,
+                bucket_intervals_c=intervals,
+                prior_p0=prior_vec,
+                p0_mu_c=number(doc['forecast_tmax_c']),
+                excluded_indices=ex_idx,
+                seb_state=seb_state,
+                rmax_c=soft_guard_doc['soft_floor_alt_c'],
+                cool_from_peak_c=cool_c,
+                hours_since_peak=hrs_since,
+                floor=PROBABILITY_FLOOR,
+            )
+            cool_arg = number(kw_alt['cool_from_peak_c'])
+            hrs_arg = number(kw_alt['hours_since_peak'])
+            seb_prim = _seb_p1.infer(**kw_prim)
+            seb_alt = _seb_p1.infer(**kw_alt)
+            sg_eps = soft_guard_doc['soft_floor_eps']
+            p1_mix = blend_soft_floor_probability_vectors(
+                primary_vec=seb_prim['probabilities_vec'],
+                alt_vec=seb_alt['probabilities_vec'],
+                alt_excluded_indices=ex_idx,
+                eps=sg_eps,
+                floor=PROBABILITY_FLOOR,
+            )
+            merged_seb = {k: v for k, v in seb_prim.items() if k != 'content_sha256'}
+            merged_seb['probabilities_vec'] = p1_mix
+            merged_seb['probabilities'] = {ordered[i]: float(p1_mix[i]) for i in range(len(ordered))}
+            merged_seb['excluded_indices'] = list(ex_idx)
+            merged_seb['p_peak_locked'] = round(
+                (1.0 - sg_eps) * number(seb_prim['p_peak_locked']) + sg_eps * number(seb_alt['p_peak_locked']),
+                5,
+            )
+            if 'canonical_pseb_vec' in seb_prim and 'canonical_pseb_vec' in seb_alt:
+                pseb_mix = blend_soft_floor_probability_vectors(
+                    primary_vec=seb_prim['canonical_pseb_vec'],
+                    alt_vec=seb_alt['canonical_pseb_vec'],
+                    alt_excluded_indices=ex_idx,
+                    eps=sg_eps,
+                    floor=0.0,
+                )
+                merged_seb['canonical_pseb_vec'] = pseb_mix
+                ssot_mix_tmax = _seb_p1.compute_discrete_bucket_expectation_c(
+                    ordered_buckets=ordered,
+                    bucket_intervals_c=intervals,
+                    probabilities_vec=pseb_mix,
+                )
+                merged_seb['raw_expected_tmax_c'] = ssot_mix_tmax
+                merged_seb['delta_total_c'] = round(ssot_mix_tmax - number(doc['forecast_tmax_c']), 5)
+            merged_seb['suspend_lock_cap'] = bool(soft_guard_doc['suspend_lock_cap'])
+            merged_seb['soft_bound_guard'] = dict(soft_guard_doc)
+            seb_res = sealed(merged_seb)
+        else:
+            seb_infer_kwargs = _seb_p1.build_canonical_infer_kwargs(
+                artifact=seb_art,
+                station_id=root.station_id,
+                event_date=root.event_date,
+                evidence_mode=seb_mode,
+                ordered_buckets=ordered,
+                bucket_intervals_c=intervals,
+                prior_p0=prior_vec,
+                p0_mu_c=number(doc['forecast_tmax_c']),
+                excluded_indices=ex_idx,
+                seb_state=seb_state,
+                rmax_c=rmax_for_seb,
+                cool_from_peak_c=cool_c,
+                hours_since_peak=hrs_since,
+                floor=PROBABILITY_FLOOR,
+            )
+            cool_arg = number(seb_infer_kwargs['cool_from_peak_c'])
+            hrs_arg = number(seb_infer_kwargs['hours_since_peak'])
+            seb_res = _seb_p1.infer(**seb_infer_kwargs)
         ex_set = set(seb_res['excluded_indices'])
         masked_raw = [0.0 if i in ex_set else float(prior_vec[i]) for i in range(len(ordered))]
         m_sum = math.fsum(masked_raw)
@@ -560,6 +661,8 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
             math_body['mixture_dmu_adv_c'] = number(seb_res['mixture_dmu_adv_c'])
         if isinstance(seb_res.get('boxcar_mode'), str):
             math_body['boxcar_mode'] = str(seb_res['boxcar_mode'])
+        if soft_guard_doc is not None:
+            math_body['suspend_lock_cap'] = bool(soft_guard_doc['suspend_lock_cap'])
         math_receipt = sealed(math_body)
     elif uses_v3_math:
         raw_sd = doc.get('station_resid_sd_c')
@@ -609,6 +712,8 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
     if seb_res is not None and seb_art is not None:
         receipt_payload['seb_bayes_p1'] = seb_res
         receipt_payload['seb_artifact_content_sha256'] = seb_art['content_sha256']
+    if soft_guard_doc is not None:
+        receipt_payload['soft_bound_guard'] = dict(soft_guard_doc)
     if is_v11:
         st_tbl = weight['station_parameters_by_regime'] if evidence_mode == 'FULL_SAT_MOS' else weight['station_metar_only_parameters_by_regime']
         param_src = 'STATION_DEDICATED' if (root.station_id in st_tbl) else 'FLEET_FALLBACK'
@@ -704,6 +809,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
     if seb_res is not None and seb_art is not None:
         lineage['mos_bayes_seb_artifact_sha256']=seb_art['content_sha256']
         lineage['mos_bayes_seb_inference_sha256']=seb_res['content_sha256']
+    if soft_guard_doc is not None:
+        lineage['mos_bayes_soft_bound_guard']=soft_guard_doc['reason']
+        lineage['mos_bayes_suspend_lock_cap']='true' if soft_guard_doc['suspend_lock_cap'] else 'false'
     identity={'schema':RECEIPT_SCHEMA,'stage':'P1','posterior_version':P0_MOS_POSTERIOR_VERSION,
               'predecessor_content_sha256':root.content_sha256,'decision_at_utc':decision_text,'fresh_until_utc':fresh_text,
               'probabilities':probabilities,'lineage':lineage,'bridge_sha256':root.bridge_sha256}
@@ -753,6 +861,7 @@ MATH_FIELDS_SEB_V2=MATH_FIELDS_SEB|{'mu_fut_eff_c','sigma_fut_eff_c'}
 MATH_FIELDS_SEB_V3=MATH_FIELDS_SEB_V2|{'mixture_pi_break','mixture_dmu_break_c'}
 MATH_FIELDS_SEB_V4=MATH_FIELDS_SEB_V3|{'mixture_pi_adv','mixture_dmu_adv_c'}
 MATH_FIELDS_SEB_V5=MATH_FIELDS_SEB_V4|{'boxcar_mode'}
+MATH_FIELDS_SEB_V6=MATH_FIELDS_SEB_V5|{'suspend_lock_cap'}
 
 
 def _probability_vector(value,count):
@@ -814,6 +923,8 @@ def _assert_execution(lineage,*,envelope,p0_root):
     )
     if is_seb:
         receipt_fields = receipt_fields | {'seb_bayes_p1', 'seb_artifact_content_sha256'}
+    if 'soft_bound_guard' in receipt:
+        receipt_fields = receipt_fields | {'soft_bound_guard'}
     _strict(receipt,receipt_fields|{'content_sha256'},'mos_execution_receipt_fields_invalid')
     verify(receipt,RECEIPT_SCHEMA)
     fixed={'probability_method':'P0_MOS_BAYES','materialization_schema':RECEIPT_SCHEMA,
@@ -968,10 +1079,22 @@ def _assert_execution(lineage,*,envelope,p0_root):
         if not isinstance(line.get(field),str) or not line[field]:raise ContractError('mos_execution_canonical_observation_required')
     if instant(line['canonical_observation_committed_at'])>instant(proof['as_of_utc']):
         raise ContractError('mos_execution_observation_clock_invalid')
+    if 'soft_bound_guard' in receipt:
+        sg_rec = receipt['soft_bound_guard']
+        if (not isinstance(sg_rec, Mapping) or sg_rec.get('active') is not True
+                or not (0.0 < number(sg_rec['soft_floor_eps']) < 1.0)
+                or not (number(sg_rec['soft_floor_alt_c']) < number(sg_rec['primary_bound_c']))
+                or abs(number(proof['hard_bound_c']) - number(sg_rec['soft_floor_alt_c'])) > 1e-6
+                or line.get('mos_bayes_soft_bound_guard') != str(sg_rec.get('reason') or '')
+                or line.get('mos_bayes_suspend_lock_cap') != ('true' if sg_rec.get('suspend_lock_cap') else 'false')):
+            raise ContractError('mos_execution_soft_bound_guard_mismatch')
     math_receipt=receipt['math_receipt']
     if is_seb:
         seb_math_fields = (
-            MATH_FIELDS_SEB_V5 if 'boxcar_mode' in math_receipt
+            MATH_FIELDS_SEB_V6 if ('suspend_lock_cap' in math_receipt and 'boxcar_mode' in math_receipt)
+            else (MATH_FIELDS_SEB_V4 | {'suspend_lock_cap'}) if ('suspend_lock_cap' in math_receipt and 'mixture_pi_adv' in math_receipt)
+            else (MATH_FIELDS_SEB | {'suspend_lock_cap'}) if 'suspend_lock_cap' in math_receipt
+            else MATH_FIELDS_SEB_V5 if 'boxcar_mode' in math_receipt
             else MATH_FIELDS_SEB_V4 if 'mixture_pi_adv' in math_receipt
             else MATH_FIELDS_SEB_V3 if 'mixture_pi_break' in math_receipt
             else MATH_FIELDS_SEB_V2 if 'mu_fut_eff_c' in math_receipt

@@ -376,7 +376,59 @@ def read_scope(target_db,archive_db,station,day,at):
     return root,str(root_row['created_at']),facts,bound
 
 
-def build_result(root,committed,facts,bounds,source,artifact,*,decision_at_utc,seb_artifact=None):
+def read_soft_bound_guard(
+    archive_db,
+    *,
+    station_id,
+    event_date,
+    settlement_timezone,
+    as_of_utc,
+    intervals,
+    enable_midnight_speci_soft_bound=True,
+):
+    """Strictly read-only check for Mechanism B soft-bound uncertainty (COR / midnight SPECI)."""
+    from .awc_station_day_bounds import evaluate_awc_station_day_guard
+    from .metar_precision import REMARK_RESOLUTION_C, WHOLE_DEGREE_RESOLUTION_C
+    from .metar_trajectory import quantization_safe_hard_bound_c
+
+    started = time.monotonic()
+    with _readonly(archive_db, started) as conn:
+        guard = evaluate_awc_station_day_guard(
+            conn,
+            station_id=station_id,
+            event_date=event_date,
+            settlement_timezone=settlement_timezone,
+            as_of_utc=as_of_utc,
+            enable_midnight_speci_soft_bound=enable_midnight_speci_soft_bound,
+        )
+    if not guard or not guard.get("soft_bound_active"):
+        return None
+    alt_raw = guard.get("soft_floor_alt_c")
+    prim_raw = guard.get("primary_bound_c")
+    eps_raw = float(guard.get("soft_floor_eps") or 0.0)
+    if alt_raw is None or prim_raw is None or not (0.0 < eps_raw < 1.0):
+        return None
+    alt_f = float(alt_raw)
+    prim_f = float(prim_raw)
+    alt_res = REMARK_RESOLUTION_C if abs(alt_f - round(alt_f)) > 1e-6 else WHOLE_DEGREE_RESOLUTION_C
+    prim_res = REMARK_RESOLUTION_C if abs(prim_f - round(prim_f)) > 1e-6 else WHOLE_DEGREE_RESOLUTION_C
+    upper_map = {k: v[1] for k, v in intervals.items()}
+    alt_safe = quantization_safe_hard_bound_c(alt_f, upper_map, resolution_c=alt_res)
+    prim_safe = quantization_safe_hard_bound_c(prim_f, upper_map, resolution_c=prim_res)
+    if alt_safe >= prim_safe - 1e-9:
+        return None
+    return {
+        "schema": str(guard["schema"]),
+        "active": True,
+        "reason": str(guard.get("soft_bound_reason") or "COR_UPWARD_MAX_DIVERGENCE_SOFT_BOUND"),
+        "primary_bound_c": float(prim_safe),
+        "soft_floor_alt_c": float(alt_safe),
+        "soft_floor_eps": float(eps_raw),
+        "suspend_lock_cap": bool(guard.get("suspend_lock_cap", True)),
+    }
+
+
+def build_result(root,committed,facts,bounds,source,artifact,*,decision_at_utc,seb_artifact=None,soft_bound_guard=None):
     """Pure boundary after complete source validation, before writer handoff."""
     from .mos_bayes_materializer import materialize_mos_bayes,HARD_BOUND_SCHEMA
     from .metar_trajectory import hard_bound_excluded_buckets
@@ -386,12 +438,19 @@ def build_result(root,committed,facts,bounds,source,artifact,*,decision_at_utc,s
     intervals=_root_reference(root,committed)['bucket_intervals_c']
     raw_hard_bound=facts.get('metar_trajectory_hard_bound_c') if isinstance(facts,dict) else None
     high=float(raw_hard_bound) if raw_hard_bound not in (None,'') else float(bounds['observed_max_c'])
+    eff_facts=dict(facts)
+    active_soft = isinstance(soft_bound_guard, dict) and bool(soft_bound_guard.get('active'))
+    if active_soft:
+        alt_c = float(soft_bound_guard['soft_floor_alt_c'])
+        if alt_c < high:
+            high = alt_c
+            eff_facts['metar_trajectory_hard_bound_c'] = format(high, 'g')
     excluded=list(hard_bound_excluded_buckets(ordered,{k:intervals[k][1] for k in ordered},high))
     proof=sealed({'schema':HARD_BOUND_SCHEMA,'station_id':root.station_id,'event_date':root.event_date,
         'settlement_timezone':root.settlement_timezone,'p0_root_content_sha256':root.content_sha256,
         'as_of_utc':source['prefix']['as_of_utc'],'hard_bound_c':high,'excluded_buckets':excluded,
         'canonical_bounds_content_sha256':content_sha256(bounds),
-        'canonical_observation_content_sha256':facts['canonical_observation_sha256']})
+        'canonical_observation_content_sha256':eff_facts['canonical_observation_sha256']})
     sat_lineage=None
     sel=source.get('satellite_selection')
     if isinstance(sel,dict) and sel.get('mode'):
@@ -405,12 +464,12 @@ def build_result(root,committed,facts,bounds,source,artifact,*,decision_at_utc,s
         }
     env=materialize_mos_bayes(root,source['prefix'],artifact,decision_at_utc=decision_at_utc,
         root_committed_at_utc=committed,excluded_buckets=excluded,hard_bound_proof=proof,
-        observation_evidence_lineage=facts,satellite_source_lineage=sat_lineage,
-        seb_artifact=seb_artifact)
+        observation_evidence_lineage=eff_facts,satellite_source_lineage=sat_lineage,
+        seb_artifact=seb_artifact,soft_bound_guard=(soft_bound_guard if active_soft else None))
     return sealed({'schema':'mos_bayes_runtime_result_v1','envelope':env.to_dict(),
         'root_content_sha256':root.content_sha256,'source':source,'canonical_bounds_row':bounds,
         'canonical_bounds_reference_definition':'CONTENT_HASH_OF_UNIQUE_CANONICAL_WINNER_ROW',
-        'hard_bound_reference':proof,'observation_facts':facts})
+        'hard_bound_reference':proof,'observation_facts':eff_facts})
 
 
 def assert_canonical_bound_unchanged(result,*,at_utc,archive_db=SHARED_LIVE_DB):
@@ -732,7 +791,16 @@ def compute_scope(config,station,*,target_db=DEFAULT_TARGET_DB,archive_db=SHARED
         if instant(source['prefix']['as_of_utc'])!=instant(at):
             raise ContractError('mos_runtime_source_cutoff_mismatch')
     _guard(runtime_root,started)
-    result=build_result(root,committed,facts,bounds,source,package['artifact'],decision_at_utc=now_utc(),seb_artifact=seb_artifact)
+    from .mos_bayes_materializer import _root_reference as _rt_root_ref
+    soft_guard=read_soft_bound_guard(
+        archive_db,
+        station_id=station,
+        event_date=day,
+        settlement_timezone=scope['settlement_timezone'],
+        as_of_utc=at,
+        intervals=_rt_root_ref(root,committed)['bucket_intervals_c'],
+    )
+    result=build_result(root,committed,facts,bounds,source,package['artifact'],decision_at_utc=now_utc(),seb_artifact=seb_artifact,soft_bound_guard=soft_guard)
     _persist_evidence(result,runtime_root)
     return result
 

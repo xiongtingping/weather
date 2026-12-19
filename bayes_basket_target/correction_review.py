@@ -7,6 +7,11 @@ import json
 import sqlite3
 from typing import Any, Mapping
 
+from .awc_station_day_bounds import recompute_awc_station_day_bound
+from .dirty_metar_guard import (
+    COR_UPWARD_MAX_DIVERGENCE_MARKER,
+    detect_same_slot_upward_max_divergence,
+)
 from .contracts import ContractError, canonical_json, content_sha256
 from .database import DEFAULT_TARGET_DB
 from .resource_bounds import assert_process_memory_budget
@@ -434,6 +439,14 @@ def append_correction_review(
             lane, station, day, observation_id,
         ),
     )
+    if halt_state == "cleared" and lane == "awc":
+        recompute_awc_station_day_bound(
+            conn,
+            station_id=station,
+            event_date=day,
+            settlement_timezone=timezone_name,
+            now_utc=identity["reviewed_at"],
+        )
     assert_process_memory_budget()
     return {
         "schema": SCHEMA,
@@ -510,7 +523,31 @@ def auto_clear_station_day_corrections(
     ).fetchall()
     if len(pending) > MAX_CORRECTIONS_PER_SCOPE:
         raise ContractError("correction_review_scope_cap_exceeded")
+    day_obs_rows = conn.execute(
+        "SELECT observation_id,report_type,valid_at,canonical_committed_at,"
+        "reported_temperature_c,raw_text,correction_suspected "
+        "FROM reported_trajectory_observations "
+        "WHERE source_lane=? AND station_id=? "
+        "AND julianday(valid_at)>=julianday(?) "
+        "AND julianday(valid_at)<julianday(?) "
+        "AND julianday(canonical_committed_at)<=julianday(?) "
+        "ORDER BY valid_at ASC,canonical_committed_at ASC,observation_id ASC",
+        (lane, station, window_start_utc, window_end_utc, as_of),
+    ).fetchall()
+    day_obs_dicts = [
+        {
+            "observation_id": str(r[0]),
+            "report_type": str(r[1] or ""),
+            "valid_at": str(r[2] or ""),
+            "committed_at": str(r[3] or ""),
+            "reported_temperature_c": r[4],
+            "raw_text": str(r[5] or ""),
+            "correction_suspected": int(r[6] or 0),
+        }
+        for r in day_obs_rows
+    ]
     cleared: list[str] = []
+    soft_bound_flagged: list[str] = []
     for observation_id, valid_at_raw in pending:
         valid_at = _instant(
             "correction_review_observation_valid_at", valid_at_raw
@@ -523,6 +560,25 @@ def auto_clear_station_day_corrections(
         decision = (
             CLEAR_WITH_REPLACEMENT if on_hour else CLEAR_REFERENCE_ONLY
         )
+        rationale = (
+            AUTOMATIC_REPLACEMENT_RATIONALE
+            if on_hour
+            else AUTOMATIC_RATIONALE
+        )
+        if on_hour:
+            divergence = detect_same_slot_upward_max_divergence(
+                day_obs_dicts,
+                triggering_observation_id=str(observation_id),
+            )
+            if divergence is not None:
+                rationale = (
+                    f"{rationale} [{COR_UPWARD_MAX_DIVERGENCE_MARKER}: "
+                    f"t_first={divergence['t_first_c']}C "
+                    f"t_rev={divergence['t_rev_c']}C "
+                    f"delta=+{divergence['delta_c']}C "
+                    f"lag={divergence['lag_min']}m]"
+                )
+                soft_bound_flagged.append(str(observation_id))
         append_correction_review(
             conn,
             source_lane=lane,
@@ -531,15 +587,11 @@ def auto_clear_station_day_corrections(
             triggering_observation_id=str(observation_id),
             decision=decision,
             reviewer=AUTOMATIC_REVIEWER,
-            rationale=(
-                AUTOMATIC_REPLACEMENT_RATIONALE
-                if on_hour
-                else AUTOMATIC_RATIONALE
-            ),
+            rationale=rationale,
             reviewed_at=as_of,
         )
         cleared.append(str(observation_id))
-    return {
+    result = {
         "schema": SCHEMA,
         "state": "AUTO_CLEARED" if cleared else "NO_PENDING_CORRECTIONS",
         "station_id": station,
@@ -547,6 +599,9 @@ def auto_clear_station_day_corrections(
         "cleared_count": len(cleared),
         "cleared_observation_ids": cleared,
     }
+    if soft_bound_flagged:
+        result["soft_bound_flagged_observation_ids"] = soft_bound_flagged
+    return result
 
 
 def assert_station_day_corrections_resolved(
