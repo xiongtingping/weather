@@ -1023,6 +1023,7 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
                 "mixture_pi_adv": mix_pi_adv_v,
                 "mixture_dmu_adv_c": mix_dmu_adv_v,
                 "a2floor_w_tail": _float(seb_src.get("a2floor_w_tail") if seb_src.get("a2floor_w_tail") is not None else math_receipt.get("a2floor_w_tail")),
+                "boxcar_mode": str(seb_src.get("boxcar_mode") or math_receipt.get("boxcar_mode") or "LEGACY"),
                 "peak_hour_local": _float(seb_src.get("peak_hour_local")),
                 "peak_hour_day_local": seb_src.get("peak_hour_day_local"),
                 "peak_regime": seb_src.get("peak_regime"),
@@ -5733,7 +5734,7 @@ def _obs_vs_fc_shift_view(
                     a2f_loc_b = _float(seb_p1.get("a2floor_loc_c"))
                     a2f_sig_b = _float(seb_p1.get("a2floor_sigma_c"))
                     a2f_nu_b = _float(seb_p1.get("a2floor_nu"))
-                    boxcar_mode_b = str(seb_p1.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
+                    boxcar_mode_b = str(seb_p1.get("boxcar_mode") or "LEGACY")
                     comp_axis = compute_canonical_mixture_seb_bucket_probabilities(
                         geometry=geom_axis,
                         mu_lock_c=float(mu_lk_b),
