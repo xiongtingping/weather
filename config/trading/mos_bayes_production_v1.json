@@ -1,14 +1,14 @@
 {
   "artifact_content_sha256": "a6dcdc4528c79cacdb8414815bc8d786397b84aab21a2159cdaf295d4edfb608",
   "artifact_path": "config/artifacts/p0_mos_bayes_v10.json",
-  "content_sha256": "285e29cd886e03995e7d3a8f166d73d86f925b6d958e050c6efcc32e377a8508",
+  "content_sha256": "e93646b610bf04b02170537026815780c1989445fa96a3993f2a6e1632c29f45",
   "enabled": true,
   "metar_only_model_pair_key": "47bc827719cbd189ce62b19e6511e6da98b338a8c4297e2f1d5f32d41a12ff1c",
   "model_pair_key": "db978002034762b6313fc37cc4b00f6dff0caa5f4b68f951c7a08c1fa2eee4fd",
-  "posterior_version": "p0_seb_bayes_v29",
+  "posterior_version": "p0_seb_bayes_v30",
   "schema": "mos_bayes_production_config_v1",
-  "seb_artifact_content_sha256": "4765f35ada572be2fd7a0f07fb24c12cfbd7221547b16df5888863c2955f5c49",
-  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v29.json",
+  "seb_artifact_content_sha256": "c631c1ba4e08a9ecfdcfeb7af66ee953ba53dc203e3f059e1b2af982c7cd7035",
+  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v30.json",
   "source_audit_path": "config/artifacts/p0_mos_bayes_v10.source_audit.json",
   "source_interval_seconds": 900,
   "source_workers": 2,
@@ -179,11 +179,11 @@
       "settlement_timezone": "Europe/Rome"
     },
     "LLBG": {
-      "fallback_satellite_product": "dwd_sis_europe_africa_v4",
-      "satellite_product": "dwd_sis_ea_v4",
+      "fallback_satellite_product": "eumetsat_lsa_saf_iodc",
+      "satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_publication_grace_minutes": {
-        "dwd_sis_ea_v4": 20,
-        "dwd_sis_europe_africa_v4": 35
+        "eumetsat_lsa_saf_iodc": 35,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Jerusalem"
     },
@@ -229,11 +229,11 @@
       "settlement_timezone": "Pacific/Auckland"
     },
     "OEJN": {
-      "fallback_satellite_product": "dwd_sis_europe_africa_v4",
-      "satellite_product": "dwd_sis_ea_v4",
+      "fallback_satellite_product": "eumetsat_lsa_saf_iodc",
+      "satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_publication_grace_minutes": {
-        "dwd_sis_ea_v4": 20,
-        "dwd_sis_europe_africa_v4": 35
+        "eumetsat_lsa_saf_iodc": 35,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Riyadh"
     },

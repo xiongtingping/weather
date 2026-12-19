@@ -50,14 +50,11 @@ NATIVE_DECODER_VERSION = "lsa_saf_iodc_mdssftd_15min_mean_v1"
 LABEL = "EUMETSAT IODC（LSA SAF 官方原生 15min）"
 VIA = "EUMETSAT LSA SAF 官方原生，整点后约 20–35 分钟"
 
-PRIMARY_STATIONS: tuple[str, ...] = ("OPKC", "VILK")
-# Near-nadir Middle East IODC stations (45.5E disk, zero extra download bandwidth;
-# promoted into PRIMARY_STATIONS atomically upon v30 production config cutover).
-ME_IODC_STATIONS: tuple[str, ...] = ("OEJN", "LLBG")
+PRIMARY_STATIONS: tuple[str, ...] = ("OPKC", "VILK", "OEJN", "LLBG")
 APAC_FALLBACK_STATIONS: tuple[str, ...] = (
     "WMKK", "WSSS", "ZGGG", "ZGSZ", "ZHHH", "ZUCK", "ZUUU",
 )
-ALL_STATIONS: tuple[str, ...] = PRIMARY_STATIONS + ME_IODC_STATIONS + APAC_FALLBACK_STATIONS
+ALL_STATIONS: tuple[str, ...] = PRIMARY_STATIONS + APAC_FALLBACK_STATIONS
 
 FRAME_MINUTES: tuple[int, ...] = (0, 15, 30, 45)
 MIN_VALID_FRAMES = 3
