@@ -1002,7 +1002,9 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
         b0_idx_raw = seb_src.get("b0_index")
         if isinstance(geom_ordered, list) and isinstance(b0_idx_raw, int) and 0 <= b0_idx_raw < len(geom_ordered):
             b0_bucket_v = str(geom_ordered[b0_idx_raw])
-        is_v11_flag = bool(str(head.get("version") or "") in {"p0_seb_bayes_v11", "p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24", "p0_seb_bayes_v25", "p0_seb_bayes_v26", "p0_seb_bayes_v27"} or mix_pi_v is not None)
+        from .seb_bayes_p1 import schema_version_num as _seb_ver_num  # noqa: PLC0415
+
+        is_v11_flag = bool(_seb_ver_num(str(head.get("version") or "")) >= 11 or mix_pi_v is not None)
         seb_payload = (
             {
                 "is_v11": is_v11_flag,
@@ -1193,6 +1195,7 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
     a2f_loc = _float(seb_doc.get("a2floor_loc_c"))
     a2f_sig = _float(seb_doc.get("a2floor_sigma_c"))
     a2f_nu = _float(seb_doc.get("a2floor_nu"))
+    boxcar_mode = str(seb_doc.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
     p_peak_locked = _float(seb_doc.get("p_peak_locked") if seb_doc.get("p_peak_locked") is not None else math_rec.get("p_peak_locked"))
     peak_regime = str(seb_doc["peak_regime"]).strip().upper() if seb_doc.get("peak_regime") else None
     post_pk_adv = _float(seb_doc.get("post_pk_adv")) or 0.0
@@ -1210,6 +1213,7 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
         "a2floor_loc_c": a2f_loc,
         "a2floor_sigma_c": a2f_sig if a2f_sig is not None else 1.25,
         "a2floor_nu": a2f_nu if a2f_nu is not None else 5.0,
+        "boxcar_mode": boxcar_mode,
         "p_peak_locked": p_peak_locked,
         "peak_regime": peak_regime,
         "post_pk_adv": post_pk_adv,
@@ -1256,6 +1260,7 @@ def _pure_seb_vector_from_lineage(
                 loc_tail_c=p.get("a2floor_loc_c"),
                 sigma_tail_c=float(p.get("a2floor_sigma_c") or 1.25),
                 nu_tail=float(p.get("a2floor_nu") or 5.0),
+                boxcar_mode=str(p.get("boxcar_mode") or "LEGACY"),
             )
         else:
             from .seb_edge_stop_lane import compute_subint_seb_probabilities  # noqa: PLC0415
@@ -1315,6 +1320,7 @@ def _joint_exec_from_lineage(
                 loc_tail_c=p.get("a2floor_loc_c"),
                 sigma_tail_c=float(p.get("a2floor_sigma_c") or 1.25),
                 nu_tail=float(p.get("a2floor_nu") or 5.0),
+                boxcar_mode=str(p.get("boxcar_mode") or "LEGACY"),
             )
         elif bool(cfg.get("enable_subint_quantization", True)):
             comp = compute_subint_seb_probabilities(
@@ -5698,6 +5704,7 @@ def _obs_vs_fc_shift_view(
                 from .seb_bayes_p1 import (  # noqa: PLC0415
                     compute_canonical_mixture_seb_bucket_probabilities,
                     compute_subint_seb_bucket_probabilities,
+                    schema_version_num as _seb_ver_num_axis,
                 )
 
                 geom_axis = {
@@ -5726,6 +5733,7 @@ def _obs_vs_fc_shift_view(
                     a2f_loc_b = _float(seb_p1.get("a2floor_loc_c"))
                     a2f_sig_b = _float(seb_p1.get("a2floor_sigma_c"))
                     a2f_nu_b = _float(seb_p1.get("a2floor_nu"))
+                    boxcar_mode_b = str(seb_p1.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
                     comp_axis = compute_canonical_mixture_seb_bucket_probabilities(
                         geometry=geom_axis,
                         mu_lock_c=float(mu_lk_b),
@@ -5743,12 +5751,13 @@ def _obs_vs_fc_shift_view(
                         loc_tail_c=a2f_loc_b,
                         sigma_tail_c=a2f_sig_b if a2f_sig_b is not None else 1.25,
                         nu_tail=a2f_nu_b if a2f_nu_b is not None else 5.0,
+                        boxcar_mode=boxcar_mode_b,
                     )
                     if comp_axis is not None:
                         seb_probs_by_b = {b_nm: float(pv) for b_nm, pv in comp_axis[1].items()}
                         seb_prob_kind = (
                             "seb_canonical_mixture_v12"
-                            if (str(seb_p1.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24", "p0_seb_bayes_v25", "p0_seb_bayes_v26", "p0_seb_bayes_v27"} or a2f_w_b > 0.0)
+                            if (_seb_ver_num_axis(str(seb_p1.get("posterior_version") or "")) >= 12 or a2f_w_b > 0.0)
                             else "seb_canonical_mixture_v11"
                         )
                 else:

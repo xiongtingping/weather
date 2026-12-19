@@ -253,7 +253,7 @@ def match_hours(reports, axis, H):
 def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_key, swr_keys,
                   awc_evidence, as_of_utc, hour, computed_at_utc, m18_yday_evidence=None, base_model_reference=None,
                   native_shape_evidence=None, yday_err_c=None, upper_air_evidence=None,
-                  sat_lag_hours_override=None, continuous_obs_clock=False):
+                  sat_lag_hours_override=None, continuous_obs_clock=False, seb_feature_profile='legacy_v28'):
     """Load raw-bound sources; return READY_CANDIDATE or a concrete WAITING reason.
 
     Even READY establishes only this prefix's evidence/arithmetic. Historical
@@ -762,6 +762,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             as_of_local_hour=as_of_seb_local_hour,
             all_settling_reports=reports if rmax_scope == RMAX_SCOPE_ALL_SETTLING else None,
             continuous_obs_clock=bool(continuous_obs_clock),
+            feature_profile=str(seb_feature_profile or 'legacy_v28'),
             _include_gear_history=False,
         )
         guard()

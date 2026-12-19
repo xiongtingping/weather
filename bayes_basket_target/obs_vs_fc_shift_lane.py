@@ -92,6 +92,7 @@ from .seb_bayes_p1 import (
     censored_bucket_logprobs,
     compute_canonical_mixture_seb_bucket_probabilities,
     compute_subint_seb_bucket_probabilities,
+    schema_version_num as seb_schema_version_num,
 )
 from .settlement_time import hours_to_settlement, settlement_day_state
 from .stage_authority import assert_mos_current_root
@@ -1350,6 +1351,7 @@ def _latest_v10_physical_inputs(
         loc_tail_seb = _finite_float(seb_rec.get("a2floor_loc_c"))
         sig_tail_seb = _finite_float(seb_rec.get("a2floor_sigma_c"))
         nu_tail_seb = _finite_float(seb_rec.get("a2floor_nu"))
+        boxcar_mode_seb = str(seb_rec.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
         computed_mix = compute_canonical_mixture_seb_bucket_probabilities(
             geometry=geometry,
             mu_lock_c=float(mu_fut_eff_c if mu_fut_eff_c is not None else mu_fut_seb),
@@ -1366,12 +1368,13 @@ def _latest_v10_physical_inputs(
             loc_tail_c=loc_tail_seb,
             sigma_tail_c=sig_tail_seb if sig_tail_seb is not None else 1.25,
             nu_tail=nu_tail_seb if nu_tail_seb is not None else 5.0,
+            boxcar_mode=boxcar_mode_seb,
         )
         if computed_mix is not None:
             seb_probabilities = computed_mix[1]
             seb_prob_kind = (
                 "seb_canonical_mixture_v12"
-                if (str(seb_rec.get("posterior_version") or "") in {"p0_seb_bayes_v12", "p0_seb_bayes_v13", "p0_seb_bayes_v14", "p0_seb_bayes_v15", "p0_seb_bayes_v16", "p0_seb_bayes_v17", "p0_seb_bayes_v18", "p0_seb_bayes_v19", "p0_seb_bayes_v20", "p0_seb_bayes_v21", "p0_seb_bayes_v22", "p0_seb_bayes_v23", "p0_seb_bayes_v24", "p0_seb_bayes_v25", "p0_seb_bayes_v26", "p0_seb_bayes_v27"} or w_tail_seb > 0.0)
+                if (seb_schema_version_num(str(seb_rec.get("posterior_version") or "")) >= 12 or w_tail_seb > 0.0)
                 else "seb_canonical_mixture_v11"
             )
 

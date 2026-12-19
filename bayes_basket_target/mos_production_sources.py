@@ -1167,7 +1167,7 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
     try:
         request=_clone(request)
         allowed={'schema','as_of_utc','model_pair_key','metar_only_model_pair_key','satellite_product','fallback_satellite_product','satellite_publication_grace_minutes','target_db','archive_db','authority_projection_path',
-                 'p0_reference','p0_row','p0_envelope','p0_committed_at_utc','p0_content_sha256','awc_evidence','native_shape_evidence','allow_network','continuous_obs_clock','shape_aggregation_mode'}
+                 'p0_reference','p0_row','p0_envelope','p0_committed_at_utc','p0_content_sha256','awc_evidence','native_shape_evidence','allow_network','continuous_obs_clock','shape_aggregation_mode','seb_feature_profile'}
         if request.get('schema')!=REQUEST_SCHEMA or set(request)-allowed:raise ContractError('MOS_SOURCE_REQUEST_FIELDS_INVALID')
         if 'allow_network' in request and type(request['allow_network']) is not bool:raise ContractError('MOS_SOURCE_ALLOW_NETWORK_INVALID')
         if 'continuous_obs_clock' in request and type(request['continuous_obs_clock']) is not bool:raise ContractError('MOS_SOURCE_CONTINUOUS_OBS_CLOCK_INVALID')
@@ -1177,6 +1177,13 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
                 raise ContractError('MOS_SOURCE_SHAPE_AGGREGATION_INVALID')
         else:
             req_shape_agg=None
+        if 'seb_feature_profile' in request:
+            from .seb_bayes_p1 import SUPPORTED_FEATURE_PROFILES as _SEB_FEATURE_PROFILES
+            req_seb_fp=request['seb_feature_profile']
+            if not isinstance(req_seb_fp,str) or req_seb_fp not in _SEB_FEATURE_PROFILES:
+                raise ContractError('MOS_SOURCE_SEB_FEATURE_PROFILE_INVALID')
+        else:
+            req_seb_fp=None
         continuous_obs_clock=bool(request.get('continuous_obs_clock', False))
         primary=request.get('satellite_product')
         fallback=request.get('fallback_satellite_product')
@@ -1437,6 +1444,8 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
                     args['sat_lag_hours_override']=lag_override
                 if continuous_obs_clock:
                     args['continuous_obs_clock']=True
+                if req_seb_fp is not None:
+                    args['seb_feature_profile']=req_seb_fp
                 candidate=prefix_evaluator(**args,model_store=model_store,weather_store=weather_store)
                 tried.append({'hour':hour,'state':candidate['state'],'reasons':candidate.get('reasons',[])})
                 if candidate['state']=='READY_CANDIDATE':

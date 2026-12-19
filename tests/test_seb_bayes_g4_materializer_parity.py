@@ -172,12 +172,12 @@ def test_g4_v27_metar_only_m4_omission_is_caught_fail_closed() -> None:
 
 
 def test_g4_materializer_code_contract_matches_canonical_infer_kwargs() -> None:
-    """Verify mos_bayes_materializer.py assembly mirrors build_canonical_infer_kwargs across both modes."""
+    """Verify mos_bayes_materializer.py delegates directly to build_canonical_infer_kwargs across both modes."""
     src = Path(mat.__file__).read_text(encoding="utf-8")
-    # Confirm live materializer passes g_m4_sat for FULL_SAT and g_m4_nosat for METAR_ONLY_NO_SAT
-    assert "seb_state.get('g_m4_sat' if seb_mode == 'FULL_SAT' else 'g_m4_nosat', 0.0)" in src
-    assert "seb_state.get('t_dev_01_c')" in src
-    assert "seb_state.get('tau_24h', seb_state['tau'])" in src
+    # Single-authority delegation eliminates duplicated kwarg assembly between live materializer and offline G4
+    assert "_seb_p1.build_canonical_infer_kwargs(" in src
+    assert "_seb_p1.infer(**seb_infer_kwargs)" in src
+    assert "math_body['boxcar_mode']" in src
 
     v27 = seb_p1.validate_artifact(
         json.loads(V27_ARTIFACT_PATH.read_text(encoding="utf-8")),

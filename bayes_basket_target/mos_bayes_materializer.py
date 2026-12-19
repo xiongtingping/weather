@@ -482,51 +482,7 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         rmax_for_seb = hb_c if hb_c is not None else (number(seb_state['c_fut_max_c']) - 15.0)
         ex_idx = [ordered.index(k) for k in excluded]
         prior_vec = [root.probabilities[k] for k in ordered]
-        gear_key = 'rho_gear_seq_full' if seb_mode == 'FULL_SAT' else 'rho_gear_seq_metar'
-        is_v14_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
-        is_v12_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
-        is_v11_seb = seb_art.get('schema') in {_seb_p1.ARTIFACT_SCHEMA_V11, _seb_p1.ARTIFACT_SCHEMA_V12, _seb_p1.ARTIFACT_SCHEMA_V13, _seb_p1.ARTIFACT_SCHEMA_V14, _seb_p1.ARTIFACT_SCHEMA_V15, _seb_p1.ARTIFACT_SCHEMA_V16, _seb_p1.ARTIFACT_SCHEMA_V17, _seb_p1.ARTIFACT_SCHEMA_V18, _seb_p1.ARTIFACT_SCHEMA_V19, _seb_p1.ARTIFACT_SCHEMA_V20, _seb_p1.ARTIFACT_SCHEMA_V21, _seb_p1.ARTIFACT_SCHEMA_V22, _seb_p1.ARTIFACT_SCHEMA_V23, _seb_p1.ARTIFACT_SCHEMA_V24, _seb_p1.ARTIFACT_SCHEMA_V25, _seb_p1.ARTIFACT_SCHEMA_V26, _seb_p1.ARTIFACT_SCHEMA_V27}
-        if is_v12_seb:
-            phi_arg = list(
-                seb_state.get('phi_29')
-                or (list(seb_state.get('phi_27') or (list(seb_state['phi_24']) + [0.0, 0.0, 0.0])) + [0.0, 0.0])
-            )
-            x_scale_arg = list(
-                seb_state.get('x_scale_v12')
-                or seb_state.get('x_scale_v5')
-                or seb_state.get('x_scale_v3')
-                or seb_state.get('x_scale_ua')
-                or (0.0, 0.0)
-            )
-            tau_arg = number(seb_state.get('tau_24h', seb_state['tau']))
-            post_cut_arg = number(seb_state.get('post_cut_24h', seb_state['post_cut']))
-            tau_orig_arg = number(seb_state['tau'])
-            cool_arg = number(seb_state['cool_day_c']) if seb_state.get('cool_day_c') is not None else cool_c
-            hrs_arg = number(seb_state['hrs_since_day_peak']) if seb_state.get('hrs_since_day_peak') is not None else hrs_since
-            local_h_arg = (
-                number(seb_state['local_hour_for_tail'])
-                if seb_state.get('local_hour_for_tail') is not None
-                else (number(seb_state['eff_local_hour']) if seb_state.get('eff_local_hour') is not None else None)
-            )
-        else:
-            phi_arg = (
-                list(seb_state.get('phi_27') or (list(seb_state['phi_24']) + [0.0, 0.0, 0.0]))
-                if is_v11_seb
-                else list(seb_state.get('phi_24') or seb_state.get('phi_22') or seb_state['phi_18'])
-            )
-            x_scale_arg = list(seb_state.get('x_scale_v5') or seb_state.get('x_scale_v3') or seb_state.get('x_scale_ua') or (0.0, 0.0))
-            tau_arg = number(seb_state['tau'])
-            post_cut_arg = number(seb_state['post_cut'])
-            tau_orig_arg = None
-            cool_arg = cool_c
-            hrs_arg = hrs_since
-            local_h_arg = None
-        tdev_arg = (
-            number(seb_state['t_dev_01_c'])
-            if (is_v11_seb and seb_state.get('t_dev_01_c') is not None)
-            else number(seb_state['t_dev_c'])
-        )
-        seb_res = _seb_p1.infer(
+        seb_infer_kwargs = _seb_p1.build_canonical_infer_kwargs(
             artifact=seb_art,
             station_id=root.station_id,
             event_date=root.event_date,
@@ -536,40 +492,15 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
             prior_p0=prior_vec,
             p0_mu_c=number(doc['forecast_tmax_c']),
             excluded_indices=ex_idx,
-            is_integer_metar=bool(seb_state['is_integer_metar']),
-            tau=tau_arg,
-            post_cut=post_cut_arg,
-            c_fut_max_c=number(seb_state['c_fut_max_c']),
-            t_dev_c=tdev_arg,
+            seb_state=seb_state,
             rmax_c=rmax_for_seb,
-            cool_from_peak_c=cool_arg,
-            hours_since_peak=hrs_arg,
-            yday_err_c=number(seb_state['yday_err_c']),
-            shape_spread_c=number(seb_state['shape_spread_c']),
-            crit_trans=number(seb_state['crit_trans']),
-            phi_mean=phi_arg,
-            x_scale_ua=x_scale_arg,
-            rho_gear_seq=seb_state.get(gear_key) if gear_key in seb_state else None,
-            tau_orig=tau_orig_arg,
-            local_hour=local_h_arg,
-            peak_hour_local=seb_state.get('peak_hour_local'),
-            peak_hour_day_local=seb_state.get('peak_hour_day_local'),
-            peak_regime=seb_state.get('peak_regime'),
-            hours_to_peak=seb_state.get('hours_to_peak'),
-            post_pk_adv=seb_state.get('post_pk_adv'),
-            peak_regime_true=seb_state.get('peak_regime_true'),
-            hours_to_peak_true=seb_state.get('hours_to_peak_true'),
-            post_pk_adv_true=seb_state.get('post_pk_adv_true'),
-            m4_convergence_gate=(
-                number(seb_state.get('g_m4_sat' if seb_mode == 'FULL_SAT' else 'g_m4_nosat', 0.0))
-                if is_v14_seb
-                else 0.0
-            ),
-            ua_adv_raw=seb_state.get('ua_adv_raw'),
-            raw_slope_anom=seb_state.get('raw_slope_anom'),
-            solar_elev_deg=seb_state.get('solar_elev_deg'),
+            cool_from_peak_c=cool_c,
+            hours_since_peak=hrs_since,
             floor=PROBABILITY_FLOOR,
         )
+        cool_arg = number(seb_infer_kwargs['cool_from_peak_c'])
+        hrs_arg = number(seb_infer_kwargs['hours_since_peak'])
+        seb_res = _seb_p1.infer(**seb_infer_kwargs)
         ex_set = set(seb_res['excluded_indices'])
         masked_raw = [0.0 if i in ex_set else float(prior_vec[i]) for i in range(len(ordered))]
         m_sum = math.fsum(masked_raw)
@@ -627,6 +558,8 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         if 'mixture_pi_adv' in seb_res and 'mixture_dmu_adv_c' in seb_res:
             math_body['mixture_pi_adv'] = number(seb_res['mixture_pi_adv'])
             math_body['mixture_dmu_adv_c'] = number(seb_res['mixture_dmu_adv_c'])
+        if isinstance(seb_res.get('boxcar_mode'), str):
+            math_body['boxcar_mode'] = str(seb_res['boxcar_mode'])
         math_receipt = sealed(math_body)
     elif uses_v3_math:
         raw_sd = doc.get('station_resid_sd_c')
@@ -819,6 +752,7 @@ MATH_FIELDS_SEB=frozenset({'schema','probabilities','masked_prior','mu_c','delta
 MATH_FIELDS_SEB_V2=MATH_FIELDS_SEB|{'mu_fut_eff_c','sigma_fut_eff_c'}
 MATH_FIELDS_SEB_V3=MATH_FIELDS_SEB_V2|{'mixture_pi_break','mixture_dmu_break_c'}
 MATH_FIELDS_SEB_V4=MATH_FIELDS_SEB_V3|{'mixture_pi_adv','mixture_dmu_adv_c'}
+MATH_FIELDS_SEB_V5=MATH_FIELDS_SEB_V4|{'boxcar_mode'}
 
 
 def _probability_vector(value,count):
@@ -1037,7 +971,8 @@ def _assert_execution(lineage,*,envelope,p0_root):
     math_receipt=receipt['math_receipt']
     if is_seb:
         seb_math_fields = (
-            MATH_FIELDS_SEB_V4 if 'mixture_pi_adv' in math_receipt
+            MATH_FIELDS_SEB_V5 if 'boxcar_mode' in math_receipt
+            else MATH_FIELDS_SEB_V4 if 'mixture_pi_adv' in math_receipt
             else MATH_FIELDS_SEB_V3 if 'mixture_pi_break' in math_receipt
             else MATH_FIELDS_SEB_V2 if 'mu_fut_eff_c' in math_receipt
             else MATH_FIELDS_SEB

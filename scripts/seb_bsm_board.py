@@ -55,10 +55,13 @@ def _active_seb_config() -> tuple[Path, str]:
 
 SEB_V9_ARTIFACT, ENGINE_VERSION = _active_seb_config()
 SCHEMA = "seb_bsm_board_v2"
-LATEST = """SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
+_BOARD_VERSIONS_SQL = ", ".join(
+    f"'{v}'" for v in (*reversed(seb_p1.SUPPORTED_POSTERIOR_VERSIONS), "p0_mos_bayes_v10")
+)
+LATEST = f"""SELECT checkpoint_id, content_sha256, decision_at_utc, created_at, settlement_timezone, posterior_version
 FROM basket_probability_envelope INDEXED BY basket_probability_envelope_publisher_scope_idx
 WHERE station_id=? AND event_date=? AND stage='P1' AND state='COMMITTED'
-AND posterior_version IN ('p0_seb_bayes_v27', 'p0_seb_bayes_v26', 'p0_seb_bayes_v25', 'p0_seb_bayes_v24', 'p0_seb_bayes_v23', 'p0_seb_bayes_v22', 'p0_seb_bayes_v21', 'p0_seb_bayes_v20', 'p0_seb_bayes_v19', 'p0_seb_bayes_v18', 'p0_seb_bayes_v17', 'p0_seb_bayes_v16', 'p0_seb_bayes_v15', 'p0_seb_bayes_v14', 'p0_seb_bayes_v13', 'p0_seb_bayes_v12', 'p0_seb_bayes_v11', 'p0_seb_bayes_v10', 'p0_seb_bayes_v9', 'p0_seb_bayes_v8', 'p0_seb_bayes_v7', 'p0_seb_bayes_v6', 'p0_seb_bayes_v5', 'p0_seb_bayes_v4', 'p0_seb_bayes_v3', 'p0_seb_bayes_v2', 'p0_seb_bayes_v1', 'p0_mos_bayes_v10') AND decision_at_utc<=? AND created_at<=?
+AND posterior_version IN ({_BOARD_VERSIONS_SQL}) AND decision_at_utc<=? AND created_at<=?
 ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
@@ -280,19 +283,20 @@ def _compute_stage_a_bsm_fusion(
     final_excluded_indices = [buckets.index(b) for b in final_excluded_buckets if b in buckets]
 
     art = _seb_v3_artifact()
-    art_schema = str(art.get("schema") or seb_p1.ARTIFACT_SCHEMA)
+    caps = seb_p1.resolve_schema_capabilities(art)
+    art_schema = caps.schema
     _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
-    is_v9_art = art_schema == seb_p1.ARTIFACT_SCHEMA
-    is_v24_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v23_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v22_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v21_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v14_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v15_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17}
-    is_v18_art = art_schema == seb_p1.ARTIFACT_SCHEMA_V18
-    is_v19_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21}
-    is_v12_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
-    is_v11_art = art_schema in {seb_p1.ARTIFACT_SCHEMA_V11, seb_p1.ARTIFACT_SCHEMA_V12, seb_p1.ARTIFACT_SCHEMA_V13, seb_p1.ARTIFACT_SCHEMA_V14, seb_p1.ARTIFACT_SCHEMA_V15, seb_p1.ARTIFACT_SCHEMA_V16, seb_p1.ARTIFACT_SCHEMA_V17, seb_p1.ARTIFACT_SCHEMA_V18, seb_p1.ARTIFACT_SCHEMA_V19, seb_p1.ARTIFACT_SCHEMA_V20, seb_p1.ARTIFACT_SCHEMA_V21, seb_p1.ARTIFACT_SCHEMA_V22, seb_p1.ARTIFACT_SCHEMA_V23, seb_p1.ARTIFACT_SCHEMA_V24, seb_p1.ARTIFACT_SCHEMA_V25, seb_p1.ARTIFACT_SCHEMA_V26, seb_p1.ARTIFACT_SCHEMA_V27}
+    is_v9_art = caps.version_num == 9
+    is_v24_art = caps.is_v24_plus
+    is_v23_art = caps.is_v23_plus
+    is_v22_art = caps.is_v22_plus
+    is_v21_art = caps.is_v21_plus
+    is_v14_art = caps.is_v14_plus
+    is_v15_art = caps.version_num in (15, 16, 17)
+    is_v18_art = caps.version_num == 18
+    is_v19_art = caps.version_num in (19, 20, 21)
+    is_v12_art = caps.is_v12_plus
+    is_v11_art = caps.is_v11_plus
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
     mode_doc = art["modes"][seb_mode]
     adv_par_raw = mode_doc.get("adv_mixture_params") if is_v21_art else None
@@ -406,6 +410,7 @@ def _compute_stage_a_bsm_fusion(
             all_settling_reports=rows_p,
             cooling_uncertainty_c=cool_unc_i,
             continuous_obs_clock=continuous_obs_clock,
+            feature_profile=caps.feature_profile,
             _include_gear_history=False,
         )
         cool_used_i = float(st_i["cool_day_c"]) if (is_v12_art and st_i.get("cool_day_c") is not None) else cool_i
@@ -514,7 +519,7 @@ def _compute_stage_a_bsm_fusion(
                     t_dev_eff_i, st_i["phi_24"], cool_i, metar_only=metar_only
                 )
             ]
-            if is_last
+            if (is_last and caps.is_v8_art)
             else last_feats
         )
 
@@ -839,6 +844,7 @@ def _compute_board_seb_and_exec(
         a2f_loc_v = seb_doc.get("a2floor_loc_c")
         a2f_sig_v = seb_doc.get("a2floor_sigma_c")
         a2f_nu_v = seb_doc.get("a2floor_nu")
+        boxcar_mode_v = str(seb_doc.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
         computed_can = seb_p1.compute_canonical_mixture_seb_bucket_probabilities(
             geometry=geom,
             mu_lock_c=float(mu_fut_c),
@@ -855,6 +861,7 @@ def _compute_board_seb_and_exec(
             loc_tail_c=float(a2f_loc_v) if a2f_loc_v is not None else None,
             sigma_tail_c=float(a2f_sig_v) if a2f_sig_v is not None else 1.25,
             nu_tail=float(a2f_nu_v) if a2f_nu_v is not None else 5.0,
+            boxcar_mode=boxcar_mode_v,
         )
         if computed_can is None:
             return None, None, None

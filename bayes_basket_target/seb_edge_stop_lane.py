@@ -1648,6 +1648,7 @@ def _latest_seb_physical_inputs(
         loc_tail_seb = _finite_float(seb_rec.get("a2floor_loc_c"))
         sig_tail_seb = _finite_float(seb_rec.get("a2floor_sigma_c"))
         nu_tail_seb = _finite_float(seb_rec.get("a2floor_nu"))
+        boxcar_mode_seb = str(seb_rec.get("boxcar_mode") or math_rec.get("boxcar_mode") or "LEGACY")
         computed = compute_canonical_mixture_seb_bucket_probabilities(
             geometry=geometry,
             mu_lock_c=float(mu_fut_c),
@@ -1664,6 +1665,7 @@ def _latest_seb_physical_inputs(
             loc_tail_c=loc_tail_seb,
             sigma_tail_c=sig_tail_seb if sig_tail_seb is not None else 1.25,
             nu_tail=nu_tail_seb if nu_tail_seb is not None else 5.0,
+            boxcar_mode=boxcar_mode_seb,
         )
     elif enable_subint_quantization:
         computed = compute_subint_seb_probabilities(
