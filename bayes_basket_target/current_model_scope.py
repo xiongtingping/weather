@@ -22,7 +22,7 @@ def version_scope() -> dict[str, str]:
 
 def event_floor() -> str:
     """A conservative event-day bound for this explicitly verified segment."""
-    if version_scope() != {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v30"}:
+    if version_scope() != {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v31"}:
         raise ValueError("current_model_segment_floor_unbound")
     return "2026-12-19"
 
