@@ -440,3 +440,73 @@ def test_v32_1_short_fold_adaptive_ridge_guardrail() -> None:
     assert fn(n_rows=7831, n_days=15) >= 1e-2
     assert fn(n_rows=16306, n_days=30) == pytest.approx(1e-5)
     assert fn(n_rows=41531, n_days=83) == pytest.approx(1e-5)
+
+
+def test_obs_vs_fc_shift_recognizes_canonical_pseb_vec_and_blocks_rkpk_zggg_losses() -> None:
+    """P0 regression: `seb_canonical_pseb_vec` MUST be in `_CALIBRATED_SEB_PROB_KINDS` so Sub-lane A/B
+    never bypass S4 upper-tail lock or dual-model EV ROI checks (replays RKPK 2026-12-20 12:05 & ZGGG 13:07)."""
+    from bayes_basket_target import obs_vs_fc_shift_lane as O
+    from bayes_basket_target.strategy_lanes import LANE_OBS_VS_FC_SHIFT, lane_settings
+
+    assert "seb_canonical_pseb_vec" in O._CALIBRATED_SEB_PROB_KINDS
+    cfg = lane_settings(LANE_OBS_VS_FC_SHIFT)
+
+    def _book(ask: float, bid: float, depth_sh: float = 50.0) -> dict:
+        return {
+            "ask_available": True,
+            "ask_levels": [{"price": ask, "shares": depth_sh}],
+            "bid_levels": [{"price": bid, "shares": depth_sh}],
+            "price_tick_size": 0.01,
+        }
+
+    # Case 1: RKPK 2026-12-20 12:05 KST — 4°C/5°C @ 0.33/0.50 (pair_cost=0.83)
+    # P1(>=6°C) = 0.2519 > 0.15 AND P1(4+5) = 0.7481 (EV=-9.87%) -> MUST BE BLOCKED!
+    ord_rk = ["2°C or below", "3°C", "4°C", "5°C", "6°C", "7°C", "8°C"]
+    books_rk = {
+        "4°C": _book(0.33, 0.27),
+        "5°C": _book(0.50, 0.45),
+        "6°C": _book(0.18, 0.14),
+        "7°C": _book(0.03, 0.01),
+        "8°C": _book(0.01, 0.001),
+    }
+    p1_rk = {"4°C": 0.2795, "5°C": 0.4685, "6°C": 0.2038, "7°C": 0.0382, "8°C": 0.0100}
+    ps_rk = {"4°C": 0.3111, "5°C": 0.5316, "6°C": 0.1402, "7°C": 0.0121, "8°C": 0.0050}
+    res_rk = O.select_entangled_pair_b(
+        ordered=ord_rk,
+        rows_by_bucket=books_rk,
+        registry_rows={},
+        p1_probs=p1_rk,
+        seb_probs=ps_rk,
+        hard_excluded_buckets=["2°C or below", "3°C"],
+        min_live_idx=2,
+        stake_b=4.5,
+        cfg=cfg,
+    )
+    assert res_rk["refusal"] is not None
+    assert "upper_tail" in str(res_rk["refusal"]) or "edge_low" in str(res_rk["refusal"]) or "ev_roi" in str(res_rk["refusal"])
+
+    # Case 2: ZGGG 2026-12-20 13:07 — 11°C/12°C @ 0.56/0.27 (pair_cost=0.83)
+    # P1(pair)=0.7085 (-15.7% EV), P_seb_cal(pair)=0.6209 (-21.9% edge) -> MUST BE BLOCKED!
+    ord_zg = ["10°C", "11°C", "12°C", "13°C"]
+    books_zg = {
+        "10°C": _book(0.12, 0.08),
+        "11°C": _book(0.56, 0.51),
+        "12°C": _book(0.27, 0.22),
+        "13°C": _book(0.06, 0.03),
+    }
+    p1_zg = {"10°C": 0.2054, "11°C": 0.4685, "12°C": 0.2400, "13°C": 0.0861}
+    ps_zg = {"10°C": 0.3450, "11°C": 0.4309, "12°C": 0.1900, "13°C": 0.0341}
+    res_zg = O.select_entangled_pair_b(
+        ordered=ord_zg,
+        rows_by_bucket=books_zg,
+        registry_rows={},
+        p1_probs=p1_zg,
+        seb_probs=ps_zg,
+        hard_excluded_buckets=[],
+        min_live_idx=0,
+        stake_b=4.5,
+        cfg=cfg,
+    )
+    assert res_zg["refusal"] is not None
+    assert "edge_low" in str(res_zg["refusal"]) or "ev_roi" in str(res_zg["refusal"]) or "lower_bound" in str(res_zg["refusal"])
+

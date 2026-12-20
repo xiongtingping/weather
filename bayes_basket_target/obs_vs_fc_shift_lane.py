@@ -114,7 +114,12 @@ RULE_VERSION = "obs_vs_fc_shift_ab_v14"
 SUB_LANE_A = "A_morning_1b"
 SUB_LANE_B = "B_afternoon_2b"
 SUB_LANE_C = "C_postpeak_0_1b"
-_CALIBRATED_SEB_PROB_KINDS = frozenset({"seb_subint_student_t", "seb_canonical_mixture_v11", "seb_canonical_mixture_v12"})
+_CALIBRATED_SEB_PROB_KINDS = frozenset({
+    "seb_subint_student_t",
+    "seb_canonical_mixture_v11",
+    "seb_canonical_mixture_v12",
+    "seb_canonical_pseb_vec",
+})
 EXECUTION_CANDIDATE = "TAKER_FOK"
 MAKER_EXECUTION_CANDIDATE = "MAKER"
 GTD_MIN_HORIZON_SECONDS = 300
