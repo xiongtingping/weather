@@ -56,6 +56,10 @@ MAX_SENDS_PER_CYCLE: int | None = None
 # is cancelled (user ruling 2026-10-11 「死腿就没必要卖了吧」, on Cape Town
 # 10-11 23°C and 24°C YES resting at 0.999 while the market priced both <1%).
 DEAD_LEG_MAX_ASK = 0.01
+# Explicit high-price gate (user ruling 2026-12-20): only post 0.999 recycle
+# sells when the leg's own best bid is >= 0.90 (prevents dying low-price legs
+# that also switch to 0.001 tick at bid=0.007..0.02 from churning 0.999 offers).
+MIN_RECYCLE_BEST_BID = 0.90
 # The operator's pause switch (read on every pass; never set or cleared here).
 PAUSE_FLAG_PATH = Path(__file__).resolve().parents[1] / "data" / "live_paused.flag"
 # A book older than this gives no bid to order the sends by.
@@ -85,8 +89,9 @@ _MIGRATION_CURSOR = 0
 # sized on the gateway's own balance read just before it goes.
 ACCOUNT_POSITIONS_TTL_SECONDS = 300.0
 ACCOUNT_POSITIONS_TIMEOUT_SECONDS = 8.0
+ACCOUNT_POSITIONS_FILL_LAG_SECONDS = 60.0
 TOKEN_LEGS_TTL_SECONDS = 600.0
-_ACCOUNT_POSITIONS: dict[str, Any] = {"at": -1e18, "positions": None, "error": None}
+_ACCOUNT_POSITIONS: dict[str, Any] = {"at": -1e18, "at_utc": "", "positions": None, "error": None}
 _TOKEN_LEGS: dict[str, Any] = {"at": -1e18, "oldest": None, "legs": {}}
 
 
@@ -249,6 +254,25 @@ def _latest_book(
     return out
 
 
+def _own_best_bid(leg: Mapping[str, Any], side: str) -> float:
+    """Best bid for the leg's own side (YES: best_bid; NO: 1 - YES best_ask)."""
+
+    try:
+        if str(side) == "NO":
+            yes_ask = leg.get("best_ask")
+            if yes_ask is None:
+                return 0.0
+            ask_f = float(yes_ask)
+            return max(0.0, 1.0 - ask_f) if (math.isfinite(ask_f) and ask_f > 0.0) else 0.0
+        bid = leg.get("best_bid")
+        if bid is None:
+            return 0.0
+        bid_f = float(bid)
+        return max(0.0, bid_f) if math.isfinite(bid_f) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _dead_leg(leg: Mapping[str, Any], side: str) -> bool:
     """True when the book offers the leg's own side at DEAD_LEG_MAX_ASK or
     less.  A side nobody offers (no YES ask; for NO, no YES bid) is not dead."""
@@ -314,19 +338,28 @@ def _settlement_timezone(
 
 def _own_sells(
     conn: sqlite3.Connection, *, station_id: str, event_date: str, bucket: str,
-    counted: set[str], side: str = "YES",
+    counted: set[str], side: str = "YES", sold_since_utc: str = "",
 ) -> dict[str, Any]:
     """This lane's sells on the leg: the shares still offered by its open
-    orders, the shares it sold that the inventory has not netted yet, and
-    how many of its sends the venue refused and how many it made."""
+    orders, the shares it sold that the inventory has not netted yet, the
+    shares filled since an account-positions snapshot timestamp (with lag
+    guard), and how many of its sends the venue refused and how many it made."""
 
     offered = 0.0
     sold_unseen = 0.0
+    sold_after_cache = 0.0
     failed = 0
     sends = 0
     no_balance = False
-    for intent_id, intent_state, requested, reconciliation_state, filled, refusal in conn.execute(
+    cutoff_dt: datetime | None = None
+    if sold_since_utc:
+        try:
+            cutoff_dt = _utc(sold_since_utc) - timedelta(seconds=ACCOUNT_POSITIONS_FILL_LAG_SECONDS)
+        except (TypeError, ValueError):
+            cutoff_dt = None
+    for intent_id, intent_state, requested, reconciliation_state, filled, rec_updated_at, refusal in conn.execute(
         "SELECT i.order_intent_id, i.state, i.requested_size, COALESCE(r.state, ''), COALESCE(r.filled_size, 0),"
+        " COALESCE(r.updated_at, ''),"
         " (SELECT e.event_json FROM basket_target_order_events e WHERE e.order_intent_id=i.order_intent_id"
         "   AND e.event_type='SUBMIT_REFUSED' ORDER BY e.rowid DESC LIMIT 1)"
         " FROM basket_target_order_intents i"
@@ -357,8 +390,19 @@ def _own_sells(
             side == "YES" or str(reconciliation_state) not in {"resolved_filled", "resolved_partial"}
         ):
             sold_unseen += filled
-    return {"offered": offered, "sold_unseen": sold_unseen, "failed": failed, "sends": sends,
-            "no_balance": no_balance}
+        if (
+            cutoff_dt is not None
+            and filled > 0.0
+            and str(reconciliation_state) in {"resolved_filled", "resolved_partial"}
+            and rec_updated_at
+        ):
+            try:
+                if _utc(str(rec_updated_at)) >= cutoff_dt:
+                    sold_after_cache += filled
+            except (TypeError, ValueError):
+                pass
+    return {"offered": offered, "sold_unseen": sold_unseen, "sold_after_cache": sold_after_cache,
+            "failed": failed, "sends": sends, "no_balance": no_balance}
 
 
 def _intent_id(*, station_id: str, event_date: str, bucket: str, token_id: str, now_utc: str,
@@ -601,6 +645,7 @@ def _account_positions(
     now = time.monotonic()
     if reader is None and now - _ACCOUNT_POSITIONS["at"] < ACCOUNT_POSITIONS_TTL_SECONDS:
         return _ACCOUNT_POSITIONS["positions"]
+    fetched_at_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     try:
         rows = _read_account_positions() if reader is None else reader()
         positions = {}
@@ -612,7 +657,7 @@ def _account_positions(
     except Exception as exc:  # noqa: BLE001 -- read again next window
         positions, error = None, f"{type(exc).__name__}:{exc}"[:160]
     if reader is None:
-        _ACCOUNT_POSITIONS.update(at=now, positions=positions, error=error)
+        _ACCOUNT_POSITIONS.update(at=now, at_utc=fetched_at_utc, positions=positions, error=error)
     return positions
 
 
@@ -651,6 +696,7 @@ def _account_plans(
     planned_tokens: set[str],
     positions: Mapping[str, float],
     ws_root: Mapping[str, Any] | None = None,
+    sold_since_utc: str = "",
 ) -> list[dict[str, Any]]:
     """Charter 262: every held leg of the account no ledger plan covers --
     whatever lane, or no lane, bought it -- under the same venue rules."""
@@ -681,13 +727,14 @@ def _account_plans(
                 continue
         own = _own_sells(
             target_conn, station_id=station_id, event_date=event_date, bucket=bucket,
-            counted=set(), side=side,
+            counted=set(), side=side, sold_since_utc=sold_since_utc,
         )
         if own["failed"] >= MAX_FAILED_SENDS_PER_LEG or own["sends"] >= MAX_SENDS_PER_LEG or own["no_balance"]:
             continue
-        # The account's own count already nets every sale; only the shares
-        # this lane still offers are taken off.
-        uncovered = _floor_cents(float(account_shares) - own["offered"])
+        # The account's own count is cached (TTL 300s) and Polymarket's Data API
+        # lags recent CLOB fills; deduct open offers plus fills settled at or
+        # after (cache snapshot - lag guard) so a just-filled sell is never re-sent.
+        uncovered = _floor_cents(float(account_shares) - own["offered"] - own["sold_after_cache"])
         try:
             min_size = float(registry.get("min_size") or DEFAULT_MIN_ORDER_SHARES)
         except (TypeError, ValueError):
@@ -708,14 +755,15 @@ def _account_plans(
         if _dead_leg(leg, side):
             _note_dead(station_id, event_date, bucket, side)
             continue
+        best_bid = _own_best_bid(leg, side)
+        if best_bid + 1e-9 < MIN_RECYCLE_BEST_BID:
+            continue
         timezone_name = _settlement_timezone(
             canonical_conn, station_id=station_id, event_date=event_date,
             book_timezone=book["settlement_timezone"], target_conn=target_conn,
         )
         if not timezone_name:
             continue
-        best_bid = (float(leg.get("best_bid") or 0.0) if side == "YES"
-                    else max(0.0, 1.0 - float(leg.get("best_ask") or 1.0)))
         plans.append({
             "schema": SCHEMA, "rule": RULE_VERSION, "source": "account_positions",
             "order_intent_id": _intent_id(
@@ -729,7 +777,7 @@ def _account_plans(
             "min_size": min_size, "best_bid": best_bid,
             "held_shares": round(float(account_shares), 6),
             "offered_before_shares": round(own["offered"], 6),
-            "sold_before_shares": 0.0,
+            "sold_before_shares": round(own["sold_after_cache"], 6),
         })
     return plans
 
@@ -854,6 +902,9 @@ def plan_certain_win_recycles(
             if _dead_leg(leg, "YES"):
                 _note_dead(station_id, event_date, bucket, "YES")
                 continue
+            yes_best_bid = _own_best_bid(leg, "YES")
+            if yes_best_bid + 1e-9 < MIN_RECYCLE_BEST_BID:
+                continue
             plans.append({
                 "schema": SCHEMA,
                 "rule": RULE_VERSION,
@@ -871,7 +922,7 @@ def plan_certain_win_recycles(
                 "limit_price": limit_price,
                 "tick_size": tick_size,
                 "min_size": min_size,
-                "best_bid": float(leg.get("best_bid") or 0.0),
+                "best_bid": yes_best_bid,
                 "held_shares": round(held[bucket], 6),
                 "offered_before_shares": round(own["offered"], 6),
                 "sold_before_shares": round(own["sold_unseen"], 6),
@@ -918,7 +969,9 @@ def plan_certain_win_recycles(
         if _dead_leg(leg, "NO"):
             _note_dead(station_id, event_date, bucket, "NO")
             continue
-        yes_ask = float(leg.get("best_ask") or 1.0)
+        no_best_bid = _own_best_bid(leg, "NO")
+        if no_best_bid + 1e-9 < MIN_RECYCLE_BEST_BID:
+            continue
         plans.append({
             "schema": SCHEMA, "rule": RULE_VERSION,
             "order_intent_id": _intent_id(
@@ -929,7 +982,7 @@ def plan_certain_win_recycles(
             "settlement_timezone": timezone_name, "bucket": bucket,
             "side": "NO", "token_id": token_id, "shares": uncovered,
             "limit_price": limit_price, "tick_size": tick_size,
-            "min_size": min_size, "best_bid": max(0.0, 1.0 - yes_ask),
+            "min_size": min_size, "best_bid": no_best_bid,
             "held_shares": round(held_shares, 6),
             "offered_before_shares": round(own["offered"], 6),
             "sold_before_shares": round(own["sold_unseen"], 6),
@@ -940,6 +993,7 @@ def plan_certain_win_recycles(
             target_conn, canonical_conn, now_utc=now_utc, oldest_date=oldest_date,
             planned_tokens={str(plan["token_id"]) for plan in plans}, positions=positions,
             ws_root=ws_root,
+            sold_since_utc=(str(_ACCOUNT_POSITIONS.get("at_utc") or "") if account_reader is None else ""),
         ))
     plans.sort(key=lambda plan: (-plan["best_bid"], plan["station_id"], plan["event_date"], plan["bucket"]))
     return plans
@@ -1038,7 +1092,14 @@ def execute_certain_win_recycles(
         except Exception as exc:  # noqa: BLE001 -- the venue still checks the balance itself
             position = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:120]}
         if isinstance(position, Mapping) and position.get("ok") is True:
-            available = _floor_cents(float(position.get("shares") or 0.0) - plan["offered_before_shares"])
+            fallback_sold = (
+                float(plan.get("sold_before_shares") or 0.0)
+                if str(position.get("source") or "") == "polymarket_data_api_fallback"
+                else 0.0
+            )
+            available = _floor_cents(
+                float(position.get("shares") or 0.0) - plan["offered_before_shares"] - fallback_sold
+            )
             if available + 1e-9 < max(plan["min_size"], 1e-6):
                 _ACCOUNT_SHORT[token] = time.monotonic()
                 receipts.append({"order_intent_id": intent_id, "state": "skipped",
@@ -1087,6 +1148,7 @@ def execute_certain_win_recycles(
 
 
 __all__ = [
+    "MIN_RECYCLE_BEST_BID",
     "RECYCLE_PRICE",
     "RULE_VERSION",
     "recycle_price",

@@ -95,18 +95,26 @@ def _inventory(conn, holdings: dict, *, observed_at="2026-09-16T09:00:00Z", key=
     )
 
 
-def _book(conn, *, observed_at="2026-09-16T09:29:30.000Z", bids=None, tick=0.001, sequence=1):
-    """One committed station-day book; ``bids`` maps bucket -> [(price, shares)]."""
+def _book(conn, *, observed_at="2026-09-16T09:29:30.000Z", bids=None, asks=None, tick=0.001, sequence=1):
+    """One committed station-day book; ``bids``/``asks`` map bucket -> [(price, shares)]."""
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS basket_official_ws_snapshot(snapshot_id TEXT, station_id TEXT,"
         " event_date TEXT, settlement_timezone TEXT, sequence INTEGER, observed_at TEXT,"
         " buckets_json TEXT, state TEXT)"
     )
-    bids = {"25°C": [(0.999, 400.0)], "26°C": [(0.001, 30.0)]} if bids is None else bids
+    bids = {"25°C": [(0.999, 400.0)], "26°C": [(0.95, 30.0)]} if bids is None else bids
+    asks = {} if asks is None else asks
     buckets = [
-        {"bucket": bucket, "token_id": TOKENS[bucket], "price_tick_size": tick, "min_order_size": 5.0,
-         "bid_levels": [{"price": p, "shares": s} for p, s in levels]}
+        {
+            "bucket": bucket, "token_id": TOKENS[bucket], "price_tick_size": tick, "min_order_size": 5.0,
+            "bid_levels": [{"price": p, "shares": s} for p, s in levels],
+            **(
+                {"ask_levels": [{"price": p, "shares": s} for p, s in asks[bucket]]}
+                if bucket in asks
+                else {}
+            ),
+        }
         for bucket, levels in bids.items()
     ]
     conn.execute(
@@ -181,7 +189,7 @@ def test_every_eligible_held_leg_is_offered_at_0998_while_its_day_is_open() -> N
     assert lane.RULE_VERSION == "certain_win_recycle_resting_0999_v6"
     assert [(p["bucket"], p["shares"], p["limit_price"], p["token_id"], p["best_bid"]) for p in plans] == [
         ("25°C", 6.0, 0.999, "t25", 0.999),  # the leg the market bids highest goes first
-        ("26°C", 5.0, 0.999, "t26", 0.001),
+        ("26°C", 5.0, 0.999, "t26", 0.95),
     ]
     assert all(p["settlement_timezone"] == TZ and p["order_intent_id"].startswith("recycle998_") for p in plans)
     # No current official tick: do not guess from the registry.
@@ -192,10 +200,13 @@ def test_every_eligible_held_leg_is_offered_at_0998_while_its_day_is_open() -> N
 
 def test_no_holding_recycles_its_own_token_once_and_never_the_yes_token(monkeypatch: pytest.MonkeyPatch) -> None:
     conn, canonical = _store(holdings={})
-    # A live NO: its YES is bid 0.40, not all but won (a YES bid of 0.99 or
-    # more makes the NO a dead leg, which is not offered).
-    _book(conn, observed_at="2026-09-16T09:29:40.000Z", bids={"25°C": [(0.40, 50.0)], "26°C": [(0.001, 30.0)]},
-          sequence=5)
+    # A near-certain NO: its YES best ask is 0.05 (NO best bid 0.95 >= 0.90).
+    _book(
+        conn, observed_at="2026-09-16T09:29:40.000Z",
+        bids={"25°C": [(0.04, 50.0)], "26°C": [(0.95, 30.0)]},
+        asks={"25°C": [(0.05, 50.0)]},
+        sequence=5,
+    )
     conn.execute(
         "UPDATE basket_target_market_registry SET registry_json=? WHERE outcome='25°C'",
         (json.dumps({"no_token": "no_t25", "order_min_size": 5,
@@ -583,7 +594,11 @@ def test_a_leg_no_ledger_records_is_offered_from_the_account_itself() -> None:
     conn, canonical = _store(holdings={})
     conn.execute("DELETE FROM basket_target_market_registry")
     _canonical_with_tokens(canonical, [("25°C", "t25", "n25", 1), ("26°C", "t26", "n26", 1)])
-    _book(conn, bids={"25°C": [(0.40, 50.0)], "26°C": [(0.001, 30.0)]})  # 25°C NO alive
+    _book(
+        conn,
+        bids={"25°C": [(0.04, 50.0)], "26°C": [(0.95, 30.0)]},
+        asks={"25°C": [(0.05, 50.0)]},
+    )  # 25°C NO bid=0.95 >= 0.90, 26°C YES bid=0.95 >= 0.90
     plans = lane.plan_certain_win_recycles(
         conn, canonical, now_utc=NOW,
         account_reader=lambda: {"t26": {"size": 12.345}, "n25": {"size": 7.0}, "elsewhere": {"size": 99.0}},
@@ -852,3 +867,195 @@ def test_live_ws_manifest_plans_when_legacy_ws_snapshot_table_is_empty(monkeypat
     assert plans[0]["shares"] == 12.34
     assert plans[0]["limit_price"] == 0.999
     assert plans[0]["settlement_timezone"] == TZ
+
+
+def test_account_positions_deducts_fill_settled_after_cache_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression (EDDM/UUWW 2026-12-18): a recycle998 sell that fills while the
+    300s account-positions cache is still warm must NOT be re-planned from stale
+    account shares."""
+    conn, canonical = _store(holdings={})
+    conn.execute("DELETE FROM basket_confirmed_inventory_snapshot")
+    _registry_row(canonical, "reported_trajectory_market_registry", bucket="25°C")
+    canonical.execute("ALTER TABLE reported_trajectory_market_registry ADD COLUMN no_token TEXT")
+    lane._TOKEN_LEGS.update(at=0.0, oldest=None, legs={})
+    # Pretend the cached Data-API snapshot was fetched at 09:26:00Z with 6.0096 shares,
+    # and the prior recycle998 sell filled 6.0 at 09:29:30Z (leaving 0.0096 dust).
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at", 1e18)
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at_utc", "2026-09-16T09:26:00.000Z")
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "positions", {"t25": 6.0096})
+    conn.execute(
+        "INSERT INTO basket_target_order_intents("
+        "order_intent_id, decision_id, cycle_id, bucket, token_id, side, order_action,"
+        "limit_price, requested_size, requested_notional_usdc, state, live_submit_authorized,"
+        "idempotency_key, intent_json, intent_sha256, created_at"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "recycle998_prev_filled", f"recycle998_decision_{ST}_{ED}", "c1", "25°C", "t25",
+            "YES", "SELL", 0.999, 6.0, 5.994, "filled", 1, "idem_prev",
+            json.dumps({"plan": {"source": "account_positions"}}), "a" * 64,
+            "2026-09-16T08:00:00.000Z",
+        ),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations VALUES(?,?,?,?,?,?,?,?)",
+        ("recycle998_prev_filled", "ex_prev", "resolved_filled", 6.0, 5.994, "e1", None, "2026-09-16T09:29:30.000Z"),
+    )
+    # Using account_reader=None reads the warm cache with at_utc.
+    assert lane.plan_certain_win_recycles(conn, canonical, now_utc=NOW) == []
+
+    # Partial sell case: 12.0096 cached, 6.0 filled recently -> only 6.0 remains.
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "positions", {"t25": 12.0096})
+    plans = lane.plan_certain_win_recycles(conn, canonical, now_utc=NOW)
+    assert len(plans) == 1
+    assert plans[0]["shares"] == 6.0
+    assert plans[0]["sold_before_shares"] == 6.0
+
+    # Once a fresh cache is fetched well after the fill (>60s lag guard), it is not double-deducted.
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at_utc", "2026-09-16T09:32:00.000Z")
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "positions", {"t25": 6.0096})
+    plans_after = lane.plan_certain_win_recycles(conn, canonical, now_utc=NOW)
+    assert len(plans_after) == 1
+    assert plans_after[0]["shares"] == 6.0
+    assert plans_after[0]["sold_before_shares"] == 0.0
+
+
+def test_account_positions_lag_guard_deducts_fill_within_60s_before_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If a cache refresh runs 20s after a CLOB fill (before Polymarket Data API
+    indexes the sale), the 60s lag guard still prevents re-sending the filled size."""
+    conn, canonical = _store(holdings={})
+    conn.execute("DELETE FROM basket_confirmed_inventory_snapshot")
+    _registry_row(canonical, "reported_trajectory_market_registry", bucket="25°C")
+    canonical.execute("ALTER TABLE reported_trajectory_market_registry ADD COLUMN no_token TEXT")
+    lane._TOKEN_LEGS.update(at=0.0, oldest=None, legs={})
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at", 1e18)
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at_utc", "2026-09-16T09:29:50.000Z")
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "positions", {"t25": 5.0781})
+    conn.execute(
+        "INSERT INTO basket_target_order_intents("
+        "order_intent_id, decision_id, cycle_id, bucket, token_id, side, order_action,"
+        "limit_price, requested_size, requested_notional_usdc, state, live_submit_authorized,"
+        "idempotency_key, intent_json, intent_sha256, created_at"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "recycle998_uuww", f"recycle998_decision_{ST}_{ED}", "c1", "25°C", "t25",
+            "YES", "SELL", 0.999, 5.07, 5.06493, "filled", 1, "idem_uuww",
+            json.dumps({"plan": {"source": "account_positions"}}), "b" * 64,
+            "2026-09-16T08:00:00.000Z",
+        ),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations VALUES(?,?,?,?,?,?,?,?)",
+        ("recycle998_uuww", "ex_uuww", "resolved_filled", 5.07, 5.06493, "e2", None, "2026-09-16T09:29:30.000Z"),
+    )
+    assert lane.plan_certain_win_recycles(conn, canonical, now_utc=NOW) == []
+
+
+def test_execute_deducts_sold_before_shares_on_data_api_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When gateway balance lookup falls back to cached Data API shares, execute
+    must also subtract sold_before_shares instead of re-sending the stale size."""
+    conn, canonical = _store(holdings={})
+    conn.execute("DELETE FROM basket_confirmed_inventory_snapshot")
+    _registry_row(canonical, "reported_trajectory_market_registry", bucket="25°C")
+    canonical.execute("ALTER TABLE reported_trajectory_market_registry ADD COLUMN no_token TEXT")
+    lane._TOKEN_LEGS.update(at=0.0, oldest=None, legs={})
+    _armed(monkeypatch)
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at", 1e18)
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "at_utc", "2026-09-16T09:26:00.000Z")
+    monkeypatch.setitem(lane._ACCOUNT_POSITIONS, "positions", {"t25": 12.0096})
+    conn.execute(
+        "INSERT INTO basket_target_order_intents("
+        "order_intent_id, decision_id, cycle_id, bucket, token_id, side, order_action,"
+        "limit_price, requested_size, requested_notional_usdc, state, live_submit_authorized,"
+        "idempotency_key, intent_json, intent_sha256, created_at"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "recycle998_part", f"recycle998_decision_{ST}_{ED}", "c1", "25°C", "t25",
+            "YES", "SELL", 0.999, 6.0, 5.994, "filled", 1, "idem_part",
+            json.dumps({"plan": {"source": "account_positions"}}), "c" * 64,
+            "2026-09-16T08:00:00.000Z",
+        ),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations VALUES(?,?,?,?,?,?,?,?)",
+        ("recycle998_part", "ex_part", "resolved_filled", 6.0, 5.994, "e3", None, "2026-09-16T09:29:30.000Z"),
+    )
+    sent_payloads = []
+
+    class _NoCancel:
+        def cancel_order(self, _order_id: str) -> dict[str, Any]:
+            raise AssertionError("should not cancel")
+
+    receipt = lane.execute_certain_win_recycles(
+        conn, canonical, now_utc=NOW, live_submit_authorized=True,
+        position_reader=lambda _tok: {"ok": True, "shares": 12.0096, "source": "polymarket_data_api_fallback"},
+        transport=lambda _path, payload: sent_payloads.append(payload) or _resting(_path, payload),
+        cancellation_client=_NoCancel(),
+    )
+    assert receipt["sent"] == 1
+    assert sent_payloads[0]["size"] == 6.0
+
+
+def test_min_recycle_best_bid_gate_blocks_low_bid_fine_tick_legs() -> None:
+    """User ruling 2026-12-20: dying low-price legs that also flip to 0.001 tick
+    (e.g. ZGGG/RKPK bid=0.007, ask=0.02) must NOT post 0.999 recycle sells.
+    Only legs with own best_bid >= MIN_RECYCLE_BEST_BID (0.90) are eligible."""
+    assert lane.MIN_RECYCLE_BEST_BID == pytest.approx(0.90)
+
+    # 1. Ledger YES: dying leg (bid=0.007, ask=0.02, tick=0.001) and sub-gate (0.899)
+    #    are both blocked; exactly 0.90 passes.
+    conn, canonical = _store(holdings={"25°C": 6.0, "26°C": 5.0})
+    _book(
+        conn,
+        observed_at="2026-09-16T09:29:40.000Z",
+        bids={"25°C": [(0.899, 100.0)], "26°C": [(0.007, 100.0)]},
+        asks={"25°C": [(0.905, 100.0)], "26°C": [(0.02, 100.0)]},
+        sequence=5,
+    )
+    assert _plans(conn, canonical) == []
+
+    _book(
+        conn,
+        observed_at="2026-09-16T09:29:45.000Z",
+        bids={"25°C": [(0.90, 100.0)], "26°C": [(0.007, 100.0)]},
+        asks={"25°C": [(0.91, 100.0)], "26°C": [(0.02, 100.0)]},
+        sequence=6,
+    )
+    plans = _plans(conn, canonical)
+    assert [(p["bucket"], p["side"], p["best_bid"], p["limit_price"]) for p in plans] == [
+        ("25°C", "YES", pytest.approx(0.90), 0.999),
+    ]
+
+    # 2. Account-positions YES + NO: mid-price NO (yes_ask=0.40 -> no_bid=0.60)
+    #    and dying YES (bid=0.007, ask=0.02) are blocked; NO with yes_ask=0.10
+    #    (no_bid=0.90) passes.
+    conn2, canonical2 = _store(holdings={})
+    conn2.execute("DELETE FROM basket_target_market_registry")
+    _canonical_with_tokens(canonical2, [("25°C", "t25", "n25", 1), ("26°C", "t26", "n26", 1)])
+    _book(
+        conn2,
+        observed_at="2026-09-16T09:29:40.000Z",
+        bids={"25°C": [(0.35, 50.0)], "26°C": [(0.007, 50.0)]},
+        asks={"25°C": [(0.40, 50.0)], "26°C": [(0.02, 50.0)]},
+        sequence=5,
+    )
+    assert lane.plan_certain_win_recycles(
+        conn2, canonical2, now_utc=NOW,
+        account_reader=lambda: {"t26": {"size": 10.0}, "n25": {"size": 10.0}},
+    ) == []
+
+    _book(
+        conn2,
+        observed_at="2026-09-16T09:29:45.000Z",
+        bids={"25°C": [(0.09, 50.0)], "26°C": [(0.007, 50.0)]},
+        asks={"25°C": [(0.10, 50.0)], "26°C": [(0.02, 50.0)]},
+        sequence=6,
+    )
+    plans2 = lane.plan_certain_win_recycles(
+        conn2, canonical2, now_utc=NOW,
+        account_reader=lambda: {"t26": {"size": 10.0}, "n25": {"size": 10.0}},
+    )
+    assert [(p["bucket"], p["side"], p["token_id"], p["best_bid"]) for p in plans2] == [
+        ("25°C", "NO", "n25", pytest.approx(0.90)),
+    ]
+
+
