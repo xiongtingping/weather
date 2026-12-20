@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Read-Only Auto-Refresh Builder for `live_regime_l2_clob_backtest_summary.json`.
+
+Computes exact current live-config (`strategy_lanes_v1.json`) multi-point L2 metrics
+on the SHA256-synced active evaluation panel (`live_regime_l2_clob_60d_current.pkl`):
+  - `SEB_ONLY` (via `replay_live_regime_clob`) and `JOINT_4LANE` (via `optimize_joint_portfolio_l2`)
+  - Windows: `OOS45`, `AUT34`, `WIN11`, `ALL60` (`Active-45` & `All-49`)
+  - Sub-lanes (`OBS_A`, `OBS_B`, `SEB_1B`, `SEB_2B`) & 5 terrain clusters (`C1..C5`)
+  - Midday fake nocturnal warm advection (`12–14h`) & `OOS45` `P1_LL` / `P_seb_LL` when present on panel
+
+Tracks BOTH `artifact_sha256` (model) AND `strategy_lanes_sha256` (live config), so `--auto`
+skips in ~2ms when up-to-date and automatically refreshes after any model OR strategy change.
+Never modifies live trading code, configs, or SSOT.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pickle
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+for _ek in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_ek, "1")
+
+ROOT = Path("/Users/xiong/weather_ssd")
+HOT = Path("/Users/xiong/weather_hot")
+CACHE_DIR = HOT / "cache"
+SUMMARY_PATH = CACHE_DIR / "live_regime_l2_clob_backtest_summary.json"
+EXCL_PATH = ROOT / "config" / "trading" / "live_station_exclusions_v1.json"
+LANES_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import optimize_joint_portfolio_l2 as ojp  # noqa: E402
+import replay_live_regime_clob as rlc  # noqa: E402
+
+
+def compute_strategy_lanes_sha256(lanes_path: Path = LANES_PATH) -> str:
+    """Canonical SHA256 over the active `obs_vs_fc_shift` + `seb_edge_stop` lane dicts."""
+    doc = json.loads(lanes_path.read_text(encoding="utf-8"))
+    lanes = doc.get("lanes") or {}
+    payload = {
+        "obs_vs_fc_shift": lanes.get("obs_vs_fc_shift") or {},
+        "seb_edge_stop": lanes.get("seb_edge_stop") or {},
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _cluster_pnl(trades: list[dict[str, Any]]) -> dict[str, float]:
+    out = {}
+    for ck in ("C1", "C2", "C3", "C4", "C5"):
+        out[ck] = round(sum(float(t["pnl_net"]) for t in trades if str(t.get("cluster") or "").startswith(ck)), 2)
+    return out
+
+
+def _seb_metrics(trades: list[dict[str, Any]], days_list: list[str]) -> dict[str, Any]:
+    s = ojp.summarize(trades, days_list)
+    stopped = sum(1 for t in trades if t.get("exit_type") == "SELL_STOP")
+    out = dict(s)
+    out["stopped"] = int(stopped)
+    return out
+
+
+def _run_seb_only(panel: dict[str, Any], days_list: list[str], barred: set[str], jcache: dict[Any, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run `SEB_ONLY` by delegating directly to `optimize_joint_portfolio_l2` with `OBS_A/B` disabled."""
+    res = ojp.simulate_joint_portfolio(
+        panel,
+        days_list,
+        params={"pure_physical": True, "min_ask_a": 9.9, "max_pair_cost_b": -1.0},
+        joint_cache=jcache,
+    )
+    all49 = [t for t in res["all"] if t["lane"] in ("SEB_1B", "SEB_2B")]
+    act45 = [t for t in all49 if t["station"] not in barred]
+    return act45, all49
+
+
+def _compute_panel_ll_and_nwa(panel: dict[str, Any], oos45_set: set[str], barred: set[str]) -> dict[str, float | None]:
+    import math
+    nwa_n = nwa_tot = 0
+    ll_p1 = ll_ps = ll_n = 0.0
+    eps = 1e-6
+    sd_meta = panel["sd_meta"]
+    for (st, day, H), fr in panel["frames"].items():
+        if st in barred or day not in oos45_set:
+            continue
+        if 12 <= int(H) <= 14:
+            nwa_tot += 1
+            if str(fr.get("peak_regime") or "").upper() == "NOCTURNAL_WARM_ADV" or float(fr.get("post_pk_adv") or 0.0) > 0.15:
+                nwa_n += 1
+        meta = sd_meta.get((st, day))
+        if not meta:
+            continue
+        wk = int(meta["winner"])
+        p1 = fr.get("p1_vec") or fr.get("p1_probs")
+        ps = fr.get("pseb_vec") or fr.get("pseb_probs")
+        if p1 is not None and ps is not None and 0 <= wk < len(p1) and 0 <= wk < len(ps):
+            ll_p1 -= math.log(max(eps, float(p1[wk])))
+            ll_ps -= math.log(max(eps, float(ps[wk])))
+            ll_n += 1.0
+    return {
+        "nwa_12_14_pct": round(100.0 * nwa_n / nwa_tot, 2) if nwa_tot > 0 else None,
+        "oos45_p1_ll": round(ll_p1 / ll_n, 5) if ll_n > 0 else None,
+        "oos45_pseb_ll": round(ll_ps / ll_n, 5) if ll_n > 0 else None,
+    }
+
+
+def _build_rule_label() -> str:
+    doc = json.loads(LANES_PATH.read_text(encoding="utf-8"))
+    obs = (doc.get("lanes") or {}).get("obs_vs_fc_shift") or {}
+    seb = (doc.get("lanes") or {}).get("seb_edge_stop") or {}
+    b_mode = str(seb.get("brake_mode") or "legacy_disagree_k").strip().lower()
+    if b_mode == "lcb_var_brake":
+        lam = seb.get("brake_lcb_lambda", 0.75)
+        c0 = seb.get("brake_var_c0", 0.06)
+        c1 = seb.get("brake_center_c1", 0.02)
+        parts = [f"Brake_LCB_VAR06 (λ={lam}/c0={c0}/c1={c1})"]
+    else:
+        dis_k = seb.get("disagree_penalty_k", 0.25)
+        parts = [f"P_exec=max(0, P1-{dis_k}*|P1-P_seb|)"]
+    if obs.get("max_upper_tail_prob_b") is not None:
+        parts.append(f"B上尾<={obs['max_upper_tail_prob_b']}")
+    if obs.get("forbid_cold_underdog_b"):
+        parts.append("禁冷腿倒挂")
+    return " · ".join(parts)
+
+
+def refresh_summary(
+    *,
+    auto: bool = False,
+    keep_previous: bool = False,
+    summary_path: Path = SUMMARY_PATH,
+) -> dict[str, Any]:
+    t0 = time.time()
+    lanes_sha = compute_strategy_lanes_sha256()
+    panel_path = rlc.resolve_default_l2_panel_path(auto_rebuild=True)
+    manifest_path = CACHE_DIR / "live_regime_l2_clob_current.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    active_ver = str(manifest.get("posterior_version") or "")
+    active_sha = str(manifest.get("artifact_sha256") or "")
+
+    existing = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else None
+    if auto and isinstance(existing, dict):
+        cur_old = existing.get("current") or {}
+        if (
+            str(cur_old.get("posterior_version") or "") == active_ver
+            and str(cur_old.get("artifact_sha256") or "") == active_sha
+            and str(existing.get("strategy_lanes_sha256") or "") == lanes_sha
+        ):
+            return {"ok": True, "skipped": True, "reason": "already_in_sync", "posterior_version": active_ver, "strategy_lanes_sha256": lanes_sha[:12]}
+
+    with open(panel_path, "rb") as fh:
+        panel = pickle.load(fh)
+    barred = {r["station"] for r in json.loads(EXCL_PATH.read_text(encoding="utf-8"))["excluded_stations"]}
+    aut49 = sorted(panel["windows"]["AUTUMN_49D"])
+    aut34 = sorted(panel["windows"]["AUTUMN_34D"])
+    win11 = sorted(panel["windows"]["WINTER_11D"])
+    oos45 = sorted(set(aut34) | set(win11))
+    all60 = sorted(set(aut49) | set(win11))
+    aut34_set, win11_set, oos45_set = set(aut34), set(win11), set(oos45)
+
+    jcache = ojp.precompute_multipoint_states(panel)
+
+    # 1) JOINT_4LANE (exact live strategy_lanes_v1.json)
+    j_oos = ojp.simulate_joint_portfolio(panel, oos45, params={"pure_physical": True}, joint_cache=jcache)
+    j_60 = ojp.simulate_joint_portfolio(panel, all60, params={"pure_physical": True}, joint_cache=jcache)
+    j_oos_49 = j_oos["all"]
+    j_oos_45 = [t for t in j_oos_49 if t["station"] not in barred]
+    j_60_49 = j_60["all"]
+    j_60_45 = [t for t in j_60_49 if t["station"] not in barred]
+    j_aut34_45 = [t for t in j_oos_45 if t["day"] in aut34_set]
+    j_win11_45 = [t for t in j_oos_45 if t["day"] in win11_set]
+
+    # 2) SEB_ONLY (exact live strategy_lanes_v1.json, OBS_A/B disabled)
+    s_oos_45, s_oos_49 = _run_seb_only(panel, oos45, barred, jcache)
+    s_60_45, _ = _run_seb_only(panel, all60, barred, jcache)
+    s_aut34_45 = [t for t in s_oos_45 if t["day"] in aut34_set]
+    s_win11_45 = [t for t in s_oos_45 if t["day"] in win11_set]
+
+    # Carry forward exact LL / NWA metrics if panel itself doesn't embed p1_vec/pseb_vec per frame.
+    diag = _compute_panel_ll_and_nwa(panel, oos45_set, barred)
+    prev_cur = (existing or {}).get("current") if isinstance(existing, dict) else None
+    if isinstance(prev_cur, dict) and str(prev_cur.get("artifact_sha256") or "") == active_sha:
+        for k in ("nwa_12_14_pct", "oos45_p1_ll", "oos45_pseb_ll"):
+            if diag.get(k) is None and prev_cur.get(k) is not None:
+                diag[k] = prev_cur[k]
+
+    cur_doc = {
+        "tag": f"{active_ver.upper()}_LIVE",
+        "posterior_version": active_ver,
+        "artifact_version": active_ver,
+        "artifact_sha256": active_sha,
+        "artifact_sha256_short": active_sha[:12],
+        "strategy_lanes_sha256": lanes_sha,
+        "strategy_lanes_sha256_short": lanes_sha[:12],
+        "n_frames": len(panel.get("frames") or {}),
+        "nwa_12_14_pct": diag["nwa_12_14_pct"],
+        "oos45_p1_ll": diag["oos45_p1_ll"],
+        "oos45_pseb_ll": diag["oos45_pseb_ll"],
+        "seb_act45_oos45": _seb_metrics(s_oos_45, oos45),
+        "seb_all49_oos45": _seb_metrics(s_oos_49, oos45),
+        "seb_act45_aut34": _seb_metrics(s_aut34_45, aut34),
+        "seb_act45_win11": _seb_metrics(s_win11_45, win11),
+        "seb_act45_all60": _seb_metrics(s_60_45, all60),
+        "seb_clusters_act45": _cluster_pnl(s_oos_45),
+        "j4_act45_oos45": ojp.summarize(j_oos_45, oos45),
+        "j4_all49_oos45": ojp.summarize(j_oos_49, oos45),
+        "j4_act45_aut34": ojp.summarize(j_aut34_45, aut34),
+        "j4_act45_win11": ojp.summarize(j_win11_45, win11),
+        "j4_act45_all60": ojp.summarize(j_60_45, all60),
+        "j4_clusters_act45": _cluster_pnl(j_oos_45),
+        "j4_lanes_act45_oos45": {
+            ln: ojp.summarize([t for t in j_oos_45 if t["lane"] == ln], oos45)
+            for ln in ("OBS_A", "OBS_B", "SEB_1B", "SEB_2B")
+        },
+    }
+
+    if keep_previous and isinstance(existing, dict) and isinstance(existing.get("current"), dict):
+        prev_doc = existing.get("previous") if isinstance(existing.get("previous"), dict) else existing.get("current")
+    elif isinstance(existing, dict) and isinstance(existing.get("current"), dict):
+        prev_doc = existing["current"] if existing["current"].get("artifact_sha256") != active_sha else existing.get("previous")
+    else:
+        prev_doc = None
+
+    j4_roi = cur_doc["j4_act45_oos45"]["roi"]
+    disc_lo = round(j4_roi * 0.5, 1)
+    disc_hi = round(j4_roi * 0.7, 1)
+    summary = {
+        "schema": "live_regime_l2_clob_backtest_summary_v1",
+        "protocol": "PROD_MATCH_LAG0 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03/:25/:45 · 0.999 摩擦 · Active-45",
+        "rule_label": _build_rule_label(),
+        "strategy_lanes_sha256": lanes_sha,
+        "strategy_lanes_sha256_short": lanes_sha[:12],
+        "evaluated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source_report": str(panel_path),
+        "disclosure": (
+            f"Stage-A 在 OOS45 为 strict OOS（physics_train_cutoff=2026-10-08）；Stage-B 含 83d 窗口重叠；"
+            f"前向预期 ROI 须按 5–7 折折现（当前 {active_ver}: +{disc_lo}%~+{disc_hi}%）。"
+        ),
+        "current": cur_doc,
+        "previous": prev_doc,
+    }
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = summary_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, summary_path)
+    return {
+        "ok": True,
+        "skipped": False,
+        "elapsed_s": round(time.time() - t0, 1),
+        "posterior_version": active_ver,
+        "artifact_sha256_short": active_sha[:12],
+        "strategy_lanes_sha256_short": lanes_sha[:12],
+        "j4_act45_oos45": cur_doc["j4_act45_oos45"],
+        "obs_b_act45_oos45": cur_doc["j4_lanes_act45_oos45"]["OBS_B"],
+        "seb_act45_oos45": cur_doc["seb_act45_oos45"],
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Auto-refresh L2 evaluation panel backtest summary JSON")
+    ap.add_argument("--auto", action="store_true", help="Skip recomputation if model SHA256 and strategy_lanes SHA256 match")
+    ap.add_argument("--keep-previous", action="store_true", help="Keep existing `previous` baseline during same-model config updates")
+    args = ap.parse_args()
+    res = refresh_summary(auto=args.auto, keep_previous=args.keep_previous)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
