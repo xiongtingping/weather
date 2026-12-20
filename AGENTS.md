@@ -101,6 +101,7 @@
   - **实时盘口与冷快照禁混**：实时盘口只走 `lane_common.live_ws_snapshot`（`weather_hot/market_ws`）；严禁读已下沉/停写的冷快照表（`basket_official_ws_snapshot`、`market_ws_official_evidence.sqlite`）旧数据。
 
 ## 多会话同时开工（并行防冲突）
+- **有改动默认提交**：凡对仓内代码/配置/单测做出已验证且获批的实质改动，收尾默认立即单路径 `git commit`（遇 `.git/index.lock` 被占用 `GIT_INDEX_FILE=$(mktemp)` 隔离提交），禁把已生效改动滞留未提交工作区致跨会话误还原；仅明确要求暂不提交时例外。
 - **重启唯一入口**：只走 `bash scripts/restart_resident.sh "理由" --who <会话名>`（10m 合并窗，排队码 `0`，看排队与旗标 `--pending`，单服务 `--only clob_order_service`，不改 `data/live_paused.flag`）；禁 `launchctl kickstart`，`targetctl.sh restart` 仅限安装/刷新 plist。
 - **归属与占号**：用 `git show --stat <sha>` 判归属；立宪章先查 `SYSTEM_CHARTER.md` **单行提交占号**（撞号禁改他人引用）；动手前 `git status --porcelain -- <路径>`，不碰他人改动。
 - **共享 `.git/index` 五铁律**：
