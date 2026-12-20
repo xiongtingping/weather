@@ -36,6 +36,7 @@ from bayes_basket_target.seb_bsm.upper_air import fetch_or_load_upper_air
 from scripts import replay_seb_bsm as model
 
 OUT = model.ROOT / "tmp/seb_bsm_board.json"
+YESTERDAY_OUT = model.ROOT / "tmp/seb_bsm_yesterday.json"
 EVIDENCE = model.ROOT / "data/mos_bayes_production/evidence"
 SEB_CONFIG_PATH = model.ROOT / "config/trading/seb_bayes_p1_v1.json"
 
@@ -461,6 +462,11 @@ def _compute_stage_a_bsm_fusion(
             t_dev_01_c=st_i.get("t_dev_01_c") if is_v11_art else None,
             tau_orig=float(st_i["tau"]) if is_v12_art else None,
             local_hour=float(st_i.get("local_hour_for_tail", hour_i)) if is_v12_art else None,
+            peak_hour_local=st_i.get("peak_hour_local"),
+            peak_hour_day_local=st_i.get("peak_hour_day_local"),
+            peak_regime=st_i.get("peak_regime"),
+            hours_to_peak=st_i.get("hours_to_peak"),
+            post_pk_adv=st_i.get("post_pk_adv"),
             m4_convergence_gate=(
                 float(st_i.get("g_m4_sat" if seb_mode == "FULL_SAT" else "g_m4_nosat", 0.0))
                 if is_v14_art
@@ -840,7 +846,28 @@ def _compute_board_seb_and_exec(
     except Exception:
         lane_cfg = {}
     dis_k = float(lane_cfg.get("disagree_penalty_k", 0.25))
+    b_mode = str(lane_cfg.get("brake_mode", "legacy_disagree_k")).strip().lower() or "legacy_disagree_k"
+    b_lam = float(lane_cfg.get("brake_lcb_lambda", 0.75))
+    b_c0 = float(lane_cfg.get("brake_var_c0", 0.06))
+    b_c1 = float(lane_cfg.get("brake_center_c1", 0.02))
     enable_subint = bool(lane_cfg.get("enable_subint_quantization", True))
+
+    canon_pseb = seb_doc.get("canonical_pseb_vec")
+    canon_ok = False
+    if isinstance(canon_pseb, (list, tuple)) and len(canon_pseb) == len(buckets):
+        try:
+            _hs = set(hard_excluded)
+            _cv = [0.0 if buckets[i] in _hs else max(0.0, float(canon_pseb[i])) for i in range(len(buckets))]
+            _cs = sum(_cv)
+            if _cs > 0.0 and all(math.isfinite(v) for v in _cv):
+                if abs(_cs - 1.0) > 1e-12:
+                    _cv = [v / _cs for v in _cv]
+                canonical_map = {buckets[i]: float(_cv[i]) for i in range(len(buckets))}
+                p_seb_lane_a_map = canonical_map
+                p_seb_hybrid_map = canonical_map
+                canon_ok = True
+        except (TypeError, ValueError):
+            canon_ok = False
 
     mix_pi_bk = seb_doc.get("mixture_pi_break")
     if mix_pi_bk is None:
@@ -855,7 +882,9 @@ def _compute_board_seb_and_exec(
     if mix_dmu_adv is None:
         mix_dmu_adv = math_rec.get("mixture_dmu_adv_c")
 
-    if mix_pi_bk is not None and mix_dmu_bk is not None:
+    if canon_ok:
+        pass
+    elif mix_pi_bk is not None and mix_dmu_bk is not None:
         # Canonical v11/v21 Stage-A mixture single-authority P_seb (ZERO 0.14 magic bias)
         sig_eff_v = seb_doc.get("sigma_fut_eff_c")
         if sig_eff_v is None:
@@ -962,6 +991,10 @@ def _compute_board_seb_and_exec(
         post_pk_adv=padv,
         hard_excluded_buckets=hard_excluded,
         disagree_penalty_k=dis_k,
+        brake_mode=b_mode,
+        brake_lcb_lambda=b_lam,
+        brake_var_c0=b_c0,
+        brake_center_c1=b_c1,
     )
     p_seb_vec = [round(float(p_seb_lane_a_map.get(b, 0.0)), 6) for b in buckets]
     hard_set = set(hard_excluded)
@@ -978,6 +1011,10 @@ def _compute_board_seb_and_exec(
         "regime": joint["seb_regime"],
         "alpha_seb": joint["alpha_seb"],
         "disagree_penalty_k": joint["disagree_penalty_k"],
+        "brake_mode": joint.get("brake_mode"),
+        "brake_lcb_lambda": joint.get("brake_lcb_lambda"),
+        "brake_var_c0": joint.get("brake_var_c0"),
+        "brake_center_c1": joint.get("brake_center_c1"),
         "mode_bucket": joint["mode_bucket"],
         "seb_mode_bucket": seb_mode_bucket,
         "tau": joint["tau"],
@@ -1310,7 +1347,6 @@ def _extend_inputs_with_live_metar(inputs, archive, station: str, day: str, zone
             or v.get("dew_c") is None
             or v.get("rh_pct") is None
             or v.get("wind_mps") is None
-            or v.get("mos_low_cloud_proxy") is None
         ):
             continue
         extra_by_slot[at] = {
@@ -1580,6 +1616,127 @@ def build(
         )
 
 
+_YESTERDAY_BACKFILL_TRIED: set[tuple[str, str]] = set()
+
+
+def _update_yesterday_archive(
+    *,
+    cached: dict[str, dict],
+    zones: dict[str, str],
+    archetypes: dict,
+    heights: dict,
+    conn,
+    archive,
+    now: datetime,
+    stamp: str,
+    allow_backfill: bool = True,
+) -> dict[str, dict]:
+    """Persist each station's latest closed yesterday SEB-BSM snapshot to ``YESTERDAY_OUT``.
+
+    Keeps at most one yesterday record per station in a separate file (bounded
+    below ``LIMIT_BYTES`` and isolated from live today ``OUT``) so yesterday
+    station-day tabs retain the full SEB-BSM state machine and timeline across
+    midnight rollovers.
+    """
+    try:
+        prev_doc = model.bounded_json(YESTERDAY_OUT) if YESTERDAY_OUT.is_file() else {}
+    except (model.ContractError, OSError, ValueError):
+        prev_doc = {}
+    existing = (
+        dict(prev_doc.get("stations") or {})
+        if isinstance(prev_doc, dict) and prev_doc.get("schema") == SCHEMA
+        else {}
+    )
+    next_stations: dict[str, dict] = {}
+    missing_yday: list[tuple[str, str, str, object]] = []
+
+    for station, meta in archetypes["stations"].items():
+        zone = zones.get(station)
+        if not zone or zone != meta.get("settlement_timezone"):
+            continue
+        yday_iso = (now.astimezone(ZoneInfo(zone)).date() - timedelta(days=1)).isoformat()
+
+        # 1) Capture the live cache's closed yesterday record on midnight rollover.
+        prev_live = cached.get(station)
+        if (
+            isinstance(prev_live, dict)
+            and prev_live.get("status") == "ready"
+            and prev_live.get("day") == yday_iso
+        ):
+            next_stations[station] = prev_live
+            continue
+
+        # 2) Retain an already-archived yesterday snapshot for this station.
+        prev_arch = existing.get(station)
+        if (
+            isinstance(prev_arch, dict)
+            and prev_arch.get("status") == "ready"
+            and prev_arch.get("day") == yday_iso
+        ):
+            next_stations[station] = prev_arch
+            continue
+
+        # 3) Opportunistically backfill yesterday if its P1 receipt is still in hot evidence.
+        if allow_backfill and (station, yday_iso) not in _YESTERDAY_BACKFILL_TRIED:
+            _YESTERDAY_BACKFILL_TRIED.add((station, yday_iso))
+            row = conn.execute(LATEST, (station, yday_iso, stamp, stamp)).fetchone()
+            if row is not None:
+                missing_yday.append((station, yday_iso, zone, row))
+
+    if missing_yday and Path(EVIDENCE) == Path(_DEFAULT_EVIDENCE):
+        cp_map = _refresh_cp_index()
+        for station, yday_iso, zone, row in missing_yday:
+            fname = cp_map.get(row["checkpoint_id"])
+            if not fname:
+                continue
+            cand = Path(EVIDENCE) / fname
+            if not cand.is_file():
+                continue
+            try:
+                model._memory()
+                rec = dict(
+                    day=yday_iso,
+                    zone=zone,
+                    status="no_committed_p1",
+                    checkpoint=row["checkpoint_id"],
+                    issued=row["decision_at_utc"],
+                    digest=row["content_sha256"],
+                    obs_sig=_archive_metar_sig(archive, station, yday_iso, zone),
+                )
+                rec.update(
+                    project(
+                        cand,
+                        row,
+                        station,
+                        yday_iso,
+                        archetypes["stations"][station],
+                        heights,
+                        archetypes,
+                        conn,
+                        archive,
+                    )
+                )
+                if rec.get("status") == "ready":
+                    next_stations[station] = rec
+            except (model.ContractError, OSError, ValueError, KeyError, TypeError):
+                continue
+
+    if not YESTERDAY_OUT.is_file() or next_stations != existing:
+        doc = dict(schema=SCHEMA, updated=stamp, stations=next_stations)
+        payload = json.dumps(doc, allow_nan=False).encode()
+        if len(payload) <= model.LIMIT_BYTES and shutil.disk_usage(YESTERDAY_OUT.parent).free > 512 << 20:
+            YESTERDAY_OUT.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=YESTERDAY_OUT.parent, delete=False) as f:
+                try:
+                    f.write(payload)
+                    f.flush()
+                    os.chmod(f.name, 0o644)
+                    os.replace(f.name, YESTERDAY_OUT)
+                finally:
+                    Path(f.name).unlink(missing_ok=True)
+    return next_stations
+
+
 def _build_unlocked(
     *,
     only_station: str | None = None,
@@ -1705,6 +1862,17 @@ def _build_unlocked(
                     rec=rec,
                     cfg=seb_cfg,
                 )
+        _update_yesterday_archive(
+            cached=cached,
+            zones=zones,
+            archetypes=archetypes,
+            heights=heights,
+            conn=conn,
+            archive=archive,
+            now=now,
+            stamp=stamp,
+            allow_backfill=(target_station is None),
+        )
     doc = dict(schema=SCHEMA, updated=stamp, stations=stations)
     payload = json.dumps(doc, allow_nan=False).encode()
     model.require(len(payload) <= model.LIMIT_BYTES and shutil.disk_usage(OUT.parent).free > 512 << 20, "output_capacity")

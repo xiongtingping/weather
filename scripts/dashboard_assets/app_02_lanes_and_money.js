@@ -798,10 +798,10 @@ function liveControlStrip(){
 // (``opening_stages``, read where each rule lives), never written here.
 const LC_LANES = {
   obs_vs_fc_shift: {name:"实况偏移线",
-    on:"实盘举旗时，按现行 P1 + 三态物理 P_seb 入场：A 8–15h（τ∈[0.12,0.50)，冷偏移 τ≥0.25）偏移单桶（ΔP≥+5%、净边际≥11%/9%、卖一 0.05–0.55，1/4 凯利上限由单笔按钮控，0桶对照）、B 12–18h（τ≥0.60）午后锁底相邻双桶 ≤0.86，与众数混合线活仓同桶共振/异桶互斥（已物理死桶不阻塞）",
+    on:"实盘举旗时，按现行 P1 + 三态物理 P_seb 与实时策略配置入场（A 单桶偏移 + B 近峰/午后纠缠双桶，详见执行层策略卡片）",
     off:"整条车道跳过：不评估、不发新单；已买到的腿照常持有到结算"},
   seb_edge_stop: {name:"SEB-BSM×P1 众数混合线",
-    on:"实盘举旗时，融合现行 P1 与 SEB-BSM 三态状态机执行严格第一众数 TAKER_1B（备用双桶 TAKER_2B）入场，叠加刀锋/宽分布/峰前>3h 与 STEADY 卖盘厚墙+全凯利≥28% 门控，支持双模证伪 FAK 止损 SELL_STOP；首笔止损清仓或物理死桶后下小时解锁独立第 2 轮（≤2 轮，禁重买旧桶）",
+    on:"实盘举旗时，按实时策略配置执行 P_exec 严格第一众数 TAKER_1B（+ 备用 TAKER_2B）与双模证伪止损",
     off:"整条车道跳过：不评估、不发新单"},
   tail_overpriced_no: {name:"双模证伪 NO 线",
     on:"实盘举旗时，全 49 站当地 10–17h 对双模同时判低（max(P1,P_seb)≤0.10）而盘口买一虚高（YES_bid∈[0.18,0.85]、点差≤0.12、不与己方 YES 同桶对冲）的桶 FOK 买入 NO（1/4 凯利，单腿硬顶由单笔按钮控，默认 6U），锁胜后由 0.999 回收",
@@ -810,6 +810,29 @@ const LC_LANES = {
     on:"对持有的 YES/NO 腿，在交易所允许 0.999 刻度时挂回收卖单；低于 0.999 的旧单（0.99、0.998）先确认撤销及成交（宪章 264）",
     off:"停止新增回收卖单；已在交易所的卖单仍须按订单页核对"},
 };
+function _lcLaneLiveOnText(key){
+  if(key === "obs_vs_fc_shift"){
+    const S = ((typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || {});
+    if(Object.keys(S).length){
+      const s4 = (S.max_upper_tail_prob_b != null || S.forbid_cold_underdog_b)
+        ? `（S4上尾≤${S.max_upper_tail_prob_b != null ? (Number(S.max_upper_tail_prob_b) * 100).toFixed(0) + "%" : "—"}${S.forbid_cold_underdog_b ? "+禁冷腿倒挂" : ""}）`
+        : "";
+      return `实盘举旗时，按实时策略配置入场：A τ∈[${S.min_tau_pos_a ?? 0.138},${S.max_tau_a ?? 0.50})（冷偏移 τ≥${S.min_tau_neg_a ?? 0.30}）ΔP≥+${((S.min_seb_shift_lead_a ?? 0.05) * 100).toFixed(0)}%、边际≥${((S.min_net_edge_a ?? 0.09) * 100).toFixed(0)}%+、卖一 ${S.min_ask_a ?? 0.05}–${S.max_ask_a ?? 0.55}；B τ≥${S.min_tau_b ?? 0.58}${S.near_peak_tau_b != null ? `/近峰${S.near_peak_tau_b}` : ""} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}${s4}；去重 ${S.dedup_mode || "—"}`;
+    }
+  }
+  if(key === "seb_edge_stop"){
+    const HS = ((typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {});
+    if(Object.keys(HS).length){
+      const disK = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.25;
+      const bMode = String(HS.brake_mode || "legacy_disagree_k").toLowerCase();
+      const bTxt = bMode === "lcb_var_brake"
+        ? `Brake_LCB_VAR06（λ=${HS.brake_lcb_lambda ?? 0.75}, c0=${HS.brake_var_c0 ?? 0.06}, c1=${HS.brake_center_c1 ?? 0.02}）`
+        : `P_exec=max(0, P1−${disK}·|P1−P_seb|)`;
+      return `实盘举旗时，${bTxt}，τ≥${HS.min_entry_tau ?? 0.22} & h2p≤${HS.max_entry_hours_to_peak ?? 4.2}h 执行 TAKER_1B${HS.enable_2b_cover ? "+2B" : ""}，全三态凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}%、STEADY墙k=${HS.steady_ask_depth_wall_k ?? 0.08}、跌刀k=${HS.falling_knife_low_px_k ?? 0.45}；止损${HS.enable_stop_loss === false ? "关" : "开"}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+    }
+  }
+  return (LC_LANES[key] && LC_LANES[key].on) || "";
+}
 // Drawn disabled from the page snapshot, like every control here: only the
 // server's answer enables a switch, and ``lcPaintLanes`` repaints it from
 // that answer, never from the click.
@@ -818,7 +841,7 @@ function laneSwitch(key){
   const on = !!((L.strategy_lanes||{})[key]);
   // The lane's name and stages are its group's heading (liveControlStrip).
   return `<span class="navctl-k navctl-lane" data-lc-lane-box="${key}"
-    title="${h(spec.name)}车道开关（开：${h(spec.on)}；关：${h(spec.off)}）· 每次改动写 data/live_control_audit.jsonl"
+    title="${h(spec.name)}车道开关（开：${h(_lcLaneLiveOnText(key))}；关：${h(spec.off)}）· 每次改动写 data/live_control_audit.jsonl"
     ><span class="navctl-l lc-l-min">开关</span><button type="button"
       class="lc-sw lc-lane" role="switch" data-lc-lane="${key}"
       aria-checked="${on}" aria-label="${spec.name}车道开关" disabled

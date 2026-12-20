@@ -256,9 +256,10 @@ function sdCurrentExecLanesSummary(){
     const baseMin = baseA[0], baseMax = baseA[baseA.length - 1];
     if(S.enable_morning_solar_tau_gate_a === false || !tauByH.has(baseMin)) return new Set(baseA);
     let hStart = null;
+    const minTauGateA = S.min_tau_pos_a != null && isFinite(Number(S.min_tau_pos_a)) ? Number(S.min_tau_pos_a) : 0.138;
     for(let h = baseMin; h <= baseMax; h++){
       const tv = tauByH.get(h);
-      if(tv != null && tv >= 0.12 - 1e-9){ hStart = h; break; }
+      if(tv != null && tv >= minTauGateA - 1e-9){ hStart = h; break; }
     }
     if(hStart == null) return new Set();
     const laterMin = hrsB.size ? Math.min(...hrsB) : (baseMax + 2);
@@ -292,18 +293,23 @@ function sdNavStation(){
   });
   const p0 = sdCurrentP0Summary();
   document.querySelectorAll('button[data-sd-part=".sd-box-h|模型预测"]').forEach(b => {
-    b.textContent = p0 ? `模型预测（${p0.text}）` : "模型预测";
-    b.title = p0 ? `模型预测 · ${p0.tip}` : "模型预测";
+    b.textContent = p0 ? `p0（${p0.text}）` : "p0";
+    b.title = p0 ? `p0 · ${p0.tip}` : "p0";
   });
+  const curDay = sdCurrentDayObj();
+  const isYesterday = Boolean(curDay && curDay.role === "yesterday");
+  const isFutureDay = Boolean(curDay && curDay.role && curDay.role !== "today" && curDay.role !== "yesterday");
   const seb = sdCurrentSebSummary();
   document.querySelectorAll('button[data-sd-part=".sd-box-h|SEB-BSM 盘中物理状态机"]').forEach(b => {
-    b.textContent = seb ? `SEB-BSM 状态机（${seb.text}）` : "SEB-BSM 状态机";
-    b.title = seb ? `SEB-BSM 盘中物理状态机 · ${seb.tip}` : "SEB-BSM 盘中物理状态机";
+    b.textContent = seb ? `pseb（${seb.text}）` : "pseb";
+    b.title = seb
+      ? `pseb · ${seb.tip}${isYesterday ? "（昨日终版归档）" : ""}`
+      : (isFutureDay ? `pseb · ${curDay.event_date || "当日"} 无实时状态机（点击跳转至 P1 区块）` : "pseb");
   });
   const p1 = sdCurrentP1Summary();
   document.querySelectorAll('button[data-sd-part=".sd-p1-hero-title|P1 概率"]').forEach(b => {
-    b.textContent = p1 ? `P1 概率（${p1.text}）` : "P1 概率";
-    b.title = p1 ? `P1 概率 · ${p1.tip}` : "P1 概率";
+    b.textContent = p1 ? `p1（${p1.text}）` : "p1";
+    b.title = p1 ? `p1 · ${p1.tip}` : "p1";
   });
   const execLanes = sdCurrentExecLanesSummary();
   document.querySelectorAll('button[data-sd-part=".sd-box-h|执行层"]').forEach(b => {
@@ -1549,12 +1555,11 @@ function sdDay(day){
   // rain and read-only models still draw (user 2026-10-18「不要影响其他内容显示，
   // 比如taf、metar、实况等」).  An older payload carries none of them.
   if(!day.available) return `<div class="sd-day card" data-day="${sdEsc(day.event_date)}"><h3>${roleWord} ${sdEsc(day.event_date)}
-      <span class="muted sd-sub">${day.running_high_c != null ? `已报最高 <b>${sdTemp(day.running_high_c, 0, day)}</b> · ` : ""}这一天还没有任何已提交的概率信封，下面是实况、TAF、云雨、只读模型${(day.axis || []).length && (day.market || {}).available ? "与市场盘口下单器" : ""}。</span></h3>
+      <span class="muted sd-sub">${day.running_high_c != null ? `已报最高 <b>${sdTemp(day.running_high_c, 0, day)}</b> · ` : ""}这一天还没有任何已提交的概率信封，下面是实况、TAF、云雨与只读模型。</span></h3>
     ${sdTropicalRules(day)}
     ${"metar" in day ? `<div class="sd-four${sdWrf(day) ? " sd-five" : ""}">${sdLegacyMosP1(day)}${sdLegacyP1(day)}${sdDeterministic(day)}${sdMemberBayes(day)}${sdMos(day)}${sdWrf(day)}${sdTafMetar(day)}</div>${sdEvidence(day)}` : ""}
     ${(day.axis || []).length && (day.market || {}).available ? sdMarketBox(sdCalc(day)) : ""}
   </div>`;
-  const S = sdSeries(day);
   const head = (day.stages || {})[day.head_stage] || {};
   const isSebHead = day.head_stage === "P1" && (head.probability_method === "P0_SEB_BAYES" || String(head.version || "").startsWith("p0_seb_bayes_"));
   const isMosHead = day.head_stage === "P1" && (head.probability_method === "P0_MOS_BAYES" || isSebHead);
@@ -1568,12 +1573,7 @@ function sdDay(day){
     ${sdChain(day)}
     <!-- 各阶段统计表与它的说明不再显示 (user 2026-11-06 「这块内容不显示」) -->
     ${sdEvidence(day)}
-    <!-- 概率分布 just above the order tool (user 2026-11-06 「"概率分布"移动到"实盘下单器"上方」), both one block (「市场和下单属于一个板块内容」) -->
-    ${sdMarketBox(`<div class="sd-grid">
-      <div class="sd-cell"><div class="sd-t">概率分布（温度竖排，高温在上）</div>${sdDistSvg(day, S)}</div>
-      <div class="sd-cell">${sdBucketTable(day, S)}</div>
-    </div>
-    ${sdCalc(day)}`)}
+    ${sdMarketBox(sdCalc(day))}
   </div>`;
 }
 
@@ -1877,16 +1877,70 @@ function sdP1WaitReasonText(day){
   if(day && day.role === "today" && !(day.metar || []).length) return "等待当天首份 METAR 报文（当前由 P0 服务）";
   return "等待 P0＋SEB 贝叶斯信封（当前由 P0 服务）";
 }
+function _sdTriMktCol(){
+  return (typeof SD_COL !== "undefined" && SD_COL && SD_COL.MKT) ? SD_COL.MKT : "#f778ba";
+}
+function _sdTriBuildMktBook(day){
+  const book = {};
+  (((day && day.market && day.market.book) || [])).forEach(bk => {
+    if(bk && bk.bucket) book[bk.bucket] = bk;
+  });
+  return book;
+}
+function _sdTriPickMktVec(trendPts, curVec, atUtc, isLatest){
+  const hasCur = curVec && Object.keys(curVec).length > 0;
+  if(isLatest && hasCur) return curVec;
+  if(trendPts.length && atUtc){
+    const target = String(atUtc);
+    let chosen = null;
+    for(let i = 0; i < trendPts.length; i++){
+      if(String(trendPts[i].at_utc || "") <= target) chosen = trendPts[i].vector;
+      else break;
+    }
+    if(chosen && Object.keys(chosen).length) return chosen;
+  }
+  return null;
+}
+function _sdTriBucketTip(b, p0, ps, p1, pm, hasMktVal, mkRow, isLatest){
+  const lines = [
+    `${b}`,
+    `P0 盘前先验: ${(p0 * 100).toFixed(1)}%`,
+    `P_seb 盘中物理: ${(ps * 100).toFixed(1)}%`,
+    `P1 正式融合: ${(p1 * 100).toFixed(1)}%`,
+    `融合较盘前: ${((p1 - p0) * 100 >= 0 ? "+" : "−") + Math.abs((p1 - p0) * 100).toFixed(1)}%`,
+  ];
+  if(hasMktVal){
+    const edgeMkt = (p1 - pm) * 100;
+    lines.push(`市场盘口: ${(pm * 100).toFixed(1)}%（P1 − 市场 ${edgeMkt >= 0 ? "+" : "−"}${Math.abs(edgeMkt).toFixed(1)}%）`);
+  }
+  if(isLatest && mkRow){
+    const rawAsk = mkRow.best_ask ?? mkRow.yes_ask;
+    const rawBid = mkRow.best_bid ?? mkRow.yes_bid;
+    const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+    const bid = rawBid != null && rawBid !== "" && isFinite(Number(rawBid)) ? Number(rawBid) : null;
+    const qParts = [];
+    if(bid != null) qParts.push(`买一 ${bid.toFixed(3)}`);
+    if(ask != null) qParts.push(`卖一 ${ask.toFixed(3)}`);
+    if(qParts.length) lines.push(`实时报价: ${qParts.join(" · ")}`);
+  }
+  return lines.join("\n");
+}
 function _sdTriPickBuckets(frames, day){
   const all = new Set();
   frames.forEach(f => {
-    [f.p0, f.seb, f.p1].forEach(v => { if(v) Object.keys(v).forEach(k => all.add(k)); });
+    [f.p0, f.seb, f.p1, f.mkt].forEach(v => { if(v) Object.keys(v).forEach(k => all.add(k)); });
   });
   const ordered = Array.from(all).sort((a, b) => sdBucketTempOrder(a) - sdBucketTempOrder(b));
   if(!ordered.length) return [];
   let lo = ordered.length - 1, hi = 0;
   ordered.forEach((b, idx) => {
-    const mx = frames.reduce((m, f) => Math.max(m, Number((f.p0 || {})[b]) || 0, Number((f.seb || {})[b]) || 0, Number((f.p1 || {})[b]) || 0), 0);
+    const mx = frames.reduce((m, f) => Math.max(
+      m,
+      Number((f.p0 || {})[b]) || 0,
+      Number((f.seb || {})[b]) || 0,
+      Number((f.p1 || {})[b]) || 0,
+      Number((f.mkt || {})[b]) || 0
+    ), 0);
     if(mx >= 0.008){ if(idx < lo) lo = idx; if(idx > hi) hi = idx; }
   });
   if(lo > hi){ lo = 0; hi = ordered.length - 1; }
@@ -1908,6 +1962,12 @@ function _sdTriBuildFrames(day, e){
     if(b.post != null) latestP1[b.bucket] = Number(b.post) || 0;
   });
   const p0Cur = ((day.stages || {}).P0 || {}).vector || latestP0;
+  const mktObj = (day && day.market) || {};
+  const mktCur = (mktObj.vector && Object.keys(mktObj.vector).length) ? mktObj.vector : null;
+  const mktTrend = (Array.isArray(mktObj.trend) ? mktObj.trend : [])
+    .filter(pt => pt && pt.at_utc && pt.vector && Object.keys(pt.vector).length)
+    .slice()
+    .sort((a, b) => String(a.at_utc).localeCompare(String(b.at_utc)));
   const rawP1 = (day.timeline || []).filter(t => t && t.stage === "P1" && t.vector && Object.keys(t.vector).length);
   const frames = [];
   const vecDiff = (a, b) => {
@@ -1936,6 +1996,7 @@ function _sdTriBuildFrames(day, e){
       p0: p0v,
       seb: sebv,
       p1: p1v,
+      mkt: null,
       w_seb: pm.w_seb != null ? Number(pm.w_seb) : null,
       mu_fut_c: pm.mu_fut_c != null ? Number(pm.mu_fut_c) : null,
       p_lock: pm.p_lock != null ? Number(pm.p_lock) : null,
@@ -1955,6 +2016,7 @@ function _sdTriBuildFrames(day, e){
       p0: Object.keys(latestP0).length ? latestP0 : p0Cur,
       seb: latestSeb,
       p1: latestP1,
+      mkt: null,
       w_seb: seb.w_seb != null ? Number(seb.w_seb) : null,
       mu_fut_c: seb.mixture_mu_lock_c != null ? Number(seb.mixture_mu_lock_c) : (seb.mu_fut_c != null ? Number(seb.mu_fut_c) : null),
       p_lock: seb.p_peak_locked != null ? Number(seb.p_peak_locked) : null,
@@ -1975,13 +2037,23 @@ function _sdTriBuildFrames(day, e){
       frames[frames.length - 1] = {...last, excluded: headFrame.excluded, b0_bucket: headFrame.b0_bucket};
     }
   }
+  frames.forEach((f, idx) => {
+    f.mkt = _sdTriPickMktVec(mktTrend, mktCur, f.at_utc, idx === frames.length - 1);
+  });
   return frames;
 }
 function _sdTriComputeLayout(buckets, frames){
+  const hasMkt = frames.some(f => f.mkt && Object.keys(f.mkt).length > 0);
   let maxP = 0.35;
   frames.forEach(f => {
     buckets.forEach(b => {
-      maxP = Math.max(maxP, Number((f.p0 || {})[b]) || 0, Number((f.seb || {})[b]) || 0, Number((f.p1 || {})[b]) || 0);
+      maxP = Math.max(
+        maxP,
+        Number((f.p0 || {})[b]) || 0,
+        Number((f.seb || {})[b]) || 0,
+        Number((f.p1 || {})[b]) || 0,
+        Number((f.mkt || {})[b]) || 0
+      );
     });
   });
   const yMax = Math.min(1.0, Math.max(0.4, Math.ceil((maxP * 1.12) * 10) / 10));
@@ -1989,20 +2061,27 @@ function _sdTriComputeLayout(buckets, frames){
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const n = Math.max(1, buckets.length);
   const slotW = plotW / n;
-  const barW = Math.max(6, Math.min(18, (slotW * 0.72) / 3));
-  const gap = Math.max(1.5, Math.min(3.5, barW * 0.22));
-  const grpW = barW * 3 + gap * 2;
+  const nSeries = hasMkt ? 4 : 3;
+  const gap = Math.max(1, Math.min(2, slotW * 0.02));
+  const maxGrpW = Math.max(nSeries * 4 + (nSeries - 1) * gap, slotW * (hasMkt ? 0.62 : 0.58));
+  const barW = Math.max(4, Math.min(hasMkt ? 13 : 16, (maxGrpW - gap * (nSeries - 1)) / nSeries));
+  const grpW = barW * nSeries + gap * (nSeries - 1);
   const xCenter = i => padL + slotW * (i + 0.5);
   const yOf = p => padT + plotH * (1 - Math.max(0, Math.min(yMax, Number(p) || 0)) / yMax);
-  return {W, H, padL, padR, padT, padB, plotW, plotH, slotW, barW, gap, grpW, yMax, xCenter, yOf};
+  return {W, H, padL, padR, padT, padB, plotW, plotH, slotW, barW, gap, grpW, yMax, hasMkt, xCenter, yOf};
 }
-function _sdTriRenderSvgInner(buckets, frame, lay, keyId){
-  const {W, H, padL, padR, padT, padB, plotH, slotW, barW, gap, grpW, yMax, xCenter, yOf} = lay;
+function _sdTriRenderSvgInner(buckets, frame, lay, keyId, mktBook, isLatest){
+  const {W, H, padL, padR, padT, padB, plotH, slotW, barW, gap, grpW, yMax, hasMkt, xCenter, yOf} = lay;
+  const mktCol = _sdTriMktCol();
   const baseY = padT + plotH;
   const exSet = new Set(frame.excluded || []);
   const liveBkts = buckets.filter(b => !exSet.has(b) && ((Number((frame.p1 || {})[b]) || 0) >= 0.0005 || (Number((frame.seb || {})[b]) || 0) >= 0.0005));
   const b0 = frame.b0_bucket || (liveBkts.length ? liveBkts[0] : null);
   const modeBkt = frame.mode || buckets.reduce((best, b) => ((Number((frame.p1 || {})[b]) || 0) > (Number((frame.p1 || {})[best]) || 0) ? b : best), buckets[0]);
+  const frameHasMkt = !!(frame.mkt && Object.keys(frame.mkt).length > 0);
+  const mktModeBkt = frameHasMkt
+    ? buckets.reduce((best, b) => ((Number((frame.mkt || {})[b]) || 0) > (Number((frame.mkt || {})[best]) || 0) ? b : best), buckets[0])
+    : null;
   const parts = [];
   // Horizontal grid lines (4 ticks)
   for(let k = 0; k <= 4; k++){
@@ -2010,25 +2089,34 @@ function _sdTriRenderSvgInner(buckets, frame, lay, keyId){
     parts.push(`<line x1="${padL}" x2="${W - padR}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" stroke="var(--line)" stroke-width="${k === 0 ? 1 : 0.7}"${k === 0 ? "" : ` stroke-dasharray="3 3"`}/>`);
     parts.push(`<text x="${padL - 5}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--muted)">${Math.round(pv * 100)}%</text>`);
   }
-  const pts0 = [], ptsS = [], pts1 = [];
+  const pts0 = [], ptsS = [], pts1 = [], ptsM = [];
   buckets.forEach((b, i) => {
     const p0 = Number((frame.p0 || {})[b]) || 0;
     const ps = Number((frame.seb || {})[b]) || 0;
     const p1 = Number((frame.p1 || {})[b]) || 0;
+    const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
     const cx = xCenter(i), x0 = cx - grpW / 2;
-    const xB0 = x0, xBS = x0 + barW + gap, xB1 = x0 + (barW + gap) * 2;
-    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1);
-    const h0 = Math.max(0, baseY - y0), hS = Math.max(0, baseY - yS), h1 = Math.max(0, baseY - y1);
+    const xB0 = x0, xBS = x0 + barW + gap, xB1 = x0 + (barW + gap) * 2, xBM = x0 + (barW + gap) * 3;
+    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1), yM = yOf(pm);
+    const h0 = Math.max(0, baseY - y0), hS = Math.max(0, baseY - yS), h1 = Math.max(0, baseY - y1), hM = frameHasMkt ? Math.max(0, baseY - yM) : 0;
     const isDead = exSet.has(b) || (p1 < 0.0005 && ps < 0.0005 && b0 != null && sdBucketTempOrder(b) < sdBucketTempOrder(b0));
     const isMode = b === modeBkt && p1 >= 0.005;
-    if(isDead){
-      parts.push(`<rect x="${(cx - slotW * 0.44).toFixed(1)}" y="${padT}" width="${(slotW * 0.88).toFixed(1)}" height="${plotH}" rx="3" fill="#ef4444" fill-opacity="0.06"/>`);
-    } else if(isMode){
-      parts.push(`<rect x="${(cx - slotW * 0.44).toFixed(1)}" y="${padT}" width="${(slotW * 0.88).toFixed(1)}" height="${plotH}" rx="4" fill="var(--c)" fill-opacity="0.07"/>`);
+    const slotBoxX = (cx - slotW * 0.43).toFixed(1), slotBoxW = (slotW * 0.86).toFixed(1);
+    if(isMode){
+      parts.push(`<rect class="sd-tri-slot" x="${slotBoxX}" y="${padT}" width="${slotBoxW}" height="${plotH}" rx="5" fill="var(--c)" fill-opacity="0.09" stroke="var(--c)" stroke-opacity="0.34" stroke-width="1"/>`);
+    } else {
+      parts.push(`<rect class="sd-tri-slot" x="${slotBoxX}" y="${padT}" width="${slotBoxW}" height="${plotH}" rx="5" fill="var(--card,#fff)" fill-opacity="${i % 2 ? "0.52" : "0.28"}" stroke="var(--line)" stroke-opacity="0.58" stroke-width="0.8"/>`);
+    }
+    if(i > 0){
+      const sepX = (padL + slotW * i).toFixed(1);
+      parts.push(`<line class="sd-tri-sep" x1="${sepX}" x2="${sepX}" y1="${padT}" y2="${(baseY + 26).toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3" stroke-opacity="0.9"/>`);
     }
     parts.push(`<rect class="sd-tri-bar" data-s="p0" data-i="${i}" x="${xB0.toFixed(1)}" y="${y0.toFixed(1)}" width="${barW.toFixed(1)}" height="${h0.toFixed(1)}" rx="2" fill="#64748b" fill-opacity="0.52"/>`);
     parts.push(`<rect class="sd-tri-bar" data-s="seb" data-i="${i}" x="${xBS.toFixed(1)}" y="${yS.toFixed(1)}" width="${barW.toFixed(1)}" height="${hS.toFixed(1)}" rx="2" fill="#2563eb" fill-opacity="0.78"/>`);
     parts.push(`<rect class="sd-tri-bar" data-s="p1" data-i="${i}" x="${xB1.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${h1.toFixed(1)}" rx="2" fill="var(--c)" fill-opacity="${isMode ? "0.96" : "0.84"}"/>`);
+    if(hasMkt){
+      parts.push(`<rect class="sd-tri-bar" data-s="mkt" data-i="${i}" x="${xBM.toFixed(1)}" y="${(frameHasMkt ? yM : baseY).toFixed(1)}" width="${barW.toFixed(1)}" height="${hM.toFixed(1)}" rx="2" fill="${mktCol}" fill-opacity="${frameHasMkt ? (b === mktModeBkt ? "0.92" : "0.78") : "0"}"/>`);
+    }
     if(isMode && p1 >= 0.01){
       parts.push(`<text class="sd-tri-lbl" data-i="${i}" x="${(xB1 + barW / 2).toFixed(1)}" y="${Math.max(padT + 9, y1 - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--c)">${(p1 * 100).toFixed(1)}%</text>`);
     }
@@ -2042,19 +2130,28 @@ function _sdTriRenderSvgInner(buckets, frame, lay, keyId){
     pts0.push(`${(xB0 + barW / 2).toFixed(1)},${y0.toFixed(1)}`);
     ptsS.push(`${(xBS + barW / 2).toFixed(1)},${yS.toFixed(1)}`);
     pts1.push(`${(xB1 + barW / 2).toFixed(1)},${y1.toFixed(1)}`);
-    const tip = `${b}\nP0 盘前先验: ${(p0 * 100).toFixed(1)}%\nP_seb 盘中物理: ${(ps * 100).toFixed(1)}%\nP1 正式融合: ${(p1 * 100).toFixed(1)}%\n融合较盘前: ${((p1 - p0) * 100 >= 0 ? "+" : "−") + Math.abs((p1 - p0) * 100).toFixed(1)}%`;
+    if(hasMkt) ptsM.push(`${(xBM + barW / 2).toFixed(1)},${(frameHasMkt ? yM : baseY).toFixed(1)}`);
+    const tip = _sdTriBucketTip(b, p0, ps, p1, pm, frameHasMkt, (mktBook || {})[b] || null, isLatest);
     parts.push(`<rect class="sd-tri-hit" x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 28}" onmouseenter="sdTriHover('${sdEsc(keyId)}',${i})" onmouseleave="sdTriHover('${sdEsc(keyId)}',-1)"><title>${sdEsc(tip)}</title></rect>`);
   });
   if(buckets.length >= 2){
     parts.push(`<polyline class="sd-tri-line" data-s="p0" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.85" points="${pts0.join(" ")}" style="pointer-events:none"/>`);
     parts.push(`<polyline class="sd-tri-line" data-s="seb" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-opacity="0.85" points="${ptsS.join(" ")}" style="pointer-events:none"/>`);
     parts.push(`<polyline class="sd-tri-line" data-s="p1" fill="none" stroke="var(--c)" stroke-width="2.2" points="${pts1.join(" ")}" style="pointer-events:none"/>`);
+    if(hasMkt){
+      parts.push(`<polyline class="sd-tri-line" data-s="mkt" fill="none" stroke="${mktCol}" stroke-width="1.8" stroke-dasharray="3 2" stroke-opacity="${frameHasMkt ? "0.92" : "0"}" points="${ptsM.join(" ")}" style="pointer-events:none"/>`);
+    }
   }
   buckets.forEach((b, i) => {
     const cx = xCenter(i), x0 = cx - grpW / 2;
     const p1 = Number((frame.p1 || {})[b]) || 0;
     const y1 = yOf(p1);
     parts.push(`<circle class="sd-tri-dot" data-s="p1" data-i="${i}" cx="${(x0 + (barW + gap) * 2 + barW / 2).toFixed(1)}" cy="${y1.toFixed(1)}" r="${b === modeBkt ? 3.5 : 2.3}" fill="var(--c)" stroke="var(--card,#fff)" stroke-width="1.2" style="pointer-events:none"/>`);
+    if(hasMkt){
+      const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
+      const yM = frameHasMkt ? yOf(pm) : baseY;
+      parts.push(`<circle class="sd-tri-dot" data-s="mkt" data-i="${i}" cx="${(x0 + (barW + gap) * 3 + barW / 2).toFixed(1)}" cy="${yM.toFixed(1)}" r="${b === mktModeBkt ? 3.1 : 2.1}" fill="${mktCol}" fill-opacity="${frameHasMkt ? "1" : "0"}" stroke="var(--card,#fff)" stroke-width="1.1" style="pointer-events:none"/>`);
+    }
   });
   return parts.join("");
 }
@@ -2064,10 +2161,15 @@ function _sdTriFootMetaHtml(frame, isLatest, day){
     : (frame.evidence_mode === "FULL_SAT_MOS" || frame.evidence_mode === "FULL_SAT")
     ? `<span class="sd-mode-sat-tag">卫星</span>`
     : "";
+  const mktObj = (day && day.market) || {};
+  const mktInfo = isLatest && mktObj.observed_at_utc
+    ? `<span>盘口 <b>${sdEsc(sdLocal(mktObj.observed_at_utc, true))}</b>${mktObj.mid_sum != null ? ` · 中价和 ${sdN(mktObj.mid_sum, 3)}` : ""}${mktObj.reference_state && mktObj.reference_state !== "complete" ? ` · <span class="down">不完整</span>` : ""}</span>`
+    : "";
   const bits = [
     `<span>${isLatest ? `<span class="sd-tri-live-dot"></span>` : ""}<b>${sdEsc(sdLocal(frame.at_utc, true))}</b>${modeTag}</span>`,
     frame.w_seb != null ? `<span>实况权重 <b>${Math.round(frame.w_seb * 100)}%</b></span>` : "",
     frame.mu_fut_c != null ? `<span>物理中心 <b>${sdTemp(frame.mu_fut_c, 2, day)}</b></span>` : "",
+    mktInfo,
     frame.cause && frame.cause.length ? `<span>${sdEsc(frame.cause.slice(0, 2).join(" · "))}</span>` : "",
   ].filter(Boolean);
   return bits.join(" · ");
@@ -2084,41 +2186,62 @@ function _sdTriApplyFrame(keyId, newIdx, fromUser){
   const box = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"]`);
   if(!box) return;
   const frame = st.frames[idx];
-  const {buckets, lay, day} = st;
+  const isLatest = idx === n - 1;
+  const {buckets, lay, day, mktBook} = st;
   const svg = box.querySelector("svg.sd-tri-svg");
   if(svg){
     const baseY = lay.padT + lay.plotH;
-    const pts0 = [], ptsS = [], pts1 = [];
+    const pts0 = [], ptsS = [], pts1 = [], ptsM = [];
     const modeBkt = frame.mode || buckets.reduce((best, b) => ((Number((frame.p1 || {})[b]) || 0) > (Number((frame.p1 || {})[best]) || 0) ? b : best), buckets[0]);
+    const frameHasMkt = !!(lay.hasMkt && frame.mkt && Object.keys(frame.mkt).length > 0);
+    const mktModeBkt = frameHasMkt
+      ? buckets.reduce((best, b) => ((Number((frame.mkt || {})[b]) || 0) > (Number((frame.mkt || {})[best]) || 0) ? b : best), buckets[0])
+      : null;
     buckets.forEach((b, i) => {
       const p0 = Number((frame.p0 || {})[b]) || 0;
       const ps = Number((frame.seb || {})[b]) || 0;
       const p1 = Number((frame.p1 || {})[b]) || 0;
+      const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
       const cx = lay.xCenter(i), x0 = cx - lay.grpW / 2;
-      const y0 = lay.yOf(p0), yS = lay.yOf(ps), y1 = lay.yOf(p1);
+      const y0 = lay.yOf(p0), yS = lay.yOf(ps), y1 = lay.yOf(p1), yM = frameHasMkt ? lay.yOf(pm) : baseY;
       const r0 = svg.querySelector(`.sd-tri-bar[data-s="p0"][data-i="${i}"]`);
       const rS = svg.querySelector(`.sd-tri-bar[data-s="seb"][data-i="${i}"]`);
       const r1 = svg.querySelector(`.sd-tri-bar[data-s="p1"][data-i="${i}"]`);
+      const rM = svg.querySelector(`.sd-tri-bar[data-s="mkt"][data-i="${i}"]`);
       if(r0){ r0.setAttribute("y", y0.toFixed(1)); r0.setAttribute("height", Math.max(0, baseY - y0).toFixed(1)); }
       if(rS){ rS.setAttribute("y", yS.toFixed(1)); rS.setAttribute("height", Math.max(0, baseY - yS).toFixed(1)); }
       if(r1){ r1.setAttribute("y", y1.toFixed(1)); r1.setAttribute("height", Math.max(0, baseY - y1).toFixed(1)); r1.setAttribute("fill-opacity", b === modeBkt ? "0.96" : "0.84"); }
+      if(rM){
+        rM.setAttribute("y", yM.toFixed(1));
+        rM.setAttribute("height", (frameHasMkt ? Math.max(0, baseY - yM) : 0).toFixed(1));
+        rM.setAttribute("fill-opacity", frameHasMkt ? (b === mktModeBkt ? "0.92" : "0.78") : "0");
+      }
       const d1 = svg.querySelector(`.sd-tri-dot[data-s="p1"][data-i="${i}"]`);
       if(d1){ d1.setAttribute("cy", y1.toFixed(1)); d1.setAttribute("r", b === modeBkt ? "3.5" : "2.3"); }
+      const dM = svg.querySelector(`.sd-tri-dot[data-s="mkt"][data-i="${i}"]`);
+      if(dM){
+        dM.setAttribute("cy", yM.toFixed(1));
+        dM.setAttribute("r", b === mktModeBkt ? "3.1" : "2.1");
+        dM.setAttribute("fill-opacity", frameHasMkt ? "1" : "0");
+      }
       pts0.push(`${(x0 + lay.barW / 2).toFixed(1)},${y0.toFixed(1)}`);
       ptsS.push(`${(x0 + lay.barW + lay.gap + lay.barW / 2).toFixed(1)},${yS.toFixed(1)}`);
       pts1.push(`${(x0 + (lay.barW + lay.gap) * 2 + lay.barW / 2).toFixed(1)},${y1.toFixed(1)}`);
+      if(lay.hasMkt) ptsM.push(`${(x0 + (lay.barW + lay.gap) * 3 + lay.barW / 2).toFixed(1)},${yM.toFixed(1)}`);
       const hit = svg.querySelectorAll(".sd-tri-hit")[i];
       if(hit){
         const titleEl = hit.querySelector("title");
-        if(titleEl) titleEl.textContent = `${b}\nP0 盘前先验: ${(p0 * 100).toFixed(1)}%\nP_seb 盘中物理: ${(ps * 100).toFixed(1)}%\nP1 正式融合: ${(p1 * 100).toFixed(1)}%\n融合较盘前: ${((p1 - p0) * 100 >= 0 ? "+" : "−") + Math.abs((p1 - p0) * 100).toFixed(1)}%`;
+        if(titleEl) titleEl.textContent = _sdTriBucketTip(b, p0, ps, p1, pm, frameHasMkt, (mktBook || {})[b] || null, isLatest);
       }
     });
     const l0 = svg.querySelector('.sd-tri-line[data-s="p0"]');
     const lS = svg.querySelector('.sd-tri-line[data-s="seb"]');
     const l1 = svg.querySelector('.sd-tri-line[data-s="p1"]');
+    const lM = svg.querySelector('.sd-tri-line[data-s="mkt"]');
     if(l0) l0.setAttribute("points", pts0.join(" "));
     if(lS) lS.setAttribute("points", ptsS.join(" "));
     if(l1) l1.setAttribute("points", pts1.join(" "));
+    if(lM){ lM.setAttribute("points", ptsM.join(" ")); lM.setAttribute("stroke-opacity", frameHasMkt ? "0.92" : "0"); }
     // Update single mode peak label
     svg.querySelectorAll(".sd-tri-lbl").forEach(el => el.remove());
     const mIdx = buckets.indexOf(modeBkt);
@@ -2145,9 +2268,9 @@ function _sdTriApplyFrame(keyId, newIdx, fromUser){
   const idxEl = box.querySelector(".sd-tri-idx");
   if(idxEl) idxEl.textContent = `${idx + 1}/${n}`;
   const latestBtn = box.querySelector(".sd-tri-latest");
-  if(latestBtn) latestBtn.classList.toggle("active", idx === n - 1);
+  if(latestBtn) latestBtn.classList.toggle("active", isLatest);
   const metaEl = box.querySelector(".sd-tri-meta");
-  if(metaEl) metaEl.innerHTML = _sdTriFootMetaHtml(frame, idx === n - 1, day);
+  if(metaEl) metaEl.innerHTML = _sdTriFootMetaHtml(frame, isLatest, day);
 }
 if(typeof window !== "undefined"){
   window.__SD_TRI_STORE = window.__SD_TRI_STORE || {};
@@ -2202,15 +2325,59 @@ if(typeof window !== "undefined"){
     const el = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"] .sd-tri-hover`);
     if(!el) return;
     if(bIdx < 0 || bIdx >= st.buckets.length){
-      el.textContent = "悬停温度桶看 P0 / P_seb / P1 精确对比";
+      el.textContent = "悬停温度桶看 P0 / P_seb / P1 / 市场盘口 精确对比";
       return;
     }
     const b = st.buckets[bIdx], f = st.frames[st.idx] || st.frames[st.frames.length - 1];
+    const isLatest = st.idx === st.frames.length - 1;
     const p0 = (Number((f.p0 || {})[b]) || 0) * 100;
     const ps = (Number((f.seb || {})[b]) || 0) * 100;
     const p1 = (Number((f.p1 || {})[b]) || 0) * 100;
-    const d10 = p1 - p0;
-    el.innerHTML = `<b>${sdEsc(b)}</b>：P0 ${p0.toFixed(1)}% · P_seb <span style="color:#2563eb">${ps.toFixed(1)}%</span> · P1 <b style="color:var(--c)">${p1.toFixed(1)}%</b>（${d10 >= 0 ? "+" : "−"}${Math.abs(d10).toFixed(1)}%）`;
+    const hasMktVal = !!(f.mkt && Object.keys(f.mkt).length > 0);
+    const mktCol = _sdTriMktCol();
+    let mktPart = "";
+    if(hasMktVal){
+      const pm = (Number((f.mkt || {})[b]) || 0) * 100;
+      const d1m = p1 - pm;
+      const mkRow = isLatest ? ((st.mktBook || {})[b] || null) : null;
+      const rawAsk = mkRow ? (mkRow.best_ask ?? mkRow.yes_ask) : null;
+      const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+      mktPart = ` · 市场 <b style="color:${mktCol}">${pm.toFixed(1)}%</b>（P1−市场 ${d1m >= 0 ? "+" : "−"}${Math.abs(d1m).toFixed(1)}%${ask != null ? ` · 卖一 ${ask.toFixed(3)}` : ""}）`;
+    } else {
+      const d10 = p1 - p0;
+      mktPart = `（较P0 ${d10 >= 0 ? "+" : "−"}${Math.abs(d10).toFixed(1)}%）`;
+    }
+    el.innerHTML = `<b>${sdEsc(b)}</b>：P0 ${p0.toFixed(1)}% · P_seb <span style="color:#2563eb">${ps.toFixed(1)}%</span> · P1 <b style="color:var(--c)">${p1.toFixed(1)}%</b>${mktPart}`;
+  };
+  window.sdRefreshTriMarket = function(day){
+    if(!day || typeof document === "undefined") return;
+    const stPrefix = (typeof SD !== "undefined" && SD && SD.data && SD.data.station_id) ? String(SD.data.station_id) + "_" : "";
+    const keyId = String(stPrefix + (day.event_date || "day") + "_p1_tri").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const box = document.querySelector(`.sd-tri-box[data-tri-key="${keyId}"]`);
+    const st = (window.__SD_TRI_STORE || {})[keyId];
+    if(!box || !st || !st.frames.length) return;
+    const vec = (day.market && day.market.vector && Object.keys(day.market.vector).length) ? day.market.vector : null;
+    const newBook = _sdTriBuildMktBook(day);
+    st.day = day;
+    st.mktBook = newBook;
+    if(vec) st.frames[st.frames.length - 1].mkt = vec;
+    const vecMax = vec ? Object.values(vec).reduce((m, v) => Math.max(m, Number(v) || 0), 0) : 0;
+    const hasNewBkt = vec ? Object.keys(vec).some(b => (Number(vec[b]) || 0) >= 0.008 && !st.buckets.includes(b)) : false;
+    if((!st.lay.hasMkt && vec) || vecMax > st.lay.yMax || hasNewBkt){
+      const e = (day.stages || {}).P1;
+      if(e){
+        const html = sdP1TriDistChart(day, e);
+        if(html){
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          if(tmp.firstElementChild) box.replaceWith(tmp.firstElementChild);
+        }
+      }
+      return;
+    }
+    if(st.followLatest !== false){
+      _sdTriApplyFrame(keyId, st.frames.length - 1, false);
+    }
   };
 }
 function sdP1TriDistChart(day, e){
@@ -2220,6 +2387,7 @@ function sdP1TriDistChart(day, e){
   const buckets = _sdTriPickBuckets(frames, day);
   if(!buckets.length) return "";
   const lay = _sdTriComputeLayout(buckets, frames);
+  const mktBook = _sdTriBuildMktBook(day);
   const stPrefix = (typeof SD !== "undefined" && SD && SD.data && SD.data.station_id) ? String(SD.data.station_id) + "_" : "";
   const keyId = String(stPrefix + (day.event_date || "day") + "_p1_tri").replace(/[^a-zA-Z0-9_-]/g, "_");
   let activeIdx = frames.length - 1;
@@ -2229,35 +2397,38 @@ function sdP1TriDistChart(day, e){
     if(prev && prev.timer){ clearInterval(prev.timer); prev.timer = null; }
     const follow = prev ? (prev.followLatest !== false) : true;
     activeIdx = follow ? (frames.length - 1) : Math.max(0, Math.min(frames.length - 1, prev.idx || 0));
-    window.__SD_TRI_STORE[keyId] = {frames, buckets, lay, day, idx: activeIdx, followLatest: follow, timer: null};
+    window.__SD_TRI_STORE[keyId] = {frames, buckets, lay, day, mktBook, idx: activeIdx, followLatest: follow, timer: null};
   }
   const frame = frames[activeIdx];
   const n = frames.length;
+  const isLatest = activeIdx === n - 1;
   const ctrlHtml = n >= 2
     ? `<div class="sd-tri-ctrl">`
-      + `<button type="button" class="sd-tri-btn sd-tri-play" onclick="sdTriPlay('${sdEsc(keyId)}')" title="按盘中时间顺序动态播放 P0 / P_seb / P1 概率分布演变">▶ 播放演变</button>`
+      + `<button type="button" class="sd-tri-btn sd-tri-play" onclick="sdTriPlay('${sdEsc(keyId)}')" title="按盘中时间顺序动态播放 P0 / P_seb / P1 / 市场盘口 概率分布演变">▶ 播放演变</button>`
       + `<button type="button" class="sd-tri-btn" onclick="sdTriStep('${sdEsc(keyId)}',-1)" title="上一笔变化">‹</button>`
       + `<input type="range" class="sd-tri-slider" min="0" max="${n - 1}" value="${activeIdx}" oninput="sdTriSeek('${sdEsc(keyId)}',this.value)" aria-label="盘中时点滑块">`
       + `<button type="button" class="sd-tri-btn" onclick="sdTriStep('${sdEsc(keyId)}',1)" title="下一笔变化">›</button>`
       + `<span class="sd-tri-idx">${activeIdx + 1}/${n}</span>`
-      + `<button type="button" class="sd-tri-btn sd-tri-latest${activeIdx === n - 1 ? " active" : ""}" onclick="sdTriLatest('${sdEsc(keyId)}')" title="跳回并跟随最新实时分布">最新</button>`
+      + `<button type="button" class="sd-tri-btn sd-tri-latest${isLatest ? " active" : ""}" onclick="sdTriLatest('${sdEsc(keyId)}')" title="跳回并跟随最新实时分布">最新</button>`
       + `</div>`
     : `<div class="sd-tri-ctrl"><span class="sd-tri-idx"><span class="sd-tri-live-dot"></span>实时</span></div>`;
-  const svgInner = _sdTriRenderSvgInner(buckets, frame, lay, keyId);
+  const svgInner = _sdTriRenderSvgInner(buckets, frame, lay, keyId, mktBook, isLatest);
+  const mktLeg = `<span class="sd-tri-leg-i"><i class="sd-tri-sw mkt" style="background:${_sdTriMktCol()}"></i>市场盘口${lay.hasMkt ? "" : "（暂无）"}</span>`;
   return `<div class="sd-tri-box" data-tri-key="${sdEsc(keyId)}">`
     + `<div class="sd-tri-hd">`
-    + `<div class="sd-tri-title"><span>P0 · P_seb · P1 分桶概率分布对比</span>`
+    + `<div class="sd-tri-title"><span>P0 · P_seb · P1 · 市场盘口 分桶概率分布对比</span>`
     + `<span class="sd-tri-leg">`
     + `<span class="sd-tri-leg-i"><i class="sd-tri-sw p0"></i>P0 盘前先验</span>`
     + `<span class="sd-tri-leg-i"><i class="sd-tri-sw seb"></i>P_seb 盘中物理</span>`
     + `<span class="sd-tri-leg-i"><i class="sd-tri-sw p1"></i>P1 正式融合</span>`
+    + mktLeg
     + `</span></div>`
     + ctrlHtml
     + `</div>`
-    + `<div class="sd-tri-svg-wrap"><svg class="sd-tri-svg" viewBox="0 0 ${lay.W} ${lay.H}" role="img" aria-label="P0、P_seb 与 P1 三分布分桶概率对比图">${svgInner}</svg></div>`
+    + `<div class="sd-tri-svg-wrap"><svg class="sd-tri-svg" viewBox="0 0 ${lay.W} ${lay.H}" role="img" aria-label="P0、P_seb、P1 与市场盘口分桶概率对比图">${svgInner}</svg></div>`
     + `<div class="sd-tri-foot">`
-    + `<div class="sd-tri-meta">${_sdTriFootMetaHtml(frame, activeIdx === n - 1, day)}</div>`
-    + `<div class="sd-tri-hover">悬停温度桶看 P0 / P_seb / P1 精确对比</div>`
+    + `<div class="sd-tri-meta">${_sdTriFootMetaHtml(frame, isLatest, day)}</div>`
+    + `<div class="sd-tri-hover">悬停温度桶看 P0 / P_seb / P1 / 市场盘口 精确对比</div>`
     + `</div>`
     + `</div>`;
 }
@@ -2384,7 +2555,7 @@ function sdP1HeroCard(day){
   const headlineVal = modeC != null ? sdTemperature(modeC) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c));
   const centerTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode ? ` · 众数桶 ${st.mode}${st.mode_p != null ? ` (${sdPc(st.mode_p, 1)})` : ""}` : ""}；分布均值 ${sdTemperature(st.mean_c, day)}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}；版本 ${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}（零宽限）；决策于 ${sdLocal(e.decided_at_utc, true)}`;
   const trendHtml = sdStageTrend(day, stage);
-  const moveHtml = sdStageMove(e, stage);
+  const moveHtml = sdStageMove(e, stage, day);
   const triDistHtml = isSeb ? sdP1TriDistChart(day, e) : "";
   const recentHtml = sdRecentRuns(day, stage);
   const recentFold = sdFoldRecent("p1-hero-recent", "最近 10 次 P1 变化", recentHtml);
@@ -2567,6 +2738,9 @@ function sdStageMove(e, stage, day){
     const isV11 = /^p0_seb_bayes_v(1[1-9]|[2-9]\d)/.test(String(e.version || "")) || seb.is_v11 === true || seb.mixture_pi_break != null;
     const isThreeState = /^p0_seb_bayes_v(2[1-9]|[3-9]\d)/.test(String(e.version || "")) || seb.mixture_pi_adv != null;
     const isV23Plus = /^p0_seb_bayes_v(2[3-9]|[3-9]\d)/.test(String(e.version || ""));
+    const isV32Serial = /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(e.version || ""));
+    const v32Wb = (typeof D !== "undefined" && D && D.seb_bayes_whitebox) || {};
+    const v32D3On = isV32Serial && (v32Wb.enable_d3 === true || (v32Wb.v32_architecture && v32Wb.v32_architecture.enable_d3 === true));
     const hh2 = e.evidence_hour == null ? "—" : `${String(e.evidence_hour).padStart(2, "0")}:00`;
     const lockP = seb.p_peak_locked;
     const lockHi = lockP != null && lockP >= 0.35;
@@ -2608,7 +2782,7 @@ function sdStageMove(e, stage, day){
     const kpi = isV11
       ? `<div class="sd-seb-kpi">`
         + `<div class="sd-seb-k" title="${sdEsc(isThreeState ? "三态删失 Student-t 物理闭式期望最高温（T_imp）" : "删失 Student-t 物理闭式期望最高温（T_imp）")}"><span>物理预期最高温</span><b>${tImp == null ? (muLock == null ? "—" : sdTemp(muLock, 2, day)) : sdTemp(tImp, 2, day)}</b></div>`
-        + (pkHM != null ? `<div class="sd-seb-k hot" style="border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.10)" title="${sdEsc(`24h 抛物线与白昼主峰推算最高温时刻（当地 ${pkHM}${seb.peak_regime === "NOCTURNAL_WARM_ADV" ? " · 夜间暖锋延后" : (seb.peak_regime === "EARLY_COLD_FRONT" ? " · 凌晨冷锋早峰" : " · 午后日照峰")}${h2p != null ? (h2p > 0 ? ` · 距见顶还有 ${h2p.toFixed(1)}h` : ` · 已过预计峰 ${Math.abs(h2p).toFixed(1)}h`) : ""}）`)}"><span style="color:#fbbf24">推算见顶时刻</span><b style="color:#fbbf24">${pkHM}${pkTag ? ` · ${pkTag}` : ""}</b></div>` : "")
+        + (pkHM != null ? `<div class="sd-seb-k hot" style="border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.10)" title="${sdEsc(`24h 抛物线与白昼主峰推算最高温时刻（当地 ${pkHM}${seb.peak_regime === "NOCTURNAL_WARM_ADV" ? " · 夜间暖锋延后" : (seb.peak_regime === "EARLY_COLD_FRONT" ? " · 凌晨冷锋早峰" : " · 午后日照峰")}${h2p != null ? (h2p > 0 ? ` · 距见顶还有 ${h2p.toFixed(1)}h` : ` · 已过预计峰 ${Math.abs(h2p).toFixed(1)}h`) : ""}）`)}"><span style="color:var(--amber)">推算见顶时刻</span><b style="color:var(--amber)">${pkHM}${pkTag ? ` · ${pkTag}` : ""}</b></div>` : "")
         + `<div class="sd-seb-k" title="${sdEsc(`${isThreeState ? "三态物理混合" : "物理状态机"}：${forkTipParts.join(" · ")}`)}"><span>${forkLabel}</span><b>${forkVal}</b></div>`
         + `<div class="sd-seb-k${lockHi ? " hot" : ""}" title="${sdEsc(`保底桶${seb.b0_bucket ? ` ${seb.b0_bucket}` : " b0"} 的物理封顶概率（p_peak_locked）`)}"><span>封顶概率</span><b>${lockP == null ? "—" : sdPc(lockP, 1)}</b></div>`
         + `<div class="sd-seb-k" title="${sdEsc(`白天升温太阳进度 τ（0% 日出 → 100% 过峰）与当前观测证据模式（${e.evidence_mode || "—"}）`)}"><span>白天进度 · 证据</span><b>${seb.tau == null ? sdEsc(sdSebPhaseLabel(seb.solar_phase)) : `${Math.round(seb.tau * 100)}%`}${evModeTag ? ` · ${evModeTag}` : ""}</b></div>`
@@ -2634,17 +2808,24 @@ function sdStageMove(e, stage, day){
       + `</span>`
       + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdTemp(e.running_high_c, 1, day)}${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdTempDiff(sigEff, 2, day)}</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
     const math = kpi + `<details class="sd-fold-recent sd-seb-detail" data-sd-fold="p1-seb-math"><summary>${isV11 ? "物理分解与卫星血统" : "物理分解与卫星血统"}</summary><div class="sd-cons-p">${mathDetail}</div></details>`;
-    const tip = isV11
+    const tip = isV32Serial
+      ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")} · 形态 3 串行解耦）＝Stage-A 冻结 v31 三态物理核（μ_lock / μ_break / μ_adv ＋ A2FLOOR）${v32D3On ? "＋D3 3参细网格自校准输出 P_seb_cal（G=169, c_nar=0.85）" : ""} → Stage-B 纯 NumPy PCHIP 保单调刚性平移＋Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留，含 λ_lin 防黑天鹅保底）；左边是 P0 先验，中间是${v32D3On ? "D3 校准后 P_seb_cal" : "纯物理 P_seb"}，右边是串行融合 P1 与下游 Brake_LCB_VAR06 交易信念 P_exec。`
+      : isV11
       ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝${isThreeState ? "三态物理状态机（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫" : "物理状态机（维持态 μ_lock / 破云态 μ_break"}，16 类全字段 METAR 21 维活跃单调通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（${isV23Plus ? 10 : 11} 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
       : `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝P0 先验与地表能量收支状态机（SEB）按权重 w_seb 融合，叠加太阳阶段/辐射/风场/高空强迫、锁顶概率与 canonical 已报最高硬下界截断；左边是所绑定的 P0 根，右边是 P0＋SEB 服务向量（零宽限，不回退旧 P1）。`;
     const marketBook = {};
     (((day && day.market && day.market.book) || [])).forEach(bk => { if(bk && bk.bucket) marketBook[bk.bucket] = bk; });
-    return sdMoveBox("SEB 贝叶斯挪", S.delta_c, S, ["p0", "p1"], math, tip, "", true, {
+    const marketVec = (day && day.market && day.market.vector) || {};
+    const moveTitle = isV32Serial ? (v32D3On ? "SEB 串行贝叶斯挪（v32·D3）" : "SEB 串行贝叶斯挪（v32）") : "SEB 贝叶斯挪";
+    return sdMoveBox(moveTitle, S.delta_c, S, ["p0", "p1"], math, tip, "", true, {
       excluded: e.excluded || [],
       b0Bucket: seb.b0_bucket || null,
       lockP: lockP,
       isV11: isV11,
+      isV32Serial: isV32Serial,
+      v32D3On: v32D3On,
       marketBook: marketBook,
+      marketVec: marketVec,
     });
   }
   if(isMos){
@@ -2697,11 +2878,25 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
   };
   const buckets = [...(S.buckets || [])].sort((a, b) => ordKey(a.bucket) - ordKey(b.bucket));
   const hasSeb = buckets.some(b => b.seb != null);
-  const disK = S.disagree_penalty_k != null && isFinite(S.disagree_penalty_k) ? Number(S.disagree_penalty_k) : 0.25;
+  const liveHybCfg = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
+  const disK = liveHybCfg.disagree_penalty_k != null && isFinite(Number(liveHybCfg.disagree_penalty_k))
+    ? Number(liveHybCfg.disagree_penalty_k)
+    : (S.disagree_penalty_k != null && isFinite(S.disagree_penalty_k) ? Number(S.disagree_penalty_k) : 0.25);
+  const bMode = String(liveHybCfg.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bLam = liveHybCfg.brake_lcb_lambda != null && isFinite(Number(liveHybCfg.brake_lcb_lambda)) ? Number(liveHybCfg.brake_lcb_lambda) : 0.75;
+  const bC0 = liveHybCfg.brake_var_c0 != null && isFinite(Number(liveHybCfg.brake_var_c0)) ? Number(liveHybCfg.brake_var_c0) : 0.06;
+  const bC1 = liveHybCfg.brake_center_c1 != null && isFinite(Number(liveHybCfg.brake_center_c1)) ? Number(liveHybCfg.brake_center_c1) : 0.02;
+  const execFormulaTip = bMode === "lcb_var_brake"
+    ? `交易信念 P_exec（Brake_LCB_VAR06）：max(0, min(P1, ${(1 - bLam).toFixed(2)}·P1 + ${bLam.toFixed(2)}·P_seb) − (${bC0.toFixed(2)}·P1(1−P1) + ${bC1.toFixed(2)}·d_center))`
+    : `交易信念 P_exec = max(0, P1 − ${disK}·|P1 − P_seb|)`;
   const calcExec = b => {
     if(b.p_exec != null && isFinite(b.p_exec)) return Number(b.p_exec);
     if(b.post == null || b.seb == null) return null;
     const v1 = Number(b.post), vs = Number(b.seb);
+    if(bMode === "lcb_var_brake"){
+      const blend = (1 - bLam) * v1 + bLam * vs;
+      return Math.max(0, Math.min(v1, blend) - bC0 * v1 * (1 - v1));
+    }
     return Math.max(0, v1 - disK * Math.abs(v1 - vs));
   };
   const rows = buckets.map(b => {
@@ -2714,7 +2909,7 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
     const pExecVal = hasSeb ? calcExec(b) : null;
     const execPct = pExecVal != null ? Math.round(Math.max(0, Math.min(1, pExecVal)) * 100) : 0;
     const sebCell = hasSeb ? `<td class="sd-cmv-seb" style="--ps:${sebPct}%">${b.seb == null ? "—" : sdPc(b.seb, 1)}</td>` : "";
-    const execCell = hasSeb ? `<td class="sd-cmv-post" style="--p:${execPct}%;font-weight:600" title="交易信念 P_exec（混合线：P1 锚定对称分歧折价 max(0, P1 - 0.25·|P1 - P_seb|)）">${pExecVal == null ? "—" : sdPc(pExecVal, 1)}</td>` : "";
+    const execCell = hasSeb ? `<td class="sd-cmv-post" style="--p:${execPct}%;font-weight:600" title="${sdEsc(execFormulaTip)}">${pExecVal == null ? "—" : sdPc(pExecVal, 1)}</td>` : "";
     const deadTag = isDead ? ` <span style="font-size:9.5px;padding:0 4px;border-radius:3px;background:color-mix(in srgb,var(--muted) 16%,transparent);color:var(--muted);text-decoration:none;display:inline-block" title="已被实况已报最高温 R_max 排除的低温桶">已排除</span>` : "";
     const b0Tag = isB0 ? ` <span style="font-size:9.5px;padding:0 4px;border-radius:3px;background:rgba(15,118,110,.12);color:#0f766e;font-weight:700" title="${sdEsc(`最低有效温度桶 b0（封顶承接保底桶${lockP != null ? ` · 物理封顶概率 ${sdPc(lockP, 1)}` : ""}）`)}">保底桶</span>` : "";
     const modeTag = isMode ? ` <span style="font-size:9.5px;padding:0 4px;border-radius:3px;background:var(--c);color:#fff;font-weight:700" title="当前概率第一名的主力温度桶（MODE）">头号桶</span>` : "";
@@ -2725,24 +2920,30 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
     let lastCell;
     if(opt.marketBook){
       const mkRow = opt.marketBook[b.bucket] || null;
-      const ask = mkRow && mkRow.best_ask != null && isFinite(mkRow.best_ask) ? Number(mkRow.best_ask) : null;
-      const bid = mkRow && mkRow.best_bid != null && isFinite(mkRow.best_bid) ? Number(mkRow.best_bid) : null;
-      const edge = (pExecVal != null && ask != null) ? (pExecVal - ask) : null;
-      const askCls = edge != null && edge >= 0.05 ? "sd-up" : "";
-      const askTipParts = [ask != null ? `YES 卖一 ${ask.toFixed(3)}` : "暂无卖一报价"];
-      if(bid != null) askTipParts.push(`买一 ${bid.toFixed(3)}`);
-      if(edge != null) askTipParts.push(`P_exec − 卖一 ${edge >= 0 ? "+" : "−"}${(Math.abs(edge) * 100).toFixed(1)}%`);
-      if(d != null) askTipParts.push(`Δ(P1 − P0) ${dStr}%`);
-      lastCell = `<td class="sd-cmv-d mono ${askCls}" title="${sdEsc(askTipParts.join(" · "))}">${ask == null ? "—" : ask.toFixed(3)}</td>`;
+      const rawAsk = mkRow ? (mkRow.best_ask ?? mkRow.yes_ask) : null;
+      const rawBid = mkRow ? (mkRow.best_bid ?? mkRow.yes_bid) : null;
+      const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+      const bid = rawBid != null && rawBid !== "" && isFinite(Number(rawBid)) ? Number(rawBid) : null;
+      const rawVec = opt.marketVec && opt.marketVec[b.bucket] != null && isFinite(Number(opt.marketVec[b.bucket])) ? Number(opt.marketVec[b.bucket]) : null;
+      const mid = (bid != null && ask != null) ? 0.5 * (bid + ask)
+        : (ask != null ? 0.5 * ask : (bid != null ? 0.5 * (bid + 1.0) : rawVec));
+      const edge = (pExecVal != null && mid != null) ? (pExecVal - mid) : null;
+      const midCls = edge != null && edge >= 0.05 ? "sd-up" : "";
+      const tipParts = [mid != null ? `市场中位价 ${sdPc(mid, 1)} (${mid.toFixed(3)})` : "暂无市场报价"];
+      if(bid != null) tipParts.push(`买一 ${bid.toFixed(3)}`);
+      if(ask != null) tipParts.push(`卖一 ${ask.toFixed(3)}`);
+      if(edge != null) tipParts.push(`P_exec − 市场 ${edge >= 0 ? "+" : "−"}${(Math.abs(edge) * 100).toFixed(1)}%`);
+      if(d != null) tipParts.push(`Δ(P1 − P0) ${dStr}%`);
+      lastCell = `<td class="sd-cmv-d ${midCls}" data-sd-ask-bkt="${sdEsc(b.bucket)}" data-sd-pexec="${pExecVal != null ? pExecVal.toFixed(6) : ""}" data-sd-delta="${d != null ? d.toFixed(6) : ""}" title="${sdEsc(tipParts.join(" · "))}">${mid == null ? "—" : sdPc(mid, 1)}</td>`;
     } else {
       lastCell = `<td class="sd-cmv-d ${dCls}" title="相对盘前 P0 的百分点变化 Δ(P1 − P0)">${dStr}</td>`;
     }
     return `<tr${isMode ? ` class="sd-cmv-mode"` : ""}${trStyle}><td class="sd-cmv-bkt"${bktStyle}>${sdEsc(b.bucket)}${modeTag}${b0Tag}${deadTag}</td><td class="sd-cmv-pre">${sdPc(b.pre, 1)}</td>${sebCell}<td class="sd-cmv-post" style="--p:${pct}%">${sdPc(b.post, 1)}</td>${execCell}${lastCell}</tr>`;
   }).join("");
-  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="纯盘中实况物理概率 P_seb（三态混合删失 Student-t ＋ A2FLOOR 重尾垫）">盘中物理</th>` : "";
-  const execTh = hasSeb ? `<th class="sd-cmv-th-post" title="交易信念 P_exec（SEB-BSM×P1 众数混合线）">交易信念</th>` : "";
+  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="${sdEsc(opt.v32D3On ? "Stage-A D3 3参细网格自校准物理概率 P_seb_cal（三态混合删失 Student-t + A2FLOOR + D3 温校）" : "纯盘中实况物理概率 P_seb（三态混合删失 Student-t ＋ A2FLOOR 重尾垫）")}">${opt.v32D3On ? "物理(D3)" : "盘中物理"}</th>` : "";
+  const execTh = hasSeb ? `<th class="sd-cmv-th-post" title="${sdEsc(execFormulaTip)}">${bMode === "lcb_var_brake" ? "交易信念(LCB)" : "交易信念"}</th>` : "";
   const lastTh = opt.marketBook
-    ? `<th title="市场官方盘口 YES 卖一价（best_ask）；悬停单元格看买一价、P_exec 边际与 Δ(P1−P0)">卖一价</th>`
+    ? `<th title="市场官方盘口中位价 (买一+卖一)/2；悬停单元格看买一、卖一、P_exec 边际与 Δ(P1−P0)">市场盘口</th>`
     : `<th title="P1 相对 P0 的百分点挪动 Δ(P1 − P0)">变化</th>`;
   const table = rows ? `<div class="scroll sd-cmv-wrap"><table class="sd-cmv-t"><thead><tr><th>温度桶</th><th title="盘前先验分布 P0">${labels[0]}</th>${sebTh}<th class="sd-cmv-th-post">${labels[1]}</th>${execTh}${lastTh}</tr></thead><tbody>${rows}</tbody></table></div>` : "";
   if(bucketFirst){
@@ -2772,7 +2973,13 @@ function sdNgrFoot(){
 }
 function sdProbExplain(){
   const curP1VerStr = (typeof curP1Ver === "function") ? curP1Ver() : ((typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "P1");
-  return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1VerStr)}</code>：Stage-A 三态物理状态机 μ_lock / μ_break / μ_adv ＋ A2FLOOR 轻重尾垫 ＋ 16 类全字段 METAR 21 维活跃单调正交通道＋连续观测时钟＋M4 动态阻尼 × Stage-B S3 纯信息论融合 10 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
+  const isV32 = /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(curP1VerStr));
+  const hsCfg = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
+  const isLcb = String(hsCfg.brake_mode || "").toLowerCase() === "lcb_var_brake";
+  const chainDesc = isV32
+    ? `Stage-A 冻结 v31 三态物理状态机（μ_lock / μ_break / μ_adv ＋ A2FLOOR）＋ D3 3参细网格自校准（G=169, c_nar=0.85）输出权威 P_seb_cal → Stage-B 纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 ＋ Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留）→ 下游 ${isLcb ? `Brake_LCB_VAR06 尺度不变刹车（λ=${hsCfg.brake_lcb_lambda ?? 0.75}, c0=${hsCfg.brake_var_c0 ?? 0.06}, c1=${hsCfg.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsCfg.disagree_penalty_k ?? 0.25}）`}`
+    : `Stage-A 三态物理状态机 μ_lock / μ_break / μ_adv ＋ A2FLOOR 轻重尾垫 ＋ 16 类全字段 METAR 21 维活跃单调正交通道＋连续观测时钟＋M4 动态阻尼 × Stage-B S3 纯信息论融合 10 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限`;
+  return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1VerStr)}</code>：${chainDesc}；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
 }
 // The estimates side by side on one clock (user 2026-10-18「放在一起对比」): the
 // three stages, F's median, the member-trajectory Bayes and D0, the market's

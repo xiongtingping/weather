@@ -2,21 +2,15 @@
 (function(){
 const SEB_NATIVE_CSS = `:host{display:block;max-width:100%}
 :host{
-  color-scheme:light dark;
+  color-scheme:light;
   --bg:transparent;--surf:#ffffff;--surf2:#f1f5f9;--bd:#e2e8f0;--fg:#0f172a;--muted:#64748b;
   --lock:#1d4ed8;--lock-bg:#dbeafe;--brk:#d97706;--brk-bg:#fef3c7;--adv:#9333ea;--adv-bg:#f3e8ff;
   --teal:#0f766e;--teal-bg:#ccfbf1;--ok:#15803d;--ok-bg:#dcfce7;
   --bad:#b91c1c;--bad-bg:#fee2e2;--speci:#7c3aed;--speci-bg:#ede9fe;--mkt:#db2777;--off:#94a3b8;
   font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 }
-@media (prefers-color-scheme:dark){
-  :host{
-    --surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;
-    --lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;
-    --teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;
-    --bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--mkt:#f472b6;--off:#64748b;
-  }
-}
+:host([data-theme="dark"]){color-scheme:dark;--surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;--lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;--teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;--bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--mkt:#f472b6;--off:#64748b}
+@media (prefers-color-scheme:dark){:host(:not([data-theme])){color-scheme:dark;--surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;--lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;--teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;--bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--mkt:#f472b6;--off:#64748b}}
 *{box-sizing:border-box}
 .seb-root{padding:4px 2px 12px;background:transparent;color:var(--fg);font-variant-numeric:tabular-nums;max-width:100%;overflow-wrap:anywhere}
 button{font:inherit;padding:3px 9px;border:1px solid var(--bd);border-radius:6px;background:var(--surf);color:var(--fg);cursor:pointer}
@@ -66,11 +60,17 @@ a{color:var(--lock);text-decoration:none}
 .hero-val{font-size:2.25rem;font-weight:850;line-height:1;letter-spacing:-0.03em;color:var(--teal)}
 .hero-val small{font-size:1rem;font-weight:700;opacity:.85}
 .hero-kv-row{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--muted);padding-bottom:8px;border-bottom:1px dashed var(--bd);margin-bottom:8px}.seb-mv-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 8px}.seb-mv-card{padding:8px 11px;border-radius:9px;border:1.5px solid color-mix(in srgb,var(--mv-c,var(--teal)) 48%,var(--bd));background:linear-gradient(135deg,color-mix(in srgb,var(--mv-c,var(--teal)) 13%,var(--surf)),var(--surf2));display:flex;flex-direction:column;gap:2px;min-width:0}.seb-mv-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:700;color:var(--muted)}.seb-mv-val{font-size:1.45rem;font-weight:850;line-height:1.15;letter-spacing:-0.02em;color:var(--mv-c,var(--teal));font-variant-numeric:tabular-nums}.seb-mv-val small{font-size:.82rem;font-weight:700;opacity:.85;margin-left:2px}.seb-mv-sub{font-size:10.5px;color:var(--muted)}
-.peak-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:7px 11px;border-radius:8px;background:linear-gradient(90deg,rgba(245,158,11,.17),rgba(56,189,248,.09));border:1px solid rgba(245,158,11,.55);box-shadow:0 0 12px rgba(245,158,11,.12)}.peak-banner .pk-time{font-size:15px;font-weight:850;color:#fbbf24;font-variant-numeric:tabular-nums}.peak-banner .pk-meta{font-size:11px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.peak-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:7px 11px;border-radius:8px;background:linear-gradient(90deg,color-mix(in srgb,var(--brk) 15%,transparent),color-mix(in srgb,var(--lock) 8%,transparent));border:1px solid color-mix(in srgb,var(--brk) 52%,var(--bd));box-shadow:0 0 12px color-mix(in srgb,var(--brk) 12%,transparent)}.peak-banner .pk-time{font-size:15px;font-weight:850;color:var(--brk);font-variant-numeric:tabular-nums}.peak-banner .pk-meta{font-size:11px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .hero-kv-row b{color:var(--fg);font-weight:700}
 .fork-wrap{padding:6px 8px;border-radius:8px;background:var(--surf2);border:1px solid var(--bd);margin-bottom:8px}
 .fork-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--bd);font-size:11px;line-height:1.35}.fork-lg-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.fork-lg-dot{width:8px;height:8px;border-radius:50%;flex:none}.fork-lg-bar{width:2px;height:10px;border-radius:1px;flex:none}.fork-lg-dash{width:0;height:10px;border-left:1.5px dashed var(--muted);flex:none}.fork-lg-wt{padding:1px 5px;border-radius:999px;font-size:10px;font-weight:700;font-variant-numeric:tabular-nums}.fork-lg-wt.lock{background:color-mix(in srgb,var(--lock) 12%,transparent);color:var(--lock)}.fork-lg-wt.brk{background:color-mix(in srgb,var(--brk) 14%,transparent);color:var(--brk)}.fork-lg-wt.adv{background:color-mix(in srgb,var(--adv) 14%,transparent);color:var(--adv)}
 .fork-calm{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--lock-bg) 45%,var(--surf));font-size:11px;color:var(--lock);font-weight:600}
+.cut-box{margin-top:6px;padding:6px 8px;border-radius:7px;background:var(--surf);border:1px solid color-mix(in srgb,var(--teal) 36%,var(--bd));display:flex;flex-direction:column;gap:4px}
+.cut-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:11px}
+.cut-bar{height:7px;border-radius:999px;overflow:hidden;display:flex;background:var(--surf2);border:1px solid var(--bd)}
+.cut-stay{height:100%;background:color-mix(in srgb,var(--lock) 68%,var(--surf2))}.cut-cross{height:100%;background:var(--teal)}
+.cut-ft{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;color:var(--muted)}
+.cut-ft b{color:var(--fg)}
 .tension-box{display:flex;flex-direction:column;gap:5px;margin-top:auto}
 .tension-subrow{display:flex;flex-direction:column;gap:3px}
 .tension-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px}
@@ -145,9 +145,9 @@ table.tl tr.is-speci{background:color-mix(in srgb,var(--speci-bg) 25%,transparen
 .tl-brk-hd-row{display:inline-flex;align-items:center;gap:4px}
 .attr-mini{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:flex-start;gap:4px 7px;white-space:nowrap}
 .attr-base{display:inline-flex;align-items:center;flex-shrink:0;font-size:11px;font-weight:600;color:var(--muted);padding-right:2px}
-.attr-tot{display:inline-block;flex-shrink:0;min-width:54px;text-align:center;padding:2px 7px;border-radius:5px;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.01em;background:rgba(148,163,184,.14);color:var(--fg,#e2e8f0);border:1px solid rgba(148,163,184,.32)}
-.attr-tot.pos{background:rgba(248,113,113,.22);color:#ff6b6b;border-color:rgba(248,113,113,.65);box-shadow:0 0 0 1px rgba(248,113,113,.14)}
-.attr-tot.neg{background:rgba(52,211,153,.20);color:#34d399;border-color:rgba(52,211,153,.60);box-shadow:0 0 0 1px rgba(52,211,153,.14)}
+.attr-tot{display:inline-block;flex-shrink:0;min-width:54px;text-align:center;padding:2px 7px;border-radius:5px;font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.01em;background:color-mix(in srgb,var(--off) 16%,transparent);color:var(--fg);border:1px solid color-mix(in srgb,var(--off) 38%,var(--bd))}
+.attr-tot.pos{background:color-mix(in srgb,var(--bad-bg) 82%,transparent);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 52%,var(--bd));box-shadow:0 0 0 1px color-mix(in srgb,var(--bad) 14%,transparent)}
+.attr-tot.neg{background:color-mix(in srgb,var(--ok-bg) 82%,transparent);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 48%,var(--bd));box-shadow:0 0 0 1px color-mix(in srgb,var(--ok) 14%,transparent)}
 .attr-eq{flex-shrink:0;color:var(--muted);font-size:11px;font-weight:700;margin:0 1px}
 .attr-tag{flex-shrink:0;padding:0.5px 5px;border-radius:4px;font-size:10.5px;font-weight:600;opacity:.88;white-space:nowrap}
 .attr-tag.pos{background:var(--bad-bg);color:var(--bad)}.attr-tag.neg{background:var(--ok-bg);color:var(--ok)}
@@ -244,23 +244,32 @@ function distMomentsC(bkts,probs){
 }
 const varBand=v=>v<0.03?{lbl:'完全锁死',cls:'ok'}:(v<0.18?{lbl:'高度收敛',cls:'ok'}:(v<0.45?{lbl:'双桶拉锯',cls:'lock'}:(v<1.35?{lbl:'常规宽度',cls:'brk'}:{lbl:'宽分布',cls:'bad'})));
 
-function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh){
+function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh, isArchive){
   const prevScroll=main.querySelector('.tl-scroll');
   const savedTop=(prevScroll && state.lastStation===station)?prevScroll.scrollTop:0;
   state.lastStation=station;
   main.replaceChildren();
-  const r=snapshot?.stations[station];
-  if(!r){main.appendChild(el('p',null,'该站暂无展示数据'));return}
+  const r=snapshot?.stations?.[station];
+  if(!r || (evDate && r.day && r.day!==evDate)){
+    if(isArchive){
+      main.appendChild(el('p',{class:'muted'},`昨日（${evDate||'该日'}）尚未留存盘中状态机归档（后续跨日将自动保留；下方 P1 卡片仍完整保留昨日 P_seb 物理核心指标与分桶分布）。`));
+      return;
+    }
+    main.appendChild(el('p',{class:'muted'},!r ? '该站暂无展示数据' : '正在等待所选站日快照'));
+    return;
+  }
   const fmt=t=>t?new Intl.DateTimeFormat('zh-CN',{timeZone:r.zone||'UTC',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t)):'—';
-  if(evDate && r.day && r.day!==evDate){main.appendChild(el('p',{class:'muted'},'正在等待所选站日快照'));return;}
-  const stale=Date.now()-Date.parse(snapshot.updated)>25*60000;
+  const stale=!isArchive && (Date.now()-Date.parse(snapshot.updated)>25*60000);
 
+  const tbRight = isArchive
+    ? [el('span',{class:'pill ok'},'昨日终版归档')]
+    : [
+        el('button',{type:'button',disabled:state.refreshing,onclick:()=>onManualRefresh()},state.refreshing?'刷新中…':'手动刷新'),
+        el('a',{href:`${state.boardUrl}?station=${encodeURIComponent(station)}`,target:'_blank',rel:'noopener'},'独立全屏打开 ↗')
+      ];
   main.appendChild(el('div',{class:'toolbar'},[
-    el('div',null,[el('strong',null,`${station} · ${r.day||''}`),' ',el('span',{class:'muted'},`更新 ${fmt(snapshot.updated)}`)]),
-    el('div',{style:'display:flex;align-items:center;gap:7px;flex-wrap:wrap'},[
-      el('button',{type:'button',disabled:state.refreshing,onclick:()=>onManualRefresh()},state.refreshing?'刷新中…':'手动刷新'),
-      el('a',{href:`${state.boardUrl}?station=${encodeURIComponent(station)}`,target:'_blank',rel:'noopener'},'独立全屏打开 ↗')
-    ])
+    el('div',null,[el('strong',null,`${station} · ${r.day||''}`),' ',el('span',{class:'muted'},isArchive ? `归档于 ${fmt(r.cutoff || r.issued || snapshot.updated)}` : `更新 ${fmt(snapshot.updated)}`)]),
+    el('div',{style:'display:flex;align-items:center;gap:7px;flex-wrap:wrap'},tbRight)
   ]));
   if(stale)main.appendChild(el('p',{class:'pill brk',style:'margin-bottom:8px'},'快照更新延迟，当前展示最近缓存'));
   if(r.status!=='ready'){main.appendChild(el('p',null,'等待数据 · '+(REASONS[r.status]||r.status)));return;}
@@ -313,6 +322,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   const hasAnyFork=hasBreakFork || hasAdvFork;
   const isThreeStateVer=(mix.is_three_state===true) || /^p0_seb_bayes_v(2[1-9]|[3-9]\d)/.test(String(engVer)) || (sab.mixture_pi_adv!=null);
   const isDualAdvVer=/^p0_seb_bayes_v(2[4-9]|[3-9]\d)/.test(String(engVer));
+  const isV32SerialVer=/^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(engVer));
+  const execBrakeMode=String(execMeta.brake_mode||'legacy_disagree_k').toLowerCase();
   const advBranchEnabled=mix.has_adv_branch===true ? true : (mix.has_adv_branch===false ? false : (isDualAdvVer || (isThreeStateVer && typeof r.mode==='string' && r.mode.startsWith('FULL_SAT'))));
   const sigEff=typeof mix.sigma_eff_c==='number'?mix.sigma_eff_c:(typeof sab.sigma_fut_c==='number'?sab.sigma_fut_c:null);
   const wSeb=typeof s3.w_seb==='number'?s3.w_seb:(typeof sab.w_seb==='number'?sab.w_seb:null);
@@ -380,16 +391,20 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     el('div',{class:'t8-fold-panel'},[
       el('div',{class:'t8-gloss-grid'},[
         el('div',null,[
-          el('h4',null,'1. 三态物理混合与左删失积分 (P_seb)'),
-          el('p',null,'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得纯物理概率 P_seb 与闭式预期最高温。')
+          el('h4',null,isV32SerialVer?'1. 三态物理混合 + D3 细网格自校准 (P_seb_cal)':'1. 三态物理混合与左删失积分 (P_seb)'),
+          el('p',null,isV32SerialVer
+            ?'T_max = max(R_max, T_fut)，三态 Student-t 混合（w_lock / π_break / π_adv + A2FLOOR）先在扩展细网格（G=169, pad=±6）导出累计分布纯数组 F_u，再经 D3 3 参温控（含 0-DOF 窄分布护栏 c_nar=0.85）独立自校准并按 R_max 单次左删失得权威 P_seb_cal 与 SSOT 闭式预期最高温。'
+            :'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得纯物理概率 P_seb 与闭式预期最高温。')
         ]),
         el('div',null,[
           el('h4',null,'2. SEB 6 大正交通道与单调约束'),
           el('p',null,'μ_lock = c_fut_max + ρ_eff·t_dev_eff + b0·(1−τ) + θ_8·e_yday·(1−ρ_eff) + Σθ_j·φ_j；29 维固定槽位中 21 维活跃单调锁定（8 维原地冻结退役）无重叠划分进 6 大通道，严格算术闭环。')
         ]),
         el('div',null,[
-          el('h4',null,'3. 纯物理视角隔离'),
-          el('p',null,'本面板聚焦不掺盘前先验融合的纯实况物理状态机与权威概率 P_seb；与盘前 P0 经 Stage-B（10 活跃标量）融合后的正式服务概率 P1 请见下方融合卡片。')
+          el('h4',null,isV32SerialVer?'3. Stage-B 串行 PCHIP 解耦与下游 LCB 刹车':'3. 纯物理视角隔离'),
+          el('p',null,isV32SerialVer
+            ?`Stage-B 采用纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 + Condition-First 外置总温控串行对数更新（${nActiveParams} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）生成 P1；下游执行层采用 ${execBrakeMode==='lcb_var_brake'?`Brake_LCB_VAR06（λ=${execMeta.brake_lcb_lambda??0.75}, c0=${execMeta.brake_var_c0??0.06}, c1=${execMeta.brake_center_c1??0.02}）`:`legacy_disagree_k（k=${execMeta.disagree_penalty_k??0.25}）`} 计算 P_exec。`
+            :'本面板聚焦不掺盘前先验融合的纯实况物理状态机与权威概率 P_seb；与盘前 P0 经 Stage-B（10 活跃标量）融合后的正式服务概率 P1 请见下方融合卡片。')
         ])
       ])
     ])
@@ -397,7 +412,12 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
 
   main.appendChild(el('div',{class:'t8-telemetry'},[
     el('div',{class:'t8-tel-left'},[
-      el('span',{class:'pill lock',title:`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
+      el('span',{class:'pill lock',title:isV32SerialVer
+        ?`引擎版本 ${engVer} · Stage-A 冻结 v31 三态物理核 + D3 细网格自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeMode==='lcb_var_brake'?'Brake_LCB_VAR06':'legacy_disagree_k'}`
+        :`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},
+        isV32SerialVer
+          ?`SEB-BSM v32 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车'}）`
+          :`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
       el('span',{class:'pill '+(obsExp?'brk':'ok'),title:`地面 AWC 16 类全字段报文，最新观测 ${fmt(r.observation||r.cutoff)}`},[el('span',{class:'dot'}),`地面报文 ${fmt(r.observation||r.cutoff)}${m16.is_speci?' · 突发报':''}`]),
       el('span',{class:'pill '+satCls,title:MODE_ZH[r.mode]||r.mode},[el('span',{class:'dot'}),satPillTxt]),
       el('span',{class:'pill '+uaCls,title:'850/700hPa 高空廓线与边界层混合高度 BLH'},[el('span',{class:'dot'}),uaTxt])
@@ -424,18 +444,51 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
   ]));
 
   // 1. SECTION 1 — HERO SPLIT (Plain-Chinese Three-State Fork + Pure-Physical Buckets)
+  const bGeom=bucketGeom(bkts);
+  const allBktRows=bkts.map((b,i)=>{
+    const p=Math.max(0,Number(sebVec[i])||0);
+    const dead=p<0.0005 && rmaxVal!=null && bGeom[i]?.c!=null && (bGeom[i].c+0.5*(bGeom[i].w||1))<=rmaxVal+0.05;
+    return {b,i,p,dead};
+  });
+  const firstLiveIdx=allBktRows.findIndex(x=>!x.dead && x.p>=0.0005);
+  const settleCut=(()=>{
+    if(!bkts.length||!sebVec.length||firstLiveIdx<0)return null;
+    const edgeOf=i=>{const g=bGeom[i];return (!g||g.c==null||!isFinite(g.c)||i>=bkts.length-1)?null:(g.c+0.5*(g.w||1));};
+    const crossProbOf=i=>{let pUp=0,pTot=0;for(let j=0;j<allBktRows.length;j++){const pj=allBktRows[j].p;pTot+=pj;if(j>i)pUp+=pj;}return pTot>1e-9?Math.max(0,Math.min(1,pUp/pTot)):null;};
+    const b0Edge=edgeOf(firstLiveIdx), b0Cross=b0Edge!=null?crossProbOf(firstLiveIdx):null, b0Stay=b0Cross!=null?1-b0Cross:null;
+    let pickIdx=firstLiveIdx, isFloor=true;
+    if((b0Edge==null||(b0Stay!=null&&b0Stay<0.05))&&muLock!=null){
+      let bestI=-1,bestD=Infinity;
+      for(let i=firstLiveIdx;i<bkts.length-1;i++){const e=edgeOf(i);if(e==null)continue;const d=Math.abs(muLock-e);if(d<bestD){bestD=d;bestI=i;}}
+      if(bestI>=0){pickIdx=bestI;isFloor=(bestI===firstLiveIdx);}
+    }
+    const edgeC=edgeOf(pickIdx), pCross=edgeC!=null?crossProbOf(pickIdx):null;
+    if(edgeC==null||pCross==null)return null;
+    const pStay=1-pCross, diffC=muLock!=null?(muLock-edgeC):null, zSig=(diffC!=null&&sigEff!=null&&sigEff>1e-4)?(diffC/sigEff):null;
+    const lowerBkt=bkts[pickIdx], upperBkt=bkts[pickIdx+1];
+    const falseCrossWarn=(diffC!=null&&diffC>=0&&pCross<0.55);
+    const nearEdgeWarn=(zSig!=null&&Math.abs(zSig)<0.5&&!falseCrossWarn);
+    const tag=falseCrossWarn?'⚠ 中心越界但保底左尾仍重':(nearEdgeWarn?'⚖ 贴界拉锯（未满半倍波动）':(pCross>=0.65?'✓ 跨界占优':(pStay>=0.65?'🔒 留守下侧占优':'↔ 界限博弈')));
+    const cls=falseCrossWarn?'brk':(nearEdgeWarn?'lock':(pCross>=0.65?'bad':(pStay>=0.65?'ok':'lock')));
+    return {pickIdx,isFloor,edgeC,pCross,pStay,diffC,zSig,lowerBkt,upperBkt,tag,cls};
+  })();
   const lockRoleName=(hasBreakFork && !hasAdvFork)?'锁云态':'维持态';
   const buildForkSvg=()=>{
-    const pts=[rmaxVal,p0Mu,muLock,hasBreakFork?muBreak:null,hasAdvFork?muAdv:null].filter(v=>typeof v==='number'&&isFinite(v));
+    const pts=[rmaxVal,p0Mu,muLock,settleCut?settleCut.edgeC:null,hasBreakFork?muBreak:null,hasAdvFork?muAdv:null].filter(v=>typeof v==='number'&&isFinite(v));
     if(!pts.length)return null;
     const rawMin=Math.min(...pts),rawMax=Math.max(...pts),pad=Math.max(1.2,(rawMax-rawMin)*0.34),lo=rawMin-pad,hi=rawMax+pad;
     const bothFork=hasBreakFork && hasAdvFork && muBreak!=null && muAdv!=null;
     const W=520,H=bothFork?112:98,padL=28,padR=28,axisY=bothFork?60:50,plotW=W-padL-padR;
     const xOf=v=>padL+plotW*Math.max(0,Math.min(1,(v-lo)/Math.max(0.5,hi-lo))),clampX=(x,m)=>Math.max(padL+m,Math.min(W-padR-m,x)),nodes=[];
     nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:axisY,y2:axisY,stroke:'var(--bd)','stroke-width':3,'stroke-linecap':'round'}));
-    const xR=rmaxVal!=null?xOf(rmaxVal):null,xP0=p0Mu!=null?xOf(p0Mu):null;
+    const xR=rmaxVal!=null?xOf(rmaxVal):null,xP0=p0Mu!=null?xOf(p0Mu):null,xCut=settleCut?xOf(settleCut.edgeC):null;
     if(xR!=null){if(xR>padL+2)nodes.push(svgEl('rect',{x:padL,y:axisY-6,width:nf(xR-padL),height:12,rx:3,fill:'var(--bad)','fill-opacity':0.14}));nodes.push(svgEl('line',{x1:nf(xR),x2:nf(xR),y1:axisY-13,y2:axisY+13,stroke:'var(--bad)','stroke-width':2}));}
     if(xP0!=null)nodes.push(svgEl('line',{x1:nf(xP0),x2:nf(xP0),y1:axisY-10,y2:axisY+10,stroke:'var(--muted)','stroke-width':1.3,'stroke-dasharray':'3 2'}));
+    if(xCut!=null){
+      const cutTip=`${settleCut.isFloor?'保底':'邻近'}结算界限 ${fmtT(settleCut.edgeC,1)}（${settleCut.lowerBkt} / ${settleCut.upperBkt} 分界）：跨界 ≥${settleCut.upperBkt} 概率 ${(settleCut.pCross*100).toFixed(1)}%`;
+      nodes.push(svgEl('line',{x1:nf(xCut),x2:nf(xCut),y1:axisY-15,y2:axisY+15,stroke:'var(--teal)','stroke-width':1.8,'stroke-dasharray':'2.5 2'},[svgEl('title',null,cutTip)]));
+      nodes.push(svgEl('polygon',{points:`${nf(xCut)},${axisY-18} ${nf(xCut-3.5)},${axisY-13} ${nf(xCut+3.5)},${axisY-13}`,fill:'var(--teal)'},[svgEl('title',null,cutTip)]));
+    }
     const botY1=axisY+27,botY2=axisY+43;
     if(xR!=null&&xP0!=null){
       if(Math.abs(xR-xP0)>=102){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`),svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}
@@ -497,8 +550,29 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     if(hasBreakFork&&muBreak!=null)items.push(el('span',{class:'fork-lg-item',title:`破云态（若破云补涨）权重 ${brkWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--brk)'}),el('span',{style:'color:var(--brk);font-weight:700'},`若破云补涨 ${fmtT(muBreak,2)} (+${fmtAbsDV(dmuBreak,2)})`),el('span',{class:'fork-lg-wt brk'},`破云态权重 ${brkWtPct.toFixed(2)}%`)]));
     if(hasAdvFork&&muAdv!=null)items.push(el('span',{class:'fork-lg-item',title:`平流突破态（若暖平流突破冷垫）权重 ${advWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--adv)'}),el('span',{style:'color:var(--adv);font-weight:700'},`若平流突破 ${fmtT(muAdv,2)} (+${fmtAbsDV(dmuAdv,2)})`),el('span',{class:'fork-lg-wt adv'},`平流态权重 ${advWtPct.toFixed(2)}%`)]));
     if(rmaxVal!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-bar',style:'background:var(--bad)'}),el('span',{style:'color:var(--bad);font-weight:600'},`已出最高 ${fmtT(rmaxVal,1)}`)]));
+    if(settleCut)items.push(el('span',{class:'fork-lg-item',title:`${settleCut.isFloor?'保底桶上沿':'中心邻近'}连续结算界限（${settleCut.lowerBkt} / ${settleCut.upperBkt} 分界）`},[el('span',{class:'fork-lg-dash',style:'border-left-color:var(--teal);border-left-width:2px'}),el('span',{style:'color:var(--teal);font-weight:700'},`结算界 ${fmtT(settleCut.edgeC,1)}`)]));
     if(p0Mu!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-dash'}),el('span',{style:'color:var(--muted)'},`盘前 P0 ${fmtT(p0Mu,2)}`)]));
     return items.length?el('div',{class:'fork-legend'},items):null;
+  };
+  const buildSettleCutBox=()=>{
+    if(!settleCut)return null;
+    const stayPct=(settleCut.pStay*100).toFixed(1), crossPct=(settleCut.pCross*100).toFixed(1);
+    const marginTxt=settleCut.diffC!=null?`中心距界 ${fmtDT(settleCut.diffC,2)}${settleCut.zSig!=null?` (${settleCut.zSig>=0?'+':''}${settleCut.zSig.toFixed(2)}倍波动)`:''}`:'';
+    const cutTip=`${settleCut.isFloor?'保底桶':'邻近桶'}结算界限 ${fmtT(settleCut.edgeC,1)}：${settleCut.isFloor?'因左删失保底桶吞并整个左尾，即使 μ_lock 刚过 0.5 界限，实盘仍常有 40%–56% 停在保底桶；通常需领先界限 ≥0.5σ 且跨界概率占优才稳过。':'盘中爬坡期观察距离 μ_lock 最近的结算界限及真正站稳上侧的累积概率。'}`;
+    return el('div',{class:'cut-box',title:cutTip},[
+      el('div',{class:'cut-hd'},[
+        el('span',null,[el('strong',{style:'color:var(--teal)'},`${settleCut.isFloor?'保底结算界限':'邻近结算界限'} ${fmtT(settleCut.edgeC,1)}`),marginTxt?` · ${marginTxt}`:'']),
+        el('span',{class:'pill '+settleCut.cls,style:'padding:0.5px 6px;font-size:10px'},settleCut.tag)
+      ]),
+      el('div',{class:'cut-bar'},[
+        el('div',{class:'cut-stay',style:`width:${stayPct}%`}),
+        el('div',{class:'cut-cross',style:`width:${crossPct}%`})
+      ]),
+      el('div',{class:'cut-ft'},[
+        el('span',null,[settleCut.isFloor?`留守 ${settleCut.lowerBkt} `:`≤${settleCut.lowerBkt} `,el('b',null,`${stayPct}%`)]),
+        el('span',null,[`跨界 ≥${settleCut.upperBkt} `,el('b',{style:'color:var(--teal)'},`${crossPct}%`)])
+      ])
+    ]);
   };
 
   const piPct=piBreak*100;
@@ -563,6 +637,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     el('div',{class:'fork-wrap'},[
       buildForkSvg(),
       buildForkLegend(),
+      buildSettleCutBox(),
       !hasAnyFork?el('div',{class:'fork-calm',title:`当前未触发破云或平流突破分叉（π_break ≤ 0.5% 且 π_adv ≤ 0.5%）`},[
         el('span',null,'当前无低云破云或平流突破 · 单一剧本'),
         el('span',{class:'muted'},'橙点表破云 · 紫点表暖平流突破')
@@ -588,13 +663,6 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     ])
   ]);
 
-  const bGeom=bucketGeom(bkts);
-  const allBktRows=bkts.map((b,i)=>{
-    const p=Math.max(0,Number(sebVec[i])||0);
-    const dead=p<0.0005 && rmaxVal!=null && bGeom[i]?.c!=null && (bGeom[i].c+0.5*(bGeom[i].w||1))<=rmaxVal+0.05;
-    return {b,i,p,dead};
-  });
-  const firstLiveIdx=allBktRows.findIndex(x=>!x.dead && x.p>=0.0005);
   const lastLiveIdx=[...allBktRows].reverse().findIndex(x=>x.p>=0.002);
   const endIdx=lastLiveIdx>=0?(allBktRows.length-1-lastLiveIdx):(allBktRows.length-1);
   const startIdx=Math.max(0,(firstLiveIdx>=0?firstLiveIdx:0)-1);
@@ -1221,8 +1289,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh)
     const thisDay=evDate || r.day || '';
     if(!curNavDay || !thisDay || curNavDay===thisDay){
       document.querySelectorAll('button[data-sd-part=".sd-box-h|SEB-BSM 盘中物理状态机"]').forEach(b=>{
-        b.textContent=`SEB-BSM 状态机（${fmtT(heroTempC,2)}）`;
-        b.title=`SEB-BSM 盘中物理状态机 · ${thisDay||'当日'} 综合物理中心 ${fmtT(heroTempC,2)}${timpVal!=null?` · 物理预期 ${fmtT(timpVal,2)}`:''}`;
+        b.textContent=`pseb（${fmtT(heroTempC,2)}）`;
+        b.title=`pseb · ${thisDay||'当日'} 综合物理中心 ${fmtT(heroTempC,2)}${timpVal!=null?` · 物理预期 ${fmtT(timpVal,2)}`:''}`;
       });
     }
   }
@@ -1245,6 +1313,9 @@ const _state = {
   snapshot: null,
   fetchedAt: 0,
   inflight: null,
+  yesterdaySnapshot: null,
+  yesterdayFetchedAt: 0,
+  yesterdayInflight: null,
   lastStation: null,
   showAllHours: false,
   sortNewestFirst: true,
@@ -1258,6 +1329,7 @@ function _urls(){
   const isLocal = location.protocol === "file:" || ["127.0.0.1","localhost"].includes(location.hostname);
   return {
     jsonUrl: isLocal ? "http://127.0.0.1:8791/seb_bsm_board.json" : "./seb_bsm_board.json",
+    yesterdayUrl: isLocal ? "http://127.0.0.1:8791/seb_bsm_yesterday.json" : "./seb_bsm_yesterday.json",
     boardUrl: isLocal ? "http://127.0.0.1:8791/seb_bsm.html" : "./seb_bsm.html"
   };
 }
@@ -1273,6 +1345,31 @@ async function _fetchSnapshot(force){
     })
     .finally(() => { _state.inflight = null; });
   return _state.inflight;
+}
+async function _fetchYesterdaySnapshot(force){
+  if(!force && _state.yesterdaySnapshot && (Date.now() - _state.yesterdayFetchedAt) < 60000) return _state.yesterdaySnapshot;
+  if(_state.yesterdayInflight) return _state.yesterdayInflight;
+  const { yesterdayUrl } = _urls();
+  _state.yesterdayInflight = fetch(`${yesterdayUrl}?t=${Date.now()}`, { cache: "no-store" })
+    .then(r => { if(!r.ok) return null; return r.json(); })
+    .then(doc => {
+      if(doc && doc.schema === "seb_bsm_board_v2"){ _state.yesterdaySnapshot = doc; _state.yesterdayFetchedAt = Date.now(); }
+      return _state.yesterdaySnapshot;
+    })
+    .catch(() => _state.yesterdaySnapshot)
+    .finally(() => { _state.yesterdayInflight = null; });
+  return _state.yesterdayInflight;
+}
+function _pickSnapshotForDay(station, evDate, isYesterday){
+  const liveRec = _state.snapshot && _state.snapshot.stations && _state.snapshot.stations[station];
+  if(liveRec && (!evDate || liveRec.day === evDate)){
+    return { snap: _state.snapshot, isArchive: false };
+  }
+  const yRec = _state.yesterdaySnapshot && _state.yesterdaySnapshot.stations && _state.yesterdaySnapshot.stations[station];
+  if(yRec && (!evDate || yRec.day === evDate)){
+    return { snap: _state.yesterdaySnapshot, isArchive: true };
+  }
+  return { snap: isYesterday ? (_state.yesterdaySnapshot || _state.snapshot) : _state.snapshot, isArchive: Boolean(isYesterday) };
 }
 async function _manualRefresh(station, rerender){
   if(_state.refreshing) return;
@@ -1292,9 +1389,30 @@ async function _manualRefresh(station, rerender){
   finally { _state.refreshing = false; rerender(); }
 }
 
+let _themeObserverStarted = false;
+function _readHostTheme(){
+  const rootEl = (typeof document !== "undefined") ? document.documentElement : null;
+  const t = rootEl && rootEl.dataset ? rootEl.dataset.theme : "";
+  if(t === "dark" || t === "light") return t;
+  try { return (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light"; } catch(_e) { return "light"; }
+}
+function _syncSebTheme(hostEl){
+  const t = _readHostTheme();
+  if(hostEl && hostEl.setAttribute) hostEl.setAttribute("data-theme", t);
+  if(!_themeObserverStarted && typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement){
+    _themeObserverStarted = true;
+    new MutationObserver(() => {
+      const nt = _readHostTheme();
+      if(typeof document.querySelectorAll === "function") document.querySelectorAll(".sd-seb-native-host").forEach(h => h.setAttribute("data-theme", nt));
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+}
+
 window.sdMountSebNative = function(hostEl, station, evDate){
   if(!hostEl || !station || !/^[A-Z]{4}$/.test(station)) return;
+  _syncSebTheme(hostEl);
   _state.boardUrl = _urls().boardUrl;
+  const isYesterday = Boolean(hostEl.dataset && hostEl.dataset.sebRole === "yesterday");
   let root = hostEl.shadowRoot;
   if(!root){
     root = hostEl.attachShadow({ mode: "open" });
@@ -1302,22 +1420,29 @@ window.sdMountSebNative = function(hostEl, station, evDate){
     style.textContent = SEB_NATIVE_CSS;
     const main = document.createElement("div");
     main.className = "seb-root";
-    main.textContent = "正在读取 SEB-BSM 快照…";
+    main.textContent = isYesterday ? "正在读取昨日 SEB-BSM 归档快照…" : "正在读取 SEB-BSM 快照…";
     root.appendChild(style); root.appendChild(main);
   }
   const main = root.querySelector(".seb-root");
   if(!main) return;
   const rerender = () => {
     if(!hostEl.isConnected) return;
-    if(!_state.snapshot){ main.textContent = "SEB-BSM 快照暂不可读，等待刷新。"; return; }
-    draw(main, _state.snapshot, station, evDate, _state, rerender, () => _manualRefresh(station, rerender));
+    const picked = _pickSnapshotForDay(station, evDate, isYesterday);
+    if(!picked.snap){
+      if(isYesterday){
+        main.textContent = `昨日（${evDate || "该日"}）尚未留存盘中状态机归档（后续跨日将自动保留；下方 P1 卡片仍完整保留昨日 P_seb 物理核心指标与分桶分布）。`;
+      } else {
+        main.textContent = "SEB-BSM 快照暂不可读，等待刷新。";
+      }
+      return;
+    }
+    draw(main, picked.snap, station, evDate, _state, rerender, () => _manualRefresh(station, rerender), picked.isArchive);
   };
-  if(_state.snapshot) rerender();
-  _fetchSnapshot(false).then(() => {
+  if(isYesterday ? (_state.yesterdaySnapshot || _state.snapshot) : _state.snapshot) rerender();
+  const tasks = isYesterday ? [_fetchYesterdaySnapshot(false), _fetchSnapshot(false)] : [_fetchSnapshot(false)];
+  Promise.allSettled(tasks).then(() => {
     rerender();
     if(typeof window.__boardRestoreAnchor === "function") requestAnimationFrame(() => window.__boardRestoreAnchor());
-  }).catch(() => {
-    if(!_state.snapshot && hostEl.isConnected) main.textContent = "SEB-BSM 快照暂不可读，等待刷新。";
   });
 };
 })();

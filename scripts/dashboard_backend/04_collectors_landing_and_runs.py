@@ -125,13 +125,16 @@ def _scorecard_salt(conn: sqlite3.Connection) -> str:
             _sharpness_verdict,
             _stability_verdict,
             _collect_fusion_layer,
+            _collect_p1_high_prob_reliability,
+            _p1_bin_bootstrap_ci,
+            _grade_p1_fine_bin,
         )
     )
     return "\n".join((
         json.dumps(_scorecard_window(conn), sort_keys=True),
         repr(sorted(SCORECARD_THRESHOLDS.items())),
         repr((SCORECARD_MIN_EVENT_DAYS, SCORECARD_MAX_WINDOW_DAYS,
-              PIT_BIN_COUNT)),
+              PIT_BIN_COUNT, P1_RELIABILITY_FINE_EDGES, P1_RELIABILITY_FINE_MIN_N)),
         sources,
     ))
 
@@ -2259,6 +2262,93 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         key=lambda x: (-x["zero_count"], x["kind"], x["idx"]),
     )
 
+    n_ss_total = len(parsed_ss)
+    out35_by_slot: dict[tuple[str, int], int] = {}
+    out35_counts = {"dyn": 0, "mean": 0, "scale": 0}
+    for oc in outlier_candidates:
+        if abs(float(oc.get("z_rob") or 0.0)) > 3.5:
+            kd = str(oc.get("kind") or "")
+            if kd in out35_counts:
+                out35_counts[kd] += 1
+            if kd in ("mean", "scale"):
+                sl_i = int(oc["slot"])
+                out35_by_slot[(kd, sl_i)] = out35_by_slot.get((kd, sl_i), 0) + 1
+
+    for row in mean_slots:
+        if row["retired"]:
+            row["zero_count"] = None
+            row["zero_pct"] = None
+            row["outlier_gt35_count"] = 0
+        else:
+            zc = int(pinned_zero_acc.get(("mean", int(row["idx"])), {}).get("zero_count", 0))
+            row["zero_count"] = zc
+            row["zero_pct"] = round(100.0 * zc / n_ss_total, 1) if n_ss_total > 0 else None
+            row["outlier_gt35_count"] = int(out35_by_slot.get(("mean", int(row["idx"])), 0))
+
+    for row in scale_slots:
+        if row["retired"]:
+            row["zero_count"] = None
+            row["zero_pct"] = None
+            row["outlier_gt35_count"] = 0
+        else:
+            zc = int(pinned_zero_acc.get(("scale", int(row["idx"])), {}).get("zero_count", 0))
+            row["zero_count"] = zc
+            row["zero_pct"] = round(100.0 * zc / n_ss_total, 1) if n_ss_total > 0 else None
+            row["outlier_gt35_count"] = int(out35_by_slot.get(("scale", int(row["idx"])), 0))
+
+    art_reg = doc.get("stage_a_regularization") if isinstance(doc.get("stage_a_regularization"), Mapping) else {}
+    active_mean_rows = [r for r in mean_slots if not r["retired"]]
+    active_scale_rows = [r for r in scale_slots if not r["retired"]]
+    mean_zero_tot = sum(int(r.get("zero_count") or 0) for r in active_mean_rows)
+    mean_zero_den = len(active_mean_rows) * n_ss_total
+    mean_pinned_zero_pct = round(100.0 * mean_zero_tot / mean_zero_den, 1) if mean_zero_den > 0 else None
+    mean_high_zero_slots = [r for r in active_mean_rows if (r.get("zero_pct") or 0.0) >= 35.0]
+    b0_list = dyn_vals["b0"]
+    b0_min = round(min(b0_list), 3) if b0_list else None
+    b0_max = round(max(b0_list), 3) if b0_list else None
+    b0_span = round(b0_max - b0_min, 3) if (b0_min is not None and b0_max is not None) else None
+    b0_abs_ge045 = sum(1 for v in b0_list if abs(v) >= 0.45)
+    per_ss_active_dims = 4 + len(active_mean_rows) + len(active_scale_rows)
+    global_extra_dof = (
+        1  # pooled nu
+        + len(fs.get("mixture_params") or [])
+        + len(fs.get("adv_mixture_params") or [])
+        + len(fs.get("s_cal_oof_3") or [])
+    )
+    nominal_active_dof = n_ss_total * per_ss_active_dims + global_extra_dof
+    edf_total = art_reg.get("edf_total")
+    edf_ratio_pct = (
+        round(100.0 * float(edf_total) / nominal_active_dof, 1)
+        if (edf_total is not None and nominal_active_dof > 0)
+        else None
+    )
+    regularization_profile = {
+        "source": "artifact" if art_reg else "fitter_contract_and_matrix_audit",
+        "hierarchy": str(art_reg.get("hierarchy") or "Fleet → 7 Archetypes → Station×Season"),
+        "reg_fl": float(art_reg.get("reg_fl", 1e-3)),
+        "reg_arch": float(art_reg.get("reg_arch", 2e-3)),
+        "reg_st_base": float(art_reg.get("reg_st_base", 5e-3)),
+        "reg_st_scale": float(art_reg.get("reg_st_scale", 1e-2)),
+        "reg_st_upper_air": float(art_reg.get("reg_st_upper_air", 1.2e-2)),
+        "reg_st_nu": float(art_reg.get("reg_st_nu", 2e-2)),
+        "eb_formula": str(art_reg.get("eb_formula") or "eb = clip(2500 / n_s, 0.25, 1.50)"),
+        "station_season_count": n_ss_total,
+        "station_season_active_dims": per_ss_active_dims,
+        "global_extra_dof": global_extra_dof,
+        "nominal_active_dof": nominal_active_dof,
+        "edf_total": round(float(edf_total), 1) if edf_total is not None else None,
+        "edf_ratio_pct": edf_ratio_pct,
+        "mean_pinned_zero_pct": mean_pinned_zero_pct,
+        "mean_high_zero_slot_count": len(mean_high_zero_slots),
+        "mean_high_zero_codes": [str(r["code"]) for r in mean_high_zero_slots[:8]],
+        "outlier_gt35_total": int(out35_counts["dyn"] + out35_counts["mean"] + out35_counts["scale"]),
+        "outlier_gt35_by_kind": out35_counts,
+        "b0_min": b0_min,
+        "b0_max": b0_max,
+        "b0_span": b0_span,
+        "b0_abs_ge045_count": b0_abs_ge045,
+    }
+
     station_atlas: dict[str, dict[str, Any]] = {}
     atlas_path = ROOT / "config" / "stations" / "station_climate_terrain_atlas_v1.json"
     if atlas_path.is_file():
@@ -2316,6 +2406,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for seas, acc in sorted(season_acc.items())
     ]
 
+    v32_arch = doc.get("v32_architecture") if isinstance(doc.get("v32_architecture"), Mapping) else {}
+    v31_arch = doc.get("v31_architecture") if isinstance(doc.get("v31_architecture"), Mapping) else {}
     v27_arch = doc.get("v27_architecture") if isinstance(doc.get("v27_architecture"), Mapping) else {}
     v26_arch = doc.get("v26_architecture") if isinstance(doc.get("v26_architecture"), Mapping) else {}
     v25_arch = doc.get("v25_architecture") if isinstance(doc.get("v25_architecture"), Mapping) else {}
@@ -2492,11 +2584,56 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 fg_out = {"available": False}
 
+    if not fg_out.get("available") and v32_arch:
+        _g_cur = v32_arch.get("gates_04b_plus") if doc.get("enable_d3", True) else v32_arch.get("gates_04a_no_d3")
+        _g_cur = dict(_g_cur or {})
+        fg_out = {
+            "available": True,
+            "all_pass": bool(_g_cur.get("pass_28_vs_v28") == 28),
+            "baseline_label": "v31",
+            "candidate_label": str(v32_arch.get("candidate_id_d3_on") if doc.get("enable_d3", True) else v32_arch.get("candidate_id_d3_off") or "v32"),
+            "freeze_label": "Stage-A 冻结校验(vs v31)",
+            "mean_sign_violations": 0,
+            "scale_sign_violations": 0,
+            "stage_a_frozen_from_v31": bool(v32_arch.get("stage_a_frozen_from_v31")),
+            "v32_gates": _g_cur,
+        }
+
+    _is_v32 = str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v32" or bool(v32_arch)
+    _enable_d3 = doc.get("enable_d3") if isinstance(doc.get("enable_d3"), bool) else (
+        v32_arch.get("enable_d3_default") if isinstance(v32_arch.get("enable_d3_default"), bool) else None
+    )
+    _stage_b_mode = str(doc.get("stage_b_pooling_mode") or "").strip() or None
+    _v32_fs = v32_arch.get("full_sat") if isinstance(v32_arch.get("full_sat"), Mapping) else {}
+    _v32_mo = v32_arch.get("metar_only_no_sat") if isinstance(v32_arch.get("metar_only_no_sat"), Mapping) else {}
+    _v32_summary = (
+        {
+            "active_profile": str(v32_arch.get("candidate_id_d3_on") if _enable_d3 else v32_arch.get("candidate_id_d3_off") or ("04B_PLUS_COMBO085" if _enable_d3 else "04A")),
+            "enable_d3": bool(_enable_d3),
+            "stage_b_pooling_mode": _stage_b_mode or "S3_SERIAL_PCHIP_D3_V32",
+            "stage_a_frozen_from_v31": bool(v32_arch.get("stage_a_frozen_from_v31")),
+            "stage_a_d3_calibration": str(v32_arch.get("stage_a_d3_calibration") or ""),
+            "stage_b_architecture": str(v32_arch.get("stage_b_architecture") or ""),
+            "d3_c_nar": _v32_fs.get("d3_c_nar"),
+            "d3_temp_full_sat": list(_v32_fs.get("d3_temp_83d") or []),
+            "d3_temp_metar_only": list(_v32_mo.get("d3_temp_83d") or []),
+            "gates_04b_plus": dict(v32_arch.get("gates_04b_plus") or {}),
+            "gates_04a_no_d3": dict(v32_arch.get("gates_04a_no_d3") or {}),
+            "base": str(v32_arch.get("base") or ""),
+        }
+        if _is_v32
+        else None
+    )
+
     return {
         "available": True,
         "artifact_path": rel,
         "schema": doc.get("schema"),
         "posterior_version": doc.get("posterior_version"),
+        "feature_profile": doc.get("feature_profile"),
+        "stage_b_pooling_mode": _stage_b_mode,
+        "enable_d3": _enable_d3,
+        "v32_architecture": _v32_summary,
         "shape_aggregation_mode": doc.get("shape_aggregation_mode"),
         "fitted_at_utc": doc.get("fitted_at_utc"),
         "content_sha256": str(doc.get("content_sha256") or "")[:16],
@@ -2518,7 +2655,15 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "southern_hemisphere_stations": list(doc.get("southern_hemisphere_stations") or []),
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
-            "Stage-A 冻结(v26) + SKILL_AGE_DELTA_STITCH_V2 形状升级"
+            (
+                "Stage-A 冻结(v31) + D3 3参细网格自校准 (04B_PLUS, c_nar=0.85)"
+                if _enable_d3
+                else "Stage-A 冻结(v31) + 纯数组导出 (04A, D3关)"
+            )
+            if _is_v32
+            else "Stage-A v31 (原生 GFS 低云 S1B + BUG-K1)"
+            if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v31"
+            else "Stage-A 冻结(v26) + SKILL_AGE_DELTA_STITCH_V2 形状升级"
             if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v27"
             else "M3干线+C3低太阳+H2b蒸发 · 双模五簇全绿"
             if str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v26"
@@ -2529,7 +2674,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             else "Stage-A 位等价冻结"
         ),
         "stage_a_note": (
-            v27_arch.get("stage_a")
+            v32_arch.get("stage_a_d3_calibration")
+            if _is_v32 and v32_arch.get("stage_a_d3_calibration")
+            else v31_arch.get("stage_a")
+            if isinstance(v31_arch, Mapping) and v31_arch.get("stage_a")
+            else v27_arch.get("stage_a")
             if isinstance(v27_arch, Mapping) and v27_arch.get("stage_a")
             else v26_arch.get("stage_a")
             if isinstance(v26_arch, Mapping) and v26_arch.get("stage_a")
@@ -2540,7 +2689,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             else v23_arch.get("stage_a")
         ),
         "stage_b_note": (
-            v27_arch.get("stage_b")
+            v32_arch.get("stage_b_architecture")
+            if _is_v32 and v32_arch.get("stage_b_architecture")
+            else v27_arch.get("stage_b")
             if isinstance(v27_arch, Mapping) and v27_arch.get("stage_b")
             else v26_arch.get("stage_b")
             if isinstance(v26_arch, Mapping) and v26_arch.get("stage_b")
@@ -2556,6 +2707,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "station_season_profiles": station_season_profiles,
         "outlier_radar": outlier_radar,
         "pinned_zero_radar": pinned_zero_radar,
+        "regularization_profile": regularization_profile,
         "station_atlas": station_atlas,
         "channels": channels_summary,
         "mean_slots": mean_slots,
@@ -3997,6 +4149,12 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "pair_cost_above_cap": "双桶总成本超上限",
     "pair_leg_ask_low": "双桶单腿卖一过低",
     "pair_no_ask": "双桶缺卖盘",
+    "pair_leg_no_ask": "双桶单腿缺卖盘",
+    "pair_entangle_ratio_low": "双桶价格纠缠比过低",
+    "pair_leg_prob_low": "双桶单腿模型概率过低",
+    "pair_upper_tail_prob_high": "双桶上方冲顶概率过高",
+    "pair_cold_underdog_upper_hot": "上方暖桶卖一高于冷腿",
+    "entangled_pair_unavailable": "无可用纠缠双桶",
     "pair_lower_bound_unlocked": "午后下界尚未锁定",
     "pair_thin_ask_1": "主桶卖盘份数不足",
     "pair_thin_ask_2": "副桶卖盘份数不足",
@@ -4241,39 +4399,80 @@ def _summarize_receipt_skipped(runtime: Mapping[str, Any], *, limit: int = 5) ->
     ]
 
 
-def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
-    """实况偏移线 (``obs_vs_fc_shift``) Sub-lane A + Sub-lane B + Zone 0 control board (read-only)."""
-    lanes = _load_strategy_lanes()
-    cfg = (lanes.get("lanes") or {}).get("obs_vs_fc_shift") or {}
-    settings = {
-        k: cfg.get(k)
-        for k in (
-            "enabled", "rule", "stake_usdc", "enable_sub_lane_a", "enable_sub_lane_b",
-            "enable_sub_lane_c", "use_calibrated_seb_shift_a", "use_calibrated_seb_mode_a",
-            "min_seb_shift_lead_a", "min_seb_edge_10h_a", "min_seb_edge_a",
-            "min_net_edge_10h_a", "min_net_edge_a", "walk_ticks", "max_spread_a",
-            "spread_penalty_frac_a", "spread_penalty_free_a",
-            "forbid_mkt_mode_a", "enable_persistence_gate_a",
-            "require_sky_agreement_a", "require_wind_agreement_a",
-            "dedup_mode", "cross_lane_seb_dedup_mode",
-            "entry_local_hours_a", "entry_local_hours_b",
-            "entry_local_hours_c", "live_zones_a", "live_zones_b",
-            "require_lower_bound_locked_b", "require_current_evidence_hour",
-            "require_non_negative_seb_edge_a", "record_zone_zero_control",
-            "baseline_a", "threshold_mode_a", "sigma_buffer_mod_a",
-            "sigma_buffer_heavy_neg_a", "sigma_tilde_clip_a",
-            "heavy_neg_threshold_a", "mod_neg_threshold_a", "mod_pos_threshold_a",
-            "heavy_pos_threshold_a", "heavy_neg_threshold", "mod_neg_threshold",
-            "mod_pos_threshold", "heavy_pos_threshold", "min_ask_a", "max_ask_a",
-            "min_ask_depth_usdc_a", "max_leg_notional_usdc_a",
-            "min_prev_aligned_s_10h_a", "min_prev_aligned_s_a",
-            "afternoon_max_pair_cost", "afternoon_min_leg_depth_usdc",
-            "afternoon_max_leg_notional_usdc", "afternoon_max_pair_notional_usdc",
-            "postpeak_max_signal_s_c", "postpeak_min_cooling_c",
-            "postpeak_max_taker_ask_c", "postpeak_max_maker_bid_c",
-            "max_daily_cost_usdc", "enabled_at_utc",
-        )
-    }
+_OBS_LANE_SETTING_KEYS: tuple[str, ...] = (
+    "enabled", "rule", "stake_usdc", "stake_usdc_a", "stake_usdc_b",
+    "enable_sub_lane_a", "enable_sub_lane_b", "enable_sub_lane_c",
+    "use_calibrated_seb_shift_a", "use_calibrated_seb_mode_a",
+    "min_seb_shift_lead_a", "min_seb_edge_10h_a", "min_seb_edge_a",
+    "min_net_edge_10h_a", "min_net_edge_a", "min_seb_pair_edge_b",
+    "walk_ticks", "walk_ticks_b", "walk_ticks_c", "max_spread_a",
+    "spread_penalty_frac_a", "spread_penalty_free_a",
+    "forbid_mkt_mode_a", "enable_persistence_gate_a",
+    "require_sky_agreement_a", "require_wind_agreement_a",
+    "require_consistent_sat_mode_a", "require_consistent_sat_mode_bc",
+    "dedup_mode", "cross_lane_seb_dedup_mode",
+    "entry_local_hours_a", "entry_local_hours_b", "entry_local_hours_c",
+    "min_tau_pos_a", "max_h2p_pos_a", "min_tau_neg_a", "max_h2p_neg_a",
+    "max_tau_a", "tau_edge_k_a", "tau_mature_a",
+    "min_tau_b", "near_peak_tau_b", "near_peak_h2p_b",
+    "use_entangled_pair_b", "min_entangle_ratio_b", "min_leg_prob_b",
+    "max_bypassed_b0_mass_b", "max_upper_tail_prob_b",
+    "forbid_cold_underdog_b", "allow_b_after_dead_a",
+    "live_zones_a", "live_zones_b",
+    "require_lower_bound_locked_b", "require_current_evidence_hour",
+    "max_evidence_lag_hours",
+    "require_non_negative_seb_edge_a", "record_zone_zero_control",
+    "baseline_a", "threshold_mode_a", "sigma_buffer_mod_a",
+    "sigma_buffer_heavy_neg_a", "sigma_tilde_clip_a",
+    "heavy_neg_threshold_a", "mod_neg_threshold_a", "mod_pos_threshold_a",
+    "heavy_pos_threshold_a", "heavy_neg_threshold", "mod_neg_threshold",
+    "mod_pos_threshold", "heavy_pos_threshold", "min_ask_a", "max_ask_a",
+    "min_ask_depth_usdc_a", "max_leg_notional_usdc_a",
+    "min_prev_aligned_s_10h_a", "min_prev_aligned_s_a",
+    "afternoon_max_pair_cost", "afternoon_min_leg_ask",
+    "afternoon_min_leg_depth_usdc",
+    "afternoon_max_leg_notional_usdc", "afternoon_max_pair_notional_usdc",
+    "postpeak_max_signal_s_c", "postpeak_min_cooling_c",
+    "postpeak_max_taker_ask_c", "postpeak_max_maker_bid_c",
+    "kelly_sizing_enabled", "kelly_bankroll_usdc", "kelly_fraction",
+    "kelly_min_stake_usdc", "kelly_max_leg_notional_usdc",
+    "max_daily_cost_usdc", "enabled_at_utc",
+)
+
+_SEB_LANE_SETTING_KEYS: tuple[str, ...] = (
+    "enabled", "rule", "stake_usdc", "pair_stake_usdc",
+    "entry_local_hours", "stop_local_hours",
+    "min_entry_tau", "max_entry_hours_to_peak",
+    "enable_morning_solar_tau_gate", "max_evidence_lag_hours",
+    "stop_max_evidence_lag_hours",
+    "min_p_exec_mode", "edge_catalyst", "edge_steady", "edge_late_lock",
+    "edge_surge", "late_lock_min_tau", "min_model_confirm_edge",
+    "f_afternoon_start_hour", "f_afternoon_min_tau",
+    "f_afternoon_max_ask", "f_afternoon_max_leg_notional_usdc",
+    "min_hour_2b", "min_tau_2b", "min_pair_p_exec",
+    "min_leg_p_exec_2b", "min_pair_cost_2b", "max_pair_spread_sum_2b",
+    "min_pair_share_ev_roi_2b", "stop_min_bid", "max_stop_spread",
+    "stop_min_bid_depth_shares", "stop_require_newer_evidence_hour",
+    "min_ask", "max_ask", "max_spread", "min_ask_depth_usdc",
+    "max_leg_notional_usdc", "enable_2b_cover", "max_pair_cost_2b",
+    "max_pair_notional_usdc", "enable_maker_wide", "min_maker_edge",
+    "min_maker_spread", "enable_stop_loss", "stop_policy",
+    "enable_overpriced_tp", "tp_overpriced_margin",
+    "max_entries_per_station_day", "max_daily_cost_usdc", "enabled_at_utc",
+    "dedup_mode", "disagree_penalty_k", "brake_mode",
+    "brake_lcb_lambda", "brake_var_c0", "brake_center_c1", "comode_max_gap",
+    "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
+    "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k",
+    "tau_prepeak_penalty_k", "tau_prepeak_anchor",
+    "falling_knife_low_px_k", "falling_knife_low_px_anchor",
+    "steady_min_kelly_f", "spread_free_allowance", "spread_penalty_k",
+    "kelly_sizing_enabled", "kelly_bankroll_usdc", "kelly_fraction",
+    "kelly_min_stake_usdc", "kelly_max_leg_notional_usdc",
+)
+
+
+def _extract_obs_lane_settings(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    settings = {k: cfg.get(k) for k in _OBS_LANE_SETTING_KEYS}
     if settings.get("use_calibrated_seb_mode_a") is None:
         settings["use_calibrated_seb_mode_a"] = settings.get("use_calibrated_seb_shift_a")
     if settings.get("min_net_edge_10h_a") is None:
@@ -4282,6 +4481,36 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
         settings["min_net_edge_a"] = settings.get("min_seb_edge_a")
     if settings.get("cross_lane_seb_dedup_mode") is None:
         settings["cross_lane_seb_dedup_mode"] = settings.get("dedup_mode")
+    return settings
+
+
+def _extract_seb_lane_settings(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: cfg.get(k) for k in _SEB_LANE_SETTING_KEYS}
+
+
+def _overlay_live_lane_settings(
+    obs_lane: dict[str, Any] | None,
+    seb_lane: dict[str, Any] | None,
+) -> None:
+    """Refresh ``settings`` from live ``strategy_lanes_v1.json`` (zero SQLite)."""
+    lanes = (_load_strategy_lanes().get("lanes") or {})
+    obs_cfg = lanes.get("obs_vs_fc_shift")
+    seb_cfg = lanes.get("seb_edge_stop")
+    if isinstance(obs_lane, dict) and isinstance(obs_cfg, Mapping):
+        merged = dict(obs_lane.get("settings") or {})
+        merged.update(_extract_obs_lane_settings(obs_cfg))
+        obs_lane["settings"] = merged
+    if isinstance(seb_lane, dict) and isinstance(seb_cfg, Mapping):
+        merged = dict(seb_lane.get("settings") or {})
+        merged.update(_extract_seb_lane_settings(seb_cfg))
+        seb_lane["settings"] = merged
+
+
+def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
+    """实况偏移线 (``obs_vs_fc_shift``) Sub-lane A + Sub-lane B + Zone 0 control board (read-only)."""
+    lanes = _load_strategy_lanes()
+    cfg = (lanes.get("lanes") or {}).get("obs_vs_fc_shift") or {}
+    settings = _extract_obs_lane_settings(cfg)
     status_doc: dict[str, Any] = {}
     try:
         raw_status = STATUS_JSON.read_text(encoding="utf-8")
@@ -4959,31 +5188,7 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
     """SEB-BSM × P1 众数体制混合执行线 (``seb_edge_stop``) data board (read-only)."""
     lanes = _load_strategy_lanes()
     cfg = (lanes.get("lanes") or {}).get("seb_edge_stop") or {}
-    settings = {
-        k: cfg.get(k)
-        for k in (
-            "enabled", "rule", "stake_usdc", "pair_stake_usdc",
-            "entry_local_hours", "stop_local_hours",
-            "min_p_exec_mode", "edge_catalyst", "edge_steady", "edge_late_lock",
-            "edge_surge", "min_model_confirm_edge", "f_afternoon_start_hour",
-            "f_afternoon_max_ask", "min_hour_2b", "min_tau_2b", "min_pair_p_exec",
-            "min_leg_p_exec_2b", "min_pair_cost_2b", "max_pair_spread_sum_2b",
-            "min_pair_share_ev_roi_2b", "stop_min_bid", "max_stop_spread",
-            "stop_min_bid_depth_shares", "stop_require_newer_evidence_hour",
-            "min_ask", "max_ask", "max_spread", "min_ask_depth_usdc",
-            "max_leg_notional_usdc", "enable_2b_cover", "max_pair_cost_2b",
-            "max_pair_notional_usdc", "enable_maker_wide", "min_maker_edge",
-            "min_maker_spread", "enable_stop_loss", "stop_policy",
-            "enable_overpriced_tp", "tp_overpriced_margin",
-            "max_entries_per_station_day", "max_daily_cost_usdc", "enabled_at_utc",
-            "disagree_penalty_k", "comode_max_gap", "max_entry_hours_to_peak",
-            "enable_morning_solar_tau_gate", "knife_edge_penalty_k",
-            "uncensored_sigma_penalty_k", "steady_ask_depth_wall_k",
-            "prepeak_horizon_penalty_k", "steady_min_kelly_f",
-            "spread_free_allowance", "spread_penalty_k",
-            "kelly_bankroll_usdc", "kelly_fraction",
-        )
-    }
+    settings = _extract_seb_lane_settings(cfg)
     status_doc: dict[str, Any] = {}
     try:
         raw_status = STATUS_JSON.read_text(encoding="utf-8")

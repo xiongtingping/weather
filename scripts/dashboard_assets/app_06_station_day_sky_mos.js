@@ -838,8 +838,11 @@ function sdEvidence(day){
   // User 2026-12-09: P1 概率（P0＋SEB）置于「SEB-BSM 盘中物理状态机与时间轴」下方；
   // 「实况偏移线」与「SEB-BSM×P1 众数混合线」合并为独立「执行层」板块置于其下方。
   const activeP1Ver = (((day.stages || {})["P1"] || {}).version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
-  const sebNativeSection = day.role === "today"
-    ? `<section class="sd-box sd-box-seb" style="margin-top:10px"><div class="sd-box-h">SEB-BSM 盘中物理状态机与时间轴 <small>Stage-A × SEB-BSM 深度融合（${sdEsc(activeP1Ver)}）· 实时日照/云雨/风向/高空推演今日最高温（卡片主显结论，内附全部术语白话说明）</small></div><div class="sd-seb-native-host" data-seb-day="${sdEsc(day.event_date)}"></div></section>`
+  const sebNativeSub = day.role === "yesterday"
+    ? `Stage-A × SEB-BSM 深度融合（${sdEsc(activeP1Ver)}）· 昨日已收口盘中状态机与逐报时间轴归档`
+    : `Stage-A × SEB-BSM 深度融合（${sdEsc(activeP1Ver)}）· 实时日照/云雨/风向/高空推演今日最高温（卡片主显结论，内附全部术语白话说明）`;
+  const sebNativeSection = (day.role === "today" || day.role === "yesterday")
+    ? `<section class="sd-box sd-box-seb" style="margin-top:10px"><div class="sd-box-h">SEB-BSM 盘中物理状态机与时间轴 <small>${sebNativeSub}</small></div><div class="sd-seb-native-host" data-seb-day="${sdEsc(day.event_date)}" data-seb-role="${sdEsc(day.role || "")}"></div></section>`
     : "";
   const p1HeroHtml = (day.available && typeof sdP1HeroCard === "function") ? sdP1HeroCard(day) : "";
   const p1Section = p1HeroHtml
@@ -1184,7 +1187,8 @@ function sdRefusalZh(raw){
 // station_day_board._obs_vs_fc_shift_view.
 function sdObsShiftPanel(day){
   const O = (day || {}).obs_vs_fc_shift || {};
-  const S = O.settings || {};
+  const liveObsSettings = (typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || {};
+  const S = {...(O.settings || {}), ...liveObsSettings};
   const R = O.reading || {};
   const TBC = S.thresholds || {};
   const mNegBC = TBC.mod_neg != null ? Number(TBC.mod_neg) : -0.55;
@@ -1338,7 +1342,20 @@ function sdObsShiftPanel(day){
   const hybLiveAsk = hybLatest && hybLatest.price != null ? Number(hybLatest.price) : (hybAskRaw != null ? Number(hybAskRaw) : null);
   const hybLiveBid = hybBidRaw != null ? Number(hybBidRaw) : null;
   const hybLiveSpread = hybLiveAsk != null && hybLiveBid != null ? Math.max(0, hybLiveAsk - hybLiveBid) : null;
-  const hybPExec = hybLatest && hybLatest.p_exec != null ? Number(hybLatest.p_exec) : (hybP1St.mode_p != null ? Number(hybP1St.mode_p) : null);
+  const disK = Number(HS.disagree_penalty_k ?? 0.25);
+  const bModeH = String(HS.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bLamH = Number(HS.brake_lcb_lambda ?? 0.75);
+  const bC0H = Number(HS.brake_var_c0 ?? 0.06);
+  const bC1H = Number(HS.brake_center_c1 ?? 0.02);
+  const hybPExecDesc = bModeH === "lcb_var_brake"
+    ? `P_exec=min(P1, ${(1 - bLamH).toFixed(2)}·P1+${bLamH.toFixed(2)}·P_seb)−(${bC0H.toFixed(2)}·P1(1−P1)+${bC1H.toFixed(2)}·d_c) [LCB_VAR06]`
+    : `P_exec=max(0, P1−${disK.toFixed(2)}·|P1−P_seb|)`;
+  const hybPExec = hybLatest && hybLatest.p_exec != null ? Number(hybLatest.p_exec)
+    : (hybP1St.mode_p != null && R.seb_mode_prob != null && hybP1St.mode === R.seb_mode_bucket
+      ? (bModeH === "lcb_var_brake"
+        ? Math.max(0, Math.min(Number(hybP1St.mode_p), (1 - bLamH) * Number(hybP1St.mode_p) + bLamH * Number(R.seb_mode_prob)) - bC0H * Number(hybP1St.mode_p) * (1 - Number(hybP1St.mode_p)))
+        : Math.max(0, Number(hybP1St.mode_p) - disK * Math.abs(Number(hybP1St.mode_p) - Number(R.seb_mode_prob))))
+      : (hybP1St.mode_p != null ? Number(hybP1St.mode_p) : null));
   const hybLiveEdge = hybLatest && (hybLatest.adj_edge != null || hybLatest.edge != null)
     ? Number(hybLatest.adj_edge != null ? hybLatest.adj_edge : hybLatest.edge)
     : (hybPExec != null && hybLiveAsk != null ? hybPExec - hybLiveAsk : null);
@@ -1380,7 +1397,8 @@ function sdObsShiftPanel(day){
   const hybGateLockEarly = HS.edge_catalyst ?? 0.085;
   const hybEvHourNum = R.evidence_hour != null ? Number(R.evidence_hour)
     : (hybP1 && hybP1.evidence_hour != null ? Number(hybP1.evidence_hour) : null);
-  const hybIsLateLock = (hybEvHourNum != null && hybEvHourNum >= 15) || (regTv != null && regTv >= 0.78);
+  const lateLockMinTau = Number(HS.late_lock_min_tau ?? 0.75);
+  const hybIsLateLock = regTv != null ? (regTv >= lateLockMinTau - 1e-9) : (hybEvHourNum != null && hybEvHourNum >= 15);
   const hybGateLock = lockConfirmed && hybIsLateLock ? hybGateLockLate : hybGateLockEarly;
   const hybGateSurge = HS.edge_surge ?? 0.115;
   const hybGateSteady = HS.edge_steady ?? 0.135;
@@ -1390,14 +1408,21 @@ function sdObsShiftPanel(day){
   const steadyMinKellyF = Number(HS.steady_min_kelly_f ?? 0.28);
   const steadyWallK = Number(HS.steady_ask_depth_wall_k ?? 0.08);
   const prepeakK = Number(HS.prepeak_horizon_penalty_k ?? 0.025);
+  const tauPreK = Number(HS.tau_prepeak_penalty_k ?? 0.18);
+  const tauPreAnc = Number(HS.tau_prepeak_anchor ?? 0.30);
+  const fkLowK = Number(HS.falling_knife_low_px_k ?? 0.45);
+  const fkLowAnc = Number(HS.falling_knife_low_px_anchor ?? 0.45);
   const knifeK = Number(HS.knife_edge_penalty_k ?? 0.045);
   const uncensoredK = Number(HS.uncensored_sigma_penalty_k ?? 0.06);
   const spFree = Number(HS.spread_free_allowance ?? 0.04);
   const spK = Number(HS.spread_penalty_k ?? 0.35);
   const h2pVal = hybSeb.hours_to_peak != null && isFinite(Number(hybSeb.hours_to_peak)) ? Number(hybSeb.hours_to_peak) : null;
   const prepeakAdd = (h2pVal != null && h2pVal > 3.0 && prepeakK > 0) ? prepeakK * (h2pVal - 3.0) : 0;
+  const tauPreAdd = (regTv != null && regTv < tauPreAnc && tauPreK > 0 && !lockConfirmed) ? tauPreK * (tauPreAnc - regTv) : 0;
+  const unifiedPreAdd = Math.max(prepeakAdd, tauPreAdd);
   const steadyKellyFloor = (hybLiveAsk != null && hybLiveAsk > 0 && hybLiveAsk < 1 && steadyMinKellyF > 0)
     ? steadyMinKellyF * (1 - hybLiveAsk) : null;
+  const curBaseGate = hybCurRegime === "LOCK_CAP" ? hybGateLock : hybCurRegime === "SURGE_SWING" ? hybGateSurge : hybGateSteady;
   const steadyEffGate = (steadyKellyFloor != null && steadyKellyFloor > hybGateSteady)
     ? steadyKellyFloor : hybGateSteady;
   const steadyStakeRef = Math.max(15, 5 * Number(HS.stake_usdc ?? 3));
@@ -1409,25 +1434,25 @@ function sdObsShiftPanel(day){
   const lockConds = [
     {hit: regPLock != null && anyLockHit, label: "保底桶且无夜间暖平流（锁峰概率 ≥72%，post_pk_adv ≤0.05）", val: fmtPct(regPLock)},
     {hit: regPLock == null && anyLockHit, label: `缺锁峰概率时看回落（τ≥0.72 且 ≥0.4°C，或 τ≥${coolMidTau} 且 ≥${coolMidMin}°C）`, val: fmtF2(regCool)},
-    {hit: hybIsLateLock && anyLockHit, label: `确认锁顶后，15 时起或 τ≥0.78（常规 ${fmtPct(hybGateLockEarly)}，晚期 ${fmtPct(hybGateLockLate)}）`, val: ""},
+    {hit: hybIsLateLock && anyLockHit, label: `确认锁顶后 τ≥${fmtPct(lateLockMinTau)}（常规 ${fmtPct(hybGateLockEarly)}，晚期 ${fmtPct(hybGateLockLate)}）`, val: ""},
   ];
   const surgeConds = [
     {hit: warmHit, label: "暖推高桶（高于下界且不低于 P0 基准，净 ≥0.15，辐射/风/高空/净任一 ≥0.25/0.20/0.25/0.30°C）", val: fmtF2(regNetF)},
     {hit: coldHit, label: "冷压保底桶（无夜间暖平流，净 ≤−0.15，辐射/风/高空/净任一 ≤−0.25/−0.18/−0.20/−0.30°C）", val: fmtF2(regNetF)},
-    {hit: anySurgeHit && prepeakAdd > 1e-6, label: `峰前视界溢价（全三态统一，距峰值 >3h 按 k=${prepeakK.toFixed(3)} 抬门）`, val: h2pVal != null ? (prepeakAdd > 1e-6 ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(prepeakAdd)}` : `距峰 ${h2pVal.toFixed(1)}h · 0`) : "—"},
+    {hit: anySurgeHit && unifiedPreAdd > 1e-6, label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`, val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : (unifiedPreAdd > 1e-6 ? `+${fmtPct(unifiedPreAdd)}` : "—")},
   ];
   const steadyConds = [
     {hit: hybCurRegime === "STEADY" && !anyLockHit, label: "未触发锁顶（LOCK_CAP 0 条命中）", val: anyLockHit ? "已锁顶" : "✓ 未锁顶"},
     {hit: hybCurRegime === "STEADY" && !anySurgeHit, label: "无同向催化（SURGE_SWING 0 条命中）", val: anySurgeHit ? "有催化" : "✓ 无催化"},
-    {hit: hybCurRegime === "STEADY" && steadyKellyFloor != null && steadyKellyFloor > hybGateSteady + 1e-9,
-      label: `全凯利底线 ≥${fmtPct(steadyMinKellyF)}（adj_edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一)，卖一≥0.52 零加码）`,
-      val: steadyKellyFloor != null ? (steadyKellyFloor > hybGateSteady + 1e-9 ? `抬至 ${fmtPct(steadyKellyFloor)}` : `${fmtPct(steadyKellyFloor)} (零加码)`) : "待盘口"},
+    {hit: steadyKellyFloor != null && steadyKellyFloor > curBaseGate + 1e-9,
+      label: `全三态全凯利底线 ≥${fmtPct(steadyMinKellyF)}（adj_edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一)）`,
+      val: steadyKellyFloor != null ? (steadyKellyFloor > hybGateSteady + 1e-9 ? `抬至 ${fmtPct(steadyKellyFloor)}` : `${fmtPct(steadyKellyFloor)}`) : "待盘口"},
     {hit: hybCurRegime === "STEADY" && steadyWallAdd > 1e-6,
-      label: `卖盘厚墙弹性（卖一深度 > ${fmtUsd(steadyStakeRef)} 按 k=${steadyWallK.toFixed(2)} 抬门）`,
+      label: `卖盘厚墙弹性（仅 STEADY：深度 > ${fmtUsd(steadyStakeRef)} 按 k=${steadyWallK.toFixed(2)} 抬门）`,
       val: askDepthU != null ? (steadyWallAdd > 1e-6 ? `${fmtUsd(askDepthU)} · +${fmtPct(steadyWallAdd)}` : `${fmtUsd(askDepthU)} · +0.0%`) : "—"},
-    {hit: hybCurRegime === "STEADY" && prepeakAdd > 1e-6,
-      label: `峰前视界弹性（距峰值 >3h 按 +${(prepeakK * 100).toFixed(1)}%/h 抬门）`,
-      val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(prepeakAdd)}` : "—"},
+    {hit: hybCurRegime === "STEADY" && unifiedPreAdd > 1e-6,
+      label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`,
+      val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : "—"},
   ];
 
   const hybRegimeSpecs = [
@@ -1445,7 +1470,7 @@ function sdObsShiftPanel(day){
     ? "待盘口"
     : (curEdgePass ? "✓ 达标" : `差 ${fmtPct(curSpec.gate - hybLiveEdge)}`);
   const curEdgeStCls = hybLiveEdge == null ? "" : (curEdgePass ? "up" : "down");
-  const hybAddonFoot = `<div class="muted mono" style="margin-top:6px;font-size:11px;line-height:1.45">通用附加溢价：扣点差超 ${fmtAsk(spFree)} 部分×${spK.toFixed(2)} · 刀锋边界 k=${knifeK.toFixed(3)} · 未删失宽分布 k=${uncensoredK.toFixed(2)} · 峰前 &gt;3h +${(prepeakK * 100).toFixed(1)}%/h（全三态统一）· STEADY 叠卖盘厚墙 k=${steadyWallK.toFixed(2)} 与全凯利底线 ≥${fmtPct(steadyMinKellyF)}（与厚墙/峰前取大、不双重叠加）。</div>`;
+  const hybAddonFoot = `<div class="muted mono" style="margin-top:6px;font-size:11px;line-height:1.45">${sdEsc(hybPExecDesc)} · 扣点差超 ${fmtAsk(spFree)} 部分×${spK.toFixed(2)} · 刀锋 k=${knifeK.toFixed(3)} · 宽分布 k=${uncensoredK.toFixed(2)} · 峰前 max(h2p&gt;3h +${(prepeakK * 100).toFixed(1)}%/h, τ&lt;${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)}) · 仅 STEADY 卖盘厚墙 k=${steadyWallK.toFixed(2)} · 全三态凯利底线 ≥${fmtPct(steadyMinKellyF)}（与墙/峰前取大）+ 低价 60m 跌刀 k=${fkLowK.toFixed(2)}（ask&lt;${fkLowAnc.toFixed(2)}）。</div>`;
   const hybRegimeCard = `<details class="sd-os-regcard">
     <summary class="sd-os-regcard-sum">
       <span class="sd-os-regcard-hl">
@@ -1632,13 +1657,14 @@ function sdObsShiftPanel(day){
     if(S.enable_morning_solar_tau_gate_a === false || !tauByH.has(baseMin)){
       return {list: baseHrsAList, label: fmtHrs(baseHrsAList, [10, 11, 12]), hStart: baseMin, shifted: false};
     }
+    const minTauPosA = S.min_tau_pos_a != null ? Number(S.min_tau_pos_a) : 0.138;
     let hStart = null;
     for(let h = baseMin; h <= baseMax; h++){
       const tv = tauByH.get(h);
-      if(tv != null && tv >= 0.12 - 1e-9){ hStart = h; break; }
+      if(tv != null && tv >= minTauPosA - 1e-9){ hStart = h; break; }
     }
     if(hStart == null){
-      return {list: [], label: "无早盘窗(τ<12%)", hStart: null, shifted: true};
+      return {list: [], label: `无早盘窗(τ<${(minTauPosA * 100).toFixed(1)}%)`, hStart: null, shifted: true};
     }
     const endH = Math.min(hStart + span - 1, hardCap);
     const list = [];
@@ -1761,9 +1787,17 @@ function sdObsShiftPanel(day){
       ? `${fmtSPct(hybLiveEdge)}/${fmtPct(hybEdgeGate)} · ${hybVerdictTxt}`
       : hybVerdictTxt;
 
-    const tipA = `子车道 A（本站当地 ${dynSchedA.label}${dynSchedA.shifted ? " · 按 τ≥12% 动态顺延" : " · τ≥12%"} · 仅 37 C 站）：P_seb(B1) 概率众数偏移 · obs_vs_p0_b 禁反号 · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 净边际≥${(minEdge10A * 100).toFixed(0)}%(首槽${dynSchedA.hStart != null ? dynSchedA.hStart + "h" : ""})/${(minEdgeA * 100).toFixed(0)}% · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 上限 ${fmtUsd(S.max_leg_notional_usdc_a ?? 2.75)}`;
-    const tipB = `子车道 B（当地 ${fmtHrs(S.entry_local_hours_b, [13, 14, 15, 16, 17])} · 49 站）：0 档 [${fmtT(mNegBC)},${fmtT(mPosBC)}] 午后锁底相邻双桶 · 合计卖一 ≤ ${maxPairB.toFixed(2)} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
-    const tipM = `SEB-BSM×P1 众数混合线（当地 ${fmtHrs(hybHrs, [10, 17])} · 49 站）：P_exec 众数单桶 TAKER_1B · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (≤${fmtUsd(HS.max_leg_notional_usdc ?? 3.2)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 双模证伪止损 ${HS.enable_stop_loss === false ? "关" : "开"} · 首笔止损清仓或物理死桶后下小时解锁第2轮（禁重买旧桶）`;
+    const minTauPosATip = S.min_tau_pos_a != null ? Number(S.min_tau_pos_a) : 0.138;
+    const minTauNegATip = S.min_tau_neg_a != null ? Number(S.min_tau_neg_a) : 0.30;
+    const maxTauATip = S.max_tau_a != null ? Number(S.max_tau_a) : 0.50;
+    const maxH2pPosATip = S.max_h2p_pos_a != null ? Number(S.max_h2p_pos_a) : 5.4;
+    const maxH2pNegATip = S.max_h2p_neg_a != null ? Number(S.max_h2p_neg_a) : 4.2;
+    const s4TipB = (S.max_upper_tail_prob_b != null || S.forbid_cold_underdog_b)
+      ? ` · S4上尾锁${S.max_upper_tail_prob_b != null ? `≤${(Number(S.max_upper_tail_prob_b) * 100).toFixed(0)}%` : ""}${S.forbid_cold_underdog_b ? "+禁冷倒挂" : ""}`
+      : "";
+    const tipA = `子车道 A（本站当地 ${dynSchedA.label} · 热 τ∈[${minTauPosATip},${maxTauATip}) h2p≤${maxH2pPosATip}h / 冷 τ≥${minTauNegATip} h2p≤${maxH2pNegATip}h · 仅 37 C 站）：P_seb 概率众数偏移 · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 净边际≥${(minEdgeA * 100).toFixed(0)}%+(τ进度斜率${S.tau_edge_k_a ?? 0.16}) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 上限 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
+    const tipB = `子车道 B（当地 ${fmtHrs(S.entry_local_hours_b, [9, 20])} · τ≥${S.min_tau_b ?? 0.58}${S.near_peak_tau_b != null ? ` 或 τ≥${S.near_peak_tau_b}&h2p≤${S.near_peak_h2p_b ?? 1.5}h` : ""} · 49 站）：${S.use_entangled_pair_b ? "纠缠活桶双腿" : "午后锁底相邻双桶"} · ask≥${fmtAsk(S.afternoon_min_leg_ask ?? 0.15)} · 合计 ≤ ${maxPairB.toFixed(2)}${s4TipB} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
+    const tipM = `SEB-BSM×P1 众数混合线（τ≥${HS.min_entry_tau ?? 0.22} & h2p≤${HS.max_entry_hours_to_peak ?? 4.2}h · 49 站）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (≤${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK} · 止损 ${HS.enable_stop_loss === false ? "关" : "开"}`;
 
     const hybLiveQk = (() => {
       const pv = Number(hybPExec), cv = Number(hybLiveAsk);
@@ -2040,31 +2074,48 @@ function sdObsShiftPanel(day){
       ${line("买入", buy)}${line("卖出", sell)}</section>`;
     const hold = "无独立止损或止盈，锁胜后可回收，否则持有至结算。";
     const pairEdge = fmtPct(S.min_seb_pair_edge_b);
-    const maxTauA = S.max_tau_a ?? 0.5;
-    const minTauB = S.min_tau_b ?? 0.6;
-    const maxH2p = HS.max_entry_hours_to_peak ?? 6.0;
+    const minTauPosA = S.min_tau_pos_a ?? 0.138;
+    const maxH2pPosA = S.max_h2p_pos_a ?? 5.4;
+    const minTauNegA = S.min_tau_neg_a ?? 0.30;
+    const maxH2pNegA = S.max_h2p_neg_a ?? 4.2;
+    const maxTauA = S.max_tau_a ?? 0.50;
+    const tauEdgeKA = S.tau_edge_k_a ?? 0.16;
+    const tauMatureA = S.tau_mature_a ?? 0.25;
+    const minTauB = S.min_tau_b ?? 0.58;
+    const nearPeakB = S.near_peak_tau_b != null ? `，或 τ≥${fmtPct(S.near_peak_tau_b)} 且距峰 ≤${S.near_peak_h2p_b ?? 1.5}h` : "";
+    const entangledTxtB = S.use_entangled_pair_b
+      ? `纠缠活桶优选器（均衡比 ≥${S.min_entangle_ratio_b ?? 0.2}，双模各腿 ≥${fmtPct(S.min_leg_prob_b ?? 0.12)}${S.max_bypassed_b0_mass_b != null ? `，可越过濒死 b0≤${fmtPct(S.max_bypassed_b0_mass_b)}` : ""}）`
+      : "以盘口众数为基准，偏移为 0 且下界锁死";
+    const s4TxtB = (S.max_upper_tail_prob_b != null || S.forbid_cold_underdog_b)
+      ? `S4 对称上尾锁：${S.max_upper_tail_prob_b != null ? `上侧高温尾概率 ≤${fmtPct(S.max_upper_tail_prob_b)}` : ""}${S.forbid_cold_underdog_b ? "，禁冷腿倒挂（上侧卖一≥下腿时拒买低对）" : ""}。`
+      : "";
+    const minTauH = HS.min_entry_tau ?? 0.22;
+    const maxH2p = HS.max_entry_hours_to_peak ?? 4.2;
+    const fTauH = HS.f_afternoon_min_tau ?? 0.45;
     const comodeTxt = (HS.comode_max_gap != null && Number(HS.comode_max_gap) > 0) ? "P_exec 第一或并列第一桶" : "严格第一众数桶";
     const entryGateTxt = HS.enable_morning_solar_tau_gate === true
       ? "13 时及以前日照进度 ≥5%，霜冻或融雪锁温时 ≥12%。"
-      : `距预计峰值 ≤${maxH2p}h（非夜间暖平流且锁峰概率 ≥65% 豁免，缺值回退 10–17 时）。`;
-    const coldTauNoteA = S.min_tau_neg_a != null ? `（冷偏移 z<0 须 τ≥${fmtPct(S.min_tau_neg_a)}）` : "";
+      : `二维物理准入：τ≥${fmtPct(minTauH)} 且距预计峰值 ≤${maxH2p}h（非夜间暖平流且锁峰概率 ≥65% 豁免）。`;
+    const dedupGuideTxt = S.dedup_mode === "decouple_a_resonance_b"
+      ? "子车道 A 与混合线完全解耦互不封堵；早盘 A 物理死桶后自动解锁午后 B；仅 B 活仓与混合线同桶共振/异桶互斥。"
+      : "同站日两线活仓同桶可共振、异桶互斥；已物理死桶（hard_excluded）的旧持仓不再阻挡对侧车道买入新活桶。";
     const a = card("A · 早盘偏移", dynSchedA.label,
-      `仅 °C 站，日照进度 τ ∈ [12%, ${fmtPct(maxTauA)})${coldTauNoteA}。P_seb 众数偏离 ${baseLabelShort} ±1 或 ±2 档，领先 ≥${fmtPct(minLeadA)}，0 档仅对照。实况、辐射和风向信号不得反向。单桶买 YES，卖一 ${fmtAsk(minAskA)}–${fmtAsk(maxAskA)}，点差 ≤${fmtAsk(maxSpreadA)}，深度 ≥${fmtUsd(S.min_ask_depth_usdc_a)}。净边际首槽 ≥${fmtPct(minEdge10A)}，后续 ≥${fmtPct(minEdgeA)}。`, hold);
-    const b = card("B · 午后锁底", fmtHrs([...hrsB], []),
-      `A 未入场且日照进度 τ ≥ ${fmtPct(minTauB)}，以盘口众数为基准，偏移为 0 且下界锁死。相邻双桶独立算股买 YES。每腿卖一 ≥${fmtAsk(S.afternoon_min_leg_ask)}，深度 ≥${fmtUsd(S.afternoon_min_leg_depth_usdc)}，合价 ≤${fmtAsk(maxPairB)}。组合 SEB 边际和按股数加权的预期收益率均 ≥${pairEdge}，有 P1 时取双模较低收益。`, hold);
+      `仅 °C 站。热偏移 (z>0) 须 τ∈[${fmtPct(minTauPosA)}, ${fmtPct(maxTauA)}) 且 h2p≤${maxH2pPosA}h；冷偏移 (z<0) 须 τ∈[${fmtPct(minTauNegA)}, ${fmtPct(maxTauA)}) 且 h2p≤${maxH2pNegA}h。P_seb 众数偏离 ${baseLabelShort} ±1 或 ±2 档，领先 ≥${fmtPct(minLeadA)}，0 档仅对照。实况、辐射和风向不得反向。单桶买 YES，卖一 ${fmtAsk(minAskA)}–${fmtAsk(maxAskA)}，点差 ≤${fmtAsk(maxSpreadA)}，深度 ≥${fmtUsd(S.min_ask_depth_usdc_a)}。连续净边际 ≥${fmtPct(minEdgeA)}+${tauEdgeKA}·max(0, ${tauMatureA}−τ)，上限 ${fmtUsd(S.stake_usdc_a ?? 1)}。`, hold);
+    const b = card("B · 午后/近峰双桶", fmtHrs([...hrsB], []),
+      `${S.allow_b_after_dead_a ? "A 未入场或 A 已成物理死桶后解锁，" : "A 未入场且"}τ≥${fmtPct(minTauB)}${nearPeakB}。${entangledTxtB}。${s4TxtB}每腿卖一 ≥${fmtAsk(S.afternoon_min_leg_ask)}，深度 ≥${fmtUsd(S.afternoon_min_leg_depth_usdc)}，合价 ≤${fmtAsk(maxPairB)}，单腿 ≤${fmtUsd(S.afternoon_max_leg_notional_usdc)} / 合计 ≤${fmtUsd(S.afternoon_max_pair_notional_usdc)}。双模股数加权 EV 均 ≥${pairEdge}。`, hold);
     const maxEntriesM = HS.max_entries_per_station_day ?? 2;
     const stop = HS.enable_stop_loss === true
       ? `${fmtHrs(HS.stop_local_hours, [])}，${HS.stop_require_newer_evidence_hour ? "证据小时更新后，" : ""}买一低于入场价，且死桶或 P1、P_seb 均 ≤ 止损中价。中价按点差上限 ${fmtAsk(HS.max_stop_spread)} 计算。买一 ≥${fmtAsk(HS.stop_min_bid)}、深度 ≥${HS.stop_min_bid_depth_shares ?? "—"} 股，FAK 止损（发单前自动撤同 token 0.999 挂单）。首笔单桶已止损清仓或物理死桶（无活仓且无在途卖单）时，下一实况小时解锁独立第 2 轮（每站日 ≤${maxEntriesM} 轮，禁重买已退出/死桶，须全过原正 EV 门槛）。`
       : HS.enable_stop_loss === false ? "止损关闭。" : "止损配置待更新。";
     const mixed = card("混合线 · 众数优先", fmtHrs(hybHrs, []),
-      `${entryGateTxt}双模同桶，选 ${comodeTxt} ≥${fmtPct(HS.min_p_exec_mode)} 买 YES。卖一 ${fmtAsk(hybMinAsk)}–${fmtAsk(baseMaxAsk)}，°F 站 ${HS.f_afternoon_start_hour ?? "—"} 时起上限 ${fmtAsk(HS.f_afternoon_max_ask)}。点差 ≤${fmtAsk(HS.max_spread)}，双模各自边际 ≥${fmtPct(HS.min_model_confirm_edge)}，扣点差后须过三态基础门及刀锋/宽分布/峰前 >3h 溢价（STEADY 叠卖盘厚墙与全凯利底线 ≥${fmtPct(steadyMinKellyF)}）。`,
+      `${entryGateTxt}P_exec=max(0, P1−${disK.toFixed(2)}·|P1−P_seb|)，双模同桶，选 ${comodeTxt} ≥${fmtPct(HS.min_p_exec_mode)} 买 YES。卖一 ${fmtAsk(hybMinAsk)}–${fmtAsk(baseMaxAsk)}，°F 站 τ≥${fmtPct(fTauH)} 至 ${fmtAsk(HS.f_afternoon_max_ask)}。点差 ≤${fmtAsk(HS.max_spread)}，双模各自边际 ≥${fmtPct(HS.min_model_confirm_edge)}，扣点差后须过三态基础门及 max(峰前h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})、仅 STEADY 卖盘厚墙 k=${steadyWallK.toFixed(2)}、全三态凯利底线 ≥${fmtPct(steadyMinKellyF)}，再叠低价 60m 跌刀 k=${fkLowK.toFixed(2)}。`,
       stop + (HS.enable_overpriced_tp === false ? "溢价止盈关闭。" : ""));
     const cover = HS.enable_2b_cover === true ? line("混合线备用双桶",
-      `单桶未触发才评估。当地 ${HS.min_hour_2b ?? "—"} 时起，日照进度 ≥${fmtPct(HS.min_tau_2b)}。相邻两桶 P_exec 各 ≥${fmtPct(HS.min_leg_p_exec_2b)}，合计 ≥${fmtPct(HS.min_pair_p_exec)}。合价 ${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}，总点差 ≤${fmtAsk(HS.max_pair_spread_sum_2b)}。双模组合边际各 ≥6%，调整后边际含下界桶 ≥8.5%，其余 ≥10.5%，双模股数加权预期收益率均 ≥${fmtPct(HS.min_pair_share_ev_roi_2b)}。`) : "";
+      `单桶未触发或弱把握被拒才评估。纯 τ≥${fmtPct(HS.min_tau_2b)} 准入。相邻两桶 P_exec 各 ≥${fmtPct(HS.min_leg_p_exec_2b)}，合计 ≥${fmtPct(HS.min_pair_p_exec)}。合价 ${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}，总点差 ≤${fmtAsk(HS.max_pair_spread_sum_2b)}。双模股数加权预期收益率均 ≥${fmtPct(HS.min_pair_share_ev_roi_2b)}。`) : "";
     return `<details class="sd-os-regcard">
       <summary class="sd-os-regcard-sum"><b>车道策略与买卖条件</b><span class="muted">A / B · 混合线 · 复入与锁胜回收 ▾</span></summary>
       <div class="sd-os-guide">
-        ${line("共同条件", "按站点当地时间，开仓须有当小时证据和新鲜盘口。同站日两线活仓同桶可共振、异桶互斥；已物理死桶（hard_excluded）的旧持仓不再阻挡对侧车道买入新活桶。— 表示配置待更新。")}
+        ${line("共同条件", `按站点当地时间，开仓须有当小时证据和新鲜盘口。${dedupGuideTxt}— 表示配置待更新。`)}
         <div class="sd-os-regimes">${a}${b}${mixed}</div>
         ${cover}
         ${line("锁胜回收", "只卖不买。已锁胜的可卖份额，官方盘口新鲜且最小报价单位为 0.001 时，以 0.999 挂 GTC 卖单。己方卖一 ≤0.01 的死腿跳过。")}
@@ -2134,7 +2185,8 @@ function sdSky(day){
   const sat = H.satellite || {};
   const isP0Temp = H.temp_ref_mode === "P0_CENTRE_PLUS_NATIVE_ROLL_SHAPE";
   const p0Mu = H.temp_ref_p0_mu_c;
-  const p0Sys = (H.temp_ref_native_systems || []).join("/");
+  const p0SysList = Array.isArray(H.temp_ref_native_systems) ? H.temp_ref_native_systems : [];
+  const p0Sys = p0SysList.join("/");
   const fcVal = (f, key) => key === "temp_c" && f && f.temp_c_p0 != null ? f.temp_c_p0 : ((f || {})[key + "_d1"] ?? (f || {})[key]);
   const satCloud = sat.product === "jaxa_ptree_himawari" && !sat.upstream_suspended;
   const satLimbBias = Boolean(sat.limb_biased || (sat.fallback_from === "jaxa_ptree_himawari" && sat.product === "eumetsat_lsa_saf_iodc" && sat.vza_deg != null && Number(sat.vza_deg) >= 70));
@@ -2607,7 +2659,7 @@ function sdSky(day){
     const dewRef = f.dew_c_d1 != null ? f.dew_c_d1 : f.dew_c;
     const tempRef = f.temp_c_p0 != null ? f.temp_c_p0 : (f.temp_c_d1 != null ? f.temp_c_d1 : f.temp_c);
     const tempTip = f.temp_c_p0 != null
-      ? `P0 基准 ${deg(f.temp_c_p0)}（μ_P0 + 纯原生滚动日型）${f.temp_c_d1 != null ? ` · D1 ${deg(f.temp_c_d1)}` : ""}${f.temp_c != null ? ` · 最新轮 ${deg(f.temp_c)}` : ""}`
+      ? `temp_c_p0 ${deg(f.temp_c_p0)}（μ_P0 顶高 + 原生确定性滚动日型，非纯 P0 集合曲线）${f.temp_c_d1 != null ? ` · D1 ${deg(f.temp_c_d1)}` : ""}${f.temp_c != null ? ` · 最新轮 ${deg(f.temp_c)}` : ""}`
       : (f.temp_c_d1 != null && f.temp_c != null ? `D1 ${deg(f.temp_c_d1)} · 最新轮 ${deg(f.temp_c)}` : null);
     const hrMet = metarForRow(r);
     const wxBody = [wxHtmlOf(r, o), trendHtmlOf(r)].filter(Boolean).join("");
@@ -2817,12 +2869,12 @@ function sdSky(day){
   const tempNowFc = tempNow ? fcVal(tempNow.forecast, "temp_c") : null;
   const tempU = sdTempU(day);
   const tempCard = isP0Temp && p0Mu != null
-    ? sdSunCard("temp", "气温 · P0", `P0 + 原生日型 · ${tempU}`, `${sdTempV(p0Mu, 1, day)} ${tempU}`, "",
-        (tempNow ? [[`${hh(tempNow.hour)} 点实况 · P0`, `${sdTempV(tempNow.obs.temp_c, 1, day)} · ${sdTempV(tempNowFc, 1, day)}`]] : [])
+    ? sdSunCard("temp", "气温 · temp_c_p0", `μ_P0 顶高 + 原生日型 · ${tempU}`, `${sdTempV(p0Mu, 1, day)} ${tempU}`, "",
+        (tempNow ? [[`${hh(tempNow.hour)} 点实况 / temp_c_p0`, `${sdTempV(tempNow.obs.temp_c, 1, day)} / ${sdTempV(tempNowFc, 1, day)}`]] : [])
           .concat(peakNow == null ? [] : [["best_match 最新", sdTempV(peakNow, 1, day)]])
           .concat(peakD1 == null ? [] : [["best_match D1", sdTempV(peakD1, 1, day)]]),
-        `P0 无掩码均值 μ_P0 (${sdTemp(p0Mu, 2, day)}) + 纯原生多模型滚动日型（${p0Sys || "原生确定性"}），与生产 p0_mos_bayes_v10 及左侧观测更新型 MOS 同基准；best_match 仅作只读参考`
-          + (tempNow ? `。${hh(tempNow.hour)}:00 报文气温对同一小时的 ${tempNowUseP0 ? "P0+滚动日型" : "预报"}` : ""))
+        `temp_c_p0 ＝ P0 无掩码均值 μ_P0 (${sdTemp(p0Mu, 2, day)}) 顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型（${p0Sys || "原生确定性"}）合成的 24h 曲线，随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源（非纯 P0 集合曲线）；best_match 仅作只读参考`
+          + (tempNow ? `。${hh(tempNow.hour)}:00 报文气温对同一小时的 ${tempNowUseP0 ? "temp_c_p0" : "预报"}` : ""))
     : peakNow == null ? diffCard("temp", "气温 · 实况对比预报", "temp_c", tempU, 1, "报文气温")
     : sdSunCard("temp", "气温", `best_match${H.forecast_frozen ? " · 冻结" : ""} · ${tempU}`, `${sdTempV(peakNow, 1, day)} ${tempU}`, "",
       (peakRev == null ? [] : [["预报", sdTempV(peakD1, 1, day)], ["变化", `<span class="${peakRev === 0 ? "" : sdWarmCls(peakRev) + "-t"}">${peakRev === 0 ? "0" : sdTempDiffV(peakRev, 1, day)}</span>`]])
@@ -3140,15 +3192,16 @@ function sdSky(day){
   const headline = (!H.available ? "逐小时预报暂缺" : observed.length ? `<b>${off}</b>/${observed.length} 小时云或日照偏离预报` : "尚无实况可对照")
     + (subVisible.length ? ` · 含 ${subVisible.length} 条非整点例行报` : "");
   const tempTh = isP0Temp
-    ? `<th class="sd-sky-num" title="${sdEsc(`报文气温 / P0 基准（μ_P0 + 9 家纯原生滚动日型${p0Sys ? "：" + p0Sys : ""}），与生产 p0_mos_bayes_v10 同基准（悬停看 D1 与最新轮）`)}">气温<small>实况 / P0</small></th>`
+    ? `<th class="sd-sky-num" title="${sdEsc(`报文气温 / temp_c_p0（μ_P0 顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型${p0Sys ? "：" + p0Sys : ""}），随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源，非纯 P0 集合曲线（悬停看 D1 与最新轮）`)}">气温<small>实况 / temp_c_p0</small></th>`
     : `<th class="sd-sky-num">气温<small>实况 / D1</small></th>`;
-  const basisNote = isP0Temp
-    ? "气温与观测更新型 MOS 以 P0 中心＋纯原生滚动日型为基准（与生产 p0_mos_bayes_v10 一致），日照/云/湿/露/风以提前 1 天（D1）为基准，悬停单格可看 D1 与最新轮预报；非整点例行报（半点等）直接插入时间轴并计入已观测最高温 rmax 与结算最高"
-    : "表格与卡片均以提前 1 天（D1，与 MOS 同基准）对比，悬停单格可看最新轮预报；非整点例行报（半点等）直接插入时间轴并计入已观测最高温 rmax 与结算最高";
+  const p0CurveNote = isP0Temp
+    ? `<div class="sd-sub" style="margin-top:4px"><span class="pill muted">temp_c_p0 非纯 P0</span> <span class="muted">列中 <b>temp_c_p0</b> ＝ <b>μ_P0${p0Mu != null ? ` (${sdTemp(p0Mu, 1, day)})` : ""}</b>（P0 顶高）＋ <b>${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型</b>${p0Sys ? `（${sdEsc(p0Sys)}）` : ""}，随新轮 P0 与完整日型报滚动更新，与 P_seb 日内基准同源（非 51 集合曲线）</span></div>`
+    : "";
   const metarSection = `<div class="sd-metar-section">${sdSkyTable(rows, ordered.filter(isFuture).length, `<thead><tr><th class="sd-sky-time">当地</th><th class="sd-sky-num" title="该时刻太阳离地平线的高度角（按站点经纬度计算）与当日太阳加热进度 τ（日出 0% 至午后升温截止 100%，早盘破逆温门槛 ≥12%）">太阳<small>高度角 / 进度τ</small></th><th class="sd-sky-num" title="${bySat ? `卫星实测（${sdEsc(sat.label)}，${sdEsc(sat.via || "经 Open-Meteo 转发，约晚 1 小时")}）/ 提前 1 天（D1）预报（悬停看最新轮）` : sat.upstream_suspended ? `${sdEsc(sat.label || "JAXA P-Tree")} 官方服务暂停维护，无卫星实测日照 / 提前 1 天（D1）预报` : "无卫星覆盖，不使用报文低云推算 / 提前 1 天（D1）预报"}">日照 W/m²<small>${bySat ? "卫星" : "无卫星"} / D1</small></th><th class="sd-sky-num" title="报文低云：云底 ≤ 3 km（约 10000 ft）的云层里最多的一层（FEW 19%、SCT 44%、BKN 75%、OVC 100%，垂直能见度 VV 算 100%，云底未报的不计）/ 预报低云（云底 ≤ 3 km，同量纲对照；缺失时回退 D1 总云，悬停看最新总云与 D1 总云）">云<small>低云 / 预报低</small></th>${satCloud ? `<th class="sd-sky-num" title="JAXA Himawari 云产品（P-Tree 官方）：该小时中点那次 10 分钟扫描，站点周围约 25 km 内判为有云的格点占比与最常见云型；卫星看得到中高云和薄云，报文只报低云；后面是最新预报的总云（低中高云合计），悬停看提前 1 天的预报总云">云<small>卫星 / 预报总云</small></th>` : ""}<th class="sd-sky-num" title="报文天气现象（RA 雨、DZ 毛毛雨、SH 阵性、TS 雷暴…，附近 VC 不算）与 JAXA GSMaP 卫星雨量（mm）/ 预报雨量（mm）；后面是这一小时的降雨命中/漏报/空报">雨 mm<small>实况 / 预报</small></th><th class="sd-sky-num" title="相对湿度（2 m）：报文湿度由报文气温与露点算出 / D1 预报湿度（悬停看最新轮）">湿度<small>实况 / D1</small></th><th class="sd-sky-num" title="报文露点 / D1 预报露点（悬停看最新轮）">露点<small>实况 / D1</small></th>${tempTh}<th class="sd-sky-wind" title="METAR 实况风向（中文）与风速；摆动/阵风折行显示">风<small>METAR</small></th><th class="sd-sky-num" title="METAR 实况海平面气压（hPa）及相对上一报 Δ">气压<small>hPa / Δ</small></th><th class="sd-sky-num" title="METAR 实况水平能见度（≥10k 为 10 km 及以上）">能见度<small>m / km</small></th><th class="sd-sky-tags" title="实况对预报的偏离方向与该小时 METAR 实况物理状态（雾霾遮蔽、降雨/地表湿冷、高湿近饱和、低云覆顶、实况晴透）">状态</th></tr></thead>`, [], night, navHtml)}${bandsBar}</div>`;
   const histTag = isHistoryView ? ` <span class="pill sd-metar-badge">历史 · ${sdEsc(viewDate)}</span>` : "";
-  return `<details open class="sd-skybox"><summary><b>${isP0Temp ? "实况（真实观测）：气温对 P0 · 其余对 D1" : "实况（真实观测）：对 D1"}</b>${histTag} <span class="sd-sub">${headline}</span></summary>
+  return `<details open class="sd-skybox"><summary><b>${isP0Temp ? "实况（真实观测）：气温对 temp_c_p0 · 其余对 D1" : "实况（真实观测）：对 D1"}</b>${histTag} <span class="sd-sub">${headline}</span></summary>
     <div class="sd-sub"><span class="pill sd-warm">偏暖</span> <span class="muted">少云 · 日照强 · 气温高</span>　<span class="pill sd-cold">偏冷</span> <span class="muted">多云 · 日照弱 · 气温低 · 霾雾 · 降水</span></div>
+    ${p0CurveNote}
     ${metarSection}
     <div class="sd-pnl-g sd-sun-g">${cards}</div></details>`;
 }

@@ -113,9 +113,58 @@ function scorecard(){
 
   const W = S.window || {};
   const count = v => v == null ? "—" : v.toLocaleString();
+  const scopeNote = W.sample_scope === "served_p0_forward_only"
+    ? "（仅计现役 P0 前向预测，已剔除旧跨集合池）" : "";
   const windowText = W.anchor
-    ? `P0 证据起点 ${h(String(W.anchor).slice(5,16).replace("T"," "))}Z 起（宪章 202：升版不清零）、最多回看 ${W.max_days ?? 45} 天`
-    : `近 ${W.max_days ?? 45} 天（没读到证据起点，样本没有按规则截断）`;
+    ? `P0 证据起点 ${h(String(W.anchor).slice(5,16).replace("T"," "))}Z 起（宪章 202：升版不清零）、最多回看 ${W.max_days ?? 45} 天${scopeNote}`
+    : `近 ${W.max_days ?? 45} 天（没读到证据起点，样本没有按规则截断）${scopeNote}`;
+
+  const p1r = S.p1_high_prob_reliability || null;
+  let p1FineBlock = "";
+  if(p1r && p1r.available){
+    const fmtSignedPct = v => v == null ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+    const fmtCi = (lo, hi) => (lo == null || hi == null) ? "—"
+      : `[${fmtSignedPct(lo)}, ${fmtSignedPct(hi)}]`;
+    const b6080 = p1r.band_60_80 || {};
+    const rec7 = b6080.recent_7d || null;
+    const bandNote = b6080.gap != null
+      ? `<b>60–80% 重仓段（合箱）：</b>说 <span class="mono">${pct1(b6080.promised)}</span> · 实际中 <span class="mono">${pct1(b6080.happened)}</span> · 偏离 <span class="mono">${fmtSignedPct(b6080.gap)}</span>（95% 日级 CI <span class="mono">${fmtCi(b6080.ci_low, b6080.ci_high)}</span>${b6080.significant ? "，<b>显著</b>" : ""}，权重 ${b6080.n.toFixed(1)} 站日）${rec7 ? ` · 近 7 天 <span class="mono">${fmtSignedPct(rec7.gap)}</span>（${rec7.n.toFixed(1)} 站日）` : ""}`
+      : "60–80% 重仓段暂无足够样本";
+    const fineRows = (p1r.bins || []).map(b => {
+      const isFocus = b.lo >= 0.50 && b.lo < 0.80;
+      const rowBg = isFocus ? ` style="background:rgba(245,158,11,.06)"` : "";
+      const note = b.n < (p1r.min_n || 25)
+        ? "样本不足（<25 站日）"
+        : (b.gap == null ? "—"
+          : (b.health === "green"
+            ? (b.significant ? "贴合（轻偏但 ≤5%）" : "贴合（绿灯）")
+            : `${b.gap > 0 ? "偏保守（说少了）" : "偏自信（说多了）"}${b.significant ? " · 显著" : " · CI 跨 0"}`));
+      return `<tr${rowBg}>
+        <td class="mono">${isFocus ? `<b>${h(b.bin)}</b>` : h(b.bin)}</td>
+        <td class="mono muted">${b.n != null ? b.n.toFixed(1) : "—"}</td>
+        <td class="mono">${pct1(b.promised)}</td>
+        <td class="mono">${pct1(b.happened)}</td>
+        <td class="mono">${fmtSignedPct(b.gap)}</td>
+        <td class="mono muted">${fmtCi(b.ci_low, b.ci_high)}</td>
+        <td><span class="dot ${b.health || "muted"}"></span>${h(note)}</td>
+      </tr>`;
+    }).join("");
+    p1FineBlock = `<div id="p1-high-prob-reliability" class="card" style="margin-top:12px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="dot ${p1r.health || "muted"}"></span>
+        <b>④ 日内 P1 高概率细箱校准（防 ≥50% 合箱被 90%+ 锁顶桶稀释）</b>
+        <span class="pill ${p1r.health || "muted"}">${VERDICT_WORD[p1r.health] || ""}</span>
+        <span class="muted" style="font-size:12px;margin-left:auto">MOS/SEB 现行服务 P1（${h(String(p1r.since || "").slice(0, 10))} 起）· ${count(p1r.station_days)} 站日 · ${count(p1r.event_days)} 事件日 · 整体 ECE ${p1r.ece == null ? "—" : (p1r.ece * 100).toFixed(2) + "%"}</span>
+      </div>
+      <div style="margin-top:6px;font-size:13px">${h(p1r.verdict || "")}</div>
+      <div class="why" style="margin-top:8px">${bandNote}</div>
+      <table style="margin-top:10px"><thead><tr>
+        <th>P1 概率细箱</th><th>权重（站日）</th><th>声称 P</th><th>实际命中 H</th><th>偏离 H−P</th><th>95% 日级 CI</th><th>状态判定</th>
+      </tr></thead><tbody>${fineRows}</tbody></table>
+      <div class="muted" style="margin-top:6px;font-size:12px">按站日等权统计真实服务 P1（与盘前 P0 记分牌互补）；高亮 50–80% 为盘中重仓敏感带。
+      单箱权重 ≥${p1r.min_n || 25} 站日且事件日 ≥${count(S.min_event_days)} 才评色：|H−P| ≤5% 绿灯，>5% 黄灯，>10% 且 95% 日级 Bootstrap CI 不跨 0 为红灯；正值＝偏保守（说少了），负值＝偏自信（说多了）。</div>
+    </div>`;
+  }
   return `<h2>模型校准总检：检查概率模型六层是否各自达标</h2>
   <p class="sub">${windowText}：${count(S.station_day_count)} 个已结算站日，
   ${count(S.event_day_count)} 个事件日、${count(S.station_count)} 个站，全部在样本外。
@@ -174,6 +223,7 @@ function scorecard(){
       离散档位上整档区间天然多覆盖，这里与 PIT 同口径按真值档在分布里的区间摊开，校准时恰好等于标称；
       ± 是按事件日整天重采样的 95% 半宽。</div></div>
   </div>
+  ${p1FineBlock}
 
 `;
 }
@@ -778,6 +828,25 @@ function modelChainSummary(){
     if(ly.health === "red") chainReds.push({tag: "记分牌", msg: `${ly.name || ly.key}：${ly.verdict || "红灯异常"}`, href: "#model-accuracy"});
     else if(ly.health === "amber") chainAmbers.push({tag: "记分牌", msg: `${ly.name || ly.key}：${ly.verdict || "需关注"}`, href: "#model-accuracy"});
   });
+  const p1Fine = (D.scorecard && D.scorecard.p1_high_prob_reliability) || null;
+  if(p1Fine && p1Fine.available){
+    if(p1Fine.health === "red") chainReds.push({tag: "P1 高概率段", msg: p1Fine.verdict || "P1 高概率段显著偏离", href: "#p1-high-prob-reliability"});
+    else if(p1Fine.health === "amber") chainAmbers.push({tag: "P1 高概率段", msg: p1Fine.verdict || "P1 高概率段偏离 >5%", href: "#p1-high-prob-reliability"});
+  }
+  const L2P = D.l2_eval_panel || {};
+  const L2A = L2P.archiver || {};
+  const L2BT = L2P.backtest || {}, L2BC = L2BT.current || {}, L2BP = L2BT.previous || {};
+  const l2J4Cur = L2BC.j4_act45_oos45 || {}, l2J4Prev = L2BP.j4_act45_oos45 || {};
+  const l2J4Delta = (l2J4Cur.pnl != null && l2J4Prev.pnl != null) ? (Number(l2J4Cur.pnl) - Number(l2J4Prev.pnl)) : null;
+  const l2BtLine = (L2BT.available && l2J4Cur.pnl != null)
+    ? ` · 联合 ${(Number(l2J4Cur.pnl) >= 0 ? "+" : "-")}$${Math.abs(Number(l2J4Cur.pnl)).toFixed(0)}${l2J4Delta != null ? ` (${l2J4Delta >= 0 ? "+" : "-"}$${Math.abs(l2J4Delta).toFixed(0)})` : ""}`
+    : "";
+  if(L2P.available && !L2P.in_sync){
+    const l2Why = (L2P.mismatch_reasons || []).join(" / ") || "SHA256 或版本不一致";
+    chainAmbers.push({tag: "L2 评估面板", msg: `面板与现行线上不一致 (${l2Why})，待重刷`, href: "#l2-eval-panel"});
+  } else if(L2BT.available && !L2BT.in_sync){
+    chainAmbers.push({tag: "L2 回测摘要", msg: `回测版本 (${L2BC.posterior_version || "—"}) 与当前面板不一致，待重跑对比`, href: "#l2-eval-panel"});
+  }
   const chainAlertItems = [
     ...chainReds.map(x => `<a href="${x.href}" style="text-decoration:none;color:inherit;padding:5px 10px;border-radius:6px;border-left:3px solid #ef4444;background:rgba(239,68,68,.09);display:flex;align-items:center;gap:6px;font-size:12px"><span class="pill red">红灯</span><b>${h(x.tag)}</b><span>${h(x.msg)}</span></a>`),
     ...chainAmbers.map(x => `<a href="${x.href}" style="text-decoration:none;color:inherit;padding:5px 10px;border-radius:6px;border-left:3px solid #f59e0b;background:rgba(245,158,11,.08);display:flex;align-items:center;gap:6px;font-size:12px"><span class="pill amber">关注</span><b>${h(x.tag)}</b><span>${h(x.msg)}</span></a>`),
@@ -794,13 +863,29 @@ function modelChainSummary(){
     ${chainAlertItems ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px">${chainAlertItems}</div>` : `<div class="muted" style="font-size:12px">确定性 F、P0 分布回归、Stage-A 物理层、Stage-B P1 融合层与校准记分牌当前全部绿灯。</div>`}
   </div>`;
 
-  return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → P_seb → ${h(p1VerNow)}）</h2>
+  const v32M = SB.v32_architecture || null;
+  const isV32M = Boolean(v32M) || SB.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerNow || ""));
+  const d3OnM = v32M ? Boolean(v32M.enable_d3) : (SB.enable_d3 === true);
+  const hsM = ((D.seb_edge_stop_lane || {}).settings) || {};
+  const bModeM = String(hsM.brake_mode || "legacy_disagree_k").toLowerCase();
+  const v32GateSub = (() => {
+    if(!isV32M) return "";
+    const g = d3OnM ? ((v32M && v32M.gates_04b_plus) || {}) : ((v32M && v32M.gates_04a_no_d3) || {});
+    const parts = [d3OnM ? "04B_PLUS(D3开)" : "04A(D3关)", "纯NumPy PCHIP串行"];
+    if(g.pass_28_vs_v28 != null) parts.push(`vs v28 ${g.pass_28_vs_v28}/28`);
+    if(d3OnM && g.official_5clusters_vs_v31) parts.push(`5簇 ${g.official_5clusters_vs_v31}`);
+    else if(!d3OnM && g.pass_28_vs_v31 != null) parts.push(`vs v31 ${g.pass_28_vs_v31}/28`);
+    parts.push(bModeM === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_k");
+    return parts.join(" · ");
+  })();
+  return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : ""}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
     <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||7} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 13km SFLUX</i></div>
     <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${G.theta_dim || 29} 维＋Copula · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日</i></div>
-    <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
-    <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}</i></div>
+    <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A${isV32M && d3OnM ? " + D3" : ""}）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
+    <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>${isV32M ? h(v32GateSub) : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}`}</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 纯报文降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
+    <div class="sd-pnl-c ${L2P.available ? (L2P.in_sync ? "up" : "") : ""}" title="${attr(L2P.available ? `面板版本: ${L2P.posterior_version || "—"} (${L2P.artifact_sha256 || "—"})\n线上版本: ${L2P.live_posterior_version || "—"} (${L2P.live_sha256 || "—"})\nfeature_profile: ${L2P.feature_profile || "—"}\nfallback: ${L2P.n_frames_fallback ?? "—"} · max_ssot_err: ${L2P.max_ssot_err ?? "—"}\n构建于: ${L2P.built_at_utc || "—"}\n实时归档: ${L2A.available ? `${L2A.rows} 行 / ${L2A.slots} 槽 · 最新 ${L2A.last_slot_utc || "—"} · ${L2A.size_mb} MB` : "未检测到"}` : `L2 评估面板尚未生成（${L2P.reason || "等待构建"}）`)}"><span>L2 评估面板</span><b>${L2P.available ? (L2P.in_sync ? `已同步 · ${h(L2P.posterior_version || "—")}` : `待重刷 · ${h(L2P.posterior_version || "—")}`) : "未生成"}</b><i>${L2P.available ? `${L2P.n_frames ?? "—"} 帧${l2BtLine}${L2A.available ? ` · 归档 ${L2A.slots} 槽` : ""}` : h(L2P.reason || "等待自动构建")}</i></div>
   </div>
   ${chainTriageBox}`;
 }
@@ -840,8 +925,26 @@ function modelAccuracyBoard(){
     {label: "宽度 ÷ 实际误差（近 7 天）", q: "1 最好；>1 太宽，<1 太窄", cur: recSpr != null ? recSpr : m.spread_skill, prev: pm.spread_skill,
      fmt: v => v == null ? "—" : v.toFixed(2), ideal: 1, health: health("sharpness"), why: layerWord("sharpness"),
      extra: recSpr != null && m.spread_skill != null ? `45 天累计 ${m.spread_skill.toFixed(2)}` : ""},
-    {label: "校准：最差分箱偏离", q: "说 70% 是不是真 70%，越小越好", cur: m.conditional_gap, prev: pm.conditional_gap,
+    {label: "P0 校准：最差分箱偏离", q: "现役 P0 前向预测：说 70% 是不是真 70%，越小越好", cur: m.conditional_gap, prev: pm.conditional_gap,
      fmt: v => pctS(v, 1), better: "lower", health: health("calibration"), why: layerWord("calibration")},
+    (() => {
+      const p1r = S.p1_high_prob_reliability || {};
+      const b = p1r.band_60_80 || {};
+      const g = p1r.available ? b.gap : null;
+      const ci = (b.ci_low != null && b.ci_high != null)
+        ? `95% CI [${(b.ci_low*100).toFixed(1)}%, ${(b.ci_high*100).toFixed(1)}%]` : "";
+      return {
+        label: "P1 高把握段（60–80%）",
+        q: "日内 P1 重仓段：实际命中 − 声称概率，接近 0 最好（正＝偏保守，负＝偏自信）",
+        cur: g, prev: null,
+        fmt: v => v == null ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`,
+        ideal: 0,
+        health: p1r.available ? (b.health || "muted") : "muted",
+        why: p1r.available ? [p1r.verdict, ci].filter(Boolean).join("\n") : "",
+        extra: g != null ? `说 ${pctS(b.promised, 1)} · 实际 ${pctS(b.happened, 1)}（${b.n.toFixed(0)} 站日）` : "",
+        noPrev: true,
+      };
+    })(),
     {label: "席位窗覆盖（P0）", q: "实际盖住 − 声称，接近 0 最诚实",
      cur: covNow ? covNow.cover - covNow.claim : null, prev: covPrev ? covPrev.cover - covPrev.claim : null,
      fmt: v => v == null ? "—" : (v > 0 ? "+" : "") + (100 * v).toFixed(0) + " 点", ideal: 0,
@@ -862,7 +965,7 @@ function modelAccuracyBoard(){
     return `<div class="card kpi"${t.why ? ` title="${h(t.why)}"` : ""}>
       <div class="kpi-l"><span class="dot ${t.cur == null ? "muted" : t.health}"></span>${h(t.label)}</div>
       <div class="kpi-v" title="${h(t.q)}">${t.cur == null ? `<span class="muted" style="font-size:14px">${h(t.empty || "暂无样本")}</span>` : h(t.fmt(t.cur))}</div>
-      <div class="kpi-p muted">${[t.extra ? h(t.extra) : "", `上版 <b>${h(t.fmt(t.prev))}</b>${word ? ` <span class="${cls}">${word}</span>` : ""}`].filter(Boolean).join(" · ")}</div></div>`;
+      <div class="kpi-p muted">${[t.extra ? h(t.extra) : "", t.noPrev ? "" : `上版 <b>${h(t.fmt(t.prev))}</b>${word ? ` <span class="${cls}">${word}</span>` : ""}`].filter(Boolean).join(" · ")}</div></div>`;
   }).join("");
   // A day still settling (the newest, often one or two stations in) is not
   // a point: 09-18 at 14:40Z was one station-day against ~45, and drew the
@@ -1510,7 +1613,22 @@ function psebPhysicsBoard(){
     </tr>`;
   }).join("");
 
-  // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD & [P10, P90])
+  // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD, [P10, P90], zero%, |Z|>3.5)
+  const zeroBadge = (pct, cnt, retired) => {
+    if (retired) return '<span class="muted">—</span>';
+    if (pct == null) return '<span class="muted">—</span>';
+    const v = Number(pct);
+    const cls = v >= 40 ? "red" : (v >= 25 ? "amber" : "");
+    return cls
+      ? `<span class="pill ${cls}" title="卡死 0 边界站季数：${cnt ?? "—"}">${v.toFixed(1)}%</span>`
+      : `<span title="卡死 0 边界站季数：${cnt ?? "—"}">${v.toFixed(1)}%</span>`;
+  };
+  const out35Badge = (cnt, retired) => {
+    if (retired) return '<span class="muted">—</span>';
+    const n = Number(cnt || 0);
+    if (n <= 0) return '<span class="muted">0</span>';
+    return `<span class="pill ${n >= 3 ? "red" : "amber"}" title="季内稳健离群 |Z_rob|>3.5 站季数">${n}</span>`;
+  };
   const meanRows = (SB.mean_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
     <td><span class="pill">${h(r.channel)}</span></td>
@@ -1520,7 +1638,9 @@ function psebPhysicsBoard(){
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
-    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td></tr>`).join("");
+    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
+    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired)}</td>
+    <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
 
   const scaleRows = (SB.scale_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
@@ -1530,7 +1650,43 @@ function psebPhysicsBoard(){
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
-    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td></tr>`).join("");
+    <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
+    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired)}</td>
+    <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
+
+  // Explicit Stage-A hierarchical regularization & shrinkage diagnostic card (zero hot-path I/O)
+  const REG = SB.regularization_profile || {};
+  const fmtExp = v => {
+    if (v == null || !isFinite(Number(v))) return "—";
+    const n = Number(v);
+    if (n === 0) return "0";
+    const s = n.toExponential(1).replace("e-0", "e-").replace(".0e", "e");
+    return s;
+  };
+  const regByK = REG.outlier_gt35_by_kind || {};
+  const regSrcTag = REG.source === "artifact"
+    ? '<span class="pill green" style="font-size:11px">工件自载</span>'
+    : '<span class="pill" style="font-size:11px" title="三层 L2 正则系数来自 fit_seb_bayes_p1.py 现役契约，右侧四项体检指标由现役 98 组站季矩阵实时精确计算">拟合器契约 + 矩阵实算</span>';
+  const edfTxt = REG.edf_total != null
+    ? `EDF ${Number(REG.edf_total).toFixed(1)} (${REG.edf_ratio_pct ?? "—"}%)`
+    : `单模 ${REG.station_season_count ?? "—"}×${REG.station_season_active_dims ?? "—"} + ${REG.global_extra_dof ?? "—"} 全局`;
+  const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid #f59e0b">
+    <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <span>Stage-A 三层收缩正则与参数体检（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）</span>
+      <span>${regSrcTag}</span>
+    </div>
+    <div class="mono" style="font-size:12px;margin:6px 0;padding:6px 8px;border-radius:6px;background:rgba(148,163,184,.08);line-height:1.6">
+      <b>三层 L2 正则指数：</b>
+      Fleet <code>reg_fl=${fmtExp(REG.reg_fl)}</code> → 7 Archetypes <code>reg_arch=${fmtExp(REG.reg_arch)}</code> → Station×Season <code>reg_st=${fmtExp(REG.reg_st_base)}</code>（常规/动力学）· <code>${fmtExp(REG.reg_st_scale)}</code>（尺度）· <code>${fmtExp(REG.reg_st_upper_air)}</code>（高空/峰后 φ[18..28]）· <code>ν=${fmtExp(REG.reg_st_nu)}</code>（全局池化）
+      ｜ <b>EB 缩放：</b><code>${h(REG.eb_formula || "eb = clip(2500 / n_s, 0.25, 1.50)")}</code>
+    </div>
+    <div class="sd-pnl-g sd-kpi4" style="margin-top:6px">
+      <div class="sd-pnl-c ${REG.nominal_active_dof > 2500 ? "down" : "up"}"><span>单模式名义活跃 DOF</span><b>${Number(REG.nominal_active_dof).toLocaleString()} 参</b><i>${h(edfTxt)}</i></div>
+      <div class="sd-pnl-c ${(REG.mean_pinned_zero_pct || 0) >= 20 ? "down" : "up"}"><span>活跃均值平均卡零率</span><b>${REG.mean_pinned_zero_pct == null ? "—" : Number(REG.mean_pinned_zero_pct).toFixed(1) + "%"}</b><i>高卡零槽(≥35%)：${REG.mean_high_zero_slot_count ?? 0} / ${SB.active_mean_count ?? 21}</i></div>
+      <div class="sd-pnl-c ${(REG.outlier_gt35_total || 0) > 0 ? "down" : "up"}"><span>G1-Dynamics 离群 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
+      <div class="sd-pnl-c ${(REG.b0_span || 0) >= 1.0 ? "down" : "up"}"><span>截距 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
+    </div>
+  </div>` : "";
 
   // Module 1: Single-station x season 49-dim inspector + Outlier/Pinned-zero Radar
   const profKeys = Object.keys(SB.station_season_profiles || {}).sort();
@@ -1697,17 +1853,18 @@ function psebPhysicsBoard(){
       </tbody></table>
     </div>
   </div>
+  ${regBox}
   <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 98 站季组中位 ± SD）</div>
+    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 98 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
     <div class="scroll" style="max-height:420px"><table class="os-tab">
-      <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th></tr></thead>
+      <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
       <tbody>${meanRows}</tbody>
     </table></div>
   </div>
   <div class="os-box" style="margin-top:10px">
     <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（13 活跃 + 2 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
     <div class="scroll" style="max-height:360px"><table class="os-tab">
-      <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th></tr></thead>
+      <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
       <tbody>${scaleRows}</tbody>
     </table></div>
   </div>
@@ -1929,14 +2086,48 @@ function mosBayesBoard(){
     </tbody></table></div>
   </div>` : "";
 
-  const stageBFormula = `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
-    <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
-    <div class="mono" style="font-size:12px">
-      <div><b>① 先条件截断 P0</b>：先按实测硬下界 {b ≥ b<sub>obs</sub>} 重归一得到 P<sub>0|L</sub>（保留原温度 1.0），计算 μ<sub>0|L</sub>、σ<sub>0|L</sub></div>
-      <div><b>② 信息权重与精度门控</b>：w<sub>raw</sub> = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²+0·rprec<sub>L</sub>)，log g = g<sub>0</sub>+g<sub>1</sub>rem+g<sub>mid</sub>τ·rem+g<sub>sig0</sub>rem·log(σ<sub>0|L</sub>/1.2)+k<sub>dis</sub>·|μ<sub>seb</sub>−μ<sub>0|L</sub>|</div>
-      <div><b>③ 中心去收缩与对数-线性融合</b>：shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·(μ<sub>seb</sub>−μ<sub>0|L</sub>)，λ<sub>lin</sub> = 0.35·σ(raw_lam)（FULL_SAT=${FS.lam_lin ?? "—"} / METAR_ONLY=${MO.lam_lin ?? "—"}），合并 P<sub>0|L</sub> 与 P<sub>seb</sub> 输出校准后 P1。</div>
-    </div>
-  </div>`;
+  const v32Arch = SB.v32_architecture || null;
+  const isV32Serial = Boolean(v32Arch) || SB.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerM || ""));
+  const d3On = v32Arch ? Boolean(v32Arch.enable_d3) : (SB.enable_d3 === true);
+  const hsLive = ((D.seb_edge_stop_lane || {}).settings) || {};
+  const bModeLive = String(hsLive.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bLamLive = hsLive.brake_lcb_lambda != null ? Number(hsLive.brake_lcb_lambda) : 0.75;
+  const bC0Live = hsLive.brake_var_c0 != null ? Number(hsLive.brake_var_c0) : 0.06;
+  const bC1Live = hsLive.brake_center_c1 != null ? Number(hsLive.brake_center_c1) : 0.02;
+  const bDisKLive = hsLive.disagree_penalty_k != null ? Number(hsLive.disagree_penalty_k) : 0.25;
+  const brakeDescHtml = bModeLive === "lcb_var_brake"
+    ? `<b>④ 下游尺度不变刹车（<code>Brake_LCB_VAR06</code>）</b>：P<sub>exec</sub> = max(0, min(P<sub>1</sub>, ${(1 - bLamLive).toFixed(2)}·P<sub>1</sub> + ${bLamLive.toFixed(2)}·P<sub>seb,cal</sub>) − (${bC0Live.toFixed(2)}·P<sub>1</sub>(1−P<sub>1</sub>) + ${bC1Live.toFixed(2)}·d<sub>center</sub>))（保留 <code>k=${bDisKLive.toFixed(2)}</code> 秒退）`
+    : `<b>④ 下游执行刹车（<code>legacy_disagree_k</code>）</b>：P<sub>exec</sub> = max(0, P<sub>1</sub> − ${bDisKLive.toFixed(2)}·|P<sub>1</sub> − P<sub>seb</sub>|)`;
+  const fmtD3Vec = arr => (Array.isArray(arr) && arr.length === 3) ? `[${arr.map(x => Number(x).toFixed(4)).join(", ")}]` : "—";
+  const g04b = (v32Arch && v32Arch.gates_04b_plus) || {};
+  const g04a = (v32Arch && v32Arch.gates_04a_no_d3) || {};
+  const v32D3Bar = isV32Serial ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
+      <span class="pill ${d3On ? "green" : "amber"}">${d3On ? `D3 自校准开 · ${h((v32Arch && v32Arch.active_profile) || "04B_PLUS_COMBO085")}` : `D3 关 · ${h((v32Arch && v32Arch.active_profile) || "04A")}`}</span>
+      <span class="pill" style="border-color:rgba(167,139,250,.45)">纯 NumPy PCHIP 零 CDF 回调</span>
+      <span class="pill ${bModeLive === "lcb_var_brake" ? "green" : ""}">执行刹车：${bModeLive === "lcb_var_brake" ? `Brake_LCB_VAR06 (λ=${bLamLive}, c0=${bC0Live}, c1=${bC1Live})` : `legacy_disagree_k (k=${bDisKLive})`}</span>
+      ${d3On && g04b.pass_28_vs_v28 != null ? `<span class="pill green" title="04B_PLUS 上游纯概率门禁与 5 簇对齐">vs v28 ${g04b.pass_28_vs_v28}/28 · 5簇 vs v31 ${h(g04b.official_5clusters_vs_v31 || "20/20")}</span>` : ""}
+      ${!d3On && g04a.pass_28_vs_v31 != null ? `<span class="pill green">vs v28 ${g04a.pass_28_vs_v28}/28 · vs v31 ${g04a.pass_28_vs_v31}/28</span>` : ""}
+      ${v32Arch && (v32Arch.d3_temp_full_sat || []).length === 3 ? `<span class="muted mono" style="font-size:11px">D3 3参(83d): FULL_SAT ${h(fmtD3Vec(v32Arch.d3_temp_full_sat))} · MO ${h(fmtD3Vec(v32Arch.d3_temp_metar_only))} · c<sub>nar</sub>=${v32Arch.d3_c_nar ?? 0.85}</span>` : ""}
+    </div>` : "";
+  const stageBFormula = isV32Serial
+    ? `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
+        <div style="font-weight:700;margin-bottom:4px">新代 Bayes 全链路白盒方程（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code> · 形态 3 串行正交解耦 · 零单站特权）</div>
+        <div class="mono" style="font-size:12px">
+          <div><b>① Stage-A 物理核 + D3 细网格自校准（${d3On ? "enable_d3=true · 04B_PLUS" : "enable_d3=false · 04A"}）</b>：冻结 v31 三态物理混合（1,940 维）导出扩展细网格（G=169, pad=±6, step=0.125w）累计分布纯数组 F<sub>u</sub>，${d3On ? `经 3 参温控 T<sub>d3</sub>(τ, rem, log σ) + 0-DOF 窄分布护栏（c<sub>nar</sub>=${(v32Arch && v32Arch.d3_c_nar) ?? 0.85}）校准输出权威 P<sub>seb,cal</sub>` : "直接导出未温校 P<sub>seb</sub>"}（Stage-B 100% 零 scipy/Student-t/Boxcar 回调）</div>
+          <div><b>② 纯数组 PCHIP 保单调刚性平移</b>：以活条件差 Δμ = μ<sub>seb,u</sub> − μ<sub>0|L</sub> 算 shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·Δμ，对 F<sub>u</sub> 做 Fritsch–Carlson 1D PCHIP 保单调插值平移 F(x − shift<sub>c</sub>)，再按 k=b<sub>0</sub> 左折叠、k&gt;b<sub>0</sub> 差分得活桶 P<sub>seb,shift|L</sub></div>
+          <div><b>③ Condition-First 外置总温控串行更新</b>：P<sub>0</sub> 严格条件截断 P<sub>0|L</sub> = P<sub>0</sub>(k | k ≥ b<sub>0</sub>)（死桶归零绝不折入 b<sub>0</sub>），执行串行对数更新 log q<sub>1</sub> = γ<sup>−1</sup>·[log P<sub>0,new|L</sub> + w·(log P<sub>seb,shift|L</sub> − log P<sub>0,ref|L</sub>)]（盘中 P<sub>0</sub> 异步换根零旧锚残留），叠加 λ<sub>lin</sub>（FULL_SAT=${FS.lam_lin ?? "—"} / MO=${MO.lam_lin ?? "—"}）防黑天鹅保底输出 P<sub>1</sub></div>
+          <div>${brakeDescHtml}</div>
+        </div>
+        ${v32D3Bar}
+      </div>`
+    : `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
+        <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
+        <div class="mono" style="font-size:12px">
+          <div><b>① 先条件截断 P0</b>：先按实测硬下界 {b ≥ b<sub>obs</sub>} 重归一得到 P<sub>0|L</sub>（保留原温度 1.0），计算 μ<sub>0|L</sub>、σ<sub>0|L</sub></div>
+          <div><b>② 信息权重与精度门控</b>：w<sub>raw</sub> = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²+0·rprec<sub>L</sub>)，log g = g<sub>0</sub>+g<sub>1</sub>rem+g<sub>mid</sub>τ·rem+g<sub>sig0</sub>rem·log(σ<sub>0|L</sub>/1.2)+k<sub>dis</sub>·|μ<sub>seb</sub>−μ<sub>0|L</sub>|</div>
+          <div><b>③ 中心去收缩与对数-线性融合</b>：shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·(μ<sub>seb</sub>−μ<sub>0|L</sub>)，λ<sub>lin</sub> = 0.35·σ(raw_lam)（FULL_SAT=${FS.lam_lin ?? "—"} / METAR_ONLY=${MO.lam_lin ?? "—"}），合并 P<sub>0|L</sub> 与 P<sub>seb</sub> 输出校准后 P1。</div>
+        </div>
+      </div>`;
 
   const fgPass = FG.available ? Boolean(FG.all_pass) : true;
   const fs15 = (w15.FULL_SAT || w15.METAR_ONLY_NO_SAT || {});
@@ -1956,11 +2147,270 @@ function mosBayesBoard(){
       ${!p1Reds.length && !p1Ambers.length ? `<span class="pill green">全部健康（48/48 满编最新 ${h(p1VerM)} · 卫星覆盖 ${satCovText} · 四门 ALL PASS）</span>` : ""}
     </div>
   </div>`;
+  const L2P = D.l2_eval_panel || {};
+  const L2A = L2P.archiver || {};
+  const L2BT = L2P.backtest || {}, L2BC = L2BT.current || {}, L2BP = L2BT.previous || {};
+  const l2HasPrev = Boolean(L2BP && L2BP.posterior_version);
+  const sUsd2 = v => v == null ? "—" : ((Number(v) >= 0 ? "+" : "-") + "$" + Math.abs(Number(v)).toFixed(2));
+  const dUsd2 = (c, p) => (c == null || p == null) ? "—" : `<span class="${(Number(c) - Number(p)) >= 0 ? "up" : "down"}">${sUsd2(Number(c) - Number(p))}</span>`;
+  const dNum = (c, p, digits, lowerBetter) => {
+    if(c == null || p == null) return "—";
+    const dv = Number(c) - Number(p);
+    const good = lowerBetter ? dv <= 0 : dv >= 0;
+    return `<span class="${good ? "up" : "down"}">${dv >= 0 ? "+" : ""}${dv.toFixed(digits)}</span>`;
+  };
+  const l2VerLbl = v => v ? String(v).replace(/^p0_seb_bayes_/, "") : "—";
+  const l2CoreRow = (label, pv, cv, opts) => {
+    if(!pv && !cv) return "";
+    const p = pv || {}, c = cv || {};
+    const fmtWin = x => x.pnl == null ? "—" : `${x.n ?? "—"} · ${x.wr != null ? Number(x.wr).toFixed(1) + "%" : "—"} · <b>${sUsd2(x.pnl)}</b> (${x.roi != null ? (Number(x.roi) >= 0 ? "+" : "") + Number(x.roi).toFixed(1) + "%" : "—"})`;
+    const ddTxt = (p.max_dd != null || c.max_dd != null) ? `${p.max_dd != null ? sUsd2(p.max_dd) : "—"} → ${c.max_dd != null ? sUsd2(c.max_dd) : "—"}` : "—";
+    const shTxt = (p.sharpe != null || c.sharpe != null) ? `${p.sharpe != null ? Number(p.sharpe).toFixed(2) : "—"} → <b>${c.sharpe != null ? Number(c.sharpe).toFixed(2) : "—"}</b> (${dNum(c.sharpe, p.sharpe, 2, false)})` : "—";
+    const stTxt = (opts && opts.showStop && (p.stopped != null || c.stopped != null)) ? `${p.stopped ?? "—"} → <b>${c.stopped ?? "—"}</b>` : "—";
+    return `<tr>
+      <td><b>${h(label)}</b></td>
+      <td class="mono">${l2HasPrev ? fmtWin(p) : "—"}</td>
+      <td class="mono">${fmtWin(c)}</td>
+      <td class="mono">${dUsd2(c.pnl, p.pnl)} / ${dNum(c.roi, p.roi, 2, false)}%</td>
+      <td class="mono">${shTxt}</td>
+      <td class="mono">${ddTxt}</td>
+      <td class="mono">${stTxt}</td>
+    </tr>`;
+  };
+  const l2BtPill = L2BT.available
+    ? (L2BT.in_sync
+      ? `<span class="pill green">回测同源</span>`
+      : `<span class="pill amber">回测待重跑</span>`)
+    : "";
+  const l2StatusPill = L2P.available
+    ? (L2P.in_sync
+      ? `<span class="pill green">面板已同步</span>`
+      : `<span class="pill amber">待重刷</span>`)
+    : `<span class="pill">未构建</span>`;
+  const l2ErrTxt = L2P.max_ssot_err != null ? Number(L2P.max_ssot_err).toExponential(2) : "—";
+  const l2J4C = L2BC.j4_act45_oos45 || {}, l2J4P = L2BP.j4_act45_oos45 || {};
+  const l2SbC = L2BC.seb_act45_oos45 || {}, l2SbP = L2BP.seb_act45_oos45 || {};
+  const l2RoiTxt = x => x.roi != null ? `${Number(x.roi) >= 0 ? "+" : ""}${Number(x.roi).toFixed(1)}%` : "—";
+  const l2Ev = x => (x && x.pnl != null && x.n) ? (Number(x.pnl) / Number(x.n)) : null;
+  const l2Px = x => (x && x.avg_px != null) ? (Number(x.avg_px) > 1 ? Number(x.avg_px) / 100 : Number(x.avg_px)) : null;
+  const l2Arrow = (c, p, fmtDelta, lowerBetter) => {
+    if(c == null || p == null) return "";
+    const dv = Number(c) - Number(p);
+    if(Math.abs(dv) < 1e-12) return `<b class="muted" style="font-size:11.5px">→ 0</b>`;
+    const good = lowerBetter ? dv < 0 : dv > 0;
+    const arrow = dv > 0 ? "▲" : "▼";
+    return `<b class="${good ? "up" : "down"}" style="font-size:11.5px;font-weight:750">${arrow} ${fmtDelta(dv)}</b>`;
+  };
+  const l2Pair = (jTxt, sTxt, jCls, sCls, jSub, sSub) => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
+    <div style="min-width:0"><div class="muted" style="font-size:10.5px">JOINT_4LANE</div><b class="${jCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${jTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${jSub || ""}</div></div>
+    <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">SEB_ONLY</div><b class="${sCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${sTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${sSub || ""}</div></div>
+  </div>`;
+  const l2VerBadge = l2HasPrev
+    ? ` <span class="pill" style="font-size:11px;font-weight:650">${h(l2VerLbl(L2BP.posterior_version))} <b style="color:var(--up,#22c55e)">→</b> ${h(l2VerLbl(L2BC.posterior_version || L2P.posterior_version))}</span>`
+    : `（${h(l2VerLbl(L2P.posterior_version))}）`;
+  const l2KpiHtml = L2BT.available ? `<div class="sd-pnl-g" style="margin-top:6px;display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px">
+    <div class="sd-pnl-c">
+      <span>净利（Act-45 OOS45）</span>
+      ${l2Pair(
+        sUsd2(l2J4C.pnl),
+        sUsd2(l2SbC.pnl),
+        (l2J4C.pnl ?? 0) >= 0 ? "up" : "down",
+        (l2SbC.pnl ?? 0) >= 0 ? "up" : "down",
+        `${l2Arrow(l2J4C.pnl, l2J4P.pnl, sUsd2, false)} <span class="muted">· ${l2J4C.n ?? "—"}单</span>`,
+        `${l2Arrow(l2SbC.pnl, l2SbP.pnl, sUsd2, false)} <span class="muted">· ${l2SbC.n ?? "—"}单</span>`
+      )}
+    </div>
+    <div class="sd-pnl-c">
+      <span>ROI（Act-45 OOS45）</span>
+      ${l2Pair(
+        l2RoiTxt(l2J4C),
+        l2RoiTxt(l2SbC),
+        (l2J4C.roi ?? 0) >= 0 ? "up" : "down",
+        (l2SbC.roi ?? 0) >= 0 ? "up" : "down",
+        `${l2Arrow(l2J4C.roi, l2J4P.roi, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)} <span class="muted">· 投$${l2J4C.cost != null ? Number(l2J4C.cost).toFixed(0) : "—"}</span>`,
+        `${l2Arrow(l2SbC.roi, l2SbP.roi, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)} <span class="muted">· 投$${l2SbC.cost != null ? Number(l2SbC.cost).toFixed(0) : "—"}</span>`
+      )}
+    </div>
+    <div class="sd-pnl-c">
+      <span>最大回撤 · Sharpe</span>
+      ${l2Pair(
+        l2J4C.max_dd != null ? sUsd2(l2J4C.max_dd) : "—",
+        l2SbC.max_dd != null ? sUsd2(l2SbC.max_dd) : "—",
+        "",
+        "",
+        `${l2Arrow(l2J4C.max_dd, l2J4P.max_dd, sUsd2, false)} <span class="muted">· Sh ${l2J4P.sharpe != null ? Number(l2J4P.sharpe).toFixed(2) : "—"}→<b>${l2J4C.sharpe != null ? Number(l2J4C.sharpe).toFixed(2) : "—"}</b></span>`,
+        `${l2Arrow(l2SbC.max_dd, l2SbP.max_dd, sUsd2, false)} <span class="muted">· 止损${l2SbP.stopped ?? "—"}→<b>${l2SbC.stopped ?? "—"}</b></span>`
+      )}
+    </div>
+    <div class="sd-pnl-c">
+      <span>胜率（WR）</span>
+      ${l2Pair(
+        l2J4C.wr != null ? Number(l2J4C.wr).toFixed(1) + "%" : "—",
+        l2SbC.wr != null ? Number(l2SbC.wr).toFixed(1) + "%" : "—",
+        "",
+        "",
+        `${l2Arrow(l2J4C.wr, l2J4P.wr, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)} <span class="muted">(${l2J4P.wr != null ? Number(l2J4P.wr).toFixed(1) + "%" : "—"}→)</span>`,
+        `${l2Arrow(l2SbC.wr, l2SbP.wr, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)} <span class="muted">(${l2SbP.wr != null ? Number(l2SbP.wr).toFixed(1) + "%" : "—"}→)</span>`
+      )}
+    </div>
+    <div class="sd-pnl-c">
+      <span>每单 EV · 买入均价</span>
+      ${l2Pair(
+        l2Ev(l2J4C) != null ? sUsd2(l2Ev(l2J4C)) : "—",
+        l2Ev(l2SbC) != null ? sUsd2(l2Ev(l2SbC)) : "—",
+        (l2Ev(l2J4C) ?? 0) >= 0 ? "up" : "down",
+        (l2Ev(l2SbC) ?? 0) >= 0 ? "up" : "down",
+        `${l2Arrow(l2Ev(l2J4C), l2Ev(l2J4P), sUsd2, false)} <span class="muted">· 均价 ${l2Px(l2J4C) != null ? l2Px(l2J4C).toFixed(3) : "—"}</span>`,
+        `${l2Arrow(l2Ev(l2SbC), l2Ev(l2SbP), sUsd2, false)} <span class="muted">· 均价 ${l2Px(l2SbC) != null ? l2Px(l2SbC).toFixed(3) : "—"}</span>`
+      )}
+    </div>
+    <div class="sd-pnl-c">
+      <span>OOS45 校准（LogLoss）</span>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
+        <div style="min-width:0"><div class="muted" style="font-size:10.5px">P1_LL</div><b class="${(L2BC.oos45_p1_ll != null && L2BP.oos45_p1_ll != null && Number(L2BC.oos45_p1_ll) <= Number(L2BP.oos45_p1_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_p1_ll != null ? Number(L2BC.oos45_p1_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_p1_ll, L2BP.oos45_p1_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
+        <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">P_seb_LL</div><b class="${(L2BC.oos45_pseb_ll != null && L2BP.oos45_pseb_ll != null && Number(L2BC.oos45_pseb_ll) <= Number(L2BP.oos45_pseb_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
+      </div>
+    </div>
+  </div>` : "";
+  const l2MergeSeb = lanesObj => {
+    const s1 = (lanesObj || {}).SEB_1B, s2 = (lanesObj || {}).SEB_2B;
+    if(!s1 && !s2) return null;
+    const a = s1 || {}, b = s2 || {};
+    const n = Number(a.n || 0) + Number(b.n || 0);
+    const cost = Number(a.cost || 0) + Number(b.cost || 0);
+    const pnl = Number(a.pnl || 0) + Number(b.pnl || 0);
+    const wr = n ? ((Number(a.wr || 0) * Number(a.n || 0) + Number(b.wr || 0) * Number(b.n || 0)) / n) : null;
+    const avg_px = n ? ((Number(a.avg_px || 0) * Number(a.n || 0) + Number(b.avg_px || 0) * Number(b.n || 0)) / n) : null;
+    const roi = cost > 0 ? (100 * pnl / cost) : null;
+    return {n, cost, pnl, roi, wr, avg_px, s1: a, s2: b};
+  };
+  const l2LaneStrip = L2BT.available ? (() => {
+    const lp = L2BP.j4_lanes_act45_oos45 || {}, lc = L2BC.j4_lanes_act45_oos45 || {};
+    const sp = l2MergeSeb(lp), sc = l2MergeSeb(lc);
+    const osCfg = ((D.obs_vs_fc_shift_lane || {}).settings) || {};
+    const hsCfg = ((D.seb_edge_stop_lane || {}).settings) || {};
+    const _oh = (px, wr, gateEdge) => {
+      if(typeof calcOddsHealth === "function") return calcOddsHealth(px, wr, gateEdge);
+      const p = px != null && isFinite(Number(px)) ? Number(px) : null;
+      if(p == null || p <= 0 || p >= 1) return null;
+      const odds = (1 - p) / p, needWins = p / (1 - p);
+      const bias = p <= 0.35 ? "强正偏" : p <= 0.55 ? "均衡" : p <= 0.70 ? "中负偏" : "强负偏";
+      const w = wr != null && isFinite(Number(wr)) ? Number(wr) : null;
+      const edge = w != null ? (w - p) : null;
+      const fStar = edge != null ? edge / (1 - p) : null;
+      const grade = edge == null ? "待结" : (edge <= 0 ? "透支" : (((p > 0.70 && edge < 0.08) || fStar < 0.12) ? "薄垫" : "健康"));
+      const cls = grade === "健康" ? "green" : (grade === "薄垫" ? "amber" : (grade === "透支" ? "red" : ""));
+      return {p, odds, needWins, bias, wr: w, edge, fStar, grade, cls, tip: `均价 ${p.toFixed(3)} · 净赔率 ${odds.toFixed(2)}:1（${bias}）· 输1需赢 ${needWins.toFixed(2)} 笔`};
+    };
+    const laneCard = (title, c, p, extra, gateEdge, subTip) => {
+      if(!c && !p) return "";
+      const cc = c || {}, pp = p || {};
+      const evC = l2Ev(cc), evP = l2Ev(pp), pxC = l2Px(cc);
+      const wrDec = cc.wr != null ? Number(cc.wr) / 100 : null;
+      const oh = pxC != null ? _oh(pxC, wrDec, gateEdge) : null;
+      const ohTip = oh ? [oh.tip, subTip || ""].filter(Boolean).join("\n") : "";
+      const ohBadgeCol = oh ? (oh.cls === "green" ? "#16a34a" : (oh.cls === "amber" ? "#d97706" : "#dc2626")) : "var(--muted)";
+      const ohHtml = oh
+        ? `<div style="font-size:10.5px;line-height:1.4;color:var(--muted)" title="${attr(ohTip)}">赔率 <b class="mono" style="color:var(--text)">${oh.odds.toFixed(2)}:1</b> · 输1赢<b class="mono" style="color:var(--text)">${oh.needWins.toFixed(2)}</b> · ${h(oh.bias)} <span class="pill ${oh.cls}" style="padding:0 5px;font-size:9.5px;color:${ohBadgeCol}">${h(oh.grade)}</span></div>`
+        : "";
+      return `<div class="sd-pnl-c" style="padding:8px 11px;gap:3px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span style="font-size:11.5px;color:var(--muted)">${h(title)}</span>
+          <span class="mono" style="font-size:11px">${cc.n ?? "—"}单 <span class="muted">(${pp.n ?? "—"}→)</span></span>
+        </div>
+        <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
+          <b class="${(cc.pnl ?? 0) >= 0 ? "up" : "down"}" style="font-size:16px">${sUsd2(cc.pnl)}</b>
+          ${l2Arrow(cc.pnl, pp.pnl, sUsd2, false)}
+          <span class="mono" style="margin-left:auto;font-size:13px;font-weight:700" title="ROI">${l2RoiTxt(cc)}</span>
+          ${l2Arrow(cc.roi, pp.roi, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)}
+        </div>
+        <div style="font-size:10.5px;line-height:1.4;color:var(--muted)">
+          胜 <b style="color:var(--text)">${cc.wr != null ? Number(cc.wr).toFixed(1) + "%" : "—"}</b> ${l2Arrow(cc.wr, pp.wr, d => `${d >= 0 ? "+" : ""}${d.toFixed(1)}pp`, false)}
+          · EV <b style="color:var(--text)">${evC != null ? sUsd2(evC) : "—"}</b> ${l2Arrow(evC, evP, sUsd2, false)}
+          · 均价 <b class="mono" style="color:var(--text)">${pxC != null ? pxC.toFixed(3) : "—"}</b>
+        </div>
+        ${ohHtml}
+        <div style="font-size:10.5px;color:var(--muted)">${extra}</div>
+      </div>`;
+    };
+    const aExtra = (lc.OBS_A || lp.OBS_A) ? `Sh ${(lp.OBS_A||{}).sharpe != null ? Number(lp.OBS_A.sharpe).toFixed(2) : "—"}→<b>${(lc.OBS_A||{}).sharpe != null ? Number(lc.OBS_A.sharpe).toFixed(2) : "—"}</b> · DD ${(lc.OBS_A||{}).max_dd != null ? sUsd2(lc.OBS_A.max_dd) : "—"}` : "";
+    const bExtra = (lc.OBS_B || lp.OBS_B) ? `Sh ${(lp.OBS_B||{}).sharpe != null ? Number(lp.OBS_B.sharpe).toFixed(2) : "—"}→<b>${(lc.OBS_B||{}).sharpe != null ? Number(lc.OBS_B.sharpe).toFixed(2) : "—"}</b> · DD ${(lc.OBS_B||{}).max_dd != null ? sUsd2(lc.OBS_B.max_dd) : "—"}` : "";
+    const s1 = sc && sc.s1 ? sc.s1 : {}, s2 = sc && sc.s2 ? sc.s2 : {};
+    const s1Oh = _oh(l2Px(s1), s1.wr != null ? Number(s1.wr) / 100 : null, null);
+    const s2Oh = _oh(l2Px(s2), s2.wr != null ? Number(s2.wr) / 100 : null, null);
+    const sSubTip = [
+      s1Oh ? `1B: 均价 ${s1Oh.p.toFixed(3)} · 净赔率 ${s1Oh.odds.toFixed(2)}:1（${s1Oh.bias}）· 输1赢${s1Oh.needWins.toFixed(2)} · 边际 ${s1Oh.edge >= 0 ? "+" : ""}${(s1Oh.edge * 100).toFixed(1)}% [${s1Oh.grade}]` : "",
+      s2Oh ? `2B: 均价 ${s2Oh.p.toFixed(3)} · 净赔率 ${s2Oh.odds.toFixed(2)}:1（${s2Oh.bias}）· 输1赢${s2Oh.needWins.toFixed(2)} · 边际 ${s2Oh.edge >= 0 ? "+" : ""}${(s2Oh.edge * 100).toFixed(1)}% [${s2Oh.grade}]` : "",
+    ].filter(Boolean).join("\n");
+    const sExtra = sc ? `1B ${sUsd2(s1.pnl)} (${s1.roi != null ? Number(s1.roi).toFixed(1) + "%" : "—"}) · 2B ${sUsd2(s2.pnl)} (${s2.roi != null ? Number(s2.roi).toFixed(1) + "%" : "—"})` : "";
+    const bNote = (lc.OBS_B && Number(lc.OBS_B.n) < 30) ? `注：样本量 n=${lc.OBS_B.n} 偏小，须前向盲测观察真实反杀率` : "";
+    const body = [
+      laneCard("实况偏移 · 子车道 A", lc.OBS_A, lp.OBS_A, aExtra, osCfg.min_net_edge_a ?? osCfg.min_seb_edge_a ?? 0.09, ""),
+      laneCard("实况偏移 · 子车道 B", lc.OBS_B, lp.OBS_B, bExtra, osCfg.min_seb_pair_edge_b ?? 0.04, bNote),
+      laneCard("SEB 混合线（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip),
+    ].filter(Boolean).join("");
+    return body ? `<div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px">${body}</div>` : "";
+  })() : "";
+  const l2BtDetails = L2BT.available ? (() => {
+    const subRows = [["OBS_A", "OBS-A 概率偏移"], ["OBS_B", "OBS-B 午后双桶"], ["SEB_1B", "SEB 1B 单桶"], ["SEB_2B", "SEB 2B 覆盖"]].map(([k, lbl]) => {
+      const p = (L2BP.j4_lanes_act45_oos45 || {})[k] || {}, c = (L2BC.j4_lanes_act45_oos45 || {})[k] || {};
+      if(p.pnl == null && c.pnl == null) return "";
+      return `<tr><td>${h(lbl)}</td><td class="mono">${p.n ?? "—"} · ${sUsd2(p.pnl)} (${p.roi != null ? Number(p.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${c.n ?? "—"} · <b>${sUsd2(c.pnl)}</b> (${c.roi != null ? Number(c.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${dUsd2(c.pnl, p.pnl)}</td></tr>`;
+    }).filter(Boolean).join("");
+    const clusRows = ["C1", "C2", "C3", "C4", "C5"].map(ck => {
+      const sp = (L2BP.seb_clusters_act45 || {})[ck], sc = (L2BC.seb_clusters_act45 || {})[ck];
+      const jp = (L2BP.j4_clusters_act45 || {})[ck], jc = (L2BC.j4_clusters_act45 || {})[ck];
+      if(sp == null && sc == null && jp == null && jc == null) return "";
+      return `<tr><td class="mono"><b>${ck}</b></td><td class="mono">${sUsd2(sp)} → <b>${sUsd2(sc)}</b> (${dUsd2(sc, sp)})</td><td class="mono">${sUsd2(jp)} → <b>${sUsd2(jc)}</b> (${dUsd2(jc, jp)})</td></tr>`;
+    }).filter(Boolean).join("");
+    return `<div class="muted" style="font-size:11.5px;margin-bottom:6px">${h(L2BT.protocol || "")} · ${h(L2BT.rule_label || "")} · P_seb_LL ${L2BP.oos45_pseb_ll != null ? Number(L2BP.oos45_pseb_ll).toFixed(5) : "—"} → ${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"} (${dNum(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, 5, true)})</div>
+      <div class="scroll"><table class="os-tab"><thead><tr><th>口径</th><th>上一版（${h(l2VerLbl(L2BP.posterior_version))}）</th><th>现行版（${h(l2VerLbl(L2BC.posterior_version))}）</th><th>Δ 净利 / Δ ROI</th><th>Sharpe</th><th>MaxDD</th><th>止损</th></tr></thead><tbody>
+        ${l2CoreRow("SEB_ONLY · OOS45 (Act-45)", L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
+        ${l2CoreRow("SEB_ONLY · ALL60 (Act-45)", L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
+        ${l2CoreRow("SEB_ONLY · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
+        ${l2CoreRow("SEB_ONLY · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
+        ${l2CoreRow("SEB_ONLY · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
+        ${l2CoreRow("JOINT_4LANE · OOS45 (Act-45)", L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
+        ${l2CoreRow("JOINT_4LANE · ALL60 (Act-45)", L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
+        ${l2CoreRow("JOINT_4LANE · AUT34", L2BP.j4_act45_aut34, L2BC.j4_act45_aut34, {})}
+        ${l2CoreRow("JOINT_4LANE · WIN11", L2BP.j4_act45_win11, L2BC.j4_act45_win11, {})}
+        ${l2CoreRow("JOINT_4LANE · All-49 含封禁", L2BP.j4_all49_oos45, L2BC.j4_all49_oos45, {})}
+      </tbody></table></div>
+      ${(subRows || clusRows) ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;margin-top:8px">
+        ${subRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>子车道 (Act-45 OOS45)</th><th>上一版</th><th>现行版</th><th>Δ 净利</th></tr></thead><tbody>${subRows}</tbody></table></div>` : ""}
+        ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>SEB_ONLY</th><th>JOINT_4LANE</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
+      </div>` : ""}`;
+  })() : "";
+  const l2MetaDetails = `<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;line-height:1.6;margin-bottom:6px">
+      <span>面板 <b class="mono">${h(L2P.posterior_version || "—")}</b> <span class="muted mono">(${h(L2P.artifact_sha256_short || "—")})</span></span>
+      <span>线上 <b class="mono">${h(L2P.live_posterior_version || "—")}</b> <span class="muted mono">(${h(L2P.live_sha256_short || "—")})</span></span>
+      <span>剖面 <code class="mono">${h(L2P.feature_profile || "—")}</code></span>
+      <span>样本 <b class="mono">${L2P.n_frames ?? "—"}</b> 帧 / <b class="mono">${L2P.n_mp_books ?? "—"}</b> 盘口</span>
+      <span>回退 <b class="mono">${L2P.n_frames_fallback ?? "—"}</b> · 误差 <b class="mono">${h(l2ErrTxt)}</b></span>
+      <span class="muted">构建 ${whenZ(L2P.built_at_utc)}</span>
+      ${L2A.available ? `<span class="muted">归档 <code>${h(L2A.latest_file || "official_l2_frames")}</code>(${L2A.files ?? 0}库)：${L2A.rows ?? 0}行/${L2A.slots ?? 0}槽 · ${h(L2A.first_slot_utc || "—")} → ${h(L2A.last_slot_utc || "—")} · ${L2A.size_mb ?? 0} MB</span>` : ""}
+    </div>`;
+  const l2PanelCard = (L2P.available || L2A.available || L2BT.available) ? `<div id="l2-eval-panel" class="card" style="margin-top:8px;border-left:4px solid ${L2P.available ? (L2P.in_sync ? "#22c55e" : "#f59e0b") : "#94a3b8"}">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+      <b>L2 评估面板${l2VerBadge}</b>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${l2BtPill}${l2StatusPill}${!L2P.in_sync && (L2P.mismatch_reasons || []).length ? `<span class="pill amber">${h((L2P.mismatch_reasons || []).join(" / "))}</span>` : ""}</div>
+    </div>
+    ${l2KpiHtml}
+    ${l2LaneStrip}
+    ${L2BT.disclosure ? `<div class="muted" style="font-size:11.5px;margin-top:5px">注：${L2BT.available ? `午间伪暖 ${L2BP.nwa_12_14_pct != null ? Number(L2BP.nwa_12_14_pct).toFixed(1) + "%" : "—"}→${L2BC.nwa_12_14_pct != null ? Number(L2BC.nwa_12_14_pct).toFixed(1) + "%" : "—"} · 面板 ${L2P.n_frames ?? "—"} 帧${L2A.available ? ` · 5m归档 ${L2A.slots ?? 0} 槽` : ""} ｜ ` : ""}${h(L2BT.disclosure)}</div>` : ""}
+    <details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:12px">展开明细：分窗回测 / 4 子车道 / 5 地形簇 / SHA256 与归档</summary>
+      <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line,rgba(148,163,184,.25))">
+        ${l2MetaDetails}
+        ${l2BtDetails}
+        ${L2BT.evaluated_at_utc ? `<div class="muted" style="font-size:11.5px;margin-top:6px">回测评估于 ${whenZ(L2BT.evaluated_at_utc)}</div>` : ""}
+      </div>
+    </details>
+  </div>` : "";
   return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
-  <p class="sub">现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。</p>
+  <p class="sub">${isV32Serial ? `现行唯一日内生产概率 P1（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code>）：Stage-A 冻结 v31 物理核${d3On ? "＋D3 3参细网格自校准输出 <code>P_seb_cal</code>" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${SB.active_pool_count ?? 10} 活跃全局标量，零 CDF 侵入，零单站覆写，零回退旧 P1）→ 下游 <code>${bModeLive === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_disagree_k"}</code>。` : `现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。`}</p>
   ${p1TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）</i></div>
+    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>${isV32Serial ? `${d3On ? "04B_PLUS · D3温校开" : "04A · D3关"} · 串行PCHIP · ${bModeLive === "lcb_var_brake" ? "LCB_VAR06" : "legacy_k"}` : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）`}</i></div>
     <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>FULL_SAT ${satFull} · METAR_ONLY ${satNo}</i></div>
     <div class="sd-pnl-c ${fgPass ? "up" : "down"}"><span>四门验收（G1–G4）</span><b>${fgPass ? "ALL PASS" : "FAIL"}</b><i>15d 盲测 ${h(fs15.station_wins || "—")} · CLOB ROI ${c23.roi_pct != null ? n2(c23.roi_pct) + "%" : "—"}</i></div>
@@ -1986,7 +2436,8 @@ function mosBayesBoard(){
     </table></div>
   </div>` : ""}
   ${clobBlock}
-  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || M.model_id || "—")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(FG.freeze_label || "位等价冻结校验")}：${FG.stage_a_bit_identical_to_v22 === true ? "PASS（max_drift = 0.0）" : "—"} · ${h(SB.stage_b_note || "")}</div>`;
+  ${l2PanelCard}
+  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || M.model_id || "—")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${isV32Serial ? `Stage-A 冻结(v31)：${v32Arch && v32Arch.stage_a_frozen_from_v31 ? "PASS（1,940 维零改动）" : "—"} · enable_d3=${d3On ? "true" : "false"}` : `${h(FG.freeze_label || "位等价冻结校验")}：${FG.stage_a_bit_identical_to_v22 === true ? "PASS（max_drift = 0.0）" : "—"}`} · ${h(SB.stage_b_note || "")}</div>`;
 }
 
 // The newest day of a daily series is drawn only once its sample reaches
