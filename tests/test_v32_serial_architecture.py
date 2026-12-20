@@ -434,14 +434,17 @@ def test_8_exec_v2_brake_lcb_var06_and_legacy_parity() -> None:
     assert abs(float(seb_cfg_v2["brake_var_c0"]) - 0.06) < 1e-12
     assert abs(float(seb_cfg_v2["brake_center_c1"]) - 0.02) < 1e-12
 
-    # Active v1 strategy_lanes loader is paired to Brake_LCB_VAR06 with legacy disagree_penalty_k preserved
+    # Active v1 strategy_lanes loader uses zero-leakage calibrated legacy_disagree_k(0.25) + min_entry_tau=0.30
+    # while preserving brake_lcb_* fields for instant rollback.
     loaded_v1 = sl_mod.load_strategy_lanes(LANES_V1_PATH)
     seb_v1 = loaded_v1["lanes"]["seb_edge_stop"]
-    assert seb_v1.get("brake_mode") == "lcb_var_brake"
+    assert seb_v1.get("brake_mode") == "legacy_disagree_k"
+    assert abs(float(seb_v1["disagree_penalty_k"]) - 0.25) < 1e-12
+    assert abs(float(seb_v1["min_entry_tau"]) - 0.30) < 1e-12
+    assert abs(float(seb_v1["max_entry_hours_to_peak"]) - 4.2) < 1e-12
     assert abs(float(seb_v1["brake_lcb_lambda"]) - 0.75) < 1e-12
     assert abs(float(seb_v1["brake_var_c0"]) - 0.06) < 1e-12
     assert abs(float(seb_v1["brake_center_c1"]) - 0.02) < 1e-12
-    assert abs(float(seb_v1["disagree_penalty_k"]) - 0.25) < 1e-12
 
     ordered, ivd, p0_list = _c_ladder(16)
     geom = seb_p1.finite_geometry(ordered, ivd)
@@ -567,7 +570,7 @@ def test_10_board_replay_live_three_way_pexec_parity() -> None:
         brake_center_c1=float(cfg_live["brake_center_c1"]),
         p0_probabilities=p0_map,
     )
-    assert j_live is not None and j_live["brake_mode"] == "lcb_var_brake"
+    assert j_live is not None and j_live["brake_mode"] == str(cfg_live["brake_mode"])
 
     # 2. Dashboard station_day_board._joint_exec_from_lineage (consumes canonical_pseb_vec + active lcb_var_brake + p0)
     lineage = {
@@ -619,21 +622,24 @@ def test_10_board_replay_live_three_way_pexec_parity() -> None:
     key = (st, day, H, sub)
     jc_rlc = rlc.precompute_multipoint_joints(panel)[key]
     jc_jp = jpl2.precompute_multipoint_states(panel)[key]["joint"]
-    assert jc_rlc["brake_mode"] == "lcb_var_brake"
-    assert jc_jp["brake_mode"] == "lcb_var_brake"
+    assert jc_rlc["brake_mode"] == str(cfg_live["brake_mode"])
+    assert jc_jp["brake_mode"] == str(cfg_live["brake_mode"])
 
     for b in ordered:
         v_live = float(j_live["p_exec"][b])
         assert abs(float(board_pexec[b]) - v_live) < 1e-12
         assert abs(float(jc_rlc["p_exec"][b]) - v_live) < 1e-12
         assert abs(float(jc_jp["p_exec"][b]) - v_live) < 1e-12
-    # Confirm non-vacuous difference vs legacy_disagree_k
-    j_leg = seb_es.compute_seb_bsm_p1_joint_belief(
+    # Confirm non-vacuous difference vs the alternative brake mode
+    alt_mode = "lcb_var_brake" if str(cfg_live["brake_mode"]) == "legacy_disagree_k" else "legacy_disagree_k"
+    j_alt = seb_es.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ordered, geometry=geom, p1_probabilities=p1_map, p_seb=ps_map,
         mu_fut_c=16.05, tau=0.55, hard_excluded_buckets=hard_ex,
-        disagree_penalty_k=0.25, brake_mode="legacy_disagree_k",
+        disagree_penalty_k=0.25, brake_mode=alt_mode,
+        brake_lcb_lambda=0.75, brake_var_c0=0.06, brake_center_c1=0.02,
+        p0_probabilities=p0_map,
     )
-    assert j_leg is not None
-    assert max(abs(float(j_live["p_exec"][b]) - float(j_leg["p_exec"][b])) for b in ordered) > 1e-2
+    assert j_alt is not None
+    assert max(abs(float(j_live["p_exec"][b]) - float(j_alt["p_exec"][b])) for b in ordered) > 1e-2
 
 

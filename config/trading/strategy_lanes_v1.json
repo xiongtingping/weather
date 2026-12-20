@@ -1,7 +1,7 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-20T00:42:51Z",
-  "rationale": "Active lanes (2026-12-20 v32.0 Full-Stack 04B_PLUS_COMBO085 enable_d3=true + Brake_LCB_VAR06): 100% zero-hardcoded-clock physical timing (tau x hours_to_peak), Sub-lane A decoupled from seb_edge_stop (decouple_a_resonance_b), Sub-lane B near-peak/afternoon entangled live-pair selector + S4 symmetric upper warming-tail lock, SEB scale-invariant Brake_LCB_VAR06 (brake_mode='lcb_var_brake', lam=0.75, c0_var=0.06, c1_center=0.02; legacy disagree_penalty_k=0.25 preserved for instant rollback) + STEADY-only seller-wall elasticity + uniform 3-regime binary Kelly floor (0.28) + tightened 2D physical readiness (tau>=0.22, h2p<=4.2h) + 1-DOF low-price 60m falling-knife guard (k_fk=0.45), certain_win_recycle (0.999 recycle).",
+  "updated_at_utc": "2026-12-20T14:27:00Z",
+  "rationale": "Active lanes (2026-12-20 v32.1 Zero-Leakage Calibrated Exec Option 1): p0_seb_bayes_v32_1 (enable_d3=true + H1_COLD_ONLY + A2b) paired with 4/4 unanimous zero-leakage causal brake legacy_disagree_k (disagree_penalty_k=0.25; brake_lcb_lambda=0.75/c0=0.06/c1=0.02 preserved for instant rollback) + tightened 2D physical readiness (min_entry_tau=0.30, max_entry_hours_to_peak=4.2h, 97.7% retention, 4/4 folds positive), 100% zero-hardcoded-clock physical timing, decouple_a_resonance_b, Sub-lane B entangled live-pair + S4 upper warming-tail lock, STEADY-only seller-wall elasticity, uniform 3-regime binary Kelly floor (0.28), low-price 60m falling-knife guard (k_fk=0.45), certain_win_recycle (0.999 recycle, best_bid>=0.90).",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -188,7 +188,7 @@
         19,
         20
       ],
-      "min_entry_tau": 0.22,
+      "min_entry_tau": 0.3,
       "max_entry_hours_to_peak": 4.2,
       "enable_morning_solar_tau_gate": false,
       "stop_local_hours": [
@@ -294,8 +294,8 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "SEB-BSM × P1 众数体制混合执行线（2026-12-19 选项 1 零漂移审计去毒化版：恢复 P1 锚定信念 + 保留 4 项正 EV 升级）：P_exec = max(0, P1 - 0.25*|P1 - P_seb|)（disagree_penalty_k=0.25；经五口径零漂移多档 L2 与 12 月闭日实盘核验回退 min(P1, P_seb) 避免误杀 Stage-B 校准盈利单），卖一深度墙惩罚仅限 STEADY 态（steady_ask_depth_wall_k=0.08）；严格第一众数双模同桶确认 TAKER_1B + 非抢单互补双桶 Fallback TAKER_2B（纯 tau>=0.45 准入，移除 min_hour_2b=12 硬编码）；steady_min_kelly_f=0.28 统一覆盖 STEADY/LOCK_CAP/SURGE_SWING 三态（被拒弱把握 1B 原生承接 TAKER_2B）；与 obs_vs_fc_shift 采用 decouple_a_resonance_b（子车道 A 完全不阻塞本车道开仓，仅与子车道 B 活仓同桶共振）；二维物理准入 tau>=0.22 & hours_to_peak<=4.2h（锋面锁峰 p_peak_locked>=0.65 且非夜间暖平流 / 夜间锋面锁峰物理豁免）；非双重叠加峰前不确定性底线 max(0.025*max(0, h2p-3.0), 0.18*max(0, 0.30-tau)) + 本机实时官方 CLOB WS 滚动 60m 低价连续飞刀溢价 0.45*max(0, -drop60)*max(0, 1-ask/0.45)；美国 F 站由 tau>=0.45 解锁 0.86 上限、LOCK_CAP 晚期折价由 tau>=0.75 驱动。",
-      "brake_mode": "lcb_var_brake",
+      "note": "SEB-BSM × P1 众数体制混合执行线（2026-12-20 零泄露面板 v2 因果重标定选项 1）：P_exec = max(0, P1 - 0.25*|P1 - P_seb|)（brake_mode='legacy_disagree_k', disagree_penalty_k=0.25；零泄露 4/4 全折一致因果冠军，较旧泄露面板调出的 lcb_var_brake λ=0.75 立增 +$75.34 / P>0=98.9%，保留 brake_lcb_* 参数备回滚），卖一深度墙惩罚仅限 STEADY 态（steady_ask_depth_wall_k=0.08）；严格第一众数双模同桶确认 TAKER_1B + 非抢单互补双桶 Fallback TAKER_2B（纯 tau>=0.45 准入，移除 min_hour_2b=12 硬编码）；steady_min_kelly_f=0.28 统一覆盖 STEADY/LOCK_CAP/SURGE_SWING 三态（被拒弱把握 1B 原生承接 TAKER_2B）；与 obs_vs_fc_shift 采用 decouple_a_resonance_b（子车道 A 完全不阻塞本车道开仓，仅与子车道 B 活仓同桶共振）；二维物理准入 tau>=0.30 & hours_to_peak<=4.2h（97.7% 留存，消除早盘 tau<0.30 过早入场过自信出血，四折全正；锋面锁峰 p_peak_locked>=0.65 且非夜间暖平流 / 夜间锋面锁峰物理豁免）；非双重叠加峰前不确定性底线 max(0.025*max(0, h2p-3.0), 0.18*max(0, 0.30-tau)) + 本机实时官方 CLOB WS 滚动 60m 低价连续飞刀溢价 0.45*max(0, -drop60)*max(0, 1-ask/0.45)；美国 F 站由 tau>=0.45 解锁 0.86 上限、LOCK_CAP 晚期折价由 tau>=0.75 驱动。",
+      "brake_mode": "legacy_disagree_k",
       "brake_lcb_lambda": 0.75,
       "brake_var_c0": 0.06,
       "brake_center_c1": 0.02
