@@ -113,21 +113,20 @@ def precompute_multipoint_states(
         stop_max_lag = max(eff_max_lag, 1)
     eff_slot_map = _rlc.build_causal_slot_arrival_map(panel) if slot_h_map is None else slot_h_map
     frames = panel["frames"]
+    frames_early = panel.get("frames_early")
     mp_books = panel["mp_books"]
     sd_meta = panel["sd_meta"]
     cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     for (st, day, H, sub), bk in mp_books.items():
         if H < 7 or H > 22:
             continue
-        ev_h = _rlc.resolve_checkpoint_evidence_hour(
-            bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_max_lag, slot_h_map=eff_slot_map
+        ev_h, fr = _rlc.resolve_causal_checkpoint_frame(
+            frames, bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_max_lag,
+            slot_h_map=eff_slot_map, frames_early=frames_early,
         )
-        if ev_h is None:
+        if ev_h is None or fr is None:
             continue
         ev_lag = int(H - ev_h)
-        fr = frames.get((st, day, ev_h))
-        if fr is None:
-            continue
         meta = sd_meta[(st, day)]
         ordered = meta["ordered"]
         K = len(ordered)
@@ -140,6 +139,7 @@ def precompute_multipoint_states(
         pseb_vec = _renorm_causal_probs(fr["pseb_vec"], ex_set)
         hard_ex = [ordered[i] for i in sorted(ex_set)]
         b_rows = _materialize_book_rows(ordered, bk)
+        p0_probs_eff = fr.get("p0_probs") or meta.get("p0_probs")
         joint = seb_lane.compute_seb_bsm_p1_joint_belief(
             ordered_buckets=ordered, geometry=meta["geom"],
             p1_probabilities=dict(zip(ordered, p1_vec)), p_seb=dict(zip(ordered, pseb_vec)),
@@ -153,11 +153,11 @@ def precompute_multipoint_states(
             sigma_fut_eff_c=fr["sigma_fut_eff_c"], p0_mu_c=fr["p0_mu_c"],
             brake_mode=eff_brake_mode, brake_lcb_lambda=eff_lam,
             brake_var_c0=eff_c0, brake_center_c1=eff_c1,
-            p0_probabilities=meta.get("p0_probs"),
+            p0_probabilities=p0_probs_eff,
         )
         joint = _rlc.attach_joint_auxiliary_fields(joint, fr)
         reading = obs_lane.obs_vs_fc_shift_reading(
-            p0_probabilities=meta["p0_probs"], geometry=meta["geom"], p0_mu_c=fr["p0_mu_c"],
+            p0_probabilities=p0_probs_eff, geometry=meta["geom"], p0_mu_c=fr["p0_mu_c"],
             delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
             book_buckets=b_rows, hard_excluded_buckets=hard_ex,
             baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
@@ -567,8 +567,9 @@ def simulate_joint_portfolio(
                             if base_book_rows is None:
                                 base_book_rows = _materialize_book_rows(ordered, bk)
                             book_rows_a = _consume_book_rows(base_book_rows, used_now)
+                            p0_probs_cur = fr.get("p0_probs") or p0_probs
                             reading = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
-                                p0_probabilities=p0_probs, geometry=geom, p0_mu_c=fr["p0_mu_c"],
+                                p0_probabilities=p0_probs_cur, geometry=geom, p0_mu_c=fr["p0_mu_c"],
                                 delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
                                 book_buckets=book_rows_a, hard_excluded_buckets=hard_ex,
                                 baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
@@ -688,8 +689,9 @@ def simulate_joint_portfolio(
                             if base_book_rows is None:
                                 base_book_rows = _materialize_book_rows(ordered, bk)
                             book_rows_b = _consume_book_rows(base_book_rows, used_now)
+                            p0_probs_cur_b = fr.get("p0_probs") or p0_probs
                             reading_b = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
-                                p0_probabilities=p0_probs, geometry=geom, p0_mu_c=fr["p0_mu_c"],
+                                p0_probabilities=p0_probs_cur_b, geometry=geom, p0_mu_c=fr["p0_mu_c"],
                                 delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
                                 book_buckets=book_rows_b, hard_excluded_buckets=hard_ex,
                                 baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",

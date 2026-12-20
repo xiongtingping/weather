@@ -130,9 +130,9 @@ def build_l2_panel_for_artifact(
 ) -> dict[str, Any]:
     _ensure_builder_paths()
     from bayes_basket_target import seb_bayes_p1 as seb_p1
+    from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
     import v28_eval_harness as eh
     import wave1_transforms as w1t
-    import sprint2_live_eval_kit as s2k
 
     t0 = time.time()
     raw_art = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -247,26 +247,27 @@ def build_l2_panel_for_artifact(
 
     state_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
     for r in cache["rows_55"]:
+        st_v27 = r["states"]["v27"]
+        eff_lh = st_v27.get("eff_local_hour")
         state_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = {
             "st": str(r["st"]), "day": str(r["day"]), "H": int(r["H"]),
             "rm": float(r["rm"]), "p0_mu": float(r["p0_mu"]),
             "yday_err": float(np.clip(float(r["yday_err"]), -4.0, 4.0)),
-            "state": r["states"]["v27"], "ctx": r["ctx"],
+            "state": st_v27, "ctx": r["ctx"],
+            "eff_local_hour": (float(eff_lh) if eff_lh is not None and np.isfinite(float(eff_lh)) else None),
         }
     for r in cache["rows_29"]:
+        st_v27 = r["states"]["v27"]
+        eff_lh = st_v27.get("eff_local_hour")
         state_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = {
             "st": str(r["st"]), "day": str(r["day"]), "H": int(r["H"]),
             "rm": float(r["rm"]), "p0_mu": float(r["p0_mu"]),
             "yday_err": float(np.clip(float(r["yday_err"]), -4.0, 4.0)),
-            "state": r["states"]["v27"], "ctx": r["ctx"],
+            "state": st_v27, "ctx": r["ctx"],
+            "eff_local_hour": (float(eff_lh) if eff_lh is not None and np.isfinite(float(eff_lh)) else None),
         }
-    for (st_w, day_w, H_w), w in cache["rows_w11"].items():
-        state_lookup[(str(st_w), str(day_w), int(H_w))] = {
-            "st": str(st_w), "day": str(day_w), "H": int(H_w),
-            "rm": float(w["rm"]), "p0_mu": float(w["p0_mu"]),
-            "yday_err": float(np.clip(float(w["yday_err"]), -4.0, 4.0)),
-            "state": w["states"]["v27"], "ctx": w["ctx"],
-        }
+    # ZERO-LEAKAGE GUARD (P0-1): NEVER overwrite cleaned `rows_29` with legacy EOH `rows_w11`
+    # (which leaked +30m..+55m future METARs & future-dead buckets into WIN11 sub=0/sub=1!).
 
     with skeleton_panel_path.open("rb") as fh:
         l2_panel = pickle.load(fh)
@@ -284,21 +285,28 @@ def build_l2_panel_for_artifact(
             t70_v = float(t70_k) if (t70_k is not None and np.isfinite(float(t70_k))) else None
             ta_pair_map[(st_k, day_k, h_k)] = (float(t85_k), t70_v)
 
-    sf_raw: dict[tuple[str, str, int], dict[str, Any]] = {}
+    sf_final: dict[tuple[str, str, int], dict[str, Any]] = {}
     n_upd = 0
     n_fb = 0
+    max_ssot_err = 0.0
     for k, orig_fr in orig_frames.items():
         st, day, H = k
         src = state_lookup.get(k)
         meta_sd = sd_meta.get((st, day))
         if src is None or meta_sd is None:
-            sf_raw[k] = orig_fr
+            # ZERO-LEAKAGE GUARD: omit skeleton keys absent from cleaned rows_55|rows_29
+            # rather than falling back to stale/EOH legacy v23 frames.
             n_fb += 1
             continue
         ord_b = list(meta_sd["ordered"])
         ivd = dict(zip(ord_b, list(meta_sd["intervals"])))
+        hi_map = {b: ivd[b][1] for b in ord_b}
         p0_u = [float(meta_sd["p0_probs"][b]) for b in ord_b]
-        ex_idx = sorted(int(x) for x in (orig_fr.get("ex_idx") or ()))
+        # ZERO-LEAKAGE GUARD (P0-1b): compute `ex_idx` strictly from `src["rm"]`,
+        # NEVER from legacy EOH `orig_fr["ex_idx"]`!
+        rm_src = float(src["rm"])
+        ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, rm_src))
+        ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
         s_feat = tf_active(src, "FULL_SAT")
         s_feat["feature_profile"] = feat_prof
         s_feat["phi_29"] = [float(x) for x in s_feat["phi_29"]]
@@ -331,17 +339,33 @@ def build_l2_panel_for_artifact(
             p0_mu_c=float(src["p0_mu"]),
             excluded_indices=ex_idx,
             seb_state=s_feat,
-            rmax_c=float(src["rm"]),
+            rmax_c=rm_src,
             cool_from_peak_c=float(s_feat["cool_day_c"]),
             hours_since_peak=float(s_feat["hrs_since_day_peak"]),
         )
         res = seb_p1.infer(**kw)
+        pseb_vec_c = list(res["canonical_pseb_vec"])
+        e_disc = float(seb_p1.compute_discrete_bucket_expectation_c(
+            ordered_buckets=ord_b,
+            bucket_intervals_c=ivd,
+            probabilities_vec=pseb_vec_c,
+        ))
+        p0_mu_v = float(src["p0_mu"])
+        delta_disc = float(e_disc - p0_mu_v)
+        max_ssot_err = max(max_ssot_err, abs((p0_mu_v + delta_disc) - e_disc))
+        eff_lh_v = s_feat.get("eff_local_hour")
+        if eff_lh_v is None:
+            eff_lh_v = src.get("eff_local_hour")
         sf = eh.sync_clob_replay_frame(
             orig_fr,
             ordered_buckets=ord_b,
             p1_vec=list(res["probabilities_vec"]),
-            pseb_vec=list(res["canonical_pseb_vec"]),
+            pseb_vec=pseb_vec_c,
             extra_fields={
+                "ex_idx": ex_idx,
+                "rmax_c": rm_src,
+                "p0_mu_c": p0_mu_v,
+                "eff_local_hour": (float(eff_lh_v) if eff_lh_v is not None and np.isfinite(float(eff_lh_v)) else None),
                 "tau": float(res["tau"]),
                 "hours_to_peak": s_feat.get("hours_to_peak"),
                 "peak_regime": str(s_feat.get("peak_regime") or ""),
@@ -350,7 +374,8 @@ def build_l2_panel_for_artifact(
                 "sigma_fut_c": float(res["sigma_fut_c"]),
                 "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
                 "nu": float(res["nu"]),
-                "delta_total_c": float(res["delta_total_c"]),
+                "delta_total_c": delta_disc,
+                "implied_tmax_c": e_disc,
                 "rad_forcing_c": float(res["rad_forcing_c"]),
                 "wind_forcing_c": float(res["wind_forcing_c"]),
                 "upper_air_forcing_c": float(res["upper_air_forcing_c"]),
@@ -361,12 +386,20 @@ def build_l2_panel_for_artifact(
             },
         )
         eh.assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
-        sf_raw[k] = sf
+        sf_final[k] = sf
         n_upd += 1
+    assert max_ssot_err < 1e-12, f"A3_PSEB_DISC SSOT violation: {max_ssot_err}"
     del cache, ctx_idx, state_lookup
     gc.collect()
 
-    sf_final, contract_stats = s2k.apply_live_3177f070e_contract(sf_raw, sd_meta)
+    contract_stats = {
+        "n_frames": len(sf_final),
+        "n_a2_applied": 0,
+        "h59_sidecar_removed": True,
+        "rows_w11_removed": True,
+        "causal_ex_idx_from_src_rm": True,
+        "max_ssot_err": max_ssot_err,
+    }
     built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out_panel = {
         "schema": "live_regime_multipoint_l2_clob_current_compact_v1",

@@ -331,6 +331,82 @@ def resolve_checkpoint_evidence_hour(
     return ev_i
 
 
+def frame_leaks_future_vs_book(
+    fr: Mapping[str, Any],
+    bk: Mapping[str, Any],
+    *,
+    H: int,
+) -> str | None:
+    """Return a non-empty leak reason if frame `fr` contains future observations vs book `bk`.
+
+    Enforces three zero-future-leakage invariants on real L2 checkpoints:
+      1. `future_dead_bucket`: `fr["ex_idx"]` already zeroed a bucket still alive in `bk["causal_ex_idx"]`.
+      2. `future_rmax_c`: `fr["rmax_c"] > bk["rmax_asof"] + 1e-6`.
+      3. `future_metar_clock`: `fr["eff_local_hour"] > H + local_minute / 60.0 + 1e-4`.
+    """
+    rm_bk = bk.get("rmax_asof")
+    if rm_bk is not None:
+        ex_fr = {int(x) for x in (fr.get("ex_idx") or ())}
+        ex_bk = {int(x) for x in (bk.get("causal_ex_idx") or ())}
+        if ex_fr - ex_bk:
+            return "future_dead_bucket"
+        rm_fr = fr.get("rmax_c")
+        if rm_fr is not None and float(rm_fr) > float(rm_bk) + 1e-6:
+            return "future_rmax_c"
+    eff_lh = fr.get("eff_local_hour")
+    loc_min = bk.get("local_minute")
+    if eff_lh is not None and loc_min is not None:
+        try:
+            eff_f = float(eff_lh)
+            bk_lh = float(H) + float(loc_min) / 60.0
+            if math.isfinite(eff_f) and eff_f > bk_lh + 1e-4:
+                return "future_metar_clock"
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def resolve_causal_checkpoint_frame(
+    frames: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    bk: Mapping[str, Any],
+    *,
+    key: tuple[str, str, int, int],
+    max_evidence_lag_hours: int = 0,
+    slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
+    frames_early: Mapping[tuple[str, str, int], Mapping[str, Any]] | None = None,
+) -> tuple[int, Mapping[str, Any]] | tuple[None, None]:
+    """Resolve `(ev_h, fr)` strictly causally: never admit a frame containing intra-hour future obs.
+
+    When `frames_early` (built at H:03 with sat_locked=1) is supplied on a Zero-Leakage Panel v2:
+      - `sub == 0` (:03) strictly uses `frames_early` (never peeks at H:25 METAR/satellite!).
+      - `sub == 1` (:25) tries `frames` (H:25) first, falling back to `frames_early` (H:03) if an
+        intra-hour SPECI arrived between book `obs_ts` and H:25.
+    """
+    st, day, H_raw, sub_raw = key
+    H = int(H_raw)
+    sub = int(sub_raw)
+    ev_h = resolve_checkpoint_evidence_hour(
+        bk, key=key, max_evidence_lag_hours=max_evidence_lag_hours, slot_h_map=slot_h_map
+    )
+    if ev_h is None:
+        return None, None
+    max_lag = max(0, int(max_evidence_lag_hours))
+    cand_h = int(ev_h)
+    while cand_h >= 0 and (H - cand_h) <= max_lag:
+        cands: list[Mapping[str, Any] | None]
+        if frames_early is not None and sub == 0 and cand_h == H:
+            cands = [frames_early.get((st, day, cand_h))]
+        elif frames_early is not None and sub == 1 and cand_h == H:
+            cands = [frames.get((st, day, cand_h)), frames_early.get((st, day, cand_h))]
+        else:
+            cands = [frames.get((st, day, cand_h))]
+        for fr in cands:
+            if fr is not None and frame_leaks_future_vs_book(fr, bk, H=H) is None:
+                return cand_h, fr
+        cand_h -= 1
+    return None, None
+
+
 def attach_joint_auxiliary_fields(joint: Mapping[str, Any] | None, fr: Mapping[str, Any]) -> dict[str, Any] | None:
     """Attach canonical physical fields required by `select_seb_bsm_p1_action`."""
     if joint is None:
@@ -713,19 +789,18 @@ def precompute_multipoint_joints(
     eff_max_lag = resolve_live_max_evidence_lag_hours() if max_evidence_lag_hours is None else max(0, int(max_evidence_lag_hours))
     eff_slot_map = build_causal_slot_arrival_map(panel) if slot_h_map is None else slot_h_map
     frames = panel["frames"]
+    frames_early = panel.get("frames_early")
     mp_books = panel["mp_books"]
     sd_meta = panel["sd_meta"]
     cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     for (st, day, H, sub), bk in mp_books.items():
         if H < 7 or H > 21:
             continue
-        ev_h = resolve_checkpoint_evidence_hour(
-            bk, key=(st, day, H, sub), max_evidence_lag_hours=eff_max_lag, slot_h_map=eff_slot_map
+        ev_h, fr = resolve_causal_checkpoint_frame(
+            frames, bk, key=(st, day, H, sub), max_evidence_lag_hours=eff_max_lag,
+            slot_h_map=eff_slot_map, frames_early=frames_early,
         )
-        if ev_h is None:
-            continue
-        fr = frames.get((st, day, ev_h))
-        if fr is None:
+        if ev_h is None or fr is None:
             continue
         meta = sd_meta[(st, day)]
         ordered = meta["ordered"]
@@ -764,7 +839,7 @@ def precompute_multipoint_joints(
             brake_lcb_lambda=eff_lam,
             brake_var_c0=eff_c0,
             brake_center_c1=eff_c1,
-            p0_probabilities=meta.get("p0_probs"),
+            p0_probabilities=fr.get("p0_probs") or meta.get("p0_probs"),
         )
         joint = attach_joint_auxiliary_fields(joint, fr)
         if joint is not None:
@@ -796,6 +871,7 @@ def simulate_seb_regime(
     abl = dict(ablation or {})
 
     frames = panel["frames"]
+    frames_early = panel.get("frames_early")
     sd_meta = panel["sd_meta"]
     legacy_books = panel["legacy_books"]
     mp_books = panel["mp_books"]
@@ -893,15 +969,13 @@ def simulate_seb_regime(
                         bk = mp_books.get((st, day, H, sub))
                         if bk is None:
                             continue
-                        # Canonical `match_hours` causal evidence hour (stop_loss allows stop_max_evidence_lag_hours)
+                        # Canonical `match_hours` causal evidence hour + zero intra-hour future obs guard
                         stop_lag_cap = max(max_ev_lag, int(cfg.get("stop_max_evidence_lag_hours", 1)))
-                        ev_h = resolve_checkpoint_evidence_hour(
-                            bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_lag_cap, slot_h_map=slot_h_map
+                        ev_h, fr = resolve_causal_checkpoint_frame(
+                            frames, bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_lag_cap,
+                            slot_h_map=slot_h_map, frames_early=frames_early,
                         )
-                        if ev_h is None:
-                            continue
-                        fr = frames.get((st, day, ev_h))
-                        if fr is None:
+                        if ev_h is None or fr is None:
                             continue
                         # Strict-as-of causal hard excluded buckets from rmax_asof <= obs_ts - 60s
                         ex_set = set(bk.get("causal_ex_idx") or ())
@@ -1038,7 +1112,7 @@ def simulate_seb_regime(
                                 brake_lcb_lambda=brake_lam_cfg,
                                 brake_var_c0=brake_c0_cfg,
                                 brake_center_c1=brake_c1_cfg,
-                                p0_probabilities=meta.get("p0_probs"),
+                                p0_probabilities=fr.get("p0_probs") or meta.get("p0_probs"),
                             ),
                             fr,
                         )

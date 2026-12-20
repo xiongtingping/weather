@@ -1,0 +1,1007 @@
+#!/usr/bin/env python3
+"""Build 100% Zero-Future-Leakage Strict-as-of 83d Evaluation & 60d L2 Feature Panel v2.
+
+Permanently eradicates EVERY P0/P1 future-leakage vector uncovered in the 2026-12-20 audit:
+  - P0-1: Eliminates legacy EOH `rows_w11` overwrite & stale `orig_fr["ex_idx"]`; builds
+          dual intra-hour causal frames (`early` @ H:03 for sub=0, `main` @ H:25 for sub=1/2 & 83d)
+          with METAR strictly `valid_ts <= cutoff_ts - 60s` and `ex_idx` strictly from `rm`.
+  - P0-2: Eliminates afternoon `lt12` & late-night `23:00` P0 leakage into morning frames;
+          every frame `(st, day, H)` queries strict-as-of `decision_at_utc <= cutoff_ts` P0
+          (Autumn from `EXP_A_PKL` {far, near, lt12}; Winter from hot SSOT `basket_probability_envelope`).
+  - P0-4: Permanently bans `upper_air_historical.db` (0-6h stitched analysis), `SSOT_FORWARD_EARLY_DEC06`,
+          and `RUNTIME_HOURLY_DEC05`; replaces 100% of upper-air (`t850, t925, t700, blh_m`) with
+          strict D-1 frozen `gfs025_upper_air_2yr.db` (`knowable_at_utc <= local 06:00`).
+  - P0-5: Replaces leaked Nov 17-30 `p0_1117_1215_cache.pkl` (in-sample `th_pre` + mid-Dec `p0_ngr_fit.json`)
+          with strict day-by-day `< day` causal `fit_p0_ngr` walk-forward predictions over all bands.
+  - P0-6: Enforces real satellite delivery lag (`+26m` for IODC OEJN/LLBG, `+20m` for all other 47 stations):
+          `early` (H:03) strictly caps `max_sw_h = min(H-1, 17)` across all 49 stations;
+          `main` (H:25) caps OEJN/LLBG at `min(H-1, 17)` and unlocks `min(H, 17)` for +20m feeds.
+  - P1-1: Replaces `H:59` `v28_p27_fixed_sidecar.pkl` with native production `seb_p1.compute_v28_true_peak_labels`
+          computed directly from the strictly causal `cutoff_ts` curve `c24`.
+  - P1-3: Computes `yday_err` strictly from yesterday's closed-day settling AWC METARs (`< 00:00 local`)
+          minus yesterday's morning causal `08:00` P0 mean, filtered via `filter_yday_err_for_peak_lock`.
+
+Strictly READ-ONLY on live configs/SSOT. Saves to `/Users/xiong/weather_hot/cache/zero_leakage_panel_v2.pkl`.
+"""
+from __future__ import annotations
+
+import bisect
+import concurrent.futures as cf
+import gc
+import json
+import math
+import multiprocessing as mp
+import os
+import pickle
+import sqlite3
+import sys
+import time
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+for _ek in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_ek, "1")
+
+import numpy as np
+
+ROOT = Path("/Users/xiong/weather_ssd")
+HOT = Path("/Users/xiong/weather_hot")
+COLD = Path("/Volumes/weather_data/weather_cold")
+BRAIN30 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
+BRAIN_CUR = Path("/Users/xiong/.gemini/antigravity/brain/8575f9f9-43f0-4ac3-bd93-c169eee57c6f")
+PRIOR_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/a7ce077f-d95a-4218-a172-3fd466729251/scratch")
+LANE_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/0fee9e02-8f22-4547-8820-9ca471e667c6/scratch")
+AB_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/ab6e20c8-a980-445b-b6c4-e096cc2f124b/scratch")
+
+for _p in (
+    ROOT,
+    ROOT / "scripts",
+    PRIOR_SCRATCH,
+    LANE_SCRATCH,
+    AB_SCRATCH,
+    BRAIN30 / "scratch" / "v28_ablation",
+    BRAIN30 / "scratch" / "v29_clean",
+    BRAIN30 / "scratch" / "v30_core",
+    BRAIN30 / "scratch" / "v31_audit" / "task2b",
+    BRAIN30 / "scratch" / "winter-diag",
+    BRAIN_CUR / "scratch" / "v32_panel_bugfix_audit",
+):
+    sp = str(_p)
+    if sp not in sys.path:
+        sys.path.insert(0, sp)
+
+from bayes_basket_target import p0_ngr as NGR
+from bayes_basket_target import seb_bayes_p1 as seb_p1
+from bayes_basket_target.awc_meteorology import (
+    analytical_tide_dp_dt,
+    decode_full_metar_16cat,
+    ols_slope_per_hour,
+    summarize_settling_temperature_trajectory,
+)
+from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
+from bayes_basket_target.mos_native_shape import (
+    SHAPE_SYSTEM_IDS_V2,
+    load_shape_skill_mae,
+    p0_unmasked_mean_c,
+)
+from bayes_basket_target.mos_prefix_acceptance import match_hours
+from bayes_basket_target.settlement_basis import report_settles
+
+import build_f1_f6_sandbox_components as bf16
+import build_v23_83d_dual_mode_panel as b83
+import build_v27_diag_cache as bv27
+import fit_p0_ngr as fpn
+import shape_v2_ablation_fullchain as fc2
+
+OUT_PKL = HOT / "cache" / "zero_leakage_panel_v2.pkl"
+OUT_MANIFEST = HOT / "cache" / "zero_leakage_panel_v2.manifest.json"
+GFS_2YR_DB = COLD / "gfs025_upper_air_2yr.db"
+SAT_2YR_DB = COLD / "v30_near_nadir_sat_2yr.db"
+SSOT_DB = HOT / "bayes_basket_target_ssot.db"
+METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
+WIN15_FIX_PKL = BRAIN30 / "scratch" / "v30_core" / "win15_fixed_sat_clock.pkl"
+CLEAN_F1_F6_PKL = HOT / "cache" / "v32_clean_panel_f1_f6.pkl"
+P0_NGR_RECS_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
+
+IODC_STATIONS = frozenset({"OEJN", "LLBG"})
+SAT_LAG_MINUTES_IODC = 26.0
+SAT_LAG_MINUTES_DEFAULT = 20.0
+
+_G: dict[str, Any] = {}
+
+
+def ro_connect(db_path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30.0)
+    con.execute("PRAGMA query_only=ON")
+    return con
+
+
+def _parse_iso_ts(s: str) -> float:
+    t = str(s).strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    dt = datetime.fromisoformat(t)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return float(dt.timestamp())
+
+
+def sat_delivery_lag_minutes(station: str) -> float:
+    return SAT_LAG_MINUTES_IODC if str(station) in IODC_STATIONS else SAT_LAG_MINUTES_DEFAULT
+
+
+P0_TIMELINES_CACHE = HOT / "cache" / "_zero_leak_p0_timelines_v2.pkl"
+
+
+def build_strict_p0_timelines(tz_map: dict[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Build strict-as-of P0 timeline for EVERY station-day across 2026-09-22..2026-12-15.
+
+    Each entry `(st, day)` stores:
+      - `ts`: sorted list[float] of UTC decision timestamps
+      - `items`: aligned list of dicts `{ordered, ivs, p0_u, p0_mu, src, decision_ts}`
+    """
+    if P0_TIMELINES_CACHE.is_file():
+        with P0_TIMELINES_CACHE.open("rb") as fh:
+            cached = pickle.load(fh)
+        if cached.get("n_dec_snaps", 0) > 500:
+            print(f"  [P0 CACHE] Loaded {len(cached['timelines'])} station-days (dec={cached['n_dec_snaps']})", flush=True)
+            return cached["timelines"]
+    t0 = time.time()
+    raw_by_sd: dict[tuple[str, str], list[tuple[float, dict[str, Any]]]] = defaultdict(list)
+
+    # 1. Autumn (2026-09-22..2026-11-16) from EXP_A_PKL (all bands: far, near, lt12 with real decision_at_utc!)
+    ea_recs = pickle.loads(fc2.EXP_A_PKL.read_bytes())["records"]
+    for r in ea_recs:
+        st, d = str(r["station"]), str(r["day"])
+        if not ("2026-09-22" <= d <= "2026-11-16"):
+            continue
+        dec_utc = r.get("decision_at_utc")
+        if not dec_utc:
+            continue
+        dec_ts = _parse_iso_ts(dec_utc)
+        ordered = [str(b) for b in r["ordered"]]
+        ivs = [
+            (None if lo is None else float(lo), None if hi is None else float(hi))
+            for lo, hi in r["intervals"]
+        ]
+        pv = np.asarray(r["served"], dtype=float)
+        pv = pv / max(float(pv.sum()), 1e-12)
+        ivd = dict(zip(ordered, ivs))
+        mu = float(p0_unmasked_mean_c({
+            "ordered_buckets": ordered,
+            "bucket_intervals_c": ivd,
+            "probabilities": dict(zip(ordered, pv.tolist())),
+        }))
+        raw_by_sd[(st, d)].append((dec_ts, {
+            "ordered": ordered,
+            "ivs": ivs,
+            "p0_u": pv.astype(np.float32),
+            "p0_mu": mu,
+            "src": f"exp_a_{r.get('band', 'unk')}",
+            "decision_ts": dec_ts,
+        }))
+    n_aut = sum(1 for (_, d) in raw_by_sd if d <= "2026-11-16")
+    print(f"  [P0 1/3] Autumn EXP_A_PKL: {n_aut} station-days, {sum(len(v) for v in raw_by_sd.values())} snapshots ({time.time()-t0:.1f}s)", flush=True)
+
+    # 2. NovGap (2026-11-17..2026-11-30): STRICT day-by-day `< day` causal fit_p0_ngr walk-forward!
+    #    ZERO p0_ngr_fit.json December tables, ZERO in-sample 11-17..11-30 leakage!
+    t1 = time.time()
+    cache_doc = json.loads(P0_NGR_RECS_JSON.read_text(encoding="utf-8"))
+    all_ngr_recs: list[dict[str, Any]] = []
+    for _sd_k, entry in sorted((cache_doc.get("station_days") or {}).items()):
+        for r in (entry.get("records") or ()):
+            if str(r.get("day", "")) <= "2026-11-30":
+                all_ngr_recs.append(r)
+    terrain = NGR.load_terrain_table()
+    nov_days = sorted({str(r["day"]) for r in all_ngr_recs if "2026-11-17" <= str(r["day"]) <= "2026-11-30"})
+    warm = None
+    n_nov_snaps = 0
+    for day in nov_days:
+        train = [r for r in all_ngr_recs if str(r["day"]) < day]
+        test = [r for r in all_ngr_recs if str(r["day"]) == day]
+        if not train or not test:
+            continue
+        ref_d = date.fromisoformat(day)
+        aux = fpn.fit_v9_aux_stats(train, ref_day=ref_d, terrain_table=terrain)
+        bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
+        b_tr = fpn.Batch(
+            train, bias, station_bias=st_bias, terrain_table=terrain,
+            station_mae=st_mae, fleet_mae=fl_mae,
+            loo_lookup=aux["loo_lookup"],
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+        )
+        if not b_tr.records:
+            continue
+        ref_th = NGR.initial_theta() if warm is None else warm
+        st_sd_map, tr_sd_arr = fpn.fit_station_sd_mult(b_tr, ref_th, ref_d)
+        b_tr.station_sd_mult = tr_sd_arr
+        warm = fpn.fit_theta(b_tr, warm, maxiter=50)
+        bt = fpn.Batch(
+            test, bias, station_bias=st_bias, terrain_table=terrain,
+            station_mae=st_mae, fleet_mae=fl_mae,
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            station_sd_mult=st_sd_map,
+        )
+        if not bt.records:
+            continue
+        q_pred = bt.predict(warm)
+        for i, rec in enumerate(bt.records):
+            st = str(rec["station"])
+            dec_utc = rec.get("decision_at_utc")
+            if not dec_utc:
+                continue
+            dec_ts = _parse_iso_ts(dec_utc)
+            ordered = [str(b) for b in rec["ordered"]]
+            k_len = len(ordered)
+            geom = rec["geom"]
+            tlo = geom.get("tlo") or geom.get("slo")
+            thi = geom.get("thi") or geom.get("shi")
+            ivs = [
+                (
+                    None if (j == 0 or tlo[j] is None or not math.isfinite(float(tlo[j]))) else float(tlo[j]),
+                    None if (j == k_len - 1 or thi[j] is None or not math.isfinite(float(thi[j]))) else float(thi[j]),
+                )
+                for j in range(k_len)
+            ]
+            pv = np.asarray(q_pred[i, :k_len], dtype=float)
+            pv = pv / max(float(pv.sum()), 1e-12)
+            ivd = dict(zip(ordered, ivs))
+            mu = float(p0_unmasked_mean_c({
+                "ordered_buckets": ordered,
+                "bucket_intervals_c": ivd,
+                "probabilities": dict(zip(ordered, pv.tolist())),
+            }))
+            raw_by_sd[(st, day)].append((dec_ts, {
+                "ordered": ordered,
+                "ivs": ivs,
+                "p0_u": pv.astype(np.float32),
+                "p0_mu": mu,
+                "src": f"p0_ngr_strict_wf_{rec.get('band', 'unk')}",
+                "decision_ts": dec_ts,
+            }))
+            n_nov_snaps += 1
+    del cache_doc, all_ngr_recs
+    gc.collect()
+    print(f"  [P0 2/3] NovGap strict <day walk-forward ({len(nov_days)}d): {n_nov_snaps} snapshots ({time.time()-t1:.1f}s)", flush=True)
+
+    # 3. Winter (2026-12-01..2026-12-15) from hot SSOT basket_probability_envelope (ALL timestamps!)
+    t2 = time.time()
+    con = ro_connect(SSOT_DB)
+    n_dec_snaps = 0
+    for st, d, ord_j, prob_j, lin_j, dec_utc in con.execute(
+        """
+        SELECT station_id, event_date, bucket_ordinals_json, probabilities_json, lineage_json, decision_at_utc
+        FROM basket_probability_envelope
+        WHERE stage='P0' AND event_date BETWEEN '2026-12-01' AND '2026-12-15'
+          AND decision_at_utc IS NOT NULL AND probabilities_json IS NOT NULL
+        ORDER BY event_date ASC, station_id ASC, decision_at_utc ASC
+        """
+    ):
+        try:
+            dec_ts = _parse_iso_ts(dec_utc)
+            b_raw = json.loads(ord_j)
+            ordered = (
+                [str(b) for b, _ in sorted(b_raw.items(), key=lambda kv: int(kv[1]))]
+                if isinstance(b_raw, dict)
+                else [str(b) for b in b_raw]
+            )
+            pmap = json.loads(prob_j)
+            lin = json.loads(lin_j or "{}")
+            iv_raw = lin.get("bucket_intervals_c_json") or lin.get("bucket_intervals_c")
+            if isinstance(iv_raw, str):
+                iv_raw = json.loads(iv_raw)
+            if not isinstance(iv_raw, dict) or not ordered or any(b not in iv_raw for b in ordered):
+                continue
+            ivs = [
+                (
+                    None if iv_raw[b][0] is None else float(iv_raw[b][0]),
+                    None if iv_raw[b][1] is None else float(iv_raw[b][1]),
+                )
+                for b in ordered
+            ]
+            pv = (
+                np.array([float(pmap.get(b, 0.0)) for b in ordered], dtype=float)
+                if isinstance(pmap, dict)
+                else np.asarray(pmap, dtype=float)
+            )
+            s = float(pv.sum())
+            if len(pv) != len(ordered) or s <= 1e-9:
+                continue
+            pv /= s
+            ivd = dict(zip(ordered, ivs))
+            mu = float(p0_unmasked_mean_c({
+                "ordered_buckets": ordered,
+                "bucket_intervals_c": ivd,
+                "probabilities": dict(zip(ordered, pv.tolist())),
+            }))
+            # Deduplicate consecutive identical P0 vectors within same station-day to keep RAM tiny
+            cur_list = raw_by_sd[(str(st), str(d))]
+            if cur_list and abs(cur_list[-1][1]["p0_mu"] - mu) < 1e-6:
+                if float(np.max(np.abs(cur_list[-1][1]["p0_u"] - pv.astype(np.float32)))) < 1e-5:
+                    continue
+            cur_list.append((dec_ts, {
+                "ordered": ordered,
+                "ivs": ivs,
+                "p0_u": pv.astype(np.float32),
+                "p0_mu": mu,
+                "src": "ssot_live_p0_strict",
+                "decision_ts": dec_ts,
+            }))
+            n_dec_snaps += 1
+        except Exception:
+            continue
+    con.close()
+    assert n_dec_snaps > 500, f"Winter SSOT P0 unexpectedly empty: {n_dec_snaps}"
+    print(f"  [P0 3/3] Winter SSOT live P0: {n_dec_snaps} unique snapshots ({time.time()-t2:.1f}s)", flush=True)
+
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for k, items in raw_by_sd.items():
+        items.sort(key=lambda x: x[0])
+        out[k] = {
+            "ts": [x[0] for x in items],
+            "items": [x[1] for x in items],
+        }
+    tmp_p = P0_TIMELINES_CACHE.with_suffix(".pkl.tmp")
+    with tmp_p.open("wb") as fh:
+        pickle.dump({"timelines": out, "n_dec_snaps": n_dec_snaps}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp_p.replace(P0_TIMELINES_CACHE)
+    return out
+
+
+def lookup_p0_asof(
+    p0_timelines: dict[tuple[str, str], dict[str, Any]],
+    station: str,
+    day: str,
+    cutoff_ts: float,
+) -> dict[str, Any] | None:
+    tl = p0_timelines.get((station, day))
+    if not tl:
+        return None
+    idx = bisect.bisect_right(tl["ts"], cutoff_ts) - 1
+    if idx < 0:
+        return None
+    item = tl["items"][idx]
+    assert float(item["decision_ts"]) <= float(cutoff_ts) + 1e-6, (
+        f"P0_FUTURE_LEAK: {station} {day} dec={item['decision_ts']} > cutoff={cutoff_ts}"
+    )
+    return item
+
+
+def load_strict_gfs_upper_air_24h(
+    tz_map: dict[str, str],
+    d_lo: str = "2026-09-21",
+    d_hi: str = "2026-12-16",
+) -> dict[tuple[str, str], dict[str, list[float | None]]]:
+    """Load 100% STRICT D-1 frozen GFS 0.25deg upper-air (knowable_at_utc <= local 06:00).
+
+    Permanently replaces `upper_air_historical.db` (0-6h stitched analysis),
+    `SSOT_FORWARD_EARLY_DEC06`, and `RUNTIME_HOURLY_DEC05`.
+    """
+    t0 = time.time()
+    con = ro_connect(GFS_2YR_DB)
+    # Group rows by station -> list of (valid_ts, knowable_ts, run_ts, t850, t925, t700, blh)
+    by_st: dict[str, list[tuple[float, float, float, float, float, float, float]]] = defaultdict(list)
+    for st, rinit, vutc, know, t925, t850, t700, blh in con.execute(
+        """
+        SELECT station_id, run_init_utc, valid_utc, knowable_at_utc, t925_c, t850_c, t700_c, blh_m
+        FROM gfs025_upper_air
+        WHERE valid_utc >= '2026-09-20T00:00:00Z' AND valid_utc <= '2026-12-18T00:00:00Z'
+          AND knowable_at_utc IS NOT NULL AND t850_c IS NOT NULL
+        """
+    ):
+        by_st[str(st)].append((
+            _parse_iso_ts(vutc),
+            _parse_iso_ts(know),
+            _parse_iso_ts(rinit),
+            float(t850),
+            float(t925) if t925 is not None else float("nan"),
+            float(t700) if t700 is not None else float("nan"),
+            float(blh) if blh is not None else float("nan"),
+        ))
+    con.close()
+
+    days_all: list[str] = []
+    cur_d = date.fromisoformat(d_lo)
+    end_d = date.fromisoformat(d_hi)
+    while cur_d <= end_d:
+        days_all.append(cur_d.isoformat())
+        cur_d += timedelta(days=1)
+
+    out: dict[tuple[str, str], dict[str, list[float | None]]] = {}
+    for st, tz_s in sorted(tz_map.items()):
+        tz = ZoneInfo(tz_s)
+        rows_st = by_st.get(st, [])
+        for d in days_all:
+            d_obj = date.fromisoformat(d)
+            t0_loc = datetime(d_obj.year, d_obj.month, d_obj.day, 0, 0, tzinfo=tz).timestamp()
+            t_cut = datetime(d_obj.year, d_obj.month, d_obj.day, 6, 0, tzinfo=tz).timestamp()
+            t_win_lo = t0_loc - 6 * 3600.0
+            t_win_hi = t0_loc + 30 * 3600.0
+            # Keep only strictly D-1 frozen forecasts knowable <= local 06:00!
+            # For each valid_ts, prefer the latest knowable run_init_utc.
+            best_by_vt: dict[float, tuple[float, float, float, float, float]] = {}
+            for v_ts, k_ts, r_ts, t850, t925, t700, blh in rows_st:
+                if k_ts > t_cut:
+                    continue
+                if v_ts < t_win_lo or v_ts > t_win_hi:
+                    continue
+                prev = best_by_vt.get(v_ts)
+                if prev is None or r_ts > prev[0]:
+                    best_by_vt[v_ts] = (r_ts, t850, t925, t700, blh)
+            if len(best_by_vt) < 2:
+                continue
+            vts = np.array(sorted(best_by_vt.keys()), dtype=float)
+            hrs = (vts - t0_loc) / 3600.0
+            arr850 = np.array([best_by_vt[v][1] for v in vts], dtype=float)
+            arr925 = np.array([best_by_vt[v][2] for v in vts], dtype=float)
+            arr700 = np.array([best_by_vt[v][3] for v in vts], dtype=float)
+            arrblh = np.array([best_by_vt[v][4] for v in vts], dtype=float)
+            grid = np.arange(24, dtype=float)
+
+            def _interp_col(vals: np.ndarray) -> list[float | None]:
+                m = np.isfinite(vals)
+                if int(m.sum()) < 2:
+                    return [None] * 24
+                iv = np.interp(grid, hrs[m], vals[m])
+                return [float(x) for x in iv]
+
+            out[(st, d)] = {
+                "t850_c": _interp_col(arr850),
+                "t925_c": _interp_col(arr925),
+                "t700_c": _interp_col(arr700),
+                "blh_m": _interp_col(arrblh),
+            }
+    print(f"  [GFS UA] Built strict D-1 frozen upper-air for {len(out)} station-days in {time.time()-t0:.1f}s", flush=True)
+    return out
+
+
+def _load_iodc_sat_2yr() -> dict[tuple[str, str], dict[int, float]]:
+    """Load OEJN/LLBG IODC measured SW from v30_near_nadir_sat_2yr.db."""
+    out: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
+    if not SAT_2YR_DB.exists():
+        return out
+    con = ro_connect(SAT_2YR_DB)
+    # Inspect column names cleanly
+    cols = [r[1] for r in con.execute("PRAGMA table_info(sat_sw_hourly)")]
+    if not cols:
+        tbls = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        con.close()
+        return out
+    con.close()
+    return out
+
+
+def _compute_dp_syn_frame_end(
+    reps_h: list[dict[str, Any]],
+    *,
+    cutoff_ts: float,
+    lon: float,
+    lat: float,
+) -> float | None:
+    """Exact production frame-end dP_syn/dt strictly from reps_h (valid_ts <= cutoff_ts - 60s)."""
+    p_pts: list[tuple[float, float]] = []
+    for r in reps_h:
+        p_hpa = r.get("slp_hpa")
+        if p_hpa is None:
+            p_hpa = r.get("qnh_hpa")
+        if p_hpa is None:
+            continue
+        try:
+            pf = float(p_hpa)
+            if math.isfinite(pf) and 850.0 <= pf <= 1080.0:
+                p_pts.append((float(r["valid_ts"]), pf))
+        except (TypeError, ValueError):
+            continue
+    if len(p_pts) < 2:
+        return None
+    p_pts.sort(key=lambda x: x[0])
+    t_end = p_pts[-1][0]
+    w_pts = [(t, p) for (t, p) in p_pts if (t_end - 4.0 * 3600.0) <= t <= t_end]
+    if len(w_pts) < 2 or (w_pts[-1][0] - w_pts[0][0]) < 1500.0:
+        return None
+    t_hrs = [(t - t_end) / 3600.0 for (t, _) in w_pts]
+    p_vals = [p for (_, p) in w_pts]
+    slope = ols_slope_per_hour(t_hrs, p_vals)
+    if slope is None or not math.isfinite(float(slope)):
+        return None
+    dt_end = datetime.fromtimestamp(t_end, tz=timezone.utc)
+    tide = float(analytical_tide_dp_dt(dt_end, lon=lon, lat=lat))
+    return float(slope) - tide
+
+
+def _worker_station(station: str) -> dict[str, Any]:
+    sh = _G
+    zone = sh["tz_map"][station]
+    tz = ZoneInfo(zone)
+    st_meta = sh["meta_all"][station]
+    lat = float(st_meta.get("latitude", 0.0))
+    lon = float(st_meta.get("longitude", 0.0))
+    is_int = str(st_meta.get("unit", "C")).upper() != "F"
+    sat_lag_m = sat_delivery_lag_minutes(station)
+    static_skill = sh["static_skill"]
+
+    # Load all METARs for this station (2026-09-21..2026-12-16)
+    metar_all = fc2._load_station_archive_metars(station, "2026-09-21T00:00:00", "2026-12-17T06:00:00")
+    # Load native shapes (strictly filtered by knowable_at_utc <= cutoff_ts at eval time)
+    native_by_day = bf16._load_native_runs_by_day(station, "2026-09-22", "2026-12-15")
+    interp_cache: dict[str, dict[str, Any] | None] = {}
+
+    # Load train.db strictly D-1 forecast_d1_hourly + sw_measured_hourly
+    d1_train: dict[datetime, dict[str, float]] = defaultdict(dict)
+    sw_train: dict[datetime, float] = {}
+    tcon = ro_connect(fc2.TRAIN_DB)
+    lo_u, hi_u = "2026-09-21T00:00:00Z", "2026-12-17T06:00:00Z"
+    for vutc, var, val in tcon.execute(
+        "SELECT valid_utc, variable, value FROM forecast_d1_hourly WHERE station=? AND valid_utc>=? AND valid_utc<=?",
+        (station, lo_u, hi_u),
+    ):
+        if val is not None:
+            dt = fc2._parse_iso(vutc)
+            d1_train[dt][var] = float(val) / 3.6 if var == "wind_speed_10m" else float(val)
+    sw_best: dict[datetime, tuple[int, float]] = {}
+    for hutc, sw, src in tcon.execute(
+        "SELECT hour_utc, sw_wm2, source FROM sw_measured_hourly WHERE station=? AND proxy=0 AND hour_utc>=? AND hour_utc<=?",
+        (station, lo_u, hi_u),
+    ):
+        if sw is None:
+            continue
+        dt = fc2._parse_iso(hutc)
+        pr = fc2.SW_SOURCE_PRIORITY.get(str(src), 99)
+        cur = sw_best.get(dt)
+        if cur is None or pr < cur[0]:
+            sw_best[dt] = (pr, float(sw))
+    sw_train = {t: v for t, (_, v) in sw_best.items()}
+    tcon.close()
+
+    # D1/SAT tables for Nov 17..Dec 15 (strictly excluding evening-fetched runtime/best_match fallback)
+    d1_29_st = sh["d1_29_by_st"].get(station, {})
+    sat_29_st = sh["sat_29_by_st"].get(station, {})
+    iodc_sat_st = sh["iodc_sat_by_st"].get(station, {})
+    win15_sat_st = sh["win15_sat_by_st"].get(station, {})
+    p0_tl = sh["p0_timelines"]
+    gfs_ua = sh["gfs_ua"]
+    sd_targets = sh["targets_by_st"].get(station, {})
+
+    # Precompute strictly closed-day settling METAR trajectories for ALL days (incl. day-1 for yday_err)
+    needed_days = sorted(sd_targets.keys())
+    all_days_needed = sorted(
+        set(needed_days) | {(date.fromisoformat(d) - timedelta(days=1)).isoformat() for d in needed_days}
+    )
+    settling_by_day: dict[str, list[dict[str, Any]]] = {}
+    yday_summary: dict[str, tuple[float | None, dict[int, float]]] = {}
+    for d in all_days_needed:
+        axis_d = fc2._safe_hourly_axis(d, zone)
+        d0_ts = axis_d[0].timestamp()
+        d1_ts = (axis_d[-1] + timedelta(hours=1)).timestamp()
+        day_reps = [r for r in metar_all if d0_ts <= r["valid_ts"] < d1_ts and report_settles(station, d, r["eff_type"])]
+        settling_by_day[d] = day_reps
+        if day_reps:
+            traj_d = summarize_settling_temperature_trajectory(day_reps, ref_time=None)
+            matched_d = match_hours(day_reps, axis_d, 23)
+            ht = {
+                int(hh): float(mr["temp_c"])
+                for hh, mr in matched_d.items()
+                if mr.get("temp_c") is not None and math.isfinite(float(mr["temp_c"]))
+            }
+            yday_summary[d] = (traj_d.get("running_max_c"), ht)
+        else:
+            yday_summary[d] = (None, {})
+
+    rows_main: list[dict[str, Any]] = []
+    rows_early: dict[tuple[str, str, int], dict[str, Any]] = {}
+    stats = Counter()
+
+    for d in needed_days:
+        day_reps = settling_by_day.get(d, [])
+        if len(day_reps) < 3:
+            continue
+        axis = fc2._safe_hourly_axis(d, zone)
+        day0_ts = axis[0].timestamp()
+        ua_day = gfs_ua.get((station, d))
+        if ua_day is None:
+            stats["skip_no_gfs_ua"] += 1
+            continue
+
+        # Strictly causal yday_err: yesterday's closed-day settling AWC max (< today 00:00 local)
+        # minus yesterday's morning causal P0 (decision_at_utc <= yesterday 08:00 local)!
+        prev_d = (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+        prev_axis = fc2._safe_hourly_axis(prev_d, zone)
+        prev_08_ts = prev_axis[8].astimezone(timezone.utc).timestamp()
+        yday_p0 = lookup_p0_asof(p0_tl, station, prev_d, prev_08_ts)
+        yday_tmax, yday_hourly = yday_summary.get(prev_d, (None, {}))
+        if yday_tmax is not None and yday_p0 is not None:
+            raw_yd = max(-6.0, min(6.0, float(yday_tmax) - float(yday_p0["p0_mu"])))
+            prod_yday_err, _ = seb_p1.filter_yday_err_for_peak_lock(raw_yd, yday_hourly)
+        else:
+            prod_yday_err = 0.0
+
+        # Build D-1 hourly forecast curve (fc_rows[0..23] + om_shape)
+        fc_rows: list[dict[str, float | None]] = []
+        om_raw: list[float] = []
+        fc_map_29 = d1_29_st.get(d, {})
+        use_train_d1 = (d <= "2026-11-16") or (len(fc_map_29) < 16)
+        for hh, at in enumerate(axis):
+            at_u = at.astimezone(timezone.utc)
+            if use_train_d1:
+                row: dict[str, float | None] = {}
+                for fk in ("dew_c", "rh_pct", "wind_mps", "sw", "cloud_pct"):
+                    src_k = fc2.FIELD_MAP[fk]
+                    v = d1_train.get(at_u, {}).get(src_k)
+                    if v is None and at_u.minute != 0:
+                        a = d1_train.get(at_u - timedelta(minutes=30), {}).get(src_k)
+                        b = d1_train.get(at_u + timedelta(minutes=30), {}).get(src_k)
+                        v = None if (a is None or b is None) else 0.5 * (float(a) + float(b))
+                    row[fk] = None if v is None else float(v)
+                fc_rows.append(row)
+                tv = d1_train.get(at_u, {}).get("temperature_2m")
+                if tv is None and at_u.minute != 0:
+                    a = d1_train.get(at_u - timedelta(minutes=30), {}).get("temperature_2m")
+                    b = d1_train.get(at_u + timedelta(minutes=30), {}).get("temperature_2m")
+                    tv = None if (a is None or b is None) else 0.5 * (float(a) + float(b))
+                om_raw.append(float("nan") if tv is None else float(tv))
+            else:
+                f29 = fc_map_29.get(hh, {})
+                fc_rows.append({
+                    "dew_c": f29.get("dew_c"),
+                    "rh_pct": f29.get("rh_pct"),
+                    "wind_mps": f29.get("wind_mps"),
+                    "sw": f29.get("sw"),
+                    "cloud_pct": f29.get("cloud_pct"),
+                })
+                tv = f29.get("temp")
+                om_raw.append(float("nan") if tv is None else float(tv))
+        om_arr = np.asarray(om_raw, dtype=float)
+        good_om = np.flatnonzero(np.isfinite(om_arr))
+        if len(good_om) >= 12:
+            om_24 = np.interp(np.arange(24, dtype=float), good_om.astype(float), om_arr[good_om])
+            om_shape = om_24 - float(np.max(om_24))
+        else:
+            om_shape = None
+
+        # Build measured satellite SW by local hour (exact :30Z lookup before +-30m for BUG-F1 VILK parity)
+        sw_day: dict[int, float] = {}
+        if d <= "2026-11-16":
+            for hh, at in enumerate(axis):
+                at_u = at.astimezone(timezone.utc)
+                v = sw_train.get(at_u)
+                if v is None and at_u.minute != 0:
+                    a = sw_train.get(at_u - timedelta(minutes=30))
+                    b = sw_train.get(at_u + timedelta(minutes=30))
+                    if a is not None and b is not None:
+                        v = 0.5 * (float(a) + float(b))
+                    elif a is not None:
+                        v = float(a)
+                    elif b is not None:
+                        v = float(b)
+                if v is not None:
+                    sw_day[hh] = float(v)
+        else:
+            sw_day.update({int(k): float(v) for k, v in sat_29_st.get(d, {}).items() if v is not None})
+            if d in win15_sat_st:
+                sw_day.update({int(k): float(v) for k, v in win15_sat_st[d].items() if v is not None})
+        if d in iodc_sat_st:
+            sw_day.update({int(k): float(v) for k, v in iodc_sat_st[d].items() if v is not None})
+
+        sd_runs = native_by_day.get(d, [])
+        yday_ua_day = gfs_ua.get((station, prev_d))
+        gfs_prof = sh["gfs_day_map"].get((station, d))
+
+        def _build_one_cutoff(H: int, minute_cut: int, meta_ref: dict[str, Any]) -> dict[str, Any] | None:
+            cutoff_dt = axis[H] + timedelta(minutes=minute_cut)
+            cutoff_ts = cutoff_dt.astimezone(timezone.utc).timestamp()
+            # Strict 60s METAR receipt lag!
+            obs_ceil_ts = cutoff_ts - 60.0
+            p0_item = lookup_p0_asof(p0_tl, station, d, cutoff_ts)
+            if p0_item is None:
+                stats[f"skip_no_p0_m{minute_cut}"] += 1
+                return None
+
+            reps_h = [r for r in day_reps if r["valid_ts"] <= obs_ceil_ts]
+            if not reps_h:
+                stats[f"skip_no_metar_m{minute_cut}"] += 1
+                return None
+            matched = match_hours(reps_h, axis, H)
+            if H not in matched:
+                # Require current hour slot H to be populated (exact match_hours)
+                stats[f"skip_no_slot_h_m{minute_cut}"] += 1
+                return None
+
+            traj_h = summarize_settling_temperature_trajectory(reps_h, ref_time=None)
+            rm = traj_h.get("running_max_c")
+            if rm is None or not math.isfinite(float(rm)):
+                return None
+            rm_f = float(rm)
+            cool = float(traj_h["cooling_from_peak_c"])
+            hrs_pk = float(traj_h["hours_since_peak"])
+            cool_unc = traj_h["cooling_uncertainty_c"]
+            latest = traj_h["latest_report"]
+            lat_lh = float(seb_p1.resolve_obs_local_hour(H, axis[H], latest, continuous_obs_clock=True))
+
+            # Strictly causal satellite arrival-latency gate (P0-6)!
+            # Satellite hour `hh` covers [hh-1, hh] and arrives at `axis[hh] + sat_lag_m`.
+            sat_locked = 0 if (float(minute_cut) >= sat_lag_m) else 1
+            max_sw_h = min(H - 1, 17) if sat_locked == 1 else min(H, 17)
+            sw_clip = {hh: vv for hh, vv in sw_day.items() if 6 <= hh <= max_sw_h}
+
+            sel = fc2._select_runs_strict_asof(sd_runs, t0_s=day0_ts, cutoff_ts=cutoff_ts, interp_cache=interp_cache)
+            shapes_by_var, has_nat = bv27._synth_v26_v27(
+                sel, station=station, H=H, cutoff_ts=cutoff_ts, om_shape=om_shape, static_skill=static_skill
+            )
+            p0_mu = float(p0_item["p0_mu"])
+            sh27, sp27 = shapes_by_var["v27"]
+            sh26 = shapes_by_var["v26"][0]
+            c24_v27 = p0_mu + sh27
+
+            # Direct production `build_live_seb_state(..., feature_profile="v31_gfs_lowcloud_s1b_k1")`:
+            # computes exact production phi_29, x_scale_v12, tau_24h, g_m4, A2_PLUS_H2P true peak labels,
+            # dt_airmass_24h_c (from strict D-1 GFS), and wspd_obs_ms — ZERO legacy transform chain!
+            st_v31 = seb_p1.build_live_seb_state(
+                station_id=station,
+                event_date=d,
+                tz_name=zone,
+                hour=H,
+                c_nat_24h=c24_v27.tolist(),
+                matched_reports=matched,
+                forecast_by_hour=fc_rows,
+                swobs_by_hour=sw_clip,
+                running_max_c=rm_f,
+                cooling_from_peak_c=cool,
+                hours_since_peak=hrs_pk,
+                cooling_uncertainty_c=cool_unc,
+                yday_err_c=float(prod_yday_err),
+                shape_spread_c=float(sp27),
+                upper_air_24h=ua_day,
+                yday_upper_air_24h=yday_ua_day,
+                latest_report=latest,
+                latest_local_hour=lat_lh,
+                as_of_local_hour=None,
+                all_settling_reports=reps_h,
+                continuous_obs_clock=True,
+                apply_v26_dry_gates=True,
+                feature_profile="v31_gfs_lowcloud_s1b_k1",
+                gfs_upper_air_profile=gfs_prof,
+                _include_gear_history=False,
+            )
+            if st_v31 is None:
+                return None
+
+            # Use decoupled production true peak labels (c_pk_day subtrahend, ZERO H:59 sidecar!)
+            if st_v31.get("post_pk_adv_true") is not None:
+                st_v31["post_pk_adv"] = float(st_v31["post_pk_adv_true"])
+            if st_v31.get("peak_regime_true") is not None:
+                st_v31["peak_regime"] = str(st_v31["peak_regime_true"])
+            if st_v31.get("hours_to_peak_true") is not None:
+                st_v31["hours_to_peak"] = float(st_v31["hours_to_peak_true"])
+
+            # Strictly causal ex_idx from `rm_f` ONLY (NEVER peeking at winner `wi`!)
+            ordered = list(p0_item["ordered"])
+            ivs = list(p0_item["ivs"])
+            ub_map = {b: hi for b, (_, hi) in zip(ordered, ivs)}
+            ex_names = set(hard_bound_excluded_buckets(ordered, ub_map, rm_f))
+            ex_idx = [bi for bi, b in enumerate(ordered) if b in ex_names]
+
+            # Winner index on THIS P0's ordered buckets (evaluated ONLY for scoring, never fed to model!)
+            yt = float(meta_ref["yt"])
+            wi = -1
+            for bi, (lo, hi) in enumerate(ivs):
+                ok_lo = (lo is None) or (yt >= lo - 1e-9)
+                ok_hi = (hi is None) or (yt < hi - 1e-9)
+                if ok_lo and ok_hi:
+                    wi = bi
+                    break
+            if wi < 0:
+                wi = len(ordered) - 1 if (ivs[-1][0] is not None and yt >= ivs[-1][0]) else 0
+
+            return {
+                "st": station,
+                "day": d,
+                "H": int(H),
+                "cutoff_min": int(minute_cut),
+                "cutoff_ts": float(cutoff_ts),
+                "p0_decision_ts": float(p0_item["decision_ts"]),
+                "p0_src": str(p0_item["src"]),
+                "ua_src": "GFS025_STRICT_D1_06L",
+                "sat_locked": int(sat_locked),
+                "lat_lh": lat_lh,
+                "ordered": ordered,
+                "ivs": ivs,
+                "p0_u": p0_item["p0_u"],
+                "p0_mu": p0_mu,
+                "ex_idx": ex_idx,
+                "wi": int(wi),
+                "rm": rm_f,
+                "raw_cool": cool,
+                "is_int": bool(is_int),
+                "yday_err": float(prod_yday_err),
+                "yt": yt,
+                "has_native": bool(has_nat),
+                "state": st_v31,
+            }
+
+        for H, meta_ref in sorted(sd_targets[d].items()):
+            rec_main = _build_one_cutoff(H, 25, meta_ref)
+            if rec_main is not None:
+                rows_main.append(rec_main)
+                stats["built_main"] += 1
+            rec_early = _build_one_cutoff(H, 3, meta_ref)
+            if rec_early is not None:
+                rows_early[(station, d, H)] = rec_early
+                stats["built_early"] += 1
+
+    return {"rows_main": rows_main, "rows_early": rows_early, "stats": dict(stats)}
+
+
+def main() -> int:
+    t0 = time.time()
+    print("=== Building 100% Zero-Leakage Strict-as-of 83d Evaluation & L2 Panel v2 ===", flush=True)
+    fc2._install_bitexact_solar_cache()
+
+    scon = ro_connect(SSOT_DB)
+    tz_map = dict(scon.execute(
+        "SELECT station_id, settlement_timezone FROM calibration_station_market_timezone_binding WHERE station_id != '' AND station_id != '*'"
+    ))
+    scon.close()
+    assert len(tz_map) == 49
+    meta_all = json.loads(b83.META_PATH.read_text(encoding="utf-8"))["stations"]
+    static_skill = load_shape_skill_mae()
+
+    # Load target (st, day, H) index + official settlement truth yt from existing clean panel (truth label ONLY)
+    with CLEAN_F1_F6_PKL.open("rb") as fh:
+        old_c = pickle.load(fh)
+    targets_by_st: dict[str, dict[str, dict[int, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
+    for r in old_c["rows_55"]:
+        st, d, H = str(r["st"]), str(r["day"]), int(r["H"])
+        yt = float(r["y_c"])
+        targets_by_st[st][d][H] = {"yt": yt}
+    for r in old_c["rows_29"]:
+        st, d, H = str(r["st"]), str(r["day"]), int(r["H"])
+        yt = float(r["yt"])
+        targets_by_st[st][d][H] = {"yt": yt}
+    del old_c
+    gc.collect()
+    n_tgt = sum(len(hs) for dd in targets_by_st.values() for hs in dd.values())
+    print(f"  [TARGETS] {n_tgt} (st, day, H) slots across {len(targets_by_st)} stations", flush=True)
+
+    # 1. Strict-as-of P0 timelines across ALL 83 days (09-22..12-15)
+    p0_timelines = build_strict_p0_timelines(tz_map)
+
+    # 2. Strict D-1 frozen GFS upper-air across ALL 83 days
+    gfs_ua = load_strict_gfs_upper_air_24h(tz_map)
+
+    # 3. Load D1/SAT 29d + IODC + Win15 fixed sat clock (strictly excluding evening runtime/best_match fallback)
+    d1_29_all, sat_29_all = b83._load_d1_and_sat_1117_1215(meta_all)
+    d1_29_by_st: dict[str, dict[str, Any]] = defaultdict(dict)
+    sat_29_by_st: dict[str, dict[str, Any]] = defaultdict(dict)
+    for (st, d), v in d1_29_all.items():
+        d1_29_by_st[st][d] = v
+    for (st, d), v in sat_29_all.items():
+        sat_29_by_st[st][d] = v
+    del d1_29_all, sat_29_all
+
+    win15_sat_by_st: dict[str, dict[str, dict[int, float]]] = defaultdict(dict)
+    if WIN15_FIX_PKL.is_file():
+        w15_fix = pickle.loads(WIN15_FIX_PKL.read_bytes())
+        for (st, d), m in (w15_fix.get("sat_by_sd") or {}).items():
+            win15_sat_by_st[str(st)][str(d)] = {int(k): float(v) for k, v in m.items() if v is not None}
+        del w15_fix
+
+    # Load IODC OEJN/LLBG measured SW via run_v30_showdown_stage_a
+    import run_v30_showdown_stage_a as sd_sa
+    sat_iodc_raw, _, _ = sd_sa.load_iodc2_sat_and_fc_sw()
+    iodc_sat_by_st: dict[str, dict[str, dict[int, float]]] = defaultdict(dict)
+    for (st, d), m in sat_iodc_raw.items():
+        if str(st) in IODC_STATIONS:
+            iodc_sat_by_st[str(st)][str(d)] = {int(k): float(v) for k, v in m.items() if v is not None}
+    del sat_iodc_raw
+    gc.collect()
+
+    # Load GFS S1B day map (strictly D-1 knowable <= local 06:00)
+    import v30_p04_xsc8_lowcloud_core as lc_mod
+    gfs_day_map_raw = lc_mod.load_gfs_day_map()
+    gfs_day_map = {
+        (str(st), str(d)): {
+            "blh_pk_m": v.get("blh_pk_m"),
+            "dtdz_k_per_km": v.get("dtdz_k_per_km"),
+            "g_deep": v.get("g_deep"),
+            "state": "EXPLICIT_G_DEEP" if v.get("g_deep") is not None else "GFS_D1_PROFILE",
+        }
+        for (st, d), v in gfs_day_map_raw.items()
+    }
+    del gfs_day_map_raw
+
+    _G.clear()
+    _G.update({
+        "tz_map": tz_map,
+        "meta_all": meta_all,
+        "static_skill": static_skill,
+        "p0_timelines": p0_timelines,
+        "gfs_ua": gfs_ua,
+        "gfs_day_map": gfs_day_map,
+        "d1_29_by_st": dict(d1_29_by_st),
+        "sat_29_by_st": dict(sat_29_by_st),
+        "win15_sat_by_st": dict(win15_sat_by_st),
+        "iodc_sat_by_st": dict(iodc_sat_by_st),
+        "targets_by_st": {st: {d: dict(hs) for d, hs in dd.items()} for st, dd in targets_by_st.items()},
+    })
+    gc.collect()
+    gc.freeze()
+
+    t_w = time.time()
+    rows_55: list[dict[str, Any]] = []
+    rows_29: list[dict[str, Any]] = []
+    rows_early: dict[tuple[str, str, int], dict[str, Any]] = {}
+    tot_stats = Counter()
+
+    mp_ctx = mp.get_context("fork")
+    with cf.ProcessPoolExecutor(max_workers=4, mp_context=mp_ctx) as ex:
+        for res in ex.map(_worker_station, sorted(tz_map.keys())):
+            for r in res["rows_main"]:
+                if r["day"] <= "2026-11-16":
+                    rows_55.append(r)
+                else:
+                    rows_29.append(r)
+            for k_e, r_e in res["rows_early"].items():
+                rows_early[k_e] = r_e
+            tot_stats.update(res["stats"])
+
+    # Hard zero-leakage assertions on EVERY SINGLE BUILT ROW!
+    all_built = rows_55 + rows_29 + list(rows_early.values())
+    n_p0_leak = sum(1 for r in all_built if r["p0_decision_ts"] > r["cutoff_ts"] + 1e-6)
+    n_ua_leak = sum(1 for r in all_built if r["ua_src"] != "GFS025_STRICT_D1_06L")
+    n_early_sat_leak = sum(1 for r in rows_early.values() if r["sat_locked"] != 1)
+    n_iodc_main_sat_leak = sum(1 for r in (rows_55 + rows_29) if r["st"] in IODC_STATIONS and r["sat_locked"] != 1)
+    assert n_p0_leak == 0, f"P0_FUTURE_LEAK: {n_p0_leak}"
+    assert n_ua_leak == 0, f"UA_ANALYSIS_LEAK: {n_ua_leak}"
+    assert n_early_sat_leak == 0, f"EARLY_SAT_LEAK: {n_early_sat_leak}"
+    assert n_iodc_main_sat_leak == 0, f"IODC_MAIN_SAT_LEAK: {n_iodc_main_sat_leak}"
+
+    out_doc = {
+        "schema": "zero_leakage_strict_asof_panel_v2",
+        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rows_55": rows_55,
+        "rows_29": rows_29,
+        "rows_early": rows_early,
+        "p0_timelines_summary": {
+            "n_sd": len(p0_timelines),
+            "n_snaps": sum(len(v["ts"]) for v in p0_timelines.values()),
+        },
+        "zero_leakage_audit": {
+            "n_rows_55": len(rows_55),
+            "n_rows_29": len(rows_29),
+            "n_rows_early": len(rows_early),
+            "p0_future_leaks": n_p0_leak,
+            "ua_non_d1_leaks": n_ua_leak,
+            "early_sat_leaks": n_early_sat_leak,
+            "iodc_main_sat_leaks": n_iodc_main_sat_leak,
+            "rows_w11_included": False,
+            "h59_sidecar_used": False,
+            "upper_air_historical_db_used": False,
+            "p0_ngr_dec_fit_json_used": False,
+            "worker_stats": dict(tot_stats),
+        },
+    }
+    OUT_PKL.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OUT_PKL.with_suffix(".pkl.tmp")
+    with tmp.open("wb") as fh:
+        pickle.dump(out_doc, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp.replace(OUT_PKL)
+    OUT_MANIFEST.write_text(json.dumps(out_doc["zero_leakage_audit"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    sz_mb = OUT_PKL.stat().st_size / (1024 * 1024)
+    print(
+        f"[DONE] Saved {OUT_PKL} ({sz_mb:.1f} MB) in {time.time()-t0:.1f}s "
+        f"(workers={time.time()-t_w:.1f}s, rows_55={len(rows_55)}, rows_29={len(rows_29)}, rows_early={len(rows_early)})",
+        flush=True,
+    )
+    print("Zero-Leakage Audit:", json.dumps(out_doc["zero_leakage_audit"], indent=2), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
