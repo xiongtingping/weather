@@ -382,15 +382,16 @@ def test_6_async_p0_refresh_zero_innovation_identity() -> None:
 
 
 def test_7_v32_dual_route_enable_d3_false_04a() -> None:
-    """p0_seb_bayes_v32.json cleanly supports enable_d3=False (04A route) with exact invariants & SSOT."""
+    """p0_seb_bayes_v32.json defaults to enable_d3=False (04A) and cleanly supports enable_d3=True (04B_PLUS)."""
     raw = json.loads(V32_PATH.read_text(encoding="utf-8"))
-    raw_04a = copy.deepcopy(raw)
-    raw_04a["enable_d3"] = False
-    art_04a = seb_p1.validate_artifact(
-        seb_p1._seal({k: v for k, v in raw_04a.items() if k != "content_sha256"}),
+    assert raw.get("enable_d3") is False
+    art_04a = seb_p1.validate_artifact(raw, strict_dual_mode_stage_a=True)
+    raw_04b = copy.deepcopy(raw)
+    raw_04b["enable_d3"] = True
+    art_04b = seb_p1.validate_artifact(
+        seb_p1._seal({k: v for k, v in raw_04b.items() if k != "content_sha256"}),
         strict_dual_mode_stage_a=True,
     )
-    art_04b = seb_p1.validate_artifact(raw, strict_dual_mode_stage_a=True)
     ordered, ivd, p0 = _c_ladder(16)
     state = _base_state(low_obs=0.30, t_dev_c=0.4, tau=0.50, is_int=True)
     kw_a = _infer_kwargs(
@@ -422,7 +423,10 @@ def test_8_exec_v2_brake_lcb_var06_and_legacy_parity() -> None:
     ).hexdigest()
     assert lanes_v2["content_sha256"] == expected_sha
     v32_raw = json.loads(V32_PATH.read_text(encoding="utf-8"))
-    assert lanes_v2["upstream_artifact_sha256"] == v32_raw["content_sha256"]
+    v32_04b = copy.deepcopy(v32_raw)
+    v32_04b["enable_d3"] = True
+    v32_04b_sha = seb_p1._seal({k: v for k, v in v32_04b.items() if k != "content_sha256"})["content_sha256"]
+    assert lanes_v2["upstream_artifact_sha256"] == v32_04b_sha
 
     seb_cfg_v2 = lanes_v2["lanes"]["seb_edge_stop"]
     assert seb_cfg_v2["brake_mode"] == "lcb_var_brake"

@@ -8,7 +8,7 @@
   "boxcar_mode": "REM_SQRT",
   "clim_8yr_content_sha256": "4accef76ee44b52e667bd9867dd16f89785befcb780813fe48f7a5750464c6ee",
   "climate_atlas_content_sha256": "dce73a3b4d80493223f114cce9a71e807cbede22222b19974db0a9670b99bf8b",
-  "content_sha256": "ae138832c85d4e21a20adac77307ec5a21fd77f3a1da18c40206fb40b3f35e21",
+  "content_sha256": "3630fb8c0ded5b12a2fa95b2eaa11346fa8e3d99e63c52af8345372256a2c5a9",
   "continuous_obs_clock": true,
   "dof_ledger": {
     "base_slim_dof": 1881,
@@ -39,7 +39,7 @@
     "total_stage_a_dof_metar_only": 1896,
     "xsc14_dof": 0
   },
-  "enable_d3": true,
+  "enable_d3": false,
   "feature_profile": "v31_gfs_lowcloud_s1b_k1",
   "fitted_at_utc": "2026-12-19T18:06:49Z",
   "modes": {
