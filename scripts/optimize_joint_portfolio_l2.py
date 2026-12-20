@@ -37,7 +37,7 @@ import numpy as np
 
 ROOT = Path("/Users/xiong/weather_ssd")
 HOT = Path("/Users/xiong/weather_hot")
-CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d.pkl"
+CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d_current.pkl"
 EXCL_PATH = ROOT / "config/trading/live_station_exclusions_v1.json"
 OUT_JSON = HOT / "cache" / "joint_portfolio_l2_optimization_report.json"
 
@@ -48,6 +48,10 @@ from bayes_basket_target import obs_vs_fc_shift_lane as obs_lane
 from bayes_basket_target import seb_edge_stop_lane as seb_lane
 from bayes_basket_target.lane_common import is_overnight_frontal_peak_locked, morning_solar_tau_refusal
 from bayes_basket_target.strategy_lanes import load_strategy_lanes, resolve_kelly_leg_sizing
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_live_regime_clob as _rlc
 
 CLUSTERS_5 = {
     "C1_COAST": (
@@ -63,30 +67,61 @@ ST_TO_CLUSTER5 = {st: cname for cname, sts in CLUSTERS_5.items() for st in sts}
 
 
 def resolve_live_disagree_penalty_k() -> float:
-    """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json` (never stale 0.25)."""
-    cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
-    return float(cfg.get("disagree_penalty_k", 0.0))
+    """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json`."""
+    return _rlc.resolve_live_disagree_penalty_k()
 
 
-def precompute_multipoint_states(panel: Mapping[str, Any], disagree_k: float | None = None) -> dict[tuple[str, str, int, int], dict[str, Any]]:
-    """Precompute `joint`, `obs_vs_fc_shift_reading`, `base_book_rows`, and causal vectors once (~60s total, 35x speedup)."""
+def resolve_live_brake_config(cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Read active live `seb_edge_stop` brake mode & parameters from `strategy_lanes_v1.json`."""
+    return _rlc.resolve_live_brake_config(cfg)
+
+
+def resolve_live_max_evidence_lag_hours(cfg: Mapping[str, Any] | None = None) -> int:
+    """Read active live `max_evidence_lag_hours` matching `seb_edge_stop_lane._evidence_clock_refusal`."""
+    return _rlc.resolve_live_max_evidence_lag_hours(cfg)
+
+
+def precompute_multipoint_states(
+    panel: Mapping[str, Any],
+    disagree_k: float | None = None,
+    *,
+    max_evidence_lag_hours: int | None = None,
+    slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
+    brake_mode: str | None = None,
+    brake_lcb_lambda: float | None = None,
+    brake_var_c0: float | None = None,
+    brake_center_c1: float | None = None,
+) -> dict[tuple[str, str, int, int], dict[str, Any]]:
+    """Precompute `joint`, `obs_vs_fc_shift_reading`, and causal vectors under canonical `match_hours`,
+    `max_evidence_lag_hours`, and active `strategy_lanes_v1` brake config (shared SSOT with `replay_live_regime_clob`)."""
     t0 = time.time()
-    eff_disagree_k = resolve_live_disagree_penalty_k() if disagree_k is None else float(disagree_k)
+    live_brake = resolve_live_brake_config()
+    eff_disagree_k = live_brake["disagree_penalty_k"] if disagree_k is None else float(disagree_k)
+    if brake_mode is not None:
+        eff_brake_mode = str(brake_mode).strip().lower()
+    elif disagree_k is not None:
+        eff_brake_mode = "legacy_disagree_k"
+    else:
+        eff_brake_mode = live_brake["brake_mode"]
+    eff_lam = live_brake["brake_lcb_lambda"] if brake_lcb_lambda is None else float(brake_lcb_lambda)
+    eff_c0 = live_brake["brake_var_c0"] if brake_var_c0 is None else float(brake_var_c0)
+    eff_c1 = live_brake["brake_center_c1"] if brake_center_c1 is None else float(brake_center_c1)
+    eff_max_lag = resolve_live_max_evidence_lag_hours() if max_evidence_lag_hours is None else max(0, int(max_evidence_lag_hours))
+    eff_slot_map = _rlc.build_causal_slot_arrival_map(panel) if slot_h_map is None else slot_h_map
     frames = panel["frames"]
     mp_books = panel["mp_books"]
     sd_meta = panel["sd_meta"]
     cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     for (st, day, H, sub), bk in mp_books.items():
-        if H < 8 or H > 21:
+        if H < 7 or H > 21:
             continue
-        last_mh = bk.get("last_metar_h")
-        if last_mh is not None and int(last_mh) >= H:
-            fr = frames.get((st, day, H))
-            ev_h = H
-        else:
-            fr = frames.get((st, day, H - 1))
-            ev_h = H - 1
-        if fr is None or (sub > 0 and ev_h < H):
+        ev_h = _rlc.resolve_checkpoint_evidence_hour(
+            bk, key=(st, day, H, sub), max_evidence_lag_hours=eff_max_lag, slot_h_map=eff_slot_map
+        )
+        if ev_h is None:
+            continue
+        fr = frames.get((st, day, ev_h))
+        if fr is None:
             continue
         meta = sd_meta[(st, day)]
         ordered = meta["ordered"]
@@ -111,7 +146,11 @@ def precompute_multipoint_states(panel: Mapping[str, Any], disagree_k: float | N
             post_pk_adv=fr["post_pk_adv"], hard_excluded_buckets=hard_ex,
             is_integer_metar=bool(meta["is_int"]), disagree_penalty_k=eff_disagree_k,
             sigma_fut_eff_c=fr["sigma_fut_eff_c"], p0_mu_c=fr["p0_mu_c"],
+            brake_mode=eff_brake_mode, brake_lcb_lambda=eff_lam,
+            brake_var_c0=eff_c0, brake_center_c1=eff_c1,
+            p0_probabilities=meta.get("p0_probs"),
         )
+        joint = _rlc.attach_joint_auxiliary_fields(joint, fr)
         reading = obs_lane.obs_vs_fc_shift_reading(
             p0_probabilities=meta["p0_probs"], geometry=meta["geom"], p0_mu_c=fr["p0_mu_c"],
             delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
@@ -122,7 +161,7 @@ def precompute_multipoint_states(panel: Mapping[str, Any], disagree_k: float | N
             "fr": fr, "ev_h": ev_h, "ex_set": ex_set, "hard_ex": hard_ex, "hard_ex_set": set(hard_ex),
             "p1_vec": p1_vec, "pseb_vec": pseb_vec, "joint": joint, "reading": reading, "b_rows": None,
         }
-    print(f"[PRECOMP] Precomputed {len(cache)} multi-point checkpoint states in {time.time()-t0:.1f}s", flush=True)
+    print(f"[PRECOMP] Precomputed {len(cache)} multi-point checkpoint states (max_lag={eff_max_lag}) in {time.time()-t0:.1f}s", flush=True)
     return cache
 
 
@@ -133,21 +172,8 @@ def _renorm_causal_probs(vec: Sequence[float], ex_set: set[int]) -> list[float]:
 
 
 def _materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list[dict[str, Any]]:
-    if "book_rows" in bk:
-        return list(bk["book_rows"])
-    ticks = bk["ticks"]
-    ask_lvls = bk["ask_lvls"]
-    bid_lvls = bk["bid_lvls"]
-    return [
-        {
-            "bucket": str(b),
-            "price_tick_size": float(ticks[i]),
-            "ask_available": bool(ask_lvls[i]),
-            "ask_levels": [{"price": px, "shares": sh} for px, sh in ask_lvls[i]],
-            "bid_levels": [{"price": px, "shares": sh} for px, sh in bid_lvls[i]],
-        }
-        for i, b in enumerate(ordered)
-    ]
+    """Delegate directly to canonical `replay_live_regime_clob.materialize_book_rows` (includes `ask_drop_60m`)."""
+    return _rlc.materialize_book_rows(ordered, bk)
 
 
 def _consume_book_rows(
@@ -204,11 +230,14 @@ def select_entangled_pair_b(
       3. `min_leg_ask = 0.03` allowing lopsided `0.74 + 0.08` solo-bucket + dead-parasite-leg trades.
     """
     K = len(ordered)
-    min_leg_ask = float(entangled_cfg.get("min_leg_ask_b", cfg_obs.get("afternoon_min_leg_ask", 0.03)))
-    min_ratio = float(entangled_cfg.get("min_entangle_ratio_b", 0.0))
-    min_leg_prob = float(entangled_cfg.get("min_leg_prob_b", 0.0))
-    relax_b0_lock = bool(entangled_cfg.get("relax_b0_lock_b", False))
-    scan_all_adj = bool(entangled_cfg.get("scan_all_adjacent_b", False))
+    min_leg_ask = float(entangled_cfg.get("min_leg_ask_b", cfg_obs.get("afternoon_min_leg_ask", 0.15)))
+    min_ratio = float(entangled_cfg.get("min_entangle_ratio_b", cfg_obs.get("min_entangle_ratio_b", 0.20)))
+    min_leg_prob = float(entangled_cfg.get("min_leg_prob_b", cfg_obs.get("min_leg_prob_b", 0.12)))
+    max_upper_prob_raw = entangled_cfg.get("max_upper_tail_prob_b", cfg_obs.get("max_upper_tail_prob_b"))
+    max_upper_prob = float(max_upper_prob_raw) if max_upper_prob_raw is not None else None
+    forbid_cold_underdog = bool(entangled_cfg.get("forbid_cold_underdog_b", cfg_obs.get("forbid_cold_underdog_b", False)))
+    relax_b0_lock = bool(entangled_cfg.get("relax_b0_lock_b", bool(cfg_obs.get("use_entangled_pair_b", False))))
+    scan_all_adj = bool(entangled_cfg.get("scan_all_adjacent_b", bool(cfg_obs.get("use_entangled_pair_b", False))))
     min_eb = float(entangled_cfg.get("min_seb_pair_edge_b", cfg_obs.get("min_seb_pair_edge_b", 0.04)))
     max_pair_cost = float(entangled_cfg.get("max_pair_cost_b", cfg_obs.get("afternoon_max_pair_cost", 0.86)))
 
@@ -245,6 +274,15 @@ def select_entangled_pair_b(
             if min(float(p1_vec[i1]), float(pseb_vec[i1])) < min_leg_prob - 1e-9:
                 continue
             if min(float(p1_vec[i2]), float(pseb_vec[i2])) < min_leg_prob - 1e-9:
+                continue
+        if max_upper_prob is not None and max_upper_prob < 1.0:
+            up_p1 = sum(float(p1_vec[j]) for j in range(i2 + 1, K) if j not in ex_set)
+            up_ps = sum(float(pseb_vec[j]) for j in range(i2 + 1, K) if j not in ex_set)
+            if max(up_p1, up_ps) > max_upper_prob + 1e-9:
+                continue
+        if forbid_cold_underdog:
+            up_asks = [float(asks[j]) for j in range(i2 + 1, K) if j not in ex_set and asks[j] is not None]
+            if (max(up_asks) if up_asks else 0.0) >= float(a1) - 1e-9:
                 continue
 
         pt = obs_lane.dual_bucket_equal_payout_take(
@@ -310,13 +348,13 @@ def simulate_joint_portfolio(
     min_h_neg_a = int(p.get("min_hour_neg_a", min_h_a))
     max_h_a = int(p.get("max_hour_a", max(cfg_obs["entry_local_hours_a"])))
     hours_a = set(range(8, 19)) if pure_phys else {h for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
-    min_tau_pos_a = float(p.get("min_tau_pos_a", 0.138 if pure_phys else 0.0))
-    min_tau_neg_a = float(p.get("min_tau_neg_a", 0.30 if pure_phys else cfg_obs.get("min_tau_neg_a", 0.25)))
+    min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.138) if pure_phys else 0.0))
+    min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.30 if pure_phys else 0.25)))
     max_tau_a = float(p.get("max_tau_a", cfg_obs.get("max_tau_a", 0.50)))
-    max_h2p_pos_a = float(p.get("max_h2p_pos_a", 5.5 if pure_phys else 99.0))
-    max_h2p_neg_a = float(p.get("max_h2p_neg_a", 99.0))
-    tau_edge_k_a = float(p.get("tau_edge_k_a", 0.16 if pure_phys else 0.0))
-    tau_mature_a = float(p.get("tau_mature_a", 0.25))
+    max_h2p_pos_a = float(p.get("max_h2p_pos_a", cfg_obs.get("max_h2p_pos_a", 5.4) if pure_phys else 99.0))
+    max_h2p_neg_a = float(p.get("max_h2p_neg_a", cfg_obs.get("max_h2p_neg_a", 4.2) if pure_phys else 99.0))
+    tau_edge_k_a = float(p.get("tau_edge_k_a", cfg_obs.get("tau_edge_k_a", 0.16) if pure_phys else 0.0))
+    tau_mature_a = float(p.get("tau_mature_a", cfg_obs.get("tau_mature_a", 0.25)))
     min_ask_a = float(p.get("min_ask_a", cfg_obs.get("min_ask_a", 0.05)))
     max_ask_a = float(p.get("max_ask_a", cfg_obs.get("max_ask_a", 0.55)))
     min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.11)))
@@ -326,32 +364,38 @@ def simulate_joint_portfolio(
     skip_a_sub0_early = bool(p.get("skip_a_sub0_early", False))
 
     # --- 3. Sub-lane B physical timing & entangled-pair selection knobs ---
-    use_entangled_b = bool(p.get("use_entangled_b", pure_phys))
-    min_tau_b = float(p.get("min_tau_b", 0.58 if pure_phys else cfg_obs.get("min_tau_b", 0.60)))
-    near_peak_tau_b = float(p.get("near_peak_tau_b", 0.45))
-    near_peak_h2p_b = float(p.get("near_peak_h2p_b", 1.5 if pure_phys else -99.0))
+    use_entangled_b = bool(p.get("use_entangled_b", cfg_obs.get("use_entangled_pair_b", pure_phys)))
+    min_tau_b = float(p.get("min_tau_b", cfg_obs.get("min_tau_b", 0.58 if pure_phys else 0.60)))
+    near_peak_tau_b = float(p.get("near_peak_tau_b", cfg_obs.get("near_peak_tau_b", 0.45)))
+    near_peak_h2p_b = float(p.get("near_peak_h2p_b", cfg_obs.get("near_peak_h2p_b", 1.5) if pure_phys else -99.0))
     hours_b = set(range(9, 21)) if pure_phys else {int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= int(p.get("min_hour_b", 12))}
-    allow_b_after_a = bool(p.get("allow_b_after_dead_a", pure_phys))
+    allow_b_after_a = bool(p.get("allow_b_after_dead_a", cfg_obs.get("allow_b_after_dead_a", pure_phys)))
 
     # --- 4. Hybrid lane (SEB) physical timing, non-double-stacked tau/h2p, and falling-knife knobs ---
     min_h_seb = int(p.get("min_hour_seb", min(cfg_seb.get("entry_local_hours", range(9, 19)))))
     hours_seb = set(range(8, 21)) if pure_phys else {int(h) for h in cfg_seb.get("entry_local_hours", range(9, 19)) if int(h) >= min_h_seb}
     if pure_phys:
         cfg_seb["min_hour_2b"] = 0
-    min_tau_seb = float(p.get("min_tau_seb", 0.0))
+    min_tau_seb = float(p.get("min_tau_seb", cfg_seb.get("min_entry_tau", 0.0) or 0.0))
     max_h2p_seb = float(p.get("max_h2p_seb", cfg_seb.get("max_entry_hours_to_peak", 6.0)))
-    tau_edge_k_seb = float(p.get("tau_edge_k_seb", 0.0))
-    tau_anchor_seb = float(p.get("tau_anchor_seb", 0.30))
+    tau_edge_k_seb = float(p.get("tau_edge_k_seb", cfg_seb.get("tau_prepeak_penalty_k", 0.0) or 0.0))
+    tau_anchor_seb = float(p.get("tau_anchor_seb", cfg_seb.get("tau_prepeak_anchor", 0.30) or 0.30))
     skip_seb_open_sub0 = bool(p.get("skip_seb_open_sub0", False))
     fk60_seb_k = float(p.get("fk60_seb_k", 0.0))
-    fk60_low_seb_k = float(p.get("fk60_low_seb_k", 0.0))
+    fk60_low_seb_k = float(p.get("fk60_low_seb_k", cfg_seb.get("falling_knife_low_px_k", 0.0) or 0.0))
     all_regime_kelly_f = float(p.get("all_regime_kelly_f", 0.0))
     low_px_shrink_w = float(p.get("low_px_shrink_w", 0.0))
     mkt_shrink_w = float(p.get("mkt_shrink_w", 0.0))
+    # Route knobs directly into `cfg_seb` so `select_seb_bsm_p1_action` evaluates them natively ONCE (zero double-counting!)
+    cfg_seb["tau_prepeak_penalty_k"] = tau_edge_k_seb
+    cfg_seb["tau_prepeak_anchor"] = tau_anchor_seb
+    cfg_seb["falling_knife_low_px_k"] = fk60_low_seb_k
     if "min_ask_seb" in p:
         cfg_seb["min_ask"] = float(p["min_ask_seb"])
     if "steady_min_kelly_f" in p:
         cfg_seb["steady_min_kelly_f"] = float(p["steady_min_kelly_f"])
+    if all_regime_kelly_f > 0.0:
+        cfg_seb["steady_min_kelly_f"] = max(float(cfg_seb.get("steady_min_kelly_f", 0.0) or 0.0), all_regime_kelly_f)
     if "pair_min_leg_ask_seb" in p:
         cfg_seb["pair_min_leg_ask"] = float(p["pair_min_leg_ask_seb"])
     enable_seb_2b = bool(p.get("enable_seb_2b", True))
@@ -546,6 +590,15 @@ def simulate_joint_portfolio(
                                         conflict_a = True
                                         stats["a_blocked_by_seb"] += 1
 
+                                    min_obs_p0_raw = cfg_obs.get("min_abs_obs_vs_p0_b_a")
+                                    obs_p0_ok = True
+                                    if min_obs_p0_raw is not None:
+                                        min_obs_p0 = float(min_obs_p0_raw)
+                                        obs_p0 = float(reading["obs_vs_p0_b"])
+                                        if (z_a < 0 and obs_p0 > -min_obs_p0 + 1e-12) or (z_a > 0 and obs_p0 < min_obs_p0 - 1e-12):
+                                            obs_p0_ok = False
+                                            stats["a_blocked_by_obs_vs_p0_mismatch"] += 1
+
                                     sky_c, wind_c = fr["rad_forcing_c"], fr["wind_forcing_c"]
                                     sky_ok = not ((z_a > 0 and sky_c < -0.02 - 1e-12) or (z_a < 0 and sky_c > 0.02 + 1e-12))
                                     wind_ok = not ((z_a > 0 and wind_c < -1e-12) or (z_a < 0 and wind_c > 1e-12))
@@ -555,7 +608,7 @@ def simulate_joint_portfolio(
                                     sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
                                     if (
                                         z_a in {-2, -1, 1, 2} and cold_ref is None and not conflict_a
-                                        and lead_ok and sky_ok and wind_ok and ak is not None
+                                        and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
                                         and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
                                         and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
                                     ):
@@ -706,21 +759,25 @@ def simulate_joint_portfolio(
                             local_hour=H, hours_to_peak=h2p_val,
                             max_entry_hours_to_peak=max_h2p_seb,
                             p_peak_locked=fr["p_peak_locked"], peak_regime=fr["peak_regime"],
-                            post_pk_adv=fr["post_pk_adv"],
+                            post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
+                            cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
                         )
-                        seb_tau_ok = (min_tau_seb <= 0.0) or frontal_locked or (tau_val >= min_tau_seb - 1e-9)
-                        seb_h2p_ok = (h2p_ref is None) or (pure_phys and overnight_locked)
-                        if seb_h2p_ok and seb_tau_ok:
+                        tau_ref = seb_lane.solar_tau_entry_refusal(
+                            tau=tau_val, min_entry_tau=min_tau_seb, local_hour=H,
+                            p_peak_locked=fr["p_peak_locked"], peak_regime=fr["peak_regime"],
+                            post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
+                            cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
+                        )
+                        if h2p_ref is None and tau_ref is None:
                             eff_obs_held = (obs_b_bkts - hard_ex_set) if decouple_a_seb else ((obs_a_bkts | obs_b_bkts) - hard_ex_set)
                             if (not decouple_a_seb) and (obs_a_bkts - hard_ex_set):
                                 stats["seb_checked_under_live_a"] += 1
                             blocked_bkts = ({b for b in ordered if b not in eff_obs_held} if eff_obs_held else set()) | seb_exited_bkts
-                            syn_hour_seb = (15 if tau_val >= 0.75 else (13 if tau_val >= 0.45 else 11)) if pure_phys else H
 
-                            joint_seb = joint
+                            joint_seb = _rlc.attach_joint_auxiliary_fields(joint, fr)
                             if mkt_shrink_w > 0.0 or low_px_shrink_w > 0.0:
-                                joint_seb = dict(joint)
-                                new_pe = dict(joint.get("p_exec") or {})
+                                joint_seb = dict(joint_seb)
+                                new_pe = dict(joint_seb.get("p_exec") or {})
                                 for k_i, b_nm in enumerate(ordered):
                                     ba_k, bb_k = bk["asks"][k_i], bk["bids"][k_i]
                                     if ba_k is None:
@@ -746,36 +803,31 @@ def simulate_joint_portfolio(
                             sel_wrap = seb_lane.select_seb_bsm_p1_action(
                                 ordered_buckets=ordered, belief=joint_seb, book_buckets=book_rows_s,
                                 hard_excluded_buckets=hard_ex, blocked_buckets=sorted(blocked_bkts),
-                                local_hour=syn_hour_seb, settlement_unit=st_unit, hours_to_peak=h2p_val,
+                                local_hour=H, settlement_unit=st_unit, hours_to_peak=h2p_val,
                                 cfg=cfg_seb,
                             )
                             selected = sel_wrap.get("selected") if isinstance(sel_wrap, Mapping) and "selected" in sel_wrap else sel_wrap
                             if isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_1B":
                                 bkt_s = str(selected["bucket"])
                                 bk_i = ordered.index(bkt_s)
-                                ba_s = float(selected["best_ask"])
                                 d60 = float(drop60[bk_i])
-                                low_fk_w = max(0.0, 1.0 - ba_s / 0.45)
-                                fk_pen = fk60_seb_k * max(0.0, -d60) + fk60_low_seb_k * max(0.0, -d60) * low_fk_w
+                                # `low_price_falling_knife_penalty` & `tau_prepeak_penalty_k` ALREADY ran natively ONCE!
+                                extra_pen = fk60_seb_k * max(0.0, -d60)
                                 adj_ed = float(selected.get("adj_edge") or 0.0)
                                 req_ed = float(selected.get("req_edge") or 0.08)
-                                if all_regime_kelly_f > 0.0:
-                                    req_ed = max(req_ed, round(all_regime_kelly_f * (1.0 - ba_s), 6))
                                 wall_pen = max(0.0, float(selected.get("steady_wall_penalty") or 0.0))
                                 h2p_pen = max(0.0, float(selected.get("prepeak_horizon_penalty") or 0.0))
-                                raw_tau_pen = (tau_edge_k_seb * max(0.0, tau_anchor_seb - tau_val)) if (tau_edge_k_seb > 0.0 and not frontal_locked) else 0.0
-                                tau_net_add = max(0.0, raw_tau_pen - h2p_pen)
-                                extra_pen = fk_pen + tau_net_add
-                                # `selected["req_edge"]` ALREADY includes `wall_pen + h2p_pen`
+                                fk_pen_native = max(0.0, float(selected.get("falling_knife_penalty") or 0.0))
                                 req_tot = round(req_ed + extra_pen, 6)
-                                if (extra_pen <= 0.0 and all_regime_kelly_f <= 0.0) or adj_ed >= req_tot - 1e-9:
+                                if extra_pen <= 0.0 or adj_ed >= req_tot - 1e-9:
+                                    tau_for_caps = tau_val if (cfg_seb.get("f_afternoon_min_tau") is not None or bool(cfg_seb.get("min_entry_tau"))) else None
                                     eff_max_ask, scope_max_leg = seb_lane.effective_1b_caps(
-                                        cfg=cfg_seb, settlement_unit=st_unit, local_hour=syn_hour_seb,
-                                        stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)),
+                                        cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
+                                        stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps,
                                     )
                                     max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot, 6))
                                     t_stake, hard_cap = resolve_kelly_leg_sizing(
-                                        eff_edge=adj_ed - wall_pen - h2p_pen - extra_pen,
+                                        eff_edge=adj_ed - wall_pen - h2p_pen - fk_pen_native - extra_pen,
                                         price=float(selected["best_ask"]), cfg=cfg_seb,
                                         fallback_stake=float(cfg_seb.get("stake_usdc", 3.0)),
                                         fallback_max_leg_notional=scope_max_leg,
@@ -939,8 +991,10 @@ def compare_portfolio(base_trades: Sequence[Mapping[str, Any]], cand_trades: Seq
 
 def main() -> int:
     t0 = time.time()
-    with CACHE_PKL.open("rb") as fh:
+    panel_path = _rlc.resolve_default_l2_panel_path(auto_rebuild=True)
+    with panel_path.open("rb") as fh:
         panel = pickle.load(fh)
+    print(f"[PANEL] Using SHA256-synced active panel: {panel_path} (ver={panel.get('artifact_version', 'v23')})", flush=True)
     excl_doc = json.loads(EXCL_PATH.read_text())
     barred = {r["station"] for r in excl_doc["excluded_stations"]}
 

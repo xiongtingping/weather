@@ -531,3 +531,109 @@ def test_9_normalize_inputs_belief_tracks_lcb_var_params_and_p0() -> None:
     assert norm_c0 is not None and abs(float(norm_c0["brake_var_c0"]) - 0.12) < 1e-12
     assert norm_c0["p_exec"]["16°C"] < norm_lcb["p_exec"]["16°C"]
 
+
+def test_10_board_replay_live_three_way_pexec_parity() -> None:
+    """Three-way SSOT parity (<1e-12): station_day_board == L2 replay judges == live seb_edge_stop_lane."""
+    import sys
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import optimize_joint_portfolio_l2 as jpl2
+    import replay_live_regime_clob as rlc
+    from bayes_basket_target import station_day_board as sdb
+
+    ordered, ivd, p0_list = _c_ladder(16)
+    geom = seb_p1.finite_geometry(ordered, ivd)
+    p0_map = {b: float(v) for b, v in zip(ordered, p0_list)}
+    p1_vec = [0.0, 0.0, 0.05, 0.18, 0.46, 0.21, 0.07, 0.02, 0.01]
+    ps_vec = [0.0, 0.0, 0.07, 0.24, 0.37, 0.22, 0.07, 0.02, 0.01]
+    p1_map = {b: float(v) for b, v in zip(ordered, p1_vec)}
+    ps_map = {b: float(v) for b, v in zip(ordered, ps_vec)}
+    hard_ex = ordered[:2]
+    cfg_live = sl_mod.load_strategy_lanes(LANES_V1_PATH)["lanes"]["seb_edge_stop"]
+
+    # 1. Live seb_edge_stop_lane reference P_exec
+    j_live = seb_es.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom, p1_probabilities=p1_map, p_seb=ps_map,
+        mu_fut_c=16.05, tau=0.55, cooling_from_peak_c=0.1, rad_forcing_c=0.15,
+        wind_forcing_c=-0.05, upper_air_forcing_c=0.0, shallow_inv_forcing_c=0.0,
+        snow_melt_pin=0.0, rem_climb_c=0.8, p_peak_locked=0.35, peak_regime="NORMAL_SOLAR",
+        post_pk_adv=0.0, hard_excluded_buckets=hard_ex, is_integer_metar=True,
+        disagree_penalty_k=float(cfg_live["disagree_penalty_k"]),
+        sigma_fut_eff_c=0.72, p0_mu_c=16.0,
+        brake_mode=str(cfg_live["brake_mode"]),
+        brake_lcb_lambda=float(cfg_live["brake_lcb_lambda"]),
+        brake_var_c0=float(cfg_live["brake_var_c0"]),
+        brake_center_c1=float(cfg_live["brake_center_c1"]),
+        p0_probabilities=p0_map,
+    )
+    assert j_live is not None and j_live["brake_mode"] == "lcb_var_brake"
+
+    # 2. Dashboard station_day_board._joint_exec_from_lineage (consumes canonical_pseb_vec + active lcb_var_brake + p0)
+    lineage = {
+        "hard_excluded_buckets": ",".join(hard_ex),
+        "mos_bayes_update_json": json.dumps({
+            "geometry": geom,
+            "forecast_tmax_c": 16.0,
+            "math_receipt": {"cooling_from_peak_c": 0.1},
+            "seb_bayes_p1": {
+                "canonical_pseb_vec": ps_vec,
+                "mu_fut_c": 16.05, "mu_fut_eff_c": 16.05,
+                "sigma_fut_c": 0.68, "sigma_fut_eff_c": 0.72, "nu": 6.0,
+                "excluded_indices": [0, 1], "tau": 0.55,
+                "rad_forcing_c": 0.15, "wind_forcing_c": -0.05,
+                "upper_air_forcing_c": 0.0, "shallow_inv_forcing_c": 0.0,
+                "snow_melt_pin": 0.0, "rem_climb_c": 0.8,
+                "p_peak_locked": 0.35, "peak_regime": "NORMAL_SOLAR", "post_pk_adv": 0.0,
+            },
+        }),
+    }
+    board_pexec, _ = sdb._joint_exec_from_lineage(lineage, p1_map, p0_vector=p0_map)
+    assert board_pexec is not None
+
+    # 3. Offline L2 replay judges (replay_live_regime_clob + optimize_joint_portfolio_l2)
+    st, day, H, sub = "ZGGG", "2026-10-15", 13, 2
+    panel = {
+        "sd_meta": {(st, day): {
+            "ordered": ordered, "geom": geom, "p0_probs": p0_map,
+            "is_int": True, "unit": "C", "winner": 4, "season": "AUTUMN",
+        }},
+        "frames": {(st, day, H): {
+            "ordered": ordered, "ex_idx": [0, 1], "p1_vec": p1_vec, "pseb_vec": ps_vec,
+            "p0_mu_c": 16.0, "mu_fut_c": 16.05, "sigma_fut_c": 0.68, "sigma_fut_eff_c": 0.72,
+            "nu": 6.0, "tau": 0.55, "raw_cool_c": 0.1, "rad_forcing_c": 0.15,
+            "wind_forcing_c": -0.05, "upper_air_forcing_c": 0.0, "shallow_inv_forcing_c": 0.0,
+            "snow_melt_pin": 0.0, "rem_climb_c": 0.8, "rmax_c": 13.6,
+            "p_peak_locked": 0.35, "peak_regime": "NORMAL_SOLAR", "post_pk_adv": 0.0,
+            "hours_to_peak": 1.5, "delta_total_c": 0.05,
+        }},
+        "mp_books": {(st, day, H, sub): {
+            "last_metar_h": H, "matched_metar_h": H, "causal_ex_idx": [0, 1],
+            "ticks": [0.01] * len(ordered),
+            "asks": [0.01, 0.01, 0.06, 0.20, 0.42, 0.22, 0.08, 0.03, 0.02],
+            "bids": [0.005, 0.005, 0.04, 0.18, 0.40, 0.20, 0.06, 0.02, 0.01],
+            "ask_lvls": [[(px, 50.0)] for px in [0.01, 0.01, 0.06, 0.20, 0.42, 0.22, 0.08, 0.03, 0.02]],
+            "bid_lvls": [[(px, 50.0)] for px in [0.005, 0.005, 0.04, 0.18, 0.40, 0.20, 0.06, 0.02, 0.01]],
+        }},
+    }
+    key = (st, day, H, sub)
+    jc_rlc = rlc.precompute_multipoint_joints(panel)[key]
+    jc_jp = jpl2.precompute_multipoint_states(panel)[key]["joint"]
+    assert jc_rlc["brake_mode"] == "lcb_var_brake"
+    assert jc_jp["brake_mode"] == "lcb_var_brake"
+
+    for b in ordered:
+        v_live = float(j_live["p_exec"][b])
+        assert abs(float(board_pexec[b]) - v_live) < 1e-12
+        assert abs(float(jc_rlc["p_exec"][b]) - v_live) < 1e-12
+        assert abs(float(jc_jp["p_exec"][b]) - v_live) < 1e-12
+    # Confirm non-vacuous difference vs legacy_disagree_k
+    j_leg = seb_es.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom, p1_probabilities=p1_map, p_seb=ps_map,
+        mu_fut_c=16.05, tau=0.55, hard_excluded_buckets=hard_ex,
+        disagree_penalty_k=0.25, brake_mode="legacy_disagree_k",
+    )
+    assert j_leg is not None
+    assert max(abs(float(j_live["p_exec"][b]) - float(j_leg["p_exec"][b])) for b in ordered) > 1e-2
+
+

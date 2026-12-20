@@ -1200,8 +1200,12 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
     p_peak_locked = _float(seb_doc.get("p_peak_locked") if seb_doc.get("p_peak_locked") is not None else math_rec.get("p_peak_locked"))
     peak_regime = str(seb_doc["peak_regime"]).strip().upper() if seb_doc.get("peak_regime") else None
     post_pk_adv = _float(seb_doc.get("post_pk_adv")) or 0.0
+    canon_pseb = seb_doc.get("canonical_pseb_vec") if isinstance(seb_doc.get("canonical_pseb_vec"), (list, tuple)) else None
+    p0_mu_c = _float(mos.get("forecast_tmax_c"))
     return {
         "geometry": geometry,
+        "canonical_pseb_vec": canon_pseb,
+        "p0_mu_c": p0_mu_c,
         "mu_fut": mu_fut,
         "sig_fut": sig_fut,
         "mu_fut_eff": mu_fut_eff,
@@ -1232,15 +1236,40 @@ def _seb_lineage_params(L: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _canonical_pseb_from_params(p: Mapping[str, Any]) -> tuple[list[str], dict[str, float]] | None:
+    geom = p.get("geometry")
+    ordered_geom = geom.get("ordered_buckets") if isinstance(geom, Mapping) else None
+    canon_pseb = p.get("canonical_pseb_vec")
+    if not isinstance(ordered_geom, (list, tuple)) or not isinstance(canon_pseb, (list, tuple)):
+        return None
+    if len(canon_pseb) != len(ordered_geom):
+        return None
+    try:
+        ord_b = [str(b) for b in ordered_geom]
+        hard_ex_set = set(p.get("hard_ex") or ())
+        vals = [0.0 if ord_b[i] in hard_ex_set else max(0.0, float(canon_pseb[i])) for i in range(len(ord_b))]
+        vsum = sum(vals)
+        if vsum > 0.0 and all(math.isfinite(v) for v in vals):
+            if abs(vsum - 1.0) > 1e-12:
+                vals = [v / vsum for v in vals]
+            return ord_b, {ord_b[i]: float(vals[i]) for i in range(len(ord_b))}
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
 def _pure_seb_vector_from_lineage(
     L: Mapping[str, Any],
     *,
     scale_by_remaining_heating: bool = True,
 ) -> dict[str, float] | None:
-    """Compute canonical ``P_seb`` bucket probabilities from P1 lineage (v11 mixture or legacy v9)."""
+    """Compute canonical ``P_seb`` bucket probabilities from P1 lineage (canonical_pseb_vec, v11 mixture, or legacy v9)."""
     p = _seb_lineage_params(L)
     if p is None:
         return None
+    canon = _canonical_pseb_from_params(p)
+    if canon is not None:
+        return canon[1]
     try:
         if p.get("mixture_pi_break") is not None and p.get("mixture_dmu_break_c") is not None:
             from .seb_bayes_p1 import compute_canonical_mixture_seb_bucket_probabilities  # noqa: PLC0415
@@ -1289,6 +1318,7 @@ def _pure_seb_vector_from_lineage(
 def _joint_exec_from_lineage(
     L: Mapping[str, Any],
     p1_vector: Mapping[str, float],
+    p0_vector: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float] | None, float | None]:
     """Compute exact live ``seb_edge_stop`` conservative joint belief ``P_exec`` from P1 lineage."""
     p = _seb_lineage_params(L)
@@ -1301,10 +1331,13 @@ def _joint_exec_from_lineage(
             compute_seb_bsm_p1_joint_belief,
             compute_subint_seb_probabilities,
         )
-        from .strategy_lanes import LANE_SEB_EDGE_STOP, lane_settings  # noqa: PLC0415
+        from .strategy_lanes import LANE_SEB_EDGE_STOP, SEB_EDGE_STOP_DEFAULT_SETTINGS, lane_settings  # noqa: PLC0415
 
         cfg = lane_settings(LANE_SEB_EDGE_STOP)
-        if p.get("mixture_pi_break") is not None and p.get("mixture_dmu_break_c") is not None:
+        comp = _canonical_pseb_from_params(p)
+        if comp is not None:
+            pass
+        elif p.get("mixture_pi_break") is not None and p.get("mixture_dmu_break_c") is not None:
             comp = compute_canonical_mixture_seb_bucket_probabilities(
                 geometry=p["geometry"],
                 mu_lock_c=float(p["mu_fut_eff"] if p.get("mu_fut_eff") is not None else p["mu_fut"]),
@@ -1351,6 +1384,11 @@ def _joint_exec_from_lineage(
         if comp is None:
             return None, None
         ordered, p_seb_hyb = comp
+        p0_probs_map = (
+            {str(k): float(v) for k, v in p0_vector.items()}
+            if isinstance(p0_vector, Mapping) and p0_vector
+            else None
+        )
         joint = compute_seb_bsm_p1_joint_belief(
             ordered_buckets=ordered,
             geometry=p["geometry"],
@@ -1369,7 +1407,14 @@ def _joint_exec_from_lineage(
             peak_regime=p.get("peak_regime"),
             post_pk_adv=p.get("post_pk_adv"),
             hard_excluded_buckets=p["hard_ex"],
-            disagree_penalty_k=float(cfg.get("disagree_penalty_k", 0.25)),
+            disagree_penalty_k=float(cfg.get("disagree_penalty_k", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("disagree_penalty_k", 0.25))),
+            sigma_fut_eff_c=p.get("sig_fut_eff") if p.get("sig_fut_eff") is not None else p.get("sig_fut"),
+            p0_mu_c=p.get("p0_mu_c"),
+            brake_mode=str(cfg.get("brake_mode", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_mode", "legacy_disagree_k"))),
+            brake_lcb_lambda=float(cfg.get("brake_lcb_lambda", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_lcb_lambda", 0.75))),
+            brake_var_c0=float(cfg.get("brake_var_c0", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_var_c0", 0.06))),
+            brake_center_c1=float(cfg.get("brake_center_c1", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_center_c1", 0.02))),
+            p0_probabilities=p0_probs_map,
         )
         if joint is None:
             return None, None
@@ -1398,7 +1443,7 @@ def _stage_move(conn, head: Mapping[str, Any], station: str, day: str, axis, sta
         if censoring.get("proportional_probabilities"):
             vector, proportional = censoring["proportional_probabilities"], True
     extra_seb = _pure_seb_vector_from_lineage(L, scale_by_remaining_heating=True) if stage == "P1" else None
-    extra_exec, alpha_seb = _joint_exec_from_lineage(L, head["vector"]) if stage == "P1" else (None, None)
+    extra_exec, alpha_seb = _joint_exec_from_lineage(L, head["vector"], p0_vector=vector) if stage == "P1" else (None, None)
     move = _vector_move(
         {k: float(v) for k, v in vector.items()},
         head["vector"],
@@ -5485,9 +5530,34 @@ def _obs_vs_fc_shift_view(
     settings = {
         "enabled": bool(cfg.get("enabled")),
         "stake_usdc": float(cfg.get("stake_usdc", 1.0)),
+        "stake_usdc_a": cfg.get("stake_usdc_a"),
+        "stake_usdc_b": cfg.get("stake_usdc_b"),
         "enable_sub_lane_a": bool(cfg.get("enable_sub_lane_a", True)),
         "enable_sub_lane_b": bool(cfg.get("enable_sub_lane_b", True)),
         "enable_sub_lane_c": bool(cfg.get("enable_sub_lane_c", False)),
+        "min_tau_pos_a": cfg.get("min_tau_pos_a"),
+        "max_h2p_pos_a": cfg.get("max_h2p_pos_a"),
+        "min_tau_neg_a": cfg.get("min_tau_neg_a"),
+        "max_h2p_neg_a": cfg.get("max_h2p_neg_a"),
+        "max_tau_a": cfg.get("max_tau_a"),
+        "tau_edge_k_a": cfg.get("tau_edge_k_a"),
+        "tau_mature_a": cfg.get("tau_mature_a"),
+        "min_tau_b": cfg.get("min_tau_b"),
+        "near_peak_tau_b": cfg.get("near_peak_tau_b"),
+        "near_peak_h2p_b": cfg.get("near_peak_h2p_b"),
+        "use_entangled_pair_b": bool(cfg.get("use_entangled_pair_b", False)),
+        "min_entangle_ratio_b": cfg.get("min_entangle_ratio_b"),
+        "min_leg_prob_b": cfg.get("min_leg_prob_b"),
+        "max_bypassed_b0_mass_b": cfg.get("max_bypassed_b0_mass_b"),
+        "max_upper_tail_prob_b": cfg.get("max_upper_tail_prob_b"),
+        "forbid_cold_underdog_b": bool(cfg.get("forbid_cold_underdog_b", False)),
+        "allow_b_after_dead_a": bool(cfg.get("allow_b_after_dead_a", False)),
+        "kelly_sizing_enabled": bool(cfg.get("kelly_sizing_enabled", False)),
+        "kelly_bankroll_usdc": cfg.get("kelly_bankroll_usdc"),
+        "kelly_fraction": cfg.get("kelly_fraction"),
+        "kelly_min_stake_usdc": cfg.get("kelly_min_stake_usdc"),
+        "kelly_max_leg_notional_usdc": cfg.get("kelly_max_leg_notional_usdc"),
+        "max_evidence_lag_hours": cfg.get("max_evidence_lag_hours"),
         "use_calibrated_seb_shift_a": use_cal_seb_cfg,
         "use_calibrated_seb_mode_a": use_cal_seb_cfg,
         "min_seb_shift_lead_a": float(cfg.get("min_seb_shift_lead_a", 0.05)),

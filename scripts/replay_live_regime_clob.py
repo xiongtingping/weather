@@ -58,7 +58,18 @@ METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
 META_PATH = ROOT / "config/stations/station_archetypes_and_regimes_v1.json"
 
 V23_FRESH_PKL = Path("/Users/xiong/.gemini/antigravity/brain/a7ce077f-d95a-4218-a172-3fd466729251/scratch/stage_c_cross_season_clob_v23_fresh.pkl")
-DEFAULT_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d.pkl"
+SKELETON_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d.pkl"
+DEFAULT_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d_current.pkl"
+CURRENT_MANIFEST_JSON = HOT / "cache" / "live_regime_l2_clob_current.json"
+
+
+def resolve_default_l2_panel_path(*, auto_rebuild: bool = True) -> Path:
+    """Resolve the active version-synced L2 panel matching `mos_bayes_production_v1.json` SHA256."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import build_live_regime_l2_v29_panel as _sync
+    return _sync.sync_active_l2_panel(auto_rebuild=auto_rebuild)
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -165,12 +176,14 @@ def _normalize_l2_book(raw_rows: list[dict[str, Any]], ordered: list[str], top_n
 
 
 def materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Materialize production-schema `book_rows` on the fly from compact tuple L2 book."""
+    """Materialize production-schema `book_rows` (including `ask_drop_60m`) from compact tuple L2 book."""
     if "book_rows" in bk:
         return list(bk["book_rows"])
     ticks = bk["ticks"]
     ask_lvls = bk["ask_lvls"]
     bid_lvls = bk["bid_lvls"]
+    drop60 = bk.get("ask_drop_60m") or ()
+    has_d60 = len(drop60) == len(ordered)
     return [
         {
             "bucket": str(b),
@@ -178,9 +191,164 @@ def materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list
             "ask_available": bool(ask_lvls[i]),
             "ask_levels": [{"price": px, "shares": sh} for px, sh in ask_lvls[i]],
             "bid_levels": [{"price": px, "shares": sh} for px, sh in bid_lvls[i]],
+            "ask_drop_60m": float(drop60[i]) if has_d60 else 0.0,
         }
         for i, b in enumerate(ordered)
     ]
+
+
+def _match_hours_slot_ready(
+    metar_ts_list: Sequence[float],
+    *,
+    axis_h_ts: float,
+    cutoff_ts: float,
+) -> bool:
+    """Exact production `mos_prefix_acceptance.match_hours` slot-H availability check.
+
+    Routine METARs across the 49-station fleet arrive at `:00`, `:40–:45` (MMMX), or
+    `:50–:56` (EU/UK/ME/US ASOS). Under `match_hours`, any report valid in
+    `[axis[H] - 1500s, min(cutoff_ts, axis[H] + 1800s)]` belongs to hour slot `H`
+    (never truncated to `H-1` by `int(loc.hour)`).
+    """
+    hi_ts = min(float(cutoff_ts), float(axis_h_ts) + 1800.0)
+    lo_ts = float(axis_h_ts) - 1500.0
+    if hi_ts < lo_ts:
+        return False
+    for ts in metar_ts_list:
+        if ts > hi_ts:
+            break
+        if ts >= lo_ts:
+            return True
+    return False
+
+
+def _matched_metar_hour_asof(
+    metar_ts_list: Sequence[float],
+    *,
+    d_obj: Any,
+    tz: ZoneInfo,
+    H: int,
+    cutoff_ts: float,
+) -> int | None:
+    """Return the freshest local slot hour `<= H` whose METAR landed `<= cutoff_ts` via `match_hours`."""
+    for cand_h in (H, H - 1):
+        if cand_h < 0:
+            continue
+        ax_ts = datetime(d_obj.year, d_obj.month, d_obj.day, cand_h, 0, tzinfo=tz).timestamp()
+        if _match_hours_slot_ready(metar_ts_list, axis_h_ts=ax_ts, cutoff_ts=cutoff_ts):
+            return cand_h
+    return None
+
+
+def build_causal_slot_arrival_map(
+    panel: Mapping[str, Any],
+    meta_all: Mapping[str, Any] | None = None,
+    *,
+    metar_db_path: Path = METAR_2YR_DB,
+) -> dict[tuple[str, str, int, int], int | None]:
+    """Compute canonical `match_hours`-aligned `matched_metar_h` per `(st, day, H, sub)`."""
+    mp_books = panel.get("mp_books") or {}
+    if not mp_books:
+        return {}
+    # Fast-path: reuse pre-attached `matched_metar_h` when every checkpoint already carries it
+    if all("matched_metar_h" in bk for bk in mp_books.values()):
+        return {k: bk.get("matched_metar_h") for k, bk in mp_books.items()}
+    if not metar_db_path.exists():
+        return {}
+    if meta_all is None:
+        meta_all = json.loads(META_PATH.read_text())["stations"]
+    sd_meta = panel["sd_meta"]
+    by_st_days: dict[str, set[str]] = defaultdict(set)
+    for st, d in sd_meta:
+        by_st_days[st].add(d)
+
+    con = sqlite3.connect(f"file:{metar_db_path}?mode=ro", uri=True, timeout=15.0)
+    zi_cache: dict[str, ZoneInfo] = {}
+    metar_ts_by_sd: dict[tuple[str, str], list[float]] = defaultdict(list)
+    try:
+        for st, dset in sorted(by_st_days.items()):
+            tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+            if tz_s not in zi_cache:
+                zi_cache[tz_s] = ZoneInfo(tz_s)
+            tz = zi_cache[tz_s]
+            d_min, d_max = min(dset), max(dset)
+            t_lo = (datetime.fromisoformat(d_min) - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
+            t_hi = (datetime.fromisoformat(d_max) + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
+            for (v_utc,) in con.execute(
+                "SELECT valid_utc FROM metar_full_reports WHERE station=? AND valid_utc>=? AND valid_utc<=? AND tmp_c IS NOT NULL ORDER BY valid_utc ASC",
+                (st, t_lo, t_hi),
+            ):
+                dt = _parse_iso(v_utc)
+                loc = dt.astimezone(tz)
+                d_loc = loc.strftime("%Y-%m-%d")
+                if d_loc in dset:
+                    metar_ts_by_sd[(st, d_loc)].append(dt.timestamp())
+    finally:
+        con.close()
+
+    out: dict[tuple[str, str, int, int], int | None] = {}
+    d_cache: dict[str, Any] = {}
+    for (st, d, H, sub), bk in mp_books.items():
+        if "obs_ts" not in bk:
+            continue
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+        tz = zi_cache[tz_s]
+        d_obj = d_cache.get(d)
+        if d_obj is None:
+            d_obj = datetime.fromisoformat(d).date()
+            d_cache[d] = d_obj
+        out[(st, d, H, sub)] = _matched_metar_hour_asof(
+            metar_ts_by_sd.get((st, d), ()),
+            d_obj=d_obj,
+            tz=tz,
+            H=H,
+            cutoff_ts=float(bk["obs_ts"]) - 60.0,
+        )
+    return out
+
+
+def resolve_checkpoint_evidence_hour(
+    bk: Mapping[str, Any],
+    *,
+    key: tuple[str, str, int, int],
+    max_evidence_lag_hours: int = 0,
+    slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
+) -> int | None:
+    """Resolve strictly-causal evidence hour under `match_hours` & `max_evidence_lag_hours` (no `sub==0` bypass)."""
+    H = int(key[2])
+    if "matched_metar_h" in bk:
+        ev_h = bk.get("matched_metar_h")
+    elif slot_h_map is not None and key in slot_h_map:
+        ev_h = slot_h_map[key]
+    else:
+        ev_h = bk.get("last_metar_h")
+    if ev_h is None:
+        return None
+    ev_i = int(ev_h)
+    lag = H - ev_i
+    if lag < 0 or lag > max(0, int(max_evidence_lag_hours)):
+        return None
+    return ev_i
+
+
+def attach_joint_auxiliary_fields(joint: Mapping[str, Any] | None, fr: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Attach canonical physical fields required by `select_seb_bsm_p1_action`."""
+    if joint is None:
+        return None
+    out = dict(joint)
+    for dst_k, src_k in (
+        ("tau", "tau"),
+        ("hours_to_peak", "hours_to_peak"),
+        ("p_peak_locked", "p_peak_locked"),
+        ("peak_regime", "peak_regime"),
+        ("post_pk_adv", "post_pk_adv"),
+        ("rmax_c", "rmax_c"),
+        ("cooling_from_peak_c", "raw_cool_c"),
+        ("p0_mu_c", "p0_mu_c"),
+    ):
+        if src_k in fr and fr[src_k] is not None:
+            out[dst_k] = fr[src_k]
+    return out
 
 
 def _load_metar_day_series(
@@ -329,9 +497,14 @@ def _attach_price_momentum_and_causal_metar(
     mp_books: dict[tuple[str, str, int, int], dict[str, Any]],
     sd_meta: Mapping[tuple[str, str], Mapping[str, Any]],
     metar_by_sd: Mapping[tuple[str, str], list[tuple[float, int, float]]],
+    meta_all: Mapping[str, Any] | None = None,
 ) -> None:
-    """Attach strictly-causal pre-entry price drops (falling-knife features) and causal METAR rmax_asof."""
+    """Attach strictly-causal pre-entry price drops (falling-knife features), causal METAR rmax_asof,
+    and canonical `match_hours`-aligned `matched_metar_h`."""
     t0 = time.time()
+    if meta_all is None:
+        meta_all = json.loads(META_PATH.read_text())["stations"]
+    zi_cache: dict[str, ZoneInfo] = {}
     by_sd: dict[tuple[str, str], list[tuple[int, int, dict[str, Any]]]] = defaultdict(list)
     for (st, d, H, sub), bk in mp_books.items():
         by_sd[(st, d)].append((H, sub, bk))
@@ -343,6 +516,12 @@ def _attach_price_momentum_and_causal_metar(
         hi_map = {b: ivs[b][1] for b in ordered}
         K = len(ordered)
         m_series = metar_by_sd.get((st, d), ())
+        m_ts_list = [x[0] for x in m_series]
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+        if tz_s not in zi_cache:
+            zi_cache[tz_s] = ZoneInfo(tz_s)
+        tz = zi_cache[tz_s]
+        d_obj = datetime.fromisoformat(d).date()
 
         for idx, (H, sub, bk) in enumerate(items):
             ts_now = bk["obs_ts"]
@@ -401,6 +580,9 @@ def _attach_price_momentum_and_causal_metar(
                     break
             bk["rmax_asof"] = rmax_asof
             bk["last_metar_h"] = last_m_h
+            bk["matched_metar_h"] = _matched_metar_hour_asof(
+                m_ts_list, d_obj=d_obj, tz=tz, H=H, cutoff_ts=ts_now - 60.0
+            )
             bk["metar_age_min"] = round((ts_now - last_m_ts) / 60.0, 2) if last_m_ts is not None else None
             if rmax_asof is not None:
                 ex_keys = set(hard_bound_excluded_buckets(ordered, hi_map, rmax_asof))
@@ -421,7 +603,7 @@ def build_panel(cache_path: Path = DEFAULT_CACHE_PKL) -> dict[str, Any]:
     sd_meta = base["sd_meta"]
     metar_by_sd = _load_metar_day_series(list(sd_meta.keys()), meta_all)
     mp_books = _extract_multipoint_l2_books(sd_meta, meta_all)
-    _attach_price_momentum_and_causal_metar(mp_books, sd_meta, metar_by_sd)
+    _attach_price_momentum_and_causal_metar(mp_books, sd_meta, metar_by_sd, meta_all=meta_all)
     del metar_by_sd
     gc.collect()
 
@@ -478,30 +660,72 @@ def _expit(x: float) -> float:
 
 
 def resolve_live_disagree_penalty_k() -> float:
-    """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json` (never stale 0.25)."""
+    """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json`."""
     cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
-    return float(cfg.get("disagree_penalty_k", 0.0))
+    return float(cfg.get("disagree_penalty_k", 0.25))
 
 
-def precompute_multipoint_joints(panel: Mapping[str, Any], disagree_k: float | None = None) -> dict[tuple[str, str, int, int], dict[str, Any]]:
-    """Precompute `compute_seb_bsm_p1_joint_belief` once per active multi-point checkpoint (~15s total)."""
+def resolve_live_brake_config(cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Read active live `seb_edge_stop` brake mode & parameters from `strategy_lanes_v1.json`."""
+    c = load_strategy_lanes()["lanes"]["seb_edge_stop"] if cfg is None else cfg
+    return {
+        "disagree_penalty_k": float(c.get("disagree_penalty_k", 0.25)),
+        "brake_mode": str(c.get("brake_mode", "legacy_disagree_k")).strip().lower() or "legacy_disagree_k",
+        "brake_lcb_lambda": float(c.get("brake_lcb_lambda", 0.75)),
+        "brake_var_c0": float(c.get("brake_var_c0", 0.06)),
+        "brake_center_c1": float(c.get("brake_center_c1", 0.02)),
+    }
+
+
+def resolve_live_max_evidence_lag_hours(cfg: Mapping[str, Any] | None = None) -> int:
+    """Read active `max_evidence_lag_hours` matching `seb_edge_stop_lane._evidence_clock_refusal`."""
+    c = load_strategy_lanes()["lanes"]["seb_edge_stop"] if cfg is None else cfg
+    if bool(c.get("require_current_evidence_hour", False)):
+        return 0
+    return max(0, int(c.get("max_evidence_lag_hours", 0)))
+
+
+def precompute_multipoint_joints(
+    panel: Mapping[str, Any],
+    disagree_k: float | None = None,
+    *,
+    max_evidence_lag_hours: int | None = None,
+    slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
+    brake_mode: str | None = None,
+    brake_lcb_lambda: float | None = None,
+    brake_var_c0: float | None = None,
+    brake_center_c1: float | None = None,
+) -> dict[tuple[str, str, int, int], dict[str, Any]]:
+    """Precompute `compute_seb_bsm_p1_joint_belief` once per active multi-point checkpoint
+    under canonical `match_hours`, `max_evidence_lag_hours`, and active `strategy_lanes_v1` brake config."""
     t0 = time.time()
-    eff_disagree_k = resolve_live_disagree_penalty_k() if disagree_k is None else float(disagree_k)
+    live_brake = resolve_live_brake_config()
+    eff_disagree_k = live_brake["disagree_penalty_k"] if disagree_k is None else float(disagree_k)
+    if brake_mode is not None:
+        eff_brake_mode = str(brake_mode).strip().lower()
+    elif disagree_k is not None:
+        eff_brake_mode = "legacy_disagree_k"
+    else:
+        eff_brake_mode = live_brake["brake_mode"]
+    eff_lam = live_brake["brake_lcb_lambda"] if brake_lcb_lambda is None else float(brake_lcb_lambda)
+    eff_c0 = live_brake["brake_var_c0"] if brake_var_c0 is None else float(brake_var_c0)
+    eff_c1 = live_brake["brake_center_c1"] if brake_center_c1 is None else float(brake_center_c1)
+    eff_max_lag = resolve_live_max_evidence_lag_hours() if max_evidence_lag_hours is None else max(0, int(max_evidence_lag_hours))
+    eff_slot_map = build_causal_slot_arrival_map(panel) if slot_h_map is None else slot_h_map
     frames = panel["frames"]
     mp_books = panel["mp_books"]
     sd_meta = panel["sd_meta"]
     cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     for (st, day, H, sub), bk in mp_books.items():
-        if H < 9 or H > 18:
+        if H < 7 or H > 21:
             continue
-        last_mh = bk.get("last_metar_h")
-        if last_mh is not None and int(last_mh) >= H:
-            fr = frames.get((st, day, H))
-            ev_h = H
-        else:
-            fr = frames.get((st, day, H - 1))
-            ev_h = H - 1
-        if fr is None or (sub > 0 and ev_h < H):
+        ev_h = resolve_checkpoint_evidence_hour(
+            bk, key=(st, day, H, sub), max_evidence_lag_hours=eff_max_lag, slot_h_map=eff_slot_map
+        )
+        if ev_h is None:
+            continue
+        fr = frames.get((st, day, ev_h))
+        if fr is None:
             continue
         meta = sd_meta[(st, day)]
         ordered = meta["ordered"]
@@ -536,10 +760,16 @@ def precompute_multipoint_joints(panel: Mapping[str, Any], disagree_k: float | N
             disagree_penalty_k=eff_disagree_k,
             sigma_fut_eff_c=fr["sigma_fut_eff_c"],
             p0_mu_c=fr["p0_mu_c"],
+            brake_mode=eff_brake_mode,
+            brake_lcb_lambda=eff_lam,
+            brake_var_c0=eff_c0,
+            brake_center_c1=eff_c1,
+            p0_probabilities=meta.get("p0_probs"),
         )
+        joint = attach_joint_auxiliary_fields(joint, fr)
         if joint is not None:
             cache[(st, day, H, sub)] = joint
-    print(f"[PRECOMP] Precomputed {len(cache)} multi-point joint beliefs in {time.time()-t0:.1f}s", flush=True)
+    print(f"[PRECOMP] Precomputed {len(cache)} multi-point joint beliefs (max_lag={eff_max_lag}) in {time.time()-t0:.1f}s", flush=True)
     return cache
 
 
@@ -572,19 +802,27 @@ def simulate_seb_regime(
     st_cluster = panel.get("st_cluster") or {}
     days_set = set(days_subset)
 
-    entry_hours = {int(h) for h in cfg.get("entry_local_hours", range(9, 19))}
-    stop_hours = {int(h) for h in cfg.get("stop_local_hours", range(10, 22))}
+    entry_hours = {int(h) for h in cfg.get("entry_local_hours", range(7, 21))}
+    stop_hours = {int(h) for h in cfg.get("stop_local_hours", range(7, 23))}
     daily_cap = float(cfg.get("max_daily_cost_usdc", 50.0))
-    disagree_k = float(cfg.get("disagree_penalty_k", 0.0))
+    brake_cfg = resolve_live_brake_config(cfg)
+    disagree_k = brake_cfg["disagree_penalty_k"]
+    brake_mode_cfg = brake_cfg["brake_mode"]
+    brake_lam_cfg = brake_cfg["brake_lcb_lambda"]
+    brake_c0_cfg = brake_cfg["brake_var_c0"]
+    brake_c1_cfg = brake_cfg["brake_center_c1"]
+    max_ev_lag = resolve_live_max_evidence_lag_hours(cfg)
     min_ask_base = float(abl.get("min_ask", cfg.get("min_ask", 0.18)))
     max_ask_base = float(cfg.get("max_ask", 0.76))
-    max_ask_us_pm = float(cfg.get("us_f_afternoon_max_ask", 0.86))
-    max_spread = float(cfg.get("max_spread", 0.12))
+    max_ask_us_pm = float(cfg.get("f_afternoon_max_ask", 0.86))
+    max_spread = float(cfg.get("max_spread", 0.18))
     min_ask_depth = float(cfg.get("min_ask_depth_usdc", 1.50))
     stop_min_bid = float(cfg.get("stop_min_bid", 0.02))
-    stop_min_bid_sh = float(cfg.get("stop_min_bid_depth_shares", 1.0))
+    stop_min_bid_sh = float(abl.get("stop_min_bid_depth_shares", cfg.get("stop_min_bid_depth_shares", 1.0)))
     max_stop_spread = float(cfg.get("max_stop_spread", 0.05))
     stop_walk = int(cfg.get("stop_walk_ticks", 1))
+    min_entry_tau_cfg = float(abl.get("min_entry_tau", cfg.get("min_entry_tau", 0.0) or 0.0))
+    slot_h_map = build_causal_slot_arrival_map(panel) if mode != "legacy_eoh" else {}
 
     # Edge threshold parameters (exact production defaults from strategy_lanes_v1.json / seb_edge_stop_lane.py)
     knife_k = float(cfg.get("knife_edge_penalty_k", 0.045))
@@ -635,7 +873,7 @@ def simulate_seb_regime(
             has_2b = False
             exited_bkts: set[int] = set()
 
-            for H in range(8, 22):
+            for H in range(7, 23):
                 for sub in sub_list:
                     if mode == "legacy_eoh":
                         bk = legacy_books.get((st, day, H))
@@ -654,15 +892,14 @@ def simulate_seb_regime(
                         bk = mp_books.get((st, day, H, sub))
                         if bk is None:
                             continue
-                        last_mh = bk.get("last_metar_h")
-                        # Strictly causal frame choice: use H only if hour-H METAR landed <= obs_ts-60s
-                        if last_mh is not None and int(last_mh) >= H:
-                            fr = frames.get((st, day, H))
-                            ev_h = H
-                        else:
-                            # Hour-H METAR not landed yet: strictly causal prior hour H-1 frame
-                            fr = frames.get((st, day, H - 1))
-                            ev_h = H - 1
+                        # Canonical `match_hours` causal evidence hour (stop_loss allows stop_max_evidence_lag_hours)
+                        stop_lag_cap = max(max_ev_lag, int(cfg.get("stop_max_evidence_lag_hours", 1)))
+                        ev_h = resolve_checkpoint_evidence_hour(
+                            bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_lag_cap, slot_h_map=slot_h_map
+                        )
+                        if ev_h is None:
+                            continue
+                        fr = frames.get((st, day, ev_h))
                         if fr is None:
                             continue
                         # Strict-as-of causal hard excluded buckets from rmax_asof <= obs_ts - 60s
@@ -726,15 +963,15 @@ def simulate_seb_regime(
                         continue
                     if day_spend >= daily_cap:
                         continue
-                    # Mirror live continuous-clock: allow lag<=1 at sub=0 (:00:13 P1 envelope roll); require ev_h==H at sub>0
-                    if mode == "live_multipoint" and sub > 0 and ev_h < H:
+                    # Strictly enforce production `max_evidence_lag_hours` across ALL sub-checkpoints (zero `sub==0` bypass)
+                    if mode == "live_multipoint" and (H - ev_h) > max_ev_lag:
                         continue
                     if skip_all_sub0 and sub == 0:
                         continue
                     if skip_open_sub0 and sub == 0 and H in (9, 10):
                         continue
 
-                    # Dynamic hours_to_peak gate (100% live production function)
+                    # Dynamic hours_to_peak + solar tau gates (100% live production functions & full kwargs)
                     h2p = fr.get("hours_to_peak")
                     h2p_ref = seb_lane.hours_to_peak_entry_refusal(
                         local_hour=H,
@@ -743,39 +980,65 @@ def simulate_seb_regime(
                         p_peak_locked=fr["p_peak_locked"],
                         peak_regime=fr["peak_regime"],
                         post_pk_adv=fr["post_pk_adv"],
+                        rmax_c=fr["rmax_c"],
+                        cooling_from_peak_c=fr["raw_cool_c"],
+                        p0_mu_c=fr["p0_mu_c"],
                     )
                     if h2p_ref is not None:
+                        continue
+                    tau_ref = seb_lane.solar_tau_entry_refusal(
+                        tau=fr["tau"],
+                        min_entry_tau=min_entry_tau_cfg,
+                        local_hour=H,
+                        p_peak_locked=fr["p_peak_locked"],
+                        peak_regime=fr["peak_regime"],
+                        post_pk_adv=fr["post_pk_adv"],
+                        rmax_c=fr["rmax_c"],
+                        cooling_from_peak_c=fr["raw_cool_c"],
+                        p0_mu_c=fr["p0_mu_c"],
+                    )
+                    if tau_ref is not None:
                         continue
 
                     joint = (
                         joint_cache.get((st, day, H, sub))
                         if (joint_cache is not None and mode == "live_multipoint")
-                        else seb_lane.compute_seb_bsm_p1_joint_belief(
-                            ordered_buckets=ordered,
-                            geometry=geom,
-                            p1_probabilities=p1_map,
-                            p_seb=pseb_map,
-                            mu_fut_c=fr["mu_fut_c"],
-                            tau=fr["tau"],
-                            cooling_from_peak_c=fr["raw_cool_c"],
-                            rad_forcing_c=fr["rad_forcing_c"],
-                            wind_forcing_c=fr["wind_forcing_c"],
-                            upper_air_forcing_c=fr["upper_air_forcing_c"],
-                            shallow_inv_forcing_c=fr["shallow_inv_forcing_c"],
-                            snow_melt_pin=fr["snow_melt_pin"],
-                            rem_climb_c=fr["rem_climb_c"],
-                            p_peak_locked=fr["p_peak_locked"],
-                            peak_regime=fr["peak_regime"],
-                            post_pk_adv=fr["post_pk_adv"],
-                            hard_excluded_buckets=hard_ex,
-                            is_integer_metar=is_int,
-                            disagree_penalty_k=disagree_k,
-                            sigma_fut_eff_c=fr["sigma_fut_eff_c"],
-                            p0_mu_c=fr["p0_mu_c"],
+                        else attach_joint_auxiliary_fields(
+                            seb_lane.compute_seb_bsm_p1_joint_belief(
+                                ordered_buckets=ordered,
+                                geometry=geom,
+                                p1_probabilities=p1_map,
+                                p_seb=pseb_map,
+                                mu_fut_c=fr["mu_fut_c"],
+                                tau=fr["tau"],
+                                cooling_from_peak_c=fr["raw_cool_c"],
+                                rad_forcing_c=fr["rad_forcing_c"],
+                                wind_forcing_c=fr["wind_forcing_c"],
+                                upper_air_forcing_c=fr["upper_air_forcing_c"],
+                                shallow_inv_forcing_c=fr["shallow_inv_forcing_c"],
+                                snow_melt_pin=fr["snow_melt_pin"],
+                                rem_climb_c=fr["rem_climb_c"],
+                                p_peak_locked=fr["p_peak_locked"],
+                                peak_regime=fr["peak_regime"],
+                                post_pk_adv=fr["post_pk_adv"],
+                                hard_excluded_buckets=hard_ex,
+                                is_integer_metar=is_int,
+                                disagree_penalty_k=disagree_k,
+                                sigma_fut_eff_c=fr["sigma_fut_eff_c"],
+                                p0_mu_c=fr["p0_mu_c"],
+                                brake_mode=brake_mode_cfg,
+                                brake_lcb_lambda=brake_lam_cfg,
+                                brake_var_c0=brake_c0_cfg,
+                                brake_center_c1=brake_c1_cfg,
+                                p0_probabilities=meta.get("p0_probs"),
+                            ),
+                            fr,
                         )
                     )
                     if joint is None:
                         continue
+                    if "tau" not in joint or "rmax_c" not in joint:
+                        joint = attach_joint_auxiliary_fields(joint, fr)
 
                     # Optional ablation on LOCK_CAP strictness
                     if lock_min_p > 0.72 or lock_min_tau > 0.0:
@@ -813,8 +1076,13 @@ def simulate_seb_regime(
                             joint["mode_bucket"] = ordered[best_idx]
 
                     cfg_sel = cfg
-                    if "min_ask" in abl or "steady_min_kelly_f" in abl:
-                        cfg_sel = {**cfg, "min_ask": min_ask_base, "steady_min_kelly_f": steady_kelly_f}
+                    if "min_ask" in abl or "steady_min_kelly_f" in abl or "fk60_low_k" in abl:
+                        cfg_sel = {
+                            **cfg,
+                            "min_ask": min_ask_base,
+                            "steady_min_kelly_f": steady_kelly_f,
+                            **({"falling_knife_low_px_k": fk60_low_k} if "fk60_low_k" in abl else {}),
+                        }
 
                     book_rows_cur = materialize_book_rows(ordered, bk)
                     sel_wrap = seb_lane.select_seb_bsm_p1_action(
@@ -842,19 +1110,17 @@ def simulate_seb_regime(
                         dep_usd = float(bk["ask_depth_usd"][bk_i])
                         p1_b = float(p1_vec[bk_i])
                         ps_b = float(pseb_vec[bk_i])
-                        p_exec_orig = max(0.0, p1_b - disagree_k * abs(p1_b - ps_b))
+                        p_exec_orig = float(joint["p_exec"][bk_name])
                         p_eff = float(selected["p_exec"])
                         regime = str(selected.get("seb_regime") or joint.get("seb_regime") or "STEADY")
 
-                        # Optional Ablation Axis 1 & quadratic disagreement check
+                        # Optional extra ablation checks (NOTE: `falling_knife_low_px_k` runs natively ONCE inside `select_seb_bsm_p1_action`!)
                         d60 = float(drop60[bk_i])
                         d30 = float(drop30[bk_i])
                         if fk_hard_60 is not None and d60 <= float(fk_hard_60):
                             continue
-                        low_fk_w = max(0.0, 1.0 - ba / 0.45)
                         extra_pen = (
                             fk60_k * max(0.0, -d60)
-                            + fk60_low_k * max(0.0, -d60) * low_fk_w
                             + fk30_k * max(0.0, -d30)
                             + dis_quad_k * (max(0.0, p_exec_orig - ba - 0.15) ** 2)
                         )
@@ -864,18 +1130,21 @@ def simulate_seb_regime(
                             req_ed = max(req_ed, round(all_regime_kelly_f * (1.0 - ba), 6))
                         wall_pen_1b = max(0.0, float(selected.get("steady_wall_penalty") or 0.0))
                         h2p_pen_1b = max(0.0, float(selected.get("prepeak_horizon_penalty") or 0.0))
-                        # Note: `selected["req_edge"]` from `select_seb_bsm_p1_action` ALREADY includes `wall_pen_1b + h2p_pen_1b`!
+                        fk_pen_native = max(0.0, float(selected.get("falling_knife_penalty") or 0.0))
+                        # `selected["req_edge"]` ALREADY includes `wall_pen_1b + h2p_pen_1b + fk_pen_native`!
                         req_ed_eff = round(req_ed + extra_pen, 6)
                         if (extra_pen > 0.0 or all_regime_kelly_f > 0.0) and adj_ed < req_ed_eff - 1e-9:
                             continue
 
                         # Exact production Kelly sizing + L2 book sweep
-                        kelly_eff_edge = adj_ed - wall_pen_1b - h2p_pen_1b - extra_pen
+                        kelly_eff_edge = adj_ed - wall_pen_1b - h2p_pen_1b - fk_pen_native - extra_pen
+                        tau_for_caps = float(fr["tau"]) if (cfg_sel.get("f_afternoon_min_tau") is not None or bool(cfg_sel.get("min_entry_tau"))) else None
                         eff_max_ask, scope_max_leg = seb_lane.effective_1b_caps(
                             cfg=cfg_sel,
                             settlement_unit=st_unit,
                             local_hour=H,
                             stake_usdc=float(cfg_sel.get("stake_usdc", 3.0)),
+                            tau=tau_for_caps,
                         )
                         max_buy_cap = min(eff_max_ask, round(p_eff - req_ed_eff, 6))
                         target_stake, hard_cap = resolve_kelly_leg_sizing(
@@ -1007,10 +1276,7 @@ def simulate_seb_regime(
                         pnl2 = round((win_sh - rec2 if hit2 else 0.0) - tot_c_s, 4)
                         p1_sum = float(p1_vec[i1] + p1_vec[i2])
                         ps_sum = float(pseb_vec[i1] + pseb_vec[i2])
-                        pe_orig_2b = float(
-                            max(0.0, p1_vec[i1] - disagree_k * abs(p1_vec[i1] - pseb_vec[i1]))
-                            + max(0.0, p1_vec[i2] - disagree_k * abs(p1_vec[i2] - pseb_vec[i2]))
-                        )
+                        pe_orig_2b = float(joint["p_exec"][b1_nm]) + float(joint["p_exec"][b2_nm])
                         tr2 = {
                             "station": st,
                             "day": day,
@@ -1263,17 +1529,24 @@ def main() -> int:
     ap.add_argument("--build", action="store_true", help="Build & cache 60d real multi-point L2 CLOB panel")
     ap.add_argument("--audit", action="store_true", help="Run 3-regime alignment audit & microstructure slices")
     ap.add_argument("--ablate", action="store_true", help="Run cross-season ablations on both core issues")
-    ap.add_argument("--cache", default=str(DEFAULT_CACHE_PKL))
+    ap.add_argument("--cache", default=None, help="Explicit panel .pkl path (defaults to SHA256-synced active panel)")
+    ap.add_argument("--no-auto-sync", action="store_true", help="Fail closed instead of auto-rebuilding if panel SHA256 != live artifact")
     ap.add_argument("--out-json", default=str(HOT / "cache" / "live_regime_l2_ablation_report.json"))
     args = ap.parse_args()
 
-    cache_p = Path(args.cache)
+    if args.cache:
+        cache_p = Path(args.cache)
+    elif args.build:
+        cache_p = SKELETON_CACHE_PKL
+    else:
+        cache_p = resolve_default_l2_panel_path(auto_rebuild=not args.no_auto_sync)
+
     if args.build or not cache_p.exists():
         panel = build_panel(cache_p)
     else:
         with cache_p.open("rb") as fh:
             panel = pickle.load(fh)
-        print(f"[LOAD] Loaded {cache_p} ({len(panel['mp_books'])} multi-point real L2 books)", flush=True)
+        print(f"[LOAD] Loaded {cache_p} (ver={panel.get('artifact_version', 'v23')}, {len(panel['mp_books'])} multi-point real L2 books)", flush=True)
 
     if args.audit:
         run_audit(panel)
