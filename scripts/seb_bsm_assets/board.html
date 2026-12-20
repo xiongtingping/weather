@@ -719,7 +719,7 @@ function draw(){
     el('thead',null,el('tr',null,[
       el('th',{class:'l'},'温度桶'),
       p0Vec?el('th',{title:'盘前集合预报先验 P0'},'盘前预报'):null,
-      el('th',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理概率 P_seb_cal':'不掺盘前预报的纯物理概率 P_seb'},isV32SerialVer?'物理概率(D3)':'纯物理概率'),
+      el('th',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理概率 P_seb_cal':'不掺盘前预报的纯物理概率 P_seb'},isV32SerialVer?'P_seb_cal':'纯物理概率'),
       el('th',{title:isV32SerialVer?'经 Stage-B 纯 NumPy PCHIP 串行贝叶斯更新后的正式服务概率 P1':'盘前预报与盘中实况极简融合后的正式服务概率 P1'},isV32SerialVer?'串行融合 P1':'正式融合 P1'),
       execVec?el('th',{title:`下游保守交易信念 P_exec（${execBrakeLbl}）`},execBrakeMode==='lcb_var_brake'?'交易信念(LCB)':'保守交易概率'):null,
       adjVec?el('th',{title:'扣卖一价与宽价差惩罚后的净下单优势 adj_edge'},`扣价差净优势${reqEdge!=null?` (≥${(reqEdge*100).toFixed(0)}%)`:''}`):null

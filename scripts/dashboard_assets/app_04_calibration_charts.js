@@ -2944,7 +2944,7 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
     }
     return `<tr${isMode ? ` class="sd-cmv-mode"` : ""}${trStyle}><td class="sd-cmv-bkt"${bktStyle}>${sdEsc(b.bucket)}${modeTag}${b0Tag}${deadTag}</td><td class="sd-cmv-pre">${sdPc(b.pre, 1)}</td>${sebCell}<td class="sd-cmv-post" style="--p:${pct}%">${sdPc(b.post, 1)}</td>${execCell}${lastCell}</tr>`;
   }).join("");
-  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="${sdEsc(opt.v32D3On ? "Stage-A D3 3参细网格自校准物理概率 P_seb_cal（三态混合删失 Student-t + A2FLOOR + D3 温校）" : "纯盘中实况物理概率 P_seb（三态混合删失 Student-t ＋ A2FLOOR 重尾垫）")}">${opt.v32D3On ? "物理(D3)" : "盘中物理"}</th>` : "";
+  const sebTh = hasSeb ? `<th class="sd-cmv-th-seb" title="${sdEsc(opt.v32D3On ? "Stage-A D3 3参细网格自校准物理概率 P_seb_cal（三态混合删失 Student-t + A2FLOOR + D3 温校）" : "纯盘中实况物理概率 P_seb（三态混合删失 Student-t ＋ A2FLOOR 重尾垫）")}">${opt.v32D3On ? "P_seb_cal" : "盘中物理"}</th>` : "";
   const execTh = hasSeb ? `<th class="sd-cmv-th-post" title="${sdEsc(execFormulaTip)}">${bMode === "lcb_var_brake" ? "交易信念(LCB)" : "交易信念"}</th>` : "";
   const lastTh = opt.marketBook
     ? `<th title="市场官方盘口中位价 (买一+卖一)/2；悬停单元格看买一、卖一、P_exec 边际与 Δ(P1−P0)">市场盘口</th>`
