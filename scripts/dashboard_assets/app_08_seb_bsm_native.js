@@ -393,7 +393,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
         el('div',null,[
           el('h4',null,isV32SerialVer?'1. 三态物理混合 + D3 细网格自校准 (P_seb_cal)':'1. 三态物理混合与左删失积分 (P_seb)'),
           el('p',null,isV32SerialVer
-            ?'T_max = max(R_max, T_fut)，三态 Student-t 混合（w_lock / π_break / π_adv + A2FLOOR）先在扩展细网格（G=169, pad=±6）导出累计分布纯数组 F_u，再经 D3 3 参温控（含 0-DOF 窄分布护栏 c_nar=0.85）独立自校准并按 R_max 单次左删失得权威 P_seb_cal 与 SSOT 闭式预期最高温。'
+            ?'T_max = max(R_max, T_fut)，三态 Student-t 混合（w_lock / π_break / π_adv + A2FLOOR）先在扩展细网格导出累计分布纯数组 F_u，再经 D3 3 参温控（含 0-DOF 窄分布护栏）独立自校准并按 R_max 单次左删失得权威 P_seb_cal 与 SSOT 闭式预期最高温。'
             :'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得纯物理概率 P_seb 与闭式预期最高温。')
         ]),
         el('div',null,[
@@ -413,10 +413,10 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
   main.appendChild(el('div',{class:'t8-telemetry'},[
     el('div',{class:'t8-tel-left'},[
       el('span',{class:'pill lock',title:isV32SerialVer
-        ?`引擎版本 ${engVer} · Stage-A 冻结 v31 三态物理核 + D3 细网格自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeMode==='lcb_var_brake'?'Brake_LCB_VAR06':'legacy_disagree_k'}`
+        ?`引擎版本 ${engVer} · Stage-A 物理核 + D3 细网格自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeMode==='lcb_var_brake'?'Brake_LCB_VAR06':'legacy_disagree_k'}`
         :`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},
         isV32SerialVer
-          ?`SEB-BSM v32 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车'}）`
+          ?`SEB-BSM 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车'}）`
           :`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
       el('span',{class:'pill '+(obsExp?'brk':'ok'),title:`地面 AWC 16 类全字段报文，最新观测 ${fmt(r.observation||r.cutoff)}`},[el('span',{class:'dot'}),`地面报文 ${fmt(r.observation||r.cutoff)}${m16.is_speci?' · 突发报':''}`]),
       el('span',{class:'pill '+satCls,title:MODE_ZH[r.mode]||r.mode},[el('span',{class:'dot'}),satPillTxt]),
@@ -808,7 +808,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
 
   const rightHero=el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
-      el('h2',{title:'单一权威纯物理分箱概率 P_seb（不掺盘前预报，车道 A 参考）'},'纯物理分箱概率（车道 A）'),
+      el('h2',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理分箱概率 P_seb_cal（不掺盘前预报，车道 A / B / 混合线同源输入）':'单一权威纯物理分箱概率 P_seb（不掺盘前预报，车道 A 参考）'},isV32SerialVer?'P_seb_cal 物理分箱概率（D3 自校准）':'纯物理分箱概率（车道 A）'),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
         sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,
         sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,
