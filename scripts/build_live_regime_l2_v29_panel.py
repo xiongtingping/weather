@@ -247,6 +247,21 @@ def build_l2_panel_for_artifact(
     sd_meta = l2_panel["sd_meta"]
     orig_frames = l2_panel["frames"]
 
+    from datetime import date as _date, timedelta as _timedelta
+    elev_map = seb_p1._load_station_elevations()
+    ta_hydro_map: dict[tuple[str, str, int], float] = {}
+    for (st_k, day_k, h_k), src_k in state_lookup.items():
+        ctx_k = src_k.get("ctx") or {}
+        t85_k = ctx_k.get("t850_h")
+        t70_k = ctx_k.get("t700_h")
+        if t85_k is not None and np.isfinite(float(t85_k)):
+            elev_k = float(elev_map.get(st_k, 50.0))
+            w_hl_k = max(0.0, min(1.0, (elev_k - seb_p1.V32_1_ELEV_BLEND_LO_M) / seb_p1.V32_1_ELEV_BLEND_SPAN_M))
+            if t70_k is not None and np.isfinite(float(t70_k)):
+                ta_hydro_map[(st_k, day_k, h_k)] = (1.0 - w_hl_k) * float(t85_k) + w_hl_k * float(t70_k)
+            else:
+                ta_hydro_map[(st_k, day_k, h_k)] = float(t85_k)
+
     sf_raw: dict[tuple[str, str, int], dict[str, Any]] = {}
     n_upd = 0
     n_fb = 0
@@ -268,6 +283,12 @@ def build_l2_panel_for_artifact(
         if s_feat.get("x_scale_v12") is not None:
             s_feat["x_scale_v12"] = [float(x) for x in s_feat["x_scale_v12"]]
         s_feat["yday_err_c"] = float(src["yday_err"])
+        prv_d = (_date.fromisoformat(day) - _timedelta(days=1)).isoformat()
+        t_cur_h = ta_hydro_map.get((st, day, H))
+        t_prv_h = ta_hydro_map.get((st, prv_d, H))
+        s_feat["dt_airmass_24h_c"] = (float(t_cur_h - t_prv_h) if (t_cur_h is not None and t_prv_h is not None) else None)
+        w_raw = (src.get("ctx") or {}).get("wspd_obs")
+        s_feat["wspd_obs_ms"] = (float(w_raw) if (w_raw is not None and np.isfinite(float(w_raw))) else 0.0)
         kw = seb_p1.build_canonical_infer_kwargs(
             artifact=art,
             station_id=st,

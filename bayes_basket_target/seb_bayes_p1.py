@@ -90,6 +90,7 @@ ARTIFACT_SCHEMA_V29 = "seb_bayes_p1_artifact_v29"
 ARTIFACT_SCHEMA_V30 = "seb_bayes_p1_artifact_v30"
 ARTIFACT_SCHEMA_V31 = "seb_bayes_p1_artifact_v31"
 ARTIFACT_SCHEMA_V32 = "seb_bayes_p1_artifact_v32"
+ARTIFACT_SCHEMA_V32_1 = "seb_bayes_p1_artifact_v32_1"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -114,11 +115,12 @@ POSTERIOR_VERSION_V29 = "p0_seb_bayes_v29"
 POSTERIOR_VERSION_V30 = "p0_seb_bayes_v30"
 POSTERIOR_VERSION_V31 = "p0_seb_bayes_v31"
 POSTERIOR_VERSION_V32 = "p0_seb_bayes_v32"
+POSTERIOR_VERSION_V32_1 = "p0_seb_bayes_v32_1"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
-    f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)
+    [f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)] + [ARTIFACT_SCHEMA_V32_1]
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
-    f"p0_seb_bayes_v{i}" for i in range(1, 33)
+    [f"p0_seb_bayes_v{i}" for i in range(1, 33)] + [POSTERIOR_VERSION_V32_1]
 )
 BOXCAR_MODE_LEGACY: str = "LEGACY"
 BOXCAR_MODE_NONE: str = "NONE"
@@ -267,7 +269,16 @@ V32_STAGE_B_POOLING_MODE: str = "S3_SERIAL_PCHIP_D3_V32"
 V32_D3_FINE_PAD: int = 6
 V32_D3_FINE_STEP_FRAC: float = 0.125
 V32_D3_CNAR_DEFAULT: float = 0.85
-_SCHEMA_OR_VER_RE = re.compile(r"^(?:seb_bayes_p1_artifact|p0_seb_bayes)_v(\d+)$")
+# v32.1 (Arm-H1_COLD_ONLY + A2b_M4_PECLET + clean 83d D3+S3 refit):
+# +2 global physical scalars (h1_cold_k_air, a2b_peclet_k), 0-DOF hydrostatic elevation blend
+# (T850->T700 over [600m, 1400m]), pivot=3.0°C one-way cold-breaks-warm yday_err annealing,
+# and sea-breeze/wind Péclet suppression of M4 clear-sky damping.
+V32_1_ELEV_BLEND_LO_M: float = 600.0
+V32_1_ELEV_BLEND_SPAN_M: float = 800.0
+V32_1_H1_COLD_PIVOT_C: float = 3.0
+V32_1_PECLET_WSPD_OFFSET_MS: float = 4.0
+V32_1_PECLET_WSPD_COEF: float = 0.15
+_SCHEMA_OR_VER_RE = re.compile(r"^(?:seb_bayes_p1_artifact|p0_seb_bayes)_v(\d+)(?:_(\d+))?$")
 
 
 @dataclass(frozen=True)
@@ -286,6 +297,7 @@ class SchemaCapabilities:
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
     serial_pchip_stage_b: bool
+    is_v32_1_plus: bool
     is_v32_plus: bool
     is_v31_plus: bool
     is_v30_plus: bool
@@ -311,12 +323,19 @@ class SchemaCapabilities:
     is_v2_plus: bool
 
 
-def schema_version_num(schema_or_version: str | None) -> int:
-    """Parse numeric SEB version from artifact schema or posterior version (0 if unrecognized)."""
+def schema_version_tuple(schema_or_version: str | None) -> tuple[int, int]:
+    """Parse ``(major, minor)`` SEB version tuple from artifact schema or posterior version."""
     if not isinstance(schema_or_version, str):
-        return 0
+        return (0, 0)
     m = _SCHEMA_OR_VER_RE.match(schema_or_version.strip())
-    return int(m.group(1)) if m else 0
+    if not m:
+        return (0, 0)
+    return (int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 0)
+
+
+def schema_version_num(schema_or_version: str | None) -> int:
+    """Parse numeric major SEB version from artifact schema or posterior version (0 if unrecognized)."""
+    return schema_version_tuple(schema_or_version)[0]
 
 
 def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> SchemaCapabilities:
@@ -329,7 +348,8 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         doc_map = {}
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
-    ver = schema_version_num(raw_schema)
+    ver, minor = schema_version_tuple(raw_schema)
+    is_v32_1 = (ver, minor) >= (32, 1)
     is_v32 = ver >= 32
     is_v31 = ver >= 31
     is_v30 = ver >= 30
@@ -341,7 +361,8 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         else (V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28))
     )
     feature_profile = str(doc_map.get("feature_profile") or default_fp)
-    post_ver = str(doc_map.get("posterior_version") or f"p0_seb_bayes_v{ver}")
+    default_pv = f"p0_seb_bayes_v{ver}_{minor}" if minor > 0 else f"p0_seb_bayes_v{ver}"
+    post_ver = str(doc_map.get("posterior_version") or default_pv)
     return SchemaCapabilities(
         version_num=ver,
         schema=raw_schema,
@@ -355,6 +376,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
         serial_pchip_stage_b=is_v32,
+        is_v32_1_plus=is_v32_1,
         is_v32_plus=is_v32,
         is_v31_plus=is_v31,
         is_v30_plus=is_v30,
@@ -1808,6 +1830,118 @@ def compute_v28_h2p_gate(hours_to_peak: float | None, *, scale_h: float = V28_H2
     return float(expit(max(-12.0, min(12.0, -h2p / float(scale_h)))))
 
 
+def compute_v32_1_hydro_airmass_dt_c(
+    *,
+    elevation_m: float,
+    hour: int,
+    upper_air_24h: Mapping[str, Sequence[float | None]] | None,
+    yday_upper_air_24h: Mapping[str, Sequence[float | None]] | None,
+    elev_blend_lo_m: float = V32_1_ELEV_BLEND_LO_M,
+    elev_blend_span_m: float = V32_1_ELEV_BLEND_SPAN_M,
+) -> float | None:
+    """0-DOF hydrostatic elevation-blended signed 24h upper-air temperature change (today - yday, °C).
+
+    ``w_hl = clip((elev_m - 600) / 800, 0, 1)``, ``T_air = (1 - w_hl) * T850 + w_hl * T700``.
+    Falls back to ``T850`` when ``T700`` is missing; returns ``None`` if either day lacks finite ``T850``.
+    """
+    if not isinstance(upper_air_24h, Mapping) or not isinstance(yday_upper_air_24h, Mapping):
+        return None
+    h_idx = max(0, min(23, int(hour)))
+    w_hl = max(0.0, min(1.0, (float(elevation_m) - float(elev_blend_lo_m)) / max(float(elev_blend_span_m), 1.0)))
+
+    def _extract_pair(ua_map: Mapping[str, Sequence[float | None]]) -> tuple[float | None, float | None]:
+        t85_arr = ua_map.get("t850_c")
+        if not isinstance(t85_arr, Sequence) or h_idx >= len(t85_arr) or t85_arr[h_idx] is None:
+            return None, None
+        try:
+            t85 = float(t85_arr[h_idx])
+        except (TypeError, ValueError):
+            return None, None
+        if not math.isfinite(t85):
+            return None, None
+        t70: float | None = None
+        t70_arr = ua_map.get("t700_c")
+        if isinstance(t70_arr, Sequence) and h_idx < len(t70_arr) and t70_arr[h_idx] is not None:
+            try:
+                t70_v = float(t70_arr[h_idx])
+                if math.isfinite(t70_v):
+                    t70 = t70_v
+            except (TypeError, ValueError):
+                t70 = None
+        return t85, t70
+
+    t85_cur, t70_cur = _extract_pair(upper_air_24h)
+    t85_prv, t70_prv = _extract_pair(yday_upper_air_24h)
+    if t85_cur is None or t85_prv is None:
+        return None
+    # Strictly same pressure level across both days: blend with T700 only if BOTH days have finite T700.
+    if t70_cur is not None and t70_prv is not None:
+        t_cur = (1.0 - w_hl) * t85_cur + w_hl * t70_cur
+        t_prv = (1.0 - w_hl) * t85_prv + w_hl * t70_prv
+    else:
+        t_cur = t85_cur
+        t_prv = t85_prv
+    return float(t_cur - t_prv)
+
+
+def compute_v32_1_h1_cold_yday_gate(
+    *,
+    yday_err_c: float,
+    dt_airmass_24h_c: float | None,
+    k_air: float,
+    pivot_c: float = V32_1_H1_COLD_PIVOT_C,
+) -> float:
+    """Asymmetric one-way cold-breaks-warm persistence annealing gate ``g_H1 in (0, 1]``.
+
+    Active strictly when ``yday_err_c > 0`` AND ``dt_airmass_24h_c < -pivot_c``:
+    ``g_H1 = exp(-k_air * max(0, -dt_airmass_24h_c - pivot_c))``.
+    Strictly ``1.0`` on ``yday_err_c <= 0``, warming/neutral airmass, missing upper-air, or ``k_air <= 0``.
+    """
+    k_v = float(k_air)
+    if k_v <= 0.0 or dt_airmass_24h_c is None:
+        return 1.0
+    try:
+        dt_v = float(dt_airmass_24h_c)
+        yd_v = float(yday_err_c)
+    except (TypeError, ValueError):
+        return 1.0
+    if not (math.isfinite(dt_v) and math.isfinite(yd_v)) or yd_v <= 0.0:
+        return 1.0
+    z_cold = max(0.0, -dt_v - float(pivot_c))
+    if z_cold <= 0.0:
+        return 1.0
+    return float(math.exp(-k_v * z_cold))
+
+
+def compute_v32_1_a2b_peclet_m4_mult(
+    *,
+    phi_sb: float,
+    wspd_obs_ms: float | None,
+    k_pec: float,
+) -> float:
+    """Sea-breeze / advective Péclet suppression multiplier ``f_pec in (0, 1]`` on M4 clear-sky damping.
+
+    ``peclet_drive = max(0, phi[5]) + 0.15 * max(0, wspd_obs_ms - 4.0)``,
+    ``f_pec = exp(-k_pec * peclet_drive)``. Strictly ``1.0`` when ``k_pec <= 0``.
+    """
+    k_v = float(k_pec)
+    if k_v <= 0.0:
+        return 1.0
+    sb_v = max(0.0, float(phi_sb)) if math.isfinite(float(phi_sb)) else 0.0
+    w_v = 0.0
+    if wspd_obs_ms is not None:
+        try:
+            wf = float(wspd_obs_ms)
+            if math.isfinite(wf):
+                w_v = wf
+        except (TypeError, ValueError):
+            w_v = 0.0
+    drive = sb_v + V32_1_PECLET_WSPD_COEF * max(0.0, w_v - V32_1_PECLET_WSPD_OFFSET_MS)
+    if drive <= 0.0:
+        return 1.0
+    return float(math.exp(-k_v * drive))
+
+
 def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
     caps = resolve_schema_capabilities(schema)
     if caps.is_v12_plus:
@@ -1970,6 +2104,17 @@ def validate_artifact(
                     s3_nd = m["pooling_s3_global_no_d3"]
                     if isinstance(s3_nd, (str, bytes)) or not isinstance(s3_nd, Sequence) or len(s3_nd) != N_POOL_S3_V11:
                         raise ContractError(f"seb_p1_artifact_v32_s3_nod3_dim:{mode_name}")
+            if caps.is_v32_1_plus or ("v32_1_stage_a_physics" in m and m.get("v32_1_stage_a_physics") is not None):
+                v32_1_p = m.get("v32_1_stage_a_physics")
+                if not isinstance(v32_1_p, Mapping):
+                    raise ContractError(f"seb_p1_artifact_v32_1_physics_invalid:{mode_name}")
+                ka_v = _finite_float(v32_1_p.get("h1_cold_k_air", 0.0), f"seb_p1_artifact_v32_1_k_air_nonfinite:{mode_name}")
+                pv_v = _finite_float(v32_1_p.get("h1_cold_pivot_c", V32_1_H1_COLD_PIVOT_C), f"seb_p1_artifact_v32_1_piv_nonfinite:{mode_name}")
+                kp_v = _finite_float(v32_1_p.get("a2b_peclet_k", 0.0), f"seb_p1_artifact_v32_1_k_pec_nonfinite:{mode_name}")
+                elo_v = _finite_float(v32_1_p.get("elev_blend_lo_m", V32_1_ELEV_BLEND_LO_M), f"seb_p1_artifact_v32_1_elo_nonfinite:{mode_name}")
+                esp_v = _finite_float(v32_1_p.get("elev_blend_span_m", V32_1_ELEV_BLEND_SPAN_M), f"seb_p1_artifact_v32_1_esp_nonfinite:{mode_name}")
+                if not (0.0 <= ka_v <= 5.0 and 0.0 <= pv_v <= 10.0 and 0.0 <= kp_v <= 5.0 and 0.0 <= elo_v <= 3000.0 and 100.0 <= esp_v <= 5000.0):
+                    raise ContractError(f"seb_p1_artifact_v32_1_physics_range:{mode_name}")
         if caps.is_v15_plus:
             expected_retired = (
                 list(V22_RETIRED_MEAN_SLOTS)
@@ -2131,6 +2276,8 @@ def infer(
     solar_elev_deg: float | None = None,
     gfs_upper_air_state: str | None = None,
     gfs_g_deep: float | None = None,
+    dt_airmass_24h_c: float | None = None,
+    wspd_obs_ms: float | None = None,
     floor: float = PROBABILITY_FLOOR,
 ) -> dict[str, Any]:
     """Single-step closed-form SEB-Bayes P1 inference (v26/v25..v11 default + read-only v9..v1 compatible)."""
@@ -2345,9 +2492,34 @@ def infer(
         if m4_kap > 0.0
         else 0.0
     )
-    rho = rho0 * (1.0 - m4_kap * g_m4_v)
+    v32_1_phys = (
+        mode_doc.get("v32_1_stage_a_physics")
+        if isinstance(mode_doc.get("v32_1_stage_a_physics"), Mapping)
+        else None
+    )
+    v32_1_k_air = float(v32_1_phys.get("h1_cold_k_air") or 0.0) if v32_1_phys is not None else 0.0
+    v32_1_piv = float(v32_1_phys.get("h1_cold_pivot_c", V32_1_H1_COLD_PIVOT_C)) if v32_1_phys is not None else V32_1_H1_COLD_PIVOT_C
+    v32_1_k_pec = float(v32_1_phys.get("a2b_peclet_k") or 0.0) if v32_1_phys is not None else 0.0
+    v32_1_f_pec = (
+        compute_v32_1_a2b_peclet_m4_mult(phi_sb=float(phi[5]), wspd_obs_ms=wspd_obs_ms, k_pec=v32_1_k_pec)
+        if (m4_kap > 0.0 and v32_1_k_pec > 0.0)
+        else 1.0
+    )
+    v32_1_g_h1 = (
+        compute_v32_1_h1_cold_yday_gate(
+            yday_err_c=yd,
+            dt_airmass_24h_c=dt_airmass_24h_c,
+            k_air=v32_1_k_air,
+            pivot_c=v32_1_piv,
+        )
+        if v32_1_k_air > 0.0
+        else 1.0
+    )
+    g_m4_eff = g_m4_v * v32_1_f_pec
+    rho = rho0 * (1.0 - m4_kap * g_m4_eff)
+    yd_eff = yd * v32_1_g_h1
     b0_rem = (float(params[3]) * rem) if is_v12_art else 0.0
-    mu_fut = cfut + rho * t_dev_eff + b0_rem + float(np.dot(phi, th)) + float(th[8]) * (yd * (1.0 - rho))
+    mu_fut = cfut + rho * t_dev_eff + b0_rem + float(np.dot(phi, th)) + float(th[8]) * (yd_eff * (1.0 - rho))
     sigma_fut = sig_fl + math.exp(max(-4.5, min(2.5, float(np.dot(x_scale, sc)))))
 
     if is_v11_art:
@@ -2700,6 +2872,19 @@ def infer(
                 round(float(gfs_g_deep), 6)
                 if (gfs_g_deep is not None and math.isfinite(float(gfs_g_deep)))
                 else V31_S1B_G_DEEP_FALLBACK
+            )
+        if caps.is_v32_1_plus or v32_1_phys is not None:
+            receipt_v11["v32_1_h1_yday_gate"] = round(v32_1_g_h1, 6)
+            receipt_v11["v32_1_a2b_peclet_mult"] = round(v32_1_f_pec, 6)
+            receipt_v11["v32_1_dt_airmass_24h_c"] = (
+                round(float(dt_airmass_24h_c), 5)
+                if (dt_airmass_24h_c is not None and math.isfinite(float(dt_airmass_24h_c)))
+                else None
+            )
+            receipt_v11["v32_1_wspd_obs_ms"] = (
+                round(float(wspd_obs_ms), 4)
+                if (wspd_obs_ms is not None and math.isfinite(float(wspd_obs_ms)))
+                else None
             )
         return _seal(receipt_v11)
 
@@ -3931,6 +4116,7 @@ def build_live_seb_state(
     yday_err_c: float,
     shape_spread_c: float,
     upper_air_24h: Mapping[str, Sequence[float | None]] | None = None,
+    yday_upper_air_24h: Mapping[str, Sequence[float | None]] | None = None,
     latest_report: Mapping[str, Any] | None = None,
     latest_local_hour: float | None = None,
     as_of_local_hour: float | None = None,
@@ -4742,6 +4928,25 @@ def build_live_seb_state(
         "raw_slope_anom": round(float(slope_anom), 6),
         "ua_adv_raw": round(float(ua_adv_raw), 6),
         "upper_air_active": bool(upper_air_24h is not None),
+        "dt_airmass_24h_c": (
+            round(float(_dt_air_v32_1), 5)
+            if (
+                _dt_air_v32_1 := compute_v32_1_hydro_airmass_dt_c(
+                    elevation_m=elev_m,
+                    hour=h_clamped,
+                    upper_air_24h=upper_air_24h,
+                    yday_upper_air_24h=yday_upper_air_24h,
+                )
+            )
+            is not None
+            else None
+        ),
+        "wspd_obs_ms": round(
+            float(_w_obs_v32_1)
+            if ((_w_obs_v32_1 := _val(h_clamped, "wind_mps")) is not None and math.isfinite(float(_w_obs_v32_1)))
+            else 0.0,
+            4,
+        ),
     }
     if is_v31_s1b_k1:
         out_state["gfs_upper_air_state"] = v31_gfs_ua_state
@@ -5025,6 +5230,9 @@ def build_canonical_infer_kwargs(
     if caps.is_v31_plus:
         kwargs_out["gfs_upper_air_state"] = seb_state.get("gfs_upper_air_state")
         kwargs_out["gfs_g_deep"] = seb_state.get("gfs_g_deep")
+    if caps.is_v32_1_plus:
+        kwargs_out["dt_airmass_24h_c"] = seb_state.get("dt_airmass_24h_c")
+        kwargs_out["wspd_obs_ms"] = seb_state.get("wspd_obs_ms")
     return kwargs_out
 
 

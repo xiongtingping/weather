@@ -2599,7 +2599,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "v32_gates": _g_cur,
         }
 
-    _is_v32 = str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v32" or bool(v32_arch)
+    _is_v32 = str(doc.get("schema") or "").startswith("seb_bayes_p1_artifact_v32") or bool(v32_arch)
     _enable_d3 = doc.get("enable_d3") if isinstance(doc.get("enable_d3"), bool) else (
         v32_arch.get("enable_d3_default") if isinstance(v32_arch.get("enable_d3_default"), bool) else None
     )
@@ -4074,12 +4074,16 @@ def _load_actual_reconciled_flows(
 
 
 def _bucket_center_c(label: Any) -> float | None:
-    """Parse a Polymarket bucket label ('20°C', '68-69°F', '13°C or below', etc.) to °C."""
+    """Parse a Polymarket bucket label ('20°C', '68-69°F', '68°F to 69°F', '13°C or below', etc.) to °C."""
     if not label:
         return None
     s = str(label).strip()
     is_f = "°F" in s or "F" in s.upper() and "°C" not in s and "C" not in s.upper()
-    m_range = re.search(r"(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)", s)
+    m_range = re.search(
+        r"(-?\d+(?:\.\d+)?)\s*(?:(?:°?\s*[CF]\s+)?to\s+|[-–—]\s*)(-?\d+(?:\.\d+)?)",
+        s,
+        re.I,
+    )
     if m_range:
         val = 0.5 * (float(m_range.group(1)) + float(m_range.group(2)))
     else:
@@ -4299,12 +4303,13 @@ def _summarize_lane_blockers(
         now = now.replace(tzinfo=timezone.utc)
     et_tz = ZoneInfo("America/New_York")
     today_et = now.astimezone(et_tz).date().isoformat()
+    cutoff_12h = now - timedelta(hours=12)
     cutoff_24h = now - timedelta(hours=24)
     cutoff_7d = now - timedelta(days=7)
 
     buckets: dict[str, dict[str, Any]] = {
         w: {"total": 0, "sds": set(), "counts": {}, "code_sds": {}, "samples": {}}
-        for w in ("h24", "today_et", "d7", "all")
+        for w in ("h12", "h24", "today_et", "d7", "all")
     }
 
     for row in rows:
@@ -4322,6 +4327,8 @@ def _summarize_lane_blockers(
                 win_keys.append("d7")
             if dt >= cutoff_24h:
                 win_keys.append("h24")
+            if dt >= cutoff_12h:
+                win_keys.append("h12")
             if dt.astimezone(et_tz).date().isoformat() == today_et:
                 win_keys.append("today_et")
         for wk in win_keys:
@@ -4418,7 +4425,7 @@ _OBS_LANE_SETTING_KEYS: tuple[str, ...] = (
     "use_entangled_pair_b", "min_entangle_ratio_b", "min_leg_prob_b",
     "max_bypassed_b0_mass_b", "max_upper_tail_prob_b",
     "forbid_cold_underdog_b", "allow_b_after_dead_a",
-    "live_zones_a", "live_zones_b",
+    "allowed_units_a", "live_zones_a", "live_zones_b",
     "require_lower_bound_locked_b", "require_current_evidence_hour",
     "max_evidence_lag_hours",
     "require_non_negative_seb_edge_a", "record_zone_zero_control",
@@ -5450,6 +5457,7 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
     buy_rows = [x for x in enriched if x["action"] == "BUY"]
     mode_specs = [
         ("TAKER_1B", "单桶吃单 TAKER_1B"),
+        ("TAKER_2B", "双桶覆盖 TAKER_2B"),
         ("MAKER_1B", "宽差挂单 MAKER_1B"),
     ]
     by_mode = [

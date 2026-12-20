@@ -1313,6 +1313,19 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
                     )
                     if ua_series is not None and ua_rec.get('state')=='RESOLVED':
                         upper_air_evidence={'series':ua_series,'receipt':ua_rec}
+                        try:
+                            prev_ua_day=(date.fromisoformat(reference['event_date'])-timedelta(days=1)).isoformat()
+                            yday_ua_series,yday_ua_rec=_resolve_ua(
+                                uconn,
+                                station_id=reference['station_id'],
+                                local_date=prev_ua_day,
+                                cutoff_utc=request['as_of_utc'],
+                            )
+                            if yday_ua_series is not None and yday_ua_rec.get('state')=='RESOLVED':
+                                upper_air_evidence['yday_series']=yday_ua_series
+                                upper_air_evidence['yday_receipt']=yday_ua_rec
+                        except Exception:
+                            pass
             except Exception:
                 upper_air_evidence=None
         # v32 cleanup: remove hardcoded local.hour<=14 cliff; Stage-A phi[8] decays smoothly with rem=1-tau

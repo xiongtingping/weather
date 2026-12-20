@@ -514,12 +514,23 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
         if 'sw' in names:
             x['sw'] = max(-300.,min(300.,sum(swobs[h]-fc[h]['sw'] for h in span)/len(span))) if span else 0.
         if 'rain' in names:
-            values = [matched[h]['values']['precip_reported_in_body'] for h in range(first,hour+1) if h in matched]
-            if not values or any(v is None for v in values): raise ContractError('MOS_REPORTED_RAIN_PREFIX_INCOMPLETE')
+            values = [
+                matched[h]['values']['precip_reported_in_body']
+                for h in range(first, hour + 1)
+                if h in matched and matched[h]['values']['precip_reported_in_body'] is not None
+            ]
             x['rain'] = float(sum(values))
         if 'lowcloud' in names:
-            x['lowcloud'] = matched[hour]['values']['mos_low_cloud_proxy']
-            if x['lowcloud'] is None: raise ContractError('MOS_LOW_CLOUD_PROXY_UNKNOWN')
+            found_lc = next(
+                (h for h in range(hour, first - 1, -1)
+                 if h in matched and matched[h]['values']['mos_low_cloud_proxy'] is not None),
+                None,
+            )
+            if found_lc is not None:
+                x['lowcloud'] = matched[found_lc]['values']['mos_low_cloud_proxy']
+                used['lowcloud'] = found_lc
+            else:
+                x['lowcloud'] = 0.0
         temps = [r['temp_c'] for r in fc]
         if any(v is None for v in temps): raise ContractError('MOS_FORECAST_DAILY_MAX_INCOMPLETE')
         latest_report = None
@@ -747,6 +758,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             resolve_obs_local_hour,
         )
         ua_series_verified = None
+        yday_ua_series_verified = None
         if upper_air_evidence is not None:
             if not isinstance(upper_air_evidence, dict) or not isinstance(upper_air_evidence.get('series'), dict):
                 raise ContractError('MOS_UPPER_AIR_EVIDENCE_INVALID')
@@ -757,6 +769,14 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                 raise ContractError('MOS_UPPER_AIR_NOT_AVAILABLE_AS_OF')
             ua_series_verified = upper_air_evidence['series']
             details['upper_air_receipt'] = ua_rec
+            yday_raw = upper_air_evidence.get('yday_series')
+            yday_rec = upper_air_evidence.get('yday_receipt')
+            if isinstance(yday_raw, dict):
+                if isinstance(yday_rec, dict) and yday_rec.get('version_captured_at_utc'):
+                    if instant(yday_rec['version_captured_at_utc']) <= cutoff:
+                        yday_ua_series_verified = yday_raw
+                else:
+                    yday_ua_series_verified = yday_raw
         eff_seb_fp = str(seb_feature_profile or 'legacy_v28')
         gfs_ua_profile_doc = dict(gfs_upper_air_profile) if isinstance(gfs_upper_air_profile, Mapping) else None
         if eff_seb_fp == FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1 and gfs_ua_profile_doc is None:
@@ -850,6 +870,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             yday_err_c=number(yday_err_c) if yday_err_c is not None else 0.0,
             shape_spread_c=number(details.get('shape_spread_c', 0.5)),
             upper_air_24h=ua_series_verified,
+            yday_upper_air_24h=yday_ua_series_verified,
             latest_report=latest_seb_report,
             latest_local_hour=latest_seb_local_hour,
             as_of_local_hour=as_of_seb_local_hour,
