@@ -125,7 +125,7 @@ function sdDetMedian(day, basis){
 // 市场和下单 as one block, set apart from what is above it (user 2026-11-06 「"市场和下单"属于一个板块内容，要和上方的
 // "WRF 最高温预报"板块做区分」): a framed box in the order tool's colour, opened by its own heading.
 function sdMarketBox(inner){
-  return `<section class="sd-market-box"><div class="sd-market-h">市场和下单 <small>市场盘口、模型对市场的逐桶概率，与实盘下单器</small></div>${inner}</section>`;
+  return `<section class="sd-market-box" hidden><div class="sd-market-h">市场和下单 <small>市场盘口与实盘下单器</small></div>${inner}</section>`;
 }
 // 模型 run 与权重 sits right under the chain (user 2026-11-06 「模型 run 与权重移动到"模型概率"下方」), and the
 // TAF/METAR card under it, out of 旁证 (「模型 run 与权重移动到TAF 和 METAR 报文上方」).
@@ -246,8 +246,15 @@ function sdChain(day){
     ? `× MOS ${sdTempSg(p1.delta_total_c, 2, day)}`
     : "× SEB 贝叶斯";
   const p1VerChain = (p1 && p1.version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
+  const wbChain = (typeof D !== "undefined" && D && D.seb_bayes_whitebox) || {};
+  const hsChain = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
+  const isV32Chain = wbChain.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerChain));
+  const d3OnChain = wbChain.enable_d3 === true;
+  const bModeChain = String(hsChain.brake_mode || "legacy_disagree_k").toLowerCase();
   const mosTip = isSebP1
-    ? `P1（${p1VerChain}）＝盘中三态物理推演（维持态 / 破云态 / 平流突破态，全字段机场报文＋卫星日照）× 极简融合（10 活跃标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`
+    ? (isV32Chain
+      ? `P1（${p1VerChain} · ${wbChain.stage_b_pooling_mode || "串行解耦"}）＝Stage-A 三态物理核${d3OnChain ? "＋D3 细网格自校准输出 P_seb_cal" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${wbChain.active_pool_count ?? 10} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）→ 下游 ${bModeChain === "lcb_var_brake" ? `Brake_LCB_VAR06（λ=${hsChain.brake_lcb_lambda ?? 0.75}, c0=${hsChain.brake_var_c0 ?? 0.06}, c1=${hsChain.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsChain.disagree_penalty_k ?? 0.25}）`}；零宽限，不回退旧 P1。`
+      : `P1（${p1VerChain}）＝盘中三态物理推演（维持态 / 破云态 / 平流突破态，全字段机场报文＋卫星日照）× 极简融合（${wbChain.active_pool_count ?? 10} 活跃标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`)
     : `P1（${p1VerChain} / p0_mos_bayes_v10）＝盘前预报 × 盘中实况更新，并排除低于已出最高温的温度桶；零宽限，不回退旧 P1。`;
   const det = sdDeterministic(day, true);
   const p = sdProbabilityCards(day, true);
@@ -532,97 +539,7 @@ function sdStatsTable(day, S){
     <div class="muted sd-sub">众数桶对市场：${agree}</div>`;
 }
 
-// Temperature on the vertical axis: rows are rungs, the warmest on top.
-function sdDistSvg(day, S){
-  const axis = (day.axis || []).slice().reverse();
-  if(!axis.length) return "";
-  const n = S.length, barH = 5, gap = 1, rowH = n * (barH + gap) + 8, top = 14, left = 96, W = 520, right = 40;
-  const H = top + axis.length * rowH + 22;
-  let pmax = 0.05;
-  S.forEach(s => Object.values(s.vector || {}).forEach(v => { if(v > pmax) pmax = v; }));
-  pmax = Math.min(1, Math.ceil(pmax * 10) / 10);
-  const x = p => left + (W - left - right) * p / pmax;
-  const excl = new Set(((day.stages || {})["P1"] || {}).excluded || []);
-  // y of a temperature: its rung's row, linearly inside the rung.
-  const yOf = t => {
-    if(t == null) return null;
-    for(let i = 0; i < axis.length; i++){
-      const r = axis[i];
-      const w = r.lo_c != null && r.hi_c != null ? r.hi_c - r.lo_c : 1;
-      const lo = r.lo_c != null ? r.lo_c : r.hi_c - w, hi = r.hi_c != null ? r.hi_c : r.lo_c + w;
-      if(t >= lo && t < hi || (i === 0 && t >= hi) || (i === axis.length - 1 && t < lo)){
-        const f = Math.max(0, Math.min(1, (t - lo) / (hi - lo)));
-        return top + i * rowH + (1 - f) * rowH;
-      }
-    }
-    return null;
-  };
-  let g = "";
-  axis.forEach((r, i) => {
-    const y0 = top + i * rowH;
-    g += `<rect x="0" y="${y0}" width="${W}" height="${rowH}" fill="${i % 2 ? "var(--soft)" : "transparent"}" opacity=".35"/>`;
-    g += `<text x="${left - 6}" y="${y0 + rowH / 2 + 4}" text-anchor="end" class="trend-lb"${excl.has(r.bucket) ? ' text-decoration="line-through" opacity=".5"' : ""}>${sdEsc(r.bucket)}</text>`;
-    S.forEach((s, k) => {
-      const p = (s.vector || {})[r.bucket] || 0;
-      const y = y0 + 4 + k * (barH + gap);
-      g += `<rect x="${left}" y="${y}" width="${Math.max(0.5, x(p) - left).toFixed(1)}" height="${barH}" fill="${SD_COL[s.key]}"${s.key === "MKT" ? ' opacity=".75"' : ""}><title>${sdEsc(s.label)} ${sdEsc(r.bucket)}：${sdPc(p, 2)}</title></rect>`;
-      if(s.stats && s.stats.mode === r.bucket) g += `<text x="${x(p) + 3}" y="${y + barH}" font-size="8" fill="${SD_COL[s.key]}">◆${sdPc(p, 0)}</text>`;
-    });
-  });
-  // Mean of each series as a tick on the left margin, at its temperature.
-  S.forEach((s, k) => {
-    const y = yOf(s.stats && s.stats.mean_c);
-    if(y == null) return;
-    g += `<line x1="${left - 2}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${SD_COL[s.key]}" stroke-dasharray="${s.key === "MKT" ? "2 3" : "6 3"}" opacity=".7"><title>${sdEsc(s.label)} 均值 ${sdTemp(s.stats.mean_c, 2, day)}</title></line>`;
-  });
-  const marks = [];
-  if(day.running_high_c != null) marks.push([day.running_high_c, "已报最高", "var(--red)"]);
-  const tx = (((day.stages || {})["P0"] || {}).taf_witness || {}).tx_c;
-  if(tx != null) marks.push([tx, "TAF TX", "var(--violet)"]);
-  marks.forEach(([t, label, col]) => {
-    const y = yOf(t);
-    if(y == null) return;
-    g += `<line x1="${left}" x2="${W - right}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.5"/><text x="${W - right + 2}" y="${y + 3}" font-size="9" fill="${col}">${label} ${sdTempV(t, 0, day)}</text>`;
-  });
-  for(let p = 0; p <= pmax + 1e-9; p += pmax / 4){
-    g += `<line x1="${x(p)}" x2="${x(p)}" y1="${top}" y2="${H - 18}" stroke="var(--line)"/><text x="${x(p)}" y="${H - 6}" text-anchor="middle" class="trend-ax">${Math.round(p * 100)}%</text>`;
-  }
-  return `<svg class="sd-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMin meet">${g}</svg>
-    <div class="muted sd-sub">每档 ${S.length} 条横条依次为 ${S.map(s => `<b style="color:${SD_COL[s.key]}">${sdEsc(s.label)}</b>`).join("、")}；虚线＝各序列均值所在温度；◆＝众数；划线桶＝报文已排除。</div>`;
-}
-
-function sdBucketTable(day, S){
-  const columns = ["P0", "P1"].map(key => S.find(s => s.key === key) || {key, label: key === "P1" ? "P1 (P0＋MOS)" : key + " 概率", missing:true});
-  columns.push(...S.filter(s => s.key === "MKT"));
-  const head = (day.stages || {})[day.head_stage] || {};
-  const headLabel = day.head_stage === "P1" && head.probability_method === "P0_MOS_BAYES" ? "P1(MOS)" : day.head_stage;
-  const book = {};
-  ((day.market || {}).book || []).forEach(b => book[b.bucket] = b);
-  const mk = (day.market || {}).vector || {};
-  const rows = (day.axis || []).slice().reverse().map(r => {
-    const p = (head.vector || {})[r.bucket], q = mk[r.bucket], b = book[r.bucket] || {};
-    const diff = p != null && q != null ? p - q : null;
-    // Each series' mode and mean bucket marked in its own column (user
-    // 2026-10-07「突出均值桶和众数桶」): the mode cell bold on the series'
-    // tint, the mean bucket outlined; tags say which is which.
-    const cell = s => {
-      const st = s.stats || {}, isMode = st.mode === r.bucket, isMean = st.mean_bucket === r.bucket;
-      const c = SD_COL[s.key];
-      const style = (isMode ? `background:color-mix(in srgb,${c} 22%,transparent);font-weight:750;font-size:14.5px;` : "")
-        + (isMean ? `box-shadow:inset 0 0 0 2px ${c};` : "");
-      const tags = (isMode ? `<span class="sd-tag" style="background:${c}">众</span>` : "") + (isMean ? `<span class="sd-tag sd-tag-o" style="color:${c};border-color:${c}">均</span>` : "");
-      return `<td class="mono${s.key === "MKT" ? "" : " sd-prob-col"}" style="--c:${c};${style}">${sdPc((s.vector || {})[r.bucket])}${tags}</td>`;
-    };
-    const anyKey = S.some(s => (s.stats || {}).mode === r.bucket || (s.stats || {}).mean_bucket === r.bucket);
-    return `<tr><td style="font-size:${anyKey ? 16 : 14}px;font-weight:${anyKey ? 750 : 600}">${sdEsc(r.bucket)}</td>${columns.map(cell).join("")}
-      <td class="mono ${diff == null ? "" : diff > 0.03 ? "up" : diff < -0.03 ? "down" : ""}">${diff == null ? "—" : sdSg(100 * diff, 1)}</td>
-      <td class="mono">${sdN(b.best_bid, 3)}</td><td class="mono">${sdN(b.best_ask, 3)}</td></tr>`;
-  }).join("");
-  return `<div class="sd-t">逐桶概率（${sdEsc(headLabel)} 与市场之差以百分点显示）</div><div class="scroll"><table class="sd-tab"><thead><tr><th>温度桶</th>${
-    columns.map(s => `<th${s.key === "MKT" ? "" : ' class="sd-prob-col"'} style="--c:${SD_COL[s.key]};color:${SD_COL[s.key]}">${sdEsc(s.label)}${s.missing ? '<div class="sd-sub muted">尚未生成</div>' : ""}</th>`).join("")}<th>${sdEsc(headLabel)}−市场</th><th>买一</th><th>卖一</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub"><span class="sd-tag" style="background:var(--muted)">众</span>＝该序列众数桶（底色）· <span class="sd-tag sd-tag-o" style="color:var(--muted);border-color:var(--muted)">均</span>＝均值桶（生产口径：概率加权平均档位最近的桶，描边）· 盘口 ${sdLocal((day.market || {}).observed_at_utc, true)}（${sdAgo((day.market || {}).observed_at_utc)}）${
-      (day.market || {}).reference_state !== "complete" ? ` · <span class="down">市场向量不完整：${sdEsc((day.market || {}).reference_reason)}</span>` : ""} · 中价和 ${sdN((day.market || {}).mid_sum, 3)}</div>`;
-}
+// (sdDistSvg & sdBucketTable retired: replaced by P0·P_seb·P1·市场盘口 distribution chart and P1 hero table)
 
 // The native deterministic products as P0's regression read them (charter 281
 // v3: 7 native global + <=36h 4 native regional, with L1 terrain + L2

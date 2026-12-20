@@ -6,21 +6,15 @@
 <title>SEB-BSM 盘中物理状态机与时间轴看板</title>
 <style>
 :root{
-  color-scheme:light dark;
+  color-scheme:light;
   --bg:#f8fafc;--surf:#ffffff;--surf2:#f1f5f9;--bd:#e2e8f0;--fg:#0f172a;--muted:#64748b;
   --lock:#1d4ed8;--lock-bg:#dbeafe;--brk:#d97706;--brk-bg:#fef3c7;--adv:#9333ea;--adv-bg:#f3e8ff;
   --teal:#0f766e;--teal-bg:#ccfbf1;--ok:#15803d;--ok-bg:#dcfce7;
   --bad:#b91c1c;--bad-bg:#fee2e2;--speci:#7c3aed;--speci-bg:#ede9fe;--off:#94a3b8;
   font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 }
-@media (prefers-color-scheme:dark){
-  :root{
-    --bg:#0b1017;--surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;
-    --lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;
-    --teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;
-    --bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--off:#64748b;
-  }
-}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0b1017;--surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;--lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;--teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;--bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--off:#64748b}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;--bg:#0b1017;--surf:#121923;--surf2:#182230;--bd:#243144;--fg:#e6edf5;--muted:#94a3b8;--lock:#60a5fa;--lock-bg:#1e3a8a66;--brk:#fbbf24;--brk-bg:#78350f66;--adv:#c084fc;--adv-bg:#581c8766;--teal:#2dd4bf;--teal-bg:#134e4a66;--ok:#4ade80;--ok-bg:#14532d66;--bad:#f87171;--bad-bg:#7f1d1d66;--speci:#c4b5fd;--speci-bg:#4c1d9566;--off:#64748b}}
 *{box-sizing:border-box}
 body{max-width:1240px;margin:0 auto;padding:12px 16px 28px;background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding-bottom:9px;margin-bottom:10px;border-bottom:1px solid var(--bd)}
@@ -71,11 +65,17 @@ a{color:var(--lock);text-decoration:none}
 .hero-val{font-size:2.3rem;font-weight:850;line-height:1;letter-spacing:-0.03em;color:var(--teal)}
 .hero-val small{font-size:1rem;font-weight:700;opacity:.85}
 .hero-kv-row{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--muted);padding-bottom:8px;border-bottom:1px dashed var(--bd);margin-bottom:8px}.seb-mv-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:4px 0 8px}.seb-mv-card{padding:8px 11px;border-radius:9px;border:1.5px solid color-mix(in srgb,var(--mv-c,var(--teal)) 48%,var(--bd));background:linear-gradient(135deg,color-mix(in srgb,var(--mv-c,var(--teal)) 13%,var(--surf)),var(--surf2));display:flex;flex-direction:column;gap:2px;min-width:0}.seb-mv-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:700;color:var(--muted)}.seb-mv-val{font-size:1.45rem;font-weight:850;line-height:1.15;letter-spacing:-0.02em;color:var(--mv-c,var(--teal));font-variant-numeric:tabular-nums}.seb-mv-val small{font-size:.82rem;font-weight:700;opacity:.85;margin-left:2px}.seb-mv-sub{font-size:10.5px;color:var(--muted)}
-.peak-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:7px 11px;border-radius:8px;background:linear-gradient(90deg,rgba(245,158,11,.17),rgba(56,189,248,.09));border:1px solid rgba(245,158,11,.55);box-shadow:0 0 12px rgba(245,158,11,.12)}.peak-banner .pk-time{font-size:15px;font-weight:850;color:#fbbf24;font-variant-numeric:tabular-nums}.peak-banner .pk-meta{font-size:11px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.peak-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin:4px 0 8px;padding:7px 11px;border-radius:8px;background:linear-gradient(90deg,color-mix(in srgb,var(--brk) 15%,transparent),color-mix(in srgb,var(--lock) 8%,transparent));border:1px solid color-mix(in srgb,var(--brk) 52%,var(--bd));box-shadow:0 0 12px color-mix(in srgb,var(--brk) 12%,transparent)}.peak-banner .pk-time{font-size:15px;font-weight:850;color:var(--brk);font-variant-numeric:tabular-nums}.peak-banner .pk-meta{font-size:11px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .hero-kv-row b{color:var(--fg);font-weight:700}
 .fork-wrap{padding:6px 8px;border-radius:8px;background:var(--surf2);border:1px solid var(--bd);margin-bottom:8px}
 .fork-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--bd);font-size:11px;line-height:1.35}.fork-lg-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.fork-lg-dot{width:8px;height:8px;border-radius:50%;flex:none}.fork-lg-bar{width:2px;height:10px;border-radius:1px;flex:none}.fork-lg-dash{width:0;height:10px;border-left:1.5px dashed var(--muted);flex:none}.fork-lg-wt{padding:1px 5px;border-radius:999px;font-size:10px;font-weight:700;font-variant-numeric:tabular-nums}.fork-lg-wt.lock{background:color-mix(in srgb,var(--lock) 12%,transparent);color:var(--lock)}.fork-lg-wt.brk{background:color-mix(in srgb,var(--brk) 14%,transparent);color:var(--brk)}.fork-lg-wt.adv{background:color-mix(in srgb,var(--adv) 14%,transparent);color:var(--adv)}
 .fork-calm{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding:3px 8px;border-radius:6px;background:color-mix(in srgb,var(--lock-bg) 45%,var(--surf));font-size:11px;color:var(--lock);font-weight:600}
+.cut-box{margin-top:6px;padding:6px 8px;border-radius:7px;background:var(--surf);border:1px solid color-mix(in srgb,var(--teal) 36%,var(--bd));display:flex;flex-direction:column;gap:4px}
+.cut-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:11px}
+.cut-bar{height:7px;border-radius:999px;overflow:hidden;display:flex;background:var(--surf2);border:1px solid var(--bd)}
+.cut-stay{height:100%;background:color-mix(in srgb,var(--lock) 68%,var(--surf2))}.cut-cross{height:100%;background:var(--teal)}
+.cut-ft{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;color:var(--muted)}
+.cut-ft b{color:var(--fg)}
 .tension-box{display:flex;flex-direction:column;gap:5px;margin-top:auto}
 .tension-subrow{display:flex;flex-direction:column;gap:3px}
 .tension-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px}
@@ -166,6 +166,17 @@ table.tl tr.is-speci{background:color-mix(in srgb,var(--speci-bg) 25%,transparen
 </header>
 <main id="content" aria-live="polite">正在读取…</main>
 <script>
+(function(){
+  function applyTheme(){
+    try{
+      const saved=localStorage.getItem('board-theme');
+      const dark=window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme=saved || (dark ? 'dark' : 'light');
+    }catch{ document.documentElement.dataset.theme='dark'; }
+  }
+  applyTheme();
+  window.addEventListener('storage',ev=>{if(!ev || ev.key==='board-theme')applyTheme();});
+})();
 const select=document.querySelector('select'), main=document.querySelector('main'), hdrMeta=document.getElementById('hdr-meta');
 const btnRefresh=document.getElementById('btn-refresh'), btnAuto=document.getElementById('btn-auto');
 
@@ -394,21 +405,30 @@ function draw(){
       ])
     ])
   ]);
+  const isV32SerialVer=/^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(engVer));
+  const execBrakeMode=String(execMeta.brake_mode||'legacy_disagree_k').toLowerCase();
+  const execBrakeLbl=execBrakeMode==='lcb_var_brake'
+    ?`Brake_LCB_VAR06（λ=${execMeta.brake_lcb_lambda??0.75}, c0=${execMeta.brake_var_c0??0.06}, c1=${execMeta.brake_center_c1??0.02}）`
+    :`legacy_disagree_k（k=${execMeta.disagree_penalty_k??0.25}）`;
   const glossFold=el('details',Object.assign({class:'t8-fold',ontoggle:e=>{showGloss=Boolean(e.currentTarget?.open)}},showGloss?{open:''}:{}),[
     el('summary',null,'📖 底层公式速查 ▾'),
     el('div',{class:'t8-fold-panel'},[
       el('div',{class:'t8-gloss-grid'},[
         el('div',null,[
-          el('h4',null,'1. 三态物理混合与左删失积分 (P_seb)'),
-          el('p',null,'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得唯一权威 P_seb。')
+          el('h4',null,isV32SerialVer?'1. 三态物理混合 + D3 细网格自校准 (P_seb_cal)':'1. 三态物理混合与左删失积分 (P_seb)'),
+          el('p',null,isV32SerialVer
+            ?'T_max = max(R_max, T_fut)，三态 Student-t 混合（w_lock / π_break / π_adv + A2FLOOR）先导出扩展细网格累计分布纯数组 F_u，再经 D3 3 参温控自校准并按 R_max 单次左删失得权威 P_seb_cal 与 SSOT 闭式预期最高温。'
+            :'T_max = max(R_max, T_fut)，T_fut ~ w_lock·t_ν(μ_lock, σ_eff) + π_break·t_ν(μ_break, σ_eff) + π_adv·t_ν(μ_adv, σ_eff)（w_lock = 1−π_break−π_adv，叠加 A2FLOOR 轻重尾垫），经已出最高温 R_max 单次左删失积分得唯一权威 P_seb。')
         ]),
         el('div',null,[
           el('h4',null,'2. SEB 6 大正交通道与单调约束'),
           el('p',null,'μ_lock = c_fut_max + ρ_eff·t_dev_eff + b0·(1−τ) + θ_8·e_yday·(1−ρ_eff) + Σθ_j·φ_j；29 维固定槽位中 21 维活跃单调锁定（8 维原地冻结退役）无重叠划分进 6 大通道，严格算术闭环。')
         ]),
         el('div',null,[
-          el('h4',null,`3. Stage-B 纯信息论融合（${nActiveParams} 活跃标量）`),
-          el('p',null,`先条件化存活桶 {b≥b_obs}，再以全网 ${nActiveParams} 活跃全局标量（11 维布局，v23 退役 bp[3]=0、锁 k_dis≥0）按 w_seb 与抗极值 λ_lin 融合盘前 P0 与盘中 P_seb。`)
+          el('h4',null,isV32SerialVer?`3. Stage-B 串行 PCHIP 解耦（${nActiveParams} 活跃标量）`:`3. Stage-B 纯信息论融合（${nActiveParams} 活跃标量）`),
+          el('p',null,isV32SerialVer
+            ?`纯 NumPy PCHIP 保单调刚性平移 + Condition-First 外置总温控串行对数更新（零 CDF 回调，盘中 P0 换根零旧锚残留），叠加 λ_lin 保底生成 P1；下游采用 ${execBrakeLbl} 计算 P_exec。`
+            :`先条件化存活桶 {b≥b_obs}，再以全网 ${nActiveParams} 活跃全局标量按 w_seb 与抗极值 λ_lin 融合盘前 P0 与盘中 P_seb。`)
         ])
       ])
     ])
@@ -416,7 +436,12 @@ function draw(){
 
   main.appendChild(el('div',{class:'t8-telemetry'},[
     el('div',{class:'t8-tel-left'},[
-      el('span',{class:'pill lock',title:`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
+      el('span',{class:'pill lock',title:isV32SerialVer
+        ?`引擎版本 ${engVer} · Stage-A 物理核 + D3 自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeLbl}`
+        :`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},
+        isV32SerialVer
+          ?`SEB-BSM 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车'}）`
+          :`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
       el('span',{class:'pill '+(obsExp?'brk':'ok'),title:`地面 AWC 16 类全字段报文，最新观测 ${fmt(r.observation||r.cutoff)}`},[el('span',{class:'dot'}),`地面报文 ${fmt(r.observation||r.cutoff)}${m16.is_speci?' · 突发报':''}`]),
       el('span',{class:'pill '+satCls,title:MODE_ZH[r.mode]||r.mode},[el('span',{class:'dot'}),satPillTxt]),
       el('span',{class:'pill '+uaCls,title:'850/700hPa 高空廓线与边界层混合高度 BLH'},[el('span',{class:'dot'}),uaTxt])
@@ -443,18 +468,51 @@ function draw(){
   ]));
 
   // 1. SECTION 1 — HERO SPLIT (Plain-Chinese Three-State Fork + Authoritative Buckets)
+  const bGeom=bucketGeom(bkts);
+  const allBktRows=bkts.map((b,i)=>{
+    const p=Math.max(0,Number(sebVec[i])||0);
+    const dead=p<0.0005 && rmaxVal!=null && bGeom[i]?.c!=null && (bGeom[i].c+0.5*(bGeom[i].w||1))<=rmaxVal+0.05;
+    return {b,i,p,dead};
+  });
+  const firstLiveIdx=allBktRows.findIndex(x=>!x.dead && x.p>=0.0005);
+  const settleCut=(()=>{
+    if(!bkts.length||!sebVec.length||firstLiveIdx<0)return null;
+    const edgeOf=i=>{const g=bGeom[i];return (!g||g.c==null||!isFinite(g.c)||i>=bkts.length-1)?null:(g.c+0.5*(g.w||1));};
+    const crossProbOf=i=>{let pUp=0,pTot=0;for(let j=0;j<allBktRows.length;j++){const pj=allBktRows[j].p;pTot+=pj;if(j>i)pUp+=pj;}return pTot>1e-9?Math.max(0,Math.min(1,pUp/pTot)):null;};
+    const b0Edge=edgeOf(firstLiveIdx), b0Cross=b0Edge!=null?crossProbOf(firstLiveIdx):null, b0Stay=b0Cross!=null?1-b0Cross:null;
+    let pickIdx=firstLiveIdx, isFloor=true;
+    if((b0Edge==null||(b0Stay!=null&&b0Stay<0.05))&&muLock!=null){
+      let bestI=-1,bestD=Infinity;
+      for(let i=firstLiveIdx;i<bkts.length-1;i++){const e=edgeOf(i);if(e==null)continue;const d=Math.abs(muLock-e);if(d<bestD){bestD=d;bestI=i;}}
+      if(bestI>=0){pickIdx=bestI;isFloor=(bestI===firstLiveIdx);}
+    }
+    const edgeC=edgeOf(pickIdx), pCross=edgeC!=null?crossProbOf(pickIdx):null;
+    if(edgeC==null||pCross==null)return null;
+    const pStay=1-pCross, diffC=muLock!=null?(muLock-edgeC):null, zSig=(diffC!=null&&sigEff!=null&&sigEff>1e-4)?(diffC/sigEff):null;
+    const lowerBkt=bkts[pickIdx], upperBkt=bkts[pickIdx+1];
+    const falseCrossWarn=(diffC!=null&&diffC>=0&&pCross<0.55);
+    const nearEdgeWarn=(zSig!=null&&Math.abs(zSig)<0.5&&!falseCrossWarn);
+    const tag=falseCrossWarn?'⚠ 中心越界但保底左尾仍重':(nearEdgeWarn?'⚖ 贴界拉锯（未满半倍波动）':(pCross>=0.65?'✓ 跨界占优':(pStay>=0.65?'🔒 留守下侧占优':'↔ 界限博弈')));
+    const cls=falseCrossWarn?'brk':(nearEdgeWarn?'lock':(pCross>=0.65?'bad':(pStay>=0.65?'ok':'lock')));
+    return {pickIdx,isFloor,edgeC,pCross,pStay,diffC,zSig,lowerBkt,upperBkt,tag,cls};
+  })();
   const lockRoleName=(hasBreakFork && !hasAdvFork)?'锁云态':'维持态';
   const buildForkSvg=()=>{
-    const pts=[rmaxVal,p0Mu,muLock,hasBreakFork?muBreak:null,hasAdvFork?muAdv:null].filter(v=>typeof v==='number'&&isFinite(v));
+    const pts=[rmaxVal,p0Mu,muLock,settleCut?settleCut.edgeC:null,hasBreakFork?muBreak:null,hasAdvFork?muAdv:null].filter(v=>typeof v==='number'&&isFinite(v));
     if(!pts.length)return null;
     const rawMin=Math.min(...pts),rawMax=Math.max(...pts),pad=Math.max(1.2,(rawMax-rawMin)*0.34),lo=rawMin-pad,hi=rawMax+pad;
     const bothFork=hasBreakFork && hasAdvFork && muBreak!=null && muAdv!=null;
     const W=520,H=bothFork?112:98,padL=28,padR=28,axisY=bothFork?60:50,plotW=W-padL-padR;
     const xOf=v=>padL+plotW*Math.max(0,Math.min(1,(v-lo)/Math.max(0.5,hi-lo))),clampX=(x,m)=>Math.max(padL+m,Math.min(W-padR-m,x)),nodes=[];
     nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:axisY,y2:axisY,stroke:'var(--bd)','stroke-width':3,'stroke-linecap':'round'}));
-    const xR=rmaxVal!=null?xOf(rmaxVal):null,xP0=p0Mu!=null?xOf(p0Mu):null;
+    const xR=rmaxVal!=null?xOf(rmaxVal):null,xP0=p0Mu!=null?xOf(p0Mu):null,xCut=settleCut?xOf(settleCut.edgeC):null;
     if(xR!=null){if(xR>padL+2)nodes.push(svgEl('rect',{x:padL,y:axisY-6,width:nf(xR-padL),height:12,rx:3,fill:'var(--bad)','fill-opacity':0.14}));nodes.push(svgEl('line',{x1:nf(xR),x2:nf(xR),y1:axisY-13,y2:axisY+13,stroke:'var(--bad)','stroke-width':2}));}
     if(xP0!=null)nodes.push(svgEl('line',{x1:nf(xP0),x2:nf(xP0),y1:axisY-10,y2:axisY+10,stroke:'var(--muted)','stroke-width':1.3,'stroke-dasharray':'3 2'}));
+    if(xCut!=null){
+      const cutTip=`${settleCut.isFloor?'保底':'邻近'}结算界限 ${fmtT(settleCut.edgeC,1)}（${settleCut.lowerBkt} / ${settleCut.upperBkt} 分界）：跨界 ≥${settleCut.upperBkt} 概率 ${(settleCut.pCross*100).toFixed(1)}%`;
+      nodes.push(svgEl('line',{x1:nf(xCut),x2:nf(xCut),y1:axisY-15,y2:axisY+15,stroke:'var(--teal)','stroke-width':1.8,'stroke-dasharray':'2.5 2'},[svgEl('title',null,cutTip)]));
+      nodes.push(svgEl('polygon',{points:`${nf(xCut)},${axisY-18} ${nf(xCut-3.5)},${axisY-13} ${nf(xCut+3.5)},${axisY-13}`,fill:'var(--teal)'},[svgEl('title',null,cutTip)]));
+    }
     const botY1=axisY+27,botY2=axisY+43;
     if(xR!=null&&xP0!=null){
       if(Math.abs(xR-xP0)>=102){nodes.push(svgEl('text',{x:nf(clampX(xR,42)),y:botY1,'text-anchor':'middle','font-size':10,'font-weight':700,fill:'var(--bad)'},`已出最高 ${fmtTV(rmaxVal,1)}`),svgEl('text',{x:nf(clampX(xP0,36)),y:botY1,'text-anchor':'middle','font-size':10,fill:'var(--muted)'},`盘前 ${fmtTV(p0Mu,2)}`));}
@@ -516,8 +574,29 @@ function draw(){
     if(hasBreakFork&&muBreak!=null)items.push(el('span',{class:'fork-lg-item',title:`破云态（若破云补涨）权重 ${brkWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--brk)'}),el('span',{style:'color:var(--brk);font-weight:700'},`若破云补涨 ${fmtT(muBreak,2)} (+${fmtAbsDV(dmuBreak,2)})`),el('span',{class:'fork-lg-wt brk'},`破云态权重 ${brkWtPct.toFixed(2)}%`)]));
     if(hasAdvFork&&muAdv!=null)items.push(el('span',{class:'fork-lg-item',title:`平流突破态（若暖平流突破冷垫）权重 ${advWtPct.toFixed(2)}%`},[el('span',{class:'fork-lg-dot',style:'background:var(--adv)'}),el('span',{style:'color:var(--adv);font-weight:700'},`若平流突破 ${fmtT(muAdv,2)} (+${fmtAbsDV(dmuAdv,2)})`),el('span',{class:'fork-lg-wt adv'},`平流态权重 ${advWtPct.toFixed(2)}%`)]));
     if(rmaxVal!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-bar',style:'background:var(--bad)'}),el('span',{style:'color:var(--bad);font-weight:600'},`已出最高 ${fmtT(rmaxVal,1)}`)]));
+    if(settleCut)items.push(el('span',{class:'fork-lg-item',title:`${settleCut.isFloor?'保底桶上沿':'中心邻近'}连续结算界限（${settleCut.lowerBkt} / ${settleCut.upperBkt} 分界）`},[el('span',{class:'fork-lg-dash',style:'border-left-color:var(--teal);border-left-width:2px'}),el('span',{style:'color:var(--teal);font-weight:700'},`结算界 ${fmtT(settleCut.edgeC,1)}`)]));
     if(p0Mu!=null)items.push(el('span',{class:'fork-lg-item'},[el('span',{class:'fork-lg-dash'}),el('span',{style:'color:var(--muted)'},`盘前 P0 ${fmtT(p0Mu,2)}`)]));
     return items.length?el('div',{class:'fork-legend'},items):null;
+  };
+  const buildSettleCutBox=()=>{
+    if(!settleCut)return null;
+    const stayPct=(settleCut.pStay*100).toFixed(1), crossPct=(settleCut.pCross*100).toFixed(1);
+    const marginTxt=settleCut.diffC!=null?`中心距界 ${fmtDT(settleCut.diffC,2)}${settleCut.zSig!=null?` (${settleCut.zSig>=0?'+':''}${settleCut.zSig.toFixed(2)}倍波动)`:''}`:'';
+    const cutTip=`${settleCut.isFloor?'保底桶':'邻近桶'}结算界限 ${fmtT(settleCut.edgeC,1)}：${settleCut.isFloor?'因左删失保底桶吞并整个左尾，即使 μ_lock 刚过 0.5 界限，实盘仍常有 40%–56% 停在保底桶；通常需领先界限 ≥0.5σ 且跨界概率占优才稳过。':'盘中爬坡期观察距离 μ_lock 最近的结算界限及真正站稳上侧的累积概率。'}`;
+    return el('div',{class:'cut-box',title:cutTip},[
+      el('div',{class:'cut-hd'},[
+        el('span',null,[el('strong',{style:'color:var(--teal)'},`${settleCut.isFloor?'保底结算界限':'邻近结算界限'} ${fmtT(settleCut.edgeC,1)}`),marginTxt?` · ${marginTxt}`:'']),
+        el('span',{class:'pill '+settleCut.cls,style:'padding:0.5px 6px;font-size:10px'},settleCut.tag)
+      ]),
+      el('div',{class:'cut-bar'},[
+        el('div',{class:'cut-stay',style:`width:${stayPct}%`}),
+        el('div',{class:'cut-cross',style:`width:${crossPct}%`})
+      ]),
+      el('div',{class:'cut-ft'},[
+        el('span',null,[settleCut.isFloor?`留守 ${settleCut.lowerBkt} `:`≤${settleCut.lowerBkt} `,el('b',null,`${stayPct}%`)]),
+        el('span',null,[`跨界 ≥${settleCut.upperBkt} `,el('b',{style:'color:var(--teal)'},`${crossPct}%`)])
+      ])
+    ]);
   };
 
   const piPct=piBreak*100;
@@ -568,6 +647,7 @@ function draw(){
     el('div',{class:'fork-wrap'},[
       buildForkSvg(),
       buildForkLegend(),
+      buildSettleCutBox(),
       !hasAnyFork?el('div',{class:'fork-calm',title:`当前未触发破云或平流突破分叉（π_break ≤ 0.5% 且 π_adv ≤ 0.5%）`},[
         el('span',null,'当前无低云破云或平流突破 · 单一剧本'),
         el('span',{class:'muted'},'橙点表破云 · 紫点表暖平流突破')
@@ -593,13 +673,6 @@ function draw(){
     ])
   ]);
 
-  const bGeom=bucketGeom(bkts);
-  const allBktRows=bkts.map((b,i)=>{
-    const p=Math.max(0,Number(sebVec[i])||0);
-    const dead=p<0.0005 && rmaxVal!=null && bGeom[i]?.c!=null && (bGeom[i].c+0.5*(bGeom[i].w||1))<=rmaxVal+0.05;
-    return {b,i,p,dead};
-  });
-  const firstLiveIdx=allBktRows.findIndex(x=>!x.dead && x.p>=0.0005);
   const lastLiveIdx=[...allBktRows].reverse().findIndex(x=>x.p>=0.002);
   const endIdx=lastLiveIdx>=0?(allBktRows.length-1-lastLiveIdx):(allBktRows.length-1);
   const startIdx=Math.max(0,(firstLiveIdx>=0?firstLiveIdx:0)-1);
@@ -646,9 +719,9 @@ function draw(){
     el('thead',null,el('tr',null,[
       el('th',{class:'l'},'温度桶'),
       p0Vec?el('th',{title:'盘前集合预报先验 P0'},'盘前预报'):null,
-      el('th',{title:'不掺盘前预报的纯物理概率 P_seb'},'纯物理概率'),
-      el('th',{title:'盘前预报与盘中实况极简融合后的正式服务概率 P1'},'正式融合 P1'),
-      execVec?el('th',{title:'扣除双模分歧惩罚后的保守交易概率 P_exec'},'保守交易概率'):null,
+      el('th',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理概率 P_seb_cal':'不掺盘前预报的纯物理概率 P_seb'},isV32SerialVer?'物理概率(D3)':'纯物理概率'),
+      el('th',{title:isV32SerialVer?'经 Stage-B 纯 NumPy PCHIP 串行贝叶斯更新后的正式服务概率 P1':'盘前预报与盘中实况极简融合后的正式服务概率 P1'},isV32SerialVer?'串行融合 P1':'正式融合 P1'),
+      execVec?el('th',{title:`下游保守交易信念 P_exec（${execBrakeLbl}）`},execBrakeMode==='lcb_var_brake'?'交易信念(LCB)':'保守交易概率'):null,
       adjVec?el('th',{title:'扣卖一价与宽价差惩罚后的净下单优势 adj_edge'},`扣价差净优势${reqEdge!=null?` (≥${(reqEdge*100).toFixed(0)}%)`:''}`):null
     ])),
     el('tbody',null,s3Rows.map(x=>{
@@ -666,7 +739,7 @@ function draw(){
   ]);
   main.appendChild(el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
-      el('h2',{title:`Stage-B S3_COND_M1_PRESERVE_P0_11（${nActiveParams} 活跃全局标量，先条件化存活集 {b≥b_obs}）`},`盘前预报 × 盘中实况 极简融合（${nActiveParams} 活跃标量 · 仅在有效桶内融合）`),
+      el('h2',{title:isV32SerialVer?`Stage-B 串行 PCHIP 正交解耦（${nActiveParams} 活跃全局标量，Condition-First，零 CDF 回调）`:`Stage-B S3_COND_M1_PRESERVE_P0_11（${nActiveParams} 活跃全局标量，先条件化存活集 {b≥b_obs}）`},isV32SerialVer?`盘前先验 × 盘中净似然 串行更新（${nActiveParams} 活跃标量 · PCHIP 零 CDF 回调）`:`盘前预报 × 盘中实况 极简融合（${nActiveParams} 活跃标量 · 仅在有效桶内融合）`),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
         el('span',{class:'pill ok',title:'w_seb：盘中实况在正式融合中的话语权'},`实况权重 ${wPct}%`),
         lamLin!=null?el('span',{class:'pill lock',title:'λ_lin：防黑天鹅极端归零的线性保底混合比例'},`防归零保底 ${(lamLin*100).toFixed(2)}%`):null,

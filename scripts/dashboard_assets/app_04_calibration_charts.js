@@ -2510,13 +2510,17 @@ function sdP1HeroCard(day){
     ? `<span class="sd-p1-stageb-prot" data-p1-day="${sdEsc(day.event_date || "")}" data-has-server="${hasServerProt ? "1" : "0"}">${stageBProtParts}</span>`
     : "";
   const poolActiveN = isV23Plus ? 10 : 11;
+  const wbCard = (typeof D !== "undefined" && D && D.seb_bayes_whitebox) || {};
+  const isV32Card = wbCard.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(e.version || ""));
+  const d3OnCard = isV32Card && wbCard.enable_d3 === true;
+  const poolModeLbl = wbCard.stage_b_pooling_mode || (isV32Card ? "S3_SERIAL_PCHIP_D3_V32" : "S3_COND_M1_PRESERVE_P0_11");
   const archPill = isV11
-    ? `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--c) 11%,transparent);color:var(--c);border-color:color-mix(in srgb,var(--c) 32%,transparent);font-weight:700" title="${sdEsc(isThreeState ? `SEB-BSM 三态融合架构：Stage-A 三态物理混合（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫）＋ Stage-B S3_COND_M1_PRESERVE_P0_11（${poolActiveN} 活跃全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）` : `T8 锁定架构：二元混合（维持态 μ_lock / 破云态 μ_break）＋ S3_COND_M1_PRESERVE_P0_11（${poolActiveN} 全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）`)}">${isThreeState ? `SEB-BSM 三态融合（${poolActiveN} 标量 · 零气象补丁）` : `SEB-BSM 极简融合（${poolActiveN} 标量 · 零气象补丁）`}</span>`
+    ? `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--c) 11%,transparent);color:var(--c);border-color:color-mix(in srgb,var(--c) 32%,transparent);font-weight:700" title="${sdEsc(isV32Card ? `SEB-BSM 串行正交解耦架构（${poolModeLbl}）：Stage-A 三态物理混合${d3OnCard ? "＋D3 细网格自校准输出 P_seb_cal" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行更新（${poolActiveN} 活跃全局标量，零 CDF 回调，零气象补丁，零单站特权）` : (isThreeState ? `SEB-BSM 三态融合架构：Stage-A 三态物理混合（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫）＋ Stage-B ${poolModeLbl}（${poolActiveN} 活跃全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）` : `T8 锁定架构：二元混合（维持态 μ_lock / 破云态 μ_break）＋ ${poolModeLbl}（${poolActiveN} 全局标量纯信息论池化，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权）`))}">${isV32Card ? `SEB-BSM 串行解耦（${d3OnCard ? "D3温校 · " : ""}PCHIP · ${poolActiveN} 标量）` : (isThreeState ? `SEB-BSM 三态融合（${poolActiveN} 标量 · 零气象补丁）` : `SEB-BSM 极简融合（${poolActiveN} 标量 · 零气象补丁）`)}</span>`
     : "";
   const supportText = `有效温度桶（已排除已超低温桶）${liveBkts != null ? ` · 有效 <b>${liveBkts}</b> 桶` : ""}${exList.length ? ` / 已排除 <b>${exList.length}</b> 桶` : " / 暂无排除"}${b0Bucket ? ` · 保底桶 <b>${sdEsc(b0Bucket)}</b>` : ""}${e.running_high_c != null ? ` · 已出最高 <b>${sdTemp(e.running_high_c, 1, day)}</b>` : ""}`;
-  const supportBadge = `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);border-color:color-mix(in srgb,var(--line) 90%,transparent)" title="${sdEsc(exList.length ? `S3 先条件化存活集 {b ≥ b_obs}（R_max ${e.running_high_c != null ? sdTemp(e.running_high_c, 1, day) : "—"}）：已排除温度桶 ${exList.join("、")}` : "S3 先条件化存活集 {b ≥ b_obs}：尚无桶被已报最高温截断")}">${supportText}</span>`;
+  const supportBadge = `<span class="sd-mc-cmp" style="background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text);border-color:color-mix(in srgb,var(--line) 90%,transparent)" title="${sdEsc(exList.length ? `Condition-First 先条件化存活集 {b ≥ b_obs}（R_max ${e.running_high_c != null ? sdTemp(e.running_high_c, 1, day) : "—"}）：已排除温度桶 ${exList.join("、")}` : "Condition-First 先条件化存活集 {b ≥ b_obs}：尚无桶被已报最高温截断")}">${supportText}</span>`;
   const zeroPatchBadge = isV11
-    ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 85%,transparent)" title="Stage-B S3 纯信息论融合仅依赖白天进度与先验宽度/分歧度，严禁二次掺入气象特征补丁或单站特权">零单站特权</span>`
+    ? `<span class="sd-mc-cmp" style="background:transparent;color:var(--muted);border-color:color-mix(in srgb,var(--line) 85%,transparent)" title="${sdEsc(isV32Card ? "Stage-B 纯 NumPy 串行解耦严禁回调 Stage-A CDF、严禁掺入气象补丁或单站特权" : "Stage-B S3 纯信息论融合仅依赖白天进度与先验宽度/分歧度，严禁二次掺入气象特征补丁或单站特权")}">${isV32Card ? "零CDF回调 · 零单站特权" : "零单站特权"}</span>`
     : "";
   const hasBkAlert = isV11 && piBreak != null && piBreak > 0.01;
   const hasAdvAlert = isV11 && piAdv != null && piAdv > 0.01;

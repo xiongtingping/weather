@@ -1301,7 +1301,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
     const slot=dayKey ? document.querySelector(`.sd-p1-stageb-prot[data-p1-day="${dayKey}"]`) : null;
     if(slot && slot.getAttribute('data-has-server')!=='1'){
       const bits=[];
-      if(wSeb!=null)bits.push(`<span title="S3 纯信息论融合权重 w_seb">实况权重 <b>${Math.round(wSeb*100)}%</b></span>`);
+      if(wSeb!=null)bits.push(`<span title="${isV32SerialVer?'Stage-B 串行 PCHIP 对数更新权重 w_seb':'S3 纯信息论融合权重 w_seb'}">实况权重 <b>${Math.round(wSeb*100)}%</b></span>`);
       if(lamLin!=null)bits.push(`<span title="防黑天鹅极端归零线性保底 λ_lin">防归零保底 <b>${(lamLin*100).toFixed(1)}%</b></span>`);
       if(bits.length)slot.innerHTML=` · ${bits.join(' · ')}`;
     }
