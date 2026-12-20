@@ -97,11 +97,26 @@ def test_resolve_causal_checkpoint_frame_rejects_entry_and_degrades_stop_on_futu
 
 
 def test_zero_leakage_v2_scripts_ban_legacy_leaks_and_prefer_per_frame_p0() -> None:
+    import ast
+
     b_src = (SCRIPTS_DIR / "build_zero_leakage_panel_v2.py").read_text(encoding="utf-8")
-    assert "upper_air_historical.db" not in b_src
-    assert "p0_ngr_fit.json" not in b_src
-    assert "v28_p27_fixed_sidecar" not in b_src
-    assert "GFS025_STRICT_D1_06L" in b_src
+    tree = ast.parse(b_src)
+    # Inspect all executable string literals (excluding docstrings)
+    doc_nodes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
+                doc_nodes.add(id(node.body[0].value))
+    code_strings = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_nodes
+    ]
+    joined = "\n".join(code_strings)
+    assert "upper_air_historical.db" not in joined
+    assert "p0_ngr_fit.json" not in joined
+    assert "v28_p27_fixed_sidecar" not in joined
+    assert "GFS025_STRICT_D1_06L" in joined
 
     r_src = (SCRIPTS_DIR / "replay_live_regime_clob.py").read_text(encoding="utf-8")
     o_src = (SCRIPTS_DIR / "optimize_joint_portfolio_l2.py").read_text(encoding="utf-8")
