@@ -1918,10 +1918,12 @@ def compute_v32_1_a2b_peclet_m4_mult(
     phi_sb: float,
     wspd_obs_ms: float | None,
     k_pec: float,
+    wspd_offset_ms: float = V32_1_PECLET_WSPD_OFFSET_MS,
+    wspd_coef: float = V32_1_PECLET_WSPD_COEF,
 ) -> float:
     """Sea-breeze / advective Péclet suppression multiplier ``f_pec in (0, 1]`` on M4 clear-sky damping.
 
-    ``peclet_drive = max(0, phi[5]) + 0.15 * max(0, wspd_obs_ms - 4.0)``,
+    ``peclet_drive = max(0, phi[5]) + wspd_coef * max(0, wspd_obs_ms - wspd_offset_ms)``,
     ``f_pec = exp(-k_pec * peclet_drive)``. Strictly ``1.0`` when ``k_pec <= 0``.
     """
     k_v = float(k_pec)
@@ -1936,7 +1938,7 @@ def compute_v32_1_a2b_peclet_m4_mult(
                 w_v = wf
         except (TypeError, ValueError):
             w_v = 0.0
-    drive = sb_v + V32_1_PECLET_WSPD_COEF * max(0.0, w_v - V32_1_PECLET_WSPD_OFFSET_MS)
+    drive = sb_v + max(0.0, float(wspd_coef)) * max(0.0, w_v - max(0.0, float(wspd_offset_ms)))
     if drive <= 0.0:
         return 1.0
     return float(math.exp(-k_v * drive))
@@ -2113,7 +2115,9 @@ def validate_artifact(
                 kp_v = _finite_float(v32_1_p.get("a2b_peclet_k", 0.0), f"seb_p1_artifact_v32_1_k_pec_nonfinite:{mode_name}")
                 elo_v = _finite_float(v32_1_p.get("elev_blend_lo_m", V32_1_ELEV_BLEND_LO_M), f"seb_p1_artifact_v32_1_elo_nonfinite:{mode_name}")
                 esp_v = _finite_float(v32_1_p.get("elev_blend_span_m", V32_1_ELEV_BLEND_SPAN_M), f"seb_p1_artifact_v32_1_esp_nonfinite:{mode_name}")
-                if not (0.0 <= ka_v <= 5.0 and 0.0 <= pv_v <= 10.0 and 0.0 <= kp_v <= 5.0 and 0.0 <= elo_v <= 3000.0 and 100.0 <= esp_v <= 5000.0):
+                woff_v = _finite_float(v32_1_p.get("peclet_wspd_offset_ms", V32_1_PECLET_WSPD_OFFSET_MS), f"seb_p1_artifact_v32_1_woff_nonfinite:{mode_name}")
+                wcf_v = _finite_float(v32_1_p.get("peclet_wspd_coef", V32_1_PECLET_WSPD_COEF), f"seb_p1_artifact_v32_1_wcf_nonfinite:{mode_name}")
+                if not (0.0 <= ka_v <= 5.0 and 0.0 <= pv_v <= 10.0 and 0.0 <= kp_v <= 5.0 and 0.0 <= elo_v <= 3000.0 and 100.0 <= esp_v <= 5000.0 and 0.0 <= woff_v <= 20.0 and 0.0 <= wcf_v <= 2.0):
                     raise ContractError(f"seb_p1_artifact_v32_1_physics_range:{mode_name}")
         if caps.is_v15_plus:
             expected_retired = (
@@ -2500,8 +2504,16 @@ def infer(
     v32_1_k_air = float(v32_1_phys.get("h1_cold_k_air") or 0.0) if v32_1_phys is not None else 0.0
     v32_1_piv = float(v32_1_phys.get("h1_cold_pivot_c", V32_1_H1_COLD_PIVOT_C)) if v32_1_phys is not None else V32_1_H1_COLD_PIVOT_C
     v32_1_k_pec = float(v32_1_phys.get("a2b_peclet_k") or 0.0) if v32_1_phys is not None else 0.0
+    v32_1_woff = float(v32_1_phys.get("peclet_wspd_offset_ms", V32_1_PECLET_WSPD_OFFSET_MS)) if v32_1_phys is not None else V32_1_PECLET_WSPD_OFFSET_MS
+    v32_1_wcf = float(v32_1_phys.get("peclet_wspd_coef", V32_1_PECLET_WSPD_COEF)) if v32_1_phys is not None else V32_1_PECLET_WSPD_COEF
     v32_1_f_pec = (
-        compute_v32_1_a2b_peclet_m4_mult(phi_sb=float(phi[5]), wspd_obs_ms=wspd_obs_ms, k_pec=v32_1_k_pec)
+        compute_v32_1_a2b_peclet_m4_mult(
+            phi_sb=float(phi[5]),
+            wspd_obs_ms=wspd_obs_ms,
+            k_pec=v32_1_k_pec,
+            wspd_offset_ms=v32_1_woff,
+            wspd_coef=v32_1_wcf,
+        )
         if (m4_kap > 0.0 and v32_1_k_pec > 0.0)
         else 1.0
     )
@@ -4943,7 +4955,19 @@ def build_live_seb_state(
         ),
         "wspd_obs_ms": round(
             float(_w_obs_v32_1)
-            if ((_w_obs_v32_1 := _val(h_clamped, "wind_mps")) is not None and math.isfinite(float(_w_obs_v32_1)))
+            if (
+                (_w_obs_v32_1 := (
+                    _val(h_clamped, "wind_mps")
+                    if _val(h_clamped, "wind_mps") is not None
+                    else (
+                        (matched_reports.get(h_clamped) or {}).get("values", {}).get("wind_mps")
+                        if isinstance((matched_reports.get(h_clamped) or {}).get("values"), Mapping)
+                        else None
+                    )
+                ))
+                is not None
+                and math.isfinite(float(_w_obs_v32_1))
+            )
             else 0.0,
             4,
         ),

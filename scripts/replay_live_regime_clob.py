@@ -847,6 +847,7 @@ def simulate_seb_regime(
     dis_quad_k = float(abl.get("dis_quad_k", 0.0))           # convex penalty k * max(0, p_exec - ask - 0.15)^2
     low_px_shrink_w = float(abl.get("low_px_shrink_w", 0.0)) # continuous shrinkage weighted by (1 - mid)^2 toward mid
     all_regime_kelly_f = float(abl.get("all_regime_kelly_f", 0.0)) # apply Kelly floor f*(1-ask) across all regimes (incl SURGE_SWING)
+    max_entries_per_sd = max(1, int(abl.get("max_entries_per_station_day", cfg.get("max_entries_per_station_day", 2))))
 
     by_day_sds: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for st, d in sd_meta:
@@ -957,7 +958,7 @@ def simulate_seb_regime(
                         open_pos = None
 
                     # 2) ENTRY CHECK (100% LIVE-HEAD `select_seb_bsm_p1_action` + `resolve_kelly_leg_sizing` + `small_stake_taker_take` / `dual_bucket_equal_payout_take`)
-                    if open_pos is not None or rounds_used >= 2 or has_2b:
+                    if open_pos is not None or rounds_used >= max_entries_per_sd or has_2b:
                         continue
                     if H not in entry_hours or H < min_hour_abl:
                         continue
@@ -1000,9 +1001,16 @@ def simulate_seb_regime(
                     if tau_ref is not None:
                         continue
 
+                    _brake_overridden = bool(
+                        cfg_overrides
+                        and any(
+                            k in cfg_overrides
+                            for k in ("brake_mode", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1", "disagree_penalty_k")
+                        )
+                    )
                     joint = (
                         joint_cache.get((st, day, H, sub))
-                        if (joint_cache is not None and mode == "live_multipoint")
+                        if (joint_cache is not None and mode == "live_multipoint" and not _brake_overridden)
                         else attach_joint_auxiliary_fields(
                             seb_lane.compute_seb_bsm_p1_joint_belief(
                                 ordered_buckets=ordered,

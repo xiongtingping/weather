@@ -183,6 +183,10 @@ def cdf_edges_to_live_probs(
     b0_i = np.asarray(b0, dtype=int)
     lm = np.asarray(live_mask, dtype=bool)
     nl_i = np.asarray(n_live, dtype=int)
+    if np.any(~np.any(lm, axis=1)) or np.any(nl_i <= 0):
+        raise ValueError("stage_b_serial_pchip_empty_live_mask")
+    if np.any((b0_i < 0) | (b0_i >= kc)):
+        raise ValueError("stage_b_serial_pchip_b0_out_of_range")
 
     ch = c_hi.copy()
     ch[im, kc - 1] = 1.0

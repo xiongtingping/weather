@@ -3101,6 +3101,11 @@ def plan_obs_vs_fc_shift(
                     and isinstance(seb_probs, Mapping)
                     and bool(seb_probs)
                 )
+                features_payload_a = dict(features_payload)
+                features_payload_a["seb_prob_kind"] = inputs.get("seb_prob_kind")
+                features_payload_a["cal_seb_a"] = bool(cal_seb_a)
+                common_a = dict(common)
+                common_a["features_json"] = json.dumps(features_payload_a, ensure_ascii=False, sort_keys=True)
                 bucket = str(reading["target_bucket"])
                 seb_p0_prob: float | None = None
                 target_clamped_a = bool(reading.get("target_clamped"))
@@ -3127,19 +3132,19 @@ def plan_obs_vs_fc_shift(
                         z = 0
                     else:
                         z = max(-2, min(2, seb_mode_i - p0_base_i))
-                    features_payload["seb_mode_bucket"] = bucket
-                    features_payload["seb_target_prob"] = round(seb_target_prob, 4)
-                    features_payload["seb_p0_base_prob"] = round(seb_p0_prob, 4)
-                    features_payload["zone"] = int(z)
-                    features_payload["zone_label"] = ZONE_LABELS[int(z)]
-                    common["zone"] = int(z)
-                    common["zone_label"] = ZONE_LABELS[int(z)]
-                    common["features_json"] = json.dumps(features_payload, ensure_ascii=False, sort_keys=True)
+                    features_payload_a["seb_mode_bucket"] = bucket
+                    features_payload_a["seb_target_prob"] = round(seb_target_prob, 4)
+                    features_payload_a["seb_p0_base_prob"] = round(seb_p0_prob, 4)
+                    features_payload_a["zone"] = int(z)
+                    features_payload_a["zone_label"] = ZONE_LABELS[int(z)]
+                    common_a["zone"] = int(z)
+                    common_a["zone_label"] = ZONE_LABELS[int(z)]
+                    common_a["features_json"] = json.dumps(features_payload_a, ensure_ascii=False, sort_keys=True)
 
                 quote = yes_quote(rows_by_bucket.get(bucket))
                 top_shares, top_usdc = ask_top_depth(rows_by_bucket.get(bucket))
                 base = {
-                    **common,
+                    **common_a,
                     "bucket": bucket,
                     "yes_bid": quote["bid"],
                     "yes_ask": quote["ask"],
@@ -3260,11 +3265,18 @@ def plan_obs_vs_fc_shift(
                         )
                         break
                 if bool(cfg.get("forbid_mkt_mode_a", False)):
-                    if bucket == str(reading["mkt_mode_bucket"]):
+                    mkt_b = str(reading["mkt_mode_bucket"])
+                    if bucket == mkt_b:
                         refuse_a(f"target_is_mkt_mode:{bucket}")
                         break
-                    if reading.get("target_past_mkt_mode"):
-                        refuse_a(f"target_past_mkt_mode:{bucket}_vs_{reading['mkt_mode_bucket']}")
+                    ord_chk = [str(x) for x in reading["ordered"]]
+                    if bucket in ord_chk and mkt_b in ord_chk:
+                        b_i_chk, m_i_chk = ord_chk.index(bucket), ord_chk.index(mkt_b)
+                        past_mkt = (z < 0 and b_i_chk > m_i_chk) or (z > 0 and b_i_chk < m_i_chk)
+                    else:
+                        past_mkt = bool(reading.get("target_past_mkt_mode"))
+                    if past_mkt:
+                        refuse_a(f"target_past_mkt_mode:{bucket}_vs_{mkt_b}")
                         break
                 if bool(cfg.get("require_sky_agreement_a", True)):
                     sky_c = float(reading["sky_forcing_c"])

@@ -1294,8 +1294,13 @@ function sdRender(){
   // peak reading becomes a mark on its tab and a line on its card.
   const tdy = (d.days || []).find(x => x.role === "today");
   const pk = tdy && tdy.peak && tdy.peak.past ? {event_date: tdy.event_date, ...tdy.peak} : null;
-  const pastNote = pk ? `<div class="card muted sd-sub" style="margin:8px 0">今日 ${sdEsc(pk.event_date)} 已过峰：模型温度曲线最高点在当地 ${
-    sdEsc((pk.peak || {}).peak_local || "—")}（${sdTemp((pk.peak || {}).curve_peak_c, 2, tdy)}，逐 3 小时曲线），已报最高 <b>${sdTemp(pk.running_high_c, 2, tdy)}</b>，最新 METAR ${
+  const pkMeta = (pk && pk.peak) || {};
+  const pkIsH2p = pkMeta.source === "hours_to_peak_true" || pkMeta.source === "hours_to_peak";
+  const pkDesc = pkIsH2p
+    ? `原生 24h 曲线峰值在当地 ${sdEsc(pkMeta.peak_local || "—")}（h2p ${pkMeta.hours_to_peak != null ? Number(pkMeta.hours_to_peak).toFixed(2) + "h" : "—"}）`
+    : `模型温度曲线最高点在当地 ${sdEsc(pkMeta.peak_local || "—")}（${sdTemp(pkMeta.curve_peak_c, 2, tdy)}，逐 3 小时曲线）`;
+  const pastNote = pk ? `<div class="card muted sd-sub" style="margin:8px 0">今日 ${sdEsc(pk.event_date)} 已过峰：${pkDesc}，已报最高 <b>${
+    sdTemp(pk.running_high_c, 2, tdy)}</b>，最新 METAR ${
     sdEsc(pk.latest_local || "—")} ${sdTemp(pk.latest_temp_c, 2, tdy)} 已回落。</div>` : "";
   // A redraw on new data keeps the reader where they were: the first panel
   // element on screen stays at the same height. Skip DOM geometry reads on
@@ -2812,15 +2817,16 @@ function sdStageMove(e, stage, day){
       + `</span>`
       + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdTemp(e.running_high_c, 1, day)}${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdTempDiff(sigEff, 2, day)}</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
     const math = kpi + `<details class="sd-fold-recent sd-seb-detail" data-sd-fold="p1-seb-math"><summary>${isV11 ? "物理分解与卫星血统" : "物理分解与卫星血统"}</summary><div class="sd-cons-p">${mathDetail}</div></details>`;
+    const verTag = String(e.version || (typeof curP1Ver === "function" ? curP1Ver() : "v32")).replace(/^p0_seb_bayes_/, "");
     const tip = isV32Serial
-      ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")} · 形态 3 串行解耦）＝Stage-A 冻结 v31 三态物理核（μ_lock / μ_break / μ_adv ＋ A2FLOOR）${v32D3On ? "＋D3 3参细网格自校准输出 P_seb_cal（G=169, c_nar=0.85）" : ""} → Stage-B 纯 NumPy PCHIP 保单调刚性平移＋Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留，含 λ_lin 防黑天鹅保底）；左边是 P0 先验，中间是${v32D3On ? "D3 校准后 P_seb_cal" : "纯物理 P_seb"}，右边是串行融合 P1 与下游 Brake_LCB_VAR06 交易信念 P_exec。`
+      ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")} · 形态 3 串行解耦）＝Stage-A 三态物理核（μ_lock / μ_break / μ_adv ＋ A2FLOOR）${v32D3On ? "＋D3 3参细网格自校准输出 P_seb_cal（G=169, c_nar=0.85）" : ""} → Stage-B 纯 NumPy PCHIP 保单调刚性平移＋Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留，含 λ_lin 防黑天鹅保底）；左边是 P0 先验，中间是${v32D3On ? "D3 校准后 P_seb_cal" : "纯物理 P_seb"}，右边是串行融合 P1 与下游交易信念 P_exec。`
       : isV11
       ? `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝${isThreeState ? "三态物理状态机（维持态 μ_lock / 破云态 μ_break / 平流突破态 μ_adv ＋ A2FLOOR 轻重尾垫" : "物理状态机（维持态 μ_lock / 破云态 μ_break"}，16 类全字段 METAR 21 维活跃单调通道＋连续观测时钟＋M4 动态阻尼）× S3 纯信息论融合（${isV23Plus ? 10 : 11} 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，含 λ_lin 抗极值尾部保底）；左边是所绑定的 P0 盘前先验，中间是纯物理 P_seb，右边是 P1 融合服务向量（零宽限，不回退旧 P1）。`
       : `P1（${e.version || (typeof curP1Ver === "function" ? curP1Ver() : "P1")}）＝P0 先验与地表能量收支状态机（SEB）按权重 w_seb 融合，叠加太阳阶段/辐射/风场/高空强迫、锁顶概率与 canonical 已报最高硬下界截断；左边是所绑定的 P0 根，右边是 P0＋SEB 服务向量（零宽限，不回退旧 P1）。`;
     const marketBook = {};
     (((day && day.market && day.market.book) || [])).forEach(bk => { if(bk && bk.bucket) marketBook[bk.bucket] = bk; });
     const marketVec = (day && day.market && day.market.vector) || {};
-    const moveTitle = isV32Serial ? (v32D3On ? "SEB 串行贝叶斯挪（v32·D3）" : "SEB 串行贝叶斯挪（v32）") : "SEB 贝叶斯挪";
+    const moveTitle = isV32Serial ? (v32D3On ? `SEB 串行贝叶斯挪（${verTag}·D3）` : `SEB 串行贝叶斯挪（${verTag}）`) : "SEB 贝叶斯挪";
     return sdMoveBox(moveTitle, S.delta_c, S, ["p0", "p1"], math, tip, "", true, {
       excluded: e.excluded || [],
       b0Bucket: seb.b0_bucket || null,
@@ -2981,7 +2987,7 @@ function sdProbExplain(){
   const hsCfg = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
   const isLcb = String(hsCfg.brake_mode || "").toLowerCase() === "lcb_var_brake";
   const chainDesc = isV32
-    ? `Stage-A 冻结 v31 三态物理状态机（μ_lock / μ_break / μ_adv ＋ A2FLOOR）＋ D3 3参细网格自校准（G=169, c_nar=0.85）输出权威 P_seb_cal → Stage-B 纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 ＋ Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留）→ 下游 ${isLcb ? `Brake_LCB_VAR06 尺度不变刹车（λ=${hsCfg.brake_lcb_lambda ?? 0.75}, c0=${hsCfg.brake_var_c0 ?? 0.06}, c1=${hsCfg.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsCfg.disagree_penalty_k ?? 0.25}）`}`
+    ? `Stage-A 三态物理状态机（μ_lock / μ_break / μ_adv ＋ A2FLOOR）＋ D3 3参细网格自校准（G=169, c_nar=0.85）输出权威 P_seb_cal → Stage-B 纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 ＋ Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留）→ 下游 ${isLcb ? `Brake_LCB_VAR06 尺度不变刹车（λ=${hsCfg.brake_lcb_lambda ?? 0.75}, c0=${hsCfg.brake_var_c0 ?? 0.06}, c1=${hsCfg.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsCfg.disagree_penalty_k ?? 0.25}）`}`
     : `Stage-A 三态物理状态机 μ_lock / μ_break / μ_adv ＋ A2FLOOR 轻重尾垫 ＋ 16 类全字段 METAR 21 维活跃单调正交通道＋连续观测时钟＋M4 动态阻尼 × Stage-B S3 纯信息论融合 10 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限`;
   return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1VerStr)}</code>：${chainDesc}；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
 }

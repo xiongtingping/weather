@@ -771,12 +771,14 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             details['upper_air_receipt'] = ua_rec
             yday_raw = upper_air_evidence.get('yday_series')
             yday_rec = upper_air_evidence.get('yday_receipt')
-            if isinstance(yday_raw, dict):
-                if isinstance(yday_rec, dict) and yday_rec.get('version_captured_at_utc'):
-                    if instant(yday_rec['version_captured_at_utc']) <= cutoff:
-                        yday_ua_series_verified = yday_raw
-                else:
-                    yday_ua_series_verified = yday_raw
+            if (
+                isinstance(yday_raw, dict)
+                and isinstance(yday_rec, dict)
+                and yday_rec.get('state') == 'RESOLVED'
+                and yday_rec.get('version_captured_at_utc')
+                and instant(yday_rec['version_captured_at_utc']) <= cutoff
+            ):
+                yday_ua_series_verified = yday_raw
         eff_seb_fp = str(seb_feature_profile or 'legacy_v28')
         gfs_ua_profile_doc = dict(gfs_upper_air_profile) if isinstance(gfs_upper_air_profile, Mapping) else None
         if eff_seb_fp == FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1 and gfs_ua_profile_doc is None:

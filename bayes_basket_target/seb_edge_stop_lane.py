@@ -1963,20 +1963,19 @@ def _latest_seb_physical_inputs(
     p1_probs = {str(k): float(v) for k, v in env.probabilities.items()}
     p0_mu_val = _finite_float(upd.get("forecast_tmax_c"))
     p0_root_probs: dict[str, float] | None = None
-    if str(brake_mode or "legacy_disagree_k").strip().lower() == "lcb_var_brake":
-        _rid = str(env.lineage.get("p0_root_checkpoint_id") or upd.get("root_checkpoint_id") or "")
-        if _rid:
-            _prow = conn.execute(
-                "SELECT probabilities_json FROM basket_probability_envelope WHERE checkpoint_id=?",
-                (_rid,),
-            ).fetchone()
-            if _prow and _prow[0]:
-                try:
-                    _pmap = json.loads(_prow[0])
-                    if isinstance(_pmap, Mapping):
-                        p0_root_probs = {str(k): float(v) for k, v in _pmap.items()}
-                except Exception:
-                    p0_root_probs = None
+    _rid = str(env.lineage.get("p0_root_checkpoint_id") or upd.get("root_checkpoint_id") or "")
+    if _rid:
+        _prow = conn.execute(
+            "SELECT probabilities_json FROM basket_probability_envelope WHERE checkpoint_id=?",
+            (_rid,),
+        ).fetchone()
+        if _prow and _prow[0]:
+            try:
+                _pmap = json.loads(_prow[0])
+                if isinstance(_pmap, Mapping):
+                    p0_root_probs = {str(k): float(v) for k, v in _pmap.items()}
+            except Exception:
+                p0_root_probs = None
     joint = compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ordered_buckets,
         geometry=geometry,

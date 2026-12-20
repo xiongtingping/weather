@@ -154,8 +154,16 @@ def build_l2_panel_for_artifact(
 
     print(f"[{art_ver}] Loaded sealed artifact: {art.get('schema')} / profile={feat_prof} / sha={art_sha[:12]}", flush=True)
 
-    # Phase 1: Load feature cache & profile-matched feature adapter
-    cache = eh.load_panel_cache()
+    # Phase 1: Load purified BUG-F1..F6 feature cache when present (zero BUG-F2 winter lookahead!),
+    # falling back to legacy eh.load_panel_cache() only if clean cache has not been archived.
+    clean_panel_path = CACHE_DIR / "v32_clean_panel_f1_f6.pkl"
+    using_clean_f1_f6 = clean_panel_path.is_file()
+    if using_clean_f1_f6:
+        with clean_panel_path.open("rb") as fh_cp:
+            cache = pickle.load(fh_cp)
+        print(f"[{art_ver}] Using BUG-F1..F6 purified feature panel: {clean_panel_path.name}", flush=True)
+    else:
+        cache = eh.load_panel_cache()
     ctx_idx = w1t.Wave1DayContextIndex(cache)
     w1bcd = w1t.Wave1Flags(
         c1b_s5a_dtr_tanh=False,
@@ -168,11 +176,17 @@ def build_l2_panel_for_artifact(
         fix_p27_subtrahend=False,
     )
     tf_active = ctx_idx.make_transform(w1bcd)
+    if using_clean_f1_f6:
+        _bugfix_dir = Path("/Users/xiong/.gemini/antigravity/brain/8575f9f9-43f0-4ac3-bd93-c169eee57c6f/scratch/v32_panel_bugfix_audit")
+        if _bugfix_dir.is_dir() and str(_bugfix_dir) not in sys.path:
+            sys.path.insert(0, str(_bugfix_dir))
+        import eval_bugfix_orthogonal_28gate as eb28
+        tf_active = eb28.make_f4_phi5_fix_transform(tf_active, ctx_idx=ctx_idx)
     if feat_prof in {"v30_p3d_pure_no_gpm", "v31_gfs_lowcloud_s1b_k1"}:
         import v30_p3d_ovc_core as p3d_mod
         import eval_v30_ladder as ev30
         import run_v30_showdown_stage_a as sd_sa
-        _dp_map, _ = p3d_mod.build_or_load_dp_syn_cache()
+        _dp_map = cache["dp_map_f5_prod"] if (using_clean_f1_f6 and "dp_map_f5_prod" in cache) else p3d_mod.build_or_load_dp_syn_cache()[0]
         _sat2, _fc2, _ = sd_sa.load_iodc2_sat_and_fc_sw()
         _win15_fix_p = V30_DIR / "win15_fixed_sat_clock.pkl"
         if _win15_fix_p.is_file():
@@ -189,15 +203,27 @@ def build_l2_panel_for_artifact(
             for _k, _v in _w15_fix["fc_sw_by_sd"].items():
                 if _k[0] in {"OEJN", "LLBG"}:
                     _fc2.setdefault(_k, {}).update(_v)
-        tf_active = ev30.make_sat_recomp_transform(
-            tf_active,
-            ctx_idx=ctx_idx,
-            sat_by_sd=_sat2,
-            fc_sw_by_sd=_fc2,
-            target_stations={"OEJN", "LLBG"},
-            day_lo="2026-09-01",
-            day_hi="2026-12-31",
-        )
+        if using_clean_f1_f6 and "sat_locked_llbg_f6" in cache:
+            tf_active = eb28.make_sat_recomp_transform_f6(
+                tf_active,
+                ctx_idx=ctx_idx,
+                sat_by_sd=_sat2,
+                fc_sw_by_sd=_fc2,
+                target_stations={"OEJN", "LLBG"},
+                day_lo="2026-09-01",
+                day_hi="2026-12-31",
+                sat_locked_keys=cache["sat_locked_llbg_f6"],
+            )
+        else:
+            tf_active = ev30.make_sat_recomp_transform(
+                tf_active,
+                ctx_idx=ctx_idx,
+                sat_by_sd=_sat2,
+                fc_sw_by_sd=_fc2,
+                target_stations={"OEJN", "LLBG"},
+                day_lo="2026-09-01",
+                day_hi="2026-12-31",
+            )
         tf_active = p3d_mod.make_p3d_eval_transform(
             base_tf=tf_active,
             dp_map=_dp_map,
@@ -249,18 +275,14 @@ def build_l2_panel_for_artifact(
 
     from datetime import date as _date, timedelta as _timedelta
     elev_map = seb_p1._load_station_elevations()
-    ta_hydro_map: dict[tuple[str, str, int], float] = {}
+    ta_pair_map: dict[tuple[str, str, int], tuple[float, float | None]] = {}
     for (st_k, day_k, h_k), src_k in state_lookup.items():
         ctx_k = src_k.get("ctx") or {}
         t85_k = ctx_k.get("t850_h")
         t70_k = ctx_k.get("t700_h")
         if t85_k is not None and np.isfinite(float(t85_k)):
-            elev_k = float(elev_map.get(st_k, 50.0))
-            w_hl_k = max(0.0, min(1.0, (elev_k - seb_p1.V32_1_ELEV_BLEND_LO_M) / seb_p1.V32_1_ELEV_BLEND_SPAN_M))
-            if t70_k is not None and np.isfinite(float(t70_k)):
-                ta_hydro_map[(st_k, day_k, h_k)] = (1.0 - w_hl_k) * float(t85_k) + w_hl_k * float(t70_k)
-            else:
-                ta_hydro_map[(st_k, day_k, h_k)] = float(t85_k)
+            t70_v = float(t70_k) if (t70_k is not None and np.isfinite(float(t70_k))) else None
+            ta_pair_map[(st_k, day_k, h_k)] = (float(t85_k), t70_v)
 
     sf_raw: dict[tuple[str, str, int], dict[str, Any]] = {}
     n_upd = 0
@@ -284,9 +306,18 @@ def build_l2_panel_for_artifact(
             s_feat["x_scale_v12"] = [float(x) for x in s_feat["x_scale_v12"]]
         s_feat["yday_err_c"] = float(src["yday_err"])
         prv_d = (_date.fromisoformat(day) - _timedelta(days=1)).isoformat()
-        t_cur_h = ta_hydro_map.get((st, day, H))
-        t_prv_h = ta_hydro_map.get((st, prv_d, H))
-        s_feat["dt_airmass_24h_c"] = (float(t_cur_h - t_prv_h) if (t_cur_h is not None and t_prv_h is not None) else None)
+        p_cur = ta_pair_map.get((st, day, H))
+        p_prv = ta_pair_map.get((st, prv_d, H))
+        if p_cur is not None and p_prv is not None:
+            elev_k = float(elev_map.get(st, 50.0))
+            w_hl_k = max(0.0, min(1.0, (elev_k - seb_p1.V32_1_ELEV_BLEND_LO_M) / seb_p1.V32_1_ELEV_BLEND_SPAN_M))
+            if p_cur[1] is not None and p_prv[1] is not None:
+                dt_h = ((1.0 - w_hl_k) * p_cur[0] + w_hl_k * p_cur[1]) - ((1.0 - w_hl_k) * p_prv[0] + w_hl_k * p_prv[1])
+            else:
+                dt_h = p_cur[0] - p_prv[0]
+            s_feat["dt_airmass_24h_c"] = float(dt_h)
+        else:
+            s_feat["dt_airmass_24h_c"] = None
         w_raw = (src.get("ctx") or {}).get("wspd_obs")
         s_feat["wspd_obs_ms"] = (float(w_raw) if (w_raw is not None and np.isfinite(float(w_raw))) else 0.0)
         kw = seb_p1.build_canonical_infer_kwargs(

@@ -559,6 +559,9 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
             merged_seb['probabilities_vec'] = p1_mix
             merged_seb['probabilities'] = {ordered[i]: float(p1_mix[i]) for i in range(len(ordered))}
             merged_seb['excluded_indices'] = list(ex_idx)
+            _live_ex = [i for i in range(len(ordered)) if i not in set(ex_idx)]
+            if _live_ex:
+                merged_seb['b0_index'] = int(_live_ex[0])
             merged_seb['p_peak_locked'] = round(
                 (1.0 - sg_eps) * number(seb_prim['p_peak_locked']) + sg_eps * number(seb_alt['p_peak_locked']),
                 5,

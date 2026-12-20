@@ -870,6 +870,15 @@ function modelChainSummary(){
   const bModeM = String(hsM.brake_mode || "legacy_disagree_k").toLowerCase();
   const v32GateSub = (() => {
     if(!isV32M) return "";
+    const v321 = (v32M && v32M.v32_1_architecture) || null;
+    if(v321){
+      const parts = [
+        d3OnM ? "v32.1(H1+A2b+D3开)" : "v32.1(D3关)",
+        "纯NumPy PCHIP串行",
+        bModeM === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_k",
+      ];
+      return parts.join(" · ");
+    }
     const g = d3OnM ? ((v32M && v32M.gates_04b_plus) || {}) : ((v32M && v32M.gates_04a_no_d3) || {});
     const parts = [d3OnM ? "04B_PLUS(D3开)" : "04A(D3关)", "纯NumPy PCHIP串行"];
     if(g.pass_28_vs_v28 != null) parts.push(`vs v28 ${g.pass_28_vs_v28}/28`);
@@ -2109,11 +2118,14 @@ function mosBayesBoard(){
       ${!d3On && g04a.pass_28_vs_v31 != null ? `<span class="pill green">vs v28 ${g04a.pass_28_vs_v28}/28 · vs v31 ${g04a.pass_28_vs_v31}/28</span>` : ""}
       ${v32Arch && (v32Arch.d3_temp_full_sat || []).length === 3 ? `<span class="muted mono" style="font-size:11px">D3 3参(83d): FULL_SAT ${h(fmtD3Vec(v32Arch.d3_temp_full_sat))} · MO ${h(fmtD3Vec(v32Arch.d3_temp_metar_only))} · c<sub>nar</sub>=${v32Arch.d3_c_nar ?? 0.85}</span>` : ""}
     </div>` : "";
+  const v321Arch = (v32Arch && v32Arch.v32_1_architecture) || null;
+  const stageALabel = v321Arch ? "v32.1 物理核（H1冷破暖 + A2b佩克莱 + 1,940 维基座）" : "冻结 v31 三态物理混合（1,940 维）";
+  const profileLabel = v321Arch ? (d3On ? "enable_d3=true · v32.1 洁净重拟" : "enable_d3=false · v32.1") : (d3On ? "enable_d3=true · 04B_PLUS" : "enable_d3=false · 04A");
   const stageBFormula = isV32Serial
     ? `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
         <div style="font-weight:700;margin-bottom:4px">新代 Bayes 全链路白盒方程（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code> · 形态 3 串行正交解耦 · 零单站特权）</div>
         <div class="mono" style="font-size:12px">
-          <div><b>① Stage-A 物理核 + D3 细网格自校准（${d3On ? "enable_d3=true · 04B_PLUS" : "enable_d3=false · 04A"}）</b>：冻结 v31 三态物理混合（1,940 维）导出扩展细网格（G=169, pad=±6, step=0.125w）累计分布纯数组 F<sub>u</sub>，${d3On ? `经 3 参温控 T<sub>d3</sub>(τ, rem, log σ) + 0-DOF 窄分布护栏（c<sub>nar</sub>=${(v32Arch && v32Arch.d3_c_nar) ?? 0.85}）校准输出权威 P<sub>seb,cal</sub>` : "直接导出未温校 P<sub>seb</sub>"}（Stage-B 100% 零 scipy/Student-t/Boxcar 回调）</div>
+          <div><b>① Stage-A 物理核 + D3 细网格自校准（${profileLabel}）</b>：${stageALabel}导出扩展细网格（G=169, pad=±6, step=0.125w）累计分布纯数组 F<sub>u</sub>，${d3On ? `经 3 参温控 T<sub>d3</sub>(τ, rem, log σ) + 0-DOF 窄分布护栏（c<sub>nar</sub>=${(v32Arch && v32Arch.d3_c_nar) ?? 0.85}）校准输出权威 P<sub>seb,cal</sub>` : "直接导出未温校 P<sub>seb</sub>"}（Stage-B 100% 零 scipy/Student-t/Boxcar 回调）</div>
           <div><b>② 纯数组 PCHIP 保单调刚性平移</b>：以活条件差 Δμ = μ<sub>seb,u</sub> − μ<sub>0|L</sub> 算 shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·Δμ，对 F<sub>u</sub> 做 Fritsch–Carlson 1D PCHIP 保单调插值平移 F(x − shift<sub>c</sub>)，再按 k=b<sub>0</sub> 左折叠、k&gt;b<sub>0</sub> 差分得活桶 P<sub>seb,shift|L</sub></div>
           <div><b>③ Condition-First 外置总温控串行更新</b>：P<sub>0</sub> 严格条件截断 P<sub>0|L</sub> = P<sub>0</sub>(k | k ≥ b<sub>0</sub>)（死桶归零绝不折入 b<sub>0</sub>），执行串行对数更新 log q<sub>1</sub> = γ<sup>−1</sup>·[log P<sub>0,new|L</sub> + w·(log P<sub>seb,shift|L</sub> − log P<sub>0,ref|L</sub>)]（盘中 P<sub>0</sub> 异步换根零旧锚残留），叠加 λ<sub>lin</sub>（FULL_SAT=${FS.lam_lin ?? "—"} / MO=${MO.lam_lin ?? "—"}）防黑天鹅保底输出 P<sub>1</sub></div>
           <div>${brakeDescHtml}</div>
@@ -2147,9 +2159,44 @@ function mosBayesBoard(){
       ${!p1Reds.length && !p1Ambers.length ? `<span class="pill green">全部健康（48/48 满编最新 ${h(p1VerM)} · 卫星覆盖 ${satCovText} · 四门 ALL PASS）</span>` : ""}
     </div>
   </div>`;
+  return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
+  <p class="sub">${isV32Serial ? `现行唯一日内生产概率 P1（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code>）：Stage-A ${v321Arch ? "v32.1 物理核（H1冷破暖＋A2b佩克莱）" : "冻结 v31 物理核"}${d3On ? "＋D3 3参细网格自校准输出 <code>P_seb_cal</code>" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${SB.active_pool_count ?? 10} 活跃全局标量，零 CDF 侵入，零单站覆写，零回退旧 P1）→ 下游 <code>${bModeLive === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_disagree_k"}</code>。` : `现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。`}</p>
+  ${p1TriageBox}
+  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
+    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>${isV32Serial ? `${v321Arch ? (d3On ? "v32.1 · H1+A2b+D3开" : "v32.1 · D3关") : (d3On ? "04B_PLUS · D3温校开" : "04A · D3关")} · 串行PCHIP · ${bModeLive === "lcb_var_brake" ? "LCB_VAR06" : "legacy_k"}` : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）`}</i></div>
+    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
+    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>FULL_SAT ${satFull} · METAR_ONLY ${satNo}</i></div>
+    <div class="sd-pnl-c ${fgPass ? "up" : "down"}"><span>四门验收（G1–G4）</span><b>${fgPass ? "ALL PASS" : "FAIL"}</b><i>15d 盲测 ${h(fs15.station_wins || "—")} · CLOB ROI ${c23.roi_pct != null ? n2(c23.roi_pct) + "%" : "—"}</i></div>
+  </div>
+  <div class="card" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+    <b>最近 ${L.hours ?? 18}h 实盘分布：</b>${verPills || `<span class="muted">—</span>`}
+    <span class="muted">｜</span>${modePills || `<span class="muted">—</span>`}
+    <span style="flex:1"></span><span class="muted">池化训练窗 ${h(SB.pool_train_window || "—")} · 拟合于 ${whenZ(SB.fitted_at_utc || M.available_at_utc)}</span>
+  </div>
+  ${stageBFormula}
+  ${poolRows ? `<div class="os-box" style="margin-top:10px">
+    <div class="os-box-t">Stage-B 全局融合参数全表：pooling_s3_global[0..10]（10 活跃 + 1 退役 · 零单站特权）</div>
+    <div class="scroll"><table class="os-tab">
+      <thead><tr><th>槽位</th><th>分组</th><th>参数名</th><th>物理角色</th><th>约束</th><th>FULL_SAT</th><th>METAR_ONLY</th></tr></thead>
+      <tbody>${poolRows}</tbody>
+    </table></div>
+  </div>` : ""}
+  ${w15Rows ? `<div id="p1-gates" class="os-box" style="margin-top:10px">
+    <div class="os-box-t">G2 · 15 天冬季盲测验收（69d 因果训练 → 2026-12-01..12-15 盲测 · ${h(baseLbl)} → ${h(candLbl)}）</div>
+    <div class="scroll"><table class="os-tab">
+      <thead><tr><th>模式</th><th>站胜出</th><th>Clock LogLoss</th><th>Clock RPS</th><th>Top1 ECE</th><th>高分歧极端态 LL</th><th>判决</th></tr></thead>
+      <tbody>${w15Rows}</tbody>
+    </table></div>
+  </div>` : ""}
+  ${clobBlock}
+  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || M.model_id || "—")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${isV32Serial ? `Stage-A 冻结(v31)：${v32Arch && v32Arch.stage_a_frozen_from_v31 ? "PASS（1,940 维零改动）" : "—"} · enable_d3=${d3On ? "true" : "false"}` : `${h(FG.freeze_label || "位等价冻结校验")}：${FG.stage_a_bit_identical_to_v22 === true ? "PASS（max_drift = 0.0）" : "—"}`} · ${h(SB.stage_b_note || "")}</div>`;
+}
+
+function l2EvalPanel(){
   const L2P = D.l2_eval_panel || {};
   const L2A = L2P.archiver || {};
   const L2BT = L2P.backtest || {}, L2BC = L2BT.current || {}, L2BP = L2BT.previous || {};
+  if(!L2P.available && !L2A.available && !L2BT.available) return "";
   const l2HasPrev = Boolean(L2BP && L2BP.posterior_version);
   const sUsd2 = v => v == null ? "—" : ((Number(v) >= 0 ? "+" : "-") + "$" + Math.abs(Number(v)).toFixed(2));
   const dUsd2 = (c, p) => (c == null || p == null) ? "—" : `<span class="${(Number(c) - Number(p)) >= 0 ? "up" : "down"}">${sUsd2(Number(c) - Number(p))}</span>`;
@@ -2390,9 +2437,10 @@ function mosBayesBoard(){
       <span class="muted">构建 ${whenZ(L2P.built_at_utc)}</span>
       ${L2A.available ? `<span class="muted">归档 <code>${h(L2A.latest_file || "official_l2_frames")}</code>(${L2A.files ?? 0}库)：${L2A.rows ?? 0}行/${L2A.slots ?? 0}槽 · ${h(L2A.first_slot_utc || "—")} → ${h(L2A.last_slot_utc || "—")} · ${L2A.size_mb ?? 0} MB</span>` : ""}
     </div>`;
-  const l2PanelCard = (L2P.available || L2A.available || L2BT.available) ? `<div id="l2-eval-panel" class="card" style="margin-top:8px;border-left:4px solid ${L2P.available ? (L2P.in_sync ? "#22c55e" : "#f59e0b") : "#94a3b8"}">
+  return `<h2>L2 评估面板${l2VerBadge}</h2>
+  <div id="l2-eval-panel" class="card" style="margin-top:8px;border-left:4px solid ${L2P.available ? (L2P.in_sync ? "#22c55e" : "#f59e0b") : "#94a3b8"}">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-      <b>L2 评估面板${l2VerBadge}</b>
+      <b>实盘体制多档 L2 回放评估${l2VerBadge}</b>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${l2BtPill}${l2StatusPill}${!L2P.in_sync && (L2P.mismatch_reasons || []).length ? `<span class="pill amber">${h((L2P.mismatch_reasons || []).join(" / "))}</span>` : ""}</div>
     </div>
     ${l2KpiHtml}
@@ -2405,39 +2453,7 @@ function mosBayesBoard(){
         ${L2BT.evaluated_at_utc ? `<div class="muted" style="font-size:11.5px;margin-top:6px">回测评估于 ${whenZ(L2BT.evaluated_at_utc)}</div>` : ""}
       </div>
     </details>
-  </div>` : "";
-  return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
-  <p class="sub">${isV32Serial ? `现行唯一日内生产概率 P1（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code>）：Stage-A 冻结 v31 物理核${d3On ? "＋D3 3参细网格自校准输出 <code>P_seb_cal</code>" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${SB.active_pool_count ?? 10} 活跃全局标量，零 CDF 侵入，零单站覆写，零回退旧 P1）→ 下游 <code>${bModeLive === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_disagree_k"}</code>。` : `现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。`}</p>
-  ${p1TriageBox}
-  <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>${isV32Serial ? `${d3On ? "04B_PLUS · D3温校开" : "04A · D3关"} · 串行PCHIP · ${bModeLive === "lcb_var_brake" ? "LCB_VAR06" : "legacy_k"}` : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）`}</i></div>
-    <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
-    <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>FULL_SAT ${satFull} · METAR_ONLY ${satNo}</i></div>
-    <div class="sd-pnl-c ${fgPass ? "up" : "down"}"><span>四门验收（G1–G4）</span><b>${fgPass ? "ALL PASS" : "FAIL"}</b><i>15d 盲测 ${h(fs15.station_wins || "—")} · CLOB ROI ${c23.roi_pct != null ? n2(c23.roi_pct) + "%" : "—"}</i></div>
-  </div>
-  <div class="card" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-    <b>最近 ${L.hours ?? 18}h 实盘分布：</b>${verPills || `<span class="muted">—</span>`}
-    <span class="muted">｜</span>${modePills || `<span class="muted">—</span>`}
-    <span style="flex:1"></span><span class="muted">池化训练窗 ${h(SB.pool_train_window || "—")} · 拟合于 ${whenZ(SB.fitted_at_utc || M.available_at_utc)}</span>
-  </div>
-  ${stageBFormula}
-  ${poolRows ? `<div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">Stage-B 全局融合参数全表：pooling_s3_global[0..10]（10 活跃 + 1 退役 · 零单站特权）</div>
-    <div class="scroll"><table class="os-tab">
-      <thead><tr><th>槽位</th><th>分组</th><th>参数名</th><th>物理角色</th><th>约束</th><th>FULL_SAT</th><th>METAR_ONLY</th></tr></thead>
-      <tbody>${poolRows}</tbody>
-    </table></div>
-  </div>` : ""}
-  ${w15Rows ? `<div id="p1-gates" class="os-box" style="margin-top:10px">
-    <div class="os-box-t">G2 · 15 天冬季盲测验收（69d 因果训练 → 2026-12-01..12-15 盲测 · ${h(baseLbl)} → ${h(candLbl)}）</div>
-    <div class="scroll"><table class="os-tab">
-      <thead><tr><th>模式</th><th>站胜出</th><th>Clock LogLoss</th><th>Clock RPS</th><th>Top1 ECE</th><th>高分歧极端态 LL</th><th>判决</th></tr></thead>
-      <tbody>${w15Rows}</tbody>
-    </table></div>
-  </div>` : ""}
-  ${clobBlock}
-  ${l2PanelCard}
-  <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || M.model_id || "—")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${isV32Serial ? `Stage-A 冻结(v31)：${v32Arch && v32Arch.stage_a_frozen_from_v31 ? "PASS（1,940 维零改动）" : "—"} · enable_d3=${d3On ? "true" : "false"}` : `${h(FG.freeze_label || "位等价冻结校验")}：${FG.stage_a_bit_identical_to_v22 === true ? "PASS（max_drift = 0.0）" : "—"}`} · ${h(SB.stage_b_note || "")}</div>`;
+  </div>`;
 }
 
 // The newest day of a daily series is drawn only once its sample reaches

@@ -510,3 +510,37 @@ def test_obs_vs_fc_shift_recognizes_canonical_pseb_vec_and_blocks_rkpk_zggg_loss
     assert res_zg["refusal"] is not None
     assert "edge_low" in str(res_zg["refusal"]) or "ev_roi" in str(res_zg["refusal"]) or "lower_bound" in str(res_zg["refusal"])
 
+
+def test_v32_1_hardening_guards_empty_live_mask_and_speci_wind_fallback() -> None:
+    """Verify defensive guards added in full-chain audit:
+    1) stage_b_serial_pchip fails closed on empty live_mask or out-of-range b0;
+    2) SPECI missing wind_mps falls back to matched_reports[h_clamped] wind_mps."""
+    with pytest.raises(ValueError, match="empty_live_mask"):
+        sbp.cdf_edges_to_live_probs(
+            np.array([[0.2, 0.5, 1.0]]), np.array([3]), np.array([[False, False, False]]), np.array([0]), np.array([0])
+        )
+    with pytest.raises(ValueError, match="b0_out_of_range"):
+        sbp.cdf_edges_to_live_probs(
+            np.array([[0.2, 0.5, 1.0]]), np.array([3]), np.array([[True, True, True]]), np.array([3]), np.array([3])
+        )
+
+    c24 = [14.0 + 5.0 * math.sin(math.pi * max(0, h - 6) / 14.0) for h in range(24)]
+    fc = {h: {"temp_c": c24[h], "dew_c": 11.0, "rh_pct": 65.0, "cloud_pct": 20.0, "sw": 500.0} for h in range(24)}
+    rep_hr = {
+        "valid_at": datetime(2026, 12, 20, 1, 0, tzinfo=timezone.utc),
+        "values": {"temp_c": 18.0, "dew_c": 12.0, "rh_pct": 68.0, "wind_direction_deg": 190.0, "wind_mps": 8.5, "visibility_m": 10000.0, "mos_eff_cloud_proxy": 0.1, "mos_low_cloud_proxy": 0.1},
+    }
+    speci_no_wind = {
+        "valid_at": datetime(2026, 12, 20, 1, 25, tzinfo=timezone.utc),
+        "values": {"temp_c": 18.0, "dew_c": 12.0, "rh_pct": 68.0, "wind_mps": None, "visibility_m": 10000.0, "mos_eff_cloud_proxy": 0.1, "mos_low_cloud_proxy": 0.1},
+    }
+    st = seb_p1.build_live_seb_state(
+        station_id="NZWN", event_date="2026-12-20", tz_name="Pacific/Auckland", hour=14,
+        c_nat_24h=c24, matched_reports={14: rep_hr}, forecast_by_hour=fc, swobs_by_hour={14: 700.0},
+        running_max_c=18.0, cooling_from_peak_c=0.0, hours_since_peak=0.0, yday_err_c=1.0, shape_spread_c=0.4,
+        latest_report=speci_no_wind, latest_local_hour=14.4167,
+        feature_profile=seb_p1.FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+    )
+    assert st["wspd_obs_ms"] == pytest.approx(8.5, abs=1e-4)
+
+

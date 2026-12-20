@@ -107,19 +107,24 @@ def precompute_multipoint_states(
     eff_c0 = live_brake["brake_var_c0"] if brake_var_c0 is None else float(brake_var_c0)
     eff_c1 = live_brake["brake_center_c1"] if brake_center_c1 is None else float(brake_center_c1)
     eff_max_lag = resolve_live_max_evidence_lag_hours() if max_evidence_lag_hours is None else max(0, int(max_evidence_lag_hours))
+    try:
+        stop_max_lag = max(eff_max_lag, int(load_strategy_lanes()["lanes"]["seb_edge_stop"].get("stop_max_evidence_lag_hours", 1)))
+    except Exception:
+        stop_max_lag = max(eff_max_lag, 1)
     eff_slot_map = _rlc.build_causal_slot_arrival_map(panel) if slot_h_map is None else slot_h_map
     frames = panel["frames"]
     mp_books = panel["mp_books"]
     sd_meta = panel["sd_meta"]
     cache: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     for (st, day, H, sub), bk in mp_books.items():
-        if H < 7 or H > 21:
+        if H < 7 or H > 22:
             continue
         ev_h = _rlc.resolve_checkpoint_evidence_hour(
-            bk, key=(st, day, H, sub), max_evidence_lag_hours=eff_max_lag, slot_h_map=eff_slot_map
+            bk, key=(st, day, H, sub), max_evidence_lag_hours=stop_max_lag, slot_h_map=eff_slot_map
         )
         if ev_h is None:
             continue
+        ev_lag = int(H - ev_h)
         fr = frames.get((st, day, ev_h))
         if fr is None:
             continue
@@ -158,10 +163,10 @@ def precompute_multipoint_states(
             baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
         )
         cache[(st, day, H, sub)] = {
-            "fr": fr, "ev_h": ev_h, "ex_set": ex_set, "hard_ex": hard_ex, "hard_ex_set": set(hard_ex),
+            "fr": fr, "ev_h": ev_h, "ev_lag": ev_lag, "ex_set": ex_set, "hard_ex": hard_ex, "hard_ex_set": set(hard_ex),
             "p1_vec": p1_vec, "pseb_vec": pseb_vec, "joint": joint, "reading": reading, "b_rows": None,
         }
-    print(f"[PRECOMP] Precomputed {len(cache)} multi-point checkpoint states (max_lag={eff_max_lag}) in {time.time()-t0:.1f}s", flush=True)
+    print(f"[PRECOMP] Precomputed {len(cache)} multi-point checkpoint states (entry_lag={eff_max_lag}, stop_lag={stop_max_lag}) in {time.time()-t0:.1f}s", flush=True)
     return cache
 
 
@@ -335,9 +340,13 @@ def simulate_joint_portfolio(
     on the 60d Real Multi-Point L2 CLOB Live-Regime panel.
     """
     p = dict(params or {})
+    if joint_cache is None:
+        joint_cache = precompute_multipoint_states(panel)
     lanes_doc = load_strategy_lanes()["lanes"]
     cfg_obs = copy.deepcopy(lanes_doc["obs_vs_fc_shift"])
     cfg_seb = copy.deepcopy(lanes_doc["seb_edge_stop"])
+    entry_max_lag_eff = max(0, int(cfg_seb.get("max_evidence_lag_hours", 0)))
+    stop_max_lag_eff = max(entry_max_lag_eff, int(cfg_seb.get("stop_max_evidence_lag_hours", 1)))
 
     # --- 1. Cross-lane dedup decoupling & pure-physical mode ---
     pure_phys = bool(p.get("pure_physical", False))
@@ -347,7 +356,7 @@ def simulate_joint_portfolio(
     min_h_a = int(p.get("min_hour_a", min(cfg_obs["entry_local_hours_a"])))
     min_h_neg_a = int(p.get("min_hour_neg_a", min_h_a))
     max_h_a = int(p.get("max_hour_a", max(cfg_obs["entry_local_hours_a"])))
-    hours_a = set(range(8, 19)) if pure_phys else {h for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
+    hours_a = set(range(7, 19)) if pure_phys else {h for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
     min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.138) if pure_phys else 0.0))
     min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.30 if pure_phys else 0.25)))
     max_tau_a = float(p.get("max_tau_a", cfg_obs.get("max_tau_a", 0.50)))
@@ -373,7 +382,7 @@ def simulate_joint_portfolio(
 
     # --- 4. Hybrid lane (SEB) physical timing, non-double-stacked tau/h2p, and falling-knife knobs ---
     min_h_seb = int(p.get("min_hour_seb", min(cfg_seb.get("entry_local_hours", range(9, 19)))))
-    hours_seb = set(range(8, 21)) if pure_phys else {int(h) for h in cfg_seb.get("entry_local_hours", range(9, 19)) if int(h) >= min_h_seb}
+    hours_seb = {int(h) for h in cfg_seb.get("entry_local_hours", range(7, 21))} if pure_phys else {int(h) for h in cfg_seb.get("entry_local_hours", range(7, 21)) if int(h) >= min_h_seb}
     if pure_phys:
         cfg_seb["min_hour_2b"] = 0
     min_tau_seb = float(p.get("min_tau_seb", cfg_seb.get("min_entry_tau", 0.0) or 0.0))
@@ -406,9 +415,10 @@ def simulate_joint_portfolio(
     st_cluster = panel.get("st_cluster") or {}
     days_set = set(days_subset)
 
-    stop_hours = set(range(8, 22)) if pure_phys else {int(h) for h in cfg_seb.get("stop_local_hours", range(10, 22))}
+    stop_hours = {int(h) for h in cfg_seb.get("stop_local_hours", range(7, 23))} if pure_phys else {int(h) for h in cfg_seb.get("stop_local_hours", range(7, 23))}
     daily_cap_obs = float(cfg_obs.get("max_daily_cost_usdc", 50.0))
     daily_cap_seb = float(cfg_seb.get("max_daily_cost_usdc", 50.0))
+    max_seb_entries = max(1, int(p.get("max_entries_per_station_day", cfg_seb.get("max_entries_per_station_day", 2))))
     disagree_k = float(cfg_seb.get("disagree_penalty_k", 0.0))
 
     by_day_sds: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -460,14 +470,17 @@ def simulate_joint_portfolio(
                     first_elig_a_h = h_chk
                     break
 
-            for H in range(8, 22):
+            for H in range(7, 23):
                 for sub in (0, 1, 2):
-                    st_state = joint_cache.get((st, day, H, sub)) if joint_cache is not None else None
+                    st_state = joint_cache.get((st, day, H, sub))
                     if st_state is None:
                         continue
                     bk = mp_books[(st, day, H, sub)]
                     fr = st_state["fr"]
                     ev_h = st_state["ev_h"]
+                    ev_lag = int(st_state.get("ev_lag", int(H - ev_h)))
+                    if ev_lag > stop_max_lag_eff:
+                        continue
                     ex_set = st_state["ex_set"]
                     p1_vec = st_state["p1_vec"]
                     pseb_vec = st_state["pseb_vec"]
@@ -483,7 +496,7 @@ def simulate_joint_portfolio(
                         continue
 
                     # ----------------------------------------------------------
-                    # STEP A: Active SELL_STOP on open SEB 1B position (real L2)
+                    # STEP A: Active SELL_STOP on open SEB 1B position (real L2, allows stop_max_lag_eff)
                     # ----------------------------------------------------------
                     if seb_open_pos is not None and len(seb_open_pos["buckets"]) == 1 and H in stop_hours and ev_h > seb_open_pos["entry_ev_h"]:
                         bk_i = seb_open_pos["buckets"][0]
@@ -512,6 +525,10 @@ def simulate_joint_portfolio(
                         for bi in seb_open_pos["buckets"]:
                             seb_exited_bkts.add(ordered[bi])
                         seb_open_pos = None
+
+                    # Entries strictly enforce `max_evidence_lag_hours` (matching live `seb_edge_stop_lane` & `obs_vs_fc_shift_lane`)
+                    if ev_lag > entry_max_lag_eff:
+                        continue
 
                     seb_active_bkts = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
                     used_now = {k_i: v for (hh, ss, k_i), v in used_depth.items() if hh == H and ss == sub}
@@ -753,7 +770,7 @@ def simulate_joint_portfolio(
                     # ----------------------------------------------------------
                     # STEP C: Hybrid Lane (`SEB_1B` + `SEB_2B`)
                     # ----------------------------------------------------------
-                    can_seb = (seb_open_pos is None) and (seb_rounds < 2) and (not seb_has_2b) and (H in hours_seb) and (joint is not None)
+                    can_seb = (seb_open_pos is None) and (seb_rounds < max_seb_entries) and (not seb_has_2b) and (H in hours_seb) and (joint is not None)
                     if can_seb and not (skip_seb_open_sub0 and sub == 0 and H <= min_h_seb):
                         h2p_ref = seb_lane.hours_to_peak_entry_refusal(
                             local_hour=H, hours_to_peak=h2p_val,
