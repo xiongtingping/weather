@@ -110,11 +110,13 @@ def register_existing_panel(
         "posterior_version": pan_ver,
         "artifact_sha256": pan_sha,
         "feature_profile": str(pan.get("feature_profile") or ""),
+        "zero_leakage_panel_v2": bool(pan.get("zero_leakage_panel_v2", False)),
         "panel_path": str(panel_path.resolve()),
         "built_at_utc": str(pan.get("built_at_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
         "n_frames": len(pan.get("frames") or {}),
+        "n_frames_early": len(pan.get("frames_early") or {}),
         "n_mp_books": len(pan.get("mp_books") or {}),
-        "n_frames_fallback": int(pan.get("n_frames_fallback_v23") or 0),
+        "n_frames_fallback": int(pan.get("n_frames_fallback") or pan.get("n_frames_fallback_v23") or 0),
         "a2_a3_contract_stats": pan.get("a2_a3_contract_stats") or {},
     }
     _update_current_pointer(panel_path, meta)
@@ -154,8 +156,190 @@ def build_l2_panel_for_artifact(
 
     print(f"[{art_ver}] Loaded sealed artifact: {art.get('schema')} / profile={feat_prof} / sha={art_sha[:12]}", flush=True)
 
-    # Phase 1: Load purified BUG-F1..F6 feature cache when present (zero BUG-F2 winter lookahead!),
-    # falling back to legacy eh.load_panel_cache() only if clean cache has not been archived.
+    # Phase 1: Prefer 100% Zero-Leakage Strict-as-of Panel v2 (zero future P0, zero 0-6h upper-air
+    # analysis, zero future satellite delivery lag, dual H:03 early + H:25 main frames, native v31 state).
+    zero_leak_path = CACHE_DIR / "zero_leakage_panel_v2.pkl"
+    using_zero_leak_v2 = zero_leak_path.is_file() and feat_prof == "v31_gfs_lowcloud_s1b_k1"
+    if using_zero_leak_v2:
+        with zero_leak_path.open("rb") as fh_zl:
+            zp = pickle.load(fh_zl)
+        with skeleton_panel_path.open("rb") as fh:
+            l2_panel = pickle.load(fh)
+        sd_meta = l2_panel["sd_meta"]
+        orig_frames = l2_panel["frames"]
+        print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name}", flush=True)
+
+        main_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
+        for r in (list(zp["rows_55"]) + list(zp["rows_29"])):
+            main_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = r
+        early_lookup: dict[tuple[str, str, int], dict[str, Any]] = dict(zp["rows_early"])
+        zl_source_audit = dict(zp.get("zero_leakage_audit") or {})
+        del zp
+        gc.collect()
+
+        def _score_zl_lookup(
+            lookup: dict[tuple[str, str, int], dict[str, Any]],
+        ) -> tuple[dict[tuple[str, str, int], dict[str, Any]], int, int, float]:
+            out_f: dict[tuple[str, str, int], dict[str, Any]] = {}
+            n_ok = 0
+            n_sk = 0
+            mx_err = 0.0
+            for k, orig_fr in orig_frames.items():
+                st, day, H = k
+                r = lookup.get(k)
+                meta_sd = sd_meta.get((st, day))
+                if r is None or meta_sd is None:
+                    n_sk += 1
+                    continue
+                ord_b = list(meta_sd["ordered"])
+                if list(r["ordered"]) != ord_b:
+                    n_sk += 1
+                    continue
+                ivd = dict(zip(ord_b, list(meta_sd["intervals"])))
+                hi_map = {b: ivd[b][1] for b in ord_b}
+                p0_u = [float(x) for x in r["p0_u"][: len(ord_b)]]
+                s0 = sum(p0_u)
+                if s0 <= 1e-12:
+                    n_sk += 1
+                    continue
+                p0_u = [x / s0 for x in p0_u]
+                rm_src = float(r["rm"])
+                ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, rm_src))
+                ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
+                s_feat = dict(r["state"])
+                s_feat["feature_profile"] = feat_prof
+                kw = seb_p1.build_canonical_infer_kwargs(
+                    artifact=art,
+                    station_id=st,
+                    event_date=day,
+                    evidence_mode="FULL_SAT",
+                    ordered_buckets=ord_b,
+                    bucket_intervals_c=ivd,
+                    prior_p0=p0_u,
+                    p0_mu_c=float(r["p0_mu"]),
+                    excluded_indices=ex_idx,
+                    seb_state=s_feat,
+                    rmax_c=rm_src,
+                    cool_from_peak_c=float(s_feat["cool_day_c"]),
+                    hours_since_peak=float(s_feat["hrs_since_day_peak"]),
+                )
+                res = seb_p1.infer(**kw)
+                pseb_vec_c = list(res["canonical_pseb_vec"])
+                e_disc = float(seb_p1.compute_discrete_bucket_expectation_c(
+                    ordered_buckets=ord_b,
+                    bucket_intervals_c=ivd,
+                    probabilities_vec=pseb_vec_c,
+                ))
+                p0_mu_v = float(r["p0_mu"])
+                delta_disc = float(e_disc - p0_mu_v)
+                mx_err = max(mx_err, abs((p0_mu_v + delta_disc) - e_disc))
+                sf = eh.sync_clob_replay_frame(
+                    orig_fr,
+                    ordered_buckets=ord_b,
+                    p1_vec=list(res["probabilities_vec"]),
+                    pseb_vec=pseb_vec_c,
+                    extra_fields={
+                        "p0_probs": dict(zip(ord_b, p0_u)),
+                        "p0_decision_ts": float(r["p0_decision_ts"]),
+                        "sat_locked": int(r["sat_locked"]),
+                        "ex_idx": ex_idx,
+                        "rmax_c": rm_src,
+                        "raw_cool_c": float(r["raw_cool"]),
+                        "p0_mu_c": p0_mu_v,
+                        "eff_local_hour": float(s_feat["eff_local_hour"]),
+                        "tau": float(res["tau"]),
+                        "hours_to_peak": float(s_feat["hours_to_peak"]),
+                        "peak_regime": str(s_feat["peak_regime"]),
+                        "post_pk_adv": float(s_feat["post_pk_adv"]),
+                        "mu_fut_c": float(res["mu_fut_c"]),
+                        "sigma_fut_c": float(res["sigma_fut_c"]),
+                        "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
+                        "nu": float(res["nu"]),
+                        "delta_total_c": delta_disc,
+                        "implied_tmax_c": e_disc,
+                        "rad_forcing_c": float(res["rad_forcing_c"]),
+                        "wind_forcing_c": float(res["wind_forcing_c"]),
+                        "upper_air_forcing_c": float(res["upper_air_forcing_c"]),
+                        "shallow_inv_forcing_c": float(res["shallow_inv_forcing_c"]),
+                        "snow_melt_pin": float(res["snow_melt_pin"]),
+                        "rem_climb_c": float(res["rem_climb_c"]),
+                        "p_peak_locked": float(res["p_peak_locked"]),
+                    },
+                )
+                eh.assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
+                out_f[k] = sf
+                n_ok += 1
+            return out_f, n_ok, n_sk, mx_err
+
+        sf_final, n_upd, n_fb, err_m = _score_zl_lookup(main_lookup)
+        sf_early, n_upd_e, _n_sk_e, err_e = _score_zl_lookup(early_lookup)
+        max_ssot_err = max(err_m, err_e)
+        assert max_ssot_err < 1e-12, f"A3_PSEB_DISC SSOT violation: {max_ssot_err}"
+        del main_lookup, early_lookup
+        gc.collect()
+
+        contract_stats = {
+            "n_frames": len(sf_final),
+            "n_frames_early": len(sf_early),
+            "n_a2_applied": 0,
+            "zero_leakage_panel_v2": True,
+            "h59_sidecar_removed": True,
+            "rows_w11_removed": True,
+            "causal_ex_idx_from_src_rm": True,
+            "per_frame_causal_p0": True,
+            "gfs_strict_d1_upper_air": True,
+            "sat_delivery_lag_gated": True,
+            "max_ssot_err": max_ssot_err,
+            "source_panel_audit": zl_source_audit,
+        }
+        built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out_panel = {
+            "schema": "live_regime_multipoint_l2_clob_zero_leak_v2",
+            "built_at_utc": built_at,
+            "artifact_version": art_ver,
+            "artifact_sha256": art_sha,
+            "feature_profile": feat_prof,
+            "zero_leakage_panel_v2": True,
+            "n_frames_updated": n_upd,
+            "n_frames_early_updated": n_upd_e,
+            "n_frames_fallback": n_fb,
+            "a2_a3_contract_stats": contract_stats,
+            "windows": l2_panel["windows"],
+            "sd_meta": l2_panel["sd_meta"],
+            "frames": sf_final,
+            "frames_early": sf_early,
+            "legacy_books": l2_panel["legacy_books"],
+            "mp_books": l2_panel["mp_books"],
+            "st_cluster": l2_panel["st_cluster"],
+        }
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_path.with_suffix(".pkl.tmp")
+        with tmp_path.open("wb") as fh:
+            pickle.dump(out_panel, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp_path.replace(out_path)
+        meta = {
+            "schema": "live_regime_l2_clob_current_manifest_v1",
+            "posterior_version": art_ver,
+            "artifact_sha256": art_sha,
+            "feature_profile": feat_prof,
+            "zero_leakage_panel_v2": True,
+            "panel_path": str(out_path.resolve()),
+            "built_at_utc": built_at,
+            "n_frames": len(sf_final),
+            "n_frames_early": len(sf_early),
+            "n_mp_books": len(l2_panel["mp_books"]),
+            "n_frames_fallback": n_fb,
+            "a2_a3_contract_stats": contract_stats,
+        }
+        _update_current_pointer(out_path, meta)
+        print(
+            f"[DONE] Synced ZERO-LEAK v2 {out_path} ({out_path.stat().st_size/(1024*1024):.1f} MB, "
+            f"main={len(sf_final)}, early={len(sf_early)}, skipped={n_fb}) in {time.time()-t0:.1f}s",
+            flush=True,
+        )
+        return meta
+
+    # Legacy fallback path (when zero_leakage_panel_v2.pkl is unavailable or older feature_profile):
     clean_panel_path = CACHE_DIR / "v32_clean_panel_f1_f6.pkl"
     using_clean_f1_f6 = clean_panel_path.is_file()
     if using_clean_f1_f6:

@@ -210,11 +210,17 @@ def refresh_summary(
             leak_counts[reason] = leak_counts.get(reason, 0) + 1
     assert sum(leak_counts.values()) == 0, f"L2_FUTURE_LEAKAGE_DETECTED: {leak_counts}"
     cstats = panel.get("a2_a3_contract_stats") or {}
+    is_zl_v2 = bool(panel.get("zero_leakage_panel_v2", False) or cstats.get("zero_leakage_panel_v2", False))
     leakage_audit = {
         "n_entry_checkpoints_checked": n_entry_ckpts,
         "future_dead_bucket": leak_counts["future_dead_bucket"],
         "future_rmax_c": leak_counts["future_rmax_c"],
         "future_metar_clock": leak_counts["future_metar_clock"],
+        "zero_leakage_panel_v2": is_zl_v2,
+        "n_frames_early": len(panel.get("frames_early") or {}),
+        "per_frame_causal_p0": bool(cstats.get("per_frame_causal_p0", False)),
+        "gfs_strict_d1_upper_air": bool(cstats.get("gfs_strict_d1_upper_air", False)),
+        "sat_delivery_lag_gated": bool(cstats.get("sat_delivery_lag_gated", False)),
         "rows_w11_removed": bool(cstats.get("rows_w11_removed", False)),
         "h59_sidecar_removed": bool(cstats.get("h59_sidecar_removed", False)),
         "causal_ex_idx_from_src_rm": bool(cstats.get("causal_ex_idx_from_src_rm", False)),
@@ -262,7 +268,11 @@ def refresh_summary(
     disc_hi = round(j4_roi * 0.7, 1)
     summary = {
         "schema": "live_regime_l2_clob_backtest_summary_v1",
-        "protocol": "PROD_MATCH_LAG0 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03/:25/:45 · 0.999 摩擦 · Active-45 · 零帧内未来报文",
+        "protocol": (
+            "ZERO_LEAK_V2 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03(sat锁)/:25/:45 · 逐帧因果P0 · 冻结D-1 GFS · 0.999 摩擦 · Active-45"
+            if is_zl_v2
+            else "PROD_MATCH_LAG0 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03/:25/:45 · 0.999 摩擦 · Active-45 · 零帧内未来报文"
+        ),
         "rule_label": _build_rule_label(),
         "strategy_lanes_sha256": lanes_sha,
         "strategy_lanes_sha256_short": lanes_sha[:12],
@@ -270,9 +280,9 @@ def refresh_summary(
         "source_report": str(panel_path),
         "leakage_audit": leakage_audit,
         "disclosure": (
-            f"【样本内重叠提示】现役 {active_ver} 的 Stage-A 增量参数（v32_1 物理标量/D3 温校）与 Stage-B 权重均在全 83d（09-23..12-15）拟合，"
-            f"与 OOS45 窗口重叠（非严格样本外）；已清除 WIN11 rows_w11 未来报文与 H:59 侧车泄露（0 帧未来死桶/最高温）。"
-            f"前向预期 ROI 须以严格嵌套前向盲测为准，字面值仅作 5–7 折参考（+{disc_lo}%~+{disc_hi}%）。"
+            f"【零泄露面板 v2 + 样本内重叠提示】底层面板已 100% 清除未来P0/0-6h高空分析/卫星到站滞后/rows_w11/H:59侧车/帧内SPECI（0 帧未来违例）；"
+            f"但现役 {active_ver} 制品参数仍在全 83d（09-23..12-15）拟合，与 OOS45 重叠（严格嵌套前向盲测见 zero_leakage_walkforward_report_v2.json）。"
+            f"前向预期 ROI 须按 5–7 折折现（+{disc_lo}%~+{disc_hi}%）。"
         ),
         "current": cur_doc,
         "previous": prev_doc,

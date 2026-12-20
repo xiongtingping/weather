@@ -123,3 +123,17 @@ def test_zero_leakage_v2_scripts_ban_legacy_leaks_and_prefer_per_frame_p0() -> N
     assert 'fr.get("p0_probs")' in r_src
     assert 'fr.get("p0_probs")' in o_src
 
+
+def test_l2_panel_builder_prefers_zero_leakage_v2_with_early_frames_and_causal_p0() -> None:
+    p_src = (SCRIPTS_DIR / "build_live_regime_l2_v29_panel.py").read_text(encoding="utf-8")
+    s_src = (SCRIPTS_DIR / "refresh_l2_backtest_summary.py").read_text(encoding="utf-8")
+    assert "zero_leakage_panel_v2.pkl" in p_src
+    assert '"frames_early": sf_early' in p_src
+    assert '"p0_probs": dict(zip(ord_b, p0_u))' in p_src
+    assert '"zero_leakage_panel_v2": True' in p_src
+    assert '"zero_leakage_panel_v2": is_zl_v2' in s_src
+    assert '"n_frames_early": len(panel.get("frames_early") or {})' in s_src
+    assert '"gfs_strict_d1_upper_air"' in s_src
+    assert '"sat_delivery_lag_gated"' in s_src
+
+
