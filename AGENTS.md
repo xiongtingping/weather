@@ -3,7 +3,7 @@
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
 - **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`，与 `seb_edge_stop` 同站日残差去重；子车道 A（37 `C` 站早盘，`p0_mu_bucket`±1/±2 单桶买 YES，`0` 桶 `shadow_control=1`），子车道 B（49 站午后且 A 未入，`MKT_mode` 相邻双桶买 YES；时窗门槛见代码）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v32`）与删失 Student-t `P_seb` 信念 `P_exec=max(0, P1-0.25*|P1-P_seb|)`，按 `LOCK_CAP`/`SURGE_SWING`/`STEADY` 三态控仓；49 站 `TAKER_1B` 单桶买 YES（`max_evidence_lag_hours=0`，时窗/早盘门见代码）；浮亏且双模证伪（`P1,P_seb≤mid`）或死桶 FOK `SELL_STOP`。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v32`，`enable_d3=true`）与校准 `P_seb`（`lcb_var_brake`：`lam=0.75, c0=0.06, c1=0.02`，留 `k=0.25` 秒退），按三态控仓 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源

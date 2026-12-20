@@ -381,15 +381,15 @@ def test_6_async_p0_refresh_zero_innovation_identity() -> None:
     assert inv_chk["max_sum_err"] < 1e-12
 
 
-def test_7_v32_dual_route_enable_d3_false_04a() -> None:
-    """p0_seb_bayes_v32.json defaults to enable_d3=False (04A) and cleanly supports enable_d3=True (04B_PLUS)."""
+def test_7_v32_dual_route_enable_d3_true_04b_plus() -> None:
+    """p0_seb_bayes_v32.json defaults to enable_d3=True (04B_PLUS) and cleanly supports enable_d3=False (04A)."""
     raw = json.loads(V32_PATH.read_text(encoding="utf-8"))
-    assert raw.get("enable_d3") is False
-    art_04a = seb_p1.validate_artifact(raw, strict_dual_mode_stage_a=True)
-    raw_04b = copy.deepcopy(raw)
-    raw_04b["enable_d3"] = True
-    art_04b = seb_p1.validate_artifact(
-        seb_p1._seal({k: v for k, v in raw_04b.items() if k != "content_sha256"}),
+    assert raw.get("enable_d3") is True
+    art_04b = seb_p1.validate_artifact(raw, strict_dual_mode_stage_a=True)
+    raw_04a = copy.deepcopy(raw)
+    raw_04a["enable_d3"] = False
+    art_04a = seb_p1.validate_artifact(
+        seb_p1._seal({k: v for k, v in raw_04a.items() if k != "content_sha256"}),
         strict_dual_mode_stage_a=True,
     )
     ordered, ivd, p0 = _c_ladder(16)
@@ -434,9 +434,14 @@ def test_8_exec_v2_brake_lcb_var06_and_legacy_parity() -> None:
     assert abs(float(seb_cfg_v2["brake_var_c0"]) - 0.06) < 1e-12
     assert abs(float(seb_cfg_v2["brake_center_c1"]) - 0.02) < 1e-12
 
-    # Active v1 strategy_lanes loader defaults cleanly to legacy_disagree_k
+    # Active v1 strategy_lanes loader is paired to Brake_LCB_VAR06 with legacy disagree_penalty_k preserved
     loaded_v1 = sl_mod.load_strategy_lanes(LANES_V1_PATH)
-    assert loaded_v1["lanes"]["seb_edge_stop"].get("brake_mode", "legacy_disagree_k") == "legacy_disagree_k"
+    seb_v1 = loaded_v1["lanes"]["seb_edge_stop"]
+    assert seb_v1.get("brake_mode") == "lcb_var_brake"
+    assert abs(float(seb_v1["brake_lcb_lambda"]) - 0.75) < 1e-12
+    assert abs(float(seb_v1["brake_var_c0"]) - 0.06) < 1e-12
+    assert abs(float(seb_v1["brake_center_c1"]) - 0.02) < 1e-12
+    assert abs(float(seb_v1["disagree_penalty_k"]) - 0.25) < 1e-12
 
     ordered, ivd, p0_list = _c_ladder(16)
     geom = seb_p1.finite_geometry(ordered, ivd)
@@ -493,3 +498,36 @@ def test_8_exec_v2_brake_lcb_var06_and_legacy_parity() -> None:
             ordered_buckets=ordered, geometry=geom, p1_probabilities=p1_map, p_seb=ps_map,
             mu_fut_c=16.0, tau=0.55, hard_excluded_buckets=hard_ex, brake_mode="invalid_mode",
         )
+
+
+def test_9_normalize_inputs_belief_tracks_lcb_var_params_and_p0() -> None:
+    """_normalize_inputs_belief recomputes when brake_mode or LCB params differ and uses p0_probabilities."""
+    ordered, ivd, p0_list = _c_ladder(16)
+    geom = seb_p1.finite_geometry(ordered, ivd)
+    p1_map = {b: v for b, v in zip(ordered, [0.0, 0.0, 0.05, 0.18, 0.45, 0.22, 0.07, 0.02, 0.01])}
+    ps_map = {b: v for b, v in zip(ordered, [0.0, 0.0, 0.08, 0.25, 0.36, 0.20, 0.08, 0.02, 0.01])}
+    p0_map = {b: v for b, v in zip(ordered, p0_list)}
+    hard_ex = ordered[:2]
+    j_leg = seb_es.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom, p1_probabilities=p1_map, p_seb=ps_map,
+        mu_fut_c=16.0, tau=0.55, hard_excluded_buckets=hard_ex, disagree_penalty_k=0.25, p0_mu_c=16.0,
+        brake_mode="legacy_disagree_k",
+    )
+    inputs = {
+        "ordered_buckets": ordered, "geometry": geom, "p1": p1_map, "p_seb": ps_map,
+        "p0_probabilities": p0_map, "mu_fut_c": 16.0, "tau": 0.55, "p0_mu_c": 16.0,
+        "hard_excluded_buckets": hard_ex, "belief": j_leg,
+    }
+    cfg_lcb = {
+        "disagree_penalty_k": 0.25, "brake_mode": "lcb_var_brake",
+        "brake_lcb_lambda": 0.75, "brake_var_c0": 0.06, "brake_center_c1": 0.02,
+    }
+    norm_lcb = seb_es._normalize_inputs_belief(inputs, cfg=cfg_lcb)
+    assert norm_lcb is not None and norm_lcb["brake_mode"] == "lcb_var_brake"
+    assert abs(float(norm_lcb["brake_var_c0"]) - 0.06) < 1e-12
+    assert norm_lcb["p_exec"]["16°C"] != j_leg["p_exec"]["16°C"]
+    inputs_lcb = dict(inputs, belief=norm_lcb)
+    norm_c0 = seb_es._normalize_inputs_belief(inputs_lcb, cfg=dict(cfg_lcb, brake_var_c0=0.12))
+    assert norm_c0 is not None and abs(float(norm_c0["brake_var_c0"]) - 0.12) < 1e-12
+    assert norm_c0["p_exec"]["16°C"] < norm_lcb["p_exec"]["16°C"]
+

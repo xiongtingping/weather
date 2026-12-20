@@ -1,5 +1,5 @@
 {
-  "artifact_content_sha256": "3630fb8c0ded5b12a2fa95b2eaa11346fa8e3d99e63c52af8345372256a2c5a9",
+  "artifact_content_sha256": "ae138832c85d4e21a20adac77307ec5a21fd77f3a1da18c40206fb40b3f35e21",
   "artifact_path": "config/artifacts/p0_seb_bayes_v32.json",
   "live_runtime_config_path": "config/trading/mos_bayes_production_v1.json",
   "mode": "LIVE",

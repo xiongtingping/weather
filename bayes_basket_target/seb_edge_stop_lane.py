@@ -1864,16 +1864,24 @@ def _latest_seb_physical_inputs(
     )
     ordered_geom = geometry.get("ordered_buckets") if isinstance(geometry.get("ordered_buckets"), Sequence) else None
     canon_pseb = seb_rec.get("canonical_pseb_vec") if isinstance(seb_rec.get("canonical_pseb_vec"), Sequence) else None
-    if (
-        soft_guard_rec is not None
-        and bool(soft_guard_rec.get("active"))
-        and ordered_geom is not None
-        and canon_pseb is not None
-        and len(canon_pseb) == len(ordered_geom)
-    ):
-        ordered_buckets = [str(b) for b in ordered_geom]
-        p_seb = {ordered_buckets[i]: float(canon_pseb[i]) for i in range(len(ordered_buckets))}
-        computed = (ordered_buckets, p_seb)
+    _canon_pseb_ok = False
+    if ordered_geom is not None and canon_pseb is not None and len(canon_pseb) == len(ordered_geom):
+        try:
+            _ord_b = [str(b) for b in ordered_geom]
+            _hard_ex_set = set(hard_excluded)
+            _vals = [0.0 if _ord_b[i] in _hard_ex_set else max(0.0, float(canon_pseb[i])) for i in range(len(_ord_b))]
+            _vsum = sum(_vals)
+            if _vsum > 0.0 and all(math.isfinite(v) for v in _vals):
+                if abs(_vsum - 1.0) > 1e-12:
+                    _vals = [v / _vsum for v in _vals]
+                ordered_buckets = _ord_b
+                p_seb = {ordered_buckets[i]: float(_vals[i]) for i in range(len(ordered_buckets))}
+                computed = (ordered_buckets, p_seb)
+                _canon_pseb_ok = True
+        except (TypeError, ValueError):
+            _canon_pseb_ok = False
+    if _canon_pseb_ok:
+        pass
     elif mix_pi_bk is not None and mix_dmu_bk is not None:
         w_tail_seb = _finite_float(seb_rec.get("a2floor_w_tail")) or 0.0
         loc_tail_seb = _finite_float(seb_rec.get("a2floor_loc_c"))
@@ -2051,6 +2059,7 @@ def _latest_seb_physical_inputs(
         "sigma_fut_full_eff_c": float(sigma_fut_full_eff_c) if sigma_fut_full_eff_c is not None else float(sigma_fut_c),
         "nu": float(nu),
         "p0_mu_c": p0_mu_val,
+        "p0_probabilities": p0_root_probs,
         "rmax_c": rmax_val,
         "p1": joint["p1"],
         "p_seb": joint["p_seb"],
@@ -3251,7 +3260,14 @@ def _normalize_inputs_belief(
             and abs(float(existing["disagree_penalty_k"]) - target_dis_k) <= 1e-6
         )
         mode_ok = target_b_mode is None or str(existing.get("brake_mode") or "legacy_disagree_k").strip().lower() == target_b_mode
-        if dis_ok and mode_ok:
+        lcb_ok = True
+        if target_b_mode == "lcb_var_brake":
+            lcb_ok = (
+                (target_b_lam is None or (_finite_float(existing.get("brake_lcb_lambda")) is not None and abs(float(existing["brake_lcb_lambda"]) - target_b_lam) <= 1e-6))
+                and (target_b_c0 is None or (_finite_float(existing.get("brake_var_c0")) is not None and abs(float(existing["brake_var_c0"]) - target_b_c0) <= 1e-6))
+                and (target_b_c1 is None or (_finite_float(existing.get("brake_center_c1")) is not None and abs(float(existing["brake_center_c1"]) - target_b_c1) <= 1e-6))
+            )
+        if dis_ok and mode_ok and lcb_ok:
             out_b = dict(existing)
             if "rmax_c" not in out_b and inputs.get("rmax_c") is not None:
                 out_b["rmax_c"] = _finite_float(inputs.get("rmax_c"))
@@ -4075,6 +4091,11 @@ def plan_seb_edge_stop(
                     "tau": belief["tau"],
                     "alpha_seb": belief["alpha_seb"],
                     "seb_regime": belief["seb_regime"],
+                    "brake_mode": belief.get("brake_mode"),
+                    "brake_lcb_lambda": belief.get("brake_lcb_lambda"),
+                    "brake_var_c0": belief.get("brake_var_c0"),
+                    "brake_center_c1": belief.get("brake_center_c1"),
+                    "brake_d_center": belief.get("brake_d_center"),
                     "p_peak_locked": belief.get("p_peak_locked"),
                     "peak_regime": belief.get("peak_regime"),
                     "post_pk_adv": belief.get("post_pk_adv"),
