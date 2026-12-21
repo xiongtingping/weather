@@ -4480,7 +4480,7 @@ _SEB_LANE_SETTING_KEYS: tuple[str, ...] = (
     "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
     "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k",
     "tau_prepeak_penalty_k", "tau_prepeak_anchor",
-    "falling_knife_low_px_k", "falling_knife_low_px_anchor",
+    "falling_knife_low_px_k",
     "steady_min_kelly_f", "spread_free_allowance", "spread_penalty_k",
     "kelly_sizing_enabled", "kelly_bankroll_usdc", "kelly_fraction",
     "kelly_min_stake_usdc", "kelly_max_leg_notional_usdc",

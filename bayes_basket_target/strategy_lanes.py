@@ -202,7 +202,6 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "tau_prepeak_penalty_k": 0.0,
     "tau_prepeak_anchor": 0.30,
     "falling_knife_low_px_k": 0.0,
-    "falling_knife_low_px_anchor": 0.45,
     "steady_min_kelly_f": 0.28,
     "edge_catalyst": 0.085,
     "edge_surge": 0.115,

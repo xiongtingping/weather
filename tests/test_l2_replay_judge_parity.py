@@ -40,8 +40,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
     assert cfg["disagree_penalty_k"] == pytest.approx(0.25)
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
-    assert cfg["falling_knife_low_px_k"] == pytest.approx(0.45)
-    assert cfg["falling_knife_low_px_anchor"] == pytest.approx(0.45)
+    assert cfg["falling_knife_low_px_k"] == pytest.approx(0.35)
+    assert "falling_knife_low_px_anchor" not in cfg
     assert cfg["min_entry_tau"] == pytest.approx(0.30)
     assert cfg["max_entry_hours_to_peak"] == pytest.approx(4.2)
     assert cfg["tau_prepeak_penalty_k"] == pytest.approx(0.18)
@@ -147,7 +147,7 @@ def test_materialize_book_rows_and_joint_helpers_shared_with_zero_double_count()
     res = seb_lane.select_seb_bsm_p1_action(
         ordered_buckets=ordered, belief=j, book_buckets=rows_rlc, local_hour=13, cfg=cfg
     )
-    expected_fk = round(0.45 * 0.15 * (1.0 - 0.28 / 0.45), 6)
+    expected_fk = round(0.35 * 0.15 * (1.0 - 0.28), 6)
     assert res["selected"] is not None
     assert res["selected"]["falling_knife_penalty"] == pytest.approx(expected_fk, abs=1e-6)
     assert res["selected"]["req_edge"] >= expected_fk

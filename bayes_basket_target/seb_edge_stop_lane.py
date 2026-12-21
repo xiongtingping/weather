@@ -934,23 +934,19 @@ def low_price_falling_knife_penalty(
     ask_drop_60m: float | None,
     best_ask: float | None,
     fk_k: float,
-    ask_anchor: float = 0.45,
 ) -> float:
-    """1-DOF continuous low-price-weighted 60m falling-knife premium.
+    """1-DOF anchor-free Kelly-complement 60m falling-knife premium (COMP).
 
-    ``fk_k * max(0, -ask_drop_60m) * max(0, 1 - best_ask / ask_anchor)``.
-    Zero when ``ask_drop_60m >= 0`` (steady/rising price) or ``best_ask >= ask_anchor`` (dominant favorite).
+    ``fk_k * max(0, -ask_drop_60m) * (1 - best_ask)`` — strictly equivalent to
+    raising the required binary Kelly fraction by ``fk_k * max(0, -ask_drop_60m)``.
+    Zero when ``ask_drop_60m >= 0`` (steady/rising price) or ``best_ask`` is out of ``(0, 1)``.
     """
     k = _finite_float(fk_k)
     d60 = _finite_float(ask_drop_60m)
     ba = _finite_float(best_ask)
-    anc = _finite_float(ask_anchor)
-    if k is None or k <= 0.0 or d60 is None or d60 >= 0.0 or ba is None or anc is None or anc <= 0.0:
+    if k is None or k <= 0.0 or d60 is None or d60 >= 0.0 or ba is None or not (0.0 < ba < 1.0):
         return 0.0
-    low_w = max(0.0, 1.0 - float(ba) / float(anc))
-    if low_w <= 0.0:
-        return 0.0
-    return round(float(k) * (-float(d60)) * low_w, 6)
+    return round(float(k) * (-float(d60)) * (1.0 - float(ba)), 6)
 
 
 def steady_min_kelly_edge_floor(
@@ -1093,7 +1089,6 @@ def select_seb_bsm_p1_action(
     tau_pre_k = max(0.0, float(_finite_float(c.get("tau_prepeak_penalty_k")) or 0.0))
     tau_pre_anc = float(_finite_float(c.get("tau_prepeak_anchor")) or 0.30)
     fk_low_k = max(0.0, float(_finite_float(c.get("falling_knife_low_px_k")) or 0.0))
-    fk_low_anc = float(_finite_float(c.get("falling_knife_low_px_anchor")) or 0.45)
     steady_min_kelly_f = max(0.0, float(_finite_float(c.get("steady_min_kelly_f")) or 0.0))
     h2p_eff = _finite_float(hours_to_peak) if hours_to_peak is not None else _finite_float(belief.get("hours_to_peak"))
     frontal_lk_belief = _is_frontal_peak_lock_exempt(
@@ -1140,7 +1135,6 @@ def select_seb_bsm_p1_action(
         ask_drop_60m=mode_d60,
         best_ask=mode_ba,
         fk_k=fk_low_k,
-        ask_anchor=fk_low_anc,
     )
     mode_kelly_floor = steady_min_kelly_edge_floor(
         seb_regime=mode_regime,
@@ -1251,7 +1245,6 @@ def select_seb_bsm_p1_action(
             ask_drop_60m=bkt_d60,
             best_ask=ba,
             fk_k=fk_low_k,
-            ask_anchor=fk_low_anc,
         )
         bkt_kelly_floor = steady_min_kelly_edge_floor(
             seb_regime=bkt_regime,
