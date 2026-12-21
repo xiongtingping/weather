@@ -3,15 +3,15 @@
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
 - **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`，与 `seb_edge_stop` 同站日残差去重；子车道 A（37 `C` 站早盘，`p0_mu_bucket`±1/±2 单桶买 YES，`0` 桶 `shadow_control=1`），子车道 B（49 站午后且 A 未入，`MKT_mode` 相邻双桶买 YES；时窗门槛见代码）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v32`，`enable_d3=true`）与校准 `P_seb`（`lcb_var_brake`：`lam=0.75, c0=0.06, c1=0.02`，留 `k=0.25` 秒退），按三态控仓 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v34`，`enable_d3=true`）与校准 `P_seb`（`lcb_var_brake`：`lam=0.75, c0=0.06, c1=0.02`，留 `k=0.25` 秒退），按三态控仓 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源
 - **盘前 P0（宪章 281，现行 `p0_ngr_v14` / `calibrated_native_cross_ensemble_p0_v40`）**：
   - 6 套原生全球集合＋11 家原生确定性四层全规范见 `docs/P0_FULL_CHAIN_CALIBRATION_V11.md`（训练/门控/服务共用 `p0_ngr.predict_batch`，宪章 224 地板 `1e-3`）。
   - **零回退与解耦重拟**：`fallback_probabilities` 已删，未过宪章 240 门或缺输入抛 `FAIL_CLOSED_NO_P0` 停牌；每日 `03:36Z` 只读 `fit_p0_ngr` 走增量缓存与 SSD 侧车库，零 HDD IOPS。
-- **日内 P1（宪章 285，现行 `p0_seb_bayes_v32`）**：
-  - 状态空间贝叶斯引擎（`seb_bayes_p1.py` / `mos_bayes_production_v1.json`，协同 `p0_mos_bayes_v10`），以无掩码 P0 为先验根。
+- **日内 P1（宪章 285，现行 `p0_seb_bayes_v34`）**：
+  - 状态空间贝叶斯引擎（`seb_bayes_p1.py` / `p2_intraday_kalman.py` / `mos_bayes_production_v1.json`，协同 `p0_mos_bayes_v10`），以无掩码 P0 为先验根。
   - 融合全结算报文（含 `:30` 及 `:31–:59` 晚发结算报，`ALL_SETTLING_REPORTS_UP_TO_CEILING`）、卫星辐射与边界层强迫，输出校准概率与闭式预期最高温；缺证据/过期/换根即等待。
 - **概率读取与双层校准**：
   - 读概率一律走 `stage_authority.served_belief_row`（`P1 > P0`；宪章 260/283）。

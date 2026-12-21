@@ -91,6 +91,7 @@ ARTIFACT_SCHEMA_V30 = "seb_bayes_p1_artifact_v30"
 ARTIFACT_SCHEMA_V31 = "seb_bayes_p1_artifact_v31"
 ARTIFACT_SCHEMA_V32 = "seb_bayes_p1_artifact_v32"
 ARTIFACT_SCHEMA_V32_1 = "seb_bayes_p1_artifact_v32_1"
+ARTIFACT_SCHEMA_V34 = "seb_bayes_p1_artifact_v34"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -116,12 +117,41 @@ POSTERIOR_VERSION_V30 = "p0_seb_bayes_v30"
 POSTERIOR_VERSION_V31 = "p0_seb_bayes_v31"
 POSTERIOR_VERSION_V32 = "p0_seb_bayes_v32"
 POSTERIOR_VERSION_V32_1 = "p0_seb_bayes_v32_1"
+POSTERIOR_VERSION_V34 = "p0_seb_bayes_v34"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
-    [f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)] + [ARTIFACT_SCHEMA_V32_1]
+    [f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)]
+    + [ARTIFACT_SCHEMA_V32_1, ARTIFACT_SCHEMA_V34]
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
-    [f"p0_seb_bayes_v{i}" for i in range(1, 33)] + [POSTERIOR_VERSION_V32_1]
+    [f"p0_seb_bayes_v{i}" for i in range(1, 33)]
+    + [POSTERIOR_VERSION_V32_1, POSTERIOR_VERSION_V34]
 )
+STAGE_A_PHYSICS_SCHEMA_LEGACY: str = "v32_1_legacy"
+STAGE_A_PHYSICS_SCHEMA_V34: str = "v34_ou_nis_frz"
+SUPPORTED_STAGE_A_PHYSICS_SCHEMAS: frozenset[str] = frozenset({
+    STAGE_A_PHYSICS_SCHEMA_LEGACY,
+    STAGE_A_PHYSICS_SCHEMA_V34,
+})
+V34_FULL_SAT_RETIRED_MEAN_SLOTS: tuple[int, ...] = (1, 2, 10, 14, 15, 17, 21, 23, 25, 26)
+V34_FULL_SAT_RETIRED_SCALE_SLOTS: tuple[int, ...] = (3, 5, 10, 13, 14)
+V34_EXPECTED_STAGE_A_DOF: int = 1712
+V34_EXPECTED_EXTRA_PARADIGM_DOF: int = 6
+V34_EXPECTED_TOTAL_DOF: int = 1718
+V34_MAGIC_BUDGET_CAP: int = 376
+# Strictly whitelisted textbook physics, ISA & WMO constants for v34 clean physics kernels
+V34_G_GRAV: float = 9.80665
+V34_GAMMA_D: float = 0.00976
+V34_RI_C: float = 0.25
+V34_H_SCALE_M: float = 8434.5
+V34_T0_K: float = 273.15
+V34_TIER_LOW_ELEV_M: float = 550.0
+V34_TIER_MID_ELEV_M: float = 1350.0
+V34_Z_925_M: float = 760.0
+V34_Z_850_M: float = 1460.0
+V34_Z_700_M: float = 3010.0
+V34_EPS: float = 1e-6
+V34_DEG_TO_RAD: float = math.pi / 180.0
+V34_FROZEN_OR_SNOW_CODES: tuple[str, ...] = ("SN", "SG", "PL", "IC", "FZ")
 BOXCAR_MODE_LEGACY: str = "LEGACY"
 BOXCAR_MODE_NONE: str = "NONE"
 BOXCAR_MODE_REM_SQRT: str = "REM_SQRT"
@@ -297,6 +327,7 @@ class SchemaCapabilities:
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
     serial_pchip_stage_b: bool
+    is_v34_plus: bool
     is_v32_1_plus: bool
     is_v32_plus: bool
     is_v31_plus: bool
@@ -349,6 +380,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
     ver, minor = schema_version_tuple(raw_schema)
+    is_v34 = ver >= 34
     is_v32_1 = (ver, minor) >= (32, 1)
     is_v32 = ver >= 32
     is_v31 = ver >= 31
@@ -376,6 +408,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
         serial_pchip_stage_b=is_v32,
+        is_v34_plus=is_v34,
         is_v32_1_plus=is_v32_1,
         is_v32_plus=is_v32,
         is_v31_plus=is_v31,
@@ -1944,6 +1977,166 @@ def compute_v32_1_a2b_peclet_m4_mult(
     return float(math.exp(-k_v * drive))
 
 
+def resolve_mode_stage_a_physics_schema(
+    artifact: Mapping[str, Any],
+    evidence_mode: str,
+) -> str:
+    """Resolve per-mode ``stage_a_physics_schema`` with top-level fallback (fail-closed on unknown)."""
+    modes = artifact.get("modes")
+    mode_doc = modes.get(evidence_mode) if isinstance(modes, Mapping) else None
+    raw = None
+    if isinstance(mode_doc, Mapping) and mode_doc.get("stage_a_physics_schema") is not None:
+        raw = str(mode_doc.get("stage_a_physics_schema"))
+    elif artifact.get("stage_a_physics_schema") is not None:
+        raw = str(artifact.get("stage_a_physics_schema"))
+    else:
+        raw = STAGE_A_PHYSICS_SCHEMA_LEGACY
+    if raw not in SUPPORTED_STAGE_A_PHYSICS_SCHEMAS:
+        raise ContractError(f"seb_p1_stage_a_physics_schema_invalid:{evidence_mode}:{raw}")
+    return raw
+
+
+def v34_pure_3tier_layer_select(
+    elev_m: float,
+    t925_c: float | None,
+    t850_c: float | None,
+    t700_c: float | None,
+) -> tuple[float | None, float]:
+    """Select strictly above-ground upper-air temperature and standard ISA altitude [m] (PURE_3TIER)."""
+    e = float(elev_m)
+    ok925 = t925_c is not None and math.isfinite(float(t925_c))
+    ok850 = t850_c is not None and math.isfinite(float(t850_c))
+    ok700 = t700_c is not None and math.isfinite(float(t700_c))
+    if e < V34_TIER_LOW_ELEV_M:
+        if ok925:
+            return float(t925_c), V34_Z_925_M
+        if ok850:
+            return float(t850_c), V34_Z_850_M
+        if ok700:
+            return float(t700_c), V34_Z_700_M
+        return None, V34_Z_925_M
+    if e < V34_TIER_MID_ELEV_M:
+        if ok850:
+            return float(t850_c), V34_Z_850_M
+        if ok700:
+            return float(t700_c), V34_Z_700_M
+        return None, V34_Z_850_M
+    if ok700:
+        return float(t700_c), V34_Z_700_M
+    return None, V34_Z_700_M
+
+
+def v34_compute_ri_b_sfc(
+    elev_m: float,
+    t_obs_c: float,
+    t_upper_c: float | None,
+    z_upper_m: float,
+    wspd_ms: float | None,
+) -> float | None:
+    """Surface bulk Richardson number Ri_b = (g / T_K) * max(0, dtheta) * dz / u^2 (inf at calm/missing)."""
+    if t_upper_c is None or not math.isfinite(float(t_upper_c)) or not math.isfinite(float(t_obs_c)):
+        return None
+    dz = max(V34_EPS, float(z_upper_m) - float(elev_m))
+    dtheta = max(0.0, (float(t_upper_c) + V34_GAMMA_D * dz) - float(t_obs_c))
+    t_k = max(V34_EPS, float(t_obs_c) + V34_T0_K)
+    if wspd_ms is None or not math.isfinite(float(wspd_ms)) or float(wspd_ms) <= 0.0:
+        return math.inf
+    u = float(wspd_ms)
+    return float((V34_G_GRAV / t_k) * dtheta * dz / (u * u))
+
+
+def v34_compute_breakup_feasibility(
+    elev_m: float,
+    t_obs_c: float,
+    t925_c: float | None,
+    t850_c: float | None,
+    t700_c: float | None,
+    wspd_ms: float | None,
+) -> float:
+    """Dimensionless inversion breakup feasibility 1 / (1 + Ri_b / RI_C) in [0, 1] (0.0 at calm/missing)."""
+    t_up, z_up = v34_pure_3tier_layer_select(elev_m, t925_c, t850_c, t700_c)
+    ri = v34_compute_ri_b_sfc(elev_m, t_obs_c, t_up, z_up, wspd_ms)
+    if ri is None or not math.isfinite(ri):
+        return 0.0
+    return float(1.0 / (1.0 + ri / V34_RI_C))
+
+
+def v34_report_has_frozen_or_snow(rec: Mapping[str, Any] | None) -> bool:
+    """T1-7 unified frozen/snow detector (`full_metar_16cat.has_frozen` -> `weather_tokens`/`wx_tokens`)."""
+    if not isinstance(rec, Mapping):
+        return False
+    f16 = rec.get("full_metar_16cat") if isinstance(rec.get("full_metar_16cat"), Mapping) else None
+    if f16 is not None and "has_frozen" in f16:
+        return bool(f16.get("has_frozen"))
+    toks = rec.get("weather_tokens")
+    if toks is None and isinstance(rec.get("values"), Mapping):
+        toks = rec["values"].get("weather_tokens")
+    if toks is None and f16 is not None:
+        toks = f16.get("wx_tokens")
+    if isinstance(toks, str):
+        toks = toks.split()
+    if not isinstance(toks, Sequence):
+        return False
+    for tok in toks:
+        t = str(tok or "").strip().upper()
+        if not t or t.startswith("VC"):
+            continue
+        if any(code in t for code in V34_FROZEN_OR_SNOW_CODES):
+            return True
+    return False
+
+
+def v34_compute_phi24_cap_gate(low_obs_post_s1b: float, breakup_feasibility: float) -> float:
+    """T1-2 dimensionless cap-breakup gate: `low_obs_post_s1b / (1 + Ri_b / RI_C)` in [0, 1]."""
+    lo = max(0.0, min(1.0, float(low_obs_post_s1b)))
+    bf = max(0.0, min(1.0, float(breakup_feasibility)))
+    return float(lo * bf)
+
+
+def v34_compute_solar_sin_pos(solar_elev_deg: float) -> float:
+    """Exact astronomical `S_sun = max(0.0, sin(solar_elev_deg))`."""
+    return max(0.0, math.sin(float(solar_elev_deg) * V34_DEG_TO_RAD))
+
+
+def v34_compute_phi28_solar_geom_factor(solar_elev_deg: float, solar_noon_elev_deg: float) -> float:
+    """T1-5 continuous zero-threshold geometric factor `1 - sin_pos(el) / max(sin_pos(el_noon), eps)`."""
+    s_cur = v34_compute_solar_sin_pos(solar_elev_deg)
+    s_noon = v34_compute_solar_sin_pos(solar_noon_elev_deg)
+    if s_noon <= V34_EPS:
+        return 1.0
+    return max(0.0, min(1.0, 1.0 - s_cur / max(s_noon, V34_EPS)))
+
+
+def v34_compute_density_ratio(elev_m: float) -> float:
+    """T3-2 exact ISA thin-air density ratio `rho_air / rho_0 = exp(-max(0, elev_m) / H_SCALE_M)`."""
+    return float(math.exp(-max(0.0, float(elev_m)) / V34_H_SCALE_M))
+
+
+def v34_compute_legendre_rem(rem: float) -> tuple[float, float]:
+    """T3-3 orthogonalized Legendre remaining-horizon pair `(rem, rem * (1 - rem))`."""
+    r = max(0.0, min(1.0, float(rem)))
+    return r, r * (1.0 - r)
+
+
+def v34_apply_kalman_stage_a_modulation(
+    mu_lk: float,
+    sb_base: float,
+    rem: float,
+    b_hat: float,
+    v_hat: float,
+    w_beta: float,
+    c_nis: float,
+) -> tuple[float, float, float]:
+    """Apply P2 2D OU drift & NIS adaptive variance scaling strictly before D3 and Stage-B."""
+    r = max(0.0, min(1.0, float(rem)))
+    c_n = max(0.0, float(c_nis))
+    vh = max(float(v_hat), 1e-12)
+    nis_scale = math.exp(0.5 * c_n * math.log(vh))
+    mu_out = float(mu_lk) + float(w_beta) * float(b_hat) * r
+    sb_out = max(float(sb_base) * nis_scale, 1e-4)
+    return float(mu_out), float(sb_out), float(nis_scale)
+
+
 def _artifact_dims(schema: str) -> tuple[int, int, int, int]:
     caps = resolve_schema_capabilities(schema)
     if caps.is_v12_plus:
@@ -2018,8 +2211,21 @@ def validate_artifact(
                     )
                 if "dof_ledger" in doc:
                     dl = doc.get("dof_ledger")
-                    if not isinstance(dl, Mapping) or int(dl.get("total_stage_a_dof") or 0) != V29_EXPECTED_STAGE_A_DOF:
+                    if caps.is_v34_plus:
+                        if (
+                            not isinstance(dl, Mapping)
+                            or int(dl.get("stage_a_unique_96ss") or 0) != V34_EXPECTED_STAGE_A_DOF
+                            or int(dl.get("extra_paradigm_dof") or 0) != V34_EXPECTED_EXTRA_PARADIGM_DOF
+                            or int(dl.get("total_dof") or 0) != V34_EXPECTED_TOTAL_DOF
+                        ):
+                            raise ContractError("seb_p1_artifact_v34_dof_ledger_invalid")
+                    elif not isinstance(dl, Mapping) or int(dl.get("total_stage_a_dof") or 0) != V29_EXPECTED_STAGE_A_DOF:
                         raise ContractError("seb_p1_artifact_v29_dof_ledger_invalid")
+                if caps.is_v34_plus:
+                    if doc.get("stage_a_physics_schema") not in SUPPORTED_STAGE_A_PHYSICS_SCHEMAS:
+                        raise ContractError("seb_p1_artifact_v34_stage_a_schema_invalid")
+                    if "magic_count_true" in doc and int(doc.get("magic_count_true") or 0) > V34_MAGIC_BUDGET_CAP:
+                        raise ContractError("seb_p1_artifact_v34_magic_budget_exceeded")
             a2f = doc.get("a2floor_params")
             if isinstance(a2f, Mapping):
                 eps_t = _finite_float(a2f.get("eps_tail", P12_EPS_TAIL), "seb_p1_artifact_a2floor_nonfinite")
@@ -2119,6 +2325,20 @@ def validate_artifact(
                 wcf_v = _finite_float(v32_1_p.get("peclet_wspd_coef", V32_1_PECLET_WSPD_COEF), f"seb_p1_artifact_v32_1_wcf_nonfinite:{mode_name}")
                 if not (0.0 <= ka_v <= 5.0 and 0.0 <= pv_v <= 10.0 and 0.0 <= kp_v <= 5.0 and 0.0 <= elo_v <= 3000.0 and 100.0 <= esp_v <= 5000.0 and 0.0 <= woff_v <= 20.0 and 0.0 <= wcf_v <= 2.0):
                     raise ContractError(f"seb_p1_artifact_v32_1_physics_range:{mode_name}")
+            mode_sa_schema = resolve_mode_stage_a_physics_schema(doc, mode_name)
+            if mode_sa_schema == STAGE_A_PHYSICS_SCHEMA_V34:
+                p2_p = m.get("v34_0_p2_kalman_params") if isinstance(m.get("v34_0_p2_kalman_params"), Mapping) else doc.get("v34_0_p2_kalman_params")
+                if not isinstance(p2_p, Mapping):
+                    raise ContractError(f"seb_p1_artifact_v34_kalman_params_missing:{mode_name}")
+                lam_v = _finite_float(p2_p.get("lam"), f"seb_p1_artifact_v34_lam_nonfinite:{mode_name}")
+                kap_v = _finite_float(p2_p.get("kap"), f"seb_p1_artifact_v34_kap_nonfinite:{mode_name}")
+                sbet_v = _finite_float(p2_p.get("s_bet"), f"seb_p1_artifact_v34_sbet_nonfinite:{mode_name}")
+                robs_v = _finite_float(p2_p.get("r_obs"), f"seb_p1_artifact_v34_robs_nonfinite:{mode_name}")
+                _finite_float(p2_p.get("w_beta"), f"seb_p1_artifact_v34_wbeta_nonfinite:{mode_name}")
+                cnis_v = _finite_float(p2_p.get("c_nis"), f"seb_p1_artifact_v34_cnis_nonfinite:{mode_name}")
+                nu0_v = _finite_float(p2_p.get("prior_nis_df", 2.0), f"seb_p1_artifact_v34_nu0_nonfinite:{mode_name}")
+                if not (lam_v > 0.0 and kap_v > 0.0 and sbet_v > 0.0 and robs_v > 0.0 and cnis_v >= 0.0 and nu0_v > 0.0):
+                    raise ContractError(f"seb_p1_artifact_v34_kalman_params_range:{mode_name}")
         if caps.is_v15_plus:
             expected_retired = (
                 list(V22_RETIRED_MEAN_SLOTS)
@@ -2163,6 +2383,11 @@ def validate_artifact(
                         raise ContractError(f"seb_p1_artifact_v15_frozen_slot_nonzero:{mode_name}:{key}")
                     if caps.is_v22_plus and (mode_name == "FULL_SAT" or eff_strict_dual) and any(float(vec[33 + k]) != 0.0 for k in caps.retired_scale_slots):
                         raise ContractError(f"seb_p1_artifact_v22_frozen_scale_slot_nonzero:{mode_name}:{key}")
+                    if resolve_mode_stage_a_physics_schema(doc, mode_name) == STAGE_A_PHYSICS_SCHEMA_V34:
+                        if any(float(vec[4 + j]) != 0.0 for j in V34_FULL_SAT_RETIRED_MEAN_SLOTS):
+                            raise ContractError(f"seb_p1_artifact_v34_frozen_mean_slot_nonzero:{mode_name}:{key}")
+                        if any(float(vec[33 + k]) != 0.0 for k in V34_FULL_SAT_RETIRED_SCALE_SLOTS):
+                            raise ContractError(f"seb_p1_artifact_v34_frozen_scale_slot_nonzero:{mode_name}:{key}")
         if eff_strict_dual:
             dual_bad = stage_a_dual_mode_sign_violations(doc)
             if dual_bad:
@@ -2282,6 +2507,12 @@ def infer(
     gfs_g_deep: float | None = None,
     dt_airmass_24h_c: float | None = None,
     wspd_obs_ms: float | None = None,
+    intraday_obs_series: Sequence[Mapping[str, Any]] | None = None,
+    kalman_b_hat: float | None = None,
+    kalman_v_hat: float | None = None,
+    kalman_nis: float | None = None,
+    kalman_n_obs: int | None = None,
+    kalman_last_obs_ts: str | None = None,
     floor: float = PROBABILITY_FLOOR,
 ) -> dict[str, Any]:
     """Single-step closed-form SEB-Bayes P1 inference (v26/v25..v11 default + read-only v9..v1 compatible)."""
@@ -2346,6 +2577,8 @@ def infer(
     mu_p0_masked = float(np.dot(p_m, mid))
 
     mode_doc = artifact["modes"][evidence_mode]
+    mode_stage_a_schema = resolve_mode_stage_a_physics_schema(artifact, evidence_mode)
+    is_v34_ou_nis = mode_stage_a_schema == STAGE_A_PHYSICS_SCHEMA_V34
     cool_flag = is_cool_season(event_date, st) if is_v9_plus else is_cool_season(event_date)
     season_key = "cool" if cool_flag else "warm"
     phys_map = mode_doc["physics_by_station_season"]
@@ -2375,6 +2608,10 @@ def infer(
     phi = np.asarray(phi_list, dtype=float)
     if phi.shape != (req_phi_dim,):
         raise ContractError("seb_p1_phi_dim_invalid")
+    if is_v34_ou_nis:
+        for rj in V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+            if rj < req_phi_dim:
+                phi[rj] = 0.0
 
     tv = max(0.0, min(1.0, _finite_float(tau, "seb_p1_tau_nonfinite")))
     rem = 1.0 - tv
@@ -2418,10 +2655,17 @@ def infer(
     nu = 2.5 + math.exp(max(nu_lo_c, min(nu_hi_c, float(params[4 + req_phi_dim + req_sc_dim]))))
     if is_v22_fs:
         # v22 FULL_SAT (V22_W1_ZERO_COMP): col[3] (post_cut_24h) retired=0.0, col[7] smoothed via expit((tau_orig-0.40)/0.08)
-        base_scale = [
-            1.0, rem, rem * rem, 0.0, sp, ct, min(cool, 6.0),
-            compute_v22_scale_hrs_post_peak(tau_orig=tv_reb, hrs=hrs),
-        ]
+        if is_v34_ou_nis:
+            rem_leg1, rem_leg2 = v34_compute_legendre_rem(rem)
+            base_scale = [
+                1.0, rem_leg1, rem_leg2, 0.0, sp, 0.0, min(cool, 6.0),
+                compute_v22_scale_hrs_post_peak(tau_orig=tv_reb, hrs=hrs),
+            ]
+        else:
+            base_scale = [
+                1.0, rem, rem * rem, 0.0, sp, ct, min(cool, 6.0),
+                compute_v22_scale_hrs_post_peak(tau_orig=tv_reb, hrs=hrs),
+            ]
     else:
         # Note: v12 base_scale uses tv_reb (tau_orig) for hrs>=0.40 gate matching training xsc_v5_all[:, 7]
         base_scale = [1.0, rem, rem * rem, pc, sp, ct, min(cool, 6.0), min(hrs, 8.0) if tv_reb >= 0.40 else 0.0]
@@ -2440,6 +2684,8 @@ def infer(
             ua_sc[2] = 0.0
             if is_v29_art:
                 ua_sc[6] = 0.0
+            if is_v34_ou_nis:
+                ua_sc[5] = 0.0
         x_scale = np.array(base_scale + ua_sc, dtype=float)
     elif is_v5_art:
         ua_sc = [_finite_float(v, "seb_p1_uasc_nonfinite") for v in x_scale_ua]
@@ -2531,7 +2777,14 @@ def infer(
     rho = rho0 * (1.0 - m4_kap * g_m4_eff)
     yd_eff = yd * v32_1_g_h1
     b0_rem = (float(params[3]) * rem) if is_v12_art else 0.0
-    mu_fut = cfut + rho * t_dev_eff + b0_rem + float(np.dot(phi, th)) + float(th[8]) * (yd_eff * (1.0 - rho))
+    if is_v34_ou_nis:
+        rho_base_v34 = rho0 * (1.0 - m4_kap * g_m4_v)
+        yday_contrib_base_v34 = float(th[8]) * (yd * (1.0 - rho_base_v34))
+        mu_fut = cfut + rho_base_v34 * t_dev_eff + b0_rem + float(np.dot(phi, th)) + yday_contrib_base_v34
+    else:
+        rho_base_v34 = rho
+        yday_contrib_base_v34 = 0.0
+        mu_fut = cfut + rho * t_dev_eff + b0_rem + float(np.dot(phi, th)) + float(th[8]) * (yd_eff * (1.0 - rho))
     sigma_fut = sig_fl + math.exp(max(-4.5, min(2.5, float(np.dot(x_scale, sc)))))
 
     if is_v11_art:
@@ -2604,11 +2857,95 @@ def infer(
                 pi_bk *= scale_pi
                 pi_adv *= scale_pi
         w_lk = 1.0 - pi_bk - pi_adv
-        mu_bk = mu_lk + dmu_bk
-        mu_adv = mu_lk + dmu_adv
 
         s0_c, s1_c, s2_c = s_cal[0], s_cal[1], s_cal[2]
         sb = max(sigma_fut * math.exp(max(-0.85, min(0.85, s0_c + s1_c * rem + s2_c * tv * rem))), 1e-4)
+
+        kalman_diag: dict[str, Any] | None = None
+        if is_v34_ou_nis:
+            from . import p2_intraday_kalman as _p2_kf
+
+            p2_params = (
+                mode_doc.get("v34_0_p2_kalman_params")
+                if isinstance(mode_doc.get("v34_0_p2_kalman_params"), Mapping)
+                else artifact.get("v34_0_p2_kalman_params")
+            )
+            if not isinstance(p2_params, Mapping):
+                raise ContractError(f"seb_p1_artifact_v34_kalman_params_missing:{evidence_mode}")
+            w_beta_kf = float(p2_params["w_beta"])
+            c_nis_kf = max(0.0, float(p2_params["c_nis"]))
+            if intraday_obs_series is not None:
+                kf_st = _p2_kf.compute_live_intraday_kalman_state(intraday_obs_series, None, p2_params)
+            elif kalman_b_hat is not None or kalman_v_hat is not None:
+                bh_in = _finite_float(kalman_b_hat if kalman_b_hat is not None else 0.0, "seb_p1_kf_bhat_nonfinite")
+                vh_in = max(_finite_float(kalman_v_hat if kalman_v_hat is not None else 1.0, "seb_p1_kf_vhat_nonfinite"), 1e-12)
+                nis_in = _finite_float(kalman_nis if kalman_nis is not None else 1.0, "seb_p1_kf_nis_nonfinite")
+                kf_st = {
+                    "enabled": True,
+                    "d_hat": 0.0,
+                    "b_hat": bh_in,
+                    "v_hat": vh_in,
+                    "nis": nis_in,
+                    "nis_scale": math.exp(0.5 * c_nis_kf * math.log(vh_in)),
+                    "n_obs": int(kalman_n_obs) if kalman_n_obs is not None else 0,
+                    "n_updates": max(0, int(kalman_n_obs) - 1) if kalman_n_obs is not None else 0,
+                    "last_obs_ts": kalman_last_obs_ts,
+                    "last_eff_h": float(local_hour) if (local_hour is not None and math.isfinite(float(local_hour))) else None,
+                }
+            else:
+                kf_st = {
+                    "enabled": True,
+                    "d_hat": 0.0,
+                    "b_hat": 0.0,
+                    "v_hat": 1.0,
+                    "nis": 1.0,
+                    "nis_scale": 1.0,
+                    "n_obs": 0,
+                    "n_updates": 0,
+                    "last_obs_ts": None,
+                    "last_eff_h": None,
+                }
+            mu_lk, sb, nis_scale_kf = v34_apply_kalman_stage_a_modulation(
+                mu_lk,
+                sb,
+                rem,
+                float(kf_st["b_hat"]),
+                float(kf_st["v_hat"]),
+                w_beta_kf,
+                c_nis_kf,
+            )
+            if v32_1_k_air > 0.0:
+                mu_lk += yday_contrib_base_v34 * (v32_1_g_h1 - 1.0)
+            if m4_kap > 0.0 and v32_1_k_pec > 0.0:
+                mu_lk += (rho0 * m4_kap * g_m4_v) * (t_dev_eff - float(th[8]) * yd) * (1.0 - v32_1_f_pec)
+            kalman_diag = {
+                "enabled": True,
+                "d_hat": float(kf_st["d_hat"]),
+                "b_hat": float(kf_st["b_hat"]),
+                "v_hat": float(kf_st["v_hat"]),
+                "nis": float(kf_st["nis"]),
+                "nis_scale": float(nis_scale_kf),
+                "n_obs": int(kf_st["n_obs"]),
+                "n_updates": int(kf_st["n_updates"]),
+                "last_obs_ts": kf_st["last_obs_ts"],
+                "last_eff_h": kf_st["last_eff_h"],
+            }
+        elif caps.is_v34_plus:
+            kalman_diag = {
+                "enabled": False,
+                "d_hat": 0.0,
+                "b_hat": 0.0,
+                "v_hat": 1.0,
+                "nis": 1.0,
+                "nis_scale": 1.0,
+                "n_obs": 0,
+                "n_updates": 0,
+                "last_obs_ts": None,
+                "last_eff_h": None,
+            }
+
+        mu_bk = mu_lk + dmu_bk
+        mu_adv = mu_lk + dmu_adv
         use_boxcar = caps.boxcar_mode == BOXCAR_MODE_REM_SQRT
         h_box = float(compute_boxcar_half_width(caps.boxcar_mode, bool(is_integer_metar), tv)) if use_boxcar else 0.0
         sig_e = sb if use_boxcar else math.sqrt(sb * sb + ((1.0 / 12.0) * rem if is_integer_metar else 0.0))
@@ -2898,6 +3235,10 @@ def infer(
                 if (wspd_obs_ms is not None and math.isfinite(float(wspd_obs_ms)))
                 else None
             )
+        if caps.is_v34_plus or is_v34_ou_nis:
+            receipt_v11["stage_a_physics_schema"] = mode_stage_a_schema
+            if kalman_diag is not None:
+                receipt_v11["kalman_state"] = kalman_diag
         return _seal(receipt_v11)
 
     raw_expected_tmax = censored_student_t_expectation(mu_fut, sigma_fut, nu, rm)
@@ -4982,6 +5323,106 @@ def build_live_seb_state(
         )
         out_state["gfs_blh_pk_m"] = v31_gfs_blh_pk_m
         out_state["gfs_dtdz_k_per_km"] = v31_gfs_dtdz
+
+    # v34 clean physics (SUB_noT11_noT31) + deduplicated causal intraday Kalman series (strictly additive)
+    def _ua_v34(key: str) -> float | None:
+        if upper_air_24h and key in upper_air_24h:
+            arr_u = upper_air_24h[key]
+            if arr_u is not None and h_clamped < len(arr_u) and arr_u[h_clamped] is not None:
+                fv = float(arr_u[h_clamped])
+                if math.isfinite(fv):
+                    return fv
+        if isinstance(gfs_upper_air_profile, Mapping) and gfs_upper_air_profile.get(key) is not None:
+            fv = float(gfs_upper_air_profile[key])
+            if math.isfinite(fv):
+                return fv
+        return None
+
+    _wspd_v34_raw = _val(h_clamped, "wind_mps")
+    if _wspd_v34_raw is None and isinstance((matched_reports.get(h_clamped) or {}).get("values"), Mapping):
+        _wspd_v34_raw = (matched_reports.get(h_clamped) or {}).get("values", {}).get("wind_mps")
+    _wspd_v34 = (
+        float(_wspd_v34_raw)
+        if (_wspd_v34_raw is not None and math.isfinite(float(_wspd_v34_raw)))
+        else None
+    )
+    _bf_v34 = v34_compute_breakup_feasibility(
+        elev_m,
+        t_obs,
+        _ua_v34("t925_c"),
+        _ua_v34("t850_c"),
+        _ua_v34("t700_c"),
+        _wspd_v34,
+    )
+    _lo_s1b_v34 = max(0.0, min(1.0, float(phi_29[16]) / max(act, 1e-6))) if act > 1e-6 else 0.0
+    _phi_v34 = [float(x) for x in phi_29]
+    _phi_v34[24] = float(fx16.get("pure_lift", 0.0)) * v34_compute_phi24_cap_gate(_lo_s1b_v34, _bf_v34) * act
+    _phi_v34[7] = float(phi_29[7]) * v34_compute_density_ratio(elev_m)
+    _noon_v34 = compute_exact_solar_noon_h(lat, lon, str(event_date), tz_name)
+    _sol_noon_el_v34 = solar_elevation_deg(lat, lon, str(event_date), tz_name, _noon_v34)
+    _geom_v34 = v34_compute_phi28_solar_geom_factor(float(elev_deg), float(_sol_noon_el_v34))
+    _p28_base_v34 = (
+        float(expit(max(-20.0, min(20.0, (float(clock_h_float) - (float(t_pk_24h_val) + 0.75)) / 0.6))))
+        * math.exp(-float(post_pk_adv_true) / 0.5)
+        if t_pk_24h_val is not None
+        else 0.0
+    )
+    _g_wf_v34 = (
+        float(v30_p3d_g_wf)
+        if is_v30_p3d
+        else float(
+            compute_v30_p3d_g_wf(
+                low_obs=float(low_obs_val),
+                cool_day_c=float(cool_day_val),
+                dp_syn_dt=fx16.get("dP_syn_dt"),
+            )
+        )
+    )
+    _phi_v34[28] = _geom_v34 * _p28_base_v34 * (1.0 - _g_wf_v34)
+    _snow_seen_v34 = False
+    for hs in range(0, h_clamped + 1):
+        if v34_report_has_frozen_or_snow(matched_reports.get(hs)):
+            _snow_seen_v34 = True
+    if all_settling_reports is not None:
+        _cur_cap_v34 = cur_rec.get("valid_at") if isinstance(cur_rec, Mapping) else None
+        for r_s in all_settling_reports:
+            if not isinstance(r_s, Mapping):
+                continue
+            v_s = r_s.get("valid_at")
+            if isinstance(_cur_cap_v34, datetime) and isinstance(v_s, datetime) and v_s > _cur_cap_v34:
+                continue
+            if v34_report_has_frozen_or_snow(r_s):
+                _snow_seen_v34 = True
+    _frozen_now_v34 = v34_report_has_frozen_or_snow(cur_rec)
+    if _frozen_now_v34:
+        _snow_seen_v34 = True
+    _phi_v34[22] = float(snow_melt_pin_strength(t_obs, _snow_seen_v34, _frozen_now_v34)) * act
+    for rj in V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+        _phi_v34[rj] = 0.0
+
+    _rem24_v34 = max(0.0, min(1.0, 1.0 - float(tau_24h)))
+    _xsc8_v34 = (float(s2_ua[0]) / rem) * _rem24_v34 if rem > 1e-6 else 0.0
+    _xsc9_v34 = (float(s2_ua[1]) / rem) * _rem24_v34 if rem > 1e-6 else 0.0
+    _, _xsc12_v34 = _compute_clim_scale_v5(st, event_date, eff_h_float, _rem24_v34, c_fut_max_raw)
+    _xsc_v12_v34 = [_xsc8_v34, _xsc9_v34, 0.0, float(clim_sd_log), float(_xsc12_v34), 0.0, 0.0]
+
+    from . import p2_intraday_kalman as _p2_kf_state
+
+    _cap_obs_ts = cur_rec.get("valid_at") if (isinstance(cur_rec, Mapping) and isinstance(cur_rec.get("valid_at"), datetime)) else None
+    _intraday_obs_series = _p2_kf_state.build_dedup_intraday_obs_series(
+        matched_reports=matched_reports,
+        all_settling_reports=all_settling_reports,
+        latest_report=latest_report,
+        c_nat_24h=c24,
+        event_date=str(event_date),
+        tz_name=str(tz_name),
+        hour=h_clamped,
+        max_eff_h=(None if _cap_obs_ts is not None else eff_h_float),
+        max_obs_ts=_cap_obs_ts,
+    )
+    out_state["phi_29_v34"] = _phi_v34
+    out_state["x_scale_v12_v34"] = _xsc_v12_v34
+    out_state["intraday_obs_series"] = _intraday_obs_series
     if _include_gear_history:
         rho_gear_seq_full: list[list[float]] = []
         rho_gear_seq_metar: list[list[float]] = []
@@ -5257,6 +5698,23 @@ def build_canonical_infer_kwargs(
     if caps.is_v32_1_plus:
         kwargs_out["dt_airmass_24h_c"] = seb_state.get("dt_airmass_24h_c")
         kwargs_out["wspd_obs_ms"] = seb_state.get("wspd_obs_ms")
+    if resolve_mode_stage_a_physics_schema(artifact, evidence_mode) == STAGE_A_PHYSICS_SCHEMA_V34:
+        if seb_state.get("phi_29_v34") is not None:
+            kwargs_out["phi_mean"] = list(seb_state["phi_29_v34"])
+        if seb_state.get("x_scale_v12_v34") is not None:
+            kwargs_out["x_scale_ua"] = list(seb_state["x_scale_v12_v34"])
+        if seb_state.get("intraday_obs_series") is not None:
+            kwargs_out["intraday_obs_series"] = seb_state["intraday_obs_series"]
+        if seb_state.get("kalman_b_hat") is not None:
+            kwargs_out["kalman_b_hat"] = seb_state["kalman_b_hat"]
+        if seb_state.get("kalman_v_hat") is not None:
+            kwargs_out["kalman_v_hat"] = seb_state["kalman_v_hat"]
+        if seb_state.get("kalman_nis") is not None:
+            kwargs_out["kalman_nis"] = seb_state["kalman_nis"]
+        if seb_state.get("kalman_n_obs") is not None:
+            kwargs_out["kalman_n_obs"] = seb_state["kalman_n_obs"]
+        if seb_state.get("kalman_last_obs_ts") is not None:
+            kwargs_out["kalman_last_obs_ts"] = seb_state["kalman_last_obs_ts"]
     return kwargs_out
 
 

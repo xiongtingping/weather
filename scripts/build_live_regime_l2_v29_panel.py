@@ -184,6 +184,40 @@ def build_l2_panel_for_artifact(
             n_ok = 0
             n_sk = 0
             mx_err = 0.0
+            is_v34_fs = (
+                seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT")
+                == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
+            )
+            kf_map: dict[tuple[str, str, int], tuple[float, float, float]] = {}
+            elev_map = seb_p1._load_station_elevations() if is_v34_fs else {}
+            if is_v34_fs and lookup:
+                from bayes_basket_target import p2_intraday_kalman as p2_kf
+                p2_p = art["modes"]["FULL_SAT"]["v34_0_p2_kalman_params"]
+                lk_keys = list(lookup.keys())
+                st_arr = np.array([k[0] for k in lk_keys], dtype=object)
+                day_arr = np.array([k[1] for k in lk_keys], dtype=object)
+                h_arr = np.array([int(k[2]) for k in lk_keys], dtype=np.int32)
+                eh_arr = np.array([float(lookup[k]["state"]["eff_local_hour"]) for k in lk_keys], dtype=np.float64)
+                to_arr = np.array([float(lookup[k]["state"]["t_obs_c"]) for k in lk_keys], dtype=np.float64)
+                cn_arr = np.array(
+                    [float(lookup[k]["state"]["t_obs_c"]) - float(lookup[k]["state"]["t_dev_c"]) for k in lk_keys],
+                    dtype=np.float64,
+                )
+                packed_zl = p2_kf.pack_causal_trajectories(st_arr, day_arr, h_arr, eh_arr, to_arr, cn_arr)
+                kf_zl = p2_kf.run_causal_ou2d_kalman(
+                    packed_zl,
+                    float(p2_p["lam"]),
+                    float(p2_p["kap"]),
+                    float(p2_p["s_bet"]),
+                    float(p2_p["r_obs"]),
+                    prior_nis_df=float(p2_p.get("prior_nis_df", 2.0)),
+                )
+                for idx_k, kk in enumerate(lk_keys):
+                    kf_map[kk] = (
+                        float(kf_zl["b_hat"][idx_k]),
+                        float(kf_zl["v_hat"][idx_k]),
+                        float(kf_zl["nis"][idx_k]),
+                    )
             for k, orig_fr in orig_frames.items():
                 st, day, H = k
                 r = lookup.get(k)
@@ -208,6 +242,29 @@ def build_l2_panel_for_artifact(
                 ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
                 s_feat = dict(r["state"])
                 s_feat["feature_profile"] = feat_prof
+                if is_v34_fs:
+                    if k in kf_map:
+                        s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_map[k]
+                    if s_feat.get("phi_29_v34") is None and s_feat.get("phi_29") is not None:
+                        _p29 = [float(x) for x in s_feat["phi_29"]]
+                        _p29[7] = _p29[7] * seb_p1.v34_compute_density_ratio(float(elev_map.get(st, 50.0)))
+                        for _rj in seb_p1.V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+                            _p29[_rj] = 0.0
+                        s_feat["phi_29_v34"] = _p29
+                    if s_feat.get("x_scale_v12_v34") is None and s_feat.get("x_scale_v12") is not None:
+                        _xv = [float(x) for x in s_feat["x_scale_v12"]]
+                        _rem0 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau", 0.0))))
+                        _rem24 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau_24h", s_feat.get("tau", 0.0)))))
+                        _x8 = (_xv[0] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
+                        _x9 = (_xv[1] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
+                        _, _x12 = seb_p1._compute_clim_scale_v5(
+                            st,
+                            day,
+                            float(s_feat["eff_local_hour"]),
+                            _rem24,
+                            float(s_feat["c_fut_max_c"]),
+                        )
+                        s_feat["x_scale_v12_v34"] = [_x8, _x9, 0.0, float(_xv[3]), float(_x12), 0.0, 0.0]
                 kw = seb_p1.build_canonical_infer_kwargs(
                     artifact=art,
                     station_id=st,
@@ -299,6 +356,7 @@ def build_l2_panel_for_artifact(
             "artifact_version": art_ver,
             "artifact_sha256": art_sha,
             "feature_profile": feat_prof,
+            "stage_a_physics_schema": seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT"),
             "zero_leakage_panel_v2": True,
             "n_frames_updated": n_upd,
             "n_frames_early_updated": n_upd_e,

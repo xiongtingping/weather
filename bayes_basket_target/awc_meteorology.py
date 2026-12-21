@@ -29,6 +29,7 @@ _WEATHER = re.compile(
 _PAIR = re.compile(r"^(?!/{3,4}$)(M?\d{2}|/{1,2})/(M?\d{2}|/{1,2})$")
 _WIND = re.compile(r"^(VRB|\d{3}|///)(\d{2,3}|//)(?:G(\d{2,3}|//))?(KT|MPS)$")
 _LAYER = re.compile(r"^(FEW|SCT|BKN|OVC|VV)(\d{3}|///)(?:CB|TCU|///)?$")
+_AUTO_CLOUD_UNKNOWN = re.compile(r"^/{6}(?:CB|TCU|///)?$")
 _STOP = frozenset({"RMK", "TREND", "BECMG", "TEMPO", "NOSIG", "PROB30", "PROB40"})
 _CLEAR = frozenset({"CAVOK", "NSC", "NCD", "SKC", "CLR"})
 _VIS_METRIC = re.compile(r"^(\d{4})(?:NDV)?$")
@@ -173,6 +174,8 @@ def decode_metar_physics(raw_text: str) -> dict:
             # obscuration (e.g. dense fog/freezing fog), never a high cloud.
             base_ft = 0 if (m[1] == "VV" and m[2] == "///") else (None if m[2] == "///" else int(m[2]) * 100)
             layers.append({"token": token, "cover": _COVER[m[1]], "base_ft": base_ft})
+        elif _AUTO_CLOUD_UNKNOWN.fullmatch(token):
+            conventions.append("AUTO_CLOUD_GROUP_UNRESOLVED_PRESERVED_AS_NONE")
         elif any(token.startswith(cover) for cover in _COVER):
             raise ContractError("mos_metar_cloud_group_invalid")
     if layers and clear:
@@ -255,6 +258,7 @@ _FULL_VIS_SM_RE = re.compile(r"^([PM])?(?:(\d+)/(\d+)|(\d+))SM$")
 _FULL_RVR_RE = re.compile(r"^R\d{2}[LRC]?/[PM]?(\d{4})(?:V[PM]?(\d{4}))?([UDN])?(?:FT)?$")
 _FULL_RWY_STATE_RE = re.compile(r"^R(?:\d{2}[LRC]?|88|99)/([0-9/])([0-9/])([0-9/]{2})([0-9/]{2})$")
 _FULL_CLOUD_RE = re.compile(r"^(FEW|SCT|BKN|OVC|VV)(\d{3}|///)(CB|TCU|///)?$")
+_FULL_AUTO_CLOUD_UNKNOWN_RE = re.compile(r"^/{6}(CB|TCU|///)?$")
 _FULL_TD_RE = re.compile(r"^(M?\d{2}|/{1,2})/(M?\d{2}|/{1,2})$")
 _FULL_QNH_RE = re.compile(r"^Q(\d{4})$")
 _FULL_ALT_RE = re.compile(r"^A(\d{4})$")
@@ -526,6 +530,13 @@ def decode_full_metar_16cat(raw_text: str) -> dict[str, Any]:
                 has_tcu = True
             cloud_layers.append([cov, b_ft])
             continue
+        if m_acu := _FULL_AUTO_CLOUD_UNKNOWN_RE.fullmatch(tok):
+            ctag = m_acu.group(1)
+            if ctag == "CB":
+                has_cb = True
+            elif ctag == "TCU":
+                has_tcu = True
+            continue
         if m_td := _FULL_TD_RE.fullmatch(tok):
             if tok != "////" and temp_body_c is None:
                 temp_body_c = _temperature(m_td.group(1))
@@ -779,6 +790,7 @@ def extract_seb_16cat_channels(
     zero = {
         "matched": False, "tdev_01": None,
         "phi_entrain": 0.0, "phi_adv_syn": 0.0, "phi_now": 0.0,
+        "pure_lift": 0.0,
         "dP_syn_dt": 0.0, "dTd_dt": None, "v_storm": 0.0, "sensor_maint": 0.0,
     }
     norm_recs: list[dict[str, Any]] = []
@@ -921,6 +933,7 @@ def extract_seb_16cat_channels(
         "phi_entrain": float(phi_entrain),
         "phi_adv_syn": float(phi_adv_syn),
         "phi_now": float(phi_now),
+        "pure_lift": float(max(-0.8, min(1.5, pure_lift))) if 6 <= int(hour) <= 20 else 0.0,
         "dP_syn_dt": round(float(dP_syn_dt), 4),
         "dTd_dt": round(float(dTd_dt), 4) if dTd_dt is not None else None,
         "v_storm": float(v_storm),

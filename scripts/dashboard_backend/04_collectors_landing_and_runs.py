@@ -2599,9 +2599,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "v32_gates": _g_cur,
         }
 
-    _is_v32 = str(doc.get("schema") or "").startswith("seb_bayes_p1_artifact_v32") or bool(v32_arch)
+    v34_arch = doc.get("v34_architecture") if isinstance(doc.get("v34_architecture"), Mapping) else None
+    _is_v34 = str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v34" or bool(v34_arch)
+    _is_v32 = str(doc.get("schema") or "").startswith("seb_bayes_p1_artifact_v32") or _is_v34 or bool(v32_arch)
     v32_1_arch = doc.get("v32_1_architecture") if isinstance(doc.get("v32_1_architecture"), Mapping) else None
-    _is_v32_1 = str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v32_1" or bool(v32_1_arch)
+    _is_v32_1 = str(doc.get("schema") or "") == "seb_bayes_p1_artifact_v32_1" or (bool(v32_1_arch) and not _is_v34)
     _enable_d3 = doc.get("enable_d3") if isinstance(doc.get("enable_d3"), bool) else (
         v32_arch.get("enable_d3_default") if isinstance(v32_arch.get("enable_d3_default"), bool) else None
     )
@@ -2611,13 +2613,14 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     _v32_summary = (
         {
             "active_profile": str(
-                (v32_1_arch.get("candidate_id") if _is_v32_1 and isinstance(v32_1_arch, Mapping) else None)
+                (v34_arch.get("candidate_id") if _is_v34 and isinstance(v34_arch, Mapping) else None)
+                or (v32_1_arch.get("candidate_id") if _is_v32_1 and isinstance(v32_1_arch, Mapping) else None)
                 or (v32_arch.get("candidate_id_d3_on") if _enable_d3 else v32_arch.get("candidate_id_d3_off"))
                 or ("04B_PLUS_COMBO085" if _enable_d3 else "04A")
             ),
             "enable_d3": bool(_enable_d3),
             "stage_b_pooling_mode": _stage_b_mode or "S3_SERIAL_PCHIP_D3_V32",
-            "stage_a_frozen_from_v31": bool(v32_arch.get("stage_a_frozen_from_v31")) and not _is_v32_1,
+            "stage_a_frozen_from_v31": bool(v32_arch.get("stage_a_frozen_from_v31")) and not _is_v32_1 and not _is_v34,
             "stage_a_d3_calibration": str(v32_arch.get("stage_a_d3_calibration") or ""),
             "stage_b_architecture": str(v32_arch.get("stage_b_architecture") or ""),
             "d3_c_nar": _v32_fs.get("d3_c_nar"),
@@ -2625,8 +2628,14 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "d3_temp_metar_only": list(_v32_mo.get("d3_temp_83d") or []),
             "gates_04b_plus": dict(v32_arch.get("gates_04b_plus") or {}),
             "gates_04a_no_d3": dict(v32_arch.get("gates_04a_no_d3") or {}),
-            "base": str((v32_1_arch.get("base") if isinstance(v32_1_arch, Mapping) else None) or v32_arch.get("base") or ""),
+            "base": str(
+                (v34_arch.get("base") if _is_v34 and isinstance(v34_arch, Mapping) else None)
+                or (v32_1_arch.get("base") if isinstance(v32_1_arch, Mapping) else None)
+                or v32_arch.get("base")
+                or ""
+            ),
             "v32_1_architecture": dict(v32_1_arch) if isinstance(v32_1_arch, Mapping) else None,
+            "v34_architecture": dict(v34_arch) if isinstance(v34_arch, Mapping) else None,
         }
         if _is_v32
         else None
@@ -2639,8 +2648,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "posterior_version": doc.get("posterior_version"),
         "feature_profile": doc.get("feature_profile"),
         "stage_b_pooling_mode": _stage_b_mode,
+        "stage_a_physics_schema": doc.get("stage_a_physics_schema"),
         "enable_d3": _enable_d3,
         "v32_architecture": _v32_summary,
+        "v34_architecture": dict(v34_arch) if isinstance(v34_arch, Mapping) else None,
+        "v34_0_p2_kalman_params": dict(doc.get("v34_0_p2_kalman_params") or {}) if _is_v34 else None,
         "shape_aggregation_mode": doc.get("shape_aggregation_mode"),
         "fitted_at_utc": doc.get("fitted_at_utc"),
         "content_sha256": str(doc.get("content_sha256") or "")[:16],
@@ -2663,7 +2675,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                "Stage-A v32.1 (H1冷破暖 + A2b佩克莱 + 洁净83d D3自校准)"
+                "Stage-A v34 (v33洁净物理SSOT + 2D OU+NIS日内卡尔曼 + H1/A2b + D3自校准)"
+                if _is_v34
+                else "Stage-A v32.1 (H1冷破暖 + A2b佩克莱 + 洁净83d D3自校准)"
                 if _is_v32_1
                 else "Stage-A 冻结(v31) + D3 3参细网格自校准 (04B_PLUS, c_nar=0.85)"
                 if _enable_d3
