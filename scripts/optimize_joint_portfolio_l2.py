@@ -247,6 +247,8 @@ def select_entangled_pair_b(
     min_eb = float(entangled_cfg.get("min_seb_pair_edge_b", cfg_obs.get("min_seb_pair_edge_b", 0.04) or 0.0))
     min_kelly_b = float(entangled_cfg.get("min_kelly_f_b", cfg_obs.get("min_kelly_f_b", 0.0) or 0.0))
     max_pair_cost = float(entangled_cfg.get("max_pair_cost_b", cfg_obs.get("afternoon_max_pair_cost", 0.86)))
+    max_pair_sp_raw = entangled_cfg.get("max_pair_spread_sum_b", cfg_obs.get("max_pair_spread_sum_b"))
+    max_pair_sp = float(max_pair_sp_raw) if max_pair_sp_raw is not None else None
 
     cand_pairs: list[tuple[int, int]] = []
     if scan_all_adj:
@@ -272,6 +274,13 @@ def select_entangled_pair_b(
         a1, a2 = asks[i1], asks[i2]
         if a1 is None or a2 is None:
             continue
+        q1_b, q2_b = obs_lane.yes_quote(book_rows[i1]), obs_lane.yes_quote(book_rows[i2])
+        bb1_b, bb2_b = q1_b.get("bid"), q2_b.get("bid")
+        if bb1_b is None or bb2_b is None:
+            continue
+        if max_pair_sp is not None and max_pair_sp > 0.0:
+            if ((float(a1) - float(bb1_b)) + (float(a2) - float(bb2_b))) > max_pair_sp + 1e-9:
+                continue
         lo_a, hi_a = min(float(a1), float(a2)), max(float(a1), float(a2))
         if lo_a < min_leg_ask - 1e-9:
             continue
@@ -550,9 +559,9 @@ def simulate_joint_portfolio(
                     )
                     is_noct_adv = (
                         str(fr.get("peak_regime") or "").strip().upper() == "NOCTURNAL_WARM_ADV"
-                        or post_adv_val > 0.15
+                        or post_adv_val > 0.05 + 1e-9
                     )
-                    frontal_locked = overnight_locked or ((not is_noct_adv) and p_lock_val >= 0.65 - 1e-9)
+                    frontal_locked = (not is_noct_adv) and overnight_locked
 
                     # ----------------------------------------------------------
                     # STEP B1: Sub-lane A (`OBS_A`, 37 C-stations morning shift)
@@ -856,7 +865,13 @@ def simulate_joint_portfolio(
                                         cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
                                         stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps,
                                     )
-                                    max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot, 6))
+                                    sp_pen_s = float(cfg_seb.get("spread_penalty_k", 0.50))
+                                    sp_free_s = float(cfg_seb.get("spread_free_allowance", 0.04))
+                                    sp_v_s = selected.get("spread")
+                                    sp_cost_s = round(sp_pen_s * max(0.0, float(sp_v_s) - sp_free_s), 6) if sp_v_s is not None else 0.0
+                                    min_conf_s = float(cfg_seb.get("min_model_confirm_edge", 0.04))
+                                    conf_cap_s = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_s, 6)
+                                    max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot - sp_cost_s, 6), conf_cap_s)
                                     t_stake, hard_cap = resolve_kelly_leg_sizing(
                                         eff_edge=adj_ed - wall_pen - h2p_pen - fk_pen_native - extra_pen,
                                         price=float(selected["best_ask"]), cfg=cfg_seb,
@@ -869,7 +884,7 @@ def simulate_joint_portfolio(
                                         min_shares=5.0, walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
                                         min_ask_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
                                         max_leg_notional_usdc=hard_cap, max_price_cap=max_buy_cap,
-                                        walk_only_when_needed=False,
+                                        walk_only_when_needed=True,
                                     )
                                     if not sized.get("refusal"):
                                         px_s = float(sized["limit_price"])

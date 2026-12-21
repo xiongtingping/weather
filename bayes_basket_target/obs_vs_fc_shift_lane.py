@@ -2436,6 +2436,7 @@ def select_entangled_pair_b(
         r1, r2 = rows_by_bucket.get(b1), rows_by_bucket.get(b2)
         q1, q2 = yes_quote(r1), yes_quote(r2)
         a1, a2 = _finite_float(q1.get("ask")), _finite_float(q2.get("ask"))
+        bb1, bb2 = _finite_float(q1.get("bid")), _finite_float(q2.get("bid"))
         if a1 is None or a2 is None:
             _record_refusal(1, float(a1 or a2 or 0.0), -float(k), b1, b2, None, "pair_leg_no_ask")
             continue
@@ -2446,6 +2447,14 @@ def select_entangled_pair_b(
             continue
         if hi_a > 0.0 and (lo_a / hi_a) < min_ratio - 1e-9:
             _record_refusal(3, lo_a / hi_a, csum_raw, b1, b2, csum_raw, f"pair_entangle_ratio_low:{lo_a/hi_a:.3f}<{min_ratio:.2f}")
+            continue
+        if bb1 is None or bb2 is None:
+            _record_refusal(4, csum_raw, -float(k), b1, b2, csum_raw, "pair_no_bid")
+            continue
+        max_sp_sum_b = _finite_float(cfg.get("max_pair_spread_sum_b"))
+        sp_sum_b = round((a1 - bb1) + (a2 - bb2), 6)
+        if max_sp_sum_b is not None and max_sp_sum_b > 0.0 and sp_sum_b > float(max_sp_sum_b) + 1e-9:
+            _record_refusal(4, -sp_sum_b, csum_raw, b1, b2, csum_raw, f"pair_spread_too_wide:{sp_sum_b:.3f}>{float(max_sp_sum_b):.3f}")
             continue
 
         if k > int(min_live_idx) and isinstance(mass_src, Mapping):
@@ -3754,6 +3763,12 @@ def plan_obs_vs_fc_shift(
                                         refuse_b_comp(comp_ev_refusal, pair_cost_sum=pair_sum_comp)
                                     elif qm["bid"] is None:
                                         refuse_b_comp("pair_no_bid")
+                                    elif (
+                                        (max_sp_sum_bc := _finite_float(cfg.get("max_pair_spread_sum_b"))) is not None
+                                        and max_sp_sum_bc > 0.0
+                                        and (float(qm["ask"]) - float(qm["bid"])) > float(max_sp_sum_bc) + 1e-9
+                                    ):
+                                        refuse_b_comp(f"pair_spread_too_wide:{float(qm['ask']) - float(qm['bid']):.3f}>{float(max_sp_sum_bc):.3f}")
                                     else:
                                         _b_comp_guard: str | None = None
                                         if (
@@ -4019,6 +4034,15 @@ def plan_obs_vs_fc_shift(
                                 )
                                 if q1["bid"] is None or q2["bid"] is None:
                                     pair_ev_refusal = "pair_no_bid"
+                                elif (
+                                    (max_sp_sum_bf := _finite_float(cfg.get("max_pair_spread_sum_b"))) is not None
+                                    and max_sp_sum_bf > 0.0
+                                    and q1["ask"] is not None
+                                    and q2["ask"] is not None
+                                    and ((float(q1["ask"]) - float(q1["bid"])) + (float(q2["ask"]) - float(q2["bid"]))) > float(max_sp_sum_bf) + 1e-9
+                                ):
+                                    sp_sum_bf = (float(q1["ask"]) - float(q1["bid"])) + (float(q2["ask"]) - float(q2["bid"]))
+                                    pair_ev_refusal = f"pair_spread_too_wide:{sp_sum_bf:.3f}>{float(max_sp_sum_bf):.3f}"
                                 elif cal_seb_fc_b is not None:
                                     pair_ev_refusal = cal_seb_fc_b
                                 elif seb_ok_b:

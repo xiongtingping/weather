@@ -176,14 +176,16 @@ def _normalize_l2_book(raw_rows: list[dict[str, Any]], ordered: list[str], top_n
 
 
 def materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Materialize production-schema `book_rows` (including `ask_drop_60m`) from compact tuple L2 book."""
+    """Materialize production-schema `book_rows` (including `ask_drop_60m` & `mid_drop_60m`) from compact tuple L2 book."""
     if "book_rows" in bk:
         return list(bk["book_rows"])
     ticks = bk["ticks"]
     ask_lvls = bk["ask_lvls"]
     bid_lvls = bk["bid_lvls"]
     drop60 = bk.get("ask_drop_60m") or ()
+    mid_drop60 = bk.get("mid_drop_60m") or ()
     has_d60 = len(drop60) == len(ordered)
+    has_md60 = len(mid_drop60) == len(ordered)
     return [
         {
             "bucket": str(b),
@@ -192,6 +194,7 @@ def materialize_book_rows(ordered: Sequence[str], bk: Mapping[str, Any]) -> list
             "ask_levels": [{"price": px, "shares": sh} for px, sh in ask_lvls[i]],
             "bid_levels": [{"price": px, "shares": sh} for px, sh in bid_lvls[i]],
             "ask_drop_60m": float(drop60[i]) if has_d60 else 0.0,
+            "mid_drop_60m": float(mid_drop60[i]) if has_md60 else (float(drop60[i]) if has_d60 else 0.0),
         }
         for i, b in enumerate(ordered)
     ]
@@ -891,7 +894,7 @@ def simulate_seb_regime(
     min_ask_base = float(abl.get("min_ask", cfg.get("min_ask", 0.18)))
     max_ask_base = float(cfg.get("max_ask", 0.76))
     max_ask_us_pm = float(cfg.get("f_afternoon_max_ask") or max_ask_base)
-    max_spread = float(cfg.get("max_spread", 0.18))
+    max_spread = float(cfg.get("max_spread", 0.10))
     min_ask_depth = float(cfg.get("min_ask_depth_usdc", 1.50))
     stop_min_bid = float(cfg.get("stop_min_bid", 0.02))
     stop_min_bid_sh = float(abl.get("stop_min_bid_depth_shares", cfg.get("stop_min_bid_depth_shares", 1.0)))
@@ -1228,7 +1231,13 @@ def simulate_seb_regime(
                             stake_usdc=float(cfg_sel.get("stake_usdc", 3.0)),
                             tau=tau_for_caps,
                         )
-                        max_buy_cap = min(eff_max_ask, round(p_eff - req_ed_eff, 6))
+                        sp_pen_r = float(cfg_sel.get("spread_penalty_k", 0.50))
+                        sp_free_r = float(cfg_sel.get("spread_free_allowance", 0.04))
+                        sp_v_r = selected.get("spread")
+                        sp_cost_r = round(sp_pen_r * max(0.0, float(sp_v_r) - sp_free_r), 6) if sp_v_r is not None else 0.0
+                        min_conf_r = float(cfg_sel.get("min_model_confirm_edge", 0.04))
+                        conf_cap_r = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_r, 6)
+                        max_buy_cap = min(eff_max_ask, round(p_eff - req_ed_eff - sp_cost_r, 6), conf_cap_r)
                         target_stake, hard_cap = resolve_kelly_leg_sizing(
                             eff_edge=kelly_eff_edge,
                             price=ba,
@@ -1245,7 +1254,7 @@ def simulate_seb_regime(
                             min_ask_depth_usdc=min_ask_depth,
                             max_leg_notional_usdc=hard_cap,
                             max_price_cap=max_buy_cap,
-                            walk_only_when_needed=False,
+                            walk_only_when_needed=True,
                         )
                         if sized.get("refusal"):
                             continue

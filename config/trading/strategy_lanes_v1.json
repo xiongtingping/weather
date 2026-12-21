@@ -1,7 +1,7 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-21T03:55:00Z",
-  "rationale": "Active lanes (2026-12-21 FINAL_ALL3 Minimalist Pure-Probability Execution Upgrade): zero magic-patch compensation, upstream-pass-through first. (1) seb_edge_stop (M3p_PLOCK_0145_ZF): retires 11-threshold regime edge tree, h2p cliff/anchor, 4 dead penalties, 5x/$15 seller wall, US F 0.86 special-case, 5 hardcoded 2B constants, and 5 dead $100-bankroll Kelly params; 1B req = max(0.145*(1-p_peak_locked), 0.28*(1-ask)) + 0.35*max(0,-drop60)*(1-ask), uniform max_ask=0.76, tau>=0.30; 2B tau>=0.45 + unified Kelly 0.28*(1-csum). (2) obs_vs_fc_shift Sub-lane A (A_MIN_T30_K15): retires 6 magic timing params -> single tau>=0.30, 1-DOF Kelly 0.15*(1-ask), min_ask=0.05, max_ask=0.76, flat dial. (3) obs_vs_fc_shift Sub-lane B (B_MIN_NZ_T45_K25): decouples from legacy zone_bc==0 / sigma_fut_v1, single tau>=0.45, retires 3 zero-effect pair magic params, 1-DOF Kelly 0.25*(1-pair_cost). Zero-leakage v32.1 12/12 folds & 15/15 clusters all positive (+$48.1..+$55.4 OOS, +$73.5..+$101.3 60d, P>0=96.5..99.2%), DecLive +$0.65 (zero false kills on SEB/OBS_B), and positive v31->v32 pass-through (+$19.8..+$26.9).",
+  "updated_at_utc": "2026-12-21T05:00:00Z",
+  "rationale": "Active lanes (2026-12-21 FINAL_ALL3 + Red-Team Pack B SP10): pure-probability execution + tight microstructure guardrails, zero magic patches. (1) seb_edge_stop: B1 drops p_peak_locked>=0.65 early-tau loophole (only empirical ov_lock with post_pk_adv<=0.05 exempt); B3a walk_only_when_needed=True; B3c aligns max_spread=0.10 (matching OBS_A) & exact half-spread spread_penalty_k=0.50; B4a upgrades 1B falling-knife input to min(ask_drop_60m, mid_drop_60m); retains active dual_model_mid SELL_STOP (Pack A dead-bucket immediate priority). (2) obs_vs_fc_shift: Sub-lane A unchanged (tau in [0.30,0.50), Kelly 0.15, max_spread_a=0.10); Sub-lane B adds symmetric max_pair_spread_sum_b=0.24 (matching SEB_2B). Zero-leakage 60d L2 ablation: OOS41 +$153.72 -> +$228.00 (+19.85% ROI), 60d49 +$193.92 -> +$280.11 (+13.92% ROI), 4/4 folds & 4/5 clusters positive (5/5 clusters improved), P>0=100.0%, DecLive B1 +$43.35 & B3c +$50.14.",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -112,6 +112,7 @@
       "once_per_evidence_hour_a": true,
       "block_positive_zones_at_hours_a": [],
       "afternoon_max_pair_cost": 0.86,
+      "max_pair_spread_sum_b": 0.24,
       "afternoon_min_leg_ask": 0.15,
       "afternoon_min_leg_depth_usdc": 2.0,
       "afternoon_max_leg_notional_usdc": 4.5,
@@ -126,7 +127,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "实况偏移线 v16（2026-12-21 FINAL_ALL3 独立极简升级）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）与白天防丢星保护，decouple_a_resonance_b 跨线解耦，诚实平注（退役虚设 $100 凯利参数与退役 C 线/旧静态阈值死参）。子车道 A（A_MIN_T30_K15，37 C 站早盘）：统一单一 tau∈[0.30, 0.50)（退役 0.138/5.4/4.2/0.16/0.25/0.11 六魔数），1-DOF 凯利边际 0.15*(1-ask)，ask∈[0.05, 0.76]，保留 lead>=0.05 与云/风方向确认。子车道 B（B_MIN_NZ_T45_K25，49 站午后纠缠双桶）：脱离旧 zone_bc==0 依赖，单一 tau>=0.45（退役三参两分支定时与 3 个零效果僵尸魔数），1-DOF 凯利 0.25*(1-pair_cost) + 双模股数加权 EV ROI>=+4%，保留上尾升温锁。",
+      "note": "实况偏移线 v16（2026-12-21 FINAL_ALL3 + Pack B SP10）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed 与校准 SEB Fail-Closed，decouple_a_resonance_b 跨线解耦，诚实平注。子车道 A（37 C 站早盘）：tau∈[0.30, 0.50)，1-DOF 凯利 0.15*(1-ask)，ask∈[0.05, 0.76]，max_spread_a=0.10。子车道 B（49 站午后纠缠双桶）：tau>=0.45，1-DOF 凯利 0.25*(1-pair_cost) + 双模股数加权 EV ROI>=+4%，对齐 SEB_2B 补齐双腿合计点差上限 max_pair_spread_sum_b=0.24。",
       "fok_retry_seconds": 5.0
     },
     "seb_edge_stop": {
@@ -184,11 +185,11 @@
       "open_peak_edge_floor": 0.145,
       "falling_knife_low_px_k": 0.35,
       "steady_min_kelly_f": 0.28,
-      "spread_penalty_k": 0.35,
+      "spread_penalty_k": 0.5,
       "spread_free_allowance": 0.04,
       "min_ask": 0.18,
       "max_ask": 0.76,
-      "max_spread": 0.18,
+      "max_spread": 0.1,
       "min_ask_depth_usdc": 1.5,
       "max_leg_notional_usdc": 3.85,
       "enable_2b_cover": true,
@@ -224,7 +225,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "SEB-BSM × P1 极简纯概率执行线（2026-12-21 FINAL_ALL3 / M3p_PLOCK_0145_ZF）：P_exec = max(0, P1 - 0.25*|P1 - P_seb|)（保留 brake_lcb_* 备回滚）；彻底退役 11 常数三态边际阶梯、h2p 硬截断/3h 锚点、4 项零效果死补丁、5x/$15 卖一墙、美国 F 站 0.86 特判、2B 五硬编码魔数及虚设 $100 凯利/Maker/TP 死参。TAKER_1B 唯一连续方程 req = max(0.145*(1-p_peak_locked), 0.28*(1-ask)) + 0.35*max(0,-drop60)*(1-ask)，单一 tau>=0.30 准入（锋面锁峰豁免），全 49 站统一 max_ask=0.76；TAKER_2B 单一 tau>=0.45 准入 + 统一凯利 0.28*(1-csum) 与双模确认 0.04；诚实平注 + 交易所 5-share/$1 硬护栏。",
+      "note": "SEB-BSM × P1 极简纯概率执行线（2026-12-21 FINAL_ALL3 + Pack B SP10）：P_exec = max(0, P1 - 0.25*|P1 - P_seb|)；TAKER_1B 唯一连续方程 req = max(0.145*(1-p_peak_locked), 0.28*(1-ask)) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask)，单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免，删除 p_peak_locked>=0.65 早盘后门），全 49 站统一 max_ask=0.76、max_spread=0.10、理论半点差惩罚 spread_penalty_k=0.50、walk_only_when_needed=True；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与双模确认 0.04；保留现役 dual_model_mid SELL_STOP（死桶免受同小时/卫星拦截）。",
       "brake_mode": "legacy_disagree_k",
       "brake_lcb_lambda": 0.75,
       "brake_var_c0": 0.06,

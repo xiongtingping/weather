@@ -673,20 +673,23 @@ def _is_frontal_peak_lock_exempt(
     cooling_from_peak_c: float | None = None,
     p0_mu_c: float | None = None,
 ) -> bool:
+    """Only empirically verified overnight cold-front peak locks (``rmax >= p0_mu`` and
+    ``cooling >= 0.8°C`` with no nocturnal warm advection ``post_pk_adv <= 0.05``) may
+    exempt ``min_entry_tau = 0.30`` (Pack B B1: removes the ``p_peak_locked >= 0.65``
+    pre-sunrise early-entry loophole).
+    """
+    _ = p_peak_locked
     is_noct_adv = (
         str(peak_regime or "").strip().upper() == "NOCTURNAL_WARM_ADV"
-        or (_finite_float(post_pk_adv) or 0.0) > 0.15
+        or (_finite_float(post_pk_adv) or 0.0) > LOCK_CAP_MAX_POST_PK_ADV + 1e-9
     )
     if is_noct_adv:
         return False
-    if is_overnight_frontal_peak_locked(
+    return is_overnight_frontal_peak_locked(
         rmax_c=rmax_c,
         cooling_from_peak_c=cooling_from_peak_c,
         p0_mu_c=p0_mu_c,
-    ):
-        return True
-    p_lk = _finite_float(p_peak_locked)
-    return bool(p_lk is not None and p_lk >= 0.65 - 1e-9)
+    )
 
 
 def hours_to_peak_entry_refusal(
@@ -1149,7 +1152,13 @@ def select_seb_bsm_p1_action(
     mode_bb = _finite_float(mode_feat.get("best_bid"))
     mode_sp = _finite_float(mode_feat.get("spread"))
     mode_dep_sh = _finite_float(mode_feat.get("ask_depth_shares"))
-    mode_d60 = _finite_float((mode_row or {}).get("ask_drop_60m")) if isinstance(mode_row, Mapping) else None
+    mode_d60_ask = _finite_float((mode_row or {}).get("ask_drop_60m")) if isinstance(mode_row, Mapping) else None
+    mode_d60_mid = _finite_float((mode_row or {}).get("mid_drop_60m")) if isinstance(mode_row, Mapping) else None
+    mode_d60 = (
+        min(mode_d60_ask, mode_d60_mid)
+        if (mode_d60_ask is not None and mode_d60_mid is not None)
+        else (mode_d60_ask if mode_d60_ask is not None else mode_d60_mid)
+    )
     mode_dep_usdc = (
         round(mode_ba * mode_dep_sh, 4)
         if (mode_ba is not None and mode_dep_sh is not None and mode_dep_sh > 0.0)
@@ -1201,7 +1210,9 @@ def select_seb_bsm_p1_action(
         "mid": round(0.5 * (mode_bb + mode_ba), 6) if (mode_bb is not None and mode_ba is not None) else None,
         "spread": mode_sp,
         "ask_depth_usdc": mode_dep_usdc,
-        "ask_drop_60m": mode_d60,
+        "ask_drop_60m": mode_d60_ask,
+        "mid_drop_60m": mode_d60_mid,
+        "eff_drop_60m": mode_d60,
         "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
         "steady_wall_penalty": mode_wall_add,
         "prepeak_horizon_penalty": mode_h2p_add,
@@ -1282,7 +1293,13 @@ def select_seb_bsm_p1_action(
             frontal_locked=frontal_lk_belief,
         )
         bkt_h2p_add = max(bkt_h2p_raw, bkt_tau_add)
-        bkt_d60 = _finite_float((row or {}).get("ask_drop_60m")) if isinstance(row, Mapping) else None
+        bkt_d60_ask = _finite_float((row or {}).get("ask_drop_60m")) if isinstance(row, Mapping) else None
+        bkt_d60_mid = _finite_float((row or {}).get("mid_drop_60m")) if isinstance(row, Mapping) else None
+        bkt_d60 = (
+            min(bkt_d60_ask, bkt_d60_mid)
+            if (bkt_d60_ask is not None and bkt_d60_mid is not None)
+            else (bkt_d60_ask if bkt_d60_ask is not None else bkt_d60_mid)
+        )
         bkt_fk_add = low_price_falling_knife_penalty(
             ask_drop_60m=bkt_d60,
             best_ask=ba,
@@ -1311,7 +1328,9 @@ def select_seb_bsm_p1_action(
                 "mid": round(0.5 * (bb + ba), 6) if bb is not None else round(ba - 0.04, 6),
                 "spread": sp,
                 "ask_depth_usdc": bkt_dep_usdc,
-                "ask_drop_60m": bkt_d60,
+                "ask_drop_60m": bkt_d60_ask,
+                "mid_drop_60m": bkt_d60_mid,
+                "eff_drop_60m": bkt_d60,
                 "hours_to_peak": round(h2p_eff, 4) if h2p_eff is not None else None,
                 "steady_wall_penalty": bkt_wall_add,
                 "prepeak_horizon_penalty": bkt_h2p_add,
@@ -4545,7 +4564,7 @@ def plan_seb_edge_stop(
                 min_ask_depth_usdc=min_depth,
                 max_leg_notional_usdc=hard_cap_1b,
                 max_price_cap=max_buy_cap,
-                walk_only_when_needed=False,
+                walk_only_when_needed=True,
             )
             size_extra = {
                 "ask_depth_shares": sized.get("ask_depth_shares"),

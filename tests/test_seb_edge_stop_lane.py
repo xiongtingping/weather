@@ -503,13 +503,18 @@ def test_mode_anchor_blocks_rank1_shoulder_and_admits_wide_spread_mode() -> None
     )
     assert sel_trap["selected"] is None
 
-    # Wide spread 0.13 (bid=0.25, ask=0.38) on Mode 20°C: raw_edge = 0.24,
-    # adj_edge = 0.24 - 0.35*(0.13 - 0.04) = 0.2085 >= 0.135 -> TAKER_1B selected!
+    # Wide spread 0.13 (bid=0.25, ask=0.38) on Mode 20°C:
+    # Pack B B3c default max_spread=0.10 blocks 0.13 spread; explicit max_spread=0.18, spread_penalty_k=0.35 admits it!
     asks_wide = {**asks_trap, "20°C": 0.38}
     bids_wide = {**bids_trap, "20°C": 0.25}
-    sel_wide = L.select_seb_bsm_p1_action(
+    sel_wide_blocked = L.select_seb_bsm_p1_action(
         ordered_buckets=ORDERED_C, belief=belief, book_buckets=_book_rows(ORDERED_C, asks_wide, bids_wide),
         local_hour=11, cfg={"enable_2b_cover": False},
+    )
+    assert sel_wide_blocked["selected"] is None
+    sel_wide = L.select_seb_bsm_p1_action(
+        ordered_buckets=ORDERED_C, belief=belief, book_buckets=_book_rows(ORDERED_C, asks_wide, bids_wide),
+        local_hour=11, cfg={"enable_2b_cover": False, "max_spread": 0.18, "spread_penalty_k": 0.35},
     )
     assert sel_wide["selected"] is not None
     assert sel_wide["selected"]["execution_mode"] == L.MODE_TAKER_1B
@@ -655,8 +660,8 @@ def test_entry_parallel_same_bucket_dedup_and_small_depth_taker_1b(tmp_path, mon
     _path, payload = sent[0]
     assert payload["side"] == "BUY"
     assert payload["order_type"] == "FOK"
-    assert payload["price"] == 0.36  # walk_ticks=1 on best_ask=0.35
-    assert payload["fok_price_cap"] == 0.36
+    assert payload["price"] == 0.35  # Pack B B3a: walk_only_when_needed=True stays at best_ask when depth suffices
+    assert payload["fok_price_cap"] == 0.35
     assert payload["size"] >= 5.0
 
     # Case 3: Second pass same station-day -> already filled -> no duplicate entry!
@@ -1024,7 +1029,8 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["stake_usdc"] >= 3.0
     assert cfg["max_leg_notional_usdc"] >= 3.8
     assert cfg["pair_stake_usdc"] == 3.0
-    assert cfg["max_spread"] == 0.18
+    assert cfg["max_spread"] == 0.10
+    assert cfg["spread_penalty_k"] == 0.50
     assert cfg["min_ask_depth_usdc"] == 1.5
     assert cfg["max_ask"] == 0.76
     assert cfg["max_evidence_lag_hours"] == 0
@@ -1778,7 +1784,7 @@ def test_s2c4_us_f_afternoon_max_ask_086_and_notional_floor(tmp_path, monkeypatc
         live_submit_authorized=True, settings=cfg,
         admission=lambda st, c: {"admitted": True}, pause_flag_path=None,
     )
-    assert rec_c["filled"] == 1 and sent_c[0][1]["price"] == pytest.approx(0.75)
+    assert rec_c["filled"] == 1 and sent_c[0][1]["price"] == pytest.approx(0.74)
 
     # 4) Flip registry settlement_unit to 'F' and ask=0.79 at 14h (with sub-integer 1C rounding off, as on 2F US buckets)
     #    -> blocked on 'C' (0.79 > 0.76), filled on 'F' at 0.80 (5*0.80=4.00 USDC <= 4.50)!
@@ -1808,7 +1814,7 @@ def test_s2c4_us_f_afternoon_max_ask_086_and_notional_floor(tmp_path, monkeypatc
         live_submit_authorized=True, settings=cfg_us,
         admission=lambda st, c: {"admitted": True}, pause_flag_path=None,
     )
-    assert rec_f["filled"] == 1 and sent_f[0][1]["price"] == pytest.approx(0.80)
+    assert rec_f["filled"] == 1 and sent_f[0][1]["price"] == pytest.approx(0.79)
 
 
 def test_seb_same_bucket_resonance_kelly_sizing_and_stop_isolation(tmp_path, monkeypatch) -> None:
@@ -2488,10 +2494,16 @@ def test_hours_to_peak_entry_refusal_and_fallback() -> None:
         p_peak_locked=0.10, peak_regime="NORMAL_SOLAR", post_pk_adv=0.0,
     )
     assert err_early == "hours_to_peak_too_early:6.50>6.00"
-    # 3) Cold-front / daytime peak lock (p_peak_locked >= 0.65 & not NOCTURNAL_WARM_ADV) is exempt!
+    # 3a) Pack B B1: model p_peak_locked >= 0.65 alone (without empirical overnight cooling) is NO LONGER exempt!
     assert L.hours_to_peak_entry_refusal(
         local_hour=9, hours_to_peak=8.0, max_entry_hours_to_peak=6.0,
         p_peak_locked=0.72, peak_regime="EARLY_COLD_FRONT", post_pk_adv=0.0,
+    ) == "hours_to_peak_too_early:8.00>6.00"
+    # 3b) Empirically confirmed overnight cold-front peak lock (rmax >= p0_mu & cool >= 0.8C & post_pk_adv <= 0.05) IS exempt!
+    assert L.hours_to_peak_entry_refusal(
+        local_hour=9, hours_to_peak=8.0, max_entry_hours_to_peak=6.0,
+        p_peak_locked=0.72, peak_regime="EARLY_COLD_FRONT", post_pk_adv=0.0,
+        rmax_c=22.0, cooling_from_peak_c=1.0, p0_mu_c=20.0,
     ) is None
     # 4) Nocturnal warm advection is NEVER exempted even if daytime lock looks high!
     err_noct = L.hours_to_peak_entry_refusal(
