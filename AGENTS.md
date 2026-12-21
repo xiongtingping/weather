@@ -2,8 +2,8 @@
 
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
-- **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`，与 `seb_edge_stop` 同站日残差去重；子车道 A（37 `C` 站早盘，`p0_mu_bucket`±1/±2 单桶买 YES，`0` 桶 `shadow_control=1`），子车道 B（49 站午后且 A 未入，`MKT_mode` 相邻双桶买 YES；时窗门槛见代码）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v34`，`enable_d3=true`）与校准 `P_seb`（`lcb_var_brake`：`lam=0.75, c0=0.06, c1=0.02`，留 `k=0.25` 秒退），按三态控仓 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
+- **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，`decouple_a_resonance_b` 跨线解耦，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`；A（37 `C` 站早盘 `tau∈[0.30,0.50)` 单桶买 YES，`0` 桶 `shadow_control=1`），B（49 站午后 `tau≥0.45` 纠缠双桶，允许 A 死桶后入）。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v34`，`enable_d3=true`）与校准 `P_seb`（`legacy_disagree_k`：`disagree_penalty_k=0.25`），以极简纯概率连续方程 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源
@@ -29,9 +29,9 @@
   - **敬畏盈亏同源，防叠补丁饿死**：严禁为堵局部亏单层层打补丁致订单萎缩饿死；**订单留存率（参考 `≥90%`）仅作防叠补丁萎缩护栏，不是唯一核心指标**，策略评判须综合考量 `PnL`、`ROI`、`Sharpe`、`MaxDD` 与被误杀盈利单拆解，禁拿核心净利换表面胜率。
   - **上下游严格分离**：上游（`P0`/Stage-A/Stage-B）只追求物理真实与全分布校准，**只认四门与五簇 OOS LogLoss 胜出及上游门槛，不优先考虑实盘订单**，绝不为迁就下游扭曲概率；下游专注市场微结构、逆向选择防御、仓位与入场物理门。
   - **回测真实可靠，数据经得起考证**：须全样本 strict-as-of，**严禁挑选样本、未来泄露、凑参过拟合**；底层数据、时戳与口径血缘须真实可溯源、经得起逐笔核验。
-  - **执行车道回放先对齐现役**：`seb_edge_stop` 回测须先逐项对齐现行 `bayes_basket_target/seb_edge_stop_lane.py` 与 `config/trading/strategy_lanes_v1.json`（信念公式与入参、入场窗、`hours_to_peak` 峰值门、早盘门开关），签名漂移须报错不得静默；`peak_regime` 只准用盘前预报曲线因果重建，禁用实测峰值时刻。
+  - **执行车道回放先对齐现役**：`seb_edge_stop` 回测须先逐项对齐现行 `bayes_basket_target/seb_edge_stop_lane.py` 与 `config/trading/strategy_lanes_v1.json`（信念公式与入参、连续方程门槛、`min_entry_tau`、`max_spread` 与止损开关），签名漂移须报错不得静默；`peak_regime` 只准用盘前预报曲线因果重建，禁用实测峰值时刻。
   - **真实多档 L2 多时点裁判（`docs/LIVE_REGIME_L2_BACKTEST_PROTOCOL.md`）**：CLOB 回测必走 `scripts/replay_live_regime_clob.py` 与 `scripts/optimize_joint_portfolio_l2.py`（官方 WS 多档 L2、`:03/:25/:45` 多时点、`<=obs_ts-60s` 因果重算死桶、直接调生产撮合/止损核、同帧扣深度与 `0.999` 摩擦）；**严禁合成 L1 假深度或单点 `LEGACY_EOH`**，基线须先复现实盘病灶。
-  - **L2 评估面板 SHA256 自动同步**：回放默认经 `scripts/build_live_regime_l2_v29_panel.py` 按生产制品 SHA256 自动校验重刷当前面板与清单（不支持的未来 `feature_profile` 即 fail closed，零常驻进程，**禁拿旧版面板回测**）；看板只读显式展示同步态与 5m 归档侧车。
+  - **L2 评估面板 SHA256 自动同步**：回放默认经 `scripts/build_live_regime_l2_v29_panel.py` 按生产制品 SHA256 自动校验重刷 `zero_leakage_panel_v2` 当前面板与清单（不支持的未来 `feature_profile` 即 fail closed，零常驻进程，**禁拿旧版面板回测**）；看板只读显式展示同步态与 5m 归档侧车。
   - **回测五项残余偏差必披露与前向对账**：报告须显式披露并折现——（1）离散抽样 vs 实盘 `35s` 连续轮询逆向选择损耗；（2）跨季样本权重与断档期；（3）执行参数接触历史集的均值回归（预期 ROI 按 5–7 折评估，验邻域平坦高原与日级 Bootstrap）；（4）整点帧 vs 亚小时 `:30`/SPECI/MADIS/丢星实时流；（5）FOK 抢单与双腿滑腿敞口；上线后冻结参数前向盲测并做闭日回放对账。
 - **SEB 物理与建模红线（正交八铁律）**：
   1. **低自由度与禁过拟合**：坚持奥卡姆剃刀、少参数（新增自由度须有物理依据与显著稳健 OOS 收益）；优先无量纲物理状态连续映射，禁无物理推导的硬编码常数、魔法补丁与细碎硬阈值切分。

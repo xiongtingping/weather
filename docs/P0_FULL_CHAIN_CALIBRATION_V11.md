@@ -65,11 +65,11 @@ flowchart TD
 
 #### 1.1 全球原生集合单系统校准与家族矩对齐
 * **活跃注册表（6 套原生全球集合）**：`ECMWF_IFS_ENS_OPEN_PF50`（`ECMWF`）、`ECMWF_AIFS_ENS_GLOBAL`（`ECMWF_AIFS`）、`NOAA_GEFS_05`（`NOAA_GEFS`）、`NOAA_AIGEFS_OPS_025`（`NOAA_AIGEFS`）、`DWD_ICON_GLOBAL_EPS`（`DWD_ICON_EPS`）、`ECCC_GEM_GLOBAL_ENS`（`ECCC_GEM`）。所有确定性、区域高分与 Open-Meteo 转发源均隔离在注册表之外。
-* **60 天滚动单系统证书链**（[native_ensemble_oos.py](file:///Volumes/weather_data/weather/bayes_basket_target/native_ensemble_oos.py)）：
+* **60 天滚动单系统证书链**（[native_ensemble_oos.py](file:///Users/xiong/weather_ssd/bayes_basket_target/native_ensemble_oos.py)）：
   * **中心去偏**：5 天半衰期指数加权矩估计（支持常数偏置与三分位水平依赖偏置 `level_terciles_v1`）；
   * **核宽度与气候混合**：15 天整数桶 LogLoss 拟合 `spread_factor ∈ [0.25, 5.0]`（`dress_v1` 核带宽规则）与气候样本混合系数 `reliability_weight`，结合宪章 273 按提前量段 SLP 预收窄（`<24h: 0.6`, `24–48h: 0.8`, `>=48h: 1.0`）；
-  * **同采样网格准入与 OOS 门控**：绑定 3 天严格前向累积 OOS holdout 与 10 天稳定合格池门控；跟采侧 [follow_run.py](file:///Volumes/weather_data/weather/bayes_basket_target/follow_run.py#L635-L670) `_same_grid_weights_exist` 与编译侧 [native_ensemble_p0.py](file:///Volumes/weather_data/weather/bayes_basket_target/native_ensemble_p0.py#L341) `_off_grid_systems` 双向禁止跨 `3h / 6h` 时间采样网格借用校准件或融合权重。
-* **家族矩提取与二次对齐**（[p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py#L218-L263)、[p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py#L564-L606)）：
+  * **同采样网格准入与 OOS 门控**：绑定 3 天严格前向累积 OOS holdout 与 10 天稳定合格池门控；跟采侧 [follow_run.py](file:///Users/xiong/weather_ssd/bayes_basket_target/follow_run.py#L635-L670) `_same_grid_weights_exist` 与编译侧 [native_ensemble_p0.py](file:///Users/xiong/weather_ssd/bayes_basket_target/native_ensemble_p0.py#L341) `_off_grid_systems` 双向禁止跨 `3h / 6h` 时间采样网格借用校准件或融合权重。
+* **家族矩提取与二次对齐**（[p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py#L218-L263)、[p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py#L564-L606)）：
   * 将同家族在座系统的校准桶向量等权平均，按桶内均匀分布提取家族一阶矩 $m_f$ 与二阶标准差 $s_f$（开区间边桶按中位桶宽截断）；
   * **成对提前量段去漂移 `ens_band_offset`**：在训练集同一 `(station, event_date)` 成对提取 `<12h`（`lt12`）与 `near (12–36h)` / `far (>36h)` 的家族均值差 $\Delta_{f,b} = m_{f,\text{lt12}}(s,d) - m_{f,b}(s,d)$（结算真值精确抵消），取 25 天半衰加权中位数并按有效样本量 $N_0 = 25$ 收缩：
     $$m_f' = m_f + \text{ens\_band\_offset}[f][\text{band}]$$
@@ -85,7 +85,7 @@ flowchart TD
   * 全部产品经 `listing_forecast_f_terrain_v1.json` 执行发布方最近陆地格点至气象站高程递减率订正；
   * 对每站因果比较 13km 通量网格 `GFS_SFLUX` 与 `0.25° GFS` 的收缩 MAE，当 `MAE(GFS_SFLUX) + 0.015°C < MAE(GFS)`（或专属配置指定）时自动切换至 `GFS_SFLUX`（线上准入 32 站）。
 * **成对提前量段去漂移 `det_band_offset`**：同站同日成对计算 `<12h` 减 `near / far` 的确定性预报差（25d 半衰加权中位数，$N_0 = 20$ 收缩），先将各段预报拉平至 `<12h` 基准面。
-* **全 49 站 `120d + 6.5d` 长短双窗因果去偏与防泄漏 LOO（`v11` 核心升级）**（[fit_p0_ngr.py](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr.py#L980-L1103)）：
+* **全 49 站 `120d + 6.5d` 长短双窗因果去偏与防泄漏 LOO（`v11` 核心升级）**（[fit_p0_ngr.py](file:///Users/xiong/weather_ssd/scripts/fit_p0_ngr.py#L980-L1103)）：
   * **跨提前量对齐序列构造**：合并过去 120 天已闭日 `D-1 12Z` 确定性 L1 残差（先行扣除 `bo_near`：`err_aligned = (y - F_L1) - bo_near`）与 `<12h` 残差，确保 120 天长序列无提前量冷偏混入；
   * **长窗地形/下垫面慢变偏置**：按站点专属半衰期（`hl ∈ [20, 60]d`，缺省 `40d`）求加权中位数 $b_{\text{long}}$，以 $k_l = n_{\text{eff},l} / (n_{\text{eff},l} + 8.0)$ 向全队基准 $b_{\text{fleet}}$ 收缩得 $b_{\text{long,shrunk}} = b_{\text{fleet}} + k_l(b_{\text{long}} - b_{\text{fleet}})$；
   * **短窗环流体制快变偏置**：在长窗残差 $e_d - b_{\text{long,shrunk}}$ 上施加 **6.5 天半衰期**指数权重求中位数，在 $n_{\text{eff},s} \ge 2.0$ 时以 $k_s = n_{\text{eff},s} / (n_{\text{eff},s} + 14.0)$ 强收缩提取近期天气体制偏移 $d_{\text{short}}$，服务总偏置 $b_{p,s} = b_{\text{long,shrunk}} + d_{\text{short}}$；
@@ -96,7 +96,7 @@ flowchart TD
 
 ### 第 ② 层：确定性模型特征与物理强迫层（Deterministic & Physics Features）
 
-1. **账龄衰减与近端区域高分提权加权合成**（[p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py#L465-L525)）：
+1. **账龄衰减与近端区域高分提权加权合成**（[p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py#L465-L525)）：
    * 对当日可用确定性产品（少于 `MIN_DET = 3` 家则直接 `FAIL_CLOSED_NO_P0:p0_ngr_TOO_FEW_DETERMINISTIC`），单源去偏值 $x_p = x_{p,\text{L1}} + b_{\text{band},p} + b_{p,s}$，合成权重为：
      $$w_p = \left(\frac{1}{\max(\text{MAE}_{p,s},\, 0.26)}\right)^{2.0} \cdot \underbrace{\exp\!\left(-\frac{\min(\max(\text{age}_p - 3.0,\, 0),\, 30.0)}{36.0}\right)}_{\text{起报账龄新鲜度衰减}} \cdot \underbrace{\left(1 + 0.35\,\mathbb{I}_{p \in \text{REG},\, h \le 24}\frac{24 - h}{24}\right)}_{\text{近端原生区域高分提权}}$$
    * 归一化权重 $\tilde{w}_p = w_p / \sum_j w_j$ 后输出三项特征：
@@ -135,14 +135,14 @@ flowchart TD
      $$\log \text{sd}_0 = \text{clip}\!\big(c_0 + c_F \mathbb{I}_F + c_1 L + c_2 \log S_{\text{tot}} + c_3 Z + c_4 \max(-L, 0) + \text{sd}_{\text{rad}} r_{\text{eff}} \mathbb{I}_{\neg\text{ded}},\; -3.0,\; 2.5\big)$$
      $$\text{sd} = m_{\text{st}} \sqrt{\text{sd}_0^2 + \text{sd}_{\text{floor}}^2}$$
      其中 $m_{\text{st}} \in [0.80, 1.30]$ 为非盆地 46 站按 45 天半衰、$N_0 = 25$ 经验贝叶斯收缩拟合的因果残差波动率乘子（`station_sd_mult`），$\text{sd}_{\text{floor}} = |\text{clip}(\theta_{24}, -0.55, 0.55)|$。
-2. **Fernandez–Steel 偏斜重尾 Student-t 分布（`v11` 升级）**（[p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py#L609-L645)）：
+2. **Fernandez–Steel 偏斜重尾 Student-t 分布（`v11` 升级）**（[p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py#L609-L645)）：
    * 自由度 $\nu = 2.5 + \exp(\text{clip}(\log\text{df},\, -3.0,\, 4.5))$；
    * 流依赖非对称偏度（非专属盆地站生效）：
      $$\log\gamma = \text{clip}\!\left(\log\gamma_0 + k_{\text{asym}} \tanh\!\left(\frac{F - \mu_E}{\max(S_E,\, 0.5)}\right),\; -0.45,\; 0.45\right), \quad \gamma = e^{\log\gamma}$$
    * 标准化桶边界 $z = (t - \mu)/\text{sd}$ 的精确分段解析累积分布函数：
      $$F_{\text{Skew-}t}(z;\, \nu, \gamma) = \begin{cases} \dfrac{2}{1 + \gamma^2}\, T_\nu(z \gamma), & z < 0 \\[8pt] 1 - \dfrac{2\gamma^2}{1 + \gamma^2}\big(1 - T_\nu(z / \gamma)\big), & z \ge 0 \end{cases}$$
    * 全 27 维参数向量 $\boldsymbol{\theta}$（`THETA_NAMES`：25 维 `v11` ＋ 2 维 `v12` `mu_cld_lat / sd_rad` 单调边界）均具备解析梯度 `logscore_and_grad`（带异构 L2 正则 `THETA_REG_VEC`：核心 18 维 `1e-4`，新增 9 维 `1.5e-3 ~ 2.0e-3`），经中心有限差分单测全维校验误差 `< 5e-4`。
-3. **分轨 4 参数严格单调 Gaussian-Copula 单位区间 CDF 重校准器（`v11` 升级）**（[p0_ngr.py](file:///Volumes/weather_data/weather/bayes_basket_target/p0_ngr.py#L774-L826)、[fit_p0_ngr.py](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr.py#L1290-L1385)）：
+3. **分轨 4 参数严格单调 Gaussian-Copula 单位区间 CDF 重校准器（`v11` 升级）**（[p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py#L774-L826)、[fit_p0_ngr.py](file:///Users/xiong/weather_ssd/scripts/fit_p0_ngr.py#L1290-L1385)）：
    * 针对离散温度梯子边缘尾部与众数置信度残余高阶形变，在 `C` 站与 `F` 站两条轨道上分别对原始边界 CDF $u \in (0, 1)$ 施加光滑保序映射（累积满 `>= 14` 个已闭评估日且 `>= 450` 条样本后因果激活，40d 半衰按桶 LogScore ＋ 精细分箱可靠性惩罚联合拟合）：
      $$G(u;\, \boldsymbol{\psi}) = \Phi\!\left(\psi_0 + e^{\psi_1}\zeta + \psi_2 \frac{\zeta}{\sqrt{1 + 0.25\,\zeta^2}} + \psi_3 \mathbb{I}_{\text{lt12}}\zeta\right), \quad \zeta = \Phi^{-1}(u)$$
    * 严格满足 $G(0)=0,\, G(1)=1$ 且导数处处为正（严格单调保序），校准后各桶原始概率 $p_k = \max\!\big(0,\, G(u_{\text{hi},k}) - G(u_{\text{lo},k})\big)$，最后统一施加宪章 224 零概率地板（`FLOOR = 1e-3`）并归一化：
@@ -165,7 +165,7 @@ flowchart TD
 | **80% 中心区间覆盖误差 (`Cov80 Error`)** | `+0.0398` | `+0.0485` | `-0.0191` | **`+0.0029`** | **`13.7×`（覆盖率 `80.29%`）** |
 
 ### 2. 线上生产拟合件（`2026-12-09` 60 天窗实盘回执）
-线上产物 [p0_ngr_fit.json](file:///Volumes/weather_data/weather/data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json)（60 天窗口 `n_records = 8,128`，52 个前推评估日 `n = 7,169`，基准 `pure_single_system_ensemble_pool`）：
+线上产物 [p0_ngr_fit.json](file:///Users/xiong/weather_ssd/data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json)（60 天窗口 `n_records = 8,128`，52 个前推评估日 `n = 7,169`，基准 `pure_single_system_ensemble_pool`）：
 * **宪章 240 判决**：**`verdict = "PASS"`**（**46 / 52 天更优**，胜率 `88.5%`）
 * **全局严格前推指标（95% 按日块 Bootstrap CI）**：
   * `LogScore Δ = -0.07065` `[-0.08470, -0.05596]`（`far (>36h): -0.10374` / `near (12–36h): -0.04507` / `lt12 (<12h): -0.06374`）
@@ -177,7 +177,7 @@ flowchart TD
 
 ## 四、每日增量重拟与零 WAL 驻留工程架构
 
-为彻底根治 ① 热库孤儿行短路 `MIN(event_date)` 导致冷库漏挂、② 单连接 `ATTACH` 冷库跨 250-IOPS 机械盘扫描钉死热库 WAL 触发 `install_wal_yield` 中断、③ 机械盘无缓存扫描耗时超 50 分钟三大工程隐患，[fit_p0_ngr.py](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr.py#L99-L265) 采用**三阶段隔离只读架构**：
+为彻底根治 ① 热库孤儿行短路 `MIN(event_date)` 导致冷库漏挂、② 单连接 `ATTACH` 冷库跨 250-IOPS 机械盘扫描钉死热库 WAL 触发 `install_wal_yield` 中断、③ 机械盘无缓存扫描耗时超 50 分钟三大工程隐患，[fit_p0_ngr.py](file:///Users/xiong/weather_ssd/scripts/fit_p0_ngr.py#L99-L265) 采用**三阶段隔离只读架构**：
 
 1. **阶段一（热库 SSD 秒级快照，`< 1s` 即关）**：仅以 `?mode=ro` + `PRAGMA query_only=ON` 打开热库 `bayes_basket_target_ssot.db`，读取站点名册、区间结算真值、每日 P0 有效提交行数（`GROUP BY event_date HAVING COUNT(*) >= 150`）及缓存未命中的热库包络首笔，**立即关闭热库连接**（全程持有热库 WAL 快照不足 1 秒）。
 2. **阶段二（闭日真值校验增量缓存 + 按需独立冷库两阶段 `rowid` 扫描）**：
@@ -193,8 +193,8 @@ flowchart TD
 | :--- | :--- |
 | **P0 分布回归核心算子与零回退服务入口** | [bayes_basket_target/p0_ngr.py](file:///Users/xiong/weather_ssd/bayes_basket_target/p0_ngr.py)（`RULE_VERSION = "p0_ngr_v14"`, `THETA_NAMES` 29 维, `ENS_SKILL_POWER = 2.0`, `ENS_SKILL_SHRINK_N0 = 20.0`, `ENS_SKILL_FLOOR_C = 0.40`, `predict_batch`, `logscore_and_grad`, `apply_copula_cdf`, `serve`） |
 | **原生集合 P0 编译器（`v40` 解耦旧链）** | [bayes_basket_target/native_ensemble_p0.py](file:///Users/xiong/weather_ssd/bayes_basket_target/native_ensemble_p0.py)（`POSTERIOR_VERSION = "calibrated_native_cross_ensemble_p0_v40"`, `compile_native_ensemble_p0`） |
-| **全球集合单系统 60d 滚动校准与 OOS 门** | [bayes_basket_target/native_ensemble_oos.py](file:///Volumes/weather_data/weather/bayes_basket_target/native_ensemble_oos.py) |
-| **每日只读前推拟合器（三阶段热冷隔离）** | [scripts/fit_p0_ngr.py](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr.py) & 托管脚本 [scripts/fit_p0_ngr_sweep.sh](file:///Volumes/weather_data/weather/scripts/fit_p0_ngr_sweep.sh) |
-| **服务算术生效时刻与现行版本记分作用域** | [bayes_basket_target/serving_arithmetic.py](file:///Volumes/weather_data/weather/bayes_basket_target/serving_arithmetic.py) & [bayes_basket_target/current_model_scope.py](file:///Volumes/weather_data/weather/bayes_basket_target/current_model_scope.py) |
-| **线上在服拟合产物与增量缓存** | [data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json](file:///Volumes/weather_data/weather/data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json)、`p0_ngr_records_cache_v1.json`、`p0_ngr_det_history_cache_v1.json` |
-| **P0 全链契约与解析梯度测试矩阵** | [tests/test_charter_281_p0_ngr.py](file:///Volumes/weather_data/weather/tests/test_charter_281_p0_ngr.py)、[tests/test_p0_member_distributions_recorded.py](file:///Volumes/weather_data/weather/tests/test_p0_member_distributions_recorded.py)、[tests/test_charter_224_p0_zero_floor.py](file:///Volumes/weather_data/weather/tests/test_charter_224_p0_zero_floor.py)、[tests/test_serving_arithmetic_version_start.py](file:///Volumes/weather_data/weather/tests/test_serving_arithmetic_version_start.py) |
+| **全球集合单系统 60d 滚动校准与 OOS 门** | [bayes_basket_target/native_ensemble_oos.py](file:///Users/xiong/weather_ssd/bayes_basket_target/native_ensemble_oos.py) |
+| **每日只读前推拟合器（三阶段热冷隔离）** | [scripts/fit_p0_ngr.py](file:///Users/xiong/weather_ssd/scripts/fit_p0_ngr.py) & 托管脚本 [scripts/fit_p0_ngr_sweep.sh](file:///Users/xiong/weather_ssd/scripts/fit_p0_ngr_sweep.sh) |
+| **服务算术生效时刻与现行版本记分作用域** | [bayes_basket_target/serving_arithmetic.py](file:///Users/xiong/weather_ssd/bayes_basket_target/serving_arithmetic.py) & [bayes_basket_target/current_model_scope.py](file:///Users/xiong/weather_ssd/bayes_basket_target/current_model_scope.py) |
+| **线上在服拟合产物与增量缓存** | [data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json](file:///Users/xiong/weather_ssd/data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json)、`p0_ngr_records_cache_v1.json`、`p0_ngr_det_history_cache_v1.json` |
+| **P0 全链契约与解析梯度测试矩阵** | [tests/test_charter_281_p0_ngr.py](file:///Users/xiong/weather_ssd/tests/test_charter_281_p0_ngr.py)、[tests/test_p0_member_distributions_recorded.py](file:///Users/xiong/weather_ssd/tests/test_p0_member_distributions_recorded.py)、[tests/test_charter_224_p0_zero_floor.py](file:///Users/xiong/weather_ssd/tests/test_charter_224_p0_zero_floor.py)、[tests/test_serving_arithmetic_version_start.py](file:///Users/xiong/weather_ssd/tests/test_serving_arithmetic_version_start.py) |
