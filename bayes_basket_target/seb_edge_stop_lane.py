@@ -673,18 +673,20 @@ def _is_frontal_peak_lock_exempt(
     cooling_from_peak_c: float | None = None,
     p0_mu_c: float | None = None,
 ) -> bool:
+    is_noct_adv = (
+        str(peak_regime or "").strip().upper() == "NOCTURNAL_WARM_ADV"
+        or (_finite_float(post_pk_adv) or 0.0) > 0.15
+    )
+    if is_noct_adv:
+        return False
     if is_overnight_frontal_peak_locked(
         rmax_c=rmax_c,
         cooling_from_peak_c=cooling_from_peak_c,
         p0_mu_c=p0_mu_c,
     ):
         return True
-    is_noct_adv = (
-        str(peak_regime or "").strip().upper() == "NOCTURNAL_WARM_ADV"
-        or (_finite_float(post_pk_adv) or 0.0) > 0.15
-    )
     p_lk = _finite_float(p_peak_locked)
-    return bool((not is_noct_adv) and p_lk is not None and p_lk >= 0.65 - 1e-9)
+    return bool(p_lk is not None and p_lk >= 0.65 - 1e-9)
 
 
 def hours_to_peak_entry_refusal(
@@ -1246,9 +1248,9 @@ def select_seb_bsm_p1_action(
         ba = _finite_float(feat.get("best_ask"))
         bb = _finite_float(feat.get("best_bid"))
         sp = _finite_float(feat.get("spread"))
-        if ba is None or not (min_ask - 1e-9 <= ba <= max_ask + 1e-9):
+        if ba is None or bb is None or sp is None or not (min_ask - 1e-9 <= ba <= max_ask + 1e-9):
             continue
-        eff_sp = sp if sp is not None else 0.08
+        eff_sp = sp
         if eff_sp > max_spread + 1e-9:
             continue
         p1_v = float(p1_map.get(b_name, 0.0))
@@ -1357,7 +1359,7 @@ def select_seb_bsm_p1_action(
             f1, f2 = book_features(r1), book_features(r2)
             a1, a2 = _finite_float(f1.get("best_ask")), _finite_float(f2.get("best_ask"))
             bb1, bb2 = _finite_float(f1.get("best_bid")), _finite_float(f2.get("best_bid"))
-            if a1 is None or a2 is None:
+            if a1 is None or a2 is None or bb1 is None or bb2 is None:
                 continue
             csum = round(a1 + a2, 6)
             if not (min_csum - 1e-9 <= csum <= max_csum + 1e-9):
@@ -1368,7 +1370,9 @@ def select_seb_bsm_p1_action(
                 continue
             sp1 = _finite_float(f1.get("spread"))
             sp2 = _finite_float(f2.get("spread"))
-            sp_sum = (sp1 if sp1 is not None else 0.06) + (sp2 if sp2 is not None else 0.06)
+            if sp1 is None or sp2 is None:
+                continue
+            sp_sum = sp1 + sp2
             if sp_sum > max_sp_sum + 1e-9:
                 continue
             raw_ed2 = round(pe_sum - csum, 6)
@@ -2884,11 +2888,12 @@ def _run_stop_loss_pass(
         if ev_err:
             skip(f"stop_{ev_err}")
             continue
-        if require_consistent_sat and bool(inputs.get("satellite_degraded_today")):
+        is_dead = bucket in {str(x) for x in (inputs.get("hard_excluded_buckets") or ())}
+        if (not is_dead) and require_consistent_sat and bool(inputs.get("satellite_degraded_today")):
             skip("stop_sat_mode_degraded_dropout")
             continue
 
-        same_ev_hour = bool(require_newer_ev_hour and entry_ev_h is not None and ev_hour <= int(entry_ev_h))
+        same_ev_hour = bool((not is_dead) and require_newer_ev_hour and entry_ev_h is not None and ev_hour <= int(entry_ev_h))
         if same_ev_hour and not enable_tp:
             skip("stop_same_evidence_hour")
             continue
@@ -2897,7 +2902,6 @@ def _run_stop_loss_pass(
         p1_map = inputs.get("p1")
         p1_bucket = float(p1_map.get(bucket, 0.0)) if isinstance(p1_map, Mapping) and use_dual_stop else None
         p_exec_bucket = float((inputs.get("p_exec") or {}).get(bucket, p_seb_bucket))
-        is_dead = bucket in {str(x) for x in (inputs.get("hard_excluded_buckets") or ())}
 
         book, book_err = _book(
             target_conn, manifest_root(),
@@ -3890,7 +3894,7 @@ def plan_seb_edge_stop(
             cost_m = round(px_m * sh_m, 6)
             pair_sum_c = round(px_f + px_m, 6)
             tot_c_c = round(cost_f + cost_m, 6)
-            min_confirm_c = float(cfg.get("min_dual_model_confirm", 0.03))
+            min_confirm_c = float(cfg.get("min_model_confirm_edge", 0.04))
             if pair_sum_c > max_pair_c_2b + 1e-12:
                 refuse_2b_comp(f"pair_cost_above_cap:{pair_sum_c:.3f}>{max_pair_c_2b:.3f}", {"pair_cost_sum": pair_sum_c})
                 continue
@@ -3900,6 +3904,19 @@ def plan_seb_edge_stop(
             if pair_p1_c < pair_sum_c + min_confirm_c - 1e-9 or pair_ps_c < pair_sum_c + min_confirm_c - 1e-9:
                 refuse_2b_comp("pair_dual_model_unconfirmed", {"pair_cost_sum": pair_sum_c})
                 continue
+            ed_final_c = round(pair_pe_c - pair_sum_c, 6)
+            sp_pen_c = float(cfg.get("spread_penalty_k", 0.35))
+            sp_free_c = float(cfg.get("spread_free_allowance", 0.04))
+            adj_ed_final_c = round(ed_final_c - sp_pen_c * max(0.0, eff_sp_m - sp_free_c), 6)
+            steady_kf_c = max(0.0, float(_finite_float(cfg.get("steady_min_kelly_f")) or 0.0))
+            if steady_kf_c > 0.0:
+                req_kf_c = round(steady_kf_c * max(0.0, 1.0 - pair_sum_c), 6)
+                if adj_ed_final_c < req_kf_c - 1e-9:
+                    refuse_2b_comp(
+                        f"pair_adj_edge_low:{adj_ed_final_c:.3f}<{req_kf_c:.3f}",
+                        {"pair_cost_sum": pair_sum_c},
+                    )
+                    continue
             min_share_ev_roi_c = float(cfg.get("min_pair_share_ev_roi_2b", 0.06))
             if min_share_ev_roi_c > 0.0:
                 ev_p1_c = sh_f * p1_f + sh_m * p1_m
@@ -3920,10 +3937,6 @@ def plan_seb_edge_stop(
             if cash_err_c:
                 refuse_2b_comp(cash_err_c)
                 continue
-            ed_final_c = round(pair_pe_c - pair_sum_c, 6)
-            sp_pen_c = float(cfg.get("spread_penalty", 0.5))
-            sp_free_c = float(cfg.get("free_spread", 0.03))
-            adj_ed_final_c = round(ed_final_c - sp_pen_c * max(0.0, eff_sp_m - sp_free_c), 6)
             leg_eval_c = {
                 **base_2b_comp,
                 "pair_cost_sum": pair_sum_c,
@@ -4036,9 +4049,13 @@ def plan_seb_edge_stop(
                 continue
 
         exec_mode = str(selected["execution_mode"])
+        target_bkts_sel = (
+            [str(b) for b in (selected.get("buckets") or ())]
+            if exec_mode == MODE_TAKER_2B
+            else ([str(selected.get("bucket"))] if selected.get("bucket") else [])
+        )
         if (
-            exec_mode != MODE_TAKER_2B
-            and str(selected.get("bucket") or "") == str(belief.get("min_live_bucket") or "")
+            str(belief.get("min_live_bucket") or "") in target_bkts_sel
             and float(inputs.get("cooling_from_peak_c") or 0.0) < 0.15
         ):
             floor_err = observation_transit_or_stale_floor_refusal(
@@ -4240,6 +4257,29 @@ def plan_seb_edge_stop(
             )
             if sized_pair.get("refusal"):
                 refuse_2b(str(sized_pair["refusal"]))
+                continue
+
+            # Post-walk dual-model confirm & spread-adjusted Kelly edge re-check
+            walked_csum_2b = float(sized_pair["pair_cost_sum"])
+            min_confirm_2b = float(cfg.get("min_model_confirm_edge", 0.04))
+            p1_sum_2b = float(lp1["p1"]) + float(lp2["p1"])
+            ps_sum_2b = float(lp1["p_seb"]) + float(lp2["p_seb"])
+            pe_sum_2b = float(lp1["p_exec"]) + float(lp2["p_exec"])
+            if p1_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9 or ps_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9:
+                refuse_2b(f"pair_dual_model_unconfirmed_after_walk:{walked_csum_2b:.3f}")
+                continue
+            sp_pen_2b = float(cfg.get("spread_penalty_k", 0.35))
+            sp_free_2b = float(cfg.get("spread_free_allowance", 0.04))
+            sp_sum_2b = float(_finite_float(selected.get("spread")) or 0.0)
+            adj_ed_2b_walk = round(pe_sum_2b - walked_csum_2b - sp_pen_2b * max(0.0, sp_sum_2b - 2.0 * sp_free_2b), 6)
+            steady_kf_2b = max(0.0, float(_finite_float(cfg.get("steady_min_kelly_f")) or 0.0))
+            req_2b_walk = (
+                round(steady_kf_2b * max(0.0, 1.0 - walked_csum_2b), 6)
+                if steady_kf_2b > 0.0
+                else float(selected.get("req_edge") or 0.085)
+            )
+            if adj_ed_2b_walk < req_2b_walk - 1e-9:
+                refuse_2b(f"pair_adj_edge_low_after_walk:{adj_ed_2b_walk:.3f}<{req_2b_walk:.3f}")
                 continue
 
             # Exact share-weighted dual-model expected ROI check for independent leg shares (q1 != q2)
@@ -4473,7 +4513,13 @@ def plan_seb_edge_stop(
             kelly_eff_edge_1b = (
                 (adj_ed_1b - wall_pen_1b - h2p_pen_1b - fk_pen_1b) if adj_ed_1b is not None else None
             )
-            max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_e, 6))
+            sp_pen_1b = float(cfg.get("spread_penalty_k", 0.35))
+            sp_free_1b = float(cfg.get("spread_free_allowance", 0.04))
+            sp_val_1b = _finite_float(selected.get("spread"))
+            sp_cost_1b = round(sp_pen_1b * max(0.0, sp_val_1b - sp_free_1b), 6) if sp_val_1b is not None else 0.0
+            min_confirm_1b = float(cfg.get("min_model_confirm_edge", 0.04))
+            confirm_cap_1b = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_confirm_1b, 6)
+            max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_e - sp_cost_1b, 6), confirm_cap_1b)
             target_stake_1b, hard_cap_1b = resolve_kelly_leg_sizing(
                 eff_edge=kelly_eff_edge_1b,
                 price=_finite_float(selected.get("best_ask")),
@@ -4509,6 +4555,14 @@ def plan_seb_edge_stop(
                 refuse_1b(str(sized["refusal"]), size_extra)
                 continue
             price = float(sized["limit_price"])
+            min_confirm_1b = float(cfg.get("min_model_confirm_edge", 0.04))
+            if float(selected["p1"]) < price + min_confirm_1b - 1e-9 or float(selected["p_seb"]) < price + min_confirm_1b - 1e-9:
+                refuse_1b(f"dual_model_confirm_failed_after_walk:{price:.3f}", size_extra)
+                continue
+            adj_ed_walk_1b = round(float(selected["p_exec"]) - price - sp_cost_1b, 6)
+            if adj_ed_walk_1b < req_e - 1e-9:
+                refuse_1b(f"adj_edge_below_req_after_walk:{adj_ed_walk_1b:.3f}<{req_e:.3f}", size_extra)
+                continue
             shares = float(sized["shares"])
             cost = float(sized["cost_usdc"])
             fee = taker_fee_usdc(price, shares, fee_rate)
@@ -4733,6 +4787,17 @@ def execute_seb_edge_stop(
         if "root" not in manifest:
             manifest["root"] = _ws_manifest_root(ws_manifest_path) if live else None
         return manifest["root"]
+
+    # Always keep the bounded live-WS ask/mid ring warm across all active scopes,
+    # even during active live trading (throttled internally to >=40s), so early-morning
+    # and US-F scopes never enter cold-start blind to falling-knife price drops.
+    if live and (ws_manifest_path is not None or pause_flag_path == PAUSE_FLAG_PATH):
+        _warm_live_ws_ask_ring_readonly(
+            target_conn,
+            ws_manifest_path=ws_manifest_path,
+            now_utc=now_utc,
+            lookback_days=int(cfg.get("lookback_days", 1)),
+        )
 
     reader = _reader_for_cfg(cfg, read_inputs)
     pos_reader = position_reader or default_position_reader

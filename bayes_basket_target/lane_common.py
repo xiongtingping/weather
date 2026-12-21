@@ -6,6 +6,7 @@ Extracted so active lanes carry zero imports from retired strategy lane modules.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -217,6 +219,204 @@ def _latest_snapshot(
 _WS_MANIFEST_CACHE: dict[str, tuple[tuple[int, int, int], Mapping[str, Any]]] = {}
 _WS_MANIFEST_SHARD_DIRS: dict[int, Path] = {}
 
+# Bounded real-time official CLOB WS rolling best-ask & mid ring buffer (strictly live WS only,
+# never touching retired cold snapshot tables; <2MB RSS, <=2400 keys x <=96 points).
+_LIVE_WS_RING_WINDOW_HI_SEC: float = 4500.0
+_LIVE_WS_RING_WINDOW_LO_SEC: float = 300.0
+_LIVE_WS_RING_SHORT_LO_SEC: float = 45.0
+_LIVE_WS_RING_RETENTION_SEC: float = 5400.0
+_LIVE_WS_RING_MIN_STEP_SEC: float = 45.0
+_LIVE_WS_RING_FLUSH_INTERVAL_SEC: float = 45.0
+_LIVE_WS_RING_MAX_KEYS: int = 2400
+_LIVE_WS_RING_MAX_PTS: int = 96
+_LIVE_WS_ASK_RING: dict[tuple[str, str, str], deque[tuple[float, float, float]]] = {}
+_LIVE_WS_RING_LOADED_PATH: str | None = None
+_LIVE_WS_RING_LAST_FLUSH_MONO: float = 0.0
+
+
+def _resolve_live_ws_ring_path(shard_dir: Path | None) -> Path | None:
+    env_p = os.environ.get("PM_LIVE_WS_ASK_RING_PATH", "").strip()
+    if env_p == "0":
+        return None
+    if env_p:
+        return Path(env_p)
+    if shard_dir is None:
+        return None
+    return shard_dir.parent / "live_ws_ask_ring_v1.json"
+
+
+def _maybe_load_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
+    global _LIVE_WS_RING_LOADED_PATH
+    if ring_path is None:
+        return
+    p_str = str(ring_path)
+    if _LIVE_WS_RING_LOADED_PATH == p_str:
+        return
+    _LIVE_WS_RING_LOADED_PATH = p_str
+    if not ring_path.is_file():
+        return
+    try:
+        doc = load_bounded_json(ring_path)
+        if not isinstance(doc, Mapping) or doc.get("schema") != "live_ws_ask_ring_v1":
+            return
+        entries = doc.get("series")
+        if not isinstance(entries, Mapping):
+            return
+        cutoff = ref_ts - _LIVE_WS_RING_RETENTION_SEC
+        for raw_k, pts in entries.items():
+            parts = str(raw_k).split("|", 2)
+            if len(parts) != 3 or not isinstance(pts, list):
+                continue
+            dq: deque[tuple[float, float, float]] = deque(maxlen=_LIVE_WS_RING_MAX_PTS)
+            for item in pts[-_LIVE_WS_RING_MAX_PTS:]:
+                if not isinstance(item, (list, tuple)) or len(item) not in (2, 3):
+                    continue
+                ts_v, px_v = float(item[0]), float(item[1])
+                mid_v = float(item[2]) if len(item) == 3 else px_v
+                if (
+                    math.isfinite(ts_v)
+                    and math.isfinite(px_v)
+                    and math.isfinite(mid_v)
+                    and ts_v >= cutoff
+                    and 0.0 < px_v < 1.0
+                    and 0.0 < mid_v < 1.0
+                ):
+                    dq.append((ts_v, px_v, mid_v))
+            if dq:
+                _LIVE_WS_ASK_RING[(parts[0], parts[1], parts[2])] = dq
+                if len(_LIVE_WS_ASK_RING) >= _LIVE_WS_RING_MAX_KEYS:
+                    break
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _maybe_flush_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
+    global _LIVE_WS_RING_LAST_FLUSH_MONO
+    if ring_path is None:
+        return
+    now_m = time.monotonic()
+    if now_m - _LIVE_WS_RING_LAST_FLUSH_MONO < _LIVE_WS_RING_FLUSH_INTERVAL_SEC:
+        return
+    _LIVE_WS_RING_LAST_FLUSH_MONO = now_m
+    cutoff = ref_ts - _LIVE_WS_RING_RETENTION_SEC
+    try:
+        series_out: dict[str, list[list[float]]] = {}
+        for (st, ev_d, bkt), dq in list(_LIVE_WS_ASK_RING.items()):
+            kept = [[round(ts, 1), round(px, 4), round(mid, 4)] for ts, px, mid in dq if ts >= cutoff]
+            if kept:
+                series_out[f"{st}|{ev_d}|{bkt}"] = kept
+            else:
+                _LIVE_WS_ASK_RING.pop((st, ev_d, bkt), None)
+        tmp_p = ring_path.with_suffix(".json.tmp")
+        tmp_p.write_text(
+            json.dumps({"schema": "live_ws_ask_ring_v1", "updated_ts": round(ref_ts, 1), "series": series_out}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(tmp_p, ring_path)
+    except Exception:  # noqa: BLE001
+        return
+
+
+def record_and_compute_live_ws_ask_drops(
+    *,
+    station_id: str,
+    event_date: str,
+    buckets: Sequence[Mapping[str, Any]],
+    observed_at: str,
+    shard_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Update bounded live-WS rolling ask ring and attach causal ``ask_drop_60m`` to each bucket row.
+
+    Matches the offline 60d Real Multi-Point L2 benchmark definition verbatim:
+    ``ask_drop_60m = current_ask - max(prior_asks in [obs_ts - 4500s, obs_ts - 300s])``
+    (``0.0`` when no prior sample exists in ``[5m, 75m]``).
+    """
+    try:
+        obs_ts = _utc(observed_at).timestamp()
+    except Exception:  # noqa: BLE001
+        return [dict(r) for r in buckets]
+
+    ring_path = _resolve_live_ws_ring_path(shard_dir)
+    _maybe_load_live_ws_ring(ring_path, obs_ts)
+    cutoff = obs_ts - _LIVE_WS_RING_RETENTION_SEC
+
+    if len(_LIVE_WS_ASK_RING) > _LIVE_WS_RING_MAX_KEYS:
+        for k_old, dq_old in list(_LIVE_WS_ASK_RING.items()):
+            if not dq_old or dq_old[-1][0] < cutoff:
+                _LIVE_WS_ASK_RING.pop(k_old, None)
+        while len(_LIVE_WS_ASK_RING) > _LIVE_WS_RING_MAX_KEYS:
+            _LIVE_WS_ASK_RING.pop(next(iter(_LIVE_WS_ASK_RING)), None)
+
+    enriched: list[dict[str, Any]] = []
+    for raw_row in buckets:
+        row = dict(raw_row)
+        bkt = str(row.get("bucket") or "")
+        q = yes_quote(row)
+        cur_ask = q.get("ask")
+        cur_bid = q.get("bid")
+        need_any = any(
+            k not in row for k in ("ask_drop_60m", "mid_drop_60m", "ask_drop_short", "mid_drop_short")
+        )
+        if need_any:
+            drop_val = 0.0
+            mid_drop_val = 0.0
+            ask_short_val = 0.0
+            mid_short_val = 0.0
+            if bkt and cur_ask is not None and math.isfinite(float(cur_ask)):
+                ak = float(cur_ask)
+                mk = (
+                    0.5 * (float(cur_bid) + ak)
+                    if (cur_bid is not None and math.isfinite(float(cur_bid)) and 0.0 < float(cur_bid) < 1.0)
+                    else ak
+                )
+                rkey = (station_id, event_date, bkt)
+                dq = _LIVE_WS_ASK_RING.get(rkey)
+                if dq is None:
+                    dq = deque(maxlen=_LIVE_WS_RING_MAX_PTS)
+                    _LIVE_WS_ASK_RING[rkey] = dq
+                while dq and dq[0][0] < cutoff:
+                    dq.popleft()
+                prior_hi_ask: float | None = None
+                prior_hi_mid: float | None = None
+                short_hi_ask: float | None = None
+                short_hi_mid: float | None = None
+                for prev_ts, prev_ak, prev_mk in dq:
+                    dt = obs_ts - prev_ts
+                    if _LIVE_WS_RING_WINDOW_LO_SEC <= dt <= _LIVE_WS_RING_WINDOW_HI_SEC:
+                        if prior_hi_ask is None or prev_ak > prior_hi_ask:
+                            prior_hi_ask = prev_ak
+                        if prior_hi_mid is None or prev_mk > prior_hi_mid:
+                            prior_hi_mid = prev_mk
+                    elif _LIVE_WS_RING_SHORT_LO_SEC <= dt < _LIVE_WS_RING_WINDOW_LO_SEC:
+                        if short_hi_ask is None or prev_ak > short_hi_ask:
+                            short_hi_ask = prev_ak
+                        if short_hi_mid is None or prev_mk > short_hi_mid:
+                            short_hi_mid = prev_mk
+                if prior_hi_ask is not None:
+                    drop_val = round(ak - prior_hi_ask, 6)
+                if prior_hi_mid is not None:
+                    mid_drop_val = round(mk - prior_hi_mid, 6)
+                if short_hi_ask is not None:
+                    ask_short_val = round(ak - short_hi_ask, 6)
+                if short_hi_mid is not None:
+                    mid_short_val = round(mk - short_hi_mid, 6)
+                if not dq or (obs_ts - dq[-1][0]) >= _LIVE_WS_RING_MIN_STEP_SEC:
+                    dq.append((obs_ts, ak, mk))
+                elif obs_ts >= dq[-1][0] - 1e-6 and (ak > dq[-1][1] or mk > dq[-1][2]):
+                    dq[-1] = (max(dq[-1][0], obs_ts), max(dq[-1][1], ak), max(dq[-1][2], mk))
+            if "ask_drop_60m" not in row:
+                row["ask_drop_60m"] = drop_val
+            if "mid_drop_60m" not in row:
+                row["mid_drop_60m"] = mid_drop_val
+            if "ask_drop_short" not in row:
+                row["ask_drop_short"] = ask_short_val
+            if "mid_drop_short" not in row:
+                row["mid_drop_short"] = mid_short_val
+        enriched.append(row)
+
+    _maybe_flush_live_ws_ring(ring_path, obs_ts)
+    return enriched
+
 
 def _resolve_quote_shard_dir(manifest_path: Path) -> Path | None:
     env_dir = os.environ.get("PM_MARKET_WS_QUOTE_SHARD_DIR", "").strip()
@@ -375,14 +575,22 @@ def live_ws_snapshot(
             buckets, observed_at = _scope_quote_values(rows, quotes, verified)
     except Exception:  # noqa: BLE001
         return None
-    return {
-        "snapshot_id": LIVE_BOOK_PREFIX + content_sha256({
-            "schema": "p1_tail_live_ws_book_v1",
-            "station_id": station_id,
-            "event_date": event_date,
-            "buckets": buckets,
-        })[:40],
+    snap_id = LIVE_BOOK_PREFIX + content_sha256({
+        "schema": "p1_tail_live_ws_book_v1",
+        "station_id": station_id,
+        "event_date": event_date,
         "buckets": buckets,
+    })[:40]
+    enriched_buckets = record_and_compute_live_ws_ask_drops(
+        station_id=station_id,
+        event_date=event_date,
+        buckets=buckets,
+        observed_at=observed_at,
+        shard_dir=shard_dir,
+    )
+    return {
+        "snapshot_id": snap_id,
+        "buckets": enriched_buckets,
         "observed_at": observed_at,
         "book_source": "ws_publisher_manifest",
     }

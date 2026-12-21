@@ -78,6 +78,7 @@ from .lane_common import (
     book_features,
     canonical_observation_freshness_refusal,
     is_overnight_frontal_peak_locked,
+    madis_soft_bucket_exceeded_refusal,
     morning_solar_tau_refusal,
     observation_transit_or_stale_floor_refusal,
     open_buy_orders_on_station_day,
@@ -792,10 +793,14 @@ def small_stake_taker_take(
             if walked > cap_f + 1e-9:
                 if tick < 0.01:
                     cap_cent = math.floor(cap_f * 100.0 + 1e-9) / 100.0
-                    walked = cap_cent if cap_cent >= best_f - 1e-9 else cap_f
+                    if cap_cent >= best_f - 1e-9:
+                        walked = cap_cent
+                    else:
+                        cap_tick = round(math.floor((cap_f + 1e-9) / tick) * tick, 6)
+                        walked = cap_tick if cap_tick >= best_f - 1e-9 else best_f
                 else:
                     cap_tick = round(math.floor((cap_f + 1e-9) / tick) * tick, 6)
-                    walked = cap_tick if cap_tick >= best_f - 1e-9 else cap_f
+                    walked = cap_tick if cap_tick >= best_f - 1e-9 else best_f
         return walked
 
     if not walk_only_when_needed and int(walk_ticks) > 0 and tick is not None and tick > 0.0:
@@ -1521,6 +1526,7 @@ def _latest_v10_physical_inputs(
         "p1_probabilities": {str(k): float(v) for k, v in env.probabilities.items()},
         "seb_probabilities": seb_probabilities,
         "seb_prob_kind": seb_prob_kind,
+        "has_seb_block": bool(seb_rec),
         "canonical_observation_event_id": str(env.lineage.get("canonical_observation_event_id") or ""),
         "geometry": geometry,
         "p0_mu_c": float(p0_mu_c),
@@ -3118,12 +3124,19 @@ def plan_obs_vs_fc_shift(
                 if bool(cfg.get("require_consistent_sat_mode_a", True)) and bool(inputs.get("satellite_degraded_today")):
                     skip_a("v10_satellite_degraded_wait")
                     break
+                want_cal_seb_a = bool(cfg.get("use_calibrated_seb_shift_a", True))
                 cal_seb_a = (
-                    bool(cfg.get("use_calibrated_seb_shift_a", True))
+                    want_cal_seb_a
                     and inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
                     and isinstance(seb_probs, Mapping)
                     and bool(seb_probs)
                 )
+                cal_seb_fc_a = _calibrated_seb_fail_closed_reason(
+                    inputs, seb_probs, required=want_cal_seb_a, live_mode=bool(cfg.get("live_ws_book", True)),
+                )
+                if cal_seb_fc_a is not None:
+                    skip_a(cal_seb_fc_a)
+                    break
                 features_payload_a = dict(features_payload)
                 features_payload_a["seb_prob_kind"] = inputs.get("seb_prob_kind")
                 features_payload_a["cal_seb_a"] = bool(cal_seb_a)
@@ -3212,6 +3225,20 @@ def plan_obs_vs_fc_shift(
                     if floor_ref_a is not None:
                         skip_a(floor_ref_a)
                         break
+                _geom_ivs_a = (inputs.get("geometry") or {}).get("bucket_intervals_c") if isinstance(inputs.get("geometry"), Mapping) else None
+                if isinstance(_geom_ivs_a, Mapping):
+                    _iv_a = _geom_ivs_a.get(str(bucket))
+                    _uv_a = _finite_float(_iv_a[1]) if (isinstance(_iv_a, Sequence) and len(_iv_a) >= 2 and _iv_a[1] is not None) else None
+                    if _uv_a is not None:
+                        _madis_ref_a = madis_soft_bucket_exceeded_refusal(
+                            canonical_conn,
+                            station_id=station,
+                            bucket_upper_c=_uv_a,
+                            now_utc=now_utc,
+                        )
+                        if _madis_ref_a is not None:
+                            skip_a(_madis_ref_a)
+                            break
 
                 def refuse_a(reason: str, **extra: Any) -> None:
                     ref_prefix = str(reason).split(":", 1)[0]
@@ -3365,16 +3392,15 @@ def plan_obs_vs_fc_shift(
                 if quote["ask"] is None:
                     refuse_a("no_ask")
                     break
+                if quote["bid"] is None:
+                    refuse_a("no_bid")
+                    break
                 if not float(cfg["min_ask_a"]) - 1e-12 <= float(quote["ask"]) <= float(cfg["max_ask_a"]) + 1e-12:
                     refuse_a(f"ask_outside:{float(quote['ask']):.3f}")
                     break
-                sp_a = (
-                    float(quote["ask"]) - float(quote["bid"])
-                    if quote["bid"] is not None
-                    else 0.04
-                )
+                sp_a = float(quote["ask"]) - float(quote["bid"])
                 max_sp_a = _finite_float(cfg.get("max_spread_a"))
-                if cal_seb_a and max_sp_a is not None and sp_a > float(max_sp_a) + 1e-12:
+                if max_sp_a is not None and sp_a > float(max_sp_a) + 1e-12:
                     refuse_a(f"spread_too_wide:{sp_a:.3f}>{float(max_sp_a):.3f}")
                     break
                 verdict = gate(station, target_conn)
@@ -3418,12 +3444,12 @@ def plan_obs_vs_fc_shift(
                     fallback_max_leg_notional=fallback_max_leg_a,
                 )
                 if is_resonance_a or bool(cfg.get("kelly_sizing_enabled", False)):
-                    features_payload["cross_lane_resonance"] = bool(is_resonance_a)
+                    features_payload_a["cross_lane_resonance"] = bool(is_resonance_a)
                     if bool(cfg.get("kelly_sizing_enabled", False)):
-                        features_payload["kelly_sizing_enabled"] = True
-                        features_payload["kelly_target_stake_usdc"] = target_stake_a
-                        features_payload["kelly_max_leg_notional_usdc"] = effective_max_leg_a
-                    base["features_json"] = json.dumps(features_payload, ensure_ascii=False, sort_keys=True)
+                        features_payload_a["kelly_sizing_enabled"] = True
+                        features_payload_a["kelly_target_stake_usdc"] = target_stake_a
+                        features_payload_a["kelly_max_leg_notional_usdc"] = effective_max_leg_a
+                    base["features_json"] = json.dumps(features_payload_a, ensure_ascii=False, sort_keys=True)
                 take = small_stake_taker_take(
                     rows_by_bucket.get(bucket),
                     target_stake_a,
@@ -3682,15 +3708,21 @@ def plan_obs_vs_fc_shift(
                                     min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.0) or 0.0)
                                     min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
                                     p1_probs_b = inputs.get("p1_probabilities")
+                                    need_cal_b_comp = min_edge_b > 0.0 or min_kelly_f_b > 0.0
                                     seb_ok_b = (
                                         inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
                                         and isinstance(seb_probs, Mapping)
                                         and b_f in seb_probs
                                         and b_m in seb_probs
-                                        and (min_edge_b > 0.0 or min_kelly_f_b > 0.0)
+                                        and need_cal_b_comp
                                     )
                                     comp_ev_refusal: str | None = None
-                                    if seb_ok_b:
+                                    cal_seb_fc_bc = _calibrated_seb_fail_closed_reason(
+                                        inputs, seb_probs, required=need_cal_b_comp, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b_f, b_m),
+                                    )
+                                    if cal_seb_fc_bc is not None:
+                                        comp_ev_refusal = cal_seb_fc_bc
+                                    elif seb_ok_b:
                                         seb_pair_p = float(seb_probs[b_f]) + float(seb_probs[b_m])
                                         has_p1_c = (
                                             isinstance(p1_probs_b, Mapping)
@@ -3720,7 +3752,45 @@ def plan_obs_vs_fc_shift(
                                                 comp_ev_refusal = f"pair_share_ev_low:{exp_roi_c:+.3f}<{min_edge_b:+.3f}"
                                     if comp_ev_refusal is not None:
                                         refuse_b_comp(comp_ev_refusal, pair_cost_sum=pair_sum_comp)
+                                    elif qm["bid"] is None:
+                                        refuse_b_comp("pair_no_bid")
                                     else:
+                                        _b_comp_guard: str | None = None
+                                        if (
+                                            str(reading.get("min_live_bucket") or "") in {b_f, b_m}
+                                            and float(inputs.get("cooling_from_peak_c") or 0.0) < 0.15
+                                        ):
+                                            _b_comp_guard = observation_transit_or_stale_floor_refusal(
+                                                canonical_conn,
+                                                station_id=station,
+                                                now_utc=now_utc,
+                                                is_active_floor_bucket=True,
+                                            )
+                                        if _b_comp_guard is None:
+                                            _geom_ivs_bc = (inputs.get("geometry") or {}).get("bucket_intervals_c") if isinstance(inputs.get("geometry"), Mapping) else None
+                                            if isinstance(_geom_ivs_bc, Mapping):
+                                                _uvs_bc: list[float] = []
+                                                _open_bc = False
+                                                for _tb_bc in (b_f, b_m):
+                                                    _iv_bc = _geom_ivs_bc.get(str(_tb_bc))
+                                                    if not isinstance(_iv_bc, Sequence) or len(_iv_bc) < 2 or _iv_bc[1] is None:
+                                                        _open_bc = True
+                                                        break
+                                                    _uv_bc = _finite_float(_iv_bc[1])
+                                                    if _uv_bc is None:
+                                                        _open_bc = True
+                                                        break
+                                                    _uvs_bc.append(_uv_bc)
+                                                if (not _open_bc) and _uvs_bc:
+                                                    _b_comp_guard = madis_soft_bucket_exceeded_refusal(
+                                                        canonical_conn,
+                                                        station_id=station,
+                                                        bucket_upper_c=max(_uvs_bc),
+                                                        now_utc=now_utc,
+                                                    )
+                                        if _b_comp_guard is not None:
+                                            skip(_b_comp_guard)
+                                            continue
                                         fee_m = taker_fee_usdc(px_m, sh_m, fee_rate)
                                         need_m = round(cost_m + fee_m, 6)
                                         cash_ref_m = _cash_refusal(target_conn, now_utc=now_utc, needed=need_m)
@@ -3935,15 +4005,23 @@ def plan_obs_vs_fc_shift(
                                 min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.0) or 0.0)
                                 min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
                                 p1_probs_b = inputs.get("p1_probabilities")
+                                need_cal_b = min_edge_b > 0.0 or min_kelly_f_b > 0.0
                                 seb_ok_b = (
                                     inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
                                     and isinstance(seb_probs, Mapping)
                                     and b1_name in seb_probs
                                     and b2_name in seb_probs
-                                    and (min_edge_b > 0.0 or min_kelly_f_b > 0.0)
+                                    and need_cal_b
                                 )
                                 pair_ev_refusal: str | None = None
-                                if seb_ok_b:
+                                cal_seb_fc_b = _calibrated_seb_fail_closed_reason(
+                                    inputs, seb_probs, required=need_cal_b, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b1_name, b2_name),
+                                )
+                                if q1["bid"] is None or q2["bid"] is None:
+                                    pair_ev_refusal = "pair_no_bid"
+                                elif cal_seb_fc_b is not None:
+                                    pair_ev_refusal = cal_seb_fc_b
+                                elif seb_ok_b:
                                     seb_pair_p = float(seb_probs[b1_name]) + float(seb_probs[b2_name])
                                     has_p1_b = (
                                         isinstance(p1_probs_b, Mapping)
@@ -3980,6 +4058,42 @@ def plan_obs_vs_fc_shift(
                                 if pair_ev_refusal is not None:
                                     refuse_b(pair_ev_refusal, pair_cost_sum=pair_take.get("pair_cost_sum"))
                                 else:
+                                    _b_obs_guard: str | None = None
+                                    if (
+                                        str(reading.get("min_live_bucket") or "") in {b1_name, b2_name}
+                                        and float(inputs.get("cooling_from_peak_c") or 0.0) < 0.15
+                                    ):
+                                        _b_obs_guard = observation_transit_or_stale_floor_refusal(
+                                            canonical_conn,
+                                            station_id=station,
+                                            now_utc=now_utc,
+                                            is_active_floor_bucket=True,
+                                        )
+                                    if _b_obs_guard is None:
+                                        _geom_ivs_b = (inputs.get("geometry") or {}).get("bucket_intervals_c") if isinstance(inputs.get("geometry"), Mapping) else None
+                                        if isinstance(_geom_ivs_b, Mapping):
+                                            _uvs_b: list[float] = []
+                                            _open_b = False
+                                            for _tb_b in (b1_name, b2_name):
+                                                _iv_b = _geom_ivs_b.get(str(_tb_b))
+                                                if not isinstance(_iv_b, Sequence) or len(_iv_b) < 2 or _iv_b[1] is None:
+                                                    _open_b = True
+                                                    break
+                                                _uv_b = _finite_float(_iv_b[1])
+                                                if _uv_b is None:
+                                                    _open_b = True
+                                                    break
+                                                _uvs_b.append(_uv_b)
+                                            if (not _open_b) and _uvs_b:
+                                                _b_obs_guard = madis_soft_bucket_exceeded_refusal(
+                                                    canonical_conn,
+                                                    station_id=station,
+                                                    bucket_upper_c=max(_uvs_b),
+                                                    now_utc=now_utc,
+                                                )
+                                    if _b_obs_guard is not None:
+                                        skip(_b_obs_guard)
+                                        continue
                                     leg1, leg2 = pair_take["legs"][0], pair_take["legs"][1]
                                     fee1 = taker_fee_usdc(float(leg1["limit_price"]), float(leg1["shares"]), fee_rate)
                                     fee2 = taker_fee_usdc(float(leg2["limit_price"]), float(leg2["shares"]), fee_rate)
@@ -4274,6 +4388,39 @@ def plan_obs_vs_fc_shift(
         "shadow_controls": shadow_controls,
         "skipped": skipped,
     }
+
+
+def _calibrated_seb_fail_closed_reason(
+    inputs: Mapping[str, Any],
+    seb_probs: Any,
+    *,
+    required: bool,
+    live_mode: bool = True,
+    buckets: Sequence[str] = (),
+) -> str | None:
+    """Fail closed when calibrated SEB is required and either:
+      (a) an unrecognized ``seb_prob_kind`` is present (e.g. a newly deployed upstream kind
+          not yet in ``_CALIBRATED_SEB_PROB_KINDS``, or ``p1_fallback`` / ``seb_probabilities_vec``),
+      (b) a non-empty ``seb_bayes_p1`` block failed to yield a calibrated distribution, OR
+      (c) ``live_mode=True`` (production live WS trading) and no calibrated SEB distribution is present.
+
+    Offline synthetic ``p0_mos_bayes_v10`` unit fixtures (``live_ws_book=False`` and no ``seb_bayes_p1``
+    block at all) remain compatible with historical S5 unit tests.
+    """
+    if not required:
+        return None
+    kind = inputs.get("seb_prob_kind")
+    has_map = isinstance(seb_probs, Mapping) and bool(seb_probs) and all(b in seb_probs for b in buckets)
+    if kind in _CALIBRATED_SEB_PROB_KINDS and has_map:
+        return None
+    if live_mode:
+        return f"calibrated_seb_unavailable:{kind or 'missing_live_seb'}"
+    # Offline unit-test fixtures (`live_ws_book=False`) preserve historical v10/v12
+    # tests that pass no SEB block (`kind is None`) or legacy raw `seb_probabilities_vec`,
+    # while still failing closed on any unrecognized/future `seb_prob_kind`.
+    if kind is not None and kind != "seb_probabilities_vec":
+        return f"calibrated_seb_unavailable:{kind}"
+    return None
 
 
 def _build_leg_plan(
