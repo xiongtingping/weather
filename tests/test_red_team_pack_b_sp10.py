@@ -25,7 +25,7 @@ def test_pack_b_live_config_values_and_active_sell_stop() -> None:
     seb = lanes["seb_edge_stop"]
     obs = lanes["obs_vs_fc_shift"]
     assert seb["max_spread"] == pytest.approx(0.10)
-    assert seb["spread_penalty_k"] == pytest.approx(0.50)
+    assert seb["spread_penalty_k"] == pytest.approx(0.35)
     assert seb["enable_stop_loss"] is True
     assert seb["stop_policy"] == "dual_model_mid"
     assert obs["max_spread_a"] == pytest.approx(0.10)

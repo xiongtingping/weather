@@ -865,7 +865,7 @@ def simulate_joint_portfolio(
                                         cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
                                         stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps,
                                     )
-                                    sp_pen_s = float(cfg_seb.get("spread_penalty_k", 0.50))
+                                    sp_pen_s = float(cfg_seb.get("spread_penalty_k", 0.35))
                                     sp_free_s = float(cfg_seb.get("spread_free_allowance", 0.04))
                                     sp_v_s = selected.get("spread")
                                     sp_cost_s = round(sp_pen_s * max(0.0, float(sp_v_s) - sp_free_s), 6) if sp_v_s is not None else 0.0

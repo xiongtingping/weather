@@ -1030,7 +1030,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["max_leg_notional_usdc"] >= 3.8
     assert cfg["pair_stake_usdc"] == 3.0
     assert cfg["max_spread"] == 0.10
-    assert cfg["spread_penalty_k"] == 0.50
+    assert cfg["spread_penalty_k"] == 0.35
     assert cfg["min_ask_depth_usdc"] == 1.5
     assert cfg["max_ask"] == 0.76
     assert cfg["max_evidence_lag_hours"] == 0

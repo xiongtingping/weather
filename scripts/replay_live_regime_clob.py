@@ -1231,7 +1231,7 @@ def simulate_seb_regime(
                             stake_usdc=float(cfg_sel.get("stake_usdc", 3.0)),
                             tau=tau_for_caps,
                         )
-                        sp_pen_r = float(cfg_sel.get("spread_penalty_k", 0.50))
+                        sp_pen_r = float(cfg_sel.get("spread_penalty_k", 0.35))
                         sp_free_r = float(cfg_sel.get("spread_free_allowance", 0.04))
                         sp_v_r = selected.get("spread")
                         sp_cost_r = round(sp_pen_r * max(0.0, float(sp_v_r) - sp_free_r), 6) if sp_v_r is not None else 0.0

@@ -162,7 +162,7 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "open_peak_edge_floor": 0.145,
     "falling_knife_low_px_k": 0.35,
     "steady_min_kelly_f": 0.28,
-    "spread_penalty_k": 0.50,
+    "spread_penalty_k": 0.35,
     "spread_free_allowance": 0.04,
     "min_ask": 0.18,
     "max_ask": 0.76,
