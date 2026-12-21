@@ -890,7 +890,7 @@ def simulate_seb_regime(
     max_ev_lag = resolve_live_max_evidence_lag_hours(cfg)
     min_ask_base = float(abl.get("min_ask", cfg.get("min_ask", 0.18)))
     max_ask_base = float(cfg.get("max_ask", 0.76))
-    max_ask_us_pm = float(cfg.get("f_afternoon_max_ask", 0.86))
+    max_ask_us_pm = float(cfg.get("f_afternoon_max_ask") or max_ask_base)
     max_spread = float(cfg.get("max_spread", 0.18))
     min_ask_depth = float(cfg.get("min_ask_depth_usdc", 1.50))
     stop_min_bid = float(cfg.get("stop_min_bid", 0.02))
@@ -901,10 +901,10 @@ def simulate_seb_regime(
     slot_h_map = build_causal_slot_arrival_map(panel) if mode != "legacy_eoh" else {}
 
     # Edge threshold parameters (exact production defaults from strategy_lanes_v1.json / seb_edge_stop_lane.py)
-    knife_k = float(cfg.get("knife_edge_penalty_k", 0.045))
-    uncens_k = float(cfg.get("uncensored_sigma_penalty_k", 0.06))
-    wall_k = float(cfg.get("steady_ask_depth_wall_k", 0.08))
-    h2p_k = float(cfg.get("prepeak_horizon_penalty_k", 0.025))
+    knife_k = float(cfg.get("knife_edge_penalty_k", 0.0) or 0.0)
+    uncens_k = float(cfg.get("uncensored_sigma_penalty_k", 0.0) or 0.0)
+    wall_k = float(cfg.get("steady_ask_depth_wall_k", 0.0) or 0.0)
+    h2p_k = float(cfg.get("prepeak_horizon_penalty_k", 0.0) or 0.0)
     steady_kelly_f = float(abl.get("steady_min_kelly_f", cfg.get("steady_min_kelly_f", 0.28)))
     lock_min_p = float(abl.get("lock_cap_min_p_peak_locked", 0.72))
     lock_min_tau = float(abl.get("lock_cap_min_tau", 0.0))
@@ -917,7 +917,7 @@ def simulate_seb_regime(
     skip_open_sub0 = bool(abl.get("skip_open_sub0", False))  # skip 09-10h sub=0 opening burst
     skip_all_sub0 = bool(abl.get("skip_all_sub0", False))    # skip all sub=0
     min_hour_abl = int(abl.get("min_hour", min(entry_hours)))
-    max_h2p_abl = float(abl.get("max_h2p", cfg.get("max_entry_hours_to_peak", 6.0)))
+    max_h2p_abl = float(abl.get("max_h2p", cfg.get("max_entry_hours_to_peak", 0.0) or 0.0))
     mkt_shrink_w = float(abl.get("mkt_shrink_w", 0.0))       # linear shrinkage p_eff = (1-w)*p_exec + w*mid
     mkt_logit_w = float(abl.get("mkt_logit_w", 0.0))         # log-odds shrinkage toward mid
     dis_quad_k = float(abl.get("dis_quad_k", 0.0))           # convex penalty k * max(0, p_exec - ask - 0.15)^2

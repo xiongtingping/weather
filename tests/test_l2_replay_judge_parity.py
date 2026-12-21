@@ -37,17 +37,59 @@ import replay_live_regime_clob as rlc
 
 
 def test_option1_strategy_config_and_kernel_invariants() -> None:
-    cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
+    lanes = load_strategy_lanes()["lanes"]
+    cfg = lanes["seb_edge_stop"]
     assert cfg["disagree_penalty_k"] == pytest.approx(0.25)
+    assert cfg["open_peak_edge_floor"] == pytest.approx(0.145)
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
     assert cfg["falling_knife_low_px_k"] == pytest.approx(0.35)
     assert "falling_knife_low_px_anchor" not in cfg
     assert cfg["min_entry_tau"] == pytest.approx(0.30)
-    assert cfg["max_entry_hours_to_peak"] == pytest.approx(4.2)
-    assert cfg["tau_prepeak_penalty_k"] == pytest.approx(0.18)
-    assert cfg["tau_prepeak_anchor"] == pytest.approx(0.30)
+    assert cfg["max_entry_hours_to_peak"] == pytest.approx(0.0)
+    assert cfg["max_ask"] == pytest.approx(0.76)
+    assert cfg["kelly_sizing_enabled"] is False
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["dedup_mode"] == "decouple_a_resonance_b"
+    for retired_seb_key in (
+        "edge_catalyst", "edge_surge", "edge_steady", "edge_late_lock",
+        "tau_prepeak_penalty_k", "tau_prepeak_anchor",
+        "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
+        "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k",
+        "f_afternoon_max_ask", "f_afternoon_min_tau", "late_lock_min_tau",
+    ):
+        assert retired_seb_key not in cfg
+
+    cfg_obs = lanes["obs_vs_fc_shift"]
+    assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.30)
+    assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.30)
+    assert cfg_obs["max_tau_a"] == pytest.approx(0.50)
+    assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
+    assert cfg_obs["min_seb_edge_a"] == pytest.approx(0.0)
+    assert cfg_obs["min_ask_a"] == pytest.approx(0.05)
+    assert cfg_obs["max_ask_a"] == pytest.approx(0.76)
+    assert cfg_obs["min_tau_b"] == pytest.approx(0.45)
+    assert cfg_obs["min_kelly_f_b"] == pytest.approx(0.25)
+    assert cfg_obs["require_zone_zero_b"] is False
+    assert cfg_obs["max_upper_tail_prob_b"] == pytest.approx(0.15)
+    assert cfg_obs["forbid_cold_underdog_b"] is True
+    assert cfg_obs["kelly_sizing_enabled"] is False
+    for retired_obs_key in (
+        "max_h2p_pos_a", "max_h2p_neg_a", "tau_edge_k_a", "tau_mature_a",
+        "min_seb_edge_10h_a", "near_peak_tau_b", "near_peak_h2p_b",
+        "min_entangle_ratio_b", "min_leg_prob_b", "max_bypassed_b0_mass_b",
+    ):
+        assert retired_obs_key not in cfg_obs
+
+    # Open-peak continuous upstream-probability floor: 0.145 * (1 - eff_peak_locked)
+    assert seb_lane.open_peak_edge_floor(p_peak_locked=0.0, open_edge=0.145) == pytest.approx(0.145)
+    assert seb_lane.open_peak_edge_floor(p_peak_locked=0.60, open_edge=0.145) == pytest.approx(0.058)
+    assert seb_lane.open_peak_edge_floor(p_peak_locked=1.0, open_edge=0.145) == pytest.approx(0.0)
+    assert seb_lane.open_peak_edge_floor(
+        p_peak_locked=0.85, peak_regime="NOCTURNAL_WARM_ADV", open_edge=0.145
+    ) == pytest.approx(0.145)
+    assert seb_lane.open_peak_edge_floor(
+        p_peak_locked=0.85, post_pk_adv=0.08, open_edge=0.145
+    ) == pytest.approx(0.145)
 
     # P1-anchored formula: max(0, P1 - 0.25 * |P1 - P_seb|) (NOT min(P1, P_seb))
     ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]

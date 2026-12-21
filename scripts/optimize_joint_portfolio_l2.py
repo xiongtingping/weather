@@ -236,14 +236,16 @@ def select_entangled_pair_b(
     """
     K = len(ordered)
     min_leg_ask = float(entangled_cfg.get("min_leg_ask_b", cfg_obs.get("afternoon_min_leg_ask", 0.15)))
-    min_ratio = float(entangled_cfg.get("min_entangle_ratio_b", cfg_obs.get("min_entangle_ratio_b", 0.20)))
-    min_leg_prob = float(entangled_cfg.get("min_leg_prob_b", cfg_obs.get("min_leg_prob_b", 0.12)))
+    min_ratio = float(entangled_cfg.get("min_entangle_ratio_b", cfg_obs.get("min_entangle_ratio_b", 0.0) or 0.0))
+    min_leg_prob = float(entangled_cfg.get("min_leg_prob_b", cfg_obs.get("min_leg_prob_b", 0.0) or 0.0))
+    max_b0_bypass = float(entangled_cfg.get("max_bypassed_b0_mass", cfg_obs.get("max_bypassed_b0_mass_b", 1.0) if cfg_obs.get("max_bypassed_b0_mass_b") is not None else 1.0))
     max_upper_prob_raw = entangled_cfg.get("max_upper_tail_prob_b", cfg_obs.get("max_upper_tail_prob_b"))
     max_upper_prob = float(max_upper_prob_raw) if max_upper_prob_raw is not None else None
     forbid_cold_underdog = bool(entangled_cfg.get("forbid_cold_underdog_b", cfg_obs.get("forbid_cold_underdog_b", False)))
     relax_b0_lock = bool(entangled_cfg.get("relax_b0_lock_b", bool(cfg_obs.get("use_entangled_pair_b", False))))
     scan_all_adj = bool(entangled_cfg.get("scan_all_adjacent_b", bool(cfg_obs.get("use_entangled_pair_b", False))))
-    min_eb = float(entangled_cfg.get("min_seb_pair_edge_b", cfg_obs.get("min_seb_pair_edge_b", 0.04)))
+    min_eb = float(entangled_cfg.get("min_seb_pair_edge_b", cfg_obs.get("min_seb_pair_edge_b", 0.04) or 0.0))
+    min_kelly_b = float(entangled_cfg.get("min_kelly_f_b", cfg_obs.get("min_kelly_f_b", 0.0) or 0.0))
     max_pair_cost = float(entangled_cfg.get("max_pair_cost_b", cfg_obs.get("afternoon_max_pair_cost", 0.86)))
 
     cand_pairs: list[tuple[int, int]] = []
@@ -264,7 +266,7 @@ def select_entangled_pair_b(
         # If relaxing b0 lock, only allow i1 > min_live_idx when lower buckets `< i1` have minor mass (e.g. ask < 0.20 or P1 < 0.15)
         if relax_b0_lock and i1 > min_live_idx:
             lower_alive_mass = sum(float(p1_vec[j]) for j in range(min_live_idx, i1) if j not in ex_set)
-            if lower_alive_mass > float(entangled_cfg.get("max_bypassed_b0_mass", 0.22)):
+            if lower_alive_mass > max_b0_bypass + 1e-9:
                 continue
 
         a1, a2 = asks[i1], asks[i2]
@@ -314,13 +316,17 @@ def select_entangled_pair_b(
         ev_seb = q1 * float(pseb_vec[i1]) + q2 * float(pseb_vec[i2])
         ev_p1 = q1 * float(p1_vec[i1]) + q2 * float(p1_vec[i2])
         ev_min = min(ev_seb, ev_p1)
-        if p_seb_pair < pair_csum + min_eb - 1e-12:
+        p_min_pair = min(p1_pair, p_seb_pair)
+        if min_kelly_b > 0.0:
+            if (p_min_pair - pair_csum) < round(min_kelly_b * max(0.0, 1.0 - pair_csum), 6) - 1e-9:
+                continue
+        elif p_seb_pair < pair_csum + min_eb - 1e-12:
             continue
-        if tot_c <= 0.0 or ev_min < tot_c * (1.0 + min_eb) - 1e-9:
+        if min_eb > 0.0 and (tot_c <= 0.0 or ev_min < tot_c * (1.0 + min_eb) - 1e-9):
             continue
         exp_roi = (ev_min / tot_c) - 1.0
         # Score by conservative expected ROI * entanglement quality
-        score = exp_roi + 0.05 * min(p1_pair, p_seb_pair)
+        score = exp_roi + 0.05 * p_min_pair
         if best_choice is None or score > best_choice[0]:
             best_choice = (score, i1, i2, pt)
 
@@ -357,26 +363,28 @@ def simulate_joint_portfolio(
     min_h_neg_a = int(p.get("min_hour_neg_a", min_h_a))
     max_h_a = int(p.get("max_hour_a", max(cfg_obs["entry_local_hours_a"])))
     hours_a = set(range(7, 19)) if pure_phys else {h for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
-    min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.138) if pure_phys else 0.0))
-    min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.30 if pure_phys else 0.25)))
+    min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.30) if pure_phys else 0.0))
+    min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.30)))
     max_tau_a = float(p.get("max_tau_a", cfg_obs.get("max_tau_a", 0.50)))
-    max_h2p_pos_a = float(p.get("max_h2p_pos_a", cfg_obs.get("max_h2p_pos_a", 5.4) if pure_phys else 99.0))
-    max_h2p_neg_a = float(p.get("max_h2p_neg_a", cfg_obs.get("max_h2p_neg_a", 4.2) if pure_phys else 99.0))
-    tau_edge_k_a = float(p.get("tau_edge_k_a", cfg_obs.get("tau_edge_k_a", 0.16) if pure_phys else 0.0))
-    tau_mature_a = float(p.get("tau_mature_a", cfg_obs.get("tau_mature_a", 0.25)))
+    max_h2p_pos_a = float(p.get("max_h2p_pos_a", cfg_obs.get("max_h2p_pos_a") or 99.0))
+    max_h2p_neg_a = float(p.get("max_h2p_neg_a", cfg_obs.get("max_h2p_neg_a") or 99.0))
+    tau_edge_k_a = float(p.get("tau_edge_k_a", cfg_obs.get("tau_edge_k_a", 0.0) or 0.0))
+    tau_mature_a = float(p.get("tau_mature_a", cfg_obs.get("tau_mature_a", 0.25) or 0.25))
     min_ask_a = float(p.get("min_ask_a", cfg_obs.get("min_ask_a", 0.05)))
-    max_ask_a = float(p.get("max_ask_a", cfg_obs.get("max_ask_a", 0.55)))
-    min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.11)))
-    min_edge_a_rest = float(p.get("min_seb_edge_a", cfg_obs.get("min_seb_edge_a", 0.09)))
+    max_ask_a = float(p.get("max_ask_a", cfg_obs.get("max_ask_a", 0.76)))
+    min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.0) or 0.0))
+    min_edge_a_rest = float(p.get("min_seb_edge_a", cfg_obs.get("min_seb_edge_a", 0.0) or 0.0))
+    min_kelly_f_a = float(p.get("min_kelly_f_a", cfg_obs.get("min_kelly_f_a", 0.0) or 0.0))
     use_p_exec_a = bool(p.get("use_p_exec_a", False))
     fk60_a_k = float(p.get("fk60_a_k", 0.0))
     skip_a_sub0_early = bool(p.get("skip_a_sub0_early", False))
 
     # --- 3. Sub-lane B physical timing & entangled-pair selection knobs ---
     use_entangled_b = bool(p.get("use_entangled_b", cfg_obs.get("use_entangled_pair_b", pure_phys)))
-    min_tau_b = float(p.get("min_tau_b", cfg_obs.get("min_tau_b", 0.58 if pure_phys else 0.60)))
-    near_peak_tau_b = float(p.get("near_peak_tau_b", cfg_obs.get("near_peak_tau_b", 0.45)))
-    near_peak_h2p_b = float(p.get("near_peak_h2p_b", cfg_obs.get("near_peak_h2p_b", 1.5) if pure_phys else -99.0))
+    min_tau_b = float(p.get("min_tau_b", cfg_obs.get("min_tau_b", 0.45)))
+    near_peak_tau_b = float(p.get("near_peak_tau_b", cfg_obs.get("near_peak_tau_b", 9.0) if cfg_obs.get("near_peak_tau_b") is not None else 9.0))
+    near_peak_h2p_b = float(p.get("near_peak_h2p_b", cfg_obs.get("near_peak_h2p_b") if cfg_obs.get("near_peak_h2p_b") is not None else -99.0))
+    req_zone0_b = bool(p.get("require_zone_zero_b", cfg_obs.get("require_zone_zero_b", False)))
     hours_b = set(range(9, 21)) if pure_phys else {int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= int(p.get("min_hour_b", 12))}
     allow_b_after_a = bool(p.get("allow_b_after_dead_a", cfg_obs.get("allow_b_after_dead_a", pure_phys)))
 
@@ -385,8 +393,8 @@ def simulate_joint_portfolio(
     hours_seb = {int(h) for h in cfg_seb.get("entry_local_hours", range(7, 21))} if pure_phys else {int(h) for h in cfg_seb.get("entry_local_hours", range(7, 21)) if int(h) >= min_h_seb}
     if pure_phys:
         cfg_seb["min_hour_2b"] = 0
-    min_tau_seb = float(p.get("min_tau_seb", cfg_seb.get("min_entry_tau", 0.0) or 0.0))
-    max_h2p_seb = float(p.get("max_h2p_seb", cfg_seb.get("max_entry_hours_to_peak", 6.0)))
+    min_tau_seb = float(p.get("min_tau_seb", cfg_seb.get("min_entry_tau", 0.30) or 0.0))
+    max_h2p_seb = float(p.get("max_h2p_seb", cfg_seb.get("max_entry_hours_to_peak", 0.0) or 0.0))
     tau_edge_k_seb = float(p.get("tau_edge_k_seb", cfg_seb.get("tau_prepeak_penalty_k", 0.0) or 0.0))
     tau_anchor_seb = float(p.get("tau_anchor_seb", cfg_seb.get("tau_prepeak_anchor", 0.30) or 0.30))
     skip_seb_open_sub0 = bool(p.get("skip_seb_open_sub0", False))
@@ -649,10 +657,14 @@ def simulate_joint_portfolio(
                                             sh_a = float(take_a["shares"])
                                             cost_a = float(take_a["cost_usdc"])
                                             if pure_phys:
-                                                req_e_a = round(min_edge_a_rest + tau_edge_k_a * max(0.0, tau_mature_a - tau_val) + fk_pen_a, 6)
+                                                base_req_a = min_edge_a_rest + tau_edge_k_a * max(0.0, tau_mature_a - tau_val)
+                                                kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
+                                                req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
                                             else:
                                                 first_h = first_elig_a_h if first_elig_a_h is not None else min_h_a
-                                                req_e_a = (min_edge_a_first if H <= first_h else min_edge_a_rest) + fk_pen_a
+                                                base_req_a = min_edge_a_first if H <= first_h else min_edge_a_rest
+                                                kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
+                                                req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
                                             net_e_a = target_p - px_a - 0.5 * max(0.0, sp_a - 0.02)
                                             if net_e_a >= req_e_a - 1e-12 and target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
                                                 hit_a = (winner_k == mode_i)
@@ -696,7 +708,7 @@ def simulate_joint_portfolio(
                                 book_buckets=book_rows_b, hard_excluded_buckets=hard_ex,
                                 baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
                             )
-                            if reading_b.get("state") == "complete" and int(reading_b["zone_bc"]) == 0 and not reading_b.get("afternoon_primary_clamped"):
+                            if reading_b.get("state") == "complete" and ((not req_zone0_b) or (int(reading_b["zone_bc"]) == 0 and not reading_b.get("afternoon_primary_clamped"))):
                                 ml_i = int(reading_b["min_live_idx"])
                                 mkt_i = int(reading_b["mkt_mode_idx"])
                                 chosen_b = None

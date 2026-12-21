@@ -2307,19 +2307,26 @@ def sublane_a_required_edge(
     ev_hour: int,
     first_h_for_edge: int,
     cfg: Mapping[str, Any],
+    price: float | None = None,
 ) -> float:
-    """Continuous solar-progress required net edge for Sub-lane A (replaces integer-hour 10h step)."""
-    base_e = float(cfg.get("min_seb_edge_a", 0.09))
+    """Required net edge for Sub-lane A: 1-DOF Kelly floor ``min_kelly_f_a * (1 - price)``
+    (FINAL_ALL3) when configured, floored against any explicit ``min_seb_edge_a`` / legacy ramp."""
+    base_e = float(cfg.get("min_seb_edge_a", 0.0) or 0.0)
     k_tau = _finite_float(cfg.get("tau_edge_k_a"))
     tv = _finite_float(tau)
     if k_tau is not None and k_tau > 0.0 and tv is not None:
         mat_tau = float(_finite_float(cfg.get("tau_mature_a")) or 0.25)
-        return round(base_e + float(k_tau) * max(0.0, mat_tau - tv), 6)
-    return (
-        float(cfg.get("min_seb_edge_10h_a", 0.11))
-        if int(ev_hour) <= int(first_h_for_edge)
-        else base_e
-    )
+        legacy_req = round(base_e + float(k_tau) * max(0.0, mat_tau - tv), 6)
+    elif cfg.get("min_seb_edge_10h_a") is not None and int(ev_hour) <= int(first_h_for_edge):
+        legacy_req = float(cfg.get("min_seb_edge_10h_a") or 0.0)
+    else:
+        legacy_req = base_e
+    kelly_f = _finite_float(cfg.get("min_kelly_f_a"))
+    px = _finite_float(price)
+    if kelly_f is not None and kelly_f > 0.0 and px is not None and 0.0 < px < 1.0:
+        kelly_req = round(float(kelly_f) * (1.0 - float(px)), 6)
+        return round(max(legacy_req, kelly_req), 6)
+    return round(legacy_req, 6)
 
 
 def sublane_b_solar_tau_refusal(
@@ -2388,12 +2395,14 @@ def select_entangled_pair_b(
     hard_set = {str(x) for x in (hard_excluded_buckets or ())}
     K = len(ord_list)
     min_leg_ask = float(cfg.get("afternoon_min_leg_ask", 0.15))
-    min_ratio = float(cfg.get("min_entangle_ratio_b", 0.20))
-    min_leg_prob = float(cfg.get("min_leg_prob_b", 0.12))
-    max_b0_bypass = float(cfg.get("max_bypassed_b0_mass_b", 0.22))
+    min_ratio = float(_finite_float(cfg.get("min_entangle_ratio_b")) or 0.0)
+    min_leg_prob = float(_finite_float(cfg.get("min_leg_prob_b")) or 0.0)
+    max_b0_bypass_raw = _finite_float(cfg.get("max_bypassed_b0_mass_b"))
+    max_b0_bypass = float(max_b0_bypass_raw) if max_b0_bypass_raw is not None else 1.0
     max_upper_prob = _finite_float(cfg.get("max_upper_tail_prob_b"))
     forbid_cold_underdog = bool(cfg.get("forbid_cold_underdog_b", False))
     min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.04) or 0.0)
+    min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
     max_pair_cost = float(cfg.get("afternoon_max_pair_cost", 0.86))
     eff_max_leg = max(float(cfg.get("afternoon_max_leg_notional_usdc", 4.5)), round(float(stake_b) * 1.25, 2))
     eff_max_pair = max(float(cfg.get("afternoon_max_pair_notional_usdc", 5.5)), round(float(stake_b) * 1.50, 2))
@@ -2515,21 +2524,10 @@ def select_entangled_pair_b(
         pair_csum = float(pt["pair_cost_sum"])
         tot_c = float(pt["total_cost_usdc"])
         sh1, sh2 = float(pt["legs"][0]["shares"]), float(pt["legs"][1]["shares"])
-        if has_seb and min_edge_b > 0.0:
+        if has_seb and (min_edge_b > 0.0 or min_kelly_f_b > 0.0):
             ps1_v = float(_finite_float(seb_probs.get(b1)) or 0.0)
             ps2_v = float(_finite_float(seb_probs.get(b2)) or 0.0)
             seb_pair_p = ps1_v + ps2_v
-            if seb_pair_p < pair_csum + min_edge_b - 1e-12:
-                _record_refusal(
-                    8,
-                    seb_pair_p - pair_csum,
-                    seb_pair_p,
-                    b1,
-                    b2,
-                    pair_csum,
-                    f"seb_pair_edge_low:{seb_pair_p:.3f}<{pair_csum + min_edge_b:.3f}",
-                )
-                continue
             ev_seb = sh1 * ps1_v + sh2 * ps2_v
             if has_p1:
                 p1_1v = float(_finite_float(p1_probs.get(b1)) or 0.0)
@@ -2540,7 +2538,31 @@ def select_entangled_pair_b(
             else:
                 ev_min = ev_seb
                 min_pair_p = seb_pair_p
-            if tot_c <= 0.0 or ev_min < tot_c * (1.0 + min_edge_b) - 1e-9:
+            if min_kelly_f_b > 0.0:
+                need_kelly_edge = round(min_kelly_f_b * max(0.0, 1.0 - pair_csum), 6)
+                if (min_pair_p - pair_csum) < need_kelly_edge - 1e-9:
+                    _record_refusal(
+                        8,
+                        min_pair_p - pair_csum,
+                        min_pair_p,
+                        b1,
+                        b2,
+                        pair_csum,
+                        f"pair_kelly_edge_low:{min_pair_p - pair_csum:.3f}<{need_kelly_edge:.3f}",
+                    )
+                    continue
+            elif seb_pair_p < pair_csum + min_edge_b - 1e-12:
+                _record_refusal(
+                    8,
+                    seb_pair_p - pair_csum,
+                    seb_pair_p,
+                    b1,
+                    b2,
+                    pair_csum,
+                    f"seb_pair_edge_low:{seb_pair_p:.3f}<{pair_csum + min_edge_b:.3f}",
+                )
+                continue
+            if min_edge_b > 0.0 and (tot_c <= 0.0 or ev_min < tot_c * (1.0 + min_edge_b) - 1e-9):
                 exp_roi_f = (ev_min / tot_c - 1.0) if tot_c > 0.0 else -1.0
                 _record_refusal(
                     8,
@@ -3033,9 +3055,9 @@ def plan_obs_vs_fc_shift(
             and sublane_b_solar_tau_refusal(
                 local_hour=ev_hour,
                 tau=tau_in,
-                min_tau_b=_finite_float(cfg.get("min_tau_b", 0.60)),
+                min_tau_b=_finite_float(cfg.get("min_tau_b", 0.45)),
                 hours_to_peak=h2p_in,
-                near_peak_tau_b=_finite_float(cfg.get("near_peak_tau_b", 0.45)),
+                near_peak_tau_b=_finite_float(cfg.get("near_peak_tau_b")),
                 near_peak_h2p_b=_finite_float(cfg.get("near_peak_h2p_b")),
             )
             is None
@@ -3048,6 +3070,7 @@ def plan_obs_vs_fc_shift(
         # ------------------------------------------------------------------
         if sub_lane == SUB_LANE_A:
             a_planned = False
+            a_halt = False
 
             def skip_a(reason: str) -> None:
                 if not can_fallthrough_b:
@@ -3331,11 +3354,13 @@ def plan_obs_vs_fc_shift(
                     break
                 last_unsent = past["unsent_at_by_sub_bucket"].get(sb)
                 if last_unsent and (now - _utc(last_unsent)).total_seconds() < float(cfg["unsent_retry_seconds"]):
-                    skip_a("unsent_retry_wait")
+                    skip("unsent_retry_wait")
+                    a_halt = True
                     break
                 last_fok = past["fok_unfilled_at_by_sub_bucket"].get(sb)
                 if last_fok and (now - _utc(last_fok)).total_seconds() < fok_retry_sec:
-                    skip_a("fok_retry_wait")
+                    skip("fok_retry_wait")
+                    a_halt = True
                     break
                 if quote["ask"] is None:
                     refuse_a("no_ask")
@@ -3424,6 +3449,7 @@ def plan_obs_vs_fc_shift(
                         ev_hour=ev_hour,
                         first_h_for_edge=first_h_for_edge,
                         cfg=cfg,
+                        price=price,
                     )
                     net_edge_a = float(seb_target_prob) - price - 0.5 * max(0.0, sp_a - 0.02)
                     if net_edge_a < req_edge_a - 1e-12:
@@ -3478,7 +3504,7 @@ def plan_obs_vs_fc_shift(
                 plans.append(plan)
                 a_planned = True
 
-            if a_planned or not can_fallthrough_b:
+            if a_planned or a_halt or not can_fallthrough_b:
                 continue
             sub_lane = SUB_LANE_B
             z = int(reading["zone_bc"])
@@ -3499,9 +3525,9 @@ def plan_obs_vs_fc_shift(
             tau_b_err = sublane_b_solar_tau_refusal(
                 local_hour=ev_hour,
                 tau=tau_in,
-                min_tau_b=_finite_float(cfg.get("min_tau_b", 0.60)),
+                min_tau_b=_finite_float(cfg.get("min_tau_b", 0.45)),
                 hours_to_peak=h2p_in,
-                near_peak_tau_b=_finite_float(cfg.get("near_peak_tau_b", 0.45)),
+                near_peak_tau_b=_finite_float(cfg.get("near_peak_tau_b")),
                 near_peak_h2p_b=_finite_float(cfg.get("near_peak_h2p_b")),
             )
             if tau_b_err is not None:
@@ -3654,32 +3680,42 @@ def plan_obs_vs_fc_shift(
                                     refuse_b_comp("pair_unprofitable_after_grid", pair_cost_sum=pair_sum_comp)
                                 else:
                                     min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.0) or 0.0)
+                                    min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
                                     p1_probs_b = inputs.get("p1_probabilities")
                                     seb_ok_b = (
                                         inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
                                         and isinstance(seb_probs, Mapping)
                                         and b_f in seb_probs
                                         and b_m in seb_probs
-                                        and min_edge_b > 0.0
+                                        and (min_edge_b > 0.0 or min_kelly_f_b > 0.0)
                                     )
                                     comp_ev_refusal: str | None = None
                                     if seb_ok_b:
                                         seb_pair_p = float(seb_probs[b_f]) + float(seb_probs[b_m])
-                                        need_pair_p = pair_sum_comp + min_edge_b
-                                        if seb_pair_p < need_pair_p - 1e-12:
+                                        has_p1_c = (
+                                            isinstance(p1_probs_b, Mapping)
+                                            and b_f in p1_probs_b
+                                            and b_m in p1_probs_b
+                                        )
+                                        min_pair_p_c = (
+                                            min(seb_pair_p, float(p1_probs_b[b_f]) + float(p1_probs_b[b_m]))
+                                            if has_p1_c
+                                            else seb_pair_p
+                                        )
+                                        if min_kelly_f_b > 0.0 and (min_pair_p_c - pair_sum_comp) < round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6) - 1e-9:
+                                            need_k_c = round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6)
+                                            comp_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_c - pair_sum_comp:.3f}<{need_k_c:.3f}"
+                                        elif min_kelly_f_b <= 0.0 and seb_pair_p < pair_sum_comp + min_edge_b - 1e-12:
+                                            need_pair_p = pair_sum_comp + min_edge_b
                                             comp_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
                                         else:
                                             ev_seb_c = sh_f * float(seb_probs[b_f]) + sh_m * float(seb_probs[b_m])
-                                            if (
-                                                isinstance(p1_probs_b, Mapping)
-                                                and b_f in p1_probs_b
-                                                and b_m in p1_probs_b
-                                            ):
+                                            if has_p1_c:
                                                 ev_p1_c = sh_f * float(p1_probs_b[b_f]) + sh_m * float(p1_probs_b[b_m])
                                                 ev_min_c = min(ev_seb_c, ev_p1_c)
                                             else:
                                                 ev_min_c = ev_seb_c
-                                            if tot_c_comp > 0.0 and ev_min_c < tot_c_comp * (1.0 + min_edge_b) - 1e-9:
+                                            if min_edge_b > 0.0 and tot_c_comp > 0.0 and ev_min_c < tot_c_comp * (1.0 + min_edge_b) - 1e-9:
                                                 exp_roi_c = (ev_min_c / tot_c_comp) - 1.0
                                                 comp_ev_refusal = f"pair_share_ev_low:{exp_roi_c:+.3f}<{min_edge_b:+.3f}"
                                     if comp_ev_refusal is not None:
@@ -3734,17 +3770,18 @@ def plan_obs_vs_fc_shift(
                                             budget_left_by_day[day] = day_budget_left - need_m
                                             b_planned = True
                 continue
-            elif z not in live_zones_b:
+            elif bool(cfg.get("require_zone_zero_b", False)) and z not in live_zones_b:
                 skip(f"zone_disabled:{z}")
             else:
                 use_ent_b = bool(cfg.get("use_entangled_pair_b", False))
+                req_z0_b = bool(cfg.get("require_zone_zero_b", False))
                 reg_b_all = (
                     _registry_rows(target_conn, canonical_conn, station_id=station, event_date=day)
                     if use_ent_b
                     else None
                 )
                 ent_sel: dict[str, Any] | None = None
-                if use_ent_b and not reading.get("afternoon_primary_clamped"):
+                if use_ent_b and ((not req_z0_b) or (not reading.get("afternoon_primary_clamped"))):
                     ent_sel = select_entangled_pair_b(
                         ordered=reading["ordered"],
                         rows_by_bucket=rows_by_bucket,
@@ -3789,7 +3826,7 @@ def plan_obs_vs_fc_shift(
                     evaluations.append(_record(target_conn, {**base_b, **extra, "shadow_control": 0, "refusal": reason}))
 
                 is_res_dedup_b = dedup_mode in {"same_bucket_resonance", "decouple_a_resonance_b"}
-                if reading.get("afternoon_primary_clamped"):
+                if req_z0_b and reading.get("afternoon_primary_clamped"):
                     refuse_b("pair_primary_bucket_excluded")
                 elif ent_sel is not None and not ent_sel.get("selected"):
                     refuse_b(str(ent_sel.get("refusal") or "entangled_pair_unavailable"), pair_cost_sum=ent_sel.get("pair_cost_sum", pair_cost_raw))
@@ -3896,19 +3933,34 @@ def plan_obs_vs_fc_shift(
                                 refuse_b(str(pair_take["refusal"]), pair_cost_sum=pair_take.get("pair_cost_sum"))
                             else:
                                 min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.0) or 0.0)
+                                min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
                                 p1_probs_b = inputs.get("p1_probabilities")
                                 seb_ok_b = (
                                     inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
                                     and isinstance(seb_probs, Mapping)
                                     and b1_name in seb_probs
                                     and b2_name in seb_probs
-                                    and min_edge_b > 0.0
+                                    and (min_edge_b > 0.0 or min_kelly_f_b > 0.0)
                                 )
                                 pair_ev_refusal: str | None = None
                                 if seb_ok_b:
                                     seb_pair_p = float(seb_probs[b1_name]) + float(seb_probs[b2_name])
-                                    need_pair_p = float(pair_take["pair_cost_sum"]) + min_edge_b
-                                    if seb_pair_p < need_pair_p - 1e-12:
+                                    has_p1_b = (
+                                        isinstance(p1_probs_b, Mapping)
+                                        and b1_name in p1_probs_b
+                                        and b2_name in p1_probs_b
+                                    )
+                                    min_pair_p_b = (
+                                        min(seb_pair_p, float(p1_probs_b[b1_name]) + float(p1_probs_b[b2_name]))
+                                        if has_p1_b
+                                        else seb_pair_p
+                                    )
+                                    csum_b = float(pair_take["pair_cost_sum"])
+                                    if min_kelly_f_b > 0.0 and (min_pair_p_b - csum_b) < round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6) - 1e-9:
+                                        need_k_b = round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6)
+                                        pair_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_b - csum_b:.3f}<{need_k_b:.3f}"
+                                    elif min_kelly_f_b <= 0.0 and seb_pair_p < csum_b + min_edge_b - 1e-12:
+                                        need_pair_p = csum_b + min_edge_b
                                         pair_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
                                     else:
                                         # P6: Exact share-weighted dual-model (P1 & P_seb) expected ROI check
@@ -3917,11 +3969,7 @@ def plan_obs_vs_fc_shift(
                                         q1_chk, q2_chk = float(l1_chk["shares"]), float(l2_chk["shares"])
                                         tot_c_chk = float(pair_take["total_cost_usdc"])
                                         ev_seb_b = q1_chk * float(seb_probs[b1_name]) + q2_chk * float(seb_probs[b2_name])
-                                        if (
-                                            isinstance(p1_probs_b, Mapping)
-                                            and b1_name in p1_probs_b
-                                            and b2_name in p1_probs_b
-                                        ):
+                                        if has_p1_b:
                                             ev_p1_b = q1_chk * float(p1_probs_b[b1_name]) + q2_chk * float(p1_probs_b[b2_name])
                                             ev_min_b = min(ev_seb_b, ev_p1_b)
                                         else:

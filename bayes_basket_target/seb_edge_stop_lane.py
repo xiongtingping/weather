@@ -949,6 +949,35 @@ def low_price_falling_knife_penalty(
     return round(float(k) * (-float(d60)) * (1.0 - float(ba)), 6)
 
 
+def open_peak_edge_floor(
+    *,
+    open_edge: float,
+    p_peak_locked: float | None = None,
+    peak_regime: str | None = None,
+    post_pk_adv: float | None = None,
+    suspend_lock_cap: bool = False,
+) -> float:
+    """1-DOF continuous upstream-probability open-peak edge floor (FINAL_ALL3 / M3p).
+
+    ``open_edge * (1 - eff_peak_locked)`` where ``eff_peak_locked = 0`` during
+    nocturnal warm advection (``peak_regime == 'NOCTURNAL_WARM_ADV'`` or
+    ``post_pk_adv > LOCK_CAP_MAX_POST_PK_ADV``) or ``suspend_lock_cap``, else
+    ``clip(p_peak_locked, 0, 1)``. Replaces the 11-threshold discrete regime
+    edge step table with a single anchor-free continuous probability curve.
+    """
+    e0 = max(0.0, float(_finite_float(open_edge) or 0.0))
+    if e0 <= 0.0:
+        return 0.0
+    p_lk = max(0.0, min(1.0, float(_finite_float(p_peak_locked) or 0.0)))
+    padv = max(0.0, float(_finite_float(post_pk_adv) or 0.0))
+    is_noct = (
+        str(peak_regime or "").strip().upper() == "NOCTURNAL_WARM_ADV"
+        or padv > LOCK_CAP_MAX_POST_PK_ADV
+    )
+    eff_lk = 0.0 if (is_noct or bool(suspend_lock_cap)) else p_lk
+    return round(e0 * (1.0 - eff_lk), 6)
+
+
 def steady_min_kelly_edge_floor(
     *,
     seb_regime: str,
@@ -1027,6 +1056,8 @@ def select_seb_bsm_p1_action(
             if len(live_p1_vals) >= 2
             else (float(live_p1_vals[0]) if live_p1_vals else 0.0)
         )
+    open_peak_e0 = _finite_float(c.get("open_peak_edge_floor"))
+    use_open_peak_cont = open_peak_e0 is not None and open_peak_e0 > 0.0
     knife_k = max(0.0, float(_finite_float(c.get("knife_edge_penalty_k")) or 0.0))
     knife_add = knife_k * math.exp(-max(0.0, float(p1_lead_v)) / 0.025) if knife_k > 0.0 else 0.0
     uncens_k = max(0.0, float(_finite_float(c.get("uncensored_sigma_penalty_k")) or 0.0))
@@ -1054,13 +1085,22 @@ def select_seb_bsm_p1_action(
             )
         else:
             b_reg = seb_regime
-        base_r = regime_required_edge(
-            seb_regime=b_reg,
-            local_hour=local_hour,
-            tau=tau,
-            cfg=c,
-            lock_late_confirmed=lock_late_ok,
-        )
+        if use_open_peak_cont:
+            base_r = open_peak_edge_floor(
+                open_edge=float(open_peak_e0),
+                p_peak_locked=_finite_float(belief.get("p_peak_locked")),
+                peak_regime=str(belief["peak_regime"]) if belief.get("peak_regime") else None,
+                post_pk_adv=_finite_float(belief.get("post_pk_adv")),
+                suspend_lock_cap=bool(belief.get("suspend_lock_cap", False)),
+            )
+        else:
+            base_r = regime_required_edge(
+                seb_regime=b_reg,
+                local_hour=local_hour,
+                tau=tau,
+                cfg=c,
+                lock_late_confirmed=lock_late_ok,
+            )
         uncens_add = (
             uncens_k * max(0.0, float(sigma_tilde_v) - 0.65)
             if (uncens_k > 0.0 and sigma_tilde_v is not None and idx > min_live_idx)
@@ -1324,7 +1364,7 @@ def select_seb_bsm_p1_action(
                 continue
             p1_sum = float(p1_map.get(b1_name, 0.0)) + float(p1_map.get(b2_name, 0.0))
             ps_sum = float(ps_map.get(b1_name, 0.0)) + float(ps_map.get(b2_name, 0.0))
-            if p1_sum < csum + 0.06 - 1e-9 or ps_sum < csum + 0.06 - 1e-9:
+            if p1_sum < csum + min_confirm - 1e-9 or ps_sum < csum + min_confirm - 1e-9:
                 continue
             sp1 = _finite_float(f1.get("spread"))
             sp2 = _finite_float(f2.get("spread"))
@@ -1332,8 +1372,12 @@ def select_seb_bsm_p1_action(
             if sp_sum > max_sp_sum + 1e-9:
                 continue
             raw_ed2 = round(pe_sum - csum, 6)
-            adj_ed2 = round(raw_ed2 - 0.25 * max(0.0, sp_sum - 0.08), 6)
-            req_2b = 0.085 if k == min_live_idx else 0.105
+            adj_ed2 = round(raw_ed2 - sp_pen * max(0.0, sp_sum - 2.0 * sp_free), 6)
+            req_2b = (
+                round(steady_min_kelly_f * max(0.0, 1.0 - csum), 6)
+                if steady_min_kelly_f > 0.0
+                else (0.085 if k == min_live_idx else 0.105)
+            )
             if adj_ed2 >= req_2b - 1e-9:
                 sc2 = adj_ed2 * pe_sum
                 cand2 = {
@@ -4916,6 +4960,7 @@ __all__ = [
     "execute_seb_edge_stop",
     "lane_cost_today",
     "low_price_falling_knife_penalty",
+    "open_peak_edge_floor",
     "plan_seb_edge_stop",
     "prepeak_horizon_penalty",
     "prepeak_solar_tau_penalty",

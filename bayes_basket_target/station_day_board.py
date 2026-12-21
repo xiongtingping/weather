@@ -5561,6 +5561,9 @@ def _obs_vs_fc_shift_view(
         "use_calibrated_seb_shift_a": use_cal_seb_cfg,
         "use_calibrated_seb_mode_a": use_cal_seb_cfg,
         "min_seb_shift_lead_a": float(cfg.get("min_seb_shift_lead_a", 0.05)),
+        "min_kelly_f_a": cfg.get("min_kelly_f_a"),
+        "min_kelly_f_b": cfg.get("min_kelly_f_b"),
+        "require_zone_zero_b": bool(cfg.get("require_zone_zero_b", False)),
         "min_seb_pair_edge_b": cfg.get("min_seb_pair_edge_b"),
         "min_seb_edge_10h_a": min_edge_10h_a_cfg,
         "min_net_edge_10h_a": min_edge_10h_a_cfg,
@@ -5989,6 +5992,12 @@ def _obs_vs_fc_shift_view(
                 sp_eff = target_a_spread if target_a_spread is not None else 0.04
                 sp_pen = float(settings["spread_penalty_frac_a"]) * max(0.0, sp_eff - float(settings["spread_penalty_free_a"]))
                 target_a_net_edge = float(seb_target_prob) - float(target_a_limit_price) - sp_pen
+                kf_a = _float(settings.get("min_kelly_f_a"))
+                if kf_a is not None and kf_a > 0.0 and 0.0 < float(target_a_limit_price) < 1.0:
+                    target_a_req_edge = max(
+                        float(settings.get("min_seb_edge_a") or 0.0),
+                        round(float(kf_a) * (1.0 - float(target_a_limit_price)), 6),
+                    )
         elif p0_base_idx is not None:
             a_idx = max(min_live_idx, min(k_max, p0_base_idx + zone_a))
             target_a_bucket = ordered[a_idx]

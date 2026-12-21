@@ -144,6 +144,7 @@ def _insert_p1_envelope(
     sigma_fut_c: float,
     nu: float = 8.0,
     tau: float = 0.55,
+    hours_to_peak: float | None = None,
     cooling_from_peak_c: float = 0.0,
     rad_forcing_c: float = 0.0,
     wind_forcing_c: float = 0.0,
@@ -180,6 +181,7 @@ def _insert_p1_envelope(
             "wind_forcing_c": float(wind_forcing_c),
             "upper_air_forcing_c": float(upper_air_forcing_c),
             "raw_expected_tmax_c": float(mu_fut_c),
+            **({"hours_to_peak": float(hours_to_peak)} if hours_to_peak is not None else {}),
         },
         "math_receipt": {
             "mu_fut_c": float(mu_fut_c),
@@ -277,6 +279,7 @@ def _seed_store(
     sigma_fut_c: float = 0.55,
     nu: float = 8.0,
     tau: float = 0.55,
+    hours_to_peak: float | None = None,
     cooling_from_peak_c: float = 0.0,
     rad_forcing_c: float = 0.0,
     wind_forcing_c: float = 0.0,
@@ -416,8 +419,8 @@ def test_compute_pure_seb_probabilities_matches_censored_student_t_and_excludes(
 
 
 def test_seb_bsm_p1_joint_belief_regimes_damping_and_disagreement_gate() -> None:
-    # 1) P1-anchored symmetric ambiguity discount: P_exec = max(0, P1 - 0.25 * |P1 - P_seb|),
-    #    zero secondary tau re-blending (alpha_seb == 0.0).
+    # 1) Option-1 P1-anchored conservative belief: P_exec = max(0, P1 - dis_k * |P1 - P_seb|),
+    #    default dis_k == 0.25, zero secondary tau re-blending (alpha_seb == 0.0).
     p1 = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.50, "21°C": 0.30, "22°C": 0.12, "23°C": 0.06, ">=24°C": 0.02}
     ps = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.52, "21°C": 0.28, "22°C": 0.12, "23°C": 0.06, ">=24°C": 0.02}
     j_lock = L.compute_seb_bsm_p1_joint_belief(
@@ -430,13 +433,13 @@ def test_seb_bsm_p1_joint_belief_regimes_damping_and_disagreement_gate() -> None
     assert j_lock["alpha_seb"] == 0.0
     assert j_lock["disagree_penalty_k"] == pytest.approx(0.25)
     assert j_lock["mode_bucket"] == "20°C"
-    # P1=0.30, P_seb=0.28 -> P_exec = 0.30 - 0.25 * 0.02 = 0.295
+    # P1=0.30, P_seb=0.28 -> P_exec = 0.30 - 0.25*0.02 = 0.295
     assert j_lock["p_exec"]["21°C"] == pytest.approx(0.295, abs=1e-5)
-    # P1=0.50, P_seb=0.52 -> P_exec = 0.50 - 0.25 * 0.02 = 0.495 (never inflates above P1!)
+    # P1=0.50, P_seb=0.52 -> P_exec = 0.50 - 0.25*0.02 = 0.495
     assert j_lock["p_exec"]["20°C"] == pytest.approx(0.495, abs=1e-5)
 
-    # Stale P0 divergence (P1=0.52 vs P_seb=0.14 on 21°C -> P_exec = 0.52 - 0.25*0.38 = 0.425;
-    # while unilateral P_seb=0.64 vs P1=0.32 on 20°C -> P_exec = 0.32 - 0.25*0.32 = 0.240, NOT chased!)
+    # Stale P0 divergence (P1=0.52 vs P_seb=0.14 on 21°C -> 0.52 - 0.25*0.38 = 0.425;
+    # unilateral P_seb=0.64 vs P1=0.32 on 20°C -> 0.32 - 0.25*0.32 = 0.240)
     j_stale_p0 = L.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ORDERED_C, geometry=GEOM_C,
         p1_probabilities={"<=18°C": 0.01, "19°C": 0.05, "20°C": 0.32, "21°C": 0.52, "22°C": 0.07, "23°C": 0.02, ">=24°C": 0.01},
@@ -1023,46 +1026,44 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["pair_stake_usdc"] == 3.0
     assert cfg["max_spread"] == 0.18
     assert cfg["min_ask_depth_usdc"] == 1.5
+    assert cfg["max_ask"] == 0.76
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["stop_max_evidence_lag_hours"] == 1
     assert cfg["max_model_age_seconds"] == 1800.0
     assert cfg["max_observation_age_seconds"] == 2100.0
     assert cfg["disagree_penalty_k"] == 0.25
     assert cfg["comode_max_gap"] == 0.0
-    assert cfg["knife_edge_penalty_k"] == 0.045
-    assert cfg["uncensored_sigma_penalty_k"] == 0.06
-    assert cfg["steady_ask_depth_wall_k"] == 0.08
-    assert cfg["prepeak_horizon_penalty_k"] == 0.025
+    assert cfg["open_peak_edge_floor"] == 0.145
     assert cfg["steady_min_kelly_f"] == 0.28
-    assert "stale_prior_penalty_k" not in cfg
-    assert "shift_lead_penalty_k" not in cfg
+    assert cfg["falling_knife_low_px_k"] == 0.35
+    for retired_k in (
+        "stale_prior_penalty_k", "shift_lead_penalty_k", "stale_p0_kelly_damp_k",
+        "falling_knife_low_px_anchor", "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
+        "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k", "tau_prepeak_penalty_k",
+        "tau_prepeak_anchor", "edge_catalyst", "edge_surge", "edge_steady", "edge_late_lock",
+        "f_afternoon_max_ask", "f_afternoon_min_tau", "late_lock_min_tau",
+        "kelly_bankroll_usdc", "kelly_fraction", "kelly_min_stake_usdc", "kelly_max_leg_notional_usdc",
+        "tp_overpriced_margin", "tp_dual_model_confirm_margin", "tp_min_net_gain", "tp_max_bid",
+    ):
+        assert retired_k not in cfg
     assert cfg["enable_subint_quantization"] is True
     assert cfg["max_stop_spread"] == 0.05
-    assert cfg["edge_catalyst"] == 0.085
-    assert cfg["edge_surge"] == 0.115
-    assert cfg["edge_steady"] == 0.135
-    assert cfg["edge_late_lock"] == 0.070
     assert cfg["enable_2b_cover"] is True
+    assert cfg["min_hour_2b"] == 0
+    assert cfg["min_tau_2b"] == 0.45
     assert cfg["min_pair_share_ev_roi_2b"] == 0.06
     assert cfg["enable_maker_wide"] is False
-    assert cfg["dedup_mode"] == "same_bucket_resonance"
-    assert cfg["kelly_sizing_enabled"] is True
-    assert cfg["kelly_bankroll_usdc"] == 100.0
-    assert cfg["kelly_fraction"] == 0.25
-    assert cfg["kelly_min_stake_usdc"] == 2.5
-    assert cfg["kelly_max_leg_notional_usdc"] == 6.0
+    assert cfg["dedup_mode"] == "decouple_a_resonance_b"
+    assert cfg["kelly_sizing_enabled"] is False
     assert cfg["enable_stop_loss"] is True
     assert cfg["stop_policy"] == "dual_model_mid"
     assert cfg["enable_overpriced_tp"] is False
-    assert cfg["tp_overpriced_margin"] == 0.05
-    assert cfg["tp_dual_model_confirm_margin"] == 0.03
-    assert cfg["tp_min_net_gain"] == 0.04
-    assert cfg["tp_max_bid"] == 0.96
     assert cfg["max_entries_per_station_day"] == 2
-    assert cfg["entry_local_hours"] == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-    assert cfg["max_entry_hours_to_peak"] == 6.0
+    assert cfg["entry_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    assert cfg["min_entry_tau"] == 0.30
+    assert cfg["max_entry_hours_to_peak"] == 0.0
     assert cfg["enable_morning_solar_tau_gate"] is False
-    assert cfg["stop_local_hours"] == [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+    assert cfg["stop_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
     assert cfg["require_consistent_sat_mode"] is False
 
 
@@ -1255,8 +1256,18 @@ def test_active_window_tags_for_scope_covers_all_49_stations_10_to_17h_and_18h_s
     from datetime import datetime, timezone
     from bayes_basket_target import lane_common as LC
 
-    cfg_obs = {**strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS, "enabled": True}
-    cfg_seb = {**strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS, "enabled": True}
+    cfg_obs = {
+        **strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS,
+        "enabled": True,
+        "entry_local_hours_a": [8, 9, 10, 11, 12, 13, 14, 15],
+        "entry_local_hours_b": [12, 13, 14, 15, 16, 17, 18],
+    }
+    cfg_seb = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "enabled": True,
+        "entry_local_hours": [9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+        "stop_local_hours": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+    }
 
     # Off-hours: KLGA at 05:40 EST (10:40Z) and ZGGG at 19:40 CST (11:40Z, no open pos) -> []
     dt_1040z = datetime(2026, 12, 6, 10, 40, tzinfo=timezone.utc)
@@ -1373,7 +1384,13 @@ def test_classify_seb_bsm_regime_integer_metar_jitter_and_net_surge_guard() -> N
 
 
 def test_regime_required_edge_separates_surge_swing_from_lock_cap() -> None:
-    cfg = strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS
+    cfg = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "edge_catalyst": 0.085,
+        "edge_surge": 0.115,
+        "edge_steady": 0.135,
+        "edge_late_lock": 0.070,
+    }
     assert L.regime_required_edge(seb_regime=L.REGIME_LOCK_CAP, local_hour=15, tau=0.80, cfg=cfg) == pytest.approx(0.070)
     assert L.regime_required_edge(seb_regime=L.REGIME_LOCK_CAP, local_hour=13, tau=0.60, cfg=cfg) == pytest.approx(0.085)
     assert L.regime_required_edge(seb_regime=L.REGIME_SURGE_SWING, local_hour=11, tau=0.40, cfg=cfg) == pytest.approx(0.115)
@@ -1395,10 +1412,10 @@ def test_disagree_penalty_k_reduces_haircut_and_propagates_via_normalize() -> No
         mu_fut_c=20.1, tau=0.50, disagree_penalty_k=0.25,
     )
     assert b_strong is not None and b_std is not None
-    # Symmetric discount: on "20°C" (|0.36 - 0.56| = 0.20) -> 0.36 - 0.25*0.20 = 0.310 vs 0.36 - 0.35*0.20 = 0.290
+    # P1-anchored Option-1 discount: on "20°C" (P1=0.36, |0.36 - 0.56| = 0.20) -> 0.36 - 0.25*0.20 = 0.310 vs 0.36 - 0.35*0.20 = 0.290
     assert b_std["p_exec"]["20°C"] == pytest.approx(0.310, abs=1e-6)
     assert b_strong["p_exec"]["20°C"] == pytest.approx(0.290, abs=1e-6)
-    # On "21°C" (|0.42 - 0.28| = 0.14) -> 0.42 - 0.25*0.14 = 0.385 vs 0.42 - 0.35*0.14 = 0.371
+    # On "21°C" (P1=0.42, |0.42 - 0.28| = 0.14) -> 0.42 - 0.25*0.14 = 0.385 vs 0.42 - 0.35*0.14 = 0.371
     assert b_std["p_exec"]["21°C"] == pytest.approx(0.385, abs=1e-6)
     assert b_strong["p_exec"]["21°C"] == pytest.approx(0.371, abs=1e-6)
 
@@ -1696,11 +1713,19 @@ def test_s2c4_us_f_afternoon_max_ask_086_and_notional_floor(tmp_path, monkeypatc
     monkeypatch.setattr(exit_orders, "live_intent_armed", lambda: True)
     monkeypatch.setattr(L, "assert_mos_current_root", lambda *a, **kw: None)
 
-    cfg = {
+    # Default FINAL_ALL3 config uses uniform max_ask=0.76 across all 49 stations (no US °F 0.86 special-case)
+    cfg_live = {
         **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
         "enabled": True,
         "stake_usdc": 2.0,
         "live_ws_book": False,
+    }
+    assert L.effective_1b_caps(cfg=cfg_live, settlement_unit="F", local_hour=13, stake_usdc=2.0) == pytest.approx((0.76, 3.85))
+    cfg = {
+        **cfg_live,
+        "f_afternoon_max_ask": 0.86,
+        "f_afternoon_start_hour": 13,
+        "f_afternoon_max_leg_notional_usdc": 4.50,
     }
     # 1) Direct helper check across C vs F and <13h vs >=13h at stake=2.0 and stake=5.0
     assert L.effective_1b_caps(cfg=cfg, settlement_unit="C", local_hour=14, stake_usdc=2.0) == pytest.approx((0.76, 3.85))
@@ -1740,9 +1765,10 @@ def test_s2c4_us_f_afternoon_max_ask_086_and_notional_floor(tmp_path, monkeypatc
 
     # 3) Also verify non-US 'C' station @ ask=0.74 (walk to 0.75 -> 5*0.75=3.75 USDC <= 3.85) fills at stake=2.0!
     conn_c, _ = _seed_store(
-        tmp_path, mu_fut_c=20.0, sigma_fut_c=0.18, evidence_hour=14, tau=0.82,
+        tmp_path, mu_fut_c=20.0, sigma_fut_c=0.14, evidence_hour=14, tau=0.82,
         cooling_from_peak_c=1.2, p1_probabilities=p1_hi, asks={**asks_79, "20°C": 0.74},
         bids={**bids_79, "20°C": 0.72}, depths={"20°C": 20.0},
+        hard_excluded="<=18°C,19°C", excluded_indices=[0, 1],
         decision_at_utc="2026-12-01T06:04:00Z", fresh_until_utc="2026-12-01T08:04:00Z",
         book_observed_at="2026-12-01T06:05:00Z",
     )
@@ -1966,7 +1992,7 @@ def test_seb_lane_cost_today_uses_actual_notional_and_event_date_isolation(
         mu_fut_c=21.0,
         sigma_fut_c=0.45,
         evidence_hour=10,
-        tau=0.25,
+        tau=0.35,
         p1_probabilities={"<=18°C": 0.01, "19°C": 0.04, "20°C": 0.25, "21°C": 0.50, "22°C": 0.16, "23°C": 0.03, ">=24°C": 0.01},
         asks={"<=18°C": 0.05, "19°C": 0.08, "20°C": 0.30, "21°C": 0.20, "22°C": 0.20, "23°C": 0.10, ">=24°C": 0.05},
         bids={"<=18°C": 0.02, "19°C": 0.05, "20°C": 0.26, "21°C": 0.18, "22°C": 0.16, "23°C": 0.06, ">=24°C": 0.02},
@@ -2191,6 +2217,7 @@ def test_combination1_seb2_frozen_morning_solar_tau_and_frost_gate(tmp_path: Pat
         "live_ws_book": False,
         "max_observation_age_seconds": None,
         "enable_morning_solar_tau_gate": True,
+        "min_entry_tau": 0.0,
         "max_entry_hours_to_peak": None,
     }
     res = L.plan_seb_edge_stop(
@@ -2226,7 +2253,13 @@ def test_combination1_seb2_frozen_morning_solar_tau_and_frost_gate(tmp_path: Pat
 
 
 def test_v12_lock_cap_replaces_standalone_tau80_and_guards_nocturnal_advection() -> None:
-    cfg = strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS
+    cfg = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "edge_catalyst": 0.085,
+        "edge_surge": 0.115,
+        "edge_steady": 0.135,
+        "edge_late_lock": 0.070,
+    }
 
     # 1) Standalone high tau >= 0.80 with zero cooling and p_peak_locked < 0.65 (e.g. 2026-12-11 RJTT 14h)
     #    must NOT trigger LOCK_CAP -> falls back to STEADY.
@@ -2342,6 +2375,8 @@ def test_v12_lock_cap_replaces_standalone_tau80_and_guards_nocturnal_advection()
 def test_v14_alignment_p1_p3_p5_strict_mode_knife_edge_sigma_and_non_cannibalizing_fallback_2b() -> None:
     cfg = dict(strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS)
     cfg["steady_min_kelly_f"] = 0.0
+    cfg["open_peak_edge_floor"] = 0.0
+    cfg["uncensored_sigma_penalty_k"] = 0.06
 
     # 1) P1: comode_max_gap=0.0 blocks Rank-2 co-mode adverse selection even when Rank-2 is cheaper!
     p1_tie = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.44, "21°C": 0.42, "22°C": 0.10, "23°C": 0.03, ">=24°C": 0.01}
@@ -2409,9 +2444,9 @@ def test_v14_zero_param_same_mode_1b_gate_blocks_split_mode_and_allows_fallback_
     cfg_no_2b = {**strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS, "enable_2b_cover": False}
     cfg_with_2b = dict(strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS)
 
-    # P1 mode = '21°C' (0.45), P_seb mode = '20°C' (0.46, with '21°C' = 0.34)
-    p1_sp = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.35, "21°C": 0.45, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
-    ps_sp = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.46, "21°C": 0.34, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
+    # P1 mode = '21°C' (0.50), P_seb mode = '20°C' (0.49, with '21°C' = 0.37); min(P1, P_seb) mode = '21°C' (0.37 > 0.36), pair sum = 0.73 >= 0.72
+    p1_sp = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.36, "21°C": 0.50, "22°C": 0.08, "23°C": 0.04, ">=24°C": 0.02}
+    ps_sp = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.49, "21°C": 0.37, "22°C": 0.08, "23°C": 0.04, ">=24°C": 0.02}
     b_sp = L.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ORDERED_C, geometry=GEOM_C, p1_probabilities=p1_sp, p_seb=ps_sp,
         mu_fut_c=20.4, tau=0.55, p_peak_locked=0.35, sigma_fut_eff_c=0.55,
@@ -2739,12 +2774,12 @@ def test_sw2_steady_ask_depth_wall_penalty_helper():
     ) == L.steady_ask_depth_wall_penalty(
         seb_regime=L.REGIME_STEADY, ask_depth_usdc=30.0, stake_usdc=3.0, wall_k=0.08
     )
-    # Physical conviction regimes (LOCK_CAP / SURGE_SWING) are completely exempt
+    # Option-1: LOCK_CAP and SURGE_SWING are both exempt (SW2 seller-wall applies strictly to STEADY)
     assert L.steady_ask_depth_wall_penalty(
         seb_regime=L.REGIME_LOCK_CAP, ask_depth_usdc=200.0, stake_usdc=3.0, wall_k=0.08
     ) == 0.0
     assert L.steady_ask_depth_wall_penalty(
-        seb_regime=L.REGIME_SURGE_SWING, ask_depth_usdc=200.0, stake_usdc=3.0, wall_k=0.08
+        seb_regime=L.REGIME_SURGE_SWING, ask_depth_usdc=61.4, stake_usdc=3.0, wall_k=0.08
     ) == 0.0
     # wall_k=0 disables cleanly
     assert L.steady_ask_depth_wall_penalty(
@@ -2758,6 +2793,7 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
     geom = finite_geometry(ordered, {"<=17°C": [None, 17.5], "18°C": [17.5, 18.5], ">=19°C": [18.5, None]})
     base_cfg = {
         "stake_usdc": 3.0,
+        "open_peak_edge_floor": 0.0,
         "edge_catalyst": 0.085,
         "edge_surge": 0.115,
         "edge_steady": 0.135,
@@ -2827,7 +2863,7 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
     assert res_huge_pass["selected"] is not None
     assert res_huge_pass["selected"]["steady_wall_penalty"] > 0.11
 
-    # Case 4: SURGE_SWING with $100 wall -> EXEMPT (0 wall penalty, passes at 0.115 base req)
+    # Case 4: SURGE_SWING with $100 wall -> exempt under Option-1 STEADY-only wall penalty (0 wall penalty, passes at 0.115 base req)
     belief_surge = L.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ordered, geometry=geom,
         p1_probabilities={"<=17°C": 0.15, "18°C": 0.48, ">=19°C": 0.37},
@@ -2842,7 +2878,29 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
     assert res_surge["selected"] is not None
     assert res_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
     assert res_surge["selected"]["steady_wall_penalty"] == 0.0
-    assert res_surge["selected"]["req_edge"] == 0.115
+    assert res_surge["selected"]["req_edge"] == pytest.approx(0.115, abs=1e-6)
+
+    # Case 5: LOCK_CAP with $100 wall -> remains EXEMPT (0 wall penalty, passes at 0.085 base req)
+    belief_lock = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.55, "18°C": 0.30, ">=19°C": 0.15},
+        p_seb={"<=17°C": 0.55, "18°C": 0.30, ">=19°C": 0.15},
+        mu_fut_c=17.0, tau=0.65, p_peak_locked=0.80,
+    )
+    assert belief_lock is not None
+    lock_book = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.40, "shares": 250.0}], "bid_levels": [{"price": 0.36, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.35, "shares": 20.0}], "bid_levels": [{"price": 0.31, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.25, "shares": 20.0}], "bid_levels": [{"price": 0.21, "shares": 20.0}]},
+    ]
+    res_lock = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=belief_lock,
+        book_buckets=lock_book, local_hour=14, cfg=base_cfg,
+    )
+    assert res_lock["selected"] is not None
+    assert res_lock["selected"]["seb_regime"] == L.REGIME_LOCK_CAP
+    assert res_lock["selected"]["steady_wall_penalty"] == 0.0
+    assert res_lock["selected"]["req_edge"] == 0.085
 
 
 def test_t3_prepeak_horizon_penalty_formula_and_surge_exemption():
@@ -2883,6 +2941,7 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
     geom = finite_geometry(ordered, {"<=17°C": [None, 17.5], "18°C": [17.5, 18.5], ">=19°C": [18.5, None]})
     base_cfg = {
         "stake_usdc": 3.0,
+        "open_peak_edge_floor": 0.0,
         "edge_catalyst": 0.085,
         "edge_surge": 0.115,
         "edge_steady": 0.135,
@@ -3028,13 +3087,13 @@ def test_steady_min_kelly_edge_floor_formula_and_regime_exemptions():
     assert L.steady_min_kelly_edge_floor(
         seb_regime=L.REGIME_STEADY, best_ask=0.20, min_kelly_f=0.30
     ) == 0.24
-    # LOCK_CAP & SURGE_SWING strictly exempt
+    # All 3 regimes (STEADY / LOCK_CAP / SURGE_SWING) share the uniform binary Kelly floor (Plan A / G1)
     assert L.steady_min_kelly_edge_floor(
         seb_regime=L.REGIME_LOCK_CAP, best_ask=0.30, min_kelly_f=0.30
-    ) == 0.0
+    ) == 0.21
     assert L.steady_min_kelly_edge_floor(
         seb_regime=L.REGIME_SURGE_SWING, best_ask=0.30, min_kelly_f=0.30
-    ) == 0.0
+    ) == 0.21
     # Disabled or invalid ask cleanly returns 0.0
     assert L.steady_min_kelly_edge_floor(
         seb_regime=L.REGIME_STEADY, best_ask=0.30, min_kelly_f=0.0
@@ -3056,6 +3115,7 @@ def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_
     geom = finite_geometry(ordered, {"<=17°C": [None, 17.5], "18°C": [17.5, 18.5], ">=19°C": [18.5, None]})
     base_cfg = {
         "stake_usdc": 3.0,
+        "open_peak_edge_floor": 0.0,
         "edge_catalyst": 0.085,
         "edge_surge": 0.115,
         "edge_steady": 0.135,
@@ -3137,7 +3197,8 @@ def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_
     assert r_wall["best_raw"]["steady_kelly_floor"] == 0.21
     assert r_wall["best_raw"]["req_edge"] == pytest.approx(0.135 + r_wall["best_raw"]["steady_wall_penalty"], abs=1e-6)
 
-    # 5) SURGE_SWING at ask=0.30 -> EXEMPT (steady_kelly_floor == 0.0, passes at 0.115)
+    # 5) SURGE_SWING at ask=0.30 -> shares uniform Kelly floor (Plan A / G1):
+    #    blocks thin-edge 0.19 < 0.21 trap, passes strong-edge 0.22 >= 0.21, and natively falls through to TAKER_2B!
     b_surge = L.compute_seb_bsm_p1_joint_belief(
         ordered_buckets=ordered, geometry=geom,
         p1_probabilities={"<=17°C": 0.21, "18°C": 0.49, ">=19°C": 0.30},
@@ -3148,10 +3209,80 @@ def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_
     r_surge = L.select_seb_bsm_p1_action(
         ordered_buckets=ordered, belief=b_surge, book_buckets=_mk_book(0.30, 0.26), local_hour=12, cfg=base_cfg,
     )
-    assert r_surge["selected"] is not None
-    assert r_surge["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
-    assert r_surge["selected"]["steady_kelly_floor"] == 0.0
-    assert r_surge["selected"]["req_edge"] == 0.115
+    assert r_surge["selected"] is None
+    assert r_surge["best_raw"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert r_surge["best_raw"]["steady_kelly_floor"] == 0.21
+    assert r_surge["best_raw"]["req_edge"] == 0.21
+
+    b_surge_ok = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.18, "18°C": 0.52, ">=19°C": 0.30},
+        p_seb={"<=17°C": 0.18, "18°C": 0.52, ">=19°C": 0.30},
+        mu_fut_c=18.0, tau=0.45, rad_forcing_c=0.35, wind_forcing_c=0.10, p0_mu_c=17.5,
+    )
+    assert b_surge_ok is not None
+    r_surge_ok = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_surge_ok, book_buckets=_mk_book(0.30, 0.26), local_hour=12, cfg=base_cfg,
+    )
+    assert r_surge_ok["selected"] is not None
+    assert r_surge_ok["selected"]["seb_regime"] == L.REGIME_SURGE_SWING
+    assert r_surge_ok["selected"]["req_edge"] == 0.21
+
+    # Native TAKER_2B fallback when SURGE_SWING 1B is blocked by Kelly floor at tau>=0.45
+    cfg_2b = {**base_cfg, "enable_2b_cover": True, "min_hour_2b": 0, "min_tau_2b": 0.45}
+    book_2b_fb = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.15, "shares": 20.0}], "bid_levels": [{"price": 0.12, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.30, "shares": 20.0}], "bid_levels": [{"price": 0.26, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.32, "shares": 20.0}], "bid_levels": [{"price": 0.28, "shares": 20.0}]},
+    ]
+    r_surge_2b = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_surge, book_buckets=book_2b_fb, local_hour=12, cfg=cfg_2b,
+    )
+    assert r_surge_2b["selected"] is not None
+    assert r_surge_2b["selected"]["execution_mode"] == L.MODE_TAKER_2B
+    assert set(r_surge_2b["selected"]["buckets"]) == {"18°C", ">=19°C"}
+
+    # 6) LOCK_CAP shares binary Kelly floor (B1_LOCK_KELLY_028): blocks thin-edge mid-ask lock trap (0.09 < 0.159),
+    #    while passing strong-conviction lock (0.20 >= 0.12)
+    b_lock_trap = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.56, "18°C": 0.30, ">=19°C": 0.14},
+        p_seb={"<=17°C": 0.56, "18°C": 0.30, ">=19°C": 0.14},
+        mu_fut_c=17.0, tau=0.80, p_peak_locked=0.82,
+    )
+    assert b_lock_trap is not None
+    lock_book_trap = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.47, "shares": 20.0}], "bid_levels": [{"price": 0.43, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.35, "shares": 20.0}], "bid_levels": [{"price": 0.31, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.18, "shares": 20.0}], "bid_levels": [{"price": 0.14, "shares": 20.0}]},
+    ]
+    r_lock_trap = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_lock_trap, book_buckets=lock_book_trap, local_hour=15, cfg=base_cfg,
+    )
+    assert r_lock_trap["selected"] is None
+    assert r_lock_trap["best_raw"]["seb_regime"] == L.REGIME_LOCK_CAP
+    assert r_lock_trap["best_raw"]["steady_kelly_floor"] == pytest.approx(0.159, abs=1e-6)
+    assert r_lock_trap["best_raw"]["req_edge"] == pytest.approx(0.159, abs=1e-6)
+
+    b_lock_ok = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered, geometry=geom,
+        p1_probabilities={"<=17°C": 0.80, "18°C": 0.15, ">=19°C": 0.05},
+        p_seb={"<=17°C": 0.80, "18°C": 0.15, ">=19°C": 0.05},
+        mu_fut_c=17.0, tau=0.80, p_peak_locked=0.82,
+    )
+    assert b_lock_ok is not None
+    lock_book_ok = [
+        {"bucket": "<=17°C", "ask_levels": [{"price": 0.60, "shares": 20.0}], "bid_levels": [{"price": 0.56, "shares": 20.0}]},
+        {"bucket": "18°C", "ask_levels": [{"price": 0.25, "shares": 20.0}], "bid_levels": [{"price": 0.21, "shares": 20.0}]},
+        {"bucket": ">=19°C", "ask_levels": [{"price": 0.15, "shares": 20.0}], "bid_levels": [{"price": 0.11, "shares": 20.0}]},
+    ]
+    r_lock_ok = L.select_seb_bsm_p1_action(
+        ordered_buckets=ordered, belief=b_lock_ok, book_buckets=lock_book_ok, local_hour=15, cfg=base_cfg,
+    )
+    assert r_lock_ok["selected"] is not None
+    assert r_lock_ok["selected"]["seb_regime"] == L.REGIME_LOCK_CAP
+    assert r_lock_ok["selected"]["steady_kelly_floor"] == pytest.approx(0.12, abs=1e-6)
+    assert r_lock_ok["selected"]["req_edge"] == pytest.approx(0.12, abs=1e-6)
 
 
 def test_madis_soft_bucket_exceeded_refusal_since_awc_and_fail_soft() -> None:
@@ -3248,6 +3379,7 @@ def test_madis_soft_bucket_exceeded_refusal_since_awc_and_fail_soft() -> None:
         conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
     ) == "madis_soft_bucket_exceeded"
     conn.close()
+
 
 
 
