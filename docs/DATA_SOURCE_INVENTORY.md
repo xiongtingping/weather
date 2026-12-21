@@ -81,7 +81,7 @@ scope: Verified inventory of all local SSD (repo + hot-tier) and external HDD (c
 | **2 年原生确定性历史曲线库** | `weather_ssd/data/tmax_physics/native_det_historical.db` → `calibration_regional_point_run` | `85.5 MiB` / **`81,634` 行** | **49 / 49** | **2024-11-01 ~ 2026-08-12** | 纯原生 `ECMWF_IFS_HRES` + `NOAA_GFS_025` 历史 |
 | **原生确定性逐小时物理场（已冷迁）** | `/Volumes/weather_data/weather_cold/t1_cache_offload_20261219/weather_ssd_data/deterministic_point_physics.db` | `343.9 MiB` / **`161,145` 行** | **49 / 49** | **2026-07-25 ~ 2026-11-29** | `pr, sw, tcc, td` 等逐小时物理场（注：12-19 已从 `weather_ssd/data/` 迁入冷层） |
 | **3 年 D-1 逐小时预报与低云捕获** | `weather_ssd/data/tmax_physics/train.db` → `forecast_d1_hourly` & `forecast_lowcloud_capture` | `9,901,248` & `50,568` 行 | **49 / 49** | **2024-01-01 ~ 2026-12-11** | D-1 逐小时全要素预报 + 低云前向捕获 |
-| **6 大集合成员逐小时轨迹（⚠️ 双份分叉）** | ① `weather_hot/runtime/member_trajectories.db`（旧停更）<br>② `weather_ssd/data/runtime/bayes_basket_target_nwp/member_trajectories.db`（在写） | ① `477.1 MiB` / `153,310` 行<br>② `105.9 MiB` / `34,303` 行 | **49 / 48** | ① **09-29 ~ 12-11**<br>② **09-19 ~ 12-23**（在写） | 后续复用请注意两库时间衔接与去重！ |
+| **6 大集合成员逐小时轨迹（已合并统一热层）** | `weather_hot/runtime/member_trajectories.db`（`data/runtime/bayes_basket_target_nwp/` 软链指向） | `577.3 MiB` / **`185,799` 行** | **49 / 49** | **2026-09-19 ~ 2026-12-23**（在写） | 已于 12-21 无损合并两份分叉并统一软链（`1,814` 重叠键 100% 一致） |
 | **AIFS 集合历史全轮次研究库（冷层）** | `/Volumes/weather_data/weather_cold/aifs_ens_research/aifs_ens_allruns.db` & `aifs_ens_members.db` | `2.44 GiB` (`2,507,262` 行) + `854 MiB` (`854,505` 行) | 45–49 站 | 2026-09 封存（`384` runs） | 含 `research_aifs_step_values` 压缩温度格点与历史成员日高 |
 | **AIGEFS 集合历史全轮次研究库（冷层）** | `/Volumes/weather_data/weather_cold/aigefs_ens_research/aigefs_ens_allruns.db` | `1.49 GiB` / `1,556,448` 行 | 45–49 站 | 2026-09 封存（`392` runs） | 含 `research_aigefs_step_values` 压缩格点 |
 | **NWP 原始归档包 & 历史冷捕（冷层）** | `/Volumes/weather_data/weather_cold/nwp_raw_tar_20261029/` & `nwp_cold/` | `752 MiB` tar + `captures/` + `taf_revision_training/` | — | 2026-07 ~ 10 | `official_nwp_sources_gefs_pf50_older_7d.tar` 等 |
@@ -101,8 +101,8 @@ scope: Verified inventory of all local SSD (repo + hot-tier) and external HDD (c
 | **实时官方 CLOB WS 盘口（唯一实时源）** | `weather_hot/market_ws/`（`market_ws_quote_shards/` 1,575 分片 + manifest） | 实时滚动至 **12-21 20:44** | 生产唯一合法实时盘口来源 |
 | **实时官方 L2 帧月度归档侧车（热层 · 新）** | `weather_hot/l2_archive/official_l2_frames_2026_12.sqlite` | `55.6 MiB` / **`71,849` 行**（`616` slots） | 48 站，**2026-12-19 04:40Z ~ 12-21 12:40Z**（5m 级实时官方多档 L2，压缩 `buckets_zlib`） |
 | **停写冷快照盘口库（禁作实时源）** | `weather_hot/market_ws_official_evidence.sqlite`（12-10 停写） | `756.1 MiB` / `79,592` 快照 | 2026-07-28 ~ 2026-12-10；仅作历史回放参考 |
-| **L2 零泄露回测面板与缓存（热层）** | `weather_hot/cache/`（总计 **`2.54 GiB`**） | • `zero_leakage_panel_v2.pkl` (`192M`) + `_zero_leak_*.pkl` (`337M`)<br>• `live_regime_l2_clob_60d_v32_1.pkl` (`263M`, 现软链指向) + 4 份旧 `60d*.pkl` (`949M`)<br>• `v32_clean_panel_f1_f6.pkl` (`79M`)、`v32_clean_l2_stage_a_60d.pkl` (`34M`) | **⚠️ 注意**：`live_regime_l2_clob_current.json` 当前仍绑定 `p0_seb_bayes_v32_1`（落后于现役 `v34`） |
-| **服务负载 / 保留索引 / 权重训练库** | • `weather_hot/runtime/serving_payload_cache.db` (`396.8M`, 停在 12-07) vs `data/runtime/.../serving_payload_cache.db` (`23.6M`, 12-01..18)<br>• `weather_hot/runtime/native_retention_ref_cache.sqlite` (`165.5M`)<br>• `weather_hot/runtime/p0_admitted_scope_memo_v1.sqlite` (`87.0M`, 在写至 12-21)<br>• `data/fusion_blend_training.db` (`85.5M`, 含 `station_model_weight_fact` `54,295` 行)<br>• `data/runtime/bayes_basket_target_cash_phase/forward_observations.sqlite3` (`45.1M`)<br>• `data/clob_order_service_idempotency.sqlite` (`1.1M`, 实时订单幂等库) | 详见左列 | 另有历史纸盘库 `paper_ledger.db` (`8.7M`)、`paper_ledger_aligned.db` (`8.1M`)、`tiebreak_cell_shadow.db` (`0.3M`) |
+| **L2 零泄露回测面板与缓存（热层）** | `weather_hot/cache/`（总计 **`~2.8 GiB`**） | • `zero_leakage_panel_v2.pkl` (`192M`) + `_zero_leak_*.pkl` (`337M`)<br>• **`live_regime_l2_clob_60d_v34.pkl` (`262.9M`, 现软链指向 `current.pkl`)** + 旧 `60d*.pkl`<br>• `v32_clean_panel_f1_f6.pkl` (`79M`)、`v32_clean_l2_stage_a_60d.pkl` (`34M`) | 已于 12-21 同步对齐现役 `p0_seb_bayes_v34`（`5960c5a718d7`），`main=21,752` / `early=21,728` |
+| **服务负载 / 保留索引 / 权重训练库** | • `weather_hot/runtime/serving_payload_cache.db`（`415.8M`, **`186,096` 行**, `07-28..12-18`, `sampler_pass=1,791`；`data/runtime/bayes_basket_target_nwp/` 已软链指向）<br>• `weather_hot/runtime/native_retention_ref_cache.sqlite` (`165.5M`)<br>• `weather_hot/runtime/p0_admitted_scope_memo_v1.sqlite` (`87.0M`, 在写至 12-21)<br>• `data/fusion_blend_training.db` (`85.5M`, 含 `station_model_weight_fact` `54,295` 行)<br>• `data/runtime/bayes_basket_target_cash_phase/forward_observations.sqlite3` (`45.1M`)<br>• `data/clob_order_service_idempotency.sqlite` (`1.1M`, 实时订单幂等库) | 详见左列 | 另有历史纸盘库 `paper_ledger.db` (`8.7M`)、`paper_ledger_aligned.db` (`8.1M`)、`tiebreak_cell_shadow.db` (`0.3M`) |
 
 ---
 
@@ -129,9 +129,8 @@ scope: Verified inventory of all local SSD (repo + hot-tier) and external HDD (c
 
 ---
 
-## 八、本轮盘点发现的 4 项资源治理提醒（未擅动，供参考）
+## 八、本轮盘点与收口治理状态
 
-1. **双份分叉库**：`member_trajectories.db`（热层 `477M` 停于 12-11 vs 主仓 `106M` 在写至 12-23）与 `serving_payload_cache.db`（热层 `397M` 停于 12-07 vs 主仓 `24M` 12-01..18）存在两处物理副本，写脚本前请显式核对路径。
-2. **SSD 可释放候选（当前余 `21 GiB`）**：`weather_hot/cache/` 下保留了 4 份旧 `live_regime_l2_clob_60d*.pkl`（合计 ~`950 MiB`），及 12-10 已停写的 `market_ws_official_evidence.sqlite`（`756 MiB`），如 SSD 再次紧张可优先考虑冷迁。
-3. **L2 面板版本待同步**：`weather_hot/cache/live_regime_l2_clob_current.json` 仍指 `p0_seb_bayes_v32_1`，后续跑 L2 回放前需随现役 `p0_seb_bayes_v34` 同步刷新。
-4. **外置盘旧仓副本**：`/Volumes/weather_data/weather/` 为 12-10 迁移前的旧主仓副本，仅作历史冷备，避免误当主仓读取。
+1. **已闭环（12-21）**：`member_trajectories.db` 与 `serving_payload_cache.db` 双份分叉已无损合并（`PRAGMA quick_check=ok`）并通过软链统一归位至 `/Users/xiong/weather_hot/runtime/`；`live_regime_l2_clob_current.json` 与 `live_regime_l2_clob_60d_current.pkl` 已自动同步对齐现役 `p0_seb_bayes_v34`。
+2. **SSD 可冷迁候选（当前余 `21 GiB`）**：`weather_hot/cache/` 下保留了 5 份旧 `live_regime_l2_clob_60d*.pkl`（含旧 `v32_1`，合计 `~1.2 GiB`），及 12-10 已停写的 `market_ws_official_evidence.sqlite`（`756 MiB`），如 SSD 再次紧张可优先考虑冷迁。
+3. **外置盘旧仓副本**：`/Volumes/weather_data/weather/` 为 12-10 迁移前的旧主仓副本，仅作历史冷备，避免误当主仓读取。
