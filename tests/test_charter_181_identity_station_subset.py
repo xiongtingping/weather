@@ -543,7 +543,8 @@ def test_the_fingerprint_follows_the_scripts_the_sweep_runs(tmp_path, monkeypatc
 
 def test_the_charter_carries_the_restart_rule() -> None:
     text = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8")
-    body = text[text.index("\n181. "):text.index("\n182. ")]
+    import re
+    body = re.search(r"(?ms)^181\.\s+.*?(?=^\d+\.\s+|\Z)", text).group(0)
     for phrase in ("（七）", "identity_pass_state_path", "identity_pass_state.json",
                    "adopted_staged_at_utc", "stage_asos_substitute_observation_facts.py"):
         assert phrase in body

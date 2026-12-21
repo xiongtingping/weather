@@ -122,7 +122,7 @@ def test_serving_the_gate_the_certificate_and_the_charter_say_the_same_thing() -
     declared = sa.version_effective_from("P0", "calibrated_native_cross_ensemble_p0_v30")
     assert declared and declared == sa.version_effective_from("P0-M", "p0m_taf_likelihood_v33") \
         == sa.version_effective_from("P1", "p1_joint_likelihood_v41")
-    charter = read("docs/constitution/SYSTEM_CHARTER.md")
+    charter = read("docs/constitution/SYSTEM_CHARTER_ARCHIVE_2026.md")
     line = next(l for l in charter.splitlines() if l.startswith("273. "))
     for word in ("spread_adjusted_pool_v1", "PM_P0_SLP", "0.6", "0.8", "1.0", "v30", "v33", "v41", "裁决人：熊先生"):
         assert word in line, word

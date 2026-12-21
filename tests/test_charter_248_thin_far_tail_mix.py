@@ -342,7 +342,7 @@ def test_every_serving_face_resolves_the_slice_through_one_resolver() -> None:
     cells = read("bayes_basket_target/center_width_store.py")
     assert "_search_slice_lambda" not in cells
     assert "_search_slice_tail(" in cells and "apply_tail_mix(" in cells
-    charter = read("docs/constitution/SYSTEM_CHARTER.md")
+    charter = read("docs/constitution/SYSTEM_CHARTER_ARCHIVE_2026.md")
     line = next(l for l in charter.splitlines() if l.startswith("248. "))
     for word in ("apply_tail_mix", "TAIL_MIX_SCALE", "TAIL_MIX_WEIGHT_GRID", "tail_mix_weight", "尾重", "v26", "v29", "v37", "裁决人：熊先生"):
         assert word in line, word

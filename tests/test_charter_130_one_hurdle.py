@@ -230,7 +230,7 @@ def test_six_percent_seats_four_percent_does_not_and_zero_rebuilds_it(monkeypatc
 
 
 def test_the_clause_names_what_the_code_does() -> None:
-    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8")
+    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER_ARCHIVE_2026.md").read_text(encoding="utf-8")
     clause = next(l for l in charter.split("\n") if l.lstrip().startswith("130. "))
     for needle in (
         "ECONOMIC_HURDLE_V1", "0.05", "clears_economic_hurdle_v1", "PM_ECONOMIC_HURDLE",

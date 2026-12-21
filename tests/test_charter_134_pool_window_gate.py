@@ -442,7 +442,7 @@ def test_charter_134_names_the_window_gate() -> None:
     charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(
         encoding="utf-8"
     )
-    clause = charter.split("\n134. ", 1)[1].split("\n135. ", 1)[0]
+    clause = charter.split("\n134. ", 1)[1].split("\n", 1)[0]
     assert "（七）" in clause
     assert STABLE_POOL_GATE_RULE in clause
     assert f"{STABLE_POOL_GATE_WINDOW_DAYS} 个" in clause

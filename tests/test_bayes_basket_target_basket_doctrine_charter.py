@@ -37,7 +37,7 @@ CHARTER = (
     Path(__file__).resolve().parents[1]
     / "docs"
     / "constitution"
-    / "SYSTEM_CHARTER.md"
+    / "SYSTEM_CHARTER_ARCHIVE_2026.md"
 )
 
 

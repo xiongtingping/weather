@@ -175,7 +175,7 @@ def test_no_second_belief_enters_by_default() -> None:
 def test_charter_72_names_the_three_readers() -> None:
     """The clause and the code name the same three variables."""
 
-    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(
+    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER_ARCHIVE_2026.md").read_text(
         encoding="utf-8"
     )
     clause = next(

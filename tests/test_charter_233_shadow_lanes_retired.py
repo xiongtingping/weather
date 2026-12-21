@@ -147,6 +147,6 @@ def test_the_lanes_code_and_refits_are_gone() -> None:
 
 
 def test_the_charter_records_the_ruling() -> None:
-    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8")
+    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER_ARCHIVE_2026.md").read_text(encoding="utf-8")
     clause = charter.split("\n233. ", 1)[1]
     assert "退役影子" in clause and "占号" not in clause.split("\n", 1)[0]

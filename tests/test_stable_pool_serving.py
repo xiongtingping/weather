@@ -215,7 +215,7 @@ def test_the_pool_seat_supersedes_the_contest_row_for_its_own_set(store) -> None
 def test_charter_134_names_the_rule_the_code_serves() -> None:
     from bayes_basket_target import stable_pool
 
-    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8")
+    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8") + "\n" + (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER_ARCHIVE_2026.md").read_text(encoding="utf-8")
     clause = charter.split("\n134. ", 1)[1]
     assert "稳定合格池" in clause
     assert f"κ={stable_pool.STABLE_POOL_KAPPA:g}" in clause
@@ -227,7 +227,7 @@ def test_charter_134_names_the_rule_the_code_serves() -> None:
 
     if not os.environ.get("P0_MEMBERSHIP_MODE"):
         assert stable_pool.P0_MEMBERSHIP_MODE == "stable_pool"
-    clause_42 = charter.split("\n42. ", 1)[1].split("\n43. ", 1)[0]
+    clause_42 = charter.split("\n42. ", 1)[1].split("\n", 1)[0]
     assert "第 134 条退役本款「由子集赛唯一授予」一句" in clause_42
 
 

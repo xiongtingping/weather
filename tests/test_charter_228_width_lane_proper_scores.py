@@ -161,7 +161,7 @@ def test_the_old_single_score_machinery_is_gone() -> None:
 
 
 def test_charter_228_records_the_rule() -> None:
-    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER.md").read_text(encoding="utf-8")
+    charter = (ROOT / "docs" / "constitution" / "SYSTEM_CHARTER_ARCHIVE_2026.md").read_text(encoding="utf-8")
     clause = charter.split("\n228. ", 1)[1].split("\n", 1)[0]
     for needle in ("第 211", "第 224", "1e-3", "站日", "窗口", "0.75", "裁决人：用户"):
         assert needle in clause, needle

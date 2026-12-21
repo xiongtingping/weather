@@ -202,7 +202,7 @@ def test_every_face_resolves_the_share_through_one_resolver() -> None:
     assert '"mode_shoulder": load_center_width_mode_shoulder(' in asof
     served = read("bayes_basket_target/served_shape.py")
     assert served.index("apply_mode_shoulder(") < served.index("apply_peak_ceiling(")
-    charter = read("docs/constitution/SYSTEM_CHARTER.md")
+    charter = read("docs/constitution/SYSTEM_CHARTER_ARCHIVE_2026.md")
     line = next(l for l in charter.splitlines() if l.startswith("271. "))
     for word in ("apply_mode_shoulder", "MODE_SHOULDER_SHARE_GRID", "mode_shoulder_json", "v29", "v32", "v40", "裁决人：熊先生"):
         assert word in line, word
