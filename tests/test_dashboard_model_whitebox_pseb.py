@@ -70,11 +70,11 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v32_1"
+    assert sb["posterior_version"] == "p0_seb_bayes_v34"
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)
-    assert sb["v32_architecture"]["active_profile"] == "V32_1_H1_COLD_ONLY_A2B_CLEAN_REFIT_F83"
+    assert sb["v32_architecture"]["active_profile"] == "V34_0_P2_OU_NIS_SB_FRZ"
     assert len(sb["mean_slots"]) == 29
     assert sb["active_mean_count"] == 21 and sb["retired_mean_count"] == 8
     assert len(sb["scale_slots"]) == 15
@@ -195,7 +195,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "p0_ngr": p0,
         "mos_bayes": mb,
         "seb_edge_stop_lane": {"settings": {"brake_mode": "lcb_var_brake", "brake_lcb_lambda": 0.75, "brake_var_c0": 0.06, "brake_center_c1": 0.02, "disagree_penalty_k": 0.25}},
-        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v32_1"},
+        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v14", "p1_posterior_version": "p0_seb_bayes_v34"},
     }
     script = (
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"

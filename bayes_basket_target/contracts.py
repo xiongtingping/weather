@@ -36,7 +36,7 @@ FORMAL_ENSEMBLE_METHOD_VERSION = (
     "rolling_origin_probability_stack_v4_five_model_pool_min2"
 )
 STAGES = ("P0", "P0-M", "P1")
-P0_MOS_POSTERIOR_VERSION = "p0_seb_bayes_v32_1"
+P0_MOS_POSTERIOR_VERSION = "p0_seb_bayes_v34"
 # Charter 283 (user ruling 2026-10-26 「按清单退役 P0-M」): no P0-M is compiled
 # any more.  The stage stays in ``STAGES`` because its committed rows stay in
 # the record and are read back as history; it is never the current stage --
