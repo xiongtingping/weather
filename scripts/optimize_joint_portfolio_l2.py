@@ -649,12 +649,20 @@ def simulate_joint_portfolio(
                                             stats["a_blocked_by_obs_vs_p0_mismatch"] += 1
 
                                     sky_c, wind_c = fr["rad_forcing_c"], fr["wind_forcing_c"]
-                                    sky_ok = not ((z_a > 0 and sky_c < -0.02 - 1e-12) or (z_a < 0 and sky_c > 0.02 + 1e-12))
-                                    wind_ok = not ((z_a > 0 and wind_c < -1e-12) or (z_a < 0 and wind_c > 1e-12))
-                                    lead_ok = target_p >= p0_base_p + 0.05 - 1e-12
+                                    req_sky_a = bool(cfg_obs.get("require_sky_agreement_a", False))
+                                    sky_tol_a = float(cfg_obs.get("sky_oppose_tolerance_c", 0.02))
+                                    req_wind_a = bool(cfg_obs.get("require_wind_agreement_a", True))
+                                    wind_tol_a = float(cfg_obs.get("wind_oppose_tolerance_c", 0.0))
+                                    min_lead_a = float(cfg_obs.get("min_seb_shift_lead_a", 0.05))
+                                    sp_pen_frac_a = float(cfg_obs.get("spread_penalty_frac_a", 0.50))
+                                    sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.02))
+                                    sky_ok = (not req_sky_a) or (not ((z_a > 0 and sky_c < -sky_tol_a - 1e-12) or (z_a < 0 and sky_c > sky_tol_a + 1e-12)))
+                                    wind_ok = (not req_wind_a) or (not ((z_a > 0 and wind_c < -wind_tol_a - 1e-12) or (z_a < 0 and wind_c > wind_tol_a + 1e-12)))
+                                    lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12
 
                                     ak, bbid = bk["asks"][mode_i], bk["bids"][mode_i]
                                     sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
+                                    sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
                                     if (
                                         z_a in {-2, -1, 1, 2} and cold_ref is None and not conflict_a
                                         and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
@@ -662,7 +670,7 @@ def simulate_joint_portfolio(
                                         and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
                                     ):
                                         fk_pen_a = fk60_a_k * max(0.0, -float(drop60[mode_i]))
-                                        est_edge_a = target_p - float(ak) - 0.5 * max(0.0, sp_a - 0.02) - fk_pen_a
+                                        est_edge_a = target_p - float(ak) - sp_pen_a - fk_pen_a
                                         t_stake_a, max_leg_a = resolve_kelly_leg_sizing(
                                             eff_edge=est_edge_a, price=float(ak), cfg=cfg_obs,
                                             fallback_stake=float(cfg_obs.get("stake_usdc_a", 1.0)),
@@ -688,7 +696,7 @@ def simulate_joint_portfolio(
                                                 base_req_a = min_edge_a_first if H <= first_h else min_edge_a_rest
                                                 kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
                                                 req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
-                                            net_e_a = target_p - px_a - 0.5 * max(0.0, sp_a - 0.02)
+                                            net_e_a = target_p - px_a - sp_pen_a
                                             if net_e_a >= req_e_a - 1e-12 and target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
                                                 hit_a = (winner_k == mode_i)
                                                 rec_c = round(0.001 * sh_a, 4) if hit_a else 0.0

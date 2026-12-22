@@ -3352,7 +3352,7 @@ def plan_obs_vs_fc_shift(
                     if past_mkt:
                         refuse_a(f"target_past_mkt_mode:{bucket}_vs_{mkt_b}")
                         break
-                if bool(cfg.get("require_sky_agreement_a", True)):
+                if bool(cfg.get("require_sky_agreement_a", False)):
                     sky_c = float(reading["sky_forcing_c"])
                     sky_tol = float(cfg.get("sky_oppose_tolerance_c", 0.02))
                     if (z > 0 and sky_c < -sky_tol - 1e-12) or (z < 0 and sky_c > sky_tol + 1e-12):
@@ -3451,12 +3451,15 @@ def plan_obs_vs_fc_shift(
                     refuse_a("market_not_accepting_orders")
                     break
 
+                sp_pen_frac_a = float(cfg.get("spread_penalty_frac_a", 0.50))
+                sp_pen_free_a = float(cfg.get("spread_penalty_free_a", 0.02))
+                sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
                 fallback_max_leg_a = max(
                     float(cfg.get("max_leg_notional_usdc_a", 2.75)),
                     round(stake_a * 1.375, 2),
                 )
                 est_edge_a = (
-                    float(seb_target_prob) - float(quote["ask"]) - 0.5 * max(0.0, sp_a - 0.02)
+                    float(seb_target_prob) - float(quote["ask"]) - sp_pen_a
                     if (cal_seb_a and seb_target_prob is not None and quote["ask"] is not None)
                     else None
                 )
@@ -3501,7 +3504,7 @@ def plan_obs_vs_fc_shift(
                         cfg=cfg,
                         price=price,
                     )
-                    net_edge_a = float(seb_target_prob) - price - 0.5 * max(0.0, sp_a - 0.02)
+                    net_edge_a = float(seb_target_prob) - price - sp_pen_a
                     if net_edge_a < req_edge_a - 1e-12:
                         refuse_a(f"seb_net_edge_low:{net_edge_a:.3f}<{req_edge_a:.3f}")
                         break

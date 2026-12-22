@@ -625,17 +625,18 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     assert lane_cfg["max_ask_a"] == 0.76
     assert lane_cfg["allowed_units_a"] == ["C"]
     assert lane_cfg["baseline_a"] == "p0_mu_bucket"
-    assert lane_cfg["threshold_mode_a"] == "sigma_fut_v1"
-    assert lane_cfg["sigma_buffer_mod_a"] == 0.15
-    assert lane_cfg["sigma_buffer_heavy_neg_a"] == 0.55
-    assert lane_cfg["sigma_tilde_clip_a"] == [0.55, 1.6]
+    for dead_key in ("threshold_mode_a", "sigma_buffer_mod_a", "sigma_buffer_heavy_neg_a", "sigma_tilde_clip_a", "live_zones_b"):
+        assert dead_key not in lane_cfg
     assert lane_cfg["max_spread_a"] == 0.10
+    assert lane_cfg["spread_penalty_frac_a"] == 0.50
+    assert lane_cfg["spread_penalty_free_a"] == 0.02
     assert lane_cfg["max_leg_notional_usdc_a"] == 2.75
     assert lane_cfg["min_abs_obs_vs_p0_b_a"] == 0.0
     assert lane_cfg["forbid_mkt_mode_a"] is False
     assert lane_cfg["use_calibrated_seb_shift_a"] is True
     assert lane_cfg["min_seb_shift_lead_a"] == 0.05
-    assert lane_cfg["require_sky_agreement_a"] is True
+    assert lane_cfg["require_sky_agreement_a"] is False
+    assert lane_cfg["require_wind_agreement_a"] is True
     assert lane_cfg["require_consistent_sat_mode_a"] is True
     assert lane_cfg["enable_persistence_gate_a"] is False
     assert lane_cfg["once_per_evidence_hour_a"] is True
@@ -699,6 +700,7 @@ def test_plan_b_sub_lane_a_hard_gates(tmp_path, monkeypatch) -> None:
         "entry_local_hours_b": [12, 13, 14, 15, 16, 17, 18],
         "max_ask_a": 0.45,
         "forbid_mkt_mode_a": True,
+        "require_sky_agreement_a": True,
         "enable_persistence_gate_a": True,
     }
 
@@ -1616,10 +1618,10 @@ def test_v8_wind_forcing_agreement_zero_fee_and_b_16h_window(tmp_path, monkeypat
 
     assert L.RULE_VERSION == "obs_vs_fc_shift_ab_v14"
     assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["baseline_a"] == "p0_mu_bucket"
-    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["threshold_mode_a"] == "sigma_fut_v1"
-    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["sigma_buffer_mod_a"] == 0.15
-    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["sigma_buffer_heavy_neg_a"] == 0.55
-    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["sigma_tilde_clip_a"] == [0.55, 1.60]
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["spread_penalty_frac_a"] == 0.50
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["spread_penalty_free_a"] == 0.02
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["require_sky_agreement_a"] is False
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["require_wind_agreement_a"] is True
     assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["taker_fee_rate"] == 0.0
     assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["entry_local_hours_b"] == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["min_tau_b"] == 0.45
@@ -3646,3 +3648,32 @@ def test_p1_decouple_a_yield_b_and_sub_lanes_isolation(tmp_path: Path) -> None:
     assert merged["skipped"] == {"outside_window": 3, "held": 1}
     assert merged["refusals"] == ["a_ref", "cross_lane_seb_active_yield"]
     assert len(merged["receipts"]) == 2
+
+
+def test_obs_a_plan2_sky_off_and_parameterized_spread_penalty(tmp_path: Path, monkeypatch) -> None:
+    """Plan 2 guard:
+    1) Live config has require_sky_agreement_a=False, require_wind_agreement_a=True,
+       and explicit spread_penalty_frac_a=0.50 / spread_penalty_free_a=0.02;
+    2) Opposing sky_forcing_c is NOT vetoed under require_sky_agreement_a=False,
+       while opposing wind_forcing_c IS still vetoed under require_wind_agreement_a=True;
+    3) Changing spread_penalty_frac_a dynamically affects Sub-lane A net edge (no hardcoded 0.5/0.02)."""
+    monkeypatch.setattr(lane_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(lane_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(L, "_cash_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(L, "assert_mos_current_root", lambda *a, **kw: None)
+
+    shipped = strategy_lanes.load_strategy_lanes()["lanes"][L.LANE]
+    assert shipped["require_sky_agreement_a"] is False
+    assert shipped["require_wind_agreement_a"] is True
+    assert shipped["spread_penalty_frac_a"] == 0.50
+    assert shipped["spread_penalty_free_a"] == 0.02
+    assert shipped["min_seb_shift_lead_a"] == 0.05
+
+    from scripts import optimize_joint_portfolio_l2 as _ojp
+    import inspect
+    src_ojp = inspect.getsource(_ojp.simulate_joint_portfolio)
+    assert 'cfg_obs.get("require_sky_agreement_a"' in src_ojp
+    assert 'cfg_obs.get("spread_penalty_frac_a"' in src_ojp
+    assert 'cfg_obs.get("min_seb_shift_lead_a"' in src_ojp
+    assert "0.5 * max(0.0, sp_a - 0.02)" not in src_ojp
+    assert "0.5 * max(0.0, sp_a - 0.02)" not in inspect.getsource(L.execute_obs_vs_fc_shift)

@@ -138,6 +138,8 @@ def _build_rule_label() -> str:
             parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
     if obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
         parts.append("早盘偏移A→P1主线→午后辅助B(纯P1让行)")
+    if obs.get("require_sky_agreement_a") is False:
+        parts.append("A关辐射门")
     if obs.get("max_upper_tail_prob_b") is not None:
         parts.append(f"B上尾<={obs['max_upper_tail_prob_b']}")
     if obs.get("forbid_cold_underdog_b"):

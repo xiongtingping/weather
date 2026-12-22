@@ -5585,7 +5585,7 @@ def _obs_vs_fc_shift_view(
             else None
         ),
         "forbid_mkt_mode_a": bool(cfg.get("forbid_mkt_mode_a", False)),
-        "require_sky_agreement_a": bool(cfg.get("require_sky_agreement_a", True)),
+        "require_sky_agreement_a": bool(cfg.get("require_sky_agreement_a", False)),
         "require_wind_agreement_a": bool(cfg.get("require_wind_agreement_a", True)),
         "dedup_mode": dedup_mode_cfg,
         "cross_lane_seb_dedup_mode": dedup_mode_cfg,
