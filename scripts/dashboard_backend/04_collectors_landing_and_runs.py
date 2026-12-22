@@ -1849,9 +1849,263 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "station_dedicated": raw.get("station_dedicated") or {},
         "station_bias_counts": {str(p): len(v) for p, v in (raw.get("station_bias") or {}).items()
                                 if isinstance(v, Mapping)},
+        "det_whitebox": _build_det_whitebox(raw, NGR),
         "counts": raw.get("counts") or {},
         "listing_forecast": listing_summary,
         "fleet": fleet,
+    }
+
+
+def _q_sorted(vals: Sequence[float], q: float) -> float | None:
+    if not vals:
+        return None
+    if len(vals) == 1:
+        return float(vals[0])
+    pos = max(0.0, min(1.0, float(q))) * (len(vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(vals) - 1)
+    frac = pos - lo
+    return float(vals[lo] + frac * (vals[hi] - vals[lo]))
+
+
+def _build_det_whitebox(raw: Mapping[str, Any], ngr_mod: Any) -> dict[str, Any]:
+    """Read-only diagnostic white-box summary of deterministic debiasing, variance/spread,
+    terrain L1, LSM coast gating, GFS_SFLUX switching, inv-MAE^p weights, and all
+    dedicated basin stations directly from the active fit artifact & terrain table."""
+
+    from bayes_basket_target import listing_forecast_f_terrain as terrain  # noqa: PLC0415
+
+    bias_map = raw.get("bias") or {}
+    fleet_mae = raw.get("fleet_mae") or {}
+    st_bias_all = raw.get("station_bias") or {}
+    st_mae_all = raw.get("station_mae") or {}
+    dbo_all = raw.get("det_band_offset") or {}
+    sflux_list = [str(s).upper() for s in (raw.get("sflux_stations") or [])]
+    sflux_set = set(sflux_list)
+    inv_pow = float(raw.get("inv_mae_power") or ngr_mod.DET_INV_MAE_POWER)
+    mae_floor = float(getattr(ngr_mod, "STATION_MAE_FLOOR_C", 0.26))
+
+    globals_p = list(raw.get("det_products") or ngr_mod.DET_PRODUCTS)
+    regionals_p = list(raw.get("regional_products") or ngr_mod.REGIONAL_PRODUCTS)
+    reg_set = set(regionals_p)
+    # Canonical product order: globals (with GFS_SFLUX right after GFS when present) + regionals
+    ordered_products: list[str] = []
+    for p in globals_p:
+        if p not in ordered_products:
+            ordered_products.append(p)
+        if p == "GFS" and ("GFS_SFLUX" in bias_map or "GFS_SFLUX" in fleet_mae or sflux_set):
+            ordered_products.append("GFS_SFLUX")
+    for p in regionals_p:
+        if p not in ordered_products:
+            ordered_products.append(p)
+    for p in getattr(ngr_mod, "ALL_DET_PRODUCTS", ()):
+        if p not in ordered_products:
+            ordered_products.append(p)
+
+    all_stations = sorted(
+        {str(st).upper() for v in st_bias_all.values() if isinstance(v, Mapping) for st in v}
+    )
+    t_table = None
+    try:
+        t_table = ngr_mod.load_terrain_table()
+    except Exception:  # noqa: BLE001
+        t_table = None
+
+    # 1) Exact static per-station inv-MAE^p weight shares (mirroring p0_ngr.det_features)
+    # Global-only pool (for >36h baseline) and full available pool (<=36h with active regionals)
+    w_shares_by_prod: dict[str, list[float]] = {p: [] for p in ordered_products}
+    for st in all_stations:
+        use_sflux = st in sflux_set and ("GFS_SFLUX" in st_mae_all or "GFS_SFLUX" in fleet_mae)
+        raw_w_st: dict[str, float] = {}
+        for p in (*globals_p, *regionals_p):
+            stat_key = "GFS_SFLUX" if (use_sflux and p == "GFS") else p
+            if stat_key not in st_mae_all and stat_key not in fleet_mae:
+                continue
+            # Regional products only count at stations where they actually have coverage
+            if p in reg_set and st not in (st_mae_all.get(stat_key) or {}):
+                continue
+            lsm_w = ngr_mod.det_lsm_weight(stat_key, st, t_table) if t_table is not None else 1.0
+            if lsm_w <= 0.0:
+                continue
+            mae_v = (st_mae_all.get(stat_key) or {}).get(st)
+            if mae_v is None:
+                mae_v = fleet_mae.get(stat_key)
+            if mae_v is None:
+                continue
+            mae_eff = max(float(mae_v), mae_floor)
+            if 0.0 < lsm_w < 1.0:
+                mae_eff = mae_eff / math.sqrt(lsm_w)
+            raw_w_st[stat_key] = (1.0 / mae_eff) ** inv_pow
+        wtot = sum(raw_w_st.values())
+        if wtot > 0.0:
+            for k_p, wv in raw_w_st.items():
+                w_shares_by_prod.setdefault(k_p, []).append(100.0 * wv / wtot)
+
+    # Fleet global baseline weight share (using fleet_mae across globals_p)
+    fleet_raw_w: dict[str, float] = {}
+    for p in globals_p:
+        if p in fleet_mae and fleet_mae[p] is not None:
+            fleet_raw_w[p] = (1.0 / max(float(fleet_mae[p]), mae_floor)) ** inv_pow
+    fleet_w_tot = sum(fleet_raw_w.values())
+
+    # 2) Per-product white-box diagnostic metrics
+    products_out: dict[str, dict[str, Any]] = {}
+    for p in ordered_products:
+        b_fl = bias_map.get(p)
+        b_fl_f = float(b_fl) if isinstance(b_fl, (int, float)) else None
+        sb_map = st_bias_all.get(p) or {}
+        eff_biases: list[float] = []
+        ks: list[float] = []
+        for entry in sb_map.values():
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                try:
+                    bs_v, k_v = float(entry[0]), float(entry[1])
+                except (TypeError, ValueError):
+                    continue
+                base_b = b_fl_f if b_fl_f is not None else 0.0
+                eff_biases.append(base_b + k_v * (bs_v - base_b))
+                ks.append(k_v)
+        eff_biases.sort()
+        ks.sort()
+        b_sd = round(statistics.pstdev(eff_biases), 3) if len(eff_biases) >= 2 else (0.0 if eff_biases else None)
+
+        sm_map = st_mae_all.get(p) or {}
+        maes = sorted(float(v) for v in sm_map.values() if isinstance(v, (int, float)) and math.isfinite(float(v)))
+
+        # L1 terrain offset magnitude across stations where this product is active
+        l1_abs: list[float] = []
+        if t_table is not None:
+            sid = ngr_mod.SYSTEM_IDS.get(p)
+            target_sts = sorted(sb_map.keys()) if sb_map else all_stations
+            if sid:
+                for st in target_sts:
+                    off = terrain.offset_c(t_table, system_id=sid, station_id=st)
+                    if off is not None and math.isfinite(float(off)):
+                        l1_abs.append(abs(float(off)))
+        l1_abs.sort()
+
+        ws_list = sorted(w_shares_by_prod.get(p) or [])
+        w_fl_pct = round(100.0 * fleet_raw_w[p] / fleet_w_tot, 1) if (p in fleet_raw_w and fleet_w_tot > 0) else None
+        bo = dbo_all.get(p) or {}
+        products_out[p] = {
+            "is_regional": p in reg_set,
+            "is_sflux": p == "GFS_SFLUX",
+            "n_stations": len(sb_map) if sb_map else None,
+            "active_weight_stations": len(ws_list),
+            "fleet_bias": None if b_fl_f is None else round(b_fl_f, 3),
+            "st_bias_med": None if not eff_biases else round(_q_sorted(eff_biases, 0.5) or 0.0, 3),
+            "st_bias_sd": b_sd,
+            "st_bias_min": None if not eff_biases else round(eff_biases[0], 2),
+            "st_bias_max": None if not eff_biases else round(eff_biases[-1], 2),
+            "k_med": None if not ks else round(_q_sorted(ks, 0.5) or 0.0, 2),
+            "band_near": None if bo.get("near") is None else round(float(bo["near"]), 3),
+            "band_far": None if (p in reg_set or bo.get("far") is None) else round(float(bo["far"]), 3),
+            "fleet_mae": None if fleet_mae.get(p) is None else round(float(fleet_mae[p]), 3),
+            "st_mae_med": None if not maes else round(_q_sorted(maes, 0.5) or 0.0, 3),
+            "st_mae_min": None if not maes else round(maes[0], 2),
+            "st_mae_max": None if not maes else round(maes[-1], 2),
+            "l1_n": len(l1_abs),
+            "l1_med_abs": None if not l1_abs else round(_q_sorted(l1_abs, 0.5) or 0.0, 2),
+            "l1_max_abs": None if not l1_abs else round(l1_abs[-1], 2),
+            "w_fleet_pct": w_fl_pct,
+            "w_st_med_pct": None if not ws_list else round(_q_sorted(ws_list, 0.5) or 0.0, 1),
+            "w_st_min_pct": None if not ws_list else round(ws_list[0], 1),
+            "w_st_max_pct": None if not ws_list else round(ws_list[-1], 1),
+        }
+
+    # 3) AURO_IFS coastal land-purity continuous gate audit
+    lsm_excl: list[dict[str, Any]] = []
+    lsm_atten: list[dict[str, Any]] = []
+    lsm_full = 0
+    if t_table is not None and "AURO_IFS" in ngr_mod.SYSTEM_IDS:
+        auro_sid = ngr_mod.SYSTEM_IDS["AURO_IFS"]
+        for st in all_stations:
+            gw = ngr_mod.det_lsm_weight("AURO_IFS", st, t_table)
+            lf = terrain.land_fraction(t_table, system_id=auro_sid, station_id=st)
+            if gw <= 0.0:
+                lsm_excl.append({"station": st, "lsm": None if lf is None else round(float(lf), 3)})
+            elif gw < 1.0:
+                lsm_atten.append({"station": st, "lsm": None if lf is None else round(float(lf), 3), "g": round(float(gw), 3)})
+            else:
+                lsm_full += 1
+        lsm_atten.sort(key=lambda x: x["g"])
+
+    # 4) 13km GFS_SFLUX vs 0.25 deg GFS causal switch gain on switched stations
+    gfs_m = st_mae_all.get("GFS") or {}
+    sf_m = st_mae_all.get("GFS_SFLUX") or {}
+    gfs_b = st_bias_all.get("GFS") or {}
+    sf_b = st_bias_all.get("GFS_SFLUX") or {}
+    sf_gains: list[float] = []
+    sf_gfs_bs: list[float] = []
+    sf_sf_bs: list[float] = []
+    for st in sflux_list:
+        if st in gfs_m and st in sf_m:
+            sf_gains.append(float(gfs_m[st]) - float(sf_m[st]))
+        if st in gfs_b and isinstance(gfs_b[st], (list, tuple)) and len(gfs_b[st]) >= 2:
+            bf = float(bias_map.get("GFS", 0.0))
+            sf_gfs_bs.append(bf + float(gfs_b[st][1]) * (float(gfs_b[st][0]) - bf))
+        if st in sf_b and isinstance(sf_b[st], (list, tuple)) and len(sf_b[st]) >= 2:
+            bf = float(bias_map.get("GFS_SFLUX", 0.0))
+            sf_sf_bs.append(bf + float(sf_b[st][1]) * (float(sf_b[st][0]) - bf))
+    sf_gains.sort()
+    sf_gfs_bs.sort()
+    sf_sf_bs.sort()
+
+    # 5) All dedicated basin stations (ZBAA / ZUCK / ZUUU ...) normalised weights + biases
+    ded_raw = raw.get("station_dedicated") or {}
+    ded_stations: list[dict[str, Any]] = []
+    for st in sorted(ded_raw):
+        cfg = ded_raw[st]
+        if not isinstance(cfg, Mapping):
+            continue
+        dw = cfg.get("det_weights") or {}
+        db = cfg.get("det_bias") or {}
+        w_sum = sum(max(float(v), 0.0) for v in dw.values() if isinstance(v, (int, float)))
+        norm_w = {
+            str(k): round(100.0 * max(float(v), 0.0) / w_sum, 1)
+            for k, v in dw.items()
+            if isinstance(v, (int, float)) and w_sum > 0
+        }
+        top3 = sorted(norm_w.items(), key=lambda kv: kv[1], reverse=True)[:3]
+        ded_stations.append({
+            "station": str(st),
+            "prefer_gfs_sflux": bool(cfg.get("prefer_gfs_sflux")),
+            "preserve_band_offset": bool(cfg.get("preserve_band_offset")),
+            "sd_mult": None if cfg.get("sd_mult") is None else round(float(cfg["sd_mult"]), 3),
+            "bw": None if cfg.get("bw") is None else round(float(cfg["bw"]), 3),
+            "bc": None if cfg.get("bc") is None else round(float(cfg["bc"]), 3),
+            "c0": None if cfg.get("c0") is None else round(float(cfg["c0"]), 3),
+            "det_bias": {str(k): round(float(v), 2) for k, v in db.items() if isinstance(v, (int, float))},
+            "det_weight_pct": norm_w,
+            "top3": [{"product": k, "pct": v} for k, v in top3],
+        })
+
+    return {
+        "ordered_products": ordered_products,
+        "products": products_out,
+        "inv_mae_power": inv_pow,
+        "mae_floor_c": mae_floor,
+        "run_age_free_h": float(getattr(ngr_mod, "DET_RUN_AGE_FREE_HOURS", 3.0)),
+        "run_age_decay_h": float(getattr(ngr_mod, "DET_RUN_AGE_DECAY_HOURS", 36.0)),
+        "regional_prox_h": float(getattr(ngr_mod, "REGIONAL_PROXIMITY_HOURS", 24.0)),
+        "regional_prox_boost": float(getattr(ngr_mod, "REGIONAL_PROXIMITY_BOOST", 0.35)),
+        "lsm_gate": {
+            "lo": float(getattr(ngr_mod, "LSM_VALVE_LO", 0.50)),
+            "hi": float(getattr(ngr_mod, "LSM_VALVE_HI", 0.85)),
+            "excluded": lsm_excl,
+            "attenuated": lsm_atten,
+            "full_count": lsm_full,
+        },
+        "sflux_diag": {
+            "count": len(sflux_list),
+            "margin_c": float(getattr(ngr_mod, "SFLUX_SWITCH_MARGIN_C", 0.015)),
+            "stations": sflux_list,
+            "mae_gain_med": None if not sf_gains else round(_q_sorted(sf_gains, 0.5) or 0.0, 3),
+            "mae_gain_max": None if not sf_gains else round(sf_gains[-1], 3),
+            "bias_gfs_med": None if not sf_gfs_bs else round(_q_sorted(sf_gfs_bs, 0.5) or 0.0, 2),
+            "bias_sflux_med": None if not sf_sf_bs else round(_q_sorted(sf_sf_bs, 0.5) or 0.0, 2),
+        },
+        "dedicated_stations": ded_stations,
     }
 
 
@@ -3137,24 +3391,93 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
         for row in conn.execute(
             f"SELECT event_date, decision_at_utc, {receipt.format('state')}, {receipt.format('reason')},"
             f" {receipt.format('centre_terms.f_pull_c')}, {receipt.format('centre_terms.f_weight')},"
-            f" {receipt.format('f_c')}, {receipt.format('mu_c')}, {receipt.format('sd_c')}"
+            f" {receipt.format('f_c')}, {receipt.format('mu_c')}, {receipt.format('sd_c')},"
+            f" {receipt.format('sd_det_c')}, {receipt.format('z')},"
+            f" {receipt.format('centre_terms.ensemble_c')}, {receipt.format('det_gfs_source')}"
             " FROM basket_probability_envelope WHERE station_id=? AND stage='P0' AND state='COMMITTED'"
             " AND decision_at_utc>=? ORDER BY decision_at_utc DESC", (station, since)):
             rows.setdefault((station, str(row[0])), row[1:])
     states: dict[str, int] = {}
-    pulls = []
-    for (_station, _day), (_at, state, reason, pull, _w, *_rest) in rows.items():
+    pulls: list[float] = []
+    sd_dets: list[float] = []
+    zs: list[float] = []
+    f_weights: list[float] = []
+    gaps_signed: list[float] = []
+    gaps_abs: list[float] = []
+    divergent_candidates: list[dict[str, Any]] = []
+    sflux_live_n = 0
+    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src) in rows.items():
         key = str(state or "NO_RECEIPT") + ("" if not reason else f":{reason}")
         states[key] = states.get(key, 0) + 1
-        if state == "SERVED" and pull is not None:
-            pulls.append(abs(float(pull)))
+        if state == "SERVED":
+            if pull is not None:
+                pulls.append(abs(float(pull)))
+            if sd_det is not None:
+                sd_dets.append(float(sd_det))
+            if z_val is not None:
+                zs.append(float(z_val))
+            if fw is not None:
+                f_weights.append(float(fw))
+            if gfs_src == "GFS_SFLUX":
+                sflux_live_n += 1
+            gap_v = None
+            if fc is not None and ens_c is not None:
+                gap_v = float(fc) - float(ens_c)
+                gaps_signed.append(gap_v)
+                gaps_abs.append(abs(gap_v))
+            if gap_v is not None or sd_det is not None:
+                divergent_candidates.append({
+                    "station_id": st,
+                    "event_date": day,
+                    "f_c": None if fc is None else round(float(fc), 2),
+                    "ensemble_c": None if ens_c is None else round(float(ens_c), 2),
+                    "gap_c": None if gap_v is None else round(gap_v, 2),
+                    "sd_det_c": None if sd_det is None else round(float(sd_det), 2),
+                    "f_weight": None if fw is None else round(float(fw), 3),
+                    "f_pull_c": None if pull is None else round(float(pull), 2),
+                })
+    sd_dets.sort()
+    zs.sort()
+    f_weights.sort()
+    gaps_signed.sort()
+    gaps_abs.sort()
+    pulls.sort()
+    floor_hits = sum(1 for x in sd_dets if x <= 0.055)
+    divergent_candidates.sort(
+        key=lambda r: (abs(r["gap_c"]) if r["gap_c"] is not None else 0.0, r["sd_det_c"] or 0.0),
+        reverse=True,
+    )
+    sd_med = _q_sorted(sd_dets, 0.5)
+    det_live = {
+        "n": len(sd_dets) or len(gaps_abs),
+        "sd_det_med": None if sd_med is None else round(sd_med, 3),
+        "var_det_med": None if sd_med is None else round(sd_med * sd_med, 3),
+        "sd_det_p90": None if not sd_dets else round(_q_sorted(sd_dets, 0.9) or 0.0, 3),
+        "sd_det_max": None if not sd_dets else round(sd_dets[-1], 3),
+        "floor_hit_n": floor_hits,
+        "floor_hit_pct": round(100.0 * floor_hits / len(sd_dets), 1) if sd_dets else None,
+        "z_med": None if not zs else round(_q_sorted(zs, 0.5) or 0.0, 3),
+        "z_p90": None if not zs else round(_q_sorted(zs, 0.9) or 0.0, 3),
+        "gap_abs_med": None if not gaps_abs else round(_q_sorted(gaps_abs, 0.5) or 0.0, 2),
+        "gap_abs_p90": None if not gaps_abs else round(_q_sorted(gaps_abs, 0.9) or 0.0, 2),
+        "gap_abs_max": None if not gaps_abs else round(gaps_abs[-1], 2),
+        "gap_signed_med": None if not gaps_signed else round(_q_sorted(gaps_signed, 0.5) or 0.0, 2),
+        "f_weight_med": None if not f_weights else round(_q_sorted(f_weights, 0.5) or 0.0, 3),
+        "f_weight_p10": None if not f_weights else round(_q_sorted(f_weights, 0.1) or 0.0, 3),
+        "f_weight_p90": None if not f_weights else round(_q_sorted(f_weights, 0.9) or 0.0, 3),
+        "f_pull_abs_p90": None if not pulls else round(_q_sorted(pulls, 0.9) or 0.0, 2),
+        "sflux_live_n": sflux_live_n,
+        "top_divergent": divergent_candidates[:5],
+    }
     return {
         "hours": P0_NGR_FLEET_HOURS, "station_days": len(rows), "states": states,
         "served": sum(n for k, n in states.items() if k == "SERVED"),
         "f_pull_abs_median_c": statistics.median(pulls) if pulls else None,
         "f_pull_abs_max_c": max(pulls) if pulls else None,
+        "det_live": det_live,
         "rows": [{"station_id": st, "event_date": day, "decided_at_utc": v[0], "state": v[1], "reason": v[2],
-                  "f_pull_c": v[3], "f_weight": v[4], "f_c": v[5], "mu_c": v[6], "sd_c": v[7]}
+                  "f_pull_c": v[3], "f_weight": v[4], "f_c": v[5], "mu_c": v[6], "sd_c": v[7],
+                  "sd_det_c": v[8], "z": v[9], "ensemble_c": v[10], "det_gfs_source": v[11]}
                  for (st, day), v in sorted(rows.items())],
     }
 

@@ -27,6 +27,12 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert "C" in p0["copula_calibrator"] and "F" in p0["copula_calibrator"]
     assert p0["station_sd_mult_summary"]["count"] >= 48
     assert p0["all_band_ens_skill"] is True
+    wb = p0["det_whitebox"]
+    assert isinstance(wb, dict) and "products" in wb and "lsm_gate" in wb and "sflux_diag" in wb
+    assert len(wb["dedicated_stations"]) >= 3
+    assert wb["products"]["WN3_0P05"]["w_st_med_pct"] is not None
+    assert wb["products"]["AIFS"]["st_bias_sd"] is not None
+    assert wb["products"]["GFS"]["active_weight_stations"] + wb["products"]["GFS_SFLUX"]["active_weight_stations"] == 49
 
     mb = C.collect_mos_bayes(live={
         "hours": 18, "served_stations": 48, "total_stations": 48,
@@ -201,6 +207,8 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
         "const attr = h;\n"
         "const whenZ = s => String(s || '—');\n"
+        "const hours = v => v == null ? '—' : `${Number(v).toFixed(1)}h前`;\n"
+        "const SD_DET_LABEL = {AIFS:'AIFS',IFS_HRES:'IFS HRES',GFS:'GFS',AIGFS:'AIGFS',GDPS:'GDPS',ICON_GLOBAL:'ICON 全球',UKMO_GLOBAL:'UKMO',AURO_IFS:'Aurora 0.25° AI',WN3_0P05:'WeatherNext 3 (5km)',HRRR:'HRRR',NBM:'NBM',ICON_EU:'ICON-EU',MSM:'JMA MSM'};\n"
         "const famJia = () => '六家';\n"
         "const satelliteCoverage = L => ({satFull:48, satNo:0, satTot:48, satPct:'100%'});\n"
         f"const D = {json.dumps(payload, ensure_ascii=False)};\n"
@@ -211,12 +219,13 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
         + "\n"
         "const s1 = modelChainSummary();\n"
+        "const s1d = ngrDeterministicSection();\n"
         "const s2 = ngrWeightsSection();\n"
         "const s3 = ngrCoreSection();\n"
         "const s4 = psebPhysicsBoard();\n"
         "const s5 = mosBayesBoard();\n"
-        "const all = s1 + s2 + s3 + s4 + s5;\n"
-        "for (const needle of ['P_seb 物理层（Stage-A', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
+        "const all = s1 + s1d + s2 + s3 + s4 + s5;\n"
+        "for (const needle of ['内部离散 SD', '跨阵营均值差', '站间偏置 SD [min, max]', '权重占比（中位 · 逐站区间）', '盆地专属确定性', '门控与高分歧诊断明细', 'P_seb 物理层（Stage-A', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
         "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
         "}\n"
         "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"
