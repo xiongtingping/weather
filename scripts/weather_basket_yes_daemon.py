@@ -95,13 +95,6 @@ from madis_hfmetar import (
     fetch_madis_hfmetar_object,
     ingest_madis_hfmetar_object,
 )
-from asos_argmax_window import (
-    LIVE_STATIONS as ASOS_ARGMAX_LIVE_STATIONS,
-    materialize_missing_argmax_windows,
-)
-from asos_argmax_entry import materialize_argmax_entry_facts
-from bayes_basket_target.production import PRODUCTION_EXECUTION_MODE
-from asos_argmax_taf_reference import materialize_argmax_taf_references
 from asos_p1_slot_materializer import materialize_scheduled_asos_p1_observations
 from bayes_basket_target import serving_arithmetic
 from bayes_basket_target.database import DEFAULT_TARGET_DB
@@ -123,29 +116,19 @@ from bayes_basket_target.market_registry import (
 from bayes_basket_target.settlement_time import settlement_day_window
 from bayes_basket_target.strategy_lanes import (
     LANE_CERTAIN_WIN_RECYCLE,
-    LANE_COPY_FOLLOW,
-    LANE_FADE_P0,
-    LANE_CONSENSUS_NOON,
-    LANE_MIS_BOUGHT_LEG_EXIT,
-    LANE_P1_CONSENSUS,
-    LANE_PAIR_MAKER,
-    LANE_PROPER_BET,
-    LANE_P1_TAIL,
-    LANE_TAIL_SHORT,
-    LANE_TIEBREAK,
+    LANE_OBS_VS_FC_SHIFT,
+    LANE_SEB_EDGE_STOP,
+    LANE_TAIL_OVERPRICED_NO,
     lane_enabled,
 )
-from bayes_basket_target import direction_signal, gfs025_upper_air_live_stream, listing_forecast_f, nwp_arrival_probe
-from bayes_basket_target.copy_follow_feed import (
-    FEED as COPY_FOLLOW_FEED,
-    POLL_INTERVAL_SECONDS as COPY_FOLLOW_FEED_INTERVAL_SEC,
-)
+from bayes_basket_target import gfs025_upper_air_live_stream, listing_forecast_f, nwp_arrival_probe
 from bayes_basket_target.production_worker import (
     DEFAULT_TARGET_ACTIVATION,
     DEFAULT_TARGET_MARKET_MANIFEST,
     DEFAULT_TARGET_NWP_RUNTIME_ROOT,
     DEFAULT_TARGET_TAF_INBOX,
     IDENTITY_PASS_STATE_PATH,
+    PRODUCTION_EXECUTION_MODE,
     TargetProductionWorker,
     open_target_writer_if_enabled,
     statement_probe_snapshot,
@@ -286,6 +269,12 @@ TARGET_TAF_ROUND_BUDGET_SEC = 90.0
 # file), so it runs on its own thread every twenty seconds: one bulk request
 # asks who holds something newer, and only those stations are captured.
 FAST_TAF_ROUND_INTERVAL_SEC = 20.0
+# P0-M and legacy TAF likelihood / TX-revision scheduling are retired (charter
+# 283; 2026-12-06 network optimization ruling).  Keep disabled by default so the
+# daemon does not poll AWC TAF every 20s; set PM_ENABLE_FAST_TAF_ROUND=1 to opt in.
+FAST_TAF_ROUND_ENABLED = str(os.environ.get("PM_ENABLE_FAST_TAF_ROUND") or "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
 # The inbox is rewritten whole by both rounds; one writer at a time.
 _TAF_INBOX_LOCK = threading.Lock()
 # Charter 195: when each model run is actually on the server we download from.
@@ -364,14 +353,14 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
     # Half-hourly is what a backstop needs: it covers the rounds where the
     # cycle itself is fail-closed before it reaches the call, and its
     # single-instance guard is what keeps the two from overlapping.
-    ("pr12_awc_observation", "scripts/pr12_awc_observation_sweep.sh", 10800.0, 900.0),
+    # pr12_awc_observation retired from hosted sweeps (legacy P1/basket consumer removed).
     # The paper ledger is not hosted here (user, 2026-09-26: 「纸面账本不要阻断
     # 生产。失败即跳过。」).  Hosted from 2026-09-25, a pass held one of the four
     # sweep slots for the hour or more a settled day takes, and every restart
     # killed it; it reads the SSOT ``mode=ro`` and needs no writer turn.  It
     # is its own LaunchAgent (com.weather.paper_ledger_aligned), and its
     # sweep script exits at once when handed a writer lease.
-    ("settlement_truth", "scripts/settlement_truth_sweep.sh", 10800.0, 900.0),
+    ("settlement_truth", "scripts/settlement_truth_sweep.sh", 1800.0, 900.0),
     # The two served calibration layers (band reliability, centre/width)
     # used to refit only from the 02:00 crontab, and macOS cron silently
     # skips the minute when the machine sleeps through it -- the fit
@@ -383,24 +372,22 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
     # 3,600 s since 2026-10-16: it no longer holds the writer
     # (SELF_COMMITTING_SSOT_SWEEPS), and its evidence window grows a day a
     # day -- the 900 s it had killed it at 01:27Z that morning.
-    # 7,200 s since 2026-11-06: charter 284 补记三 moved the 08-13..09-12
-    # envelopes to the USB cold tier, which the width refit still reads from
-    # its 08-27 anchor (~0.2 s a cold row); its step went from ~15 min to
-    # ~58 min and the 11-05 run was killed at 3,600 s before the certificate
-    # renewal at the sweep's end.  The SSD has no room to take them back.
-    ("calibration_refit", "scripts/calibration_refit_sweep.sh", 86_400.0, 7_200.0),
-    # Charter 150 (2026-09-19): the two stage likelihoods -- P1's joint
-    # observation likelihood (with its per-hours-bin tempering and incumbent
-    # veto) and P0-M's TAF likelihood (with its walk-forward serve gate) --
-    # refitted daily on a rolling 45-day sample window.  Reads both
-    # databases read-only and writes its files; the serving loaders follow
-    # the files by modification time.  ~4 minutes when added; 2026-10-12 the
-    # samples took ~4 min and the P1 fit 7.6 min idle / ~10.5 min at 00Z
-    # (charter 161's walk-forward, rows x days), the lane was killed at
-    # 900 s and the TAF refit after it never ran.  The TAF refit is its own
-    # lane now, and this one is timed for the P1 pair it still runs.  The TAF
-    # refit lane was deleted with P0-M and the TAF likelihood (charter 283).
-    ("p1_likelihood_refit", "scripts/p1_likelihood_refit_sweep.sh", 86_400.0, 1800.0),
+    # 2026-11-26: center_width refit gated off by default (p0_ngr_v3 + SLP
+    # serve P0) and certificate renewal decoupled to its own hosted sweep
+    # below, returning calibration_refit to fast (~15 s) auxiliary steps.
+    ("calibration_refit", "scripts/calibration_refit_sweep.sh", 86_400.0, 1_800.0),
+    # Standalone daily P0 native-ensemble certificate renewal (user ruling
+    # 2026-09-23 「到期前端预警，不过期」; decoupled 2026-11-26 so cold-tier
+    # refits can never starve or timeout-kill renewal).
+    (
+        "renew_native_certificates",
+        "scripts/renew_native_ensemble_certificates_sweep.sh",
+        86_400.0,
+        600.0,
+    ),
+    # Legacy P1 joint-likelihood refit (p1_likelihood_refit) retired from
+    # scheduled sweeps on 2026-12-02 (user ruling 「去掉：p1_likelihood_refit」):
+    # production P1 is exclusively p0_mos_bayes_v10 (charter 285).
     # Capital that only ever leaves the pool.  A prepared cycle holds its
     # reservation until a newer decision on the same station-day supersedes
     # it, and a day whose settlement window has closed can never compile one
@@ -431,8 +418,7 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         3600.0,
         900.0,
     ),
-    # Delete only one independently verified batch during a hosted writer turn.
-    ("preselection_retention_apply", "scripts/preselection_retention_apply_sweep.sh", 21600.0, 120.0),
+    # preselection_retention_apply retired (basket_p0_preselection_plan removed).
     # A corrected report halts its station's P1 until a review receipt exists,
     # and the policy that writes one only ever ran by hand.  Measured
     # 2026-08-26: an on-hour COR for RKPK at 08:00Z left P1 fail-closed on
@@ -461,19 +447,8 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         3600.0,
         600.0,
     ),
-    # The dated authority every candidate resolves -- the fill batch and the
-    # policy generations -- kept from ending.  Both were minted with thirty
-    # days by scripts nothing ran on a clock, so on 2026-09-17 the fill batch
-    # had 4.5 days left and the policies 10.6 and 14.1, each end a fleet-wide
-    # refusal.  Daily for the renewal and re-pin checks, which are indexed
-    # reads when nothing is due; the fill refit inside it is gated to weekly
-    # because one mint is ~160k rows.
-    (
-        "delta_v2_authority",
-        "scripts/delta_v2_authority_sweep.sh",
-        86_400.0,
-        1800.0,
-    ),
+    # delta_v2_authority retired from scheduled sweeps on 2026-12-02 (user
+    # ruling 「彻底停掉篮子编译」): basket compilation is disabled in production.
     # The inbox a P0 compile reads is overwritten every cycle, so the input to
     # any past compile is gone and no upstream parameter has ever been
     # scorable on the book -- the ledger reads compiled envelopes and cannot
@@ -559,34 +534,11 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
     # it: twelve minutes past due scored 0.037 where an hourly member
     # scored 0.25, so it sat behind the short lanes for hours.  Measured
     # over five days the lane fired every 7 to 19.5 hours against a
-    # 6-hour contract, and 2026-09-15 lost a cycle outright.  Halving buys
-    # a second attempt inside each cycle window AND reaches any given rank
-    # twice as fast.  The empty pass is genuinely cheap here: a stored
-    # cycle is refused by ``plan_p1`` before any request, and an unpublished
-    # one costs a single request and no write lock.
-    (
-        "capture_cma_grapes_forward",
-        "scripts/capture_cma_grapes_forward_sweep.sh",
-        10800.0,
-        900.0,
-    ),
-    # The CMA capture's doorbell (2026-09-19).  One request, SSOT read-only,
-    # no write domain: is the newest cycle the lane wants out yet?  When it
-    # is, ``honour_cma_probe`` makes the capture due at once instead of up
-    # to three hours later, so the SSOT queue pays for the four cycles a day
-    # that exist and not for the asking.
-    (
-        "probe_cma_named_runs",
-        "scripts/probe_cma_named_runs_sweep.sh",
-        1200.0,
-        120.0,
-    ),
-    # Charter 201 (2026-09-23): the deterministic-forecast family's global
-    # members -- AIFS Single from ECMWF open data, IFS 9 km and UKMO 10 km
-    # through the Open-Meteo relay -- at every roster station, every current
-    # run, D-1 .. D+2.  Half a six-hourly cadence for CMA's reason, and due
-    # at once when its doorbell sees a run land.  Capture only: no row
-    # reaches P1 (pairs frozen) and none is an ensemble member.
+    # Open-Meteo CMA GRAPES relay (capture_cma_grapes_forward / probe_cma_named_runs)
+    # retired from scheduled sweeps on 2026-11-30 (zero production consumers;
+    # shared Open-Meteo daily quota with best_match_hourly/board/forecast_physics).
+    # Charter 201 / 267: the deterministic-forecast family's global native
+    # members -- at every roster station, every current run, D-1 .. D+2.
     (
         "capture_deterministic_forward",
         "scripts/capture_deterministic_forward_sweep.sh",
@@ -600,16 +552,9 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         1200.0,
         120.0,
     ),
-    # Charter 201 step 2: the P0 deterministic-feature gate, fitted on settled
-    # days (rolling k, pre-registered readings, each station's candidate).
-    # SSOT ``mode=ro``, one JSON artifact the P0 compile reads; daily because
-    # a station-day settles once a day.
-    (
-        "fit_deterministic_feature_gate",
-        "scripts/fit_deterministic_feature_gate_sweep.sh",
-        86400.0,
-        1800.0,
-    ),
+    # Charter 201 step 2 fit_deterministic_feature_gate retired from scheduled
+    # sweeps on 2026-11-26: p0_ngr_v3 directly incorporates native deterministic
+    # forecasts into P0, and the Charter 201 shadow receipt defaults to off.
     # Charter 281: P0's distributional regression -- per-product bias,
     # parameters and the walk-forward verdict that is serving's precondition.
     # SSOT ``mode=ro``, one JSON artifact the P0 compile reads; daily because a
@@ -620,15 +565,8 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         86400.0,
         1800.0,
     ),
-    # Charter 282: the P1 TX-revision shift -- kappa and the walk-forward
-    # verdict that is serving's precondition.  SSOT ``mode=ro``, one JSON
-    # artifact the P1 compile reads, about a minute.
-    (
-        "fit_tx_revision_shift",
-        "scripts/fit_tx_revision_shift_sweep.sh",
-        86400.0,
-        1800.0,
-    ),
+    # Legacy P1 TX-revision fit retired from scheduling on 2026-11-30;
+    # production P1 is now P0 + MOS, not the former P1/TX layer.
     # Charter 197 (2026-09-22): the supply watch.  2026-09-21 16:04Z the proxy
     # tunnel stopped carrying traffic, every upstream failed together, and by
     # 19:42Z no D+1 P0 was fresh anywhere -- until 08:55Z the next morning,
@@ -653,17 +591,9 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         10800.0,
         1800.0,
     ),
-    # Charter 199 (2026-09-23): the settled station-days the P0 fusion blend
-    # trains on and the forward shadow record is scored on.  SSOT ``mode=ro``;
-    # writes only data/fusion_blend_training.db, append-only, a few seconds a
-    # pass.  Hourly: a station-day is usable from the moment its truth is
-    # known, and an hour is well inside the day-ahead decisions that read it.
-    (
-        "fusion_blend_training",
-        "scripts/fusion_blend_training_sweep.sh",
-        3600.0,
-        900.0,
-    ),
+    # Charter 199 fusion_blend_training retired from scheduled sweeps on
+    # 2026-12-02 (user ruling 「去掉：fusion_blend_training 每小时扫描」):
+    # live P0 is p0_ngr_v9 and has no fusion_blend consumer.
 )
 
 
@@ -694,35 +624,25 @@ HOSTED_SWEEP_WRITE_DOMAIN: dict[str, str] = {
     "pr12_awc_observation": "ssot",
     "settlement_truth": "ssot",
     "calibration_refit": "ssot",
+    "renew_native_certificates": "ssot",
     "settled_day_cycle_close": "ssot",
     "correction_review_auto_clear": "archive",
     "forward_packet_retention": "none",
-    # Reads the SSOT and the archive ``mode=ro``; writes the samples DB and
-    # two JSON artifacts under data/runtime, none of them a shared database.
-    "p1_likelihood_refit": "none",
     # Reads the SSOT ``mode=ro`` and writes only JSON config files, so it
     # holds no database lock and can overlap anything.
     "auto_station_exclusions": "none",
-    "delta_v2_authority": "ssot",
     "capture_jma_msm_forward": "ssot",
     "capture_noaa_conus_forward": "ssot",
     "capture_dwd_icon_eu_forward": "ssot",
-    "capture_cma_grapes_forward": "ssot",
-    "capture_deterministic_forward": "ssot",
+    # P2.1: deterministic point captures write only to the dedicated SSD
+    # ``regional_point_runs.sqlite`` sidecar (zero production SSOT write lock).
+    "capture_deterministic_forward": "regional_point",
     # Reads the SSOT ``mode=ro`` and writes one small JSON file.
-    "probe_cma_named_runs": "none",
     "probe_deterministic_runs": "none",
-    # Charter 201 step 2: SSOT ``mode=ro``, one JSON artifact.
-    "fit_deterministic_feature_gate": "none",
     # Charter 281: SSOT ``mode=ro``, one JSON artifact.
     "fit_p0_ngr": "none",
-    # Charter 282: SSOT ``mode=ro``, one JSON artifact.
-    "fit_tx_revision_shift": "none",
     # Charter 197: SSOT ``mode=ro``, HEAD probes, one small JSON file.
     "supply_watch": "none",
-    # Charter 199: SSOT ``mode=ro``; writes data/fusion_blend_training.db
-    # only, a file no other lane writes.
-    "fusion_blend_training": "fusion_blend",
     # Writes station_registry.py and the two SSOT identity rows.
     "station_onboarding": "ssot",
     "market_registry_retention": "ssot",
@@ -765,37 +685,20 @@ def ssot_wal_read_pins(db_path: Path) -> dict[str, Any]:
     keeps the WAL from being reset.  Locks are only probed, never taken.
     """
 
-    import fcntl  # noqa: PLC0415
-    import struct  # noqa: PLC0415
-
-    shm = Path(str(db_path) + "-shm")
-    out: dict[str, Any] = {}
+    # Closing a directly opened -shm descriptor here releases this process's
+    # SQLite POSIX locks.  Probe in a fresh process with no DB connections.
     try:
-        fd = os.open(shm, os.O_RDWR)
-    except OSError as exc:
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts" / "ssot_wal_pins_probe.py"), str(db_path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=5, check=True, close_fds=True,
+        )
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict):
+            raise ValueError("invalid WAL read-pins response")
+        return data
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return {"error": f"{type(exc).__name__}:{exc}"}
-    try:
-        data = os.pread(fd, 136, 0)
-        out["mx_frame"] = struct.unpack_from("=I", data, 16)[0]
-        out["backfilled"] = struct.unpack_from("=I", data, 96)[0]
-        marks = struct.unpack_from("=5I", data, 100)
-        slots = []
-        for index, mark in enumerate(marks):
-            probe = struct.pack("qqihh", 123 + index, 1, 0, fcntl.F_WRLCK, os.SEEK_SET)
-            _start, _len, pid, kind, _whence = struct.unpack(
-                "qqihh", fcntl.fcntl(fd, fcntl.F_GETLK, probe)
-            )
-            slots.append({
-                "slot": index,
-                "mark": None if mark == 0xFFFFFFFF else int(mark),
-                "holder_pid": None if kind == fcntl.F_UNLCK else int(pid),
-            })
-        out["slots"] = slots
-    except (OSError, struct.error) as exc:
-        out["error"] = f"{type(exc).__name__}:{exc}"
-    finally:
-        os.close(fd)
-    return out
 
 
 def capture_ssot_wal_forensics(
@@ -885,8 +788,6 @@ WRITER_TURN_EXEMPT_SWEEPS: frozenset[str] = frozenset({
     "capture_noaa_conus_forward",
     "capture_jma_msm_forward",
     "capture_dwd_icon_eu_forward",
-    "capture_cma_grapes_forward",
-    "capture_deterministic_forward",
 })
 
 
@@ -910,6 +811,7 @@ def sweep_finish_serves_writer_turn(name: str) -> bool:
     return (
         str(name) not in WRITER_TURN_EXEMPT_SWEEPS
         and str(name) not in _STARTS_WHEN_DUE
+        and hosted_sweep_write_domain(str(name)) != "regional_point"
     )
 
 
@@ -922,9 +824,19 @@ def sweep_finish_serves_writer_turn(name: str) -> bool:
 # gate reads its file and fails OPEN once it is fifteen minutes old, so a
 # long cycle switched the egress guard off exactly when production was busy.
 # 2026-10-05 03:0xZ, after a restart and a 735 s first cycle: 「守望扫描 16
-# 分钟没有跑」 on the board.  Members must be write domain ``none``; they
-# take no writer turn, and their finish serves none.
-WRITER_INDEPENDENT_SWEEPS: frozenset[str] = frozenset({"supply_watch"})
+# 分钟没有跑」 on the board.  2026-11-23: during a 20-min production cycle
+# after a brief SSD low-space pause, every other lightweight ``none``-domain
+# probe/retention lane (``probe_deterministic_runs``, ``probe_cma_named_runs``,
+# ``forward_packet_retention``, ``auto_station_exclusions``) sat idle behind
+# ``production_future`` and missed 3+ rounds while all four sweep workers were
+# empty.  Members must be write domain ``none``; they take no writer turn, and
+# their finish serves none.
+WRITER_INDEPENDENT_SWEEPS: frozenset[str] = frozenset({
+    "supply_watch",
+    "probe_deterministic_runs",
+    "forward_packet_retention",
+    "auto_station_exclusions",
+})
 
 # SSOT writers that never hold a write transaction across their work, so they
 # start when due like the independents above: each write is committed by the
@@ -945,15 +857,29 @@ _STARTS_WHEN_DUE = WRITER_INDEPENDENT_SWEEPS | SELF_COMMITTING_SSOT_SWEEPS
 
 
 def writer_turn_sweeps_due(
-    *, now_mono: float, next_due: "Mapping[str, float]",
+    *,
+    now_mono: float,
+    next_due: "Mapping[str, float]",
+    running_names: "Iterable[str]" = (),
 ) -> bool:
-    """Whether a sweep that needs a writer turn is due (independents never do)."""
+    """Whether a sweep that needs a writer turn can actually start now.
 
-    return any(
-        now_mono >= next_due[name]
-        for name, _, _, _ in HOSTED_SWEEPS
-        if name in next_due and name not in _STARTS_WHEN_DUE
+    Independents never need a turn.  Checking admissibility against
+    ``running_names`` closes a live-lock (measured 2026-11-24: 560 s of
+    ``production_waiting blocked_by=['writer_turn:sweeps']``): while an exempt
+    download capture (e.g. ``capture_deterministic_forward``) was running, its
+    own ``next_due`` stayed in the past (reset only on completion), so a raw
+    ``now_mono >= next_due[name]`` check kept awarding ``writer_turn`` to
+    ``sweeps`` even though ``admissible_hosted_sweeps`` admitted nothing.
+    """
+
+    running = tuple(running_names)
+    due = due_hosted_sweeps(
+        now_mono=now_mono,
+        next_due=next_due,
+        skip_names=running,
     )
+    return bool(admissible_hosted_sweeps(due, running_names=running))
 
 
 def writer_independent_admissions(
@@ -970,6 +896,42 @@ def writer_independent_admissions(
         item for item in sorted(due, key=lambda entry: (-entry[0], entry[1]))
         if item[2] in _STARTS_WHEN_DUE and item[2] not in running
     ][:room]
+
+
+def regional_point_capture_admissions(
+    due: "list[tuple[float, int, str, str, float]]",
+    *,
+    running_names: "Iterable[str]",
+    max_concurrency: int = HOSTED_SWEEP_MAX_CONCURRENCY,
+) -> "list[tuple[float, int, str, str, float]]":
+    """Due ``regional_point``-domain captures that may start alongside production.
+
+    P2.1 moved these captures to write only the dedicated SSD
+    ``regional_point_runs.sqlite`` sidecar (zero SSOT write lock).  Gating them
+    behind ``production_future is None and writer_turn == "sweeps"`` starved
+    ``capture_deterministic_forward`` for 6+ hours on 2026-11-27 even after
+    ``probe_deterministic_runs`` saw newly published 00Z runs.  They still share
+    ``CAPTURE_ADMISSION_CLAIM`` so at most one download capture runs at a time.
+    """
+
+    running = set(running_names)
+    if len(running) >= int(max_concurrency):
+        return []
+    # 2026-12-07: ``regional_point`` captures write only the dedicated SSD
+    # sidecar and never touch the SSOT, so they serialize only against other
+    # ``regional_point`` captures -- not against SSOT download captures
+    # (``CAPTURE_ADMISSION_CLAIM``), which previously starved
+    # ``capture_dwd_icon_eu_forward`` for 3+ rounds behind 22-minute
+    # deterministic passes.
+    if any(hosted_sweep_write_domain(name) == "regional_point" for name in running):
+        return []
+    for item in sorted(due, key=lambda entry: (-entry[0], entry[1])):
+        name = item[2]
+        if name in running:
+            continue
+        if hosted_sweep_write_domain(name) == "regional_point":
+            return [item]
+    return []
 
 
 def writer_excluding_sweeps(running_names: "Iterable[str]") -> list[str]:
@@ -1106,8 +1068,6 @@ DETERMINISTIC_RUN_PROBE_PATH = (
 # keep their clocks, so what P1 reads and when is unchanged.
 DETERMINISTIC_PROBE_SWEEPS = {
     "AIFS": "capture_deterministic_forward",
-    "IFS9KM": "capture_deterministic_forward",
-    "UKMO10": "capture_deterministic_forward",
     # Charter 267 (二): native deterministic runs for the listing-time F.
     "IFS_HRES": "capture_deterministic_forward",
     "GFS": "capture_deterministic_forward",
@@ -1236,8 +1196,8 @@ def admissible_hosted_sweeps(
             break
         name = item[2]
         domain = hosted_sweep_write_domain(name)
-        if name in _STARTS_WHEN_DUE:
-            continue  # started by writer_independent_admissions
+        if name in _STARTS_WHEN_DUE or domain == "regional_point":
+            continue  # started by writer_independent_admissions / regional_point_capture_admissions
         if name in WRITER_TURN_EXEMPT_SWEEPS:
             if CAPTURE_ADMISSION_CLAIM in claimed or "ssot" in claimed:
                 continue
@@ -1529,11 +1489,8 @@ HOSTED_SWEEP_LEASE_CONTRACT: dict[str, tuple[str, float]] = {
     "market_registry_retention": ("one_shot", 120.0),
     "preselection_retention_apply": ("one_shot", 120.0),
     "correction_review_auto_clear": ("one_shot", 60.0),
+    "renew_native_certificates": ("one_shot", 60.0),
     "station_onboarding": ("one_shot", 300.0),
-    # A re-pin check most days (~25s of index reads); once a week the fill
-    # refit streams ~5M shadow rows (~70s) and writes ~160k in 20k-row
-    # commits, then the re-pin.  Daily, so the overrun is paid once a week.
-    "delta_v2_authority": ("one_shot", 600.0),
 }
 
 
@@ -1980,6 +1937,10 @@ SERVICE_LOG_PATHS = (
 )
 MAX_MADIS_BACKFILL_OBJECTS_PER_POLL = 12
 MAX_MADIS_BACKFILL_COMPRESSED_BYTES = 96 * 1024 * 1024
+# In-process HTTP validators (ETag / Last-Modified) keyed by MADIS object hour
+# ISO so unchanged hourly .gz objects answer 304 Not Modified (zero payload).
+_MADIS_HTTP_VALIDATORS: dict[str, tuple[str | None, str | None]] = {}
+_MADIS_LAST_CHECKED_UTC: datetime | None = None
 _SLUG_DATE_RE = re.compile(r"-on-(?P<month>[a-z]+)-(?P<day>\d{1,2})-(?P<year>\d{4})$", re.I)
 
 
@@ -3387,8 +3348,6 @@ def run_target_forecast_refresh_cycle(
                 catalog = sorted(
                     catalog,
                     key=lambda item: (
-                        0 if str(item.get("station_id") or "").upper()
-                        in ASOS_ARGMAX_LIVE_STATIONS else 1,
                         0 if str(item.get("day_state") or "") == "not_started" else 1,
                         str(item.get("event_date") or ""),
                         str(item.get("station_id") or ""),
@@ -3434,7 +3393,13 @@ def run_target_forecast_refresh_cycle(
                 # its cycles and gets the bulletin it already holds three of
                 # those times.  Each station's own median gap decides when it
                 # is worth asking again.
-                rotation_issued = taf_rotation_latest_issued_at(taf_scope_conn)
+                rotation_issued = taf_rotation_latest_issued_at(
+                    taf_scope_conn,
+                    scopes=[
+                        (str(s.get("station_id") or ""), str(s.get("event_date") or ""))
+                        for s in catalog
+                    ],
+                )
                 rotation_cadence = taf_rotation_issuance_cadence(
                     taf_scope_conn, as_of_utc=now
                 )
@@ -3478,11 +3443,19 @@ def run_target_forecast_refresh_cycle(
                         if str(scope.get("station_id") or "").upper() in bulk_newer
                     ]
                     lead_keys = {taf_rotation_scope_key(scope) for scope in lead}
-                    selected = lead + [
-                        scope for scope in selected
-                        if taf_rotation_scope_key(scope) not in lead_keys
-                    ]
-                    bulk_forced.update(bulk_newer)
+                    selected = (
+                        lead
+                        + [
+                            scope for scope in selected
+                            if taf_rotation_scope_key(scope) not in lead_keys
+                        ]
+                    )[:MAX_TAF_SCOPES_PER_POLL]
+                    selected_stations = {
+                        str(s.get("station_id") or "").upper() for s in selected
+                    }
+                    bulk_forced.update(
+                        {k: v for k, v in bulk_newer.items() if k in selected_stations}
+                    )
                 captures: list[dict[str, Any]] = []
                 capture_failures: list[dict[str, str]] = []
                 outcomes: list[dict[str, str]] = []
@@ -3751,7 +3724,13 @@ def run_fast_taf_round(worker: Any, *, ssot_path: Path) -> dict[str, Any]:
     try:
         conn = sqlite3.connect(f"file:{ssot_path}?mode=ro", uri=True, timeout=5.0)
         try:
-            issued = taf_rotation_latest_issued_at(conn)
+            issued = taf_rotation_latest_issued_at(
+                conn,
+                scopes=[
+                    (str(s.get("station_id") or ""), str(s.get("event_date") or ""))
+                    for s in catalog
+                ],
+            )
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -3775,6 +3754,7 @@ def run_fast_taf_round(worker: Any, *, ssot_path: Path) -> dict[str, Any]:
     forced.update(newer)          # claimed before capture: one attempt per issue
     captures: list[dict[str, Any]] = []
     failures: list[dict[str, str]] = []
+    retryable_stations: set[str] = set()
     responses: dict[str, object] = {}
     for scope in catalog:
         station = str(scope.get("station_id") or "").upper()
@@ -3788,8 +3768,14 @@ def run_fast_taf_round(worker: Any, *, ssot_path: Path) -> dict[str, Any]:
                 response_cache=responses,
             ))
         except Exception as exc:  # noqa: BLE001 -- one scope's failure is a line
+            if "awc_forward_taf_issue_after_local_receipt" in str(exc):
+                retryable_stations.add(station)
             failures.append({"station_id": station, "event_date": str(scope.get("event_date")),
                              "reason": f"{type(exc).__name__}:{exc}"[:160]})
+    # Bulletins posted to AWC before their nominal issueTime must be retried
+    # once the nominal issueTime arrives, not permanently suppressed in forced.
+    for station in retryable_stations:
+        forced.pop(station, None)
     if captures:
         with _TAF_INBOX_LOCK:
             refresh_forward_taf_inbox(captures=captures, inbox_path=worker.taf_inbox_path)
@@ -4225,30 +4211,6 @@ PRODUCTION_CYCLE_TARGET_SEC = 300.0
 PRODUCTION_CYCLE_WARN_SEC = 450.0
 
 
-def copy_follow_feed_users() -> list[str]:
-    """Charter 257 补记三: the wallets the fast feed polls -- the cluster of the
-    copy-follow lane's v2 rule, while that lane is switched on in a live
-    resident; none otherwise (a paused lane costs no network)."""
-
-    if PRODUCTION_EXECUTION_MODE != "production_live":
-        return []
-    try:
-        from bayes_basket_target.copy_follow_lane import CLUSTER_RULES  # noqa: PLC0415
-        from bayes_basket_target.strategy_lanes import lane_settings  # noqa: PLC0415
-
-        cfg = lane_settings(LANE_COPY_FOLLOW)
-    except Exception:  # noqa: BLE001 -- an unreadable lane file polls nothing
-        return []
-    if cfg.get("enabled") is not True or str(cfg.get("rule")) not in CLUSTER_RULES:
-        return []
-    return [str(u).strip().lower() for u in (cfg.get("source_users") or ()) if str(u).strip()]
-
-
-#: Charter 266: how often the resident looks for stations whose direction-
-#: signal physics are due (each is re-read after ``REFRESH_SECONDS``).
-DIRECTION_PHYSICS_CHECK_SEC = 600.0
-
-
 #: Charter 267 (三): how often the resident recomputes the listing-time
 #: forecast F (read-only SSOT reads, one runtime file; ~1 s once warm).
 LISTING_FORECAST_F_CHECK_SEC = 600.0
@@ -4259,231 +4221,258 @@ LISTING_FORECAST_F_CHECK_SEC = 600.0
 GFS025_UPPER_AIR_CHECK_SEC = 1800.0
 
 
-def direction_physics_wanted() -> bool:
-    """Charter 266: whether the live resident keeps the shared direction
-    signal -- its physics and the fleet's board snapshot -- fresh.  Every live
-    resident does since 2026-10-10 (user 「在前端"站点看板"的"辐射偏移（宪章
-    222）"增加各个站点的方向信息」): the station board reads the snapshot, the
-    copy-follow lane reads the physics; about 48 Open-Meteo calls every three
-    hours and a few seconds of read-only reads every ten minutes."""
+_DAEMON_STATION_UNIT_TZ_MEMO: dict[str, tuple[float, tuple[str | None, str | None]]] = {}
+_DAEMON_FLEET_STATIONS_MEMO: tuple[float, tuple[str, ...]] | None = None
+_DAEMON_CYCLE_CACHE: dict[str, Any] = {}
 
-    return PRODUCTION_EXECUTION_MODE == "production_live"
+
+def _cached_station_unit_and_tz(conn: sqlite3.Connection, station_id: str) -> tuple[str | None, str | None]:
+    now_m = time.monotonic()
+    hit = _DAEMON_STATION_UNIT_TZ_MEMO.get(station_id)
+    if hit is not None and (now_m - hit[0]) < 3600.0 and hit[1][0] and hit[1][1]:
+        return hit[1]
+    from bayes_basket_target.lane_common import station_unit_and_timezone
+    val = station_unit_and_timezone(conn, station_id)
+    _DAEMON_STATION_UNIT_TZ_MEMO[station_id] = (now_m, val)
+    return val
+
+
+def _cached_candidate_scopes(conn: sqlite3.Connection, now_dt: datetime) -> set[tuple[str, str]]:
+    """Derive open/today candidate (station_id, local_event_date) pairs purely in memory (<0.1 ms)."""
+    global _DAEMON_FLEET_STATIONS_MEMO
+    now_m = time.monotonic()
+    if _DAEMON_FLEET_STATIONS_MEMO is not None and (now_m - _DAEMON_FLEET_STATIONS_MEMO[0]) < 3600.0:
+        stations = _DAEMON_FLEET_STATIONS_MEMO[1]
+    else:
+        from bayes_basket_target.station_registry import coordinate_registry_manifest
+        stations = tuple(coordinate_registry_manifest()["station_ids"])
+        _DAEMON_FLEET_STATIONS_MEMO = (now_m, stations)
+    scopes: set[tuple[str, str]] = set()
+    for st_id in stations:
+        _unit, tz_name = _cached_station_unit_and_tz(conn, st_id)
+        if not tz_name:
+            continue
+        try:
+            local_today = now_dt.astimezone(ZoneInfo(tz_name)).date()
+        except Exception:  # noqa: BLE001
+            continue
+        scopes.add((st_id, local_today.isoformat()))
+    return scopes
+
+
+def _filter_active_window_scopes(
+    conn: sqlite3.Connection,
+    scopes: set[tuple[str, str]],
+    *,
+    at_utc: str,
+    now_dt: datetime,
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]], list[str]]:
+    """Filter scopes in <0.2ms to only stations inside local trading windows or holding open SEB stops."""
+    from bayes_basket_target.lane_common import active_window_tags_for_scope
+    from bayes_basket_target.strategy_lanes import lane_settings as _fast_lane_settings
+
+    cfg_obs = _fast_lane_settings(LANE_OBS_VS_FC_SHIFT) if lane_enabled(LANE_OBS_VS_FC_SHIFT) else None
+    cfg_seb = _fast_lane_settings(LANE_SEB_EDGE_STOP) if lane_enabled(LANE_SEB_EDGE_STOP) else None
+    cfg_no = _fast_lane_settings(LANE_TAIL_OVERPRICED_NO) if lane_enabled(LANE_TAIL_OVERPRICED_NO) else None
+    if cfg_obs is None and cfg_seb is None and cfg_no is None:
+        return set(), set(), set(), [f"{s}|{d}" for s, d in sorted(scopes)]
+
+    open_seb_scopes: set[tuple[str, str]] = set()
+    if cfg_seb is not None:
+        now_m = time.monotonic()
+        seb_pos_cache = _DAEMON_CYCLE_CACHE.get("open_seb_scopes")
+        if isinstance(seb_pos_cache, tuple) and (now_m - seb_pos_cache[0]) < 15.0:
+            open_seb_scopes = set(seb_pos_cache[1])
+        else:
+            try:
+                from bayes_basket_target import seb_edge_stop_lane as _seb_mod
+                if _seb_mod._table_exists(conn, _seb_mod.EVALUATION_TABLE):
+                    open_seb_scopes = {
+                        (str(p["station_id"]), str(p["event_date"]))
+                        for p in _seb_mod._open_own_positions(conn, now_utc=at_utc, lookback_days=2)
+                    } | _seb_mod._open_resting_maker_scopes(conn)
+                    _DAEMON_CYCLE_CACHE["open_seb_scopes"] = (now_m, frozenset(open_seb_scopes))
+            except Exception:  # noqa: BLE001
+                open_seb_scopes = set()
+
+    obs_scopes: set[tuple[str, str]] = set()
+    seb_scopes: set[tuple[str, str]] = set()
+    no_scopes: set[tuple[str, str]] = set()
+    skipped_out: list[str] = []
+    for st_id, day in sorted(scopes):
+        unit, tz_name = _cached_station_unit_and_tz(conn, st_id)
+        tags = active_window_tags_for_scope(
+            station_id=st_id,
+            event_date=day,
+            tz_name=tz_name,
+            unit=unit,
+            now_utc_dt=now_dt,
+            cfg_obs=cfg_obs,
+            cfg_seb=cfg_seb,
+            cfg_no=cfg_no,
+            has_open_seb_position=((st_id, day) in open_seb_scopes),
+        )
+        if not tags:
+            skipped_out.append(f"{st_id}|{day}")
+            continue
+        if any(t in ("A", "B", "C") for t in tags):
+            obs_scopes.add((st_id, day))
+        if any(t in ("RB", "STOP") for t in tags):
+            seb_scopes.add((st_id, day))
+        if "NO" in tags:
+            no_scopes.add((st_id, day))
+    return obs_scopes, seb_scopes, no_scopes, skipped_out
+
+
+def _merge_obs_shift_receipts(
+    rec_a: Mapping[str, Any] | None,
+    rec_b: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Merge Sub-lane A (pre-SEB) and Sub-lane B (post-SEB Pure-P1 auxiliary) receipts into one canonical obs_vs_fc_shift receipt."""
+    if not isinstance(rec_a, Mapping):
+        return dict(rec_b) if isinstance(rec_b, Mapping) else None
+    if not isinstance(rec_b, Mapping):
+        return dict(rec_a)
+    if rec_a.get("ok") is False and rec_b.get("ok") is False:
+        return {"ok": False, "error": f"A:{rec_a.get('error')} | B:{rec_b.get('error')}"[:220]}
+    if rec_a.get("ok") is False:
+        return {**dict(rec_b), "sub_lane_a_error": rec_a.get("error"), "sub_lane_order": "A->SEB->B"}
+    if rec_b.get("ok") is False:
+        return {**dict(rec_a), "sub_lane_b_error": rec_b.get("error"), "sub_lane_order": "A->SEB->B"}
+    if str(rec_a.get("state") or "") != "ok" and str(rec_b.get("state") or "") != "ok":
+        return dict(rec_a)
+    skipped_m: dict[str, int] = {}
+    for src in (rec_a.get("skipped"), rec_b.get("skipped")):
+        if isinstance(src, Mapping):
+            for k, v in src.items():
+                skipped_m[str(k)] = skipped_m.get(str(k), 0) + int(v or 0)
+    refusals_m = sorted(
+        {str(x) for x in (rec_a.get("refusals") or ())}
+        | {str(x) for x in (rec_b.get("refusals") or ())}
+    )
+    merged = dict(rec_a if str(rec_a.get("state") or "") == "ok" else rec_b)
+    merged.update({
+        "state": "ok",
+        "sub_lane_order": "A->SEB->B",
+        "evaluated": int(rec_a.get("evaluated") or 0) + int(rec_b.get("evaluated") or 0),
+        "shadow_controls": int(rec_a.get("shadow_controls") or 0) + int(rec_b.get("shadow_controls") or 0),
+        "planned": int(rec_a.get("planned") or 0) + int(rec_b.get("planned") or 0),
+        "submitted": int(rec_a.get("submitted") or 0) + int(rec_b.get("submitted") or 0),
+        "filled": int(rec_a.get("filled") or 0) + int(rec_b.get("filled") or 0),
+        "skipped": skipped_m,
+        "refusals": refusals_m,
+        "cycles_settled": int(rec_a.get("cycles_settled") or 0) + int(rec_b.get("cycles_settled") or 0),
+        "resting_synced": int(rec_a.get("resting_synced") or 0) + int(rec_b.get("resting_synced") or 0),
+        "maker_cancelled": int(rec_a.get("maker_cancelled") or 0) + int(rec_b.get("maker_cancelled") or 0),
+        "receipts": list(rec_a.get("receipts") or ()) + list(rec_b.get("receipts") or ()),
+    })
+    return merged
+
+
+def run_fast_react_lanes(
+    conn: sqlite3.Connection,
+    canonical: sqlite3.Connection | None,
+    scopes: set[tuple[str, str]],
+) -> dict[str, Any]:
+    """Sub-second fast-react execution of active lanes on freshly committed MOS/SEB scopes."""
+    started = time.perf_counter()
+    at_utc = utc_now()
+    out: dict[str, Any] = {
+        "schema": "fast_react_lanes_receipt_v1",
+        "at_utc": at_utc,
+        "scopes": sorted(f"{s}|{d}" for s, d in scopes),
+        "active_scopes": [],
+        "skipped_outside_window": [],
+        "obs_vs_fc_shift": None,
+        "seb_edge_stop": None,
+        "tail_overpriced_no": None,
+    }
+    if PRODUCTION_EXECUTION_MODE != "production_live" or not scopes:
+        out["elapsed_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+        return out
+
+    now_dt = datetime.now(timezone.utc)
+    obs_scopes, seb_scopes, no_scopes, skipped_out = _filter_active_window_scopes(
+        conn, scopes, at_utc=at_utc, now_dt=now_dt
+    )
+    active_union = obs_scopes | seb_scopes | no_scopes
+    out["active_scopes"] = sorted(f"{s}|{d}" for s, d in active_union)
+    out["skipped_outside_window"] = skipped_out
+    if not active_union:
+        out["elapsed_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+        return out
+
+    from bayes_basket_target.exit_orders import default_transport as _fast_transport
+
+    obs_a_fast: dict[str, Any] | None = None
+    obs_b_fast: dict[str, Any] | None = None
+    if obs_scopes and lane_enabled(LANE_OBS_VS_FC_SHIFT):
+        try:
+            from bayes_basket_target.obs_vs_fc_shift_lane import execute_obs_vs_fc_shift
+            obs_a_fast = execute_obs_vs_fc_shift(
+                conn,
+                canonical,
+                transport=_fast_transport,
+                now_utc=utc_now(),
+                live_submit_authorized=True,
+                only_scopes=obs_scopes,
+                sub_lanes=("A",),
+            )
+        except Exception as exc:  # noqa: BLE001
+            obs_a_fast = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180]}
+    if seb_scopes and lane_enabled(LANE_SEB_EDGE_STOP):
+        try:
+            from bayes_basket_target.seb_edge_stop_lane import execute_seb_edge_stop
+            out["seb_edge_stop"] = execute_seb_edge_stop(
+                conn,
+                canonical,
+                transport=_fast_transport,
+                now_utc=utc_now(),
+                live_submit_authorized=True,
+                only_scopes=seb_scopes,
+            )
+            _DAEMON_CYCLE_CACHE.pop("open_seb_scopes", None)
+        except Exception as exc:  # noqa: BLE001
+            out["seb_edge_stop"] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180]}
+    if obs_scopes and lane_enabled(LANE_OBS_VS_FC_SHIFT):
+        try:
+            from bayes_basket_target.obs_vs_fc_shift_lane import execute_obs_vs_fc_shift
+            obs_b_fast = execute_obs_vs_fc_shift(
+                conn,
+                canonical,
+                transport=_fast_transport,
+                now_utc=utc_now(),
+                live_submit_authorized=True,
+                only_scopes=obs_scopes,
+                sub_lanes=("B",),
+            )
+        except Exception as exc:  # noqa: BLE001
+            obs_b_fast = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180]}
+        out["obs_vs_fc_shift"] = _merge_obs_shift_receipts(obs_a_fast, obs_b_fast)
+    if no_scopes and lane_enabled(LANE_TAIL_OVERPRICED_NO):
+        try:
+            from bayes_basket_target.tail_overpriced_no_lane import execute_tail_overpriced_no
+            out["tail_overpriced_no"] = execute_tail_overpriced_no(
+                conn,
+                canonical,
+                transport=_fast_transport,
+                now_utc=utc_now(),
+                live_submit_authorized=True,
+                only_scopes=no_scopes,
+            )
+        except Exception as exc:  # noqa: BLE001
+            out["tail_overpriced_no"] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180]}
+    out["elapsed_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+    return out
 
 
 def run_target_production_cycle(
     worker: TargetProductionWorker,
 ) -> dict[str, Any]:
-    """Consume only durable inbox/SSOT evidence and compile no-live output."""
+    """Memory-hot incremental production cycle: P0/P1 engine + active-window lane evaluation."""
 
     started_at_utc = utc_now()
     started_monotonic = time.monotonic()
-    # 「秤砣线」at the HEAD of the cycle too (user ruling 2026-09-18 "把优先级
-    # 提高"): the lane's retries and any first decision the previous cycle
-    # wrote after its tail run are judged now, on the previous cycle's facts,
-    # instead of waiting the ten to thirty minutes this cycle takes.  Same
-    # writer connection (autocommit), same lane switch, reported under its
-    # own key; the tail run below stays.  A failure here is a receipt, and
-    # never stops the cycle that follows.
-    head_receipt: dict[str, Any] | None = None
-    head_connection = getattr(worker, "commit_conn", None)
-    # H1 reads the latest P0 marker and the live WS ladder.  Run it before
-    # the long model/compile cycle so a market-only signal already visible at
-    # the cycle boundary does not wait behind that work.  The same SSOT writer
-    # connection is used; no separate writer or resident service is added.
-    tail_short_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_TAIL_SHORT)
-    ):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _tail_short_head_transport,
-            )
-            from bayes_basket_target.tail_short_lane import execute_tail_short
-            tail_short_head_receipt = execute_tail_short(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_tail_short_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            tail_short_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 277: 反向线 B at the head too, right after H1 -- it reads the
-    # newest served vector and the live ladder, so a signal visible at the
-    # cycle boundary does not wait behind the long work.  A failure is a
-    # receipt, never a stop.  (A left with P0-M, charter 283.)
-    fade_head_receipts: dict[str, Any] = {}
-    for _fade_lane in (LANE_FADE_P0,):
-        if (
-            PRODUCTION_EXECUTION_MODE == "production_live"
-            and head_connection is not None
-            and lane_enabled(_fade_lane)
-        ):
-            try:
-                from bayes_basket_target.exit_orders import (
-                    default_transport as _fade_head_transport,
-                )
-                from bayes_basket_target.fade_lane import execute_fade
-                fade_head_receipts[_fade_lane] = execute_fade(
-                    head_connection,
-                    getattr(worker, "canonical_source_conn", None),
-                    lane=_fade_lane,
-                    transport=_fade_head_transport,
-                    now_utc=utc_now(),
-                    live_submit_authorized=True,
-                )
-            except Exception as exc:
-                fade_head_receipts[_fade_lane] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 280: the 共识线 at the head too -- its window is one local hour
-    # a station-day, so the vote is read at the cycle boundary, not after the
-    # long work.  A failure is a receipt, never a stop.
-    consensus_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_CONSENSUS_NOON)
-    ):
-        try:
-            from bayes_basket_target.consensus_lane import execute_consensus
-            from bayes_basket_target.exit_orders import (
-                default_transport as _consensus_head_transport,
-            )
-            consensus_head_receipt = execute_consensus(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_consensus_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            consensus_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 256: the 跟单线 at the head too -- the source's trades since the
-    # previous cycle's tail are followed before this cycle's long work, not
-    # after it.  Charter 257 补记三 (「提高跟单线的权重」): right after H1, ahead of
-    # every other head lane.  A failure is a receipt, never a stop.
-    copy_follow_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_COPY_FOLLOW)
-    ):
-        try:
-            from bayes_basket_target.copy_follow_lane import execute_copy_follow
-            from bayes_basket_target.exit_orders import (
-                default_transport as _copy_head_transport,
-            )
-            copy_follow_head_receipt = execute_copy_follow(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_copy_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-                feed=COPY_FOLLOW_FEED,
-            )
-        except Exception as exc:
-            copy_follow_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_TIEBREAK)
-    ):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _head_transport,
-            )
-            from bayes_basket_target.tiebreak_lane import (
-                execute_tiebreak_entries as _head_execute,
-            )
-            head_receipt = _head_execute(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 166: the tail lane at the head too, for the P1 the previous
-    # cycle's last checkpoint wrote.  Its own freshness window (five minutes,
-    # the edge's own half-life) decides whether that envelope is still worth
-    # acting on; running it here only means the question is asked as early as
-    # it can be.  A failure is a receipt, never a stop.
-    p1_tail_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_P1_TAIL)
-    ):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _tail_head_transport,
-            )
-            from bayes_basket_target.p1_tail_lane import (
-                execute_p1_tail_entries as _tail_head_execute,
-            )
-            p1_tail_head_receipt = _tail_head_execute(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_tail_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            p1_tail_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 203: the consensus lane at the head too, on the P1 decisions the
-    # previous cycle wrote after its tail run.  Not a speed trade -- its own
-    # freshness window is twenty minutes -- so the head and the tail are
-    # enough.  A failure is a receipt, never a stop.
-    p1_consensus_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_P1_CONSENSUS)
-    ):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _consensus_head_transport,
-            )
-            from bayes_basket_target.p1_consensus_lane import (
-                execute_p1_consensus_entries as _consensus_head_execute,
-            )
-            p1_consensus_head_receipt = _consensus_head_execute(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_consensus_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            p1_consensus_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 231: the Proper 下注线 at the head too, on the first decisions
-    # the previous cycle wrote after its tail run -- a FOK priced on a book at
-    # most a minute old, so the sooner the better.  A failure is a receipt,
-    # never a stop.
-    proper_bet_head_receipt: dict[str, Any] | None = None
-    if (
-        PRODUCTION_EXECUTION_MODE == "production_live"
-        and head_connection is not None
-        and lane_enabled(LANE_PROPER_BET)
-    ):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _proper_head_transport,
-            )
-            from bayes_basket_target.proper_bet_lane import (
-                execute_proper_bets as _proper_head_execute,
-            )
-            proper_bet_head_receipt = _proper_head_execute(
-                head_connection,
-                getattr(worker, "canonical_source_conn", None),
-                transport=_proper_head_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            proper_bet_head_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
     try:
         result = worker.run()
     except sqlite3.OperationalError as exc:
@@ -4500,346 +4489,219 @@ def run_target_production_cycle(
             "target_cycle_runtime": {
                 "started_at_utc": started_at_utc,
                 "completed_at_utc": utc_now(),
-                "elapsed_ms": round(
-                    (time.monotonic() - started_monotonic) * 1000.0,
-                    3,
-                ),
+                "elapsed_ms": round((time.monotonic() - started_monotonic) * 1000.0, 3),
                 "sqlite_lock_contention": True,
             },
         }
     connection = getattr(worker, "commit_conn", None)
     if connection is None:
         return result
+
+    now_m = time.monotonic()
+    last_cap = _DAEMON_CYCLE_CACHE.get("cap_guard")
+    if isinstance(last_cap, tuple) and (now_m - last_cap[0]) < 60.0:
+        guard = last_cap[1]
+    else:
+        try:
+            guard = assert_connection_target_capacity(
+                connection,
+                recover_oversized_wal=True,
+            )
+            _DAEMON_CYCLE_CACHE["cap_guard"] = (now_m, guard)
+        except Exception as exc:
+            runtime = {
+                "started_at_utc": started_at_utc,
+                "completed_at_utc": utc_now(),
+                "elapsed_ms": round((time.monotonic() - started_monotonic) * 1000.0, 3),
+                "sqlite_lock_contention": target_result_has_sqlite_lock_contention(result),
+                "target_seconds": PRODUCTION_CYCLE_TARGET_SEC,
+                "warn_seconds": PRODUCTION_CYCLE_WARN_SEC,
+                "overdue_seconds": PRODUCTION_CYCLE_OVERDUE_SEC,
+            }
+            return {
+                **result,
+                "ok": False,
+                "state": "blocked_fail_closed",
+                "reason": f"{type(exc).__name__}:{exc}",
+                "post_cycle_resource_guard": {
+                    "state": "blocked_fail_closed",
+                    "reason": f"{type(exc).__name__}:{exc}",
+                },
+                "target_cycle_runtime": runtime,
+                "calls_order_gateway": False,
+                "places_orders": False,
+                "live_submit_authorized": False,
+                "orders_submitted": 0,
+            }
+
+    canonical = getattr(worker, "canonical_source_conn", None)
+    obs_vs_fc_shift_receipt: dict[str, Any] | None = None
+    seb_edge_stop_receipt: dict[str, Any] | None = None
+    tail_overpriced_no_receipt: dict[str, Any] | None = None
+    recycle_receipt: dict[str, Any] | None = None
+
+    if PRODUCTION_EXECUTION_MODE == "production_live" and bool(getattr(worker, "_strategy_on", True)):
+        # Check envelope watermark (0.01ms PK B-tree rightmost leaf) so newly committed P1s
+        # trigger immediate lane evaluation, while steady-state quote re-checks throttle cleanly.
+        try:
+            env_max_rowid = int(
+                connection.execute("SELECT COALESCE(MAX(rowid), 0) FROM basket_probability_envelope").fetchone()[0] or 0
+            )
+            intent_max_rowid = int(
+                connection.execute("SELECT COALESCE(MAX(rowid), 0) FROM basket_target_order_intents").fetchone()[0] or 0
+            )
+        except sqlite3.Error:
+            env_max_rowid = -1
+            intent_max_rowid = -1
+
+        now_dt = datetime.now(timezone.utc)
+        at_now = utc_now()
+        cand_scopes = _cached_candidate_scopes(connection, now_dt)
+        obs_scopes, seb_scopes, no_scopes, _ = _filter_active_window_scopes(
+            connection, cand_scopes, at_utc=at_now, now_dt=now_dt
+        )
+        lane_eval_prev = _DAEMON_CYCLE_CACHE.get("lane_eval")
+        env_moved = not isinstance(lane_eval_prev, tuple) or lane_eval_prev[1] != env_max_rowid
+        lane_quote_due = not isinstance(lane_eval_prev, tuple) or (now_m - lane_eval_prev[0]) >= 30.0
+
+        obs_a_cycle: dict[str, Any] | None = None
+        obs_b_cycle: dict[str, Any] | None = None
+        run_obs_live = False
+        if not lane_enabled(LANE_OBS_VS_FC_SHIFT):
+            obs_vs_fc_shift_receipt = {"state": "lane_paused", "lane": LANE_OBS_VS_FC_SHIFT}
+        elif not obs_scopes:
+            obs_vs_fc_shift_receipt = {"state": "no_active_window_scopes", "evaluated_count": 0}
+        elif not env_moved and not lane_quote_due and isinstance(lane_eval_prev, tuple) and lane_eval_prev[2] is not None:
+            obs_vs_fc_shift_receipt = {**dict(lane_eval_prev[2]), "cached_fast_cycle": True}
+        else:
+            run_obs_live = True
+            try:
+                from bayes_basket_target.exit_orders import default_transport as _obs_shift_transport
+                from bayes_basket_target.obs_vs_fc_shift_lane import execute_obs_vs_fc_shift
+                obs_a_cycle = execute_obs_vs_fc_shift(
+                    connection,
+                    canonical,
+                    transport=_obs_shift_transport,
+                    now_utc=utc_now(),
+                    live_submit_authorized=True,
+                    only_scopes=obs_scopes,
+                    sub_lanes=("A",),
+                )
+            except Exception as exc:
+                obs_a_cycle = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+
+        if not lane_enabled(LANE_SEB_EDGE_STOP):
+            seb_edge_stop_receipt = {"state": "lane_paused", "lane": LANE_SEB_EDGE_STOP}
+        elif not seb_scopes:
+            seb_edge_stop_receipt = {"state": "no_active_window_scopes", "evaluated_count": 0}
+        elif not env_moved and not lane_quote_due and isinstance(lane_eval_prev, tuple) and lane_eval_prev[3] is not None:
+            seb_edge_stop_receipt = {**dict(lane_eval_prev[3]), "cached_fast_cycle": True}
+        else:
+            try:
+                from bayes_basket_target.exit_orders import default_transport as _seb_edge_transport
+                from bayes_basket_target.seb_edge_stop_lane import execute_seb_edge_stop
+                seb_edge_stop_receipt = execute_seb_edge_stop(
+                    connection,
+                    canonical,
+                    transport=_seb_edge_transport,
+                    now_utc=utc_now(),
+                    live_submit_authorized=True,
+                    only_scopes=seb_scopes,
+                )
+                _DAEMON_CYCLE_CACHE.pop("open_seb_scopes", None)
+            except Exception as exc:
+                seb_edge_stop_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+
+        if run_obs_live:
+            try:
+                from bayes_basket_target.exit_orders import default_transport as _obs_shift_transport_b
+                from bayes_basket_target.obs_vs_fc_shift_lane import execute_obs_vs_fc_shift
+                obs_b_cycle = execute_obs_vs_fc_shift(
+                    connection,
+                    canonical,
+                    transport=_obs_shift_transport_b,
+                    now_utc=utc_now(),
+                    live_submit_authorized=True,
+                    only_scopes=obs_scopes,
+                    sub_lanes=("B",),
+                )
+            except Exception as exc:
+                obs_b_cycle = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+            obs_vs_fc_shift_receipt = _merge_obs_shift_receipts(obs_a_cycle, obs_b_cycle)
+
+        # 0.999 winner recycle lane: runs immediately on new intent fills or every 120s
+        if not lane_enabled(LANE_CERTAIN_WIN_RECYCLE):
+            recycle_receipt = {"state": "lane_paused", "lane": LANE_CERTAIN_WIN_RECYCLE}
+        elif canonical is not None:
+            rec_prev = _DAEMON_CYCLE_CACHE.get("recycle_eval")
+            if (
+                isinstance(rec_prev, tuple)
+                and rec_prev[1] == intent_max_rowid
+                and (now_m - rec_prev[0]) < 120.0
+                and isinstance(rec_prev[2], Mapping)
+            ):
+                recycle_receipt = {**dict(rec_prev[2]), "cached_fast_cycle": True}
+            else:
+                try:
+                    from bayes_basket_target.certain_win_recycle import execute_certain_win_recycles
+                    from bayes_basket_target.exit_orders import default_transport as _sell_transport
+                    recycle_receipt = execute_certain_win_recycles(
+                        connection,
+                        canonical,
+                        transport=_sell_transport,
+                        now_utc=utc_now(),
+                        live_submit_authorized=True,
+                    )
+                    if isinstance(recycle_receipt, Mapping):
+                        _DAEMON_CYCLE_CACHE["recycle_eval"] = (now_m, intent_max_rowid, dict(recycle_receipt))
+                except Exception as exc:
+                    recycle_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+
+        if not lane_enabled(LANE_TAIL_OVERPRICED_NO):
+            tail_overpriced_no_receipt = {"state": "lane_paused", "lane": LANE_TAIL_OVERPRICED_NO}
+        elif not no_scopes:
+            tail_overpriced_no_receipt = {"state": "no_active_window_scopes", "evaluated_count": 0}
+        elif (
+            not env_moved
+            and not lane_quote_due
+            and isinstance(lane_eval_prev, tuple)
+            and len(lane_eval_prev) >= 5
+            and lane_eval_prev[4] is not None
+        ):
+            tail_overpriced_no_receipt = {**dict(lane_eval_prev[4]), "cached_fast_cycle": True}
+        else:
+            try:
+                from bayes_basket_target.exit_orders import default_transport as _tail_no_transport
+                from bayes_basket_target.tail_overpriced_no_lane import execute_tail_overpriced_no
+                tail_overpriced_no_receipt = execute_tail_overpriced_no(
+                    connection,
+                    canonical,
+                    transport=_tail_no_transport,
+                    now_utc=utc_now(),
+                    live_submit_authorized=True,
+                    only_scopes=no_scopes,
+                )
+            except Exception as exc:
+                tail_overpriced_no_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+
+        if env_moved or lane_quote_due:
+            _DAEMON_CYCLE_CACHE["lane_eval"] = (
+                now_m,
+                env_max_rowid,
+                obs_vs_fc_shift_receipt if isinstance(obs_vs_fc_shift_receipt, Mapping) else None,
+                seb_edge_stop_receipt if isinstance(seb_edge_stop_receipt, Mapping) else None,
+                tail_overpriced_no_receipt if isinstance(tail_overpriced_no_receipt, Mapping) else None,
+            )
+
     runtime = {
         "started_at_utc": started_at_utc,
         "completed_at_utc": utc_now(),
-        "elapsed_ms": round(
-            (time.monotonic() - started_monotonic) * 1000.0,
-            3,
-        ),
-        "sqlite_lock_contention": target_result_has_sqlite_lock_contention(
-            result
-        ),
-        # Published, not looked up.  The board reads what the *running*
-        # daemon targets rather than what a checked-out constant says, so the
-        # two can never drift apart -- which is the same failure as the
-        # hard-coded "600s（常态约 200-350）" this replaces, one layer up.
+        "elapsed_ms": round((time.monotonic() - started_monotonic) * 1000.0, 3),
+        "sqlite_lock_contention": target_result_has_sqlite_lock_contention(result),
         "target_seconds": PRODUCTION_CYCLE_TARGET_SEC,
         "warn_seconds": PRODUCTION_CYCLE_WARN_SEC,
         "overdue_seconds": PRODUCTION_CYCLE_OVERDUE_SEC,
     }
-    try:
-        guard = assert_connection_target_capacity(
-            connection,
-            recover_oversized_wal=True,
-        )
-    except Exception as exc:
-        return {
-            **result,
-            "ok": False,
-            "state": "blocked_fail_closed",
-            "reason": f"{type(exc).__name__}:{exc}",
-            "post_cycle_resource_guard": {
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-            },
-            "target_cycle_runtime": runtime,
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-    canonical = getattr(worker, "canonical_source_conn", None)
-    # Recheck H1 immediately after this cycle commits a new P0 marker.  Other
-    # strategy lanes and maintenance do not sit between that signal and its
-    # order.  Each pass revalidates the book and the cash before sending.
-    tail_short_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_TAIL_SHORT
-    ):
-        tail_short_receipt = {"state": "lane_paused", "lane": LANE_TAIL_SHORT}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _tail_short_transport,
-            )
-            from bayes_basket_target.tail_short_lane import execute_tail_short
-            tail_short_receipt = execute_tail_short(
-                connection,
-                canonical,
-                transport=_tail_short_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            tail_short_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 277: 反向线 B again on the vectors this cycle committed (A left
-    # with P0-M, charter 283).
-    fade_receipts: dict[str, Any] = {}
-    for _fade_lane in (LANE_FADE_P0,):
-        if PRODUCTION_EXECUTION_MODE != "production_live":
-            continue
-        if not lane_enabled(_fade_lane):
-            fade_receipts[_fade_lane] = {"state": "lane_paused", "lane": _fade_lane}
-            continue
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _fade_transport,
-            )
-            from bayes_basket_target.fade_lane import execute_fade
-            fade_receipts[_fade_lane] = execute_fade(
-                connection,
-                canonical,
-                lane=_fade_lane,
-                transport=_fade_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            fade_receipts[_fade_lane] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 280: the 共识线 again at the tail.
-    consensus_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live":
-        if not lane_enabled(LANE_CONSENSUS_NOON):
-            consensus_receipt = {"state": "lane_paused", "lane": LANE_CONSENSUS_NOON}
-        else:
-            try:
-                from bayes_basket_target.consensus_lane import execute_consensus
-                from bayes_basket_target.exit_orders import (
-                    default_transport as _consensus_transport,
-                )
-                consensus_receipt = execute_consensus(
-                    connection,
-                    canonical,
-                    transport=_consensus_transport,
-                    now_utc=utc_now(),
-                    live_submit_authorized=True,
-                )
-            except Exception as exc:
-                consensus_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 256: the 跟单线, on the source's trades since the head -- right
-    # after H1 and ahead of the other tail lanes (charter 257 补记三).
-    copy_follow_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_COPY_FOLLOW
-    ):
-        copy_follow_receipt = {"state": "lane_paused", "lane": LANE_COPY_FOLLOW}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.copy_follow_lane import execute_copy_follow
-            from bayes_basket_target.exit_orders import (
-                default_transport as _copy_transport,
-            )
-            copy_follow_receipt = execute_copy_follow(
-                connection,
-                canonical,
-                transport=_copy_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-                feed=COPY_FOLLOW_FEED,
-            )
-        except Exception as exc:
-            copy_follow_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # The recycle lane (operator ruling 2026-08-31; ruled again 2026-09-18:
-    # 「一直挂」, 「改为0.99」; revised 2026-09-29 to 0.998, 2026-10-09 to 0.999,
-    # charter 264): a held leg may carry a resting 0.999 sell when the current
-    # venue tick permits it,
-    # which a standing bid at or above it fills
-    # at once; the freed capital re-enters the budget.  Runs after the main cycle on the same writer
-    # connection, and a failure here is reported on the receipt rather than
-    # raised -- a take-profit convenience must not be able to stop the lane
-    # that produces the positions it profits from.
-    recycle_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_CERTAIN_WIN_RECYCLE
-    ):
-        # Charter 146: paused by the operator's lane switch, not retired.
-        recycle_receipt = {"state": "lane_paused", "lane": LANE_CERTAIN_WIN_RECYCLE}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        if canonical is not None:
-            try:
-                from bayes_basket_target.certain_win_recycle import (
-                    execute_certain_win_recycles,
-                )
-                from bayes_basket_target.exit_orders import (
-                    default_transport as _sell_transport,
-                )
-                recycle_receipt = execute_certain_win_recycles(
-                    connection,
-                    canonical,
-                    transport=_sell_transport,
-                    now_utc=utc_now(),
-                    live_submit_authorized=True,
-                )
-            except Exception as exc:
-                recycle_receipt = {
-                    "ok": False,
-                    "error": f"{type(exc).__name__}:{exc}",
-                }
-    # The mis-bought-leg exit (user ruling 2026-09-17: "卖", then "不符合缺腿
-    # 条件的全部卖出"): the shares the completion rule bought outside its own
-    # definition are sold into the bid, whatever the bid is.  Same writer
-    # connection, same sell transport, reported on the receipt rather than
-    # raised.
-    exit_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_MIS_BOUGHT_LEG_EXIT
-    ):
-        exit_receipt = {"state": "lane_paused", "lane": LANE_MIS_BOUGHT_LEG_EXIT}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _exit_transport,
-            )
-            from bayes_basket_target.mis_bought_leg_exit import (
-                execute_mis_bought_leg_exits,
-            )
-            exit_receipt = execute_mis_bought_leg_exits(
-                connection,
-                transport=_exit_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            exit_receipt = {
-                "ok": False,
-                "error": f"{type(exc).__name__}:{exc}",
-            }
-    # 「秤砣线」-- the tiebreak lane (charter 146, user ruling 2026-09-18;
-    # charter 163, user ruling 2026-09-20): at a stage's first decision, when
-    # the market is a coin toss between two adjacent buckets and the model's
-    # mode is the second one, bid for the model's bucket -- one resting
-    # post-only rung at the best bid plus one tick, the stake's worth of
-    # shares, once per station-day (it crossed at the ask until 09-20).  Runs
-    # after the main cycle on the same writer connection; reads the fact
-    # rows that cycle wrote, so it sees exactly what the decision saw.  A
-    # failure is reported on the receipt rather than raised, as the two
-    # sell lanes are.
-    tiebreak_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_TIEBREAK
-    ):
-        tiebreak_receipt = {"state": "lane_paused", "lane": LANE_TIEBREAK}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _buy_transport,
-            )
-            from bayes_basket_target.tiebreak_lane import (
-                execute_tiebreak_entries,
-            )
-            tiebreak_receipt = execute_tiebreak_entries(
-                connection,
-                canonical,
-                transport=_buy_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            tiebreak_receipt = {
-                "ok": False,
-                "error": f"{type(exc).__name__}:{exc}",
-            }
-    # Charter 166: the tail lane, where P1 is freshest -- the decision loop's
-    # own checkpoints (charter 165) have just written it.
-    p1_tail_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_P1_TAIL
-    ):
-        p1_tail_receipt = {"state": "lane_paused", "lane": LANE_P1_TAIL}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _tail_transport,
-            )
-            from bayes_basket_target.p1_tail_lane import execute_p1_tail_entries
-            p1_tail_receipt = execute_p1_tail_entries(
-                connection,
-                canonical,
-                transport=_tail_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            p1_tail_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 203: the consensus lane, on the P1 decisions this cycle wrote.
-    p1_consensus_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_P1_CONSENSUS
-    ):
-        p1_consensus_receipt = {"state": "lane_paused", "lane": LANE_P1_CONSENSUS}
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _consensus_transport,
-            )
-            from bayes_basket_target.p1_consensus_lane import (
-                execute_p1_consensus_entries,
-            )
-            p1_consensus_receipt = execute_p1_consensus_entries(
-                connection,
-                canonical,
-                transport=_consensus_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            p1_consensus_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 231: the Proper 下注线, on the first decisions this cycle wrote.
-    proper_bet_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and not lane_enabled(
-        LANE_PROPER_BET
-    ):
-        # Charter 258: a paused lane opens nothing, but a YES it holds on
-        # the benchmark cluster's other side is still sold (user ruling
-        # 2026-10-09 「是对标账号的对手盘的yes全部卖掉」).
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _proper_sell_transport,
-            )
-            from bayes_basket_target.proper_bet_lane import execute_benchmark_sells
-            proper_bet_receipt = execute_benchmark_sells(
-                connection,
-                transport=_proper_sell_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            proper_bet_receipt = {
-                "state": "lane_paused", "lane": LANE_PROPER_BET,
-                "ok": False, "error": f"{type(exc).__name__}:{exc}",
-            }
-    elif PRODUCTION_EXECUTION_MODE == "production_live":
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _proper_transport,
-            )
-            from bayes_basket_target.proper_bet_lane import execute_proper_bets
-            proper_bet_receipt = execute_proper_bets(
-                connection,
-                canonical,
-                transport=_proper_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            proper_bet_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-    # Charter 269: the pair maker, on the books that formed this cycle.
-    pair_maker_receipt: dict[str, Any] | None = None
-    if PRODUCTION_EXECUTION_MODE == "production_live" and lane_enabled(LANE_PAIR_MAKER):
-        try:
-            from bayes_basket_target.exit_orders import (
-                default_transport as _pair_transport,
-            )
-            from bayes_basket_target.pair_maker_lane import execute_pair_maker
-            pair_maker_receipt = execute_pair_maker(
-                connection,
-                transport=_pair_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-            )
-        except Exception as exc:
-            pair_maker_receipt = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
     return {
         **result,
         "post_cycle_resource_guard": {
@@ -4848,27 +4710,9 @@ def run_target_production_cycle(
         },
         "target_cycle_runtime": runtime,
         **({"certain_win_recycle": recycle_receipt} if recycle_receipt else {}),
-        **({"mis_bought_leg_exit": exit_receipt} if exit_receipt else {}),
-        **({"tiebreak_lane_head": head_receipt} if head_receipt else {}),
-        **({"tail_short_lane_head": tail_short_head_receipt} if tail_short_head_receipt else {}),
-        **({"tiebreak_lane": tiebreak_receipt} if tiebreak_receipt else {}),
-        **({"p1_tail_lane_head": p1_tail_head_receipt} if p1_tail_head_receipt else {}),
-        **({"p1_tail_lane": p1_tail_receipt} if p1_tail_receipt else {}),
-        **(
-            {"p1_consensus_lane_head": p1_consensus_head_receipt}
-            if p1_consensus_head_receipt else {}
-        ),
-        **({"p1_consensus_lane": p1_consensus_receipt} if p1_consensus_receipt else {}),
-        **({"pair_maker_lane": pair_maker_receipt} if pair_maker_receipt else {}),
-        **({"proper_bet_lane_head": proper_bet_head_receipt} if proper_bet_head_receipt else {}),
-        **({"proper_bet_lane": proper_bet_receipt} if proper_bet_receipt else {}),
-        **({"tail_short_lane": tail_short_receipt} if tail_short_receipt else {}),
-        **({"fade_lanes_head": fade_head_receipts} if fade_head_receipts else {}),
-        **({"fade_lanes": fade_receipts} if fade_receipts else {}),
-        **({"consensus_lane_head": consensus_head_receipt} if consensus_head_receipt else {}),
-        **({"consensus_lane": consensus_receipt} if consensus_receipt else {}),
-        **({"copy_follow_lane_head": copy_follow_head_receipt} if copy_follow_head_receipt else {}),
-        **({"copy_follow_lane": copy_follow_receipt} if copy_follow_receipt else {}),
+        **({"obs_vs_fc_shift_lane": obs_vs_fc_shift_receipt} if obs_vs_fc_shift_receipt else {}),
+        **({"seb_edge_stop_lane": seb_edge_stop_receipt} if seb_edge_stop_receipt else {}),
+        **({"tail_overpriced_no_lane": tail_overpriced_no_receipt} if tail_overpriced_no_receipt else {}),
     }
 
 
@@ -5353,7 +5197,7 @@ def poll_asos_priority_source(
     for station, event_date, settlement_timezone in rows:
         scope_timezone = (
             "America/New_York"
-            if str(station).upper() in ASOS_ARGMAX_LIVE_STATIONS
+            if str(station).upper() == "KLGA"
             else str(settlement_timezone)
         )
         window = settlement_day_window(str(event_date), scope_timezone)
@@ -5447,9 +5291,13 @@ def poll_madis_hfmetar_source(
         )
     }
     missing = [hour for hour in desired_hours if _iso(hour) not in existing]
-    latest_age = None
-    if latest is not None and latest[0]:
-        latest_age = (now - _parse_utc(str(latest[0]))).total_seconds()
+    global _MADIS_LAST_CHECKED_UTC
+    latest_dt = _parse_utc(str(latest[0])) if (latest is not None and latest[0]) else None
+    if _MADIS_LAST_CHECKED_UTC is not None and (
+        latest_dt is None or _MADIS_LAST_CHECKED_UTC > latest_dt
+    ):
+        latest_dt = _MADIS_LAST_CHECKED_UTC
+    latest_age = (now - latest_dt).total_seconds() if latest_dt is not None else None
     due_current_refresh = latest_age is None or latest_age >= max(
         60.0, float(minimum_interval_sec)
     )
@@ -5481,11 +5329,30 @@ def poll_madis_hfmetar_source(
     decoded_count = 0
     inserted_count = 0
     fetched_hours: list[str] = []
+    not_modified_hours: list[str] = []
     errors: list[str] = []
     for hour in fetch_hours:
+        hour_key = _iso(hour)
+        prev_etag, prev_lm = _MADIS_HTTP_VALIDATORS.get(hour_key, (None, None))
         try:
-            fetched = fetch_madis_hfmetar_object(hour, timeout=30.0)
+            fetched = fetch_madis_hfmetar_object(
+                hour, timeout=30.0, etag=prev_etag, last_modified=prev_lm,
+            )
+            if fetched.get("etag") or fetched.get("last_modified"):
+                _MADIS_HTTP_VALIDATORS[hour_key] = (
+                    fetched.get("etag"),
+                    fetched.get("last_modified"),
+                )
+                if len(_MADIS_HTTP_VALIDATORS) > 48:
+                    for old_key in sorted(_MADIS_HTTP_VALIDATORS)[:-48]:
+                        _MADIS_HTTP_VALIDATORS.pop(old_key, None)
+            if fetched.get("not_modified"):
+                not_modified_hours.append(hour_key)
+                _MADIS_LAST_CHECKED_UTC = now
+                continue
             payload = bytes(fetched.pop("payload"))
+            fetched.pop("etag", None)
+            fetched.pop("last_modified", None)
             total_compressed += len(payload)
             if total_compressed > MAX_MADIS_BACKFILL_COMPRESSED_BYTES:
                 raise RuntimeError("madis_hfmetar_backfill_compressed_limit_exceeded")
@@ -5500,16 +5367,22 @@ def poll_madis_hfmetar_source(
             )
             conn.commit()
             fetched_hours.append(str(fetched["object_hour_utc"]))
+            _MADIS_LAST_CHECKED_UTC = now
             decoded_count += len(rows)
             inserted_count += int(result.get("inserted_observation_count") or 0)
         except Exception as exc:
             conn.rollback()
-            errors.append(f"{_iso(hour)}:{type(exc).__name__}:{exc}")
+            errors.append(f"{hour_key}:{type(exc).__name__}:{exc}")
     remaining = max(0, len(missing) - len({hour for hour in fetch_hours if hour in missing}))
     return {
         "ok": not errors,
-        "state": "available" if fetched_hours else "source_error",
+        "state": (
+            "available"
+            if fetched_hours
+            else ("not_modified_cached" if not_modified_hours else "source_error")
+        ),
         "object_hours": fetched_hours,
+        "not_modified_hours": not_modified_hours,
         "decoded_observation_count": decoded_count,
         "inserted_observation_count": inserted_count,
         "compressed_bytes": total_compressed,
@@ -5815,6 +5688,29 @@ def run_once(
         })
     if post_awc_selection:
         conn.commit()
+    woken_mos_stations = {
+        str(st).strip().upper()
+        for st in (result.get("new_observation_station_ids") or ())
+        if str(st or "").strip()
+    }
+    if not woken_mos_stations and int(result.get("new_observation_count") or 0) > 0:
+        woken_mos_stations.update(
+            str(item.get("station_id") or "").strip().upper()
+            for item in (result.get("station_day_fact_updates") or ())
+            if isinstance(item, Mapping) and item.get("station_id")
+        )
+    for bf_item in (awc_backfill.get("stations") or ()):
+        if isinstance(bf_item, Mapping) and int(bf_item.get("new_observation_count") or 0) > 0:
+            st_code = str(bf_item.get("station_id") or "").strip().upper()
+            if st_code:
+                woken_mos_stations.add(st_code)
+    if woken_mos_stations:
+        try:
+            from bayes_basket_target import mos_bayes_runtime  # noqa: PLC0415
+
+            mos_bayes_runtime.notify_observations_updated(woken_mos_stations)
+        except Exception:  # noqa: BLE001 -- advisory wakeup only
+            pass
     # After the AWC transaction, materialize the open day's qc-eligible MADIS
     # carrier rows as SOFT_PATH evidence for P1 (soft in, hard out; user
     # ruling 2026-08-29).  Canonical capture on the main line -- the resident
@@ -6181,6 +6077,24 @@ def run_awc_fast_round(
             selected += 1
         if selected:
             conn.commit()
+        woken_mos_stations = {
+            str(st).strip().upper()
+            for st in (result.get("new_observation_station_ids") or ())
+            if str(st or "").strip()
+        }
+        if not woken_mos_stations:
+            woken_mos_stations.update(
+                str(item.get("station_id") or "").strip().upper()
+                for item in (result.get("station_day_fact_updates") or ())
+                if isinstance(item, Mapping) and item.get("station_id")
+            )
+        if woken_mos_stations:
+            try:
+                from bayes_basket_target import mos_bayes_runtime  # noqa: PLC0415
+
+                mos_bayes_runtime.notify_observations_updated(woken_mos_stations)
+            except Exception:  # noqa: BLE001 -- advisory wakeup only
+                pass
     return {
         "ok": True,
         "fast_lane": True,
@@ -6453,96 +6367,8 @@ class RegistryRefreshWorker:
         self.conn = _open_runtime(self.db_path)
 
 
-class AsosArgmaxWindowWorker:
-    """Independent official forecast timing worker for the 10-station lane."""
-
-    def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.conn = _open_runtime(db_path)
-
-    def run(self) -> dict[str, Any]:
-        nws = materialize_missing_argmax_windows(
-            self.conn,
-            sorted(ASOS_ARGMAX_LIVE_STATIONS),
-            raw_root=ROOT / "data" / "raw" / "nws_hourly_argmax",
-            minimum_retry_seconds=300.0,
-            timeout=10.0,
-        )
-        try:
-            taf_reference = materialize_argmax_taf_references(
-                self.conn,
-                inbox_path=DEFAULT_TARGET_TAF_INBOX,
-                station_ids=sorted(ASOS_ARGMAX_LIVE_STATIONS),
-            )
-        except Exception as exc:
-            taf_reference = {
-                "ok": False,
-                "state": "optional_reference_failed_isolated",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "modifies_nws_window": False,
-                "blocks_entry": False,
-            }
-        return {**nws, "taf_tx_reference": taf_reference}
-
-    def close(self) -> None:
-        self.conn.close()
-
-    def reopen(self) -> None:
-        self.conn.close()
-        self.conn = _open_runtime(self.db_path)
-
-
-class AsosArgmaxEntryWorker:
-    """Independent entry-fact and order worker for the 10-station ASOS lane.
-
-    It calls no order gateway.  Until 2026-08-31 it did -- it was the one
-    resident component that placed orders, on its own strategy ids and its own
-    budget -- and that made it a second execution lane in fact, whatever the
-    charter said about the pure YES basket being the only one.  The operator
-    settled it: one mainline, the three-stage P0 / P0-M / P1 basket ladder.
-
-    It is kept off the AWC canonical main line on purpose, and that reason
-    still stands for the evidence it produces: a main-line fault must block
-    only the main line.  Before this worker existed the lane ran at the tail
-    of the AWC ingress transaction, and a single recurring ``disk I/O error``
-    in AWC ingress silently suppressed every entry fact for the whole event
-    day.
-    """
-
-    def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.conn = _open_runtime(db_path)
-
-    def run(self) -> dict[str, Any]:
-        # Entry facts only.  Operator ruling 2026-08-31: there is no separate
-        # ASOS order lane -- the system has one mainline, the three-stage
-        # P0 / P0-M / P1 basket ladder.  The order step this worker used to
-        # run (``process_pending_argmax_orders``) is not called any more, and
-        # the gateway bars its three strategy ids outright, so the ruling does
-        # not depend on this call site alone.
-        #
-        # What ASOS keeps is its real job and the reason this worker exists:
-        # it is a canonical observation source feeding P1, partitioned off the
-        # AWC main line so an AWC ingress fault cannot silently suppress a
-        # whole event day's entry facts the way it did before.
-        entry = materialize_argmax_entry_facts(
-            self.conn, sorted(ASOS_ARGMAX_LIVE_STATIONS)
-        )
-        return {
-            "ok": bool(entry.get("ok", True)),
-            "state": "entry_facts_only_order_lane_retired",
-            "entry": entry,
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "orders_submitted": 0,
-        }
-
-    def close(self) -> None:
-        self.conn.close()
-
-    def reopen(self) -> None:
-        self.conn.close()
-        self.conn = _open_runtime(self.db_path)
+class _RetiredAsosWorkersRemoved:
+    pass
 
 
 def _execution_mode_status() -> dict[str, Any]:
@@ -6727,13 +6553,52 @@ def _taf_capture_freshness(
     }
 
 
+def _daemon_instance_lock_path() -> Path:
+    from bayes_basket_target.database import HOT_ROOT  # noqa: PLC0415
+
+    hot_runtime = HOT_ROOT / "runtime"
+    if hot_runtime.is_dir():
+        return hot_runtime / "weather_basket_yes_daemon.lock"
+    return ROOT / "data" / "runtime" / "weather_basket_yes_daemon.lock"
+
+
+def _acquire_daemon_instance_lock(
+    lock_path: Path | None = None,
+    *,
+    wait_sec: float = 30.0,
+    poll_sec: float = 0.25,
+) -> Any | None:
+    """Exclusive OS advisory lock so two resident daemons can never overlap
+    during ``launchctl kickstart -k`` (2026-11-26 P0)."""
+
+    import fcntl  # noqa: PLC0415
+
+    target = lock_path or _daemon_instance_lock_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle = target.open("a+", encoding="utf-8")
+    deadline = time.monotonic() + max(0.0, float(wait_sec))
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            handle.seek(0)
+            handle.truncate()
+            handle.write(f"{os.getpid()}\n")
+            handle.flush()
+            return handle
+        except OSError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                return None
+            time.sleep(max(0.05, float(poll_sec)))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--status", type=Path, default=DEFAULT_STATUS)
     parser.add_argument(
         "--once",
-        choices=("registry", "awc", "argmax", "asos-lane", "all", "production"),
+        choices=("registry", "awc", "all", "production"),
         default="",
     )
     args = parser.parse_args()
@@ -6745,6 +6610,16 @@ def main() -> int:
     )
 
     assert_sqlite_library_safe()
+    daemon_lock_handle = None
+    if not args.once:
+        daemon_lock_handle = _acquire_daemon_instance_lock()
+        if daemon_lock_handle is None:
+            print(
+                "[weather_basket_yes] another daemon holds the instance lock; refusing dual-active boot",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 75
     config = load_config()
     conn = _open_runtime(args.db)
     ingress = ReportedTrajectoryAwcIngress(conn, config=config)
@@ -6786,28 +6661,6 @@ def main() -> int:
         )
         state["registry"] = registry
         if args.once:
-            if args.once == "argmax":
-                argmax_worker = AsosArgmaxWindowWorker(args.db)
-                try:
-                    state["asos_argmax_window"] = argmax_worker.run()
-                finally:
-                    argmax_worker.close()
-                state["completed_at"] = utc_now()
-                _atomic_json(args.status, state)
-                print(json.dumps(state, ensure_ascii=False, sort_keys=True))
-                return 0 if state["asos_argmax_window"].get("ok") else 1
-            if args.once == "asos-lane":
-                # This is the one diagnostic path that may reach the order
-                # gateway.  `--once awc` deliberately no longer can.
-                entry_worker = AsosArgmaxEntryWorker(args.db)
-                try:
-                    state["asos_argmax_lane"] = entry_worker.run()
-                finally:
-                    entry_worker.close()
-                state["completed_at"] = utc_now()
-                _atomic_json(args.status, state)
-                print(json.dumps(state, ensure_ascii=False, sort_keys=True))
-                return 0 if state["asos_argmax_lane"].get("ok") else 1
             if args.once == "production":
                 commit_error = None
                 try:
@@ -6911,24 +6764,6 @@ def main() -> int:
         )
         nwp_probe_future: Any = None
         next_nwp_probe = 0.0
-        # Charter 257 补记三: the copy-follow lane's fast feed -- read-only
-        # (the cluster's taker fills over the network into memory), so its
-        # own single-worker executor and never a writer turn.
-        copy_feed_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="copy-follow-feed",
-        )
-        copy_feed_future: Any = None
-        next_copy_feed = 0.0
-        # Charter 266: the direction signal's physics (Open-Meteo previous
-        # runs, aggregator lineage) -- read-only network into memory and one
-        # runtime file, so its own single-worker executor, never a writer turn.
-        direction_physics_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="direction-physics",
-        )
-        direction_physics_future: Any = None
-        next_direction_physics = 0.0
         # Charter 267 (三): the listing-time forecast F -- read-only SSOT
         # reads and one runtime file, so its own single-worker executor.
         listing_f_executor = ThreadPoolExecutor(
@@ -6937,16 +6772,6 @@ def main() -> int:
         )
         listing_f_future: Any = None
         next_listing_f = 0.0
-        argmax_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="reported-trajectory-asos-argmax",
-        )
-        # Hosted sweeps get their own pool now that several run at once.  The
-        # shared executor above is sized for the source lanes and the
-        # production cycle -- four workers with one lane enabled -- so putting
-        # a concurrent sweep fan-out through it would let maintenance consume
-        # the worker a decision needs.  Same reasoning that moved the dashboard
-        # render onto its own pool.
         # Non-SSOT GFS 0.25° upper-air sidecar refresher (p0_seb_bayes_v31):
         # isolated WAL DB, zero SSOT writer-slot contention, zero GRIB2 residue.
         gfs025_upper_air_executor = ThreadPoolExecutor(
@@ -6959,24 +6784,7 @@ def main() -> int:
             max_workers=HOSTED_SWEEP_MAX_CONCURRENCY,
             thread_name_prefix="reported-trajectory-hosted-sweep",
         )
-        # External cold archiving only reads SSOT; it never claims a writer turn.
-        preselection_archive_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="reported-trajectory-preselection-archive",
-        )
-        preselection_archive_future: Any = None
-        next_preselection_archive = time.monotonic() + 60.0
-        # The entry/order lane gets its own single-worker pool so that a slow
-        # NWS forecast fetch in the window worker can never delay an entry fact
-        # that must reach the gateway inside its frozen argmax period.
-        argmax_entry_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="reported-trajectory-asos-argmax-entry",
-        )
         lane_workers = {lane: LaneWorker(args.db, config, lane) for lane in enabled_lanes}
-        # Charter 170: the METAR fetch off this loop's turn entirely.  The slow
-        # lane keeps its turn, its settlement-depth lookback, and the MADIS and
-        # ASOS polls that ride with it.
         awc_fast_worker = (
             AwcFastLaneWorker(args.db, config)
             if "awc" in enabled_lanes
@@ -6986,8 +6794,6 @@ def main() -> int:
             else None
         )
         registry_worker = RegistryRefreshWorker(args.db, config)
-        argmax_worker = AsosArgmaxWindowWorker(args.db)
-        argmax_entry_worker = AsosArgmaxEntryWorker(args.db)
         commit_error = None
         try:
             commit_conn = open_target_writer_if_enabled(
@@ -7007,6 +6813,9 @@ def main() -> int:
         # Charter 181(七): the resident's writer keeps the identity pass's
         # subset bookkeeping where its next process finds it.
         production_worker.identity_pass_state_path = IDENTITY_PASS_STATE_PATH
+        production_worker.fast_react_callback = run_fast_react_lanes
+        fast_react_future: Any = None
+        last_fast_react_poll_mono = 0.0
         if production_worker.commit_error is None:
             try:
                 configure_target_worker_sqlite_lock_budget(production_worker)
@@ -7050,15 +6859,11 @@ def main() -> int:
         production_wait_blockers: list[str] = []
         forecast_future: Any = None
         registry_future: Any = None
-        argmax_future: Any = None
-        argmax_entry_future: Any = None
         production_recovery_attempts = 0
         production_lock_contention_attempts = 0
         production_cycles_completed = 0
         forecast_recovery_attempts = 0
         registry_recovery_attempts = 0
-        argmax_recovery_attempts = 0
-        argmax_entry_recovery_attempts = 0
         now_mono = time.monotonic()
         registry_refresh_sec = max(
             60.0,
@@ -7074,13 +6879,6 @@ def main() -> int:
         materialized_registry_poll_sec = 60.0
         next_materialized_registry_read = now_mono
         next_registry_refresh = now_mono
-        next_argmax_refresh = now_mono
-        # A MADIS HF-METAR slot lands every five minutes and an exact ASOS
-        # minute observation can land at any time.  Poll the lane far more often
-        # than either cadence so a new station-day high reaches the gateway well
-        # inside its frozen argmax period.
-        argmax_entry_interval_sec = 30.0
-        next_argmax_entry = now_mono
         next_source = {lane: now_mono for lane in enabled_lanes}
         next_status_write = now_mono
         next_production = now_mono
@@ -7183,10 +6981,6 @@ def main() -> int:
         # Pending cold-retention batches have a ten-minute fairness contract;
         # the normal six-hour interval resumes when the queue drains.
         hosted_priority_intervals: dict[str, float] = {}
-        if hosted_sweep_boot_outcome(
-            _sweep_clocks.get("preselection_retention_apply")
-        ).get("continue"):
-            hosted_priority_intervals["preselection_retention_apply"] = 600.0
         # Keyed by sweep name so several may be in flight at once, at most one
         # per write domain.  ``running`` stays a list for the same reason.
         hosted_sweep_futures: "dict[str, Any]" = {}
@@ -7225,12 +7019,7 @@ def main() -> int:
                 next_maintenance_tick = now_mono + 5.0
             if awc_fast_worker is not None:
                 state["awc_fast_lane"] = awc_fast_worker.snapshot()
-                # A report the fast lane landed may be the station-day high
-                # that authorizes an entry.  The slow lane wakes the entry side
-                # lane in-line for exactly this; the fast lane leaves a flag
-                # and it is honoured here.
-                if awc_fast_worker.take_wake_signal():
-                    next_argmax_entry = min(next_argmax_entry, time.monotonic())
+                awc_fast_worker.take_wake_signal()
             if now_mono >= next_storage_probe:
                 try:
                     storage_guard = archive_storage_guard(args.db)
@@ -7241,10 +7030,6 @@ def main() -> int:
                         "reason": f"{type(exc).__name__}:{exc}",
                     }
                 state["storage_guard"] = storage_guard
-                # Published beside it, never merged into it: the archive guard
-                # gates this daemon's own ingest, while this one is the ceiling
-                # the target writers hit.  Folding them into a single "ok"
-                # would leave the same blind spot in a different shape.
                 try:
                     state["target_ssot_capacity"] = target_ssot_capacity_guard(
                         DEFAULT_TARGET_DB
@@ -7255,31 +7040,7 @@ def main() -> int:
                         "state": "target_capacity_probe_failed",
                         "reason": f"{type(exc).__name__}:{exc}",
                     }
-                # A deadline gates the opening chain exactly the way the
-                # ceiling above gates its writers, so it is published on the
-                # same probe rather than left to be discovered as a market
-                # fault after it has already fired.
-                try:
-                    state["cash_phase_authority_window"] = (
-                        cash_phase_authority_window_guard(DEFAULT_TARGET_DB)
-                    )
-                except Exception as exc:
-                    state["cash_phase_authority_window"] = {
-                        "ok": False,
-                        "state": "cash_phase_authority_probe_failed",
-                        "reason": f"{type(exc).__name__}:{exc}",
-                    }
-                try:
-                    state["stage_policy_lineage"] = stage_policy_lineage_guard(
-                        DEFAULT_TARGET_DB
-                    )
-                except Exception as exc:
-                    state["stage_policy_lineage"] = {
-                        "ok": False,
-                        "state": "stage_policy_lineage_probe_failed",
-                        "reason": f"{type(exc).__name__}:{exc}",
-                    }
-                next_storage_probe = now_mono + 5.0
+                next_storage_probe = now_mono + 30.0
                 # Trigger on the measured WAL size rather than on the warning
                 # list: warnings are a reporting concern and are suppressed once
                 # the guard blocks, but maintenance is most needed exactly then.
@@ -7344,6 +7105,50 @@ def main() -> int:
                     next_target_wal_maintenance = (
                         now_mono + WAL_MAINTENANCE_INTERVAL_SEC
                     )
+                try:
+                    from bayes_basket_target.market_ws_store import (
+                        MARKET_WS_DB as _MARKET_WS_HOT_DB,
+                        MAX_MARKET_WS_WAL_BYTES as _MAX_MARKET_WS_WAL_BYTES,
+                    )
+                    _mws_wal = Path(str(_MARKET_WS_HOT_DB) + "-wal")
+                    _mws_wal_bytes = int(_mws_wal.stat().st_size) if _mws_wal.exists() else 0
+                except Exception:
+                    _MARKET_WS_HOT_DB = None
+                    _MAX_MARKET_WS_WAL_BYTES = 256 * 1024 * 1024
+                    _mws_wal_bytes = 0
+                if (
+                    _MARKET_WS_HOT_DB is not None
+                    and _mws_wal_bytes >= _MAX_MARKET_WS_WAL_BYTES // 2
+                    and now_mono >= next_target_wal_maintenance
+                    and production_future is None
+                    and not writer_excluding_sweeps(hosted_sweep_futures)
+                    and forecast_future is None
+                ):
+                    try:
+                        _mwal = sqlite3.connect(str(_MARKET_WS_HOT_DB), timeout=5)
+                        try:
+                            _mwal.execute("PRAGMA busy_timeout=5000")
+                            _mrow = _mwal.execute(
+                                "PRAGMA wal_checkpoint(TRUNCATE)"
+                            ).fetchone()
+                            state["market_ws_wal_maintenance"] = {
+                                "ok": bool(_mrow and int(_mrow[0]) == 0),
+                                "result": list(_mrow or ()),
+                                "before_bytes": _mws_wal_bytes,
+                                "at": utc_now(),
+                            }
+                        finally:
+                            _mwal.close()
+                    except sqlite3.Error as exc:
+                        state["market_ws_wal_maintenance"] = {
+                            "ok": False,
+                            "reason": f"{type(exc).__name__}:{exc}",
+                            "before_bytes": _mws_wal_bytes,
+                            "at": utc_now(),
+                        }
+                    next_target_wal_maintenance = (
+                        now_mono + WAL_MAINTENANCE_INTERVAL_SEC
+                    )
             if now_mono >= next_materialized_registry_read:
                 try:
                     materialized_registry = current_registry_summary(conn)
@@ -7380,11 +7185,6 @@ def main() -> int:
                     lane_result = future.result()
                     state["source_results"][lane] = lane_result
                     lane_recovery_attempts[lane] = 0
-                    # A newly materialized observation may be the station-day
-                    # high that authorizes an entry.  Wake the side lane now
-                    # instead of spending up to a full poll interval waiting.
-                    if int(lane_result.get("new_observation_count") or 0) > 0:
-                        next_argmax_entry = min(next_argmax_entry, time.monotonic())
                 except Exception as exc:
                     result = {"ok": False, "error": f"{type(exc).__name__}:{exc}", "at": utc_now()}
                     if is_recoverable_sqlite_io_error(exc):
@@ -7417,13 +7217,6 @@ def main() -> int:
                     )
                     live_pipeline_woken = changed_registry_rows > 0
                     if live_pipeline_woken:
-                        # A newly tokenized market must not wait for the
-                        # independent 15-minute argmax cadence or the cached
-                        # 60-second station scope.  WS catalog discovery is
-                        # already content-marker driven and probes each second.
-                        next_argmax_refresh = min(
-                            next_argmax_refresh, time.monotonic()
-                        )
                         for lane_worker in lane_workers.values():
                             lane_worker.next_station_refresh = 0.0
                     state["registry_refresh"] = {
@@ -7466,49 +7259,6 @@ def main() -> int:
                     }
                     next_registry_refresh = time.monotonic() + registry_retry_sec
                 registry_future = None
-            if argmax_future is not None and argmax_future.done():
-                try:
-                    argmax_result = argmax_future.result()
-                    argmax_recovery_attempts = 0
-                    state["asos_argmax_window"] = argmax_result
-                except Exception as exc:
-                    argmax_recovery_attempts += 1
-                    state["asos_argmax_window"] = {
-                        "ok": False,
-                        "state": "blocked",
-                        "reason": f"{type(exc).__name__}:{exc}",
-                        "attempt": argmax_recovery_attempts,
-                        "calls_order_gateway": False,
-                        "orders_submitted": 0,
-                    }
-                    try:
-                        argmax_worker.reopen()
-                    except Exception:
-                        pass
-                argmax_future = None
-            if argmax_entry_future is not None and argmax_entry_future.done():
-                try:
-                    state["asos_argmax_lane"] = argmax_entry_future.result()
-                    argmax_entry_recovery_attempts = 0
-                except Exception as exc:
-                    argmax_entry_recovery_attempts += 1
-                    state["asos_argmax_lane"] = {
-                        "ok": False,
-                        "state": "blocked",
-                        "reason": f"{type(exc).__name__}:{exc}",
-                        "attempt": argmax_entry_recovery_attempts,
-                        "calls_order_gateway": False,
-                        "places_orders": False,
-                        "orders_submitted": 0,
-                    }
-                    # Rebuild the lane connection on any fault, including a
-                    # transient SQLite I/O error, so the side lane recovers on
-                    # its own schedule instead of waiting for a main-line cycle.
-                    try:
-                        argmax_entry_worker.reopen()
-                    except Exception:
-                        pass
-                argmax_entry_future = None
             # A cycle that raises lands in state["production"] below.  One
             # that simply does not return lands nowhere: the key stays absent
             # and the daemon looks idle while a worker thread is wedged.
@@ -7783,7 +7533,9 @@ def main() -> int:
             # lane can then run twice while another due lane waits, whatever
             # the relative length of their passes.
             sweeps_due = writer_turn_sweeps_due(
-                now_mono=now_mono, next_due=next_hosted_sweep,
+                now_mono=now_mono,
+                next_due=next_hosted_sweep,
+                running_names=hosted_sweep_futures.keys(),
             )
             writer_idle = (
                 storage_ok
@@ -7815,41 +7567,15 @@ def main() -> int:
                 registry_future = registry_executor.submit(
                     registry_worker.run
                 )
-            if (
-                storage_ok
-                and now_mono >= next_argmax_refresh
-                and argmax_future is None
-            ):
-                argmax_future = argmax_executor.submit(argmax_worker.run)
-                next_argmax_refresh = time.monotonic() + 300.0
-            # The dashboard render moved to launchd on 2026-09-09
-            # (com.weather.dashboard_render, the same 1800s interval).
-            #
-            # It was submitted here with a 2400s timeout, and the timeout was
-            # the reason the page went stale rather than a guard against it: a
-            # render that needs longer is SIGTERMed before it writes, so it
-            # writes nothing at all.  Measured that day, a run started
-            # 09:24:29Z was killed at 2408s having produced no file, while the
-            # page still carried a build from 07:52Z.  It is self-reinforcing
-            # too -- a killed render refreshes no cached section, so the next
-            # one starts colder and is killed sooner in its own work.
-            #
-            # A render is a reader.  It holds no write lock, nothing in this
-            # loop waits on it, and there is no deadline it can miss that
-            # killing it does not miss worse.  Hosting it here bought the
-            # three-services charter a fourth timer it did not need; launchd
-            # imposes no timeout and the script's own single_instance guard
-            # is what keeps a slow render from stacking.
-            if (
-                storage_ok
-                and now_mono >= next_argmax_entry
-                and argmax_entry_future is None
-            ):
-                argmax_entry_future = argmax_entry_executor.submit(
-                    argmax_entry_worker.run
-                )
-                next_argmax_entry = time.monotonic() + argmax_entry_interval_sec
-            if storage_ok and now_mono >= next_fast_taf and (
+            if not FAST_TAF_ROUND_ENABLED:
+                if "forward_taf_fast" not in state:
+                    state["forward_taf_fast"] = {
+                        "schema": "bayes_basket_target_fast_taf_round_v1",
+                        "state": "retired_disabled",
+                        "calls_order_gateway": False,
+                        "places_orders": False,
+                    }
+            elif storage_ok and now_mono >= next_fast_taf and (
                 fast_taf_future is None or fast_taf_future.done()
             ):
                 if fast_taf_future is not None:
@@ -7877,37 +7603,6 @@ def main() -> int:
                     run_nwp_arrival_probe_round,
                 )
                 next_nwp_probe = time.monotonic() + NWP_ARRIVAL_PROBE_INTERVAL_SEC
-            if storage_ok and now_mono >= next_copy_feed and (
-                copy_feed_future is None or copy_feed_future.done()
-            ):
-                if copy_feed_future is not None:
-                    try:
-                        state["copy_follow_feed"] = copy_feed_future.result()
-                    except Exception as exc:  # noqa: BLE001 -- published, never raised
-                        state["copy_follow_feed"] = {
-                            "state": "failed", "reason": f"{type(exc).__name__}:{exc}"[:160],
-                        }
-                    copy_feed_future = None
-                feed_users = copy_follow_feed_users()
-                if feed_users:
-                    copy_feed_future = copy_feed_executor.submit(COPY_FOLLOW_FEED.poll, feed_users)
-                next_copy_feed = time.monotonic() + COPY_FOLLOW_FEED_INTERVAL_SEC
-            if storage_ok and now_mono >= next_direction_physics and (
-                direction_physics_future is None or direction_physics_future.done()
-            ):
-                if direction_physics_future is not None:
-                    try:
-                        state["direction_physics"] = direction_physics_future.result()
-                    except Exception as exc:  # noqa: BLE001 -- published, never raised
-                        state["direction_physics"] = {
-                            "state": "failed", "reason": f"{type(exc).__name__}:{exc}"[:160],
-                        }
-                    direction_physics_future = None
-                if direction_physics_wanted():
-                    direction_physics_future = direction_physics_executor.submit(
-                        direction_signal.refresh_fleet_signal, DEFAULT_TARGET_DB,
-                    )
-                next_direction_physics = time.monotonic() + DIRECTION_PHYSICS_CHECK_SEC
             if storage_ok and now_mono >= next_listing_f and (
                 listing_f_future is None or listing_f_future.done()
             ):
@@ -7937,23 +7632,6 @@ def main() -> int:
             if storage_ok and "awc" in lane_workers and now_mono >= next_source.get("awc", now_mono) and "awc" not in lane_futures:
                 lane_futures["awc"] = executor.submit(lane_workers["awc"].poll)
                 next_source["awc"] = time.monotonic() + awc_poll_interval(config, datetime.now(timezone.utc))
-            if preselection_archive_future is not None and preselection_archive_future.done():
-                try:
-                    archive_result = preselection_archive_future.result()
-                except Exception as exc:  # noqa: BLE001 -- archive is optional
-                    archive_result = {"state": "failed", "reason": f"{type(exc).__name__}:{exc}"[:160]}
-                state["preselection_archive"] = archive_result
-                next_preselection_archive = time.monotonic() + (
-                    30.0 if archive_result.get("continue") else 600.0
-                )
-                preselection_archive_future = None
-            if storage_ok and preselection_archive_future is None and now_mono >= next_preselection_archive:
-                preselection_archive_future = preselection_archive_executor.submit(
-                    run_hosted_sweep,
-                    str(ROOT / "scripts/preselection_archive_sweep.sh"),
-                    240.0,
-                )
-                next_preselection_archive = now_mono + 600.0
             # Hosted sweeps and production cycles still exclude each other:
             # that mutual gate is the whole point of hosting them, so a sweep
             # burst can never again hold the lock into a production write and
@@ -8035,18 +7713,43 @@ def main() -> int:
                     writer_last_served["sweeps"] = time.monotonic()
                     _persist_writer_turn()
             state["hosted_sweeps"]["running"] = sorted(hosted_sweep_futures)
-            # WRITER_INDEPENDENT_SWEEPS and SELF_COMMITTING_SSOT_SWEEPS: due
-            # is enough.  No writer turn is taken and ``last_writer_slot`` is
-            # left alone.
+            # WRITER_INDEPENDENT_SWEEPS, SELF_COMMITTING_SSOT_SWEEPS, and
+            # sidecar-only ``regional_point`` captures: due is enough.  Honour
+            # CMA and deterministic doorbells here too so a newly published run
+            # starts immediately without waiting behind a long production cycle.
             if storage_ok:
+                honour_cma_probe(
+                    next_hosted_sweep, now_mono=now_mono,
+                    honoured=cma_probe_honoured,
+                )
+                honour_deterministic_probe(
+                    next_hosted_sweep, now_mono=now_mono,
+                    honoured=cma_probe_honoured,
+                )
+                independent_due = due_hosted_sweeps(
+                    now_mono=now_mono,
+                    next_due=next_hosted_sweep,
+                    skip_names=hosted_sweep_futures,
+                    priority_intervals=hosted_priority_intervals,
+                )
                 for _overdue, _index, name, sweep_script, sweep_timeout in (
                     writer_independent_admissions(
-                        due_hosted_sweeps(
-                            now_mono=now_mono,
-                            next_due=next_hosted_sweep,
-                            skip_names=hosted_sweep_futures,
-                            priority_intervals=hosted_priority_intervals,
-                        ),
+                        independent_due,
+                        running_names=hosted_sweep_futures.keys(),
+                    )
+                ):
+                    hosted_sweep_futures[name] = sweep_executor.submit(
+                        run_hosted_sweep,
+                        str(ROOT / sweep_script),
+                        sweep_timeout,
+                    )
+                    state["hosted_sweeps"]["started_at"][name] = utc_now()
+                    state["hosted_sweeps"]["running"] = sorted(
+                        hosted_sweep_futures
+                    )
+                for _overdue, _index, name, sweep_script, sweep_timeout in (
+                    regional_point_capture_admissions(
+                        independent_due,
                         running_names=hosted_sweep_futures.keys(),
                     )
                 ):
@@ -8067,6 +7770,7 @@ def main() -> int:
                 # whichever starts first owns the writer until it finishes.
                 and len(hosted_sweep_futures) < HOSTED_SWEEP_MAX_CONCURRENCY
                 and production_future is None
+                and fast_react_future is None
                 and writer_turn == "sweeps"
             ):
                 # Serve whichever sweep has been due longest, not whichever
@@ -8178,10 +7882,39 @@ def main() -> int:
             elif not production_ready:
                 production_due_since_mono = None
                 production_wait_blockers = []
+            if fast_react_future is not None and fast_react_future.done():
+                try:
+                    _fr_drained = fast_react_future.result()
+                    _fr_rec = getattr(production_worker, "_last_fast_react_receipt", None)
+                    if isinstance(_fr_rec, dict):
+                        state["fast_react"] = _fr_rec
+                except Exception as exc:  # noqa: BLE001
+                    state["fast_react"] = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180], "at_utc": utc_now()}
+                fast_react_future = None
+            elif (
+                storage_ok
+                and production_future is None
+                and fast_react_future is None
+                and not writer_excluding_sweeps(hosted_sweep_futures)
+                and (now_mono - last_fast_react_poll_mono) >= 0.05
+            ):
+                last_fast_react_poll_mono = now_mono
+                try:
+                    from bayes_basket_target import mos_bayes_runtime as _mbr_fast
+                    if _mbr_fast.needs_handoff():
+                        fast_react_future = executor.submit(
+                            production_worker._drain_mos_bayes_handoff
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+            _in_cycle_fr = getattr(production_worker, "_last_fast_react_receipt", None)
+            if isinstance(_in_cycle_fr, dict) and _in_cycle_fr is not state.get("fast_react"):
+                state["fast_react"] = _in_cycle_fr
             if (
                 storage_ok
                 and now_mono >= next_production
                 and production_future is None
+                and fast_react_future is None
                 and not writer_excluding_sweeps(hosted_sweep_futures)
                 and writer_turn == "production"
             ):
@@ -8285,8 +8018,6 @@ def main() -> int:
             "forecast_executor",
             "fast_taf_executor",
             "nwp_probe_executor",
-            "copy_feed_executor",
-            "direction_physics_executor",
             "listing_f_executor",
             "gfs025_upper_air_executor",
             "registry_executor",
@@ -8327,6 +8058,16 @@ def main() -> int:
             if resident_worker is not None:
                 resident_worker.close()
         conn.close()
+        try:
+            from bayes_basket_target import mos_bayes_runtime as _mbr_stop
+            _mbr_stop._shutdown_warm_workers()
+        except Exception:  # noqa: BLE001
+            pass
+        if daemon_lock_handle is not None:
+            try:
+                daemon_lock_handle.close()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

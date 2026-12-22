@@ -1062,7 +1062,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["min_tau_2b"] == 0.45
     assert cfg["min_pair_share_ev_roi_2b"] == 0.06
     assert cfg["enable_maker_wide"] is False
-    assert cfg["dedup_mode"] == "decouple_a_resonance_b"
+    assert cfg["dedup_mode"] == "none"
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["enable_stop_loss"] is True
     assert cfg["stop_policy"] == "p1_mid"

@@ -423,7 +423,8 @@ def test_decouple_a_resonance_b_end_to_end_both_directions_and_dead_a_unlocks_b(
     assert rec_ok["filled"] == 1 and len(sent_seb) == 1
     assert sent_seb[0][1]["token_id"] == "tok_ZUUU_3"  # 21°C bought freely despite live OBS_A on 19°C!
 
-    # --- 2) Live OBS_B on '19°C' STILL blocks SEB from buying conflicting '21°C' ---
+    # --- 2) Under legacy decouple_a_resonance_b, live OBS_B on '19°C' blocks SEB on '21°C';
+    #        under active P1 dedup_mode='none', SEB_1B buys '21°C' freely with ZERO OBS_B interference! ---
     conn_b, _ = _seed_store(tmp_path / "b_blks_seb", mu_fut_c=21.2, sigma_fut_c=0.45, evidence_hour=14)
     O.ensure_lane_schema(conn_b)
     conn_b.execute(
@@ -443,17 +444,32 @@ def test_decouple_a_resonance_b_end_to_end_both_directions_and_dead_a_unlocks_b(
         conn_b, seq=2, station="ZUUU", day="2026-12-01", tz="Asia/Shanghai",
         observed_at="2026-12-01T06:06:00Z", asks=asks_live, bids=bids_live,
     )
-    sent_seb_b: list = []
+    sent_seb_b_legacy: list = []
     rec_blk_b = S.execute_seb_edge_stop(
         conn_b,
-        transport=_fill_transport(sent_seb_b),
+        transport=_fill_transport(sent_seb_b_legacy),
         now_utc="2026-12-01T06:06:10Z",
+        live_submit_authorized=True,
+        settings={**cfg_seb, "dedup_mode": "decouple_a_resonance_b"},
+        admission=lambda st, c: {"admitted": True},
+        pause_flag_path=None,
+    )
+    assert rec_blk_b["filled"] == 0 and sent_seb_b_legacy == []
+
+    # Active live P1 setting (`dedup_mode="none"`): OBS_B NEVER blocks SEB_1B!
+    assert cfg_seb["dedup_mode"] == "none"
+    sent_seb_b_live: list = []
+    rec_free_b = S.execute_seb_edge_stop(
+        conn_b,
+        transport=_fill_transport(sent_seb_b_live),
+        now_utc="2026-12-01T06:06:15Z",
         live_submit_authorized=True,
         settings=cfg_seb,
         admission=lambda st, c: {"admitted": True},
         pause_flag_path=None,
     )
-    assert rec_blk_b["filled"] == 0 and sent_seb_b == []
+    assert rec_free_b["filled"] == 1 and len(sent_seb_b_live) == 1
+    assert sent_seb_b_live[0][1]["token_id"] == "tok_ZUUU_3"
 
     # --- 3) Live SEB on '19°C' does NOT block OBS_A planning '22°C' (at tau=0.34 >= 0.30!) ---
     conn_a, p0_sha_a = _seed_store(tmp_path / "seb_no_blk_a", mu_fut_c=22.1, sigma_fut_c=0.45, evidence_hour=9)

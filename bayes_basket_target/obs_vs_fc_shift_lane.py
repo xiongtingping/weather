@@ -2020,7 +2020,7 @@ def _cross_lane_seb_overlap(
         return {"blocked_station_day": True, "active_buckets": active_buckets}
     if mode == "residual_station_day" and active_buckets:
         return {"blocked_station_day": True, "active_buckets": active_buckets}
-    if mode in {"same_bucket_resonance", "decouple_a_resonance_b"}:
+    if mode in {"same_bucket_resonance", "decouple_a_resonance_b", "decouple_a_yield_b"}:
         return {"blocked_station_day": False, "active_buckets": active_buckets}
     return {"blocked_station_day": False, "active_buckets": active_buckets}
 
@@ -2413,8 +2413,9 @@ def select_entangled_pair_b(
     eff_max_leg = max(float(cfg.get("afternoon_max_leg_notional_usdc", 4.5)), round(float(stake_b) * 1.25, 2))
     eff_max_pair = max(float(cfg.get("afternoon_max_pair_notional_usdc", 5.5)), round(float(stake_b) * 1.50, 2))
 
+    pure_p1_b = bool(cfg.get("use_pure_p1_b", False))
     has_p1 = isinstance(p1_probs, Mapping) and bool(p1_probs)
-    has_seb = isinstance(seb_probs, Mapping) and bool(seb_probs)
+    has_seb = (not pure_p1_b) and isinstance(seb_probs, Mapping) and bool(seb_probs)
     mass_src = p1_probs if has_p1 else (seb_probs if has_seb else None)
 
     best_ok: tuple[float, str, str, dict[str, Any]] | None = None
@@ -2539,20 +2540,28 @@ def select_entangled_pair_b(
         pair_csum = float(pt["pair_cost_sum"])
         tot_c = float(pt["total_cost_usdc"])
         sh1, sh2 = float(pt["legs"][0]["shares"]), float(pt["legs"][1]["shares"])
-        if has_seb and (min_edge_b > 0.0 or min_kelly_f_b > 0.0):
-            ps1_v = float(_finite_float(seb_probs.get(b1)) or 0.0)
-            ps2_v = float(_finite_float(seb_probs.get(b2)) or 0.0)
-            seb_pair_p = ps1_v + ps2_v
-            ev_seb = sh1 * ps1_v + sh2 * ps2_v
-            if has_p1:
+        can_eval_ev = (has_p1 if pure_p1_b else has_seb) and (min_edge_b > 0.0 or min_kelly_f_b > 0.0)
+        if can_eval_ev:
+            if pure_p1_b:
                 p1_1v = float(_finite_float(p1_probs.get(b1)) or 0.0)
                 p1_2v = float(_finite_float(p1_probs.get(b2)) or 0.0)
-                ev_p1 = sh1 * p1_1v + sh2 * p1_2v
-                ev_min = min(ev_seb, ev_p1)
-                min_pair_p = min(seb_pair_p, p1_1v + p1_2v)
+                min_pair_p = p1_1v + p1_2v
+                seb_pair_p = min_pair_p
+                ev_min = sh1 * p1_1v + sh2 * p1_2v
             else:
-                ev_min = ev_seb
-                min_pair_p = seb_pair_p
+                ps1_v = float(_finite_float(seb_probs.get(b1)) or 0.0)
+                ps2_v = float(_finite_float(seb_probs.get(b2)) or 0.0)
+                seb_pair_p = ps1_v + ps2_v
+                ev_seb = sh1 * ps1_v + sh2 * ps2_v
+                if has_p1:
+                    p1_1v = float(_finite_float(p1_probs.get(b1)) or 0.0)
+                    p1_2v = float(_finite_float(p1_probs.get(b2)) or 0.0)
+                    ev_p1 = sh1 * p1_1v + sh2 * p1_2v
+                    ev_min = min(ev_seb, ev_p1)
+                    min_pair_p = min(seb_pair_p, p1_1v + p1_2v)
+                else:
+                    ev_min = ev_seb
+                    min_pair_p = seb_pair_p
             if min_kelly_f_b > 0.0:
                 need_kelly_edge = round(min_kelly_f_b * max(0.0, 1.0 - pair_csum), 6)
                 if (min_pair_p - pair_csum) < need_kelly_edge - 1e-9:
@@ -2635,8 +2644,9 @@ def plan_obs_vs_fc_shift(
     manifest_root: Callable[[], Mapping[str, Any] | None],
     read_inputs: Callable[[sqlite3.Connection, str, str, str], tuple[dict[str, Any] | None, str | None]] | None = None,
     only_scopes: set[tuple[str, str]] | None = None,
+    sub_lanes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate station-days across Sub-lane A (10-12h 1B), Sub-lane B (13-17h Z0 locked 2B), & Sub-lane C (14-17h PostPeak 0-1B)."""
+    """Evaluate station-days across Sub-lane A (morning P_seb shift), Sub-lane B (afternoon Pure-P1 auxiliary 2B), & Sub-lane C."""
     now = _utc(now_utc)
     hours_a = {int(h) for h in (cfg.get("entry_local_hours_a") or (8, 9, 10, 11, 12, 13, 14, 15))}
     hours_b = {int(h) for h in (cfg.get("entry_local_hours_b") or (12, 13, 14, 15, 16, 17, 18))}
@@ -2646,9 +2656,14 @@ def plan_obs_vs_fc_shift(
         for u in (cfg.get("allowed_units_a") or ())
         if str(u).strip()
     }
-    enable_a = bool(cfg.get("enable_sub_lane_a", True))
-    enable_b = bool(cfg.get("enable_sub_lane_b", True))
-    enable_c = bool(cfg.get("enable_sub_lane_c", False))
+    allowed_sub_lanes: set[str] | None = (
+        {str(x).strip().upper() for x in sub_lanes if str(x).strip()}
+        if sub_lanes is not None
+        else None
+    )
+    enable_a = bool(cfg.get("enable_sub_lane_a", True)) and (allowed_sub_lanes is None or SUB_LANE_A in allowed_sub_lanes)
+    enable_b = bool(cfg.get("enable_sub_lane_b", True)) and (allowed_sub_lanes is None or SUB_LANE_B in allowed_sub_lanes)
+    enable_c = bool(cfg.get("enable_sub_lane_c", False)) and (allowed_sub_lanes is None or SUB_LANE_C in allowed_sub_lanes)
     dedup_mode = str(cfg.get("dedup_mode") or "residual_station_day").strip().lower()
     live_zones_a = {int(z) for z in (cfg.get("live_zones_a") or (-2, -1, 1, 2))}
     raw_zones_b = cfg.get("live_zones_b")
@@ -3271,7 +3286,7 @@ def plan_obs_vs_fc_shift(
                         skip_a("hour_already_evaluated")
                         break
                 is_resonance_a = False
-                if dedup_mode == "decouple_a_resonance_b":
+                if dedup_mode in {"decouple_a_resonance_b", "decouple_a_yield_b"}:
                     is_resonance_a = bucket in live_seb_active_buckets
                 elif dedup_mode == "same_bucket_resonance":
                     if live_seb_active_buckets and bucket not in live_seb_active_buckets:
@@ -3614,7 +3629,7 @@ def plan_obs_vs_fc_shift(
                     past["refusals_by_key"].add(key)
                     evaluations.append(_record(target_conn, {**base_b_comp, **extra, "shadow_control": 0, "refusal": reason}))
 
-                is_res_dedup_b = dedup_mode in {"same_bucket_resonance", "decouple_a_resonance_b"}
+                is_res_dedup_b = dedup_mode in {"same_bucket_resonance", "decouple_a_resonance_b", "decouple_a_yield_b"}
                 sb_m = (SUB_LANE_B, b_m)
                 last_unsent_m = past["unsent_at_by_sub_bucket"].get(sb_m)
                 last_fok_m = past["fok_unfilled_at_by_sub_bucket"].get(sb_m)
@@ -3716,49 +3731,68 @@ def plan_obs_vs_fc_shift(
                                 else:
                                     min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.0) or 0.0)
                                     min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
+                                    use_pure_p1_b = bool(cfg.get("use_pure_p1_b", False))
                                     p1_probs_b = inputs.get("p1_probabilities")
                                     need_cal_b_comp = min_edge_b > 0.0 or min_kelly_f_b > 0.0
-                                    seb_ok_b = (
-                                        inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
-                                        and isinstance(seb_probs, Mapping)
-                                        and b_f in seb_probs
-                                        and b_m in seb_probs
-                                        and need_cal_b_comp
+                                    p1_ev_active_bc = bool(cfg.get("live_ws_book", True)) or (inputs.get("seb_prob_kind") is not None)
+                                    has_p1_c = (
+                                        isinstance(p1_probs_b, Mapping)
+                                        and b_f in p1_probs_b
+                                        and b_m in p1_probs_b
                                     )
                                     comp_ev_refusal: str | None = None
-                                    cal_seb_fc_bc = _calibrated_seb_fail_closed_reason(
-                                        inputs, seb_probs, required=need_cal_b_comp, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b_f, b_m),
-                                    )
-                                    if cal_seb_fc_bc is not None:
-                                        comp_ev_refusal = cal_seb_fc_bc
-                                    elif seb_ok_b:
-                                        seb_pair_p = float(seb_probs[b_f]) + float(seb_probs[b_m])
-                                        has_p1_c = (
-                                            isinstance(p1_probs_b, Mapping)
-                                            and b_f in p1_probs_b
-                                            and b_m in p1_probs_b
-                                        )
-                                        min_pair_p_c = (
-                                            min(seb_pair_p, float(p1_probs_b[b_f]) + float(p1_probs_b[b_m]))
-                                            if has_p1_c
-                                            else seb_pair_p
-                                        )
-                                        if min_kelly_f_b > 0.0 and (min_pair_p_c - pair_sum_comp) < round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6) - 1e-9:
-                                            need_k_c = round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6)
-                                            comp_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_c - pair_sum_comp:.3f}<{need_k_c:.3f}"
-                                        elif min_kelly_f_b <= 0.0 and seb_pair_p < pair_sum_comp + min_edge_b - 1e-12:
-                                            need_pair_p = pair_sum_comp + min_edge_b
-                                            comp_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
-                                        else:
-                                            ev_seb_c = sh_f * float(seb_probs[b_f]) + sh_m * float(seb_probs[b_m])
-                                            if has_p1_c:
-                                                ev_p1_c = sh_f * float(p1_probs_b[b_f]) + sh_m * float(p1_probs_b[b_m])
-                                                ev_min_c = min(ev_seb_c, ev_p1_c)
+                                    if use_pure_p1_b:
+                                        if need_cal_b_comp and p1_ev_active_bc and not has_p1_c:
+                                            comp_ev_refusal = "p1_probabilities_missing"
+                                        elif need_cal_b_comp and p1_ev_active_bc and has_p1_c:
+                                            p1_pair_c = float(p1_probs_b[b_f]) + float(p1_probs_b[b_m])
+                                            if min_kelly_f_b > 0.0 and (p1_pair_c - pair_sum_comp) < round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6) - 1e-9:
+                                                need_k_c = round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6)
+                                                comp_ev_refusal = f"pair_kelly_edge_low:{p1_pair_c - pair_sum_comp:.3f}<{need_k_c:.3f}"
+                                            elif min_kelly_f_b <= 0.0 and p1_pair_c < pair_sum_comp + min_edge_b - 1e-12:
+                                                need_pair_p = pair_sum_comp + min_edge_b
+                                                comp_ev_refusal = f"seb_pair_edge_low:{p1_pair_c:.3f}<{need_pair_p:.3f}"
                                             else:
-                                                ev_min_c = ev_seb_c
-                                            if min_edge_b > 0.0 and tot_c_comp > 0.0 and ev_min_c < tot_c_comp * (1.0 + min_edge_b) - 1e-9:
-                                                exp_roi_c = (ev_min_c / tot_c_comp) - 1.0
-                                                comp_ev_refusal = f"pair_share_ev_low:{exp_roi_c:+.3f}<{min_edge_b:+.3f}"
+                                                ev_p1_c = sh_f * float(p1_probs_b[b_f]) + sh_m * float(p1_probs_b[b_m])
+                                                if min_edge_b > 0.0 and tot_c_comp > 0.0 and ev_p1_c < tot_c_comp * (1.0 + min_edge_b) - 1e-9:
+                                                    exp_roi_c = (ev_p1_c / tot_c_comp) - 1.0
+                                                    comp_ev_refusal = f"pair_share_ev_low:{exp_roi_c:+.3f}<{min_edge_b:+.3f}"
+                                    else:
+                                        seb_ok_b = (
+                                            inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
+                                            and isinstance(seb_probs, Mapping)
+                                            and b_f in seb_probs
+                                            and b_m in seb_probs
+                                            and need_cal_b_comp
+                                        )
+                                        cal_seb_fc_bc = _calibrated_seb_fail_closed_reason(
+                                            inputs, seb_probs, required=need_cal_b_comp, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b_f, b_m),
+                                        )
+                                        if cal_seb_fc_bc is not None:
+                                            comp_ev_refusal = cal_seb_fc_bc
+                                        elif seb_ok_b:
+                                            seb_pair_p = float(seb_probs[b_f]) + float(seb_probs[b_m])
+                                            min_pair_p_c = (
+                                                min(seb_pair_p, float(p1_probs_b[b_f]) + float(p1_probs_b[b_m]))
+                                                if has_p1_c
+                                                else seb_pair_p
+                                            )
+                                            if min_kelly_f_b > 0.0 and (min_pair_p_c - pair_sum_comp) < round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6) - 1e-9:
+                                                need_k_c = round(min_kelly_f_b * max(0.0, 1.0 - pair_sum_comp), 6)
+                                                comp_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_c - pair_sum_comp:.3f}<{need_k_c:.3f}"
+                                            elif min_kelly_f_b <= 0.0 and seb_pair_p < pair_sum_comp + min_edge_b - 1e-12:
+                                                need_pair_p = pair_sum_comp + min_edge_b
+                                                comp_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
+                                            else:
+                                                ev_seb_c = sh_f * float(seb_probs[b_f]) + sh_m * float(seb_probs[b_m])
+                                                if has_p1_c:
+                                                    ev_p1_c = sh_f * float(p1_probs_b[b_f]) + sh_m * float(p1_probs_b[b_m])
+                                                    ev_min_c = min(ev_seb_c, ev_p1_c)
+                                                else:
+                                                    ev_min_c = ev_seb_c
+                                                if min_edge_b > 0.0 and tot_c_comp > 0.0 and ev_min_c < tot_c_comp * (1.0 + min_edge_b) - 1e-9:
+                                                    exp_roi_c = (ev_min_c / tot_c_comp) - 1.0
+                                                    comp_ev_refusal = f"pair_share_ev_low:{exp_roi_c:+.3f}<{min_edge_b:+.3f}"
                                     if comp_ev_refusal is not None:
                                         refuse_b_comp(comp_ev_refusal, pair_cost_sum=pair_sum_comp)
                                     elif qm["bid"] is None:
@@ -3859,6 +3893,8 @@ def plan_obs_vs_fc_shift(
                 skip(f"zone_disabled:{z}")
             else:
                 use_ent_b = bool(cfg.get("use_entangled_pair_b", False))
+                use_pure_p1_b = bool(cfg.get("use_pure_p1_b", False))
+                p1_ev_active_b = bool(cfg.get("live_ws_book", True)) or (inputs.get("seb_prob_kind") is not None)
                 req_z0_b = bool(cfg.get("require_zone_zero_b", False))
                 reg_b_all = (
                     _registry_rows(target_conn, canonical_conn, station_id=station, event_date=day)
@@ -3871,8 +3907,19 @@ def plan_obs_vs_fc_shift(
                         ordered=reading["ordered"],
                         rows_by_bucket=rows_by_bucket,
                         registry_rows=reg_b_all or {},
-                        p1_probs=inputs.get("p1_probabilities") if inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS else None,
-                        seb_probs=seb_probs if inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS else None,
+                        p1_probs=(
+                            inputs.get("p1_probabilities")
+                            if (
+                                (use_pure_p1_b and p1_ev_active_b)
+                                or inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
+                            )
+                            else None
+                        ),
+                        seb_probs=(
+                            None
+                            if use_pure_p1_b
+                            else (seb_probs if inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS else None)
+                        ),
                         hard_excluded_buckets=inputs.get("hard_excluded_buckets") or (),
                         min_live_idx=int(reading["min_live_idx"]),
                         stake_b=stake_b,
@@ -3910,9 +3957,12 @@ def plan_obs_vs_fc_shift(
                     past["refusals_by_key"].add(key)
                     evaluations.append(_record(target_conn, {**base_b, **extra, "shadow_control": 0, "refusal": reason}))
 
+                is_yield_dedup_b = dedup_mode == "decouple_a_yield_b"
                 is_res_dedup_b = dedup_mode in {"same_bucket_resonance", "decouple_a_resonance_b"}
                 if req_z0_b and reading.get("afternoon_primary_clamped"):
                     refuse_b("pair_primary_bucket_excluded")
+                elif is_yield_dedup_b and bool(live_seb_active_buckets):
+                    refuse_b("cross_lane_seb_active_yield")
                 elif ent_sel is not None and not ent_sel.get("selected"):
                     refuse_b(str(ent_sel.get("refusal") or "entangled_pair_unavailable"), pair_cost_sum=ent_sel.get("pair_cost_sum", pair_cost_raw))
                 elif b2_name is None:
@@ -3924,7 +3974,8 @@ def plan_obs_vs_fc_shift(
                 ):
                     refuse_b("cross_lane_seb_conflict_bucket")
                 elif (
-                    not is_res_dedup_b
+                    (not is_res_dedup_b)
+                    and (not is_yield_dedup_b)
                     and (b1_name in cross_seb["active_buckets"] or b2_name in cross_seb["active_buckets"])
                 ):
                     refuse_b("cross_lane_seb_bucket_held")
@@ -4021,17 +4072,12 @@ def plan_obs_vs_fc_shift(
                                 min_kelly_f_b = float(_finite_float(cfg.get("min_kelly_f_b")) or 0.0)
                                 p1_probs_b = inputs.get("p1_probabilities")
                                 need_cal_b = min_edge_b > 0.0 or min_kelly_f_b > 0.0
-                                seb_ok_b = (
-                                    inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
-                                    and isinstance(seb_probs, Mapping)
-                                    and b1_name in seb_probs
-                                    and b2_name in seb_probs
-                                    and need_cal_b
+                                has_p1_b = (
+                                    isinstance(p1_probs_b, Mapping)
+                                    and b1_name in p1_probs_b
+                                    and b2_name in p1_probs_b
                                 )
                                 pair_ev_refusal: str | None = None
-                                cal_seb_fc_b = _calibrated_seb_fail_closed_reason(
-                                    inputs, seb_probs, required=need_cal_b, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b1_name, b2_name),
-                                )
                                 if q1["bid"] is None or q2["bid"] is None:
                                     pair_ev_refusal = "pair_no_bid"
                                 elif (
@@ -4043,42 +4089,68 @@ def plan_obs_vs_fc_shift(
                                 ):
                                     sp_sum_bf = (float(q1["ask"]) - float(q1["bid"])) + (float(q2["ask"]) - float(q2["bid"]))
                                     pair_ev_refusal = f"pair_spread_too_wide:{sp_sum_bf:.3f}>{float(max_sp_sum_bf):.3f}"
-                                elif cal_seb_fc_b is not None:
-                                    pair_ev_refusal = cal_seb_fc_b
-                                elif seb_ok_b:
-                                    seb_pair_p = float(seb_probs[b1_name]) + float(seb_probs[b2_name])
-                                    has_p1_b = (
-                                        isinstance(p1_probs_b, Mapping)
-                                        and b1_name in p1_probs_b
-                                        and b2_name in p1_probs_b
-                                    )
-                                    min_pair_p_b = (
-                                        min(seb_pair_p, float(p1_probs_b[b1_name]) + float(p1_probs_b[b2_name]))
-                                        if has_p1_b
-                                        else seb_pair_p
-                                    )
-                                    csum_b = float(pair_take["pair_cost_sum"])
-                                    if min_kelly_f_b > 0.0 and (min_pair_p_b - csum_b) < round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6) - 1e-9:
-                                        need_k_b = round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6)
-                                        pair_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_b - csum_b:.3f}<{need_k_b:.3f}"
-                                    elif min_kelly_f_b <= 0.0 and seb_pair_p < csum_b + min_edge_b - 1e-12:
-                                        need_pair_p = csum_b + min_edge_b
-                                        pair_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
-                                    else:
-                                        # P6: Exact share-weighted dual-model (P1 & P_seb) expected ROI check
-                                        # for independent leg shares (q1 != q2), preventing $1 floor parasite legs.
-                                        l1_chk, l2_chk = pair_take["legs"][0], pair_take["legs"][1]
-                                        q1_chk, q2_chk = float(l1_chk["shares"]), float(l2_chk["shares"])
-                                        tot_c_chk = float(pair_take["total_cost_usdc"])
-                                        ev_seb_b = q1_chk * float(seb_probs[b1_name]) + q2_chk * float(seb_probs[b2_name])
-                                        if has_p1_b:
-                                            ev_p1_b = q1_chk * float(p1_probs_b[b1_name]) + q2_chk * float(p1_probs_b[b2_name])
-                                            ev_min_b = min(ev_seb_b, ev_p1_b)
+                                elif use_pure_p1_b:
+                                    if need_cal_b and p1_ev_active_b and not has_p1_b:
+                                        pair_ev_refusal = "p1_probabilities_missing"
+                                    elif need_cal_b and p1_ev_active_b and has_p1_b:
+                                        p1_pair_b = float(p1_probs_b[b1_name]) + float(p1_probs_b[b2_name])
+                                        csum_b = float(pair_take["pair_cost_sum"])
+                                        if min_kelly_f_b > 0.0 and (p1_pair_b - csum_b) < round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6) - 1e-9:
+                                            need_k_b = round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6)
+                                            pair_ev_refusal = f"pair_kelly_edge_low:{p1_pair_b - csum_b:.3f}<{need_k_b:.3f}"
+                                        elif min_kelly_f_b <= 0.0 and p1_pair_b < csum_b + min_edge_b - 1e-12:
+                                            need_pair_p = csum_b + min_edge_b
+                                            pair_ev_refusal = f"seb_pair_edge_low:{p1_pair_b:.3f}<{need_pair_p:.3f}"
                                         else:
-                                            ev_min_b = ev_seb_b
-                                        if tot_c_chk > 0.0 and ev_min_b < tot_c_chk * (1.0 + min_edge_b) - 1e-9:
-                                            exp_roi_b = (ev_min_b / tot_c_chk) - 1.0
-                                            pair_ev_refusal = f"pair_share_ev_low:{exp_roi_b:+.3f}<{min_edge_b:+.3f}"
+                                            l1_chk, l2_chk = pair_take["legs"][0], pair_take["legs"][1]
+                                            q1_chk, q2_chk = float(l1_chk["shares"]), float(l2_chk["shares"])
+                                            tot_c_chk = float(pair_take["total_cost_usdc"])
+                                            ev_p1_b = q1_chk * float(p1_probs_b[b1_name]) + q2_chk * float(p1_probs_b[b2_name])
+                                            if tot_c_chk > 0.0 and ev_p1_b < tot_c_chk * (1.0 + min_edge_b) - 1e-9:
+                                                exp_roi_b = (ev_p1_b / tot_c_chk) - 1.0
+                                                pair_ev_refusal = f"pair_share_ev_low:{exp_roi_b:+.3f}<{min_edge_b:+.3f}"
+                                else:
+                                    seb_ok_b = (
+                                        inputs.get("seb_prob_kind") in _CALIBRATED_SEB_PROB_KINDS
+                                        and isinstance(seb_probs, Mapping)
+                                        and b1_name in seb_probs
+                                        and b2_name in seb_probs
+                                        and need_cal_b
+                                    )
+                                    cal_seb_fc_b = _calibrated_seb_fail_closed_reason(
+                                        inputs, seb_probs, required=need_cal_b, live_mode=bool(cfg.get("live_ws_book", True)), buckets=(b1_name, b2_name),
+                                    )
+                                    if cal_seb_fc_b is not None:
+                                        pair_ev_refusal = cal_seb_fc_b
+                                    elif seb_ok_b:
+                                        seb_pair_p = float(seb_probs[b1_name]) + float(seb_probs[b2_name])
+                                        min_pair_p_b = (
+                                            min(seb_pair_p, float(p1_probs_b[b1_name]) + float(p1_probs_b[b2_name]))
+                                            if has_p1_b
+                                            else seb_pair_p
+                                        )
+                                        csum_b = float(pair_take["pair_cost_sum"])
+                                        if min_kelly_f_b > 0.0 and (min_pair_p_b - csum_b) < round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6) - 1e-9:
+                                            need_k_b = round(min_kelly_f_b * max(0.0, 1.0 - csum_b), 6)
+                                            pair_ev_refusal = f"pair_kelly_edge_low:{min_pair_p_b - csum_b:.3f}<{need_k_b:.3f}"
+                                        elif min_kelly_f_b <= 0.0 and seb_pair_p < csum_b + min_edge_b - 1e-12:
+                                            need_pair_p = csum_b + min_edge_b
+                                            pair_ev_refusal = f"seb_pair_edge_low:{seb_pair_p:.3f}<{need_pair_p:.3f}"
+                                        else:
+                                            # P6: Exact share-weighted dual-model (P1 & P_seb) expected ROI check
+                                            # for independent leg shares (q1 != q2), preventing $1 floor parasite legs.
+                                            l1_chk, l2_chk = pair_take["legs"][0], pair_take["legs"][1]
+                                            q1_chk, q2_chk = float(l1_chk["shares"]), float(l2_chk["shares"])
+                                            tot_c_chk = float(pair_take["total_cost_usdc"])
+                                            ev_seb_b = q1_chk * float(seb_probs[b1_name]) + q2_chk * float(seb_probs[b2_name])
+                                            if has_p1_b:
+                                                ev_p1_b = q1_chk * float(p1_probs_b[b1_name]) + q2_chk * float(p1_probs_b[b2_name])
+                                                ev_min_b = min(ev_seb_b, ev_p1_b)
+                                            else:
+                                                ev_min_b = ev_seb_b
+                                            if tot_c_chk > 0.0 and ev_min_b < tot_c_chk * (1.0 + min_edge_b) - 1e-9:
+                                                exp_roi_b = (ev_min_b / tot_c_chk) - 1.0
+                                                pair_ev_refusal = f"pair_share_ev_low:{exp_roi_b:+.3f}<{min_edge_b:+.3f}"
                                 if pair_ev_refusal is not None:
                                     refuse_b(pair_ev_refusal, pair_cost_sum=pair_take.get("pair_cost_sum"))
                                 else:
@@ -4539,8 +4611,9 @@ def execute_obs_vs_fc_shift(
     read_inputs: Callable[..., tuple[dict[str, Any] | None, str | None]] | None = None,
     cancel_client: Any = None,
     only_scopes: set[tuple[str, str]] | None = None,
+    sub_lanes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Run one pass of 实况偏移线 (Sub-lane A + Sub-lane B + Sub-lane C)."""
+    """Run one pass of 实况偏移线 (optionally scoped to ``sub_lanes`` e.g. ``('A',)`` or ``('B',)``)."""
     paused = pause_flag_path is not None and pause_flag_path.exists()
     stopped = (
         "live_paused" if paused
@@ -4599,6 +4672,7 @@ def execute_obs_vs_fc_shift(
         manifest_root=manifest_root,
         read_inputs=read_inputs,
         only_scopes=only_scopes,
+        sub_lanes=sub_lanes,
     )
     receipts: list[dict[str, Any]] = []
     submitted = filled = 0

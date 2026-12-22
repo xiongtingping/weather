@@ -51,7 +51,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg["max_ask"] == pytest.approx(0.76)
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["max_evidence_lag_hours"] == 0
-    assert cfg["dedup_mode"] == "decouple_a_resonance_b"
+    assert cfg["dedup_mode"] == "none"
     for retired_seb_key in (
         "open_peak_edge_floor", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1",
         "edge_catalyst", "edge_surge", "edge_steady", "edge_late_lock",
@@ -73,6 +73,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["min_tau_b"] == pytest.approx(0.45)
     assert cfg_obs["min_kelly_f_b"] == pytest.approx(0.25)
     assert cfg_obs["require_zone_zero_b"] is False
+    assert cfg_obs["use_pure_p1_b"] is True
+    assert cfg_obs["dedup_mode"] == "decouple_a_yield_b"
     assert cfg_obs["max_upper_tail_prob_b"] == pytest.approx(0.15)
     assert cfg_obs["forbid_cold_underdog_b"] is True
     assert cfg_obs["kelly_sizing_enabled"] is False
