@@ -168,9 +168,19 @@ def _load_records_cache(path: Path | None, *, min_keep_day: str) -> dict[str, di
     for key, val in (doc.get("station_days") or {}).items():
         if not isinstance(key, str) or "|" not in key or not isinstance(val, dict):
             continue
-        _st, day = key.split("|", 1)
+        st, day = key.split("|", 1)
         if day >= min_keep_day and isinstance(val.get("records"), list) and val.get("y_c") is not None:
-            out[key] = val
+            cleaned_records = []
+            for rec in val["records"]:
+                if isinstance(rec, dict) and isinstance(rec.get("det"), dict):
+                    retired_prods = [p for p in rec["det"] if NGR._product_retired_for_station(str(p), st)]
+                    if retired_prods:
+                        rec = dict(rec)
+                        rec["det"] = {p: v for p, v in rec["det"].items() if p not in retired_prods}
+                        if isinstance(rec.get("det_ages"), dict):
+                            rec["det_ages"] = {p: v for p, v in rec["det_ages"].items() if p not in retired_prods}
+                cleaned_records.append(rec)
+            out[key] = {**val, "records": cleaned_records}
     return out
 
 
@@ -1729,9 +1739,15 @@ def load_dedicated_det_history(
             if isinstance(raw_doc, dict) and raw_doc.get("schema") == "p0_ngr_det_history_cache_v1":
                 for st_k, items in (raw_doc.get("stations") or {}).items():
                     if isinstance(items, list):
+                        st_u = str(st_k).upper()
                         for ds, tr_v, dm in items:
                             if since.isoformat() <= str(ds) <= until_day.isoformat() and isinstance(dm, dict):
-                                cached_by_st[str(st_k).upper()][str(ds)] = (float(tr_v), {str(p): float(v) for p, v in dm.items()})
+                                cleaned_dm = {
+                                    str(p): float(v)
+                                    for p, v in dm.items()
+                                    if not NGR._product_retired_for_station(str(p), st_u)
+                                }
+                                cached_by_st[st_u][str(ds)] = (float(tr_v), cleaned_dm)
         except Exception:  # noqa: BLE001
             cached_by_st.clear()
 

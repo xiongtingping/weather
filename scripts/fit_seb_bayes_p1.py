@@ -362,13 +362,17 @@ def build_or_load_stage_a_2yr_homog_features(
             continue
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         conn.execute("PRAGMA query_only=ON")
+        from bayes_basket_target.regional_point_lane import retired_cell_row  # noqa: PLC0415
+
         sql = (
-            "SELECT station_id, target_local_date, ensemble_system_id, run_init_utc, knowable_at_utc, hourly_c_json"
+            "SELECT station_id, target_local_date, ensemble_system_id, run_init_utc, knowable_at_utc, hourly_c_json, extraction_version"
             f" FROM calibration_regional_point_run {'NOT INDEXED' if seq else ''}"
             f" WHERE ensemble_system_id IN ({marks}) AND target_local_date BETWEEN ? AND ?"
             " AND knowable_at_utc IS NOT NULL AND hourly_c_json IS NOT NULL"
         )
-        for st, d_s, sid, init_u, know_u, hjson in conn.execute(sql, (*all_sys_ids, min_d, max_d)):
+        for st, d_s, sid, init_u, know_u, hjson, ext_ver in conn.execute(sql, (*all_sys_ids, min_d, max_d)):
+            if retired_cell_row(str(sid), str(st), str(ext_ver or "")):
+                continue
             k = (str(st), str(d_s))
             if k not in wanted:
                 continue

@@ -304,11 +304,21 @@ def test_the_land_cell_row_supersedes_the_water_row_on_its_key(monkeypatch, tmp_
 
 
 def test_only_the_audited_pair_is_retired():
-    assert set(L.RETIRED_CELL_VERSIONS) == {("NCEP_HRRR_POINT", "KSFO")}
+    assert set(L.RETIRED_CELL_VERSIONS) == {
+        ("NCEP_HRRR_POINT", "KSFO"),
+        ("JMA_MSM_POINT", "ZSPD"),
+        ("JMA_MSM_POINT", "RKSI"),
+        ("JMA_MSM_POINT", "ZSQD"),
+    }
     assert L.retired_cell_row("NCEP_HRRR_POINT", "ksfo", "ncep_hrrr_surface_nearest_cell_v1")
     assert not L.retired_cell_row("NCEP_HRRR_POINT", "KSFO", L.EXTRACTION_VERSIONS["HRRR"])
     assert not L.retired_cell_row("NCEP_NBM_POINT", "KSFO", "ncep_nbm_core_nearest_cell_v1")
     assert not L.retired_cell_row("NCEP_HRRR_POINT", "KSEA", "ncep_hrrr_surface_nearest_cell_v1")
+    for st in ("ZSPD", "RKSI", "ZSQD"):
+        assert L.retired_cell_row("JMA_MSM_POINT", st, "jma_msm_surface_nearest_cell_v1")
+        assert not L.retired_cell_row("JMA_MSM_POINT", st, "jma_msm_surface_nearest_land_cell_v2")
+    for st in ("RJTT", "RKPK", "RCSS"):
+        assert not L.retired_cell_row("JMA_MSM_POINT", st, "jma_msm_surface_nearest_cell_v1")
 
 
 def test_the_debias_fit_never_trains_on_a_water_cell(tmp_path):

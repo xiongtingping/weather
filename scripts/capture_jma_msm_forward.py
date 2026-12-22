@@ -211,23 +211,37 @@ def main() -> int:
     set_pass_deadline(BUDGET_SEC_PER_PASS)
     conn = sqlite3.connect(str(DB), timeout=120.0)
     # Charter 95 (re-ruled 2026-09-06): the P1 lane -- every MSM cycle.
-    # ``prepare`` registers the system and ensures the schema; both write, so
-    # a locked file is answered here rather than after the first 86-second
-    # ranged read.
+    # P2.1: Write P1 regional point runs into the dedicated SSD sidecar.
     from bayes_basket_target.regional_point_lane import (  # noqa: PLC0415
-        capture_p1, prepare,
+        capture_p1, ensure_schema, lookup_complete_regional_point_tmax, prepare,
+        retired_cell_row,
     )
+    from bayes_basket_target.regional_point_store import (  # noqa: PLC0415
+        open_regional_point_writer,
+    )
+    rp_conn, using_sidecar = open_regional_point_writer(DB, timeout=120.0)
     try:
-        prepare(conn)
+        if using_sidecar:
+            with sqlite_busy.blocked_when_busy():
+                ensure_schema(rp_conn)
+                rp_conn.commit()
+        else:
+            prepare(rp_conn)
     except sqlite_busy.WriteBlocked as exc:
         announce_write_blocked(f"建表/注册 {exc}")
+        rp_conn.close()
         conn.close()
         return 0
-    _receipt = capture_p1(
-        conn, product="MSM", now=now, stations=STATIONS,
-        max_runs=P1_MAX_RUNS_PER_PASS, budget_sec=P1_BUDGET_SEC,
-        dry_run=args.dry_run,
-    )
+    try:
+        _receipt = capture_p1(
+            rp_conn, product="MSM", now=now, stations=STATIONS,
+            max_runs=P1_MAX_RUNS_PER_PASS, budget_sec=P1_BUDGET_SEC,
+            dry_run=args.dry_run,
+        )
+    except Exception:
+        rp_conn.close()
+        conn.close()
+        raise
     print(
         f"P1 MSM: 计划 {_receipt['runs_planned']} run，"
         f"取 {_receipt['runs_attempted']} run"
@@ -242,6 +256,7 @@ def main() -> int:
     # the file is not taking writes.  Report and stop.
     if _receipt.get("write_blocked"):
         announce_write_blocked(_receipt["write_blocked"])
+        rp_conn.close()
         conn.close()
         return 0
     conn.execute("PRAGMA busy_timeout=60000")
@@ -250,10 +265,12 @@ def main() -> int:
         # Refuse before spending the network, and say what would fix it.
         print(f"  采集已就绪但无法落库：{reason}")
         print("  在 transport 白名单加宽之前不抓取（每轮省约 6 分钟）")
+        rp_conn.close()
         conn.close()
         return 0
 
     written = 0
+    reused = 0
     skipped = 0
     attempted = 0
     failed: list[str] = []
@@ -263,6 +280,8 @@ def main() -> int:
 
     try:
         for station, latitude, longitude, zone_name in STATIONS:
+            if retired_cell_row(SYSTEM_ID, station, EXTRACTION_VERSION):
+                continue
             zone = ZoneInfo(zone_name)
             for offset in range(-BACKFILL_DAYS, LOOKAHEAD_DAYS + 1):
                 target = (now.astimezone(zone).date()
@@ -311,44 +330,39 @@ def main() -> int:
                         if bucket in held:
                             skipped += 1
                             continue
-                        if attempted >= MAX_RUNS_PER_PASS:
-                            continue
-                        # The cheap check, before a fetch is started at
-                        # all.  The fetch carries the same deadline and
-                        # stops between ranges if it runs out mid-run --
-                        # either way the write happens only after a whole
-                        # station-day is in hand, so nothing is left half
-                        # written and what is unreached is still missing
-                        # next pass.
-                        if time.monotonic() >= deadline:
-                            budget_exhausted = True
-                            continue
-                        attempted += 1
-                        try:
-                            captured = fetch_day_maximum(
-                                run_init=run, event_date=target,
-                                utc_offset_hours=offset_hours,
-                                latitude=latitude, longitude=longitude,
-                            )
-                        except JmaMsmPassDeadlineExceeded:
-                            # Not a fault.  The pass ran out of clock inside
-                            # the fetch, which is the bound doing its job;
-                            # reporting it beside network faults would make a
-                            # healthy lane read as a failing one.
-                            budget_exhausted = True
-                            break
-                        except Exception as exc:  # noqa: BLE001
-                            # Network faults and archive gaps both land here
-                            # and both mean the same thing to this pass: try
-                            # again next time.  Neither is a reason to stop
-                            # capturing the runs that follow.
-                            failed.append(
-                                f"{station} {target} {cycle}"
-                                f" {type(exc).__name__}: {str(exc)[:60]}"
-                            )
-                            if is_network_error(exc):
-                                note_network_failure(failed[-1])
-                            continue
+                        captured = lookup_complete_regional_point_tmax(
+                            rp_conn,
+                            system_id=SYSTEM_ID,
+                            station_id=station,
+                            target_local_date=target.isoformat(),
+                            run_init_utc=init,
+                        )
+                        if captured is not None:
+                            reused += 1
+                        else:
+                            if attempted >= MAX_RUNS_PER_PASS:
+                                continue
+                            if time.monotonic() >= deadline:
+                                budget_exhausted = True
+                                continue
+                            attempted += 1
+                            try:
+                                captured = fetch_day_maximum(
+                                    run_init=run, event_date=target,
+                                    utc_offset_hours=offset_hours,
+                                    latitude=latitude, longitude=longitude,
+                                )
+                            except JmaMsmPassDeadlineExceeded:
+                                budget_exhausted = True
+                                break
+                            except Exception as exc:  # noqa: BLE001
+                                failed.append(
+                                    f"{station} {target} {cycle}"
+                                    f" {type(exc).__name__}: {str(exc)[:60]}"
+                                )
+                                if is_network_error(exc):
+                                    note_network_failure(failed[-1])
+                                continue
                         if not captured["complete"]:
                             failed.append(
                                 f"{station} {target} {cycle}"
@@ -432,11 +446,12 @@ def main() -> int:
         write_blocked = str(exc)
     finally:
         close_client()
+        rp_conn.close()
         conn.close()
 
     print(
-        f"\n写入 {written}，已有跳过 {skipped}，"
-        f"本轮尝试 {attempted}/{MAX_RUNS_PER_PASS}，"
+        f"\n写入 {written}（复用P1 {reused}），已有跳过 {skipped}，"
+        f"本轮网络尝试 {attempted}/{MAX_RUNS_PER_PASS}，"
         f"失败/不全 {len(failed)}"
     )
     if attempted >= MAX_RUNS_PER_PASS:

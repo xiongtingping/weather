@@ -171,6 +171,13 @@ EXTRACTION_VERSIONS = {
 # land-cell row for the same key lands (``write_run``).
 RETIRED_CELL_VERSIONS: Mapping[tuple[str, str], frozenset[str]] = {
     ("NCEP_HRRR_POINT", "KSFO"): frozenset({"ncep_hrrr_surface_nearest_cell_v1"}),
+    # 2026-12-22 JMA_MSM 5km root-cause audit (same Charter 200 ocean/boundary failure):
+    # - ZSPD [329,29] (121.8125E): Yangtze Estuary/sea transition cell (DTR 3.15C vs 5.80C obs, r_orth -0.378).
+    # - RKSI [203,103] (126.4375E): Yellow Sea/Yeongjong Island ocean-damped cell (DTR 4.33C vs 7.02C obs, r_orth -0.125).
+    # - ZSQD [225,1] (120.0625E): col=1 western lateral boundary sponge zone (5.6km from 120.0E domain wall).
+    ("JMA_MSM_POINT", "ZSPD"): frozenset({"jma_msm_surface_nearest_cell_v1"}),
+    ("JMA_MSM_POINT", "RKSI"): frozenset({"jma_msm_surface_nearest_cell_v1"}),
+    ("JMA_MSM_POINT", "ZSQD"): frozenset({"jma_msm_surface_nearest_cell_v1"}),
 }
 # Charter 200: the evidence clock of a moved (system, station) starts again.
 # Until this instant nothing of the pair reaches a reader -- not the retired
@@ -196,12 +203,67 @@ def cell_evidence_held(system_id: str, station_id: str, as_of_utc: str) -> bool:
 
     start = CELL_EVIDENCE_FROM_UTC.get((str(system_id), str(station_id).upper()))
     return bool(start) and str(as_of_utc) < start
-# Every cycle the model actually issues.
+
+
+def lookup_complete_regional_point_tmax(
+    conn: sqlite3.Connection,
+    *,
+    system_id: str,
+    station_id: str,
+    target_local_date: str,
+    run_init_utc: str,
+) -> dict[str, Any] | None:
+    """Return a complete P1 regional point daily max already stored for this
+    exact (system, station, target_local_date, run_init_utc), or None.
+
+    Allows legacy member-run forward writers (NOAA CONUS, ICON-EU, JMA MSM) to
+    reuse the field ``capture_p1`` already downloaded in the same pass instead
+    of re-downloading the identical remote GRIB2 objects.
+    """
+
+    try:
+        row = conn.execute(
+            f"SELECT forecast_tmax_c, hours_wanted, hours_covered,"
+            f" remaining_peak_complete, extraction_version, source_url"
+            f" FROM {TABLE}"
+            f" WHERE ensemble_system_id=? AND station_id=?"
+            f" AND target_local_date=? AND run_init_utc=?",
+            (
+                str(system_id),
+                str(station_id).upper(),
+                str(target_local_date),
+                str(run_init_utc),
+            ),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    tmax_c, hours_wanted, hours_covered, peak_complete, extraction_version, source_url = row
+    if retired_cell_row(str(system_id), str(station_id), str(extraction_version)):
+        return None
+    if int(hours_wanted or 0) <= 0 or int(hours_covered or 0) < int(hours_wanted):
+        return None
+    if int(peak_complete or 0) != 1:
+        return None
+    return {
+        "complete": True,
+        "forecast_tmax_c": float(tmax_c),
+        "hours_wanted": list(range(int(hours_wanted))),
+        "hours_covered": list(range(int(hours_covered))),
+        "bytes_downloaded": 0,
+        "grid_geometry": f"reused_from_regional_point_run:{extraction_version}",
+        "source_url": str(source_url or ""),
+        "reused_from_p1": True,
+    }
+# Every cycle captured per product (HRRR/NBM tightened from hourly to 3-hourly
+# on 2026-12-06 by user ruling 「优化网络下载量 -> 执行」, matching MSM/ICON_EU
+# and cutting CONUS P1 S3 traffic by ~67% while preserving 3h morning updates).
 RUN_CYCLE_HOURS = {
     "MSM": tuple(range(0, 24, 3)),
     "CMA": (0, 6, 12, 18),
-    "HRRR": tuple(range(0, 24)),
-    "NBM": tuple(range(0, 24)),
+    "HRRR": tuple(range(0, 24, 3)),
+    "NBM": tuple(range(0, 24, 3)),
     "ICON_EU": tuple(range(0, 24, 3)),
     "AIFS": (0, 6, 12, 18),
     "IFS9KM": (0, 6, 12, 18),
@@ -328,17 +390,6 @@ def ensure_schema(conn: sqlite3.Connection) -> bool:
         conn.execute(
             f"ALTER TABLE {TABLE} ADD COLUMN knowable_at_utc TEXT NOT NULL DEFAULT ''"
         )
-    # Self-healing rather than once-at-migration.  Repairing only at the
-    # moment the column was added left 550 of 880 NBM rows and 354 of 700
-    # HRRR rows empty -- written by a backfill on 2026-09-06 that raced the
-    # column's arrival -- and an empty string sorts before every timestamp,
-    # so ``runs_for``'s as-of filter treated every one of them as knowable at
-    # every instant.  Measured 2026-09-07: 74.1% of NBM and 78.0% of HRRR
-    # serving decisions in the admission window were reading a run from their
-    # own future.  The cost of asking every time is one indexed count.
-    if conn.execute(
-        f"SELECT 1 FROM {TABLE} WHERE knowable_at_utc='' LIMIT 1"
-    ).fetchone():
         repair_knowable_at(conn)
     return False
 
@@ -752,8 +803,8 @@ def prepare(conn: sqlite3.Connection) -> None:
     )
 
     with sqlite_busy.blocked_when_busy():
-        register_regional_point_systems(conn)
-        conn.commit()
+        if register_regional_point_systems(conn):
+            conn.commit()
         ensure_schema(conn)
 
 
@@ -781,8 +832,11 @@ def plan_p1(
     from .regional_features import MAX_RUN_AGE_HOURS, p1_reads_pair  # noqa: PLC0415
 
     system_id = SYSTEM_IDS[product]
+    current_version = EXTRACTION_VERSIONS[product]
     by_run: dict[tuple[int, datetime], list[dict[str, Any]]] = {}
     for station, latitude, longitude, zone_name in stations:
+        if retired_cell_row(system_id, station, current_version):
+            continue
         for offset, event_date in _target_offsets_and_days(now, zone_name, day_offsets, utc_day_offsets):
             held = stored_run_inits(conn, system_id=system_id, station_id=station, event_date=event_date.isoformat())
             tiers = _candidate_run_tiers(
@@ -830,8 +884,8 @@ def fetch_noaa_run_for_targets(
     """One download per forecast hour, decoded once per station that wants it."""
 
     from .noaa_conus_archive import (
-        GridPointReader, _field_range, _range_get, decode_field, file_url,
-        local_day_hours, product_hours, run_directory_url, sampling_points,
+        GridPointReader, decode_field, evict_step_cache, fetch_cached_step_message,
+        file_url, local_day_hours, product_hours, run_directory_url, sampling_points,
     )
 
     published = set(product_hours(product, run_init))
@@ -846,15 +900,19 @@ def fetch_noaa_run_for_targets(
         )
         wanted_by_key[key] = [hour for hour in hours if hour in published]
     union = sorted({hour for hours in wanted_by_key.values() for hour in hours})
+    from .pass_deadline import deadline_pool_map  # noqa: PLC0415
+
+    def _fetch_hour(hour: int) -> tuple[int, bytes | None]:
+        message, _from_cache = fetch_cached_step_message(product, run_init, hour)
+        return hour, message
+
     messages: dict[int, bytes] = {}
-    for hour in union:
-        url = file_url(product, run_init, hour)
-        span = _field_range(url)
-        if span is None:
-            continue
-        message = _range_get(url, span[0], span[1])
-        if message is not None:
-            messages[hour] = message
+    try:
+        for hour, message in deadline_pool_map(6, _fetch_hour, union):
+            if message is not None:
+                messages[hour] = message
+    finally:
+        evict_step_cache()
     # Charter 200: where each station is read -- its own coordinates when
     # the product's land mask calls the nearest cell land (every station but
     # KSFO on HRRR, and every NBM station: the NBM core has no mask), else the
@@ -1006,87 +1064,99 @@ def capture_p1(
             break
         attempted += 1
         run_init = item["run_init"]
+        from contextlib import nullcontext  # noqa: PLC0415
+        from .pass_deadline import (  # noqa: PLC0415
+            PassDeadlineExceeded, current_deadline, pass_deadline,
+        )
+
+        # If a caller supplied ``budget_sec`` without arming ``pass_deadline``
+        # itself, arm it for this run so slow mirrors abort inside the fetch
+        # instead of outlasting the hosted sweep timeout (2026-11-25).
+        run_guard = (
+            pass_deadline(max(0.0, deadline - time.monotonic()))
+            if deadline is not None and current_deadline() is None
+            else nullcontext()
+        )
         try:
-            if product in ("HRRR", "NBM"):
-                results = fetch_noaa_run_for_targets(product=product, run_init=run_init, targets=item["targets"])
-            elif product == "MSM":
-                from .jma_msm_archive import fetch_day_maximum as msm_fetch, file_url as msm_file_url
-                results = {}
-                for target in item["targets"]:
-                    captured = msm_fetch(
-                        run_init=run_init, event_date=target["event_date"],
-                        utc_offset_hours=int(target["utc_offset_hours"]),
-                        latitude=float(target["latitude"]), longitude=float(target["longitude"]),
-                    )
-                    results[(str(target["station_id"]), target["event_date"].isoformat())] = {
-                        "hourly_c": captured["hourly_c"], "hours_wanted": len(captured["hours_wanted"]),
-                        "source_url": msm_file_url(run_init, "FH00-15"),
-                    }
-            elif product == "CMA":
-                from .cma_grapes_point_archive import (  # noqa: PLC0415
-                    RunNotPublished, fetch_day_maximum as cma_fetch,
-                    source_url as cma_source_url,
-                )
-                results = {}
-                for target in item["targets"]:
-                    try:
-                        captured = cma_fetch(
+            with run_guard:
+                if product in ("HRRR", "NBM"):
+                    results = fetch_noaa_run_for_targets(product=product, run_init=run_init, targets=item["targets"])
+                elif product == "MSM":
+                    from .jma_msm_archive import fetch_day_maximum as msm_fetch, file_url as msm_file_url
+                    results = {}
+                    for target in item["targets"]:
+                        captured = msm_fetch(
                             run_init=run_init, event_date=target["event_date"],
                             utc_offset_hours=int(target["utc_offset_hours"]),
-                            latitude=float(target["latitude"]),
-                            longitude=float(target["longitude"]),
+                            latitude=float(target["latitude"]), longitude=float(target["longitude"]),
                         )
-                    except RunNotPublished:
-                        # The cycle is not out: one request says so for all
-                        # eight stations, and the run is reported unpublished.
-                        results = {}
-                        break
-                    results[(str(target["station_id"]), target["event_date"].isoformat())] = {
-                        "hourly_c": captured["hourly_c"],
-                        "hours_wanted": len(captured["hours_wanted"]),
-                        "source_url": cma_source_url(
-                            float(target["latitude"]), float(target["longitude"]),
-                            run_init,
-                        ),
+                        results[(str(target["station_id"]), target["event_date"].isoformat())] = {
+                            "hourly_c": captured["hourly_c"], "hours_wanted": len(captured["hours_wanted"]),
+                            "source_url": msm_file_url(run_init, "FH00-15"),
+                        }
+                elif product == "CMA":
+                    from .cma_grapes_point_archive import (  # noqa: PLC0415
+                        RunNotPublished, fetch_day_maximum as cma_fetch,
+                        source_url as cma_source_url,
+                    )
+                    results = {}
+                    for target in item["targets"]:
+                        try:
+                            captured = cma_fetch(
+                                run_init=run_init, event_date=target["event_date"],
+                                utc_offset_hours=int(target["utc_offset_hours"]),
+                                latitude=float(target["latitude"]),
+                                longitude=float(target["longitude"]),
+                            )
+                        except RunNotPublished:
+                            # The cycle is not out: one request says so for all
+                            # eight stations, and the run is reported unpublished.
+                            results = {}
+                            break
+                        results[(str(target["station_id"]), target["event_date"].isoformat())] = {
+                            "hourly_c": captured["hourly_c"],
+                            "hours_wanted": len(captured["hours_wanted"]),
+                            "source_url": cma_source_url(
+                                float(target["latitude"]), float(target["longitude"]),
+                                run_init,
+                            ),
+                        }
+                elif product == "ICON_EU":
+                    from .dwd_icon_eu_point_archive import fetch_run_day_maxima, file_url as icon_file_url
+                    raw = fetch_run_day_maxima(run_init=run_init, targets=list(item["targets"]))
+                    results = {
+                        key: {"hourly_c": value["hourly_c"], "hours_wanted": len(value["hours_wanted"]),
+                              "source_url": icon_file_url(run_init, 0)}
+                        for key, value in raw.items()
                     }
-            elif product == "ICON_EU":
-                from .dwd_icon_eu_point_archive import fetch_run_day_maxima, file_url as icon_file_url
-                raw = fetch_run_day_maxima(run_init=run_init, targets=list(item["targets"]))
-                results = {
-                    key: {"hourly_c": value["hourly_c"], "hours_wanted": len(value["hours_wanted"]),
-                          "source_url": icon_file_url(run_init, 0)}
-                    for key, value in raw.items()
-                }
-            elif product == "AIFS":
-                from .aifs_single_point_archive import fetch_run_for_targets as aifs_fetch  # noqa: PLC0415
-                results = aifs_fetch(run_init=run_init, targets=list(item["targets"]))
-            elif product in NATIVE_DETERMINISTIC_PRODUCTS:
-                from .native_deterministic_point_archive import (  # noqa: PLC0415
-                    fetch_run_for_targets as native_fetch,
-                )
-                results = native_fetch(
-                    product=product, run_init=run_init, targets=list(item["targets"]),
-                )
-            elif product in ("IFS9KM", "UKMO10"):
-                from .open_meteo_relay_archive import (  # noqa: PLC0415
-                    RunNotPublished as RelayNotPublished, fetch_relay_run_for_targets,
-                )
-                try:
-                    results = fetch_relay_run_for_targets(
+                elif product == "AIFS":
+                    from .aifs_single_point_archive import fetch_run_for_targets as aifs_fetch  # noqa: PLC0415
+                    results = aifs_fetch(run_init=run_init, targets=list(item["targets"]))
+                elif product in NATIVE_DETERMINISTIC_PRODUCTS:
+                    from .native_deterministic_point_archive import (  # noqa: PLC0415
+                        fetch_run_for_targets as native_fetch,
+                    )
+                    results = native_fetch(
                         product=product, run_init=run_init, targets=list(item["targets"]),
                     )
-                except RelayNotPublished:
-                    results = {}
-            else:
-                raise ContractError("regional_point_product_unknown")
+                elif product in ("IFS9KM", "UKMO10"):
+                    from .open_meteo_relay_archive import (  # noqa: PLC0415
+                        RunNotPublished as RelayNotPublished, fetch_relay_run_for_targets,
+                    )
+                    try:
+                        results = fetch_relay_run_for_targets(
+                            product=product, run_init=run_init, targets=list(item["targets"]),
+                        )
+                    except RelayNotPublished:
+                        results = {}
+                else:
+                    raise ContractError("regional_point_product_unknown")
         except Exception as exc:  # noqa: BLE001 -- one run's failure is a line, not a stop
             # A pass that ran out of clock INSIDE a fetch is the bound doing
             # its job, not a fault, and it means the same thing the
             # deadline check above means: stop.  Reported beside network
             # faults it would make a healthy lane read as a failing one --
             # and continuing would hand the next run a clock already spent.
-            from .pass_deadline import PassDeadlineExceeded  # noqa: PLC0415
-
             if isinstance(exc, PassDeadlineExceeded):
                 budget_exhausted = True
                 break
@@ -1111,6 +1181,9 @@ def capture_p1(
         # half-written rows are rolled back so the next pass plans it whole.
         run_written = run_existed = run_empty = 0
         try:
+            if not dry_run:
+                with sqlite_busy.blocked_when_busy():
+                    sqlite_busy.begin_immediate_if_idle(conn)
             for target in item["targets"]:
                 key = (str(target["station_id"]), target["event_date"].isoformat())
                 captured = results.get(key)

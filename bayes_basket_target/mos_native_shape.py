@@ -529,9 +529,11 @@ def extract_native_shape_from_conn(
     hourly_axis(event_date, settlement_timezone)
     sys_ids = SHAPE_SYSTEM_IDS_V2 if aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES else SHAPE_SYSTEM_IDS
     marks = ','.join('?' * len(sys_ids))
+    from .regional_point_lane import retired_cell_row  # noqa: PLC0415
+
     rows = conn.execute(
         f'SELECT station_id, target_local_date, ensemble_system_id, run_init_utc,'
-        f' knowable_at_utc, hourly_c_json, content_sha256'
+        f' knowable_at_utc, hourly_c_json, content_sha256, extraction_version'
         f' FROM calibration_regional_point_run'
         f' WHERE station_id=? AND target_local_date=?'
         f' AND ensemble_system_id IN ({marks})'
@@ -553,6 +555,7 @@ def extract_native_shape_from_conn(
             'content_sha256': r[6],
         }
         for r in rows
+        if not retired_cell_row(str(r[2]), str(r[0]), str(r[7] or ''))
     ]
     return build_native_shape_from_runs(
         runs,

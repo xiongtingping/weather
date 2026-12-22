@@ -4,12 +4,14 @@ Why this family exists at all: RCSS is the one station that failed all five
 dimensions of the systemic-failure diagnosis, and the bias layer has been
 unable to correct it all month -- +5.75C of correction applied and +1.4C of
 centre error still standing.  The reason is resolution.  Songshan sits on the
-floor of the Taipei basin at five metres, ringed by 500-1000m hills; a 25 km
+floor of the Taipei basin at eight metres, ringed by 500-1000m hills; a 25 km
 global cell averages the hills into the airfield and runs structurally cold.
-MSM's 5 km cell for the same point reports an elevation of four metres -- it
-can see the basin.  Measured day-ahead against sixty days of settled truth,
-its distribution beat the served posterior on CRPS, NLL and Brier, and kept
-beating it with the three best days removed.
+MSM's 5 km cell ``[451,25]`` sits at ~60 m hypsometric terrain height -- much
+closer to the basin floor than coarse global grids, and elevated above the 8 m
+airfield enough that L1 terrain lapse correction still matters.  Measured
+day-ahead against sixty days of settled truth, its distribution beat the served
+posterior on CRPS, NLL and Brier, and kept beating it with the three best days
+removed.
 
 Why the capture is ranged.  JMA writes each file as a *single* GRIB2 message
 with sections 4-5-6-7 repeated once per field, so a message-level walk finds
@@ -35,9 +37,9 @@ import ctypes
 import struct
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable, Mapping
 
 import httpx
 
@@ -50,6 +52,7 @@ from .pass_deadline import (
     set_pass_deadline,
 )
 from .dwd_icon_eps_archive import _eccodes
+from .resource_bounds import assert_process_memory_budget
 
 SYSTEM_ID = "JMA_MSM_POINT"
 FAMILY_ID = "JMA_MSM"
@@ -94,6 +97,15 @@ SURFACE_SPANS = (
 PARAM_CATEGORY = 0
 PARAM_NUMBER = 0
 SURFACE_TYPE = 103
+# Hypsometric terrain derivation fields (FH=0 in Lsurf): PRMSL (3,1,101) & PRES (3,0,1).
+PRMSL_SPEC = (3, 1, 101)
+PRES_SPEC = (3, 0, 1)
+TMP2M_SPEC = (PARAM_CATEGORY, PARAM_NUMBER, SURFACE_TYPE)
+DRY_AIR_R = 287.05
+STANDARD_G = 9.80665
+# Lateral boundary relaxation / sponge guard: reject cells within 10 grid steps
+# (~55-60 km) of any domain edge (e.g. ZSQD at col=1, 5.6 km from 120.0E).
+MIN_BOUNDARY_CELLS = 10
 # Measured on 2026-08-26: 34 + 21 + 6 + 364363.  Only ever a starting guess
 # for where to look; every candidate is confirmed by reading its own header.
 NOMINAL_GROUP_STRIDE = 364_424
@@ -157,6 +169,10 @@ def file_url(run_init: datetime, span_label: str) -> str:
 # like one, so ranges retry with backoff and only a real status refuses.
 RANGE_ATTEMPTS = 4
 RANGE_BACKOFF_SECONDS = 2.0
+MAX_RANGE_BYTES = 8 * 1024 * 1024
+MAX_RUN_RANGE_BYTES = 64 * 1024 * 1024
+MAX_RUN_RANGES = 4096
+_RUN_RANGE_LOCAL = threading.local()
 
 
 class JmaMsmPassDeadlineExceeded(PassDeadlineExceeded):
@@ -170,19 +186,36 @@ class JmaMsmPassDeadlineExceeded(PassDeadlineExceeded):
 def _range(url: str, start: int, length: int) -> bytes:
     if length <= 0:
         return b""
+    if length > MAX_RANGE_BYTES:
+        raise ContractError("jma_msm_archive_range_too_large")
+    end = start + length - 1
     last: Exception | None = None
     for attempt in range(RANGE_ATTEMPTS):
-        # Before the request, and again before each backoff below.  Never
-        # mid-response: a range that has started finishes.
+        # A partial response is discarded if the pass deadline is spent.
         if _deadline_spent():
             raise JmaMsmPassDeadlineExceeded(
                 "jma_msm_archive_pass_deadline_exceeded"
             )
         try:
-            response = _client().get(
-                url,
-                headers={"Range": f"bytes={start}-{start + length - 1}"},
-            )
+            with _client().stream(
+                "GET", url,
+                headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"},
+            ) as response:
+                status = response.status_code
+                if status == 206:
+                    span, _, object_size = response.headers.get("Content-Range", "").partition("/")
+                    if span != f"bytes {start}-{end}" or not object_size.isdecimal() or int(object_size) <= end:
+                        raise ContractError("jma_msm_archive_range_mismatch")
+                    data = bytearray()
+                    for chunk in response.iter_raw(chunk_size=16 * 1024):
+                        if _deadline_spent():
+                            raise JmaMsmPassDeadlineExceeded("jma_msm_archive_pass_deadline_exceeded")
+                        if len(data) + len(chunk) > length:
+                            raise ContractError("jma_msm_archive_range_too_long")
+                        data.extend(chunk)
+                    if len(data) != length:
+                        raise ContractError("jma_msm_archive_range_short")
+                    return bytes(data)
         except httpx.HTTPError as exc:
             last = exc
             # The pooled connection may be the thing that died; drop it so
@@ -194,40 +227,61 @@ def _range(url: str, start: int, length: int) -> bytes:
                 ) from exc
             time.sleep(RANGE_BACKOFF_SECONDS * (attempt + 1))
             continue
-        if response.status_code in (200, 206):
-            return response.content
-        if response.status_code in (429, 500, 502, 503, 504):
-            last = ContractError(
-                f"jma_msm_archive_range_status_{response.status_code}"
-            )
+        if status in (429, 500, 502, 503, 504):
+            last = ContractError(f"jma_msm_archive_range_status_{status}")
             if _deadline_spent():
                 raise JmaMsmPassDeadlineExceeded(
                     "jma_msm_archive_pass_deadline_exceeded"
                 ) from last
             time.sleep(RANGE_BACKOFF_SECONDS * (attempt + 1))
             continue
-        raise ContractError(
-            f"jma_msm_archive_range_status_{response.status_code}"
-        )
+        raise ContractError(f"jma_msm_archive_range_status_{status}")
     raise ContractError(
         f"jma_msm_archive_range_unreachable:{type(last).__name__}"
     )
 
 
-def _section_header(url: str, offset: int) -> tuple[int, int]:
-    head = _range(url, offset, 5)
+@dataclass
+class _RunRanges:
+    """One run's verified ranges, shared by every station and local day."""
+
+    run_init: datetime
+    chunks: dict[tuple[str, int, int], bytes] = field(default_factory=dict)
+    downloaded: int = 0
+
+    def read(self, url: str, start: int, length: int) -> bytes:
+        if _deadline_spent():
+            raise JmaMsmPassDeadlineExceeded("jma_msm_archive_pass_deadline_exceeded")
+        key = (url, start, length)
+        cached = self.chunks.get(key)
+        if cached is not None:
+            return cached
+        if len(self.chunks) >= MAX_RUN_RANGES or self.downloaded + length > MAX_RUN_RANGE_BYTES:
+            raise ContractError("jma_msm_archive_run_range_budget_exceeded")
+        data = _range(url, start, length)
+        self.chunks[key] = data
+        self.downloaded += len(data)
+        return data
+
+
+def _section_header(
+    url: str, offset: int, read: Callable[[str, int, int], bytes] = _range,
+) -> tuple[int, int]:
+    head = read(url, offset, 5)
     if len(head) < 5:
         raise ContractError("jma_msm_archive_section_header_short")
     return struct.unpack(">I", head[0:4])[0], head[4]
 
 
-def _shared_prefix(url: str) -> tuple[bytes, dict[int, bytes], int]:
+def _shared_prefix(
+    url: str, read: Callable[[str, int, int], bytes] = _range,
+) -> tuple[bytes, dict[int, bytes], int]:
     """Message header plus the sections every field in the file shares."""
 
-    head = _range(url, 0, 16)
+    head = read(url, 0, 16)
     if len(head) < 16 or head[:4] != b"GRIB" or head[7] != 2:
         raise ContractError("jma_msm_archive_not_grib2")
-    prefix = _range(url, 16, 4096)
+    prefix = read(url, 16, 4096)
     position = 0
     shared: dict[int, bytes] = {}
     while position + 5 <= len(prefix):
@@ -266,11 +320,49 @@ def _group_total(url: str, offset: int) -> int:
     return total
 
 
-def _decode_cell(
+def _grid_cell_index(
+    latitude: float,
+    longitude: float,
+    *,
+    ni: int,
+    nj: int,
+    first_lat: float,
+    first_lon: float,
+    di: float,
+    dj: float,
+    j_scans_positively: int = 0,
+    i_scans_negatively: int = 0,
+    min_boundary_cells: int = MIN_BOUNDARY_CELLS,
+) -> tuple[int, int, int]:
+    """Signed regular lat-lon cell index with explicit domain and sponge-zone guards.
+
+    Never uses ``abs()``: a station west of ``first_lon`` (e.g. < 120.0E) or
+    north of ``first_lat`` produces a negative index and fails closed rather
+    than mirroring back inside the grid.
+    """
+
+    if ni <= 0 or nj <= 0 or di <= 0.0 or dj <= 0.0:
+        raise ContractError("jma_msm_archive_grid_geometry_invalid")
+    row = round(
+        (latitude - first_lat) / dj if j_scans_positively else (first_lat - latitude) / dj
+    )
+    col = round(
+        (first_lon - longitude) / di if i_scans_negatively else (longitude - first_lon) / di
+    )
+    if not (0 <= row < nj and 0 <= col < ni):
+        raise ContractError("jma_msm_archive_station_outside_grid")
+    margin = max(0, int(min_boundary_cells))
+    if margin and (
+        row < margin or row >= nj - margin or col < margin or col >= ni - margin
+    ):
+        raise ContractError("jma_msm_archive_station_in_boundary_zone")
+    return row, col, row * ni + col
+
+
+def _decode_grid_message(
     head: bytes, shared: dict[int, bytes], group: bytes,
-    latitude: float, longitude: float,
-) -> tuple[float, str]:
-    """One cell out of a re-assembled single-field message."""
+) -> tuple[list[float], dict[str, Any]]:
+    """Decode one re-assembled single-field GRIB2 message into flat values + geometry."""
 
     body = b"".join(shared[key] for key in sorted(shared))
     message = (
@@ -286,11 +378,13 @@ def _decode_cell(
     if not handle:
         raise ContractError("jma_msm_archive_message_unreadable")
     try:
-        def gl(key: str) -> int:
+        def gl(key: str, *, default: int | None = None) -> int:
             out = ctypes.c_long()
             if library.codes_get_long(
                 handle, key.encode(), ctypes.byref(out)
             ) != 0:
+                if default is not None:
+                    return default
                 raise ContractError(f"jma_msm_archive_key_missing_{key}")
             return out.value
 
@@ -302,25 +396,52 @@ def _decode_cell(
             handle, b"values", values, ctypes.byref(count)
         )
         ni = gl("Ni")
-        first_lat = gl("latitudeOfFirstGridPoint") / 1e6
-        first_lon = gl("longitudeOfFirstGridPoint") / 1e6
-        di = gl("iDirectionIncrement") / 1e6
-        dj = gl("jDirectionIncrement") / 1e6
-        row = round(abs(latitude - first_lat) / dj)
-        col = round(abs(longitude - first_lon) / di)
-        cell = row * ni + col
-        if not 0 <= cell < size.value:
-            raise ContractError("jma_msm_archive_station_outside_grid")
-        kelvin = float(values[cell])
-        if not 180.0 <= kelvin <= 340.0:
-            raise ContractError("jma_msm_archive_value_out_of_range")
-        return (
-            kelvin - 273.15,
-            f"[{row},{col}] {first_lat:.3f}N/{first_lon:.3f}E"
-            f" step {di:.4f}x{dj:.4f}",
-        )
+        nj = gl("Nj", default=(size.value // ni if ni > 0 else 0))
+        geom = {
+            "ni": ni,
+            "nj": nj,
+            "size": int(size.value),
+            "first_lat": gl("latitudeOfFirstGridPoint") / 1e6,
+            "first_lon": gl("longitudeOfFirstGridPoint") / 1e6,
+            "di": gl("iDirectionIncrement") / 1e6,
+            "dj": gl("jDirectionIncrement") / 1e6,
+            "j_scans_positively": gl("jScansPositively", default=0),
+            "i_scans_negatively": gl("iScansNegatively", default=0),
+        }
+        return [float(values[i]) for i in range(size.value)], geom
     finally:
         library.codes_handle_delete(handle)
+
+
+def _decode_cell(
+    head: bytes, shared: dict[int, bytes], group: bytes,
+    latitude: float, longitude: float,
+) -> tuple[float, str]:
+    """One cell out of a re-assembled single-field message."""
+
+    values, geom = _decode_grid_message(head, shared, group)
+    row, col, cell = _grid_cell_index(
+        latitude,
+        longitude,
+        ni=geom["ni"],
+        nj=geom["nj"],
+        first_lat=geom["first_lat"],
+        first_lon=geom["first_lon"],
+        di=geom["di"],
+        dj=geom["dj"],
+        j_scans_positively=geom["j_scans_positively"],
+        i_scans_negatively=geom["i_scans_negatively"],
+    )
+    if not 0 <= cell < geom["size"]:
+        raise ContractError("jma_msm_archive_station_outside_grid")
+    kelvin = float(values[cell])
+    if not 180.0 <= kelvin <= 340.0:
+        raise ContractError("jma_msm_archive_value_out_of_range")
+    return (
+        kelvin - 273.15,
+        f"[{row},{col}] {geom['first_lat']:.3f}N/{geom['first_lon']:.3f}E"
+        f" step {geom['di']:.4f}x{geom['dj']:.4f}",
+    )
 
 
 def fetch_field(
@@ -404,51 +525,25 @@ def fetch_field(
         downloaded += length + 5
         cursor += length
 
-    body = b"".join(shared[key] for key in sorted(shared))
-    message = (
-        head[:8]
-        + struct.pack(">Q", 16 + len(body) + len(group) + 4)
-        + body + group + b"7777"
+    values, geom = _decode_grid_message(head, shared, group)
+    row, col, cell = _grid_cell_index(
+        latitude,
+        longitude,
+        ni=geom["ni"],
+        nj=geom["nj"],
+        first_lat=geom["first_lat"],
+        first_lon=geom["first_lon"],
+        di=geom["di"],
+        dj=geom["dj"],
+        j_scans_positively=geom["j_scans_positively"],
+        i_scans_negatively=geom["i_scans_negatively"],
     )
-    library = _eccodes()
-    buffer = ctypes.create_string_buffer(message, len(message))
-    handle = library.codes_handle_new_from_message(
-        None, buffer, ctypes.c_size_t(len(message))
-    )
-    if not handle:
-        raise ContractError("jma_msm_archive_message_unreadable")
-    try:
-        def gl(key: str) -> int:
-            out = ctypes.c_long()
-            if library.codes_get_long(
-                handle, key.encode(), ctypes.byref(out)
-            ) != 0:
-                raise ContractError(f"jma_msm_archive_key_missing_{key}")
-            return out.value
-
-        size = ctypes.c_size_t()
-        library.codes_get_size(handle, b"values", ctypes.byref(size))
-        values = (ctypes.c_double * size.value)()
-        count = ctypes.c_size_t(size.value)
-        library.codes_get_double_array(
-            handle, b"values", values, ctypes.byref(count)
-        )
-        ni = gl("Ni")
-        first_lat = gl("latitudeOfFirstGridPoint") / 1e6
-        first_lon = gl("longitudeOfFirstGridPoint") / 1e6
-        di = gl("iDirectionIncrement") / 1e6
-        dj = gl("jDirectionIncrement") / 1e6
-        row = round(abs(latitude - first_lat) / dj)
-        col = round(abs(longitude - first_lon) / di)
-        cell = row * ni + col
-        if not 0 <= cell < size.value:
-            raise ContractError("jma_msm_archive_station_outside_grid")
-        kelvin = float(values[cell])
-        # A physically impossible value is a decode fault, not weather.
-        if not 180.0 <= kelvin <= 340.0:
-            raise ContractError("jma_msm_archive_value_out_of_range")
-    finally:
-        library.codes_handle_delete(handle)
+    if not 0 <= cell < geom["size"]:
+        raise ContractError("jma_msm_archive_station_outside_grid")
+    kelvin = float(values[cell])
+    # A physically impossible value is a decode fault, not weather.
+    if not 180.0 <= kelvin <= 340.0:
+        raise ContractError("jma_msm_archive_value_out_of_range")
 
     return MsmField(
         run_init_utc=run_init.astimezone(timezone.utc)
@@ -457,11 +552,115 @@ def fetch_field(
         value_c=kelvin - 273.15,
         grid_row=row,
         grid_col=col,
-        grid_elevation_hint=f"{first_lat:.3f}N/{first_lon:.3f}E"
-                            f" step {di:.4f}x{dj:.4f}",
+        grid_elevation_hint=f"{geom['first_lat']:.3f}N/{geom['first_lon']:.3f}E"
+                            f" step {geom['di']:.4f}x{geom['dj']:.4f}",
         source_url=url,
         bytes_downloaded=downloaded,
     )
+
+
+def fetch_hypsometric_elevations(
+    *, run_init: datetime, points: Mapping[str, tuple[float, float]],
+) -> dict[str, dict[str, Any]]:
+    """Derive exact JMA_MSM model terrain elevation (m) from FH00 PRMSL, PRES & T2m.
+
+    JMA_MSM ``Lsurf`` GRIB2 does not publish a separate orography field, but
+    its ``FH00`` surface pressure (PRES, cat=3 num=0 surf=1) and mean sea-level
+    pressure (PRMSL, cat=3 num=1 surf=101) recover the static model elevation
+    via the hypsometric equation ``H = (R_d * T / g) * ln(PRMSL / PRES)``.
+    """
+
+    import math  # noqa: PLC0415
+
+    if not points:
+        return {}
+    url = file_url(run_init, "FH00-15")
+    head, shared, first_group = _shared_prefix(url)
+    total = struct.unpack(">Q", head[8:16])[0]
+    wanted_specs = {
+        PRMSL_SPEC: "prmsl",
+        PRES_SPEC: "pres",
+        TMP2M_SPEC: "t2m",
+    }
+    grids: dict[str, list[float]] = {}
+    geom: dict[str, Any] | None = None
+    offset = first_group
+    groups = 0
+    while offset < total - 4 and groups < 32 and len(grids) < len(wanted_specs):
+        front = _range(url, offset, 70)
+        if len(front) < 66 or front[4] != 4:
+            break
+        length4 = struct.unpack(">I", front[0:4])[0]
+        cat, num = front[9], front[10]
+        hour = struct.unpack(">I", front[18:22])[0]
+        surface = front[22]
+        groups += 1
+        lengths = [length4]
+        cursor = offset + length4
+        for _ in range(3):
+            rel = cursor - offset
+            if rel + 5 <= len(front):
+                ln = struct.unpack(">I", front[rel:rel + 4])[0]
+            else:
+                ln, _ = _section_header(url, cursor)
+            if ln <= 0:
+                lengths = []
+                break
+            lengths.append(ln)
+            cursor += ln
+        if not lengths:
+            break
+        key = wanted_specs.get((cat, num, surface))
+        if hour == 0 and key is not None and key not in grids:
+            group_size = sum(lengths)
+            group = front[:group_size]
+            if len(group) < group_size:
+                group += _range(url, offset + len(group), group_size - len(group))
+            vals, g = _decode_grid_message(head, shared, group)
+            grids[key] = vals
+            geom = g
+        offset += sum(lengths)
+
+    if geom is None or len(grids) < len(wanted_specs):
+        raise ContractError("jma_msm_archive_hypsometric_fields_missing")
+
+    out: dict[str, dict[str, Any]] = {}
+    for station, (lat, lon) in sorted(points.items()):
+        row, col, cell = _grid_cell_index(
+            float(lat),
+            float(lon),
+            ni=geom["ni"],
+            nj=geom["nj"],
+            first_lat=geom["first_lat"],
+            first_lon=geom["first_lon"],
+            di=geom["di"],
+            dj=geom["dj"],
+            j_scans_positively=geom["j_scans_positively"],
+            i_scans_negatively=geom["i_scans_negatively"],
+        )
+        prmsl = float(grids["prmsl"][cell])
+        pres = float(grids["pres"][cell])
+        t_k = float(grids["t2m"][cell])
+        if prmsl <= 0.0 or pres <= 0.0 or not (180.0 <= t_k <= 340.0):
+            raise ContractError("jma_msm_archive_hypsometric_value_invalid")
+        height_m = (DRY_AIR_R * t_k / STANDARD_G) * math.log(prmsl / pres)
+        cell_lat = (
+            geom["first_lat"] + row * geom["dj"]
+            if geom["j_scans_positively"]
+            else geom["first_lat"] - row * geom["dj"]
+        )
+        cell_lon = (
+            geom["first_lon"] - col * geom["di"]
+            if geom["i_scans_negatively"]
+            else geom["first_lon"] + col * geom["di"]
+        )
+        out[str(station).upper()] = {
+            "cell_lat": round(cell_lat, 5),
+            "cell_lon": round(cell_lon, 5),
+            "height_m": round(max(0.0, height_m), 1),
+            "source": f"{url}#hypsometric(PRMSL,PRES,TMP2m)",
+        }
+    return out
 
 
 def local_day_hours(
@@ -503,6 +702,12 @@ def fetch_day_maximum(
         run_init=run_init, event_date=event_date,
         utc_offset_hours=utc_offset_hours,
     ))
+    ranges = getattr(_RUN_RANGE_LOCAL, "ranges", None)
+    if ranges is None or ranges.run_init != run_init:
+        ranges = _RunRanges(run_init)
+        _RUN_RANGE_LOCAL.ranges = ranges
+    assert_process_memory_budget(projected_bytes=MAX_RUN_RANGE_BYTES - ranges.downloaded + MAX_RANGE_BYTES)
+    downloaded_before = ranges.downloaded
     by_span: dict[str, list[int]] = {}
     for hour in sorted(wanted):
         for low, high, label in SURFACE_SPANS:
@@ -511,25 +716,24 @@ def fetch_day_maximum(
                 break
 
     values: dict[int, float] = {}
-    downloaded = 0
     geometry = ""
     for label, hours in sorted(by_span.items()):
         url = file_url(run_init, label)
         try:
-            head, shared, first_group = _shared_prefix(url)
-        except ContractError:
+            head, shared, first_group = _shared_prefix(url, ranges.read)
+        except ContractError as exc:
             # A file the archive has not published is a gap in the day, and
             # the caller decides whether a partial day is usable.  It is not
             # an error here.
+            if str(exc) != "jma_msm_archive_range_status_404":
+                raise
             continue
-        downloaded += 16 + 4096
         total = struct.unpack(">Q", head[8:16])[0]
         remaining = set(hours)
         offset = first_group
         groups = 0
         while offset < total - 4 and groups < 400 and remaining:
-            front = _range(url, offset, 70)
-            downloaded += 70
+            front = ranges.read(url, offset, 70)
             if len(front) < 66 or front[4] != 4:
                 break
             length4 = struct.unpack(">I", front[0:4])[0]
@@ -546,8 +750,7 @@ def fetch_day_maximum(
                         ">I", front[relative:relative + 4]
                     )[0]
                 else:
-                    length, _section = _section_header(url, cursor)
-                    downloaded += 5
+                    length, _section = _section_header(url, cursor, ranges.read)
                 if length <= 0:
                     lengths = []
                     break
@@ -561,12 +764,10 @@ def fetch_day_maximum(
                 and surface == SURFACE_TYPE
                 and hour in remaining
             ):
-                group = b""
-                inner = offset
-                for length in lengths:
-                    group += _range(url, inner, length)
-                    downloaded += length
-                    inner += length
+                group_size = sum(lengths)
+                group = front[:group_size]
+                if len(group) < group_size:
+                    group += ranges.read(url, offset + len(group), group_size - len(group))
                 value, geometry = _decode_cell(
                     head, shared, group, latitude, longitude
                 )
@@ -587,5 +788,5 @@ def fetch_day_maximum(
         "hours_wanted": sorted(wanted),
         "complete": set(values) == wanted,
         "grid_geometry": geometry,
-        "bytes_downloaded": downloaded,
+        "bytes_downloaded": ranges.downloaded - downloaded_before,
     }

@@ -317,6 +317,20 @@ def load_terrain_table(path: Path | None = None) -> dict[str, Any] | None:
     return payload
 
 
+def _product_retired_for_station(product: str, station_id: str | None) -> bool:
+    """True when ``product``'s active extraction version is retired at ``station_id``."""
+
+    if not station_id:
+        return False
+    from .regional_point_lane import EXTRACTION_VERSIONS, retired_cell_row  # noqa: PLC0415
+
+    sid = SYSTEM_IDS.get(product)
+    ver = EXTRACTION_VERSIONS.get(product)
+    if not sid or not ver:
+        return False
+    return retired_cell_row(sid, str(station_id), ver)
+
+
 def apply_terrain(
     values: Mapping[str, float],
     *,
@@ -331,6 +345,8 @@ def apply_terrain(
     for product in products:
         source = "GFS_SFLUX" if (prefer_gfs_sflux and product == "GFS" and "GFS_SFLUX" in values) else product
         if source not in values:
+            continue
+        if _product_retired_for_station(source, station_id):
             continue
         val = float(values[source])
         if station_id and terrain_table is not None:

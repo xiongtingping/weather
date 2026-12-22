@@ -53,7 +53,7 @@ GDPS_OROGRAPHY = "GeopotentialHeight_Sfc"
 # The deterministic members the table carries (products of ``regional_point_lane.SYSTEM_IDS``).
 PRODUCTS = (
     "AIFS", "IFS_HRES", "GFS", "GFS_SFLUX", "AIGFS", "GDPS", "ICON_GLOBAL",
-    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM",
+    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM", "MSM",
 )
 
 
@@ -248,6 +248,29 @@ def model_heights(product: str, run_init: datetime, points: Mapping[str, tuple[f
                             "cell_lon": round(float(cell["longitude"]), 5),
                             "height_m": round(float(z), 1), "source": f"{base_url}#HGT:surface"}
         return out
+    if product == "MSM":
+        from datetime import timedelta  # noqa: PLC0415
+        from . import jma_msm_archive as msm  # noqa: PLC0415
+        from .regional_point_lane import EXTRACTION_VERSIONS, retired_cell_row  # noqa: PLC0415
+
+        msm_version = EXTRACTION_VERSIONS["MSM"]
+        msm_stations = {
+            s for s, *_ in msm.CAPTURE_STATIONS
+            if not retired_cell_row(msm.SYSTEM_ID, s, msm_version)
+        }
+        sub_pts = {s: pt for s, pt in points.items() if s in msm_stations}
+        if not sub_pts:
+            return {}
+        base_init = run_init.astimezone(timezone.utc)
+        last_exc: Exception | None = None
+        for back_hours in (0, 12, 24, 36):
+            cand = base_init - timedelta(hours=back_hours)
+            try:
+                return msm.fetch_hypsometric_elevations(run_init=cand, points=sub_pts)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                continue
+        raise ContractError(f"listing_terrain_orography_unavailable:MSM:{last_exc}")
     raise ContractError(f"listing_terrain_product_unsupported:{product}")
 
 
