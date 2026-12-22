@@ -667,3 +667,223 @@ def test_compute_t8_channels_additivity_conservation_with_v14_b0_rem():
         b0_rem_c=b0_rem,
     )
     assert abs((cfut + sum(ch.values())) - mu_lock) < 1e-4
+
+
+def test_yesterday_archive_rollover_retains_yesterday_and_prunes_older(tmp_path, monkeypatch):
+    y_out = tmp_path / "seb_bsm_yesterday.json"
+    monkeypatch.setattr(board, "YESTERDAY_OUT", y_out)
+    monkeypatch.setattr(board, "_YESTERDAY_BACKFILL_TRIED", set())
+
+    # Pre-seed an existing archive with one valid yesterday (EGLC) and one stale 2-day-old record (ZUUU)
+    y_out.write_text(json.dumps({
+        "schema": board.SCHEMA,
+        "updated": "2026-12-17T23:55:00.000Z",
+        "stations": {
+            "EGLC": {"day": "2026-12-17", "zone": "Europe/London", "status": "ready", "seb_ev": 9.2},
+            "ZUUU": {"day": "2026-12-16", "zone": "Asia/Shanghai", "status": "ready", "seb_ev": 11.1},
+        },
+    }), encoding="utf-8")
+
+    # Simulate midnight rollover where ZSPD live cache still holds 2026-12-17 while clock is 2026-12-18
+    now = datetime(2026, 12, 18, 4, 30, 0, tzinfo=timezone.utc)
+    stamp = "2026-12-18T04:30:00.000Z"
+    cached = {
+        "ZSPD": {"day": "2026-12-17", "zone": "Asia/Shanghai", "status": "ready", "seb_ev": 14.5},
+        "EGLC": {"day": "2026-12-18", "zone": "Europe/London", "status": "ready", "seb_ev": 8.0},
+    }
+    zones = {"ZSPD": "Asia/Shanghai", "EGLC": "Europe/London", "ZUUU": "Asia/Shanghai"}
+    archetypes = {
+        "stations": {
+            "ZSPD": {"settlement_timezone": "Asia/Shanghai"},
+            "EGLC": {"settlement_timezone": "Europe/London"},
+            "ZUUU": {"settlement_timezone": "Asia/Shanghai"},
+        }
+    }
+
+    res = board._update_yesterday_archive(
+        cached=cached,
+        zones=zones,
+        archetypes=archetypes,
+        heights={},
+        conn=None,
+        archive=None,
+        now=now,
+        stamp=stamp,
+        allow_backfill=False,
+    )
+    assert set(res.keys()) == {"ZSPD", "EGLC"}
+    assert res["ZSPD"]["day"] == "2026-12-17" and res["ZSPD"]["seb_ev"] == 14.5
+    assert res["EGLC"]["day"] == "2026-12-17" and res["EGLC"]["seb_ev"] == 9.2
+    assert "ZUUU" not in res
+
+    saved = json.loads(y_out.read_text(encoding="utf-8"))
+    assert saved["schema"] == board.SCHEMA
+    assert set(saved["stations"].keys()) == {"ZSPD", "EGLC"}
+
+
+def test_dashboard_yesterday_seb_native_wiring():
+    root = Path(__file__).resolve().parents[1]
+    sky_js = (root / "scripts/dashboard_assets/app_06_station_day_sky_mos.js").read_text(encoding="utf-8")
+    native_js = (root / "scripts/dashboard_assets/app_08_seb_bsm_native.js").read_text(encoding="utf-8")
+    boot_js = (root / "scripts/dashboard_assets/app_07_station_day_trade_and_boot.js").read_text(encoding="utf-8")
+    pub_py = (root / "scripts/publish_vercel_dashboard.py").read_text(encoding="utf-8")
+
+    assert 'day.role === "today" || day.role === "yesterday"' in sky_js
+    assert 'data-seb-role="${sdEsc(day.role || "")}"' in sky_js
+    assert "seb_bsm_yesterday.json" in native_js
+    assert "昨日终版归档" in native_js
+    assert "_pickSnapshotForDay" in native_js
+    assert 'text.includes("SEB-BSM")' in boot_js
+    assert '"seb_bsm_yesterday.json"' in pub_py
+
+
+def test_stage_a_bsm_fusion_uses_canonical_infer_kwargs_v34_parity_and_closure(monkeypatch):
+    """Regression test for OEJN 2026-12-21 board bug: seb_bsm_board must delegate to
+    seb_bayes_p1.build_canonical_infer_kwargs (passing phi_29_v34, x_scale_v12_v34,
+    intraday_obs_series, dt_airmass_24h_c, wspd_obs_ms) and close T8 waterfall < 1e-4 on v34.
+    """
+    from bayes_basket_target import seb_bayes_p1 as seb_p1
+    from bayes_basket_target.mos_increment_likelihood import finite_geometry
+
+    src = (Path(__file__).resolve().parents[1] / "scripts/seb_bsm_board.py").read_text(encoding="utf-8")
+    assert "seb_p1.build_canonical_infer_kwargs(" in src
+
+    v34_art = seb_p1.validate_artifact(
+        json.loads(
+            (Path(__file__).resolve().parents[1] / "config/artifacts/p0_seb_bayes_v34.json").read_text(encoding="utf-8")
+        )
+    )
+    monkeypatch.setattr(board, "_seb_v3_artifact", lambda: v34_art)
+
+    seen_canon_kwargs: list[dict] = []
+    orig_build_kw = seb_p1.build_canonical_infer_kwargs
+
+    def spy_build_kw(*args, **kwargs):
+        out = orig_build_kw(*args, **kwargs)
+        seen_canon_kwargs.append(out)
+        return out
+
+    monkeypatch.setattr(seb_p1, "build_canonical_infer_kwargs", spy_build_kw)
+    monkeypatch.setattr(
+        board,
+        "resolve_upper_air_hourly_as_of",
+        lambda *_a, **_k: (None, {"state": "UNAVAILABLE"}),
+    )
+
+    buckets = ["31°C or below", "32°C", "33°C", "34°C", "35°C or higher"]
+    geom = finite_geometry(
+        buckets,
+        {
+            "31°C or below": [None, 31.5],
+            "32°C": [31.5, 32.5],
+            "33°C": [32.5, 33.5],
+            "34°C": [33.5, 34.5],
+            "35°C or higher": [34.5, None],
+        },
+    )
+    prior_p0 = [0.05, 0.15, 0.35, 0.30, 0.15]
+    env = {
+        "posterior_version": "p0_seb_bayes_v34",
+        "probabilities": {b: p for b, p in zip(buckets, prior_p0)},
+        "lineage": {
+            "mos_bayes_evidence_mode": "FULL_SAT_MOS",
+            "mos_bayes_update_json": json.dumps({
+                "forecast_tmax_c": 33.4,
+                "math_receipt": {"masked_prior": prior_p0},
+            }),
+        },
+    }
+    shape = {
+        "shape_c_24": [-7.0 + 0.5 * min(h, 28 - h) for h in range(24)],
+        "shape_spread_c_24": [0.6] * 24,
+    }
+    fc = [{"sw": 520.0, "cloud_pct": 10.0, "rh_pct": 45.0, "dew_c": 18.0} for _ in range(24)]
+    rep_13 = {
+        "valid_at": datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc),
+        "source_available_at": datetime(2026, 12, 21, 10, 3, tzinfo=timezone.utc),
+        "observation_id": "oejn_13",
+        "raw_text": "METAR OEJN 211000Z VRB02KT CAVOK 34/18 Q1013",
+        "values": {
+            "temp_c": 34.0,
+            "dew_c": 18.0,
+            "rh_pct": 39.0,
+            "wind_mps": 1.0,
+            "wind_direction_deg": None,
+            "visibility_m": 10000.0,
+            "mos_low_cloud_proxy": 0.0,
+            "mos_eff_cloud_proxy": 0.0,
+        },
+        "weather_tokens": [],
+    }
+    rep_14 = {
+        "valid_at": datetime(2026, 12, 21, 11, 0, tzinfo=timezone.utc),
+        "source_available_at": datetime(2026, 12, 21, 11, 3, tzinfo=timezone.utc),
+        "observation_id": "oejn_14",
+        "raw_text": "METAR OEJN 211100Z 28008KT CAVOK 33/19 Q1013",
+        "values": {
+            "temp_c": 33.0,
+            "dew_c": 19.0,
+            "rh_pct": 44.0,
+            "wind_mps": 4.1,
+            "wind_direction_deg": 280.0,
+            "visibility_m": 10000.0,
+            "mos_low_cloud_proxy": 0.0,
+            "mos_eff_cloud_proxy": 0.0,
+        },
+        "weather_tokens": [],
+    }
+    inputs = (
+        env,
+        33.4,
+        shape,
+        fc,
+        [rep_13, rep_14],
+        {"oejn_13": rep_13["raw_text"], "oejn_14": rep_14["raw_text"]},
+        {},
+        {"hard_bound_c": 34.0, "excluded_buckets": ["31°C or below", "32°C", "33°C"]},
+    )
+
+    class DummyConn:
+        def execute(self, *_a, **_k):
+            class _Cur:
+                def fetchone(self):
+                    return None
+                def fetchall(self):
+                    return []
+            return _Cur()
+
+    tl_rows = [{}, {}]
+    probs, eff_doc, stage_a_bsm = board._compute_stage_a_bsm_fusion(
+        doc={"source": {"prefix": {"swr_evidence": {"13": {"value": 560.0}, "14": {"value": 500.0}}, "seb_physical_state": {"yday_err_c": -0.5}}}},
+        inputs=inputs,
+        geom=geom,
+        conn=DummyConn(),
+        station="OEJN",
+        day="2026-12-21",
+        zone="Asia/Riyadh",
+        effective_cut="2026-12-21T11:05:00Z",
+        live_extended=True,
+        ua_doc=None,
+        timeline=tl_rows,
+    )
+    assert len(seen_canon_kwargs) == 2
+    last_kw = seen_canon_kwargs[-1]
+    assert "intraday_obs_series" in last_kw and len(last_kw["intraday_obs_series"]) == 2
+    assert last_kw.get("wspd_obs_ms") == 4.1
+
+    direct_res = seb_p1.infer(**last_kw)
+    assert abs(stage_a_bsm["mu_fut_c"] - round(float(direct_res["mu_fut_c"]), 5)) < 1e-9
+    assert abs(stage_a_bsm["mixture"]["sigma_eff_c"] - round(float(direct_res["sigma_fut_eff_c"]), 5)) < 1e-9
+    assert max(abs(a - b) for a, b in zip(probs, direct_res["probabilities_vec"])) < 1e-12
+    assert stage_a_bsm["kalman_state"]["enabled"] is True
+    assert stage_a_bsm["kalman_state"]["n_obs"] == 2
+    assert eff_doc["mu_fut_c"] == direct_res["mu_fut_c"]
+
+    ch = stage_a_bsm["t8_channels"]
+    mix = stage_a_bsm["mixture"]
+    closure_err = abs(stage_a_bsm["c_fut_max_c"] + sum(ch.values()) - mix["mu_lock_c"])
+    assert closure_err < 1e-4, f"v34 waterfall closure_err={closure_err}"
+    for ch_key, items in stage_a_bsm["t8_subitems"].items():
+        sub_sum = sum(float(it["val"]) for it in items)
+        assert abs(sub_sum - float(ch[ch_key])) < 2e-3, f"subitem mismatch on {ch_key}: {sub_sum} vs {ch[ch_key]}"
+

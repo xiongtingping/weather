@@ -114,6 +114,8 @@ def _compute_t8_subitems(
     t_dev_eff: float,
     yday_err_c: float,
     b0_rem_c: float = 0.0,
+    kalman_ou_shift_c: float = 0.0,
+    yday_h1_adj_c: float = 0.0,
 ) -> dict[str, list[dict[str, str | float]]]:
     """Exact per-channel sub-item °C breakdown closing to ``sum == t8_channels[ch]``."""
     n_p = min(len(phi), len(th))
@@ -129,7 +131,8 @@ def _compute_t8_subitems(
             for lbl, val in (
                 ("实况温差留存", float(rho_eff) * float(t_dev_eff)),
                 ("站点剩余升温偏置", float(b0_rem_c)),
-                ("昨日误差延续", th8 * (yd * (1.0 - float(rho_eff)))),
+                ("昨日误差延续", th8 * (yd * (1.0 - float(rho_eff))) + float(yday_h1_adj_c)),
+                ("日内卡尔曼漂移", float(kalman_ou_shift_c)),
             ):
                 if abs(val) >= 0.0005:
                     items.append({"label": lbl, "val": round(val, 5)})
@@ -155,6 +158,8 @@ def _compute_t8_channels(
     t_dev_eff: float,
     yday_err_c: float,
     b0_rem_c: float = 0.0,
+    kalman_ou_shift_c: float = 0.0,
+    yday_h1_adj_c: float = 0.0,
 ) -> dict[str, float]:
     """Exact T8 Stage-A 6-channel orthogonal °C decomposition closing to ``c_fut_max_c + sum == mu_lock_c``."""
     n_p = min(len(phi), len(th))
@@ -177,6 +182,8 @@ def _compute_t8_channels(
         float(rho_eff) * float(t_dev_eff)
         + float(b0_rem_c)
         + th8 * (yd * (1.0 - float(rho_eff)))
+        + float(yday_h1_adj_c)
+        + float(kalman_ou_shift_c)
         + _dot(T8_CHANNEL_INDICES["traj_base_c"])
         + _dot(unassigned)
     )
@@ -271,6 +278,17 @@ def _compute_stage_a_bsm_fusion(
         if isinstance(ua_hourly, dict):
             ua_series = ua_hourly
 
+    yday_ua_series = None
+    try:
+        yday_day = (datetime.strptime(day, "%Y-%m-%d").date() - timedelta(days=1)).isoformat()
+        _yday_ua, _yday_rec = resolve_upper_air_hourly_as_of(
+            conn, station_id=station, local_date=yday_day, cutoff_utc=effective_cut
+        )
+        if _yday_rec.get("state") == "RESOLVED" and _yday_ua is not None:
+            yday_ua_series = _yday_ua
+    except Exception:
+        yday_ua_series = None
+
     prev_seb_state = prefix_doc.get("seb_physical_state") or {}
     yday_err_c = float(prev_seb_state.get("yday_err_c", 0.0) or 0.0)
     c_nat_24h = [float(tmax_fc) + float(v) for v in shape["shape_c_24"]]
@@ -299,7 +317,17 @@ def _compute_stage_a_bsm_fusion(
     is_v12_art = caps.is_v12_plus
     is_v11_art = caps.is_v11_plus
     continuous_obs_clock = bool(art.get("continuous_obs_clock", False))
+    is_v34_ou_nis = (
+        seb_p1.resolve_mode_stage_a_physics_schema(art, seb_mode)
+        == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
+    )
     mode_doc = art["modes"][seb_mode]
+    v34_p2_params = (
+        mode_doc.get("v34_0_p2_kalman_params")
+        if isinstance(mode_doc.get("v34_0_p2_kalman_params"), dict)
+        else (art.get("v34_0_p2_kalman_params") if isinstance(art.get("v34_0_p2_kalman_params"), dict) else {})
+    )
+    v34_w_beta = float(v34_p2_params.get("w_beta") or 0.0) if is_v34_ou_nis else 0.0
     adv_par_raw = mode_doc.get("adv_mixture_params") if is_v21_art else None
     has_adv_branch = bool(isinstance(adv_par_raw, (list, tuple)) and len(adv_par_raw) == seb_p1.N_ADV_MIXTURE_PARAMS_V21)
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"
@@ -352,6 +380,9 @@ def _compute_stage_a_bsm_fusion(
                 "g_deep": _gfs_prof.g_deep,
                 "blh_pk_m": _gfs_prof.blh_pk_m,
                 "dtdz_k_per_km": _gfs_prof.dtdz_k_per_km,
+                "t925_c": getattr(_gfs_prof, "t925_c", None),
+                "t850_c": getattr(_gfs_prof, "t850_c", None),
+                "t700_c": getattr(_gfs_prof, "t700_c", None),
             }
         except Exception:
             gfs_ua_profile_board = None
@@ -409,34 +440,47 @@ def _compute_stage_a_bsm_fusion(
                 and float(geom["bucket_intervals_c"][bk][1]) < rmax_eff_i - 1e-9
             ]
 
-        st_i = seb_p1.build_live_seb_state(
-            station_id=station,
-            event_date=day,
-            tz_name=zone,
-            hour=hour_i,
-            c_nat_24h=c_nat_24h,
-            matched_reports=matched_i,
-            forecast_by_hour=fc,
-            swobs_by_hour=swobs_i,
-            running_max_c=rmax_obs_i,
-            cooling_from_peak_c=cool_i,
-            hours_since_peak=hrs_since_i,
-            yday_err_c=yday_err_c,
-            shape_spread_c=shape_spread_i,
-            upper_air_24h=ua_series,
-            latest_report=rep,
-            latest_local_hour=latest_local_h_i,
-            as_of_local_hour=as_of_local_h_i,
-            all_settling_reports=rows_p,
-            cooling_uncertainty_c=cool_unc_i,
-            continuous_obs_clock=continuous_obs_clock,
-            feature_profile=caps.feature_profile,
-            gfs_upper_air_profile=gfs_ua_profile_board,
-            _include_gear_history=False,
+        use_committed_seb_state = (
+            is_last
+            and not live_extended
+            and env.get("posterior_version") == ENGINE_VERSION
+            and isinstance(prev_seb_state, dict)
+            and prev_seb_state.get("schema") == "seb_live_physical_state_v1"
+            and (
+                not caps.is_v29_plus
+                or str(prev_seb_state.get("feature_profile") or "") == caps.feature_profile
+            )
         )
-        cool_used_i = float(st_i["cool_day_c"]) if (is_v12_art and st_i.get("cool_day_c") is not None) else cool_i
-        hrs_used_i = float(st_i["hrs_since_day_peak"]) if (is_v12_art and st_i.get("hrs_since_day_peak") is not None) else hrs_since_i
-        res_i = seb_p1.infer(
+        if use_committed_seb_state:
+            st_i = prev_seb_state
+        else:
+            st_i = seb_p1.build_live_seb_state(
+                station_id=station,
+                event_date=day,
+                tz_name=zone,
+                hour=hour_i,
+                c_nat_24h=c_nat_24h,
+                matched_reports=matched_i,
+                forecast_by_hour=fc,
+                swobs_by_hour=swobs_i,
+                running_max_c=rmax_obs_i,
+                cooling_from_peak_c=cool_i,
+                hours_since_peak=hrs_since_i,
+                yday_err_c=yday_err_c,
+                shape_spread_c=shape_spread_i,
+                upper_air_24h=ua_series,
+                yday_upper_air_24h=yday_ua_series,
+                latest_report=rep,
+                latest_local_hour=latest_local_h_i,
+                as_of_local_hour=as_of_local_h_i,
+                all_settling_reports=rows_p,
+                cooling_uncertainty_c=cool_unc_i,
+                continuous_obs_clock=continuous_obs_clock,
+                feature_profile=caps.feature_profile,
+                gfs_upper_air_profile=gfs_ua_profile_board,
+                _include_gear_history=False,
+            )
+        infer_kw_i = seb_p1.build_canonical_infer_kwargs(
             artifact=art,
             station_id=station,
             event_date=day,
@@ -446,39 +490,15 @@ def _compute_stage_a_bsm_fusion(
             prior_p0=prior_p0,
             p0_mu_c=p0_mu_c,
             excluded_indices=ex_idx_i,
-            is_integer_metar=bool(st_i["is_integer_metar"]),
-            tau=float(st_i["tau_24h"]) if is_v12_art else float(st_i["tau"]),
-            post_cut=float(st_i["post_cut_24h"]) if is_v12_art else float(st_i["post_cut"]),
-            c_fut_max_c=float(st_i["c_fut_max_c"]),
-            t_dev_c=float(st_i["t_dev_c"]),
+            seb_state=st_i,
             rmax_c=rmax_eff_i,
-            cool_from_peak_c=cool_used_i,
-            hours_since_peak=hrs_used_i,
-            yday_err_c=yday_err_c,
-            shape_spread_c=shape_spread_i,
-            crit_trans=float(st_i["crit_trans"]),
-            phi_mean=st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"]),
-            x_scale_ua=st_i.get("x_scale_v12") if is_v12_art else (st_i.get("x_scale_v5") or st_i["x_scale_v3"]),
-            t_dev_01_c=st_i.get("t_dev_01_c") if is_v11_art else None,
-            tau_orig=float(st_i["tau"]) if is_v12_art else None,
-            local_hour=float(st_i.get("local_hour_for_tail", hour_i)) if is_v12_art else None,
-            peak_hour_local=st_i.get("peak_hour_local"),
-            peak_hour_day_local=st_i.get("peak_hour_day_local"),
-            peak_regime=st_i.get("peak_regime"),
-            hours_to_peak=st_i.get("hours_to_peak"),
-            post_pk_adv=st_i.get("post_pk_adv"),
-            m4_convergence_gate=(
-                float(st_i.get("g_m4_sat" if seb_mode == "FULL_SAT" else "g_m4_nosat", 0.0))
-                if is_v14_art
-                else 0.0
-            ),
-            ua_adv_raw=st_i.get("ua_adv_raw"),
-            raw_slope_anom=st_i.get("raw_slope_anom"),
-            solar_elev_deg=st_i.get("solar_elev_deg"),
-            gfs_upper_air_state=st_i.get("gfs_upper_air_state") if caps.is_v31_plus else None,
-            gfs_g_deep=st_i.get("gfs_g_deep") if caps.is_v31_plus else None,
+            cool_from_peak_c=cool_i,
+            hours_since_peak=hrs_since_i,
         )
-        tau_i = max(0.0, min(1.0, float(st_i["tau_24h"]) if is_v12_art else float(st_i["tau"])))
+        cool_used_i = float(infer_kw_i["cool_from_peak_c"])
+        hrs_used_i = float(infer_kw_i["hours_since_peak"])
+        res_i = seb_p1.infer(**infer_kw_i)
+        tau_i = max(0.0, min(1.0, float(infer_kw_i["tau"])))
         tau_orig_i = max(0.0, min(1.0, float(st_i["tau"])))
         rem_i = 1.0 - tau_i
         act_i = (0.15 + 0.85 * min(1.0, tau_i / 0.18)) * rem_i
@@ -489,7 +509,7 @@ def _compute_stage_a_bsm_fusion(
         is_int_i = bool(st_i["is_integer_metar"])
         td_i = float(st_i["t_dev_c"])
         td_01_i = st_i.get("t_dev_01_c")
-        td_used_i = float(td_01_i) if (is_v11_art and td_01_i is not None) else td_i
+        td_used_i = float(infer_kw_i["t_dev_c"])
         tv_reb_i = tau_orig_i if is_v12_art else tau_i
         if is_v24_art or (is_v22_art and not metar_only):
             t_dev_eff_i = td_used_i + seb_p1.compute_v22_midday_rebound_c(
@@ -502,7 +522,7 @@ def _compute_stage_a_bsm_fusion(
                 else 0.0
             )
         b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
-        phi_used_i = st_i["phi_29"] if is_v12_art else (st_i["phi_27"] if is_v11_art else st_i["phi_24"])
+        phi_used_i = list(infer_kw_i["phi_mean"])
         if is_v24_art:
             phi_used_i = seb_p1.v24_purify_phi(phi_used_i, st_up, metar_only=metar_only)
         elif is_v22_art:
@@ -517,6 +537,34 @@ def _compute_stage_a_bsm_fusion(
         elif is_v15_art:
             # Same in-place slot freeze seb_p1.infer applies, so the waterfall closes on mu_lock exactly.
             phi_used_i = seb_p1.v15_purify_phi(phi_used_i, st_up)
+        if is_v34_ou_nis:
+            phi_used_i = list(phi_used_i)
+            for rj in seb_p1.V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+                if rj < len(phi_used_i):
+                    phi_used_i[rj] = 0.0
+        kf_state_i = res_i.get("kalman_state") if isinstance(res_i.get("kalman_state"), dict) else None
+        kalman_ou_shift_i = (
+            v34_w_beta * float(kf_state_i.get("b_hat") or 0.0) * rem_i
+            if (is_v34_ou_nis and kf_state_i is not None and kf_state_i.get("enabled"))
+            else 0.0
+        )
+        yday_h1_adj_i = 0.0
+        if res_i.get("v32_1_h1_yday_gate") is not None and len(th_params) > 8:
+            g_h1_i = float(res_i["v32_1_h1_yday_gate"])
+            yd_c_i = max(-4.0, min(4.0, float(yday_err_c)))
+            if is_v34_ou_nis:
+                m4_kap_i = float(res_i.get("m4_rho_damp_kappa") or 0.0)
+                g_m4_i = float(res_i.get("m4_convergence_gate") or 0.0)
+                f_pec_i = float(res_i.get("v32_1_a2b_peclet_mult") or 1.0)
+                denom_pec = 1.0 - m4_kap_i * g_m4_i * f_pec_i
+                rho_base_v34_i = (
+                    rho_exact_i * (1.0 - m4_kap_i * g_m4_i) / denom_pec
+                    if abs(denom_pec) > 1e-9
+                    else rho_0_i * (1.0 - m4_kap_i * g_m4_i)
+                )
+                yday_h1_adj_i = float(th_params[8]) * yd_c_i * (1.0 - rho_base_v34_i) * (g_h1_i - 1.0)
+            else:
+                yday_h1_adj_i = float(th_params[8]) * yd_c_i * (1.0 - rho_exact_i) * (g_h1_i - 1.0)
         ch_i = _compute_t8_channels(
             phi=phi_used_i,
             th=th_params,
@@ -524,6 +572,8 @@ def _compute_stage_a_bsm_fusion(
             t_dev_eff=t_dev_eff_i,
             yday_err_c=yday_err_c,
             b0_rem_c=b0_rem_i,
+            kalman_ou_shift_c=kalman_ou_shift_i,
+            yday_h1_adj_c=yday_h1_adj_i,
         )
         m16_ch_i = st_i.get("metar_16cat_channels") if isinstance(st_i.get("metar_16cat_channels"), dict) else {}
         f16_i = rep.get("full_metar_16cat") if isinstance(rep.get("full_metar_16cat"), dict) else {}
@@ -612,6 +662,8 @@ def _compute_stage_a_bsm_fusion(
                 t_dev_eff=t_dev_eff_i,
                 yday_err_c=yday_err_c,
                 b0_rem_c=b0_rem_i,
+                kalman_ou_shift_c=kalman_ou_shift_i,
+                yday_h1_adj_c=yday_h1_adj_i,
             )
             last_f16 = f16_i
             last_raw_text = rep.get("raw_text")
@@ -693,6 +745,7 @@ def _compute_stage_a_bsm_fusion(
         "local_hour_now": last_state.get("local_hour_for_tail"),
         "t8_channels": last_channels,
         "t8_subitems": last_subitems,
+        "kalman_state": last_res.get("kalman_state"),
         "mixture": {
             "mu_lock_c": round(mu_lk_last, 5),
             "mu_break_c": round(mu_bk_last, 5),
@@ -1803,6 +1856,7 @@ def _build_unlocked(
                     and isinstance(prev["stage_a_bsm"].get("t8_channels"), dict)
                     and isinstance(prev["stage_a_bsm"].get("t8_subitems"), dict)
                     and isinstance(prev["stage_a_bsm"].get("mixture"), dict)
+                    and "kalman_state" in prev["stage_a_bsm"]
                     and "pi_adv" in prev["stage_a_bsm"]["mixture"]
                     and "w_lock" in prev["stage_a_bsm"]["mixture"]
                     and "cutoff_hour" in prev and "dominant_regime" in prev
