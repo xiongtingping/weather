@@ -2410,6 +2410,14 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
         ordered = sorted(values)
         return ordered[min(len(ordered) - 1, int(q * (len(ordered) - 1) + 0.5))]
 
+    try:
+        from bayes_basket_target.native_ensemble_oos import (  # noqa: PLC0415
+            LOGLOSS_REFIT_SPREAD_BOUNDS,
+        )
+        spread_lo, spread_hi = float(LOGLOSS_REFIT_SPREAD_BOUNDS[0]), float(LOGLOSS_REFIT_SPREAD_BOUNDS[1])
+    except Exception:  # noqa: BLE001
+        spread_lo, spread_hi = 0.5, 5.0
+
     summary = []
     for system_id, label in families.items():
         for lead in SINGLE_SYSTEM_LEADS:
@@ -2420,7 +2428,18 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
             pick = lambda key: [float(r[key]) for r in group if r.get(key) is not None]  # noqa: E731
             biases = pick("bias_c")
             bias_sd = round(statistics.pstdev(biases), 3) if len(biases) >= 2 else (0.0 if biases else None)
-            ratios = [
+            # True in-sample debiased width calibration ratio:
+            # train_residual_sigma_c / (spread_factor * train_mean_spread_c) (ideal ~= 1.0x).
+            # Never conflate un-debiased train_rmse_c (= sqrt(sigma^2 + bias^2)) with debiased sigma.
+            width_ratios = [
+                float(r["residual_sigma_c"]) / (float(r["spread_factor"]) * float(r["member_spread_c"]))
+                for r in group
+                if r.get("residual_sigma_c") is not None
+                and r.get("member_spread_c") is not None
+                and float(r["spread_factor"]) > 1e-6
+                and float(r["member_spread_c"]) > 1e-6
+            ]
+            raw_ratios = [
                 float(r["rmse_c"]) / float(r["residual_sigma_c"])
                 for r in group
                 if r.get("rmse_c") is not None and r.get("residual_sigma_c") is not None and float(r["residual_sigma_c"]) > 1e-6
@@ -2434,16 +2453,22 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
                 "factor_p90": _quantile(factors, 0.9),
                 "over_confident_share": sum(1 for f in factors if f > 1.05) / len(factors),
                 "under_confident_share": sum(1 for f in factors if f < 0.95) / len(factors),
-                "extreme_factor_n": sum(1 for f in factors if f <= 0.30 or f >= 3.0),
+                "extreme_factor_n": sum(1 for f in factors if f <= spread_lo + 1e-9 or f >= spread_hi - 1e-9),
                 "member_spread_c": _quantile(pick("member_spread_c"), 0.5),
                 "residual_sigma_c": _quantile(pick("residual_sigma_c"), 0.5),
                 "rmse_c": _quantile(pick("rmse_c"), 0.5),
-                "rmse_to_sigma": _quantile(ratios, 0.5),
+                "debiased_width_ratio": _quantile(width_ratios, 0.5),
+                "raw_rmse_to_sigma": _quantile(raw_ratios, 0.5),
                 "bias_median": _quantile(biases, 0.5),
                 "bias_sd": bias_sd,
             })
     rows.sort(key=lambda r: (r["label"], r["lead"], -r["spread_factor"]))
-    return {"available": bool(rows), "summary": summary, "rows": rows}
+    return {
+        "available": bool(rows),
+        "spread_factor_bounds": [spread_lo, spread_hi],
+        "summary": summary,
+        "rows": rows,
+    }
 
 
 BOARD_EVIDENCE_PATH = ROOT / "config" / "ui" / "board_evidence_v1.json"

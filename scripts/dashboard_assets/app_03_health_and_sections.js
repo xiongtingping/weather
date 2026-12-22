@@ -1251,23 +1251,38 @@ function singleSystemWidth(){
   const leadWord = {h00_12: "0–12h", h12_24: "12–24h", h24_48: "24–48h", h48_plus: "48h+"};
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const f2 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2);
+  const bnd = Array.isArray(S.spread_factor_bounds) && S.spread_factor_bounds.length >= 2
+    ? [Number(S.spread_factor_bounds[0]), Number(S.spread_factor_bounds[1])]
+    : [0.5, 5.0];
+  const [capLo, capHi] = bnd;
   const bar = f => {
-    const x = Math.max(0, Math.min(3, f || 0)) / 3 * 100;
-    return `<span class="ssw-bar"><i style="width:${x.toFixed(0)}%"></i><b style="left:${(100 / 3).toFixed(1)}%"></b></span>`;
+    const x = Math.max(0, Math.min(capHi, f || 0)) / capHi * 100;
+    return `<span class="ssw-bar"><i style="width:${x.toFixed(0)}%"></i><b style="left:${(100 / capHi).toFixed(1)}%"></b></span>`;
   };
   const isWn3Row = r => {
     const k = String(r.system_id || r.family || r.label || "");
     return k.includes("GOOGLE_WN3") || k.includes("WeatherNext") || k === "WN3";
+  };
+  const widthRatioOf = r => {
+    if(r.debiased_width_ratio != null) return Number(r.debiased_width_ratio);
+    if(r.residual_sigma_c != null && r.factor_median != null && r.member_spread_c != null
+       && Number(r.factor_median) > 1e-6 && Number(r.member_spread_c) > 1e-6) {
+      return Number(r.residual_sigma_c) / (Number(r.factor_median) * Number(r.member_spread_c));
+    }
+    return null;
   };
   const sumRows = S.summary || [];
   // Diagnostic triage for single-system ensemble calibration
   const sAmbers = [];
   const severeOver = sumRows.filter(r => r.factor_median != null && Number(r.factor_median) >= 1.8);
   if(severeOver.length) sAmbers.push(`严重过自信 (倍数≥1.8×): ${severeOver.slice(0, 4).map(r => `${r.label} ${leadWord[r.lead] || r.lead}(${n2(r.factor_median)}×)`).join(" / ")}${severeOver.length > 4 ? ` 等${severeOver.length}组` : ""}`);
-  const underCal = sumRows.filter(r => r.rmse_to_sigma != null && (Number(r.rmse_to_sigma) >= 1.25 || Number(r.rmse_to_sigma) <= 0.80));
-  if(underCal.length) sAmbers.push(`校准后 RMSE/σ 偏离理想 [0.85,1.15]×: ${underCal.length}/${sumRows.length} 组 (最大 ${n2(Math.max(...underCal.map(r => Number(r.rmse_to_sigma))))}×)`);
+  const underCal = sumRows.filter(r => {
+    const wr = widthRatioOf(r);
+    return wr != null && (wr >= 1.25 || wr <= 0.80);
+  });
+  if(underCal.length) sAmbers.push(`去偏宽度比 σ/(k·分歧) 偏离理想 [0.85,1.15]×: ${underCal.length}/${sumRows.length} 组 (最大 ${n2(Math.max(...underCal.map(r => widthRatioOf(r))))}×)`);
   const extremeTot = sumRows.reduce((a, r) => a + Number(r.extreme_factor_n || 0), 0);
-  if(extremeTot > 0) sAmbers.push(`触界放大件 (≤0.3× 或 ≥3.0×): ${extremeTot} 份`);
+  if(extremeTot > 0) sAmbers.push(`触界放大件 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot} 份`);
   const hiBias = sumRows.filter(r => r.bias_median != null && Math.abs(Number(r.bias_median)) >= 0.8);
   if(hiBias.length) sAmbers.push(`高均值偏置 |b|≥0.8°C: ${hiBias.length} 组`);
   const triage = `<div class="card" style="margin:8px 0;padding:8px 12px;border-left:4px solid ${sAmbers.length ? "#f59e0b" : "#22c55e"}">
@@ -1282,7 +1297,7 @@ function singleSystemWidth(){
     const wn3 = isWn3Row(r);
     const lbl = wn3 ? "WeatherNext 3 集合" : r.label;
     const badge = wn3 ? ` <span class="pill det-ai-wn3">AI · 5km · 64成员</span>` : "";
-    const ratio = r.rmse_to_sigma != null ? Number(r.rmse_to_sigma) : null;
+    const ratio = widthRatioOf(r);
     const ratioBadge = ratio == null ? "" : (ratio >= 1.30 ? _diagPill("bad", "过窄") : ratio >= 1.15 ? _diagPill("warn", "偏窄") : ratio <= 0.85 ? _diagPill("warn", "偏宽") : _diagPill("good", "准"));
     const ratioCls = ratio == null ? "muted" : (ratio >= 1.25 || ratio <= 0.80 ? "down" : "up");
     const fac = r.factor_median != null ? Number(r.factor_median) : null;
@@ -1291,14 +1306,15 @@ function singleSystemWidth(){
       ? `<span class="${Math.abs(Number(r.bias_median)) >= 0.8 ? "down" : (Math.abs(Number(r.bias_median)) <= 0.4 ? "up" : "")}">${f2(r.bias_median)}°C</span>${r.bias_sd != null ? ` <span class="muted">±${n2(r.bias_sd)}</span>` : ""}`
       : "—";
     const varCal = r.residual_sigma_c != null ? Number(r.residual_sigma_c) ** 2 : null;
+    const rawRmsTip = `未去偏原值训练 RMSE（含站级静态偏置，等于 √(σ²+bias²)；非校准后误差）${r.raw_rmse_to_sigma != null ? `；原值 RMSE/σ = ${n2(r.raw_rmse_to_sigma)}×` : ""}`;
     return `<tr class="${wn3 ? "det-row-wn3" : ""}">
     <td><b>${h(lbl)}</b>${badge}</td><td class="mono">${h(leadWord[r.lead] || r.lead)}</td>
     <td class="mono">${r.stations}</td>
     <td class="mono">${biasCell}</td>
     <td class="mono">${n2(r.member_spread_c)}°C</td>
-    <td class="mono">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge} <span class="muted">[${n2(r.factor_p10)}, ${n2(r.factor_p90)}]</span>${r.extreme_factor_n ? ` <span class="down" title="触界件数 (≤0.3×或≥3.0×)">(!${r.extreme_factor_n})</span>` : ""}</td>
+    <td class="mono">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge} <span class="muted">[${n2(r.factor_p10)}, ${n2(r.factor_p90)}]</span>${r.extreme_factor_n ? ` <span class="down" title="触界件数 (≤${capLo}×或≥${capHi}×)">(!${r.extreme_factor_n})</span>` : ""}</td>
     <td class="mono">${n2(r.residual_sigma_c)}°C${varCal != null ? ` <span class="muted">(σ² ${n2(varCal)})</span>` : ""}</td>
-    <td class="mono">${n2(r.rmse_c)}°C · <b class="${ratioCls}">${ratio == null ? "—" : n2(ratio) + "×"}</b>${ratioBadge}</td>
+    <td class="mono"><b class="${ratioCls}" title="真实去偏宽度比 σ_res / (k·成员分歧)，理想 ≈1.0×">${ratio == null ? "—" : n2(ratio) + "×"}</b>${ratioBadge}<div class="muted sd-sub" title="${h(rawRmsTip)}">原值RMSE ${n2(r.rmse_c)}°C</div></td>
     <td class="mono">${pctS(r.over_confident_share)}</td></tr>`;
   }).join("");
   const buildDetail = () => {
@@ -1311,7 +1327,7 @@ function singleSystemWidth(){
       <td class="mono">${n2(r.residual_sigma_c)}</td><td class="mono">${n2(r.rmse_c)}</td></tr>`;
     }).join("");
     return `<div class="scroll" style="max-height:380px"><table><thead><tr><th>站</th><th>模型</th><th>提前量·起报</th><th>季节</th>
-      <th>均值偏置</th><th>成员分歧</th><th>放大倍数</th><th>校准宽度 σ</th><th>RMSE</th></tr></thead>
+      <th>均值偏置</th><th>成员分歧</th><th>放大倍数</th><th>校准宽度 σ</th><th title="未去偏原值训练 RMSE（含站级静态偏置，等于 √(σ²+bias²)）">原值 RMSE（未去偏）</th></tr></thead>
       <tbody>${detail}</tbody></table></div>`;
   };
   const detailSummary = `逐站单系统宽度与偏置明细（${(S.rows || []).length} 份在用件）`;
@@ -1321,14 +1337,14 @@ function singleSystemWidth(){
   const Gngr = D.p0_ngr || {};
   const wn3EnsOn = (Gngr.families || []).includes("GOOGLE_WN3") || ("beta_GOOGLE_WN3" in (Gngr.theta || {}));
   return `<h2>单系统集合偏置与宽度校准</h2>
-  <p class="sub">健康标尺：<code>|偏置|&lt;0.5°C</code> · <code>倍数 0.8–1.4×</code> · <code>RMSE/σ ∈ [0.85, 1.15]×</code>（&gt;1.25× 仍偏窄）· 单成员确定性（如 Aurora 0.25° AI）无集合分歧不列此表；WeatherNext 3 ${wn3EnsOn ? "已作为第 7 集合族" : "于 Phase 2 "}注入 64 成员 5km <code>(p90−p10)/2.5631</code> 宽度。</p>
+  <p class="sub">健康标尺：<code>|偏置|&lt;0.5°C</code> · <code>倍数 0.8–1.4×</code>（物理边界 <code>${capLo}–${capHi}×</code>）· <code>去偏宽度比 σ/(k·分歧) ∈ [0.85, 1.15]×</code>（原值 RMSE 含静态偏置不直接除 σ）· 单成员确定性（如 Aurora 0.25° AI）无集合分歧不列此表；WeatherNext 3 ${wn3EnsOn ? "已作为第 7 集合族" : "于 Phase 2 "}注入 64 成员 5km <code>(p90−p10)/2.5631</code> 宽度。</p>
   ${triage}
   <div class="scroll"><table><thead><tr><th>模型</th><th>提前量</th><th>站</th>
     <th title="单系统中心去偏量中位 ± 站间标准差；健康 |偏置| < 0.5°C">均值偏置（中位 ±SD）</th>
     <th>成员分歧</th>
-    <th title="理想 0.8–1.4×，≥1.8× 成员严重过自信；(!N) 为触界件数">放大倍数（理想≈1×）</th>
-    <th title="校准后单系统宽度 σ 及方差 σ²">校准宽度 σ (σ²)</th>
-    <th title="理想 RMSE/σ ∈ [0.85, 1.15]×；>1.30× 过窄、>1.15× 偏窄">RMSE · RMSE/σ（标尺 ≈1×）</th>
+    <th title="理想 0.8–1.4×，≥1.8× 成员严重过自信；(!N) 为触界件数（≤${capLo}×或≥${capHi}×）">放大倍数（理想≈1×）</th>
+    <th title="去偏后残差标准差 σ 及方差 σ²">校准宽度 σ (σ²)</th>
+    <th title="去偏宽度比 = train_residual_sigma / (spread_factor × train_mean_spread)，理想 ≈ 1.0×；灰字为未去偏原值 RMSE（含静态偏置）">去偏宽度比 · 原值RMSE</th>
     <th>需撒开占比</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
   ${detailHtml}`;
