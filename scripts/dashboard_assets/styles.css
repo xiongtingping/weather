@@ -1080,6 +1080,8 @@ tr.det-row-wn3 td:first-child{border-left:3px solid #39d353}
 .det-ai-card.det-row-auro{border-left:3px solid #a371f7}
 .det-ai-card.det-row-wn3{border-left:3px solid #39d353}
 .det-ai-card span{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.sd-wbar.sd-wbar-wn3 i{background:#39d353}
+.ngr-ai-inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;font-size:12px}
 .sd-det b{display:block;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;margin:2px 0}
 .sd-det-h,.sd-det-f{display:flex;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--muted)}
 .sd-det-f .up{color:var(--amber)}.sd-det-f .down{color:#58a6ff}

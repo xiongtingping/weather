@@ -661,6 +661,14 @@ const _DET_TOTAL_NOW = (() => {
   const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
   return (G.all_det_products || []).length || ((G.det_products || []).length + (G.regional_products || []).length) || 12;
 })();
+const _ENS_FAM_TOTAL_NOW = (() => {
+  const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
+  return (G.families && G.families.length) || (typeof FAM_N !== "undefined" && FAM_N) || 6;
+})();
+const _NGR_THETA_DIM_NOW = (() => {
+  const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
+  return G.theta_dim || 29;
+})();
 const GROUPS = [
   // One area per layer, in the order of the chain (user rulings,
   // 2026-09-16), and inside the model area one container per layer of the
@@ -673,7 +681,7 @@ const GROUPS = [
       sections:[[modelChainSummary,"现行全链状态"],[modelAccuracyBoard,"模型准不准 · 总检"],
         [stationCalibrationRank,"逐站校准排序"]]},
      {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
-      note:`单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 [含 Aurora 0.25° AI / WeatherNext 3 5km] ＋ ${famJia()}集合宽度）→ 多系统（家族权重＋精度感知 F 融合）→ 分布层（29 维偏斜 Student-t ＋ 单调 Copula 校准）`,
+      note:`单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 [含 Aurora 0.25° AI / WeatherNext 3 5km] ＋ ${_ENS_FAM_TOTAL_NOW} 套原生集合宽度）→ 多系统（${_ENS_FAM_TOTAL_NOW} 家族权重＋精度感知 F 融合）→ 分布层（${_NGR_THETA_DIM_NOW} 维偏斜 Student-t ＋ 单调 Copula 校准）`,
       subnav:[["sec-model-1-0","单系统"],["sec-model-1-2","多系统"],["sec-model-1-3","分布层"]],
       sections:[[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
         [ngrWeightsSection,"在服务的权重"],[ngrCoreSection,"分布回归"]]},

@@ -1770,8 +1770,8 @@ function psebPhysicsBoard(){
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const fmtArr = arr => (Array.isArray(arr) && arr.length) ? arr.map(x => Number(x).toFixed(3)).join(" / ") : "—";
   const signViol = FG.available ? (Number(FG.mean_sign_violations || 0) + Number(FG.scale_sign_violations || 0)) : 0;
-  const bndBadge = (bnd, retired) => retired
-    ? `<span class="pill" style="opacity:.65">=0 退役</span>`
+  const bndBadge = (bnd, retired, retiredFsOnly) => retired
+    ? `<span class="pill" style="opacity:.65" title="${retiredFsOnly ? "FULL_SAT 已原地冻结退役（METAR_ONLY 仍沿用旧版权重）" : "双模式原地冻结退役"}">${retiredFsOnly ? "=0 退役(FS)" : "=0 退役"}</span>`
     : bnd === ">=0" ? `<span class="pill green">≥ 0</span>`
     : bnd === "<=0" ? `<span class="pill amber">≤ 0</span>`
     : `<span class="pill">free</span>`;
@@ -1874,14 +1874,17 @@ function psebPhysicsBoard(){
   }).join("");
 
   // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD, [P10, P90], zero%, |Z|>3.5)
-  const zeroBadge = (pct, cnt, retired) => {
+  const ssTot = Number(FS.station_season_count || 98);
+  const zeroBadge = (pct, cnt, retired, denom) => {
     if (retired) return '<span class="muted">—</span>';
     if (pct == null) return '<span class="muted">—</span>';
     const v = Number(pct);
     const cls = v >= 40 ? "red" : (v >= 25 ? "amber" : "");
-    return cls
-      ? `<span class="pill ${cls}" title="卡死 0 边界站季数：${cnt ?? "—"}">${v.toFixed(1)}%</span>`
-      : `<span title="卡死 0 边界站季数：${cnt ?? "—"}">${v.toFixed(1)}%</span>`;
+    const dStr = denom != null ? `${cnt ?? "—"}/${denom}` : `${cnt ?? "—"}`;
+    const subTag = (denom != null && denom < ssTot) ? ` <span class="muted" style="font-size:10px">(${dStr})</span>` : "";
+    return (cls
+      ? `<span class="pill ${cls}" title="卡死 0 边界站季数：${dStr}">${v.toFixed(1)}%</span>`
+      : `<span title="卡死 0 边界站季数：${dStr}">${v.toFixed(1)}%</span>`) + subTag;
   };
   const out35Badge = (cnt, retired) => {
     if (retired) return '<span class="muted">—</span>';
@@ -1894,24 +1897,24 @@ function psebPhysicsBoard(){
     <td><span class="pill">${h(r.channel)}</span></td>
     <td class="mono">${h(r.code)}</td>
     <td>${h(r.label)}</td>
-    <td>${bndBadge(r.bound, r.retired)}</td>
+    <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
-    <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
+    <td class="mono">${(r.retired && !r.retired_full_sat_only) ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
-    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired)}</td>
+    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired, r.eligible_ss_count)}</td>
     <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
 
   const scaleRows = (SB.scale_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
     <td class="mono">${h(r.code)}</td>
     <td>${h(r.label)}</td>
-    <td>${bndBadge(r.bound, r.retired)}</td>
+    <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
-    <td class="mono">${r.retired ? "0.0000" : f4(r.w_metar_only)}</td>
+    <td class="mono">${(r.retired && !r.retired_full_sat_only) ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
-    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired)}</td>
+    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired, r.eligible_ss_count)}</td>
     <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
 
   // Explicit Stage-A hierarchical regularization & shrinkage diagnostic card (zero hot-path I/O)
@@ -2115,14 +2118,14 @@ function psebPhysicsBoard(){
   </div>
   ${regBox}
   <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">均值通量算子全表：φ[0..28]（21 活跃单调 + 8 原地冻结退役 · 含 98 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
+    <div class="os-box-t">均值通量算子全表：φ[0..28]（${SB.active_mean_count ?? 19} 活跃单调 + ${SB.retired_mean_count ?? 10} 原地冻结退役 · 含 ${ssTot} 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
     <div class="scroll" style="max-height:420px"><table class="os-tab">
       <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
       <tbody>${meanRows}</tbody>
     </table></div>
   </div>
   <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（13 活跃 + 2 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
+    <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（${SB.active_scale_count ?? 10} 活跃 + ${SB.retired_scale_count ?? 5} 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
     <div class="scroll" style="max-height:360px"><table class="os-tab">
       <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
       <tbody>${scaleRows}</tbody>

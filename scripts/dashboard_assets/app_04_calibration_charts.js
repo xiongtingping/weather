@@ -3211,7 +3211,7 @@ const SD_DET_META = {
     rowCls: "det-row-wn3",
     chipCls: "sd-det-ai-wn3",
     scope: "全球原生 AI（0.05° 逐小时）",
-    desc: "Google WeatherNext 3 0.05°/5km 站点头逐小时 AI（GCS Zarr v3 · 零海拔偏置）",
+    desc: "Google WeatherNext 3 0.05°/5km 站点头逐小时 AI（GCS Zarr v3 · 24 轮/日 · 64成员 p90-p10 宽度 · 零海拔偏置）",
   },
 };
 const SD_DET_NEW_AI_ORDER = ["WN3_0P05", "AURO_IFS"];
@@ -3569,7 +3569,8 @@ function sdChainCard(o){
     + `<div class="muted sd-sub sd-mc-foot sd-slot">${o.foot || ""}</div></div>`;
 }
 const SD_MB_SYS = {ECMWF_IFS_ENS_OPEN_PF50: "IFS", ECMWF_AIFS_ENS_GLOBAL: "AIFS", DWD_ICON_GLOBAL_EPS: "ICON",
-                   NOAA_GEFS_05: "GEFS", ECCC_GEM_GLOBAL_ENS: "GEM", NOAA_AIGEFS_OPS_025: "AIGEFS"};
+                   NOAA_GEFS_05: "GEFS", ECCC_GEM_GLOBAL_ENS: "GEM", NOAA_AIGEFS_OPS_025: "AIGEFS",
+                   GOOGLE_WN3: "WN3", GOOGLE_WN3_0P05_STAT_MEAN: "WN3"};
 function sdMemberBayes(day){
   const M = day.member_bayes;
   if(!M) return "";
