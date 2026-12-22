@@ -130,8 +130,30 @@ MODE_MAKER_1B = "MAKER_1B"
 REGIME_LOCK_CAP = "LOCK_CAP"
 REGIME_SURGE_SWING = "SURGE_SWING"
 REGIME_STEADY = "STEADY"
+BRAKE_MODE_P1_ENTROPY = "p1_entropy_brake"
+BRAKE_MODE_LEGACY_DISAGREE_K = "legacy_disagree_k"
+BRAKE_MODE_LCB_VAR = "lcb_var_brake"
+STOP_POLICY_P1_MID = "p1_mid"
+STOP_POLICY_DUAL_MODEL_MID = "dual_model_mid"
 LOCK_CAP_MIN_PEAK_LOCKED: float = 0.72
 LOCK_CAP_MAX_POST_PK_ADV: float = 0.05
+
+
+def is_pure_p1_mode(
+    *,
+    brake_mode: str | None = None,
+    belief: Mapping[str, Any] | None = None,
+    cfg: Mapping[str, Any] | None = None,
+) -> bool:
+    """True when ``seb_edge_stop`` runs in Stage-A-free pure-``P1`` entropy-brake mode."""
+    if isinstance(belief, Mapping) and belief.get("pure_p1_mode") is not None:
+        return bool(belief["pure_p1_mode"])
+    bm = brake_mode
+    if not bm and isinstance(belief, Mapping):
+        bm = belief.get("brake_mode")
+    if not bm and isinstance(cfg, Mapping):
+        bm = cfg.get("brake_mode")
+    return str(bm or "").strip().lower() == BRAKE_MODE_P1_ENTROPY
 
 EVALUATION_TABLE = "seb_edge_stop_lane_evaluation"
 INTENT_PREFIX = "sebedge"
@@ -419,12 +441,19 @@ def compute_seb_bsm_p1_joint_belief(
     p0_mu_c: float | None = None,
     suspend_lock_cap: bool = False,
     brake_mode: str = "legacy_disagree_k",
+    brake_entropy_c: float = 0.055,
     brake_lcb_lambda: float = 0.75,
     brake_var_c0: float = 0.06,
     brake_center_c1: float = 0.02,
     p0_probabilities: Mapping[str, float] | None = None,
 ) -> dict[str, Any] | None:
-    """Compute P1-anchored conservative belief ``P_exec(B_k) = max(0, P1 - k * |P1 - P_seb|)``."""
+    """Compute conservative execution belief ``P_exec(B_k)``.
+
+    - ``p1_entropy_brake`` (production Stage-A-free mode): consumes ONLY calibrated ``P1``
+      with 1-DOF normalized Shannon entropy brake ``max(0, P1(k) - c_H * H_norm(P1))``,
+      completely decoupled from Stage-A ``P_seb`` and ``p_peak_locked``.
+    - ``legacy_disagree_k`` / ``lcb_var_brake``: retained strictly for historical replay parity.
+    """
     parsed = _geometry_width_and_centers(geometry)
     if parsed is None:
         return None
@@ -439,8 +468,14 @@ def compute_seb_bsm_p1_joint_belief(
         return None
     min_live_idx = live_indices[0]
 
-    # Normalize P1 over non-excluded support (if P1 not supplied in legacy unit tests, fall back to P_seb)
+    b_mode = str(brake_mode or "legacy_disagree_k").strip().lower()
+    if b_mode not in {BRAKE_MODE_P1_ENTROPY, BRAKE_MODE_LEGACY_DISAGREE_K, BRAKE_MODE_LCB_VAR}:
+        raise ValueError(f"unsupported_seb_brake_mode:{b_mode!r}")
+    pure_p1 = b_mode == BRAKE_MODE_P1_ENTROPY
+
+    # Normalize P1 over non-excluded support (in pure_p1 mode, never depend on p_seb)
     raw_p1 = p1_probabilities if isinstance(p1_probabilities, Mapping) and p1_probabilities else p_seb
+    raw_ps = raw_p1 if (pure_p1 and (not isinstance(p_seb, Mapping) or not p_seb)) else p_seb
     p1_vec: list[float] = []
     ps_vec: list[float] = []
     for i, b in enumerate(ordered):
@@ -448,9 +483,13 @@ def compute_seb_bsm_p1_joint_belief(
             p1_vec.append(0.0)
             ps_vec.append(0.0)
         else:
-            v1 = _finite_float(raw_p1.get(b))
-            vs = _finite_float(p_seb.get(b))
-            if v1 is None or vs is None or v1 < 0.0 or vs < 0.0:
+            v1 = _finite_float(raw_p1.get(b)) if isinstance(raw_p1, Mapping) else None
+            vs = _finite_float(raw_ps.get(b)) if isinstance(raw_ps, Mapping) else None
+            if v1 is None or v1 < 0.0:
+                return None
+            if pure_p1 and (vs is None or vs < 0.0):
+                vs = v1
+            if vs is None or vs < 0.0:
                 return None
             p1_vec.append(float(v1))
             ps_vec.append(float(vs))
@@ -465,21 +504,29 @@ def compute_seb_bsm_p1_joint_belief(
     tau_raw_reg = _finite_float(tau)
     tv = max(0.0, min(1.0, float(tau_raw_reg) if tau_raw_reg is not None else 0.5))
     cool_v = max(0.0, float(_finite_float(cooling_from_peak_c) or 0.0))
-    p_lk_v = _finite_float(p_peak_locked)
+    # In pure_p1 mode, derive floor-bucket lock probability strictly from calibrated P1[b0] (zero Stage-A P_seb leak)
+    p_lk_v = float(p1_vec[min_live_idx]) if pure_p1 else _finite_float(p_peak_locked)
     pk_reg_v = str(peak_regime or "").strip().upper() or None
     padv_v = max(0.0, float(_finite_float(post_pk_adv) or 0.0))
     # Charter 53: 37 ICAO whole-°C stations have 1.0°C bucket width; 12 US ASOS stations have 2°F = 1.111°C
     eff_int_metar = bool(bucket_width_c < 1.05) if is_integer_metar is None else bool(is_integer_metar)
     dis_k = max(0.0, float(_finite_float(disagree_penalty_k) if disagree_penalty_k is not None else 0.25))
-    b_mode = str(brake_mode or "legacy_disagree_k").strip().lower()
-    if b_mode not in {"legacy_disagree_k", "lcb_var_brake"}:
-        raise ValueError(f"unsupported_seb_brake_mode:{b_mode!r}")
+    b_ent_c = max(0.0, float(_finite_float(brake_entropy_c) if brake_entropy_c is not None else 0.055))
     b_lam = max(0.0, min(1.0, float(_finite_float(brake_lcb_lambda) if brake_lcb_lambda is not None else 0.75)))
     b_c0 = max(0.0, float(_finite_float(brake_var_c0) if brake_var_c0 is not None else 0.06))
     b_c1 = max(0.0, float(_finite_float(brake_center_c1) if brake_center_c1 is not None else 0.02))
 
+    p1_ent_norm = 0.0
+    if len(live_indices) >= 2:
+        ent_raw = -sum(
+            p1_vec[i] * math.log(max(p1_vec[i], 1e-12))
+            for i in live_indices
+            if p1_vec[i] > 0.0
+        )
+        p1_ent_norm = max(0.0, min(1.0, ent_raw / math.log(float(len(live_indices)))))
+
     d_center_val = 0.0
-    if b_mode == "lcb_var_brake":
+    if b_mode == BRAKE_MODE_LCB_VAR:
         e_p1 = sum(p1_vec[i] * float(centers_c[i]) for i in live_indices)
         e_ps = sum(ps_vec[i] * float(centers_c[i]) for i in live_indices)
         sig0_L_val = 0.0
@@ -505,7 +552,9 @@ def compute_seb_bsm_p1_joint_belief(
         if b in hard_set or i < min_live_idx:
             p_exec_map[b] = 0.0
             continue
-        if b_mode == "lcb_var_brake":
+        if pure_p1:
+            pe = max(0.0, p1_v - b_ent_c * p1_ent_norm)
+        elif b_mode == BRAKE_MODE_LCB_VAR:
             blend_v = (1.0 - b_lam) * p1_v + b_lam * ps_v
             pen_v = b_c0 * p1_v * (1.0 - p1_v) + b_c1 * d_center_val
             pe = max(0.0, min(p1_v, blend_v) - pen_v)
@@ -573,6 +622,9 @@ def compute_seb_bsm_p1_joint_belief(
         "alpha_seb": 0.0,
         "disagree_penalty_k": round(dis_k, 4),
         "brake_mode": b_mode,
+        "brake_entropy_c": round(b_ent_c, 6),
+        "p1_entropy_norm": round(p1_ent_norm, 6),
+        "pure_p1_mode": pure_p1,
         "brake_lcb_lambda": round(b_lam, 4),
         "brake_var_c0": round(b_c0, 4),
         "brake_center_c1": round(b_c1, 4),
@@ -1063,6 +1115,15 @@ def select_seb_bsm_p1_action(
         )
     open_peak_e0 = _finite_float(c.get("open_peak_edge_floor"))
     use_open_peak_cont = open_peak_e0 is not None and open_peak_e0 > 0.0
+    pure_p1 = is_pure_p1_mode(belief=belief, cfg=c)
+    has_legacy_regime_edges = isinstance(cfg, Mapping) and any(
+        k in cfg for k in ("edge_catalyst", "edge_steady", "edge_surge", "edge_late_lock")
+    )
+    use_pure_kelly_only = (
+        (not use_open_peak_cont)
+        and (not has_legacy_regime_edges)
+        and float(_finite_float(c.get("steady_min_kelly_f")) or 0.0) > 0.0
+    )
     knife_k = max(0.0, float(_finite_float(c.get("knife_edge_penalty_k")) or 0.0))
     knife_add = knife_k * math.exp(-max(0.0, float(p1_lead_v)) / 0.025) if knife_k > 0.0 else 0.0
     uncens_k = max(0.0, float(_finite_float(c.get("uncensored_sigma_penalty_k")) or 0.0))
@@ -1098,6 +1159,8 @@ def select_seb_bsm_p1_action(
                 post_pk_adv=_finite_float(belief.get("post_pk_adv")),
                 suspend_lock_cap=bool(belief.get("suspend_lock_cap", False)),
             )
+        elif use_pure_kelly_only:
+            base_r = 0.0
         else:
             base_r = regime_required_edge(
                 seb_regime=b_reg,
@@ -1242,7 +1305,7 @@ def select_seb_bsm_p1_action(
         max(live_idx_list, key=lambda idx: (float(ps_map.get(ordered[idx], 0.0)), -idx))
         if live_idx_list else None
     )
-    dual_same_mode = (p1_mode_idx is not None and p1_mode_idx == ps_mode_idx)
+    dual_same_mode = True if pure_p1 else (p1_mode_idx is not None and p1_mode_idx == ps_mode_idx)
     best_raw["p1_mode_bucket"] = ordered[p1_mode_idx] if p1_mode_idx is not None else None
     best_raw["p_seb_mode_bucket"] = ordered[ps_mode_idx] if ps_mode_idx is not None else None
 
@@ -1266,7 +1329,7 @@ def select_seb_bsm_p1_action(
             continue
         p1_v = float(p1_map.get(b_name, 0.0))
         ps_v = float(ps_map.get(b_name, 0.0))
-        if p1_v < ba + min_confirm - 1e-9 or ps_v < ba + min_confirm - 1e-9:
+        if p1_v < ba + min_confirm - 1e-9 or ((not pure_p1) and ps_v < ba + min_confirm - 1e-9):
             continue
         bkt_regime, bkt_req_edge = _resolve_bucket_regime_and_req(idx)
         bkt_dep_sh = _finite_float(feat.get("ask_depth_shares"))
@@ -1385,7 +1448,7 @@ def select_seb_bsm_p1_action(
                 continue
             p1_sum = float(p1_map.get(b1_name, 0.0)) + float(p1_map.get(b2_name, 0.0))
             ps_sum = float(ps_map.get(b1_name, 0.0)) + float(ps_map.get(b2_name, 0.0))
-            if p1_sum < csum + min_confirm - 1e-9 or ps_sum < csum + min_confirm - 1e-9:
+            if p1_sum < csum + min_confirm - 1e-9 or ((not pure_p1) and ps_sum < csum + min_confirm - 1e-9):
                 continue
             sp1 = _finite_float(f1.get("spread"))
             sp2 = _finite_float(f2.get("spread"))
@@ -1455,7 +1518,7 @@ def select_seb_bsm_p1_action(
             and min_mk_bid - 1e-9 <= px_mk <= max_mk_bid + 1e-9
             and px_mk < mode_ba - 1e-9
             and p1_m >= px_mk + min_mk_conf - 1e-9
-            and ps_m >= px_mk + min_mk_conf - 1e-9
+            and (pure_p1 or ps_m >= px_mk + min_mk_conf - 1e-9)
             and (max_pe - px_mk) >= min_mk_edge - 1e-9
         ):
             mk_ed = round(max_pe - px_mk, 6)
@@ -1516,12 +1579,12 @@ def select_seb_bsm_p1_action(
         }
     if (
         float(p1_map.get(mode_bkt, 0.0)) < mode_ba + min_confirm - 1e-9
-        or float(ps_map.get(mode_bkt, 0.0)) < mode_ba + min_confirm - 1e-9
+        or ((not pure_p1) and float(ps_map.get(mode_bkt, 0.0)) < mode_ba + min_confirm - 1e-9)
     ):
         return {
             "selected": None,
             "best_raw": best_raw,
-            "refusal": "dual_model_confirm_failed",
+            "refusal": "p1_confirm_failed" if pure_p1 else "dual_model_confirm_failed",
         }
     return {
         "selected": None,
@@ -1619,10 +1682,13 @@ def evaluate_stop_loss_mid(
     is_dead_bucket: bool = False,
     stop_min_bid: float = 0.02,
     max_stop_spread: float = 0.05,
+    stop_policy: str = "dual_model_mid",
 ) -> dict[str, Any]:
-    """Dual-Model ``StopLoss_Mid``: trigger ONLY when losing (``bid < entry_px``)
-    AND (bucket hard-excluded OR BOTH ``P1(t) <= ref_mid(t)`` and ``P_seb(t) <= ref_mid(t)``),
-    where ``ref_mid`` caps wide illiquid asks at ``best_bid + max_stop_spread`` so dead-book
+    """Active ``StopLoss_Mid``: trigger ONLY when losing (``bid < entry_px``)
+    AND (bucket hard-excluded OR model invalidation):
+      - ``p1_mid`` (Stage-A-free pure-``P1`` production policy): ``P1(t) <= ref_mid(t)``;
+      - ``dual_model_mid`` (legacy): BOTH ``P1(t) <= ref_mid(t)`` and ``P_seb(t) <= ref_mid(t)``.
+    ``ref_mid`` caps wide illiquid asks at ``best_bid + max_stop_spread`` so dead-book
     wide asks cannot block genuine downside stop-outs.
     """
     bb = _finite_float(best_bid)
@@ -1644,7 +1710,13 @@ def evaluate_stop_loss_mid(
     p1_val = float(p1_bucket) if p1_bucket is not None else ps_val
     epx = float(entry_px)
     losing = bb < epx - 1e-9
-    invalidated = bool(is_dead_bucket) or (ps_val <= mid + 1e-9 and p1_val <= mid + 1e-9)
+    pol = str(stop_policy or STOP_POLICY_DUAL_MODEL_MID).strip().lower()
+    if pol == STOP_POLICY_P1_MID:
+        invalidated = bool(is_dead_bucket) or (p1_val <= mid + 1e-9)
+        edge_ref = p1_val
+    else:
+        invalidated = bool(is_dead_bucket) or (ps_val <= mid + 1e-9 and p1_val <= mid + 1e-9)
+        edge_ref = max(ps_val, p1_val)
     trigger = bool(losing and invalidated)
     reason = (
         "stop_loss_dead_bucket"
@@ -1658,7 +1730,7 @@ def evaluate_stop_loss_mid(
         "losing": losing,
         "invalidated": invalidated,
         "mid": mid,
-        "edge_vs_mid": round(max(ps_val, p1_val) - mid, 6),
+        "edge_vs_mid": round(edge_ref - mid, 6),
         "reason": reason,
     }
 
@@ -1778,6 +1850,7 @@ def _latest_seb_physical_inputs(
     disagree_penalty_k: float = 0.25,
     enable_subint_quantization: bool = True,
     brake_mode: str = "legacy_disagree_k",
+    brake_entropy_c: float = 0.055,
     brake_lcb_lambda: float = 0.75,
     brake_var_c0: float = 0.06,
     brake_center_c1: float = 0.02,
@@ -2059,6 +2132,7 @@ def _latest_seb_physical_inputs(
         p0_mu_c=p0_mu_val,
         suspend_lock_cap=suspend_lock_cap,
         brake_mode=brake_mode,
+        brake_entropy_c=brake_entropy_c,
         brake_lcb_lambda=brake_lcb_lambda,
         brake_var_c0=brake_var_c0,
         brake_center_c1=brake_center_c1,
@@ -2826,7 +2900,12 @@ def _run_stop_loss_pass(
     max_stop_attempts = int(cfg.get("max_stop_attempts_per_leg", 4))
     fresh_sec = float(cfg.get("send_book_fresh_seconds", 60.0))
     live = cfg.get("live_ws_book", True) is True
-    use_dual_stop = str(cfg.get("stop_policy") or "dual_model_mid") != "stop_loss_mid"
+    stop_policy_raw = str(cfg.get("stop_policy") or STOP_POLICY_P1_MID).strip().lower()
+    if is_pure_p1_mode(cfg=cfg) and stop_policy_raw == STOP_POLICY_DUAL_MODEL_MID:
+        stop_policy_eff = STOP_POLICY_P1_MID
+    else:
+        stop_policy_eff = stop_policy_raw
+    use_dual_stop = stop_policy_eff != "stop_loss_mid"
     tp_overpriced_margin = float(cfg.get("tp_overpriced_margin", 0.05))
     tp_dual_confirm_margin = float(cfg.get("tp_dual_model_confirm_margin", 0.03))
     tp_min_net_gain = float(cfg.get("tp_min_net_gain", 0.04))
@@ -2952,6 +3031,7 @@ def _run_stop_loss_pass(
                 best_ask=best_ask,
                 stop_min_bid=stop_min_bid,
                 max_stop_spread=float(cfg.get("max_stop_spread", 0.05)),
+                stop_policy=stop_policy_eff,
             )
             if (enable_stop and not same_ev_hour)
             else {"trigger": False, "mid": None, "edge_vs_mid": None, "reason": "stop_same_evidence_hour" if same_ev_hour else "stop_disabled"}
@@ -3273,9 +3353,10 @@ def _reader_for_cfg(
     """Bind valuation kernel parameters onto the default physical inputs reader."""
     if read_inputs is not None:
         return read_inputs
-    dis_k = float(cfg.get("disagree_penalty_k", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("disagree_penalty_k", 0.25)))
+    dis_k = float(cfg.get("disagree_penalty_k", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("disagree_penalty_k", 0.0)))
     subint = bool(cfg.get("enable_subint_quantization", True))
-    b_mode = str(cfg.get("brake_mode", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_mode", "legacy_disagree_k")))
+    b_mode = str(cfg.get("brake_mode", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_mode", BRAKE_MODE_P1_ENTROPY)))
+    b_ent_c = float(cfg.get("brake_entropy_c", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_entropy_c", 0.055)))
     b_lam = float(cfg.get("brake_lcb_lambda", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_lcb_lambda", 0.75)))
     b_c0 = float(cfg.get("brake_var_c0", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_var_c0", 0.06)))
     b_c1 = float(cfg.get("brake_center_c1", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_center_c1", 0.02)))
@@ -3287,6 +3368,7 @@ def _reader_for_cfg(
         disagree_penalty_k=dis_k,
         enable_subint_quantization=subint,
         brake_mode=b_mode,
+        brake_entropy_c=b_ent_c,
         brake_lcb_lambda=b_lam,
         brake_var_c0=b_c0,
         brake_center_c1=b_c1,
@@ -3309,23 +3391,41 @@ def _normalize_inputs_belief(
         if isinstance(cfg, Mapping) and cfg.get("brake_mode")
         else None
     )
+    target_b_ent = _finite_float(cfg.get("brake_entropy_c")) if isinstance(cfg, Mapping) and "brake_entropy_c" in cfg else None
     target_b_lam = _finite_float(cfg.get("brake_lcb_lambda")) if isinstance(cfg, Mapping) and "brake_lcb_lambda" in cfg else None
     target_b_c0 = _finite_float(cfg.get("brake_var_c0")) if isinstance(cfg, Mapping) and "brake_var_c0" in cfg else None
     target_b_c1 = _finite_float(cfg.get("brake_center_c1")) if isinstance(cfg, Mapping) and "brake_center_c1" in cfg else None
     existing = inputs.get("belief")
+    ex_mode_fallback = (
+        str(existing.get("brake_mode")).strip().lower()
+        if isinstance(existing, Mapping) and existing.get("brake_mode")
+        else None
+    )
     if isinstance(existing, Mapping):
-        dis_ok = target_dis_k is None or (
-            _finite_float(existing.get("disagree_penalty_k")) is not None
-            and abs(float(existing["disagree_penalty_k"]) - target_dis_k) <= 1e-6
-        )
-        mode_ok = target_b_mode is None or str(existing.get("brake_mode") or "legacy_disagree_k").strip().lower() == target_b_mode
-        lcb_ok = True
-        if target_b_mode == "lcb_var_brake":
+        ex_mode = str(existing.get("brake_mode") or "legacy_disagree_k").strip().lower()
+        mode_ok = target_b_mode is None or ex_mode == target_b_mode
+        eff_mode = target_b_mode or ex_mode
+        if eff_mode == BRAKE_MODE_P1_ENTROPY:
+            dis_ok = True
             lcb_ok = (
-                (target_b_lam is None or (_finite_float(existing.get("brake_lcb_lambda")) is not None and abs(float(existing["brake_lcb_lambda"]) - target_b_lam) <= 1e-6))
-                and (target_b_c0 is None or (_finite_float(existing.get("brake_var_c0")) is not None and abs(float(existing["brake_var_c0"]) - target_b_c0) <= 1e-6))
-                and (target_b_c1 is None or (_finite_float(existing.get("brake_center_c1")) is not None and abs(float(existing["brake_center_c1"]) - target_b_c1) <= 1e-6))
+                target_b_ent is None
+                or (
+                    _finite_float(existing.get("brake_entropy_c")) is not None
+                    and abs(float(existing["brake_entropy_c"]) - target_b_ent) <= 1e-6
+                )
             )
+        else:
+            dis_ok = target_dis_k is None or (
+                _finite_float(existing.get("disagree_penalty_k")) is not None
+                and abs(float(existing["disagree_penalty_k"]) - target_dis_k) <= 1e-6
+            )
+            lcb_ok = True
+            if eff_mode == BRAKE_MODE_LCB_VAR:
+                lcb_ok = (
+                    (target_b_lam is None or (_finite_float(existing.get("brake_lcb_lambda")) is not None and abs(float(existing["brake_lcb_lambda"]) - target_b_lam) <= 1e-6))
+                    and (target_b_c0 is None or (_finite_float(existing.get("brake_var_c0")) is not None and abs(float(existing["brake_var_c0"]) - target_b_c0) <= 1e-6))
+                    and (target_b_c1 is None or (_finite_float(existing.get("brake_center_c1")) is not None and abs(float(existing["brake_center_c1"]) - target_b_c1) <= 1e-6))
+                )
         if dis_ok and mode_ok and lcb_ok:
             out_b = dict(existing)
             if "rmax_c" not in out_b and inputs.get("rmax_c") is not None:
@@ -3357,11 +3457,12 @@ def _normalize_inputs_belief(
         peak_regime=str(inputs["peak_regime"]) if inputs.get("peak_regime") else None,
         post_pk_adv=_finite_float(inputs.get("post_pk_adv")),
         hard_excluded_buckets=inputs.get("hard_excluded_buckets") or (),
-        disagree_penalty_k=target_dis_k if target_dis_k is not None else 0.25,
+        disagree_penalty_k=target_dis_k if target_dis_k is not None else 0.0,
         sigma_fut_eff_c=_finite_float(inputs.get("sigma_fut_full_eff_c")) or _finite_float(inputs.get("sigma_fut_c")),
         p0_mu_c=_finite_float(inputs.get("p0_mu_c")),
         suspend_lock_cap=bool(inputs.get("suspend_lock_cap", False)),
-        brake_mode=target_b_mode or "legacy_disagree_k",
+        brake_mode=target_b_mode or ex_mode_fallback or BRAKE_MODE_P1_ENTROPY,
+        brake_entropy_c=target_b_ent if target_b_ent is not None else 0.055,
         brake_lcb_lambda=target_b_lam if target_b_lam is not None else 0.75,
         brake_var_c0=target_b_c0 if target_b_c0 is not None else 0.06,
         brake_center_c1=target_b_c1 if target_b_c1 is not None else 0.02,
@@ -3920,8 +4021,9 @@ def plan_seb_edge_stop(
             if min(sh_f, sh_m) <= tot_c_c + 1e-6:
                 refuse_2b_comp("pair_unprofitable_after_grid", {"pair_cost_sum": pair_sum_c})
                 continue
-            if pair_p1_c < pair_sum_c + min_confirm_c - 1e-9 or pair_ps_c < pair_sum_c + min_confirm_c - 1e-9:
-                refuse_2b_comp("pair_dual_model_unconfirmed", {"pair_cost_sum": pair_sum_c})
+            pure_p1_comp = is_pure_p1_mode(belief=belief, cfg=cfg)
+            if pair_p1_c < pair_sum_c + min_confirm_c - 1e-9 or ((not pure_p1_comp) and pair_ps_c < pair_sum_c + min_confirm_c - 1e-9):
+                refuse_2b_comp("pair_p1_unconfirmed" if pure_p1_comp else "pair_dual_model_unconfirmed", {"pair_cost_sum": pair_sum_c})
                 continue
             ed_final_c = round(pair_pe_c - pair_sum_c, 6)
             sp_pen_c = float(cfg.get("spread_penalty_k", 0.35))
@@ -3940,7 +4042,7 @@ def plan_seb_edge_stop(
             if min_share_ev_roi_c > 0.0:
                 ev_p1_c = sh_f * p1_f + sh_m * p1_m
                 ev_ps_c = sh_f * ps_f + sh_m * ps_m
-                ev_min_c = min(ev_p1_c, ev_ps_c)
+                ev_min_c = ev_p1_c if pure_p1_comp else min(ev_p1_c, ev_ps_c)
                 if tot_c_c > 0.0 and ev_min_c < tot_c_c * (1.0 + min_share_ev_roi_c) - 1e-9:
                     refuse_2b_comp(
                         f"pair_share_ev_low:{ev_min_c / tot_c_c - 1.0:+.3f}<{min_share_ev_roi_c:+.3f}",
@@ -4278,14 +4380,17 @@ def plan_seb_edge_stop(
                 refuse_2b(str(sized_pair["refusal"]))
                 continue
 
-            # Post-walk dual-model confirm & spread-adjusted Kelly edge re-check
+            # Post-walk confirm & spread-adjusted Kelly edge re-check
+            pure_p1_2b = is_pure_p1_mode(belief=belief, cfg=cfg)
             walked_csum_2b = float(sized_pair["pair_cost_sum"])
             min_confirm_2b = float(cfg.get("min_model_confirm_edge", 0.04))
             p1_sum_2b = float(lp1["p1"]) + float(lp2["p1"])
             ps_sum_2b = float(lp1["p_seb"]) + float(lp2["p_seb"])
             pe_sum_2b = float(lp1["p_exec"]) + float(lp2["p_exec"])
-            if p1_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9 or ps_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9:
-                refuse_2b(f"pair_dual_model_unconfirmed_after_walk:{walked_csum_2b:.3f}")
+            if p1_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9 or ((not pure_p1_2b) and ps_sum_2b < walked_csum_2b + min_confirm_2b - 1e-9):
+                refuse_2b(
+                    f"{'pair_p1_unconfirmed_after_walk' if pure_p1_2b else 'pair_dual_model_unconfirmed_after_walk'}:{walked_csum_2b:.3f}"
+                )
                 continue
             sp_pen_2b = float(cfg.get("spread_penalty_k", 0.35))
             sp_free_2b = float(cfg.get("spread_free_allowance", 0.04))
@@ -4301,7 +4406,7 @@ def plan_seb_edge_stop(
                 refuse_2b(f"pair_adj_edge_low_after_walk:{adj_ed_2b_walk:.3f}<{req_2b_walk:.3f}")
                 continue
 
-            # Exact share-weighted dual-model expected ROI check for independent leg shares (q1 != q2)
+            # Exact share-weighted expected ROI check for independent leg shares (q1 != q2)
             min_share_ev_roi = float(cfg.get("min_pair_share_ev_roi_2b", 0.06))
             if min_share_ev_roi > 0.0:
                 q1_s = float(sized_pair["legs"][0]["shares"])
@@ -4309,7 +4414,7 @@ def plan_seb_edge_stop(
                 tot_c_s = float(sized_pair["total_cost_usdc"])
                 ev_p1_2b = q1_s * float(lp1["p1"]) + q2_s * float(lp2["p1"])
                 ev_ps_2b = q1_s * float(lp1["p_seb"]) + q2_s * float(lp2["p_seb"])
-                ev_min_2b = min(ev_p1_2b, ev_ps_2b)
+                ev_min_2b = ev_p1_2b if pure_p1_2b else min(ev_p1_2b, ev_ps_2b)
                 if tot_c_s > 0.0 and ev_min_2b < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
                     refuse_2b(f"pair_share_ev_low:{ev_min_2b / tot_c_s - 1.0:+.3f}<{min_share_ev_roi:+.3f}")
                     continue
@@ -4536,8 +4641,13 @@ def plan_seb_edge_stop(
             sp_free_1b = float(cfg.get("spread_free_allowance", 0.04))
             sp_val_1b = _finite_float(selected.get("spread"))
             sp_cost_1b = round(sp_pen_1b * max(0.0, sp_val_1b - sp_free_1b), 6) if sp_val_1b is not None else 0.0
+            pure_p1_1b = is_pure_p1_mode(belief=belief, cfg=cfg)
             min_confirm_1b = float(cfg.get("min_model_confirm_edge", 0.04))
-            confirm_cap_1b = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_confirm_1b, 6)
+            confirm_cap_1b = (
+                round(float(selected["p1"]) - min_confirm_1b, 6)
+                if pure_p1_1b
+                else round(min(float(selected["p1"]), float(selected["p_seb"])) - min_confirm_1b, 6)
+            )
             max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_e - sp_cost_1b, 6), confirm_cap_1b)
             target_stake_1b, hard_cap_1b = resolve_kelly_leg_sizing(
                 eff_edge=kelly_eff_edge_1b,
@@ -4575,8 +4685,11 @@ def plan_seb_edge_stop(
                 continue
             price = float(sized["limit_price"])
             min_confirm_1b = float(cfg.get("min_model_confirm_edge", 0.04))
-            if float(selected["p1"]) < price + min_confirm_1b - 1e-9 or float(selected["p_seb"]) < price + min_confirm_1b - 1e-9:
-                refuse_1b(f"dual_model_confirm_failed_after_walk:{price:.3f}", size_extra)
+            if float(selected["p1"]) < price + min_confirm_1b - 1e-9 or ((not pure_p1_1b) and float(selected["p_seb"]) < price + min_confirm_1b - 1e-9):
+                refuse_1b(
+                    f"{'p1_confirm_failed_after_walk' if pure_p1_1b else 'dual_model_confirm_failed_after_walk'}:{price:.3f}",
+                    size_extra,
+                )
                 continue
             adj_ed_walk_1b = round(float(selected["p_exec"]) - price - sp_cost_1b, 6)
             if adj_ed_walk_1b < req_e - 1e-9:
@@ -5020,6 +5133,9 @@ __all__ = [
     "ACTION_BUY",
     "ACTION_SELL_STOP",
     "ACTION_SELL_TP",
+    "BRAKE_MODE_LCB_VAR",
+    "BRAKE_MODE_LEGACY_DISAGREE_K",
+    "BRAKE_MODE_P1_ENTROPY",
     "EVALUATION_TABLE",
     "EXECUTION_CANDIDATE",
     "INTENT_PREFIX",
@@ -5034,6 +5150,8 @@ __all__ = [
     "RULE",
     "RULE_VERSION",
     "SCHEMA",
+    "STOP_POLICY_DUAL_MODEL_MID",
+    "STOP_POLICY_P1_MID",
     "TITLE",
     "classify_seb_bsm_regime",
     "compute_pure_seb_probabilities",
@@ -5042,6 +5160,7 @@ __all__ = [
     "evaluate_overpriced_take_profit",
     "evaluate_stop_loss_mid",
     "execute_seb_edge_stop",
+    "is_pure_p1_mode",
     "lane_cost_today",
     "low_price_falling_knife_penalty",
     "open_peak_edge_floor",

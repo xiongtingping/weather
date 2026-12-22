@@ -1055,7 +1055,7 @@ def test_l1_seb_2b_half_fill_leg2_completion_and_stranded_single_leg_stop_loss(t
     monkeypatch.setattr(exit_orders, "live_intent_armed", lambda: True)
     monkeypatch.setattr(S, "assert_mos_current_root", lambda *a, **kw: None)
 
-    asks_2b = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.38, "21°C": 0.41, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
+    asks_2b = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.35, "21°C": 0.38, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
     bids_2b = {b: max(0.01, round(v - 0.02, 2)) for b, v in asks_2b.items()}
     cfg = {
         **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,

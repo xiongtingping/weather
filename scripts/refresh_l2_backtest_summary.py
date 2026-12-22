@@ -118,8 +118,11 @@ def _build_rule_label() -> str:
     doc = json.loads(LANES_PATH.read_text(encoding="utf-8"))
     obs = (doc.get("lanes") or {}).get("obs_vs_fc_shift") or {}
     seb = (doc.get("lanes") or {}).get("seb_edge_stop") or {}
-    b_mode = str(seb.get("brake_mode") or "legacy_disagree_k").strip().lower()
-    if b_mode == "lcb_var_brake":
+    b_mode = str(seb.get("brake_mode") or "p1_entropy_brake").strip().lower()
+    if b_mode == "p1_entropy_brake":
+        c_h = seb.get("brake_entropy_c", 0.055)
+        parts = [f"P1_ENT(cH={c_h})"]
+    elif b_mode == "lcb_var_brake":
         lam = seb.get("brake_lcb_lambda", 0.75)
         c0 = seb.get("brake_var_c0", 0.06)
         c1 = seb.get("brake_center_c1", 0.02)

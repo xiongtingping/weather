@@ -403,7 +403,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
         el('div',null,[
           el('h4',null,isV32SerialVer?'3. Stage-B 串行 PCHIP 解耦与下游 LCB 刹车':'3. 纯物理视角隔离'),
           el('p',null,isV32SerialVer
-            ?`Stage-B 采用纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 + Condition-First 外置总温控串行对数更新（${nActiveParams} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）生成 P1；下游执行层采用 ${execBrakeMode==='lcb_var_brake'?`Brake_LCB_VAR06（λ=${execMeta.brake_lcb_lambda??0.75}, c0=${execMeta.brake_var_c0??0.06}, c1=${execMeta.brake_center_c1??0.02}）`:`legacy_disagree_k（k=${execMeta.disagree_penalty_k??0.25}）`} 计算 P_exec。`
+            ?`Stage-B 采用纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 + Condition-First 外置总温控串行对数更新（${nActiveParams} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）生成 P1；下游执行层采用 ${execBrakeMode==='p1_entropy_brake'?`纯 P1 归一化香农熵刹车（cH=${execMeta.brake_entropy_c??0.055}，零 Stage-A 耦合）`:(execBrakeMode==='lcb_var_brake'?`Brake_LCB_VAR06（λ=${execMeta.brake_lcb_lambda??0.75}, c0=${execMeta.brake_var_c0??0.06}, c1=${execMeta.brake_center_c1??0.02}）`:`legacy_disagree_k（k=${execMeta.disagree_penalty_k??0.25}）`)} 计算 P_exec。`
             :'本面板聚焦不掺盘前先验融合的纯实况物理状态机与权威概率 P_seb；与盘前 P0 经 Stage-B（10 活跃标量）融合后的正式服务概率 P1 请见下方融合卡片。')
         ])
       ])
@@ -413,10 +413,10 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
   main.appendChild(el('div',{class:'t8-telemetry'},[
     el('div',{class:'t8-tel-left'},[
       el('span',{class:'pill lock',title:isV32SerialVer
-        ?`引擎版本 ${engVer} · Stage-A 物理核 + D3 细网格自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeMode==='lcb_var_brake'?'Brake_LCB_VAR06':'legacy_disagree_k'}`
+        ?`引擎版本 ${engVer} · Stage-A 物理核 + D3 细网格自校准 → Stage-B 纯 NumPy PCHIP 串行解耦（${nActiveParams} 活跃全局标量）→ ${execBrakeMode==='p1_entropy_brake'?`P1_ENT(cH=${execMeta.brake_entropy_c??0.055})`:(execBrakeMode==='lcb_var_brake'?'Brake_LCB_VAR06':'legacy_disagree_k')}`
         :`引擎版本 ${engVer} · Stage-A 三态物理混合（维持/破云/平流突破）+ Stage-B S3 纯信息论融合（${nActiveParams} 活跃全局标量）`},
         isV32SerialVer
-          ?`SEB-BSM 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车'}）`
+          ?`SEB-BSM 串行解耦引擎（D3自校准 · PCHIP串行 · ${execBrakeMode==='p1_entropy_brake'?'纯P1熵刹车':(execBrakeMode==='lcb_var_brake'?'LCB刹车':'k刹车')}）`
           :`SEB-BSM 盘中物理引擎（${isThreeStateVer?'三态混合':'双态混合'} · ${nActiveParams}标量极简融合）`),
       el('span',{class:'pill '+(obsExp?'brk':'ok'),title:`地面 AWC 16 类全字段报文，最新观测 ${fmt(r.observation||r.cutoff)}`},[el('span',{class:'dot'}),`地面报文 ${fmt(r.observation||r.cutoff)}${m16.is_speci?' · 突发报':''}`]),
       el('span',{class:'pill '+satCls,title:MODE_ZH[r.mode]||r.mode},[el('span',{class:'dot'}),satPillTxt]),

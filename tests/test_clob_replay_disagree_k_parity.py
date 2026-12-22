@@ -114,10 +114,21 @@ def test_precompute_default_stamps_live_disagree_k_and_allows_explicit_override(
 
     jc_rlc = rlc.precompute_multipoint_joints(panel)
     jc_jp = jpl2.precompute_multipoint_states(panel)
+    live_brake = rlc.resolve_live_brake_config()
     assert abs(float(jc_rlc[key]["disagree_penalty_k"]) - live_k) < 1e-12
     assert abs(float(jc_jp[key]["joint"]["disagree_penalty_k"]) - live_k) < 1e-12
-    # When live_k == 0.0, P_exec must equal exact min(P1, P_seb) with zero penalty subtraction
-    if live_k == 0.0:
+    assert jc_rlc[key]["brake_mode"] == live_brake["brake_mode"]
+    assert jc_jp[key]["joint"]["brake_mode"] == live_brake["brake_mode"]
+    assert abs(float(jc_rlc[key]["p_exec"]["20°C"]) - float(jc_jp[key]["joint"]["p_exec"]["20°C"])) < 1e-12
+    if live_brake["brake_mode"] == "p1_entropy_brake":
+        # Pure-P1 entropy brake: P_exec(20°C) = P1(20°C) - c_H * H_norm(P1), completely invariant to P_seb
+        import math
+        p1_v = [0.05, 0.55, 0.30, 0.10]
+        h_norm = -sum(p * math.log(p) for p in p1_v) / math.log(4.0)
+        exp_pe = round(max(0.0, 0.55 - live_brake["brake_entropy_c"] * h_norm), 6)
+        assert abs(float(jc_rlc[key]["p_exec"]["20°C"]) - exp_pe) < 1e-6
+        assert abs(float(jc_jp[key]["joint"]["p_exec"]["20°C"]) - exp_pe) < 1e-6
+    elif live_k == 0.0:
         assert abs(float(jc_rlc[key]["p_exec"]["20°C"]) - 0.55) < 1e-6
         assert abs(float(jc_jp[key]["joint"]["p_exec"]["20°C"]) - 0.55) < 1e-6
 
@@ -127,3 +138,50 @@ def test_precompute_default_stamps_live_disagree_k_and_allows_explicit_override(
     assert abs(float(jc_rlc_25[key]["disagree_penalty_k"]) - 0.25) < 1e-12
     assert abs(float(jc_jp_25[key]["joint"]["disagree_penalty_k"]) - 0.25) < 1e-12
     assert float(jc_rlc_25[key]["p_exec"]["20°C"]) < 0.55 - 0.03
+
+
+def test_pure_p1_entropy_brake_is_strictly_invariant_to_stage_a_pseb_and_plock():
+    """Guard test: under active `p1_entropy_brake`, changing Stage-A `P_seb` & `p_peak_locked`
+    must cause ZERO drift in `P_exec`, 1B/2B selection, or `p1_mid` stop-loss."""
+    from bayes_basket_target import seb_edge_stop_lane as seb_lane
+    from bayes_basket_target.strategy_lanes import load_strategy_lanes
+
+    panel_a = _mini_l2_panel()
+    panel_b = _mini_l2_panel()
+    key = ("ZGGG", "2026-10-15", 13, 2)
+    # Perturb Stage-A private P_seb (even flipping its mode!) and p_peak_locked wildly while keeping P1 identical
+    fr_b = panel_b["frames"][("ZGGG", "2026-10-15", 13)]
+    fr_b["pseb_vec"] = [0.40, 0.15, 0.35, 0.10]
+    fr_b["pseb_map"] = dict(zip(fr_b["ordered"], fr_b["pseb_vec"]))
+    fr_b["p_peak_locked"] = 0.02
+
+    ja = rlc.precompute_multipoint_joints(panel_a)[key]
+    jb = rlc.precompute_multipoint_joints(panel_b)[key]
+    assert ja["p_exec"] == jb["p_exec"]
+    assert ja["mode_bucket"] == jb["mode_bucket"] == "20°C"
+    assert ja["p_peak_locked"] == jb["p_peak_locked"] == 0.05  # P1[b0], never Stage-A P_seb[b0]
+
+    cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
+    book_rows = [
+        {"bucket": "20°C", "price_tick_size": 0.01, "ask_available": True,
+         "ask_levels": [{"price": 0.30, "shares": 50.0}], "bid_levels": [{"price": 0.28, "shares": 50.0}],
+         "ask_drop_60m": 0.0, "mid_drop_60m": 0.0},
+    ]
+    sel_a = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=fr_b["ordered"], belief=ja, book_buckets=book_rows, local_hour=13, cfg=cfg
+    )
+    sel_b = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=fr_b["ordered"], belief=jb, book_buckets=book_rows, local_hour=13, cfg=cfg
+    )
+    assert sel_a["selected"] is not None and sel_b["selected"] is not None
+    assert sel_a["selected"]["bucket"] == sel_b["selected"]["bucket"] == "20°C"
+    assert sel_a["selected"]["req_edge"] == sel_b["selected"]["req_edge"] == round(0.28 * (1.0 - 0.30), 6)
+
+    # Pure-P1 stop-loss (`p1_mid`) ignores Stage-A P_seb
+    st_a = seb_lane.evaluate_stop_loss_mid(
+        entry_px=0.45, p_seb_bucket=0.90, p1_bucket=0.25, best_bid=0.30, best_ask=0.32, stop_policy="p1_mid"
+    )
+    st_b = seb_lane.evaluate_stop_loss_mid(
+        entry_px=0.45, p_seb_bucket=0.05, p1_bucket=0.25, best_bid=0.30, best_ask=0.32, stop_policy="p1_mid"
+    )
+    assert st_a == st_b and st_a["trigger"] is True

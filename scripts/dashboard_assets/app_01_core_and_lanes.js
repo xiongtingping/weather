@@ -1444,10 +1444,11 @@ function _laneStatsSummaryBox(){
     displayRows.push(obsTotalRow, ...obsSubRows);
   }
   if(SEB.available){
+    const enableMaker = (SEB.settings || {}).enable_maker_wide === true;
     displayRows.push(sebTotalRow);
     if((mT1.entries ?? 0) > 0) displayRows.push(mkFromAgg("↳ TAKER_1B 单桶吃单", "", mT1, {subRow: true}));
     if((mT2.entries ?? 0) > 0) displayRows.push(mkFromAgg("↳ TAKER_2B 双桶覆盖", "", mT2, {subRow: true, isPair: true}));
-    if((mMk.entries ?? 0) > 0) displayRows.push(mkFromAgg("↳ MAKER_1B 宽差挂单", "", mMk, {subRow: true}));
+    if((mMk.entries ?? 0) > 0) displayRows.push(mkFromAgg("↳ MAKER_1B 宽差挂单", enableMaker ? "" : "已停用·历史", mMk, {subRow: true, retired: !enableMaker}));
   }
 
   const grandTotalRow = combineRows("在役实盘合计", "不含0桶对照", liveCoreRows, {isTotal: true});
@@ -1518,16 +1519,17 @@ function _laneStatsSummaryBox(){
     }).join(" · ");
     const buildBandBody = () => {
       const grpHead = title => `<tr class="pcal-band-grp"><td colspan="9">${h(title)}</td></tr>`;
+      const enableMaker = (SEB.settings || {}).enable_maker_wide === true;
       const parts = [
-        grpHead("在役实盘合计（实况偏移 A/B/C + SEB 众数混合线）"),
+        grpHead(`在役实盘合计（实况偏移 ${enableC ? "A/B/C" : "A/B"} + SEB 众数混合线）`),
         ...combBandRows.map(({row}) => renderStatRow({...row, isTotal: false})),
       ];
       if(OBS.by_price_band && OBS.by_price_band.length){
-        parts.push(grpHead("实况偏移线（子车道 A / B / C）"));
+        parts.push(grpHead(`实况偏移线（子车道 ${enableC ? "A / B / C" : "A / B"}）`));
         parts.push(...bandMeta.map(([k, lbl]) => renderStatRow(mkFromAgg(lbl, "", obsBands[k] || {}, {subRow: true}))));
       }
       if(SEB.by_price_band && SEB.by_price_band.length){
-        parts.push(grpHead("SEB-BSM×P1 众数混合线（TAKER_1B / TAKER_2B / MAKER_1B）"));
+        parts.push(grpHead(`SEB-BSM×P1 众数混合线（TAKER_1B / TAKER_2B${enableMaker ? " / MAKER_1B" : ""}）`));
         parts.push(...bandMeta.map(([k, lbl]) => renderStatRow(mkFromAgg(lbl, "", sebBands[k] || {}, {subRow: true}))));
       }
       return `<div class="scroll" style="margin-top:6px"><table class="os-tab pcal-lane-tab"><thead><tr>
@@ -1552,11 +1554,13 @@ function _pnlCalendarDailyTableHtml(){
   const usd = v => v==null ? "—" : (v>=0?"+":"−") + "$" + Math.abs(+v).toFixed(2);
   const pct = v => v==null ? "—" : (v>=0?"+":"−") + Math.abs(100*(+v)).toFixed(1) + "%";
   const pct0 = v => v==null ? "—" : (100*(+v)).toFixed(1) + "%";
+  const enableC = ((D.obs_vs_fc_shift_lane || {}).settings || {}).enable_sub_lane_c === true;
   const buildDailyTableBody = () => {
     const dayRows = rows.slice(0, 30).map(r => {
       const hrTxt = r.live_settled_entries ? `${pct0(r.hit_rate)} <span class="muted">(${r.wins||0}/${r.live_settled_entries})</span>` : "—";
+      const abTxt = enableC ? `${r.a_entries||0}/${r.b_entries||0}/${r.c_entries||0}` : `${r.a_entries||0}/${r.b_entries||0}`;
       return `<tr><td class="mono">${h(r.event_date)}</td>
-        <td class="mono">${r.a_entries||0}/${r.b_entries||0}/${r.c_entries||0}</td>
+        <td class="mono">${abTxt}</td>
         <td class="mono">${r.seb_entries||0}</td>
         <td class="mono">${hrTxt}</td>
         <td class="mono">$${(r.staked_usdc||0).toFixed(2)}</td>
@@ -1567,7 +1571,7 @@ function _pnlCalendarDailyTableHtml(){
         <td class="mono muted">${r.pending_entries||0}</td></tr>`;
     }).join("");
     return `<div class="scroll" style="max-height:320px;margin-top:6px"><table class="os-tab"><thead><tr>
-      <th>事件日</th><th>偏移 A/B/C</th><th>SEB 笔</th><th>合计命中率</th><th>总投入</th><th>已结算投入</th><th>合计盈亏</th><th>合计 ROI</th><th>0桶对照(ROI)</th><th>待结算</th>
+      <th>事件日</th><th>偏移 ${enableC ? "A/B/C" : "A/B"}</th><th>SEB 笔</th><th>合计命中率</th><th>总投入</th><th>已结算投入</th><th>合计盈亏</th><th>合计 ROI</th><th>0桶对照(ROI)</th><th>待结算</th>
     </tr></thead><tbody>${dayRows}</tbody></table></div>`;
   };
   const dailySummary = `每日盈亏统计明细 <span class="muted">在役双线合计（实况偏移 + SEB 众数）· 近 ${Math.min(rows.length, 30)} 个事件日</span>`;
@@ -2424,7 +2428,6 @@ function obsVsFcShiftLane(){
   const fmtRcpt=(label,rc)=>rc?`${label} ${rc.state||"—"}（评${rc.evaluated??0}/对照${rc.shadow_controls??0}/发${rc.submitted??0}/成${rc.filled??0}）`:`${label} —`;
   const fmtHybRcpt=(label,rc)=>rc?`${label} ${rc.state||"—"}（评${rc.evaluated??0}/发${rc.submitted??0}/成${rc.filled??0}）`:`${label} —`;
   const minLeadA = S.min_seb_shift_lead_a != null ? Number(S.min_seb_shift_lead_a) : 0.05;
-  const minEdge10A = S.min_net_edge_10h_a != null ? Number(S.min_net_edge_10h_a) : 0.11;
   const minEdgeA = S.min_net_edge_a != null ? Number(S.min_net_edge_a) : 0.09;
   const maxAskA = S.max_ask_a != null ? Number(S.max_ask_a) : 0.55;
   const enableC = S.enable_sub_lane_c === true;
@@ -2451,21 +2454,25 @@ function obsVsFcShiftLane(){
   const s4LabelB = (upperTailMaxB != null || forbidColdB)
     ? `，S4上尾锁${upperTailMaxB != null ? `≤${(upperTailMaxB * 100).toFixed(0)}%` : ""}${forbidColdB ? "+禁冷腿倒挂" : ""}`
     : "";
-  const disKH = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.25;
-  const bModeH = String(HS.brake_mode || "legacy_disagree_k").toLowerCase();
+  const disKH = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.0;
+  const bModeH = String(HS.brake_mode || "p1_entropy_brake").toLowerCase();
+  const bEntH = HS.brake_entropy_c != null ? Number(HS.brake_entropy_c) : 0.055;
   const bLamH = HS.brake_lcb_lambda != null ? Number(HS.brake_lcb_lambda) : 0.75;
   const bC0H = HS.brake_var_c0 != null ? Number(HS.brake_var_c0) : 0.06;
   const bC1H = HS.brake_center_c1 != null ? Number(HS.brake_center_c1) : 0.02;
-  const brakeTagH = bModeH === "lcb_var_brake" ? `LCB_VAR06(λ=${bLamH}/c0=${bC0H}/c1=${bC1H})` : `P_exec(k=${disKH})`;
-  const brakeFormulaH = bModeH === "lcb_var_brake"
-    ? `Brake_LCB_VAR06: P_exec=max(0, min(P1, ${(1 - bLamH).toFixed(2)}P1+${bLamH.toFixed(2)}P_seb_cal)−(${bC0H}P1(1−P1)+${bC1H}d_c))`
-    : `P_exec=max(0, P1−${disKH}·|P1−P_seb|)`;
-  const minTauH = HS.min_entry_tau != null ? Number(HS.min_entry_tau) : 0.22;
+  const brakeTagH = bModeH === "p1_entropy_brake"
+    ? `P1_ENT(cH=${bEntH})`
+    : (bModeH === "lcb_var_brake" ? `LCB_VAR06(λ=${bLamH}/c0=${bC0H}/c1=${bC1H})` : `P_exec(k=${disKH})`);
+  const brakeFormulaH = bModeH === "p1_entropy_brake"
+    ? `纯P1熵刹车: P_exec=max(0, P1−${bEntH}·H̃(P1))`
+    : (bModeH === "lcb_var_brake"
+      ? `Brake_LCB_VAR06: P_exec=max(0, min(P1, ${(1 - bLamH).toFixed(2)}P1+${bLamH.toFixed(2)}P_seb_cal)−(${bC0H}P1(1−P1)+${bC1H}d_c))`
+      : `P_exec=max(0, P1−${disKH}·|P1−P_seb|)`);
+  const minTauH = HS.min_entry_tau != null ? Number(HS.min_entry_tau) : 0.30;
   const maxH2pH = HS.max_entry_hours_to_peak != null ? Number(HS.max_entry_hours_to_peak) : 4.2;
   const tauPreKH = HS.tau_prepeak_penalty_k != null ? Number(HS.tau_prepeak_penalty_k) : 0.18;
   const tauPreAncH = HS.tau_prepeak_anchor != null ? Number(HS.tau_prepeak_anchor) : 0.30;
-  const fkKH = HS.falling_knife_low_px_k != null ? Number(HS.falling_knife_low_px_k) : 0.45;
-  const fkAncH = HS.falling_knife_low_px_anchor != null ? Number(HS.falling_knife_low_px_anchor) : 0.45;
+  const fkKH = HS.falling_knife_low_px_k != null ? Number(HS.falling_knife_low_px_k) : 0.35;
   const lateTauH = HS.late_lock_min_tau != null ? Number(HS.late_lock_min_tau) : 0.75;
   const fTauH = HS.f_afternoon_min_tau != null ? Number(HS.f_afternoon_min_tau) : 0.45;
   const wallKH = HS.steady_ask_depth_wall_k != null ? Number(HS.steady_ask_depth_wall_k) : 0.08;
@@ -2474,7 +2481,7 @@ function obsVsFcShiftLane(){
   const ruleEngDesc = /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(ruleEngVer))
     ? `${ruleEngVer} (Stage-A 冻结+D3 细网格温校 → Stage-B 纯NumPy PCHIP 串行更新)`
     : `${ruleEngVer} (Stage-A × SEB-BSM 融合)`;
-  const ruleTip=`引擎 ${ruleEngDesc} · ${dedupLabel} · 1/4 凯利单腿上限由单笔旋钮直控：\n1) 子车道 A（仅 37 C 站，热偏移 z>0 τ∈[${minTauPosA}, ${maxTauA}) & h2p≤${maxH2pPosA}h；冷偏移 z<0 τ∈[${minTauNegA}, ${maxTauA}) & h2p≤${maxH2pNegA}h，夜间锁峰豁免）：P_seb 众数偏离 P0均温桶（ΔP≥+${(minLeadA*100).toFixed(0)}%），连续净边际 ≥ ${(minEdgeA*100).toFixed(0)}%+${tauEdgeKA}·max(0,${tauMatureA}-τ)，卖一 ${p3(S.min_ask_a??0.05)}–${maxAskA.toFixed(2)}，单笔上限 ${usd(S.stake_usdc_a ?? 1)}；0 桶影子对照\n2) 子车道 B（49 站，τ≥${minTauB}${nearPeakTauB!=null?` 或 τ≥${nearPeakTauB}&h2p≤${nearPeakH2pB}h`:""}${S.allow_b_after_dead_a?"，A死桶后解锁":""}）：${S.use_entangled_pair_b?"纠缠活桶双腿":"午后锁底相邻双桶"}（ask≥${p3(S.afternoon_min_leg_ask??0.15)}、均衡比≥${p3(S.min_entangle_ratio_b??0.2)}、双模各腿≥${((S.min_leg_prob_b??0.12)*100).toFixed(0)}%${S.max_bypassed_b0_mass_b!=null?`、越b0≤${(Number(S.max_bypassed_b0_mass_b)*100).toFixed(0)}%`:""}${s4LabelB}），总成本 ≤ ${p3(S.afternoon_max_pair_cost)}，双模EV≥+${((S.min_seb_pair_edge_b??0.04)*100).toFixed(0)}%（单腿 ≤ ${usd(S.afternoon_max_leg_notional_usdc ?? 4.5)} / 合计 ≤ ${usd(S.afternoon_max_pair_notional_usdc ?? 5.5)}）\n3) SEB-BSM×P1 众数混合线（${brakeFormulaH}，τ≥${minTauH} & h2p≤${maxH2pH}h，LOCK_CAP 晚期 τ≥${lateTauH}）：严格第一众数单桶 TAKER_1B${HS.enable_2b_cover?" + 备用双桶 TAKER_2B":""}（卖一 ${p3(HS.min_ask??0.18)}–${p3(HS.max_ask??0.76)}，°F 站 τ≥${fTauH} 至 ${p3(HS.f_afternoon_max_ask??0.86)}，单笔上限 ${usd(HS.stake_usdc??3)}，≤${HS.max_entries_per_station_day??2}轮/站日），三态门 LOCK_CAP ${p3(HS.edge_late_lock??0.07)}/${p3(HS.edge_catalyst??0.085)} · SURGE_SWING ${p3(HS.edge_surge??0.115)} · STEADY ${p3(HS.edge_steady??0.135)}（max(h2p>${3}h, τ<${tauPreAncH}·k=${tauPreKH}) + STEADY卖盘墙k=${wallKH} + 全三态凯利≥${(kellyFloorH*100).toFixed(0)}% + 低价跌刀k=${fkKH}@${fkAncH}），FAK 止损 ${HS.enable_stop_loss===false?"关":"开"} · 止盈 ${HS.enable_overpriced_tp?"开":"关"}；首笔止损清仓或物理死桶后下小时解锁第 2 轮（禁重买旧桶）\n子车道 C：${enableC ? `已开启（${(S.entry_local_hours_c||[14,15,16,17]).join("/")}h）` : "已退役（历史统计保留）"}`;
+  const ruleTip=`引擎 ${ruleEngDesc} · ${dedupLabel} · 1/4 凯利单腿上限由单笔旋钮直控：\n1) 子车道 A（仅 37 C 站，热偏移 z>0 τ∈[${minTauPosA}, ${maxTauA}) & h2p≤${maxH2pPosA}h；冷偏移 z<0 τ∈[${minTauNegA}, ${maxTauA}) & h2p≤${maxH2pNegA}h，夜间锁峰豁免）：P_seb 众数偏离 P0均温桶（ΔP≥+${(minLeadA*100).toFixed(0)}%），连续净边际 ≥ ${(minEdgeA*100).toFixed(0)}%+${tauEdgeKA}·max(0,${tauMatureA}-τ)，卖一 ${p3(S.min_ask_a??0.05)}–${maxAskA.toFixed(2)}，单笔上限 ${usd(S.stake_usdc_a ?? 1)}；0 桶影子对照\n2) 子车道 B（49 站，τ≥${minTauB}${nearPeakTauB!=null?` 或 τ≥${nearPeakTauB}&h2p≤${nearPeakH2pB}h`:""}${S.allow_b_after_dead_a?"，A死桶后解锁":""}）：${S.use_entangled_pair_b?"纠缠活桶双腿":"午后锁底相邻双桶"}（ask≥${p3(S.afternoon_min_leg_ask??0.15)}、均衡比≥${p3(S.min_entangle_ratio_b??0.2)}、双模各腿≥${((S.min_leg_prob_b??0.12)*100).toFixed(0)}%${S.max_bypassed_b0_mass_b!=null?`、越b0≤${(Number(S.max_bypassed_b0_mass_b)*100).toFixed(0)}%`:""}${s4LabelB}），总成本 ≤ ${p3(S.afternoon_max_pair_cost)}，双模EV≥+${((S.min_seb_pair_edge_b??0.04)*100).toFixed(0)}%（单腿 ≤ ${usd(S.afternoon_max_leg_notional_usdc ?? 4.5)} / 合计 ≤ ${usd(S.afternoon_max_pair_notional_usdc ?? 5.5)}）\n3) SEB-BSM×P1 众数混合线（${brakeFormulaH}，τ≥${minTauH} & h2p≤${maxH2pH}h，LOCK_CAP 晚期 τ≥${lateTauH}）：严格第一众数单桶 TAKER_1B${HS.enable_2b_cover?" + 备用双桶 TAKER_2B":""}（卖一 ${p3(HS.min_ask??0.18)}–${p3(HS.max_ask??0.76)}，°F 站 τ≥${fTauH} 至 ${p3(HS.f_afternoon_max_ask??0.86)}，单笔上限 ${usd(HS.stake_usdc??3)}，≤${HS.max_entries_per_station_day??2}轮/站日），三态门 LOCK_CAP ${p3(HS.edge_late_lock??0.07)}/${p3(HS.edge_catalyst??0.085)} · SURGE_SWING ${p3(HS.edge_surge??0.115)} · STEADY ${p3(HS.edge_steady??0.135)}（max(h2p>${3}h, τ<${tauPreAncH}·k=${tauPreKH}) + STEADY卖盘墙k=${wallKH} + 全三态凯利≥${(kellyFloorH*100).toFixed(0)}% + 60m跌刀k=${fkKH}·(1−ask)），FAK 止损 ${HS.enable_stop_loss===false?"关":"开"} · 止盈 ${HS.enable_overpriced_tp?"开":"关"}；首笔止损清仓或物理死桶后下小时解锁第 2 轮（禁重买旧桶）\n子车道 C：${enableC ? `已开启（${(S.entry_local_hours_c||[14,15,16,17]).join("/")}h）` : "已退役（历史统计保留）"}`;
   const rtTip=`[A/B] ${fmtRcpt("周期头",RT.head_receipt)} · ${fmtRcpt("周期尾",RT.tail_receipt)}\n[混合线] ${fmtHybRcpt("周期头",HRT.head_receipt)} · ${fmtHybRcpt("周期尾",HRT.tail_receipt)}\n心跳 ${RT.daemon_heartbeat_at||HRT.daemon_heartbeat_at||"—"}`;
   const hbRaw=RT.daemon_heartbeat_at||HRT.daemon_heartbeat_at;
   const hbShort=hbRaw?String(hbRaw).slice(5,16).replace("T"," "):"—";
@@ -2491,14 +2498,14 @@ function obsVsFcShiftLane(){
       <span class="os-tag" title="${attr(ruleTip)}">A τ∈[${minTauPosA},${maxTauA}) · h2p≤${maxH2pPosA}h · Edge≥${(minEdgeA*100).toFixed(0)}%+ · 上限 ${usd(S.stake_usdc_a ?? 1)}</span>
       <span class="os-tag" title="${attr(ruleTip)}">B τ≥${minTauB}${nearPeakTauB!=null?`/近峰${nearPeakTauB}`:""} · 双桶≤${p3(S.afternoon_max_pair_cost)}${upperTailMaxB!=null?` · 上尾≤${(upperTailMaxB*100).toFixed(0)}%`:""}${forbidColdB?"·禁冷倒挂":""}</span>
       <span class="os-tag" title="${attr(ruleTip)}">混合线 τ≥${minTauH}/h2p≤${maxH2pH}h · ${brakeTagH} · 凯利≥${(kellyFloorH*100).toFixed(0)}% · 止损${HS.enable_stop_loss===false?"关":"开"}</span>
-      ${enableC ? `<span class="os-tag" title="${attr(ruleTip)}">C ${hrsSpan(S.entry_local_hours_c,[14,15,16,17])}</span>` : `<span class="os-tag muted" title="${attr(ruleTip)}">C 已退役</span>`}
+      ${enableC ? `<span class="os-tag" title="${attr(ruleTip)}">C ${hrsSpan(S.entry_local_hours_c,[14,15,16,17])}</span>` : ""}
     </div>
   </div>`;
 
   const hasObsEval = Boolean(E.available && E.total);
   const hasHybEval = Boolean(HE.available && HE.total);
   if(!hasObsEval && !hasHybEval){
-    return head+`<div class="muted" style="margin-top:8px">暂无评估记录（等待当地 10:00–17:00 窗口）。</div>`;
+    return head+`<div class="muted" style="margin-top:8px">暂无评估记录（等待 τ × h2p 物理准入窗口）。</div>`;
   }
 
   const subs=T.by_sub_lane||[];
@@ -2558,8 +2565,8 @@ function obsVsFcShiftLane(){
   const hybKpiSub = `${HE.live_entries??0} 笔 · 均价 ${p3(hybPx)} · EV <span class="${pnlCls(hybEv)}">${sPct(hybEv)}</span> · <span class="${pnlCls(HE.live_pnl_usdc)}">${HE.live_settled_entries?sUsd(HE.live_pnl_usdc):(HE.live_staked_usdc!=null?`在途 ${usd(HE.live_staked_usdc)}`:"—")}</span>`;
   const totals=`<div class="os-kpis">
     ${kpi("策略总盈亏（A/B＋混合）",sUsd(combPnl),pnlCls(combPnl),`${combEntries} 笔（胜 ${pct(combWr)} · 均价 ${p3(combPx)} · EV <span class="${pnlCls(combEv)}">${sPct(combEv)}</span>${combPending?` · 待${combPending}`:""}）`)}
-    ${kpi(`子车道 A · ${hrsSpan(S.entry_local_hours_a,[10,11,12])}`,subA.settled_entries?pct(subA.hit_rate):"—","",`${subA.entries??0} 笔 · 均价 ${p3(lanePx(subA))} · EV <span class="${pnlCls(laneEv(subA))}">${sPct(laneEv(subA))}</span> · <span class="${pnlCls(subA.pnl_usdc)}">${sUsd(subA.pnl_usdc)}</span>`)}
-    ${kpi(`子车道 B · ${hrsSpan(S.entry_local_hours_b,[13,14,15,16,17])}`,subB.settled_entries?pct(subB.hit_rate):"—","",`${subB.entries??0} 笔 · 均价 ${p3(lanePx(subB))} · EV <span class="${pnlCls(laneEv(subB))}">${sPct(laneEv(subB))}</span> · <span class="${pnlCls(subB.pnl_usdc)}">${sUsd(subB.pnl_usdc)}</span>`)}
+    ${kpi(`子车道 A · ${hrsSpan(S.entry_local_hours_a,[7,8,9,10,11,12,13,14,15,16,17])}`,subA.settled_entries?pct(subA.hit_rate):"—","",`${subA.entries??0} 笔 · 均价 ${p3(lanePx(subA))} · EV <span class="${pnlCls(laneEv(subA))}">${sPct(laneEv(subA))}</span> · <span class="${pnlCls(subA.pnl_usdc)}">${sUsd(subA.pnl_usdc)}</span>`)}
+    ${kpi(`子车道 B · ${hrsSpan(S.entry_local_hours_b,[9,10,11,12,13,14,15,16,17,18,19,20])}`,subB.settled_entries?pct(subB.hit_rate):"—","",`${subB.entries??0} 笔 · 均价 ${p3(lanePx(subB))} · EV <span class="${pnlCls(laneEv(subB))}">${sPct(laneEv(subB))}</span> · <span class="${pnlCls(subB.pnl_usdc)}">${sUsd(subB.pnl_usdc)}</span>`)}
     ${kpi(`SEB-BSM×P1 众数混合线`,hybKpiVal,"",hybKpiSub)}
     ${enableC ? kpi(`C 过峰0桶 · ${hrsSpan(S.entry_local_hours_c,[14,15,16,17])}`,subC.settled_entries?pct(subC.hit_rate):"—","",`${subC.entries??0} 笔 · 均价 ${p3(lanePx(subC))} · EV <span class="${pnlCls(laneEv(subC))}">${sPct(laneEv(subC))}</span> · <span class="${pnlCls(subC.pnl_usdc)}">${sUsd(subC.pnl_usdc)}</span>`) : ""}
     ${kpi("0 桶对照",subZ0.settled_legs?pct(subZ0.hit_rate):"—","",`${subZ0.entries??0} 站日 · 均价 ${p3(lanePx(subZ0))} · EV <span class="${pnlCls(laneEv(subZ0))}">${sPct(laneEv(subZ0))}</span>`)}
@@ -2574,12 +2581,12 @@ function obsVsFcShiftLane(){
     <div class="scroll"><table class="os-tab"><thead><tr><th>档位</th><th>笔</th><th>结(中)</th><th>胜率</th><th>均价</th><th>EV</th><th>盈亏 (ROI)</th></tr></thead><tbody>${zRows}</tbody></table></div></div>`;
 
   const dayRows=(T.by_day||[]).map(d=>`<tr><td class="mono">${h(d.event_date)}</td>
-    <td class="mono">${h(d.a_entries??0)}/${h(d.b_entries??0)}/${h(d.c_entries??0)}</td><td class="mono">${h(d.zone0_controls)}</td>
+    <td class="mono">${enableC ? `${h(d.a_entries??0)}/${h(d.b_entries??0)}/${h(d.c_entries??0)}` : `${h(d.a_entries??0)}/${h(d.b_entries??0)}`}</td><td class="mono">${h(d.zone0_controls)}</td>
     <td class="mono">${h(d.live_settled_entries)}</td><td class="mono">${usd(d.live_cost_usdc)}</td>
     <td class="mono ${pnlCls(d.live_pnl_usdc)}">${d.live_settled_entries?`${sUsd(d.live_pnl_usdc)} (${sPct(d.live_roi)})`:"—"}</td>
     <td class="mono ${pnlCls(d.zone0_roi)}">${d.zone0_roi!=null?sPct(d.zone0_roi):"—"}</td></tr>`).join("");
   const dayCard=`<div class="os-box"><div class="os-box-t">近 30 天按日汇总</div>
-    <div class="scroll" style="max-height:300px"><table class="os-tab"><thead><tr><th>日期</th><th>A/B/C</th><th>对照</th><th>结算</th><th>成本</th><th>盈亏 (ROI)</th><th>对照ROI</th></tr></thead><tbody>${dayRows}</tbody></table></div></div>`;
+    <div class="scroll" style="max-height:300px"><table class="os-tab"><thead><tr><th>日期</th><th>${enableC ? "A/B/C" : "A/B"}</th><th>对照</th><th>结算</th><th>成本</th><th>盈亏 (ROI)</th><th>对照ROI</th></tr></thead><tbody>${dayRows}</tbody></table></div></div>`;
 
   const buildDayAndRef = () => `<div style="margin-top:8px">${dayCard}</div>`;
   const dayAndRefSummary=`近 30 天按日汇总 <span class="muted">近 ${(T.by_day||[]).length} 日</span>`;
@@ -2628,9 +2635,9 @@ _osRoot.toggleOsVerHist = function(btn){
   btn.textContent = show ? "收起历史版本" : `显示历史版本 (+${n})`;
 };
 
-_osRoot._osBlockerWin = "h24";
+_osRoot._osBlockerWin = "h12";
 _osRoot.setOsBlockerWin = function(){
-  _osRoot._osBlockerWin = "h24";
+  _osRoot._osBlockerWin = "h12";
   const host = typeof document !== "undefined" ? document.getElementById("os-lane-blockers-host") : null;
   if(host){
     const T = (typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane) || {};
@@ -2644,15 +2651,15 @@ function renderLaneTopBlockers(obsBlk, sebBlk){
   const ob = obsBlk || {}, sb = sebBlk || {};
   const bySub = ob.by_sub_lane || {};
   const cards = [
-    {key:"A", title:"实况偏移线 · 子车道 A", cls:"", data:bySub.A_morning_1b || null, empty:"近 24 小时无阻断（不含0桶对照）"},
-    {key:"B", title:"实况偏移线 · 子车道 B", cls:"is-b", data:bySub.B_afternoon_2b || null, empty:"近 24 小时无阻断"},
-    {key:"SEB", title:"SEB-BSM×P1 众数混合线", cls:"is-hyb", data:sb.buy || null, empty:"近 24 小时无 BUY 下单阻断"},
+    {key:"A", title:"实况偏移线 · 子车道 A", cls:"", data:bySub.A_morning_1b || null, empty:"近 12 小时无阻断（不含0桶对照）"},
+    {key:"B", title:"实况偏移线 · 子车道 B", cls:"is-b", data:bySub.B_afternoon_2b || null, empty:"近 12 小时无阻断"},
+    {key:"SEB", title:"SEB-BSM×P1 众数混合线", cls:"is-hyb", data:sb.buy || null, empty:"近 12 小时无 BUY 下单阻断"},
   ].filter(c => c.data != null);
   if(!cards.length) return "";
 
-  const win = "h24";
-  const total24 = cards.reduce((acc, c) => acc + Number((((c.data || {}).windows || {})[win] || {}).total || 0), 0);
-  const winBadge = `<span class="os-blk-btn on" aria-label="阻断统计时间窗">近 24 小时 <span class="mono">${total24}</span></span>`;
+  const win = "h12";
+  const total12 = cards.reduce((acc, c) => acc + Number((((c.data || {}).windows || {})[win] || {}).total || 0), 0);
+  const winBadge = `<span class="os-blk-btn on" aria-label="阻断统计时间窗">近 12 小时 <span class="mono">${total12}</span></span>`;
 
   const renderCard = c => {
     const wData = ((c.data || {}).windows || {})[win] || {total:0, station_days:0, items:[]};
@@ -2716,10 +2723,11 @@ function renderObsShiftDirCurves(DC){
   const byHour = Array.isArray(DC.by_hour) ? DC.by_hour : [];
   if(!byDate.length && !byHour.length) return "";
   const sum = (DC.summary && DC.summary[mode]) || {};
+  const enableC = ((typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || {}).enable_sub_lane_c === true;
   const seriesDefs = [
-    {code:"A", name:"A 车道 (10–12h)", color:"#38bdf8", target_p0:0.70, target_mkt:0.60},
-    {code:"B", name:"B 车道 (14–15h)", color:"#34d399", target_p0:0.85, target_mkt:0.75},
-    {code:"C", name:"C 车道 (14–16h)", color:"#f59e0b", target_p0:0.90, target_mkt:0.80},
+    {code:"A", name:"A 车道 (早盘单桶)", color:"#38bdf8", target_p0:0.70, target_mkt:0.60},
+    {code:"B", name:"B 车道 (近峰/午后双桶)", color:"#34d399", target_p0:0.85, target_mkt:0.75},
+    ...(enableC ? [{code:"C", name:"C 车道 (过峰0桶)", color:"#f59e0b", target_p0:0.90, target_mkt:0.80}] : []),
   ];
 
   const buildSvg = (rows, xLabelFn, emptyMsg, minN = 1) => {
@@ -2820,28 +2828,32 @@ function sebEdgeStopLane(opts){
   const statusPill=S.enabled?`<span class="pill green">实盘运行中</span>`:`<span class="pill red">已关闭</span>`;
   const pausePill=RT.live_pause_present?`<span class="pill amber">急停生效</span>`:"";
   const fmtRcpt=(label,rc)=>rc?`${label} ${rc.state||"—"}（评${rc.evaluated??0}/发${rc.submitted??0}/成${rc.filled??0}）`:`${label} —`;
-  const disK = S.disagree_penalty_k != null ? Number(S.disagree_penalty_k) : 0.25;
-  const bModeS = String(S.brake_mode || "legacy_disagree_k").toLowerCase();
+  const disK = S.disagree_penalty_k != null ? Number(S.disagree_penalty_k) : 0.0;
+  const bModeS = String(S.brake_mode || "p1_entropy_brake").toLowerCase();
+  const bEntS = S.brake_entropy_c != null ? Number(S.brake_entropy_c) : 0.055;
   const bLamS = S.brake_lcb_lambda != null ? Number(S.brake_lcb_lambda) : 0.75;
   const bC0S = S.brake_var_c0 != null ? Number(S.brake_var_c0) : 0.06;
   const bC1S = S.brake_center_c1 != null ? Number(S.brake_center_c1) : 0.02;
-  const brakeFormulaS = bModeS === "lcb_var_brake"
-    ? `Brake_LCB_VAR06: P_exec=max(0, min(P1, ${(1 - bLamS).toFixed(2)}P1+${bLamS.toFixed(2)}P_seb_cal)−(${bC0S}P1(1−P1)+${bC1S}d_c))`
-    : `P_exec=max(0, P1−${disK}·|P1−P_seb|)`;
-  const brakeBadgeS = bModeS === "lcb_var_brake"
-    ? `LCB_VAR06(λ=${bLamS}/c0=${bC0S}/c1=${bC1S})`
-    : `P_exec=P1−${disK}|Δ|`;
-  const minTauE = S.min_entry_tau != null ? Number(S.min_entry_tau) : 0.22;
+  const brakeFormulaS = bModeS === "p1_entropy_brake"
+    ? `纯P1熵刹车: P_exec=max(0, P1−${bEntS}·H̃(P1))`
+    : (bModeS === "lcb_var_brake"
+      ? `Brake_LCB_VAR06: P_exec=max(0, min(P1, ${(1 - bLamS).toFixed(2)}P1+${bLamS.toFixed(2)}P_seb_cal)−(${bC0S}P1(1−P1)+${bC1S}d_c))`
+      : `P_exec=max(0, P1−${disK}·|P1−P_seb|)`);
+  const brakeBadgeS = bModeS === "p1_entropy_brake"
+    ? `P1_ENT(cH=${bEntS})`
+    : (bModeS === "lcb_var_brake"
+      ? `LCB_VAR06(λ=${bLamS}/c0=${bC0S}/c1=${bC1S})`
+      : `P_exec=P1−${disK}|Δ|`);
+  const minTauE = S.min_entry_tau != null ? Number(S.min_entry_tau) : 0.30;
   const maxH2pE = S.max_entry_hours_to_peak != null ? Number(S.max_entry_hours_to_peak) : 4.2;
   const tauPreK = S.tau_prepeak_penalty_k != null ? Number(S.tau_prepeak_penalty_k) : 0.18;
   const tauPreAnc = S.tau_prepeak_anchor != null ? Number(S.tau_prepeak_anchor) : 0.30;
-  const fkK = S.falling_knife_low_px_k != null ? Number(S.falling_knife_low_px_k) : 0.45;
-  const fkAnc = S.falling_knife_low_px_anchor != null ? Number(S.falling_knife_low_px_anchor) : 0.45;
+  const fkK = S.falling_knife_low_px_k != null ? Number(S.falling_knife_low_px_k) : 0.35;
   const wallK = S.steady_ask_depth_wall_k != null ? Number(S.steady_ask_depth_wall_k) : 0.08;
   const kellyF = S.steady_min_kelly_f != null ? Number(S.steady_min_kelly_f) : 0.28;
   const lateTau = S.late_lock_min_tau != null ? Number(S.late_lock_min_tau) : 0.75;
   const fTau = S.f_afternoon_min_tau != null ? Number(S.f_afternoon_min_tau) : 0.45;
-  const ruleTip=`SEB-BSM × P1 众数体制混合执行线 (${S.rule||"seb_bsm_p1_mode_hybrid_v3"}) · ${brakeFormulaS} · 每站日最多 ${S.max_entries_per_station_day??2} 轮 · 日上限 ${usd(S.max_daily_cost_usdc)}\n二维准入：τ≥${minTauE} & h2p≤${maxH2pE}h（锋面锁峰豁免） · 止损窗口：当地 ${(S.stop_local_hours||[7,22]).slice(0,1)}–${(S.stop_local_hours||[7,22]).slice(-1)}h\n执行：TAKER_1B 吃单${S.enable_2b_cover?` + TAKER_2B (τ≥${S.min_tau_2b??0.45})`:""}（卖一 ${p3(S.min_ask)}–${p3(S.max_ask)}，°F 站 τ≥${fTau} 至 ${p3(S.f_afternoon_max_ask??0.86)}，1/4 凯利单笔上限 ${usd(S.stake_usdc??3)}）\n三态基础门：LOCK_CAP ${p3(S.edge_late_lock)}(τ≥${lateTau})/${p3(S.edge_catalyst)} · SURGE_SWING ${p3(S.edge_surge??0.115)} · STEADY ${p3(S.edge_steady)}\n附加门控：max(峰前h2p>3h k=${S.prepeak_horizon_penalty_k??0.025}, τ<${tauPreAnc} k=${tauPreK}) + STEADY卖盘墙k=${wallK} + 全三态全凯利≥${(kellyF*100).toFixed(0)}% + 低价60m跌刀k=${fkK}@${fkAnc}\n跨线去重：${S.dedup_mode||"—"} · 双模证伪止损 SELL_STOP(${S.enable_stop_loss===false?"关":"开"}) · 溢价止盈 SELL_TP(${S.enable_overpriced_tp?"开":"关"})`;
+  const ruleTip=`SEB-BSM × P1 众数体制混合执行线 (${S.rule||"seb_bsm_p1_mode_hybrid_v3"}) · ${brakeFormulaS} · 每站日最多 ${S.max_entries_per_station_day??2} 轮 · 日上限 ${usd(S.max_daily_cost_usdc)}\n二维准入：τ≥${minTauE} & h2p≤${maxH2pE}h（锋面锁峰豁免） · 止损窗口：当地 ${(S.stop_local_hours||[7,22]).slice(0,1)}–${(S.stop_local_hours||[7,22]).slice(-1)}h\n执行：TAKER_1B 吃单${S.enable_2b_cover?` + TAKER_2B (τ≥${S.min_tau_2b??0.45})`:""}（卖一 ${p3(S.min_ask)}–${p3(S.max_ask)}，°F 站 τ≥${fTau} 至 ${p3(S.f_afternoon_max_ask??0.86)}，1/4 凯利单笔上限 ${usd(S.stake_usdc??3)}）\n三态基础门：LOCK_CAP ${p3(S.edge_late_lock)}(τ≥${lateTau})/${p3(S.edge_catalyst)} · SURGE_SWING ${p3(S.edge_surge??0.115)} · STEADY ${p3(S.edge_steady)}\n附加门控：max(峰前h2p>3h k=${S.prepeak_horizon_penalty_k??0.025}, τ<${tauPreAnc} k=${tauPreK}) + STEADY卖盘墙k=${wallK} + 全三态全凯利≥${(kellyF*100).toFixed(0)}% + 60m跌刀k=${fkK}·(1−ask)\n跨线去重：${S.dedup_mode||"—"} · 双模证伪止损 SELL_STOP(${S.enable_stop_loss===false?"关":"开"}) · 溢价止盈 SELL_TP(${S.enable_overpriced_tp?"开":"关"})`;
   const rtTip=`${fmtRcpt("周期头",RT.head_receipt)}\n${fmtRcpt("周期尾",RT.tail_receipt)}\n心跳 ${RT.daemon_heartbeat_at||"—"}`;
   const hbShort=RT.daemon_heartbeat_at?String(RT.daemon_heartbeat_at).slice(5,16).replace("T"," "):"—";
   const l2p = (typeof D !== "undefined" && D && D.l2_eval_panel) || null;
@@ -2874,7 +2886,7 @@ function sebEdgeStopLane(opts){
   </div>`;
 
   if(!E.available || !E.total){
-    return head+`<div class="muted" style="margin-top:8px">暂无评估记录（等待当地 10:00–17:00 窗口）。</div>`;
+    return head+`<div class="muted" style="margin-top:8px">暂无评估记录（等待 τ × h2p 物理准入窗口）。</div>`;
   }
 
   const modes=T.by_mode||[];
@@ -2909,7 +2921,7 @@ function sebEdgeStopLane(opts){
     ${kpi("实盘已实现盈亏",E.live_settled_entries?sUsd(E.live_pnl_usdc):"待结算",E.live_settled_entries?pnlCls(E.live_pnl_usdc):"muted",`${E.live_settled_entries?`胜 ${pct(eWr)} · 均价 ${p3(ePx)} · EV <span class="${pnlCls(eEv)}">${sPct(eEv)}</span>`:`${E.live_entries??0} 笔（投入 ${usd(E.live_staked_usdc)}）`}`)}
     ${kpi("TAKER_1B 单桶",mT1.settled_entries?pct(mT1.hit_rate):"—","",`${mT1.entries??0} 笔 · 均价 ${p3(sPx(mT1))} · EV <span class="${pnlCls(sEv(mT1))}">${sPct(sEv(mT1))}</span> · <span class="${pnlCls(mT1.pnl_usdc)}">${sUsd(mT1.pnl_usdc)}</span>`)}
     ${kpi("TAKER_2B 双桶",mT2.settled_entries?pct(mT2.hit_rate):"—","",`${mT2.entries??0} 笔（${mT2.filled_legs??0} 腿）${sPx(mT2)!=null?`· 均价 ${p3(sPx(mT2))} `:""}· <span class="${pnlCls(mT2.pnl_usdc)}">${sUsd(mT2.pnl_usdc)}</span>`)}
-    ${kpi("MAKER_1B 挂单",mMk.settled_entries?pct(mMk.hit_rate):"—","",`${mMk.entries??0} 笔 · 均价 ${p3(sPx(mMk))} · EV <span class="${pnlCls(sEv(mMk))}">${sPct(sEv(mMk))}</span> · <span class="${pnlCls(mMk.pnl_usdc)}">${sUsd(mMk.pnl_usdc)}</span>`)}
+    ${S.enable_maker_wide ? kpi("MAKER_1B 挂单",mMk.settled_entries?pct(mMk.hit_rate):"—","",`${mMk.entries??0} 笔 · 均价 ${p3(sPx(mMk))} · EV <span class="${pnlCls(sEv(mMk))}">${sPct(sEv(mMk))}</span> · <span class="${pnlCls(mMk.pnl_usdc)}">${sUsd(mMk.pnl_usdc)}</span>`) : ""}
     ${kpi("止损 / 止盈",`${X.stop_filled??0} / ${X.tp_filled??0}`,"",`止损回收 ${usd(X.stop_proceeds_usdc)} · 止盈回收 ${usd(X.tp_proceeds_usdc)}`)}
   </div>`;
 

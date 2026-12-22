@@ -88,6 +88,7 @@ def precompute_multipoint_states(
     max_evidence_lag_hours: int | None = None,
     slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
     brake_mode: str | None = None,
+    brake_entropy_c: float | None = None,
     brake_lcb_lambda: float | None = None,
     brake_var_c0: float | None = None,
     brake_center_c1: float | None = None,
@@ -103,6 +104,7 @@ def precompute_multipoint_states(
         eff_brake_mode = "legacy_disagree_k"
     else:
         eff_brake_mode = live_brake["brake_mode"]
+    eff_ent_c = live_brake["brake_entropy_c"] if brake_entropy_c is None else float(brake_entropy_c)
     eff_lam = live_brake["brake_lcb_lambda"] if brake_lcb_lambda is None else float(brake_lcb_lambda)
     eff_c0 = live_brake["brake_var_c0"] if brake_var_c0 is None else float(brake_var_c0)
     eff_c1 = live_brake["brake_center_c1"] if brake_center_c1 is None else float(brake_center_c1)
@@ -151,7 +153,7 @@ def precompute_multipoint_states(
             post_pk_adv=fr["post_pk_adv"], hard_excluded_buckets=hard_ex,
             is_integer_metar=bool(meta["is_int"]), disagree_penalty_k=eff_disagree_k,
             sigma_fut_eff_c=fr["sigma_fut_eff_c"], p0_mu_c=fr["p0_mu_c"],
-            brake_mode=eff_brake_mode, brake_lcb_lambda=eff_lam,
+            brake_mode=eff_brake_mode, brake_entropy_c=eff_ent_c, brake_lcb_lambda=eff_lam,
             brake_var_c0=eff_c0, brake_center_c1=eff_c1,
             p0_probabilities=p0_probs_eff,
         )
@@ -521,11 +523,15 @@ def simulate_joint_portfolio(
                         ba = bk["asks"][bk_i]
                         bsh = float(bid_sh_arr[bk_i])
                         is_dead = bk_i in ex_set
+                        seb_pure_p1_st = seb_lane.is_pure_p1_mode(cfg=cfg_seb)
+                        st_pol_raw = str(cfg_seb.get("stop_policy") or "p1_mid").strip().lower()
+                        st_pol_eff = "p1_mid" if (seb_pure_p1_st and st_pol_raw == "dual_model_mid") else st_pol_raw
                         st_ev = seb_lane.evaluate_stop_loss_mid(
                             entry_px=seb_open_pos["eff_price"],
                             p_seb_bucket=float(pseb_vec[bk_i]),
                             best_bid=bb, best_ask=ba, p1_bucket=float(p1_vec[bk_i]),
                             is_dead_bucket=is_dead, stop_min_bid=0.02, max_stop_spread=0.05,
+                            stop_policy=st_pol_eff,
                         )
                         if st_ev["trigger"] and bb is not None and bsh >= 1.0:
                             spx = max(0.02, round(float(bb) - 0.01, 4))
@@ -869,8 +875,13 @@ def simulate_joint_portfolio(
                                     sp_free_s = float(cfg_seb.get("spread_free_allowance", 0.04))
                                     sp_v_s = selected.get("spread")
                                     sp_cost_s = round(sp_pen_s * max(0.0, float(sp_v_s) - sp_free_s), 6) if sp_v_s is not None else 0.0
+                                    seb_pure_p1_1b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
                                     min_conf_s = float(cfg_seb.get("min_model_confirm_edge", 0.04))
-                                    conf_cap_s = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_s, 6)
+                                    conf_cap_s = (
+                                        round(float(selected["p1"]) - min_conf_s, 6)
+                                        if seb_pure_p1_1b
+                                        else round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_s, 6)
+                                    )
                                     max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot - sp_cost_s, 6), conf_cap_s)
                                     t_stake, hard_cap = resolve_kelly_leg_sizing(
                                         eff_edge=adj_ed - wall_pen - h2p_pen - fk_pen_native - extra_pen,
@@ -954,7 +965,10 @@ def simulate_joint_portfolio(
                                         l1, l2 = pt2["legs"][0], pt2["legs"][1]
                                         q1, q2 = float(l1["shares"]), float(l2["shares"])
                                         tot_c = float(pt2["total_cost_usdc"])
-                                        ev_min = min(q1*float(pseb_vec[i1])+q2*float(pseb_vec[i2]), q1*float(p1_vec[i1])+q2*float(p1_vec[i2]))
+                                        seb_pure_p1_2b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
+                                        ev_p1_2b = q1*float(p1_vec[i1]) + q2*float(p1_vec[i2])
+                                        ev_ps_2b = q1*float(pseb_vec[i1]) + q2*float(pseb_vec[i2])
+                                        ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)
                                         min_ev_roi_2b = float(cfg_seb.get("min_pair_share_ev_roi_2b", 0.06))
                                         if tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):
                                             hit_2 = winner_k in (i1, i2)
@@ -969,7 +983,7 @@ def simulate_joint_portfolio(
                                                 "bucket": f"{b1_s}+{b2_s}", "hit": hit_2,
                                                 "eff_price": round(float(pt2["pair_cost_sum"]), 4),
                                                 "min_leg_px": round(min(float(l1["limit_price"]), float(l2["limit_price"])), 4),
-                                                "p_exec": round(float(min(p1_vec[i1]+p1_vec[i2], pseb_vec[i1]+pseb_vec[i2])), 4),
+                                                "p_exec": round(float(selected["p_exec"]), 4) if seb_pure_p1_2b else round(float(min(p1_vec[i1]+p1_vec[i2], pseb_vec[i1]+pseb_vec[i2])), 4),
                                                 "shares": round(min(q1, q2), 2), "cost_net": round(tot_c, 4),
                                                 "pnl_net": pnl_2, "drop60": round(d60_2b, 4), "exit_type": "HOLD",
                                             }

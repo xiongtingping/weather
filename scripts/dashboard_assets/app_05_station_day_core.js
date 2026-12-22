@@ -250,10 +250,15 @@ function sdChain(day){
   const hsChain = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
   const isV32Chain = wbChain.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerChain));
   const d3OnChain = wbChain.enable_d3 === true;
-  const bModeChain = String(hsChain.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bModeChain = String(hsChain.brake_mode || "p1_entropy_brake").toLowerCase();
+  const brakeDescChain = bModeChain === "p1_entropy_brake"
+    ? `纯P1归一化香农熵刹车（cH=${hsChain.brake_entropy_c ?? 0.055}，零Stage-A耦合）`
+    : (bModeChain === "lcb_var_brake"
+      ? `Brake_LCB_VAR06（λ=${hsChain.brake_lcb_lambda ?? 0.75}, c0=${hsChain.brake_var_c0 ?? 0.06}, c1=${hsChain.brake_center_c1 ?? 0.02}）`
+      : `legacy_disagree_k（k=${hsChain.disagree_penalty_k ?? 0.25}）`);
   const mosTip = isSebP1
     ? (isV32Chain
-      ? `P1（${p1VerChain} · ${wbChain.stage_b_pooling_mode || "串行解耦"}）＝Stage-A 三态物理核${d3OnChain ? "＋D3 细网格自校准输出 P_seb_cal" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${wbChain.active_pool_count ?? 10} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）→ 下游 ${bModeChain === "lcb_var_brake" ? `Brake_LCB_VAR06（λ=${hsChain.brake_lcb_lambda ?? 0.75}, c0=${hsChain.brake_var_c0 ?? 0.06}, c1=${hsChain.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsChain.disagree_penalty_k ?? 0.25}）`}；零宽限，不回退旧 P1。`
+      ? `P1（${p1VerChain} · ${wbChain.stage_b_pooling_mode || "串行解耦"}）＝Stage-A 三态物理核${d3OnChain ? "＋D3 细网格自校准输出 P_seb_cal" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${wbChain.active_pool_count ?? 10} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）→ 下游 ${brakeDescChain}；零宽限，不回退旧 P1。`
       : `P1（${p1VerChain}）＝盘中三态物理推演（维持态 / 破云态 / 平流突破态，全字段机场报文＋卫星日照）× 极简融合（${wbChain.active_pool_count ?? 10} 活跃标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`)
     : `P1（${p1VerChain} / p0_mos_bayes_v10）＝盘前预报 × 盘中实况更新，并排除低于已出最高温的温度桶；零宽限，不回退旧 P1。`;
   const det = sdDeterministic(day, true);

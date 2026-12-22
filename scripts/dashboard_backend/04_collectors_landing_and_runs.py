@@ -4490,7 +4490,7 @@ _SEB_LANE_SETTING_KEYS: tuple[str, ...] = (
     "min_maker_spread", "enable_stop_loss", "stop_policy",
     "enable_overpriced_tp", "tp_overpriced_margin",
     "max_entries_per_station_day", "max_daily_cost_usdc", "enabled_at_utc",
-    "dedup_mode", "disagree_penalty_k", "brake_mode",
+    "dedup_mode", "disagree_penalty_k", "brake_mode", "brake_entropy_c",
     "brake_lcb_lambda", "brake_var_c0", "brake_center_c1", "comode_max_gap",
     "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
     "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k",

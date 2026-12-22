@@ -3,7 +3,7 @@
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
 - **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：衔接 SEB-BSM×P1，`max_evidence_lag_hours=0`，`decouple_a_resonance_b` 跨线解耦，曾有 `FULL_SAT` 拒白天 `METAR_ONLY_NO_SAT`；A（37 `C` 站早盘 `tau∈[0.30,0.50)` 单桶买 YES，`0` 桶 `shadow_control=1`），B（49 站午后 `tau≥0.45` 纠缠双桶，允许 A 死桶后入）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：融合 P1（`p0_seb_bayes_v34`，`enable_d3=true`）与校准 `P_seb`（`legacy_disagree_k`：`disagree_penalty_k=0.25`），以极简纯概率连续方程 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），双模证伪或死桶 FOK 止损。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：仅消费校准 `P1`（`p0_seb_bayes_v34`，`enable_d3=true`），经 1-DOF 归一化香农熵刹车（`p1_entropy_brake`：`brake_entropy_c=0.055`，零 Stage-A `P_seb` 耦合）与纯凯利连续方程 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），`p1_mid` 或死桶 FOK 止损。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源

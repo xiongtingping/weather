@@ -1,7 +1,7 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-21T06:05:00Z",
-  "rationale": "Active lanes (2026-12-21 FINAL_ALL3 + Red-Team Pack B SP10-P35): pure-probability execution + neighborhood-plateau microstructure guardrails, zero magic patches. (1) seb_edge_stop: B1 drops p_peak_locked>=0.65 early-tau loophole (only empirical ov_lock with post_pk_adv<=0.05 exempt); B3a walk_only_when_needed=True; B3c aligns max_spread=0.10 (center of monotonic [0.08,0.12] flat plateau, matching OBS_A) while keeping spread_penalty_k=0.35 (1D plateau sweep proved 0.50 double-counts ask half-spread and loses -$13..-$40 across all max_spread in 0.08..0.18); B4a upgrades 1B falling-knife input to min(ask_drop_60m, mid_drop_60m); retains active dual_model_mid SELL_STOP (Pack A dead-bucket immediate priority). (2) obs_vs_fc_shift: Sub-lane A unchanged (tau in [0.30,0.50), Kelly 0.15, max_spread_a=0.10); Sub-lane B adds symmetric max_pair_spread_sum_b=0.24 (flat zero-distortion guardrail matching SEB_2B). Zero-leakage 60d L2 ablation: OOS41 +$233.51 (+19.98% ROI), OOS49 +$236.89 (+17.35% ROI), 60d49 +$303.37 (+14.79% ROI), 4/4 folds & 4/5 clusters positive, P>0=100.0%, retention 88.9%.",
+  "updated_at_utc": "2026-12-22T02:18:00Z",
+  "rationale": "Active lanes (2026-12-22 A2 Pure-P1 Upstream/Downstream Decoupling): (1) seb_edge_stop: completely decouples from Stage-A private P_seb & p_peak_locked — replaces legacy_disagree_k (0.25*|P1-P_seb|), open_peak_edge_floor (0.145*(1-p_peak_locked)), dual_same_mode lock, P_seb confirm/2B-EV/stop vetoes with 1-DOF pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + p1_mid stop-loss (zero Stage-A sharpness rejection; v34 45d OOS All-49 +$213.17 / +21.2% ROI, Act-40 +$201.50 / +23.1%, 60d +$276.77, MaxDD -$19.2, 4/4 folds & 5/5 clusters positive, 90.1% retention, v32_1->v34 +$55.35 pass-through). (2) obs_vs_fc_shift: unchanged (P_seb-native OBS_A + OBS_B).",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -181,8 +181,9 @@
       "max_stop_spread": 0.05,
       "comode_max_gap": 0.0,
       "min_model_confirm_edge": 0.04,
-      "disagree_penalty_k": 0.25,
-      "open_peak_edge_floor": 0.145,
+      "disagree_penalty_k": 0.0,
+      "brake_mode": "p1_entropy_brake",
+      "brake_entropy_c": 0.055,
       "falling_knife_low_px_k": 0.35,
       "steady_min_kelly_f": 0.28,
       "spread_penalty_k": 0.35,
@@ -207,7 +208,7 @@
       "kelly_sizing_enabled": false,
       "require_consistent_sat_mode": false,
       "enable_stop_loss": true,
-      "stop_policy": "dual_model_mid",
+      "stop_policy": "p1_mid",
       "stop_min_bid": 0.02,
       "stop_walk_ticks": 1,
       "stop_min_bid_depth_shares": 1.0,
@@ -225,11 +226,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "SEB-BSM × P1 极简纯概率执行线（2026-12-21 FINAL_ALL3 + Pack B SP10-P35）：P_exec = max(0, P1 - 0.25*|P1 - P_seb|)；TAKER_1B 唯一连续方程 req = max(0.145*(1-p_peak_locked), 0.28*(1-ask)) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask)，单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免，删除 p_peak_locked>=0.65 早盘后门），全 49 站统一 max_ask=0.76、max_spread=0.10（[0.08,0.12] 平坦高原中心）、点差惩罚保持原值 spread_penalty_k=0.35（避免对 ask 已含半点差双扣）、walk_only_when_needed=True；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与双模确认 0.04；保留现役 dual_model_mid SELL_STOP（死桶免受同小时/卫星拦截）。",
-      "brake_mode": "legacy_disagree_k",
-      "brake_lcb_lambda": 0.75,
-      "brake_var_c0": 0.06,
-      "brake_center_c1": 0.02
+      "note": "SEB-BSM × P1 极简纯 P1 顺流执行线（2026-12-22 A2 上下游解耦）：彻底脱钩 Stage-A 私有 P_seb 与 0.145*(1-p_peak_locked)，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.055*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask)，单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免），全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35、walk_only_when_needed=True；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与纯 P1 确认 0.04 / 股数加权 EV +6%；p1_mid 主动止损（死桶免受同小时/卫星拦截）。"
     },
     "tail_overpriced_no": {
       "enabled": false,

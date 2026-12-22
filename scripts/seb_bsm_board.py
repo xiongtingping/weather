@@ -898,8 +898,9 @@ def _compute_board_seb_and_exec(
         lane_cfg = dict(strategy_lanes.lane_settings(strategy_lanes.LANE_SEB_EDGE_STOP))
     except Exception:
         lane_cfg = {}
-    dis_k = float(lane_cfg.get("disagree_penalty_k", 0.25))
-    b_mode = str(lane_cfg.get("brake_mode", "legacy_disagree_k")).strip().lower() or "legacy_disagree_k"
+    dis_k = float(lane_cfg.get("disagree_penalty_k", 0.0))
+    b_mode = str(lane_cfg.get("brake_mode", "p1_entropy_brake")).strip().lower() or "p1_entropy_brake"
+    b_ent_c = float(lane_cfg.get("brake_entropy_c", 0.055))
     b_lam = float(lane_cfg.get("brake_lcb_lambda", 0.75))
     b_c0 = float(lane_cfg.get("brake_var_c0", 0.06))
     b_c1 = float(lane_cfg.get("brake_center_c1", 0.02))
@@ -1045,6 +1046,7 @@ def _compute_board_seb_and_exec(
         hard_excluded_buckets=hard_excluded,
         disagree_penalty_k=dis_k,
         brake_mode=b_mode,
+        brake_entropy_c=b_ent_c,
         brake_lcb_lambda=b_lam,
         brake_var_c0=b_c0,
         brake_center_c1=b_c1,
@@ -1065,6 +1067,8 @@ def _compute_board_seb_and_exec(
         "alpha_seb": joint["alpha_seb"],
         "disagree_penalty_k": joint["disagree_penalty_k"],
         "brake_mode": joint.get("brake_mode"),
+        "brake_entropy_c": joint.get("brake_entropy_c"),
+        "p1_entropy_norm": joint.get("p1_entropy_norm"),
         "brake_lcb_lambda": joint.get("brake_lcb_lambda"),
         "brake_var_c0": joint.get("brake_var_c0"),
         "brake_center_c1": joint.get("brake_center_c1"),

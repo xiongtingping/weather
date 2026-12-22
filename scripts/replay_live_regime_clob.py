@@ -415,6 +415,7 @@ def attach_joint_auxiliary_fields(joint: Mapping[str, Any] | None, fr: Mapping[s
     if joint is None:
         return None
     out = dict(joint)
+    pure_p1 = bool(out.get("pure_p1_mode"))
     for dst_k, src_k in (
         ("tau", "tau"),
         ("hours_to_peak", "hours_to_peak"),
@@ -425,6 +426,8 @@ def attach_joint_auxiliary_fields(joint: Mapping[str, Any] | None, fr: Mapping[s
         ("cooling_from_peak_c", "raw_cool_c"),
         ("p0_mu_c", "p0_mu_c"),
     ):
+        if dst_k == "p_peak_locked" and pure_p1 and out.get("p_peak_locked") is not None:
+            continue
         if src_k in fr and fr[src_k] is not None:
             out[dst_k] = fr[src_k]
     return out
@@ -741,15 +744,16 @@ def _expit(x: float) -> float:
 def resolve_live_disagree_penalty_k() -> float:
     """Read active live `seb_edge_stop.disagree_penalty_k` from `strategy_lanes_v1.json`."""
     cfg = load_strategy_lanes()["lanes"]["seb_edge_stop"]
-    return float(cfg.get("disagree_penalty_k", 0.25))
+    return float(cfg.get("disagree_penalty_k", 0.0))
 
 
 def resolve_live_brake_config(cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Read active live `seb_edge_stop` brake mode & parameters from `strategy_lanes_v1.json`."""
     c = load_strategy_lanes()["lanes"]["seb_edge_stop"] if cfg is None else cfg
     return {
-        "disagree_penalty_k": float(c.get("disagree_penalty_k", 0.25)),
-        "brake_mode": str(c.get("brake_mode", "legacy_disagree_k")).strip().lower() or "legacy_disagree_k",
+        "disagree_penalty_k": float(c.get("disagree_penalty_k", 0.0)),
+        "brake_mode": str(c.get("brake_mode", "p1_entropy_brake")).strip().lower() or "p1_entropy_brake",
+        "brake_entropy_c": float(c.get("brake_entropy_c", 0.055)),
         "brake_lcb_lambda": float(c.get("brake_lcb_lambda", 0.75)),
         "brake_var_c0": float(c.get("brake_var_c0", 0.06)),
         "brake_center_c1": float(c.get("brake_center_c1", 0.02)),
@@ -771,6 +775,7 @@ def precompute_multipoint_joints(
     max_evidence_lag_hours: int | None = None,
     slot_h_map: Mapping[tuple[str, str, int, int], int | None] | None = None,
     brake_mode: str | None = None,
+    brake_entropy_c: float | None = None,
     brake_lcb_lambda: float | None = None,
     brake_var_c0: float | None = None,
     brake_center_c1: float | None = None,
@@ -786,6 +791,7 @@ def precompute_multipoint_joints(
         eff_brake_mode = "legacy_disagree_k"
     else:
         eff_brake_mode = live_brake["brake_mode"]
+    eff_ent_c = live_brake["brake_entropy_c"] if brake_entropy_c is None else float(brake_entropy_c)
     eff_lam = live_brake["brake_lcb_lambda"] if brake_lcb_lambda is None else float(brake_lcb_lambda)
     eff_c0 = live_brake["brake_var_c0"] if brake_var_c0 is None else float(brake_var_c0)
     eff_c1 = live_brake["brake_center_c1"] if brake_center_c1 is None else float(brake_center_c1)
@@ -839,6 +845,7 @@ def precompute_multipoint_joints(
             sigma_fut_eff_c=fr["sigma_fut_eff_c"],
             p0_mu_c=fr["p0_mu_c"],
             brake_mode=eff_brake_mode,
+            brake_entropy_c=eff_ent_c,
             brake_lcb_lambda=eff_lam,
             brake_var_c0=eff_c0,
             brake_center_c1=eff_c1,
@@ -887,9 +894,14 @@ def simulate_seb_regime(
     brake_cfg = resolve_live_brake_config(cfg)
     disagree_k = brake_cfg["disagree_penalty_k"]
     brake_mode_cfg = brake_cfg["brake_mode"]
+    brake_ent_cfg = brake_cfg["brake_entropy_c"]
     brake_lam_cfg = brake_cfg["brake_lcb_lambda"]
     brake_c0_cfg = brake_cfg["brake_var_c0"]
     brake_c1_cfg = brake_cfg["brake_center_c1"]
+    pure_p1_cfg = seb_lane.is_pure_p1_mode(brake_mode=brake_mode_cfg, cfg=cfg)
+    stop_policy_raw = str(cfg.get("stop_policy") or "p1_mid").strip().lower()
+    stop_policy_eff = "p1_mid" if (pure_p1_cfg and stop_policy_raw == "dual_model_mid") else stop_policy_raw
+    enable_stop_loss = bool(cfg.get("enable_stop_loss", True))
     max_ev_lag = resolve_live_max_evidence_lag_hours(cfg)
     min_ask_base = float(abl.get("min_ask", cfg.get("min_ask", 0.18)))
     max_ask_base = float(cfg.get("max_ask", 0.76))
@@ -999,7 +1011,7 @@ def simulate_seb_regime(
                     hard_ex = [ordered[i] for i in sorted(ex_set)]
 
                     # 1) STOP-LOSS CHECK on open 1B position (real L2 bid & depth!)
-                    if open_pos is not None and len(open_pos["buckets"]) == 1 and H in stop_hours and ev_h > open_pos["entry_ev_h"]:
+                    if enable_stop_loss and open_pos is not None and len(open_pos["buckets"]) == 1 and H in stop_hours and ev_h > open_pos["entry_ev_h"]:
                         bk_i = open_pos["buckets"][0]
                         bb = bk["bids"][bk_i]
                         ba = bk["asks"][bk_i]
@@ -1014,6 +1026,7 @@ def simulate_seb_regime(
                             is_dead_bucket=is_dead,
                             stop_min_bid=stop_min_bid,
                             max_stop_spread=max_stop_spread,
+                            stop_policy=stop_policy_eff,
                         )
                         if st_ev["trigger"] and bb is not None and bsh >= stop_min_bid_sh:
                             spx = max(stop_min_bid, round(float(bb) - 0.01 * stop_walk, 4))
@@ -1082,7 +1095,7 @@ def simulate_seb_regime(
                         cfg_overrides
                         and any(
                             k in cfg_overrides
-                            for k in ("brake_mode", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1", "disagree_penalty_k")
+                            for k in ("brake_mode", "brake_entropy_c", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1", "disagree_penalty_k")
                         )
                     )
                     joint = (
@@ -1112,6 +1125,7 @@ def simulate_seb_regime(
                                 sigma_fut_eff_c=fr["sigma_fut_eff_c"],
                                 p0_mu_c=fr["p0_mu_c"],
                                 brake_mode=brake_mode_cfg,
+                                brake_entropy_c=brake_ent_cfg,
                                 brake_lcb_lambda=brake_lam_cfg,
                                 brake_var_c0=brake_c0_cfg,
                                 brake_center_c1=brake_c1_cfg,
@@ -1236,7 +1250,11 @@ def simulate_seb_regime(
                         sp_v_r = selected.get("spread")
                         sp_cost_r = round(sp_pen_r * max(0.0, float(sp_v_r) - sp_free_r), 6) if sp_v_r is not None else 0.0
                         min_conf_r = float(cfg_sel.get("min_model_confirm_edge", 0.04))
-                        conf_cap_r = round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_r, 6)
+                        conf_cap_r = (
+                            round(float(selected["p1"]) - min_conf_r, 6)
+                            if pure_p1_cfg
+                            else round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_r, 6)
+                        )
                         max_buy_cap = min(eff_max_ask, round(p_eff - req_ed_eff - sp_cost_r, 6), conf_cap_r)
                         target_stake, hard_cap = resolve_kelly_leg_sizing(
                             eff_edge=kelly_eff_edge,
@@ -1357,7 +1375,8 @@ def simulate_seb_regime(
                         min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))
                         ev_p1_2b = q1_s * float(p1_vec[i1]) + q2_s * float(p1_vec[i2])
                         ev_ps_2b = q1_s * float(pseb_vec[i1]) + q2_s * float(pseb_vec[i2])
-                        if tot_c_s <= 0.0 or min(ev_p1_2b, ev_ps_2b) < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
+                        ev_chk_2b = ev_p1_2b if pure_p1_cfg else min(ev_p1_2b, ev_ps_2b)
+                        if tot_c_s <= 0.0 or ev_chk_2b < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
                             continue
                         if tot_c_s > (daily_cap - day_spend) + 1e-6:
                             continue

@@ -39,8 +39,10 @@ import replay_live_regime_clob as rlc
 def test_option1_strategy_config_and_kernel_invariants() -> None:
     lanes = load_strategy_lanes()["lanes"]
     cfg = lanes["seb_edge_stop"]
-    assert cfg["disagree_penalty_k"] == pytest.approx(0.25)
-    assert cfg["open_peak_edge_floor"] == pytest.approx(0.145)
+    assert cfg["brake_mode"] == "p1_entropy_brake"
+    assert cfg["brake_entropy_c"] == pytest.approx(0.055)
+    assert cfg["disagree_penalty_k"] == pytest.approx(0.0)
+    assert cfg["stop_policy"] == "p1_mid"
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
     assert cfg["falling_knife_low_px_k"] == pytest.approx(0.35)
     assert "falling_knife_low_px_anchor" not in cfg
@@ -51,6 +53,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["dedup_mode"] == "decouple_a_resonance_b"
     for retired_seb_key in (
+        "open_peak_edge_floor", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1",
         "edge_catalyst", "edge_surge", "edge_steady", "edge_late_lock",
         "tau_prepeak_penalty_k", "tau_prepeak_anchor",
         "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
@@ -163,7 +166,9 @@ def test_materialize_book_rows_and_joint_helpers_shared_with_zero_double_count()
     rows_jp = jpl2._materialize_book_rows(ordered, bk)
     assert rows_rlc == rows_jp
     assert rows_rlc[1]["ask_drop_60m"] == pytest.approx(-0.15)
-    assert jpl2.resolve_live_disagree_penalty_k() == rlc.resolve_live_disagree_penalty_k() == pytest.approx(0.25)
+    assert jpl2.resolve_live_disagree_penalty_k() == rlc.resolve_live_disagree_penalty_k() == pytest.approx(0.0)
+    assert jpl2.resolve_live_brake_config()["brake_mode"] == rlc.resolve_live_brake_config()["brake_mode"] == "p1_entropy_brake"
+    assert jpl2.resolve_live_brake_config()["brake_entropy_c"] == rlc.resolve_live_brake_config()["brake_entropy_c"] == pytest.approx(0.055)
     assert jpl2.resolve_live_max_evidence_lag_hours() == rlc.resolve_live_max_evidence_lag_hours() == 0
 
     # Verify native falling-knife penalty fires ONCE inside select_seb_bsm_p1_action

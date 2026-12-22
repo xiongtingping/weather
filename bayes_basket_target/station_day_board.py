@@ -1028,10 +1028,15 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
                 "peak_hour_day_local": seb_src.get("peak_hour_day_local"),
                 "peak_regime": seb_src.get("peak_regime"),
                 "hours_to_peak": _float(seb_src.get("hours_to_peak")),
+                "hours_to_peak_true": _float(seb_src.get("hours_to_peak_true")),
                 "post_pk_adv": _float(seb_src.get("post_pk_adv")),
                 "rho_effective": _float(seb_src.get("rho_effective")),
                 "m4_convergence_gate": _float(seb_src.get("m4_convergence_gate")),
                 "m4_rho_damp_kappa": _float(seb_src.get("m4_rho_damp_kappa")),
+                "v32_1_h1_yday_gate": _float(seb_src.get("v32_1_h1_yday_gate")),
+                "v32_1_a2b_peclet_mult": _float(seb_src.get("v32_1_a2b_peclet_mult")),
+                "v32_1_dt_airmass_24h_c": _float(seb_src.get("v32_1_dt_airmass_24h_c")),
+                "v32_1_wspd_obs_ms": _float(seb_src.get("v32_1_wspd_obs_ms")),
                 "b0_bucket": b0_bucket_v,
                 "nu": _float(seb_src.get("nu") if seb_src.get("nu") is not None else math_receipt.get("nu")),
                 "rad_forcing_c": _float(seb_src.get("rad_forcing_c") if seb_src.get("rad_forcing_c") is not None else math_receipt.get("rad_forcing_c")),
@@ -1407,10 +1412,11 @@ def _joint_exec_from_lineage(
             peak_regime=p.get("peak_regime"),
             post_pk_adv=p.get("post_pk_adv"),
             hard_excluded_buckets=p["hard_ex"],
-            disagree_penalty_k=float(cfg.get("disagree_penalty_k", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("disagree_penalty_k", 0.25))),
+            disagree_penalty_k=float(cfg.get("disagree_penalty_k", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("disagree_penalty_k", 0.0))),
             sigma_fut_eff_c=p.get("sig_fut_eff") if p.get("sig_fut_eff") is not None else p.get("sig_fut"),
             p0_mu_c=p.get("p0_mu_c"),
-            brake_mode=str(cfg.get("brake_mode", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_mode", "legacy_disagree_k"))),
+            brake_mode=str(cfg.get("brake_mode", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_mode", "p1_entropy_brake"))),
+            brake_entropy_c=float(cfg.get("brake_entropy_c", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_entropy_c", 0.055))),
             brake_lcb_lambda=float(cfg.get("brake_lcb_lambda", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_lcb_lambda", 0.75))),
             brake_var_c0=float(cfg.get("brake_var_c0", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_var_c0", 0.06))),
             brake_center_c1=float(cfg.get("brake_center_c1", SEB_EDGE_STOP_DEFAULT_SETTINGS.get("brake_center_c1", 0.02))),
@@ -5773,7 +5779,30 @@ def _obs_vs_fc_shift_view(
         sig_sub_c: float | None = None
         peak_bias_c: float | None = None
         is_int_m = bool(bw < 1.05)
-        if mu_fut_c is not None and sigma_fut_c is not None and sigma_fut_c > 0.0 and nu_seb is not None and nu_seb > 1.0:
+        _canon_pseb_board = seb_p1.get("canonical_pseb_vec") if isinstance(seb_p1.get("canonical_pseb_vec"), Sequence) else None
+        if isinstance(ordered, Sequence) and _canon_pseb_board is not None and len(_canon_pseb_board) == len(ordered):
+            try:
+                _ex_set_b = {str(b) for b in ((p1_mos or {}).get("excluded") or [])}
+                _cvals_b = [0.0 if str(ordered[i]) in _ex_set_b else max(0.0, float(_canon_pseb_board[i])) for i in range(len(ordered))]
+                _csum_b = sum(_cvals_b)
+                if _csum_b > 0.0 and all(math.isfinite(v) for v in _cvals_b):
+                    if abs(_csum_b - 1.0) > 1e-12:
+                        _cvals_b = [v / _csum_b for v in _cvals_b]
+                    seb_probs_by_b = {str(ordered[i]): float(_cvals_b[i]) for i in range(len(ordered))}
+                    seb_prob_kind = "seb_canonical_pseb_vec"
+                    peak_bias_c = 0.0
+                    _sig_b_v = _float(seb_p1.get("sigma_fut_eff_c")) or _float(sigma_fut_c)
+                    if _sig_b_v is not None:
+                        _tau_b_v = min(max(float(tau_seb if tau_seb is not None else 0.5), 0.0), 1.0)
+                        sig_sub_c = (
+                            math.hypot(float(_sig_b_v), math.sqrt((1.0 / 12.0) * (1.0 - _tau_b_v)))
+                            if is_int_m
+                            else float(_sig_b_v)
+                        )
+            except (TypeError, ValueError):
+                seb_probs_by_b = {}
+                seb_prob_kind = None
+        if not seb_probs_by_b and mu_fut_c is not None and sigma_fut_c is not None and sigma_fut_c > 0.0 and nu_seb is not None and nu_seb > 1.0:
             try:
                 from .seb_bayes_p1 import (  # noqa: PLC0415
                     compute_canonical_mixture_seb_bucket_probabilities,
@@ -5919,7 +5948,7 @@ def _obs_vs_fc_shift_view(
         k_max = len(ordered) - 1
         use_cal_seb_a = (
             bool(settings["use_calibrated_seb_shift_a"])
-            and seb_prob_kind in {"seb_subint_b1", "seb_canonical_mixture_v11", "seb_canonical_mixture_v12"}
+            and seb_prob_kind in {"seb_subint_b1", "seb_canonical_mixture_v11", "seb_canonical_mixture_v12", "seb_canonical_pseb_vec"}
             and bool(seb_probs_by_b)
         )
         seb_mode_idx: int | None = None
@@ -7235,12 +7264,82 @@ def _model_peak(conn, station: str, day: str, zone: ZoneInfo) -> dict[str, Any] 
             "curve_peak_c": round(temp, 2), "curve_step_hours": 3}
 
 
-def past_peak(conn, station: str, day: str, zone: ZoneInfo, now: datetime) -> dict[str, Any]:
-    """User 2026-10-05「过了当日最高峰就不显示当日了」: past the models' warmest
-    hour, and the newest report since then is already below the day's high
-    (the reading has turned down)."""
+def _latest_h2p_peak(
+    conn, station: str, day: str, zone: ZoneInfo, now: datetime
+) -> dict[str, Any] | None:
+    """Canonical peak time derived from the latest COMMITTED P1 envelope's
+    ``hours_to_peak_true`` (falling back to ``hours_to_peak``), anchored to
+    ``evidence_hour`` on the station's local calendar day so ``now >= peak_at``
+    matches ``hours_to_peak <= 0`` on the 24h native hourly curve."""
 
-    peak = _model_peak(conn, station, day, zone)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT decision_at_utc, json_extract(lineage_json,'$.mos_bayes_update_json')"
+            " FROM basket_probability_envelope WHERE station_id=? AND event_date=?"
+            " AND +stage='P1' AND state='COMMITTED' ORDER BY decision_at_utc DESC LIMIT 1",
+            (station, day),
+        ).fetchone()
+    except Exception:  # noqa: BLE001 -- absent table/column falls back to _model_peak
+        return None
+    if row is None or not row[1]:
+        return None
+    mos = _json(row[1], {})
+    seb_src = mos.get("seb_bayes_p1") if isinstance(mos.get("seb_bayes_p1"), Mapping) else {}
+    math_rec = mos.get("math_receipt") if isinstance(mos.get("math_receipt"), Mapping) else {}
+    h2p_true = _float(seb_src.get("hours_to_peak_true"))
+    h2p_leg = _float(
+        seb_src.get("hours_to_peak")
+        if seb_src.get("hours_to_peak") is not None
+        else math_rec.get("hours_to_peak")
+    )
+    if h2p_true is not None:
+        h2p_val, source = h2p_true, "hours_to_peak_true"
+    elif h2p_leg is not None:
+        h2p_val, source = h2p_leg, "hours_to_peak"
+    else:
+        return None
+    dec_at = _utc(row[0])
+    ev_h = _float(mos.get("evidence_hour"))
+    if ev_h is not None:
+        try:
+            y, m, d = (int(x) for x in day.split("-"))
+            peak_local_dt = datetime(y, m, d, 0, 0, tzinfo=zone) + timedelta(hours=ev_h + h2p_val)
+        except (TypeError, ValueError):
+            peak_local_dt = None
+    else:
+        peak_local_dt = None
+    if peak_local_dt is None:
+        if dec_at is None:
+            return None
+        peak_local_dt = (dec_at + timedelta(hours=h2p_val)).astimezone(zone)
+    peak_at = peak_local_dt.astimezone(timezone.utc)
+    h2p_now = round((peak_at - now).total_seconds() / 3600.0, 2)
+    c_fut_max = _float(seb_src.get("c_fut_max_c"))
+    return {
+        "peak_at_utc": _iso(peak_at),
+        "peak_local": peak_local_dt.strftime("%H:%M"),
+        "curve_peak_c": None,
+        "curve_step_hours": 1,
+        "source": source,
+        "hours_to_peak": h2p_now,
+        "hours_to_peak_at_decision": round(h2p_val, 2),
+        "c_fut_max_c": c_fut_max,
+        "peak_regime": seb_src.get("peak_regime"),
+        "decision_at_utc": _iso(dec_at) if dec_at is not None else None,
+    }
+
+
+def past_peak(conn, station: str, day: str, zone: ZoneInfo, now: datetime) -> dict[str, Any]:
+    """Past-peak verdict aligned to the latest P1 ``hours_to_peak_true`` (or
+    ``hours_to_peak``), falling back to ``_model_peak`` (3h P0 curve) only when
+    no P1 ``hours_to_peak`` is available yet.  Requires both the newest report
+    since peak to be strictly below the running day high AND no remaining
+    forecast peak above the running day high (``c_fut_max_c <= running_high_c``,
+    guarding against evening warm fronts / double-peak days)."""
+
+    peak = _latest_h2p_peak(conn, station, day, zone, now) or _model_peak(conn, station, day, zone)
     metar = _metar(station, day, zone)
     high = _settled_high(metar)
     latest = next((m for m in reversed(metar) if m["temp_c"] is not None), None)
@@ -7249,10 +7348,15 @@ def past_peak(conn, station: str, day: str, zone: ZoneInfo, now: datetime) -> di
               "latest_local": None if latest is None else latest["local"]}
     if peak is None or latest is None or high is None:
         return result
+    c_fut_max = _float(peak.get("c_fut_max_c"))
+    future_exceeds_high = bool(c_fut_max is not None and c_fut_max > high)
+    result["future_exceeds_high"] = future_exceeds_high
     peak_at = _utc(peak["peak_at_utc"])
     latest_at = _utc(latest["valid_at_utc"])
     result["past"] = bool(
-        now >= peak_at and latest_at is not None and latest_at >= peak_at
+        not future_exceeds_high
+        and peak_at is not None and now >= peak_at
+        and latest_at is not None and latest_at >= peak_at
         and latest["temp_c"] < high
     )
     return result

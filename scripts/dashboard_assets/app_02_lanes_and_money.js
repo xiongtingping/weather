@@ -823,12 +823,14 @@ function _lcLaneLiveOnText(key){
   if(key === "seb_edge_stop"){
     const HS = ((typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {});
     if(Object.keys(HS).length){
-      const disK = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.25;
-      const bMode = String(HS.brake_mode || "legacy_disagree_k").toLowerCase();
-      const bTxt = bMode === "lcb_var_brake"
-        ? `Brake_LCB_VAR06（λ=${HS.brake_lcb_lambda ?? 0.75}, c0=${HS.brake_var_c0 ?? 0.06}, c1=${HS.brake_center_c1 ?? 0.02}）`
-        : `P_exec=max(0, P1−${disK}·|P1−P_seb|)`;
-      return `实盘举旗时，${bTxt}，τ≥${HS.min_entry_tau ?? 0.22} & h2p≤${HS.max_entry_hours_to_peak ?? 4.2}h 执行 TAKER_1B${HS.enable_2b_cover ? "+2B" : ""}，全三态凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}%、STEADY墙k=${HS.steady_ask_depth_wall_k ?? 0.08}、跌刀k=${HS.falling_knife_low_px_k ?? 0.45}；止损${HS.enable_stop_loss === false ? "关" : "开"}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+      const disK = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.0;
+      const bMode = String(HS.brake_mode || "p1_entropy_brake").toLowerCase();
+      const bTxt = bMode === "p1_entropy_brake"
+        ? `P_exec=max(0, P1−${HS.brake_entropy_c ?? 0.055}·H̃(P1))`
+        : (bMode === "lcb_var_brake"
+          ? `Brake_LCB_VAR06（λ=${HS.brake_lcb_lambda ?? 0.75}, c0=${HS.brake_var_c0 ?? 0.06}, c1=${HS.brake_center_c1 ?? 0.02}）`
+          : `P_exec=max(0, P1−${disK}·|P1−P_seb|)`);
+      return `实盘举旗时，${bTxt}，τ≥${HS.min_entry_tau ?? 0.30} & h2p≤${HS.max_entry_hours_to_peak ?? 4.2}h 执行 TAKER_1B${HS.enable_2b_cover ? "+2B" : ""}，全三态凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}%、STEADY墙k=${HS.steady_ask_depth_wall_k ?? 0.08}、跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)；止损${HS.enable_stop_loss === false ? "关" : "开"}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
     }
   }
   return (LC_LANES[key] && LC_LANES[key].on) || "";
@@ -981,6 +983,38 @@ function liveReadiness(){
     return [`class="mono" data-sort="${v.toFixed(4)}" title="P1 平均绝对误差 MAE = |真值 − P1 均值|（°C，越小越准）· ${calWindowLabel} ${p1.station_days} 站日"`,
       `${v.toFixed(2)}°`];
   };
+  const ARCH_CLUSTER_META = {
+    G1_BASIN_VALLEY_FOG:     {code:"A1", zh:"盆地河谷雾站"},
+    G2_MARINE_STRATUS_COAST: {code:"A2", zh:"海洋层云海岸"},
+    G3_TROPICAL_CONVECTIVE:  {code:"A3", zh:"热带对流站"},
+    G4_NA_CONTINENTAL_HIRES: {code:"A4", zh:"北美大陆站"},
+    G5_EURASIA_MIDLAT_INLAND:{code:"A5", zh:"欧亚中纬内陆"},
+    G6_ARID_MONSOON_SUBTROP: {code:"A6", zh:"干旱/季风站"},
+    G7_HIGHLAND_SH_SUBTROP:  {code:"A7", zh:"高原/南半球亚热带"},
+  };
+  const ARCH_CLUSTER_FALLBACK = {
+    ZUUU:"G1_BASIN_VALLEY_FOG", ZUCK:"G1_BASIN_VALLEY_FOG", ZHHH:"G1_BASIN_VALLEY_FOG", LIMC:"G1_BASIN_VALLEY_FOG",
+    KSFO:"G2_MARINE_STRATUS_COAST", KLAX:"G2_MARINE_STRATUS_COAST", KSEA:"G2_MARINE_STRATUS_COAST", EGLC:"G2_MARINE_STRATUS_COAST",
+    EHAM:"G2_MARINE_STRATUS_COAST", RKPK:"G2_MARINE_STRATUS_COAST", RKSI:"G2_MARINE_STRATUS_COAST", RJTT:"G2_MARINE_STRATUS_COAST",
+    ZSQD:"G2_MARINE_STRATUS_COAST", ZSPD:"G2_MARINE_STRATUS_COAST", NZWN:"G2_MARINE_STRATUS_COAST", FACT:"G2_MARINE_STRATUS_COAST",
+    WSSS:"G3_TROPICAL_CONVECTIVE", WMKK:"G3_TROPICAL_CONVECTIVE", RPLL:"G3_TROPICAL_CONVECTIVE", MPMG:"G3_TROPICAL_CONVECTIVE",
+    KMIA:"G3_TROPICAL_CONVECTIVE", KHOU:"G3_TROPICAL_CONVECTIVE", RCSS:"G3_TROPICAL_CONVECTIVE", ZGGG:"G3_TROPICAL_CONVECTIVE", ZGSZ:"G3_TROPICAL_CONVECTIVE",
+    KDEN:"G4_NA_CONTINENTAL_HIRES", KBKF:"G4_NA_CONTINENTAL_HIRES", KDAL:"G4_NA_CONTINENTAL_HIRES", KAUS:"G4_NA_CONTINENTAL_HIRES",
+    KORD:"G4_NA_CONTINENTAL_HIRES", KATL:"G4_NA_CONTINENTAL_HIRES", KLGA:"G4_NA_CONTINENTAL_HIRES", CYYZ:"G4_NA_CONTINENTAL_HIRES",
+    EDDM:"G5_EURASIA_MIDLAT_INLAND", EFHK:"G5_EURASIA_MIDLAT_INLAND", EPWA:"G5_EURASIA_MIDLAT_INLAND", LFPB:"G5_EURASIA_MIDLAT_INLAND",
+    LEMD:"G5_EURASIA_MIDLAT_INLAND", LTAC:"G5_EURASIA_MIDLAT_INLAND", LTFM:"G5_EURASIA_MIDLAT_INLAND", UUWW:"G5_EURASIA_MIDLAT_INLAND", ZBAA:"G5_EURASIA_MIDLAT_INLAND",
+    OEJN:"G6_ARID_MONSOON_SUBTROP", LLBG:"G6_ARID_MONSOON_SUBTROP", OPKC:"G6_ARID_MONSOON_SUBTROP", VILK:"G6_ARID_MONSOON_SUBTROP",
+    MMMX:"G7_HIGHLAND_SH_SUBTROP", SAEZ:"G7_HIGHLAND_SH_SUBTROP", SBGR:"G7_HIGHLAND_SH_SUBTROP",
+  };
+  const archKeyOf = r => String((r && r.archetype) || ARCH_CLUSTER_FALLBACK[r && r.station] || "");
+  const archClusterCell = r => {
+    const raw = archKeyOf(r);
+    const meta = ARCH_CLUSTER_META[raw];
+    if(!meta) return ['class="muted" data-sort-text=""', "—"];
+    const lbl = `${meta.code} ${meta.zh}`;
+    return [`style="white-space:nowrap" data-sort-text="${h(meta.code)}_${h(r.station)}" title="${h(lbl)}（${h(raw)}）"`,
+      `<span class="mono" style="font-weight:600">${h(meta.code)}</span> <span class="muted">${h(meta.zh)}</span>`];
+  };
   // Station roster: prefer backend-supplied L.stations; fall back to the union
   // of control-plane station lists (and GEO) so a cached empty array never
   // blanks out the 49-station gate table.
@@ -996,6 +1030,7 @@ function liveReadiness(){
       ])].sort().map(sid => ({
         station: sid,
         station_label: "",
+        archetype: ARCH_CLUSTER_FALLBACK[sid] || "",
         climate_jump_c: null,
         shape_gap_buckets: null,
       }));
@@ -1088,6 +1123,53 @@ function liveReadiness(){
       </tr></thead><tbody>${regRows}</tbody></table></div>
     <div class="muted" style="margin-top:6px">按地理大区汇总实况偏移线（obs_vs_fc_shift）与混合线（seb_edge_stop）已结算盈亏(U) 与 ROI；点击表头可排序。</div>
     </details>` : "";
+  // Group subtotals by SEB Stage-A terrain-climate archetype cluster (A1–A7): obs_vs_fc_shift + seb_edge_stop.
+  const archMap = new Map();
+  stationRows.forEach(r => {
+    const raw = archKeyOf(r);
+    const ak = ARCH_CLUSTER_META[raw] ? raw : "__OTHER__";
+    const a = archMap.get(ak) || {n:0, stations:[], obs_e:0, obs_s:0, obs_p:0, obs_w:0, obs_c:0, obs_pnl:0, a_c:0, a_pnl:0, a_s:0, a_p:0, b_c:0, b_pnl:0, b_s:0, b_p:0, h_e:0, h_s:0, h_p:0, h_w:0, h_c:0, h_pnl:0};
+    const x = obsOf(r.station), y = hybOf(r.station);
+    a.n++;
+    a.stations.push(r.station);
+    a.obs_e += Number(x.entries||0); a.obs_s += Number(x.settled_entries||0); a.obs_p += Number(x.pending_entries||0);
+    a.obs_w += Number(x.wins||0); a.obs_c += Number(x.cost_usdc||0); a.obs_pnl += Number(x.pnl_usdc||0);
+    a.a_c += Number(x.a_cost_usdc||0); a.a_pnl += Number(x.a_pnl_usdc||0); a.a_s += Number(x.a_settled_entries||0); a.a_p += Number(x.a_pending_entries||0);
+    a.b_c += Number(x.b_cost_usdc||0); a.b_pnl += Number(x.b_pnl_usdc||0); a.b_s += Number(x.b_settled_entries||0); a.b_p += Number(x.b_pending_entries||0);
+    a.h_e += Number(y.entries||0); a.h_s += Number(y.settled_entries||0); a.h_p += Number(y.pending_entries||0);
+    a.h_w += Number(y.wins||0); a.h_c += Number(y.cost_usdc||0); a.h_pnl += Number(y.pnl_usdc||0);
+    archMap.set(ak, a);
+  });
+  const archOrder = [...Object.keys(ARCH_CLUSTER_META), ...(archMap.has("__OTHER__") ? ["__OTHER__"] : [])];
+  const archRows = archOrder.map(ak => {
+    const a = archMap.get(ak); if(!a) return "";
+    const meta = ARCH_CLUSTER_META[ak];
+    const lbl = meta ? `${meta.code} ${meta.zh}` : "未分类";
+    const sortKey = meta ? meta.code : "ZZ";
+    const tip = `${lbl}${meta ? `（${ak}）` : ""} · 含 ${a.n} 站：${a.stations.join("、")}`;
+    const totE = a.obs_e + a.h_e, totS = a.obs_s + a.h_s, totP = a.obs_p + a.h_p;
+    const totW = a.obs_w + a.h_w, totC = a.obs_c + a.h_c, totPnl = a.obs_pnl + a.h_pnl;
+    const hr = totS > 0 ? totW / totS : null;
+    const nameHtml = meta
+      ? `<span class="mono" style="font-weight:600">${h(meta.code)}</span> ${h(meta.zh)}`
+      : `<span class="muted">未分类</span>`;
+    return `<tr><td style="white-space:nowrap" data-sort-text="${h(sortKey)}" title="${h(tip)}">${nameHtml}</td><td class="mono" data-sort="${a.n}">${a.n}</td>
+      <td class="mono" data-sort="${totE}">${totE ? `${totE} (${totS}${totP ? `/${totP}待` : ""})` : "—"}</td>
+      <td class="mono" data-sort="${hr != null ? hr.toFixed(4) : ""}">${totS ? `${(100*hr).toFixed(1)}% (${totW}/${totS})` : "—"}</td>
+      ${tdOf(pnlCell(a.a_pnl, a.a_c, a.a_s, a.a_p))}
+      ${tdOf(pnlCell(a.b_pnl, a.b_c, a.b_s, a.b_p))}
+      ${tdOf(pnlCell(a.obs_pnl, a.obs_c, a.obs_s, a.obs_p))}
+      ${tdOf(pnlCell(a.h_pnl, a.h_c, a.h_s, a.h_p))}
+      ${tdOf(pnlCell(totPnl, totC, totS, totP, `${lbl}总计`, true))}
+      <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
+  }).join("");
+  const archClusterBlock = archRows ? `<details class="note" open style="margin-top:12px">
+    <summary style="${subHeadStyle}">🏔️ 按地形气候簇分组小计（A1–A7 原型） <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">实况偏移线 ＋ 混合线 · 点击表头排序</span></summary>
+    <div class="scroll"><table><thead><tr>
+      <th>地形气候簇</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>偏移 A</th><th>偏移 B</th><th>偏移合计</th><th>混合线</th><th>总盈亏</th><th>总投入</th>
+      </tr></thead><tbody>${archRows}</tbody></table></div>
+    <div class="muted" style="margin-top:6px">按 SEB Stage-A 地形气候原型（A1–A7）汇总实况偏移线（obs_vs_fc_shift）与混合线（seb_edge_stop）已结算盈亏(U) 与 ROI；悬停簇名查看包含站点，点击表头可排序。</div>
+    </details>` : "";
   const MISS = ['class="mono muted"', "—"];
   const COLUMN_GROUPS = [
     ["站点与开关", [
@@ -1104,6 +1186,8 @@ function liveReadiness(){
         return [`class="mono" style="white-space:nowrap" data-sort-text="${h(r.station)}"`,
           `<button type="button" class="lc-st-link lc-st-cell${ordered?" ordered":""}" onclick="sdJumpToStation('${h(r.station)}')" title="${h(stTip)}"><span><span data-lc-state="${h(r.station)}">${allow.has(r.station)?"✔ ":(barred.has(r.station)?"⛔ ":(waiting.has(r.station)?"⏳ ":""))}</span>${h(r.station)}</span>${r.station_label?`<small>${h(r.station_label)}</small>`:""}</button>`];
       }},
+      {th:['title="SEB Stage-A 地形气候原型分类（A1–A7，来自 station_archetypes_and_regimes_v1）"', "地形气候簇"],
+        td:r=>archClusterCell(r)},
       {th:['title="人工闸门图标开关（三者互斥，点击即写盘并记审计）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察"', "闸门"],
         td:r=>['style="white-space:nowrap"', lcGateButtons(r.station, barred.has(r.station),
           waived.has(r.station), heldSet.has(r.station), autoBar.has(r.station))]},
@@ -1227,8 +1311,10 @@ function liveReadiness(){
   const allRoi = allCost > 0 ? allPnl / allCost : null;
   const p0Fleet = p0CalTbl.fleet || {}, p1Fleet = p1CalTbl.fleet || {};
   const fleetDls = (p0Fleet.nll != null && p1Fleet.nll != null) ? (Number(p1Fleet.nll) - Number(p0Fleet.nll)) : null;
+  const archCount = new Set(stationRows.map(archKeyOf).filter(k => ARCH_CLUSTER_META[k])).size;
   const footCells = [
     ['class="mono"', `合计 (${stationRows.length}站)`],
+    ['class="muted"', archCount ? `${archCount}簇` : "—"],
     ['class="muted"', "—"],
     totHitCell({settled_entries:tot.obs_set, pending_entries:tot.obs_pend, wins:tot.obs_wins}, {settled_entries:tot.hyb_set, pending_entries:tot.hyb_pend, wins:tot.hyb_wins}),
     pnlCell(tot.a_pnl, tot.a_cost, tot.a_set, tot.a_pend, "全队子车道 A"),
@@ -1248,7 +1334,9 @@ function liveReadiness(){
          `${(tot.sp_sum/tot.sp_n).toFixed(2)}°<br><span class="muted" style="font-size:10.5px">${tot.sp_mult_n>0?`×${(tot.sp_mult_sum/tot.sp_mult_n).toFixed(2)}`:`${tot.sp_n}站`}</span>`]
       : ['class="mono muted"', "—"],
   ];
-  const footRow = `<tr>${footCells.map((c, idx) => cell("td", c, idx === 2 || idx === 8)).join("")}</tr>`;
+  const groupEdges = new Set();
+  { let _colOff = 0; COLUMN_GROUPS.forEach(([_, cols], gi) => { if(gi > 0) groupEdges.add(_colOff); _colOff += cols.length; }); }
+  const footRow = `<tr>${footCells.map((c, idx) => cell("td", c, groupEdges.has(idx))).join("")}</tr>`;
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
   return `<h2>站点闸门与各站实盘明细（实况偏移线 ＋ 混合线）</h2>
@@ -1261,6 +1349,7 @@ function liveReadiness(){
       <button type="button" class="lc-bulk" data-bulk="bar_all" disabled
         onclick="lcBulk(this)"
         title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button></div>
+    ${archClusterBlock}
     ${regionBlock}
     ${groupBlock}
     <div class="scroll" style="max-height:480px;margin-top:6px">

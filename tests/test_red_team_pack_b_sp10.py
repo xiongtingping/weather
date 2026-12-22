@@ -27,7 +27,7 @@ def test_pack_b_live_config_values_and_active_sell_stop() -> None:
     assert seb["max_spread"] == pytest.approx(0.10)
     assert seb["spread_penalty_k"] == pytest.approx(0.35)
     assert seb["enable_stop_loss"] is True
-    assert seb["stop_policy"] == "dual_model_mid"
+    assert seb["stop_policy"] == "p1_mid"
     assert obs["max_spread_a"] == pytest.approx(0.10)
     assert obs["max_pair_spread_sum_b"] == pytest.approx(0.24)
 

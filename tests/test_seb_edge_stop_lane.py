@@ -754,7 +754,7 @@ def test_taker_2b_independent_leg_shares_and_atomic_abort_on_thin_leg_miss(
     # Floor-locked at 20°C (<=18°C, 19°C dead), mu_fut=20.58 splits mass ~44%/46% across 20°C and 21°C!
     # Asks: 20°C=0.38, 21°C=0.41 (csum=0.79). Neither single leg clears TAKER_1B (~0.05-0.06 < req 0.070),
     # while 20°C+21°C combined P_exec ~ 0.90 vs csum=0.79 (edge +0.11 >= 0.08) triggers TAKER_2B!
-    asks_2b = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.38, "21°C": 0.41, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
+    asks_2b = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.35, "21°C": 0.38, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.03}
     bids_2b = {b: max(0.01, round(v - 0.02, 2)) for b, v in asks_2b.items()}
     # Make 21°C thinner ($3.28 depth < 20°C $15.20 depth) so 21°C MUST be sent first!
     depths_2b = {"20°C": 40.0, "21°C": 8.0}
@@ -1037,12 +1037,15 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["stop_max_evidence_lag_hours"] == 1
     assert cfg["max_model_age_seconds"] == 1800.0
     assert cfg["max_observation_age_seconds"] == 2100.0
-    assert cfg["disagree_penalty_k"] == 0.25
+    assert cfg["disagree_penalty_k"] == 0.0
+    assert cfg["brake_mode"] == "p1_entropy_brake"
+    assert cfg["brake_entropy_c"] == pytest.approx(0.055)
     assert cfg["comode_max_gap"] == 0.0
-    assert cfg["open_peak_edge_floor"] == 0.145
+    assert "open_peak_edge_floor" not in cfg
     assert cfg["steady_min_kelly_f"] == 0.28
     assert cfg["falling_knife_low_px_k"] == 0.35
     for retired_k in (
+        "open_peak_edge_floor", "brake_lcb_lambda", "brake_var_c0", "brake_center_c1",
         "stale_prior_penalty_k", "shift_lead_penalty_k", "stale_p0_kelly_damp_k",
         "falling_knife_low_px_anchor", "knife_edge_penalty_k", "uncensored_sigma_penalty_k",
         "steady_ask_depth_wall_k", "prepeak_horizon_penalty_k", "tau_prepeak_penalty_k",
@@ -1062,7 +1065,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["dedup_mode"] == "decouple_a_resonance_b"
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["enable_stop_loss"] is True
-    assert cfg["stop_policy"] == "dual_model_mid"
+    assert cfg["stop_policy"] == "p1_mid"
     assert cfg["enable_overpriced_tp"] is False
     assert cfg["max_entries_per_station_day"] == 2
     assert cfg["entry_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
