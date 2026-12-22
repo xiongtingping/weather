@@ -1,0 +1,194 @@
+"""Regression tests for Grid Fix 1+2+3:
+1. _SAMPLING_CACHE isolation across models sharing md5GridSection (IFS_HRES vs AIFS).
+2. Dual-threshold coastal mixed-cell stay rule (stay >= 0.30, relocate < 0.30 -> >= 0.50)
+   on both regular grids (nearest_land_points) and unstructured grids (place_on_cells).
+3. Unified ensemble land-mask resolver (ensemble_land_mask.resolve_ensemble_points)
+   and ICON-EPS FR_LAND grid placement upgrade.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bayes_basket_target import dwd_icon_eps_archive as icon_eps  # noqa: E402
+from bayes_basket_target import ensemble_land_mask as elm  # noqa: E402
+from bayes_basket_target import native_deterministic_point_archive as native  # noqa: E402
+from bayes_basket_target import noaa_conus_archive as conus  # noqa: E402
+
+NX, NY = 5, 5
+STEP = 0.02
+
+
+class _FakeEccodes:
+    def codes_handle_new_from_message(self, _ctx, buf, _n):
+        return bytes(buf)
+
+    def codes_handle_delete(self, _h):
+        return 0
+
+
+def _install_multi_mask_grid(monkeypatch, masks_by_msg: dict[bytes, np.ndarray], *, identity: str = "same-0p25-md5"):
+    lats = np.repeat(33.90 + STEP * np.arange(NY), NX)
+    lons = np.tile(-118.42 + STEP * np.arange(NX), NY) % 360.0
+    longs = {b"Nx": NX, b"alternativeRowScanning": 0, b"bitmapPresent": 0}
+
+    def _array(_lib, handle, key):
+        if key == b"latitudes":
+            return lats
+        if key == b"longitudes":
+            return lons
+        if key == b"values":
+            return masks_by_msg[handle]
+        raise KeyError(key)
+
+    monkeypatch.setattr(conus, "_eccodes", lambda: _FakeEccodes())
+    monkeypatch.setattr(conus.GridPointReader, "_long", staticmethod(lambda _l, _h, k: longs[k]))
+    monkeypatch.setattr(conus.GridPointReader, "_array", staticmethod(_array))
+    monkeypatch.setattr(conus.GridPointReader, "_grid_identity", staticmethod(lambda _l, _h: identity))
+    monkeypatch.setattr(conus, "_SAMPLING_CACHE", {})
+    return lats, lons
+
+
+def test_sampling_cache_isolates_distinct_land_masks_sharing_md5_grid_section(monkeypatch):
+    """IFS_HRES and AIFS share md5GridSection on 0.25 deg; neither may poison the other."""
+    center = 2 * NX + 2
+    east = 2 * NX + 3
+    mask_a = np.ones(NX * NY, dtype=float)
+    mask_a[center] = 0.10  # water in model A -> must relocate to east
+    mask_b = np.ones(NX * NY, dtype=float)
+    mask_b[center] = 0.90  # land in model B -> must stay
+
+    msg_a, msg_b = b"GRIB_MASK_MODEL_A_7777", b"GRIB_MASK_MODEL_B_7777"
+    lats, lons = _install_multi_mask_grid(monkeypatch, {msg_a: mask_a, msg_b: mask_b})
+    pt = (float(lats[center]) + 0.001, float(lons[center]) - 360.0 + 0.002)
+
+    [res_a] = conus.nearest_land_points(msg_a, [pt])
+    [res_b] = conus.nearest_land_points(msg_b, [pt])
+    assert res_a["moved"] is True
+    assert res_a["latitude"] == pytest.approx(float(lats[east]))
+    assert res_b["moved"] is False
+    assert (res_b["latitude"], res_b["longitude"]) == pt
+
+
+def test_dual_threshold_keeps_coastal_mixed_cell_and_moves_pure_water_to_0p50(monkeypatch):
+    """Regular grid: lsm=0.44 stays; lsm=0.09 moves to >=0.50 (skipping 0.35 neighbor)."""
+    center = 2 * NX + 2
+    east = 2 * NX + 3
+    west = 2 * NX + 1
+    mask = np.full(NX * NY, 0.0, dtype=float)
+    mask[center] = 0.44  # KLAX-like coastal mixed cell
+    mask[east] = 1.00
+    msg_coastal = b"GRIB_COASTAL_044_7777"
+
+    mask_sea = np.full(NX * NY, 0.0, dtype=float)
+    mask_sea[center] = 0.09  # WSSS-like pure sea cell
+    mask_sea[east] = 0.35    # below 0.50 move target -> skipped
+    mask_sea[west] = 0.70    # >= 0.50 move target -> selected
+    msg_sea = b"GRIB_SEA_009_7777"
+
+    lats, lons = _install_multi_mask_grid(monkeypatch, {msg_coastal: mask, msg_sea: mask_sea})
+    pt = (float(lats[center]), float(lons[center]) - 360.0 + 0.001)  # slightly east of center
+
+    [res_coast] = conus.nearest_land_points(msg_coastal, [pt])
+    assert res_coast["moved"] is False
+    assert (res_coast["latitude"], res_coast["longitude"]) == pt
+
+    [res_sea] = conus.nearest_land_points(msg_sea, [pt])
+    assert res_sea["moved"] is True
+    assert res_sea["longitude"] == pytest.approx(float(lons[west]) - 360.0)
+
+
+def test_place_on_cells_unstructured_dual_threshold():
+    """ICON unstructured grid: FR_LAND=0.36 stays, FR_LAND=0.15 relocates to >=0.50."""
+    lats = np.array([37.62, 37.62, 37.62, 37.68])
+    lons = np.array([-122.37, -122.35, -122.40, -122.37])
+    land = np.array([0.36, 0.15, 0.38, 0.85])
+    placed = native.place_on_cells(
+        {"COAST_MIX": (37.62, -122.37), "PURE_SEA": (37.62, -122.35)},
+        latitudes=lats,
+        longitudes=lons,
+        land=land,
+    )
+    assert placed["COAST_MIX"]["moved"] is False
+    assert placed["COAST_MIX"]["index"] == 0
+    assert placed["COAST_MIX"]["stay_land_min"] == pytest.approx(conus.STAY_LAND_FRACTION_MIN)
+    # PURE_SEA nearest is idx 1 (0.15 < 0.30); idx 0 (0.36) and idx 2 (0.38) are < 0.50;
+    # must relocate to idx 3 (0.85 >= 0.50).
+    assert placed["PURE_SEA"]["moved"] is True
+    assert placed["PURE_SEA"]["index"] == 3
+
+
+def test_icon_eps_grid_index_uses_fr_land_and_upgrades_legacy_cache(tmp_path, monkeypatch):
+    """ICON-EPS _grid_index upgrades legacy raw-nearest station_points.json using FR_LAND."""
+    n_pts = 4
+    lats = [31.15, 31.15, 31.20, 31.25]
+    lons = [121.80, 121.85, 121.80, 121.80]
+    fr_land = [0.15, 1.00, 0.40, 0.90]
+    grid_uuid = "a" * 32
+    folder = tmp_path / grid_uuid / str(n_pts)
+    folder.mkdir(parents=True)
+    (folder / "clat.f64").write_bytes(struct.pack(f">{n_pts}d", *lats))
+    (folder / "clon.f64").write_bytes(struct.pack(f">{n_pts}d", *lons))
+    (folder / "fr_land.f64").write_bytes(struct.pack(f">{n_pts}d", *fr_land))
+    # Legacy cache without stay_land_min pointing ZSPD to water cell 0
+    (folder / "station_points.json").write_text(
+        json.dumps({"point_count": n_pts, "stations": {"ZSPD": 0}}), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(icon_eps, "GRID_POINT_COUNTS", frozenset({n_pts}))
+    monkeypatch.setattr(
+        icon_eps,
+        "station_coordinates",
+        lambda st: {"latitude": 31.146, "longitude": 121.800},
+    )
+    out = icon_eps._grid_index(
+        client=None,
+        library=None,
+        run_init=datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+        grid_uuid=grid_uuid,
+        station_ids=["ZSPD"],
+        cache_dir=tmp_path,
+        point_count=n_pts,
+    )
+    # Cell 0 has FR_LAND=0.15 < 0.30; must relocate to nearest >= 0.50 cell (idx 1, FR_LAND=1.00).
+    assert out["ZSPD"] == 1
+    saved = json.loads((folder / "station_points.json").read_text(encoding="utf-8"))
+    assert saved["stay_land_min"] == pytest.approx(conus.STAY_LAND_FRACTION_MIN)
+    assert saved["stations"]["ZSPD"] == 1
+
+
+@pytest.mark.skipif(
+    not (elm.LAND_MASK_DIR / "gefs_0p50.grib2").is_file(),
+    reason="local cached ensemble land masks not present",
+)
+def test_cached_ensemble_land_masks_resolve_key_coastal_stations_without_network():
+    pts = [
+        ("KLAX", 33.93817, -118.38660),
+        ("RJTT", 35.55300, 139.78100),
+        ("WSSS", 1.36800, 103.98200),
+        ("ZSPD", 31.14600, 121.80000),
+        ("RKPK", 35.17900, 128.93800),
+        ("CYYZ", 43.67900, -79.62900),
+    ]
+    # IFS 0.25: KLAX (0.44) & RJTT (0.41) stay; WSSS (0.09) moves to (1.50, 104.00)
+    ifs_res = dict((st, (lat, lon)) for st, lat, lon in elm.resolve_ensemble_points("ifs_0p25", pts))
+    assert ifs_res["KLAX"] == (33.93817, -118.38660)
+    assert ifs_res["RJTT"] == (35.55300, 139.78100)
+    assert ifs_res["WSSS"] == pytest.approx((1.5, 104.0))
+
+    # GEFS 0.50: ZSPD, RKPK, CYYZ all relocate out of water onto land
+    gefs_res = dict((st, (lat, lon)) for st, lat, lon in elm.resolve_ensemble_points("gefs_0p50", pts))
+    assert gefs_res["ZSPD"] == pytest.approx((31.0, 121.5))
+    assert gefs_res["RKPK"] == pytest.approx((35.5, 129.0))
+    assert gefs_res["CYYZ"] == pytest.approx((43.5, -80.0))

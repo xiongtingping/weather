@@ -1,29 +1,12 @@
 """Official DWD ICON Global EPS native member archive for one station-day.
 
-This is the missing first link for `DWD_ICON_GLOBAL_EPS`.  Every downstream
-piece already exists -- arrival index, strict OOS, daily curve, training facts,
-coverage matrix -- but they had no official capture to consume, so the system
-survived only as an Open-Meteo republisher with no native run cycle and could
-never qualify for a `d2`/`18Z` cross-ensemble candidate slot.
-
-Three properties make ICON different from the GEFS/ECMWF collectors:
-
-* One object holds all 40 members as separate GRIB messages keyed by
-  ``perturbationNumber``.  GEFS publishes one object per member, so its
-  per-member URL loop does not apply here; splitting messages in-process is
-  also what keeps this from fabricating forty raw objects that DWD never
-  published.
-* The grid is ``unstructured_grid`` (icosahedral), so eccodes' nearest-point
-  search over a regular lat/lon topology is unavailable.  Station indices are
-  resolved against the run's own ``clat``/``clon`` fields and cached per grid
-  size: DWD moved ICON-EPS to a finer grid from the 2026-10-06 06Z run.
-* Objects are bzip2-compressed and carry no ``.idx`` sidecar, so a byte-range
-  fetch of a single field is impossible: each lead is a whole ~36 MiB download.
+DWD publishes a GRIB2 object per member and forecast step. Each station-day
+uses all forty perturbed members on the same native icosahedral grid.
 """
 
 from __future__ import annotations
 
-import bz2
+import shutil
 import ctypes
 import hashlib
 import json
@@ -54,11 +37,13 @@ from .native_archive_lead import (
     run_cycle_label,
 )
 from .native_ensemble_store import _insert_content_addressed
-from .resource_bounds import assert_process_memory_budget
+from .resource_bounds import MIN_TARGET_FREE_BYTES, assert_process_memory_budget
+from . import dwd_icon_eps_opendata as opendata
 from .ssot import native_ensemble_foundation_schema_status
 from .p0_producer import bucket_intervals_from_registry_rows
 from .station_registry import station_coordinates
 from official_nwp_https_transport import official_nwp_proxy_url
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled
 from . import transport_breaker
 from .native_raw_object_store import cached_whole_object, evict_runs_over_cap
 
@@ -175,7 +160,7 @@ def extraction_version_for_lead(
 
 
 EXTRACTION_VERSION = extraction_version_for_lead(DEFAULT_LEAD_DAYS)
-BASE_URL = "https://opendata.dwd.de/weather/nwp/icon-eps/grib"
+BASE_URL = opendata.BASE_URL
 # Charter 195 (三): every per-lead object goes through the provider-neutral
 # object store once (``native_raw_object_store.cached_whole_object``): D+0,
 # D+1, D+2, the follow lane and a station-set change all read the same
@@ -185,9 +170,23 @@ BASE_URL = "https://opendata.dwd.de/weather/nwp/icon-eps/grib"
 # cache, not evidence -- the archive receipts carry each object's digest.
 # ``ICON_EPS_OBJECT_STORE=''`` turns it off.
 DEFAULT_OBJECT_STORE = Path("data/runtime/official_nwp_sources/icon_eps/raw")
-OBJECT_STORE_CAP_BYTES = 1536 * 1024 * 1024
+# Since 2026-10-06 DWD upgraded ICON-EPS to 1,310,720 points (~1.55 MiB/member,
+# ~62 MiB/step; ~1.5 GiB for one full run across D+0/D+1/D+2).  3.5 GiB holds
+# two full runs without cross-lead eviction thrashing.
+OBJECT_STORE_CAP_BYTES = 3584 * 1024 * 1024
 OBJECT_STORE_KEEP_RUNS = 2
 _OBJECT_RUN = re.compile(r"_(\d{10})_\d{3}_t_2m\.grib2\.bz2$")
+
+
+def _icon_eps_proxy_url() -> str | None:
+    """Direct connection to opendata.dwd.de by default (matches ICON-EU and
+    ICON-Global) so ~5 GiB/day of ICON-EPS traffic bypasses the local egress
+    proxy.  Set PM_ICON_EPS_USE_PROXY=1 to route through the egress proxy."""
+
+    flag = str(os.environ.get("PM_ICON_EPS_USE_PROXY") or "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return official_nwp_proxy_url() or None
+    return None
 
 
 def _object_store() -> Path | None:
@@ -200,6 +199,13 @@ def _object_store() -> Path | None:
 def object_run_of(object_key: str) -> str | None:
     """The run stamp (YYYYMMDDHH) a stored ICON object belongs to."""
 
+    current = re.fullmatch(
+        r"T_2M/r/(\d{4})-(\d{2})-(\d{2})T(\d{2}):00/e/\d{2}/s/PT\d{3}H00M\.grib2",
+        str(object_key),
+    )
+    if current:
+        return "".join(current.groups())
+    # Earlier cohorts can still be present in the raw cache during eviction.
     match = _OBJECT_RUN.search(str(object_key))
     return match.group(1) if match else None
 
@@ -237,13 +243,8 @@ MAX_LOCAL_DAY_HOURS = 9
 # messages declare; a size not listed here still fails closed.
 GRID_POINT_COUNT = 737280
 GRID_POINT_COUNTS = frozenset({737280, 1310720})
-# One compressed lead is ~36 MiB.  A single station's local day needs up to
-# nine, but the 45-station union spans enough timezones to reach ~15 leads at
-# the 3-hour step, so the total budget is sized from the union rather than from
-# one station's day.
-# Sized for the 1,310,720-point grid's ~62 MB leads (2026-10-06): the old
-# 64 MiB per-object cap left 7% headroom, and fifteen leads come to ~0.94 GiB.
-MAX_OBJECT_BYTES = 96 * 1024 * 1024
+# The v1 objects are single-member GRIB2 messages (about 1.6 MB).
+MAX_OBJECT_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_RESPONSE_BYTES = 1536 * 1024 * 1024
 MAX_STATION_COUNT = 64
 # Whole-object downloads, so concurrency is bounded by memory rather than by
@@ -295,6 +296,8 @@ def _eccodes() -> ctypes.CDLL:
             [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_long)],
             ctypes.c_int,
         ),
+        ("codes_get_string", [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                              ctypes.POINTER(ctypes.c_size_t)], ctypes.c_int),
         ("codes_handle_delete", [ctypes.c_void_p], ctypes.c_int),
     ):
         function = getattr(library, name)
@@ -303,73 +306,54 @@ def _eccodes() -> ctypes.CDLL:
     return library
 
 
-def _split_grib_messages(raw: bytes) -> list[tuple[int, int]]:
-    """Return (offset, length) for every GRIB2 message in one object."""
-
-    messages: list[tuple[int, int]] = []
-    offset = 0
-    while True:
-        start = raw.find(b"GRIB", offset)
-        if start < 0:
-            break
-        if start + 16 > len(raw):
-            raise ContractError("icon_eps_archive_grib_message_truncated")
-        total = struct.unpack(">Q", raw[start + 8 : start + 16])[0]
-        if total <= 0 or start + total > len(raw):
-            raise ContractError("icon_eps_archive_grib_message_truncated")
-        messages.append((start, total))
-        offset = start + total
-    if not messages:
-        raise ContractError("icon_eps_archive_grib_message_missing")
-    return messages
-
-
-def _message_values(
-    library: ctypes.CDLL, raw: bytes
-) -> tuple[int, list[float]]:
+def _field_values(
+    library: ctypes.CDLL, raw: bytes, *, field: str, run_init: datetime,
+    member: int, step: int,
+) -> tuple[str, ctypes.Array]:
+    """Bind a single GRIB message to the exact official object requested."""
+    if (len(raw) < 20 or len(raw) > MAX_OBJECT_BYTES or raw[:4] != b"GRIB"
+            or raw[7] != 2 or int.from_bytes(raw[8:16], "big") != len(raw)
+            or raw[-4:] != b"7777"):
+        raise ContractError("icon_eps_archive_invalid_single_grib")
     handle = library.codes_handle_new_from_message(None, raw, len(raw))
     if not handle:
         raise ContractError("icon_eps_archive_grib_handle_invalid")
     try:
-        perturbation = ctypes.c_long()
-        if library.codes_get_long(
-            handle, b"perturbationNumber", ctypes.byref(perturbation)
-        ) != 0:
-            raise ContractError("icon_eps_archive_perturbation_number_missing")
+        expected = {b"perturbationNumber": member, b"dataDate": int(run_init.strftime("%Y%m%d")),
+                    b"dataTime": run_init.hour * 100, b"endStep": step}
+        if field == "T_2M":
+            # DWD encodes the analysis instant as zero minutes, later steps in hours.
+            unit = ctypes.c_long()
+            allowed_units = (0, 1) if step == 0 else (1,)
+            if (library.codes_get_long(handle, b"stepUnits", ctypes.byref(unit))
+                    or unit.value not in allowed_units):
+                raise ContractError("icon_eps_archive_grib_mismatch:stepUnits")
+        for key, wanted in expected.items():
+            value = ctypes.c_long()
+            if (library.codes_get_long(handle, key, ctypes.byref(value)) != 0
+                    or value.value != wanted):
+                raise ContractError(f"icon_eps_archive_grib_mismatch:{key.decode()}")
+        strings = {}
+        for key in (b"shortName", b"uuidOfHGrid"):
+            buf = ctypes.create_string_buffer(64)
+            length = ctypes.c_size_t(len(buf))
+            if library.codes_get_string(handle, key, buf, ctypes.byref(length)) != 0:
+                raise ContractError("icon_eps_archive_grib_metadata_missing")
+            strings[key] = buf.value.decode("ascii")
+        if strings[b"shortName"] != {"T_2M": "2t", "CLAT": "tlat", "CLON": "tlon", "FR_LAND": "lsm"}[field]:
+            raise ContractError("icon_eps_archive_grib_field_mismatch")
+        uuid = strings[b"uuidOfHGrid"]
+        if not re.fullmatch("[0-9a-f]{32}", uuid):
+            raise ContractError("icon_eps_archive_grid_uuid_invalid")
         size = ctypes.c_size_t()
-        library.codes_get_size(handle, b"values", ctypes.byref(size))
-        if int(size.value) not in GRID_POINT_COUNTS:
+        if library.codes_get_size(handle, b"values", ctypes.byref(size)) or size.value not in GRID_POINT_COUNTS:
             raise ContractError("icon_eps_archive_grid_point_count_invalid")
         values = (ctypes.c_double * size.value)()
         length = ctypes.c_size_t(size.value)
-        if library.codes_get_double_array(
-            handle, b"values", values, ctypes.byref(length)
-        ) != 0:
+        if (library.codes_get_double_array(handle, b"values", values, ctypes.byref(length))
+                or length.value != size.value):
             raise ContractError("icon_eps_archive_values_unavailable")
-        return int(perturbation.value), list(values)
-    finally:
-        library.codes_handle_delete(handle)
-
-
-def _single_field(library: ctypes.CDLL, raw: bytes) -> list[float]:
-    messages = _split_grib_messages(raw)
-    if len(messages) != 1:
-        raise ContractError("icon_eps_archive_invariant_field_not_single")
-    offset, length = messages[0]
-    handle = library.codes_handle_new_from_message(
-        None, raw[offset : offset + length], length
-    )
-    if not handle:
-        raise ContractError("icon_eps_archive_grib_handle_invalid")
-    try:
-        size = ctypes.c_size_t()
-        library.codes_get_size(handle, b"values", ctypes.byref(size))
-        values = (ctypes.c_double * size.value)()
-        got = ctypes.c_size_t(size.value)
-        library.codes_get_double_array(
-            handle, b"values", values, ctypes.byref(got)
-        )
-        return list(values)
+        return uuid, values
     finally:
         library.codes_handle_delete(handle)
 
@@ -426,43 +410,52 @@ def _fetch(
 
 
 def _grid_cache_paths(cache_dir: Path, point_count: int) -> dict[str, Path]:
-    """Where one grid's coordinates live.  The first grid kept its files at the
-    cache root (written 2026-08-07); every other grid has its own folder."""
+    """Where one grid's coordinates and land fraction live.  The first grid kept
+    its files at the cache root (written 2026-08-07); every other grid has its
+    own folder."""
 
     base = cache_dir if point_count == GRID_POINT_COUNT else cache_dir / str(point_count)
-    return {field: base / f"{field}.f64" for field in ("clat", "clon")}
+    return {field: base / f"{field}.f64" for field in ("clat", "clon", "fr_land")}
 
 
 def _grid_index(
     client: httpx.Client,
     library: ctypes.CDLL,
     *,
-    run_day: str,
-    cycle: str,
+    run_init: datetime,
+    grid_uuid: str,
     station_ids: Sequence[str],
     cache_dir: Path,
     point_count: int = GRID_POINT_COUNT,
 ) -> dict[str, int]:
-    """Map each station to its nearest icosahedral grid point.
+    """Map each station to its coastal-aware icosahedral land grid point.
 
-    A grid is time-invariant, so its coordinates are fetched once (from the
-    run being captured, which publishes its own ``clat``/``clon``) and cached
-    by point count; the station-to-point map is cached beside them.  A run on
-    a grid whose published coordinates do not match its own point count fails
-    closed.
+    A grid is time-invariant, so its coordinates (``CLAT``/``CLON``) and land
+    fraction (``FR_LAND``) are fetched once from the run being captured and
+    cached by point count; the station-to-point map is cached beside them with
+    ``stay_land_min`` so the dual-threshold rule (stay >= 0.30, else relocate
+    to nearest >= 0.50 land cell) upgrades prior raw-nearest caches cleanly.
     """
+
+    from .native_deterministic_point_archive import place_on_cells  # noqa: PLC0415
+    from .noaa_conus_archive import STAY_LAND_FRACTION_MIN  # noqa: PLC0415
 
     if point_count not in GRID_POINT_COUNTS:
         raise ContractError("icon_eps_archive_grid_point_count_invalid")
-    paths = _grid_cache_paths(cache_dir, point_count)
+    paths = _grid_cache_paths(cache_dir / grid_uuid, point_count)
     next(iter(paths.values())).parent.mkdir(parents=True, exist_ok=True)
     index_path = next(iter(paths.values())).parent / "station_points.json"
+    stay_min = float(STAY_LAND_FRACTION_MIN)
     try:
         known = json.loads(index_path.read_text(encoding="utf-8"))
-        if not isinstance(known, dict) or known.get("point_count") != point_count:
-            known = {"point_count": point_count, "stations": {}}
+        if (
+            not isinstance(known, dict)
+            or known.get("point_count") != point_count
+            or known.get("stay_land_min") != stay_min
+        ):
+            known = {"point_count": point_count, "stay_land_min": stay_min, "stations": {}}
     except (OSError, ValueError):
-        known = {"point_count": point_count, "stations": {}}
+        known = {"point_count": point_count, "stay_land_min": stay_min, "stations": {}}
     stations: dict[str, int] = {
         str(k): int(v) for k, v in (known.get("stations") or {}).items()
     }
@@ -478,47 +471,45 @@ def _grid_index(
                 raise ContractError("icon_eps_archive_grid_cache_invalid")
             coordinates[field] = list(struct.unpack(f">{point_count}d", payload))
             continue
-        url = (
-            f"{BASE_URL}/{cycle}/{field}/"
-            f"icon-eps_global_icosahedral_time-invariant_"
-            f"{run_day}{cycle}_{field}.grib2.bz2"
+        key = opendata.member_path(run_init, 1, field.upper()) + opendata.step_filename(0)
+        uuid, values = _field_values(
+            library, _fetch(client, f"{BASE_URL}/{key}"), field=field.upper(),
+            run_init=run_init, member=1, step=0,
         )
-        values = _single_field(library, bz2.decompress(_fetch(client, url)))
-        if len(values) != point_count:
+        if uuid != grid_uuid or len(values) != point_count:
             raise ContractError("icon_eps_archive_grid_point_count_invalid")
         tmp = cached.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_bytes(struct.pack(f">{point_count}d", *values))
         tmp.replace(cached)
-        coordinates[field] = values
+        coordinates[field] = list(values)
 
-    latitudes = coordinates["clat"]
-    longitudes = coordinates["clon"]
-    for station_id in wanted:
-        if station_id in stations:
-            continue
-        scope = station_coordinates(station_id)
-        latitude = math.radians(float(scope["latitude"]))
-        longitude = math.radians(float(scope["longitude"]))
-        cosine = math.cos(latitude)
-        best_distance = None
-        best_point = -1
-        for point in range(point_count):
-            delta_lat = math.radians(latitudes[point]) - latitude
-            delta_lon = math.radians(longitudes[point]) - longitude
-            if delta_lon > math.pi:
-                delta_lon -= 2.0 * math.pi
-            elif delta_lon < -math.pi:
-                delta_lon += 2.0 * math.pi
-            distance = delta_lat * delta_lat + (delta_lon * cosine) ** 2
-            if best_distance is None or distance < best_distance:
-                best_distance = distance
-                best_point = point
-        if best_point < 0:
-            raise ContractError("icon_eps_archive_station_grid_point_missing")
-        stations[station_id] = best_point
+    pending_pts = {
+        station_id: (
+            float(station_coordinates(station_id)["latitude"]),
+            float(station_coordinates(station_id)["longitude"]),
+        )
+        for station_id in wanted
+        if station_id not in stations
+    }
+    if pending_pts:
+        placed = place_on_cells(
+            pending_pts,
+            latitudes=coordinates["clat"],
+            longitudes=coordinates["clon"],
+            land=coordinates["fr_land"],
+        )
+        for station_id, cell in placed.items():
+            if not isinstance(cell, dict) or cell.get("index") is None:
+                raise ContractError("icon_eps_archive_station_grid_point_missing")
+            stations[station_id] = int(cell["index"])
     tmp = index_path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"point_count": point_count, "stations": stations},
-                              sort_keys=True), encoding="utf-8")
+    tmp.write_text(
+        json.dumps(
+            {"point_count": point_count, "stay_land_min": stay_min, "stations": stations},
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
     tmp.replace(index_path)
     return {station_id: stations[station_id] for station_id in wanted}
 
@@ -714,116 +705,83 @@ def capture_icon_eps_station_days(
             "hours": hours,
         }
 
-    run_day = run_init.strftime("%Y%m%d")
-    cycle = run_init.strftime("%H")
+    source_prefix = f"{BASE_URL}/{opendata.run_path(run_init)}"
     union_hours = sorted({
         hour for scope in scopes.values() for hour in scope["hours"]
     })
     library = _eccodes()
-    proxy = official_nwp_proxy_url()
+    proxy = _icon_eps_proxy_url()
     total_bytes = 0
+    network_bytes = 0
+    raw_cache_hits = 0
     values_by_station: dict[str, dict[str, dict[int, float]]] = {
         station_id: {} for station_id in scopes
     }
-    # One receipt per published DWD object, not per member: forty members
-    # arrive inside a single object and inventing forty receipts would claim
-    # provenance DWD never issued.
     object_receipts: list[dict[str, Any]] = []
-
-    with httpx.Client(
+    workers = MAX_DOWNLOAD_WORKERS if download_workers is None else max(
+        1, min(int(download_workers), MAX_DOWNLOAD_WORKERS)
+    )
+    store = _object_store()
+    grid_dir = Path(grid_cache_dir or DEFAULT_GRID_CACHE)
+    # Reserve room for this bounded pass and the decoded coordinate cache.
+    for directory, reserve in ((store, MAX_TOTAL_RESPONSE_BYTES), (grid_dir, 64 * 1024**2)):
+        if directory is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(directory).free < MIN_TARGET_FREE_BYTES + reserve:
+                raise ContractError("icon_eps_archive_disk_reserve")
+    grid = None
+    grid_identity = None
+    with DirectFirstHttpxClient(
+        fallback_proxy=official_nwp_proxy_url() or None,
+        force_proxy=bool(proxy) or force_proxy_enabled("PM_ICON_EPS_USE_PROXY"),
         timeout=httpx.Timeout(timeout_seconds),
-        proxy=proxy or None,
         follow_redirects=False,
         headers={"User-Agent": "weather-icon-eps-history/1"},
-    ) as client:
-        # The grid is the one the run's own messages are on (DWD changed it
-        # from the 2026-10-06 06Z run), resolved at the first message.  Every
-        # message of the run must then be on that same grid.
-        grid: dict[str, int] | None = None
-        grid_points: int | None = None
-
-        store = _object_store()
-
-        def load(forecast_hour: int) -> tuple[int, bytes]:
-            object_key = (
-                f"{cycle}/t_2m/"
-                f"icon-eps_global_icosahedral_single-level_"
-                f"{run_day}{cycle}_{forecast_hour:03d}_t_2m.grib2.bz2"
+    ) as client, ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="icon-eps-download",
+    ) as executor:
+        def load(item: tuple[int, int]) -> tuple[int, int, str, bytes, bool]:
+            hour, member = item
+            key = opendata.member_path(run_init, member) + opendata.step_filename(hour)
+            data, _modified, hit = cached_whole_object(
+                object_key=key, fetch=lambda: (_fetch(client, f"{BASE_URL}/{key}"), ""), root=store,
             )
-            url = f"{BASE_URL}/{object_key}"
-            data, _last_modified, _from_store = cached_whole_object(
-                object_key=object_key,
-                fetch=lambda: (_fetch(client, url), ""),
-                root=store,
-            )
-            return forecast_hour, data
+            return hour, member, key, data, hit
 
-        with ThreadPoolExecutor(
-            # Charter 192: a follow capture may ask with fewer connections,
-            # so it can share DWD's ceiling with a pass's own ICON fetch.
-            max_workers=(
-                MAX_DOWNLOAD_WORKERS
-                if download_workers is None
-                else max(1, min(int(download_workers), MAX_DOWNLOAD_WORKERS))
-            ),
-            thread_name_prefix="icon-eps-download",
-        ) as executor:
-            for forecast_hour, compressed in executor.map(load, union_hours):
-                total_bytes += len(compressed)
-                if total_bytes > MAX_TOTAL_RESPONSE_BYTES:
-                    raise ContractError("icon_eps_archive_response_budget_exceeded")
-                object_receipts.append({
-                    "forecast_hour": forecast_hour,
-                    "object_sha256": hashlib.sha256(compressed).hexdigest(),
-                    "compressed_bytes": len(compressed),
-                })
-                raw = bz2.decompress(compressed)
-                del compressed
-                seen: set[int] = set()
-                for offset, length in _split_grib_messages(raw):
-                    perturbation, values = _message_values(
-                        library, raw[offset : offset + length]
+        items = [(hour, member) for hour in union_hours for member in opendata.MEMBERS]
+        for start in range(0, len(items), workers):
+            batch = items[start:start + workers]
+            assert_process_memory_budget(projected_bytes=(len(batch) + 2) * MAX_OBJECT_BYTES + 64 * 1024**2)
+            if total_bytes + len(batch) * MAX_OBJECT_BYTES > MAX_TOTAL_RESPONSE_BYTES:
+                raise ContractError("icon_eps_archive_response_budget_exceeded")
+            for hour, member, key, data, hit in executor.map(load, batch):
+                total_bytes += len(data)
+                if hit:
+                    raw_cache_hits += 1
+                else:
+                    network_bytes += len(data)
+                uuid, values = _field_values(
+                    library, data, field="T_2M", run_init=run_init, member=member, step=hour,
+                )
+                if grid is None:
+                    grid_identity = (uuid, len(values))
+                    grid = _grid_index(
+                        client, library, run_init=run_init, grid_uuid=uuid, station_ids=sorted(scopes),
+                        cache_dir=grid_dir, point_count=len(values),
                     )
-                    if (
-                        not 1 <= perturbation <= EXPECTED_MEMBER_COUNT
-                        or perturbation in seen
-                    ):
-                        raise ContractError(
-                            "icon_eps_archive_perturbation_number_invalid"
-                        )
-                    seen.add(perturbation)
-                    if grid is None:
-                        grid_points = len(values)
-                        grid = _grid_index(
-                            client,
-                            library,
-                            run_day=run_day,
-                            cycle=cycle,
-                            station_ids=sorted(scopes),
-                            cache_dir=Path(grid_cache_dir or DEFAULT_GRID_CACHE),
-                            point_count=grid_points,
-                        )
-                    elif len(values) != grid_points:
-                        raise ContractError(
-                            "icon_eps_archive_grid_point_count_invalid"
-                        )
-                    member_id = f"member_{perturbation:02d}"
-                    for station_id, point in grid.items():
-                        if forecast_hour not in scopes[station_id]["hours"]:
-                            continue
+                elif grid_identity != (uuid, len(values)):
+                    raise ContractError("icon_eps_archive_grid_mismatch")
+                object_receipts.append({
+                    "forecast_hour": hour, "member_number": member, "object_key": key,
+                    "object_sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+                })
+                for station, point in grid.items():
+                    if hour in scopes[station]["hours"]:
                         kelvin = values[point]
                         if not math.isfinite(kelvin):
-                            raise ContractError(
-                                "icon_eps_archive_temperature_invalid"
-                            )
-                        values_by_station[station_id].setdefault(
-                            member_id, {}
-                        )[forecast_hour] = kelvin - 273.15
-                    del values
-                if len(seen) != EXPECTED_MEMBER_COUNT:
-                    raise ContractError("icon_eps_archive_member_cohort_incomplete")
-                del raw
-                assert_process_memory_budget()
+                            raise ContractError("icon_eps_archive_temperature_invalid")
+                        values_by_station[station].setdefault(f"member_{member:02d}", {})[hour] = kelvin - 273.15
+                del values, data
 
     if store is not None:
         evict_runs_over_cap(
@@ -980,7 +938,7 @@ def capture_icon_eps_station_days(
             "holdout_eligible": False,
             "field_receipt_set_sha256": object_receipt_sha,
             "archive_query_at_utc": archive_query_at_utc,
-            "source_prefix": f"{BASE_URL}/{cycle}/t_2m/",
+            "source_prefix": source_prefix,
             "extraction_version": extraction_version_for_lead(
                 lead_days, cycle_hour
             ),
@@ -1016,6 +974,7 @@ def capture_icon_eps_station_days(
         "union_forecast_hours": union_hours,
         "archive_query_at_utc": archive_query_at_utc,
         "object_receipt_count": len(object_receipts),
+        "object_receipts": object_receipts,
         "object_receipt_set_sha256": object_receipt_sha,
         "training_only": True,
         "holdout_eligible": False,
@@ -1023,7 +982,7 @@ def capture_icon_eps_station_days(
         "extraction_version": extraction_version_for_lead(
             lead_days, cycle_hour
         ),
-        "source_prefix": f"{BASE_URL}/{cycle}/t_2m/",
+        "source_prefix": source_prefix,
         "source_class": "OFFICIAL_NATIVE_ARCHIVE",
         "captures": captures,
     }
@@ -1034,6 +993,8 @@ def capture_icon_eps_station_days(
     identity = {
         **identity,
         "total_response_bytes": total_bytes,
+        "network_response_bytes": network_bytes,
+        "local_raw_store_hit_count": raw_cache_hits,
         "calls_order_gateway": False,
         "orders_submitted": 0,
         "live_submit_authorized": False,

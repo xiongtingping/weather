@@ -76,6 +76,7 @@ import io
 import json
 import struct
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -87,13 +88,18 @@ import httpx
 from .contracts import ContractError
 from .network_retry import NetworkUnavailable
 from .noaa_conus_archive import GridPointReader, nearest_land_points, nearest_point_kelvin  # noqa: F401
-from .pass_deadline import PassDeadlineExceeded, deadline_spent
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled, resolve_fallback_proxy
+from .pass_deadline import PassDeadlineExceeded, deadline_pool_map, deadline_spent
 
-ECMWF_BASE_URL = "https://storage.googleapis.com/ecmwf-open-data"
+ECMWF_BASE_URL = "https://ecmwf-forecasts.s3.amazonaws.com"
+ECMWF_FALLBACK_BASE_URL = "https://storage.googleapis.com/ecmwf-open-data"
 GFS_BASE_URL = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 AIGFS_BASE_URL = "https://noaa-nws-graphcastgfs-pds.s3.amazonaws.com"
 ECCC_BASE_URL = "https://dd.weather.gc.ca"
-DWD_ICON_BASE_URL = "https://opendata.dwd.de/weather/nwp/icon/grib"
+ECCC_FALLBACK_BASE_URL = "https://hpfx.collab.science.gc.ca"
+_ECCC_FALLBACK_TTL_SEC = 600.0
+_eccc_prefer_fallback_until: float = 0.0
+DWD_ICON_BASE_URL = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
 ARPEGE_BASE_URL = "https://meteofrance-pnt.s3.rbx.io.cloud.ovh.net/pnt"
 # ARPEGE 0.25 SP1 packages: (name, first step, last step).
 ARPEGE_GROUPS = (("000H024H", 0, 24), ("025H048H", 25, 48), ("049H072H", 49, 72), ("073H102H", 73, 102))
@@ -118,8 +124,11 @@ UKMO_BLOCK_BYTES = 64 * 1024
 UKMO_MAX_FILE_BLOCKS = 64  # metadata blocks a file may pull before failing closed
 UKMO_MAX_CHUNK_BYTES = 1024 * 1024
 UKMO_FIELD = "air_temperature"
-UKMO_STEP_WORKERS = 8
-UKMO_CHUNK_WORKERS = 6
+# Bound nested step x chunk concurrency (4 x 4 = 16 instead of 8 x 6 = 48) so
+# slow Met Office S3 transfers through the local egress proxy do not exhaust
+# the httpx connection pool (PoolTimeout on 2026-11-27).
+UKMO_STEP_WORKERS = 4
+UKMO_CHUNK_WORKERS = 4
 # D+2's afternoon at every roster station from a run issued the day before D+1.
 MAX_CAPTURE_STEP = 96
 FETCH_WORKERS = 4
@@ -128,7 +137,9 @@ FETCH_WORKERS = 4
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 _TIMEOUT = httpx.Timeout(60.0, connect=15.0)
+_LIMITS = httpx.Limits(max_connections=128, max_keepalive_connections=64)
 _ATTEMPTS = 3
+_client_lock = threading.Lock()
 _client_instance: httpx.Client | None = None
 
 
@@ -193,7 +204,10 @@ SPECS: Mapping[str, ProductSpec] = {
 
 # Products whose run is tens of MB or more over slow links: they yield to
 # production when the supply watch says production's own fetches are failing.
-HEAVY_PRODUCTS = frozenset({"ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL"})
+# Proxy-heavy global deterministic products that yield when the egress proxy is
+# strained.  ICON_GLOBAL connects directly to opendata.dwd.de (bypassing the
+# local egress proxy), so it does not contend for proxy bandwidth.
+HEAVY_PRODUCTS = frozenset({"ARPEGE", "UKMO_GLOBAL"})
 
 
 def production_network_strained() -> str:
@@ -249,8 +263,8 @@ def step_url(product: str, run_init: datetime, step: int) -> str:
         )
     if product == "ICON_GLOBAL":
         return (
-            f"{DWD_ICON_BASE_URL}/{stamp:%H}/t_2m/"
-            f"icon_global_icosahedral_single-level_{stamp:%Y%m%d%H}_{step:03d}_T_2M.grib2.bz2"
+            f"{DWD_ICON_BASE_URL}/T_2M/r/{stamp:%Y-%m-%dT%H:%M}/s/"
+            f"PT{step:03d}H00M.grib2"
         )
     if product == "UKMO_GLOBAL":
         valid = stamp + timedelta(hours=step)
@@ -279,8 +293,8 @@ def icon_invariant_url(run_init: datetime, field: str) -> str:
 
     stamp = _utc(run_init)
     return (
-        f"{DWD_ICON_BASE_URL}/{stamp:%H}/{field.lower()}/"
-        f"icon_global_icosahedral_time-invariant_{stamp:%Y%m%d%H}_{field.upper()}.grib2.bz2"
+        f"{DWD_ICON_BASE_URL}/{field.upper()}/r/{stamp:%Y-%m-%dT%H:%M}/s/"
+        "PT000H00M.grib2"
     )
 
 
@@ -400,8 +414,7 @@ def arpege_message_table(
                 raise ContractError("native_deterministic_arpege_too_many_messages")
         return out
 
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
-        segments = list(pool.map(walk, range(len(starts))))
+    segments = list(deadline_pool_map(max(1, int(workers)), walk, range(len(starts))))
     table = sorted({entry for segment in segments for entry in segment})
     position = 0
     for offset, length, _identity in table:
@@ -425,8 +438,12 @@ def prepare_arpege(run_init: datetime, steps: Sequence[int]) -> dict[str, int]:
         with _ARPEGE_LOCK:
             cached = _ARPEGE_TABLES.get(url)
         if cached is None:
+            if deadline_spent():
+                raise NativeDeterministicPassDeadlineExceeded(
+                    "native_deterministic_pass_deadline_exceeded"
+                )
             try:
-                response = _client().head(url)
+                response = _client_for(url).head(url)
             except httpx.HTTPError as exc:
                 raise NetworkUnavailable(
                     f"native_deterministic_unreachable:{type(exc).__name__}"
@@ -448,8 +465,11 @@ def prepare_arpege(run_init: datetime, steps: Sequence[int]) -> dict[str, int]:
                 _ARPEGE_TABLES[url] = cached
         return group, len(cached)
 
-    with ThreadPoolExecutor(max_workers=max(1, len(groups))) as pool:
-        return {group: count for group, count in pool.map(build, groups) if count is not None}
+    return {
+        group: count
+        for group, count in deadline_pool_map(max(1, len(groups)), build, groups)
+        if count is not None
+    }
 
 
 def _read_arpege(run_init: datetime, step: int) -> bytes | None:
@@ -467,11 +487,13 @@ def _read_arpege(run_init: datetime, step: int) -> bytes | None:
 
 
 def _read_bz2_message(url: str) -> bytes | None:
-    """One bz2-compressed GRIB message, its decompressed size capped."""
+    """One DWD GRIB2 message (raw ``.grib2`` under v1/m, or legacy ``.grib2.bz2``)."""
 
-    raw = _get(url, cap=ICON_MAX_BZ2_BYTES)
+    raw = _get(url, cap=ICON_MAX_MESSAGE_BYTES)
     if raw is None:
         return None
+    if raw[:4] == b"GRIB":
+        return raw
     decompressor = bz2.BZ2Decompressor()
     message = decompressor.decompress(raw, max_length=ICON_MAX_MESSAGE_BYTES)
     if not decompressor.eof:
@@ -479,25 +501,69 @@ def _read_bz2_message(url: str) -> bytes | None:
     return message
 
 
-def _client() -> httpx.Client:
+_direct_client_instance: httpx.Client | None = None
+
+
+def _direct_client() -> httpx.Client:
+    global _direct_client_instance
+    if _direct_client_instance is None:
+        with _client_lock:
+            if _direct_client_instance is None:
+                _direct_client_instance = httpx.Client(
+                    timeout=_TIMEOUT,
+                    limits=_LIMITS,
+                    proxy=None,
+                    trust_env=False,
+                )
+    return _direct_client_instance
+
+
+def _client_for(url: str) -> DirectFirstHttpxClient | httpx.Client:
+    return _client()
+
+
+def _client() -> DirectFirstHttpxClient:
     global _client_instance
     if _client_instance is None:
-        proxy = None
-        try:
-            from official_nwp_https_transport import official_nwp_proxy_url  # noqa: PLC0415
-
-            proxy = official_nwp_proxy_url() or None
-        except ImportError:
-            proxy = None
-        _client_instance = httpx.Client(timeout=_TIMEOUT, proxy=proxy)
+        with _client_lock:
+            if _client_instance is None:
+                _client_instance = DirectFirstHttpxClient(
+                    fallback_proxy=resolve_fallback_proxy(),
+                    force_proxy=force_proxy_enabled("PM_DET_USE_PROXY"),
+                    timeout=_TIMEOUT,
+                    limits=_LIMITS,
+                )
     return _client_instance
 
 
 def close_client() -> None:
-    global _client_instance
-    if _client_instance is not None:
-        _client_instance.close()
-        _client_instance = None
+    global _client_instance, _direct_client_instance
+    with _client_lock:
+        if _client_instance is not None:
+            _client_instance.close()
+            _client_instance = None
+        if _direct_client_instance is not None:
+            _direct_client_instance.close()
+            _direct_client_instance = None
+    _clear_message_cache()
+
+
+def _candidate_urls(url: str) -> tuple[str, ...]:
+    """Official mirror failover (ECCC dd <-> hpfx; ECMWF AWS S3 -> GCS)."""
+    if url.startswith(ECCC_BASE_URL + "/"):
+        fallback = ECCC_FALLBACK_BASE_URL + url[len(ECCC_BASE_URL):]
+        if time.monotonic() < _eccc_prefer_fallback_until:
+            return (fallback, url)
+        return (url, fallback)
+    if url.startswith(ECMWF_BASE_URL + "/"):
+        return (url, ECMWF_FALLBACK_BASE_URL + url[len(ECMWF_BASE_URL):])
+    return (url,)
+
+
+def _note_eccc_success(primary: str, used: str) -> None:
+    global _eccc_prefer_fallback_until
+    if used != primary and used.startswith(ECCC_FALLBACK_BASE_URL + "/"):
+        _eccc_prefer_fallback_until = time.monotonic() + _ECCC_FALLBACK_TTL_SEC
 
 
 def _get(url: str, headers: Mapping[str, str] | None = None, *, cap: int) -> bytes | None:
@@ -507,19 +573,22 @@ def _get(url: str, headers: Mapping[str, str] | None = None, *, cap: int) -> byt
             raise NativeDeterministicPassDeadlineExceeded(
                 "native_deterministic_pass_deadline_exceeded"
             )
-        try:
-            response = _client().get(url, headers=dict(headers or {}))
-        except httpx.HTTPError as exc:
-            last = f"{type(exc).__name__}: {str(exc)[:80]}"
-            continue
-        if response.status_code in (403, 404):
-            return None
-        if response.status_code in (200, 206):
-            body = response.content
-            if len(body) > cap:
-                raise ContractError("native_deterministic_object_over_cap")
-            return body
-        last = f"http_{response.status_code}"
+        for target in _candidate_urls(url):
+            try:
+                response = _client_for(target).get(target, headers=dict(headers or {}))
+            except httpx.HTTPError as exc:
+                last = f"{type(exc).__name__}: {str(exc)[:80]}"
+                continue
+            if response.status_code in (403, 404):
+                _note_eccc_success(url, target)
+                return None
+            if response.status_code in (200, 206):
+                body = response.content
+                if len(body) > cap:
+                    raise ContractError("native_deterministic_object_over_cap")
+                _note_eccc_success(url, target)
+                return body
+            last = f"http_{response.status_code}"
     # The publisher never said whether the object exists (``network_retry``).
     raise NetworkUnavailable(f"native_deterministic_unreachable:{last}")
 
@@ -566,10 +635,33 @@ def parse_noaa_idx(text: str, *, field: str) -> tuple[int, int | None] | None:
 FIELD_2T = {"IFS_HRES": "2t", "GFS": "TMP:2 m above ground", "GFS_HOURLY": "TMP:2 m above ground",
             "AIGFS": "TMP:2 m above ground", "GFS_SFLUX": "TMAX:2 m above ground"}
 
+# Bounded in-process cache for immutable messages shared across products within
+# one deterministic sweep (GFS 3h steps reused by GFS_HOURLY; GFS f000 LAND mask
+# reused by GFS/GFS_HOURLY/AIGFS/GDPS/ARPEGE/UKMO_GLOBAL).  Cleared on
+# close_client() so resident memory stays bounded.
+_SHARED_MESSAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024
+_SHARED_MESSAGE_CACHE_LOCK = threading.Lock()
+_SHARED_MESSAGE_CACHE: dict[tuple[str, str], bytes] = {}
+_SHARED_MESSAGE_CACHE_BYTES = 0
+
+
+def _clear_message_cache() -> None:
+    global _SHARED_MESSAGE_CACHE_BYTES
+    with _SHARED_MESSAGE_CACHE_LOCK:
+        _SHARED_MESSAGE_CACHE.clear()
+        _SHARED_MESSAGE_CACHE_BYTES = 0
+
+
+def _is_shared_cacheable(product: str, step: int, wanted: str) -> bool:
+    if wanted in ("LAND:surface", "lsm"):
+        return True
+    return product in ("GFS", "GFS_HOURLY") and (int(step) % 3 == 0)
+
 
 def read_message(product: str, run_init: datetime, step: int, *, field: str | None = None) -> bytes | None:
     """One 2 m (or mask) message at one step, by the product's own index."""
 
+    global _SHARED_MESSAGE_CACHE_BYTES
     spec = SPECS[product]
     url = step_url(product, run_init, step)
     if spec.index_kind == "hdf5_chunks":
@@ -580,11 +672,18 @@ def read_message(product: str, run_init: datetime, step: int, *, field: str | No
         return _read_arpege(run_init, step)
     if spec.index_kind == "whole_file":
         return _get(url, cap=MAX_MESSAGE_BYTES)
+    wanted = field or FIELD_2T[product]
+    cacheable = _is_shared_cacheable(product, step, wanted)
+    cache_key = (url, wanted)
+    if cacheable:
+        with _SHARED_MESSAGE_CACHE_LOCK:
+            cached = _SHARED_MESSAGE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
     raw = _get(str(index_url(product, run_init, step)), cap=MAX_INDEX_BYTES)
     if raw is None:
         return None
     text = raw.decode("utf-8", "replace")
-    wanted = field or FIELD_2T[product]
     if spec.index_kind == "ecmwf_json":
         span = parse_ecmwf_index(text, param=wanted)
         if span is None:
@@ -597,7 +696,19 @@ def read_message(product: str, run_init: datetime, step: int, *, field: str | No
             return None
         start, length2 = span2
         rng = f"bytes={start}-" if length2 is None else f"bytes={start}-{start + length2 - 1}"
-    return _get(url, {"Range": rng}, cap=MAX_MESSAGE_BYTES)
+    body = _get(url, {"Range": rng}, cap=MAX_MESSAGE_BYTES)
+    if body is not None and cacheable and len(body) <= _SHARED_MESSAGE_CACHE_MAX_BYTES:
+        with _SHARED_MESSAGE_CACHE_LOCK:
+            if cache_key not in _SHARED_MESSAGE_CACHE:
+                while (
+                    _SHARED_MESSAGE_CACHE
+                    and _SHARED_MESSAGE_CACHE_BYTES + len(body) > _SHARED_MESSAGE_CACHE_MAX_BYTES
+                ):
+                    _oldest_key, oldest_val = _SHARED_MESSAGE_CACHE.popitem()
+                    _SHARED_MESSAGE_CACHE_BYTES -= len(oldest_val)
+                _SHARED_MESSAGE_CACHE[cache_key] = body
+                _SHARED_MESSAGE_CACHE_BYTES += len(body)
+    return body
 
 
 def mask_message(product: str, run_init: datetime) -> bytes | None:
@@ -621,18 +732,22 @@ def run_published(product: str, run_init: datetime, step: int | None = None) -> 
     wanted = int(step if step is not None else spec.steps(_utc(run_init).hour)[-1])
     url = index_url(product, run_init, wanted)
     if url is None:
+        primary = step_url(product, run_init, wanted)
         last = "no_attempt"
         for _attempt in range(_ATTEMPTS):
-            try:
-                response = _client().head(step_url(product, run_init, wanted))
-            except httpx.HTTPError as exc:
-                last = f"{type(exc).__name__}: {str(exc)[:80]}"
-                continue
-            if response.status_code == 200:
-                return True
-            if response.status_code in (403, 404):
-                return False
-            last = f"http_{response.status_code}"
+            for target in _candidate_urls(primary):
+                try:
+                    response = _client_for(target).head(target)
+                except httpx.HTTPError as exc:
+                    last = f"{type(exc).__name__}: {str(exc)[:80]}"
+                    continue
+                if response.status_code == 200:
+                    _note_eccc_success(primary, target)
+                    return True
+                if response.status_code in (403, 404):
+                    _note_eccc_success(primary, target)
+                    return False
+                last = f"http_{response.status_code}"
         raise NetworkUnavailable(f"native_deterministic_unreachable:{last}")
     return _get(url, cap=MAX_INDEX_BYTES) is not None
 
@@ -787,30 +902,41 @@ def _decode_values(message: bytes) -> Any:
 
 def place_on_cells(
     points: "Mapping[str, tuple[float, float]]", *, latitudes: Any, longitudes: Any, land: Any,
+    stay_land_fraction_min: float | None = None,
+    move_land_fraction_min: float | None = None,
 ) -> dict[str, dict[str, Any] | None]:
     """``nearest_land_cell_v1`` on an unstructured grid: the nearest cell when
-    it is land (fraction >= ``LAND_FRACTION_MIN``), else the nearest land cell
-    within ``max(MAX_LAND_SEARCH_KM, LAND_SEARCH_SPACINGS x local spacing)``,
-    else None -- the rule ``nearest_land_points`` applies to regular grids."""
+    it meets ``STAY_LAND_FRACTION_MIN`` (0.30), else the nearest land cell
+    (fraction >= ``LAND_FRACTION_MIN`` = 0.50) within
+    ``max(MAX_LAND_SEARCH_KM, LAND_SEARCH_SPACINGS x local spacing)``,
+    else None -- the exact dual-threshold rule ``nearest_land_points`` applies
+    to regular grids."""
 
     import math  # noqa: PLC0415
 
     import numpy as np  # noqa: PLC0415
 
     from .noaa_conus_archive import (  # noqa: PLC0415
-        _EARTH_RADIUS_KM, LAND_FRACTION_MIN, LAND_SEARCH_SPACINGS, MAX_LAND_SEARCH_KM, SAMPLING_RULE,
+        _EARTH_RADIUS_KM, LAND_FRACTION_MIN, LAND_SEARCH_SPACINGS, MAX_LAND_SEARCH_KM,
+        SAMPLING_RULE, STAY_LAND_FRACTION_MIN,
     )
+
+    stay_min = float(STAY_LAND_FRACTION_MIN if stay_land_fraction_min is None else stay_land_fraction_min)
+    move_min = float(LAND_FRACTION_MIN if move_land_fraction_min is None else move_land_fraction_min)
 
     lat_r, lon_r = np.radians(np.asarray(latitudes, dtype=float)), np.radians(np.asarray(longitudes, dtype=float))
     sin_lat, cos_lat = np.sin(lat_r), np.cos(lat_r)
-    is_land = np.asarray(land, dtype=float) >= LAND_FRACTION_MIN
+    land_arr = np.asarray(land, dtype=float)
+    stay_land = land_arr >= stay_min
+    move_land = land_arr >= move_min
     out: dict[str, dict[str, Any] | None] = {}
     for station, (lat, lon) in sorted(points.items()):
         p_lat, p_lon = math.radians(float(lat)), math.radians(float(lon))
         cosine = np.clip(math.sin(p_lat) * sin_lat + math.cos(p_lat) * cos_lat * np.cos(lon_r - p_lon), -1.0, 1.0)
         nearest = int(np.argmax(cosine))
-        if bool(is_land[nearest]):
+        if bool(stay_land[nearest]):
             out[station] = {"index": nearest, "moved": False, "rule": SAMPLING_RULE,
+                            "stay_land_min": stay_min,
                             "latitude": float(latitudes[nearest]), "longitude": float(longitudes[nearest])}
             continue
         distance = _EARTH_RADIUS_KM * np.arccos(cosine)
@@ -820,12 +946,13 @@ def place_on_cells(
         to_nearest[nearest] = -1.0
         spacing = _EARTH_RADIUS_KM * float(np.arccos(to_nearest.max()))
         reach = max(MAX_LAND_SEARCH_KM, LAND_SEARCH_SPACINGS * spacing)
-        candidates = np.flatnonzero(is_land & (distance <= reach))
+        candidates = np.flatnonzero(move_land & (distance <= reach))
         if candidates.size == 0:
             out[station] = None
             continue
         best = int(candidates[int(np.argmin(distance[candidates]))])
         out[station] = {"index": best, "moved": True, "rule": SAMPLING_RULE,
+                        "stay_land_min": stay_min,
                         "latitude": float(latitudes[best]), "longitude": float(longitudes[best]),
                         "distance_km": round(float(distance[best]), 3), "grid_spacing_km": round(spacing, 3)}
     return out
@@ -878,9 +1005,16 @@ def icon_station_cells(
     except (OSError, ValueError):
         known = {}
     keyed = {f"{s}|{lat:.5f}|{lon:.5f}": s for s, (lat, lon) in points.items()}
-    # A cached None is placed again: it was "no land cell within the reach",
-    # and the reach can widen (LAND_SEARCH_SPACINGS, 2026-10-13).
-    missing = {keyed[k]: points[keyed[k]] for k in keyed if known.get(k) is None}
+    from .noaa_conus_archive import STAY_LAND_FRACTION_MIN  # noqa: PLC0415
+
+    # Recompute entries that are None (previous search miss) or predate the
+    # dual-threshold coastal stay rule (missing matching stay_land_min).
+    missing = {
+        keyed[k]: points[keyed[k]]
+        for k in keyed
+        if not isinstance(known.get(k), dict)
+        or known[k].get("stay_land_min") != float(STAY_LAND_FRACTION_MIN)
+    }
     if missing:
         placed = place_on_cells(missing, latitudes=fields["CLAT"], longitudes=fields["CLON"], land=fields["FR_LAND"])
         for station, cell in placed.items():
@@ -928,10 +1062,11 @@ def fetch_icon_run_for_targets(
 
     def fields():
         yield union[0], first_field
-        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-            for step, message in pool.map(lambda s: (s, read(product, run_init, s)), union[1:]):
-                if message is not None:
-                    yield step, decode(message)
+        for step, message in deadline_pool_map(
+            FETCH_WORKERS, lambda s: (s, read(product, run_init, s)), union[1:]
+        ):
+            if message is not None:
+                yield step, decode(message)
 
     for step, field in fields():
         if int(len(field)) != int(count):
@@ -1002,8 +1137,7 @@ class CachedRangeFile(io.RawIOBase):
         wanted = sorted({(i if i >= 0 else self.blocks + i) for i in indices} - set(self.cache))
         wanted = [i for i in wanted if 0 <= i < self.blocks]
         if wanted:
-            with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
-                list(pool.map(self._fetch, wanted))
+            list(deadline_pool_map(max(1, int(workers)), self._fetch, wanted))
 
     # -- the file-object protocol h5py's ``fileobj`` driver uses -----------
     def readable(self) -> bool:
@@ -1095,8 +1229,7 @@ def ukmo_step_values(
         payload = zlib.decompress(raw) if compressed and not (info.filter_mask & 1) else raw
         return corner, np.frombuffer(payload, dtype=dtype).reshape(chunk)
 
-    with ThreadPoolExecutor(max_workers=UKMO_CHUNK_WORKERS) as pool:
-        tiles = dict(pool.map(chunk_values, corners))
+    tiles = dict(deadline_pool_map(UKMO_CHUNK_WORKERS, chunk_values, corners))
     out: dict[str, float] = {}
     for station, (j, i) in index.items():
         tile = tiles.get((j // chunk[0] * chunk[0], i // chunk[1] * chunk[1]))
@@ -1111,8 +1244,12 @@ def ukmo_step_values(
 
 def _ukmo_size(url: str, fetch: Callable[..., bytes | None]) -> int:
     for _attempt in range(_ATTEMPTS):
+        if deadline_spent():
+            raise NativeDeterministicPassDeadlineExceeded(
+                "native_deterministic_pass_deadline_exceeded"
+            )
         try:
-            response = _client().head(url)
+            response = _client_for(url).head(url)
         except httpx.HTTPError:
             continue
         if response.status_code == 200:
@@ -1155,9 +1292,10 @@ def fetch_ukmo_run_for_targets(
     read = step_values or (lambda step, where: ukmo_step_values(step_url(product, run_init, step), where))
     # The first file teaches the rest which metadata blocks to prefetch.
     values: dict[int, dict[str, float]] = {union[0]: read(union[0], cells)}
-    with ThreadPoolExecutor(max_workers=UKMO_STEP_WORKERS) as pool:
-        for step, got in pool.map(lambda st: (st, read(st, cells)), union[1:]):
-            values[step] = got
+    for step, got in deadline_pool_map(
+        UKMO_STEP_WORKERS, lambda st: (st, read(st, cells)), union[1:]
+    ):
+        values[step] = got
     results: dict[tuple[str, str], dict[str, Any]] = {}
     for key, steps in wanted.items():
         point = sampled.get(key[0])
@@ -1241,29 +1379,30 @@ def fetch_run_for_targets(
     )
     # Hourly products read three times the steps; their requests are latency-bound.
     workers = FETCH_WORKERS * 2 if SPECS[product].step_hours == 1 else FETCH_WORKERS
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for step, message in pool.map(lambda s: (s, read(product, run_init, s)), union):
-            if message is None:
+    for step, message in deadline_pool_map(
+        workers, lambda s: (s, read(product, run_init, s)), union
+    ):
+        if message is None:
+            continue
+        fast = grid_reader.kelvin(message) if grid_reader is not None else [None] * len(placed)
+        by_station = dict(zip(placed, fast))
+        cache: dict[str, float] = {}
+        for key, steps in wanted.items():
+            if step not in steps:
                 continue
-            fast = grid_reader.kelvin(message) if grid_reader is not None else [None] * len(placed)
-            by_station = dict(zip(placed, fast))
-            cache: dict[str, float] = {}
-            for key, steps in wanted.items():
-                if step not in steps:
-                    continue
-                point = sampled.get(key[0])
-                if point is None:
-                    continue
-                if key[0] not in cache:
-                    kelvin = by_station.get(key[0])
-                    if kelvin is None:
-                        kelvin, _distance = decode(
-                            message, latitude=float(point["latitude"]), longitude=float(point["longitude"]),
-                        )
-                    if not 180.0 <= float(kelvin) <= 340.0:
-                        raise ContractError("native_deterministic_value_out_of_range")
-                    cache[key[0]] = float(kelvin) - 273.15
-                values[key][step] = cache[key[0]]
+            point = sampled.get(key[0])
+            if point is None:
+                continue
+            if key[0] not in cache:
+                kelvin = by_station.get(key[0])
+                if kelvin is None:
+                    kelvin, _distance = decode(
+                        message, latitude=float(point["latitude"]), longitude=float(point["longitude"]),
+                    )
+                if not 180.0 <= float(kelvin) <= 340.0:
+                    raise ContractError("native_deterministic_value_out_of_range")
+                cache[key[0]] = float(kelvin) - 273.15
+            values[key][step] = cache[key[0]]
     results: dict[tuple[str, str], dict[str, Any]] = {}
     for key, steps in wanted.items():
         point = sampled.get(key[0])

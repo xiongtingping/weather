@@ -64,6 +64,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -92,11 +93,22 @@ from .native_archive_lead import (
     run_cycle_label,
 )
 from .native_ensemble_store import _insert_content_addressed
+from .native_raw_object_store import (
+    cached_whole_object,
+    evict_runs_over_cap,
+    fetch_lock,
+    find_range_addressed_message,
+    note_store_answer,
+    store_content_addressed_message,
+    store_range_alias,
+)
+from .ensemble_land_mask import resolve_ensemble_points
 from .noaa_gefs_archive import decode_nearest_temperatures_c
 from .p0_producer import bucket_intervals_from_registry_rows
 from .resource_bounds import assert_process_memory_budget
 from .ssot import native_ensemble_foundation_schema_status
 from official_nwp_https_transport import official_nwp_proxy_url
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled
 
 
 SCHEMA = "noaa_aigefs_ops_station_members_v1"
@@ -127,6 +139,25 @@ MAX_STATION_COUNT = 64
 MAX_DOWNLOAD_WORKERS = 4
 MAX_REQUESTS_PER_MINUTE = 90
 USER_AGENT = "weather-aigefs-ops/1"
+# Cross-lead/cross-process local cache for immutable AIGEFS step .idx and 2m
+# temperature byte ranges (prevents duplicate NOMADS downloads across D+0/D+1/D+2
+# captures and relieves NOMADS per-minute request pressure).
+DEFAULT_OBJECT_STORE = Path("data/runtime/official_nwp_sources/aigefs/raw")
+OBJECT_STORE_CAP_BYTES = 512 * 1024 * 1024
+OBJECT_STORE_KEEP_RUNS = 2
+_OBJECT_RUN = re.compile(r"^aigefs\.(\d{8})/(\d{2})/")
+
+
+def _object_store() -> Path | None:
+    configured = os.environ.get("AIGEFS_OBJECT_STORE")
+    if configured is not None and not configured.strip():
+        return None
+    return Path(configured or DEFAULT_OBJECT_STORE).expanduser().resolve()
+
+
+def object_run_of(object_key: str) -> str | None:
+    match = _OBJECT_RUN.match(str(object_key))
+    return (match.group(1) + match.group(2)) if match else None
 
 
 def resolve_run_cycle_hour(lead_days: int, run_cycle_hour: int | None = None) -> int:
@@ -232,13 +263,13 @@ def _get(url: str, **kwargs: Any) -> tuple[bytes, Any]:
     return gefs._get_bytes(url, **kwargs)
 
 
-def _client(workers: int) -> httpx.Client:
-    # Official NWP transport is explicit, as the GEFS lane's is: the
-    # configured proxy or none, never the ambient desktop environment.
-    return httpx.Client(
+def _client(workers: int) -> DirectFirstHttpxClient:
+    # Direct-first to NOMADS with automatic fallback to the configured local
+    # NWP proxy on transport/timeout errors (PM_NWP_FORCE_PROXY=1 forces proxy).
+    return DirectFirstHttpxClient(
+        fallback_proxy=official_nwp_proxy_url() or None,
+        force_proxy=force_proxy_enabled("PM_AIGEFS_USE_PROXY"),
         headers={"User-Agent": USER_AGENT},
-        proxy=official_nwp_proxy_url() or None,
-        trust_env=False,
         follow_redirects=False,
         limits=httpx.Limits(max_connections=workers, max_keepalive_connections=workers),
     )
@@ -393,30 +424,81 @@ def capture_aigefs_station_days(
         raise ContractError("aigefs_archive_worker_count_invalid") from exc
     workers = max(1, min(MAX_DOWNLOAD_WORKERS, requested))
     total_bytes = 0
+    network_bytes = 0
+    raw_cache_hits = 0
+    store = _object_store()
     member_values: dict[str, dict[str, dict[int, float]]] = {station: {} for station in scopes}
     receipts: list[dict[str, Any]] = []
 
-    def fetch(item: tuple[int, int], client: httpx.Client) -> tuple[bytes, dict[str, Any]]:
+    def fetch(item: tuple[int, int], client: httpx.Client) -> tuple[bytes, dict[str, Any], int, bool]:
         number, step = item
         key = object_key(run_init, number, step)
-        index_raw, _ = _get(
-            f"{BASE_URL}/{key}.idx", client=client, timeout_seconds=timeout_seconds,
-            max_bytes=MAX_INDEX_BYTES,
+        index_raw, _idx_lm, idx_from_store = cached_whole_object(
+            object_key=key + ".idx",
+            fetch=lambda: (
+                _get(
+                    f"{BASE_URL}/{key}.idx", client=client, timeout_seconds=timeout_seconds,
+                    max_bytes=MAX_INDEX_BYTES,
+                )[0],
+                "",
+            ),
+            root=store,
         )
         start, end, line = _parse_index(
             index_raw, run_init=run_init, member_number=number, forecast_step=step,
         )
-        span = f"bytes={start}-{end}" if end is not None else f"bytes={start}-"
-        message, headers = _get(
-            f"{BASE_URL}/{key}", client=client, timeout_seconds=timeout_seconds,
-            max_bytes=MAX_MESSAGE_BYTES, headers={"Range": span},
-        )
-        if (
-            not message.startswith(b"GRIB")
-            or not message.endswith(b"7777")
-            or (end is not None and len(message) != end - start + 1)
-        ):
-            raise ContractError("aigefs_archive_range_length_mismatch")
+        alias_end = -1 if end is None else int(end)
+        from_store = False
+        last_modified = ""
+        with fetch_lock(store, f"{key}|{start}|{alias_end}"):
+            cached = (
+                find_range_addressed_message(
+                    object_key=key,
+                    range_start=int(start),
+                    range_end=alias_end,
+                    roots=(store,),
+                )
+                if store is not None
+                else None
+            )
+            if cached is not None:
+                cached_path, alias_record = cached
+                message = cached_path.read_bytes()
+                if (
+                    message.startswith(b"GRIB")
+                    and message.endswith(b"7777")
+                    and (end is None or len(message) == end - start + 1)
+                ):
+                    from_store = True
+                    last_modified = str(alias_record.get("last_modified") or "")
+                    note_store_answer(store, hit=True, size=len(message))
+            if not from_store:
+                span = f"bytes={start}-{end}" if end is not None else f"bytes={start}-"
+                message, headers = _get(
+                    f"{BASE_URL}/{key}", client=client, timeout_seconds=timeout_seconds,
+                    max_bytes=MAX_MESSAGE_BYTES, headers={"Range": span},
+                )
+                if (
+                    not message.startswith(b"GRIB")
+                    or not message.endswith(b"7777")
+                    or (end is not None and len(message) != end - start + 1)
+                ):
+                    raise ContractError("aigefs_archive_range_length_mismatch")
+                last_modified = str(headers.get("last-modified") or "")
+                digest = hashlib.sha256(message).hexdigest()
+                if store is not None:
+                    store_content_addressed_message(
+                        message, root=store, expected_sha256=digest
+                    )
+                    store_range_alias(
+                        object_key=key,
+                        range_start=int(start),
+                        range_end=alias_end,
+                        message_sha256=digest,
+                        root=store,
+                        last_modified=last_modified,
+                    )
+                    note_store_answer(store, hit=False, size=len(message))
         receipt = {
             "member_id": member_id_for(number),
             "member_number": int(number),
@@ -427,9 +509,10 @@ def capture_aigefs_station_days(
             "range_start": int(start),
             "range_end": int(start) + len(message) - 1,
             "message_sha256": hashlib.sha256(message).hexdigest(),
-            "last_modified": str(headers.get("last-modified") or ""),
+            "last_modified": last_modified,
         }
-        return message, receipt
+        net_delta = (0 if idx_from_store else len(index_raw)) + (0 if from_store else len(message))
+        return message, receipt, len(index_raw) + len(message), net_delta, from_store
 
     work = [(number, step) for step in union_steps for number in range(EXPECTED_MEMBER_COUNT)]
     with _client(workers) as client, ThreadPoolExecutor(
@@ -443,19 +526,33 @@ def capture_aigefs_station_days(
             if item is not None:
                 pending[pool.submit(fetch, item, client)] = None
 
+        sampling_coords = {
+            st: (lat_s, lon_s)
+            for st, lat_s, lon_s in resolve_ensemble_points(
+                "gfs_0p25",
+                [
+                    (st, float(sc["latitude"]), float(sc["longitude"]))
+                    for st, sc in sorted(scopes.items())
+                ],
+                run_init=run_init,
+            )
+        }
         for _ in range(workers):
             submit_next()
         while pending:
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in done:
                 pending.pop(future)
-                message, receipt = future.result()
-                total_bytes += len(message)
+                message, receipt, total_delta, net_delta, from_store = future.result()
+                total_bytes += total_delta
+                network_bytes += net_delta
+                if from_store:
+                    raw_cache_hits += 1
                 if total_bytes > MAX_TOTAL_RESPONSE_BYTES:
                     raise ContractError("aigefs_archive_total_response_too_large")
                 step = int(receipt["forecast_step"])
                 active = [
-                    (station, float(scope["latitude"]), float(scope["longitude"]))
+                    (station, sampling_coords[station][0], sampling_coords[station][1])
                     for station, scope in scopes.items()
                     if step in scope["forecast_steps"]
                 ]
@@ -465,6 +562,13 @@ def capture_aigefs_station_days(
                 receipts.append(receipt)
                 assert_process_memory_budget(projected_bytes=workers * MAX_MESSAGE_BYTES)
                 submit_next()
+    if store is not None:
+        evict_runs_over_cap(
+            store,
+            cap_bytes=OBJECT_STORE_CAP_BYTES,
+            keep_newest_runs=OBJECT_STORE_KEEP_RUNS,
+            run_of=object_run_of,
+        )
     receipts.sort(key=lambda r: (int(r["member_number"]), int(r["forecast_step"])))
     source_prefix = f"{BASE_URL}/aigefs.{run_init:%Y%m%d}/{run_init:%H}/"
     captures = [
@@ -492,8 +596,8 @@ def capture_aigefs_station_days(
         "downloaded_field_receipt_count": len(receipts),
         "downloaded_field_receipt_set_sha256": content_sha256(receipts),
         "total_response_bytes": total_bytes,
-        "network_response_bytes": total_bytes,
-        "local_raw_store_hit_count": 0,
+        "network_response_bytes": network_bytes,
+        "local_raw_store_hit_count": raw_cache_hits,
         "captures": captures,
         "archive_query_at_utc": _stamp(query_at),
         "single_download_per_global_member_field": True,

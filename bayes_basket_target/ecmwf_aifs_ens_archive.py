@@ -46,6 +46,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -65,6 +66,16 @@ from .native_archive_lead import (
     run_cycle_label,
 )
 from .native_ensemble_store import _insert_content_addressed
+from .native_raw_object_store import (
+    cached_whole_object,
+    evict_runs_over_cap,
+    fetch_lock,
+    find_range_addressed_message,
+    note_store_answer,
+    store_content_addressed_message,
+    store_range_alias,
+)
+from .ensemble_land_mask import resolve_ensemble_points
 from .noaa_gefs_archive import decode_nearest_temperatures_c
 from .p0_producer import bucket_intervals_from_registry_rows
 from .resource_bounds import assert_process_memory_budget
@@ -117,6 +128,26 @@ MAX_TOTAL_RESPONSE_BYTES = 768 * 1024 * 1024
 MAX_UNION_STEPS = 12
 MIN_FREE_BYTES = 512 * 1024 * 1024
 MAX_STATION_COUNT = 64
+# Cross-lead/cross-process local cache for immutable AIFS ENS step indexes and
+# 2t byte ranges (same pattern as ecmwf_ifs_archive / dwd_icon_eps_archive).
+# Bounded to two newest runs / 512 MiB so overlapping D+0/D+1/D+2 captures never
+# re-download the same global fields while keeping disk strictly capped.
+DEFAULT_OBJECT_STORE = Path("data/runtime/official_nwp_sources/aifs_ens/raw")
+OBJECT_STORE_CAP_BYTES = 512 * 1024 * 1024
+OBJECT_STORE_KEEP_RUNS = 2
+_OBJECT_RUN = re.compile(r"^(\d{8})/(\d{2})z/")
+
+
+def _object_store() -> Path | None:
+    configured = os.environ.get("AIFS_ENS_OBJECT_STORE")
+    if configured is not None and not configured.strip():
+        return None
+    return Path(configured or DEFAULT_OBJECT_STORE).expanduser().resolve()
+
+
+def object_run_of(object_key: str) -> str | None:
+    match = _OBJECT_RUN.match(str(object_key))
+    return (match.group(1) + match.group(2)) if match else None
 
 
 def resolve_run_cycle_hour(
@@ -489,24 +520,37 @@ def capture_aifs_station_days(
         raise ContractError("aifs_ens_archive_worker_count_invalid") from exc
     workers = max(1, min(worker_cap, requested))
 
-    def fetch_index(item: tuple[int, str]) -> tuple[int, str, str, str, bytes]:
+    store = _object_store()
+
+    def fetch_index(item: tuple[int, str]) -> tuple[int, str, str, str, bytes, bool]:
         step, kind = item
         index_url, grib_url, prefix = _object_urls(
             run_init=run_init, forecast_step=step, kind=kind
         )
-        raw, _headers = ifs._get_bytes(
-            index_url, timeout_seconds=timeout_seconds, max_bytes=MAX_INDEX_BYTES
+        raw, _last_modified, from_store = cached_whole_object(
+            object_key=prefix + ".index",
+            fetch=lambda: (
+                ifs._get_bytes(
+                    index_url, timeout_seconds=timeout_seconds, max_bytes=MAX_INDEX_BYTES
+                )[0],
+                "",
+            ),
+            root=store,
         )
-        return step, kind, grib_url, prefix, raw
+        return step, kind, grib_url, prefix, raw, from_store
 
     total_bytes = 0
+    network_bytes = 0
+    raw_cache_hits = 0
     work: list[tuple[str, str, str, dict[str, Any]]] = []
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="aifs-index") as pool:
         indexes = list(pool.map(
             fetch_index, [(step, kind) for step in union_steps for kind in MEMBER_KINDS]
         ))
-    for step, kind, grib_url, prefix, raw in sorted(indexes, key=lambda r: (r[0], r[1])):
+    for step, kind, grib_url, prefix, raw, from_store in sorted(indexes, key=lambda r: (r[0], r[1])):
         total_bytes += len(raw)
+        if not from_store:
+            network_bytes += len(raw)
         index_sha = hashlib.sha256(raw).hexdigest()
         for row in _parse_index(raw, forecast_step=step, kind=kind):
             work.append((grib_url, prefix + ".grib2", index_sha, {**row, "_kind": kind}))
@@ -514,14 +558,53 @@ def capture_aifs_station_days(
     def download(item: tuple[str, str, str, dict[str, Any]]):
         grib_url, object_key, index_sha, row = item
         offset, length = int(row["_offset"]), int(row["_length"])
-        message, headers = ifs._get_bytes(
-            grib_url,
-            timeout_seconds=timeout_seconds,
-            max_bytes=MAX_MESSAGE_BYTES,
-            headers={"Range": f"bytes={offset}-{offset + length - 1}"},
-        )
-        if len(message) != length or not message.startswith(b"GRIB"):
-            raise ContractError("aifs_ens_archive_range_length_mismatch")
+        range_end = offset + length - 1
+        from_store = False
+        last_modified = ""
+        with fetch_lock(store, f"{object_key}|{offset}|{range_end}"):
+            cached = (
+                find_range_addressed_message(
+                    object_key=object_key,
+                    range_start=offset,
+                    range_end=range_end,
+                    roots=(store,),
+                )
+                if store is not None
+                else None
+            )
+            if cached is not None:
+                cached_path, alias_record = cached
+                message = cached_path.read_bytes()
+                if len(message) == length and message.startswith(b"GRIB"):
+                    from_store = True
+                    last_modified = str(alias_record.get("last_modified") or "")
+                    note_store_answer(store, hit=True, size=len(message))
+                else:
+                    cached = None
+            if not from_store:
+                message, headers = ifs._get_bytes(
+                    grib_url,
+                    timeout_seconds=timeout_seconds,
+                    max_bytes=MAX_MESSAGE_BYTES,
+                    headers={"Range": f"bytes={offset}-{range_end}"},
+                )
+                if len(message) != length or not message.startswith(b"GRIB"):
+                    raise ContractError("aifs_ens_archive_range_length_mismatch")
+                last_modified = str(headers.get("last-modified") or "")
+                digest = hashlib.sha256(message).hexdigest()
+                if store is not None:
+                    store_content_addressed_message(
+                        message, root=store, expected_sha256=digest
+                    )
+                    store_range_alias(
+                        object_key=object_key,
+                        range_start=offset,
+                        range_end=range_end,
+                        message_sha256=digest,
+                        root=store,
+                        last_modified=last_modified,
+                    )
+                    note_store_answer(store, hit=False, size=len(message))
         kind = str(row["_kind"])
         number = int(row["number"])
         receipt = {
@@ -535,11 +618,11 @@ def capture_aifs_station_days(
                 {k: v for k, v in row.items() if k != "_kind"}
             ),
             "range_start": offset,
-            "range_end": offset + length - 1,
+            "range_end": range_end,
             "message_sha256": hashlib.sha256(message).hexdigest(),
-            "last_modified": str(headers.get("last-modified") or ""),
+            "last_modified": last_modified,
         }
-        return message, receipt
+        return message, receipt, from_store
 
     member_values: dict[str, dict[str, dict[int, float]]] = {
         station: {} for station in scopes
@@ -554,19 +637,34 @@ def capture_aifs_station_days(
             if item is not None:
                 pending[pool.submit(download, item)] = None
 
+        sampling_coords = {
+            st: (lat_s, lon_s)
+            for st, lat_s, lon_s in resolve_ensemble_points(
+                "aifs_0p25",
+                [
+                    (st, float(sc["latitude"]), float(sc["longitude"]))
+                    for st, sc in sorted(scopes.items())
+                ],
+                run_init=run_init,
+            )
+        }
         for _ in range(workers):
             submit_next()
         while pending:
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in done:
                 pending.pop(future)
-                message, receipt = future.result()
+                message, receipt, from_store = future.result()
                 total_bytes += len(message)
+                if from_store:
+                    raw_cache_hits += 1
+                else:
+                    network_bytes += len(message)
                 if total_bytes > MAX_TOTAL_RESPONSE_BYTES:
                     raise ContractError("aifs_ens_archive_total_response_too_large")
                 step = int(receipt["forecast_step"])
                 active = [
-                    (station, float(scope["latitude"]), float(scope["longitude"]))
+                    (station, sampling_coords[station][0], sampling_coords[station][1])
                     for station, scope in scopes.items()
                     if step in scope["forecast_steps"]
                 ]
@@ -581,6 +679,13 @@ def capture_aifs_station_days(
                     projected_bytes=workers * MAX_MESSAGE_BYTES
                 )
                 submit_next()
+    if store is not None:
+        evict_runs_over_cap(
+            store,
+            cap_bytes=OBJECT_STORE_CAP_BYTES,
+            keep_newest_runs=OBJECT_STORE_KEEP_RUNS,
+            run_of=object_run_of,
+        )
     receipts.sort(key=lambda row: (int(row["member_number"]), int(row["forecast_step"])))
     source_prefix = (
         f"{ifs.BASE_URL}/{run_init.strftime('%Y%m%d')}/"
@@ -616,8 +721,8 @@ def capture_aifs_station_days(
         "downloaded_field_receipt_count": len(receipts),
         "downloaded_field_receipt_set_sha256": content_sha256(receipts),
         "total_response_bytes": total_bytes,
-        "network_response_bytes": total_bytes,
-        "local_raw_store_hit_count": 0,
+        "network_response_bytes": network_bytes,
+        "local_raw_store_hit_count": raw_cache_hits,
         "captures": captures,
         "archive_query_at_utc": _stamp(query_at),
         "single_download_per_global_member_field": True,

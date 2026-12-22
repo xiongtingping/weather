@@ -24,13 +24,26 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import time
 from typing import Any
 
 import httpx
 
 from .contracts import ContractError
 from .network_retry import NetworkUnavailable
-from .pass_deadline import PassDeadlineExceeded, deadline_spent
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled, resolve_fallback_proxy
+from .pass_deadline import (
+    PassDeadlineExceeded,
+    deadline_pool_map,
+    deadline_spent,
+    seconds_left,
+)
 from .dwd_icon_eps_archive import _eccodes
 from .jma_msm_archive import local_day_hours
 
@@ -57,8 +70,8 @@ _BUCKETS = {
 _US_STATIONS = (
     ("KATL", 33.62972, -84.44223, "America/New_York"),
     ("KAUS", 30.1831, -97.68063, "America/Chicago"),
-    ("KBKF", 39.713, -104.758, "America/Denver"),
     ("KDAL", 32.83836, -96.83584, "America/Chicago"),
+    ("KDEN", 39.847, -104.656, "America/Denver"),
     ("KHOU", 29.64582, -95.28214, "America/Chicago"),
     ("KLAX", 33.93817, -118.3866, "America/Los_Angeles"),
     ("KLGA", 40.77945, -73.88027, "America/New_York"),
@@ -97,13 +110,27 @@ _FIELD_MARK = ":TMP:2 m above ground:"
 _TIMEOUT = httpx.Timeout(45.0, connect=15.0)
 _ATTEMPTS = 3
 
+STEP_CACHE_DIR = (
+    Path(__file__).resolve().parents[1] / "data" / "runtime" / "conus_step_cache"
+)
+STEP_CACHE_TTL_SECONDS = 36 * 3600
+STEP_CACHE_MAX_BYTES = 512 * 1024 * 1024
+STEP_CACHE_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024
+LAND_MASK_CACHE_TTL_SECONDS = 7 * 86400
+_STEP_CACHE_EVICT_LOCK = threading.Lock()
+_LAST_STEP_CACHE_EVICT_MONOTONIC = 0.0
+
 _client_instance: httpx.Client | None = None
 
 
-def _client() -> httpx.Client:
+def _client() -> DirectFirstHttpxClient:
     global _client_instance
     if _client_instance is None:
-        _client_instance = httpx.Client(timeout=_TIMEOUT)
+        _client_instance = DirectFirstHttpxClient(
+            fallback_proxy=resolve_fallback_proxy(),
+            force_proxy=force_proxy_enabled("PM_CONUS_USE_PROXY"),
+            timeout=_TIMEOUT,
+        )
     return _client_instance
 
 
@@ -181,6 +208,43 @@ def _refuse_if_spent() -> None:
         )
 
 
+def _request_timeout() -> httpx.Timeout:
+    left = seconds_left()
+    if left is None:
+        return _TIMEOUT
+    if left <= 0.0:
+        raise NoaaConusPassDeadlineExceeded(
+            "noaa_conus_archive_pass_deadline_exceeded"
+        )
+    bound = max(0.5, float(left))
+    return httpx.Timeout(
+        min(45.0, bound),
+        connect=min(15.0, bound),
+    )
+
+
+def _download_bytes(
+    url: str, *, headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    client = _client()
+    if not hasattr(client, "stream"):
+        response = client.get(url) if headers is None else client.get(url, headers=headers)
+        return int(response.status_code), response.content
+    timeout = _request_timeout()
+    kwargs: dict[str, Any] = {"timeout": timeout}
+    if headers is not None:
+        kwargs["headers"] = headers
+    with client.stream("GET", url, **kwargs) as response:
+        status = int(response.status_code)
+        if status not in (200, 206):
+            return status, b""
+        chunks: list[bytes] = []
+        for chunk in response.iter_bytes():
+            _refuse_if_spent()
+            chunks.append(chunk)
+        return status, b"".join(chunks)
+
+
 def _get(url: str) -> bytes | None:
     """The object, or ``None`` on 404; retries that all end on the wire or
     another status raise ``NetworkUnavailable`` (``network_retry``)."""
@@ -189,15 +253,15 @@ def _get(url: str) -> bytes | None:
     for attempt in range(_ATTEMPTS):
         _refuse_if_spent()
         try:
-            response = _client().get(url)
+            status, content = _download_bytes(url)
         except httpx.HTTPError as exc:
             last = f"{type(exc).__name__}: {str(exc)[:80]}"
             continue
-        if response.status_code == 404:
+        if status == 404:
             return None
-        if response.status_code == 200:
-            return response.content
-        last = f"http_{response.status_code}"
+        if status == 200:
+            return content
+        last = f"http_{status}"
     raise NetworkUnavailable(f"noaa_conus_unreachable:{last}")
 
 
@@ -207,15 +271,15 @@ def _range_get(url: str, start: int, end: int | None) -> bytes | None:
     for attempt in range(_ATTEMPTS):
         _refuse_if_spent()
         try:
-            response = _client().get(url, headers={"Range": header})
+            status, content = _download_bytes(url, headers={"Range": header})
         except httpx.HTTPError as exc:
             last = f"{type(exc).__name__}: {str(exc)[:80]}"
             continue
-        if response.status_code in (200, 206):
-            return response.content
-        if response.status_code in (403, 404, 416):
+        if status in (200, 206):
+            return content
+        if status in (403, 404, 416):
             return None
-        last = f"http_{response.status_code}"
+        last = f"http_{status}"
     raise NetworkUnavailable(f"noaa_conus_unreachable:{last}")
 
 
@@ -365,6 +429,14 @@ def _values_index(nearest: int, nx: int, alternate: bool) -> int:
     return int(nearest)
 
 
+# (grid identity, latitude, longitude) -> proven index into ``values`` (or None
+# when eccodes disagreed / layout unsupported).  Shared across runs of one pass
+# just like ``_SAMPLING_CACHE`` so a pass proves each CONUS grid once instead of
+# paying eccodes' nearest search on every run.
+_GRID_INDEX_CACHE: dict[tuple[str, float, float], int | None] = {}
+_CODES_NEAREST_SAME_GRID_AND_DATA = 3
+
+
 class GridPointReader:
     """Many stations out of many messages that share one CONUS grid.
 
@@ -444,7 +516,7 @@ class GridPointReader:
         return buffer.value.decode("ascii")
 
     def _derive(
-        self, library: ctypes.CDLL, handle: Any, message: bytes,
+        self, library: ctypes.CDLL, handle: Any, message: bytes, identity: str,
     ) -> list[int | None]:
         """Each point's index into ``values``, proven against eccodes."""
 
@@ -452,44 +524,83 @@ class GridPointReader:
 
         import numpy as np  # noqa: PLC0415
 
-        layout = {key: self._long(library, handle, key) for key in _GRID_LAYOUT_KEYS}
-        supported = (
-            layout[b"gridDefinitionTemplateNumber"] == _LAMBERT_CONFORMAL_TEMPLATE
-            and layout[b"iScansNegatively"] == 0
-            and layout[b"jScansPositively"] == 1
-            and layout[b"bitmapPresent"] == 0
-            and layout[b"alternativeRowScanning"] in (0, 1)
-            and (layout[b"Nx"] or 0) > 0
-        )
-        if not supported:
-            return [None] * len(self._points)
-        nx = int(layout[b"Nx"])
-        alternate = layout[b"alternativeRowScanning"] == 1
-        lat = np.radians(self._array(library, handle, b"latitudes"))
-        lon = np.radians(self._array(library, handle, b"longitudes") % 360.0)
-        values = self._array(library, handle, b"values")
-        sin_lat, cos_lat = np.sin(lat), np.cos(lat)
-        indexes: list[int | None] = []
-        for point_lat, point_lon in self._points:
-            p_lat = math.radians(point_lat)
-            p_lon = math.radians(point_lon % 360.0)
-            # Largest cosine of the central angle is the nearest cell.
-            nearest = int(np.argmax(
-                math.sin(p_lat) * sin_lat
-                + math.cos(p_lat) * cos_lat * np.cos(lon - p_lon)
-            ))
-            index = _values_index(nearest, nx, alternate)
-            try:
-                reference, _distance = nearest_point_kelvin(
-                    message, latitude=point_lat, longitude=point_lon,
+        pending = [
+            (point_lat, point_lon)
+            for point_lat, point_lon in self._points
+            if (identity, float(point_lat), float(point_lon)) not in _GRID_INDEX_CACHE
+        ]
+        if pending:
+            layout = {key: self._long(library, handle, key) for key in _GRID_LAYOUT_KEYS}
+            supported = (
+                layout[b"gridDefinitionTemplateNumber"] == _LAMBERT_CONFORMAL_TEMPLATE
+                and layout[b"iScansNegatively"] == 0
+                and layout[b"jScansPositively"] == 1
+                and layout[b"bitmapPresent"] == 0
+                and layout[b"alternativeRowScanning"] in (0, 1)
+                and (layout[b"Nx"] or 0) > 0
+            )
+            if not supported:
+                for point_lat, point_lon in pending:
+                    _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
+            else:
+                nx = int(layout[b"Nx"])
+                alternate = layout[b"alternativeRowScanning"] == 1
+                lat = np.radians(self._array(library, handle, b"latitudes"))
+                lon = np.radians(self._array(library, handle, b"longitudes") % 360.0)
+                values = self._array(library, handle, b"values")
+                sin_lat, cos_lat = np.sin(lat), np.cos(lat)
+                _bind_nearest(library)
+                err = ctypes.c_int()
+                nearest_handle = library.codes_grib_nearest_new(
+                    handle, ctypes.byref(err)
                 )
-            except ContractError:
-                # The slow path raises for this point today; let it keep
-                # doing so rather than guess what it should have returned.
-                indexes.append(None)
-                continue
-            indexes.append(index if float(values[index]) == reference else None)
-        return indexes
+                if not nearest_handle or err.value != 0:
+                    for point_lat, point_lon in pending:
+                        _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
+                else:
+                    try:
+                        lats = (ctypes.c_double * 4)()
+                        lons = (ctypes.c_double * 4)()
+                        nvals = (ctypes.c_double * 4)()
+                        distances = (ctypes.c_double * 4)()
+                        nindexes = (ctypes.c_int * 4)()
+                        for pos, (point_lat, point_lon) in enumerate(pending):
+                            _refuse_if_spent()
+                            p_lat = math.radians(point_lat)
+                            p_lon = math.radians(point_lon % 360.0)
+                            # Largest cosine of the central angle is the nearest cell.
+                            nearest = int(np.argmax(
+                                math.sin(p_lat) * sin_lat
+                                + math.cos(p_lat) * cos_lat * np.cos(lon - p_lon)
+                            ))
+                            index = _values_index(nearest, nx, alternate)
+                            length = ctypes.c_size_t(4)
+                            flags = 0 if pos == 0 else _CODES_NEAREST_SAME_GRID_AND_DATA
+                            rc = library.codes_grib_nearest_find(
+                                nearest_handle, handle,
+                                ctypes.c_double(point_lat),
+                                ctypes.c_double(point_lon % 360.0),
+                                flags,
+                                lats, lons, nvals, distances, nindexes,
+                                ctypes.byref(length),
+                            )
+                            if rc != 0 or int(length.value) <= 0:
+                                _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
+                                continue
+                            best = min(range(int(length.value)), key=lambda i: distances[i])
+                            reference = float(nvals[best])
+                            if not 180.0 <= reference <= 340.0:
+                                _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
+                                continue
+                            _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = (
+                                index if float(values[index]) == reference else None
+                            )
+                    finally:
+                        library.codes_grib_nearest_delete(nearest_handle)
+        return [
+            _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))]
+            for point_lat, point_lon in self._points
+        ]
 
     def kelvin(self, message: bytes) -> list[float | None]:
         """Each point's value in kelvin; None where it must be read slowly.
@@ -509,7 +620,7 @@ class GridPointReader:
         try:
             identity = self._grid_identity(library, handle)
             if identity not in self._indexes:
-                self._indexes[identity] = self._derive(library, handle, message)
+                self._indexes[identity] = self._derive(library, handle, message, identity)
                 self.slow_points += sum(
                     1 for index in self._indexes[identity] if index is None
                 )
@@ -555,6 +666,18 @@ class GridPointReader:
 # truth at -0.3 to +1.7 C (KSFO +0.18), so the NBM keeps plain nearest.
 LAND_MARK = ":LAND:surface:"
 LAND_MASK_PRODUCTS = frozenset({"HRRR"})
+# Dual-threshold coastal land-cell rule (2026-12-22):
+# - On continuous land-fraction masks (IFS lsm, AIFS lsm, ICON FR_LAND),
+#   coastal mixed cells with fraction in [0.30, 0.50) (e.g. KLAX 0.44,
+#   RJTT 0.41, ICON KSFO 0.36 / NZWN 0.44 / ZSPD 0.35) represent the marine-
+#   moderated airport microclimate; kicking them 14-22 km inland onto a 1.00
+#   pure-land cell destroys coastal sea-breeze skill (KLAX IFS_HRES SD 1.32 ->
+#   2.53 C).  Keep any nearest cell with land >= STAY_LAND_FRACTION_MIN (0.30)
+#   in place, and only relocate true water cells (< 0.30, e.g. WSSS 0.09 or
+#   binary 0.0) to the nearest cell with land >= LAND_FRACTION_MIN (0.50).
+# - On binary masks (HRRR/GFS/GFS_SFLUX/GEFS/ICON-EU in {0, 1}), >= 0.30 and
+#   >= 0.50 are bit-for-bit identical.
+STAY_LAND_FRACTION_MIN = 0.30
 LAND_FRACTION_MIN = 0.5
 MAX_LAND_SEARCH_KM = 10.0
 # Charter 201: on a coarse grid the next land cell can be a whole spacing
@@ -570,9 +693,126 @@ MAX_LAND_SEARCH_KM = 10.0
 LAND_SEARCH_SPACINGS = 2.5
 SAMPLING_RULE = "nearest_land_cell_v1"
 _EARTH_RADIUS_KM = 6371.0
-# (grid identity, latitude, longitude) -> resolved point; the mask is static
-# for a grid, so a pass resolves each station once.
-_SAMPLING_CACHE: dict[tuple[str, float, float], dict[str, Any] | None] = {}
+# (mask_cache_key, latitude, longitude) -> resolved point; mask_cache_key
+# includes both md5GridSection AND sha256(land_message) so models sharing a
+# grid geometry with different land masks (e.g. IFS_HRES vs AIFS 0.25 deg)
+# never poison each other's cached placements.
+_SAMPLING_CACHE: dict[tuple[Any, float, float], dict[str, Any] | None] = {}
+
+
+def _is_valid_grib2_message(raw: bytes | None) -> bool:
+    return (
+        isinstance(raw, (bytes, bytearray))
+        and len(raw) >= 20
+        and raw[:4] == b"GRIB"
+        and raw[-4:] == b"7777"
+    )
+
+
+def _step_cache_path(product: str, run_init: datetime, forecast_hour: int) -> Path:
+    stamp = run_init.astimezone(timezone.utc).strftime("%Y%m%d%H")
+    return STEP_CACHE_DIR / f"{product.lower()}_{stamp}_f{int(forecast_hour):03d}.grib2"
+
+
+def evict_step_cache(*, force: bool = False) -> None:
+    """Keep the CONUS step cache bounded in both age (36h) and total size (512 MiB)."""
+    global _LAST_STEP_CACHE_EVICT_MONOTONIC
+    now_mono = time.monotonic()
+    if not force and now_mono - _LAST_STEP_CACHE_EVICT_MONOTONIC < 600.0:
+        return
+    with _STEP_CACHE_EVICT_LOCK:
+        if not force and time.monotonic() - _LAST_STEP_CACHE_EVICT_MONOTONIC < 600.0:
+            return
+        _LAST_STEP_CACHE_EVICT_MONOTONIC = time.monotonic()
+        if not STEP_CACHE_DIR.is_dir():
+            return
+        now_wall = time.time()
+        kept: list[tuple[float, int, Path]] = []
+        total_bytes = 0
+        try:
+            entries = list(STEP_CACHE_DIR.iterdir())
+        except OSError:
+            return
+        for path in entries:
+            if not path.is_file() or not path.name.endswith(".grib2"):
+                continue
+            if path.name.startswith("land_mask_"):
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if now_wall - st.st_mtime > STEP_CACHE_TTL_SECONDS:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+            kept.append((st.st_mtime, st.st_size, path))
+            total_bytes += st.st_size
+        if total_bytes > STEP_CACHE_MAX_BYTES:
+            kept.sort(key=lambda item: item[0])  # oldest first
+            for _mtime, sz, path in kept:
+                if total_bytes <= STEP_CACHE_MAX_BYTES:
+                    break
+                try:
+                    path.unlink()
+                    total_bytes -= sz
+                except OSError:
+                    pass
+
+
+def _write_step_cache_atomic(path: Path, data: bytes) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(path.parent).free < STEP_CACHE_MIN_FREE_BYTES:
+            return
+        fd, tmp_name = tempfile.mkstemp(prefix=".conus-step-", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            os.replace(tmp_name, path)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def fetch_cached_step_message(
+    product: str, run_init: datetime, forecast_hour: int,
+) -> tuple[bytes | None, bool]:
+    """Fetch one 2m TMP GRIB2 message with bounded step-level disk checkpointing.
+
+    Returns ``(message_bytes, from_cache)``.  When a CONUS pass hits its 240s
+    budget mid-run, every hour already fetched stays cached on disk so the next
+    pass resumes without re-downloading those steps from S3.
+    """
+    cache_path = _step_cache_path(product, run_init, forecast_hour)
+    if cache_path.is_file():
+        try:
+            st = cache_path.stat()
+            if time.time() - st.st_mtime <= STEP_CACHE_TTL_SECONDS:
+                cached = cache_path.read_bytes()
+                if _is_valid_grib2_message(cached):
+                    return cached, True
+        except OSError:
+            pass
+    url = file_url(product, run_init, forecast_hour)
+    span = _field_range(url)
+    if span is None:
+        return None, False
+    message = _range_get(url, span[0], span[1])
+    if message is not None and _is_valid_grib2_message(message):
+        _write_step_cache_atomic(cache_path, message)
+    return message, False
+
+
+_DEFAULT_FIELD_RANGE = _field_range
+_DEFAULT_RANGE_GET = _range_get
 
 
 def land_mask_message(
@@ -587,28 +827,51 @@ def land_mask_message(
 
     if product not in LAND_MASK_PRODUCTS:
         return None
+    live_transport = _range_get is _DEFAULT_RANGE_GET and _field_range is _DEFAULT_FIELD_RANGE
+    mask_path = STEP_CACHE_DIR / f"land_mask_{product.lower()}.grib2"
+    if live_transport and mask_path.is_file():
+        try:
+            st = mask_path.stat()
+            if time.time() - st.st_mtime <= LAND_MASK_CACHE_TTL_SECONDS:
+                cached = mask_path.read_bytes()
+                if _is_valid_grib2_message(cached):
+                    return cached
+        except OSError:
+            pass
     url = file_url(product, run_init, forecast_hour)
     span = _mark_range(url, LAND_MARK)
     message = None if span is None else _range_get(url, span[0], span[1])
     if not message:
         raise ContractError("noaa_conus_land_mask_unavailable")
+    if live_transport and _is_valid_grib2_message(message):
+        _write_step_cache_atomic(mask_path, message)
     return message
 
 
 def nearest_land_points(
-    land_message: bytes, points: "list[tuple[float, float]]",
+    land_message: bytes,
+    points: "list[tuple[float, float]]",
+    *,
+    stay_land_fraction_min: float | None = None,
+    move_land_fraction_min: float | None = None,
 ) -> "list[dict[str, Any] | None]":
     """Each point's sampling coordinates under ``SAMPLING_RULE``.
 
     ``{"latitude", "longitude", "moved", ...}``: ``moved`` False returns the
-    point's own coordinates (the nearest cell is land); True returns the
-    centre of the nearest land cell with its distance.  None when no land
-    cell lies within ``MAX_LAND_SEARCH_KM``.
+    point's own coordinates (the nearest cell has land fraction >=
+    ``stay_land_fraction_min``, default ``STAY_LAND_FRACTION_MIN = 0.30``);
+    True returns the centre of the nearest land cell (>= ``move_land_fraction_min``,
+    default ``LAND_FRACTION_MIN = 0.50``) with its distance.  None when no land
+    cell lies within ``max(MAX_LAND_SEARCH_KM, LAND_SEARCH_SPACINGS * spacing)``.
     """
 
     import math  # noqa: PLC0415
 
     import numpy as np  # noqa: PLC0415
+
+    stay_min = float(STAY_LAND_FRACTION_MIN if stay_land_fraction_min is None else stay_land_fraction_min)
+    move_min = float(LAND_FRACTION_MIN if move_land_fraction_min is None else move_land_fraction_min)
+    msg_sha = hashlib.sha256(land_message).hexdigest()
 
     library = _eccodes()
     buffer = ctypes.create_string_buffer(land_message, len(land_message))
@@ -619,9 +882,10 @@ def nearest_land_points(
         raise ContractError("noaa_conus_land_mask_unreadable")
     try:
         identity = GridPointReader._grid_identity(library, handle)
+        cache_scope = (identity, msg_sha, stay_min, move_min)
         pending = [
             (lat, lon) for lat, lon in points
-            if (identity, float(lat), float(lon)) not in _SAMPLING_CACHE
+            if (cache_scope, float(lat), float(lon)) not in _SAMPLING_CACHE
         ]
         if pending:
             nx = GridPointReader._long(library, handle, b"Nx")
@@ -641,7 +905,9 @@ def nearest_land_points(
                 rows, cols = np.divmod(order, int(nx))
                 odd = rows % 2 == 1
                 order = np.where(odd, rows * int(nx) + (int(nx) - 1 - cols), order)
-            land = stored[order] >= LAND_FRACTION_MIN
+            land_frac = stored[order]
+            stay_land = land_frac >= stay_min
+            move_land = land_frac >= move_min
             lat_r, lon_r = np.radians(lat_deg), np.radians(lon_deg)
             sin_lat, cos_lat = np.sin(lat_r), np.cos(lat_r)
             for lat, lon in pending:
@@ -652,8 +918,8 @@ def nearest_land_points(
                     -1.0, 1.0,
                 )
                 nearest = int(np.argmax(cosine))
-                key = (identity, float(lat), float(lon))
-                if bool(land[nearest]):
+                key = (cache_scope, float(lat), float(lon))
+                if bool(stay_land[nearest]):
                     _SAMPLING_CACHE[key] = {
                         "latitude": float(lat), "longitude": float(lon),
                         "moved": False, "rule": SAMPLING_RULE,
@@ -669,7 +935,7 @@ def nearest_land_points(
                 to_nearest[nearest] = -1.0
                 spacing = _EARTH_RADIUS_KM * float(np.arccos(to_nearest.max()))
                 reach = max(MAX_LAND_SEARCH_KM, LAND_SEARCH_SPACINGS * spacing)
-                candidates = np.flatnonzero(land & (distance <= reach))
+                candidates = np.flatnonzero(move_land & (distance <= reach))
                 if candidates.size == 0:
                     _SAMPLING_CACHE[key] = None
                     continue
@@ -685,7 +951,7 @@ def nearest_land_points(
                     "grid_spacing_km": round(spacing, 3),
                 }
         return [
-            _SAMPLING_CACHE[(identity, float(lat), float(lon))]
+            _SAMPLING_CACHE[(cache_scope, float(lat), float(lon))]
             for lat, lon in points
         ]
     finally:
@@ -770,6 +1036,10 @@ def run_covers_peak(
     return len(peak) == 8 and all(hour in published for hour in peak)
 
 
+_DEFAULT_DECODE_FIELD = decode_field
+_DEFAULT_NEAREST_POINT_KELVIN = nearest_point_kelvin
+
+
 def fetch_day_maximum(
     *, product: str, run_init: datetime, event_date: date,
     utc_offset_hours: int, latitude: float, longitude: float,
@@ -777,9 +1047,10 @@ def fetch_day_maximum(
     """The forecast daily maximum for one station's local day.
 
     One idx read and one ranged message per hour the local day wants and
-    the product publishes.  A missing file is a gap the caller judges, not
-    an error: NBM's three-hourly stretch and a not-yet-published tail both
-    land here.
+    the product publishes, fetched concurrently (4 workers carrying the
+    pass deadline) and decoded via ``GridPointReader`` / ``_GRID_INDEX_CACHE``.
+    A missing file is a gap the caller judges, not an error: NBM's
+    three-hourly stretch and a not-yet-published tail both land here.
     """
 
     wanted_local = set(local_day_hours(
@@ -795,21 +1066,46 @@ def fetch_day_maximum(
     values: dict[int, float] = {}
     downloaded = 0
     urls: list[str] = []
-    for hour in wanted:
+
+    def _fetch_hour(hour: int) -> tuple[int, str, bytes | None, bool]:
         url = file_url(product, run_init, hour)
-        span = _field_range(url)
-        if span is None:
-            continue
-        message = _range_get(url, span[0], span[1])
+        message, from_cache = fetch_cached_step_message(product, run_init, hour)
+        return (hour, url, message, from_cache)
+
+    use_batch_sampler = (
+        decode_field is _DEFAULT_DECODE_FIELD
+        and nearest_point_kelvin is _DEFAULT_NEAREST_POINT_KELVIN
+    )
+    sampler = GridPointReader([(latitude, longitude)]) if use_batch_sampler else None
+    workers = min(6, len(wanted)) if len(wanted) > 1 else 1
+    fetched = (
+        list(deadline_pool_map(workers, _fetch_hour, wanted))
+        if workers > 1
+        else [_fetch_hour(hour) for hour in wanted]
+    )
+    evict_step_cache()
+    for hour, url, message, from_cache in fetched:
         if message is None:
             continue
-        field = decode_field(
-            message, latitude=latitude, longitude=longitude,
-            run_init=run_init, forecast_hour=hour, url=url,
-        )
-        values[hour] = field.value_c
-        downloaded += field.bytes_downloaded
-        urls.append(url)
+        kelvin_fast: float | None = None
+        if sampler is not None:
+            sampled = sampler.kelvin(message)
+            if sampled and sampled[0] is not None and 180.0 <= float(sampled[0]) <= 340.0:
+                kelvin_fast = float(sampled[0])
+        if kelvin_fast is not None:
+            values[hour] = kelvin_fast - 273.15
+            if not from_cache:
+                downloaded += len(message)
+            urls.append(url)
+        else:
+            field = decode_field(
+                message, latitude=latitude, longitude=longitude,
+                run_init=run_init, forecast_hour=hour, url=url,
+            )
+            values[hour] = field.value_c
+            if not from_cache:
+                downloaded += field.bytes_downloaded
+            urls.append(url)
     complete = (
         bool(wanted)
         and len(values) == len(wanted)

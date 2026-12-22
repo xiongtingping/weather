@@ -33,6 +33,7 @@ from .future_temperature_curve import (
     MIN_SAME_DAY_CURVE_POINTS,
     build_native_family_temperature_curve,
 )
+from .ensemble_land_mask import resolve_ensemble_points
 from .native_ensemble_store import _insert_content_addressed
 from .noaa_gefs_archive import (
     ECCODES_GRIB_GET,
@@ -42,6 +43,7 @@ from .p0_producer import bucket_intervals_from_registry_rows
 from .resource_bounds import assert_process_memory_budget
 from .ssot import native_ensemble_foundation_schema_status
 from official_nwp_https_transport import official_nwp_proxy_url
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled
 from . import transport_breaker
 from .native_raw_object_store import cached_whole_object, evict_runs_over_cap
 
@@ -118,6 +120,7 @@ def extraction_version_for_lead(lead_days: int, cycle_hour: int = 0) -> str:
 
 EXTRACTION_VERSION = extraction_version_for_lead(DEFAULT_LEAD_DAYS, 0)
 BASE_URL = "https://dd.weather.gc.ca"
+FALLBACK_BASE_URL = "https://hpfx.collab.science.gc.ca"
 EXPECTED_MEMBER_COUNT = 21
 MAX_STATION_COUNT = 64
 MAX_DOWNLOAD_WORKERS = 4
@@ -127,19 +130,29 @@ MAX_TOTAL_RESPONSE_BYTES = 100 * 1024 * 1024
 MIN_FREE_BYTES = 512 * 1024 * 1024
 
 
+def _candidate_urls(url: str) -> tuple[str, ...]:
+    if url.startswith(BASE_URL + "/"):
+        return (url, FALLBACK_BASE_URL + url[len(BASE_URL):])
+    return (url,)
+
+
 def _get_bytes(
     url: str,
     *,
     timeout_seconds: float,
 ) -> tuple[bytes, Mapping[str, str]]:
     last_error: Exception | None = None
+    candidates = _candidate_urls(url)
     for attempt in range(6):
+        # Alternate official ECCC MSC Datamart mirror (hpfx.collab.science.gc.ca)
+        # whenever the primary host (dd.weather.gc.ca) drops TLS/TCP.
+        target = candidates[attempt % len(candidates)]
         # Charter 195 (四): an open transport breaker pauses here.
-        transport_breaker.guard(url)
+        transport_breaker.guard(target)
         try:
-            with httpx.Client(
-                proxy=official_nwp_proxy_url() or None,
-                trust_env=False,
+            with DirectFirstHttpxClient(
+                fallback_proxy=official_nwp_proxy_url() or None,
+                force_proxy=force_proxy_enabled("PM_ECCC_USE_PROXY"),
                 follow_redirects=False,
                 limits=httpx.Limits(
                     max_connections=1,
@@ -148,7 +161,7 @@ def _get_bytes(
             ) as client:
                 with client.stream(
                     "GET",
-                    url,
+                    target,
                     headers={"User-Agent": "weather-eccc-geps-history/1"},
                     timeout=timeout_seconds,
                 ) as response:
@@ -181,7 +194,7 @@ def _get_bytes(
             ):
                 raise
             if not isinstance(exc, httpx.HTTPStatusError):
-                transport_breaker.note_transport_error(url)
+                transport_breaker.note_transport_error(target)
             last_error = exc
             if attempt < 5:
                 time_module.sleep(min(0.5 * (2**attempt), 8.0))
@@ -726,6 +739,17 @@ def capture_geps_station_days(
             pending[future] = hour
             return True
 
+        sampling_coords = {
+            st: (lat_s, lon_s)
+            for st, lat_s, lon_s in resolve_ensemble_points(
+                "gefs_0p50",
+                [
+                    (st, float(sc["latitude"]), float(sc["longitude"]))
+                    for st, sc in sorted(scopes.items())
+                ],
+                run_init=run_init,
+            )
+        }
         for _index in range(MAX_DOWNLOAD_WORKERS):
             submit_next()
         while pending:
@@ -744,8 +768,8 @@ def capture_geps_station_days(
                 active = [
                     (
                         station,
-                        float(scope["latitude"]),
-                        float(scope["longitude"]),
+                        sampling_coords[station][0],
+                        sampling_coords[station][1],
                     )
                     for station, scope in scopes.items()
                     if hour in scope["forecast_hours"]

@@ -37,6 +37,7 @@ from .future_temperature_curve import (
 from .gefs_raw_reuse import RetainedGEFSField, load_retained_gefs_field_index
 from . import transport_breaker
 from .native_raw_object_store import (
+    evict_runs_over_cap,
     find_content_addressed_message,
     cached_whole_object,
     fetch_lock,
@@ -48,6 +49,7 @@ from .native_raw_object_store import (
 from .native_ensemble_store import _insert_content_addressed
 from .open_meteo_ensemble import ENSEMBLE_SYSTEMS
 from official_nwp_https_transport import official_nwp_proxy_url
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled
 from .p0_producer import bucket_intervals_from_registry_rows
 from .resource_bounds import assert_process_memory_budget
 from .ssot import native_ensemble_foundation_schema_status
@@ -716,10 +718,17 @@ def capture_gefs_station_day(
     # research proxy (currently 127.0.0.1:1082) and never inherit ambient
     # desktop proxy variables.  This keeps the provider lineage auditable and
     # makes the capture command behave identically from launchd or a shell.
-    with httpx.Client(
+    from .ensemble_land_mask import resolve_ensemble_points  # noqa: PLC0415
+
+    [(_st_resolved, sample_lat, sample_lon)] = resolve_ensemble_points(
+        "gefs_0p50",
+        [(station_id, float(latitude), float(longitude))],
+        run_init=run_init,
+    )
+    with DirectFirstHttpxClient(
+        fallback_proxy=official_nwp_proxy_url() or None,
+        force_proxy=force_proxy_enabled("PM_GEFS_USE_PROXY"),
         headers={"User-Agent": "weather-gefs-history/1"},
-        proxy=official_nwp_proxy_url() or None,
-        trust_env=False,
         follow_redirects=False,
         limits=httpx.Limits(
             max_connections=2,
@@ -765,8 +774,8 @@ def capture_gefs_station_day(
                     )
                 values.append(_nearest_temperature_c(
                     message,
-                    latitude=latitude,
-                    longitude=longitude,
+                    latitude=sample_lat,
+                    longitude=sample_lon,
                 ))
                 member_receipts.append({
                     "forecast_hour": forecast_hour,
@@ -1180,10 +1189,17 @@ def capture_gefs_station_days(
         )
     raw_store = _gefs_raw_store()
     raw_roots = (raw_store,)
-    with httpx.Client(
+    from .ensemble_land_mask import resolve_ensemble_points  # noqa: PLC0415
+
+    [(_st_resolved, sample_lat, sample_lon)] = resolve_ensemble_points(
+        "gefs_0p50",
+        [(station_id, float(latitude), float(longitude))],
+        run_init=run_init,
+    )
+    with DirectFirstHttpxClient(
+        fallback_proxy=official_nwp_proxy_url() or None,
+        force_proxy=force_proxy_enabled("PM_GEFS_USE_PROXY"),
         headers={"User-Agent": "weather-gefs-history/1"},
-        proxy=official_nwp_proxy_url() or None,
-        trust_env=False,
         follow_redirects=False,
         limits=httpx.Limits(
             max_connections=MAX_DOWNLOAD_WORKERS,
@@ -1228,6 +1244,19 @@ def capture_gefs_station_days(
                 pending[future] = (member_id, forecast_hour)
                 return True
 
+            from .ensemble_land_mask import resolve_ensemble_points  # noqa: PLC0415
+
+            sampling_coords = {
+                st: (lat_s, lon_s)
+                for st, lat_s, lon_s in resolve_ensemble_points(
+                    "gefs_0p50",
+                    [
+                        (st, float(sc["latitude"]), float(sc["longitude"]))
+                        for st, sc in sorted(scopes.items())
+                    ],
+                    run_init=run_init,
+                )
+            }
             for _index in range(MAX_DOWNLOAD_WORKERS):
                 submit_next()
             while pending:
@@ -1249,8 +1278,8 @@ def capture_gefs_station_days(
                     active = [
                         (
                             station,
-                            float(scope["latitude"]),
-                            float(scope["longitude"]),
+                            sampling_coords[station][0],
+                            sampling_coords[station][1],
                         )
                         for station, scope in scopes.items()
                         if forecast_hour in scope["forecast_hours"]
@@ -1268,6 +1297,20 @@ def capture_gefs_station_days(
                         )
                     )
                     submit_next()
+    if raw_store is not None:
+        evict_runs_over_cap(
+            raw_store,
+            cap_bytes=1024 * 1024 * 1024,
+            keep_newest_runs=2,
+            run_of=lambda key: (
+                f"{parts[0]}/{parts[1]}"
+                if len(parts := key.strip("/").split("/")) >= 2
+                and parts[0].startswith("gefs.")
+                and len(parts[0]) == 13
+                and parts[0][5:].isdigit()
+                else None
+            ),
+        )
     receipts.sort(
         key=lambda row: (
             str(row["member_id"]),

@@ -34,6 +34,7 @@ from .ecmwf_pf50_raw_reuse import (
 from . import transport_breaker
 from .native_raw_object_store import (
     cached_whole_object,
+    evict_runs_over_cap,
     fetch_lock,
     note_store_answer,
 )
@@ -48,11 +49,13 @@ from .native_archive_lead import (
     run_cycle_label,
 )
 from .native_ensemble_store import _insert_content_addressed
+from .ensemble_land_mask import resolve_ensemble_points
 from .noaa_gefs_archive import decode_nearest_temperatures_c
 from .p0_producer import bucket_intervals_from_registry_rows
 from .resource_bounds import assert_process_memory_budget
 from .ssot import native_ensemble_foundation_schema_status
 from official_nwp_https_transport import official_nwp_proxy_url
+from .nwp_direct_transport import DirectFirstHttpxClient, force_proxy_enabled
 
 
 SCHEMA = "ecmwf_ifs_open_pf50_historical_station_members_v1"
@@ -252,26 +255,19 @@ def _configured_archive_proxy() -> str | None:
         raise ContractError("ecmwf_archive_proxy_invalid") from exc
 
 
-def _thread_http_client() -> httpx.Client:
-    """Reuse one bounded connection per download thread.
+def _thread_http_client() -> DirectFirstHttpxClient:
+    """Reuse one bounded direct-first connection per download thread.
 
-    A 45-station day needs roughly 850 small byte-range requests. Creating a
-    fresh client for every range forced a fresh proxy/TLS handshake each
-    time and made one settled day take many minutes. Thread-local clients
-    preserve the existing four-connection ceiling while allowing HTTP
-    keep-alive within each worker. The short-lived backfill process owns and
-    releases all sockets at process exit.
+    Tries direct first (``proxy=None, trust_env=False``) and automatically falls
+    back to the configured local NWP proxy on transport/timeout failures.
     """
 
     client = getattr(_HTTP_CLIENT_LOCAL, "client", None)
     if client is None:
-        client = httpx.Client(
+        client = DirectFirstHttpxClient(
+            fallback_proxy=_configured_archive_proxy(),
+            force_proxy=force_proxy_enabled("PM_ECMWF_USE_PROXY"),
             follow_redirects=False,
-            # Keep one bounded connection per worker.  The explicit proxy is
-            # opt-in so operators can enforce the local NWP egress policy;
-            # otherwise the client remains direct and ignores ambient env.
-            trust_env=False,
-            proxy=_configured_archive_proxy(),
             limits=httpx.Limits(
                 max_connections=1,
                 max_keepalive_connections=1,
@@ -1252,6 +1248,17 @@ def capture_ecmwf_station_days(
             pending[future] = int(row["step"])
             return True
 
+        sampling_coords = {
+            st: (lat_s, lon_s)
+            for st, lat_s, lon_s in resolve_ensemble_points(
+                "ifs_0p25",
+                [
+                    (st, float(sc["latitude"]), float(sc["longitude"]))
+                    for st, sc in sorted(scopes.items())
+                ],
+                run_init=run_init,
+            )
+        }
         for _index in range(workers):
             submit_next()
         while pending:
@@ -1274,8 +1281,8 @@ def capture_ecmwf_station_days(
                 active = [
                     (
                         station,
-                        float(scope["latitude"]),
-                        float(scope["longitude"]),
+                        sampling_coords[station][0],
+                        sampling_coords[station][1],
                     )
                     for station, scope in scopes.items()
                     if step in scope["forecast_steps"]
@@ -1294,6 +1301,20 @@ def capture_ecmwf_station_days(
                     )
                 )
                 submit_next()
+    if _raw_object_dir() is not None:
+        evict_runs_over_cap(
+            _raw_object_dir(),
+            cap_bytes=1024 * 1024 * 1024,
+            keep_newest_runs=2,
+            run_of=lambda key: (
+                f"{parts[0]}/{parts[1]}"
+                if len(parts := key.strip("/").split("/")) >= 2
+                and len(parts[0]) == 8
+                and parts[0].isdigit()
+                and parts[1].endswith("z")
+                else None
+            ),
+        )
     receipts.sort(
         key=lambda row: (
             int(row["member_number"]),
