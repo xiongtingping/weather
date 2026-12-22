@@ -53,7 +53,7 @@ GDPS_OROGRAPHY = "GeopotentialHeight_Sfc"
 # The deterministic members the table carries (products of ``regional_point_lane.SYSTEM_IDS``).
 PRODUCTS = (
     "AIFS", "IFS_HRES", "GFS", "GFS_SFLUX", "AIGFS", "GDPS", "ICON_GLOBAL",
-    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM", "MSM", "AURO_IFS",
+    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM", "MSM", "AURO_IFS", "WN3_0P05",
 )
 
 
@@ -308,6 +308,25 @@ def model_heights(product: str, run_init: datetime, points: Mapping[str, tuple[f
                 "height_m": round(z, 1),
                 "land_fraction": lsm_val,
                 "source": f"{source}#z",
+            }
+        return out
+    if product == "WN3_0P05":
+        # WeatherNext 3 res_0p05 station_head_temperature_2m_mean is natively
+        # trained at station elevation (~5 km station-head): explicit 0.0 C
+        # terrain offset (model height == station elevation) for uniform auditing.
+        elevations = station_elevations(sorted(points))
+        for station, (lat, lon) in sorted(points.items()):
+            elev = elevations.get(station)
+            if elev is None:
+                continue
+            cell_lat = round(round((float(lat) + 90.0) / 0.05) * 0.05 - 90.0, 4)
+            clon_360 = (round((float(lon) % 360.0) / 0.05) * 0.05) % 360.0
+            cell_lon = round(clon_360 - 360.0 if clon_360 > 180.0 else clon_360, 4)
+            out[station] = {
+                "cell_lat": cell_lat,
+                "cell_lon": cell_lon,
+                "height_m": round(float(elev), 1),
+                "source": "gs://weathernext_3_0_0_statistics/zarr/predictions.zarr/res_0p05#station_head_native",
             }
         return out
     raise ContractError(f"listing_terrain_product_unsupported:{product}")

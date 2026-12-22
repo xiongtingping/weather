@@ -42,7 +42,7 @@ from bayes_basket_target.pass_deadline import (  # noqa: E402
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 # Charter 267 (二): native deterministic runs; IFS9KM/UKMO10 Open-Meteo relays
 # retired from scheduled capture on 2026-11-30 (replaced by native IFS_HRES/UKMO_GLOBAL).
-PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS")
+PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS", "WN3_0P05")
 # Runs a pass may take per product: the newest, and one it missed.
 MAX_RUNS_PER_PRODUCT = 2
 # The UTC-dated D+2 beside the station-local D-1..D+2 (user 2026-10-21): the
@@ -62,7 +62,7 @@ NATIVE_BUDGET_SEC_PER_PRODUCT = 120.0
 # Charter 267 补记二: ARPEGE walks four unindexed packages' headers (~60 s a
 # run) and ICON reads ~33 whole bz2 steps (~45 s); one run a pass each, the
 # newest, so a pass does not hold the capture claim the P1 lanes wait on.
-NATIVE_BUDGET_OVERRIDE_SEC = {"ARPEGE": 180.0, "UKMO_GLOBAL": 240.0}
+NATIVE_BUDGET_OVERRIDE_SEC = {"ARPEGE": 180.0, "UKMO_GLOBAL": 240.0, "WN3_0P05": 180.0}
 MAX_RUNS_OVERRIDE = {"ARPEGE": 1, "ICON_GLOBAL": 1, "UKMO_GLOBAL": 1}
 # One wall clock for the whole pass.  The per-product budgets above were
 # summed against the 1800 s hosted timeout when the lane had seven products;
@@ -111,6 +111,9 @@ def main() -> int:
     )
     from bayes_basket_target.open_meteo_relay_archive import (  # noqa: PLC0415
         close_client as close_relay,
+    )
+    from bayes_basket_target.weathernext_point_archive import (  # noqa: PLC0415
+        close_client as close_wn3,
     )
     from bayes_basket_target.regional_point_lane import (  # noqa: PLC0415
         NATIVE_DETERMINISTIC_PRODUCTS, RELAY_PRODUCTS, capture_p1, ensure_schema, plan_p1,
@@ -208,6 +211,7 @@ def main() -> int:
         close_aifs()
         close_native()
         close_relay()
+        close_wn3()
         if roster_conn is not None:
             roster_conn.close()
         conn.close()

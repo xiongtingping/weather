@@ -6284,6 +6284,9 @@ REGIONAL_LANES = {
     "NOAA_MLWP_AURO_IFS_025": {
         "label": "Aurora IFS 0.25° AI（P0）", "region": "全球",
         "transport": "NOAA MLWP S3·HDF5 分块区间·6 小时步", "backfillable": True},
+    "GOOGLE_WN3_0P05_STAT_MEAN": {
+        "label": "WeatherNext 3 0.05° 站点头（P0）", "region": "全球",
+        "transport": "Google GCS Zarr v3·分块区间·1 小时步", "backfillable": True},
 }
 _SWEEP_MODEL_TO_SYSTEM = {
     "jma_msm": "JMA_MSM_POINT",
@@ -6341,6 +6344,7 @@ def _capture_rosters() -> dict[str, set[str]]:
         "UKMO_GLOBAL_10KM_NATIVE_POINT": _global_family_roster(),
         "NOAA_GFS_SFLUX_13KM_NATIVE_POINT": _global_family_roster(),
         "NOAA_MLWP_AURO_IFS_025": _global_family_roster(),
+        "GOOGLE_WN3_0P05_STAT_MEAN": _global_family_roster(),
     }
     return rosters
 

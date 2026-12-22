@@ -30,7 +30,7 @@ DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 STATE = ROOT / "data" / "runtime" / "deterministic_run_probe.json"
 # Charter 267 (二): native deterministic products ring the same bell;
 # IFS9KM/UKMO10 Open-Meteo relays retired on 2026-11-30.
-PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS")
+PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS", "WN3_0P05")
 # Twelve independent HTTP probes serially take ~58 s even with zero retries
 # (measured 2026-11-24) and cross the 120 s sweep timeout on any cold-boot or
 # single-source stall.  Plan all twelve off SSOT first (~2 s), close the DB so
@@ -46,6 +46,7 @@ def main() -> int:
         is_network_error, note_network_failure,
     )
     from bayes_basket_target import open_meteo_relay_archive as relay  # noqa: PLC0415
+    from bayes_basket_target import weathernext_point_archive as wn3  # noqa: PLC0415
     from bayes_basket_target.deterministic_forecast_family import (  # noqa: PLC0415
         product_roster,
     )
@@ -75,7 +76,7 @@ def main() -> int:
                             continue
                         _station, lat, lon, _zone = stations[0]
                         tasks.append((product, newest, (lat, lon)))
-                    elif product == "AIFS" or product in NATIVE_DETERMINISTIC_PRODUCTS:
+                    elif product in ("AIFS", "WN3_0P05") or product in NATIVE_DETERMINISTIC_PRODUCTS:
                         tasks.append((product, newest, None))
                 except Exception as exc:  # noqa: BLE001 -- a failed probe only means "ask again"
                     entry["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
@@ -90,6 +91,8 @@ def main() -> int:
                 native._client()
             if any(p in RELAY_PRODUCTS for p, _, _ in tasks):
                 relay._client()
+            if any(p == "WN3_0P05" for p, _, _ in tasks):
+                wn3._pool()
 
             def _probe_one(
                 product: str, newest: datetime, point: tuple[float, float] | None,
@@ -99,6 +102,8 @@ def main() -> int:
                     try:
                         if product == "AIFS":
                             return (product, bool(aifs.run_published(newest)), None, None)
+                        if product == "WN3_0P05":
+                            return (product, bool(wn3.run_published(newest)), None, None)
                         if product in NATIVE_DETERMINISTIC_PRODUCTS:
                             return (product, bool(native.run_published(product, newest)), None, None)
                         assert point is not None
@@ -129,6 +134,7 @@ def main() -> int:
         aifs.close_client()
         native.close_client()
         relay.close_client()
+        wn3.close_client()
     STATE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, sort_keys=True))

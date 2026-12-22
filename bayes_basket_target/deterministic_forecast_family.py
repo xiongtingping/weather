@@ -67,6 +67,8 @@ FAMILY: Mapping[str, Mapping[str, Any]] = {
     "GFS_SFLUX": {"publisher": "NOAA/NCEP", "relay": False, "coverage": "global", "step_hours": 3, "p0_feature": False},
     # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast.
     "AURO_IFS": {"publisher": "NOAA-OAR/Microsoft", "relay": False, "coverage": "global", "step_hours": 6, "p0_feature": False},
+    # 2026-12-22: Google WeatherNext 3 res_0p05 station-head hourly T2m mean (~5 km).
+    "WN3_0P05": {"publisher": "Google DeepMind", "relay": False, "coverage": "global", "step_hours": 1, "p0_feature": False},
 }
 PRODUCT_BY_SYSTEM = {SYSTEM_IDS[product]: product for product in FAMILY}
 # Charter 201's P0 feature, gate and shadow read only these.
@@ -220,18 +222,18 @@ def day_maximum(
         return None, False
     peak_start = start + timedelta(hours=PEAK_START_HOUR)
     peak_end = start + timedelta(hours=PEAK_END_HOUR)
-    if int(step_hours) <= 1:
-        wanted = [peak_start + timedelta(hours=h) for h in range(PEAK_END_HOUR - PEAK_START_HOUR)]
-    else:
-        wanted = []
-        # The product's steps are whole UTC multiples of ``step_hours``.
-        cursor = peak_start.astimezone(utc).replace(minute=0, second=0, microsecond=0)
-        while cursor.hour % int(step_hours):
-            cursor += timedelta(hours=1)
-        while cursor < peak_end:
-            if cursor >= peak_start:
-                wanted.append(cursor)
-            cursor += timedelta(hours=int(step_hours))
+    step = max(1, int(step_hours))
+    wanted = []
+    # Valid instants sit on whole UTC multiples of ``step`` (for step=1, this
+    # aligns half-hour timezones such as Asia/Kolkata UTC+5:30 to whole UTC
+    # hours inside [peak_start, peak_end) instead of requiring :30Z).
+    cursor = peak_start.astimezone(utc).replace(minute=0, second=0, microsecond=0)
+    while cursor.hour % step:
+        cursor += timedelta(hours=1)
+    while cursor < peak_end:
+        if cursor >= peak_start:
+            wanted.append(cursor)
+        cursor += timedelta(hours=step)
     have = {when for when, _ in in_day}
     complete = bool(wanted) and all(w.astimezone(utc) in have for w in wanted)
     best = max(val for _, val in in_day)

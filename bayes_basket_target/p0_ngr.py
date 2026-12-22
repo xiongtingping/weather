@@ -156,9 +156,9 @@ FIT_ARTIFACT_PATH = Path(
 MODE = os.environ.get("PM_P0_NGR_MODE", "serve").strip().lower()
 FAMILIES: tuple[str, ...] = ("ECMWF", "ECMWF_AIFS", "NOAA_GEFS", "NOAA_AIGEFS", "DWD_ICON_EPS", "ECCC_GEM")
 #: Pure native global deterministic roster (v3: Open-Meteo relays removed;
-#: 2026-12-22: AURO_IFS added after 80d 5-cluster P0 pass with universal L1 lsm valve).
+#: 2026-12-22: AURO_IFS added with universal L1 lsm valve; WN3_0P05 5km station-head added).
 DET_PRODUCTS: tuple[str, ...] = (
-    "AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "UKMO_GLOBAL", "AURO_IFS",
+    "AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "UKMO_GLOBAL", "AURO_IFS", "WN3_0P05",
 )
 # Universal 0-DOF continuous land-purity valve for coarse 0.25-deg AI models trained
 # on cell-averaged ERA5 T2m without sub-grid land/ocean tiling:

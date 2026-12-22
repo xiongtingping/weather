@@ -85,6 +85,8 @@ SYSTEM_IDS = {
     # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast
     # (6-hourly HDF5 chunk range-get, verified 80d 5-cluster P0 pass with L1 lsm valve).
     "AURO_IFS": "NOAA_MLWP_AURO_IFS_025",
+    # 2026-12-22: Google WeatherNext 3 res_0p05 station-head hourly T2m mean (~5 km).
+    "WN3_0P05": "GOOGLE_WN3_0P05_STAT_MEAN",
 }
 # Charter 267 (二): the native deterministic products and their module.
 NATIVE_DETERMINISTIC_PRODUCTS = frozenset({"IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "GFS_HOURLY", "UKMO_GLOBAL", "GFS_SFLUX", "AURO_IFS"})
@@ -94,9 +96,9 @@ NATIVE_DETERMINISTIC_PRODUCTS = frozenset({"IFS_HRES", "GFS", "AIGFS", "GDPS", "
 # (named runs, charter 152): the relay holds a cycle 10-11 h after init
 # -> 11 h, late rather than early.  The other relays have no measured lag and
 # are not backfilled.
-BACKFILL_KNOWABLE_LAG_HOURS = {"AIFS": 6.0, "CMA": 11.0, "AURO_IFS": 11.0}
+BACKFILL_KNOWABLE_LAG_HOURS = {"AIFS": 6.0, "CMA": 11.0, "AURO_IFS": 11.0, "WN3_0P05": 9.0}
 # Forecast-step spacing, hours (charter 201: AIFS Single's open data is six-hourly).
-STEP_HOURS = {"AIFS": 6, "IFS_HRES": 3, "GFS": 3, "AIGFS": 6, "GDPS": 3, "ICON_GLOBAL": 3, "ARPEGE": 3, "GFS_HOURLY": 1, "UKMO_GLOBAL": 3, "GFS_SFLUX": 3, "AURO_IFS": 6}
+STEP_HOURS = {"AIFS": 6, "IFS_HRES": 3, "GFS": 3, "AIGFS": 6, "GDPS": 3, "ICON_GLOBAL": 3, "ARPEGE": 3, "GFS_HOURLY": 1, "UKMO_GLOBAL": 3, "GFS_SFLUX": 3, "AURO_IFS": 6, "WN3_0P05": 1}
 # Charter 201: which products reach the lane through the aggregator relay
 # (knowable = when we fetched it; quota-charged) rather than a publisher's own
 # archive.
@@ -120,6 +122,7 @@ TRANSPORTS = {
     "UKMO_GLOBAL": "MET_OFFICE_AWS_OPEN_DATA_GLOBAL_10KM",
     "GFS_SFLUX": "NOAA_GFS_BDP_PDS_S3",
     "AURO_IFS": "NOAA_OAR_MLWP_AWS_S3",
+    "WN3_0P05": "GOOGLE_GCS_WEATHERNEXT3_ZARR_V3",
 }
 EXTRACTION_VERSIONS = {
     "MSM": "jma_msm_surface_nearest_cell_v1",
@@ -164,6 +167,7 @@ EXTRACTION_VERSIONS = {
     # cell; raw grid values -- the lapse-rate downscaling is F_v3's, not the row's.
     "GFS_SFLUX": "ncep_gfs_sflux_tmax2m_3h_nearest_land_cell_v1",
     "AURO_IFS": "noaa_mlwp_auro_ifs_025_land_v1",
+    "WN3_0P05": "google_wn3_0p05_station_head_v1",
 }
 # Charter 200: (system, station) -> extraction versions whose rows were read
 # at a water cell.  Measured on the lane's own peak-complete rows, KSFO/HRRR v1
@@ -285,6 +289,8 @@ RUN_CYCLE_HOURS = {
     "UKMO_GLOBAL": (0, 6, 12, 18),
     "GFS_SFLUX": (0, 6, 12, 18),
     "AURO_IFS": (0, 12),
+    # 6-hourly (00/06/12/18Z, f001..f096) + interim 3-hourly (03/09/15/21Z, f001..f048, +6.46h lag).
+    "WN3_0P05": (0, 3, 6, 9, 12, 15, 18, 21),
 }
 # How long after its nominal hour a run is normally on the archive.
 PUBLICATION_LAG_HOURS = {
@@ -306,6 +312,8 @@ PUBLICATION_LAG_HOURS = {
     "GFS_SFLUX": 4.5,
     # NOAA-OAR MLWP AURO_v100_IFS measured S3 Last-Modified lag 8.3-12.3 h (p50 ~10 h).
     "AURO_IFS": 11.0,
+    # Google WeatherNext 3 res_0p05 measured live sentinel lag: p50 6.46h interim / 8.65h 6-hourly.
+    "WN3_0P05": 6.2,
 }
 # Charter 201: every listed target day (station-local D-1 .. D+2) and every
 # run still current (issued in the last day) that reaches its afternoon --
@@ -323,7 +331,7 @@ LOOKBACK_HOURS = {
     "HRRR": 30.0, "NBM": 30.0, "MSM": 60.0, "ICON_EU": 72.0, "CMA": 60.0,
     "AIFS": 72.0, "IFS9KM": 72.0, "UKMO10": 72.0,
     "IFS_HRES": 72.0, "GFS": 72.0, "AIGFS": 72.0, "GDPS": 72.0,
-    "ICON_GLOBAL": 72.0, "ARPEGE": 72.0, "GFS_HOURLY": 72.0, "UKMO_GLOBAL": 72.0, "GFS_SFLUX": 72.0, "AURO_IFS": 72.0,
+    "ICON_GLOBAL": 72.0, "ARPEGE": 72.0, "GFS_HOURLY": 72.0, "UKMO_GLOBAL": 72.0, "GFS_SFLUX": 72.0, "AURO_IFS": 72.0, "WN3_0P05": 72.0,
 }
 # The end of the local peak window, hours after local midnight.
 _PEAK_END_HOUR = 19
@@ -347,6 +355,8 @@ def product_horizon_hours(product: str, run_init: datetime) -> int:
         return 96
     if product in ("IFS9KM", "UKMO10"):
         return 95
+    if product == "WN3_0P05":
+        return 96 if hour in (0, 6, 12, 18) else 48
     if product in NATIVE_DETERMINISTIC_PRODUCTS:
         # The capture's own last step for this cycle (UKMO 06Z/18Z: 69 h).
         from .native_deterministic_point_archive import SPECS  # noqa: PLC0415
@@ -1155,6 +1165,9 @@ def capture_p1(
                 elif product == "AIFS":
                     from .aifs_single_point_archive import fetch_run_for_targets as aifs_fetch  # noqa: PLC0415
                     results = aifs_fetch(run_init=run_init, targets=list(item["targets"]))
+                elif product == "WN3_0P05":
+                    from .weathernext_point_archive import fetch_run_for_targets as wn3_fetch  # noqa: PLC0415
+                    results = wn3_fetch(run_init=run_init, targets=list(item["targets"]))
                 elif product in NATIVE_DETERMINISTIC_PRODUCTS:
                     from .native_deterministic_point_archive import (  # noqa: PLC0415
                         fetch_run_for_targets as native_fetch,

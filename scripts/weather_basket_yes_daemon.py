@@ -1083,6 +1083,8 @@ DETERMINISTIC_PROBE_SWEEPS = {
     "GFS_HOURLY": "capture_deterministic_forward",
     # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast.
     "AURO_IFS": "capture_deterministic_forward",
+    # 2026-12-22: Google WeatherNext 3 res_0p05 station-head 2m temperature mean.
+    "WN3_0P05": "capture_deterministic_forward",
 }
 
 
