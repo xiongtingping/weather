@@ -53,7 +53,7 @@ GDPS_OROGRAPHY = "GeopotentialHeight_Sfc"
 # The deterministic members the table carries (products of ``regional_point_lane.SYSTEM_IDS``).
 PRODUCTS = (
     "AIFS", "IFS_HRES", "GFS", "GFS_SFLUX", "AIGFS", "GDPS", "ICON_GLOBAL",
-    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM", "MSM",
+    "UKMO_GLOBAL", "ICON_EU", "HRRR", "NBM", "MSM", "AURO_IFS",
 )
 
 
@@ -271,6 +271,45 @@ def model_heights(product: str, run_init: datetime, points: Mapping[str, tuple[f
                 last_exc = exc
                 continue
         raise ContractError(f"listing_terrain_orography_unavailable:MSM:{last_exc}")
+    if product == "AURO_IFS":
+        import numpy as np  # noqa: PLC0415
+        from . import ensemble_land_mask as elm  # noqa: PLC0415
+        from .noaa_conus_archive import GridPointReader, _eccodes  # noqa: PLC0415
+
+        mask = elm.load_mask_message("ifs_0p25", run_init=run_init)
+        orog = native.read_message("IFS_HRES", run_init, 0, field="z")
+        source = native.step_url("IFS_HRES", run_init, 0)
+        if mask is None or orog is None:
+            raise ContractError("listing_terrain_orography_unavailable:AURO_IFS")
+        # Extract exact static 0.25-deg land fraction from ifs_0p25.grib2 at each selected cell.
+        lib = _eccodes()
+        buf = ctypes.create_string_buffer(mask, len(mask))
+        handle = lib.codes_handle_new_from_message(None, buf, ctypes.c_size_t(len(mask)))
+        if not handle:
+            raise ContractError("listing_terrain_mask_unreadable:AURO_IFS")
+        try:
+            m_lats = GridPointReader._array(lib, handle, b"latitudes")
+            m_lons = GridPointReader._array(lib, handle, b"longitudes")
+            m_vals = GridPointReader._array(lib, handle, b"values")
+        finally:
+            lib.codes_handle_delete(handle)
+        lons_360 = bool(m_lons.max() > 180.0)
+        for station, cell in _land_cells(mask, points).items():
+            if cell is None:
+                continue
+            clat, clon = float(cell["latitude"]), float(cell["longitude"])
+            clon_g = clon % 360.0 if lons_360 else clon
+            d2 = (m_lats - clat) ** 2 + np.minimum(np.abs(m_lons - clon_g), 360.0 - np.abs(m_lons - clon_g)) ** 2
+            lsm_val = round(float(m_vals[int(np.argmin(d2))]), 6)
+            z = nearest_value(orog, latitude=clat, longitude=clon) / GRAVITY
+            out[station] = {
+                "cell_lat": clat,
+                "cell_lon": clon,
+                "height_m": round(z, 1),
+                "land_fraction": lsm_val,
+                "source": f"{source}#z",
+            }
+        return out
     raise ContractError(f"listing_terrain_product_unsupported:{product}")
 
 
@@ -327,7 +366,16 @@ def offset_c(table: Mapping[str, Any], *, system_id: str, station_id: str) -> fl
     return float(entry["offset_c"])
 
 
+def land_fraction(table: Mapping[str, Any], *, system_id: str, station_id: str) -> float | None:
+    """Static land-sea mask fraction [0, 1] at the member's selected cell, or None when absent."""
+
+    entry = (table.get("systems") or {}).get(system_id, {}).get(station_id)
+    if not entry or entry.get("land_fraction") is None:
+        return None
+    return float(entry["land_fraction"])
+
+
 __all__ = [
-    "LAPSE_RATE_C_PER_M", "PRODUCTS", "SCHEMA", "TERRAIN_PATH", "build", "model_heights", "nearest_value",
-    "offset_c", "read", "station_elevations", "write",
+    "LAPSE_RATE_C_PER_M", "PRODUCTS", "SCHEMA", "TERRAIN_PATH", "build", "land_fraction",
+    "model_heights", "nearest_value", "offset_c", "read", "station_elevations", "write",
 ]

@@ -1076,7 +1076,11 @@ def _loo_det_features(
                     mae_val = float(st_m[st_u])
             if mae_val is None and fleet_mae and stat_key in fleet_mae:
                 mae_val = float(fleet_mae[stat_key])
-            w = (1.0 / max(mae_val if mae_val is not None else 1.0, NGR.STATION_MAE_FLOOR_C)) ** pwr
+            mae_eff = max(mae_val if mae_val is not None else 1.0, NGR.STATION_MAE_FLOOR_C)
+            lsm_w = NGR.det_lsm_weight(stat_key, st, terrain_table)
+            if 0.0 < lsm_w < 1.0:
+                mae_eff = mae_eff / math.sqrt(lsm_w)
+            w = (1.0 / mae_eff) ** pwr
             if ages:
                 age_h = ages.get(stat_key, ages.get(prod))
                 if isinstance(age_h, (int, float)) and not isinstance(age_h, bool):
@@ -1864,10 +1868,14 @@ def _fit_unpooled_station_det(
             ms = max(float((w * np.abs(es - bs)).sum() / ws), 0.25)
             det_bias[prod] = round(float(bs), 4)
             lam = neff / (neff + DEDICATED_DET_N0)
-            det_weights[prod] = round(float(lam * ((1.0 / ms) ** DEDICATED_DET_POWER) + (1.0 - lam) * 1.0), 5)
+            raw_w = float(lam * ((1.0 / ms) ** DEDICATED_DET_POWER) + (1.0 - lam) * 1.0)
+            lsm_w = NGR.det_lsm_weight(prod, station, terrain_table)
+            det_weights[prod] = round(raw_w * lsm_w, 5)
         elif prod in bias:
-            det_bias[prod] = round(float(bias[prod]), 4)
-            det_weights[prod] = 1.0
+            lsm_w = NGR.det_lsm_weight(prod, station, terrain_table)
+            if lsm_w > 0.0:
+                det_bias[prod] = round(float(bias[prod]), 4)
+                det_weights[prod] = round(float(lsm_w), 5)
     return det_bias, det_weights, use_sf
 
 

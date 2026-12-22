@@ -1081,6 +1081,8 @@ DETERMINISTIC_PROBE_SWEEPS = {
     # 2026-10-13 (user 「接入采集」): the hourly-step GFS research arm (补记三)
     # captured forward too; lane table only, never F (F_SYSTEM_IDS).
     "GFS_HOURLY": "capture_deterministic_forward",
+    # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast.
+    "AURO_IFS": "capture_deterministic_forward",
 }
 
 

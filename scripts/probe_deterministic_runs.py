@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,8 +28,14 @@ if str(ROOT) not in sys.path:
 
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
 STATE = ROOT / "data" / "runtime" / "deterministic_run_probe.json"
-# Charter 267 (二): the native deterministic products ring the same bell.
-PRODUCTS = ("AIFS", "IFS9KM", "UKMO10", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY")
+# Charter 267 (二): native deterministic products ring the same bell;
+# IFS9KM/UKMO10 Open-Meteo relays retired on 2026-11-30.
+PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS")
+# Twelve independent HTTP probes serially take ~58 s even with zero retries
+# (measured 2026-11-24) and cross the 120 s sweep timeout on any cold-boot or
+# single-source stall.  Plan all twelve off SSOT first (~2 s), close the DB so
+# no WAL frame is pinned across network I/O, then probe concurrently.
+PROBE_WORKERS = 6
 
 
 def main() -> int:
@@ -47,6 +55,7 @@ def main() -> int:
 
     now = datetime.now(timezone.utc)
     state: dict = {"checked_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "products": {}}
+    tasks: list[tuple[str, datetime, tuple[float, float] | None]] = []
     try:
         conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
         try:
@@ -60,22 +69,60 @@ def main() -> int:
                         continue
                     newest = plan[0]["run_init"]
                     entry["newest_wanted_run_utc"] = newest.strftime("%Y-%m-%dT%H:%M:%SZ")
-                    if product == "AIFS":
-                        entry["published"] = bool(aifs.run_published(newest))
-                    elif product in NATIVE_DETERMINISTIC_PRODUCTS:
-                        entry["published"] = bool(native.run_published(product, newest))
-                    elif product in RELAY_PRODUCTS:
+                    if product in RELAY_PRODUCTS:
                         if open_meteo_quota.exhausted(now):
                             entry["error"] = "open_meteo_day_exhausted"
                             continue
                         _station, lat, lon, _zone = stations[0]
-                        entry["published"] = bool(relay.run_published(product, newest, (lat, lon)))
+                        tasks.append((product, newest, (lat, lon)))
+                    elif product == "AIFS" or product in NATIVE_DETERMINISTIC_PRODUCTS:
+                        tasks.append((product, newest, None))
                 except Exception as exc:  # noqa: BLE001 -- a failed probe only means "ask again"
                     entry["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
-                    if is_network_error(exc):
-                        note_network_failure(f"{product} {entry['error']}")
         finally:
             conn.close()
+
+        if tasks:
+            # Initialise shared httpx clients on the main thread before fan-out.
+            if any(p == "AIFS" for p, _, _ in tasks):
+                aifs._client()
+            if any(p in NATIVE_DETERMINISTIC_PRODUCTS for p, _, _ in tasks):
+                native._client()
+            if any(p in RELAY_PRODUCTS for p, _, _ in tasks):
+                relay._client()
+
+            def _probe_one(
+                product: str, newest: datetime, point: tuple[float, float] | None,
+            ) -> tuple[str, bool | None, str | None, BaseException | None]:
+                last_exc: BaseException | None = None
+                for attempt in range(2):
+                    try:
+                        if product == "AIFS":
+                            return (product, bool(aifs.run_published(newest)), None, None)
+                        if product in NATIVE_DETERMINISTIC_PRODUCTS:
+                            return (product, bool(native.run_published(product, newest)), None, None)
+                        assert point is not None
+                        return (product, bool(relay.run_published(product, newest, point)), None, None)
+                    except Exception as exc:  # noqa: BLE001 -- a failed probe only means "ask again"
+                        last_exc = exc
+                        if attempt == 0 and is_network_error(exc):
+                            time.sleep(1.0)
+                            continue
+                        return (product, None, f"{type(exc).__name__}: {str(exc)[:120]}", exc)
+                assert last_exc is not None
+                return (product, None, f"{type(last_exc).__name__}: {str(last_exc)[:120]}", last_exc)
+
+            with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(tasks))) as pool:
+                futures = [pool.submit(_probe_one, p, n, pt) for p, n, pt in tasks]
+                for future in as_completed(futures):
+                    product, published, error, exc = future.result()
+                    entry = state["products"][product]
+                    if error is not None:
+                        entry["error"] = error
+                        if exc is not None and is_network_error(exc):
+                            note_network_failure(f"{product} {error}")
+                    else:
+                        entry["published"] = bool(published)
     except Exception as exc:  # noqa: BLE001
         state["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
     finally:

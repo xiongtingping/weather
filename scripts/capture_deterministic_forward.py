@@ -40,8 +40,9 @@ from bayes_basket_target.pass_deadline import (  # noqa: E402
 )
 
 DB = ROOT / "data" / "bayes_basket_target_ssot.db"
-# Charter 267 (二): plus the native deterministic runs for the listing-time F.
-PRODUCTS = ("AIFS", "IFS9KM", "UKMO10", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY")
+# Charter 267 (二): native deterministic runs; IFS9KM/UKMO10 Open-Meteo relays
+# retired from scheduled capture on 2026-11-30 (replaced by native IFS_HRES/UKMO_GLOBAL).
+PRODUCTS = ("AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "UKMO_GLOBAL", "GFS_SFLUX", "GFS_HOURLY", "AURO_IFS")
 # Runs a pass may take per product: the newest, and one it missed.
 MAX_RUNS_PER_PRODUCT = 2
 # The UTC-dated D+2 beside the station-local D-1..D+2 (user 2026-10-21): the
@@ -114,11 +115,17 @@ def main() -> int:
     from bayes_basket_target.regional_point_lane import (  # noqa: PLC0415
         NATIVE_DETERMINISTIC_PRODUCTS, RELAY_PRODUCTS, capture_p1, ensure_schema, plan_p1,
     )
+    from bayes_basket_target.regional_point_store import (  # noqa: PLC0415
+        open_regional_point_writer,
+    )
 
     pass_started = time.monotonic()
     report_stall_before_kill("capture_deterministic_forward")
     now = datetime.now(timezone.utc)
-    conn = sqlite3.connect(str(args.db), timeout=120.0)
+    # P2.1: Read roster/timezone metadata from SSOT read-only; write all
+    # deterministic point runs into the dedicated SSD sidecar (zero SSOT lock).
+    roster_conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True, timeout=60.0)
+    conn, _using_sidecar = open_regional_point_writer(args.db, timeout=120.0)
     try:
         plans = {}
         for product in [p.strip() for p in args.products.split(",") if p.strip()]:
@@ -133,7 +140,7 @@ def main() -> int:
                 print(f"{product}: 生产出口 {strained}，本遍让路")
                 continue
             try:
-                stations = product_roster(conn, product)
+                stations = product_roster(roster_conn, product)
                 plan = plan_p1(conn, product=product, now=now, stations=stations,
                                max_runs=int(args.max_runs), utc_day_offsets=UTC_DAY_OFFSETS)
             except sqlite3.Error as exc:
@@ -143,6 +150,8 @@ def main() -> int:
                 print(f"{product}: 没有待取的轮次")
                 continue
             plans[product] = stations
+        roster_conn.close()
+        roster_conn = None
         if not plans:
             return 0
         try:
@@ -199,6 +208,8 @@ def main() -> int:
         close_aifs()
         close_native()
         close_relay()
+        if roster_conn is not None:
+            roster_conn.close()
         conn.close()
 
 

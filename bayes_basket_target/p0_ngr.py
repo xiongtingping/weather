@@ -155,10 +155,20 @@ FIT_ARTIFACT_PATH = Path(
 #: ``serve`` serves an admitted artifact; ``shadow`` records the NGR vector and serves the fallback.
 MODE = os.environ.get("PM_P0_NGR_MODE", "serve").strip().lower()
 FAMILIES: tuple[str, ...] = ("ECMWF", "ECMWF_AIFS", "NOAA_GEFS", "NOAA_AIGEFS", "DWD_ICON_EPS", "ECCC_GEM")
-#: Pure native global deterministic roster (v3: Open-Meteo relays removed).
+#: Pure native global deterministic roster (v3: Open-Meteo relays removed;
+#: 2026-12-22: AURO_IFS added after 80d 5-cluster P0 pass with universal L1 lsm valve).
 DET_PRODUCTS: tuple[str, ...] = (
-    "AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "UKMO_GLOBAL",
+    "AIFS", "IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "UKMO_GLOBAL", "AURO_IFS",
 )
+# Universal 0-DOF continuous land-purity valve for coarse 0.25-deg AI models trained
+# on cell-averaged ERA5 T2m without sub-grid land/ocean tiling:
+#   g(lsm) = clip((lsm - 0.50) / 0.35, 0.0, 1.0) ** 2
+# Verified on strict 80-day 5-cluster P0 walk-forward (L1_LSM_CONT_50_85):
+#   dLS = -0.00259 [-0.00387, -0.00131], max cluster = C1_COAST = -0.00068 (all 5 < 0).
+LSM_VALVE_PRODUCTS: frozenset[str] = frozenset({"AURO_IFS"})
+LSM_VALVE_LO: float = 0.50
+LSM_VALVE_HI: float = 0.85
+LSM_VALVE_POWER: float = 2.0
 #: Pure native high-resolution regional deterministic models, active for <= REGIONAL_MAX_HOURS.
 REGIONAL_PRODUCTS: tuple[str, ...] = ("HRRR", "NBM", "ICON_EU", "MSM")
 ALL_DET_PRODUCTS: tuple[str, ...] = DET_PRODUCTS + REGIONAL_PRODUCTS
@@ -331,6 +341,37 @@ def _product_retired_for_station(product: str, station_id: str | None) -> bool:
     return retired_cell_row(sid, str(station_id), ver)
 
 
+def det_lsm_weight(
+    product: str,
+    station_id: str | None,
+    terrain_table: Mapping[str, Any] | None,
+) -> float:
+    """Single-source-of-truth continuous land-purity reliability multiplier g(lsm) in [0, 1].
+
+    For ``LSM_VALVE_PRODUCTS`` (coarse 0.25-deg AI models), maps static
+    ``land_fraction`` from ``terrain_table`` through
+    ``clip((lsm - 0.50) / 0.35, 0.0, 1.0) ** 2``:
+      - ``lsm <= 0.50`` -> ``0.0`` (omitted from ``apply_terrain`` and weighting)
+      - ``0.50 < lsm < 0.85`` -> smooth quadratic attenuation (applied via ``mae_eff = mae / sqrt(g)``)
+      - ``lsm >= 0.85`` -> ``1.0`` (full weight)
+    Returns ``1.0`` for all other products or when ``land_fraction`` is unavailable.
+    """
+
+    if product not in LSM_VALVE_PRODUCTS or not station_id or terrain_table is None:
+        return 1.0
+    sid = SYSTEM_IDS.get(product)
+    if not sid:
+        return 1.0
+    lsm = terrain.land_fraction(terrain_table, system_id=sid, station_id=str(station_id).upper())
+    if lsm is None:
+        return 1.0
+    if lsm <= LSM_VALVE_LO:
+        return 0.0
+    if lsm >= LSM_VALVE_HI:
+        return 1.0
+    return ((float(lsm) - LSM_VALVE_LO) / (LSM_VALVE_HI - LSM_VALVE_LO)) ** LSM_VALVE_POWER
+
+
 def apply_terrain(
     values: Mapping[str, float],
     *,
@@ -347,6 +388,8 @@ def apply_terrain(
         if source not in values:
             continue
         if _product_retired_for_station(source, station_id):
+            continue
+        if det_lsm_weight(source, station_id, terrain_table) <= 0.0:
             continue
         val = float(values[source])
         if station_id and terrain_table is not None:
@@ -551,7 +594,11 @@ def det_features(
                 mae_val = float(station_mae[stat_key][station_id])
             elif fleet_mae and stat_key in fleet_mae:
                 mae_val = float(fleet_mae[stat_key])
-            w = (1.0 / max(mae_val if mae_val is not None else 1.0, STATION_MAE_FLOOR_C)) ** pwr
+            mae_eff = max(mae_val if mae_val is not None else 1.0, STATION_MAE_FLOOR_C)
+            lsm_w = det_lsm_weight(stat_key, station_id, terrain_table)
+            if 0.0 < lsm_w < 1.0:
+                mae_eff = mae_eff / math.sqrt(lsm_w)
+            w = (1.0 / mae_eff) ** pwr
             if ages:
                 age_h = ages.get(stat_key, ages.get(product))
                 if isinstance(age_h, (int, float)) and not isinstance(age_h, bool):

@@ -131,6 +131,12 @@ UKMO_FIELD = "air_temperature"
 # the httpx connection pool (PoolTimeout on 2026-11-27).
 UKMO_STEP_WORKERS = 4
 UKMO_CHUNK_WORKERS = 4
+# NOAA-OAR Global ML Weather Prediction (Microsoft Aurora IFS 0.25 deg, AWS Open Data S3).
+MLWP_BASE_URL = "https://noaa-oar-mlwp-data.s3.amazonaws.com"
+MLWP_MIN_FILE_BYTES = 500_000_000  # reject truncated S3 uploads (observed ~72 MB corrupt files)
+MLWP_HEADER_BYTES = 262_144
+MLWP_MAX_CHUNK_BYTES = 12 * 1024 * 1024
+MLWP_STEP_WORKERS = 8
 # D+2's afternoon at every roster station from a run issued the day before D+1.
 MAX_CAPTURE_STEP = 96
 FETCH_WORKERS = 4
@@ -200,6 +206,12 @@ SPECS: Mapping[str, ProductSpec] = {
         "UKMO_GLOBAL", (0, 6, 12, 18), 3, "hdf5_chunks", "ukmo_10km_land",
         explicit_steps=tuple(range(1, UKMO_HOURLY_LAST_STEP + 1)) + tuple(range(57, MAX_CAPTURE_STEP + 1, 3)),
         last_step_by_cycle=((6, UKMO_SHORT_CYCLE_LAST_STEP), (18, UKMO_SHORT_CYCLE_LAST_STEP)),
+    ),
+    # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast
+    # (00Z/12Z, 6-hourly steps f012..f096 via HDF5 t2 chunk range-get; ~4-6 MB/run).
+    "AURO_IFS": ProductSpec(
+        "AURO_IFS", (0, 12), 6, "mlwp_hdf5_chunks", "ifs_0p25_lsm",
+        explicit_steps=tuple(range(12, MAX_CAPTURE_STEP + 1, 6)),
     ),
 }
 
@@ -278,6 +290,11 @@ def step_url(product: str, run_init: datetime, step: int) -> str:
     if product == "ARPEGE":
         run = f"{stamp:%Y-%m-%dT%H}:00:00Z"
         return f"{ARPEGE_BASE_URL}/{run}/arpege/025/SP1/arpege__025__SP1__{arpege_group(step)}__{run}.grib2"
+    if product == "AURO_IFS":
+        return (
+            f"{MLWP_BASE_URL}/AURO_v100_IFS/{stamp:%Y}/{stamp:%m%d}/"
+            f"AURO_v100_IFS_{stamp:%Y%m%d%H}_f000_f240_06.nc"
+        )
     raise ContractError("native_deterministic_product_unknown")
 
 
@@ -666,7 +683,7 @@ def read_message(product: str, run_init: datetime, step: int, *, field: str | No
     global _SHARED_MESSAGE_CACHE_BYTES
     spec = SPECS[product]
     url = step_url(product, run_init, step)
-    if spec.index_kind == "hdf5_chunks":
+    if spec.index_kind in ("hdf5_chunks", "mlwp_hdf5_chunks"):
         raise ContractError("native_deterministic_ukmo_reads_values_not_messages")
     if spec.index_kind == "dwd_bz2":
         return _read_bz2_message(url)
@@ -797,6 +814,10 @@ def run_published(product: str, run_init: datetime, step: int | None = None) -> 
                     continue
                 if response.status_code == 200:
                     _note_eccc_success(primary, target)
+                    if spec.index_kind == "mlwp_hdf5_chunks":
+                        clen = response.headers.get("Content-Length")
+                        if clen is not None and clen.isdigit() and int(clen) < MLWP_MIN_FILE_BYTES:
+                            return False
                     return True
                 if response.status_code in (403, 404):
                     _note_eccc_success(primary, target)
@@ -1607,6 +1628,201 @@ def fetch_ukmo_run_for_targets(
     return results
 
 
+def _decode_mlwp_chunk_fast(
+    raw: bytes, *, compressed: bool, shuffled: bool, shape: tuple[int, int],
+) -> Any:
+    """Decode one HDF5 float32 chunk via pure zlib + NumPy byte-unshuffle (bit-exact vs h5py)."""
+
+    import zlib  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    buf = zlib.decompress(raw) if compressed else raw
+    expected_bytes = int(shape[0]) * int(shape[1]) * 4
+    if len(buf) != expected_bytes:
+        raise ContractError(f"native_deterministic_mlwp_chunk_size_mismatch:{len(buf)}!={expected_bytes}")
+    if shuffled:
+        dec = np.frombuffer(buf, dtype=np.uint8)
+        return np.ascontiguousarray(dec.reshape(4, -1).T).view(np.float32).reshape(shape)
+    return np.frombuffer(buf, dtype=np.float32).reshape(shape)
+
+
+def _fetch_mlwp_header(url: str) -> tuple[bytes, int, datetime | None] | None:
+    """Single 256 KiB ranged GET returning ``(header_bytes, total_size, last_modified_utc)``."""
+
+    from email.utils import parsedate_to_datetime  # noqa: PLC0415
+
+    if deadline_spent():
+        raise NativeDeterministicPassDeadlineExceeded("native_deterministic_pass_deadline_exceeded")
+    last = "no_attempt"
+    for _attempt in range(_ATTEMPTS):
+        if deadline_spent():
+            raise NativeDeterministicPassDeadlineExceeded("native_deterministic_pass_deadline_exceeded")
+        try:
+            response = _client_for(url).get(
+                url,
+                headers={"Range": f"bytes=0-{MLWP_HEADER_BYTES - 1}", "Accept-Encoding": "identity"},
+            )
+        except httpx.HTTPError as exc:
+            last = f"{type(exc).__name__}: {str(exc)[:80]}"
+            continue
+        if response.status_code in (403, 404):
+            return None
+        if response.status_code in (200, 206):
+            data = response.content
+            cr = response.headers.get("Content-Range", "")
+            if "/" in cr and cr.split("/")[-1].isdigit():
+                size = int(cr.split("/")[-1])
+            else:
+                size = len(data)
+            lm_dt: datetime | None = None
+            lm_raw = response.headers.get("Last-Modified", "")
+            if lm_raw:
+                try:
+                    lm_dt = parsedate_to_datetime(lm_raw).astimezone(timezone.utc)
+                except Exception:  # noqa: BLE001
+                    lm_dt = None
+            return data, size, lm_dt
+        if response.status_code in (429, 500, 502, 503, 504):
+            last = f"http_{response.status_code}"
+            continue
+        return None
+    raise NetworkUnavailable(f"native_deterministic_unreachable:{last}")
+
+
+def fetch_mlwp_run_for_targets(
+    *,
+    product: str = "AURO_IFS",
+    run_init: datetime,
+    targets: Sequence[Mapping[str, Any]],
+    header_fetcher: Callable[[str], tuple[bytes, int, datetime | None] | None] | None = None,
+    range_fetcher: Callable[..., bytes | None] | None = None,
+    land_resolver: Callable[[Mapping[str, tuple[float, float]]], Mapping[str, Mapping[str, Any]]] | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Stream only the required ``t2`` HDF5 chunks for ``AURO_IFS`` (~4-6 MB/run, zero disk writes).
+
+    Enforces ``MLWP_MIN_FILE_BYTES`` (500 MB) to reject truncated S3 uploads fail-closed,
+    resolves station cells via static ``ifs_0p25`` land mask, decodes chunks via
+    ``zlib`` + NumPy unshuffle, and propagates S3 ``Last-Modified`` as ``knowable_at``.
+    """
+
+    import h5py  # noqa: PLC0415
+    from . import ensemble_land_mask as elm  # noqa: PLC0415
+
+    if product not in SPECS or SPECS[product].index_kind != "mlwp_hdf5_chunks":
+        raise ContractError("native_deterministic_product_unknown")
+    wanted: dict[tuple[str, str], list[int]] = {}
+    for target in targets:
+        key = (str(target["station_id"]), target["event_date"].isoformat())
+        wanted[key] = local_day_steps(
+            product=product, run_init=run_init, event_date=target["event_date"],
+            utc_offset_hours=int(target["utc_offset_hours"]),
+        )
+    union = sorted({step for steps in wanted.values() for step in steps})
+    if not union:
+        return {}
+
+    url = step_url(product, run_init, union[0])
+    head_fn = header_fetcher or _fetch_mlwp_header
+    head_res = head_fn(url)
+    if head_res is None:
+        return {}
+    head_bytes, size, lm_dt = head_res
+    if int(size) < MLWP_MIN_FILE_BYTES or not head_bytes:
+        # Fail closed on truncated/corrupt S3 uploads (e.g. ~72 MB partial files).
+        return {}
+
+    fetch = range_fetcher or (lambda u, h=None, cap=MLWP_MAX_CHUNK_BYTES: _get(u, h, cap=cap))
+    stations: dict[str, tuple[float, float]] = {}
+    for target in targets:
+        stations.setdefault(
+            str(target["station_id"]).upper(),
+            (float(target["latitude"]), float(target["longitude"])),
+        )
+    resolve = land_resolver or (lambda pts: elm.resolve_ensemble_points("ifs_0p25", pts))
+    placed = resolve(stations)
+
+    step_hours = int(SPECS[product].step_hours)
+    rf = CachedRangeFile(url, get=fetch, size=int(size), first=head_bytes, block=MLWP_HEADER_BYTES)
+    try:
+        with h5py.File(rf, "r") as h5:
+            ds = h5["t2"]
+            n_t = int(ds.shape[0])
+            h_sh = (int(ds.shape[1]), int(ds.shape[2]))
+            is_comp = ds.compression == "gzip"
+            is_shuf = bool(ds.shuffle)
+            spans: list[tuple[int, int, int, bool]] = []
+            for step in union:
+                k = int(step) // step_hours
+                if not (0 <= k < n_t):
+                    continue
+                info = ds.id.get_chunk_info_by_coord((k, 0, 0))
+                if info.byte_offset is not None and info.size and int(info.size) <= MLWP_MAX_CHUNK_BYTES:
+                    spans.append((int(step), int(info.byte_offset), int(info.size), bool(info.filter_mask & 1)))
+    except Exception:  # noqa: BLE001 -- corrupt HDF5 header/checksum fails closed
+        return {}
+
+    if not spans:
+        return {}
+
+    station_rc: list[tuple[str, int, int, dict[str, Any]]] = []
+    for st, info_cell in sorted(placed.items()):
+        if not info_cell:
+            continue
+        clat, clon = float(info_cell["latitude"]), float(info_cell["longitude"])
+        j = round((90.0 - clat) / 0.25)
+        i = round((clon % 360.0) / 0.25) % h_sh[1]
+        if 0 <= j < h_sh[0] and 0 <= i < h_sh[1]:
+            station_rc.append((st, j, i, dict(info_cell)))
+    if not station_rc:
+        return {}
+
+    def _read_span(item: tuple[int, int, int, bool]) -> tuple[int, dict[str, float]]:
+        step, off, sz_c, skip_f = item
+        raw = fetch(url, {"Range": f"bytes={off}-{off + sz_c - 1}"}, cap=MLWP_MAX_CHUNK_BYTES)
+        if not raw:
+            return step, {}
+        arr = _decode_mlwp_chunk_fast(
+            raw,
+            compressed=(is_comp and not skip_f),
+            shuffled=(is_shuf and not skip_f),
+            shape=h_sh,
+        )
+        svals: dict[str, float] = {}
+        for st, j, i, _cell in station_rc:
+            kelvin = float(arr[j, i])
+            if 180.0 <= kelvin <= 340.0:
+                temp_c = kelvin - 273.15
+                if -70.0 < temp_c < 65.0:
+                    svals[st] = round(temp_c, 3)
+        del arr, raw
+        return step, svals
+
+    by_step: dict[int, dict[str, float]] = {}
+    for step, svals in deadline_pool_map(MLWP_STEP_WORKERS, _read_span, spans):
+        if svals:
+            by_step[step] = svals
+
+    results: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, steps in wanted.items():
+        st_u = key[0].upper()
+        curve = {step: by_step[step][st_u] for step in steps if step in by_step and st_u in by_step[step]}
+        if not curve:
+            continue
+        cell_meta = placed.get(st_u) or {}
+        src_url = url
+        if cell_meta.get("moved"):
+            src_url += f"#land_cell={float(cell_meta['latitude']):.5f},{float(cell_meta['longitude']):.5f}"
+        entry: dict[str, Any] = {
+            "hourly_c": curve,
+            "hours_wanted": len(steps),
+            "source_url": src_url,
+        }
+        if lm_dt is not None:
+            entry["knowable_at"] = lm_dt
+        results[key] = entry
+    return results
+
+
 def fetch_run_for_targets(
     *,
     product: str,
@@ -1631,6 +1847,8 @@ def fetch_run_for_targets(
         return fetch_icon_run_for_targets(run_init=run_init, targets=targets, reader=reader)
     if product == "UKMO_GLOBAL":
         return fetch_ukmo_run_for_targets(run_init=run_init, targets=targets, mask_reader=mask_reader, land=land)
+    if product == "AURO_IFS":
+        return fetch_mlwp_run_for_targets(product=product, run_init=run_init, targets=targets)
     read = reader or (lambda p, r, s: read_message(p, r, s))
     read_mask = mask_reader or mask_message
     wanted: dict[tuple[str, str], list[int]] = {}

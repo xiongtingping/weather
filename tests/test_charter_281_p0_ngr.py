@@ -97,7 +97,7 @@ def test_f_is_the_median_of_the_bias_corrected_native_seven_plus_regional_lt36_a
         hours_to_settlement=24.0,
     )
     assert F_near == pytest.approx(23.5)
-    assert len(NGR.DET_PRODUCTS) == 7 and len(NGR.REGIONAL_PRODUCTS) == 4
+    assert len(NGR.DET_PRODUCTS) == 8 and len(NGR.REGIONAL_PRODUCTS) == 4
     assert not (set(NGR.ALL_DET_PRODUCTS) & {"IFS9KM", "UKMO10", "CMA"})
 
 

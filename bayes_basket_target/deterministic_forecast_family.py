@@ -65,6 +65,8 @@ FAMILY: Mapping[str, Mapping[str, Any]] = {
     # 补记六 (user 「加」 10-12): GFS on its ~13 km flux grid, period maxima every
     # 3 h -- the GFS member of the station-value F_v3 (``listing_forecast_f``).
     "GFS_SFLUX": {"publisher": "NOAA/NCEP", "relay": False, "coverage": "global", "step_hours": 3, "p0_feature": False},
+    # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast.
+    "AURO_IFS": {"publisher": "NOAA-OAR/Microsoft", "relay": False, "coverage": "global", "step_hours": 6, "p0_feature": False},
 }
 PRODUCT_BY_SYSTEM = {SYSTEM_IDS[product]: product for product in FAMILY}
 # Charter 201's P0 feature, gate and shadow read only these.
@@ -134,9 +136,62 @@ def product_roster(
     raise KeyError(product)
 
 
+# Maximum span (hours) allowed when linearly interpolating local 00:00 across
+# the previous-day and current-day grid steps of 3h/6h deterministic products.
+_MIDNIGHT_INTERP_MAX_SPAN_SECONDS = 6.5 * 3600.0
+
+
+def _parse_utc_stamp(stamp: Any) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=ZoneInfo("UTC"))
+    return when.astimezone(ZoneInfo("UTC"))
+
+
+def _parse_curve_utc(curve: Mapping[str, Any] | None) -> list[tuple[datetime, float]]:
+    if not curve:
+        return []
+    pts: list[tuple[datetime, float]] = []
+    for stamp, value in dict(curve).items():
+        when = _parse_utc_stamp(stamp)
+        if when is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        pts.append((when, number))
+    pts.sort(key=lambda item: item[0])
+    return pts
+
+
+def _midnight_interp_c(
+    in_day: Sequence[tuple[datetime, float]],
+    before_day: Sequence[tuple[datetime, float]],
+    start_utc: datetime,
+) -> float | None:
+    """Linearly interpolate temperature at ``start_utc`` (local 00:00) when a
+    coarse 3h/6h grid straddles midnight without landing on it."""
+
+    if not in_day or not before_day or in_day[0][0] <= start_utc:
+        return None
+    t0, v0 = before_day[-1]
+    t1, v1 = in_day[0]
+    if t0 >= start_utc or t1 <= start_utc:
+        return None
+    span = (t1 - t0).total_seconds()
+    if span <= 0.0 or span > _MIDNIGHT_INTERP_MAX_SPAN_SECONDS:
+        return None
+    weight = (start_utc - t0).total_seconds() / span
+    return v0 + weight * (v1 - v0)
+
+
 def day_maximum(
     curve: Mapping[str, Any], *, event_date: date, settlement_timezone: str,
-    step_hours: int = 1,
+    step_hours: int = 1, prev_curve: Mapping[str, Any] | None = None,
 ) -> tuple[float | None, bool]:
     """The curve's maximum over the local day, and whether it saw the afternoon.
 
@@ -145,21 +200,23 @@ def day_maximum(
     hourly product, every 6-hourly step that falls there for a 6-hourly one
     (at least one).  An incomplete day is never a maximum: "breakfast is not
     the day's high".
+
+    For coarse 3h/6h products on non-3h-multiple timezones (e.g. UTC+8 where
+    local 00:00 is 16:00Z, straddled by 15:00Z and 18:00Z), linearly
+    interpolate local 00:00 from ``curve`` / ``prev_curve`` and include it as a
+    candidate maximum (user 2026-12-07).
     """
 
+    utc = ZoneInfo("UTC")
     zone = ZoneInfo(settlement_timezone)
     start = datetime.combine(event_date, datetime.min.time(), tzinfo=zone)
     end = start + timedelta(days=1)
-    values: dict[datetime, float] = {}
-    for stamp, value in dict(curve).items():
-        try:
-            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-            number = float(value)
-        except (TypeError, ValueError):
-            continue
-        if start <= when.astimezone(zone) < end:
-            values[when] = number
-    if not values:
+    start_utc = start.astimezone(utc)
+    end_utc = end.astimezone(utc)
+
+    pts = _parse_curve_utc(curve)
+    in_day = [(when, val) for when, val in pts if start_utc <= when < end_utc]
+    if not in_day:
         return None, False
     peak_start = start + timedelta(hours=PEAK_START_HOUR)
     peak_end = start + timedelta(hours=PEAK_END_HOUR)
@@ -168,16 +225,25 @@ def day_maximum(
     else:
         wanted = []
         # The product's steps are whole UTC multiples of ``step_hours``.
-        cursor = peak_start.astimezone(ZoneInfo("UTC")).replace(minute=0, second=0, microsecond=0)
+        cursor = peak_start.astimezone(utc).replace(minute=0, second=0, microsecond=0)
         while cursor.hour % int(step_hours):
             cursor += timedelta(hours=1)
         while cursor < peak_end:
             if cursor >= peak_start:
                 wanted.append(cursor)
             cursor += timedelta(hours=int(step_hours))
-    have = {when.astimezone(ZoneInfo("UTC")) for when in values}
-    complete = bool(wanted) and all(w.astimezone(ZoneInfo("UTC")) in have for w in wanted)
-    return max(values.values()), complete
+    have = {when for when, _ in in_day}
+    complete = bool(wanted) and all(w.astimezone(utc) in have for w in wanted)
+    best = max(val for _, val in in_day)
+    if complete and int(step_hours) > 1 and in_day[0][0] > start_utc:
+        before_day = [(when, val) for when, val in pts if when < start_utc]
+        if prev_curve:
+            before_day.extend((when, val) for when, val in _parse_curve_utc(prev_curve) if when < start_utc)
+            before_day.sort(key=lambda item: item[0])
+        v00 = _midnight_interp_c(in_day, before_day, start_utc)
+        if v00 is not None and v00 > best:
+            best = v00
+    return best, complete
 
 
 def feature_at(
@@ -189,6 +255,7 @@ def feature_at(
     settlement_timezone: str,
     systems: Sequence[str] | None = None,
     rows: Sequence[Mapping[str, Any]] | None = None,
+    prev_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per family source: the newest run knowable at ``as_of_utc`` whose curve
     covers the day's afternoon, and that run's local-day maximum.
@@ -198,34 +265,126 @@ def feature_at(
     otherwise one ``runs_for`` read -- which applies charter 200's retired
     cells and evidence clocks.  Newest by run init: the set of knowable runs
     only grows with the clock, so the run a decision reads never goes back.
+
+    User 2026-12-07 (midnight-peak fixes A + B):
+    - (A) When the newest run initialized *after* local 00:00 (truncating the
+      early-morning hours), splice in the truncated ``[00:00, first_valid)``
+      segment from the newest prior run initialized at or before local 00:00.
+    - (B) For coarse 3h/6h products whose grid skips local 00:00, pass the
+      same run's previous-day curve so ``day_maximum`` can interpolate 00:00.
     """
 
     if rows is None:
         rows = runs_for(conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc)
     wanted = set(systems) if systems is not None else set(FAMILY_SYSTEM_IDS)
     day = date.fromisoformat(str(event_date))
-    out: dict[str, dict[str, Any]] = {}
+    utc = ZoneInfo("UTC")
+    zone = ZoneInfo(settlement_timezone)
+    start_utc = datetime.combine(day, datetime.min.time(), tzinfo=zone).astimezone(utc)
+    end_utc = (datetime.combine(day, datetime.min.time(), tzinfo=zone) + timedelta(days=1)).astimezone(utc)
+
     ordered = sorted(
         (row for row in rows if str(row.get("knowable_at_utc") or "") <= str(as_of_utc)),
         key=lambda row: str(row["run_init_utc"]), reverse=True,
     )
+    by_system: dict[str, list[Mapping[str, Any]]] = {}
     for row in ordered:
         system = str(row["ensemble_system_id"])
-        if system in out or system not in wanted or system not in PRODUCT_BY_SYSTEM:
-            continue
+        if system in wanted and system in PRODUCT_BY_SYSTEM:
+            by_system.setdefault(system, []).append(row)
+
+    # Lazy-load previous-day runs only when at least one requested coarse-step
+    # product's grid skips local 00:00 (so UTC%step==0 stations pay zero extra IO).
+    needs_prev = any(
+        int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]]["step_hours"]) > 1
+        and (start_utc.minute != 0 or start_utc.hour % int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]]["step_hours"]) != 0)
+        for sys_id in by_system
+    )
+    if prev_rows is None and needs_prev and conn is not None:
+        prev_day = (day - timedelta(days=1)).isoformat()
+        try:
+            prev_rows = runs_for(conn, station_id=station_id, event_date=prev_day, as_of_utc=as_of_utc)
+        except sqlite3.Error:
+            prev_rows = ()
+    prev_curve_by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for prow in (prev_rows or ()):
+        if str(prow.get("knowable_at_utc") or "") <= str(as_of_utc):
+            key = (str(prow["ensemble_system_id"]), str(prow["run_init_utc"]))
+            if key not in prev_curve_by_key:
+                prev_curve_by_key[key] = prow["hourly_c"]
+
+    out: dict[str, dict[str, Any]] = {}
+    for system, sys_rows in by_system.items():
         product = PRODUCT_BY_SYSTEM[system]
-        value, complete = day_maximum(
-            row["hourly_c"], event_date=day, settlement_timezone=settlement_timezone,
-            step_hours=int(FAMILY[product]["step_hours"]),
-        )
-        if value is None or not complete:
+        step_hours = int(FAMILY[product]["step_hours"])
+        newest_row: Mapping[str, Any] | None = None
+        newest_val: float | None = None
+        peak_utc: datetime | None = None
+        for row in sys_rows:
+            prev_curve = prev_curve_by_key.get((system, str(row["run_init_utc"])))
+            value, complete = day_maximum(
+                row["hourly_c"], event_date=day, settlement_timezone=settlement_timezone,
+                step_hours=step_hours, prev_curve=prev_curve,
+            )
+            if value is not None and complete:
+                newest_row = row
+                newest_val = float(value)
+                pts = _parse_curve_utc(row["hourly_c"])
+                in_day = [(t, v) for t, v in pts if start_utc <= t < end_utc]
+                if in_day:
+                    best_t, best_v = max(in_day, key=lambda item: item[1])
+                    peak_utc = start_utc if newest_val > best_v + 1e-9 else best_t
+                break
+        if newest_row is None or newest_val is None:
             continue
+
+        # (A) Prevent post-midnight run truncation: recover [start_utc, cutoff)
+        # from the newest prior run initialized <= start_utc.
+        newest_init = _parse_utc_stamp(newest_row.get("run_init_utc"))
+        if newest_init is not None and newest_init > start_utc:
+            newest_in_day = [
+                (t, v) for t, v in _parse_curve_utc(newest_row["hourly_c"])
+                if start_utc <= t < end_utc
+            ]
+            cutoff = newest_in_day[0][0] if newest_in_day else newest_init
+            if cutoff > start_utc:
+                for prior in sys_rows:
+                    prior_init = _parse_utc_stamp(prior.get("run_init_utc"))
+                    if prior_init is None or prior_init > start_utc:
+                        continue
+                    prior_pts = _parse_curve_utc(prior["hourly_c"])
+                    prior_in_day = [(t, v) for t, v in prior_pts if start_utc <= t < end_utc]
+                    if not prior_in_day:
+                        continue
+                    early_pts = [(t, v) for t, v in prior_in_day if t < cutoff]
+                    if step_hours > 1 and prior_in_day[0][0] > start_utc:
+                        before_day = [(t, v) for t, v in prior_pts if t < start_utc]
+                        prior_prev = prev_curve_by_key.get((system, str(prior["run_init_utc"])))
+                        if prior_prev:
+                            before_day.extend((t, v) for t, v in _parse_curve_utc(prior_prev) if t < start_utc)
+                            before_day.sort(key=lambda item: item[0])
+                        v00 = _midnight_interp_c(prior_in_day, before_day, start_utc)
+                        if v00 is not None:
+                            early_pts.append((start_utc, v00))
+                    if early_pts:
+                        early_t, early_v = max(early_pts, key=lambda item: item[1])
+                        if early_v > newest_val:
+                            newest_val = early_v
+                            peak_utc = early_t
+                    break
+
+        peak_local_hour: float | None = None
+        if peak_utc is not None:
+            loc = peak_utc.astimezone(zone)
+            peak_local_hour = round(loc.hour + loc.minute / 60.0, 2)
+
         out[system] = {
             "product": product,
-            "day_max_c": float(value),
-            "run_init_utc": str(row["run_init_utc"]),
-            "knowable_at_utc": str(row.get("knowable_at_utc") or ""),
-            "lead_hours_to_local_day_start": float(row.get("lead_hours_to_local_day_start") or 0.0),
+            "day_max_c": float(newest_val),
+            "run_init_utc": str(newest_row["run_init_utc"]),
+            "knowable_at_utc": str(newest_row.get("knowable_at_utc") or ""),
+            "lead_hours_to_local_day_start": float(newest_row.get("lead_hours_to_local_day_start") or 0.0),
+            "peak_local_hour": peak_local_hour,
         }
     return out
 

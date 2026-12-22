@@ -82,18 +82,21 @@ SYSTEM_IDS = {
     "UKMO_GLOBAL": "UKMO_GLOBAL_10KM_NATIVE_POINT",
     # 补记六: GFS on its ~13 km flux grid (period maxima), the station value F_v3 reads.
     "GFS_SFLUX": "NOAA_GFS_SFLUX_13KM_NATIVE_POINT",
+    # 2026-12-22: NOAA-OAR / Microsoft Aurora 0.25 deg IFS-initialized AI forecast
+    # (6-hourly HDF5 chunk range-get, verified 80d 5-cluster P0 pass with L1 lsm valve).
+    "AURO_IFS": "NOAA_MLWP_AURO_IFS_025",
 }
 # Charter 267 (二): the native deterministic products and their module.
-NATIVE_DETERMINISTIC_PRODUCTS = frozenset({"IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "GFS_HOURLY", "UKMO_GLOBAL", "GFS_SFLUX"})
+NATIVE_DETERMINISTIC_PRODUCTS = frozenset({"IFS_HRES", "GFS", "AIGFS", "GDPS", "ICON_GLOBAL", "ARPEGE", "GFS_HOURLY", "UKMO_GLOBAL", "GFS_SFLUX", "AURO_IFS"})
 # Charter 201: when a backfilled row is stamped knowable, where a product's
 # holding lag is longer than its first-ask lag.  AIFS: the GCS mirror's
 # step-96 index created T+5:25..5:43 over twelve runs 09-20..22 -> 6 h.  CMA
 # (named runs, charter 152): the relay holds a cycle 10-11 h after init
 # -> 11 h, late rather than early.  The other relays have no measured lag and
 # are not backfilled.
-BACKFILL_KNOWABLE_LAG_HOURS = {"AIFS": 6.0, "CMA": 11.0}
+BACKFILL_KNOWABLE_LAG_HOURS = {"AIFS": 6.0, "CMA": 11.0, "AURO_IFS": 11.0}
 # Forecast-step spacing, hours (charter 201: AIFS Single's open data is six-hourly).
-STEP_HOURS = {"AIFS": 6, "IFS_HRES": 3, "GFS": 3, "AIGFS": 6, "GDPS": 3, "ICON_GLOBAL": 3, "ARPEGE": 3, "GFS_HOURLY": 1, "UKMO_GLOBAL": 3, "GFS_SFLUX": 3}
+STEP_HOURS = {"AIFS": 6, "IFS_HRES": 3, "GFS": 3, "AIGFS": 6, "GDPS": 3, "ICON_GLOBAL": 3, "ARPEGE": 3, "GFS_HOURLY": 1, "UKMO_GLOBAL": 3, "GFS_SFLUX": 3, "AURO_IFS": 6}
 # Charter 201: which products reach the lane through the aggregator relay
 # (knowable = when we fetched it; quota-charged) rather than a publisher's own
 # archive.
@@ -116,6 +119,7 @@ TRANSPORTS = {
     "GFS_HOURLY": "NOAA_GFS_BDP_PDS_S3",
     "UKMO_GLOBAL": "MET_OFFICE_AWS_OPEN_DATA_GLOBAL_10KM",
     "GFS_SFLUX": "NOAA_GFS_BDP_PDS_S3",
+    "AURO_IFS": "NOAA_OAR_MLWP_AWS_S3",
 }
 EXTRACTION_VERSIONS = {
     "MSM": "jma_msm_surface_nearest_cell_v1",
@@ -159,6 +163,7 @@ EXTRACTION_VERSIONS = {
     # six-hour boundary) every 3 h, the station at the grid's own nearest land
     # cell; raw grid values -- the lapse-rate downscaling is F_v3's, not the row's.
     "GFS_SFLUX": "ncep_gfs_sflux_tmax2m_3h_nearest_land_cell_v1",
+    "AURO_IFS": "noaa_mlwp_auro_ifs_025_land_v1",
 }
 # Charter 200: (system, station) -> extraction versions whose rows were read
 # at a water cell.  Measured on the lane's own peak-complete rows, KSFO/HRRR v1
@@ -279,6 +284,7 @@ RUN_CYCLE_HOURS = {
     "GFS_HOURLY": (0, 6, 12, 18),
     "UKMO_GLOBAL": (0, 6, 12, 18),
     "GFS_SFLUX": (0, 6, 12, 18),
+    "AURO_IFS": (0, 12),
 }
 # How long after its nominal hour a run is normally on the archive.
 PUBLICATION_LAG_HOURS = {
@@ -298,6 +304,8 @@ PUBLICATION_LAG_HOURS = {
     "UKMO_GLOBAL": 5.0,
     # The flux files land with the pgrb2 files of the same step.
     "GFS_SFLUX": 4.5,
+    # NOAA-OAR MLWP AURO_v100_IFS measured S3 Last-Modified lag 8.3-12.3 h (p50 ~10 h).
+    "AURO_IFS": 11.0,
 }
 # Charter 201: every listed target day (station-local D-1 .. D+2) and every
 # run still current (issued in the last day) that reaches its afternoon --
@@ -315,7 +323,7 @@ LOOKBACK_HOURS = {
     "HRRR": 30.0, "NBM": 30.0, "MSM": 60.0, "ICON_EU": 72.0, "CMA": 60.0,
     "AIFS": 72.0, "IFS9KM": 72.0, "UKMO10": 72.0,
     "IFS_HRES": 72.0, "GFS": 72.0, "AIGFS": 72.0, "GDPS": 72.0,
-    "ICON_GLOBAL": 72.0, "ARPEGE": 72.0, "GFS_HOURLY": 72.0, "UKMO_GLOBAL": 72.0, "GFS_SFLUX": 72.0,
+    "ICON_GLOBAL": 72.0, "ARPEGE": 72.0, "GFS_HOURLY": 72.0, "UKMO_GLOBAL": 72.0, "GFS_SFLUX": 72.0, "AURO_IFS": 72.0,
 }
 # The end of the local peak window, hours after local midnight.
 _PEAK_END_HOUR = 19
@@ -545,6 +553,7 @@ def write_run(
     archive_query_at: datetime,
     source_url: str,
     backfill: bool = False,
+    knowable_at_override: datetime | None = None,
 ) -> bool:
     """Persist one run of one model for one station-day; False if it was there."""
 
@@ -553,14 +562,28 @@ def write_run(
     system_id = SYSTEM_IDS[product]
     valid_map = hourly_valid_map(run_init, hourly_c)
     # When the archive first held this run.  A live sweep answers with its own
-    # fetch; a backfill must answer with the run's publication time, or every
-    # row it writes reads as "not knowable until the day I repaired it".
-    knowable_at = (
-        run_init + timedelta(hours=BACKFILL_KNOWABLE_LAG_HOURS.get(
-            product, PUBLICATION_LAG_HOURS[product]
-        ))
-        if backfill else archive_query_at
+    # fetch (never earlier than an object's publisher Last-Modified); a backfill
+    # uses the validated publisher Last-Modified when within (0, 24h] of init,
+    # falling back to the product's conservative publication lag otherwise.
+    run_init_utc = run_init.astimezone(timezone.utc)
+    query_utc = archive_query_at.astimezone(timezone.utc)
+    override_utc = (
+        knowable_at_override.astimezone(timezone.utc)
+        if isinstance(knowable_at_override, datetime)
+        else None
     )
+    if backfill:
+        if override_utc is not None and run_init_utc < override_utc <= run_init_utc + timedelta(hours=24):
+            knowable_at = override_utc
+        else:
+            knowable_at = run_init_utc + timedelta(hours=BACKFILL_KNOWABLE_LAG_HOURS.get(
+                product, PUBLICATION_LAG_HOURS[product]
+            ))
+    else:
+        if override_utc is not None and run_init_utc < override_utc <= query_utc + timedelta(minutes=5):
+            knowable_at = max(query_utc, override_utc)
+        else:
+            knowable_at = query_utc
     identity = {
         "schema_version": SCHEMA_VERSION,
         "ensemble_system_id": system_id,
@@ -1199,6 +1222,7 @@ def capture_p1(
                     hourly_c=captured["hourly_c"], hours_wanted=int(captured["hours_wanted"]),
                     archive_query_at=now, source_url=str(captured["source_url"]),
                     backfill=backfill,
+                    knowable_at_override=captured.get("knowable_at"),
                 ):
                     run_written += 1
                 else:
