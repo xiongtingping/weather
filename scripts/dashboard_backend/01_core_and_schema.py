@@ -2584,12 +2584,14 @@ def collect_l2_eval_panel(
     archive_dir: Path = L2_ARCHIVE_DIR,
     backtest_path: Path = L2_EVAL_BACKTEST_PATH,
     lanes_cfg_path: Path = STRATEGY_LANES_CFG_PATH,
+    p0_fit_path: Path | None = None,
 ) -> dict[str, Any]:
     """Read-only status of the SHA256-synced L2 evaluation panel and live archiver.
 
     Strictly reads small JSON metadata and a JSON sidecar written by
     `scripts/archive_official_l2_frames.py`; never loads any `.pkl` panel or opens SQLite.
     """
+    import hashlib  # noqa: PLC0415
 
     archiver = _collect_l2_archiver_summary(archive_dir)
     live_lanes_sha = _compute_strategy_lanes_sha256(lanes_cfg_path)
@@ -2603,6 +2605,14 @@ def collect_l2_eval_panel(
     except (OSError, ValueError):
         pass
 
+    eff_p0_path = p0_fit_path if p0_fit_path is not None else (ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json")
+    live_p0_sha = ""
+    try:
+        if eff_p0_path.is_file():
+            live_p0_sha = hashlib.sha256(eff_p0_path.read_bytes()).hexdigest()
+    except OSError:
+        pass
+
     out: dict[str, Any] = {
         "available": False,
         "in_sync": False,
@@ -2610,6 +2620,9 @@ def collect_l2_eval_panel(
         "live_posterior_version": live_ver,
         "live_sha256": live_sha,
         "live_sha256_short": live_sha[:12],
+        "live_p0_fit_sha256": live_p0_sha,
+        "live_p0_fit_sha256_short": live_p0_sha[:12],
+        "p0_in_sync": None,
         "mismatch_reasons": [],
         "archiver": archiver,
     }
@@ -2626,6 +2639,7 @@ def collect_l2_eval_panel(
 
     panel_ver = str(doc.get("posterior_version") or "").strip()
     panel_sha = str(doc.get("artifact_sha256") or "").strip()
+    panel_p0_sha = str(doc.get("p0_fit_sha256") or "").strip()
     panel_path_str = str(doc.get("panel_path") or "").strip()
     panel_exists = bool(panel_path_str) and Path(panel_path_str).is_file()
     contract = doc.get("a2_a3_contract_stats") if isinstance(doc.get("a2_a3_contract_stats"), dict) else {}
@@ -2637,6 +2651,11 @@ def collect_l2_eval_panel(
         mismatches.append("posterior_version_mismatch")
     if live_sha and panel_sha != live_sha:
         mismatches.append("sha256_mismatch")
+    p0_in_sync: bool | None = None
+    if live_p0_sha and (panel_p0_sha or p0_fit_path is not None):
+        p0_in_sync = bool(panel_p0_sha) and (panel_p0_sha == live_p0_sha)
+        if not p0_in_sync:
+            mismatches.append("p0_fit_sha256_mismatch")
 
     out.update({
         "available": True,
@@ -2645,6 +2664,12 @@ def collect_l2_eval_panel(
         "posterior_version": panel_ver,
         "artifact_sha256": panel_sha,
         "artifact_sha256_short": panel_sha[:12],
+        "p0_fit_sha256": panel_p0_sha,
+        "p0_fit_sha256_short": panel_p0_sha[:12],
+        "p0_in_sync": p0_in_sync,
+        "p0_families": list(doc.get("p0_families") or []),
+        "p0_theta_dim": int(doc["p0_theta_dim"]) if doc.get("p0_theta_dim") is not None else None,
+        "zero_leakage_built_at_utc": str(doc.get("zero_leakage_built_at_utc") or ""),
         "feature_profile": str(doc.get("feature_profile") or ""),
         "panel_path": panel_path_str,
         "panel_exists": panel_exists,

@@ -18,4 +18,7 @@ PY="$(resolve_project_python "$PROJECT_DIR")" || {
 
 cd "$PROJECT_DIR"
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] P0 distributional regression fit"
-nice -n 10 "$PY" scripts/fit_p0_ngr.py
+nice -n 10 "$PY" scripts/fit_p0_ngr.py --no-panel-sync
+# Read-only post-fit auto-sync of the L2 evaluation panel chain (no-op <0.1s if unchanged;
+# single-flight flock, zero SSOT lock; never fails the daily P0 fit if cold disk unmounted).
+bash "$PROJECT_DIR/scripts/sync_l2_eval_panel_sweep.sh" || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warn: sync_l2_eval_panel_sweep failed (non-fatal to P0 fit)" >&2

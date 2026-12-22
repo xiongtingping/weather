@@ -565,6 +565,15 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         86400.0,
         1800.0,
     ),
+    # Automatic SHA256-triggered refresh of the L2 evaluation panel chain
+    # (_zero_leak_p0_timelines_v2 -> zero_leakage_panel_v2 -> 60d current panel).
+    # Read-only executor (domain="none", zero SSOT lock): exits <0.1s when synced.
+    (
+        "sync_l2_eval_panel",
+        "scripts/sync_l2_eval_panel_sweep.sh",
+        3600.0,
+        1800.0,
+    ),
     # Legacy P1 TX-revision fit retired from scheduling on 2026-11-30;
     # production P1 is now P0 + MOS, not the former P1/TX layer.
     # Charter 197 (2026-09-22): the supply watch.  2026-09-21 16:04Z the proxy
@@ -641,6 +650,8 @@ HOSTED_SWEEP_WRITE_DOMAIN: dict[str, str] = {
     "probe_deterministic_runs": "none",
     # Charter 281: SSOT ``mode=ro``, one JSON artifact.
     "fit_p0_ngr": "none",
+    # Read-only SHA256-triggered L2 evaluation panel sync (zero SSOT lock, <0.1s no-op when synced).
+    "sync_l2_eval_panel": "none",
     # Charter 197: SSOT ``mode=ro``, HEAD probes, one small JSON file.
     "supply_watch": "none",
     # Writes station_registry.py and the two SSOT identity rows.
@@ -836,6 +847,7 @@ WRITER_INDEPENDENT_SWEEPS: frozenset[str] = frozenset({
     "probe_deterministic_runs",
     "forward_packet_retention",
     "auto_station_exclusions",
+    "sync_l2_eval_panel",
 })
 
 # SSOT writers that never hold a write transaction across their work, so they

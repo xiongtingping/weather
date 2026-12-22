@@ -25,9 +25,11 @@ Strictly READ-ONLY on live configs/SSOT. Saves to `/Users/xiong/weather_hot/cach
 """
 from __future__ import annotations
 
+import argparse
 import bisect
 import concurrent.futures as cf
 import gc
+import hashlib
 import json
 import math
 import multiprocessing as mp
@@ -136,19 +138,62 @@ def sat_delivery_lag_minutes(station: str) -> float:
 P0_TIMELINES_CACHE = HOT / "cache" / "_zero_leak_p0_timelines_v2.pkl"
 
 
-def build_strict_p0_timelines(tz_map: dict[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_JSON) -> str:
+    """Deterministic strictly-causal fingerprint of P0 architecture + settled records cache."""
+    h = hashlib.sha256()
+    meta = {
+        "families": list(NGR.FAMILIES),
+        "det_products": list(NGR.DET_PRODUCTS),
+        "regional_products": list(NGR.REGIONAL_PRODUCTS),
+        "n_theta": int(NGR.N_THETA),
+    }
+    h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
+    if recs_path.is_file():
+        st = recs_path.stat()
+        h.update(f"|{st.st_size}|{st.st_mtime_ns}|".encode("utf-8"))
+        with recs_path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+    else:
+        h.update(b"|missing_recs")
+    return h.hexdigest()
+
+
+def build_strict_p0_timelines(
+    tz_map: dict[str, str],
+    *,
+    force_rebuild: bool = False,
+    p0_corpus_fp: str | None = None,
+    p0_trigger_sha: str = "",
+) -> dict[tuple[str, str], dict[str, Any]]:
     """Build strict-as-of P0 timeline for EVERY station-day across 2026-09-22..2026-12-15.
 
     Each entry `(st, day)` stores:
       - `ts`: sorted list[float] of UTC decision timestamps
       - `items`: aligned list of dicts `{ordered, ivs, p0_u, p0_mu, src, decision_ts}`
     """
-    if P0_TIMELINES_CACHE.is_file():
-        with P0_TIMELINES_CACHE.open("rb") as fh:
-            cached = pickle.load(fh)
-        if cached.get("n_dec_snaps", 0) > 500:
-            print(f"  [P0 CACHE] Loaded {len(cached['timelines'])} station-days (dec={cached['n_dec_snaps']})", flush=True)
-            return cached["timelines"]
+    fp = p0_corpus_fp or compute_p0_corpus_fingerprint()
+    if not force_rebuild and P0_TIMELINES_CACHE.is_file():
+        try:
+            with P0_TIMELINES_CACHE.open("rb") as fh:
+                cached = pickle.load(fh)
+            if (
+                cached.get("n_dec_snaps", 0) > 500
+                and cached.get("p0_corpus_fingerprint") == fp
+                and (not p0_trigger_sha or cached.get("p0_trigger_sha256") == p0_trigger_sha)
+            ):
+                print(
+                    f"  [P0 CACHE] Loaded {len(cached['timelines'])} station-days "
+                    f"(dec={cached['n_dec_snaps']}, fp={fp[:12]})",
+                    flush=True,
+                )
+                return cached["timelines"]
+            print(
+                f"  [P0 CACHE] Fingerprint drift ({str(cached.get('p0_corpus_fingerprint') or 'none')[:12]} != {fp[:12]}); rebuilding timelines...",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [P0 CACHE] Cache unreadable ({exc}); rebuilding timelines...", flush=True)
     t0 = time.time()
     raw_by_sd: dict[tuple[str, str], list[tuple[float, dict[str, Any]]]] = defaultdict(list)
 
@@ -200,20 +245,21 @@ def build_strict_p0_timelines(tz_map: dict[str, str]) -> dict[tuple[str, str], d
     warm = None
     n_nov_snaps = 0
     for day in nov_days:
-        train = [r for r in all_ngr_recs if str(r["day"]) < day]
-        test = [r for r in all_ngr_recs if str(r["day"]) == day]
-        if not train or not test:
+        train_raw = [r for r in all_ngr_recs if str(r["day"]) < day]
+        test_raw = [r for r in all_ngr_recs if str(r["day"]) == day]
+        if not train_raw or not test_raw:
             continue
         ref_d = date.fromisoformat(day)
-        aux = fpn.fit_v9_aux_stats(train, ref_day=ref_d, terrain_table=terrain)
+        aux = fpn.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=terrain)
         bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
+        train, test, ens_bo, ens_sk = fpn.with_wn3_family(train_raw, test_raw, aux, ref_d)
         b_tr = fpn.Batch(
             train, bias, station_bias=st_bias, terrain_table=terrain,
             station_mae=st_mae, fleet_mae=fl_mae,
             loo_lookup=aux["loo_lookup"],
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
         )
         if not b_tr.records:
             continue
@@ -226,7 +272,7 @@ def build_strict_p0_timelines(tz_map: dict[str, str]) -> dict[tuple[str, str], d
             station_mae=st_mae, fleet_mae=fl_mae,
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
             station_sd_mult=st_sd_map,
         )
         if not bt.records:
@@ -350,7 +396,19 @@ def build_strict_p0_timelines(tz_map: dict[str, str]) -> dict[tuple[str, str], d
         }
     tmp_p = P0_TIMELINES_CACHE.with_suffix(".pkl.tmp")
     with tmp_p.open("wb") as fh:
-        pickle.dump({"timelines": out, "n_dec_snaps": n_dec_snaps}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        pickle.dump(
+            {
+                "timelines": out,
+                "n_dec_snaps": n_dec_snaps,
+                "p0_corpus_fingerprint": fp,
+                "p0_trigger_sha256": str(p0_trigger_sha or ""),
+                "p0_families": list(NGR.FAMILIES),
+                "p0_theta_dim": int(NGR.N_THETA),
+                "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            fh,
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
     tmp_p.replace(P0_TIMELINES_CACHE)
     return out
 
@@ -838,9 +896,61 @@ def _worker_station(station: str) -> dict[str, Any]:
     return {"rows_main": rows_main, "rows_early": rows_early, "stats": dict(stats)}
 
 
-def main() -> int:
+def is_zero_leakage_panel_in_sync(
+    *,
+    p0_corpus_fp: str | None = None,
+    p0_trigger_sha: str = "",
+    out_pkl: Path = OUT_PKL,
+    out_manifest: Path = OUT_MANIFEST,
+) -> tuple[bool, dict[str, Any]]:
+    """Fast-path check whether `zero_leakage_panel_v2.pkl` matches current P0 corpus & trigger SHA."""
+    fp = p0_corpus_fp or compute_p0_corpus_fingerprint()
+    if not out_pkl.is_file() or not out_manifest.is_file():
+        return False, {"reason": "panel_or_manifest_missing", "expected_fp": fp}
+    try:
+        man = json.loads(out_manifest.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return False, {"reason": f"manifest_unreadable:{type(exc).__name__}", "expected_fp": fp}
+    if str(man.get("p0_corpus_fingerprint") or "") != fp:
+        return False, {
+            "reason": "p0_corpus_fingerprint_mismatch",
+            "expected_fp": fp,
+            "manifest_fp": str(man.get("p0_corpus_fingerprint") or ""),
+        }
+    if p0_trigger_sha and str(man.get("p0_trigger_sha256") or "") != str(p0_trigger_sha):
+        return False, {
+            "reason": "p0_trigger_sha_mismatch",
+            "expected_trigger": str(p0_trigger_sha),
+            "manifest_trigger": str(man.get("p0_trigger_sha256") or ""),
+        }
+    return True, man
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Build/auto-sync Zero-Leakage Strict-as-of 83d/60d Panel v2")
+    ap.add_argument("--auto", action="store_true", help="No-op if panel manifest already matches current P0 corpus & trigger SHA")
+    ap.add_argument("--force", action="store_true", help="Force full rebuild including _zero_leak_p0_timelines_v2.pkl")
+    ap.add_argument("--check-only", action="store_true", help="Check sync status without rebuilding (non-zero if stale)")
+    ap.add_argument("--workers", type=int, default=3, help="Fork worker count (default 3 for 8 GB Mac)")
+    ap.add_argument("--p0-trigger-sha", default="", help="Optional upstream trigger SHA256 tag recorded in manifest")
+    args = ap.parse_args(argv)
+
+    p0_corpus_fp = compute_p0_corpus_fingerprint()
+    if args.check_only or (args.auto and not args.force):
+        ok, info = is_zero_leakage_panel_in_sync(p0_corpus_fp=p0_corpus_fp, p0_trigger_sha=args.p0_trigger_sha)
+        if ok:
+            print(json.dumps({"ok": True, "action": "noop_in_sync", "p0_corpus_fingerprint": p0_corpus_fp[:12], "panel_path": str(OUT_PKL)}, ensure_ascii=False), flush=True)
+            return 0
+        if args.check_only:
+            print(json.dumps({"ok": False, "action": "stale", **info}, ensure_ascii=False), flush=True)
+            return 2
+
+    missing_dbs = [str(p) for p in (GFS_2YR_DB, SAT_2YR_DB, SSOT_DB, CLEAN_F1_F6_PKL) if not p.is_file()]
+    if missing_dbs:
+        raise RuntimeError(f"zero_leakage_cold_db_unavailable:{','.join(missing_dbs)}")
+
     t0 = time.time()
-    print("=== Building 100% Zero-Leakage Strict-as-of 83d Evaluation & L2 Panel v2 ===", flush=True)
+    print(f"=== Building 100% Zero-Leakage Strict-as-of 83d Evaluation & L2 Panel v2 (workers={args.workers}, fp={p0_corpus_fp[:12]}) ===", flush=True)
     fc2._install_bitexact_solar_cache()
 
     scon = ro_connect(SSOT_DB)
@@ -870,7 +980,12 @@ def main() -> int:
     print(f"  [TARGETS] {n_tgt} (st, day, H) slots across {len(targets_by_st)} stations", flush=True)
 
     # 1. Strict-as-of P0 timelines across ALL 83 days (09-22..12-15)
-    p0_timelines = build_strict_p0_timelines(tz_map)
+    p0_timelines = build_strict_p0_timelines(
+        tz_map,
+        force_rebuild=bool(args.force),
+        p0_corpus_fp=p0_corpus_fp,
+        p0_trigger_sha=str(args.p0_trigger_sha or ""),
+    )
 
     # 2. Strict D-1 frozen GFS upper-air across ALL 83 days
     gfs_ua = load_strict_gfs_upper_air_24h(tz_map)
@@ -940,7 +1055,8 @@ def main() -> int:
     tot_stats = Counter()
 
     mp_ctx = mp.get_context("fork")
-    with cf.ProcessPoolExecutor(max_workers=4, mp_context=mp_ctx) as ex:
+    n_workers = max(1, min(4, int(args.workers)))
+    with cf.ProcessPoolExecutor(max_workers=n_workers, mp_context=mp_ctx) as ex:
         for res in ex.map(_worker_station, sorted(tz_map.keys())):
             for r in res["rows_main"]:
                 if r["day"] <= "2026-11-16":
@@ -962,9 +1078,14 @@ def main() -> int:
     assert n_early_sat_leak == 0, f"EARLY_SAT_LEAK: {n_early_sat_leak}"
     assert n_iodc_main_sat_leak == 0, f"IODC_MAIN_SAT_LEAK: {n_iodc_main_sat_leak}"
 
+    built_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out_doc = {
         "schema": "zero_leakage_strict_asof_panel_v2",
-        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "built_at_utc": built_at_utc,
+        "p0_corpus_fingerprint": p0_corpus_fp,
+        "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
+        "p0_families": list(NGR.FAMILIES),
+        "p0_theta_dim": int(NGR.N_THETA),
         "rows_55": rows_55,
         "rows_29": rows_29,
         "rows_early": rows_early,
@@ -973,6 +1094,11 @@ def main() -> int:
             "n_snaps": sum(len(v["ts"]) for v in p0_timelines.values()),
         },
         "zero_leakage_audit": {
+            "built_at_utc": built_at_utc,
+            "p0_corpus_fingerprint": p0_corpus_fp,
+            "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
+            "p0_families": list(NGR.FAMILIES),
+            "p0_theta_dim": int(NGR.N_THETA),
             "n_rows_55": len(rows_55),
             "n_rows_29": len(rows_29),
             "n_rows_early": len(rows_early),
@@ -992,7 +1118,9 @@ def main() -> int:
     with tmp.open("wb") as fh:
         pickle.dump(out_doc, fh, protocol=pickle.HIGHEST_PROTOCOL)
     tmp.replace(OUT_PKL)
-    OUT_MANIFEST.write_text(json.dumps(out_doc["zero_leakage_audit"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_man = OUT_MANIFEST.with_suffix(".json.tmp")
+    tmp_man.write_text(json.dumps(out_doc["zero_leakage_audit"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_man.replace(OUT_MANIFEST)
     sz_mb = OUT_PKL.stat().st_size / (1024 * 1024)
     print(
         f"[DONE] Saved {OUT_PKL} ({sz_mb:.1f} MB) in {time.time()-t0:.1f}s "

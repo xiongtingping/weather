@@ -2447,6 +2447,37 @@ def _write(path: Path, payload: dict) -> None:
     os.replace(tmp, path)
 
 
+def _spawn_auto_panel_sync() -> bool:
+    """Best-effort detached read-only refresh of the L2 eval panel chain after production P0 fit writes."""
+    import subprocess  # noqa: PLC0415
+
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("PM_DISABLE_AUTO_PANEL_SYNC") == "1":
+        return False
+    sweep = ROOT / "scripts" / "sync_l2_eval_panel_sweep.sh"
+    if not sweep.is_file():
+        return False
+    log_path = Path("/Users/xiong/weather_hot/cache/auto_panel_sync.log")
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
+            env[k] = "1"
+        with log_path.open("a", encoding="utf-8") as log_fh:
+            subprocess.Popen(
+                ["bash", str(sweep)],
+                cwd=str(ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
+                start_new_session=True,
+                close_fds=True,
+            )
+        return True
+    except OSError:
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, default=DB)
@@ -2454,6 +2485,7 @@ def main() -> int:
     parser.add_argument("--stations", default="")
     parser.add_argument("--days", type=int, default=WINDOW_DAYS)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-panel-sync", action="store_true", help="Skip detached auto L2 panel sync after production write")
     args = parser.parse_args()
     stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()] or None
     payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days)
@@ -2465,6 +2497,13 @@ def main() -> int:
     if not args.dry_run:
         _write(args.out, payload)
         print(f"wrote {args.out}")
+        try:
+            is_prod_out = args.out.resolve() == NGR.FIT_ARTIFACT_PATH.resolve()
+        except OSError:
+            is_prod_out = False
+        if is_prod_out and not args.no_panel_sync:
+            if _spawn_auto_panel_sync():
+                print("triggered detached read-only L2 eval panel auto-sync")
     return 0
 
 

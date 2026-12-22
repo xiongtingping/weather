@@ -20,15 +20,19 @@ When live upgrades to a new artifact SHA256:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import gc
+import hashlib
 import json
 import os
 import pickle
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 for _ek in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_ek, "1")
@@ -41,7 +45,148 @@ CACHE_DIR = HOT / "cache"
 SKELETON_PANEL_PKL = CACHE_DIR / "live_regime_l2_clob_60d.pkl"
 CURRENT_PANEL_LINK = CACHE_DIR / "live_regime_l2_clob_60d_current.pkl"
 CURRENT_MANIFEST_JSON = CACHE_DIR / "live_regime_l2_clob_current.json"
+ZERO_LEAK_PANEL_PKL = CACHE_DIR / "zero_leakage_panel_v2.pkl"
+ZERO_LEAK_MANIFEST_JSON = CACHE_DIR / "zero_leakage_panel_v2.manifest.json"
+SYNC_LOCK_PATH = CACHE_DIR / ".l2_eval_panel_sync.lock"
 MOS_PROD_PATH = ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
+P0_NGR_FIT_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json"
+P0_NGR_RECS_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
+
+
+class PanelSyncBusyError(RuntimeError):
+    """Raised in non-blocking mode when another single-flight panel sync holds the lock."""
+
+
+@contextmanager
+def _acquire_sync_lock(
+    lock_path: Path = SYNC_LOCK_PATH,
+    *,
+    non_blocking: bool = False,
+) -> Iterator[None]:
+    """Single-flight POSIX flock guarding full-chain panel refreshes (zero concurrent RAM spikes)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+", encoding="utf-8")
+    flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if non_blocking else 0)
+    try:
+        try:
+            fcntl.flock(fh.fileno(), flags)
+        except BlockingIOError as exc:
+            raise PanelSyncBusyError(f"panel_sync_lock_busy:{lock_path}") from exc
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"pid={os.getpid()} ts={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+        fh.flush()
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        fh.close()
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
+    """Match `build_zero_leakage_panel_v2.compute_p0_corpus_fingerprint` without heavy imports."""
+    _ensure_builder_paths()
+    from bayes_basket_target import p0_ngr as NGR
+
+    h = hashlib.sha256()
+    meta = {
+        "families": list(NGR.FAMILIES),
+        "det_products": list(NGR.DET_PRODUCTS),
+        "regional_products": list(NGR.REGIONAL_PRODUCTS),
+        "n_theta": int(NGR.N_THETA),
+    }
+    h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
+    if recs_path.is_file():
+        st = recs_path.stat()
+        h.update(f"|{st.st_size}|{st.st_mtime_ns}|".encode("utf-8"))
+        with recs_path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+    else:
+        h.update(b"|missing_recs")
+    return h.hexdigest()
+
+
+def resolve_active_p0_fit(
+    p0_fit_path: Path = P0_NGR_FIT_PATH,
+    p0_recs_path: Path = P0_NGR_RECS_PATH,
+) -> dict[str, Any]:
+    """Read active production P0 fit SHA256 + schema metadata & settled P0 corpus fingerprint."""
+    fp = compute_p0_corpus_fingerprint(p0_recs_path)
+    out: dict[str, Any] = {
+        "p0_fit_path": p0_fit_path,
+        "p0_fit_exists": p0_fit_path.is_file(),
+        "p0_fit_sha256": "",
+        "p0_fit_fitted_at_utc": "",
+        "p0_families": [],
+        "p0_theta_dim": 0,
+        "p0_verdict": "",
+        "p0_corpus_fingerprint": fp,
+    }
+    if not p0_fit_path.is_file():
+        return out
+    out["p0_fit_sha256"] = _file_sha256(p0_fit_path)
+    try:
+        doc = json.loads(p0_fit_path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            out["p0_fit_fitted_at_utc"] = str(doc.get("fitted_at_utc") or "")
+            out["p0_families"] = list(doc.get("families") or [])
+            out["p0_theta_dim"] = len(doc.get("theta") or [])
+            out["p0_verdict"] = str(((doc.get("walk_forward") or {}).get("verdict")) or "")
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _assert_supported_feature_profile(artifact_path: Path) -> str:
+    """Fail closed immediately on unsupported future feature_profile BEFORE any upstream rebuild."""
+    raw_art = json.loads(artifact_path.read_text(encoding="utf-8"))
+    feat_prof = str(raw_art.get("feature_profile") or "")
+    if feat_prof not in SUPPORTED_BUILDER_PROFILES:
+        raise RuntimeError(
+            f"unsupported_feature_profile_for_l2_panel_builder:{feat_prof!r} "
+            f"(supported={sorted(SUPPORTED_BUILDER_PROFILES)}); add feature adapter before rebuilding!"
+        )
+    return feat_prof
+
+
+def _refresh_zero_leakage_panel_v2(
+    *,
+    p0_trigger_sha: str,
+    workers: int = 3,
+    force: bool = False,
+) -> None:
+    """Invoke `scripts/build_zero_leakage_panel_v2.py --auto` in a bounded isolated subprocess."""
+    script_path = ROOT / "scripts" / "build_zero_leakage_panel_v2.py"
+    cmd = [
+        sys.executable,
+        str(script_path),
+        "--auto",
+        "--workers",
+        str(max(1, min(4, int(workers)))),
+        "--p0-trigger-sha",
+        str(p0_trigger_sha or ""),
+    ]
+    if force:
+        cmd.append("--force")
+    env = dict(os.environ)
+    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
+        env[k] = "1"
+    env["PYTHONPATH"] = str(ROOT)
+    print(f"[AUTO-SYNC] Refreshing upstream zero_leakage_panel_v2 (p0_sha={p0_trigger_sha[:12]}, workers={workers})...", flush=True)
+    proc = subprocess.run(cmd, env=env, cwd=str(ROOT), check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"zero_leakage_panel_v2_refresh_failed:exit={proc.returncode}")
 
 SUPPORTED_BUILDER_PROFILES = frozenset({
     "v29_smooth_w1bcd",
@@ -129,6 +274,7 @@ def build_l2_panel_for_artifact(
     skeleton_panel_path: Path = SKELETON_PANEL_PKL,
     out_path: Path | None = None,
     expected_sha256: str | None = None,
+    p0_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _ensure_builder_paths()
     from bayes_basket_target import seb_bayes_p1 as seb_p1
@@ -350,6 +496,8 @@ def build_l2_panel_for_artifact(
             "source_panel_audit": zl_source_audit,
         }
         built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        p0_info = p0_meta if p0_meta is not None else resolve_active_p0_fit()
+        zl_built_at = str(zl_source_audit.get("built_at_utc") or "")
         out_panel = {
             "schema": "live_regime_multipoint_l2_clob_zero_leak_v2",
             "built_at_utc": built_at,
@@ -358,6 +506,12 @@ def build_l2_panel_for_artifact(
             "feature_profile": feat_prof,
             "stage_a_physics_schema": seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT"),
             "zero_leakage_panel_v2": True,
+            "zero_leakage_built_at_utc": zl_built_at,
+            "p0_fit_sha256": str(p0_info.get("p0_fit_sha256") or ""),
+            "p0_fit_fitted_at_utc": str(p0_info.get("p0_fit_fitted_at_utc") or ""),
+            "p0_corpus_fingerprint": str(p0_info.get("p0_corpus_fingerprint") or ""),
+            "p0_families": list(p0_info.get("p0_families") or []),
+            "p0_theta_dim": int(p0_info.get("p0_theta_dim") or 0),
             "n_frames_updated": n_upd,
             "n_frames_early_updated": n_upd_e,
             "n_frames_fallback": n_fb,
@@ -381,6 +535,12 @@ def build_l2_panel_for_artifact(
             "artifact_sha256": art_sha,
             "feature_profile": feat_prof,
             "zero_leakage_panel_v2": True,
+            "zero_leakage_built_at_utc": zl_built_at,
+            "p0_fit_sha256": str(p0_info.get("p0_fit_sha256") or ""),
+            "p0_fit_fitted_at_utc": str(p0_info.get("p0_fit_fitted_at_utc") or ""),
+            "p0_corpus_fingerprint": str(p0_info.get("p0_corpus_fingerprint") or ""),
+            "p0_families": list(p0_info.get("p0_families") or []),
+            "p0_theta_dim": int(p0_info.get("p0_theta_dim") or 0),
             "panel_path": str(out_path.resolve()),
             "built_at_utc": built_at,
             "n_frames": len(sf_final),
@@ -682,72 +842,199 @@ def build_l2_panel_for_artifact(
     return meta
 
 
+def _check_sync_state(
+    *,
+    active_seb: dict[str, Any],
+    active_p0: dict[str, Any],
+    manifest_path: Path,
+    zero_leak_panel_path: Path,
+    zero_leak_manifest_path: Path,
+    check_p0: bool,
+) -> tuple[bool, bool, Path | None, list[str]]:
+    """Pure fast-path (<2ms) sync check returning (all_synced, upstream_zl_synced, panel_path, reasons)."""
+    reasons: list[str] = []
+    p_path: Path | None = None
+    cur: dict[str, Any] = {}
+    if manifest_path.is_file():
+        try:
+            cur = json.loads(manifest_path.read_text(encoding="utf-8"))
+            p_path = Path(str(cur.get("panel_path") or ""))
+        except Exception:
+            cur = {}
+            reasons.append("manifest_unreadable")
+    else:
+        reasons.append("manifest_missing")
+
+    if not (p_path and p_path.is_file()):
+        reasons.append("panel_file_missing")
+    if cur.get("artifact_sha256") != active_seb["expected_sha256"]:
+        reasons.append("seb_sha256_mismatch")
+    if cur.get("posterior_version") != active_seb["posterior_version"]:
+        reasons.append("seb_version_mismatch")
+
+    upstream_zl_synced = True
+    p0_sha = str(active_p0.get("p0_fit_sha256") or "")
+    p0_fp = str(active_p0.get("p0_corpus_fingerprint") or "")
+    if check_p0 and p0_sha:
+        if str(cur.get("p0_fit_sha256") or "") != p0_sha:
+            reasons.append("p0_fit_sha256_mismatch")
+        if str(cur.get("p0_corpus_fingerprint") or "") != p0_fp:
+            reasons.append("p0_corpus_fingerprint_mismatch")
+        zl_ok = False
+        if zero_leak_panel_path.is_file() and zero_leak_manifest_path.is_file():
+            try:
+                zl_man = json.loads(zero_leak_manifest_path.read_text(encoding="utf-8"))
+                zl_ok = (
+                    str(zl_man.get("p0_corpus_fingerprint") or "") == p0_fp
+                    and str(zl_man.get("p0_trigger_sha256") or "") == p0_sha
+                )
+            except Exception:
+                zl_ok = False
+        upstream_zl_synced = zl_ok
+        if not zl_ok:
+            reasons.append("zero_leakage_panel_v2_stale")
+
+    return (len(reasons) == 0), upstream_zl_synced, p_path, reasons
+
+
 def sync_active_l2_panel(
     *,
     auto_rebuild: bool = True,
     mos_prod_path: Path = MOS_PROD_PATH,
     manifest_path: Path = CURRENT_MANIFEST_JSON,
+    p0_fit_path: Path = P0_NGR_FIT_PATH,
+    p0_recs_path: Path = P0_NGR_RECS_PATH,
+    zero_leak_panel_path: Path = ZERO_LEAK_PANEL_PKL,
+    zero_leak_manifest_path: Path = ZERO_LEAK_MANIFEST_JSON,
+    sync_p0_upstream: bool = True,
+    require_p0_sync: bool | None = None,
+    lock_path: Path = SYNC_LOCK_PATH,
+    non_blocking_lock: bool = False,
+    workers: int = 3,
 ) -> Path:
-    """Ensure `live_regime_l2_clob_60d_current.pkl` matches live `mos_bayes_production_v1.json` SHA256.
+    """Ensure `_zero_leak_p0_timelines_v2 -> zero_leakage_panel_v2 -> live_regime_l2_clob_60d_current.pkl`
+    matches both live `mos_bayes_production_v1.json` AND `p0_ngr_fit.json` SHA256.
 
-    Fast-path (~1ms) when SHA256 already matches; auto-rebuilds (or fails closed) on version bump.
+    - Fast-path (~2ms, zero locks, zero heavy imports) when SHA256s already match.
+    - Fail-closed immediately on unsupported future `feature_profile`.
+    - Single-flight POSIX `flock` prevents concurrent rebuilds / RAM spikes on 8 GB Mac.
     """
-    active = resolve_active_seb_artifact(mos_prod_path)
-    if manifest_path.exists():
-        try:
-            cur = json.loads(manifest_path.read_text(encoding="utf-8"))
-            p_path = Path(str(cur.get("panel_path") or ""))
-            if (
-                cur.get("artifact_sha256") == active["expected_sha256"]
-                and cur.get("posterior_version") == active["posterior_version"]
-                and p_path.exists()
-            ):
-                return p_path
-        except Exception:
-            pass
+    active_seb = resolve_active_seb_artifact(mos_prod_path)
+    active_p0 = resolve_active_p0_fit(p0_fit_path=p0_fit_path, p0_recs_path=p0_recs_path)
+
+    # In auto_rebuild mode, always enforce P0 SHA256 sync when sync_p0_upstream=True;
+    # in check-only mode (auto_rebuild=False), enforce P0 sync if explicitly requested or
+    # if the existing manifest already carries a p0_fit_sha256 stamp.
+    if require_p0_sync is not None:
+        check_p0 = bool(require_p0_sync)
+    elif auto_rebuild:
+        check_p0 = bool(sync_p0_upstream)
+    else:
+        check_p0 = False
+        if manifest_path.is_file():
+            try:
+                _cur_peek = json.loads(manifest_path.read_text(encoding="utf-8"))
+                check_p0 = bool(_cur_peek.get("p0_fit_sha256"))
+            except Exception:
+                check_p0 = False
+
+    all_ok, upstream_ok, p_path, reasons = _check_sync_state(
+        active_seb=active_seb,
+        active_p0=active_p0,
+        manifest_path=manifest_path,
+        zero_leak_panel_path=zero_leak_panel_path,
+        zero_leak_manifest_path=zero_leak_manifest_path,
+        check_p0=check_p0,
+    )
+    if all_ok and p_path is not None:
+        return p_path
+
+    # Fail closed on unsupported future feature_profile BEFORE taking locks or rebuilding anything!
+    feat_prof = _assert_supported_feature_profile(active_seb["artifact_path"])
 
     if not auto_rebuild:
         raise RuntimeError(
-            f"l2_panel_stale_vs_live_artifact: live=({active['posterior_version']}, {active['expected_sha256'][:12]}); "
-            "run `scripts/build_live_regime_l2_v29_panel.py --auto`"
+            f"l2_panel_stale_vs_live_artifact: live_seb=({active_seb['posterior_version']}, "
+            f"{active_seb['expected_sha256'][:12]}), live_p0={active_p0['p0_fit_sha256'][:12]}, "
+            f"reasons={reasons}; run `scripts/build_live_regime_l2_v29_panel.py --auto`"
         )
-    print(
-        f"[AUTO-SYNC] Detected active SEB artifact update -> {active['posterior_version']} ({active['expected_sha256'][:12]}); rebuilding L2 panel...",
-        flush=True,
-    )
-    meta = build_l2_panel_for_artifact(
-        artifact_path=active["artifact_path"],
-        expected_sha256=active["expected_sha256"],
-    )
-    return Path(meta["panel_path"])
+
+    with _acquire_sync_lock(lock_path, non_blocking=non_blocking_lock):
+        # Double-check inside single-flight lock in case another process just completed the refresh.
+        all_ok2, upstream_ok2, p_path2, reasons2 = _check_sync_state(
+            active_seb=active_seb,
+            active_p0=active_p0,
+            manifest_path=manifest_path,
+            zero_leak_panel_path=zero_leak_panel_path,
+            zero_leak_manifest_path=zero_leak_manifest_path,
+            check_p0=check_p0,
+        )
+        if all_ok2 and p_path2 is not None:
+            return p_path2
+
+        print(
+            f"[AUTO-SYNC] Detected drift ({','.join(reasons2)}) -> "
+            f"SEB={active_seb['posterior_version']} ({active_seb['expected_sha256'][:12]}), "
+            f"P0={active_p0['p0_fit_sha256'][:12]}; refreshing full chain...",
+            flush=True,
+        )
+        if sync_p0_upstream and feat_prof == "v31_gfs_lowcloud_s1b_k1" and not upstream_ok2:
+            _refresh_zero_leakage_panel_v2(
+                p0_trigger_sha=active_p0["p0_fit_sha256"],
+                workers=workers,
+            )
+        meta = build_l2_panel_for_artifact(
+            artifact_path=active_seb["artifact_path"],
+            expected_sha256=active_seb["expected_sha256"],
+            p0_meta=active_p0,
+        )
+        return Path(meta["panel_path"])
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Build/auto-sync active p0_seb_bayes_vXX 60d real multi-point L2 panel")
-    ap.add_argument("--auto", action="store_true", help="Check active mos_bayes_production_v1.json SHA256 and rebuild only if stale")
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Build/auto-sync active P0+SEB 83d/60d real multi-point L2 panel")
+    ap.add_argument("--auto", action="store_true", help="Check active SEB + P0 SHA256 and rebuild only if stale")
     ap.add_argument("--check-only", action="store_true", help="Fail closed if panel manifest SHA256 != live artifact SHA256")
+    ap.add_argument("--check-p0", action="store_true", help="In --check-only mode, also require P0 fit SHA256 match")
+    ap.add_argument("--non-blocking-lock", action="store_true", help="Exit 0 gracefully if another sync holds the single-flight lock")
+    ap.add_argument("--no-p0-upstream", action="store_true", help="Skip upstream zero_leakage_panel_v2 refresh")
+    ap.add_argument("--workers", type=int, default=3, help="Fork worker count for upstream panel rebuild (default 3)")
     ap.add_argument("--register-existing", type=Path, default=None, help="Verify SHA256 and register an already-built panel")
     ap.add_argument("--out", type=Path, default=None)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.register_existing is not None:
         meta = register_existing_panel(args.register_existing)
         print(json.dumps(meta, indent=2, ensure_ascii=False))
         return 0
     if args.check_only:
-        p = sync_active_l2_panel(auto_rebuild=False)
+        p = sync_active_l2_panel(
+            auto_rebuild=False,
+            require_p0_sync=True if args.check_p0 else None,
+        )
         print(json.dumps({"ok": True, "panel_path": str(p)}, ensure_ascii=False))
         return 0
     if args.auto:
-        p = sync_active_l2_panel(auto_rebuild=True)
+        try:
+            p = sync_active_l2_panel(
+                auto_rebuild=True,
+                sync_p0_upstream=not args.no_p0_upstream,
+                non_blocking_lock=bool(args.non_blocking_lock),
+                workers=int(args.workers),
+            )
+        except PanelSyncBusyError as exc:
+            print(json.dumps({"ok": True, "skipped": "sync_lock_busy", "detail": str(exc)}, ensure_ascii=False))
+            return 0
         print(json.dumps({"ok": True, "panel_path": str(p)}, ensure_ascii=False))
         return 0
 
     active = resolve_active_seb_artifact()
+    active_p0 = resolve_active_p0_fit()
     meta = build_l2_panel_for_artifact(
         artifact_path=active["artifact_path"],
         out_path=args.out,
         expected_sha256=active["expected_sha256"],
+        p0_meta=active_p0,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
     return 0
