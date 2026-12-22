@@ -1823,7 +1823,8 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "score_from_decision_utc": raw.get("score_from_decision_utc"), "mode": NGR.MODE,
         "walk_forward": {k: forward.get(k) for k in ("n", "n_days", "logscore", "crps", "brier",
                                                      "days_better", "by_band", "verdict")},
-        "families": list(NGR.FAMILIES),
+        "families": list(raw.get("families") or NGR.FAMILIES),
+        "wn3_family_fitted": NGR.WN3_FAMILY in (raw.get("families") or ()),
         "det_products": list(raw.get("det_products") or NGR.DET_PRODUCTS),
         "regional_products": list(raw.get("regional_products") or NGR.REGIONAL_PRODUCTS),
         "all_det_products": list(NGR.ALL_DET_PRODUCTS),
@@ -6285,8 +6286,8 @@ REGIONAL_LANES = {
         "label": "Aurora IFS 0.25° AI（P0）", "region": "全球",
         "transport": "NOAA MLWP S3·HDF5 分块区间·6 小时步", "backfillable": True},
     "GOOGLE_WN3_0P05_STAT_MEAN": {
-        "label": "WeatherNext 3 0.05° 站点头（P0）", "region": "全球",
-        "transport": "Google GCS Zarr v3·分块区间·1 小时步", "backfillable": True},
+        "label": "WeatherNext 3 0.05° 站点头（P0 + 第 7 集合族 GOOGLE_WN3）", "region": "全球",
+        "transport": "Google GCS Zarr v3·mean+p10+p90·24 次/日·1 小时步", "backfillable": True},
 }
 _SWEEP_MODEL_TO_SYSTEM = {
     "jma_msm": "JMA_MSM_POINT",

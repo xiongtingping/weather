@@ -923,7 +923,7 @@ def test_p0_ngr_v13_analytic_grad_bounds_and_serve_parity():
     dmask = np.array([i == 1 for i in range(n)], bool)
 
     theta = NGR.initial_theta()
-    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 29
+    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 30
     assert NGR.THETA_BOUNDS[NGR.MU_CLD_LAT_IDX] == (-1.5, 0.0)
     assert NGR.THETA_BOUNDS[NGR.SD_RAD_IDX] == (-0.35, 0.0)
     assert NGR.THETA_BOUNDS[NGR.MU_PEAK_OFF_NOON_IDX] == (-0.5, 0.0)

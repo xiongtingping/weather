@@ -289,8 +289,10 @@ RUN_CYCLE_HOURS = {
     "UKMO_GLOBAL": (0, 6, 12, 18),
     "GFS_SFLUX": (0, 6, 12, 18),
     "AURO_IFS": (0, 12),
-    # 6-hourly (00/06/12/18Z, f001..f096) + interim 3-hourly (03/09/15/21Z, f001..f048, +6.46h lag).
-    "WN3_0P05": (0, 3, 6, 9, 12, 15, 18, 21),
+    # Phase 2 (user 2026-12-22): every hourly init.  6-hourly 00/06/12/18Z
+    # publish f001..f096 (lead shards 0+1); the 20 interim hourly inits publish
+    # f001..f048 (lead shard 0, live sentinel lag p50 6.46 h).
+    "WN3_0P05": tuple(range(24)),
 }
 # How long after its nominal hour a run is normally on the archive.
 PUBLICATION_LAG_HOURS = {
@@ -325,6 +327,11 @@ LEGACY_DAY_OFFSETS = (-1, 0, 1)
 LEGACY_PRODUCTS = frozenset({"MSM", "CMA", "HRRR", "NBM", "ICON_EU"})
 CURRENT_RUN_HOURS = 24.0
 CURRENT_RUN_HOURS_BY_PRODUCT = {"UKMO10": 36.0}
+# Bounded lookback for interim (non-00/06/12/18Z) inits of hourly products:
+# a live pass only asks for freshly landed interim sentinels, the 6-hourly
+# inits keep the family's whole day.
+INTERIM_CURRENT_RUN_HOURS_BY_PRODUCT = {"WN3_0P05": 18.0}
+SIX_HOURLY_CYCLES = frozenset({0, 6, 12, 18})
 # How long before the local day starts a run may be issued and still count
 # for that day (bounded by what each product publishes).
 LOOKBACK_HOURS = {
@@ -550,6 +557,132 @@ def stored_run_inits(
     }
 
 
+QUANTILE_TABLE = "calibration_regional_point_run_quantiles"
+QUANTILE_SCHEMA_VERSION = "regional_point_run_quantiles_v1"
+QUANTILE_DDL = f"""
+CREATE TABLE IF NOT EXISTS {QUANTILE_TABLE} (
+  ensemble_system_id TEXT NOT NULL,
+  station_id TEXT NOT NULL,
+  target_local_date TEXT NOT NULL,
+  run_init_utc TEXT NOT NULL,
+  hourly_p10_json TEXT NOT NULL,
+  hourly_p90_json TEXT NOT NULL,
+  extraction_version TEXT NOT NULL,
+  knowable_at_utc TEXT NOT NULL,
+  schema_version TEXT NOT NULL,
+  PRIMARY KEY (ensemble_system_id, station_id, target_local_date, run_init_utc)
+);
+"""
+# Products whose publisher also serves calibrated per-hour quantiles of the
+# same run (WeatherNext 3: 64-member p10/p90).  A companion table, so the
+# lane's own rows, identities and readers are untouched.
+QUANTILE_PRODUCTS = frozenset({"WN3_0P05"})
+# p10 may exceed p90 only by float noise; anything more is a broken decode.
+QUANTILE_ORDER_TOLERANCE_C = 1e-6
+
+
+def ensure_quantile_schema(conn: sqlite3.Connection) -> None:
+    """Create the companion quantile table once (idempotent, writer-side only)."""
+
+    conn.execute(QUANTILE_DDL)
+
+
+def quantiles_ordered(
+    hourly_p10: Mapping[Any, Any] | None, hourly_p90: Mapping[Any, Any] | None,
+) -> bool:
+    """Both curves present, sharing at least one step, and p10 <= p90 at every shared step."""
+
+    if not hourly_p10 or not hourly_p90:
+        return False
+    p10 = {str(k): float(v) for k, v in hourly_p10.items()}
+    p90 = {str(k): float(v) for k, v in hourly_p90.items()}
+    shared = set(p10) & set(p90)
+    if not shared:
+        return False
+    return all(p10[k] <= p90[k] + QUANTILE_ORDER_TOLERANCE_C for k in shared)
+
+
+def write_quantiles(
+    conn: sqlite3.Connection,
+    *,
+    product: str,
+    station_id: str,
+    event_date: date,
+    run_init: datetime,
+    hourly_p10: Mapping[Any, Any],
+    hourly_p90: Mapping[Any, Any],
+    knowable_at: datetime,
+) -> bool:
+    """Persist one run's per-hour p10/p90 for one station-day; fail closed on p10 > p90.
+
+    Returns True when a new row landed.  A crossed pair (p10 above p90 at any
+    shared step) is never stored: the station-day then carries no spread and
+    serving reads the run's mean only.
+    """
+
+    if product not in QUANTILE_PRODUCTS:
+        raise ContractError("regional_point_quantiles_unsupported_for_product")
+    if not quantiles_ordered(hourly_p10, hourly_p90):
+        return False
+    p10_map = hourly_valid_map(run_init, hourly_p10)
+    p90_map = hourly_valid_map(run_init, hourly_p90)
+    ensure_quantile_schema(conn)
+    with sqlite_busy.blocked_when_busy():
+        cursor = conn.execute(
+            f"INSERT OR IGNORE INTO {QUANTILE_TABLE}("
+            "ensemble_system_id, station_id, target_local_date, run_init_utc,"
+            " hourly_p10_json, hourly_p90_json, extraction_version, knowable_at_utc,"
+            " schema_version) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                SYSTEM_IDS[product], str(station_id).upper(), event_date.isoformat(),
+                _iso(run_init), json.dumps(p10_map, sort_keys=True),
+                json.dumps(p90_map, sort_keys=True), EXTRACTION_VERSIONS[product],
+                _iso(knowable_at), QUANTILE_SCHEMA_VERSION,
+            ),
+        )
+    return int(cursor.rowcount or 0) > 0
+
+
+def quantiles_for(
+    conn: Any,
+    *,
+    station_id: str,
+    event_date: str,
+    system_id: str,
+    as_of_utc: str | None = None,
+) -> dict[str, tuple[dict[str, float], dict[str, float]]]:
+    """``{run_init_utc: (p10_valid_map, p90_valid_map)}`` for a station-day. Never raises.
+
+    Empty when the companion table does not exist (no quantile product has
+    been captured into this store yet) or on any read error.
+    """
+
+    if conn is None:
+        return {}
+    sql = (
+        f"SELECT run_init_utc, hourly_p10_json, hourly_p90_json FROM {QUANTILE_TABLE}"
+        " WHERE ensemble_system_id=? AND station_id=? AND target_local_date=?"
+    )
+    params: list[Any] = [str(system_id), str(station_id).upper(), str(event_date)]
+    if as_of_utc:
+        sql += " AND knowable_at_utc<=?"
+        params.append(str(as_of_utc))
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    except Exception:  # noqa: BLE001 -- missing table / attached store absent
+        return {}
+    out: dict[str, tuple[dict[str, float], dict[str, float]]] = {}
+    for run_init_utc, p10_json, p90_json in rows:
+        try:
+            out[str(run_init_utc)] = (
+                {str(k): float(v) for k, v in json.loads(p10_json).items()},
+                {str(k): float(v) for k, v in json.loads(p90_json).items()},
+            )
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def write_run(
     conn: sqlite3.Connection,
     *,
@@ -564,8 +697,16 @@ def write_run(
     source_url: str,
     backfill: bool = False,
     knowable_at_override: datetime | None = None,
+    hourly_p10: Mapping[Any, Any] | None = None,
+    hourly_p90: Mapping[Any, Any] | None = None,
 ) -> bool:
-    """Persist one run of one model for one station-day; False if it was there."""
+    """Persist one run of one model for one station-day; False if it was there.
+
+    ``hourly_p10`` / ``hourly_p90`` (``QUANTILE_PRODUCTS`` only) land in the
+    companion quantile table under the same knowable instant, whether or not
+    the mean row was already stored (so a backfill can add spread to an
+    existing run idempotently).
+    """
 
     if not hourly_c:
         raise ContractError("regional_point_run_curve_empty")
@@ -633,7 +774,14 @@ def write_run(
                 _iso(knowable_at), str(source_url), SCHEMA_VERSION, digest,
             ),
         )
-    return int(cursor.rowcount or 0) > 0
+    inserted = int(cursor.rowcount or 0) > 0
+    if product in QUANTILE_PRODUCTS and hourly_p10 and hourly_p90:
+        write_quantiles(
+            conn, product=product, station_id=station_id, event_date=event_date,
+            run_init=run_init, hourly_p10=hourly_p10, hourly_p90=hourly_p90,
+            knowable_at=knowable_at,
+        )
+    return inserted
 
 
 def _supersede_derived_label(
@@ -808,12 +956,22 @@ def _candidate_run_tiers(
         hours=CURRENT_RUN_HOURS_BY_PRODUCT.get(product, CURRENT_RUN_HOURS)
     )
     peak_end = day_start + timedelta(hours=_PEAK_END_HOUR)
+    interim_hours = INTERIM_CURRENT_RUN_HOURS_BY_PRODUCT.get(product)
+    interim_oldest = (
+        now - timedelta(hours=interim_hours)
+        if (interim_hours is not None and not backfill) else None
+    )
     stamp = first
     while stamp < day_end:
         if (
             stamp.hour in RUN_CYCLE_HOURS[product]
             and oldest <= stamp <= latest
             and stamp + timedelta(hours=product_horizon_hours(product, stamp)) >= peak_end
+            and not (
+                interim_oldest is not None
+                and stamp.hour not in SIX_HOURLY_CYCLES
+                and stamp < interim_oldest
+            )
         ):
             runs.setdefault(stamp, 1)
         stamp += timedelta(hours=1)
@@ -1236,6 +1394,8 @@ def capture_p1(
                     archive_query_at=now, source_url=str(captured["source_url"]),
                     backfill=backfill,
                     knowable_at_override=captured.get("knowable_at"),
+                    hourly_p10=captured.get("hourly_p10"),
+                    hourly_p90=captured.get("hourly_p90"),
                 ):
                     run_written += 1
                 else:
@@ -1272,6 +1432,8 @@ __all__ = [
     "TABLE", "SCHEMA_VERSION", "SYSTEM_IDS", "RUN_CYCLE_HOURS", "PEAK_LOCAL_HOURS",
     "WriteBlocked",
     "ensure_schema", "prepare", "repair_knowable_at", "write_run", "runs_for",
+    "QUANTILE_TABLE", "QUANTILE_PRODUCTS", "ensure_quantile_schema", "quantiles_ordered",
+    "quantiles_for", "write_quantiles",
     "plan_p1", "capture_p1",
     "fetch_noaa_run_for_targets", "lead_hours_to_local_day_start",
     "hourly_valid_map", "remaining_peak_complete", "stored_run_inits",

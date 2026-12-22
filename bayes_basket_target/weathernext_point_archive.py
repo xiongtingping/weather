@@ -9,10 +9,12 @@ writes) using:
     (cached 30 min in memory, auto-refreshed on HTTP 401; fails closed per cycle).
   - Exact causal ``knowable_at_utc`` from GCS sentinel object
     ``zarr/sentinels/<YYYY-MM-DDTHH>/res_0p05/success`` ``timeCreated``.
+  - Every run fetches ``station_head_temperature_2m_{mean, p10, p90}`` together
+    (64-member calibrated quantiles; p10 > p90 fails closed to mean-only).
   - 6-hourly cycles (``00/06/12/18Z``, 360h horizon): reads lead shards ``0`` & ``1``
-    (``f001..f096``, ~19 MB/run) covering ``far``, ``near``, and ``lt12``.
-  - Interim 3-hourly cycles (``03/09/15/21Z``, 48h horizon, +6.46h publish lag):
-    reads lead shard ``0`` (``f001..f048``, ~9.6 MB/run).
+    (``f001..f096``, ~57 MB/run for 3 vars) covering ``far``, ``near``, and ``lt12``.
+  - Interim hourly cycles (the other 20 inits, 48h horizon, +6.46h publish lag):
+    reads lead shard ``0`` (``f001..f048``, ~29 MB/run for 3 vars).
 """
 
 from __future__ import annotations
@@ -45,6 +47,15 @@ EXTRACTION_VERSION = "google_wn3_0p05_station_head_v1"
 
 BUCKET = "weathernext_3_0_0_statistics"
 VAR_NAME = "station_head_temperature_2m_mean"
+VAR_P10 = "station_head_temperature_2m_p10"
+VAR_P90 = "station_head_temperature_2m_p90"
+# Output key -> Zarr variable, fetched together for every run (same shard /
+# inner-chunk layout, so one coordinate map and one tail index walk per var).
+RUN_VARIABLES: tuple[tuple[str, str], ...] = (
+    ("hourly_c", VAR_NAME),
+    ("hourly_p10", VAR_P10),
+    ("hourly_p90", VAR_P90),
+)
 ZARR_ROOT = "zarr/predictions.zarr/res_0p05"
 BASE_INIT_UTC = datetime(2024, 1, 1, 0, tzinfo=timezone.utc)
 SIX_HOURLY_CYCLES = frozenset({0, 6, 12, 18})
@@ -388,12 +399,12 @@ def local_day_steps(
     ]
 
 
-def shard_object_path(run_init: datetime, lead_shard: int, sy: int, sx: int) -> str:
+def shard_object_path(run_init: datetime, lead_shard: int, sy: int, sx: int, *, var: str = VAR_NAME) -> str:
     stamp = run_init.astimezone(timezone.utc)
     t_idx = int((stamp - BASE_INIT_UTC).total_seconds() // 3600)
     if t_idx < 0:
         raise ContractError("weathernext_init_before_epoch")
-    return f"{ZARR_ROOT}/{VAR_NAME}/c/{t_idx}/{int(lead_shard)}/{int(sy)}/{int(sx)}"
+    return f"{ZARR_ROOT}/{var}/c/{t_idx}/{int(lead_shard)}/{int(sy)}/{int(sx)}"
 
 
 def fetch_run_for_targets(
@@ -405,11 +416,14 @@ def fetch_run_for_targets(
     coords_fn: Callable[[], tuple[np.ndarray, np.ndarray]] | None = None,
     sentinel_fn: Callable[[datetime], datetime | None] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Fetch WeatherNext 3 ``res_0p05`` hourly curves for ``targets`` (zero disk writes).
+    """Fetch WeatherNext 3 ``res_0p05`` hourly mean + p10 + p90 curves for ``targets`` (zero disk writes).
 
     Reads lead shard ``0`` (``f001..f048``) and, when 6-hourly targets need
-    steps ``49..96``, lead shard ``1`` (``f049..f096``).  Fails closed (returns
-    ``{}``) when the sentinel is absent or auth/decoding fails for this run.
+    steps ``49..96``, lead shard ``1`` (``f049..f096``) of every variable in
+    ``RUN_VARIABLES`` in one parallel pass.  Fails closed (returns ``{}``)
+    when the sentinel is absent or auth/decoding of the mean fails for this
+    run; a station-day whose p10/p90 are missing or crossed (p10 > p90)
+    carries the mean only (no ``hourly_p10`` / ``hourly_p90`` keys).
     """
 
     stamp = run_init.astimezone(timezone.utc)
@@ -460,12 +474,17 @@ def fetch_run_for_targets(
         shard_inner_sts[(sy, sx)][(iy, ix)].append((st, ly, lx))
 
     lead_shards = sorted({(step - 1) // INNER_T for step in union})
-    shard_keys = [(ls, sy, sx) for ls in lead_shards for (sy, sx) in sorted(shard_inner_sts)]
+    shard_keys = [
+        (var, ls, sy, sx)
+        for _key, var in RUN_VARIABLES
+        for ls in lead_shards
+        for (sy, sx) in sorted(shard_inner_sts)
+    ]
 
     # 3. Fetch shard tail indices (1,156 B each) in parallel.
-    def _fetch_idx(item: tuple[int, int, int]) -> tuple[tuple[int, int, int], np.ndarray | None]:
-        ls, sy, sx = item
-        obj = shard_object_path(stamp, ls, sy, sx)
+    def _fetch_idx(item: tuple[str, int, int, int]) -> tuple[tuple[str, int, int, int], np.ndarray | None]:
+        var, ls, sy, sx = item
+        obj = shard_object_path(stamp, ls, sy, sx, var=var)
         status, raw = _gcs_request(
             obj, alt_media=True, byte_range=f"bytes=-{SHARD_TAIL_BYTES}",
             token_fn=token_fn, request_fn=request_fn,
@@ -477,36 +496,37 @@ def fetch_run_for_targets(
         )
         return item, idx_arr
 
-    idx_map: dict[tuple[int, int, int], np.ndarray] = {}
+    idx_map: dict[tuple[str, int, int, int], np.ndarray] = {}
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         for key_s, idx_arr in pool.map(_fetch_idx, shard_keys):
             if idx_arr is not None:
                 idx_map[key_s] = idx_arr
 
-        # 4. Fetch & decode required inner chunks in parallel.
-        chunk_jobs: list[tuple[int, str, int, int, list[tuple[str, int, int]]]] = []
-        for ls in lead_shards:
-            for (sy, sx), inners in sorted(shard_inner_sts.items()):
-                idx_arr = idx_map.get((ls, sy, sx))
-                if idx_arr is None:
-                    continue
-                obj = shard_object_path(stamp, ls, sy, sx)
-                for (iy, ix), st_list in sorted(inners.items()):
-                    off, nlen = int(idx_arr[iy, ix, 0]), int(idx_arr[iy, ix, 1])
-                    if off == 0xFFFFFFFFFFFFFFFF or nlen <= 0 or nlen > MAX_CHUNK_BYTES:
+        # 4. Fetch & decode required inner chunks of every variable in parallel.
+        chunk_jobs: list[tuple[str, int, str, int, int, list[tuple[str, int, int]]]] = []
+        for _key, var in RUN_VARIABLES:
+            for ls in lead_shards:
+                for (sy, sx), inners in sorted(shard_inner_sts.items()):
+                    idx_arr = idx_map.get((var, ls, sy, sx))
+                    if idx_arr is None:
                         continue
-                    chunk_jobs.append((ls, obj, off, nlen, st_list))
+                    obj = shard_object_path(stamp, ls, sy, sx, var=var)
+                    for (iy, ix), st_list in sorted(inners.items()):
+                        off, nlen = int(idx_arr[iy, ix, 0]), int(idx_arr[iy, ix, 1])
+                        if off == 0xFFFFFFFFFFFFFFFF or nlen <= 0 or nlen > MAX_CHUNK_BYTES:
+                            continue
+                        chunk_jobs.append((var, ls, obj, off, nlen, st_list))
 
         def _fetch_chunk(
-            job: tuple[int, str, int, int, list[tuple[str, int, int]]],
-        ) -> tuple[int, dict[str, list[float]]]:
-            ls, obj, off, nlen, st_list = job
+            job: tuple[str, int, str, int, int, list[tuple[str, int, int]]],
+        ) -> tuple[str, int, dict[str, list[float]]]:
+            var, ls, obj, off, nlen, st_list = job
             status, raw = _gcs_request(
                 obj, alt_media=True, byte_range=f"bytes={off}-{off + nlen - 1}",
                 token_fn=token_fn, request_fn=request_fn,
             )
             if status not in (200, 206) or len(raw) != nlen:
-                return ls, {}
+                return var, ls, {}
             dec = blosc1_decompress(raw)
             arr = np.frombuffer(dec, dtype="<f4").reshape(INNER_T, INNER_Y, INNER_X)
             out_st: dict[str, list[float]] = {}
@@ -514,18 +534,21 @@ def fetch_run_for_targets(
                 vals = arr[:, ly, lx] - 273.15
                 out_st[st] = [float(v) for v in vals]
             del arr, dec, raw
-            return ls, out_st
+            return var, ls, out_st
 
-        by_step: dict[int, dict[str, float]] = defaultdict(dict)
+        by_var_step: dict[str, dict[int, dict[str, float]]] = {
+            var: defaultdict(dict) for _key, var in RUN_VARIABLES
+        }
         futs = [pool.submit(_fetch_chunk, j) for j in chunk_jobs]
         for fut in as_completed(futs):
-            ls, out_st = fut.result()
+            var, ls, out_st = fut.result()
             for st, vals in out_st.items():
                 for h_idx, val_c in enumerate(vals):
                     if np.isfinite(val_c) and -70.0 < val_c < 65.0:
                         step = ls * INNER_T + h_idx + 1
-                        by_step[step][st] = round(val_c, 3)
+                        by_var_step[var][step][st] = round(val_c, 3)
 
+    by_step = by_var_step[VAR_NAME]
     if not by_step:
         return {}
 
@@ -543,17 +566,29 @@ def fetch_run_for_targets(
         knowable_dt = stamp + timedelta(hours=fb_h)
 
     results: dict[tuple[str, str], dict[str, Any]] = {}
+    by_p10 = by_var_step[VAR_P10]
+    by_p90 = by_var_step[VAR_P90]
     for key, steps in wanted.items():
         st_u = key[0]
         curve = {step: by_step[step][st_u] for step in steps if step in by_step and st_u in by_step[step]}
         if not curve:
             continue
-        results[key] = {
+        entry: dict[str, Any] = {
             "hourly_c": curve,
             "hours_wanted": len(steps),
             "source_url": source_url,
             "knowable_at": knowable_dt,
         }
+        p10 = {step: by_p10[step][st_u] for step in curve if step in by_p10 and st_u in by_p10[step]}
+        p90 = {step: by_p90[step][st_u] for step in curve if step in by_p90 and st_u in by_p90[step]}
+        # Quantiles ride along only when they cover every mean step and never cross.
+        if (
+            len(p10) == len(curve) and len(p90) == len(curve)
+            and all(p10[s] <= p90[s] + 1e-6 for s in curve)
+        ):
+            entry["hourly_p10"] = p10
+            entry["hourly_p90"] = p90
+        results[key] = entry
     return results
 
 
@@ -564,6 +599,9 @@ __all__ = [
     "SYSTEM_ID",
     "TRANSPORT_PROVIDER_ID",
     "VAR_NAME",
+    "VAR_P10",
+    "VAR_P90",
+    "RUN_VARIABLES",
     "WeatherNextPassDeadlineExceeded",
     "blosc1_decompress",
     "close_client",

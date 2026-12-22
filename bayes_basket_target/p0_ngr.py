@@ -100,7 +100,7 @@ by serving):
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 import os
@@ -154,7 +154,23 @@ FIT_ARTIFACT_PATH = Path(
 )
 #: ``serve`` serves an admitted artifact; ``shadow`` records the NGR vector and serves the fallback.
 MODE = os.environ.get("PM_P0_NGR_MODE", "serve").strip().lower()
-FAMILIES: tuple[str, ...] = ("ECMWF", "ECMWF_AIFS", "NOAA_GEFS", "NOAA_AIGEFS", "DWD_ICON_EPS", "ECCC_GEM")
+#: The six native global ensemble families (Charter 212/270 registry), read off
+#: the P0 envelope's native system probabilities.  Charter 212's ">= 2
+#: independent families" gate (``NO_SEATED_FAMILY``) is judged on these only.
+NATIVE_ENSEMBLE_FAMILIES: tuple[str, ...] = ("ECMWF", "ECMWF_AIFS", "NOAA_GEFS", "NOAA_AIGEFS", "DWD_ICON_EPS", "ECCC_GEM")
+#: WeatherNext 3 Phase 2 (user-approved 2026-12-22, verified 80d WF4 dLS -0.07008,
+#: 5/5 clusters, 13/13 live sentinel days): Google WN3 res_0p05 64-member
+#: calibrated statistics seated as a 7th ensemble family -- strictly causal
+#: debiased mean (det bias + band offset, LOO in training) with
+#: sigma = max(0.25, (max p90 - max p10) / 2.5631) over the local day.
+WN3_FAMILY = "GOOGLE_WN3"
+FAMILIES: tuple[str, ...] = NATIVE_ENSEMBLE_FAMILIES + (WN3_FAMILY,)
+WN3_PRODUCT = "WN3_0P05"
+#: Pseudo system id carrying the WN3 family's Charter 242 prior weight (the mean
+#: of the envelope's positive system weights) through ``family_priors``.
+WN3_ENS_SYSTEM = "GOOGLE_WN3_0P05_ENS"
+WN3_Z90_MINUS_Z10 = 2.5631031310892007  # 2 * Phi^-1(0.90)
+WN3_SIGMA_FLOOR_C = 0.25
 #: Pure native global deterministic roster (v3: Open-Meteo relays removed;
 #: 2026-12-22: AURO_IFS added with universal L1 lsm valve; WN3_0P05 5km station-head added).
 DET_PRODUCTS: tuple[str, ...] = (
@@ -215,7 +231,8 @@ SD_LOG_WIND_BOUNDS: tuple[float, float] = (-0.35, 0.0)
 PEAK_OFF_NOON_CENTER_H = 14.5
 PEAK_OFF_NOON_DEADZONE_H = 1.0
 LOG_WIND_CENTER = 2.6
-#: Theta layout: 6 family log-multipliers, 12 v10 core scalars, 7 v11 calibration scalars,
+#: Theta layout: one log-multiplier per family (6 native + GOOGLE_WN3), 12 v10 core scalars,
+#: 7 v11 calibration scalars,
 #: + 2 v12 C8_CLD_LAT_SD physical scalars (mu_cld_lat <= 0, sd_rad <= 0),
 #: + 2 v13 C2_WIND_SD+PEAK physical scalars (mu_peak_off_noon <= 0, sd_log_wind <= 0).
 THETA_NAMES: tuple[str, ...] = tuple(f"beta_{f}" for f in FAMILIES) + (
@@ -254,6 +271,41 @@ def theta_df(theta: Sequence[float]) -> float | None:
         return None
     val = float(np.clip(float(theta[nf + 9]), LOG_DF_CLIP[0], LOG_DF_CLIP[1]))
     return DF_MIN + math.exp(val)
+
+
+_THETA_TAIL_LENGTHS = (12, 19, 21, 23)  # v10 / v11 / v12 / current non-family scalars
+
+
+def fit_families(fit: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """The family layout a fit artifact's theta was written in.
+
+    The artifact's own ``families`` list when present; otherwise inferred from
+    the theta length (current layout vs the pre-Phase-2 six native families).
+    """
+
+    fams = (fit or {}).get("families")
+    if isinstance(fams, (list, tuple)) and fams and all(isinstance(f, str) for f in fams):
+        return tuple(str(f) for f in fams)
+    n = len((fit or {}).get("theta") or ())
+    if n in {len(NATIVE_ENSEMBLE_FAMILIES) + k for k in _THETA_TAIL_LENGTHS}:
+        return NATIVE_ENSEMBLE_FAMILIES
+    return FAMILIES
+
+
+def theta_in_current_layout(theta: Sequence[float], families: Sequence[str]) -> list[float]:
+    """Re-index a theta written under ``families`` into the current ``FAMILIES`` layout.
+
+    A family the artifact never fitted gets a neutral 0.0 log-multiplier; it is
+    never seated either (serving only attaches families the artifact fitted),
+    so a pre-Phase-2 six-family fit serves bit-for-bit as before.
+    """
+
+    fams = tuple(families)
+    vals = [float(x) for x in theta]
+    if fams == FAMILIES:
+        return vals
+    beta = {f: vals[i] for i, f in enumerate(fams) if i < len(vals)}
+    return [beta.get(f, 0.0) for f in FAMILIES] + vals[len(fams):]
 
 
 # ---------------------------------------------------------------------------
@@ -420,13 +472,22 @@ def lead_band(hours_to_settlement: float | None) -> str | None:
 def read_deterministic(
     conn: Any, *, station_id: str, event_date: str, as_of_utc: str, settlement_timezone: str,
     rows: Sequence[Mapping[str, Any]] | None = None,
+    quantiles: Mapping[str, tuple[Mapping[str, float], Mapping[str, float]]] | None = None,
 ) -> dict[str, Any]:
-    """The pure native deterministic day maxima knowable at ``as_of_utc``. Never raises."""
+    """The pure native deterministic day maxima knowable at ``as_of_utc``. Never raises.
+
+    For ``WN3_0P05`` the entry also carries ``sigma_c`` (WeatherNext 3 64-member
+    spread of the same run, ``wn3_spread_sigma``) when its p10/p90 are stored;
+    ``quantiles`` lets a caller that already read the station-day hand them in.
+    """
 
     from .deterministic_forecast_family import feature_at  # noqa: PLC0415
+    from .regional_point_lane import quantiles_for, runs_for  # noqa: PLC0415
 
     sys_list = sorted(DET_SYSTEM_IDS | ({SYSTEM_IDS["GFS_SFLUX"]} if "GFS_SFLUX" in SYSTEM_IDS else set()))
     try:
+        if rows is None and conn is not None:
+            rows = runs_for(conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc)
         features = feature_at(
             conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc,
             settlement_timezone=settlement_timezone, systems=sys_list, rows=rows,
@@ -460,8 +521,156 @@ def read_deterministic(
                 entry["peak_local_hour"] = round(float(pk_h), 2)
                 peak_hours.append(float(pk_h))
             systems[product] = entry
+    wn3_entry = systems.get(WN3_PRODUCT)
+    if wn3_entry is not None and wn3_entry.get("run_init_utc"):
+        try:
+            wn3_sid = SYSTEM_IDS[WN3_PRODUCT]
+            q_map = quantiles
+            if q_map is None:
+                q_map = quantiles_for(conn, station_id=station_id, event_date=event_date, system_id=wn3_sid)
+            sigma = wn3_spread_sigma(
+                rows=[r for r in (rows or ()) if str(r.get("ensemble_system_id")) == wn3_sid],
+                quantiles=q_map or {},
+                event_date=event_date,
+                settlement_timezone=settlement_timezone,
+                as_of_utc=as_of_utc,
+                run_init_utc=str(wn3_entry["run_init_utc"]),
+            )
+        except Exception:  # noqa: BLE001 -- spread is optional evidence; the mean stands alone
+            sigma = None
+        if sigma is not None:
+            wn3_entry["sigma_c"] = sigma
     median_peak_h = round(float(np.median(peak_hours)), 2) if peak_hours else None
     return {"state": "ok", "systems": systems, "peak_local_hour": median_peak_h}
+
+
+def _utc_points(curve: Mapping[str, Any] | None) -> list[tuple[datetime, float]]:
+    pts: list[tuple[datetime, float]] = []
+    for stamp, val in (curve or {}).items():
+        try:
+            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(timezone.utc)
+            fv = float(val)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fv):
+            pts.append((when, fv))
+    pts.sort(key=lambda item: item[0])
+    return pts
+
+
+def wn3_spread_sigma(
+    *,
+    rows: Sequence[Mapping[str, Any]],
+    quantiles: Mapping[str, tuple[Mapping[str, float], Mapping[str, float]]],
+    event_date: str,
+    settlement_timezone: str,
+    as_of_utc: str,
+    run_init_utc: str,
+) -> float | None:
+    """WeatherNext 3 day-max spread of the run ``feature_at`` chose, or None.
+
+    ``(max p90 - max p10) / 2.5631`` over the station's local day of that run's
+    calibrated per-hour quantiles, floored at 0.25 C.  When the run was issued
+    after local midnight, the truncated ``[00:00, first valid)`` hours are
+    spliced from the newest knowable run issued at or before midnight that has
+    in-day hours -- the same splice ``feature_at`` applies to the mean.
+    """
+
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    chosen = quantiles.get(str(run_init_utc))
+    if not chosen:
+        return None
+    zone = ZoneInfo(settlement_timezone)
+    day = date.fromisoformat(str(event_date))
+    start_utc = datetime.combine(day, datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
+    end_utc = (datetime.combine(day, datetime.min.time(), tzinfo=zone) + timedelta(days=1)).astimezone(timezone.utc)
+    d10 = [v for t, v in _utc_points(chosen[0]) if start_utc <= t < end_utc]
+    d90 = [v for t, v in _utc_points(chosen[1]) if start_utc <= t < end_utc]
+    max_p10 = max(d10) if d10 else None
+    max_p90 = max(d90) if d90 else None
+    newest_init = datetime.fromisoformat(str(run_init_utc).replace("Z", "+00:00")).astimezone(timezone.utc)
+    if newest_init > start_utc and max_p10 is not None and max_p90 is not None:
+        eligible = sorted(
+            (r for r in rows if str(r.get("knowable_at_utc") or "") <= str(as_of_utc)),
+            key=lambda r: str(r["run_init_utc"]), reverse=True,
+        )
+        newest_row = next((r for r in eligible if str(r["run_init_utc"]) == str(run_init_utc)), None)
+        newest_in_day = [
+            t for t, _v in _utc_points((newest_row or {}).get("hourly_c")) if start_utc <= t < end_utc
+        ]
+        cutoff = newest_in_day[0] if newest_in_day else newest_init
+        if cutoff > start_utc:
+            for prior in eligible:
+                prior_init = datetime.fromisoformat(
+                    str(prior["run_init_utc"]).replace("Z", "+00:00")
+                ).astimezone(timezone.utc)
+                if prior_init > start_utc:
+                    continue
+                if not any(start_utc <= t < end_utc for t, _v in _utc_points(prior.get("hourly_c"))):
+                    continue
+                pq = quantiles.get(str(prior["run_init_utc"]))
+                if pq:
+                    early_10 = [v for t, v in _utc_points(pq[0]) if start_utc <= t < cutoff]
+                    early_90 = [v for t, v in _utc_points(pq[1]) if start_utc <= t < cutoff]
+                    if early_10:
+                        max_p10 = max(max_p10, max(early_10))
+                    if early_90:
+                        max_p90 = max(max_p90, max(early_90))
+                break
+    if max_p10 is None or max_p90 is None:
+        return None
+    return round(max(WN3_SIGMA_FLOOR_C, (max_p90 - max_p10) / WN3_Z90_MINUS_Z10), 4)
+
+
+def wn3_calibrated_mean(
+    raw_day_max_c: float,
+    *,
+    band: str | None,
+    bias_fleet: float,
+    det_band_offset_wn3: Mapping[str, float] | None = None,
+    station_bias_entry: Sequence[float] | None = None,
+    loo_bias: float | None = None,
+) -> float:
+    """The GOOGLE_WN3 family centre: raw WN3 day max + det band offset + bias.
+
+    Training passes the leave-one-day-out bias (``loo_bias``); serving passes
+    the EB-shrunk station bias ``[b_s, k]`` exactly as ``det_features`` does.
+    """
+
+    bo = float((det_band_offset_wn3 or {}).get(str(band or "lt12"), 0.0))
+    if loo_bias is not None:
+        b = float(loo_bias)
+    elif station_bias_entry:
+        b = float(bias_fleet) + float(station_bias_entry[1]) * (float(station_bias_entry[0]) - float(bias_fleet))
+    else:
+        b = float(bias_fleet)
+    return float(raw_day_max_c) + bo + b
+
+
+def wn3_family_inputs(
+    moments: Mapping[str, Sequence[float]],
+    system_weights: Mapping[str, Any] | None,
+    family_by_system: Mapping[str, str] | None,
+    *,
+    m_cal: float,
+    sigma: float,
+) -> tuple[dict[str, list[float]], dict[str, Any], dict[str, str]]:
+    """Seat GOOGLE_WN3 as one more family: ``[m_cal, sigma]`` plus its prior weight.
+
+    The prior weight is the mean of the envelope's positive system weights
+    (one average native system), carried by the pseudo system ``WN3_ENS_SYSTEM``.
+    One function for training and serving, so both seat it identically.
+    """
+
+    nm = {f: list(v) for f, v in moments.items()}
+    nm[WN3_FAMILY] = [round(float(m_cal), 4), float(sigma)]
+    sw = dict(system_weights or {})
+    fb = dict(family_by_system or {})
+    pos_w = [float(v) for v in sw.values() if v is not None and float(v) > 0.0]
+    sw[WN3_ENS_SYSTEM] = float(np.mean(pos_w)) if pos_w else (1.0 / 6.0)
+    fb[WN3_ENS_SYSTEM] = WN3_FAMILY
+    return nm, sw, fb
 
 
 def read_pre_event_inversion_fog(
@@ -1442,7 +1651,39 @@ def serve(
     if not moments:
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_SEATED_FAMILY")
 
-    priors = family_priors(moments, system_weights=system_weights, family_by_system=family_by_system)
+    # A fit written before a family existed serves in the current layout with
+    # that family unseated (bit-for-bit its own behaviour).
+    fitted_families = fit_families(fit)
+    theta = theta_in_current_layout(fit["theta"], fitted_families)
+    st_u = str(station_id).upper() if station_id else ""
+    sw_eff: Mapping[str, Any] | None = system_weights
+    fb_eff: Mapping[str, str] = family_by_system
+    wn3_seated = False
+    wn3_sys = det_systems.get(WN3_PRODUCT) or {}
+    wn3_raw = wn3_sys.get("day_max_c")
+    wn3_sig = wn3_sys.get("sigma_c")
+    if (
+        WN3_FAMILY in fitted_families
+        and WN3_FAMILY not in moments
+        and isinstance(wn3_raw, (int, float)) and not isinstance(wn3_raw, bool)
+        and isinstance(wn3_sig, (int, float)) and not isinstance(wn3_sig, bool)
+        and math.isfinite(float(wn3_raw)) and math.isfinite(float(wn3_sig))
+    ):
+        sb_wn3 = (fit.get("station_bias") or {}).get(WN3_PRODUCT) or {}
+        sb_entry = (sb_wn3.get(station_id) or sb_wn3.get(st_u)) if station_id else None
+        m_cal = wn3_calibrated_mean(
+            float(wn3_raw),
+            band=lead_band(hours_to_settlement) or "lt12",
+            bias_fleet=float((fit.get("bias") or {}).get(WN3_PRODUCT, 0.0)),
+            det_band_offset_wn3=(fit.get("det_band_offset") or {}).get(WN3_PRODUCT),
+            station_bias_entry=sb_entry,
+        )
+        moments, sw_eff, fb_eff = wn3_family_inputs(
+            moments, system_weights, family_by_system, m_cal=m_cal, sigma=float(wn3_sig),
+        )
+        wn3_seated = True
+
+    priors = family_priors(moments, system_weights=sw_eff, family_by_system=fb_eff)
     values = {k: float(v["day_max_c"]) for k, v in det_systems.items()}
     ages = {
         k: float(v["age_hours"])
@@ -1484,7 +1725,6 @@ def serve(
     )
     log_wind_val = log_wind_feature(wind_kmh_val)
 
-    st_u = str(station_id).upper() if station_id else ""
     ded_map = fit.get("station_dedicated") or {}
     ded_cfg = (ded_map.get(station_id) or ded_map.get(st_u)) if station_id else None
     has_ded_det = bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("det_bias"))
@@ -1553,7 +1793,7 @@ def serve(
     peak_off_arr = np.array([peak_off_noon_val])
     log_wind_arr = np.array([log_wind_val])
     q, mu, sd = predict_batch(
-        fit["theta"], m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
+        theta, m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
         rad=np.array([rad_eff]), tlo=np.array([geom["tlo"]]), thi=np.array([geom["thi"]]),
         mask=np.ones((1, len(ordered)), bool), w_prior=wp, rad_prior=rp_arr,
         sd_det=np.array([sd_det_val]), is_f=is_f_arr, station_sd_mult=np.array([st_sd_val]),
@@ -1563,12 +1803,12 @@ def serve(
     ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
     pure_pool = pure_ensemble_pool_vector(ordered, system_probabilities, system_weights)
     terms = centre_terms(
-        fit["theta"], m=m, has=has, F=np.array([F]), L=np.array([L]),
+        theta, m=m, has=has, F=np.array([F]), L=np.array([L]),
         rad=np.array([rad_eff]), w_prior=wp, rad_prior=rp_arr,
         s=s, Z=np.array([Z]), sd_det=np.array([sd_det_val]), is_f=is_f_arr,
         cld_lat=cld_lat_arr, peak_off_noon=peak_off_arr,
     )
-    df_val = theta_df(fit["theta"])
+    df_val = theta_df(theta)
     ct_dict = {
         "ensemble_c": round(float(terms["mu_e"][0]), 4),
         "f_weight": round(float(terms["f_weight"][0]), 4),
@@ -1609,6 +1849,8 @@ def serve(
         "deterministic": det_systems,
         "family_moments": moments,
         "family_priors": {FAMILIES[i]: round(adj_priors[i], 6) for i in range(len(FAMILIES)) if FAMILIES[i] in adj_moments},
+        "fit_families": list(fitted_families),
+        "wn3_family_seated": wn3_seated,
         "radiation_standardised": rad,
         "cloudcover_mean_pct": None if cld_pct_val is None else round(cld_pct_val, 2),
         "cloud_lat_feature": round(cld_lat_val, 5),

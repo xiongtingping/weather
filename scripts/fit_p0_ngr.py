@@ -295,6 +295,9 @@ def _materialize_records_from_picks(
     truth_by_st: Mapping[str, Mapping[str, float]],
     picks_by_sd: Mapping[tuple[str, str], Mapping[str, tuple]],
 ) -> tuple[list[dict], dict]:
+    from bayes_basket_target.regional_point_lane import quantiles_for  # noqa: PLC0415
+
+    wn3_sid = NGR.SYSTEM_IDS[NGR.WN3_PRODUCT]
     records: list[dict] = []
     counts = {"stations": len(truth_by_st), "station_days": 0, "picked": 0, "no_systems": 0, "no_winner": 0}
     for station in roster:
@@ -307,6 +310,7 @@ def _materialize_records_from_picks(
                 continue
             counts["station_days"] += 1
             rows = runs_for(reg_conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
+            qmap = quantiles_for(reg_conn, station_id=station, event_date=day, system_id=wn3_sid)
             for band, (hours, (dec, tz, pj, oj, ivj, sysj, famj, radj, swj)) in picked.items():
                 counts["picked"] += 1
                 ordinals, intervals = _json(oj, {}), _json(ivj, {})
@@ -327,14 +331,14 @@ def _materialize_records_from_picks(
                 pure_pool = NGR.pure_ensemble_pool_vector(ordered, sys_probs, sys_weights)
                 z = _json(radj, {}).get("standardised")
                 det = NGR.read_deterministic(reg_conn, station_id=station, event_date=day, as_of_utc=dec,
-                                             settlement_timezone=tz, rows=rows)
+                                             settlement_timezone=tz, rows=rows, quantiles=qmap)
                 det_systems = det.get("systems") or {}
                 det_ages = {
                     k: float(v["age_hours"])
                     for k, v in det_systems.items()
                     if isinstance((v or {}).get("age_hours"), (int, float))
                 }
-                records.append({
+                rec_out = {
                     "station": station, "day": day, "band": band, "decision_at_utc": dec, "hours": hours,
                     "ordered": ordered, "geom": geom, "moments": moments, "winner": ordered.index(winner),
                     "pure_pool": [pure_pool[k] for k in ordered], "y_c": truth[day],
@@ -343,7 +347,11 @@ def _materialize_records_from_picks(
                     "det": {k: float(v["day_max_c"]) for k, v in det_systems.items()},
                     "det_ages": det_ages,
                     "system_weights": sys_weights, "family_by_system": fam_map,
-                })
+                }
+                wn3_sig = (det_systems.get(NGR.WN3_PRODUCT) or {}).get("sigma_c")
+                if isinstance(wn3_sig, (int, float)):
+                    rec_out["wn3_sigma"] = float(wn3_sig)
+                records.append(rec_out)
     return records, counts
 
 
@@ -960,6 +968,171 @@ def fit_v9_aux_stats(
         "det_band_offset": det_band_offset, "sflux_stations": sflux_stations,
         "ens_band_offset": ens_band_offset, "ens_skill_mult": ens_skill_mult,
     }
+
+
+# ---------------------------------------------------------------------------
+# WeatherNext 3 Phase 2: GOOGLE_WN3 as the 7th ensemble family (verified math of
+# scratch/p0_ablation_wn3_full.py WF3/WF4: _attach_wn3_family_moments +
+# _fit_wn3_family_p2_stats), wired into the walk-forward and the final fit.
+
+
+def attach_wn3_family_moments(
+    rows: list[dict],
+    *,
+    is_train: bool,
+    bias_fleet: float,
+    st_bias_map: Mapping[str, Any],
+    loo_lookup: Mapping[tuple[str, str], Mapping[int, float]],
+    det_bo_wn3: Mapping[str, float],
+) -> list[dict]:
+    """Seat strictly causal (LOO on train, ``< ref_day`` station bias on test) GOOGLE_WN3.
+
+    A record without a stored WN3 spread (``wn3_sigma``) or WN3 day max is
+    returned unchanged: the family is simply not seated there.
+    """
+
+    out: list[dict] = []
+    prod = NGR.WN3_PRODUCT
+    for r in rows:
+        sig = r.get("wn3_sigma")
+        raw_m = (r.get("det") or {}).get(prod)
+        if sig is None or raw_m is None:
+            out.append(r)
+            continue
+        st = str(r["station"])
+        st_u = st.upper()
+        band = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
+        if is_train:
+            d_ord = date.fromisoformat(str(r["day"])).toordinal()
+            loo = (loo_lookup.get((prod, st)) or loo_lookup.get((prod, st_u)) or {})
+            m_cal = NGR.wn3_calibrated_mean(
+                float(raw_m), band=band, bias_fleet=bias_fleet, det_band_offset_wn3=det_bo_wn3,
+                loo_bias=float(loo.get(d_ord, bias_fleet)),
+            )
+        else:
+            sb = st_bias_map.get(st) or st_bias_map.get(st_u)
+            m_cal = NGR.wn3_calibrated_mean(
+                float(raw_m), band=band, bias_fleet=bias_fleet, det_band_offset_wn3=det_bo_wn3,
+                station_bias_entry=sb or None,
+            )
+        nm, sw, fb = NGR.wn3_family_inputs(
+            r.get("moments") or {}, r.get("system_weights"), r.get("family_by_system"),
+            m_cal=m_cal, sigma=float(sig),
+        )
+        nr = dict(r)
+        nr["moments"] = nm
+        nr["system_weights"] = sw
+        nr["family_by_system"] = fb
+        out.append(nr)
+    return out
+
+
+def fit_wn3_family_p2_stats(
+    train_records: list[dict],
+    ref_day: date,
+) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+    """P2a/P2b of ``fit_v9_aux_stats`` for GOOGLE_WN3 on the attached training records."""
+
+    fam = NGR.WN3_FAMILY
+    ref_ord = ref_day.toordinal()
+    decay_base = 0.5 ** (1.0 / NGR.HALF_LIFE_DAYS)
+    by_sd: dict[tuple[str, str], dict[str, Any]] = {}
+    by_sdb: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in train_records:
+        key = (r["station"], r["day"])
+        prev = by_sd.get(key)
+        if prev is None or r["hours"] < prev["hours"]:
+            by_sd[key] = r
+        b_lbl = r.get("band") or NGR.lead_band(r.get("hours"))
+        if b_lbl:
+            by_sdb[(r["station"], r["day"], str(b_lbl))] = r
+
+    bo_f = {"far": 0.0, "near": 0.0, "lt12": 0.0}
+    for b_nm in ("far", "near"):
+        diffs, ws = [], []
+        for (st, day_str), r_s in by_sd.items():
+            if (r_s.get("band") or NGR.lead_band(r_s.get("hours"))) != "lt12":
+                continue
+            m_s = (r_s.get("moments") or {}).get(fam)
+            r_b = by_sdb.get((st, day_str, b_nm))
+            m_b = (r_b.get("moments") or {}).get(fam) if r_b is not None else None
+            if m_s is None or m_b is None:
+                continue
+            diffs.append(float(m_s[0] - m_b[0]))
+            ws.append(decay_base ** max(0, ref_ord - date.fromisoformat(day_str).toordinal()))
+        if len(diffs) >= 30:
+            da, wa = np.asarray(diffs, float), np.asarray(ws, float)
+            neff = float(wa.sum() ** 2 / float((wa * wa).sum()))
+            sh = neff / (neff + NGR.ENS_BAND_OFFSET_SHRINK_N0)
+            bo_f[b_nm] = round(float(sh * _wmedian_np(da, wa)), 4)
+    bo_out = bo_f if (bo_f["far"] != 0.0 or bo_f["near"] != 0.0) else None
+
+    st_sq: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for (st, day_str, b_nm), r_b in by_sdb.items():
+        m_b = (r_b.get("moments") or {}).get(fam)
+        if m_b is None:
+            continue
+        mf = float(m_b[0]) + float(bo_f.get(b_nm, 0.0))
+        err = float(r_b["y_c"]) - mf
+        st_sq[st][date.fromisoformat(day_str).toordinal()].append(err * err)
+    if len(st_sq) < 3:
+        return bo_out, None
+    all_sq, all_w = [], []
+    raw_m_e: dict[str, tuple[float, float]] = {}
+    for st, by_o in st_sq.items():
+        do_a = np.array(sorted(by_o), int)
+        sq_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
+        w = decay_base ** np.maximum(0, ref_ord - do_a)
+        all_sq.append(sq_a)
+        all_w.append(w)
+        ws_t = float(w.sum())
+        neff = float((ws_t * ws_t) / max(float((w * w).sum()), 1e-9))
+        raw_m_e[st] = (float((w * sq_a).sum() / ws_t), neff)
+    asq, aw = np.concatenate(all_sq), np.concatenate(all_w)
+    fleet_rmse = max(math.sqrt(float((aw * asq).sum() / float(aw.sum()))), NGR.ENS_SKILL_FLOOR_C)
+    mult_map: dict[str, float] = {}
+    for st, (mse_s, neff) in sorted(raw_m_e.items()):
+        rmse_raw = math.sqrt(max(mse_s, 0.01))
+        rmse_shrunk = max(
+            fleet_rmse + (neff / (neff + NGR.ENS_SKILL_SHRINK_N0)) * (rmse_raw - fleet_rmse),
+            NGR.ENS_SKILL_FLOOR_C,
+        )
+        mult_map[st] = round(float((fleet_rmse / rmse_shrunk) ** NGR.ENS_SKILL_POWER), 5)
+    return bo_out, mult_map
+
+
+def with_wn3_family(
+    train_raw: list[dict],
+    test_raw: list[dict],
+    aux: Mapping[str, Any],
+    ref_day: date,
+) -> tuple[list[dict], list[dict], dict[str, Any], dict[str, Any]]:
+    """(train, test, ens_band_offset, ens_skill_mult) with GOOGLE_WN3 seated.
+
+    No-op (inputs returned as-is) when the family is not in ``NGR.FAMILIES``.
+    """
+
+    ens_bo = dict(aux.get("ens_band_offset") or {})
+    ens_sk = dict(aux.get("ens_skill_mult") or {})
+    if NGR.WN3_FAMILY not in NGR.FAMILIES:
+        return train_raw, test_raw, ens_bo, ens_sk
+    prod = NGR.WN3_PRODUCT
+    bf = float((aux.get("bias") or {}).get(prod, 0.0))
+    sb = (aux.get("station_bias") or {}).get(prod) or {}
+    bo = (aux.get("det_band_offset") or {}).get(prod) or {}
+    loo = aux.get("loo_lookup") or {}
+    train = attach_wn3_family_moments(
+        train_raw, is_train=True, bias_fleet=bf, st_bias_map=sb, loo_lookup=loo, det_bo_wn3=bo,
+    )
+    test = attach_wn3_family_moments(
+        test_raw, is_train=False, bias_fleet=bf, st_bias_map=sb, loo_lookup=loo, det_bo_wn3=bo,
+    ) if test_raw else []
+    w_bo, w_sk = fit_wn3_family_p2_stats(train, ref_day)
+    if w_bo is not None:
+        ens_bo[NGR.WN3_FAMILY] = w_bo
+    if w_sk is not None:
+        ens_sk[NGR.WN3_FAMILY] = w_sk
+    return train, test, ens_bo, ens_sk
 
 
 def fit_l2_stats(
@@ -1994,15 +2167,16 @@ def walk_forward(
     copula = SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
 
     for day in days:
-        test = [r for r in records if r["day"] == day and r["decision_at_utc"] >= NGR.SCORE_FROM_DECISION_UTC]
-        train = [r for r in records if r["day"] < day]
-        if not test or len({r["day"] for r in train}) < MIN_TRAIN_DAYS:
+        test_raw = [r for r in records if r["day"] == day and r["decision_at_utc"] >= NGR.SCORE_FROM_DECISION_UTC]
+        train_raw = [r for r in records if r["day"] < day]
+        if not test_raw or len({r["day"] for r in train_raw}) < MIN_TRAIN_DAYS:
             continue
         ref_d = date.fromisoformat(day)
-        aux_base = fit_v9_aux_stats(train, ref_day=ref_d, terrain_table=terrain_table)
+        aux_base = fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=terrain_table)
         ls_over = query_long_short_det_as_of(ls_det_idx, ref_d, aux_base["det_band_offset"], aux_base)
         aux = {**aux_base, **ls_over}
         bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
+        train, test, ens_bo, ens_sk = with_wn3_family(train_raw, test_raw, aux, ref_d)
         rad_prior = rad_prior_store.as_of(ref_d) if rad_prior_store is not None else {}
 
         b_tr0 = Batch(
@@ -2011,7 +2185,7 @@ def walk_forward(
             loo_lookup=aux["loo_lookup"],
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
         )
         if not b_tr0.records:
             continue
@@ -2035,7 +2209,7 @@ def walk_forward(
             station_dedicated=st_ded,
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
             station_sd_mult=st_sd_map,
             copula_calibrator=copula_params,
         )
@@ -2206,18 +2380,20 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
     aux_base = fit_v9_aux_stats(records, ref_day=today, terrain_table=terrain_table)
     ls_over = query_long_short_det_as_of(ls_det_idx, today, aux_base["det_band_offset"], aux_base)
     aux = {**aux_base, **ls_over}
+    # GOOGLE_WN3 seated on every record as training rows (LOO bias), like b_tr0.
+    fit_records, _no_test, ens_band_offset, ens_skill_mult = with_wn3_family(records, [], aux, today)
 
     bias, station_bias = aux["bias"], aux["station_bias"]
     station_mae, fleet_mae = aux["station_mae"], aux["fleet_mae"]
     station_rad_prior = rad_prior_store.as_of(today)
 
     batch0 = Batch(
-        records, bias, station_bias=station_bias, terrain_table=terrain_table,
+        fit_records, bias, station_bias=station_bias, terrain_table=terrain_table,
         station_mae=station_mae, fleet_mae=fleet_mae, station_rad_prior=station_rad_prior,
         loo_lookup=aux["loo_lookup"],
         det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
         inv_mae_power=NGR.DET_INV_MAE_POWER,
-        ens_band_offset=aux["ens_band_offset"], ens_skill_mult=aux["ens_skill_mult"],
+        ens_band_offset=ens_band_offset, ens_skill_mult=ens_skill_mult,
     )
     theta0 = fit_theta(batch0, maxiter=200)
     station_sd_mult, tr_sd_arr = fit_station_sd_mult(batch0, theta0, today)
@@ -2226,7 +2402,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
     station_sd_mult, _ = fit_station_sd_mult(batch0, theta, today)
 
     station_dedicated = fit_dedicated_station_params(
-        records, theta, bias, station_bias=station_bias, terrain_table=terrain_table,
+        fit_records, theta, bias, station_bias=station_bias, terrain_table=terrain_table,
         station_mae=station_mae, fleet_mae=fleet_mae, station_rad_prior=station_rad_prior,
         rad_prior_store=rad_prior_store, ref_day=today,
         dedicated_det_history=all_det_hist,
@@ -2248,8 +2424,8 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
         "inv_mae_power": NGR.DET_INV_MAE_POWER,
         "det_band_offset": aux["det_band_offset"],
         "sflux_stations": aux["sflux_stations"],
-        "ens_band_offset": aux["ens_band_offset"],
-        "ens_skill_mult": aux["ens_skill_mult"],
+        "ens_band_offset": ens_band_offset,
+        "ens_skill_mult": ens_skill_mult,
         "all_band_ens_skill": True,
         "station_rad_prior": station_rad_prior,
         "station_sd_mult": station_sd_mult,
