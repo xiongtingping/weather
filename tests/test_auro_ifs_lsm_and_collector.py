@@ -154,6 +154,16 @@ def test_mlwp_fetch_extracts_values_filters_fill_and_propagates_last_modified(
     assert entry["hourly_c"] == {12: 27.0, 18: 28.5}  # f024 belongs to next day; fill filtered
     assert entry["knowable_at"] == lm_dt
 
+    # Also verify default non-mocked ifs_0p25 land resolver works cleanly (no unpack/type error)
+    out_default = native.fetch_mlwp_run_for_targets(
+        product="AURO_IFS",
+        run_init=run_init,
+        targets=targets,
+        header_fetcher=lambda _u: (raw_h5, len(raw_h5), lm_dt),
+        range_fetcher=_range_get,
+    )
+    assert out_default[("TEST", "2026-12-20")]["hourly_c"] == {12: 27.0, 18: 28.5}
+
 
 def test_write_run_knowable_at_override_backfill_and_live() -> None:
     """write_run uses exact S3 Last-Modified for backfill within 24h and falls back to 11.0h otherwise."""

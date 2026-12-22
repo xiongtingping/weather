@@ -1738,7 +1738,24 @@ def fetch_mlwp_run_for_targets(
             str(target["station_id"]).upper(),
             (float(target["latitude"]), float(target["longitude"])),
         )
-    resolve = land_resolver or (lambda pts: elm.resolve_ensemble_points("ifs_0p25", pts))
+    def _default_resolve(pts: Mapping[str, tuple[float, float]]) -> dict[str, dict[str, Any]]:
+        order = sorted(pts)
+        mask_msg = elm.load_mask_message("ifs_0p25")
+        cells = nearest_land_points(mask_msg, [pts[s] for s in order])
+        out_map: dict[str, dict[str, Any]] = {}
+        for st_k, cell in zip(order, cells):
+            if isinstance(cell, Mapping) and cell.get("latitude") is not None and cell.get("longitude") is not None:
+                out_map[st_k] = {
+                    "latitude": float(cell["latitude"]),
+                    "longitude": float(cell["longitude"]),
+                    "moved": bool(cell.get("moved", False)),
+                }
+            else:
+                la, lo = pts[st_k]
+                out_map[st_k] = {"latitude": float(la), "longitude": float(lo), "moved": False}
+        return out_map
+
+    resolve = land_resolver or _default_resolve
     placed = resolve(stations)
 
     step_hours = int(SPECS[product].step_hours)
