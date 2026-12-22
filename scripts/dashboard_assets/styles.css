@@ -1071,6 +1071,15 @@ svg[data-tt]{cursor:crosshair}.sd-tt-x{stroke:var(--text);stroke-width:1;opacity
 .sd-det-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px}
 .sd-det{border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--card);cursor:help}
 .sd-det.sd-det-off{opacity:.62}
+.sd-det.sd-det-ai-auro{border-left:3px solid #a371f7}
+.sd-det.sd-det-ai-wn3{border-left:3px solid #39d353}
+.pill.det-ai-auro{background:rgba(163,113,247,.16);color:#a371f7;border-color:rgba(163,113,247,.38);font-size:10px;padding:1px 5px}
+.pill.det-ai-wn3{background:rgba(57,211,83,.15);color:#2da44e;border-color:rgba(57,211,83,.40);font-size:10px;padding:1px 5px}
+tr.det-row-auro td:first-child{border-left:3px solid #a371f7}
+tr.det-row-wn3 td:first-child{border-left:3px solid #39d353}
+.det-ai-card.det-row-auro{border-left:3px solid #a371f7}
+.det-ai-card.det-row-wn3{border-left:3px solid #39d353}
+.det-ai-card span{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .sd-det b{display:block;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;margin:2px 0}
 .sd-det-h,.sd-det-f{display:flex;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--muted)}
 .sd-det-f .up{color:var(--amber)}.sd-det-f .down{color:#58a6ff}

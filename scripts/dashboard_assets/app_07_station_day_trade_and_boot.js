@@ -657,6 +657,10 @@ function sdOnClick(e){
 
 const _CUR_P0_RULE = (typeof curP0Rule === "function") ? curP0Rule() : "P0";
 const _CUR_P1_VER = (typeof curP1Ver === "function") ? curP1Ver() : "P1";
+const _DET_TOTAL_NOW = (() => {
+  const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
+  return (G.all_det_products || []).length || ((G.det_products || []).length + (G.regional_products || []).length) || 12;
+})();
 const GROUPS = [
   // One area per layer, in the order of the chain (user rulings,
   // 2026-09-16), and inside the model area one container per layer of the
@@ -669,7 +673,7 @@ const GROUPS = [
       sections:[[modelChainSummary,"现行全链状态"],[modelAccuracyBoard,"模型准不准 · 总检"],
         [stationCalibrationRank,"逐站校准排序"]]},
      {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
-      note:`单系统（11 家纯原生确定性 F v2 ＋ ${famJia()}集合宽度）→ 多系统（家族权重＋精度感知 F 融合）→ 分布层（29 维偏斜 Student-t ＋ 单调 Copula 校准）`,
+      note:`单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 [含 Aurora 0.25° AI / WeatherNext 3 5km] ＋ ${famJia()}集合宽度）→ 多系统（家族权重＋精度感知 F 融合）→ 分布层（29 维偏斜 Student-t ＋ 单调 Copula 校准）`,
       subnav:[["sec-model-1-0","单系统"],["sec-model-1-2","多系统"],["sec-model-1-3","分布层"]],
       sections:[[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
         [ngrWeightsSection,"在服务的权重"],[ngrCoreSection,"分布回归"]]},
@@ -773,7 +777,7 @@ const LANES = {
   "在服务的权重": {layer:`概率层 · 融合（${_CUR_P0_RULE}）`, status:"live",
     role:"分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/MAE^1.25），与纯原生确定性 F 精度感知融合份量"},
   "确定性预报去偏": {layer:`概率层 · 单系统（F v2 · ${_CUR_P0_RULE}）`, status:"live",
-    role:"挂牌前 F 升级全 49 站去池化 v2（37 站专属）；P0 端 11 家纯原生确定性 L1+L2 去收缩（0.75）＋因果 GFS_SFLUX（0.02°C）＋站级逆 MAE²（N0=6）"},
+    role:`挂牌前 F 升级全 49 站去池化 v2（37 站专属）；P0 端 ${_DET_TOTAL_NOW} 家纯原生确定性（含 Aurora 0.25° AI lsm门控 / WeatherNext 3 5km 站点头）L1+L2 去收缩（0.75）＋因果 GFS_SFLUX（0.02°C）＋站级逆 MAE²（N0=6）`},
   "逐站校准排序": {layer:"概率层 · 读数", status:"audit",
     role:"每站的中心偏差（真值−均值，档）与宽度÷误差各排一次名，站名点开最新挂牌的盘口"},
   // --- edge: what our probability is worth against the market ---

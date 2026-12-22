@@ -891,9 +891,14 @@ function modelChainSummary(){
     parts.push(bTagM);
     return parts.join(" · ");
   })();
+  const newAiLive = (typeof SD_DET_NEW_AI_ORDER !== "undefined" ? SD_DET_NEW_AI_ORDER : ["WN3_0P05", "AURO_IFS"])
+    .filter(p => (G.det_products || []).includes(p) || (G.all_det_products || []).includes(p));
+  const newAiTag = newAiLive.length
+    ? ` · 新AI ${newAiLive.map(p => (typeof SD_DET_META !== "undefined" && SD_DET_META[p] ? SD_DET_META[p].short : p)).join("/")}`
+    : "";
   return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "p1_entropy_brake" ? ` → P_exec [P1_ENT cH=${bEntM}]` : (bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : "")}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
-    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||7} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 13km SFLUX</i></div>
+    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||8} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 SFLUX${h(newAiTag)}</i></div>
     <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${G.theta_dim || 29} 维＋Copula · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日</i></div>
     <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A${isV32M && d3OnM ? " + D3" : ""}）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
     <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>${isV32M ? h(v32GateSub) : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}`}</i></div>
@@ -1323,7 +1328,7 @@ function ngrWeightsSection(){
     <table style="margin-top:6px;width:auto"><thead><tr><th>集合家族</th><th>全局占比</th><th>β</th><th>近/远漂移</th></tr></thead><tbody>${famRows}</tbody></table></div>
   <div class="card"><div class="muted">确定性 F 取 F − μ<sub>E</sub> 的基准份量（w<sub>0</sub> + w<sub>1</sub>·L，另叠加精度感知项 w<sub>prec</sub>）</div>
     <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>份量</td>${fRow}</tr></tbody></table>
-    <div class="muted" style="font-size:12px;margin-top:6px">F＝${(G.det_products||[]).length||7} 家全球＋${(G.regional_products||[]).length||4} 家区域高分纯原生确定性，经 L1 地形订正、L2 25 天逐站收缩偏置＋分段漂移、因果优选 13km GFS_SFLUX（${sfluxList.length ? `${sfluxList.length} 站` : "按站因果优选"}）与站点逆 MAE${maePow >= 1.99 ? "²" : ""} 锐化加权；当确定性内部一致而集合离散较大时，w<sub>prec</sub> 自动提升 F 的融合权重。</div></div></div>`;
+    <div class="muted" style="font-size:12px;margin-top:6px">F＝${(G.det_products||[]).length||8} 家全球＋${(G.regional_products||[]).length||4} 家区域高分纯原生确定性（含新接入 AI 原生：Aurora 0.25° AI / WeatherNext 3 5km），经 L1 地形订正、L2 25 天逐站收缩偏置＋分段漂移、因果优选 13km GFS_SFLUX（${sfluxList.length ? `${sfluxList.length} 站` : "按站因果优选"}）与站点逆 MAE${maePow >= 1.99 ? "²" : ""} 锐化加权；当确定性内部一致而集合离散较大时，w<sub>prec</sub> 自动提升 F 的融合权重。</div></div></div>`;
 }
 function ngrDeterministicSection(){
   const G = D.p0_ngr || {};
@@ -1333,20 +1338,61 @@ function ngrDeterministicSection(){
   const globals = G.det_products || [];
   const regionals = G.regional_products || [];
   const regSet = new Set(regionals);
-  const allProducts = G.all_det_products || (globals.length || regionals.length ? [...globals, ...regionals] : Object.keys(B));
+  const baseProducts = G.all_det_products || (globals.length || regionals.length ? [...globals, ...regionals] : Object.keys(B));
+  const newAiOrder = typeof SD_DET_NEW_AI_ORDER !== "undefined" ? SD_DET_NEW_AI_ORDER : ["WN3_0P05", "AURO_IFS"];
+  const laneBySid = Object.fromEntries((((D.regional || {}).lanes) || []).map(l => [l.system_id, l]));
+  const allProducts = [...baseProducts];
+  newAiOrder.forEach(p => { if(!allProducts.includes(p)) allProducts.push(p); });
   const zuuuDed = (G.station_dedicated || {}).ZUUU || null;
   const zuuuBias = (zuuuDed && zuuuDed.det_bias) || {};
   const zuuuWt = (zuuuDed && zuuuDed.det_weights) || {};
   const fmtOff = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "°C";
+  const aiHighlightCards = newAiOrder.map(p => {
+    const meta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || {label: SD_DET_LABEL[p] || p, badge: "AI", badgeCls: "det-ai-auro", desc: p, systemId: ""};
+    const inFit = baseProducts.includes(p) && (M[p] != null || B[p] != null);
+    const lane = laneBySid[meta.systemId] || null;
+    const statusPill = inFit
+      ? `<span class="pill green">在服 P0</span>`
+      : (lane && (lane.row_count || 0) > 0
+        ? `<span class="pill amber">采集中 · 待首轮重拟</span>`
+        : `<span class="pill muted">待接入重拟</span>`);
+    const maeTxt = M[p] != null ? `全队 MAE <b>${Number(M[p]).toFixed(2)}°C</b>` : "全队 MAE <b>待重拟</b>";
+    const biasTxt = B[p] != null ? `基准偏差 <b>${fmtOff(B[p])}</b>` : "基准偏差 <b>—</b>";
+    const covTxt = SB[p] != null
+      ? `逐站覆盖 <b>${SB[p]} 站</b>${p === "AURO_IFS" ? "（lsm≤0.50 自动剔除）" : ""}`
+      : (lane ? `采集 ${lane.station_count || 0}/${lane.roster_count || 49} 站` : "覆盖 49 站（站点头零海拔偏置）");
+    const laneTxt = lane
+      ? `采集 ${(lane.row_count || 0).toLocaleString()} 行 · ${hours(lane.last_capture_age_hours)}`
+      : (inFit ? "已接入前向采集" : "等待首轮采集与 fit_p0_ngr 重拟");
+    return `<div class="sd-pnl-c det-ai-card ${meta.rowCls || ""} ${inFit ? "up" : ""}" title="${h(meta.desc)}">
+      <span>${h(meta.label)} <span class="pill ${meta.badgeCls}">${h(meta.badge)}</span> ${statusPill}</span>
+      <b>${inFit && M[p] != null ? `MAE ${Number(M[p]).toFixed(2)}°C` : (lane && (lane.row_count || 0) > 0 ? `${lane.station_count || 0}/${lane.roster_count || 49} 站采集中` : "待首轮重拟")}</b>
+      <i>${maeTxt} · ${biasTxt} · ${covTxt} · ${h(laneTxt)}</i>
+    </div>`;
+  }).join("");
+  const aiStrip = `<div class="sd-pnl-g det-ai-strip" style="margin:8px 0 10px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">${aiHighlightCards}</div>`;
   const rows = allProducts.map(p => {
     const bo = DBO[p] || {};
-    return `<tr><td><b>${h(SD_DET_LABEL[p] || p)}</b> <span class="muted">${h(p)}</span></td>
-    <td class="muted">${regSet.has(p) ? `区域高分（≤${G.regional_max_hours ?? 36} h）` : "全球原生"}</td>
-    <td class="mono ${Number(B[p]) > 0 ? "up" : "down"}">${fmtOff(B[p])}</td>
+    const meta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || null;
+    const inFit = baseProducts.includes(p) && (M[p] != null || B[p] != null);
+    const lane = meta ? (laneBySid[meta.systemId] || null) : null;
+    const badgeHtml = typeof sdDetBadge === "function" ? sdDetBadge(p, false) : "";
+    const statusTag = !inFit && meta
+      ? (lane && (lane.row_count || 0) > 0 ? ` <span class="pill amber">待重拟</span>` : ` <span class="pill muted">待接入</span>`)
+      : "";
+    const scopeTxt = regSet.has(p)
+      ? `区域高分（≤${G.regional_max_hours ?? 36} h${p === "MSM" ? " · 仅 RJTT/RKPK/RCSS" : ""}）`
+      : (meta ? meta.scope : "全球原生");
+    const covCell = SB[p] != null
+      ? `${SB[p]} 站`
+      : (!inFit && lane ? `${lane.station_count || 0}/${lane.roster_count || 49} 站(采集)` : "—");
+    return `<tr class="${meta ? meta.rowCls : ""}"${meta ? ` title="${h(meta.desc)}"` : ""}><td><b>${h(SD_DET_LABEL[p] || p)}</b> <span class="muted">${h(p)}</span>${badgeHtml}${statusTag}</td>
+    <td class="muted">${h(scopeTxt)}</td>
+    <td class="mono ${B[p] == null ? "muted" : (Number(B[p]) > 0 ? "up" : "down")}">${fmtOff(B[p])}</td>
     <td class="mono muted">${fmtOff(bo.near)} / ${regSet.has(p) ? "—" : fmtOff(bo.far)}</td>
-    <td class="mono muted">${M[p] == null ? "—" : Number(M[p]).toFixed(2) + "°C"}</td>
-    <td class="mono muted">${SB[p] != null ? `${SB[p]} 站` : "—"}</td>
-    ${zuuuDed ? `<td class="mono ${Number(zuuuBias[p]) > 0 ? "up" : "down"}">${fmtOff(zuuuBias[p])}</td>
+    <td class="mono ${inFit && meta ? "" : "muted"}">${M[p] == null ? "—" : Number(M[p]).toFixed(2) + "°C"}</td>
+    <td class="mono muted">${h(covCell)}</td>
+    ${zuuuDed ? `<td class="mono ${zuuuBias[p] == null ? "muted" : (Number(zuuuBias[p]) > 0 ? "up" : "down")}">${fmtOff(zuuuBias[p])}</td>
     <td class="mono">${zuuuWt[p] == null ? "—" : Number(zuuuWt[p]).toFixed(2)}</td>` : ""}</tr>`;
   }).join("");
   const lf = G.listing_forecast || {};
@@ -1358,6 +1404,7 @@ function ngrDeterministicSection(){
     <td class="mono muted">${d.chain_f_c == null ? "—" : Number(d.chain_f_c).toFixed(2) + "°C"}</td>
     <td class="mono muted">${h(d.gfs_source === "NOAA_GFS_SFLUX_13KM_NATIVE_POINT" ? "GFS 通量格 13km" : (d.gfs_source || "—"))}</td></tr>`).join("");
   const sfluxNote = sfluxList.length ? `<div class="muted" style="font-size:12px;margin-top:6px"><b>13km GFS_SFLUX 因果优选站（${sfluxList.length} 站，收缩 MAE 赢 0.25° GFS &gt; 0.02°C 才切）：</b><span class="mono">${h(sfluxList.join(" · "))}</span></div>` : "";
+  const aiQualityNote = `<div class="muted" style="font-size:12px;margin-top:6px"><b>新模型物理门控与数据治理：</b>Aurora 0.25° AI 采用静态 <code>ifs_0p25 lsm</code> 海岸连续门控（<code>lsm≤0.50</code> 自动剔除，<code>(0.50,0.85)</code> 连续二次衰减）；WeatherNext 3 (5km) 直接使用 0.05° 站点头逐小时输出（零海拔偏置）；JMA MSM 已按宪章 200 退役 <code>ZSPD / RKSI / ZSQD</code> 海洋/边界坏格并启用 <code>RJTT / RKPK / RCSS</code> 气压高程地形订正。</div>`;
   const lfDedCount = (lf.dedicated_stations || []).length;
   const zuuuBlock = (zuuuDed || lfRows) ? `<div class="card" style="margin-top:10px;border-left:3px solid var(--accent)">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -1368,14 +1415,16 @@ function ngrDeterministicSection(){
       <span class="muted">挂牌前 F 全 49 站去池化 v2（37 站准入专属方案，12 站保底全队链）；P0 端全队已升级 ${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}（29 维：长短双窗去偏＋云量/辐射/峰值/风速先验＋全四层校准＋零回退解耦旧链）</span>
     </div>
     <div class="muted" style="font-size:12px;margin-top:4px">
-      对成都双流 <b>ZUUU</b> 保持去池化专属参数：GFS 固定优先取原生 <b>13km 通量网格 GFS_SFLUX</b>，采用 120 天单站无收缩 25d L2 偏置 ＋ 锐化逆 MAE² 权重（P0 端 <code>n0=5</code>；挂牌前端 <code>zuuu_unpooled_7native_sflux_joint_l2_rad_v1</code> 含 7 家全球＋联合去辐射 L2＋<code>N0=3</code>＋2 年原生双侧因果辐射先验，提前日 γ=0.75／当日 γ=0.50）。
+      对成都双流 <b>ZUUU</b> 保持去池化专属参数：GFS 固定优先取原生 <b>13km 通量网格 GFS_SFLUX</b>，采用 120 天单站无收缩 25d L2 偏置 ＋ 锐化逆 MAE² 权重（P0 端 <code>n0=5</code>；挂牌前端 <code>zuuu_unpooled_7native_sflux_joint_l2_rad_v1</code> 含原生全球＋联合去辐射 L2＋<code>N0=3</code>＋2 年原生双侧因果辐射先验，提前日 γ=0.75／当日 γ=0.50）。
     </div>
     ${lfRows ? `<table style="margin-top:8px;width:auto"><thead><tr><th>ZUUU 事件日</th><th>专属确定性预报</th><th>去辐射基底</th><th>辐射订正</th><th>全队对照链</th><th>GFS 源</th></tr></thead><tbody>${lfRows}</tbody></table>` : ""}
   </div>` : "";
   return `<h2>纯原生确定性去偏与加权（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</h2>
-  <p class="sub">${globals.length || 7} 家全球 ＋ ≤${G.regional_max_hours ?? 36}h ${regionals.length || 4} 家区域高分（L1 地形 ＋ L2 逐站去偏 ＋ 逆 MAE${maePow >= 1.99 ? "²" : ""}）· 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z（${G.n_days ?? "—"} 天）${F.station_days ? ` · 近 ${F.hours}h F 拉动中位 ${Number(F.f_pull_abs_median_c).toFixed(2)}°C` : ""}。</p>
+  <p class="sub">${globals.length || 8} 家全球（含新接入 AI：Aurora 0.25° AI / WeatherNext 3 5km）＋ ≤${G.regional_max_hours ?? 36}h ${regionals.length || 4} 家区域高分（L1 地形 ＋ L2 逐站去偏 ＋ 逆 MAE${maePow >= 1.99 ? "²" : ""}）· 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z（${G.n_days ?? "—"} 天）${F.station_days ? ` · 近 ${F.hours}h F 拉动中位 ${Number(F.f_pull_abs_median_c).toFixed(2)}°C` : ""}。</p>
+  ${aiStrip}
   <div class="scroll"><table style="width:auto"><thead><tr><th>产品</th><th>生效范围</th><th>&lt;12h 基准偏差</th><th>12–36h / &gt;36h 漂移</th><th>全队 MAE</th><th>逐站收缩覆盖</th>${zuuuDed ? "<th>ZUUU 专属偏差（120d无收缩）</th><th>ZUUU 逆MAE²权重</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
   ${sfluxNote}
+  ${aiQualityNote}
   ${zuuuBlock}`;
 }
 function ngrCoreSection(){
@@ -2532,13 +2581,17 @@ function regionalBoard(){
   const onoff = v => `<span class="pill ${v ? "green" : ""}">${v ? "开" : "关"}</span>`;
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const sgn = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2);
-  const lanes = (R.lanes || []).map(l => `<tr><td><b>${h(l.label)}</b></td><td>${h(l.region)}</td>
+  const lanes = (R.lanes || []).map(l => {
+    const aiMeta = typeof SD_DET_META_BY_SID !== "undefined" ? SD_DET_META_BY_SID[l.system_id] : null;
+    const aiPill = aiMeta ? ` <span class="pill ${aiMeta.badgeCls}" title="${h(aiMeta.desc)}">${h(aiMeta.shortBadge)}</span>` : "";
+    return `<tr class="${aiMeta ? aiMeta.rowCls : ""}"><td><b>${h(l.label)}</b>${aiPill}</td><td>${h(l.region)}</td>
     <td class="mono">${l.station_count || 0}/${l.roster_count || 0}</td>
     <td class="mono">${(l.row_count || 0).toLocaleString()}</td>
     <td class="mono"><span class="pill ${l.health}">${hours(l.last_capture_age_hours)}</span>${l.note ? ` <span class="muted">${h(l.note)}</span>` : ""}</td>
     <td class="mono">${hours(l.run_age_hours)}</td>
     <td class="mono">${U.p0_fusion_excluded && U.p0_fusion_excluded[l.system_id] ? "不入" : "可入"}</td>
-    <td class="mono">${(U.p1_feature_systems || {})[l.system_id] || 0} 站</td></tr>`).join("");
+    <td class="mono">${(U.p1_feature_systems || {})[l.system_id] || 0} 站</td></tr>`;
+  }).join("");
   const labels = Object.fromEntries((R.lanes || []).map(l => [l.system_id, l.label]));
   const maxAge = R.max_run_age_hours ?? 12;
   const stationRows = Object.entries(R.stations || {}).flatMap(([sid, list]) => (list || []).map(e => `<tr>

@@ -3184,7 +3184,44 @@ function sdTemperature(value, day){ return value == null ? "—（未记录）" 
 // before, and whether F reads it; the rest in tooltips.
 const SD_DET_LABEL = {AIFS:"AIFS 单成员", IFS_HRES:"IFS HRES", GFS:"GFS", AIGFS:"AIGFS", GDPS:"GDPS",
   ICON_GLOBAL:"ICON 全球", ARPEGE:"ARPEGE", UKMO_GLOBAL:"UKMO", GFS_SFLUX:"GFS 通量格", GFS_HOURLY:"GFS 逐小时",
+  AURO_IFS:"Aurora 0.25° AI", WN3_0P05:"WeatherNext 3 (5km)",
   IFS9KM:"IFS 9km", UKMO10:"UKMO 10km", CMA:"CMA GRAPES", HRRR:"HRRR", NBM:"NBM", ICON_EU:"ICON-EU", MSM:"JMA MSM"};
+// Explicit visual metadata for newly onboarded native AI deterministic models
+// (read-only UI presentation from existing p0_ngr / collector payloads).
+const SD_DET_META = {
+  AURO_IFS: {
+    systemId: "NOAA_MLWP_AURO_IFS_025",
+    label: "Aurora 0.25° AI",
+    short: "Aurora AI",
+    badge: "AI · 0.25° · lsm门控",
+    shortBadge: "AI · 0.25°",
+    badgeCls: "det-ai-auro",
+    rowCls: "det-row-auro",
+    chipCls: "sd-det-ai-auro",
+    scope: "全球原生 AI（lsm 连续门控）",
+    desc: "Microsoft Aurora 0.25°（NOAA MLWP S3 · 6h步 · 经 ifs_0p25 lsm 海岸连续阀门加权）",
+  },
+  WN3_0P05: {
+    systemId: "GOOGLE_WN3_0P05_STAT_MEAN",
+    label: "WeatherNext 3 (5km)",
+    short: "WN3 5km",
+    badge: "AI · 5km 站点头",
+    shortBadge: "AI · 5km",
+    badgeCls: "det-ai-wn3",
+    rowCls: "det-row-wn3",
+    chipCls: "sd-det-ai-wn3",
+    scope: "全球原生 AI（0.05° 逐小时）",
+    desc: "Google WeatherNext 3 0.05°/5km 站点头逐小时 AI（GCS Zarr v3 · 零海拔偏置）",
+  },
+};
+const SD_DET_NEW_AI_ORDER = ["WN3_0P05", "AURO_IFS"];
+const SD_DET_META_BY_SID = Object.fromEntries(Object.values(SD_DET_META).map(m => [m.systemId, m]));
+function sdDetBadge(p, compact){
+  const m = SD_DET_META[p];
+  if(!m) return "";
+  const txt = compact ? m.shortBadge : m.badge;
+  return ` <span class="pill ${m.badgeCls}" title="${(typeof sdEsc === "function" ? sdEsc : h)(m.desc)}">${txt}</span>`;
+}
 // The estimate cards' trend: time across, temperature up (user 2026-10-18
 // 「两个曲线加时间」「横坐标：时间，纵坐标：温度」).  lines: [{pts: [[at, °C]],
 // stroke, dash, width}]; band: [[at, lower, upper]] shaded under the lines.

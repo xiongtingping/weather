@@ -433,11 +433,13 @@ function sdDeterministic(day, chain){
       ? `\nL1 地形 ${sdTempSg(basis.l1[r.product] || 0, 2, day)} · L2 逐站偏置 ${sdTempSg(basis.l2[r.product] || 0, 2, day)}（合计 ${sdTempSg(b, 2, day)}）→ 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : (wVal != null ? `；单站专属权重 ${(wVal * 100).toFixed(1)}%` : "")}`
       : `\n全队偏差 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : ""}`;
     const labelKey = r.displayProduct || r.product;
-    const tip = `${r.system_id}\n起报 ${String(r.run_init_utc).slice(5, 16).replace("T", " ")}Z，到货 ${sdLocal(r.knowable_at_utc, true)}（当地）`
+    const aiMeta = (typeof SD_DET_META !== "undefined" && SD_DET_META[labelKey]) || null;
+    const tip = `${r.system_id}${aiMeta ? ` · ${aiMeta.desc}` : ""}\n起报 ${String(r.run_init_utc).slice(5, 16).replace("T", " ")}Z，到货 ${sdLocal(r.knowable_at_utc, true)}（当地）`
       + (r.prev_run_init_utc ? `\n上一轮 ${run(r.prev_run_init_utc)}：${sdTemp(r.prev_tmax_c, 2, day)}` : "")
       + (basis.ngr ? debiasNote
         : r.in_f ? "\n挂牌前 F 读这一家" : r.relay ? "\n经 Open-Meteo 转发，不进 F" : "\n采集了，不进 F");
-    return `<div class="sd-det${basis.ngr ? (!ded && setters.has(r.product) ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
+    const chipAiCls = aiMeta ? ` ${aiMeta.chipCls}` : "";
+    return `<div class="sd-det${chipAiCls}${basis.ngr ? (!ded && setters.has(r.product) ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
       + `<b>${sdTempV(r.tmax_c, 1, day)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdTempDiffV(d, 1, day)}</span><span>${tag}</span></div></div>`;
   }).join("");
   const title = "确定性预报";
@@ -496,8 +498,9 @@ function sdDeterministic(day, chain){
   // the listing-time F of charter 267 is an execution-layer number below it.
   if(chain && ngr.f_c != null) {
     const mv = med.length > 1 ? med[med.length - 1][1] - med[med.length - 2][1] : null;
+    const globCnt = (((typeof D !== "undefined" && D.p0_ngr && D.p0_ngr.det_products) || []).length) || 8;
     const scopeNote = basis.v3
-      ? `${rows.length} 家原生确定性（7 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
+      ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
     return sdChainCard({title, tag: "F v2 · 全队链", color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
@@ -575,8 +578,11 @@ function sdNgrDetTable(day, G){
     const due = nextInit && lag != null ? new Date(nextInit.getTime() + lag * 3600e3) : null;
     const late = due ? (Date.now() - due.getTime()) / 3600e3 : null;
     const one = (x, i) => `<span class="${Math.abs(x[1]) < 0.05 ? "flat" : x[1] > 0 ? "up" : "down"}">${i ? "" : "<b>"}${String(x[0]).slice(11, 13)}Z ${sdTempDiffV(x[1], 1, day)}${i ? "" : "</b>"}</span>`;
-    const bTip = hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 逐站收缩偏置 ${sdTempSg(L2[p] || 0, 2, day)}` : "全队偏差";
-    return `<tr><td><b>${sdEsc(SD_DET_LABEL[p] || p)}</b><div class="muted sd-sub">${sdEsc(p)}</div></td>
+    const aiMeta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || null;
+    const aiBadge = typeof sdDetBadge === "function" ? sdDetBadge(p, true) : "";
+    const aiExtra = p === "AURO_IFS" ? " · 含 ifs_0p25 lsm 海岸连续门控" : (p === "WN3_0P05" ? " · 0.05° 5km 站点头逐小时（零海拔偏置）" : "");
+    const bTip = (hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 逐站收缩偏置 ${sdTempSg(L2[p] || 0, 2, day)}` : "全队偏差") + aiExtra;
+    return `<tr class="${aiMeta ? aiMeta.rowCls : ""}"${aiMeta ? ` title="${sdEsc(aiMeta.desc)}"` : ""}><td><b>${sdEsc(SD_DET_LABEL[p] || p)}</b>${aiBadge}<div class="muted sd-sub">${sdEsc(p)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮：起报当地 ${init ? sdLocal(init, true) : "—"}（${init ? `${String(init).slice(11, 13)}Z` : "—"}）`)}">${init ? sdLocal(init, true) : "—"}</div>${nextInit ? `<div class="muted sd-sub sd-next" title="${sdEsc(`下一轮（${nextInit.toISOString().slice(11, 13)}Z）：预计被 P0 用上的当地时间（按这家在本站的节奏推算）`)}">${sdLocal(due.toISOString(), true)}${late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>` : ""}</td>
       <td class="mono">${sdTemp(v, 1, day)}${prev ? `<div class="muted sd-sub">上一轮 ${sdTempV(prev[1], 1, day)}</div>` : ""}</td>
       <td class="mono ${b > 0 ? "up" : "down"}" title="${sdEsc(bTip)}">${b == null ? "—" : sdTempDiffV(b, 2, day)}</td>
