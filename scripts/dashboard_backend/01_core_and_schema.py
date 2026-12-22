@@ -2418,6 +2418,13 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
                 continue
             factors = [r["spread_factor"] for r in group]
             pick = lambda key: [float(r[key]) for r in group if r.get(key) is not None]  # noqa: E731
+            biases = pick("bias_c")
+            bias_sd = round(statistics.pstdev(biases), 3) if len(biases) >= 2 else (0.0 if biases else None)
+            ratios = [
+                float(r["rmse_c"]) / float(r["residual_sigma_c"])
+                for r in group
+                if r.get("rmse_c") is not None and r.get("residual_sigma_c") is not None and float(r["residual_sigma_c"]) > 1e-6
+            ]
             summary.append({
                 "label": label, "system_id": system_id, "lead": lead,
                 "fits": len(group),
@@ -2426,9 +2433,14 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
                 "factor_median": _quantile(factors, 0.5),
                 "factor_p90": _quantile(factors, 0.9),
                 "over_confident_share": sum(1 for f in factors if f > 1.05) / len(factors),
+                "under_confident_share": sum(1 for f in factors if f < 0.95) / len(factors),
+                "extreme_factor_n": sum(1 for f in factors if f <= 0.30 or f >= 3.0),
                 "member_spread_c": _quantile(pick("member_spread_c"), 0.5),
                 "residual_sigma_c": _quantile(pick("residual_sigma_c"), 0.5),
                 "rmse_c": _quantile(pick("rmse_c"), 0.5),
+                "rmse_to_sigma": _quantile(ratios, 0.5),
+                "bias_median": _quantile(biases, 0.5),
+                "bias_sd": bias_sd,
             })
     rows.sort(key=lambda r: (r["label"], r["lead"], -r["spread_factor"]))
     return {"available": bool(rows), "summary": summary, "rows": rows}

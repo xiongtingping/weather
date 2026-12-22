@@ -1850,9 +1850,49 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "station_bias_counts": {str(p): len(v) for p, v in (raw.get("station_bias") or {}).items()
                                 if isinstance(v, Mapping)},
         "det_whitebox": _build_det_whitebox(raw, NGR),
+        "ens_whitebox": _build_ens_dist_whitebox(raw),
         "counts": raw.get("counts") or {},
         "listing_forecast": listing_summary,
         "fleet": fleet,
+    }
+
+
+def _build_ens_dist_whitebox(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Read-only diagnostic white-box summary for P0 ensemble family skill sharpening
+    (ens_skill_mult) and distribution-layer station extremes (station_sd_mult / station_rad_prior)."""
+
+    esm = raw.get("ens_skill_mult") or {}
+    fam_skill: dict[str, dict[str, Any]] = {}
+    for fam, st_map in esm.items():
+        if not isinstance(st_map, Mapping):
+            continue
+        vals = sorted(float(v) for v in st_map.values() if isinstance(v, (int, float)) and math.isfinite(float(v)))
+        if not vals:
+            continue
+        fam_skill[str(fam)] = {
+            "n": len(vals),
+            "med": round(_q_sorted(vals, 0.5) or 0.0, 3),
+            "sd": round(statistics.pstdev(vals), 3) if len(vals) >= 2 else 0.0,
+            "min": round(vals[0], 2),
+            "max": round(vals[-1], 2),
+        }
+
+    def _extremes(mapping: Any, n_side: int = 3, digits: int = 3) -> dict[str, Any]:
+        if not isinstance(mapping, Mapping):
+            return {"low": [], "high": []}
+        items = sorted(
+            ((str(k), float(v)) for k, v in mapping.items() if isinstance(v, (int, float)) and math.isfinite(float(v))),
+            key=lambda kv: kv[1],
+        )
+        return {
+            "low": [{"station": k, "val": round(v, digits)} for k, v in items[:n_side]],
+            "high": [{"station": k, "val": round(v, digits)} for k, v in reversed(items[-n_side:])],
+        }
+
+    return {
+        "ens_skill_by_family": fam_skill,
+        "sd_mult_extremes": _extremes(raw.get("station_sd_mult"), 3, 3),
+        "rad_prior_extremes": _extremes(raw.get("station_rad_prior"), 3, 3),
     }
 
 
@@ -2225,9 +2265,24 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     mo = modes.get("METAR_ONLY_NO_SAT") or {}
     pf_fs = list(fs.get("physics_fleet") or [])
     pf_mo = list(mo.get("physics_fleet") or [])
-    ret_mean = set(int(i) for i in (doc.get("retired_mean_slots") or []))
-    ret_scale = set(int(i) for i in (doc.get("retired_scale_slots") or []))
+    ret_mean_base = set(int(i) for i in (doc.get("retired_mean_slots") or []))
+    ret_mean_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_mean_slots") or []))
+    ret_mean = ret_mean_base | ret_mean_fs
+    ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
+    ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
+    ret_scale = ret_scale_base | ret_scale_fs
     ret_pool = set(int(i) for i in (doc.get("retired_pool_slots") or []))
+
+    foehn_configured_stations: set[str] | None = None
+    try:
+        from bayes_basket_target import seb_bayes_p1 as _seb_p1  # noqa: PLC0415
+        _cfg_foehn = set(getattr(_seb_p1, "_V3_GEO_DOWNSLOPE_FOEHN", {}).keys()) | set(
+            getattr(_seb_p1, "_V3_GEO_WARM_OFFSHORE", {}).keys()
+        )
+        if _cfg_foehn:
+            foehn_configured_stations = {str(s).upper() for s in _cfg_foehn}
+    except Exception:  # noqa: BLE001
+        foehn_configured_stations = None
 
     def _safe_idx(vec: Sequence[Any], idx: int) -> float | None:
         if 0 <= idx < len(vec) and vec[idx] is not None:
@@ -2269,10 +2324,22 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "station_season_count": len(m_doc.get("physics_by_station_season") or {}),
         }
 
-    ss_vecs = [
-        vec for vec in (fs.get("physics_by_station_season") or {}).values()
+    ss_items = [
+        (str(k), vec) for k, vec in sorted((fs.get("physics_by_station_season") or {}).items())
         if isinstance(vec, Sequence) and len(vec) >= 49
     ]
+
+    def _ss_station_code(ss_key: str) -> str:
+        if ":" in ss_key:
+            return ss_key.split(":", 1)[0].upper()
+        if "|" in ss_key:
+            return ss_key.split("|", 1)[0].upper()
+        return ss_key.upper()
+
+    def _is_slot_eligible(kind: str, idx: int, st_code: str) -> bool:
+        if kind == "mean" and idx == 6 and foehn_configured_stations is not None:
+            return st_code.upper() in foehn_configured_stations
+        return True
 
     def _dist_stats(vals: list[float], d: int = 4) -> dict[str, Any]:
         if not vals:
@@ -2299,10 +2366,13 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     mean_slots = []
     for idx, code, ch, lbl, bnd in _SEB_MEAN_SLOT_SPECS:
-        st_dist = _dist_stats([float(v[4 + idx]) for v in ss_vecs], d=4)
+        elig_vals = [float(v[4 + idx]) for k, v in ss_items if _is_slot_eligible("mean", idx, _ss_station_code(k))]
+        st_dist = _dist_stats(elig_vals, d=4)
         mean_slots.append({
             "idx": idx, "code": code, "channel": ch, "label": lbl, "bound": bnd,
             "retired": idx in ret_mean,
+            "retired_full_sat_only": (idx in ret_mean_fs) and (idx not in ret_mean_base),
+            "eligible_ss_count": len(elig_vals),
             "w_full_sat": _safe_idx(pf_fs, 4 + idx),
             "w_metar_only": _safe_idx(pf_mo, 4 + idx),
             "ss_median": st_dist["median"],
@@ -2313,10 +2383,13 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     scale_slots = []
     for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS:
-        st_dist = _dist_stats([float(v[33 + idx]) for v in ss_vecs], d=4)
+        elig_vals = [float(v[33 + idx]) for k, v in ss_items if _is_slot_eligible("scale", idx, _ss_station_code(k))]
+        st_dist = _dist_stats(elig_vals, d=4)
         scale_slots.append({
             "idx": idx, "code": code, "label": lbl, "bound": bnd,
             "retired": idx in ret_scale,
+            "retired_full_sat_only": (idx in ret_scale_fs) and (idx not in ret_scale_base),
+            "eligible_ss_count": len(elig_vals),
             "w_full_sat": _safe_idx(pf_fs, 33 + idx),
             "w_metar_only": _safe_idx(pf_mo, 33 + idx),
             "ss_median": st_dist["median"],
@@ -2414,9 +2487,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         dyn_vals["s0"].append(float(vec[33]))
         dyn_vals["c_tau"].append(float(vec[34]))
         for idx, *_ in active_mean_specs:
-            mean_vals_by_idx[idx].append(float(vec[4 + idx]))
+            if _is_slot_eligible("mean", idx, _st_code):
+                mean_vals_by_idx[idx].append(float(vec[4 + idx]))
         for idx, *_ in active_scale_specs:
-            scale_vals_by_idx[idx].append(float(vec[33 + idx]))
+            if _is_slot_eligible("scale", idx, _st_code):
+                scale_vals_by_idx[idx].append(float(vec[33 + idx]))
 
     dyn_med_mad = {k: _med_mad(vs) for k, vs in dyn_vals.items()}
     mean_med_mad = {idx: _med_mad(vs) for idx, vs in mean_vals_by_idx.items()}
@@ -2426,9 +2501,15 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     outlier_candidates: list[dict[str, Any]] = []
     pinned_zero_acc: dict[tuple[str, int], dict[str, Any]] = {}
     for idx, code, lbl, bnd in active_mean_specs:
-        pinned_zero_acc[("mean", idx)] = {"kind": "mean", "idx": idx, "code": code, "label": lbl, "bound": bnd, "zero_count": 0, "total": len(parsed_ss), "samples": []}
+        pinned_zero_acc[("mean", idx)] = {
+            "kind": "mean", "idx": idx, "code": code, "label": lbl, "bound": bnd,
+            "zero_count": 0, "total": len(mean_vals_by_idx[idx]), "samples": [],
+        }
     for idx, code, lbl, bnd in active_scale_specs:
-        pinned_zero_acc[("scale", idx)] = {"kind": "scale", "idx": idx, "code": code, "label": lbl, "bound": bnd, "zero_count": 0, "total": len(parsed_ss), "samples": []}
+        pinned_zero_acc[("scale", idx)] = {
+            "kind": "scale", "idx": idx, "code": code, "label": lbl, "bound": bnd,
+            "zero_count": 0, "total": len(scale_vals_by_idx[idx]), "samples": [],
+        }
 
     for st_code, seas, vec in parsed_ss:
         a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
@@ -2459,6 +2540,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for idx, code, _lbl, _bnd in active_mean_specs:
             val = float(vec[4 + idx])
             m_weights[str(idx)] = round(val, 4)
+            if not _is_slot_eligible("mean", idx, st_code):
+                continue
             if abs(val) <= 1e-6:
                 pz = pinned_zero_acc[("mean", idx)]
                 pz["zero_count"] += 1
@@ -2535,9 +2618,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             row["zero_pct"] = None
             row["outlier_gt35_count"] = 0
         else:
-            zc = int(pinned_zero_acc.get(("mean", int(row["idx"])), {}).get("zero_count", 0))
+            pz_e = pinned_zero_acc.get(("mean", int(row["idx"])), {})
+            zc = int(pz_e.get("zero_count", 0))
+            den = int(pz_e.get("total", n_ss_total))
             row["zero_count"] = zc
-            row["zero_pct"] = round(100.0 * zc / n_ss_total, 1) if n_ss_total > 0 else None
+            row["zero_pct"] = round(100.0 * zc / den, 1) if den > 0 else None
             row["outlier_gt35_count"] = int(out35_by_slot.get(("mean", int(row["idx"])), 0))
 
     for row in scale_slots:
@@ -2546,16 +2631,18 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             row["zero_pct"] = None
             row["outlier_gt35_count"] = 0
         else:
-            zc = int(pinned_zero_acc.get(("scale", int(row["idx"])), {}).get("zero_count", 0))
+            pz_e = pinned_zero_acc.get(("scale", int(row["idx"])), {})
+            zc = int(pz_e.get("zero_count", 0))
+            den = int(pz_e.get("total", n_ss_total))
             row["zero_count"] = zc
-            row["zero_pct"] = round(100.0 * zc / n_ss_total, 1) if n_ss_total > 0 else None
+            row["zero_pct"] = round(100.0 * zc / den, 1) if den > 0 else None
             row["outlier_gt35_count"] = int(out35_by_slot.get(("scale", int(row["idx"])), 0))
 
     art_reg = doc.get("stage_a_regularization") if isinstance(doc.get("stage_a_regularization"), Mapping) else {}
     active_mean_rows = [r for r in mean_slots if not r["retired"]]
     active_scale_rows = [r for r in scale_slots if not r["retired"]]
     mean_zero_tot = sum(int(r.get("zero_count") or 0) for r in active_mean_rows)
-    mean_zero_den = len(active_mean_rows) * n_ss_total
+    mean_zero_den = sum(int(r.get("eligible_ss_count") or n_ss_total) for r in active_mean_rows)
     mean_pinned_zero_pct = round(100.0 * mean_zero_tot / mean_zero_den, 1) if mean_zero_den > 0 else None
     mean_high_zero_slots = [r for r in active_mean_rows if (r.get("zero_pct") or 0.0) >= 35.0]
     b0_list = dyn_vals["b0"]
@@ -3082,6 +3169,24 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
         except (TypeError, ValueError):
             probs, ords, mode_b, mode_p = {}, {}, None, None
 
+        # Live P1 distribution diagnostics (entropy, normalized entropy H_tilde for brake, rung variance/SD)
+        p1_h_norm: float | None = None
+        p1_eff_rungs: float | None = None
+        p1_rung_sd: float | None = None
+        p1_rung_var: float | None = None
+        if probs:
+            k_bins = len(probs)
+            pos_p = [pv for pv in probs.values() if pv > 1e-12]
+            if pos_p and k_bins >= 2:
+                h_nat = -sum(pv * math.log(pv) for pv in pos_p)
+                p1_h_norm = h_nat / math.log(k_bins)
+                p1_eff_rungs = math.exp(h_nat)
+            if ords and set(probs).issubset(ords):
+                mean_o = sum(pv * ords[bk] for bk, pv in probs.items())
+                var_o = sum(pv * ((ords[bk] - mean_o) ** 2) for bk, pv in probs.items())
+                p1_rung_var = max(0.0, var_o)
+                p1_rung_sd = math.sqrt(p1_rung_var)
+
         sb = upd.get("seb_bayes_p1") if isinstance(upd.get("seb_bayes_p1"), Mapping) else None
         if sb:
             c_fut = _fnum(sb.get("c_fut_max_c"))
@@ -3243,6 +3348,13 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 "pseb_mode_prob": round(pseb_mp, 3) if pseb_mp is not None else None,
                 "p1_mode_bucket": mode_b,
                 "p1_mode_prob": round(mode_p, 3) if mode_p is not None else None,
+                "p1_delta_total_c": round(float(upd["delta_total_c"]), 3) if _fnum(upd.get("delta_total_c")) is not None else None,
+                "p1_delta_abs_c": round(abs(float(upd["delta_total_c"])), 3) if _fnum(upd.get("delta_total_c")) is not None else None,
+                "p1_h_norm": round(p1_h_norm, 3) if p1_h_norm is not None else None,
+                "p1_eff_rungs": round(p1_eff_rungs, 2) if p1_eff_rungs is not None else None,
+                "p1_rung_sd": round(p1_rung_sd, 3) if p1_rung_sd is not None else None,
+                "p1_rung_var": round(p1_rung_var, 3) if p1_rung_var is not None else None,
+                "p1_mode_agree_pseb": (1.0 if (mode_b is not None and pseb_mb is not None and mode_b == pseb_mb) else (0.0 if (mode_b is not None and pseb_mb is not None) else None)),
             })
 
         if st == "ZUUU":
@@ -3296,6 +3408,8 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
             "p_peak_locked", "pi_break", "pi_adv", "w_tail", "whipsaw_2h_c",
             "sky_c", "rad_c", "entrain_c", "wind_c", "upper_air_c",
             "shallow_inv_c", "snow_pin", "post_pk_adv",
+            "p1_delta_total_c", "p1_delta_abs_c", "p1_h_norm", "p1_eff_rungs",
+            "p1_rung_sd", "p1_rung_var", "p1_mode_prob", "p1_mode_agree_pseb",
         )
     }
 
@@ -3393,7 +3507,9 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
             f" {receipt.format('centre_terms.f_pull_c')}, {receipt.format('centre_terms.f_weight')},"
             f" {receipt.format('f_c')}, {receipt.format('mu_c')}, {receipt.format('sd_c')},"
             f" {receipt.format('sd_det_c')}, {receipt.format('z')},"
-            f" {receipt.format('centre_terms.ensemble_c')}, {receipt.format('det_gfs_source')}"
+            f" {receipt.format('centre_terms.ensemble_c')}, {receipt.format('det_gfs_source')},"
+            f" {receipt.format('family_moments')}, {receipt.format('family_priors')},"
+            f" {receipt.format('centre_terms')}, {receipt.format('df')}"
             " FROM basket_probability_envelope WHERE station_id=? AND stage='P0' AND state='COMMITTED'"
             " AND decision_at_utc>=? ORDER BY decision_at_utc DESC", (station, since)):
             rows.setdefault((station, str(row[0])), row[1:])
@@ -3406,7 +3522,16 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
     gaps_abs: list[float] = []
     divergent_candidates: list[dict[str, Any]] = []
     sflux_live_n = 0
-    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src) in rows.items():
+    # Ensemble pool (S_E, within/between variance decomposition, live family shares & widths)
+    se_vals: list[float] = []
+    var_within_shares: list[float] = []
+    fam_w_live: dict[str, list[float]] = {}
+    fam_s_live: dict[str, list[float]] = {}
+    # Distribution layer live (sd_c, theoretical variance, centre_terms magnitudes)
+    p0_sds: list[float] = []
+    p0_theo_vars: list[float] = []
+    ct_abs: dict[str, list[float]] = {k: [] for k in ("f_pull_c", "radiation_c", "rad_prior_c", "cloud_lat_c", "peak_off_noon_c", "constant_c")}
+    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val) in rows.items():
         key = str(state or "NO_RECEIPT") + ("" if not reason else f":{reason}")
         states[key] = states.get(key, 0) + 1
         if state == "SERVED":
@@ -3420,6 +3545,50 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
                 f_weights.append(float(fw))
             if gfs_src == "GFS_SFLUX":
                 sflux_live_n += 1
+            if sdc is not None:
+                sdf = float(sdc)
+                p0_sds.append(sdf)
+                df_f = float(df_val) if df_val is not None else None
+                tv = (sdf * sdf * df_f / (df_f - 2.0)) if (df_f is not None and df_f > 2.05) else (sdf * sdf)
+                p0_theo_vars.append(tv)
+            if ct_raw:
+                try:
+                    ct_obj = json.loads(ct_raw) if isinstance(ct_raw, str) else ct_raw
+                except (TypeError, ValueError):
+                    ct_obj = {}
+                if isinstance(ct_obj, Mapping):
+                    for ck in ct_abs:
+                        cv = ct_obj.get(ck)
+                        if isinstance(cv, (int, float)) and math.isfinite(float(cv)):
+                            ct_abs[ck].append(abs(float(cv)))
+            if fm_raw:
+                try:
+                    fm_obj = json.loads(fm_raw) if isinstance(fm_raw, str) else fm_raw
+                    fp_obj = (json.loads(fp_raw) if isinstance(fp_raw, str) else fp_raw) if fp_raw else {}
+                except (TypeError, ValueError):
+                    fm_obj, fp_obj = {}, {}
+                if isinstance(fm_obj, Mapping) and fm_obj:
+                    wt_map: dict[str, float] = {}
+                    for fam, mom in fm_obj.items():
+                        if isinstance(mom, (list, tuple)) and len(mom) >= 2:
+                            try:
+                                mf, sf = float(mom[0]), float(mom[1])
+                            except (TypeError, ValueError):
+                                continue
+                            fam_s_live.setdefault(str(fam), []).append(sf)
+                            w_raw = fp_obj.get(fam, 1.0) if isinstance(fp_obj, Mapping) else 1.0
+                            wt_map[str(fam)] = max(float(w_raw or 0.0), 1e-4)
+                    wt_tot = sum(wt_map.values())
+                    if wt_tot > 0.0:
+                        mu_pool = sum((wt_map[f] / wt_tot) * float(fm_obj[f][0]) for f in wt_map)
+                        v_within = sum((wt_map[f] / wt_tot) * (float(fm_obj[f][1]) ** 2) for f in wt_map)
+                        v_between = sum((wt_map[f] / wt_tot) * ((float(fm_obj[f][0]) - mu_pool) ** 2) for f in wt_map)
+                        v_tot = v_within + v_between
+                        if v_tot > 1e-9:
+                            se_vals.append(math.sqrt(v_tot))
+                            var_within_shares.append(100.0 * v_within / v_tot)
+                        for f, wv in wt_map.items():
+                            fam_w_live.setdefault(f, []).append(100.0 * wv / wt_tot)
             gap_v = None
             if fc is not None and ens_c is not None:
                 gap_v = float(fc) - float(ens_c)
@@ -3442,6 +3611,10 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
     gaps_signed.sort()
     gaps_abs.sort()
     pulls.sort()
+    se_vals.sort()
+    var_within_shares.sort()
+    p0_sds.sort()
+    p0_theo_vars.sort()
     floor_hits = sum(1 for x in sd_dets if x <= 0.055)
     divergent_candidates.sort(
         key=lambda r: (abs(r["gap_c"]) if r["gap_c"] is not None else 0.0, r["sd_det_c"] or 0.0),
@@ -3469,12 +3642,49 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
         "sflux_live_n": sflux_live_n,
         "top_divergent": divergent_candidates[:5],
     }
+    se_med = _q_sorted(se_vals, 0.5)
+    within_med = _q_sorted(var_within_shares, 0.5)
+    ens_live = {
+        "n": len(se_vals),
+        "se_med": None if se_med is None else round(se_med, 3),
+        "se_var_med": None if se_med is None else round(se_med * se_med, 3),
+        "se_p90": None if not se_vals else round(_q_sorted(se_vals, 0.9) or 0.0, 3),
+        "within_var_pct_med": None if within_med is None else round(within_med, 1),
+        "between_var_pct_med": None if within_med is None else round(100.0 - within_med, 1),
+        "by_family": {
+            f: {
+                "n": len(fam_s_live[f]),
+                "prior_pct_med": round(_q_sorted(sorted(fam_w_live.get(f) or []), 0.5) or 0.0, 1) if fam_w_live.get(f) else None,
+                "sigma_med": round(_q_sorted(sorted(fam_s_live[f]), 0.5) or 0.0, 2),
+            }
+            for f in sorted(fam_s_live)
+        },
+    }
+    p0_sd_med = _q_sorted(p0_sds, 0.5)
+    dist_live = {
+        "n": len(p0_sds),
+        "sd_med": None if p0_sd_med is None else round(p0_sd_med, 3),
+        "var_med": None if p0_sd_med is None else round(p0_sd_med * p0_sd_med, 3),
+        "theo_var_med": None if not p0_theo_vars else round(_q_sorted(p0_theo_vars, 0.5) or 0.0, 3),
+        "sd_p90": None if not p0_sds else round(_q_sorted(p0_sds, 0.9) or 0.0, 3),
+        "sd_max": None if not p0_sds else round(p0_sds[-1], 3),
+        "centre_terms_abs": {
+            ck: {
+                "med": round(_q_sorted(sorted(vals), 0.5) or 0.0, 3),
+                "p90": round(_q_sorted(sorted(vals), 0.9) or 0.0, 3),
+                "max": round(max(vals), 2),
+            }
+            for ck, vals in ct_abs.items() if vals
+        },
+    }
     return {
         "hours": P0_NGR_FLEET_HOURS, "station_days": len(rows), "states": states,
         "served": sum(n for k, n in states.items() if k == "SERVED"),
         "f_pull_abs_median_c": statistics.median(pulls) if pulls else None,
         "f_pull_abs_max_c": max(pulls) if pulls else None,
         "det_live": det_live,
+        "ens_live": ens_live,
+        "dist_live": dist_live,
         "rows": [{"station_id": st, "event_date": day, "decided_at_utc": v[0], "state": v[1], "reason": v[2],
                   "f_pull_c": v[3], "f_weight": v[4], "f_c": v[5], "mu_c": v[6], "sd_c": v[7],
                   "sd_det_c": v[8], "z": v[9], "ensemble_c": v[10], "det_gfs_source": v[11]}

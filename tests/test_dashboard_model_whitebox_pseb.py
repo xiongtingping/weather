@@ -33,6 +33,9 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert wb["products"]["WN3_0P05"]["w_st_med_pct"] is not None
     assert wb["products"]["AIFS"]["st_bias_sd"] is not None
     assert wb["products"]["GFS"]["active_weight_stations"] + wb["products"]["GFS_SFLUX"]["active_weight_stations"] == 49
+    ewb = p0["ens_whitebox"]
+    assert isinstance(ewb, dict) and "ens_skill_by_family" in ewb and "sd_mult_extremes" in ewb
+    assert len(ewb["sd_mult_extremes"]["low"]) == 3 and len(ewb["sd_mult_extremes"]["high"]) == 3
 
     mb = C.collect_mos_bayes(live={
         "hours": 18, "served_stations": 48, "total_stations": 48,
@@ -82,9 +85,17 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert isinstance(sb["v32_architecture"], dict)
     assert sb["v32_architecture"]["active_profile"] == "V34_0_P2_OU_NIS_SB_FRZ"
     assert len(sb["mean_slots"]) == 29
-    assert sb["active_mean_count"] == 21 and sb["retired_mean_count"] == 8
+    assert sb["active_mean_count"] == 19 and sb["retired_mean_count"] == 10
+    assert sb["mean_slots"][1]["retired"] is True and sb["mean_slots"][1]["retired_full_sat_only"] is True
+    assert sb["mean_slots"][26]["retired"] is True and sb["mean_slots"][26]["retired_full_sat_only"] is True
+    assert sb["mean_slots"][26]["zero_pct"] is None and sb["mean_slots"][26]["w_metar_only"] != 0.0
+    assert sb["mean_slots"][6]["eligible_ss_count"] < 98
+    assert sb["mean_slots"][6]["zero_pct"] < 25.0
     assert len(sb["scale_slots"]) == 15
-    assert sb["active_scale_count"] == 12 and sb["retired_scale_count"] == 3
+    assert sb["active_scale_count"] == 10 and sb["retired_scale_count"] == 5
+    assert sb["scale_slots"][5]["retired"] is True and sb["scale_slots"][5]["retired_full_sat_only"] is True
+    assert sb["scale_slots"][13]["retired"] is True and sb["scale_slots"][13]["retired_full_sat_only"] is True
+    assert sb["scale_slots"][13]["zero_pct"] is None and sb["scale_slots"][13]["w_metar_only"] != 0.0
     assert len(sb["pool_slots"]) == 11
     assert sb["active_pool_count"] == 10 and sb["retired_pool_count"] == 1
     assert sb["pool_slots"][3]["retired"] is True
@@ -120,8 +131,8 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert reg["reg_st_base"] == pytest.approx(5e-3)
     assert reg["reg_st_scale"] == pytest.approx(1e-2)
     assert reg["reg_st_upper_air"] == pytest.approx(1.2e-2)
-    assert reg["nominal_active_dof"] == 3637
-    assert reg["mean_pinned_zero_pct"] is not None and 0.0 <= reg["mean_pinned_zero_pct"] < 30.0
+    assert reg["nominal_active_dof"] == 3245
+    assert reg["mean_pinned_zero_pct"] is not None and 0.0 <= reg["mean_pinned_zero_pct"] < 15.0
     assert reg["b0_span"] is not None and reg["b0_span"] > 0.5
     assert sb["mean_slots"][0]["zero_pct"] is not None and sb["mean_slots"][0]["outlier_gt35_count"] >= 0
     assert sb["mean_slots"][2]["retired"] is True and sb["mean_slots"][2]["zero_pct"] is None
@@ -225,7 +236,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "const s4 = psebPhysicsBoard();\n"
         "const s5 = mosBayesBoard();\n"
         "const all = s1 + s1d + s2 + s3 + s4 + s5;\n"
-        "for (const needle of ['内部离散 SD', '跨阵营均值差', '站间偏置 SD [min, max]', '权重占比（中位 · 逐站区间）', '盆地专属确定性', '门控与高分歧诊断明细', 'P_seb 物理层（Stage-A', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
+        "for (const needle of ['内部离散 SD', '跨阵营均值差', '站间偏置 SD [min, max]', '权重占比（中位 · 逐站区间）', '盆地专属确定性', '门控与高分歧诊断明细', '集合总离散 S', '集合方差来源（族内 / 族间）', '站级 g', '实盘 P0 尺度 σ · 理论方差', '平移 α', '盆地/逆温专属双侧辐射与尺度门', '实盘融合权重 w', 'P_seb 物理层（Stage-A', '29 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
         "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
         "}\n"
         "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"

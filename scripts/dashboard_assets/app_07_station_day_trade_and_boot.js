@@ -135,12 +135,38 @@ function sdApplyLiveMarket(key, live){
   }
   day.market = {...prev, ...live, trend};
   sdRefreshCalc(key, null);
+  if(typeof window !== "undefined" && typeof window.sdRefreshTriMarket === "function"){
+    window.sdRefreshTriMarket(day);
+  }
   const card = document.querySelector(`.sd-day[data-day="${key}"]`);
-  const grid = card && card.querySelector(".sd-market-box > .sd-grid");
-  if(grid && day.available && typeof sdSeries === "function" && typeof sdDistSvg === "function" && typeof sdBucketTable === "function"){
-    const S = sdSeries(day);
-    grid.innerHTML = `<div class="sd-cell"><div class="sd-t">概率分布（温度竖排，高温在上）</div>${sdDistSvg(day, S)}</div>`
-      + `<div class="sd-cell">${sdBucketTable(day, S)}</div>`;
+  if(card){
+    const bookByBkt = {};
+    ((day.market || {}).book || []).forEach(bk => { if(bk && bk.bucket) bookByBkt[bk.bucket] = bk; });
+    const mktVec = (day.market && day.market.vector) || {};
+    card.querySelectorAll(".sd-cmv-t td[data-sd-ask-bkt]").forEach(td => {
+      const bkt = td.getAttribute("data-sd-ask-bkt") || "";
+      const mkRow = bookByBkt[bkt] || null;
+      const rawAsk = mkRow ? (mkRow.best_ask ?? mkRow.yes_ask) : null;
+      const rawBid = mkRow ? (mkRow.best_bid ?? mkRow.yes_bid) : null;
+      const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+      const bid = rawBid != null && rawBid !== "" && isFinite(Number(rawBid)) ? Number(rawBid) : null;
+      const rawVec = mktVec[bkt] != null && isFinite(Number(mktVec[bkt])) ? Number(mktVec[bkt]) : null;
+      const mid = (bid != null && ask != null) ? 0.5 * (bid + ask)
+        : (ask != null ? 0.5 * ask : (bid != null ? 0.5 * (bid + 1.0) : rawVec));
+      const pExecStr = td.getAttribute("data-sd-pexec");
+      const deltaStr = td.getAttribute("data-sd-delta");
+      const pExecVal = pExecStr !== "" && pExecStr != null && isFinite(Number(pExecStr)) ? Number(pExecStr) : null;
+      const d = deltaStr !== "" && deltaStr != null && isFinite(Number(deltaStr)) ? Number(deltaStr) : null;
+      const edge = (pExecVal != null && mid != null) ? (pExecVal - mid) : null;
+      td.classList.toggle("sd-up", edge != null && edge >= 0.05);
+      const tipParts = [mid != null ? `市场中位价 ${(mid * 100).toFixed(1)}% (${mid.toFixed(3)})` : "暂无市场报价"];
+      if(bid != null) tipParts.push(`买一 ${bid.toFixed(3)}`);
+      if(ask != null) tipParts.push(`卖一 ${ask.toFixed(3)}`);
+      if(edge != null) tipParts.push(`P_exec − 市场 ${edge >= 0 ? "+" : "−"}${(Math.abs(edge) * 100).toFixed(1)}%`);
+      if(d != null) tipParts.push(`Δ(P1 − P0) ${(d >= 0 ? "+" : "−") + (Math.abs(d) * 100).toFixed(1)}%`);
+      td.setAttribute("title", tipParts.join(" · "));
+      td.textContent = mid == null ? "—" : `${(mid * 100).toFixed(1)}%`;
+    });
   }
 }
 function sdLoadMakers(key){
@@ -165,17 +191,18 @@ function sdCancelMaker(key, id){
     .catch(e => alert("撤单失败：" + (e.message || e)))
     .finally(() => sdLoadMakers(key));
 }
-// The open order tools' maker lists and live WS book, every 3 s (the walker moves orders every 5 s), and once soon after load.
+// Keep the visible station-day's live WS book (and any visible maker list) fresh every 3 s.
 const sdPollMakers = () => {
   if(document.hidden) return;
   SD.autoHoldTried = SD.autoHoldTried || {};
   document.querySelectorAll("[data-sd-maker]").forEach(el => {
     const card = el.closest(".sd-day");
-    const visible = !(card && card.hidden) && !!(card && card.offsetParent);
+    const cardVisible = !(card && card.hidden) && !!(card && card.offsetParent);
+    const makerVisible = cardVisible && !!el.offsetParent;
     if(card && card.hidden && !el.innerHTML) return;
     const key = el.dataset.sdMaker;
-    if(el.offsetParent || el.innerHTML) sdLoadMakers(key);
-    if(visible && key && SD.station){
+    if(cardVisible || el.offsetParent || el.innerHTML) sdLoadMakers(key);
+    if(makerVisible && key && SD.station){
       const st = sdCalcState(key), hkey = `${SD.station}|${key}`;
       if(!st.heldAt && !SD.autoHoldTried[hkey] && !SD.holding){
         SD.autoHoldTried[hkey] = true;
@@ -674,7 +701,7 @@ const GROUPS = [
   // 2026-09-16), and inside the model area one container per layer of the
   // probability chain (2026-09-18 -> 2026-12-17: explicit white-box P_seb Stage-A + P1 Stage-B).
   {id:"model", label:"模型", short:"模型", tone:"#d2a8ff",
-   note:`全链统一结构：总览（宪章 240）→ ① P0 盘前（${_CUR_P0_RULE}：单系统 / 多系统 / 分布层）→ ② P_seb 物理层（Stage-A 白盒）→ ③ P1·SEB 融合层（${_CUR_P1_VER} · Stage-B）`,
+   note:`全链统一结构：总览（宪章 240）→ ① P0 盘前（${_CUR_P0_RULE}：单系统 / 多系统 / 分布层）→ ② P_seb 物理层（Stage-A 白盒）→ ③ P1·SEB 融合层（${_CUR_P1_VER} · Stage-B）→ ④ L2 评估面板`,
    sections:[
      {box:"总览：现行全链与模型准不准", nav:"总览", kind:"audit",
       note:"现行全链状态 · 宪章 240 评估（LogScore / CRPS / Brier）· 逐站校准排序",
@@ -692,7 +719,10 @@ const GROUPS = [
      {box:`③ P1·SEB 融合层（Stage-B · ${_CUR_P1_VER}）`, nav:"P1·SEB", kind:"live",
       note:`现行唯一日内生产概率 ${_CUR_P1_VER}：P0 先验 × P_seb 物理后验经 S3_COND_M1_PRESERVE_P0_11（10 活跃全局标量，零单站特权）条件融合 ＋ 双模四门验收`,
       subnav:[["p1-pool","融合参数"],["p1-gates","四门验收"]],
-      sections:[[mosBayesBoard,"P1·SEB 融合层"]]}]},
+      sections:[[mosBayesBoard,"P1·SEB 融合层"]]},
+     {box:"④ L2 评估面板（实盘体制多档回测）", nav:"L2 评估", kind:"audit",
+      note:"官方 WS 多档 L2 回放评估面板：SHA256 同步态 · Act-45 OOS45 核心 KPI · 子车道拆解 · 5 地形簇与实时 5m 归档",
+      sections:[[l2EvalPanel,"L2 评估面板"]]}]},
   // User 2026-12-05: 前端模型隐藏不渲染「边际层」与「兑现层」板块内容。
 ];
 // Every section an area holds, through its containers.
@@ -765,6 +795,8 @@ const LANES = {
     role:`独立于 P0 池化的纯物理概率 P_seb：29 维均值通量算子（6 大正交通道 · 21 活跃/8 退役 · 0 符号违例）＋ 15 维异方差尺度 ＋ 辐射/平流三态突破混合 ＋ A2Floor 0-DOF 重尾垫层 ＋ 单次左删失硬下界`},
   "P1·SEB 融合层": {layer:"Stage-B · 现行唯一 P1（宪章 285）", status:"live",
     role:`现行唯一日内生产概率 ${_CUR_P1_VER}：以无掩码 P0 为先验根，与 Stage-A 冻结 P_seb 经 S3_COND_M1_PRESERVE_P0_11（10 活跃全局标量 · [3]bp=0 退役 · [8]k_dis≥0 单调 · 零单站特权）纯信息融合；83 天跨季因果面板重拟，四门全过`},
+  "L2 评估面板": {layer:"评估 · 多档 L2 回测", status:"audit",
+    role:"官方 WS 多档 L2 实盘体制回放评估面板：SHA256 同步态校验、Act-45 OOS45 净利/ROI/回撤/Sharpe、子车道拆解、5 地形簇与实时 5m 归档"},
   "P0＋MOS 贝叶斯": {layer:"Stage-B · 现行唯一 P1（宪章 285）", status:"live",
     role:`现行唯一日内生产概率 ${_CUR_P1_VER}：Stage-A 纯物理 P_seb × Stage-B 全局池化（10 活跃标量，零单站特权）`},
   "区域模型": {layer:"单系统＋日内 · 区域高分", status:"live",
@@ -783,9 +815,9 @@ const LANES = {
   "分布回归": {layer:`概率层 · 分布（${_CUR_P0_RULE}）`, status:"live",
     role:"Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},
   "在服务的权重": {layer:`概率层 · 融合（${_CUR_P0_RULE}）`, status:"live",
-    role:"分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/MAE^1.25），与纯原生确定性 F 精度感知融合份量"},
-  "确定性预报去偏": {layer:`概率层 · 单系统（F v2 · ${_CUR_P0_RULE}）`, status:"live",
-    role:`挂牌前 F 升级全 49 站去池化 v2（37 站专属）；P0 端 ${_DET_TOTAL_NOW} 家纯原生确定性（含 Aurora 0.25° AI lsm门控 / WeatherNext 3 5km 站点头）L1+L2 去收缩（0.75）＋因果 GFS_SFLUX（0.02°C）＋站级逆 MAE²（N0=6）`},
+    role:"分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/RMSE²）＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"},
+  "确定性预报去偏": {layer:`概率层 · 单系统（${_CUR_P0_RULE}）`, status:"live",
+    role:`${_DET_TOTAL_NOW} 家纯原生确定性（含 Aurora 0.25° AI lsm门控 / WeatherNext 3 5km 站点头）L1地形＋L2长短双窗(120d+6.5d)＋因果 GFS_SFLUX(0.015°C)＋逆 MAE²×账龄加权，输出均值 F 与内部离散 SD_w`},
   "逐站校准排序": {layer:"概率层 · 读数", status:"audit",
     role:"每站的中心偏差（真值−均值，档）与宽度÷误差各排一次名，站名点开最新挂牌的盘口"},
   // --- edge: what our probability is worth against the market ---
@@ -1162,12 +1194,11 @@ foldProseIn(document);
   // nothing (user 2026-10-17 「点击导航栏的“明日”，无法切换至“明日”视角」).
   // 曲线汇总 lands on the comparison chart (user 2026-10-18「曲线汇总加到导航栏」).
   // In page order (user 2026-11-02 「导航栏也要改下顺序」): TAF and METAR sit in 旁证 at the top.
-  const SD_PARTS = [["模型预测", ".sd-box-h", "模型预测"], ["盘前信号", ".sd-box-h", "预测（盘前预报）"],
+  const SD_PARTS = [["p0", ".sd-box-h", "模型预测", "hot"], ["盘前信号", ".sd-box-h", "预测（盘前预报）", "hot"],
     ["METAR 实况", ".sd-t", "METAR 实况", "hot"],
-    ["SEB-BSM 状态机", ".sd-box-h", "SEB-BSM 盘中物理状态机", "hot"],
-    ["P1 概率", ".sd-p1-hero-title", "P1 概率", "hot"],
-    ["执行层", ".sd-box-h", "执行层", "hot"],
-    ["市场和下单", ".sd-market-h", "市场和下单"]];
+    ["pseb", ".sd-box-h", "SEB-BSM 盘中物理状态机", "hot"],
+    ["p1", ".sd-p1-hero-title", "P1 概率", "hot"],
+    ["执行层", ".sd-box-h", "执行层", "hot"]];
   // "hot" entries stand out (user 2026-10-15「逐小时云与辐射：实况对预报：改为
   // 逐小时实况对预报，导航栏也突出！」).
   const SD_PARTS_HTML = `<span class="jump-sub">${SD_PARTS.map(([label, sel, text, hot]) =>
@@ -1311,8 +1342,23 @@ foldProseIn(document);
         goTo(document.querySelector("#sd-body .sd-tabs"));
         return;
       }
-      const node = [...document.querySelectorAll(`#sec-station-day ${sel}`)]
+      let node = [...document.querySelectorAll(`#sec-station-day ${sel}`)]
         .find(e => e.textContent.includes(text) && !e.closest("[hidden]"));
+      // Non-today tabs (yesterday/ahead) do not mount the live SEB-BSM shadow panel;
+      // fall back to the visible day's SEB physics breakdown / tri-dist / P1 card.
+      if(!node && text.includes("SEB-BSM")){
+        const visDay = document.querySelector("#sec-station-day .sd-day:not([hidden])");
+        if(visDay){
+          node = visDay.querySelector(".sd-p1-col-phys")
+            || visDay.querySelector(".sd-seb-kpi")
+            || visDay.querySelector(".sd-tri-box")
+            || visDay.querySelector(".sd-p1-hero-title")
+            || visDay.querySelector(".sd-box-p1");
+          const sebDet = node && (node.matches("details.sd-seb-detail") ? node : node.querySelector("details.sd-seb-detail"));
+          if(sebDet) sebDet.open = true;
+        }
+      }
+      if(!node) node = document.querySelector("#sd-body .sd-tabs") || document.getElementById("sec-station-day");
       for(let d = node && node.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
       goTo(node);
       return;
