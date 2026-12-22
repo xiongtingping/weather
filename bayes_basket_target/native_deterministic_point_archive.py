@@ -74,6 +74,8 @@ from __future__ import annotations
 import bz2
 import io
 import json
+import math
+import os
 import struct
 import threading
 import time
@@ -155,7 +157,7 @@ class ProductSpec:
     cycles: tuple[int, ...]
     step_hours: int
     index_kind: str  # "ecmwf_json" | "noaa_idx" | "whole_file" | "dwd_bz2" | "arpege_package" | "hdf5_chunks"
-    mask: str  # "ecmwf_lsm" | "gfs_land" | "icon_fr_land"
+    mask: str  # "ecmwf_lsm" | "gfs_land" | "gfs_sflux_land" | "gdps_land" | "icon_fr_land" | "ukmo_10km_land"
     explicit_steps: tuple[int, ...] | None = None
     # (cycle hour, last step) for cycles the publisher runs shorter than the
     # capture reach: a step past it is never asked for (a 404 there would
@@ -175,7 +177,7 @@ SPECS: Mapping[str, ProductSpec] = {
     "IFS_HRES": ProductSpec("IFS_HRES", (0, 6, 12, 18), 3, "ecmwf_json", "ecmwf_lsm"),
     "GFS": ProductSpec("GFS", (0, 6, 12, 18), 3, "noaa_idx", "gfs_land"),
     "AIGFS": ProductSpec("AIGFS", (0, 6, 12, 18), 6, "noaa_idx", "gfs_land"),
-    "GDPS": ProductSpec("GDPS", (0, 12), 3, "whole_file", "gfs_land"),
+    "GDPS": ProductSpec("GDPS", (0, 12), 3, "whole_file", "gdps_land"),
     # User 2026-11-07 「其他确定性预报也增加轮次」: every cycle each publisher
     # issues (measured 11-07 on the 06 日 runs).  ICON 06Z/18Z run to 120 h
     # (00Z/12Z 180 h); ARPEGE 06Z/18Z carry the same four SP1 packages to
@@ -195,7 +197,7 @@ SPECS: Mapping[str, ProductSpec] = {
     "GFS_SFLUX": ProductSpec("GFS_SFLUX", (0, 6, 12, 18), 3, "noaa_idx", "gfs_sflux_land"),
     # Hourly maxima to 54 h, 3-hourly maxima after (the files the run publishes).
     "UKMO_GLOBAL": ProductSpec(
-        "UKMO_GLOBAL", (0, 6, 12, 18), 3, "hdf5_chunks", "gfs_land",
+        "UKMO_GLOBAL", (0, 6, 12, 18), 3, "hdf5_chunks", "ukmo_10km_land",
         explicit_steps=tuple(range(1, UKMO_HOURLY_LAST_STEP + 1)) + tuple(range(57, MAX_CAPTURE_STEP + 1, 3)),
         last_step_by_cycle=((6, UKMO_SHORT_CYCLE_LAST_STEP), (18, UKMO_SHORT_CYCLE_LAST_STEP)),
     ),
@@ -711,6 +713,56 @@ def read_message(product: str, run_init: datetime, step: int, *, field: str | No
     return body
 
 
+_NATIVE_LAND_MASK_DIR = Path(
+    os.environ.get("PM_ENSEMBLE_LAND_MASK_DIR")
+    or Path(__file__).resolve().parents[1] / "data" / "runtime" / "official_nwp_sources" / "land_masks"
+)
+_GDPS_MASK_LOCK = threading.Lock()
+_GDPS_MASK_MEM: dict[str, bytes] = {}
+_UKMO_CELLS_LOCK = threading.Lock()
+_UKMO_CELLS_MEM: dict[str, dict[str, dict[str, Any]]] = {}
+GDPS_LAND_WATER_FIELD = "LandWaterProportion_Sfc"
+UKMO_OCEAN_OROG_MAX_M = 80.0
+UKMO_OCEAN_DIURNAL_MAX_K = 0.8
+UKMO_LAND_DIURNAL_MIN_K = 1.0
+UKMO_SNOW_ISO_MAX_K = 274.5
+UKMO_LAND_SEARCH_MAX_KM = 40.0
+
+
+def _load_gdps_land_mask(run_init: datetime, *, cache_dir: Path | None = None) -> bytes | None:
+    """Load GDPS 0.15 deg native LandWaterProportion GRIB2 mask (disk-cached, ~245 KB)."""
+
+    folder = Path(cache_dir) if cache_dir is not None else _NATIVE_LAND_MASK_DIR
+    grib_path = folder / "gdps_0p15.grib2"
+    cache_key = str(grib_path.resolve())
+    with _GDPS_MASK_LOCK:
+        cached = _GDPS_MASK_MEM.get(cache_key)
+    if cached is not None:
+        return cached
+    if grib_path.is_file():
+        raw = grib_path.read_bytes()
+        if len(raw) >= 16 and raw[:4] == b"GRIB" and raw[-4:] == b"7777":
+            with _GDPS_MASK_LOCK:
+                _GDPS_MASK_MEM[cache_key] = raw
+            return raw
+
+    base = _utc(run_init).replace(minute=0, second=0, microsecond=0)
+    base = base.replace(hour=(base.hour // 12) * 12)
+    for k in range(4):
+        cand = base - timedelta(hours=12 * k)
+        url = step_url("GDPS", cand, 0).replace("AirTemp_AGL-2m", GDPS_LAND_WATER_FIELD)
+        raw = _get(url, cap=MAX_MESSAGE_BYTES)
+        if raw is not None and len(raw) >= 16 and raw[:4] == b"GRIB" and raw[-4:] == b"7777":
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = grib_path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, grib_path)
+            with _GDPS_MASK_LOCK:
+                _GDPS_MASK_MEM[cache_key] = raw
+            return raw
+    return None
+
+
 def mask_message(product: str, run_init: datetime) -> bytes | None:
     """The land field that places the stations for ``product``'s run."""
 
@@ -720,8 +772,10 @@ def mask_message(product: str, run_init: datetime) -> bytes | None:
     if spec.mask == "gfs_sflux_land":
         # The flux grid's own LAND at f000: a different grid from pgrb2 0.25.
         return read_message("GFS_SFLUX", run_init, 0, field="LAND:surface")
-    # GFS's own analysis LAND at the same init; AIGFS and GDPS share the GFS
-    # cycle of their init (every init they issue is a GFS cycle too).
+    if spec.mask == "gdps_land":
+        # GDPS's own 0.15 deg LandWaterProportion_Sfc (static disk-cached ~245 KB).
+        return _load_gdps_land_mask(run_init)
+    # GFS's own analysis LAND at the same init; AIGFS shares GFS's 0.25 deg grid.
     return read_message("GFS", run_init, 0, field="LAND:surface")
 
 
@@ -1180,14 +1234,17 @@ _UKMO_GRID: dict[tuple[int, int], tuple[Any, Any]] = {}
 def ukmo_step_values(
     url: str, cells: "Mapping[str, tuple[float, float]]", *,
     get: Callable[..., bytes | None] | None = None,
+    field_name: str | None = None,
 ) -> dict[str, float]:
-    """Kelvin at each cell (``station -> (lat, lon)``) from one UKMO file."""
+    """Field value at each cell (``station -> (lat, lon)``) from one UKMO file."""
 
     import zlib  # noqa: PLC0415
 
     import h5py  # noqa: PLC0415  (project venv; charter 267 补记三)
     import numpy as np  # noqa: PLC0415
 
+    if not cells:
+        return {}
     fetch = get or _get
     first = fetch(url, {"Range": f"bytes=0-{UKMO_BLOCK_BYTES - 1}"}, cap=UKMO_BLOCK_BYTES)
     if first is None:
@@ -1197,7 +1254,7 @@ def ukmo_step_values(
     blocks = handle.blocks
     handle.prefetch([b if b < 0 else b for b in _UKMO_LEARNED_BLOCKS])
     with h5py.File(handle, "r") as h5:
-        field = h5[UKMO_FIELD]
+        field = h5[field_name or UKMO_FIELD]
         shape = tuple(int(x) for x in field.shape)
         chunk = tuple(int(x) for x in (field.chunks or ()))
         if len(shape) != 2 or len(chunk) != 2 or field.compression not in ("gzip", None) or field.shuffle:
@@ -1259,6 +1316,237 @@ def _ukmo_size(url: str, fetch: Callable[..., bytes | None]) -> int:
     raise NetworkUnavailable("native_deterministic_ukmo_size_unreachable")
 
 
+def _ukmo_is_ocean_cell(
+    orog_m: float | None, diurnal_range_k: float | None, min_ts_k: float | None = None,
+) -> bool:
+    """Objective physical ocean detector on UKMO 10 km grid (fixed-SST sea cells).
+
+    Excludes freezing/snow-melt isothermal land (min T_sfc <= 274.5 K and orog > 50 m,
+    e.g. winter snowpack at UUWW), while catching coastal sea cells even where
+    smoothed orography spills slightly above 0 m (e.g. WSSS 8 m, ZSPD 2 m).
+    """
+
+    if orog_m is None or diurnal_range_k is None:
+        return False
+    if min_ts_k is not None and float(min_ts_k) <= UKMO_SNOW_ISO_MAX_K and float(orog_m) > 50.0:
+        return False
+    return float(orog_m) <= UKMO_OCEAN_OROG_MAX_M and float(diurnal_range_k) < UKMO_OCEAN_DIURNAL_MAX_K
+
+
+def _ukmo_is_land_cell(
+    orog_m: float | None, diurnal_range_k: float | None, min_ts_k: float | None = None,
+) -> bool:
+    """Objective physical land detector on UKMO 10 km grid: requires real diurnal land cycle."""
+
+    if diurnal_range_k is not None and float(diurnal_range_k) >= UKMO_LAND_DIURNAL_MIN_K:
+        return True
+    if orog_m is not None and float(orog_m) > 100.0 and min_ts_k is not None and float(min_ts_k) <= UKMO_SNOW_ISO_MAX_K:
+        return True
+    return False
+
+
+def _ukmo_haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _ukmo_resolve_uncached_cells(
+    stations: Mapping[str, tuple[float, float]],
+    *,
+    run_init: datetime | None = None,
+    step_reader: Callable[[str, Mapping[str, tuple[float, float]], str], dict[str, float]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Resolve UKMO 10 km land cells from UKMO's own orography + 24 h T_sfc diurnal range."""
+
+    if not stations:
+        return {}
+    if run_init is not None:
+        base_init = _utc(run_init).replace(minute=0, second=0, microsecond=0)
+        base_init = base_init.replace(hour=(base_init.hour // 12) * 12)
+    else:
+        now = datetime.now(timezone.utc) - timedelta(hours=24)
+        base_init = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def _read(url: str, pts: Mapping[str, tuple[float, float]], fname: str) -> dict[str, float]:
+        if step_reader is not None:
+            return step_reader(url, pts, fname)
+        return ukmo_step_values(url, pts, field_name=fname)
+
+    orog_0: dict[str, float] = {}
+    ts_0: dict[int, dict[str, float]] = {}
+    chosen_stamp: datetime | None = None
+    for k in range(4):
+        cand = base_init - timedelta(hours=12 * k)
+        base_url = run_directory_url("UKMO_GLOBAL", cand)
+        try:
+            o_try = _read(f"{base_url}{cand:%Y%m%dT%H%MZ}-PT0000H00M-height_of_orography.nc", stations, "surface_altitude")
+            if not o_try:
+                continue
+            t_try: dict[int, dict[str, float]] = {}
+            for h in (0, 6, 12, 18):
+                vt = cand + timedelta(hours=h)
+                t_try[h] = _read(f"{base_url}{vt:%Y%m%dT%H%MZ}-PT{h:04d}H00M-temperature_at_surface.nc", stations, "surface_temperature")
+            if sum(1 for v in t_try.values() if v) >= 3:
+                orog_0, ts_0, chosen_stamp = o_try, t_try, cand
+                break
+        except Exception:  # noqa: BLE001
+            continue
+
+    if chosen_stamp is None:
+        raise ContractError("native_deterministic_ukmo_land_cells_unavailable")
+
+    out: dict[str, dict[str, Any]] = {}
+    ocean_stations: list[str] = []
+    airport_diag: dict[str, tuple[float | None, float | None]] = {}
+    for st, (lat, lon) in sorted(stations.items()):
+        h0 = orog_0.get(st)
+        t_vals = [ts_0[h][st] for h in sorted(ts_0) if st in ts_0[h]]
+        rng0 = (max(t_vals) - min(t_vals)) if len(t_vals) >= 2 else None
+        min_t0 = min(t_vals) if t_vals else None
+        airport_diag[st] = (h0, rng0)
+        if _ukmo_is_ocean_cell(h0, rng0, min_t0):
+            ocean_stations.append(st)
+        else:
+            out[st] = {
+                "req_lat": round(float(lat), 5),
+                "req_lon": round(float(lon), 5),
+                "latitude": round(float(lat), 5),
+                "longitude": round(float(lon), 5),
+                "moved": False,
+                "distance_km": 0.0,
+                "orog_m": round(float(h0), 1) if h0 is not None else None,
+                "diurnal_range_k": round(float(rng0), 3) if rng0 is not None else None,
+                "rule": "ukmo_10km_diurnal_orog_v1",
+                "ref_run_init_utc": chosen_stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+    if ocean_stations:
+        cand_pts: dict[str, tuple[float, float]] = {}
+        cand_meta: dict[str, list[tuple[float, str, float, float]]] = {}
+        for st in ocean_stations:
+            lat0, lon0 = stations[st]
+            cos_lat = max(math.cos(math.radians(lat0)), 0.25)
+            dlat_step = 0.09375
+            dlon_step = 0.09375 / cos_lat
+            items: list[tuple[float, str, float, float]] = []
+            for dj in range(-4, 5):
+                for di in range(-4, 5):
+                    if dj == 0 and di == 0:
+                        continue
+                    clat = max(-89.9, min(89.9, lat0 + dj * dlat_step))
+                    clon = ((lon0 + di * dlon_step + 180.0) % 360.0) - 180.0
+                    dkm = _ukmo_haversine_km(lat0, lon0, clat, clon)
+                    if dkm <= UKMO_LAND_SEARCH_MAX_KM:
+                        ck = f"{st}|{dj:+d}|{di:+d}"
+                        cand_pts[ck] = (clat, clon)
+                        items.append((dkm, ck, clat, clon))
+            items.sort(key=lambda x: x[0])
+            cand_meta[st] = items
+
+        base_url = run_directory_url("UKMO_GLOBAL", chosen_stamp)
+        o_nb = _read(f"{base_url}{chosen_stamp:%Y%m%dT%H%MZ}-PT0000H00M-height_of_orography.nc", cand_pts, "surface_altitude")
+        t_nb: dict[int, dict[str, float]] = {}
+        for h in (0, 6, 12, 18):
+            vt = chosen_stamp + timedelta(hours=h)
+            t_nb[h] = _read(f"{base_url}{vt:%Y%m%dT%H%MZ}-PT{h:04d}H00M-temperature_at_surface.nc", cand_pts, "surface_temperature")
+
+        for st in ocean_stations:
+            lat0, lon0 = stations[st]
+            h0, rng0 = airport_diag[st]
+            picked: dict[str, Any] | None = None
+            for dkm, ck, clat, clon in cand_meta[st]:
+                hc = o_nb.get(ck)
+                tv = [t_nb[h][ck] for h in sorted(t_nb) if ck in t_nb[h]]
+                rc = (max(tv) - min(tv)) if len(tv) >= 2 else None
+                min_tc = min(tv) if tv else None
+                if _ukmo_is_land_cell(hc, rc, min_tc):
+                    picked = {
+                        "req_lat": round(float(lat0), 5),
+                        "req_lon": round(float(lon0), 5),
+                        "latitude": round(float(clat), 5),
+                        "longitude": round(float(clon), 5),
+                        "moved": True,
+                        "distance_km": round(float(dkm), 2),
+                        "orog_m": round(float(hc), 1) if hc is not None else None,
+                        "diurnal_range_k": round(float(rc), 3) if rc is not None else None,
+                        "airport_orog_m": round(float(h0), 1) if h0 is not None else None,
+                        "airport_diurnal_range_k": round(float(rng0), 3) if rng0 is not None else None,
+                        "rule": "ukmo_10km_diurnal_orog_v1",
+                        "ref_run_init_utc": chosen_stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                    break
+            if picked is None:
+                picked = {
+                    "req_lat": round(float(lat0), 5),
+                    "req_lon": round(float(lon0), 5),
+                    "latitude": round(float(lat0), 5),
+                    "longitude": round(float(lon0), 5),
+                    "moved": False,
+                    "distance_km": 0.0,
+                    "orog_m": round(float(h0), 1) if h0 is not None else None,
+                    "diurnal_range_k": round(float(rng0), 3) if rng0 is not None else None,
+                    "rule": "ukmo_10km_diurnal_orog_v1_fallback",
+                    "ref_run_init_utc": chosen_stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            out[st] = picked
+    return out
+
+
+def ukmo_land_cells(
+    stations: Mapping[str, tuple[float, float]],
+    *,
+    run_init: datetime | None = None,
+    cache_dir: Path | None = None,
+    step_reader: Callable[[str, Mapping[str, tuple[float, float]], str], dict[str, float]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return cached UKMO 10 km land cells for ``stations``, resolving any missing stations once."""
+
+    if not stations:
+        return {}
+    folder = Path(cache_dir) if cache_dir is not None else _NATIVE_LAND_MASK_DIR
+    cache_path = folder / "ukmo_10km_cells.json"
+    mem_key = str(cache_path.resolve())
+
+    with _UKMO_CELLS_LOCK:
+        store = dict(_UKMO_CELLS_MEM.get(mem_key) or {})
+    if not store and cache_path.is_file():
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload.get("schema") == "ukmo_10km_cells_v1":
+                store = dict(payload.get("stations") or {})
+                with _UKMO_CELLS_LOCK:
+                    _UKMO_CELLS_MEM[mem_key] = dict(store)
+        except Exception:  # noqa: BLE001
+            store = {}
+
+    missing: dict[str, tuple[float, float]] = {}
+    for st, (lat, lon) in stations.items():
+        entry = store.get(st)
+        if (
+            not isinstance(entry, dict)
+            or round(float(entry.get("req_lat", -999.0)), 4) != round(float(lat), 4)
+            or round(float(entry.get("req_lon", -999.0)), 4) != round(float(lon), 4)
+        ):
+            missing[st] = (float(lat), float(lon))
+
+    if missing:
+        resolved = _ukmo_resolve_uncached_cells(missing, run_init=run_init, step_reader=step_reader)
+        store.update(resolved)
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(
+            json.dumps({"schema": "ukmo_10km_cells_v1", "stations": store}, sort_keys=True, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp, cache_path)
+        with _UKMO_CELLS_LOCK:
+            _UKMO_CELLS_MEM[mem_key] = dict(store)
+
+    return {st: dict(store[st]) for st in stations if st in store}
+
+
 def fetch_ukmo_run_for_targets(
     *,
     run_init: datetime,
@@ -1268,7 +1556,7 @@ def fetch_ukmo_run_for_targets(
     land: Callable[[bytes, list[tuple[float, float]]], list[Any]] = nearest_land_points,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """UKMO's local-day curves of period maxima, one chunk read per station
-    group per step, the stations placed on GFS's land of the same init."""
+    group per step, placed on UKMO's own 10 km land cells (or caller-injected mask in tests)."""
 
     product = "UKMO_GLOBAL"
     wanted: dict[tuple[str, str], list[int]] = {}
@@ -1283,11 +1571,14 @@ def fetch_ukmo_run_for_targets(
     union = sorted({step for steps in wanted.values() for step in steps})
     if not union:
         return {}
-    mask = (mask_reader or mask_message)(product, run_init)
-    if mask is None:
-        return {}
-    order = sorted(stations)
-    sampled = dict(zip(order, land(mask, [stations[s] for s in order])))
+    if mask_reader is not None:
+        mask = mask_reader(product, run_init)
+        if mask is None:
+            return {}
+        order = sorted(stations)
+        sampled = dict(zip(order, land(mask, [stations[s] for s in order])))
+    else:
+        sampled = ukmo_land_cells(stations, run_init=run_init)
     cells = {s: (float(p["latitude"]), float(p["longitude"])) for s, p in sampled.items() if p is not None}
     read = step_values or (lambda step, where: ukmo_step_values(step_url(product, run_init, step), where))
     # The first file teaches the rest which metadata blocks to prefetch.
@@ -1420,6 +1711,6 @@ __all__ = [
     "fetch_icon_run_for_targets", "fetch_run_for_targets", "icon_invariant_url",
     "icon_station_cells", "index_url", "local_day_steps", "mask_message",
     "HEAVY_PRODUCTS", "fetch_ukmo_run_for_targets", "parse_ecmwf_index", "production_network_strained", "parse_grib2_header", "parse_noaa_idx", "place_on_cells",
-    "ukmo_step_values",
+    "ukmo_land_cells", "ukmo_step_values",
     "prepare_arpege", "read_message", "run_directory_url", "run_published", "step_url",
 ]

@@ -192,3 +192,125 @@ def test_cached_ensemble_land_masks_resolve_key_coastal_stations_without_network
     assert gefs_res["ZSPD"] == pytest.approx((31.0, 121.5))
     assert gefs_res["RKPK"] == pytest.approx((35.5, 129.0))
     assert gefs_res["CYYZ"] == pytest.approx((43.5, -80.0))
+
+
+def test_ukmo_land_cells_relocates_fixed_sst_ocean_and_preserves_lowland_and_snow(tmp_path):
+    """Objective UKMO 10 km diurnal+orography detector:
+      - Fixed-SST sea cell (orog=0, diurnal=0.0 K) relocates to nearest real-diurnal land cell (>=1.0 K),
+        skipping smoothed-orography halo sea cells (orog=49 m, diurnal=0.125 K).
+      - Lowland plains (orog=0 m, diurnal=11.75 K, e.g. ZGGG) stay in place.
+      - Winter snow-isothermal upland (orog=188 m, diurnal=0.25 K, T<=274 K, e.g. UUWW) stays in place.
+    """
+    from datetime import datetime, timezone
+    from bayes_basket_target import native_deterministic_point_archive as native
+
+    stations = {
+        "OCEAN_ST": (41.262, 28.740),
+        "LOWLAND_ST": (23.392, 113.307),
+        "SNOW_ST": (55.596, 37.268),
+    }
+
+    def fake_reader(url: str, pts, field_name: str):
+        out = {}
+        if field_name == "surface_altitude":
+            for k, (lat, lon) in pts.items():
+                if k == "OCEAN_ST":
+                    out[k] = 0.0
+                elif k == "LOWLAND_ST":
+                    out[k] = 0.0
+                elif k == "SNOW_ST":
+                    out[k] = 188.0
+                elif k.startswith("OCEAN_ST|-1|"):
+                    # 1 step south: smoothed coastal sea halo (orog=49 m but still SST!)
+                    out[k] = 49.0
+                elif k == "OCEAN_ST|-2|+0":
+                    # 2 steps south: real land cell!
+                    out[k] = 87.0
+                else:
+                    out[k] = 0.0
+        else:
+            # 4 steps PT0000H, PT0006H, PT0012H, PT0018H
+            step_h = 0
+            for h in (0, 6, 12, 18):
+                if f"PT{h:04d}H00M" in url:
+                    step_h = h
+                    break
+            for k in pts:
+                if k == "OCEAN_ST":
+                    out[k] = 283.25  # fixed SST: diurnal = 0.0 K
+                elif k == "LOWLAND_ST":
+                    out[k] = 278.0 + (11.75 if step_h == 6 else 0.0)
+                elif k == "SNOW_ST":
+                    out[k] = 273.25 + (0.25 if step_h == 12 else 0.0)
+                elif k == "OCEAN_ST|-2|+0":
+                    out[k] = 280.0 + (5.75 if step_h == 12 else 0.0)
+                else:
+                    out[k] = 283.25 + (0.125 if step_h == 12 else 0.0)  # sea halo
+        return out
+
+    res = native.ukmo_land_cells(
+        stations,
+        run_init=datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc),
+        cache_dir=tmp_path,
+        step_reader=fake_reader,
+    )
+    assert res["OCEAN_ST"]["moved"] is True
+    assert res["OCEAN_ST"]["orog_m"] == 87.0
+    assert res["OCEAN_ST"]["diurnal_range_k"] == pytest.approx(5.75)
+    assert res["LOWLAND_ST"]["moved"] is False
+    assert res["SNOW_ST"]["moved"] is False
+
+    # Second call must hit disk cache with zero step_reader calls!
+    def fail_reader(*_args, **_kwargs):
+        raise AssertionError("should have served from ukmo_10km_cells.json cache")
+
+    res2 = native.ukmo_land_cells(stations, cache_dir=tmp_path, step_reader=fail_reader)
+    assert res2 == res
+
+
+@pytest.mark.skipif(
+    not (elm.LAND_MASK_DIR / "gdps_0p15.grib2").is_file()
+    or not (elm.LAND_MASK_DIR / "ukmo_10km_cells.json").is_file(),
+    reason="local cached GDPS/UKMO native land masks not present",
+)
+def test_cached_gdps_and_ukmo_native_masks_fix_nzwn_ltfm_and_preserve_coastal_airports():
+    from datetime import datetime, timezone
+    from bayes_basket_target import listing_forecast_f_terrain as terrain, native_deterministic_point_archive as native
+
+    assert native.SPECS["GDPS"].mask == "gdps_land"
+    assert native.SPECS["UKMO_GLOBAL"].mask == "ukmo_10km_land"
+    assert terrain.LAPSE_RATE_C_PER_M == pytest.approx(0.0085)
+
+    # GDPS native 0.15 deg mask: NZWN (lwp=0.15) relocates onto land; RJTT/ZGSZ/WSSS stay in place
+    gdps_mask = native.mask_message("GDPS", datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc))
+    assert gdps_mask is not None
+    gdps_pts = [
+        ("NZWN", -41.331, 174.806),
+        ("RJTT", 35.553, 139.781),
+        ("ZGSZ", 22.639, 113.803),
+        ("WSSS", 1.368, 103.982),
+    ]
+    placed = dict(zip([p[0] for p in gdps_pts], conus.nearest_land_points(gdps_mask, [(lat, lon) for _, lat, lon in gdps_pts])))
+    assert placed["NZWN"]["moved"] is True
+    assert placed["RJTT"]["moved"] is False
+    assert placed["ZGSZ"]["moved"] is False
+    assert placed["WSSS"]["moved"] is False
+
+    # UKMO 10 km cached cells: LTFM/WSSS/ZSPD/RKSI relocated to real diurnal land (>=1.0 K); RJTT/ZGSZ stay
+    ukmo = native.ukmo_land_cells({
+        "LTFM": (41.262, 28.74),
+        "RJTT": (35.553, 139.781),
+        "ZGSZ": (22.639, 113.803),
+        "WSSS": (1.368, 103.982),
+    })
+    assert ukmo["LTFM"]["moved"] is True and ukmo["LTFM"]["diurnal_range_k"] >= 1.0
+    assert ukmo["WSSS"]["moved"] is True and ukmo["WSSS"]["diurnal_range_k"] >= 1.0
+    assert ukmo["RJTT"]["moved"] is False
+    assert ukmo["ZGSZ"]["moved"] is False
+
+    # Runtime terrain table carries updated 0.0085 lapse rate and non-zero LTFM UKMO land elevation
+    tbl = terrain.read()
+    assert tbl is not None
+    assert tbl["lapse_rate_c_per_m"] == pytest.approx(0.0085)
+    assert tbl["systems"]["UKMO_GLOBAL_10KM_NATIVE_POINT"]["LTFM"]["height_m"] > 40.0
+    assert tbl["systems"]["ECCC_GDPS_15KM_NATIVE_POINT"]["NZWN"]["height_m"] > 100.0
