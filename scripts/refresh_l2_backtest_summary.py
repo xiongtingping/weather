@@ -121,7 +121,7 @@ def _build_rule_label() -> str:
     b_mode = str(seb.get("brake_mode") or "p1_entropy_brake").strip().lower()
     if b_mode == "p1_entropy_brake":
         c_h = seb.get("brake_entropy_c", 0.055)
-        parts = [f"P1_ENT(cH={c_h})"]
+        parts = [f"P1主线 P1_ENT(cH={c_h})"]
     elif b_mode == "lcb_var_brake":
         lam = seb.get("brake_lcb_lambda", 0.75)
         c0 = seb.get("brake_var_c0", 0.06)
@@ -130,8 +130,14 @@ def _build_rule_label() -> str:
     else:
         dis_k = seb.get("disagree_penalty_k", 0.25)
         parts = [f"P_exec=max(0, P1-{dis_k}*|P1-P_seb|)"]
-    if seb.get("min_entry_tau") is not None and seb.get("max_entry_hours_to_peak") is not None:
-        parts.append(f"SEB τ≥{float(seb['min_entry_tau']):.2f}/h2p≤{seb['max_entry_hours_to_peak']}h")
+    if seb.get("min_entry_tau") is not None:
+        h2p = seb.get("max_entry_hours_to_peak")
+        if h2p is not None and float(h2p) > 0:
+            parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}/h2p≤{h2p}h")
+        else:
+            parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
+    if obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
+        parts.append("早盘偏移A→P1主线→午后辅助B(纯P1让行)")
     if obs.get("max_upper_tail_prob_b") is not None:
         parts.append(f"B上尾<={obs['max_upper_tail_prob_b']}")
     if obs.get("forbid_cold_underdog_b"):
@@ -269,13 +275,15 @@ def refresh_summary(
     j4_roi = cur_doc["j4_act45_oos45"]["roi"]
     disc_lo = round(j4_roi * 0.5, 1)
     disc_hi = round(j4_roi * 0.7, 1)
+    n_active = max(0, 49 - len(barred))
     summary = {
         "schema": "live_regime_l2_clob_backtest_summary_v1",
         "protocol": (
-            "ZERO_LEAK_V2 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03(sat锁)/:25/:45 · 逐帧因果P0 · 冻结D-1 GFS · 0.999 摩擦 · Active-45"
+            f"ZERO_LEAK_V2 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03(sat锁)/:25/:45 · 逐帧因果P0 · 冻结D-1 GFS · 0.999 摩擦 · Active-{n_active}"
             if is_zl_v2
-            else "PROD_MATCH_LAG0 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03/:25/:45 · 0.999 摩擦 · Active-45 · 零帧内未来报文"
+            else f"PROD_MATCH_LAG0 · match_hours · max_lag=0 · 官方 WS 多档 L2 · :03/:25/:45 · 0.999 摩擦 · Active-{n_active} · 零帧内未来报文"
         ),
+        "n_active_stations": n_active,
         "rule_label": _build_rule_label(),
         "strategy_lanes_sha256": lanes_sha,
         "strategy_lanes_sha256_short": lanes_sha[:12],

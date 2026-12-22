@@ -713,7 +713,7 @@ def simulate_joint_portfolio(
                     # or legacy OBS_A -> OBS_B -> SEB when seb_before_obs_b=False)
                     # ----------------------------------------------------------
                     def _run_step_obs_b() -> None:
-                        nonlocal base_book_rows, obs_b_entered, spend_obs
+                        nonlocal base_book_rows, obs_b_entered, obs_b_bkts, spend_obs
                         seb_active_bkts_b = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
                         if obs_b_yield_active_seb and seb_active_bkts_b:
                             return
@@ -812,7 +812,7 @@ def simulate_joint_portfolio(
                                 "drop60": 0.0, "exit_type": "HOLD",
                             })
                             obs_b_entered = True
-                            obs_b_bkts |= {b1_nm, b2_nm}
+                            obs_b_bkts.update({b1_nm, b2_nm})
                             spend_obs += tot_c
                             used_depth[(H, sub, i1)] += c1
                             used_depth[(H, sub, i2)] += c2

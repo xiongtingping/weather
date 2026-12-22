@@ -867,7 +867,11 @@ function modelChainSummary(){
   const isV32M = Boolean(v32M) || SB.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerNow || ""));
   const d3OnM = v32M ? Boolean(v32M.enable_d3) : (SB.enable_d3 === true);
   const hsM = ((D.seb_edge_stop_lane || {}).settings) || {};
-  const bModeM = String(hsM.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bModeM = String(hsM.brake_mode || "p1_entropy_brake").toLowerCase();
+  const bEntM = hsM.brake_entropy_c != null ? Number(hsM.brake_entropy_c) : 0.055;
+  const bTagM = bModeM === "p1_entropy_brake"
+    ? `P1_ENT(cH=${bEntM})`
+    : (bModeM === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_k");
   const v32GateSub = (() => {
     if(!isV32M) return "";
     const v321 = (v32M && v32M.v32_1_architecture) || null;
@@ -875,7 +879,7 @@ function modelChainSummary(){
       const parts = [
         d3OnM ? "v32.1(H1+A2b+D3开)" : "v32.1(D3关)",
         "纯NumPy PCHIP串行",
-        bModeM === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_k",
+        bTagM,
       ];
       return parts.join(" · ");
     }
@@ -884,10 +888,10 @@ function modelChainSummary(){
     if(g.pass_28_vs_v28 != null) parts.push(`vs v28 ${g.pass_28_vs_v28}/28`);
     if(d3OnM && g.official_5clusters_vs_v31) parts.push(`5簇 ${g.official_5clusters_vs_v31}`);
     else if(!d3OnM && g.pass_28_vs_v31 != null) parts.push(`vs v31 ${g.pass_28_vs_v31}/28`);
-    parts.push(bModeM === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_k");
+    parts.push(bTagM);
     return parts.join(" · ");
   })();
-  return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : ""}）</h2>
+  return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "p1_entropy_brake" ? ` → P_exec [P1_ENT cH=${bEntM}]` : (bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : "")}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
     <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||7} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 13km SFLUX</i></div>
     <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${G.theta_dim || 29} 维＋Copula · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日</i></div>
@@ -2099,21 +2103,27 @@ function mosBayesBoard(){
   const isV32Serial = Boolean(v32Arch) || SB.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerM || ""));
   const d3On = v32Arch ? Boolean(v32Arch.enable_d3) : (SB.enable_d3 === true);
   const hsLive = ((D.seb_edge_stop_lane || {}).settings) || {};
-  const bModeLive = String(hsLive.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bModeLive = String(hsLive.brake_mode || "p1_entropy_brake").toLowerCase();
+  const bEntLive = hsLive.brake_entropy_c != null ? Number(hsLive.brake_entropy_c) : 0.055;
   const bLamLive = hsLive.brake_lcb_lambda != null ? Number(hsLive.brake_lcb_lambda) : 0.75;
   const bC0Live = hsLive.brake_var_c0 != null ? Number(hsLive.brake_var_c0) : 0.06;
   const bC1Live = hsLive.brake_center_c1 != null ? Number(hsLive.brake_center_c1) : 0.02;
-  const bDisKLive = hsLive.disagree_penalty_k != null ? Number(hsLive.disagree_penalty_k) : 0.25;
-  const brakeDescHtml = bModeLive === "lcb_var_brake"
-    ? `<b>④ 下游尺度不变刹车（<code>Brake_LCB_VAR06</code>）</b>：P<sub>exec</sub> = max(0, min(P<sub>1</sub>, ${(1 - bLamLive).toFixed(2)}·P<sub>1</sub> + ${bLamLive.toFixed(2)}·P<sub>seb,cal</sub>) − (${bC0Live.toFixed(2)}·P<sub>1</sub>(1−P<sub>1</sub>) + ${bC1Live.toFixed(2)}·d<sub>center</sub>))（保留 <code>k=${bDisKLive.toFixed(2)}</code> 秒退）`
-    : `<b>④ 下游执行刹车（<code>legacy_disagree_k</code>）</b>：P<sub>exec</sub> = max(0, P<sub>1</sub> − ${bDisKLive.toFixed(2)}·|P<sub>1</sub> − P<sub>seb</sub>|)`;
+  const bDisKLive = hsLive.disagree_penalty_k != null ? Number(hsLive.disagree_penalty_k) : 0.0;
+  const brakeDescHtml = bModeLive === "p1_entropy_brake"
+    ? `<b>④ 下游纯 P1 归一化香农熵刹车（<code>p1_entropy_brake</code>）</b>：P<sub>exec</sub> = max(0, P<sub>1</sub> − ${bEntLive}·H̃(P<sub>1</sub>))（零 Stage-A <code>P_seb</code> 耦合，<code>H̃(P1) = H(P1)/log(K) ∈ [0,1]</code>）`
+    : (bModeLive === "lcb_var_brake"
+      ? `<b>④ 下游尺度不变刹车（<code>Brake_LCB_VAR06</code>）</b>：P<sub>exec</sub> = max(0, min(P<sub>1</sub>, ${(1 - bLamLive).toFixed(2)}·P<sub>1</sub> + ${bLamLive.toFixed(2)}·P<sub>seb,cal</sub>) − (${bC0Live.toFixed(2)}·P<sub>1</sub>(1−P<sub>1</sub>) + ${bC1Live.toFixed(2)}·d<sub>center</sub>))`
+      : `<b>④ 下游执行刹车（<code>legacy_disagree_k</code>）</b>：P<sub>exec</sub> = max(0, P<sub>1</sub> − ${bDisKLive.toFixed(2)}·|P<sub>1</sub> − P<sub>seb</sub>|)`);
+  const bShortName = bModeLive === "p1_entropy_brake"
+    ? `P1_ENT(cH=${bEntLive})`
+    : (bModeLive === "lcb_var_brake" ? `Brake_LCB_VAR06 (λ=${bLamLive}, c0=${bC0Live}, c1=${bC1Live})` : `legacy_disagree_k (k=${bDisKLive})`);
   const fmtD3Vec = arr => (Array.isArray(arr) && arr.length === 3) ? `[${arr.map(x => Number(x).toFixed(4)).join(", ")}]` : "—";
   const g04b = (v32Arch && v32Arch.gates_04b_plus) || {};
   const g04a = (v32Arch && v32Arch.gates_04a_no_d3) || {};
   const v32D3Bar = isV32Serial ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
       <span class="pill ${d3On ? "green" : "amber"}">${d3On ? `D3 自校准开 · ${h((v32Arch && v32Arch.active_profile) || "04B_PLUS_COMBO085")}` : `D3 关 · ${h((v32Arch && v32Arch.active_profile) || "04A")}`}</span>
       <span class="pill" style="border-color:rgba(167,139,250,.45)">纯 NumPy PCHIP 零 CDF 回调</span>
-      <span class="pill ${bModeLive === "lcb_var_brake" ? "green" : ""}">执行刹车：${bModeLive === "lcb_var_brake" ? `Brake_LCB_VAR06 (λ=${bLamLive}, c0=${bC0Live}, c1=${bC1Live})` : `legacy_disagree_k (k=${bDisKLive})`}</span>
+      <span class="pill ${(bModeLive === "p1_entropy_brake" || bModeLive === "lcb_var_brake") ? "green" : ""}">执行刹车：${bShortName}</span>
       ${d3On && g04b.pass_28_vs_v28 != null ? `<span class="pill green" title="04B_PLUS 上游纯概率门禁与 5 簇对齐">vs v28 ${g04b.pass_28_vs_v28}/28 · 5簇 vs v31 ${h(g04b.official_5clusters_vs_v31 || "20/20")}</span>` : ""}
       ${!d3On && g04a.pass_28_vs_v31 != null ? `<span class="pill green">vs v28 ${g04a.pass_28_vs_v28}/28 · vs v31 ${g04a.pass_28_vs_v31}/28</span>` : ""}
       ${v32Arch && (v32Arch.d3_temp_full_sat || []).length === 3 ? `<span class="muted mono" style="font-size:11px">D3 3参(83d): FULL_SAT ${h(fmtD3Vec(v32Arch.d3_temp_full_sat))} · MO ${h(fmtD3Vec(v32Arch.d3_temp_metar_only))} · c<sub>nar</sub>=${v32Arch.d3_c_nar ?? 0.85}</span>` : ""}
@@ -2160,10 +2170,10 @@ function mosBayesBoard(){
     </div>
   </div>`;
   return `<h2>P1·SEB 融合层 · Stage-B（${h(p1VerM)}）</h2>
-  <p class="sub">${isV32Serial ? `现行唯一日内生产概率 P1（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code>）：Stage-A ${v321Arch ? "v32.1 物理核（H1冷破暖＋A2b佩克莱）" : "冻结 v31 物理核"}${d3On ? "＋D3 3参细网格自校准输出 <code>P_seb_cal</code>" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${SB.active_pool_count ?? 10} 活跃全局标量，零 CDF 侵入，零单站覆写，零回退旧 P1）→ 下游 <code>${bModeLive === "lcb_var_brake" ? "Brake_LCB_VAR06" : "legacy_disagree_k"}</code>。` : `现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。`}</p>
+  <p class="sub">${isV32Serial ? `现行唯一日内生产概率 P1（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code>）：Stage-A ${v321Arch ? "v32.1 物理核（H1冷破暖＋A2b佩克莱）" : "冻结 v31 物理核"}${d3On ? "＋D3 3参细网格自校准输出 <code>P_seb_cal</code>" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${SB.active_pool_count ?? 10} 活跃全局标量，零 CDF 侵入，零单站覆写，零回退旧 P1）→ 下游 <code>${bShortName}</code>。` : `现行唯一日内生产概率 P1：以无掩码 P0 为先验根，与冻结 Stage-A <code>P_seb</code> 做纯信息池化融合（全站 10 个活跃全局标量，零单站覆写，零回退旧 P1）。`}</p>
   ${p1TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>${isV32Serial ? `${v321Arch ? (d3On ? "v32.1 · H1+A2b+D3开" : "v32.1 · D3关") : (d3On ? "04B_PLUS · D3温校开" : "04A · D3关")} · 串行PCHIP · ${bModeLive === "lcb_var_brake" ? "LCB_VAR06" : "legacy_k"}` : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）`}</i></div>
+    <div class="sd-pnl-c up" title="观测口径：${attr(M.rmax_observation_scope || "ALL_SETTLING_REPORTS_UP_TO_CEILING")}"><span>现行版本与架构</span><b>${h(p1VerM)}</b><i>${isV32Serial ? `${v321Arch ? (d3On ? "v32.1 · H1+A2b+D3开" : "v32.1 · D3关") : (d3On ? "04B_PLUS · D3温校开" : "04A · D3关")} · 串行PCHIP · ${bModeLive === "p1_entropy_brake" ? `P1_ENT(${bEntLive})` : (bModeLive === "lcb_var_brake" ? "LCB_VAR06" : "legacy_k")}` : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局标量（[3]bp=0 退役）`}</i></div>
     <div class="sd-pnl-c ${L.served_stations ? "up" : "down"}"><span>全队在服（最近 ${L.hours ?? 18} h）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>全报文含 :30 已切 ${scopeOk} 站 · 每 ${Math.round((M.source_interval_seconds || 900) / 60)} 分钟刷新</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>全队卫星实测覆盖</span><b>${satCovText}</b><i>FULL_SAT ${satFull} · METAR_ONLY ${satNo}</i></div>
     <div class="sd-pnl-c ${fgPass ? "up" : "down"}"><span>四门验收（G1–G4）</span><b>${fgPass ? "ALL PASS" : "FAIL"}</b><i>15d 盲测 ${h(fs15.station_wins || "—")} · CLOB ROI ${c23.roi_pct != null ? n2(c23.roi_pct) + "%" : "—"}</i></div>
@@ -2249,15 +2259,16 @@ function l2EvalPanel(){
     return `<b class="${good ? "up" : "down"}" style="font-size:11.5px;font-weight:750">${arrow} ${fmtDelta(dv)}</b>`;
   };
   const l2Pair = (jTxt, sTxt, jCls, sCls, jSub, sSub) => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
-    <div style="min-width:0"><div class="muted" style="font-size:10.5px">JOINT_4LANE</div><b class="${jCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${jTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${jSub || ""}</div></div>
-    <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">SEB_ONLY</div><b class="${sCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${sTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${sSub || ""}</div></div>
+    <div style="min-width:0"><div class="muted" style="font-size:10.5px">全线联合 (A+P1+B)</div><b class="${jCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${jTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${jSub || ""}</div></div>
+    <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">P1主线独跑</div><b class="${sCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${sTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${sSub || ""}</div></div>
   </div>`;
+  const actTag = L2BT.n_active_stations != null ? `Act-${L2BT.n_active_stations}` : "在役站";
   const l2VerBadge = l2HasPrev
     ? ` <span class="pill" style="font-size:11px;font-weight:650">${h(l2VerLbl(L2BP.posterior_version))} <b style="color:var(--up,#22c55e)">→</b> ${h(l2VerLbl(L2BC.posterior_version || L2P.posterior_version))}</span>`
     : `（${h(l2VerLbl(L2P.posterior_version))}）`;
   const l2KpiHtml = L2BT.available ? `<div class="sd-pnl-g" style="margin-top:6px;display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px">
     <div class="sd-pnl-c">
-      <span>净利（Act-45 OOS45）</span>
+      <span>净利（${h(actTag)} OOS45）</span>
       ${l2Pair(
         sUsd2(l2J4C.pnl),
         sUsd2(l2SbC.pnl),
@@ -2268,7 +2279,7 @@ function l2EvalPanel(){
       )}
     </div>
     <div class="sd-pnl-c">
-      <span>ROI（Act-45 OOS45）</span>
+      <span>ROI（${h(actTag)} OOS45）</span>
       ${l2Pair(
         l2RoiTxt(l2J4C),
         l2RoiTxt(l2SbC),
@@ -2392,14 +2403,14 @@ function l2EvalPanel(){
     const sExtra = sc ? `1B ${sUsd2(s1.pnl)} (${s1.roi != null ? Number(s1.roi).toFixed(1) + "%" : "—"}) · 2B ${sUsd2(s2.pnl)} (${s2.roi != null ? Number(s2.roi).toFixed(1) + "%" : "—"})` : "";
     const bNote = (lc.OBS_B && Number(lc.OBS_B.n) < 30) ? `注：样本量 n=${lc.OBS_B.n} 偏小，须前向盲测观察真实反杀率` : "";
     const body = [
-      laneCard("实况偏移 · 子车道 A", lc.OBS_A, lp.OBS_A, aExtra, osCfg.min_net_edge_a ?? osCfg.min_seb_edge_a ?? 0.09, ""),
-      laneCard("实况偏移 · 子车道 B", lc.OBS_B, lp.OBS_B, bExtra, osCfg.min_seb_pair_edge_b ?? 0.04, bNote),
-      laneCard("SEB 混合线（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip),
+      laneCard("早盘偏移A（P_seb 单桶）", lc.OBS_A, lp.OBS_A, aExtra, osCfg.min_net_edge_a ?? osCfg.min_seb_edge_a ?? 0.09, ""),
+      laneCard("午后辅助B（纯P1 双桶）", lc.OBS_B, lp.OBS_B, bExtra, osCfg.min_seb_pair_edge_b ?? 0.04, bNote),
+      laneCard("P1主线（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip),
     ].filter(Boolean).join("");
     return body ? `<div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px">${body}</div>` : "";
   })() : "";
   const l2BtDetails = L2BT.available ? (() => {
-    const subRows = [["OBS_A", "OBS-A 概率偏移"], ["OBS_B", "OBS-B 午后双桶"], ["SEB_1B", "SEB 1B 单桶"], ["SEB_2B", "SEB 2B 覆盖"]].map(([k, lbl]) => {
+    const subRows = [["OBS_A", "早盘偏移A（P_seb单桶）"], ["OBS_B", "午后辅助B（纯P1双桶）"], ["SEB_1B", "P1主线 · 1B 单桶"], ["SEB_2B", "P1主线 · 2B 覆盖"]].map(([k, lbl]) => {
       const p = (L2BP.j4_lanes_act45_oos45 || {})[k] || {}, c = (L2BC.j4_lanes_act45_oos45 || {})[k] || {};
       if(p.pnl == null && c.pnl == null) return "";
       return `<tr><td>${h(lbl)}</td><td class="mono">${p.n ?? "—"} · ${sUsd2(p.pnl)} (${p.roi != null ? Number(p.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${c.n ?? "—"} · <b>${sUsd2(c.pnl)}</b> (${c.roi != null ? Number(c.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${dUsd2(c.pnl, p.pnl)}</td></tr>`;
@@ -2412,20 +2423,20 @@ function l2EvalPanel(){
     }).filter(Boolean).join("");
     return `<div class="muted" style="font-size:11.5px;margin-bottom:6px">${h(L2BT.protocol || "")} · ${h(L2BT.rule_label || "")} · P_seb_LL ${L2BP.oos45_pseb_ll != null ? Number(L2BP.oos45_pseb_ll).toFixed(5) : "—"} → ${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"} (${dNum(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, 5, true)})</div>
       <div class="scroll"><table class="os-tab"><thead><tr><th>口径</th><th>上一版（${h(l2VerLbl(L2BP.posterior_version))}）</th><th>现行版（${h(l2VerLbl(L2BC.posterior_version))}）</th><th>Δ 净利 / Δ ROI</th><th>Sharpe</th><th>MaxDD</th><th>止损</th></tr></thead><tbody>
-        ${l2CoreRow("SEB_ONLY · OOS45 (Act-45)", L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
-        ${l2CoreRow("SEB_ONLY · ALL60 (Act-45)", L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
-        ${l2CoreRow("SEB_ONLY · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
-        ${l2CoreRow("SEB_ONLY · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
-        ${l2CoreRow("SEB_ONLY · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
-        ${l2CoreRow("JOINT_4LANE · OOS45 (Act-45)", L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
-        ${l2CoreRow("JOINT_4LANE · ALL60 (Act-45)", L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
-        ${l2CoreRow("JOINT_4LANE · AUT34", L2BP.j4_act45_aut34, L2BC.j4_act45_aut34, {})}
-        ${l2CoreRow("JOINT_4LANE · WIN11", L2BP.j4_act45_win11, L2BC.j4_act45_win11, {})}
-        ${l2CoreRow("JOINT_4LANE · All-49 含封禁", L2BP.j4_all49_oos45, L2BC.j4_all49_oos45, {})}
+        ${l2CoreRow(`P1主线独跑 · OOS45 (${actTag})`, L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
+        ${l2CoreRow(`P1主线独跑 · ALL60 (${actTag})`, L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
+        ${l2CoreRow("P1主线独跑 · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
+        ${l2CoreRow("P1主线独跑 · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
+        ${l2CoreRow("P1主线独跑 · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
+        ${l2CoreRow(`全线联合 · OOS45 (${actTag})`, L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
+        ${l2CoreRow(`全线联合 · ALL60 (${actTag})`, L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
+        ${l2CoreRow("全线联合 · AUT34", L2BP.j4_act45_aut34, L2BC.j4_act45_aut34, {})}
+        ${l2CoreRow("全线联合 · WIN11", L2BP.j4_act45_win11, L2BC.j4_act45_win11, {})}
+        ${l2CoreRow("全线联合 · All-49 含封禁", L2BP.j4_all49_oos45, L2BC.j4_all49_oos45, {})}
       </tbody></table></div>
       ${(subRows || clusRows) ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;margin-top:8px">
-        ${subRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>子车道 (Act-45 OOS45)</th><th>上一版</th><th>现行版</th><th>Δ 净利</th></tr></thead><tbody>${subRows}</tbody></table></div>` : ""}
-        ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>SEB_ONLY</th><th>JOINT_4LANE</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
+        ${subRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>子车道 (${h(actTag)} OOS45)</th><th>上一版</th><th>现行版</th><th>Δ 净利</th></tr></thead><tbody>${subRows}</tbody></table></div>` : ""}
+        ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>P1主线独跑</th><th>全线联合</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
       </div>` : ""}`;
   })() : "";
   const l2MetaDetails = `<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;line-height:1.6;margin-bottom:6px">

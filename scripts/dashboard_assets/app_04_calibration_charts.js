@@ -273,9 +273,9 @@ function sdCurrentExecLanesSummary(){
   const actB = S.enabled !== false && S.enable_sub_lane_b !== false && hrsB.has(evH);
   const actM = HS.enabled !== false && hrsM.has(evH);
   const shortNames = [], fullNames = [];
-  if(actA){ shortNames.push("A"); fullNames.push("子车道 A"); }
-  if(actB){ shortNames.push("B"); fullNames.push("子车道 B"); }
-  if(actM){ shortNames.push("混合"); fullNames.push("SEB-BSM×P1 众数混合线"); }
+  if(actA){ shortNames.push("早盘A"); fullNames.push("早盘偏移A"); }
+  if(actM){ shortNames.push("P1主线"); fullNames.push("P1主线"); }
+  if(actB){ shortNames.push("辅助B"); fullNames.push("午后辅助B"); }
   const hh = `${String(evH).padStart(2, "0")}:00`;
   if(!shortNames.length){
     return {text: "待窗", tip: `${day.event_date || "当日"} ${hh} · 当前无生效中车道`};

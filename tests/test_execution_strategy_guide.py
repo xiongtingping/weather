@@ -13,7 +13,7 @@ def test_execution_guide_round_trips():
 const fs = require("fs"), assert = require("node:assert/strict");
 const src = fs.readFileSync("scripts/dashboard_assets/app_06_station_day_sky_mos.js", "utf8");
 const sdEsc = String, sdN = String;
-const hs = {min_p_exec_mode: .32, min_pair_share_ev_roi_2b: .061, stop_local_hours:[10,11]};
+const hs = {brake_mode: "p1_entropy_brake", brake_entropy_c: 0.055, min_entry_tau: 0.30, max_entry_hours_to_peak: 0.0, steady_min_kelly_f: 0.28, falling_knife_low_px_k: 0.35, min_pair_share_ev_roi_2b: .061, stop_policy: "p1_mid", stop_local_hours:[10,11]};
 const D = {seb_edge_stop_lane:{settings:hs}};
 eval(src.slice(src.indexOf("function sdObsShiftPanel"), src.indexOf("function sdSky(day)")));
 for(const enabled of [true,false,true,false,true]){
@@ -22,14 +22,14 @@ for(const enabled of [true,false,true,false,true]){
     const html = sdObsShiftPanel({
       axis:[{bucket:"a"}],
       stages:{P1:{stats:{mode:"a"},seb:{p_peak_locked:p,tau:.6}}},
-      obs_vs_fc_shift:{settings:{min_seb_pair_edge_b:.043},
+      obs_vs_fc_shift:{settings:{min_seb_pair_edge_b:.043, use_pure_p1_b:true, dedup_mode:"decouple_a_yield_b"},
         reading:{available:true,evidence_hour:15,min_live_bucket:"a",seb_mode_bucket:"a",zone_a:0}}
     });
-    for(const word of ["车道策略与买卖条件","4.3%","32.0%","锁胜回收","0.999",
-                       "距预计峰值","全凯利底线","卖盘厚墙",
+    for(const word of ["车道策略与买卖条件","4.3%","28.0%","锁胜回收","0.999",
+                       "早盘偏移A","午后辅助B","P1主线 · 1B","纯P1熵刹车","单一 τ≥30.0%",
                        p >= .72 ? "预览：LOCK_CAP" : "预览：STEADY"])
       assert(html.includes(word),word);
-    assert.equal(html.includes("混合线备用双桶"),enabled);
+    assert.equal(html.includes("P1主线 · 2B"),enabled);
     assert.equal(html.includes("6.1%"),enabled);
     assert.equal(html.includes("FAK 止损"),enabled);
     assert.equal(html.includes("止损关闭"),!enabled);

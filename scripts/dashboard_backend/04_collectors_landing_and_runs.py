@@ -4157,7 +4157,8 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "seb_net_edge_low": "净边际Edge不足",
     "above_leg_notional_cap": "单腿名义超上限",
     "spread_too_wide": "买卖价差过宽",
-    "cross_lane_seb_conflict_bucket": "与混合线异桶冲突",
+    "cross_lane_seb_conflict_bucket": "与P1主线异桶冲突",
+    "cross_lane_seb_active_yield": "P1主线已持仓让行",
     "thin_ask_depth": "卖一深度不足",
     "thin_ask": "卖盘可买份数不足",
     "no_ask": "盘口无卖一",
@@ -4243,7 +4244,7 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "fok_retry_wait": "FOK重试等待",
     "unsent_retry_wait": "未发单重试等待",
     "own_order_inflight": "已有在途订单",
-    "cross_lane_seb_held": "混合线已持仓互斥",
+    "cross_lane_seb_held": "P1主线已持仓互斥",
     "residual_station_day_held": "跨车道同站日互斥",
     "book_unavailable": "盘口不可用",
     "model_envelope_stale": "模型信封过期",
@@ -4439,16 +4440,17 @@ _OBS_LANE_SETTING_KEYS: tuple[str, ...] = (
     "walk_ticks", "walk_ticks_b", "walk_ticks_c", "max_spread_a",
     "spread_penalty_frac_a", "spread_penalty_free_a",
     "forbid_mkt_mode_a", "enable_persistence_gate_a",
-    "require_sky_agreement_a", "require_wind_agreement_a",
+    "require_sky_agreement_a", "sky_oppose_tolerance_c",
+    "require_wind_agreement_a", "wind_oppose_tolerance_c",
     "require_consistent_sat_mode_a", "require_consistent_sat_mode_bc",
     "dedup_mode", "cross_lane_seb_dedup_mode",
     "entry_local_hours_a", "entry_local_hours_b", "entry_local_hours_c",
     "min_tau_pos_a", "max_h2p_pos_a", "min_tau_neg_a", "max_h2p_neg_a",
     "max_tau_a", "tau_edge_k_a", "tau_mature_a",
     "min_tau_b", "near_peak_tau_b", "near_peak_h2p_b",
-    "use_entangled_pair_b", "min_entangle_ratio_b", "min_leg_prob_b",
+    "use_entangled_pair_b", "use_pure_p1_b", "min_entangle_ratio_b", "min_leg_prob_b",
     "max_bypassed_b0_mass_b", "max_upper_tail_prob_b",
-    "forbid_cold_underdog_b", "allow_b_after_dead_a",
+    "forbid_cold_underdog_b", "allow_b_after_dead_a", "max_pair_spread_sum_b",
     "allowed_units_a", "live_zones_a", "live_zones_b",
     "require_lower_bound_locked_b", "require_current_evidence_hour",
     "max_evidence_lag_hours",
@@ -4538,7 +4540,7 @@ def _overlay_live_lane_settings(
 
 
 def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
-    """实况偏移线 (``obs_vs_fc_shift``) Sub-lane A + Sub-lane B + Zone 0 control board (read-only)."""
+    """早盘偏移A / 午后辅助B (``obs_vs_fc_shift``) + Zone 0 control board (read-only)."""
     lanes = _load_strategy_lanes()
     cfg = (lanes.get("lanes") or {}).get("obs_vs_fc_shift") or {}
     settings = _extract_obs_lane_settings(cfg)
@@ -5216,7 +5218,7 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
-    """SEB-BSM × P1 众数体制混合执行线 (``seb_edge_stop``) data board (read-only)."""
+    """P1主线 (``seb_edge_stop``, pure-P1 1B/2B + p1_mid stop) data board (read-only)."""
     lanes = _load_strategy_lanes()
     cfg = (lanes.get("lanes") or {}).get("seb_edge_stop") or {}
     settings = _extract_seb_lane_settings(cfg)

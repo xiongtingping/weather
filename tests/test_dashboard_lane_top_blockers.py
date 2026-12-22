@@ -157,10 +157,11 @@ def test_collect_top_blockers_windows_exclusions_and_js_render(tmp_path, monkeyp
     assert a_d7["items"][0]["sample"] == "ask_outside:0.640"  # latest sample (evaluated_at DESC)
     assert a_d7["items"][0]["label"] == "卖一价超区间"
     assert all(it["code"] != "shadow_control" for it in blk_a["windows"]["all"]["items"])
-    # Old refusal appears in all total (11) but not in d7 (10); h24 has 4 today rows
+    # Old refusal appears in all total (11) but not in d7 (10); h24 has 4 today rows; h12 has 4 rows
     assert blk_a["windows"]["all"]["total"] == 11
     assert blk_a["windows"]["today_et"]["total"] == 4
     assert blk_a["windows"]["h24"]["total"] == 4
+    assert blk_a["windows"]["h12"]["total"] == 4
 
     # Verify Sub-lane B top blockers
     blk_b = obs["top_blockers"]["by_sub_lane"]["B_afternoon_2b"]
@@ -197,12 +198,12 @@ def test_collect_top_blockers_windows_exclusions_and_js_render(tmp_path, monkeyp
             f"const D = {json.dumps({'obs_vs_fc_shift_lane': obs, 'seb_edge_stop_lane': seb}, ensure_ascii=False)};\n"
             + src_01[s_obs:e_obs]
             + "\nconst html = obsVsFcShiftLane();\n"
-            "for (const needle of ['各车道阻断下单 Top 5', '实况偏移线 · 子车道 A', '实况偏移线 · 子车道 B', 'SEB-BSM×P1 众数混合线', '卖一价超区间', '双桶总成本超上限', 'FOK吃单未满成', '近 24 小时', '近 7 天', '今日 ET', '实况小时落后', '调整Edge低于门槛']) {\n"
+            "for (const needle of ['各车道阻断下单 Top 5', '早盘偏移A（P_seb 单桶）', '午后辅助B（纯P1 双桶）', 'P1主线（纯P1 1B/2B）', '卖一价超区间', '双桶总成本超上限', 'FOK吃单未满成', '近 12 小时', '实况小时落后', '调整Edge低于门槛']) {\n"
             "  if (!html.includes(needle)) { console.error('MISSING', needle); process.exit(2); }\n"
             "}\n"
-            "globalThis._osBlockerWin = 'all'; globalThis._osBlockerWinUserSet = true;\n"
-            "const htmlAll = renderLaneTopBlockers(D.obs_vs_fc_shift_lane.top_blockers, D.seb_edge_stop_lane.top_blockers);\n"
-            "if (!htmlAll.includes('挂单过期或撤销')) { console.error('MISSING all-window item'); process.exit(3); }\n"
+            "for (const forbidden of ['近 24 小时', '今日 ET', '近 7 天', 'setOsBlockerWin(\\'all\\')', 'setOsBlockerWin(\\'d7\\')', '挂单过期或撤销']) {\n"
+            "  if (html.includes(forbidden)) { console.error('FORBIDDEN', forbidden); process.exit(3); }\n"
+            "}\n"
             "console.log('OK');\n"
         )
         proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)

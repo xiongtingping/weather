@@ -808,7 +808,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
 
   const rightHero=el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
-      el('h2',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理分箱概率 P_seb_cal（不掺盘前预报，车道 A / B / 混合线同源输入）':'单一权威纯物理分箱概率 P_seb（不掺盘前预报，车道 A 参考）'},isV32SerialVer?'P_seb_cal 物理分箱概率（D3 自校准）':'纯物理分箱概率（车道 A）'),
+      el('h2',{title:isV32SerialVer?'Stage-A 经 D3 细网格自校准后的权威物理分箱概率 P_seb_cal（不掺盘前预报，供早盘偏移A与 Stage-B 融合；P1主线与午后辅助B 仅消费纯 P1）':'单一权威纯物理分箱概率 P_seb（不掺盘前预报，早盘偏移A 参考）'},isV32SerialVer?'P_seb_cal 物理分箱概率（D3 自校准）':'纯物理分箱概率（早盘偏移A）'),
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
         sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,
         sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,
