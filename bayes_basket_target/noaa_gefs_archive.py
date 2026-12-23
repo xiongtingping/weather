@@ -1189,13 +1189,6 @@ def capture_gefs_station_days(
         )
     raw_store = _gefs_raw_store()
     raw_roots = (raw_store,)
-    from .ensemble_land_mask import resolve_ensemble_points  # noqa: PLC0415
-
-    [(_st_resolved, sample_lat, sample_lon)] = resolve_ensemble_points(
-        "gefs_0p50",
-        [(station_id, float(latitude), float(longitude))],
-        run_init=run_init,
-    )
     with DirectFirstHttpxClient(
         fallback_proxy=official_nwp_proxy_url() or None,
         force_proxy=force_proxy_enabled("PM_GEFS_USE_PROXY"),

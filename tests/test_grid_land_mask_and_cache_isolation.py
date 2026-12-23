@@ -314,3 +314,104 @@ def test_cached_gdps_and_ukmo_native_masks_fix_nzwn_ltfm_and_preserve_coastal_ai
     assert tbl["lapse_rate_c_per_m"] == pytest.approx(0.0085)
     assert tbl["systems"]["UKMO_GLOBAL_10KM_NATIVE_POINT"]["LTFM"]["height_m"] > 40.0
     assert tbl["systems"]["ECCC_GDPS_15KM_NATIVE_POINT"]["NZWN"]["height_m"] > 100.0
+
+
+def test_gefs_multistation_capture_resolves_land_masks_without_name_error(monkeypatch):
+    """Regression: capture_gefs_station_days must resolve per-station land masks via scopes (no stray station_id)."""
+    from bayes_basket_target import noaa_gefs_archive as gefs
+
+    resolved_calls: list[list[tuple[str, float, float]]] = []
+    decoded_points: list[list[tuple[str, float, float]]] = []
+
+    def fake_resolve(grid_id, points, *, run_init=None, cache_dir=None):
+        assert grid_id == "gefs_0p50"
+        pts = list(points)
+        resolved_calls.append(pts)
+        return [(st, lat + 0.5, lon - 0.5) for st, lat, lon in pts]
+
+    def fake_download(**kwargs):
+        return (
+            b"FAKE_GRIB",
+            {
+                "member_id": kwargs["member_id"],
+                "forecast_hour": kwargs["forecast_hour"],
+                "object_key": "fake",
+                "grib_url": "https://example.invalid/fake",
+                "byte_start": 0,
+                "byte_end": 8,
+                "content_sha256": "0" * 64,
+                "http_status": 206,
+                "response_bytes": 9,
+                "last_modified": "Tue, 22 Dec 2026 20:00:00 GMT",
+            },
+            9,
+        )
+
+    def fake_decode(message, points):
+        pts = list(points)
+        decoded_points.append(pts)
+        return {st: 12.0 + 0.1 * idx for idx, (st, _lat, _lon) in enumerate(pts)}
+
+    monkeypatch.setattr(elm, "resolve_ensemble_points", fake_resolve)
+    monkeypatch.setattr(gefs, "_gefs_raw_store", lambda: None)
+    monkeypatch.setattr(gefs, "_retained_fields", lambda: {})
+    monkeypatch.setattr(gefs, "_download_gefs_field", fake_download)
+    monkeypatch.setattr(gefs, "decode_nearest_temperatures_c", fake_decode)
+    monkeypatch.setattr(gefs, "record_member_trajectories", lambda **kwargs: None)
+
+    def _reg_rows(st: str) -> list[dict[str, object]]:
+        return [
+            {
+                "station_id": st,
+                "event_date": "2026-12-24",
+                "settlement_unit": "C",
+                "outcome": "10°C or below",
+                "registry_json": json.dumps({"outcome": "10°C or below", "lower": None, "upper": 10}),
+            },
+            {
+                "station_id": st,
+                "event_date": "2026-12-24",
+                "settlement_unit": "C",
+                "outcome": "11°C",
+                "registry_json": json.dumps({"outcome": "11°C", "lower": 11, "upper": 11}),
+            },
+            {
+                "station_id": st,
+                "event_date": "2026-12-24",
+                "settlement_unit": "C",
+                "outcome": "12°C or higher",
+                "registry_json": json.dumps({"outcome": "12°C or higher", "lower": 12, "upper": None}),
+            },
+        ]
+
+    result = gefs.capture_gefs_station_days(
+        event_date="2026-12-24",
+        station_scopes=[
+            {
+                "station_id": "ZSPD",
+                "settlement_timezone": "Asia/Shanghai",
+                "latitude": 31.146,
+                "longitude": 121.800,
+                "registry_rows": _reg_rows("ZSPD"),
+            },
+            {
+                "station_id": "RKPK",
+                "settlement_timezone": "Asia/Seoul",
+                "latitude": 35.179,
+                "longitude": 128.938,
+                "registry_rows": _reg_rows("RKPK"),
+            },
+        ],
+        archive_query_at_utc="2026-12-23T01:00:00Z",
+        lead_days=2,
+        run_cycle_hour=18,
+    )
+    assert result["station_ids"] == ["RKPK", "ZSPD"] or set(result["station_ids"]) == {"ZSPD", "RKPK"}
+    assert len(resolved_calls) == 1
+    assert decoded_points
+    # Verify decoded points used relocated coordinates (+0.5, -0.5)
+    sample_map = {st: (lat, lon) for st, lat, lon in decoded_points[0]}
+    if "ZSPD" in sample_map:
+        assert sample_map["ZSPD"] == pytest.approx((31.646, 121.300))
+    if "RKPK" in sample_map:
+        assert sample_map["RKPK"] == pytest.approx((35.679, 128.438))
