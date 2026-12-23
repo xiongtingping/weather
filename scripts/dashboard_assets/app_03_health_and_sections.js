@@ -446,8 +446,17 @@ function trendChart(cfg){
     <div class="muted" style="padding:18px 0">还没有可画的数据。</div></div>`;
   if(cfg.ref) vals.push(cfg.ref.y);
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if(hi - lo < 1e-9){ lo -= 1; hi += 1; }
+  if(hi - lo < 1e-9){
+    const span = (cfg.ymin != null && cfg.ymax != null) ? (cfg.ymax - cfg.ymin) * 0.15 : 1;
+    lo -= span; hi += span;
+  }
   const pad = (hi - lo) * 0.14; lo -= pad; hi += pad;
+  if(cfg.ymin != null) lo = Math.max(cfg.ymin, lo);
+  if(cfg.ymax != null) hi = Math.min(cfg.ymax, hi);
+  if(hi - lo < 1e-9){
+    lo = cfg.ymin != null ? cfg.ymin : lo - 0.5;
+    hi = cfg.ymax != null ? cfg.ymax : hi + 0.5;
+  }
   const fmt = cfg.fmt || (v => Number(v).toFixed(2));
   const x = i => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
   const y = v => T + (hi - v) * (H - T - B) / (hi - lo);
@@ -498,8 +507,10 @@ function trendChart(cfg){
     .map(i => `<text x="${x(i)}" y="${H - 7}" text-anchor="middle" class="trend-ax">${h(xfmt(dates[i]))}</text>`).join("");
   const payload = attr(JSON.stringify({
     xs: dates.map((_, i) => +x(i).toFixed(1)), dates,
+    headNotes: Array.isArray(cfg.headNotes) ? cfg.headNotes : null,
     series: (cfg.series || []).map((s, si) => ({name: s.name, color: s.color || TREND_COLORS[si % TREND_COLORS.length],
-      values: s.values.map(v => v == null || !isFinite(v) ? null : fmt(v))})),
+      values: s.values.map(v => v == null || !isFinite(v) ? null : fmt(v)),
+      notes: Array.isArray(s.notes) ? s.notes : null})),
   }));
   return `<div class="card trend">${title}
     <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${attr(cfg.title)}">
@@ -535,7 +546,8 @@ function trendChart(cfg){
       cross.setAttribute("visibility", "visible");
       tip.textContent = "";
       const head = document.createElement("div");
-      head.className = "trend-tip-h"; head.textContent = data.dates[best];
+      head.className = "trend-tip-h";
+      head.textContent = data.dates[best] + (data.headNotes && data.headNotes[best] ? " · " + data.headNotes[best] : "");
       tip.appendChild(head);
       data.series.forEach(s => {
         const row = document.createElement("div");
@@ -544,7 +556,8 @@ function trendChart(cfg){
         const val = document.createElement("b");
         val.textContent = s.values[best] == null ? "—" : s.values[best];
         row.appendChild(key); row.appendChild(val);
-        row.appendChild(document.createTextNode(" " + s.name));
+        const note = s.notes && s.notes[best] ? " · " + s.notes[best] : "";
+        row.appendChild(document.createTextNode(" " + s.name + note));
         tip.appendChild(row);
       });
       tip.hidden = false;
@@ -1075,6 +1088,7 @@ function modelAccuracyBoard(){
   return `<h2>模型准不准 · 总检（宪章 240）</h2>
   <p class="sub">以 <b>LogScore</b> 为主裁、CRPS 验结构、Brier 作护栏；大字为近 7 日现行链实盘均值（累计窗 ${whenZ((S.window || {}).anchor)} 起 · ${S.event_day_count || 0} 天）。</p>
   ${NS.empty || `<div class="grid g3 ns-grid ns-core">${NS.coreCards}</div>`}
+  ${stageHitRatePanel()}
   ${lamps ? `<div class="ns-lamps-bar"><span class="muted" style="font-weight:600">六层诊断</span><div class="ns-lamps-list">${lamps}</div>
     <span class="pill ${S.overall || "muted"}" style="margin-left:auto">${VERDICT_WORD[S.overall] || "证据不足"}</span></div>` : ""}
   <div class="ns-diag-block">
@@ -1090,6 +1104,369 @@ function modelAccuracyBoard(){
       <tbody>${tableRows}</tbody></table></div>
   </details>`;
 }
+
+// ---------------------------------------------------------------------------
+// P0 · P_seb · P1 daily truth hit-rate curve (frozen at solar progress tau).
+// Supports fleet total, 5 terrain clusters, and per-station drill-down with
+// instant client-side switching across 4 solar tau freeze points.
+// ---------------------------------------------------------------------------
+const SHR_COLORS = {P0: "#58a6ff", P_seb: "#f0883e", P1: "#3fb950"};
+const SHR_STATE = {slot: null, scope: "ALL", metric: "hit"};
+try{
+  const savedSlot = localStorage.getItem("shr-slot");
+  if(savedSlot) SHR_STATE.slot = savedSlot;
+  const savedScope = localStorage.getItem("shr-scope");
+  if(savedScope) SHR_STATE.scope = savedScope;
+  const savedMetric = localStorage.getItem("shr-metric");
+  if(savedMetric === "hit" || savedMetric === "prob") SHR_STATE.metric = savedMetric;
+}catch(e){}
+
+function stageHitRateRenderInner(H){
+  const slots = Array.isArray(H.slots) ? H.slots : [];
+  if(!slots.length) return `<div class="muted">暂无可配对的三阶段已结算数据。</div>`;
+  const activeSlot = slots.find(s => s.key === SHR_STATE.slot)
+    || slots.find(s => s.key === (H.default_slot || "tau_050"))
+    || slots[0];
+  SHR_STATE.slot = activeSlot.key;
+
+  const clusters = Array.isArray(H.clusters) ? H.clusters : [];
+  const stationLabels = H.station_labels || {};
+  const stationsSummary = Array.isArray(activeSlot.stations) ? activeSlot.stations : [];
+  // Live station gate status (same authority as liveReadiness / lcPaintGates).
+  const liveGateSrc = (typeof window !== "undefined" && window.__lcState && window.__lcState.live)
+    || ((typeof D !== "undefined" && D && D.live_readiness) || {});
+  const gateAllow = new Set(liveGateSrc.station_allowlist || []);
+  const gateBarred = new Set(liveGateSrc.station_exclusions || []);
+  const gateWaiting = new Set(liveGateSrc.station_probation || []);
+  const gateWaived = new Set(liveGateSrc.station_probation_waivers || []);
+  const gateHeld = new Set(liveGateSrc.station_probation_holds || []);
+  const gateAutoBar = new Set(liveGateSrc.auto_barred || ((liveGateSrc.station_bar_sources || {}).auto || []));
+  const hasGateData = Boolean(
+    gateAllow.size || gateBarred.size || gateWaiting.size || liveGateSrc.available
+  );
+  const gateInfoOf = st => {
+    if(!hasGateData) return {icon: "", label: "—", cls: "", sort: "9", tip: "未读取到闸门状态"};
+    if(gateBarred.has(st)){
+      const isAuto = gateAutoBar.has(st);
+      return {
+        icon: "⛔",
+        label: isAuto ? "自动禁入" : "禁入",
+        cls: "red",
+        sort: "3",
+        tip: isAuto ? "站点闸门：自动禁入（控制端拒绝下单）" : "站点闸门：人工禁入（控制端拒绝下单）",
+      };
+    }
+    if(gateAllow.has(st)){
+      const isWaived = gateWaived.has(st);
+      return {
+        icon: "✔",
+        label: isWaived ? "豁免放行" : "放行",
+        cls: "green",
+        sort: "1",
+        tip: isWaived ? "站点闸门：已豁免观察并放行" : "站点闸门：放行（允许实盘下单）",
+      };
+    }
+    if(gateWaiting.has(st)){
+      const isHeld = gateHeld.has(st);
+      return {
+        icon: "⏳",
+        label: isHeld ? "人工观察" : "待观察",
+        cls: "amber",
+        sort: "2",
+        tip: isHeld ? "站点闸门：人工暂挂待观察" : "站点闸门：观察期（仅记录不下实盘）",
+      };
+    }
+    return {icon: "", label: "未选", cls: "", sort: "4", tip: "站点闸门：未加入放行名单"};
+  };
+  const validScopes = new Set(["ALL"]);
+  clusters.forEach(c => validScopes.add("C:" + c.key));
+  stationsSummary.forEach(r => validScopes.add("S:" + r.station));
+  if(!validScopes.has(SHR_STATE.scope)) SHR_STATE.scope = "ALL";
+  const scope = SHR_STATE.scope;
+  const isStation = scope.startsWith("S:");
+  const isCluster = scope.startsWith("C:");
+  const metric = SHR_STATE.metric === "prob" ? "prob" : "hit";
+
+  const pct1s = v => v == null || !isFinite(v) ? "—" : (100 * v).toFixed(1) + "%";
+  const diffPts = (a, b) => {
+    if(a == null || b == null || !isFinite(a) || !isFinite(b)) return "";
+    const d = 100 * (a - b);
+    const cls = d > 0.05 ? "up" : d < -0.05 ? "down" : "muted";
+    return `<span class="${cls}" style="font-size:11.5px;margin-left:4px">${d > 0 ? "+" : ""}${d.toFixed(1)} 点</span>`;
+  };
+
+  // Resolve daily rows for the selected scope.
+  let rawRows = [];
+  let scopeLabel = `全队（${stationsSummary.length} 站）`;
+  if(scope === "ALL"){
+    rawRows = Array.isArray(activeSlot.daily) ? activeSlot.daily : [];
+  } else if(isCluster){
+    const ckey = scope.slice(2);
+    const cmeta = clusters.find(c => c.key === ckey);
+    scopeLabel = cmeta ? `${cmeta.label}（${(cmeta.stations || []).length} 站）` : ckey;
+    rawRows = ((activeSlot.cluster_daily || {})[ckey]) || [];
+  } else if(isStation){
+    const st = scope.slice(2);
+    const lbl = stationLabels[st] ? ` ${stationLabels[st]}` : "";
+    const gi = gateInfoOf(st);
+    const gateTag = gi.label && gi.label !== "—" ? ` [${gi.icon ? gi.icon + " " : ""}${gi.label}]` : "";
+    scopeLabel = `${st}${lbl}${gateTag}`;
+    const datesArr = Array.isArray(activeSlot.dates) ? activeSlot.dates : [];
+    const tuples = ((activeSlot.station_daily || {})[st]) || [];
+    let cN = 0, c0 = 0, cs = 0, c1 = 0;
+    rawRows = tuples.map(t => {
+      const evd = datesArr[t[0]] || "";
+      cN += 1; c0 += Number(t[1] || 0); cs += Number(t[2] || 0); c1 += Number(t[3] || 0);
+      return {
+        event_date: evd, n: 1,
+        p0_hit: Number(t[1] || 0), pseb_hit: Number(t[2] || 0), p1_hit: Number(t[3] || 0),
+        p0_cum: c0 / cN, pseb_cum: cs / cN, p1_cum: c1 / cN,
+        p0_prob: Number(t[4] || 0), pseb_prob: Number(t[5] || 0), p1_prob: Number(t[6] || 0),
+      };
+    }).filter(r => r.event_date);
+  }
+
+  // Thin-day guard for fleet / cluster views (drop partial settling days from plot, list below).
+  const dropped = [];
+  let plotRows = rawRows;
+  if(!isStation && rawRows.length >= 3){
+    const counts = rawRows.map(r => Number(r.n || 0)).filter(v => v > 0).sort((a, b) => a - b);
+    const medN = counts.length ? counts[Math.floor(counts.length / 2)] : 0;
+    const newest = rawRows[rawRows.length - 1].event_date;
+    const minFloor = isCluster ? Math.max(2, Math.ceil(0.5 * medN)) : Math.max(10, Math.ceil(0.5 * medN));
+    const newestFloor = isCluster ? Math.max(2, Math.ceil(0.8 * medN)) : Math.max(10, Math.ceil(0.8 * medN));
+    const kept = [];
+    rawRows.forEach(r => {
+      const fl = r.event_date === newest ? newestFloor : minFloor;
+      if((r.n || 0) >= fl) kept.push(r);
+      else dropped.push(`${String(r.event_date).slice(5)}（${r.n} 站）`);
+    });
+    if(kept.length >= 2) plotRows = kept;
+  }
+
+  // Aggregate headline stats over all rows in scope.
+  let totN = 0, h0Sum = 0, hsSum = 0, h1Sum = 0, p0Sum = 0, psSum = 0, p1Sum = 0;
+  rawRows.forEach(r => {
+    const n = Number(r.n || 0);
+    if(n <= 0) return;
+    totN += n;
+    h0Sum += Number(r.p0_hit || 0) * n;
+    hsSum += Number(r.pseb_hit || 0) * n;
+    h1Sum += Number(r.p1_hit || 0) * n;
+    p0Sum += Number(r.p0_prob || 0) * n;
+    psSum += Number(r.pseb_prob || 0) * n;
+    p1Sum += Number(r.p1_prob || 0) * n;
+  });
+  const agg = totN ? {
+    n: totN, days: rawRows.length,
+    p0_hit: h0Sum / totN, pseb_hit: hsSum / totN, p1_hit: h1Sum / totN,
+    p0_prob: p0Sum / totN, pseb_prob: psSum / totN, p1_prob: p1Sum / totN,
+  } : null;
+
+  const dates = plotRows.map(r => r.event_date);
+  const marks = (H.version_marks || [])
+    .filter(mk => mk.stage === "P0" || (mk.stage === "P1" && mk.label === "MOS"))
+    .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.stage === "P1" ? "P1 " + mk.label : mk.label}));
+
+  const k0 = metric === "prob" ? "p0_prob" : (isStation ? "p0_cum" : "p0_hit");
+  const ks = metric === "prob" ? "pseb_prob" : (isStation ? "pseb_cum" : "pseb_hit");
+  const k1 = metric === "prob" ? "p1_prob" : (isStation ? "p1_cum" : "p1_hit");
+
+  const headNotes = plotRows.map(r => isStation ? "单站" : `${r.n} 站`);
+  const noteFor = (r, stageKey) => {
+    if(metric === "prob"){
+      const hv = r[stageKey + "_hit"];
+      return isStation ? (hv ? "当日命中" : "当日未中") : `命中 ${pct1s(hv)}`;
+    }
+    if(isStation){
+      const hv = r[stageKey + "_hit"];
+      return `${hv ? "当日命中✓" : "当日未中✗"} · 概 ${pct1s(r[stageKey + "_prob"])}`;
+    }
+    return `均概 ${pct1s(r[stageKey + "_prob"])}`;
+  };
+
+  const chartTitle = isStation
+    ? `${scopeLabel} · ${metric === "prob" ? "每日真值桶赋予概率" : "截至当日累计命中率"}（${activeSlot.label}）`
+    : `${scopeLabel} · ${metric === "prob" ? "每日真值桶平均概率" : "每日 Top-1 众数桶命中率"}（${activeSlot.label}）`;
+  const chartSub = `${activeSlot.desc || ""} · 同帧取到达 ${activeSlot.short} 前最新 P1、同帧 P_seb 及其绑定 P0 根，三线样本 100% 同源配对${isStation && metric === "hit" ? "；单站折线为累计命中率，悬停看当日是否命中" : ""}`;
+
+  const chartHtml = trendChart({
+    width: 1000, right: 112,
+    ymin: 0, ymax: 1,
+    title: chartTitle,
+    sub: chartSub,
+    dates, marks, headNotes,
+    series: [
+      {name: "P0", color: SHR_COLORS.P0, values: plotRows.map(r => r[k0]), notes: plotRows.map(r => noteFor(r, "p0"))},
+      {name: "P_seb", color: SHR_COLORS.P_seb, values: plotRows.map(r => r[ks]), notes: plotRows.map(r => noteFor(r, "pseb"))},
+      {name: "P1", color: SHR_COLORS.P1, values: plotRows.map(r => r[k1]), notes: plotRows.map(r => noteFor(r, "p1"))},
+    ],
+    fmt: v => (100 * v).toFixed(1) + "%",
+  });
+
+  // Top controls: tau freeze tabs + scope selector (fleet / 5 clusters / station) + metric toggle.
+  const tauBtns = slots.map(s => `<button type="button" data-shr-slot="${attr(s.key)}" data-active="${s.key === activeSlot.key ? "1" : ""}" title="${attr(s.desc || s.label)}">${h(s.label)}</button>`).join("");
+  const metricBtns = [
+    ["hit", isStation ? "累计命中率" : "众数命中率"],
+    ["prob", "真值桶概率"],
+  ].map(([mk, ml]) => `<button type="button" data-shr-metric="${mk}" data-active="${metric === mk ? "1" : ""}">${ml}</button>`).join("");
+  const clusterOpts = clusters.map(c => `<option value="C:${attr(c.key)}"${scope === "C:" + c.key ? " selected" : ""}>${h(c.label)}（${(c.stations || []).length} 站）</option>`).join("");
+  const stationOpts = stationsSummary.map(r => {
+    const lbl = r.label ? ` ${r.label}` : "";
+    const gi = gateInfoOf(r.station);
+    const gPre = gi.icon ? `${gi.icon} ` : "";
+    const p1t = r.p1_hit != null ? ` · P1 ${(100 * r.p1_hit).toFixed(0)}%` : "";
+    return `<option value="S:${attr(r.station)}"${scope === "S:" + r.station ? " selected" : ""}>${h(gPre + r.station + lbl + p1t)}</option>`;
+  }).join("");
+  const scopeSel = `<select class="shr-sel" data-shr-scope aria-label="筛选全队、地形簇或单站">
+    <option value="ALL"${scope === "ALL" ? " selected" : ""}>全队总计（${stationsSummary.length} 站）</option>
+    ${clusterOpts ? `<optgroup label="五大地形簇">${clusterOpts}</optgroup>` : ""}
+    ${stationOpts ? `<optgroup label="单站明细">${stationOpts}</optgroup>` : ""}
+  </select>`;
+
+  const medTauTxt = scope === "ALL" && activeSlot.summary && activeSlot.summary.median_tau != null
+    ? ` · 实测中位 τ=${Number(activeSlot.summary.median_tau).toFixed(2)}` : "";
+  const kpiStrip = agg ? `<div class="shr-kpis">
+    <div class="shr-kpi"><span class="shr-dot" style="background:${SHR_COLORS.P0}"></span><span class="muted">P0 盘前</span><b>${pct1s(agg.p0_hit)}</b><span class="muted shr-sub">均概 ${pct1s(agg.p0_prob)}</span></div>
+    <div class="shr-kpi"><span class="shr-dot" style="background:${SHR_COLORS.P_seb}"></span><span class="muted">P_seb 物理</span><b>${pct1s(agg.pseb_hit)}</b>${diffPts(agg.pseb_hit, agg.p0_hit)}<span class="muted shr-sub">均概 ${pct1s(agg.pseb_prob)}</span></div>
+    <div class="shr-kpi"><span class="shr-dot" style="background:${SHR_COLORS.P1}"></span><span class="muted">P1 融合</span><b>${pct1s(agg.p1_hit)}</b>${diffPts(agg.p1_hit, agg.p0_hit)}<span class="muted shr-sub">均概 ${pct1s(agg.p1_prob)}</span></div>
+    <div class="shr-meta muted">${agg.days} 个事件日 · ${agg.n} 站日${medTauTxt}</div>
+  </div>` : "";
+
+  const dropNote = dropped.length
+    ? `<div class="muted" style="font-size:11.5px;margin-top:4px">未满样本/结算中日暂不画残点（仍计入下方明细表）：${h(dropped.join("、"))}</div>`
+    : "";
+
+  // Collapsible daily table for current scope.
+  const dailyTableRows = rawRows.slice().reverse().map(r => {
+    const d10 = r.p1_hit != null && r.p0_hit != null ? (r.p1_hit - r.p0_hit) : null;
+    const dCls = d10 == null ? "muted" : d10 > 0.001 ? "up" : d10 < -0.001 ? "down" : "muted";
+    const cellHit = (v, p) => isStation
+      ? `<td class="mono">${v ? '<span class="up">✓ 命中</span>' : '<span class="down">✗ 未中</span>'} <span class="muted">${pct1s(p)}</span></td>`
+      : `<td class="mono"><b>${pct1s(v)}</b> <span class="muted">${pct1s(p)}</span></td>`;
+    return `<tr>
+      <td class="mono">${h(r.event_date)}</td>
+      <td class="mono">${r.n}</td>
+      ${cellHit(r.p0_hit, r.p0_prob)}
+      ${cellHit(r.pseb_hit, r.pseb_prob)}
+      ${cellHit(r.p1_hit, r.p1_prob)}
+      <td class="mono ${dCls}">${d10 == null ? "—" : (d10 > 0 ? "+" : "") + (100 * d10).toFixed(1) + " 点"}</td>
+    </tr>`;
+  }).join("");
+
+  // Collapsible per-station summary table (clicking any station focuses its curve).
+  // Reuses the shared live station gate switches (lcGateButtons) + [data-lc-state] so both
+  // tables stay 100% synchronized against the same control-server API.
+  const clusterNameMap = Object.fromEntries(clusters.map(c => [c.key, c.label]));
+  const stTableRows = stationsSummary.slice().sort((a, b) => (b.p1_hit ?? -1) - (a.p1_hit ?? -1) || a.station.localeCompare(b.station)).map(r => {
+    const d10 = r.p1_hit != null && r.p0_hit != null ? (r.p1_hit - r.p0_hit) : null;
+    const dCls = d10 == null ? "muted" : d10 > 0.001 ? "up" : d10 < -0.001 ? "down" : "muted";
+    const isSel = scope === "S:" + r.station;
+    const gi = gateInfoOf(r.station);
+    const isBarred = gateBarred.has(r.station);
+    const isWaived = gateWaived.has(r.station);
+    const isHeld = gateHeld.has(r.station);
+    const isAuto = gateAutoBar.has(r.station);
+    const rowCls = [isSel ? "best-col" : "", isBarred ? "muted" : ""].filter(Boolean).join(" ");
+    const stateIcon = isBarred ? "⛔ " : (gateAllow.has(r.station) ? "✔ " : (gateWaiting.has(r.station) ? "⏳ " : ""));
+    const gateCtrl = typeof lcGateButtons === "function"
+      ? lcGateButtons(r.station, isBarred, isWaived, isHeld, isAuto)
+      : (gi.cls
+        ? `<span class="pill ${gi.cls} shr-gate-pill" title="${attr(gi.tip)}">${gi.icon ? gi.icon + " " : ""}${h(gi.label)}</span>`
+        : `<span class="muted" title="${attr(gi.tip)}">${h(gi.label)}</span>`);
+    return `<tr${rowCls ? ` class="${rowCls}"` : ""}>
+      <td class="mono" style="white-space:nowrap" data-sort-text="${attr(r.station)}"><button type="button" class="shr-st-pick" data-shr-pick-st="${attr(r.station)}" title="切换到 ${attr(r.station)} 的单站曲线（${attr(gi.tip)}）"><span data-lc-state="${attr(r.station)}">${stateIcon}</span>${h(r.station)}${r.label ? ` <span class="muted">${h(r.label)}</span>` : ""}</button></td>
+      <td style="white-space:nowrap" data-sort-text="${attr(gi.sort + "_" + r.station)}">${gateCtrl}</td>
+      <td class="muted" style="font-size:12px">${h(clusterNameMap[r.cluster] || r.cluster || "—")}</td>
+      <td class="mono" data-sort="${r.n}">${r.n}</td>
+      <td class="mono" data-sort="${r.p0_hit ?? ""}">${pct1s(r.p0_hit)} <span class="muted">${r.p0_hits}/${r.n}</span></td>
+      <td class="mono" data-sort="${r.pseb_hit ?? ""}">${pct1s(r.pseb_hit)} <span class="muted">${r.pseb_hits}/${r.n}</span></td>
+      <td class="mono" data-sort="${r.p1_hit ?? ""}"><b>${pct1s(r.p1_hit)}</b> <span class="muted">${r.p1_hits}/${r.n}</span></td>
+      <td class="mono ${dCls}" data-sort="${d10 != null ? d10.toFixed(4) : ""}">${d10 == null ? "—" : (d10 > 0 ? "+" : "") + (100 * d10).toFixed(1) + " 点"}</td>
+      <td class="mono muted" data-sort="${r.p1_prob ?? ""}">${pct1s(r.p0_prob)} / ${pct1s(r.pseb_prob)} / <b>${pct1s(r.p1_prob)}</b></td>
+    </tr>`;
+  }).join("");
+
+  return `<div class="shr-head">
+    <div class="shr-title-row">
+      <b>P0 · P_seb · P1 每日真值命中率</b>
+      <span class="muted" style="font-size:12px">按无量纲太阳进度 τ 定格 · 支持全队 / 5 大地形簇 / 单站切换</span>
+    </div>
+    <div class="shr-controls">
+      <nav class="daytabs shr-tabs" aria-label="定格时间">${tauBtns}</nav>
+      ${scopeSel}
+      <nav class="daytabs shr-tabs" aria-label="指标切换">${metricBtns}</nav>
+    </div>
+  </div>
+  ${kpiStrip}
+  <div class="shr-chart-wrap">${chartHtml}</div>
+  ${dropNote}
+  <div class="shr-folds">
+    <details><summary class="muted">逐日明细（${h(scopeLabel)} · ${rawRows.length} 天）</summary>
+      <div class="scroll" style="max-height:320px;margin-top:6px"><table><thead><tr>
+        <th>事件日</th><th>站日</th><th>P0 命中（均概）</th><th>P_seb 命中（均概）</th><th>P1 命中（均概）</th><th>P1 − P0</th>
+      </tr></thead><tbody>${dailyTableRows}</tbody></table></div>
+    </details>
+    <details><summary class="muted">逐站三线命中率汇总（${stationsSummary.length} 站 · ${h(activeSlot.label)} · 点击站名切看单站曲线）</summary>
+      <div class="scroll" style="max-height:400px;margin-top:6px"><table><thead><tr>
+        <th>站</th><th title="与顶部「站点闸门」共用同一套实时开关（三者互斥，点击即写盘并双表同步）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察；点击表头可按闸门状态排序">闸门</th><th>地形簇</th><th>站日</th><th>P0 命中</th><th>P_seb 命中</th><th>P1 命中</th><th>P1 − P0</th><th>真值均概 P0 / P_seb / P1</th>
+      </tr></thead><tbody>${stTableRows}</tbody></table></div>
+    </details>
+  </div>`;
+}
+
+function stageHitRatePanel(){
+  const H = D.stage_hit_rate_daily || {};
+  if(!H.available || !(H.slots || []).length){
+    return `<div class="card shr-box" id="stage-hit-rate-card"><div class="shr-title-row"><b>P0 · P_seb · P1 每日真值命中率</b></div><div class="muted" style="margin-top:6px;font-size:12.5px">三阶段同帧命中率数据等待后台计算（下一轮渲染自动生成）。</div></div>`;
+  }
+  return `<div class="card shr-box" id="stage-hit-rate-card">${stageHitRateRenderInner(H)}</div>`;
+}
+
+(function bindStageHitRateControls(){
+  if(window.__shrBound) return;
+  window.__shrBound = true;
+  const rerender = () => {
+    const box = document.getElementById("stage-hit-rate-card");
+    const H = (typeof D !== "undefined" && D && D.stage_hit_rate_daily) || null;
+    if(!box || !H || !H.available) return;
+    const openStates = [...box.querySelectorAll(".shr-folds > details")].map(el => el.open);
+    box.innerHTML = stageHitRateRenderInner(H);
+    box.querySelectorAll(".shr-folds > details").forEach((el, i) => { if(openStates[i]) el.open = true; });
+    if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
+  };
+  document.addEventListener("click", ev => {
+    const slotBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-slot]") : null;
+    if(slotBtn){
+      SHR_STATE.slot = slotBtn.dataset.shrSlot;
+      try{ localStorage.setItem("shr-slot", SHR_STATE.slot); }catch(e){}
+      rerender();
+      return;
+    }
+    const metBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-metric]") : null;
+    if(metBtn){
+      SHR_STATE.metric = metBtn.dataset.shrMetric;
+      try{ localStorage.setItem("shr-metric", SHR_STATE.metric); }catch(e){}
+      rerender();
+      return;
+    }
+    const stBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-pick-st]") : null;
+    if(stBtn){
+      SHR_STATE.scope = "S:" + stBtn.dataset.shrPickSt;
+      try{ localStorage.setItem("shr-scope", SHR_STATE.scope); }catch(e){}
+      rerender();
+      const box = document.getElementById("stage-hit-rate-card");
+      if(box) box.scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+  });
+  document.addEventListener("change", ev => {
+    const sel = ev.target && ev.target.matches && ev.target.matches("[data-shr-scope]") ? ev.target : null;
+    if(!sel) return;
+    SHR_STATE.scope = sel.value || "ALL";
+    try{ localStorage.setItem("shr-scope", SHR_STATE.scope); }catch(e){}
+    rerender();
+  });
+})();
 
 // The board's verdict (charter 240, user ruling 2026-10-01): the model's only
 // target is P(Y=k|X), and its three proper scores are ranked, not equal

@@ -321,6 +321,7 @@ SECTION_CACHE_TTL_SEC = {
     # version settles a day at a time, so this refreshes hourly.
     "center_landing_version": 61 * 60,
     "model_accuracy_trend": 262 * 60,
+    "stage_hit_rate_daily": 131 * 60,
     # 逐站校准排序's 7/30-day and cumulative windows: settled station-days are
     # the centre landing's held cells (_landing_entries), so a read is the
     # newly settled days; the key carries the date.
@@ -2788,6 +2789,9 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
     seb_edge_stop_lane = _cached_section(
         "seb_edge_stop_lane", collect_seb_edge_stop_lane, conn
     )
+    # Keep displayed strategy rules/thresholds synced to live JSON immediately
+    # even when PAGE_READ_ONLY reuses cached evaluation rows (zero SQLite).
+    _overlay_live_lane_settings(obs_vs_fc_shift_lane, seb_edge_stop_lane)
     realisation_layer = _cached_section(
         "realisation_layer", collect_realisation_layer, conn
     )
@@ -2830,6 +2834,11 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
         # Every reader on the page guards each field (``|| {}``, ``|| []``).
         _unavailable={},
         since=trend_since, _salt=trend_since + _center_landing_salt(),
+    )
+    stage_hit_rate_daily = _cached_section(
+        "stage_hit_rate_daily", collect_stage_hit_rate_daily, conn,
+        _unavailable={"available": False},
+        _salt=_now().strftime("%Y-%m-%d"),
     )
     station_calibration_windows = _cached_section(
         "station_calibration_windows", collect_station_calibration_windows,
@@ -3081,6 +3090,7 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
         "truth_landing": truth_landing,
         "live_readiness": live_readiness,
         "board_evidence": collect_board_evidence(),
+        "l2_eval_panel": collect_l2_eval_panel(),
         # Charter 279: one file read, for the P0 / P0-M cards' shadow comparison.
         "p0_ngr": collect_p0_ngr(_cached_section("p0_ngr_fleet", collect_p0_ngr_fleet, conn)),
         "obs_vs_fc_shift_lane": obs_vs_fc_shift_lane,
@@ -3104,6 +3114,7 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
         "center_landing_version": center_landing_version,
         "scorecard_previous": scorecard_previous,
         "model_accuracy_trend": model_accuracy_trend,
+        "stage_hit_rate_daily": stage_hit_rate_daily,
         "station_calibration_windows": station_calibration_windows,
         # 48 index seeks; the link on every station name.
         # The LIVE switch's first state, off the intent file itself: a file

@@ -1747,7 +1747,7 @@ function lcPaintGates(s){
     el.textContent = barred.has(station) ? "⛔ "
       : allow.has(station) ? "✔ " : (waiting.has(station) ? "⏳ " : "");
     const row = el.closest("tr");
-    if(row) row.className = barred.has(station) ? "muted" : "";
+    if(row) row.classList.toggle("muted", barred.has(station));
   });
 }
 function lcInit(){

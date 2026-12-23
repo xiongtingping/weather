@@ -905,7 +905,7 @@ const foldSection = (body, stale) => {
 const SECTION_CACHE_NAMES={truth_landing:"真值落点",
     scorecard:"校准计分卡",skill:"模型技巧",member_hit_curve:"成员命中率曲线",
     center_landing_previous:"真值离均值多远（上一版）",
-    model_accuracy_trend:"模型准不准走势",station_calibration_windows:"逐站校准排序（7/30 天与累计）",p1_path_skill:"P1 温度路径",
+    model_accuracy_trend:"模型准不准走势",stage_hit_rate_daily:"三阶段每日命中率",station_calibration_windows:"逐站校准排序（7/30 天与累计）",p1_path_skill:"P1 温度路径",
     ssot_capacity:"SSOT 容量",
     center_landing_version:"真值离均值多远（本版）",scorecard_previous:"校准计分卡（上一版）",
     run_cadence:"模型出报节奏",member_depth:"成员深度",member_admission:"成员准入",members:"成员",
@@ -1448,6 +1448,7 @@ bindDayTabs(document);
     foldProseIn(wrap);
     bindDayTabs(wrap);
     host.replaceWith(...wrap.childNodes);
+    if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
     if(typeof window.__paintNavJump === "function") window.__paintNavJump();
   };
   window.__mountDeferredGroups = mount;

@@ -838,10 +838,13 @@ def collect_live_readiness(
                         info["shape_spread_mult"] = round(math.exp(sc4 * max(0.0, float(info["shape_spread_c"]))), 3)
     except Exception:
         pass
+    from bayes_basket_target.station_archetypes import STATION_TO_ARCHETYPE as _ST_ARCH
+
     stations: list[dict[str, Any]] = [
         {
             "station": sid,
             "station_label": STATION_LABELS.get(sid, ""),
+            "archetype": _ST_ARCH.get(sid, ""),
             "climate_jump_c": climate_jump.get(sid),
             "shape_gap_buckets": shape_gap.get(sid),
             "shape_spread_c": (shape_spread_by_st.get(sid) or {}).get("shape_spread_c"),
@@ -2683,12 +2686,253 @@ def _scorecard_day_memo_salt() -> str:
     its grids.  The collector's own fingerprint does not see these."""
 
     parts = [
-        "scorecard_day_memo_v1",
+        "scorecard_day_memo_v2_forward_only",
         _loaded_source(_prediction_scores), _loaded_source(_bucket_order),
         _loaded_source(_reliability_bin),
         repr((PIT_BIN_COUNT, tuple(COVERAGE_LEVELS), _SCORECARD_LINEAR_KEYS)),
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+#: Fine reliability bins for intraday P1 so the 60-80% heavy-stake band is
+#: never diluted by the 90-100% locked-peak mass inside a pooled ">=50%" bin.
+P1_RELIABILITY_FINE_EDGES: tuple[tuple[str, float, float], ...] = (
+    ("0-30%", 0.00, 0.30),
+    ("30-40%", 0.30, 0.40),
+    ("40-50%", 0.40, 0.50),
+    ("50-60%", 0.50, 0.60),
+    ("60-70%", 0.60, 0.70),
+    ("70-80%", 0.70, 0.80),
+    ("80-90%", 0.80, 0.90),
+    ("90-100%", 0.90, 1.01),
+)
+P1_RELIABILITY_FINE_MIN_N = 25.0
+
+
+def _p1_fine_bin_label(promised: float) -> str:
+    for label, lo, hi in P1_RELIABILITY_FINE_EDGES:
+        if lo <= promised < hi:
+            return label
+    return P1_RELIABILITY_FINE_EDGES[-1][0]
+
+
+def _p1_bin_bootstrap_ci(
+    day_list: list[str],
+    by_day_bins: Mapping[str, Mapping[str, list[float]]],
+    label: str,
+    *,
+    draws: int = 1000,
+) -> tuple[float | None, float | None]:
+    if len(day_list) < SCORECARD_MIN_EVENT_DAYS:
+        return None, None
+    rng = random.Random(20261218)
+    diffs: list[float] = []
+    n_days = len(day_list)
+    for _ in range(draws):
+        sp = sh = sw = 0.0
+        for dt in rng.choices(day_list, k=n_days):
+            cell = by_day_bins[dt].get(label)
+            if cell is not None:
+                sp += cell[0]
+                sh += cell[1]
+                sw += cell[2]
+        if sw > 0:
+            diffs.append((sh - sp) / sw)
+    if len(diffs) < 20:
+        return None, None
+    diffs.sort()
+    return diffs[int(0.025 * len(diffs))], diffs[int(0.975 * len(diffs))]
+
+
+def _grade_p1_fine_bin(
+    *,
+    n: float,
+    gap: float,
+    ci_low: float | None,
+    ci_high: float | None,
+    event_days: int,
+) -> tuple[str, bool]:
+    significant = bool(
+        ci_low is not None and ci_high is not None and (ci_low > 0.0 or ci_high < 0.0)
+    )
+    if event_days < SCORECARD_MIN_EVENT_DAYS or n < P1_RELIABILITY_FINE_MIN_N:
+        return "muted", significant
+    abs_gap = abs(gap)
+    if abs_gap > 0.10 and significant:
+        return "red", significant
+    if abs_gap > 0.05:
+        return "amber", significant
+    return "green", significant
+
+
+def _collect_p1_high_prob_reliability(
+    conn: sqlite3.Connection,
+) -> dict[str, Any] | None:
+    """Fine-bin intraday P1 reliability off served landing cells (MOS/SEB era).
+
+    Reuses ``_landing_entries(..., stage='P1')`` (incremental closed-day memo),
+    so there is no full SSOT rescan.  Splits ``>=50%`` into 10-point bands so
+    the heavy-stake 60-80% zone is never masked by 90-100% locked-peak rungs.
+    """
+
+    if not _table_exists(conn, "basket_probability_bridge_history"):
+        return None
+    try:
+        from bayes_basket_target.center_width_store import _truth  # noqa: PLC0415
+    except ImportError:
+        return None
+    truth = _truth(conn)
+    if not truth:
+        return None
+    stored_seats = _stored_seat_shapes(conn)
+    window_floor = (
+        (_now().date() - timedelta(days=SCORECARD_MAX_WINDOW_DAYS)).isoformat()
+        + "T00:00:00Z"
+    )
+    floor = max(CHARTER_285_MOS_LIVE_START_UTC, window_floor)
+    by_day = _landing_entries(conn, truth, stored_seats, stage="P1", floor=floor)
+    if not by_day:
+        return {"available": False, "since": floor}
+
+    by_station_day: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for day, items in by_day.items():
+        for _decided, entry in items:
+            core = entry.get("core") if isinstance(entry, Mapping) else None
+            if not isinstance(core, Mapping):
+                continue
+            probs = core.get("probabilities")
+            hit = core.get("hit")
+            if not probs or hit is None:
+                continue
+            station = str(entry.get("station") or "")
+            if not station:
+                continue
+            by_station_day[(station, str(day))].append(core)
+    if not by_station_day:
+        return {"available": False, "since": floor}
+
+    by_day_bins: dict[str, dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(lambda: [0.0, 0.0, 0.0])
+    )
+    cell_count = 0
+    for (_station, day), cores in by_station_day.items():
+        weight = 1.0 / len(cores)
+        day_slots = by_day_bins[day]
+        for core in cores:
+            cell_count += 1
+            hit_idx = int(core["hit"])
+            for idx, raw_p in enumerate(core["probabilities"]):
+                p = float(raw_p)
+                y = 1.0 if idx == hit_idx else 0.0
+                label = _p1_fine_bin_label(p)
+                slot = day_slots[label]
+                slot[0] += weight * p
+                slot[1] += weight * y
+                slot[2] += weight
+                if 0.60 <= p < 0.80:
+                    c_slot = day_slots["__band_60_80__"]
+                    c_slot[0] += weight * p
+                    c_slot[1] += weight * y
+                    c_slot[2] += weight
+
+    day_list = sorted(by_day_bins.keys())
+    n_days = len(day_list)
+    recent_days = set(day_list[-7:])
+
+    def _summarize(label: str, lo: float, hi: float, *, include_recent: bool = False) -> dict[str, Any]:
+        sp = sum(by_day_bins[dt][label][0] for dt in day_list if label in by_day_bins[dt])
+        sh = sum(by_day_bins[dt][label][1] for dt in day_list if label in by_day_bins[dt])
+        sw = sum(by_day_bins[dt][label][2] for dt in day_list if label in by_day_bins[dt])
+        if sw <= 0:
+            return {
+                "bin": label, "lo": lo, "hi": hi, "n": 0.0,
+                "promised": None, "happened": None, "gap": None,
+                "ci_low": None, "ci_high": None, "significant": False,
+                "health": "muted",
+            }
+        pm, hm = sp / sw, sh / sw
+        gap = hm - pm
+        ci_low, ci_high = _p1_bin_bootstrap_ci(day_list, by_day_bins, label)
+        health, significant = _grade_p1_fine_bin(
+            n=sw, gap=gap, ci_low=ci_low, ci_high=ci_high, event_days=n_days,
+        )
+        out: dict[str, Any] = {
+            "bin": label, "lo": lo, "hi": hi, "n": sw,
+            "promised": pm, "happened": hm, "gap": gap,
+            "ci_low": ci_low, "ci_high": ci_high, "significant": significant,
+            "health": health,
+        }
+        if include_recent:
+            rp = sum(by_day_bins[dt][label][0] for dt in recent_days if label in by_day_bins[dt])
+            rh = sum(by_day_bins[dt][label][1] for dt in recent_days if label in by_day_bins[dt])
+            rw = sum(by_day_bins[dt][label][2] for dt in recent_days if label in by_day_bins[dt])
+            out["recent_7d"] = (
+                {"n": rw, "promised": rp / rw, "happened": rh / rw, "gap": (rh - rp) / rw}
+                if rw > 0 else None
+            )
+        return out
+
+    bins = [_summarize(label, lo, hi) for label, lo, hi in P1_RELIABILITY_FINE_EDGES]
+    total_w = sum(row["n"] for row in bins)
+    ece = (
+        sum((row["n"] / total_w) * abs(row["gap"]) for row in bins if row["n"] > 0 and row["gap"] is not None)
+        if total_w > 0 else None
+    )
+    band_60_80 = _summarize("__band_60_80__", 0.60, 0.80, include_recent=True)
+    band_60_80["bin"] = "60-80%"
+
+    high_healths = [
+        row["health"] for row in bins if row["lo"] >= 0.50 and row["health"] != "muted"
+    ]
+    if band_60_80["health"] != "muted":
+        high_healths.append(band_60_80["health"])
+    overall_health = _worst(high_healths) if high_healths else "muted"
+
+    if n_days < SCORECARD_MIN_EVENT_DAYS:
+        verdict = f"P1 高概率细箱攒证据中（{n_days}/{SCORECARD_MIN_EVENT_DAYS} 个事件日）"
+    elif band_60_80["gap"] is not None and band_60_80["health"] in ("amber", "red"):
+        side = "偏保守（说少了）" if band_60_80["gap"] > 0 else "偏自信（说多了）"
+        verdict = (
+            f"P1 60–80% 重仓段{side} {abs(band_60_80['gap']) * 100:.1f} 个百分点"
+            f"（说 {band_60_80['promised']:.1%} · 中 {band_60_80['happened']:.1%}）"
+        )
+    elif overall_health in ("amber", "red"):
+        worst_hi = max(
+            (r for r in bins if r["lo"] >= 0.50 and r["health"] in ("amber", "red") and r["gap"] is not None),
+            key=lambda r: abs(r["gap"]),
+            default=None,
+        )
+        if worst_hi is not None:
+            side = "偏保守" if worst_hi["gap"] > 0 else "偏自信"
+            verdict = (
+                f"P1 {worst_hi['bin']} 段{side} {abs(worst_hi['gap']) * 100:.1f} 个百分点"
+                f"（说 {worst_hi['promised']:.1%} · 中 {worst_hi['happened']:.1%}）"
+            )
+        else:
+            verdict = "P1 高概率段存在显著偏离"
+    elif overall_health == "green":
+        verdict = (
+            f"P1 各高概率细箱贴合良好（整体 ECE {ece:.2%}，"
+            f"60–80% 偏离 {band_60_80['gap']:+.1%}）"
+            if ece is not None and band_60_80["gap"] is not None
+            else "P1 各高概率细箱贴合良好"
+        )
+    else:
+        verdict = "P1 高概率细箱样本仍在积累（单箱权重 < 25 站日）"
+
+    return {
+        "available": True,
+        "since": floor,
+        "event_days": n_days,
+        "station_days": len(by_station_day),
+        "cells": cell_count,
+        "ece": ece,
+        "min_n": P1_RELIABILITY_FINE_MIN_N,
+        "bins": bins,
+        "band_60_80": band_60_80,
+        "health": overall_health,
+        "verdict": verdict,
+    }
 
 
 _SCORECARD_LINEAR_KEYS = (
@@ -3068,6 +3312,489 @@ def collect_model_accuracy_trend(
     }
 
 
+#: Closed-day memo for P0 / P_seb / P1 daily truth hit-rate curves.
+RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
+STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v1"
+STAGE_HIT_RATE_DAYS = 30
+STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
+STAGE_HIT_RATE_FREEZE_SLOTS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "tau_040",
+        "label": "早盘 τ=0.40",
+        "short": "τ=0.40",
+        "tau": 0.40,
+        "desc": "上午升温段（贴合实盘买入中位 τ=0.40）",
+    },
+    {
+        "key": "tau_050",
+        "label": "正午 τ=0.50",
+        "short": "τ=0.50",
+        "tau": 0.50,
+        "desc": "当地真太阳正午（白天过半，已吃足上午升温且未到锁顶）",
+    },
+    {
+        "key": "tau_060",
+        "label": "午后 τ=0.60",
+        "short": "τ=0.60",
+        "tau": 0.60,
+        "desc": "午后升温末段（峰值前关键验证点）",
+    },
+    {
+        "key": "tau_070",
+        "label": "临峰 τ=0.70",
+        "short": "τ=0.70",
+        "tau": 0.70,
+        "desc": "峰值前后（观察后期收敛）",
+    },
+)
+STAGE_HIT_RATE_CLUSTERS_5: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "C1_COAST",
+        "C1 海岸冷涌",
+        (
+            "KLAX", "KSFO", "FACT", "LLBG", "LTFM", "RJTT", "RCSS", "RKSI",
+            "NZWN", "OEJN", "KLGA", "CYYZ", "EGLC", "EHAM", "KHOU", "KORD",
+            "KSEA", "RKPK", "RPLL", "SAEZ", "WMKK", "WSSS", "ZSPD", "ZSQD",
+        ),
+    ),
+    ("C2_BASIN", "C2 封闭盆地", ("ZUCK", "ZUUU", "ZHHH", "LIMC")),
+    ("C3_HIGHLAND", "C3 高原焚风", ("MMMX", "KDEN", "LTAC", "SBGR", "LEMD", "ZBAA")),
+    ("C4_HIGHLAT", "C4 高纬锋面", ("EDDM", "EFHK", "EPWA", "LFPB", "UUWW")),
+    (
+        "C5_DRYLINE_MONSOON",
+        "C5 干线季风",
+        ("KAUS", "KDAL", "KATL", "VILK", "OPKC", "MPMG", "ZGGG", "ZGSZ", "KMIA"),
+    ),
+)
+_STAGE_HIT_STATION_TO_CLUSTER5: dict[str, str] = {
+    st: ckey for ckey, _clbl, sts in STAGE_HIT_RATE_CLUSTERS_5 for st in sts
+}
+
+
+def _solar_utc_for_tau(lat: float, lon: float, event_date: str, target_tau: float) -> str:
+    """Closed-form NOAA UTC ISO timestamp when local solar progress reaches ``target_tau``."""
+
+    y, m, d = (int(part) for part in str(event_date).split("-"))
+    yday = datetime(y, m, d, 12, 0, tzinfo=timezone.utc).timetuple().tm_yday
+    gamma = (2.0 * math.pi / 365.0) * (yday - 1)
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.00148 * math.sin(3.0 * gamma)
+    )
+    eot = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    phi = math.radians(float(lat))
+    cos_ha0 = max(-1.0, min(1.0, -math.tan(phi) * math.tan(decl)))
+    ha0_deg = math.degrees(math.acos(cos_ha0))
+    sunrise_solar_min = 720.0 - 4.0 * ha0_deg
+    sunset_solar_min = 720.0 + 4.0 * ha0_deg
+    solar_min = sunrise_solar_min + float(target_tau) * (sunset_solar_min - sunrise_solar_min)
+    dt_utc = datetime(y, m, d, 0, 0, tzinfo=timezone.utc) + timedelta(
+        minutes=(solar_min - eot - 4.0 * float(lon))
+    )
+    return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _load_stage_hit_station_coords() -> dict[str, tuple[float, float]]:
+    coords: dict[str, tuple[float, float]] = {}
+    atlas_path = ROOT / "config" / "stations" / "station_climate_terrain_atlas_v1.json"
+    if atlas_path.is_file():
+        try:
+            doc = json.loads(atlas_path.read_text(encoding="utf-8"))
+            st_map = doc.get("stations") if isinstance(doc.get("stations"), Mapping) else doc
+            if isinstance(st_map, Mapping):
+                for st, info in st_map.items():
+                    if not isinstance(info, Mapping):
+                        continue
+                    lat, lon = info.get("latitude"), info.get("longitude")
+                    if lat is not None and lon is not None:
+                        coords[str(st)] = (float(lat), float(lon))
+        except Exception:  # noqa: BLE001
+            pass
+    if not coords:
+        try:
+            from bayes_basket_target import station_registry as _sr  # noqa: PLC0415
+            raw = getattr(_sr, "STATION_COORDS", None) or getattr(_sr, "STATION_COORDINATES", None) or {}
+            for st, pair in raw.items():
+                if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                    coords[str(st)] = (float(pair[0]), float(pair[1]))
+        except Exception:  # noqa: BLE001
+            pass
+    return coords
+
+
+def _argmax_prob_bucket(
+    probs: Mapping[str, Any] | None,
+    ords: Mapping[str, Any] | None,
+) -> str | None:
+    if not isinstance(probs, Mapping) or not probs:
+        return None
+    best_k: str | None = None
+    best_key: tuple[float, int] | None = None
+    for k, v in probs.items():
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(fv):
+            continue
+        ks = str(k)
+        try:
+            ord_v = int((ords or {}).get(ks, 0))
+        except (TypeError, ValueError):
+            ord_v = 0
+        cand = (fv, -ord_v)
+        if best_key is None or cand > best_key:
+            best_key = cand
+            best_k = ks
+    return best_k
+
+
+def collect_stage_hit_rate_daily(
+    conn: sqlite3.Connection,
+    *,
+    days: int = STAGE_HIT_RATE_DAYS,
+) -> dict[str, Any]:
+    """Daily Top-1 truth bucket hit-rate curves for P0, P_seb and P1 frozen at
+    dimensionless solar progress ``tau`` checkpoints (0.40 / 0.50 / 0.60 / 0.70).
+
+    Uses covering-index seeks on ``basket_probability_envelope`` plus per-day
+    closed-day memoization so warm renders touch only newly settled days.
+    Each station-day compares the exact P1 frame at/before ``tau``, its
+    embedded ``canonical_pseb_bucket_probabilities``, and its own bound prior
+    root ``p0_root_checkpoint_id`` against the latest official settled bucket.
+    """
+
+    if not (
+        _table_exists(conn, "basket_probability_envelope")
+        and _table_exists(conn, "basket_station_day_settlement_label")
+    ):
+        return {"available": False, "reason": "missing_tables"}
+
+    geo_map = _load_stage_hit_station_coords()
+    if not geo_map:
+        return {"available": False, "reason": "missing_station_coords"}
+
+    today_utc = _now().date()
+    since_day = (today_utc - timedelta(days=max(1, int(days)))).isoformat()
+    today_str = today_utc.isoformat()
+    close_cutoff_day = (today_utc - timedelta(days=2)).isoformat()
+
+    truth_by_day: dict[str, dict[str, str]] = defaultdict(dict)
+    for st, ev_d, bucket, _rev in conn.execute(
+        "SELECT station_id, event_date, settled_bucket, MAX(truth_revision_no)"
+        " FROM basket_station_day_settlement_label"
+        " WHERE event_date >= ? AND event_date <= ?"
+        " GROUP BY station_id, event_date",
+        (since_day, today_str),
+    ):
+        if st and ev_d and bucket:
+            truth_by_day[str(ev_d)][str(st)] = str(bucket)
+
+    if not truth_by_day:
+        return {"available": False, "reason": "no_settled_truth"}
+
+    truth_hashes: dict[str, str] = {}
+    for ev_d, st_map in truth_by_day.items():
+        canon = "|".join(f"{s}={st_map[s]}" for s in sorted(st_map))
+        truth_hashes[ev_d] = hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+    memo = _load_closed_readings(RENDER_CLOSED_STAGE_HIT_RATE_DAYS)
+    kept_days: dict[str, Any] = (
+        dict(memo.get("days") or {})
+        if memo.get("schema") == STAGE_HIT_RATE_MEMO_SCHEMA and isinstance(memo.get("days"), dict)
+        else {}
+    )
+
+    slot_keys = tuple(s["key"] for s in STAGE_HIT_RATE_FREEZE_SLOTS)
+    day_records: dict[str, dict[str, dict[str, list[float]]]] = {}
+    todo_days: list[str] = []
+    for ev_d in sorted(truth_by_day):
+        held = kept_days.get(ev_d)
+        if (
+            isinstance(held, dict)
+            and held.get("truth_hash") == truth_hashes[ev_d]
+            and isinstance(held.get("slots"), dict)
+            and all(sk in held["slots"] for sk in slot_keys)
+        ):
+            day_records[ev_d] = held["slots"]
+        else:
+            todo_days.append(ev_d)
+
+    if todo_days:
+        placeholders = ",".join("?" for _ in todo_days)
+        p1_idx: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        for ev_d, st, dec_utc, stage, env_id in conn.execute(
+            "SELECT event_date, station_id, decision_at_utc, stage, envelope_id"
+            " FROM basket_probability_envelope"
+            f" WHERE state='COMMITTED' AND event_date IN ({placeholders})",
+            todo_days,
+        ):
+            if stage == "P1" and st in truth_by_day.get(str(ev_d), {}):
+                p1_idx[(str(st), str(ev_d))].append((str(dec_utc), str(env_id)))
+
+        p1_ts: dict[tuple[str, str], list[str]] = {}
+        for k, rows in p1_idx.items():
+            rows.sort()
+            p1_ts[k] = [r[0] for r in rows]
+
+        picks: dict[tuple[str, str, str], str] = {}
+        needed_envs: set[str] = set()
+        for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
+            sk = str(slot["key"])
+            tau_val = float(slot["tau"])
+            for (st, ev_d), ts_list in p1_ts.items():
+                geo = geo_map.get(st)
+                if not geo:
+                    continue
+                cut_utc = _solar_utc_for_tau(geo[0], geo[1], ev_d, tau_val)
+                pos = bisect_right(ts_list, cut_utc) - 1
+                if pos < 0:
+                    continue
+                # Reject stale previous-day frames (>18h before freeze target).
+                chosen_ts, chosen_eid = p1_idx[(st, ev_d)][pos]
+                try:
+                    dt_cut = datetime.fromisoformat(cut_utc.replace("Z", "+00:00"))
+                    dt_ch = datetime.fromisoformat(chosen_ts.replace("Z", "+00:00"))
+                    if (dt_cut - dt_ch).total_seconds() > 18 * 3600:
+                        continue
+                except ValueError:
+                    pass
+                picks[(sk, st, ev_d)] = chosen_eid
+                needed_envs.add(chosen_eid)
+
+        p1_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float | None]] = {}
+        p0_ckpts: set[str] = set()
+        env_list = sorted(needed_envs)
+        for i in range(0, len(env_list), 200):
+            chunk = env_list[i:i + 200]
+            ph = ",".join("?" for _ in chunk)
+            for eid, pr_raw, ord_raw, p0_ck, upd_raw in conn.execute(
+                "SELECT envelope_id, probabilities_json, bucket_ordinals_json,"
+                " json_extract(lineage_json, '$.p0_root_checkpoint_id'),"
+                " json_extract(lineage_json, '$.mos_bayes_update_json')"
+                f" FROM basket_probability_envelope WHERE envelope_id IN ({ph})",
+                chunk,
+            ):
+                if not upd_raw or not p0_ck:
+                    continue
+                try:
+                    upd = json.loads(upd_raw)
+                    sb = upd.get("seb_bayes_p1") if isinstance(upd, Mapping) else None
+                    if not isinstance(sb, Mapping):
+                        continue
+                    pseb = sb.get("canonical_pseb_bucket_probabilities")
+                    if not isinstance(pseb, Mapping) or not pseb:
+                        continue
+                    p1_probs = json.loads(pr_raw or "{}")
+                    ords = json.loads(ord_raw or "{}")
+                    tau_actual = sb.get("tau")
+                    tau_f = float(tau_actual) if tau_actual is not None and math.isfinite(float(tau_actual)) else None
+                    p1_payloads[str(eid)] = (p1_probs, ords, dict(pseb), str(p0_ck), tau_f)
+                    p0_ckpts.add(str(p0_ck))
+                except Exception:  # noqa: BLE001
+                    continue
+
+        p0_payloads: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        ck_list = sorted(p0_ckpts)
+        for i in range(0, len(ck_list), 200):
+            chunk = ck_list[i:i + 200]
+            ph = ",".join("?" for _ in chunk)
+            for ck, pr_raw, ord_raw in conn.execute(
+                "SELECT checkpoint_id, probabilities_json, bucket_ordinals_json"
+                f" FROM basket_probability_envelope WHERE checkpoint_id IN ({ph}) AND stage='P0'",
+                chunk,
+            ):
+                try:
+                    p0_payloads[str(ck)] = (json.loads(pr_raw or "{}"), json.loads(ord_raw or "{}"))
+                except Exception:  # noqa: BLE001
+                    continue
+
+        memo_dirty = False
+        for ev_d in todo_days:
+            slots_day: dict[str, dict[str, list[float]]] = {sk: {} for sk in slot_keys}
+            st_truth = truth_by_day[ev_d]
+            for sk in slot_keys:
+                for st, tb in sorted(st_truth.items()):
+                    eid = picks.get((sk, st, ev_d))
+                    if not eid or eid not in p1_payloads:
+                        continue
+                    p1_probs, ords, pseb_probs, p0_ck, tau_f = p1_payloads[eid]
+                    p0_pair = p0_payloads.get(p0_ck)
+                    if not p0_pair:
+                        continue
+                    p0_probs, p0_ords = p0_pair
+                    h0 = 1 if _argmax_prob_bucket(p0_probs, p0_ords) == tb else 0
+                    hs = 1 if _argmax_prob_bucket(pseb_probs, ords) == tb else 0
+                    h1 = 1 if _argmax_prob_bucket(p1_probs, ords) == tb else 0
+                    p0_t = round(float(p0_probs.get(tb, 0.0) or 0.0), 4)
+                    ps_t = round(float(pseb_probs.get(tb, 0.0) or 0.0), 4)
+                    p1_t = round(float(p1_probs.get(tb, 0.0) or 0.0), 4)
+                    tau_r = round(tau_f, 3) if tau_f is not None else -1.0
+                    slots_day[sk][st] = [h0, hs, h1, p0_t, ps_t, p1_t, tau_r]
+            day_records[ev_d] = slots_day
+            if ev_d <= close_cutoff_day:
+                kept_days[ev_d] = {
+                    "truth_hash": truth_hashes[ev_d],
+                    "slots": slots_day,
+                }
+                memo_dirty = True
+
+        if memo_dirty:
+            # Prune memo entries older than 90 days to keep disk file compact.
+            prune_cut = (today_utc - timedelta(days=90)).isoformat()
+            pruned = {d: v for d, v in kept_days.items() if d >= prune_cut}
+            _save_closed_readings(
+                RENDER_CLOSED_STAGE_HIT_RATE_DAYS,
+                {"schema": STAGE_HIT_RATE_MEMO_SCHEMA, "days": pruned},
+            )
+
+    def _agg_daily(rows_list: list[list[float]], ev_d: str) -> dict[str, Any]:
+        n = len(rows_list)
+        return {
+            "event_date": ev_d,
+            "n": n,
+            "p0_hit": round(sum(r[0] for r in rows_list) / n, 4),
+            "pseb_hit": round(sum(r[1] for r in rows_list) / n, 4),
+            "p1_hit": round(sum(r[2] for r in rows_list) / n, 4),
+            "p0_prob": round(sum(r[3] for r in rows_list) / n, 4),
+            "pseb_prob": round(sum(r[4] for r in rows_list) / n, 4),
+            "p1_prob": round(sum(r[5] for r in rows_list) / n, 4),
+        }
+
+    all_stations_seen: set[str] = set()
+    slots_out: list[dict[str, Any]] = []
+    for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
+        sk = str(slot["key"])
+        active_dates = [
+            ev_d for ev_d in sorted(day_records)
+            if day_records[ev_d].get(sk)
+        ]
+        date_to_idx = {ev_d: i for i, ev_d in enumerate(active_dates)}
+        daily_rows: list[dict[str, Any]] = []
+        cluster_daily: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        st_accum: dict[str, list[float]] = {}
+        station_daily: dict[str, list[list[Any]]] = defaultdict(list)
+        tot_n = tot_h0 = tot_hs = tot_h1 = 0
+        tot_p0 = tot_ps = tot_p1 = 0.0
+        taus_actual: list[float] = []
+
+        for ev_d in active_dates:
+            st_rows = day_records[ev_d].get(sk) or {}
+            if not st_rows:
+                continue
+            vals = list(st_rows.values())
+            daily_rows.append(_agg_daily(vals, ev_d))
+            by_cluster_day: dict[str, list[list[float]]] = defaultdict(list)
+            d_idx = date_to_idx[ev_d]
+            for st, rec in sorted(st_rows.items()):
+                all_stations_seen.add(st)
+                ckey = _STAGE_HIT_STATION_TO_CLUSTER5.get(st)
+                if ckey:
+                    by_cluster_day[ckey].append(rec)
+                tot_n += 1
+                tot_h0 += int(rec[0])
+                tot_hs += int(rec[1])
+                tot_h1 += int(rec[2])
+                tot_p0 += float(rec[3])
+                tot_ps += float(rec[4])
+                tot_p1 += float(rec[5])
+                if len(rec) >= 7 and rec[6] is not None and float(rec[6]) >= 0.0:
+                    taus_actual.append(float(rec[6]))
+                acc = st_accum.get(st)
+                if acc is None:
+                    acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    st_accum[st] = acc
+                acc[0] += 1.0
+                acc[1] += float(rec[0])
+                acc[2] += float(rec[1])
+                acc[3] += float(rec[2])
+                acc[4] += float(rec[3])
+                acc[5] += float(rec[4])
+                acc[6] += float(rec[5])
+                station_daily[st].append([
+                    d_idx, int(rec[0]), int(rec[1]), int(rec[2]),
+                    round(float(rec[3]), 4), round(float(rec[4]), 4), round(float(rec[5]), 4),
+                ])
+            for ckey, cvals in by_cluster_day.items():
+                cluster_daily[ckey].append(_agg_daily(cvals, ev_d))
+
+        station_summary = []
+        for st in sorted(st_accum):
+            cnt, h0s, hss, h1s, p0s, pss, p1s = st_accum[st]
+            n_i = int(cnt)
+            station_summary.append({
+                "station": st,
+                "label": STATION_LABELS.get(st, ""),
+                "cluster": _STAGE_HIT_STATION_TO_CLUSTER5.get(st, ""),
+                "n": n_i,
+                "p0_hits": int(h0s),
+                "pseb_hits": int(hss),
+                "p1_hits": int(h1s),
+                "p0_hit": round(h0s / n_i, 4) if n_i else None,
+                "pseb_hit": round(hss / n_i, 4) if n_i else None,
+                "p1_hit": round(h1s / n_i, 4) if n_i else None,
+                "p0_prob": round(p0s / n_i, 4) if n_i else None,
+                "pseb_prob": round(pss / n_i, 4) if n_i else None,
+                "p1_prob": round(p1s / n_i, 4) if n_i else None,
+            })
+
+        taus_actual.sort()
+        med_tau = round(taus_actual[len(taus_actual) // 2], 2) if taus_actual else None
+        slots_out.append({
+            **slot,
+            "dates": active_dates,
+            "summary": {
+                "station_days": tot_n,
+                "event_days": len(daily_rows),
+                "median_tau": med_tau,
+                "p0_hit": round(tot_h0 / tot_n, 4) if tot_n else None,
+                "pseb_hit": round(tot_hs / tot_n, 4) if tot_n else None,
+                "p1_hit": round(tot_h1 / tot_n, 4) if tot_n else None,
+                "p0_prob": round(tot_p0 / tot_n, 4) if tot_n else None,
+                "pseb_prob": round(tot_ps / tot_n, 4) if tot_n else None,
+                "p1_prob": round(tot_p1 / tot_n, 4) if tot_n else None,
+            },
+            "daily": daily_rows,
+            "cluster_daily": dict(cluster_daily),
+            "stations": station_summary,
+            "station_daily": dict(station_daily),
+        })
+
+    if not any(s["daily"] for s in slots_out):
+        return {"available": False, "reason": "no_paired_pseb_days"}
+
+    clusters_meta = [
+        {
+            "key": ckey,
+            "label": clbl,
+            "stations": [st for st in sts if st in all_stations_seen],
+        }
+        for ckey, clbl, sts in STAGE_HIT_RATE_CLUSTERS_5
+        if any(st in all_stations_seen for st in sts)
+    ]
+    station_labels = {st: STATION_LABELS.get(st, "") for st in sorted(all_stations_seen)}
+    return {
+        "available": True,
+        "days": int(days),
+        "default_slot": STAGE_HIT_RATE_DEFAULT_SLOT,
+        "slots": slots_out,
+        "clusters": clusters_meta,
+        "station_labels": station_labels,
+        "version_marks": _version_marks(),
+    }
+
+
 #: 逐站校准排序's windows (user, 2026-09-24: 增加最近7天、30天和累计，突出中心
 #: 最准的那列): settled event days in the last 7 and 30 days, and every one
 #: the stage has served, across versions.
@@ -3371,6 +4098,14 @@ def collect_calibration_scorecard(
             "reliability": {int(index): list(cell) for index, cell in slot["reliability"].items()},
         }
 
+    has_prediction_id = "prediction_id" in {
+        str(col[1])
+        for col in conn.execute(
+            "PRAGMA table_info(calibration_cross_native_ensemble_oos_prediction)"
+        ).fetchall()
+    }
+    if has_prediction_id:
+        window["sample_scope"] = "served_p0_forward_only"
     memo_salt = _scorecard_day_memo_salt()
     memo = _load_closed_readings(RENDER_CLOSED_SCORECARD_DAYS) if _PAGED_RUN else {}
     kept: dict[str, Any] = (
@@ -3469,8 +4204,13 @@ def collect_calibration_scorecard(
         window_leads: dict[str, dict[str, Any]] = {}
         window_scored = 0
         window_latest = ""
-        for rowid, lead, probabilities_json, centers_json, decided in conn.execute(
-            "SELECT rowid, lead_bucket, probabilities_json, bucket_centers_c_json, decision_at_utc"
+        row_sql = (
+            "SELECT rowid, lead_bucket, probabilities_json, bucket_centers_c_json, decision_at_utc, prediction_id"
+            if has_prediction_id else
+            "SELECT rowid, lead_bucket, probabilities_json, bucket_centers_c_json, decision_at_utc, NULL"
+        )
+        for rowid, lead, probabilities_json, centers_json, decided, prediction_id in conn.execute(
+            f"{row_sql}"
             " FROM calibration_cross_native_ensemble_oos_prediction"
             " WHERE station_id=? AND event_date=? AND rowid>?",
             (station, day, read_top if extend else 0),
@@ -3479,6 +4219,13 @@ def collect_calibration_scorecard(
             read_top = max(read_top, int(rowid))
             if _parse_utc(str(decided)) is None:
                 all_parse = False
+            # Exclude retired cross-native ensemble linear pool rows
+            # (native-oos-prediction-*) so the P0 scorecard evaluates actual
+            # served forward P0 (native-forward-prediction-*) only.
+            if prediction_id is not None and str(prediction_id).startswith(
+                "native-oos-prediction-"
+            ):
+                continue
             # Calendar leads (d0/d1/d2) were retired for hour buckets; rows
             # under the old vocabulary stop in mid-August and would drag stale
             # scopes into a board that is meant to read as current.
@@ -3828,6 +4575,10 @@ def collect_calibration_scorecard(
         "spread_skill": spread_skill, "station_days": len(station_days),
         "event_days": len(event_days),
     }
+    p1_high_prob_reliability = (
+        _collect_p1_high_prob_reliability(conn)
+        if window_override is None else None
+    )
     return {
         "available": True,
         "overall": _worst([layer["health"] for layer in layers]),
@@ -3837,6 +4588,7 @@ def collect_calibration_scorecard(
         "rows": rows,
         "pit_bins": pit_bins,
         "reliability_bins": decomposition["bins"],
+        "p1_high_prob_reliability": p1_high_prob_reliability,
         "interval_coverage": interval_coverage,
         "fusion_pairs": fusion["pairs"],
         "fusion_summary": fusion["summary"],

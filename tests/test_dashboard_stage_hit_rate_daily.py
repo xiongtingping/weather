@@ -1,0 +1,327 @@
+"""Tests for P0 / P_seb / P1 daily truth hit-rate curve (backend + frontend)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import calibration_dashboard as C  # noqa: E402
+
+
+def _make_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE basket_station_day_settlement_label (
+            station_id TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            truth_revision_no INTEGER NOT NULL,
+            settled_bucket TEXT NOT NULL,
+            PRIMARY KEY (station_id, event_date, truth_revision_no)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE basket_probability_envelope (
+            envelope_id TEXT PRIMARY KEY,
+            station_id TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            state TEXT NOT NULL,
+            checkpoint_id TEXT NOT NULL,
+            decision_at_utc TEXT NOT NULL,
+            probabilities_json TEXT NOT NULL,
+            bucket_ordinals_json TEXT NOT NULL,
+            lineage_json TEXT NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+def _insert_pair(
+    conn: sqlite3.Connection,
+    *,
+    env_id: str,
+    p0_ckpt: str,
+    station: str,
+    day: str,
+    dec_utc: str,
+    p0_probs: dict[str, float],
+    pseb_probs: dict[str, float],
+    p1_probs: dict[str, float],
+    tau: float,
+) -> None:
+    ords = {k: i for i, k in enumerate(sorted(p1_probs))}
+    conn.execute(
+        "INSERT OR IGNORE INTO basket_probability_envelope VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            f"p0-{p0_ckpt}",
+            station,
+            day,
+            "P0",
+            "COMMITTED",
+            p0_ckpt,
+            f"{day}T00:00:00Z",
+            json.dumps(p0_probs),
+            json.dumps(ords),
+            "{}",
+        ),
+    )
+    upd = {
+        "seb_bayes_p1": {
+            "tau": tau,
+            "canonical_pseb_bucket_probabilities": pseb_probs,
+        }
+    }
+    lineage = {
+        "p0_root_checkpoint_id": p0_ckpt,
+        "mos_bayes_update_json": json.dumps(upd),
+    }
+    conn.execute(
+        "INSERT INTO basket_probability_envelope VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            env_id,
+            station,
+            day,
+            "P1",
+            "COMMITTED",
+            f"p1-{env_id}",
+            dec_utc,
+            json.dumps(p1_probs),
+            json.dumps(ords),
+            json.dumps(lineage),
+        ),
+    )
+
+
+def test_solar_utc_for_tau_monotonic_across_latitudes() -> None:
+    for lat, lon in ((30.576, 103.95), (60.327, 24.957), (-41.331, 174.806), (1.368, 103.982)):
+        ts = [C._solar_utc_for_tau(lat, lon, "2026-12-20", t) for t in (0.40, 0.50, 0.60, 0.70)]
+        assert ts == sorted(ts) and len(set(ts)) == 4
+
+
+def test_collect_stage_hit_rate_daily_computes_fleet_clusters_stations_and_memo(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(C, "SECTION_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(C, "_now", lambda: datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc))
+
+    conn = _make_conn()
+    # Two stations in different clusters: ZUUU (C2_BASIN) and RJTT (C1_COAST)
+    # Day 1 (closed: 2026-12-19 <= 2026-12-21):
+    #   ZUUU settled=12C: P0 misses (11C), P_seb hits (12C), P1 hits (12C)
+    #   RJTT settled=14C: P0 hits (14C), P_seb misses (13C), P1 hits (14C)
+    conn.executemany(
+        "INSERT INTO basket_station_day_settlement_label VALUES (?,?,?,?)",
+        [
+            ("ZUUU", "2026-12-19", 1, "12°C"),
+            ("RJTT", "2026-12-19", 1, "14°C"),
+        ],
+    )
+    zuuu_cut_50 = C._solar_utc_for_tau(30.576, 103.95, "2026-12-19", 0.50)
+    rjtt_cut_50 = C._solar_utc_for_tau(35.553, 139.781, "2026-12-19", 0.50)
+    _insert_pair(
+        conn,
+        env_id="e-zuuu-1",
+        p0_ckpt="ck-z1",
+        station="ZUUU",
+        day="2026-12-19",
+        dec_utc=zuuu_cut_50,
+        p0_probs={"11°C": 0.60, "12°C": 0.40},
+        pseb_probs={"11°C": 0.30, "12°C": 0.70},
+        p1_probs={"11°C": 0.35, "12°C": 0.65},
+        tau=0.49,
+    )
+    _insert_pair(
+        conn,
+        env_id="e-rjtt-1",
+        p0_ckpt="ck-r1",
+        station="RJTT",
+        day="2026-12-19",
+        dec_utc=rjtt_cut_50,
+        p0_probs={"13°C": 0.30, "14°C": 0.70},
+        pseb_probs={"13°C": 0.60, "14°C": 0.40},
+        p1_probs={"13°C": 0.40, "14°C": 0.60},
+        tau=0.50,
+    )
+
+    out = C.collect_stage_hit_rate_daily(conn, days=15)
+    assert out["available"] is True
+    assert out["default_slot"] == "tau_050"
+    slot50 = next(s for s in out["slots"] if s["key"] == "tau_050")
+    assert slot50["summary"]["station_days"] == 2
+    assert slot50["summary"]["p0_hit"] == 0.5
+    assert slot50["summary"]["pseb_hit"] == 0.5
+    assert slot50["summary"]["p1_hit"] == 1.0
+    assert abs(slot50["summary"]["p1_prob"] - 0.625) < 1e-4
+
+    # Cluster breakdown & per-station records
+    assert "C2_BASIN" in slot50["cluster_daily"]
+    assert "C1_COAST" in slot50["cluster_daily"]
+    assert slot50["cluster_daily"]["C2_BASIN"][0]["p0_hit"] == 0.0
+    assert slot50["cluster_daily"]["C2_BASIN"][0]["p1_hit"] == 1.0
+    assert set(slot50["station_daily"]) == {"ZUUU", "RJTT"}
+    assert len(slot50["stations"]) == 2
+
+    # Closed-day memo persisted and reused
+    memo_file = tmp_path / "cache" / C.RENDER_CLOSED_STAGE_HIT_RATE_DAYS
+    assert memo_file.is_file()
+    out_warm = C.collect_stage_hit_rate_daily(conn, days=15)
+    assert out_warm == out
+
+    # Truth revision invalidates memo for that day
+    conn.execute(
+        "INSERT INTO basket_station_day_settlement_label VALUES (?,?,?,?)",
+        ("ZUUU", "2026-12-19", 2, "11°C"),
+    )
+    out_rev = C.collect_stage_hit_rate_daily(conn, days=15)
+    slot50_rev = next(s for s in out_rev["slots"] if s["key"] == "tau_050")
+    assert slot50_rev["summary"]["p0_hit"] == 1.0
+    assert slot50_rev["summary"]["p1_hit"] == 0.5
+
+
+def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
+    html = C.HTML_TEMPLATE
+    assert "function stageHitRatePanel()" in html
+    assert "D.stage_hit_rate_daily" in html
+    assert "stage_hit_rate_daily:" in html or '"stage_hit_rate_daily"' in html
+    assert "data-shr-slot" in html
+    assert "data-shr-scope" in html
+    assert "data-shr-metric" in html
+
+    # Syntax-check concatenated dashboard script via node --check
+    script = html.split("<script>", 2)[-1].rsplit("</script>", 1)[0]
+    js_path = tmp_path / "app.js"
+    js_path.write_text(script, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", "--check", str(js_path)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    # Smoke-execute stageHitRateRenderInner in node across fleet / cluster / station / prob modes
+    sample_payload = {
+        "available": True,
+        "default_slot": "tau_050",
+        "clusters": [{"key": "C2_BASIN", "label": "C2 封闭盆地", "stations": ["ZUUU"]}],
+        "station_labels": {"ZUUU": "成都"},
+        "version_marks": [{"stage": "P0", "at": "2026-12-19T00:00:00Z", "label": "v14"}],
+        "slots": [
+            {
+                "key": "tau_050",
+                "label": "正午 τ=0.50",
+                "short": "τ=0.50",
+                "tau": 0.50,
+                "desc": "当地真太阳正午",
+                "dates": ["2026-12-19", "2026-12-20"],
+                "summary": {
+                    "station_days": 96,
+                    "event_days": 2,
+                    "median_tau": 0.45,
+                    "p0_hit": 0.45,
+                    "pseb_hit": 0.57,
+                    "p1_hit": 0.60,
+                    "p0_prob": 0.34,
+                    "pseb_prob": 0.45,
+                    "p1_prob": 0.48,
+                },
+                "daily": [
+                    {
+                        "event_date": "2026-12-19", "n": 48,
+                        "p0_hit": 0.44, "pseb_hit": 0.56, "p1_hit": 0.58,
+                        "p0_prob": 0.33, "pseb_prob": 0.44, "p1_prob": 0.47,
+                    },
+                    {
+                        "event_date": "2026-12-20", "n": 48,
+                        "p0_hit": 0.46, "pseb_hit": 0.58, "p1_hit": 0.62,
+                        "p0_prob": 0.35, "pseb_prob": 0.46, "p1_prob": 0.49,
+                    },
+                ],
+                "cluster_daily": {
+                    "C2_BASIN": [
+                        {
+                            "event_date": "2026-12-19", "n": 4,
+                            "p0_hit": 0.25, "pseb_hit": 0.50, "p1_hit": 0.75,
+                            "p0_prob": 0.30, "pseb_prob": 0.45, "p1_prob": 0.55,
+                        },
+                        {
+                            "event_date": "2026-12-20", "n": 4,
+                            "p0_hit": 0.50, "pseb_hit": 0.75, "p1_hit": 0.75,
+                            "p0_prob": 0.38, "pseb_prob": 0.52, "p1_prob": 0.58,
+                        },
+                    ]
+                },
+                "stations": [
+                    {
+                        "station": "ZUUU", "label": "成都", "cluster": "C2_BASIN", "n": 2,
+                        "p0_hits": 1, "pseb_hits": 2, "p1_hits": 2,
+                        "p0_hit": 0.5, "pseb_hit": 1.0, "p1_hit": 1.0,
+                        "p0_prob": 0.35, "pseb_prob": 0.55, "p1_prob": 0.60,
+                    }
+                ],
+                "station_daily": {
+                    "ZUUU": [
+                        [0, 0, 1, 1, 0.30, 0.50, 0.55],
+                        [1, 1, 1, 1, 0.40, 0.60, 0.65],
+                    ]
+                },
+            }
+        ],
+    }
+    a02 = (ROOT / "scripts" / "dashboard_assets" / "app_02_lanes_and_money.js").read_text(encoding="utf-8")
+    g_start = a02.index("const LC_GATES =")
+    g_end = a02.index("function lcGate(btn)")
+    a03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+    tc_start = a03.index("const TREND_COLORS =")
+    tc_end = a03.index("// One tooltip for every chart")
+    shr_start = a03.index("const SHR_COLORS =")
+    shr_end = a03.index("(function bindStageHitRateControls")
+    clean_runner = f"""
+    const window = {{}};
+    const document = {{ addEventListener(){{}}, createElement(){{return {{}};}} }};
+    const localStorage = {{ getItem(){{return null;}}, setItem(){{}} }};
+    const h = s => String(s == null ? "" : s).replace(/[&<>]/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;"}})[c]);
+    const attr = s => h(s).replace(/"/g, "&quot;");
+    const D = {{
+      stage_hit_rate_daily: {json.dumps(sample_payload, ensure_ascii=False)},
+      live_readiness: {{
+        available: true,
+        station_allowlist: ["ZUUU"],
+        station_exclusions: ["ZUCK"],
+        station_probation: ["EFHK"],
+        station_probation_waivers: [],
+        station_probation_holds: [],
+        auto_barred: []
+      }}
+    }};
+    {a02[g_start:g_end]}
+    {a03[tc_start:tc_end]}
+    {a03[shr_start:shr_end]}
+    const outAll = stageHitRateRenderInner(D.stage_hit_rate_daily);
+    if (!outAll.includes("<svg") || !outAll.includes("P_seb") || !outAll.includes("ZUUU")) throw new Error("fleet render missing elements");
+    if (!outAll.includes('class="lc-gate"') || !outAll.includes('data-lc-state="ZUUU"') || !outAll.includes(">闸门</th>")) throw new Error("shared lc-gate controls missing");
+    SHR_STATE.scope = "C:C2_BASIN";
+    const outCl = stageHitRateRenderInner(D.stage_hit_rate_daily);
+    if (!outCl.includes("C2 封闭盆地")) throw new Error("cluster render missing label");
+    SHR_STATE.scope = "S:ZUUU";
+    const outSt = stageHitRateRenderInner(D.stage_hit_rate_daily);
+    if (!outSt.includes("累计命中率") || !outSt.includes("ZUUU") || !outSt.includes("放行")) throw new Error("station render missing cumulative title or gate");
+    SHR_STATE.metric = "prob";
+    const outPr = stageHitRateRenderInner(D.stage_hit_rate_daily);
+    if (!outPr.includes("真值桶赋予概率")) throw new Error("prob mode missing title");
+    console.log("OK");
+    """
+    proc2 = subprocess.run(["node", "-e", clean_runner], text=True, capture_output=True, check=False)
+    assert proc2.returncode == 0 and "OK" in proc2.stdout, proc2.stderr
