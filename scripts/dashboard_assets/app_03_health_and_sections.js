@@ -1354,43 +1354,10 @@ function stageHitRateRenderInner(H){
     </tr>`;
   }).join("");
 
-  // Collapsible per-station summary table (clicking any station focuses its curve).
-  // Reuses the shared live station gate switches (lcGateButtons) + [data-lc-state] so both
-  // tables stay 100% synchronized against the same control-server API.
-  const clusterNameMap = Object.fromEntries(clusters.map(c => [c.key, c.label]));
-  const stTableRows = stationsSummary.slice().sort((a, b) => (b.p1_hit ?? -1) - (a.p1_hit ?? -1) || a.station.localeCompare(b.station)).map(r => {
-    const d10 = r.p1_hit != null && r.p0_hit != null ? (r.p1_hit - r.p0_hit) : null;
-    const dCls = d10 == null ? "muted" : d10 > 0.001 ? "up" : d10 < -0.001 ? "down" : "muted";
-    const isSel = scope === "S:" + r.station;
-    const gi = gateInfoOf(r.station);
-    const isBarred = gateBarred.has(r.station);
-    const isWaived = gateWaived.has(r.station);
-    const isHeld = gateHeld.has(r.station);
-    const isAuto = gateAutoBar.has(r.station);
-    const rowCls = [isSel ? "best-col" : "", isBarred ? "muted" : ""].filter(Boolean).join(" ");
-    const stateIcon = isBarred ? "⛔ " : (gateAllow.has(r.station) ? "✔ " : (gateWaiting.has(r.station) ? "⏳ " : ""));
-    const gateCtrl = typeof lcGateButtons === "function"
-      ? lcGateButtons(r.station, isBarred, isWaived, isHeld, isAuto)
-      : (gi.cls
-        ? `<span class="pill ${gi.cls} shr-gate-pill" title="${attr(gi.tip)}">${gi.icon ? gi.icon + " " : ""}${h(gi.label)}</span>`
-        : `<span class="muted" title="${attr(gi.tip)}">${h(gi.label)}</span>`);
-    return `<tr${rowCls ? ` class="${rowCls}"` : ""}>
-      <td class="mono" style="white-space:nowrap" data-sort-text="${attr(r.station)}"><button type="button" class="shr-st-pick" data-shr-pick-st="${attr(r.station)}" title="切换到 ${attr(r.station)} 的单站曲线（${attr(gi.tip)}）"><span data-lc-state="${attr(r.station)}">${stateIcon}</span>${h(r.station)}${r.label ? ` <span class="muted">${h(r.label)}</span>` : ""}</button></td>
-      <td style="white-space:nowrap" data-sort-text="${attr(gi.sort + "_" + r.station)}">${gateCtrl}</td>
-      <td class="muted" style="font-size:12px">${h(clusterNameMap[r.cluster] || r.cluster || "—")}</td>
-      <td class="mono" data-sort="${r.n}">${r.n}</td>
-      <td class="mono" data-sort="${r.p0_hit ?? ""}">${pct1s(r.p0_hit)} <span class="muted">${r.p0_hits}/${r.n}</span></td>
-      <td class="mono" data-sort="${r.pseb_hit ?? ""}">${pct1s(r.pseb_hit)} <span class="muted">${r.pseb_hits}/${r.n}</span></td>
-      <td class="mono" data-sort="${r.p1_hit ?? ""}"><b>${pct1s(r.p1_hit)}</b> <span class="muted">${r.p1_hits}/${r.n}</span></td>
-      <td class="mono ${dCls}" data-sort="${d10 != null ? d10.toFixed(4) : ""}">${d10 == null ? "—" : (d10 > 0 ? "+" : "") + (100 * d10).toFixed(1) + " 点"}</td>
-      <td class="mono muted" data-sort="${r.p1_prob ?? ""}">${pct1s(r.p0_prob)} / ${pct1s(r.pseb_prob)} / <b>${pct1s(r.p1_prob)}</b></td>
-    </tr>`;
-  }).join("");
-
   return `<div class="shr-head">
     <div class="shr-title-row">
       <b>P0 · P_seb · P1 每日真值命中率</b>
-      <span class="muted" style="font-size:12px">按无量纲太阳进度 τ 定格 · 支持全队 / 5 大地形簇 / 单站切换</span>
+      <span class="muted" style="font-size:12px">按无量纲太阳进度 τ 定格 · 支持全队 / 5 大地形簇 / 单站切换（逐站明细已并入上方「站点闸门」表）</span>
     </div>
     <div class="shr-controls">
       <nav class="daytabs shr-tabs" aria-label="定格时间">${tauBtns}</nav>
@@ -1406,11 +1373,6 @@ function stageHitRateRenderInner(H){
       <div class="scroll" style="max-height:320px;margin-top:6px"><table><thead><tr>
         <th>事件日</th><th>站日</th><th>P0 命中（均概）</th><th>P_seb 命中（均概）</th><th>P1 命中（均概）</th><th>P1 − P0</th>
       </tr></thead><tbody>${dailyTableRows}</tbody></table></div>
-    </details>
-    <details><summary class="muted">逐站三线命中率汇总（${stationsSummary.length} 站 · ${h(activeSlot.label)} · 点击站名切看单站曲线）</summary>
-      <div class="scroll" style="max-height:400px;margin-top:6px"><table><thead><tr>
-        <th>站</th><th title="与顶部「站点闸门」共用同一套实时开关（三者互斥，点击即写盘并双表同步）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察；点击表头可按闸门状态排序">闸门</th><th>地形簇</th><th>站日</th><th>P0 命中</th><th>P_seb 命中</th><th>P1 命中</th><th>P1 − P0</th><th>真值均概 P0 / P_seb / P1</th>
-      </tr></thead><tbody>${stTableRows}</tbody></table></div>
     </details>
   </div>`;
 }
@@ -1433,7 +1395,29 @@ function stageHitRatePanel(){
     const openStates = [...box.querySelectorAll(".shr-folds > details")].map(el => el.open);
     box.innerHTML = stageHitRateRenderInner(H);
     box.querySelectorAll(".shr-folds > details").forEach((el, i) => { if(openStates[i]) el.open = true; });
+  };
+  const rerenderGateSection = () => {
+    const secEl = document.getElementById("sec-live-readiness");
+    if(!secEl || typeof liveReadiness !== "function") return;
+    const openStates = [...secEl.querySelectorAll("details")].map(el => el.open);
+    secEl.innerHTML = liveReadiness();
+    if(typeof foldProseIn === "function") foldProseIn(secEl);
+    secEl.querySelectorAll("details").forEach((el, i) => { if(openStates[i] != null) el.open = openStates[i]; });
     if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
+  };
+  window.shrJumpToStation = st => {
+    if(!st) return;
+    if(typeof window.__mountDeferredGroups === "function") window.__mountDeferredGroups();
+    SHR_STATE.scope = "S:" + String(st).toUpperCase();
+    try{ localStorage.setItem("shr-scope", SHR_STATE.scope); }catch(e){}
+    rerender();
+    const box = document.getElementById("stage-hit-rate-card");
+    if(box){
+      const nav = document.querySelector(".topnav");
+      const offset = (nav ? nav.getBoundingClientRect().height : 0) + 12;
+      const y = box.getBoundingClientRect().top + window.scrollY - offset;
+      window.scrollTo({top: Math.max(0, y), behavior: "smooth"});
+    }
   };
   document.addEventListener("click", ev => {
     const slotBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-slot]") : null;
@@ -1441,6 +1425,7 @@ function stageHitRatePanel(){
       SHR_STATE.slot = slotBtn.dataset.shrSlot;
       try{ localStorage.setItem("shr-slot", SHR_STATE.slot); }catch(e){}
       rerender();
+      rerenderGateSection();
       return;
     }
     const metBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-metric]") : null;
@@ -1450,16 +1435,16 @@ function stageHitRatePanel(){
       rerender();
       return;
     }
-    const stBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-pick-st]") : null;
-    if(stBtn){
-      SHR_STATE.scope = "S:" + stBtn.dataset.shrPickSt;
-      try{ localStorage.setItem("shr-scope", SHR_STATE.scope); }catch(e){}
-      rerender();
-      const box = document.getElementById("stage-hit-rate-card");
-      if(box) box.scrollIntoView({behavior: "smooth", block: "nearest"});
-    }
   });
   document.addEventListener("change", ev => {
+    const lcSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-slot]") ? ev.target : null;
+    if(lcSel){
+      SHR_STATE.slot = lcSel.value || "tau_050";
+      try{ localStorage.setItem("shr-slot", SHR_STATE.slot); }catch(e){}
+      rerenderGateSection();
+      rerender();
+      return;
+    }
     const sel = ev.target && ev.target.matches && ev.target.matches("[data-shr-scope]") ? ev.target : null;
     if(!sel) return;
     SHR_STATE.scope = sel.value || "ALL";

@@ -906,6 +906,43 @@ function liveReadiness(){
   const p1CalBySt = Object.fromEntries((p1CalTbl.rows || []).map(r => [r.station, r]));
   const calWindowLabel = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length && TREND.days)
     ? `近 ${TREND.days} 天` : "本版";
+  // Stage hit-rate (P0 / P_seb / P1 at solar tau freeze) merged into the 站点闸门 station table.
+  const SHR = D.stage_hit_rate_daily || {};
+  const shrSlots = Array.isArray(SHR.slots) ? SHR.slots : [];
+  let shrSavedSlot = null;
+  try{ shrSavedSlot = localStorage.getItem("shr-slot"); }catch(e){}
+  const shrSlot = shrSlots.find(s => s.key === shrSavedSlot)
+    || shrSlots.find(s => s.key === (SHR.default_slot || "tau_050"))
+    || shrSlots[0] || null;
+  const shrBySt = Object.fromEntries(((shrSlot && shrSlot.stations) || []).map(r => [r.station, r]));
+  const shrSlotLabel = shrSlot ? shrSlot.label : "正午 τ=0.50";
+  const shrPct1 = v => v == null || !Number.isFinite(Number(v)) ? "—" : (100 * Number(v)).toFixed(1) + "%";
+  const shrHitCell = (row, stId, stageKey, stageTitle, clickable) => {
+    if(!row || row[stageKey + "_hit"] == null) return ['class="mono muted" data-sort=""', "—"];
+    const v = Number(row[stageKey + "_hit"]);
+    const hits = row[stageKey + "_hits"];
+    const n = row.n;
+    const prob = row[stageKey + "_prob"];
+    const probTxt = prob != null ? ` · 真值均概 ${shrPct1(prob)}` : "";
+    const sub = (hits != null && n != null) ? `${hits}/${n}` : (n != null ? `${n}日` : "");
+    const tip = `${stageTitle}（${shrSlotLabel}）：${shrPct1(v)}${sub ? `（${sub}）` : ""}${probTxt}${clickable ? " · 点击跳看下方该站单站曲线" : ""}`;
+    const body = clickable
+      ? `<button type="button" class="shr-st-pick" onclick="shrJumpToStation('${h(stId)}')" title="${h(tip)}"><b>${shrPct1(v)}</b></button>`
+      : `${shrPct1(v)}`;
+    return [`class="mono" data-sort="${v.toFixed(4)}" title="${h(tip)}"`,
+      `${body}${sub ? `<br><span class="muted" style="font-size:10.5px">${sub}</span>` : ""}`];
+  };
+  const shrDiffCell = row => {
+    if(!row || row.p1_hit == null || row.p0_hit == null) return ['class="mono muted" data-sort=""', "—"];
+    const d = Number(row.p1_hit) - Number(row.p0_hit);
+    const cls = d > 0.001 ? "up" : d < -0.001 ? "down" : "muted";
+    const pTxt = (row.p0_prob != null && row.pseb_prob != null && row.p1_prob != null)
+      ? `${(100*row.p0_prob).toFixed(0)}/${(100*row.pseb_prob).toFixed(0)}/${(100*row.p1_prob).toFixed(0)}%`
+      : "";
+    const tip = `P1 − P0 命中率增量（${shrSlotLabel}）：${d > 0 ? "+" : ""}${(100*d).toFixed(1)} 点${pTxt ? ` · 真值均概 P0/P_seb/P1 = ${pTxt}` : ""}`;
+    return [`class="mono ${cls}" data-sort="${d.toFixed(4)}" title="${h(tip)}"`,
+      `${d > 0 ? "+" : ""}${(100*d).toFixed(1)}点${pTxt ? `<br><span class="muted" style="font-size:10.5px">${pTxt}</span>` : ""}`];
+  };
   const obsOf = sid => OBS_ST[sid] || {
     entries:0, a_entries:0, b_entries:0, pending_entries:0, settled_entries:0,
     filled_legs:0, pending_legs:0, settled_legs:0, wins:0, hit_rate:null,
@@ -1230,6 +1267,16 @@ function liveReadiness(){
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
+    ...(shrSlot ? [[`三线真值命中（${shrSlotLabel}）`, [
+      {th:[`title="P0 盘前众数桶命中率（同帧绑定根 · ${shrSlotLabel}；下排为命中/站日数）"`, "P0命中"],
+        td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
+      {th:[`title="P_seb 物理层众数桶命中率（${shrSlotLabel}；下排为命中/站日数）"`, "P_seb"],
+        td:r=>shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false)},
+      {th:[`title="P1 融合众数桶命中率（${shrSlotLabel}；点击可直达下方单站曲线）"`, "P1命中"],
+        td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
+      {th:[`title="P1 − P0 命中率增量（点）；下排为真值桶平均赋予概率 P0 / P_seb / P1"`, "P1−P0"],
+        td:r=>shrDiffCell(shrBySt[r.station])},
+    ]]] : []),
     [`模型校准（${calWindowLabel}）`, [
       {th:[`title="P0 LogScore（NLL，越小越准）· ${calWindowLabel}已结算站日"`, "P0_LS"],
         td:r=>lsCell(p0CalBySt[r.station], "P0")},
@@ -1331,6 +1378,20 @@ function liveReadiness(){
     pnlCell(tot.obs_pnl, tot.obs_cost, tot.obs_set, tot.obs_pend, "全队偏移/辅助线合计"),
     pnlCell(tot.hyb_pnl, tot.hyb_cost, tot.hyb_set, tot.hyb_pend, "全队P1主线合计"),
     pnlCell(allPnl, allCost, allSettled, allPending, "站点闸门总计（A/B＋P1主线）", true),
+    ...(shrSlot ? (() => {
+      const sm = shrSlot.summary || {};
+      const fRow = {
+        n: sm.station_days,
+        p0_hit: sm.p0_hit, pseb_hit: sm.pseb_hit, p1_hit: sm.p1_hit,
+        p0_prob: sm.p0_prob, pseb_prob: sm.pseb_prob, p1_prob: sm.p1_prob,
+      };
+      return [
+        shrHitCell(fRow, "", "p0", "全队 P0 命中率", false),
+        shrHitCell(fRow, "", "pseb", "全队 P_seb 命中率", false),
+        shrHitCell(fRow, "", "p1", "全队 P1 命中率", false),
+        shrDiffCell(fRow),
+      ];
+    })() : []),
     lsCell(p0Fleet, "P0"),
     lsCell(p1Fleet, "P1"),
     dLsCell(p0Fleet, p1Fleet),
@@ -1348,8 +1409,13 @@ function liveReadiness(){
   const footRow = `<tr>${footCells.map((c, idx) => cell("td", c, groupEdges.has(idx))).join("")}</tr>`;
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
+  const shrSlotSelect = shrSlots.length > 1
+    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px">三线命中定格
+        <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率列与下方每日曲线图的太阳进度定格时刻">${shrSlots.map(s =>
+          `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
+        ).join("")}</select></label>` : "";
   return `<h2>站点闸门与各站实盘明细（早盘偏移A / 午后辅助B ＋ P1主线）</h2>
-  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop：纯P1单/双桶+止损）</b> 的各站命中率、双排盈亏/ROI 与总盈亏，以及 ${h(calWindowLabel)} <b>P0_LS / P1_LS / ΔLS / P1 偏差 / P1 MAE</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop：纯P1单/双桶+止损）</b> 的各站命中率、双排盈亏/ROI 与总盈亏，以及 ${shrSlot ? `<b>${h(shrSlotLabel)} 三线真值命中率（P0 / P_seb / P1）</b> 与 ` : ""}${h(calWindowLabel)} <b>P0_LS / P1_LS / ΔLS / P1 偏差 / P1 MAE</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
   <div class="card" style="margin-top:12px">
     <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
       <button type="button" class="lc-bulk" data-bulk="waive_all" disabled
@@ -1357,7 +1423,7 @@ function liveReadiness(){
         title="点击＝全部站一起开：放出所有禁入站、撤掉所有待观察、给全部站写豁免。一次写盘、一条审计。">✅ 一键全部开（豁免）</button>
       <button type="button" class="lc-bulk" data-bulk="bar_all" disabled
         onclick="lcBulk(this)"
-        title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button></div>
+        title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button>${shrSlotSelect}</div>
     ${archClusterBlock}
     ${regionBlock}
     ${groupBlock}

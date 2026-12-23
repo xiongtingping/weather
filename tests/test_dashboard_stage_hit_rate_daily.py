@@ -198,6 +198,9 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     assert "data-shr-slot" in html
     assert "data-shr-scope" in html
     assert "data-shr-metric" in html
+    assert "data-lc-shr-slot" in html
+    assert "shrJumpToStation" in html
+    assert "三线真值命中" in html
 
     # Syntax-check concatenated dashboard script via node --check
     script = html.split("<script>", 2)[-1].rsplit("</script>", 1)[0]
@@ -280,9 +283,6 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
             }
         ],
     }
-    a02 = (ROOT / "scripts" / "dashboard_assets" / "app_02_lanes_and_money.js").read_text(encoding="utf-8")
-    g_start = a02.index("const LC_GATES =")
-    g_end = a02.index("function lcGate(btn)")
     a03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
     tc_start = a03.index("const TREND_COLORS =")
     tc_end = a03.index("// One tooltip for every chart")
@@ -306,12 +306,11 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
         auto_barred: []
       }}
     }};
-    {a02[g_start:g_end]}
     {a03[tc_start:tc_end]}
     {a03[shr_start:shr_end]}
     const outAll = stageHitRateRenderInner(D.stage_hit_rate_daily);
     if (!outAll.includes("<svg") || !outAll.includes("P_seb") || !outAll.includes("ZUUU")) throw new Error("fleet render missing elements");
-    if (!outAll.includes('class="lc-gate"') || !outAll.includes('data-lc-state="ZUUU"') || !outAll.includes(">闸门</th>")) throw new Error("shared lc-gate controls missing");
+    if (outAll.includes("逐站三线命中率汇总")) throw new Error("duplicate station table should be merged into 站点闸门");
     SHR_STATE.scope = "C:C2_BASIN";
     const outCl = stageHitRateRenderInner(D.stage_hit_rate_daily);
     if (!outCl.includes("C2 封闭盆地")) throw new Error("cluster render missing label");
