@@ -68,6 +68,8 @@ def _setup_synced_fixture(tmp_path: Path, *, feat_prof: str = "v31_gfs_lowcloud_
         "built_at_utc": "2026-12-22T11:10:00Z",
         "p0_corpus_fingerprint": p0_fp,
         "p0_trigger_sha256": p0_sha,
+        "p0_full_75d_unified": True,
+        "p0_timeline_days": 75,
     }), encoding="utf-8")
 
     l2_panel = tmp_path / "live_regime_l2_clob_60d_v34.pkl"
@@ -82,6 +84,8 @@ def _setup_synced_fixture(tmp_path: Path, *, feat_prof: str = "v31_gfs_lowcloud_
         "p0_corpus_fingerprint": p0_fp,
         "p0_families": ["ECMWF", "ECMWF_AIFS", "NOAA_GEFS", "NOAA_AIGEFS", "DWD_ICON_EPS", "ECCC_GEM", "GOOGLE_WN3"],
         "p0_theta_dim": 30,
+        "p0_full_75d_unified": True,
+        "p0_timeline_days": 75,
         "panel_path": str(l2_panel),
     }), encoding="utf-8")
 
@@ -144,6 +148,8 @@ def test_p0_fit_sha256_drift_triggers_full_chain_refresh(
             "built_at_utc": "2026-12-23T03:40:00Z",
             "p0_corpus_fingerprint": sync_mod.compute_p0_corpus_fingerprint(fx["p0_recs"]),
             "p0_trigger_sha256": p0_trigger_sha,
+            "p0_full_75d_unified": True,
+            "p0_timeline_days": 75,
         }), encoding="utf-8")
 
     def _fake_l2(*, artifact_path: Path, expected_sha256: str | None = None, p0_meta: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
@@ -279,3 +285,93 @@ def test_read_only_executor_wiring_and_dashboard_p0_sync_visibility(tmp_path: Pa
     assert drifted["in_sync"] is False
     assert drifted["p0_in_sync"] is False
     assert "p0_fit_sha256_mismatch" in drifted["mismatch_reasons"]
+
+
+def test_unified_75d_p0_timelines_cache_hit_and_fail_closed_leak_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pickle  # noqa: PLC0415
+    import build_zero_leakage_panel_v2 as bzl  # noqa: PLC0415
+    from bayes_basket_target import p0_ngr as NGR  # noqa: PLC0415
+
+    # 1. Legacy manifest missing p0_full_75d_unified MUST be flagged stale in both sync checkers
+    fx = _setup_synced_fixture(tmp_path)
+    zl_doc = json.loads(fx["zl_manifest"].read_text(encoding="utf-8"))
+    zl_doc.pop("p0_full_75d_unified", None)
+    fx["zl_manifest"].write_text(json.dumps(zl_doc), encoding="utf-8")
+    ok_zl, info_zl = bzl.is_zero_leakage_panel_in_sync(
+        p0_corpus_fp=zl_doc["p0_corpus_fingerprint"],
+        p0_trigger_sha=zl_doc["p0_trigger_sha256"],
+        out_pkl=fx["zl_panel"],
+        out_manifest=fx["zl_manifest"],
+    )
+    assert ok_zl is False
+    assert info_zl["reason"] == "p0_full_75d_not_unified"
+
+    called: list[str] = []
+    monkeypatch.setattr(sync_mod, "_refresh_zero_leakage_panel_v2", lambda **kw: called.append("zl"))
+    monkeypatch.setattr(
+        sync_mod,
+        "build_l2_panel_for_artifact",
+        lambda **kw: (called.append("l2"), {"panel_path": str(fx["l2_panel"])})[1],
+    )
+    sync_mod.sync_active_l2_panel(
+        auto_rebuild=True,
+        mos_prod_path=fx["mos"],
+        manifest_path=fx["l2_manifest"],
+        p0_fit_path=fx["p0_fit"],
+        p0_recs_path=fx["p0_recs"],
+        zero_leak_panel_path=fx["zl_panel"],
+        zero_leak_manifest_path=fx["zl_manifest"],
+        lock_path=fx["lock"],
+    )
+    assert called == ["zl", "l2"]
+
+    # 2. Unified 75d P0 timelines cache hit keyed by (p0_trigger_sha256, p0_families, p0_full_75d_unified=True)
+    cache_pkl = tmp_path / "_zero_leak_p0_timelines_v2.pkl"
+    fake_fp = "fp_unified_test"
+    fake_sha = "sha_unified_test"
+    sample_tl = {
+        ("KLAX", "2026-10-02"): {
+            "ts": [1790920000.0],
+            "items": [{
+                "ordered": ["20C", "21C"],
+                "ivs": [(None, 20.5), (20.5, None)],
+                "p0_u": [0.4, 0.6],
+                "p0_mu": 20.6,
+                "src": "p0_ngr_unified_strict_wf_near",
+                "decision_ts": 1790920000.0,
+            }],
+        }
+    }
+    with cache_pkl.open("wb") as fh:
+        pickle.dump({
+            "timelines": sample_tl,
+            "p0_full_75d_unified": True,
+            "p0_timeline_days": 75,
+            "n_unified_snaps": 9999,
+            "p0_corpus_fingerprint": fake_fp,
+            "p0_trigger_sha256": fake_sha,
+            "p0_families": list(NGR.FAMILIES),
+        }, fh)
+    loaded = bzl.build_strict_p0_timelines(
+        {"KLAX": "America/Los_Angeles"},
+        force_rebuild=False,
+        p0_corpus_fp=fake_fp,
+        p0_trigger_sha=fake_sha,
+        cache_path=cache_pkl,
+    )
+    assert loaded == sample_tl
+
+    # 3. Fail-closed future-leak guard in lookup_p0_asof
+    leaked_tl = {
+        ("KLAX", "2026-10-02"): {
+            "ts": [1790920000.0],
+            "items": [{"decision_ts": 1790925000.0}],  # decision_ts > ts (corrupted/leaked)
+        }
+    }
+    with pytest.raises(AssertionError, match="P0_FUTURE_LEAK"):
+        bzl.lookup_p0_asof(leaked_tl, "KLAX", "2026-10-02", 1790920000.0)
+    # Causal query strictly before first snapshot returns None (never peeks future!)
+    assert bzl.lookup_p0_asof(sample_tl, "KLAX", "2026-10-02", 1790919999.0) is None
+    assert bzl.lookup_p0_asof(sample_tl, "KLAX", "2026-10-02", 1790920000.0) is not None

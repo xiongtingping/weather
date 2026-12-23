@@ -277,6 +277,8 @@ def register_existing_panel(
         "artifact_sha256": pan_sha,
         "feature_profile": str(pan.get("feature_profile") or ""),
         "zero_leakage_panel_v2": bool(pan.get("zero_leakage_panel_v2", False)),
+        "p0_full_75d_unified": bool(pan.get("p0_full_75d_unified", False)),
+        "p0_timeline_days": int(pan.get("p0_timeline_days") or 0),
         "panel_path": str(panel_path.resolve()),
         "built_at_utc": str(pan.get("built_at_utc") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
         "n_frames": len(pan.get("frames") or {}),
@@ -519,6 +521,8 @@ def build_l2_panel_for_artifact(
         built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         p0_info = p0_meta if p0_meta is not None else resolve_active_p0_fit()
         zl_built_at = str(zl_source_audit.get("built_at_utc") or "")
+        p0_full_75d_unified = bool(zl_source_audit.get("p0_full_75d_unified", False))
+        p0_timeline_days = int(zl_source_audit.get("p0_timeline_days") or 0)
         out_panel = {
             "schema": "live_regime_multipoint_l2_clob_zero_leak_v2",
             "built_at_utc": built_at,
@@ -533,6 +537,8 @@ def build_l2_panel_for_artifact(
             "p0_corpus_fingerprint": str(p0_info.get("p0_corpus_fingerprint") or ""),
             "p0_families": list(p0_info.get("p0_families") or []),
             "p0_theta_dim": int(p0_info.get("p0_theta_dim") or 0),
+            "p0_full_75d_unified": p0_full_75d_unified,
+            "p0_timeline_days": p0_timeline_days,
             "n_frames_updated": n_upd,
             "n_frames_early_updated": n_upd_e,
             "n_frames_fallback": n_fb,
@@ -562,6 +568,8 @@ def build_l2_panel_for_artifact(
             "p0_corpus_fingerprint": str(p0_info.get("p0_corpus_fingerprint") or ""),
             "p0_families": list(p0_info.get("p0_families") or []),
             "p0_theta_dim": int(p0_info.get("p0_theta_dim") or 0),
+            "p0_full_75d_unified": p0_full_75d_unified,
+            "p0_timeline_days": p0_timeline_days,
             "panel_path": str(out_path.resolve()),
             "built_at_utc": built_at,
             "n_frames": len(sf_final),
@@ -901,6 +909,8 @@ def _check_sync_state(
             reasons.append("p0_fit_sha256_mismatch")
         if str(cur.get("p0_corpus_fingerprint") or "") != p0_fp:
             reasons.append("p0_corpus_fingerprint_mismatch")
+        if not bool(cur.get("p0_full_75d_unified")) or int(cur.get("p0_timeline_days") or 0) < 75:
+            reasons.append("p0_full_75d_not_unified")
         zl_ok = False
         if zero_leak_panel_path.is_file() and zero_leak_manifest_path.is_file():
             try:
@@ -913,6 +923,8 @@ def _check_sync_state(
                 zl_ok = (
                     str(zl_man.get("p0_corpus_fingerprint") or "") == p0_fp
                     and str(zl_man.get("p0_trigger_sha256") or "") == p0_sha
+                    and bool(zl_man.get("p0_full_75d_unified"))
+                    and int(zl_man.get("p0_timeline_days") or 0) >= 75
                     and (not req_fp or zl_fp == req_fp)
                     and (not req_shape or zl_shape == req_shape)
                 )

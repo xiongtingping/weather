@@ -112,6 +112,13 @@ METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
 WIN15_FIX_PKL = BRAIN30 / "scratch" / "v30_core" / "win15_fixed_sat_clock.pkl"
 CLEAN_F1_F6_PKL = HOT / "cache" / "v32_clean_panel_f1_f6.pkl"
 P0_NGR_RECS_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
+P0_NGR_DET_HIST_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_det_history_cache_v1.json"
+
+P0_WARMUP_START_DAY = "2026-09-22"
+P0_WARMUP_END_DAY = "2026-10-01"
+P0_UNIFIED_START_DAY = "2026-10-02"
+P0_UNIFIED_END_DAY = "2026-12-15"
+P0_UNIFIED_EXPECTED_DAYS = 75
 
 IODC_STATIONS = frozenset({"OEJN", "LLBG"})
 SAT_LAG_MINUTES_IODC = 26.0
@@ -170,119 +177,197 @@ def build_strict_p0_timelines(
     force_rebuild: bool = False,
     p0_corpus_fp: str | None = None,
     p0_trigger_sha: str = "",
+    cache_path: Path = P0_TIMELINES_CACHE,
+    recs_path: Path = P0_NGR_RECS_JSON,
+    det_hist_path: Path = P0_NGR_DET_HIST_JSON,
+    exp_a_path: Path | None = None,
+    eval_days_override: list[str] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Build strict-as-of P0 timeline for EVERY station-day across 2026-09-22..2026-12-15.
+
+    - Warmup (2026-09-22..2026-10-01, < MIN_TRAIN_DAYS): from `EXP_A_PKL` (strictly <= 10-01).
+    - Full 75-day evaluation window (2026-10-02..2026-12-15, Autumn + NovGap + Winter):
+      100% unified strict day-by-day `< day` live `fit_p0_ngr` walk-forward across all 7
+      ensemble families (incl. `GOOGLE_WN3`) + `AURO_IFS` LSM-valved + long-short det index
+      + 3yr rad prior + dedicated station params + causal SmoothUnitCopulaCalibrator.
 
     Each entry `(st, day)` stores:
       - `ts`: sorted list[float] of UTC decision timestamps
       - `items`: aligned list of dicts `{ordered, ivs, p0_u, p0_mu, src, decision_ts}`
     """
-    fp = p0_corpus_fp or compute_p0_corpus_fingerprint()
-    if not force_rebuild and P0_TIMELINES_CACHE.is_file():
+    fp = p0_corpus_fp or compute_p0_corpus_fingerprint(recs_path)
+    expected_days = len(eval_days_override) if eval_days_override is not None else P0_UNIFIED_EXPECTED_DAYS
+    if not force_rebuild and cache_path.is_file():
         try:
-            with P0_TIMELINES_CACHE.open("rb") as fh:
+            with cache_path.open("rb") as fh:
                 cached = pickle.load(fh)
             if (
-                cached.get("n_dec_snaps", 0) > 500
+                bool(cached.get("p0_full_75d_unified")) is True
+                and int(cached.get("p0_timeline_days") or 0) >= expected_days
+                and list(cached.get("p0_families") or []) == list(NGR.FAMILIES)
                 and cached.get("p0_corpus_fingerprint") == fp
                 and (not p0_trigger_sha or cached.get("p0_trigger_sha256") == p0_trigger_sha)
             ):
                 print(
-                    f"  [P0 CACHE] Loaded {len(cached['timelines'])} station-days "
-                    f"(dec={cached['n_dec_snaps']}, fp={fp[:12]})",
+                    f"  [P0 CACHE] Loaded unified {cached['p0_timeline_days']}d timelines "
+                    f"({len(cached['timelines'])} station-days, snaps={cached.get('n_unified_snaps', 0)}, "
+                    f"fp={fp[:12]}, families={len(NGR.FAMILIES)})",
                     flush=True,
                 )
                 return cached["timelines"]
             print(
-                f"  [P0 CACHE] Fingerprint drift ({str(cached.get('p0_corpus_fingerprint') or 'none')[:12]} != {fp[:12]}); rebuilding timelines...",
+                f"  [P0 CACHE] Cache miss/drift (unified={cached.get('p0_full_75d_unified')}, "
+                f"days={cached.get('p0_timeline_days')}, fp={str(cached.get('p0_corpus_fingerprint') or 'none')[:12]} vs {fp[:12]}); "
+                "rebuilding unified 75d timelines...",
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"  [P0 CACHE] Cache unreadable ({exc}); rebuilding timelines...", flush=True)
+            print(f"  [P0 CACHE] Cache unreadable ({exc}); rebuilding unified 75d timelines...", flush=True)
     t0 = time.time()
     raw_by_sd: dict[tuple[str, str], list[tuple[float, dict[str, Any]]]] = defaultdict(list)
 
-    # 1. Autumn (2026-09-22..2026-11-16) from EXP_A_PKL (all bands: far, near, lt12 with real decision_at_utc!)
-    ea_recs = pickle.loads(fc2.EXP_A_PKL.read_bytes())["records"]
-    for r in ea_recs:
-        st, d = str(r["station"]), str(r["day"])
-        if not ("2026-09-22" <= d <= "2026-11-16"):
-            continue
-        dec_utc = r.get("decision_at_utc")
-        if not dec_utc:
-            continue
-        dec_ts = _parse_iso_ts(dec_utc)
-        ordered = [str(b) for b in r["ordered"]]
-        ivs = [
-            (None if lo is None else float(lo), None if hi is None else float(hi))
-            for lo, hi in r["intervals"]
-        ]
-        pv = np.asarray(r["served"], dtype=float)
-        pv = pv / max(float(pv.sum()), 1e-12)
-        ivd = dict(zip(ordered, ivs))
-        mu = float(p0_unmasked_mean_c({
-            "ordered_buckets": ordered,
-            "bucket_intervals_c": ivd,
-            "probabilities": dict(zip(ordered, pv.tolist())),
-        }))
-        raw_by_sd[(st, d)].append((dec_ts, {
-            "ordered": ordered,
-            "ivs": ivs,
-            "p0_u": pv.astype(np.float32),
-            "p0_mu": mu,
-            "src": f"exp_a_{r.get('band', 'unk')}",
-            "decision_ts": dec_ts,
-        }))
-    n_aut = sum(1 for (_, d) in raw_by_sd if d <= "2026-11-16")
-    print(f"  [P0 1/3] Autumn EXP_A_PKL: {n_aut} station-days, {sum(len(v) for v in raw_by_sd.values())} snapshots ({time.time()-t0:.1f}s)", flush=True)
+    # 1. Warmup ONLY (2026-09-22..2026-10-01, < MIN_TRAIN_DAYS=9) from EXP_A_PKL.
+    #    ZERO Autumn/NovGap/Winter days (>= 2026-10-02) are read from EXP_A_PKL or SSOT envelopes!
+    ea_file = exp_a_path if exp_a_path is not None else fc2.EXP_A_PKL
+    if ea_file.is_file():
+        ea_recs = pickle.loads(ea_file.read_bytes())["records"]
+        for r in ea_recs:
+            st, d = str(r["station"]), str(r["day"])
+            if not (P0_WARMUP_START_DAY <= d <= P0_WARMUP_END_DAY):
+                continue
+            dec_utc = r.get("decision_at_utc")
+            if not dec_utc:
+                continue
+            dec_ts = _parse_iso_ts(dec_utc)
+            ordered = [str(b) for b in r["ordered"]]
+            ivs = [
+                (None if lo is None else float(lo), None if hi is None else float(hi))
+                for lo, hi in r["intervals"]
+            ]
+            pv = np.asarray(r["served"], dtype=float)
+            pv = pv / max(float(pv.sum()), 1e-12)
+            ivd = dict(zip(ordered, ivs))
+            mu = float(p0_unmasked_mean_c({
+                "ordered_buckets": ordered,
+                "bucket_intervals_c": ivd,
+                "probabilities": dict(zip(ordered, pv.tolist())),
+            }))
+            raw_by_sd[(st, d)].append((dec_ts, {
+                "ordered": ordered,
+                "ivs": ivs,
+                "p0_u": pv.astype(np.float32),
+                "p0_mu": mu,
+                "src": f"exp_a_warmup_{r.get('band', 'unk')}",
+                "decision_ts": dec_ts,
+            }))
+    n_warmup_sd = sum(1 for (_, d) in raw_by_sd if d <= P0_WARMUP_END_DAY)
+    print(
+        f"  [P0 1/2] Warmup ({P0_WARMUP_START_DAY}..{P0_WARMUP_END_DAY}): "
+        f"{n_warmup_sd} station-days, {sum(len(v) for v in raw_by_sd.values())} snapshots ({time.time()-t0:.1f}s)",
+        flush=True,
+    )
 
-    # 2. NovGap (2026-11-17..2026-11-30): STRICT day-by-day `< day` causal fit_p0_ngr walk-forward!
-    #    ZERO p0_ngr_fit.json December tables, ZERO in-sample 11-17..11-30 leakage!
+    # 2. Full 75-day unified window (2026-10-02..2026-12-15, Autumn + NovGap + Winter):
+    #    100% strict day-by-day `< day` causal fit_p0_ngr walk-forward!
     t1 = time.time()
-    cache_doc = json.loads(P0_NGR_RECS_JSON.read_text(encoding="utf-8"))
+    cache_doc = json.loads(recs_path.read_text(encoding="utf-8"))
     all_ngr_recs: list[dict[str, Any]] = []
     for _sd_k, entry in sorted((cache_doc.get("station_days") or {}).items()):
         for r in (entry.get("records") or ()):
-            if str(r.get("day", "")) <= "2026-11-30":
+            if str(r.get("day", "")) <= P0_UNIFIED_END_DAY:
                 all_ngr_recs.append(r)
+    all_ngr_recs.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r.get("decision_at_utc") or "")))
+
+    det_hist: dict[str, list[tuple[date, float, dict[str, float]]]] = {}
+    if det_hist_path.is_file():
+        det_doc = json.loads(det_hist_path.read_text(encoding="utf-8"))
+        det_hist = {
+            str(st).upper(): [
+                (date.fromisoformat(str(x[0])), float(x[1]), {str(p): float(v) for p, v in x[2].items()})
+                for x in rows
+                if str(x[0]) <= P0_UNIFIED_END_DAY
+            ]
+            for st, rows in (det_doc.get("stations") or {}).items()
+        }
+        del det_doc
+
     terrain = NGR.load_terrain_table()
-    nov_days = sorted({str(r["day"]) for r in all_ngr_recs if "2026-11-17" <= str(r["day"]) <= "2026-11-30"})
+    rad_store = fpn.ThreeYearRadPriorStore(terrain)
+    ls_det_idx = fpn.build_aligned_long_short_det_index(det_hist, all_ngr_recs, terrain)
+
+    if eval_days_override is not None:
+        eval_days = sorted(str(d) for d in eval_days_override)
+    else:
+        eval_days = sorted({
+            str(r["day"])
+            for r in all_ngr_recs
+            if P0_UNIFIED_START_DAY <= str(r["day"]) <= P0_UNIFIED_END_DAY
+        })
+
     warm = None
-    n_nov_snaps = 0
-    for day in nov_days:
+    copula = fpn.SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
+    n_unified_snaps = 0
+    unified_days_built: set[str] = set()
+    print(
+        f"  [P0 2/2] Unified strict <day walk-forward ({len(eval_days)}d: "
+        f"{eval_days[0] if eval_days else 'none'}..{eval_days[-1] if eval_days else 'none'}, "
+        f"families={list(NGR.FAMILIES)})...",
+        flush=True,
+    )
+    for di, day in enumerate(eval_days):
         train_raw = [r for r in all_ngr_recs if str(r["day"]) < day]
         test_raw = [r for r in all_ngr_recs if str(r["day"]) == day]
-        if not train_raw or not test_raw:
+        if not test_raw or len({str(r["day"]) for r in train_raw}) < fpn.MIN_TRAIN_DAYS:
             continue
+        assert all(str(r["day"]) < day for r in train_raw), f"P0_TRAIN_FUTURE_LEAK:{day}"
         ref_d = date.fromisoformat(day)
-        aux = fpn.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=terrain)
+        aux_base = fpn.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=terrain)
+        ls_over = fpn.query_long_short_det_as_of(ls_det_idx, ref_d, aux_base["det_band_offset"], aux_base)
+        aux = {**aux_base, **ls_over}
         bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
         train, test, ens_bo, ens_sk = fpn.with_wn3_family(train_raw, test_raw, aux, ref_d)
-        b_tr = fpn.Batch(
+        rad_prior = rad_store.as_of(ref_d)
+
+        b_tr0 = fpn.Batch(
             train, bias, station_bias=st_bias, terrain_table=terrain,
-            station_mae=st_mae, fleet_mae=fl_mae,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
             loo_lookup=aux["loo_lookup"],
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
             ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
         )
-        if not b_tr.records:
+        if not b_tr0.records:
             continue
         ref_th = NGR.initial_theta() if warm is None else warm
-        st_sd_map, tr_sd_arr = fpn.fit_station_sd_mult(b_tr, ref_th, ref_d)
-        b_tr.station_sd_mult = tr_sd_arr
-        warm = fpn.fit_theta(b_tr, warm, maxiter=50)
+        st_sd_map, tr_sd_arr = fpn.fit_station_sd_mult(b_tr0, ref_th, ref_d)
+        b_tr0.station_sd_mult = tr_sd_arr
+        warm = fpn.fit_theta(b_tr0, warm)
+        if st_sd_map == {}:
+            st_sd_map, _ = fpn.fit_station_sd_mult(b_tr0, warm, ref_d)
+
+        st_ded = fpn.fit_dedicated_station_params(
+            train, warm, bias, station_bias=st_bias, terrain_table=terrain,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+            rad_prior_store=rad_store, ref_day=ref_d,
+            dedicated_det_history=det_hist,
+        )
+        copula_params = copula.fit_as_of(ref_d)
         bt = fpn.Batch(
             test, bias, station_bias=st_bias, terrain_table=terrain,
-            station_mae=st_mae, fleet_mae=fl_mae,
+            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+            station_dedicated=st_ded,
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
             ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
             station_sd_mult=st_sd_map,
+            copula_calibrator=copula_params,
         )
         if not bt.records:
             continue
-        q_pred = bt.predict(warm)
+        _q_raw, _mu, _sd, clo_raw, chi_raw = bt.predict_with_cdfs(warm)
+        q_pred = bt.predict(warm, copula_calibrator=copula_params)
+        copula.add_batch(day, bt, clo_raw, chi_raw)
+
         for i, rec in enumerate(bt.records):
             st = str(rec["station"])
             dec_utc = rec.get("decision_at_utc")
@@ -314,83 +399,28 @@ def build_strict_p0_timelines(
                 "ivs": ivs,
                 "p0_u": pv.astype(np.float32),
                 "p0_mu": mu,
-                "src": f"p0_ngr_strict_wf_{rec.get('band', 'unk')}",
+                "src": f"p0_ngr_unified_strict_wf_{rec.get('band', 'unk')}",
                 "decision_ts": dec_ts,
             }))
-            n_nov_snaps += 1
-    del cache_doc, all_ngr_recs
-    gc.collect()
-    print(f"  [P0 2/3] NovGap strict <day walk-forward ({len(nov_days)}d): {n_nov_snaps} snapshots ({time.time()-t1:.1f}s)", flush=True)
+            n_unified_snaps += 1
+            unified_days_built.add(day)
+        if (di + 1) % 15 == 0 or (di + 1) == len(eval_days):
+            print(
+                f"    [P0 2/2] {di+1}/{len(eval_days)} ({day}) snaps={n_unified_snaps} ({time.time()-t1:.1f}s)",
+                flush=True,
+            )
 
-    # 3. Winter (2026-12-01..2026-12-15) from hot SSOT basket_probability_envelope (ALL timestamps!)
-    t2 = time.time()
-    con = ro_connect(SSOT_DB)
-    n_dec_snaps = 0
-    for st, d, ord_j, prob_j, lin_j, dec_utc in con.execute(
-        """
-        SELECT station_id, event_date, bucket_ordinals_json, probabilities_json, lineage_json, decision_at_utc
-        FROM basket_probability_envelope
-        WHERE stage='P0' AND event_date BETWEEN '2026-12-01' AND '2026-12-15'
-          AND decision_at_utc IS NOT NULL AND probabilities_json IS NOT NULL
-        ORDER BY event_date ASC, station_id ASC, decision_at_utc ASC
-        """
-    ):
-        try:
-            dec_ts = _parse_iso_ts(dec_utc)
-            b_raw = json.loads(ord_j)
-            ordered = (
-                [str(b) for b, _ in sorted(b_raw.items(), key=lambda kv: int(kv[1]))]
-                if isinstance(b_raw, dict)
-                else [str(b) for b in b_raw]
-            )
-            pmap = json.loads(prob_j)
-            lin = json.loads(lin_j or "{}")
-            iv_raw = lin.get("bucket_intervals_c_json") or lin.get("bucket_intervals_c")
-            if isinstance(iv_raw, str):
-                iv_raw = json.loads(iv_raw)
-            if not isinstance(iv_raw, dict) or not ordered or any(b not in iv_raw for b in ordered):
-                continue
-            ivs = [
-                (
-                    None if iv_raw[b][0] is None else float(iv_raw[b][0]),
-                    None if iv_raw[b][1] is None else float(iv_raw[b][1]),
-                )
-                for b in ordered
-            ]
-            pv = (
-                np.array([float(pmap.get(b, 0.0)) for b in ordered], dtype=float)
-                if isinstance(pmap, dict)
-                else np.asarray(pmap, dtype=float)
-            )
-            s = float(pv.sum())
-            if len(pv) != len(ordered) or s <= 1e-9:
-                continue
-            pv /= s
-            ivd = dict(zip(ordered, ivs))
-            mu = float(p0_unmasked_mean_c({
-                "ordered_buckets": ordered,
-                "bucket_intervals_c": ivd,
-                "probabilities": dict(zip(ordered, pv.tolist())),
-            }))
-            # Deduplicate consecutive identical P0 vectors within same station-day to keep RAM tiny
-            cur_list = raw_by_sd[(str(st), str(d))]
-            if cur_list and abs(cur_list[-1][1]["p0_mu"] - mu) < 1e-6:
-                if float(np.max(np.abs(cur_list[-1][1]["p0_u"] - pv.astype(np.float32)))) < 1e-5:
-                    continue
-            cur_list.append((dec_ts, {
-                "ordered": ordered,
-                "ivs": ivs,
-                "p0_u": pv.astype(np.float32),
-                "p0_mu": mu,
-                "src": "ssot_live_p0_strict",
-                "decision_ts": dec_ts,
-            }))
-            n_dec_snaps += 1
-        except Exception:
-            continue
-    con.close()
-    assert n_dec_snaps > 500, f"Winter SSOT P0 unexpectedly empty: {n_dec_snaps}"
-    print(f"  [P0 3/3] Winter SSOT live P0: {n_dec_snaps} unique snapshots ({time.time()-t2:.1f}s)", flush=True)
+    del cache_doc, all_ngr_recs, det_hist, ls_det_idx, terrain, rad_store
+    gc.collect()
+    p0_timeline_days = len(unified_days_built)
+    assert p0_timeline_days >= expected_days, (
+        f"p0_unified_timeline_coverage_short: built={p0_timeline_days} < expected={expected_days}"
+    )
+    print(
+        f"  [P0 2/2] Unified strict <day walk-forward DONE: {p0_timeline_days}d, "
+        f"{n_unified_snaps} snapshots ({time.time()-t1:.1f}s)",
+        flush=True,
+    )
 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for k, items in raw_by_sd.items():
@@ -399,12 +429,17 @@ def build_strict_p0_timelines(
             "ts": [x[0] for x in items],
             "items": [x[1] for x in items],
         }
-    tmp_p = P0_TIMELINES_CACHE.with_suffix(".pkl.tmp")
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = cache_path.with_suffix(".pkl.tmp")
     with tmp_p.open("wb") as fh:
         pickle.dump(
             {
                 "timelines": out,
-                "n_dec_snaps": n_dec_snaps,
+                "p0_full_75d_unified": True,
+                "p0_timeline_days": p0_timeline_days,
+                "p0_timeline_date_range": [eval_days[0], eval_days[-1]] if eval_days else [],
+                "n_unified_snaps": n_unified_snaps,
+                "n_warmup_sd": n_warmup_sd,
                 "p0_corpus_fingerprint": fp,
                 "p0_trigger_sha256": str(p0_trigger_sha or ""),
                 "p0_families": list(NGR.FAMILIES),
@@ -414,7 +449,7 @@ def build_strict_p0_timelines(
             fh,
             protocol=pickle.HIGHEST_PROTOCOL,
         )
-    tmp_p.replace(P0_TIMELINES_CACHE)
+    tmp_p.replace(cache_path)
     return out
 
 
@@ -1038,6 +1073,12 @@ def is_zero_leakage_panel_in_sync(
             "expected_feature_profile": str(feature_profile),
             "manifest_feature_profile": str(man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1"),
         }
+    if not bool(man.get("p0_full_75d_unified")) or int(man.get("p0_timeline_days") or 0) < P0_UNIFIED_EXPECTED_DAYS:
+        return False, {
+            "reason": "p0_full_75d_not_unified",
+            "manifest_p0_full_75d_unified": bool(man.get("p0_full_75d_unified", False)),
+            "manifest_p0_timeline_days": int(man.get("p0_timeline_days") or 0),
+        }
     return True, man
 
 
@@ -1232,6 +1273,14 @@ def main(argv: list[str] | None = None) -> int:
     assert n_ua_leak == 0, f"UA_ANALYSIS_LEAK: {n_ua_leak}"
     assert n_early_sat_leak == 0, f"EARLY_SAT_LEAK: {n_early_sat_leak}"
     assert n_iodc_main_sat_leak == 0, f"IODC_MAIN_SAT_LEAK: {n_iodc_main_sat_leak}"
+    p0_timeline_days = len({
+        str(d)
+        for (_st, d) in p0_timelines
+        if P0_UNIFIED_START_DAY <= str(d) <= P0_UNIFIED_END_DAY
+    })
+    assert p0_timeline_days == P0_UNIFIED_EXPECTED_DAYS, (
+        f"P0_FULL_75D_COVERAGE_SHORT: {p0_timeline_days} != {P0_UNIFIED_EXPECTED_DAYS}"
+    )
 
     built_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out_doc = {
@@ -1241,6 +1290,8 @@ def main(argv: list[str] | None = None) -> int:
         "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
         "p0_families": list(NGR.FAMILIES),
         "p0_theta_dim": int(NGR.N_THETA),
+        "p0_full_75d_unified": True,
+        "p0_timeline_days": p0_timeline_days,
         "shape_mode": shape_mode,
         "shape_aggregation_mode": shape_agg_mode,
         "shape_skill_path": str(skill_path),
@@ -1252,6 +1303,8 @@ def main(argv: list[str] | None = None) -> int:
         "p0_timelines_summary": {
             "n_sd": len(p0_timelines),
             "n_snaps": sum(len(v["ts"]) for v in p0_timelines.values()),
+            "p0_full_75d_unified": True,
+            "p0_timeline_days": p0_timeline_days,
         },
         "zero_leakage_audit": {
             "built_at_utc": built_at_utc,
@@ -1259,6 +1312,8 @@ def main(argv: list[str] | None = None) -> int:
             "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
             "p0_families": list(NGR.FAMILIES),
             "p0_theta_dim": int(NGR.N_THETA),
+            "p0_full_75d_unified": True,
+            "p0_timeline_days": p0_timeline_days,
             "shape_mode": shape_mode,
             "shape_aggregation_mode": shape_agg_mode,
             "shape_skill_path": str(skill_path),

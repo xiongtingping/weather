@@ -228,6 +228,8 @@ def refresh_summary(
         "future_rmax_c": leak_counts["future_rmax_c"],
         "future_metar_clock": leak_counts["future_metar_clock"],
         "zero_leakage_panel_v2": is_zl_v2,
+        "p0_full_75d_unified": bool(panel.get("p0_full_75d_unified", False)),
+        "p0_timeline_days": int(panel.get("p0_timeline_days") or 0),
         "n_frames_early": len(panel.get("frames_early") or {}),
         "per_frame_causal_p0": bool(cstats.get("per_frame_causal_p0", False)),
         "gfs_strict_d1_upper_air": bool(cstats.get("gfs_strict_d1_upper_air", False)),
