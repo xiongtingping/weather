@@ -839,10 +839,10 @@ def extract_seb_16cat_channels(
             td_xs.append(tr); td_ys.append(float(r["dew_c"]))
         if r.get("rh_pct") is not None:
             rh_xs.append(tr); rh_ys.append(float(r["rh_pct"]))
-        if r.get("vis_m") is not None and float(r["vis_m"]) > 0.0:
+        if r.get("vis_m") is not None and math.isfinite(float(r["vis_m"])) and float(r["vis_m"]) >= 0.0:
             vis_xs.append(tr); vis_ys.append(math.log(max(100.0, min(10000.0, float(r["vis_m"])))))
         bf = r.get("ceiling_ft") if r.get("ceiling_ft") is not None else r.get("lowest_base_ft")
-        if bf is not None and float(bf) > 0.0:
+        if bf is not None and math.isfinite(float(bf)) and float(bf) >= 0.0:
             base_xs.append(tr); base_ys.append(math.log(max(100.0, min(12000.0, float(bf)))))
     dTd_dt = ols_slope_per_hour(td_xs, td_ys)
     dRH_dt = ols_slope_per_hour(rh_xs, rh_ys)
@@ -875,12 +875,26 @@ def extract_seb_16cat_channels(
     # zero on clear sky without inversion/fog/low-cloud; strips dTd/dRH/u_turb/rvr hand-crafted composites)
     z_vis = (
         max(-0.8, min(1.2, d_ln_vis_dt))
-        if (d_ln_vis_dt is not None and any((r.get("vis_m") or 10000.0) <= 6500.0 for r in win_2h))
+        if (
+            d_ln_vis_dt is not None
+            and any((float(r["vis_m"]) if r.get("vis_m") is not None else 10000.0) <= 6500.0 for r in win_2h)
+        )
         else 0.0
     )
     z_base = (
         max(-0.8, min(1.2, d_ln_base_dt))
-        if (d_ln_base_dt is not None and any((r.get("ceiling_ft") or r.get("lowest_base_ft") or 99999) <= 5000 for r in win_2h))
+        if (
+            d_ln_base_dt is not None
+            and any(
+                (
+                    float(r["ceiling_ft"])
+                    if r.get("ceiling_ft") is not None
+                    else (float(r["lowest_base_ft"]) if r.get("lowest_base_ft") is not None else 99999.0)
+                )
+                <= 5000.0
+                for r in win_2h
+            )
+        )
         else 0.0
     )
     prev_fog = max([float(r.get("wet_fog_score") or 0.0) for r in win_90m[:-1]], default=float(curr.get("wet_fog_score") or 0.0))

@@ -121,6 +121,8 @@ V3_LAMBDA = 0.9
 GFS_SYSTEM_ID = _LANE_SYSTEM_IDS["GFS"]
 GFS_SFLUX_SYSTEM_ID = _LANE_SYSTEM_IDS["GFS_SFLUX"]
 _HISTORY_CACHE_V3: dict[tuple[str, str], dict[str, float] | None] = {}
+_HISTORY_CACHE_DEDICATED: dict[tuple[str, str], dict[str, float] | None] = {}
+_HISTORY_CACHE_ALL: dict[tuple[int, str, str, bool], dict[str, dict[str, Any]]] = {}
 # Past days' listing-time maxima change only when the run table grows (a
 # backfill can add a run that was knowable then); the cache is dropped
 # whenever the table's newest rowid moves.
@@ -207,16 +209,35 @@ def formal_truths(conn: sqlite3.Connection, *, since: date, until: date) -> dict
     return {key: value[2] for key, value in best.items()}
 
 
+def _history_maxima_all(
+    conn: sqlite3.Connection, *, station_id: str, event_date: date, zone: str,
+    include_regional: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Single DB fetch per settled (station, event_date) covering F, v3, UKMO, and SFLUX."""
+    key = (id(conn), station_id, event_date.isoformat(), bool(include_regional))
+    cached = _HISTORY_CACHE_ALL.get(key)
+    if cached is None:
+        from . import listing_forecast_f_mos as mos  # noqa: PLC0415
+
+        systems = mos.DEDICATED_FETCH_WITH_REGIONAL if include_regional else mos.DEDICATED_FETCH_SYSTEMS
+        cached = system_maxima(
+            conn, station_id=station_id, event_date=event_date,
+            as_of_utc=listing_instant(event_date), settlement_timezone=zone,
+            systems=systems,
+        )
+        _HISTORY_CACHE_ALL[key] = cached
+    return cached
+
+
 def _history_point(
     conn: sqlite3.Connection, *, station_id: str, event_date: date, zone: str,
 ) -> dict[str, float] | None:
     key = (station_id, event_date.isoformat())
     if key not in _HISTORY_CACHE:
-        maxima = system_maxima(
-            conn, station_id=station_id, event_date=event_date,
-            as_of_utc=listing_instant(event_date), settlement_timezone=zone,
-        )
-        _HISTORY_CACHE[key] = {system: entry["tmax_c"] for system, entry in maxima.items()} or None
+        maxima = _history_maxima_all(conn, station_id=station_id, event_date=event_date, zone=zone)
+        _HISTORY_CACHE[key] = {
+            system: entry["tmax_c"] for system, entry in maxima.items() if system in F_SYSTEM_IDS
+        } or None
     return _HISTORY_CACHE[key]
 
 
@@ -249,10 +270,8 @@ def _history_point_v3(
 ) -> dict[str, float] | None:
     key = (station_id, event_date.isoformat())
     if key not in _HISTORY_CACHE_V3:
-        maxima = system_maxima(
-            conn, station_id=station_id, event_date=event_date,
-            as_of_utc=listing_instant(event_date), settlement_timezone=zone, systems=sorted(F_V3_SYSTEM_IDS),
-        )
+        maxima_all = _history_maxima_all(conn, station_id=station_id, event_date=event_date, zone=zone)
+        maxima = {s: v for s, v in maxima_all.items() if s in F_V3_SYSTEM_IDS}
         _HISTORY_CACHE_V3[key] = station_values(maxima, station_id=station_id, table=table) or None
     return _HISTORY_CACHE_V3[key]
 
@@ -641,13 +660,17 @@ def compute(
     if generation != _HISTORY_GENERATION[0]:
         _HISTORY_CACHE.clear()
         _HISTORY_CACHE_V3.clear()
+        _HISTORY_CACHE_DEDICATED.clear()
+        _HISTORY_CACHE_ALL.clear()
         _HISTORY_PREV_CACHE.clear()
+        _LADDER_CACHE.clear()
         _HISTORY_GENERATION[0] = generation
     table = terrain.read()
     # The oldest training day needs its own STATION_DAYS of bias history.
     history_from = today - timedelta(days=RECAL_TRAIN_DAYS + max(FLEET_DAYS, STATION_DAYS) + 4)
     truths = formal_truths(conn, since=history_from, until=today)
     zones = {station: zone for station, _lat, _lon, zone in stations}
+    latitudes = {station: float(lat) for station, lat, _lon, _zone in stations}
     station_truths: dict[str, dict[date, tuple[float, datetime]]] = {station: {} for station in zones}
     for (st, day), truth in truths.items():
         if st in zones:
@@ -703,6 +726,58 @@ def compute(
                 chain_rows.append({"station": station, "day": past, "truth": truth, "settled": settled,
                                    "listing": _listing_dt(past), "xst": xst})
         chain = mos.Chain(chain_rows)
+    # Per-station dedicated unpooled chains (Charter 267 补记十二 + all-49 station-specific v2):
+    # Every station admitted in ``station_dedicated_f_params_v1.json`` gets its own unpooled
+    # 7-native (+ optional GFS_SFLUX / D0 regional) Joint-L2 + Sided-Rad + Sharp-L4 chain.
+    dedicated_params = mos.load_station_dedicated_params()
+    dedicated_chains: dict[str, mos.DedicatedChain] = {}
+    dedicated_rad_z: dict[str, dict[date, float | None]] = {}
+    if table is not None:
+        for station in sorted(set(zones) & set(dedicated_params)):
+            zone = zones[station]
+            st_cfg = dedicated_params[station]
+            use_sf = bool(st_cfg.get("use_sflux", False))
+            use_reg = bool(st_cfg.get("use_regional_d0", False))
+            fetch_sids = mos.DEDICATED_FETCH_WITH_REGIONAL if use_reg else mos.DEDICATED_FETCH_SYSTEMS
+            ded_days: list[date] = []
+            ded_rows: list[dict[str, Any]] = []
+            for past, (truth, settled) in sorted(station_truths.get(station, {}).items()):
+                if past < today - timedelta(days=mos.HISTORY_DAYS):
+                    continue
+                cache_key = (station, past.isoformat(), use_sf, use_reg)
+                if cache_key not in _HISTORY_CACHE_DEDICATED:
+                    mx_d = _history_maxima_all(
+                        conn, station_id=station, event_date=past, zone=zone, include_regional=False,
+                    )
+                    xst_d, _gfs_src = mos.dedicated_station_values(
+                        mx_d, station=station, table=table, use_sflux=use_sf, include_regional=False,
+                    )
+                    _HISTORY_CACHE_DEDICATED[cache_key] = xst_d or None
+                xst_d = _HISTORY_CACHE_DEDICATED[cache_key]
+                if xst_d:
+                    ded_days.append(past)
+                    ded_rows.append({
+                        "station": station, "day": past, "truth": truth,
+                        "settled": settled, "listing": _listing_dt(past), "xst": xst_d,
+                    })
+            target_days = [today + timedelta(days=off) for off in (0, 1, 2)]
+            if float(st_cfg.get("gamma_preday", 0.0)) > 0.0 or float(st_cfg.get("gamma_d0", 0.0)) > 0.0:
+                rad_z_map = mos.station_rad_z_by_day(
+                    conn, station=station, days=ded_days + target_days, latitude_deg=latitudes.get(station),
+                )
+            else:
+                rad_z_map = {}
+            dedicated_rad_z[station] = rad_z_map
+            dedicated_chains[station] = mos.DedicatedChain(
+                ded_rows,
+                station=station,
+                rad_rows=mos.load_native_rad_rows(station),
+                rad_z_by_day=rad_z_map,
+                half_life=float(st_cfg.get("hl", mos.DEDICATED_HALF_LIFE)),
+                power=float(st_cfg.get("power", mos.DEDICATED_POWER)),
+                n0=float(st_cfg.get("n0", mos.DEDICATED_N0)),
+                rule=str(st_cfg.get("rule", mos.DEDICATED_RULE_V2)),
+            )
     # 补记七: the keep-F pick's training rows -- each settled day's F (as recalibrated
     # now) on the ladder that day was priced against, its members as of its listing.
     pick_rows: list[tuple[date, dict[str, float], int, float]] = []
@@ -759,14 +834,26 @@ def compute(
         model3 = fit_recalibration(train3)
     out: dict[str, Any] = {}
     for station, zone in zones.items():
+        is_dedicated = station in dedicated_chains
+        st_cfg = dedicated_params.get(station) or {}
+        use_sf = bool(st_cfg.get("use_sflux", False))
+        use_reg = bool(st_cfg.get("use_regional_d0", False))
+        fetch_systems = (
+            (mos.DEDICATED_FETCH_WITH_REGIONAL if use_reg else mos.DEDICATED_FETCH_SYSTEMS)
+            if is_dedicated else sorted(F_V3_SYSTEM_IDS)
+        )
+        local_today = now.astimezone(ZoneInfo(zone)).date() if is_dedicated else today
         for offset in (0, 1, 2):
             event_date = today + timedelta(days=offset)
             maxima_all = system_maxima(
                 conn, station_id=station, event_date=event_date, as_of_utc=as_of, settlement_timezone=zone,
-                systems=sorted(F_V3_SYSTEM_IDS),
+                systems=fetch_systems,
             )
-            # F's own members: everything but the flux-grid GFS, which only F_v3 reads.
-            maxima = {system: value for system, value in maxima_all.items() if system != GFS_SFLUX_SYSTEM_ID}
+            # F's own members: the 6 base global systems (exclude flux-grid GFS, UKMO, regional).
+            maxima = {
+                system: value for system, value in maxima_all.items()
+                if system in F_SYSTEM_IDS
+            }
             entry: dict[str, Any] = {"systems": maxima, "n_systems": len(maxima)}
             if table is not None:
                 entry["v3"] = _v3_entry(
@@ -787,10 +874,29 @@ def compute(
                 value["bias_c"] = round(base["biases"][system], 3)
             features = _recal_features(base, _obs_before_listing(station_truths.get(station, {}), event_date))
             correction = recal_correction(model, features) if model else 0.0
-            centre = None if chain is None else chain.centre(
+            chain_centre = None if chain is None else chain.centre(
                 station=station, day=event_date,
                 xst=mos.station_values(maxima, station=station, table=table), cutoff=now,
             )
+            centre = chain_centre
+            dedicated_meta: dict[str, Any] | None = None
+            if is_dedicated:
+                is_d0 = event_date <= local_today
+                ded_xst, gfs_src = mos.dedicated_station_values(
+                    maxima_all, station=station, table=table,
+                    use_sflux=use_sf, include_regional=(use_reg and is_d0),
+                )
+                gamma = float(st_cfg.get("gamma_d0", mos.DEDICATED_GAMMA_D0)) if is_d0 else float(st_cfg.get("gamma_preday", mos.DEDICATED_GAMMA_PREDAY))
+                use_srad = bool(st_cfg.get("seasonal_rad_d0", False)) if is_d0 else bool(st_cfg.get("seasonal_rad_preday", False))
+                ded_centre = dedicated_chains[station].centre(
+                    day=event_date, xst=ded_xst, cutoff=now, gamma=gamma,
+                    rad_z=(dedicated_rad_z.get(station) or {}).get(event_date), gfs_source=gfs_src,
+                    seasonal_sigma=60.0 if use_srad else None,
+                )
+                if ded_centre is not None:
+                    centre = ded_centre
+                    dedicated_meta = dict(ded_centre["dedicated"])
+                    dedicated_meta["chain_f_c"] = None if chain_centre is None else chain_centre["mos_c"]
             entry.update({
                 "state": "READY" if centre is not None else (
                     "TERRAIN_TABLE_MISSING" if table is None else "TOO_FEW_STATION_VALUES"
@@ -807,6 +913,8 @@ def compute(
                 "f_c": None if centre is None else centre["mos_c"],
                 "listing_instant_utc": listing_instant(event_date),
             })
+            if dedicated_meta is not None:
+                entry["dedicated"] = dedicated_meta
             if centre is None:
                 out[f"{station}|{event_date.isoformat()}"] = entry
                 continue
@@ -832,6 +940,19 @@ def compute(
     return {
         "schema": SCHEMA, "rule": RULE, "legacy_rule": LEGACY_RULE, "computed_at_utc": as_of,
         "systems": sorted(F_SYSTEM_IDS),
+        "dedicated_stations": {
+            st: {
+                "rule": dedicated_params[st]["rule"],
+                "hl": dedicated_params[st]["hl"],
+                "power": dedicated_params[st]["power"],
+                "use_sflux": dedicated_params[st]["use_sflux"],
+                "use_regional_d0": dedicated_params[st]["use_regional_d0"],
+                "systems": list(mos.DEDICATED_SYSTEMS),
+                "gamma_preday": dedicated_params[st]["gamma_preday"],
+                "gamma_d0": dedicated_params[st]["gamma_d0"],
+            }
+            for st in sorted(dedicated_chains)
+        },
         "fleet": {"c": round(fleet_c, 3), "source": fleet_source, "samples": fleet_samples, "days": fleet_days},
         "recalibration": model or {
             "state": "INSUFFICIENT_HISTORY", "rows": len(train), "days": len({day for day, _x, _y in train}),
@@ -878,10 +999,11 @@ def _v3_entry(
 
 
 def write(payload: Mapping[str, Any], path: Path = F_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-    os.replace(tmp, path)
+    os.replace(tmp, target)
 
 
 def refresh(db_path: str | Path) -> dict[str, Any]:
@@ -889,6 +1011,9 @@ def refresh(db_path: str | Path) -> dict[str, Any]:
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
     try:
+        from .regional_point_store import attach_regional_point_store  # noqa: PLC0415
+
+        attach_regional_point_store(conn, read_only=True)
         conn.execute("PRAGMA query_only=1")
         payload = compute(conn)
     finally:

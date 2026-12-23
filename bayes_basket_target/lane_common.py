@@ -245,16 +245,24 @@ def _resolve_live_ws_ring_path(shard_dir: Path | None) -> Path | None:
     return shard_dir.parent / "live_ws_ask_ring_v1.json"
 
 
+_LIVE_WS_RING_LOADED_MTIME_NS: int | None = None
+
+
 def _maybe_load_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
-    global _LIVE_WS_RING_LOADED_PATH
+    global _LIVE_WS_RING_LOADED_PATH, _LIVE_WS_RING_LOADED_MTIME_NS
     if ring_path is None:
         return
     p_str = str(ring_path)
-    if _LIVE_WS_RING_LOADED_PATH == p_str:
-        return
-    _LIVE_WS_RING_LOADED_PATH = p_str
     if not ring_path.is_file():
         return
+    try:
+        cur_mtime = ring_path.stat().st_mtime_ns
+    except OSError:
+        return
+    if _LIVE_WS_RING_LOADED_PATH == p_str and _LIVE_WS_RING_LOADED_MTIME_NS == cur_mtime:
+        return
+    _LIVE_WS_RING_LOADED_PATH = p_str
+    _LIVE_WS_RING_LOADED_MTIME_NS = cur_mtime
     try:
         doc = load_bounded_json(ring_path)
         if not isinstance(doc, Mapping) or doc.get("schema") != "live_ws_ask_ring_v1":
@@ -628,6 +636,8 @@ def _book(
             taken = fresh(book)
             if taken is not None:
                 return taken, None
+        # P1-8: Live path NEVER falls back to retired cold table `basket_official_ws_snapshot`.
+        return None, ("book_stale" if seen else "book_unavailable")
     committed = _latest_snapshot(conn, station_id, event_date)
     if committed is not None:
         seen = True
@@ -941,7 +951,7 @@ def canonical_observation_freshness_refusal(
                     if obs_age > float(max_observation_age_seconds):
                         return "ground_observation_report_stale"
     except Exception:  # noqa: BLE001
-        return None
+        return "observation_freshness_db_error"
     return None
 
 
@@ -996,7 +1006,7 @@ def awc_observation_cadence_and_age(
                 cadence_sec = 1800.0
         return age_sec, cadence_sec
     except Exception:  # noqa: BLE001
-        return None, 3600.0
+        return -1.0, 3600.0
 
 
 def observation_transit_or_stale_floor_refusal(
@@ -1018,6 +1028,8 @@ def observation_transit_or_stale_floor_refusal(
     )
     if age_sec is None:
         return None
+    if age_sec < 0.0:
+        return "observation_transit_db_error"
     if transit_lead_seconds >= 0.0 and age_sec >= max(600.0, cadence_sec - float(transit_lead_seconds)):
         return "due_metar_report_in_transit"
     if (
@@ -1122,7 +1134,7 @@ def madis_soft_bucket_exceeded_refusal(
         if max(since_awc_temps) >= float(bucket_upper_c) - 1e-4:
             return "madis_soft_bucket_exceeded"
     except Exception:  # noqa: BLE001
-        return None
+        return "madis_soft_check_db_error"
     return None
 
 

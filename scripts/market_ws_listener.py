@@ -546,6 +546,29 @@ class LatestQuoteSnapshot:
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
+        # P1-5: Keep live_ws_ask_ring_v1.json warm inside resident market_ws_listener across main-daemon restarts
+        try:
+            _meta_tok = (getattr(self, "token_metadata", None) or {}).get(token_id)
+            if isinstance(_meta_tok, Mapping) and _meta_tok.get("station_id") and _meta_tok.get("event_date") and _meta_tok.get("bucket"):
+                _obs_at = str(quote.get("book_observed_at") or "")
+                _asks_q = quote.get("asks") or ()
+                _bids_q = quote.get("bids") or ()
+                if _obs_at and _asks_q:
+                    from bayes_basket_target.lane_common import record_and_compute_live_ws_ask_drops
+                    _b_row = {
+                        "bucket": str(_meta_tok["bucket"]),
+                        "best_ask": _asks_q[0].get("price") if isinstance(_asks_q[0], Mapping) else None,
+                        "best_bid": _bids_q[0].get("price") if (_bids_q and isinstance(_bids_q[0], Mapping)) else None,
+                    }
+                    record_and_compute_live_ws_ask_drops(
+                        station_id=str(_meta_tok["station_id"]),
+                        event_date=str(_meta_tok["event_date"]),
+                        buckets=[_b_row],
+                        observed_at=_obs_at,
+                        shard_dir=self.shard_dir,
+                    )
+        except Exception:
+            pass
 
     def _delete_token_shard(self, token_id: str) -> None:
         if not self.sharded:
@@ -1466,6 +1489,12 @@ def _env_truthy(name: str, default: bool = False) -> bool:
     return bool(default)
 
 
+from scripts.ws_shared_stream_bus import (
+    SHARED_WS_BUS,
+    run_selective_resubscribe_loop,
+)
+
+
 def _env_float(name: str, default: float) -> float:
     raw = str(os.environ.get(name) or "").strip()
     if not raw:
@@ -2334,11 +2363,18 @@ async def _listen_asset_batch(
                 )
                 materialization_deadline = time.monotonic() + materialization_timeout
                 catalog_probe_sec = max(
-                    1.0,
-                    _env_float("PM_MARKET_WS_CATALOG_PROBE_SEC", 1.0),
+                    5.0,
+                    _env_float("PM_MARKET_WS_CATALOG_PROBE_SEC", 30.0),
                 )
                 ping_task = asyncio.create_task(
                     _ping_loop(ws, args.text_ping_sec, shard_index=shard_index)
+                )
+                refresh_queue: asyncio.Queue[list[str]] = asyncio.Queue(maxsize=128)
+                resub_task = asyncio.create_task(
+                    run_selective_resubscribe_loop(ws, refresh_queue)
+                )
+                bus_gen = SHARED_WS_BUS.register_shard(
+                    shard_index, asset_ids, refresh_queue
                 )
                 planned_reload = False
                 try:
@@ -2346,6 +2382,9 @@ async def _listen_asset_batch(
                     deadline = time.monotonic() + args.reload_sec + (shard_index * stagger)
                     next_catalog_probe = time.monotonic() + catalog_probe_sec
                     while True:
+                        if resub_task.done():
+                            # Propagate send errors so the shard reconnects cleanly.
+                            resub_task.result()
                         timeout = max(0.5, min(args.flush_sec, deadline - time.monotonic()))
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
@@ -2353,10 +2392,15 @@ async def _listen_asset_batch(
                             raw = ""
                         if raw:
                             inbound_at = _utc_now_precise()
+                            raw_text = str(raw)
+                            SHARED_WS_BUS.publish_raw(shard_index, raw_text)
                             LATEST_QUOTE_SNAPSHOT.observe_with_shard(
                                 [], observed_at=inbound_at, shard_index=shard_index,
                             )
-                            for message in _iter_payload_messages(str(raw)):
+                            for message in _iter_payload_messages(raw_text):
+                                SHARED_WS_BUS.record_book_message(
+                                    message, observed_at=inbound_at
+                                )
                                 observed_at = inbound_at
                                 LATEST_QUOTE_SNAPSHOT.observe_market_message(
                                     message, observed_at=observed_at, depth_levels=args.depth_levels,
@@ -2388,6 +2432,8 @@ async def _listen_asset_batch(
                             # token-shard writes can starve their 60-second
                             # liveness/refresh deadlines indefinitely.
                             await asyncio.sleep(0)
+                        else:
+                            SHARED_WS_BUS.publish_heartbeat(shard_index)
                         now = time.monotonic()
                         materialized_count, shard_token_count = (
                             LATEST_QUOTE_SNAPSHOT.shard_materialization_counts(shard_index)
@@ -2506,10 +2552,12 @@ async def _listen_asset_batch(
                     # Keep the last committed generation readable across the
                     # reconnect boundary.  Its per-shard timestamp still
                     # enforces the consumer freshness limit.
+                    SHARED_WS_BUS.unregister_shard(shard_index, bus_gen)
                     LATEST_QUOTE_SNAPSHOT.disconnected(
                         shard_index, preserve_committed=True,
                     )
                     ping_task.cancel()
+                    resub_task.cancel()
             if planned_reload:
                 raise SubscriptionCatalogChanged(f"shard={shard_index} token catalog changed")
             return materialized_high_water, received, coalescer.skipped
@@ -2583,8 +2631,8 @@ async def _listen_held_yes_asset_batch(
                     name="held-yes-official-ws-ping",
                 )
                 catalog_probe_sec = max(
-                    1.0,
-                    _env_float("PM_HELD_YES_WS_CATALOG_PROBE_SEC", 2.0),
+                    5.0,
+                    _env_float("PM_HELD_YES_WS_CATALOG_PROBE_SEC", 30.0),
                 )
                 next_catalog_probe = time.monotonic() + catalog_probe_sec
                 reload_sec = max(1.0, float(args.reload_sec))
@@ -2760,6 +2808,10 @@ async def run_forever(args: argparse.Namespace) -> None:
         from scripts.resident_target_ws_publisher import (
             run_resident_target_ws_publisher,
         )
+        # Signal that primary WS shards run in this same process so the target
+        # publisher attaches to SHARED_WS_BUS instead of opening duplicate WS
+        # connections for the same token catalog.
+        SHARED_WS_BUS.mark_producer_active(True)
         # One child task owns one official socket whose bounded token catalog
         # contains every eligible (station,event_date) scope.  Do not create
         # one task/socket per date and do not rotate dates: both approaches
@@ -2825,10 +2877,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--shard-size", type=int, default=int(os.environ.get("PM_MARKET_WS_SHARD_SIZE", "400")))
     parser.add_argument("--depth-levels", type=int, default=int(os.environ.get("PM_MARKET_WS_DEPTH_LEVELS", "5")))
     parser.add_argument("--reload-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_RELOAD_SEC", "60")))
-    parser.add_argument("--flush-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_FLUSH_SEC", "1.0")))
+    parser.add_argument("--flush-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_FLUSH_SEC", "2.0")))
     parser.add_argument("--batch-size", type=int, default=int(os.environ.get("PM_MARKET_WS_BATCH_SIZE", "100")))
     parser.add_argument("--heartbeat-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_HEARTBEAT_SEC", "5")))
-    parser.add_argument("--text-ping-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_TEXT_PING_SEC", "0.5")))
+    parser.add_argument("--text-ping-sec", type=float, default=float(os.environ.get("PM_MARKET_WS_TEXT_PING_SEC", "10.0")))
     parser.add_argument(
         "--coalesce-same-quote-sec",
         type=float,

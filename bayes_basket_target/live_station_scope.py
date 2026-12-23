@@ -81,10 +81,17 @@ def barred_stations(exclusion_path: Path | str | None = None) -> set[str]:
     the other; a station barred by either is barred.
     """
 
-    try:
-        doc = _read(Path(exclusion_path or EXCLUSION_PATH))
-    except (OSError, ValueError):
+    target = Path(exclusion_path or EXCLUSION_PATH)
+    if not target.exists():
+        # Missing file in synthetic/test environments without an exclusion config bars nothing.
         return set()
+    try:
+        doc = _read(target)
+    except (OSError, ValueError):
+        # P1-3 Fail-Closed: existing exclusion file unreadable/corrupt MUST NOT silently unbar all stations!
+        return {"*"}
+    if not isinstance(doc, dict):
+        return {"*"}
     out: set[str] = set()
     for key in ("excluded_stations", "auto_excluded_stations"):
         for row in doc.get(key) or []:
@@ -356,6 +363,9 @@ def live_stations(
             "roster_source": "book" if roster_available else "unavailable",
         }
 
+    if "*" in barred:
+        # P1-3 Fail-Closed: unreadable/corrupt exclusion file blocks ALL live station admissions
+        return _pack(set(), set())
     if scope == SCOPE_EXPLICIT:
         pinned = _stations(intent.get("station_allowlist")) - barred
         return _pack(pinned - held, pinned & held)

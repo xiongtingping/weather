@@ -10,22 +10,18 @@ launchd 服务。它只读取 target SSOT，使用唯一 compiler，必要时把
 fail closed，等待人工/对账流程结束。
 """
 
-from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import signal
 import random
-import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import threading
-import traceback
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -33,125 +29,24 @@ from datetime import time as dt_time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from . import sqlite_busy
 from .fleet import expected_station_count
-from .activation import (
-    assert_target_database_owner,
-    load_activation,
-    load_target_activation,
-)
-from .atomic_ledger import (
-    DECISION_SCHEMA_V2,
-    AtomicLedgerError,
-    _content_hash as ledger_content_hash,
-    _derive_id as ledger_derive_id,
-    commit_blocked_scope_decision,
-    economic_decision_identity,
-    commit_preliminary_scope_decision,
-    ledger_span,
-    ledger_span_profile,
-    note_ledger_span,
-    settle_live_cycle_after_terminal_intents,
-    note_writer_lock_sample,
-    reset_ledger_spans,
-    reset_writer_lock_profile,
-    writer_lock_profile,
-)
+from .activation import assert_target_database_owner, load_activation
+from .atomic_ledger import AtomicLedgerError, ledger_span, ledger_span_profile, note_ledger_span, settle_live_cycle_after_terminal_intents, note_writer_lock_sample, reset_ledger_spans, reset_writer_lock_profile, writer_lock_profile
 from .canonical_contract import FORMAL_TRUTH_LANES_SQL
-from .contracts import (
-    MIN_USABLE_FRESHNESS_SECONDS,
-    PROBABILITY_MAX_STALE_SECONDS,
-    ContractError,
-    ProbabilityEnvelope,
-    assert_mintable_freshness_window,
-    content_sha256,
-    servable_horizon_utc,
-    shift_timestamp_utc,
-    timestamp_eq,
-    timestamp_lt,
-)
-from .cash_phase_forward_observation import (
-    build_forward_observation_packet,
-)
-from .event_contracts import ForecastRevision
-from .database import (
-    DEFAULT_TARGET_DB,
-    DEFAULT_TARGET_WS_MANIFEST,
-    ROOT,
-    TARGET_WS_PAUSED_STATE,
-    resolve_target_database,
-    resolve_target_ws_manifest,
-)
+from .contracts import MIN_USABLE_FRESHNESS_SECONDS, ContractError, ProbabilityEnvelope, content_sha256, shift_timestamp_utc, timestamp_lt
+from .database import DEFAULT_TARGET_DB, DEFAULT_TARGET_WS_MANIFEST, ROOT, hot_runtime_file, resolve_target_database, resolve_target_ws_manifest
+from .market_ws_store import attach_market_ws_store
+from .regional_point_store import attach_regional_point_store
 from .et_history import event_day_window
 from .station_season import station_season_bin
-from .consolidation_chain import record_chain_opener_tilt
-from .production import (
-    commit_production_candidate_atomic,
-    commit_production_stage_zero_execution_atomic,
-)
-from .execution_reconciliation import (
-    VENUE_SHARE_QUANTUM,
-    fill_is_complete,
-    record_order_event,
-    resolve_cancelled_after_partial_fill,
-    resolve_reconciliation,
-    validate_persisted_candidate_consumption_cas,
-)
+from .execution_reconciliation import VENUE_SHARE_QUANTUM, fill_is_complete, record_order_event, resolve_cancelled_after_partial_fill, resolve_reconciliation
 from .order_submission import fill_from_gateway_response, fill_quantities
-from .execution_version_vector import (
-    SCHEMA as EXECUTION_VERSION_VECTOR_SCHEMA,
-    VERSION_FIELDS as EXECUTION_VERSION_FIELDS,
-)
-from .production_io import (
-    compile_production_cycle_from_ssot,
-    load_materialized_probability_envelopes,
-    load_post_fill_recompute_requests,
-    target_atomic_facts_from_cycle,
-    target_registry_source_lane,
-    target_stage_zero_execution_anchor_from_cycle,
-)
-from .quote_freshness import QuoteFreshnessPolicy
-from .market_materialization import insert_market_evidence_bundle, build_confirmed_inventory_snapshot, build_order_state_snapshot
-from .market_ingress import materialize_official_ws_evidence_cache
 from .probability_bridge import materialize_probability_bridge
-from .p1_observation_likelihood import (
-    load_artifact as load_p1_observation_likelihood_artifact,
-)
-from .tx_revision_shift import (
-    fit_summary as tx_revision_fit_summary,
-    load_bulletins as load_tx_bulletins,
-    load_fit_artifact as load_tx_revision_fit,
-)
-from .regional_point_debias import (
-    load_artifact as load_regional_point_debias_artifact,
-)
-from .regional_features import (
-    load_runs_for_station_day as load_regional_runs_for_station_day,
-)
-from .metar_trajectory import (
-    SOFT_LIKELIHOOD_POLICY,
-    METAR_TRAJECTORY_CONDITIONAL_HOURLY_CURVE_METHOD_VERSION,
-    MetarTrajectoryLikelihoodArtifact,
-)
-from .metar_path_state import admissible_p1_source_lanes
-from .observed_high_floor import (
-    dead_buckets_for_running_high,
-    dead_buckets_for_upper_bounds,
-    observed_high_floor_enabled,
-)
-from .p1_compiler import (
-    compile_station_p1_packets,
-    p1_stands_on_replay_base,
-    p1_trajectory_mode as p1_trajectory_mode_for_artifact,
-    select_p1_replay_base,
-)
-from .resident_canonical import (
-    attach_truth_observation_revisions,
-    load_resident_formal_observations,
-)
-from .resident_market_ingress import materialize_resident_no_live_market_evidence
+from .observed_high_floor import dead_buckets_for_upper_bounds, observed_high_floor_enabled
+from .resident_canonical import load_resident_formal_observations
 from .resource_bounds import (
     ResourceBoundError,
     assert_connection_target_capacity,
@@ -161,16 +56,11 @@ from .resource_bounds import (
     write_bounded_json,
     write_bounded_json_if_changed,
 )
-from .performance_budget import load_performance_budget
 from .nwp_rotation_state import (
     build_rotation_state,
     load_rotation_state,
     persist_rotation_state,
     scope_key as nwp_rotation_scope_key,
-)
-from .runtime_config import (
-    DEFAULT_TARGET_NO_LIVE_RUNTIME_CONFIG,
-    load_target_no_live_runtime_config,
 )
 from .cycle_stack_sampler import (
     CycleStackSampler,
@@ -187,11 +77,7 @@ from .market_registry import (
 )
 from . import follow_run
 from . import nwp_arrival_probe
-from .official_nwp_capture_scheduler import (
-    MAX_DISCOVERED_SCOPES,
-    MAX_RUN_AGE_DAYS,
-    registry_capture_scopes,
-)
+from .official_nwp_capture_scheduler import MAX_DISCOVERED_SCOPES, registry_capture_scopes
 from .open_meteo_ensemble import (
     SCHEMA as OPEN_METEO_FORWARD_PACKET_SCHEMA,
     capture_scope as capture_open_meteo_ensemble_scope,
@@ -200,14 +86,7 @@ from .official_native_forward_packet import (
     SCHEMA as OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA,
 )
 from .native_ensemble_contract import P0_PROBABILITY_PATHWAY
-from .native_ensemble_oos import (
-    DEFAULT_MIN_HOLDOUT_DAYS,
-    DEFAULT_MIN_TRAIN_DAYS,
-    FORWARD_ACCUMULATION_MIN_HOLDOUT_DAYS,
-    FORWARD_ACCUMULATION_MIN_TRAIN_DAYS,
-    build_native_ensemble_oos,
-    persist_native_ensemble_oos,
-)
+from .native_ensemble_oos import FORWARD_ACCUMULATION_MIN_HOLDOUT_DAYS, FORWARD_ACCUMULATION_MIN_TRAIN_DAYS, build_native_ensemble_oos, persist_native_ensemble_oos
 from .native_ensemble_p0 import (
     DEFAULT_FRESH_SECONDS as NATIVE_P0_COMPILE_FRESH_SECONDS,
     compile_native_ensemble_p0,
@@ -223,87 +102,16 @@ from .native_ensemble_store import ingest_forward_packet
 from .dwd_icon_eps_archive import (
     RUN_CYCLE_HOUR_BY_LEAD as ICON_RUN_CYCLE_HOUR_BY_LEAD,
 )
-from .metar_physical_forward import (
-    apply_metar_physical_member_runs,
-    plan_metar_physical_member_runs,
-)
-from .native_ensemble_training_facts import (
-    ingest_forward_taf_inbox,
-    newest_forward_taf_captures,
-    rejected_forward_taf_capture,
-)
-from .account_equity import (
-    ACCOUNT_EQUITY_CAPTURE_INTERVAL_SECONDS,
-    budget_capped_equity,
-    capture_account_equity,
-    ensure_account_equity_table,
-    ensure_positions_prefetch,
-    load_account_equity,
-    table_present as account_equity_table_present,
-)
-from .portfolio_inventory import (
-    build_portfolio_inventory,
-    load_portfolio_capital_policy,
-    persist_portfolio_inventory,
-)
-from .portfolio_allocator import (
-    allocate_portfolio_quota,
-    derive_minimum_bankroll,
-    load_regional_blocks,
-    persist_portfolio_allocation,
-)
-from .shadow_objective import (
-    build_shadow_objective_score,
-    persist_shadow_objective_score,
-)
-from .p0_preselection import (
-    UNPERSISTED_MARKET_SNAPSHOT_KEY,
-    commit_p0_preselection,
-    compile_p0_market_evidence,
-    compile_p0_preselection,
-    latest_visible_p0_station_ids,
-    load_market_registry_snapshot,
-    load_official_ws_quotes,
-)
+from .account_equity import ACCOUNT_EQUITY_CAPTURE_INTERVAL_SECONDS, capture_account_equity, ensure_account_equity_table, ensure_positions_prefetch
+from .portfolio_allocator import allocate_portfolio_quota
+from .p0_preselection import load_market_registry_snapshot
 from .probability_packet import build_probability_envelope
-from .probability_evidence_store import (
-    insert_probability_update_proof,
-    metar_trajectory_scope_key,
-    resolve_metar_trajectory_artifact_row,
-)
-from .regime_materialization import (
-    build_regime_artifact,
-    insert_regime_artifact,
-)
+from .probability_evidence_store import insert_probability_update_proof
 from .ssot import production_ssot_schema_status
-from .settlement_truth import (
-    materialize_settled_station_truth,
-    materialize_settled_training_truths,
-    registry_scope_still_eligible,
-)
+from .settlement_truth import materialize_settled_station_truth, registry_scope_still_eligible
 from .settlement_time import settlement_day_window
 from .station_registry import coordinate_registry_manifest, station_coordinates
-from .delta_v2_training import (
-    FACT_SCHEMA,
-    delta_v2_decision_scope_key,
-    hydrated_feature_json,
-)
-from .delta_v2_settlement_label import (
-    FACT_AUTHORITY_SCOPE,
-    LABEL_BATCH_SCHEMA,
-    MAX_LABEL_BATCH,
-    materialize_delta_v2_settled_training_labels,
-)
-from .forward_observation_store import (
-    DEFAULT_STORE_PATH,
-    DEFAULT_STORE_ROOT,
-    MAX_BATCH_ROWS as MAX_FORWARD_STORE_BATCH_ROWS,
-    append_forward_settlement_labels,
-    commit_forward_observation_batch,
-    quarantine_forward_observation_batch,
-    read_forward_store_state,
-    resolve_forward_store_path,
-)
+from .forward_observation_store import DEFAULT_STORE_PATH, DEFAULT_STORE_ROOT, MAX_BATCH_ROWS as MAX_FORWARD_STORE_BATCH_ROWS, resolve_forward_store_path
 from .fleet import expected_station_count
 
 
@@ -470,135 +278,8 @@ SCOPE_INFRASTRUCTURE_REFUSAL_CLASSES = frozenset({
 })
 
 
-def _scope_defect_tally(
-    results: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Separate the scopes a rule refused from the ones a bug refused.
-
-    ``_scope_verdict_tally`` below deliberately drops the exception class
-    from its key -- reasons are colon chains and tallying on the tail split
-    one family into eight keys of one -- so a Python-level failure and a
-    charter refusal reach the board looking alike, and the fleet-wide ones
-    look like a busy afternoon.
-
-    They are not alike.  Measured 2026-09-09 over every blocked-scope row
-    since 09-01: 1,529 ContractError, 45 ResourceBoundError and 13
-    AtomicLedgerError -- rules and guards speaking -- against 161
-    OperationalError (all "database is locked") and 73 TypeError.  Every
-    one of the 73 was the same shape, a caller passing a keyword the callee
-    did not yet accept, and it happened twice in one week: 28 scopes on
-    2026-09-03 (``last_acted_probability_identity``) and 45 on 2026-09-09
-    09:03-10:40Z (``off_centre_claim_bands``).  The second took every one
-    of the 45 stations on the live event day for an hour and thirty-eight
-    minutes -- 65 decision rows in that window, every one blocked, not one
-    prepared -- and nothing anywhere said so.
-
-    An unknown class counts as a defect on purpose.  A class nobody has
-    classified is far likelier to be a new bug than a new rule, and the
-    cost of being wrong is one loud line against another silent outage.
-    """
-
-    defect: dict[str, int] = {}
-    infrastructure: dict[str, int] = {}
-    blocked = 0
-    for item in results:
-        commit = item.get("atomic_commit")
-        commit_map = commit if isinstance(commit, Mapping) else {}
-        state_word = str(commit_map.get("state") or "").upper()
-        commit_failed = (
-            "BLOCK" in state_word
-            or "FAIL" in state_word
-            or commit_map.get("ok") is False
-        )
-        if item.get("ok") is not False and not commit_failed:
-            continue
-        blocked += 1
-        reason = str(
-            item.get("reason") or commit_map.get("reason") or ""
-        ).strip()
-        # The decision loop writes ``f"{type(exc).__name__}:{exc}"``, so the
-        # class is the leading segment when there is one at all.
-        head, _, tail = reason.partition(":")
-        if not tail or not head.endswith("Error"):
-            # No class in front: these are the worker's own named refusals
-            # (a blocker string chosen by this file), which are rules.
-            continue
-        if head in SCOPE_RULE_REFUSAL_CLASSES:
-            continue
-        bucket = (
-            infrastructure
-            if head in SCOPE_INFRASTRUCTURE_REFUSAL_CLASSES
-            else defect
-        )
-        key = f"{head}:{tail.strip()[:70]}"
-        bucket[key] = bucket.get(key, 0) + 1
-    defect_count = sum(defect.values())
-    return {
-        "defect_scope_count": defect_count,
-        "defect_reasons": defect,
-        "infrastructure_scope_count": sum(infrastructure.values()),
-        "infrastructure_reasons": infrastructure,
-        # One shape took most of the scopes that refused.  Not *every*
-        # one: replaying both real episodes through this function showed
-        # ordinary rules still refusing beside the defect -- 45 of 65
-        # blocked on 2026-09-09, 28 of 29 on 09-03 -- so a rule that
-        # demanded unanimity would have called neither of them, which is
-        # the whole failure it exists to catch.  Three of one shape is the
-        # floor, because one or two is a station's own data.
-        "fleet_wide_defect": bool(
-            defect
-            and max(defect.values()) >= 3
-            and max(defect.values()) * 2 >= blocked
-        ),
-    }
 
 
-def _scope_verdict_tally(
-    results: Sequence[Mapping[str, Any]],
-) -> tuple[int, dict[str, int]]:
-    """How many scopes the ledger accepted, and what refused the others.
-
-    A refusal is named whether it was raised by the compile (the scope's own
-    ``ok`` is False) or by the commit (its ``atomic_commit`` fail-closed).
-    Only the first was tallied, and the guard's refusals arrive in the
-    second shape -- so fifteen station-days refused on
-    ``target_prepared_cycle_retention_violation`` counted as neither
-    committed nor blocked, and the board could say the cycle had failed
-    without being able to say what failed.
-    """
-
-    committed = 0
-    reasons: dict[str, int] = {}
-    for item in results:
-        commit = item.get("atomic_commit")
-        commit_map = commit if isinstance(commit, Mapping) else {}
-        state = str(commit_map.get("state") or "")
-        if state in COMMITTED_SCOPE_STATES:
-            committed += 1
-        state_word = state.upper()
-        commit_failed = (
-            "BLOCK" in state_word
-            or "FAIL" in state_word
-            or commit_map.get("ok") is False
-        )
-        if item.get("ok") is not False and not commit_failed:
-            continue
-        raw_reason = str(item.get("reason") or "")
-        if not raw_reason:
-            raw_reason = str(commit_map.get("reason") or "")
-        raw_reason = raw_reason or "unnamed"
-        # The family name, not the tail: reasons are colon chains whose
-        # first segments are exception classes and whose later segments may
-        # carry per-station detail (the named market mismatch puts
-        # station@date there), and tallying on the tail split one family
-        # into eight keys of one.
-        segments = [
-            seg for seg in raw_reason.split(":")
-            if seg and not seg.endswith("Error")
-        ]
-        key = (segments[0] if segments else raw_reason)[:60]
-        reasons[key] = reasons.get(key, 0) + 1
-    return committed, reasons
 # Measured on 1022 observed station-days: the daily high landed inside these
 # local hours 80% of the time.  It peaks at 15:00 but only 17.6% there, so
 # the useful signal is the window rather than a distance from any one hour.
@@ -618,20 +299,6 @@ _WARM_HOUR_SHARE: tuple[tuple[float, float], ...] = (
 _WARM_HOUR_PEAK_SHARE = max(share for _hour, share in _WARM_HOUR_SHARE)
 
 
-def _warm_hour_share(hour: float) -> float:
-    """Interpolate the measured share of daily highs at a local hour."""
-
-    clamped = min(max(float(hour), 0.0), 24.0)
-    previous_hour, previous_share = _WARM_HOUR_SHARE[0]
-    for current_hour, current_share in _WARM_HOUR_SHARE:
-        if clamped <= current_hour:
-            if current_hour == previous_hour:
-                return current_share
-            span = current_hour - previous_hour
-            weight = (clamped - previous_hour) / span
-            return previous_share + weight * (current_share - previous_share)
-        previous_hour, previous_share = current_hour, current_share
-    return previous_share
 # How far a scope's score may be lifted by waiting.  Twelve hours is enough
 # for the quietest station to outrank a busy one, and bounded so that a scope
 # left behind by an outage cannot accumulate unbounded priority and then
@@ -1009,6 +676,26 @@ STAGE_TIER: dict[str, int] = {
 # cycle whose activation did not parse, where deferring more rather than
 # less is the safe direction.
 MAINTENANCE_BUDGET_SEC = 60.0
+# Minimum cooldown between periodic R2 maintenance runs (truth_increment /
+# delta_v2_settlement) so healthy 15-second production cycles do not spend 40s
+# every round rescanning closed days and market_registry.
+MAINTENANCE_MIN_INTERVAL_SEC = 600.0
+# Minimum interval between unchanged actionable heartbeat rewrites in
+# basket_target_ws_scope_serving_state (state transitions always write immediately).
+WS_SCOPE_SERVING_HEARTBEAT_SEC = 600.0
+# Non-D2 P0 input fingerprint cache TTL (still invalidates immediately on any
+# new NWP packet sha, P0 NGR refit, or UTC hour rollover).
+P0_INPUT_FINGERPRINT_MAX_AGE_SEC = 1800.0
+# When basket compile is retired, throttle SSOT market snapshot persistence so
+# active live lanes (which read SSD market_ws JSON directly) are not blocked.
+RETIRED_BASKET_MARKET_INGRESS_INTERVAL_SEC = 600.0
+# Order housekeeping (account equity HTTP + intent reconcile + cash-phase flush)
+# cooldown when no new order intents/reconciliations landed and no resting orders
+# are active.
+ORDER_HOUSEKEEPING_IDLE_INTERVAL_SEC = 300.0
+# Hot SSD persistence path for P0 compiled fingerprints so daemon restarts
+# skip redundant cold-start recompiles of unchanged station-days.
+P0_FINGERPRINTS_CACHE_PATH = Path("/Users/xiong/weather_hot/p0_compiled_fingerprints.json")
 # ...and how long one stage may go unserved before it takes a cycle
 # regardless of the budget.  Without this the fixed order starves the tail,
 # which is the failure LISTING_SCOPE_TURN_STARVATION_SEC exists for and the
@@ -1058,72 +745,8 @@ MULTI_SCOPE_WS_MANIFEST_SCHEMA = (
 MAX_RESIDENT_WS_SCOPES = expected_station_count() * 3
 
 
-def _blocked_plan_error(
-    reason: str, *, candidate: Mapping[str, Any] | None
-) -> ContractError:
-    """The blocked plan's reason, carrying the funnel the plan already holds.
-
-    ``_support_window_error`` puts the window funnel on the solver's own
-    exception; the runtime absorbs that exception into a blocked plan and
-    moves the funnel to ``delta_v2_audit``.  Anything that re-raises from
-    the plan has to move it back, or the recorder downstream -- which reads
-    it off the exception -- records a refusal that cannot say what refused
-    it.
-    """
-
-    error = ContractError(reason)
-    audit = (
-        candidate.get("delta_v2_audit")
-        if isinstance(candidate, Mapping) else None
-    )
-    if isinstance(audit, Mapping):
-        counts = audit.get("window_gate_counts")
-        if isinstance(counts, Mapping):
-            error.window_gate_counts = dict(counts)
-        failures = audit.get("window_failures")
-        if isinstance(failures, Sequence) and not isinstance(
-            failures, (str, bytes, bytearray)
-        ):
-            error.window_failures = [
-                dict(row) for row in failures if isinstance(row, Mapping)
-            ]
-    return error
 
 
-def _window_funnel_from(
-    exc: BaseException, *, candidate: Mapping[str, Any] | None
-) -> tuple[Any, Any]:
-    """The funnel for one blocked-scope record, exception first, plan second.
-
-    Belt and braces for the hop above: an exception that carries the funnel
-    is authoritative, and a plan that carries one is read when the
-    exception does not -- so a future re-raise that forgets to move it
-    costs a hop's worth of provenance rather than the whole diagnosis.
-    """
-
-    counts = getattr(exc, "window_gate_counts", None)
-    failures = getattr(exc, "window_failures", None)
-    if counts is None or failures is None:
-        audit = (
-            candidate.get("delta_v2_audit")
-            if isinstance(candidate, Mapping) else None
-        )
-        if isinstance(audit, Mapping):
-            if counts is None and isinstance(
-                audit.get("window_gate_counts"), Mapping
-            ):
-                counts = dict(audit["window_gate_counts"])
-            if failures is None and isinstance(
-                audit.get("window_failures"), Sequence
-            ) and not isinstance(
-                audit.get("window_failures"), (str, bytes, bytearray)
-            ):
-                failures = [
-                    dict(row)
-                    for row in audit["window_failures"]
-                    if isinstance(row, Mapping)
-                ]
-    return counts, failures
 
 
 def insert_probability_envelope(
@@ -1776,11 +1399,13 @@ RESTING_LANE_HANDOFF_MAX_AGE_SEC = 600.0
 # reads -- replaying P0 for a station whose activation just passed -- stays
 # in the cycle: the worker hands the station over in a small file and the
 # cycle replays it at the place it always did.
-MAINTENANCE_WORKER_HEARTBEAT_PATH = (
-    ROOT / "data" / "runtime" / "maintenance_worker_heartbeat.json"
+MAINTENANCE_WORKER_HEARTBEAT_PATH = hot_runtime_file(
+    "maintenance_worker_heartbeat.json",
+    legacy=ROOT / "data" / "runtime" / "maintenance_worker_heartbeat.json",
 )
-MAINTENANCE_OOS_HANDOFF_PATH = (
-    ROOT / "data" / "runtime" / "maintenance_oos_handoff.json"
+MAINTENANCE_OOS_HANDOFF_PATH = hot_runtime_file(
+    "maintenance_oos_handoff.json",
+    legacy=ROOT / "data" / "runtime" / "maintenance_oos_handoff.json",
 )
 # A heartbeat older than this is a worker that is not there, and the cycle
 # runs the pass itself, exactly as before -- the lane cannot starve.
@@ -1895,50 +1520,13 @@ _IDENTITY_SWEEP_SCRIPT = ROOT / "scripts" / "pr12_awc_observation_sweep.sh"
 # Charter 181(七): the subset bookkeeping, kept where a restart finds it --
 # the sweep's own work directory.  Only the resident's production worker
 # sets ``identity_pass_state_path``; every other worker keeps it in memory.
-IDENTITY_PASS_STATE_PATH = (
-    ROOT / "data" / "runtime" / "pr12_awc_observation" / "identity_pass_state.json"
+IDENTITY_PASS_STATE_PATH = hot_runtime_file(
+    "identity_pass_state.json",
+    legacy=ROOT / "data" / "runtime" / "pr12_awc_observation" / "identity_pass_state.json",
 )
 IDENTITY_PASS_STATE_SCHEMA = "live_observation_identity_pass_state_v1"
 
 
-def _identity_inputs_fingerprint(conn: sqlite3.Connection | None) -> str | None:
-    """What the identity export reads besides the archive rows: the sweep
-    script (it names the projection), the authority projection's bytes, the
-    target's station registry, and the scripts the sweep runs (charter
-    181(七): a restart is usually a deploy, and a subset after one re-derives
-    only what moved).  None when any cannot be read, which the caller
-    answers with a full pass."""
-
-    import hashlib as _hashlib  # noqa: PLC0415
-    import re as _re  # noqa: PLC0415
-
-    try:
-        script = _IDENTITY_SWEEP_SCRIPT.read_bytes()
-        named = _re.search(rb'PROJECTION="\$ROOT/([^"]+)"', script)
-        if named is None or conn is None:
-            return None
-        projection = (ROOT / named.group(1).decode("utf-8")).read_bytes()
-        steps = [
-            (ROOT / name.decode("utf-8")).read_bytes()
-            for name in sorted(set(_re.findall(rb'"\$ROOT/(scripts/[^"]+\.py)"', script)))
-        ]
-        # Plain tuples of text: the resident's connections hand back
-        # sqlite3.Row, whose repr is an object address -- a fingerprint of
-        # that changed on every call and made every pass a full one
-        # (2026-10-04 04:49-04:59Z, 244 s in one cycle).
-        registry = [
-            tuple(str(value) for value in row)
-            for row in conn.execute(
-                "SELECT station_id,settlement_definition,content_sha256"
-                " FROM calibration_station_registry ORDER BY station_id"
-            ).fetchall()
-        ]
-    except (OSError, sqlite3.Error, UnicodeDecodeError):
-        return None
-    digest = _hashlib.sha256()
-    for part in (script, projection, json.dumps(registry).encode("utf-8"), *steps):
-        digest.update(_hashlib.sha256(part).digest())
-    return digest.hexdigest()
 # Every archive table the identity export reads by station, with the lane
 # filter the export applies where the table has a lane.  Origins land in the
 # same transaction as their report; halts and reviews land on their own.
@@ -2105,35 +1693,6 @@ RESTING_REPRICE_RECEIPT_PATH = Path(
 )
 
 
-def _publish_resting_reprice_receipt(
-    receipt: Mapping[str, Any], *, as_of_utc: str
-) -> None:
-    """Put the resting-ladder verdict somewhere a reader can find it now.
-
-    The cycle's own receipt carries this lane already, but it only reaches
-    ``state["production"]`` when the WHOLE cycle returns -- and on 2026-09-07
-    a cycle ran 3,912 seconds against a 720-second overdue threshold, so
-    every stage result inside it was invisible for over an hour while the
-    daemon's status file showed only ``production_inflight``.  A lane that
-    cancels real orders at an exchange must not be observable only on the
-    other side of that.  Errors here are swallowed on purpose: an
-    observability write may never be the reason a trading cycle fails.
-    """
-
-    try:
-        payload = dict(receipt)
-        payload["published_at_utc"] = as_of_utc
-        path = RESTING_REPRICE_RECEIPT_PATH
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
-            + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp, path)
-    except Exception:  # noqa: BLE001 -- observability never blocks the cycle
-        pass
 
 
 class _ProbedCursor(sqlite3.Cursor):
@@ -2312,8 +1871,10 @@ def open_target_read_only(path: Path) -> sqlite3.Connection:
     )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=60000")
-    conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA synchronous=FULL")
+    attach_market_ws_store(conn, read_only=True)
+    attach_regional_point_store(conn, read_only=True)
+    conn.execute("PRAGMA query_only=ON")
     return conn
 
 
@@ -2384,6 +1945,8 @@ def open_target_writer_if_enabled(path: Path, *, activation_path: Path) -> sqlit
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=60000")
         conn.execute("PRAGMA synchronous=FULL")
+        attach_market_ws_store(conn, read_only=False)
+        attach_regional_point_store(conn, read_only=False)
         if resolved == DEFAULT_TARGET_DB.resolve():
             journal_mode = str(
                 conn.execute("PRAGMA journal_mode").fetchone()[0] or ""
@@ -2900,6 +2463,75 @@ def _native_ensemble_truth_signatures(
 _P0_INBOX_MERGE_LOCK = threading.Lock()
 
 
+def _is_d2_or_later_scope(
+    event_date: str,
+    settlement_timezone: str,
+    now_utc: str,
+) -> bool:
+    """True when ``event_date`` is at least two local calendar days ahead (D+2+).
+
+    Fails closed to False on any malformed date/timezone so the caller never
+    silently skips an unparseable scope.
+    """
+
+    try:
+        tz_name = str(settlement_timezone or "").strip()
+        if not tz_name:
+            return False
+        local_today = (
+            datetime.fromisoformat(str(now_utc).replace("Z", "+00:00"))
+            .astimezone(ZoneInfo(tz_name))
+            .date()
+        )
+        target_day = date.fromisoformat(str(event_date or "").strip())
+        return (target_day - local_today).days >= 2
+    except Exception:
+        return False
+
+
+def _p0_ngr_artifact_signature(nwp_runtime_root: Path) -> str:
+    """Cheap stat signature of ``p0_ngr_fit.json`` so daily refits re-trigger D2."""
+
+    try:
+        st = (Path(nwp_runtime_root) / "p0_ngr_fit.json").stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
+
+
+def _regional_point_db_signature(db_path: Path | None = None) -> str:
+    """Cheap stat watermark of ``regional_point_runs.sqlite`` + WAL so fresh WN3/regional runs invalidate P0 cache (P0-9(1))."""
+    target = Path(db_path) if db_path is not None else (Path.home() / "weather_hot" / "regional_point_runs.sqlite")
+    parts: list[str] = []
+    for p in (target, Path(f"{target}-wal")):
+        try:
+            st = p.stat()
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("0:0")
+    return "|".join(parts)
+
+
+def _d2_p0_input_fingerprint(
+    packet: Mapping[str, Any],
+    *,
+    ngr_sig: str,
+    reg_sig: str = "",
+) -> str:
+    """Input fingerprint for D2 P0 gating (user 2026-11-29: D2 only updates
+    when new NWP input arrives, regional_point_runs commits, or P0 NGR refits). Empty string means uncacheable."""
+
+    schema = str(packet.get("schema") or "").strip()
+    packet_sha = str(
+        packet.get("snapshot_content_sha256")
+        or packet.get("content_sha256")
+        or ""
+    ).strip()
+    if not schema or not packet_sha:
+        return ""
+    return f"{schema}|{packet_sha}|{ngr_sig}|{reg_sig}"
+
+
 def _upsert_native_p0_inbox(
     path: Path,
     *,
@@ -3186,57 +2818,6 @@ def _p0_preselection_scope_version(market_snapshot: Mapping[str, Any]) -> str:
     return f"{base}:{quote_version}" if base else quote_version
 
 
-def _forward_quote_sequence(
-    conn: sqlite3.Connection,
-    quote_raw: dict[str, Any],
-) -> int:
-    """Give the forward quote its place in the scope's snapshot sequence.
-
-    ``compile_p0_market_evidence`` stamps every forward quote ``sequence=0``.
-    That held while the forward lane was the only writer of a not-started
-    day: the evidence bundle refuses a quote whose sequence is below the
-    latest row for the scope, and every forward row was 0, so 0 never fell
-    behind 0.  Since 2026-09-02 18:27Z the resident ingress persists listed
-    days too (05ab1abc..c2615579), numbering them 1, 2, 3 ..., and from the
-    first such row every forward insert for the scope was refused as
-    ``official_ws_sequence_rewind``.  Measured 2026-09-05: the forward lane
-    wrote 2,000-2,900 snapshot rows per event day through 2026-09-03 and
-    31, 31 and 60 for the three days after; SAEZ's 2026-09-06 plan compiled
-    ``ready_no_live`` on every cycle from 20:19Z on 09-04 and was never
-    opened, because the evidence the stage open binds to could not be
-    written.  With the live flag armed that is the whole order flow: no
-    stage open, no chain, no ticket for P1 (charter 74), no intent, no
-    order.
-
-    Same rule the resident ingress applies to its own rows
-    (``market_ingress._next_sequence`` / ``_reuse_sequence_for_replay``): a
-    quote already persisted under this snapshot id keeps the sequence it was
-    given -- the bundle deduplicates by snapshot id and rejects a second row
-    whose bytes disagree, and the sequence is in the bytes -- and a new one
-    takes the next number for the scope.  Assigned on the writer connection
-    at insert time, so it cannot go stale between compile and write.
-    """
-
-    snapshot_id = str(quote_raw.get("snapshot_id") or "")
-    row = conn.execute(
-        "SELECT sequence FROM basket_official_ws_snapshot WHERE snapshot_id=?",
-        (snapshot_id,),
-    ).fetchone()
-    if row is not None:
-        sequence = int(row[0])
-    else:
-        row = conn.execute(
-            "SELECT COALESCE(MAX(sequence),-1)+1 "
-            "FROM basket_official_ws_snapshot "
-            "WHERE station_id=? AND event_date=?",
-            (
-                str(quote_raw.get("station_id") or ""),
-                str(quote_raw.get("event_date") or ""),
-            ),
-        ).fetchone()
-        sequence = max(0, int(row[0] or 0))
-    quote_raw["sequence"] = sequence
-    return sequence
 
 
 def _forward_market_evidence_rows(
@@ -3366,119 +2947,8 @@ def _resolve_target_remaining_budget() -> float:
     return resolve_target_remaining_budget(execution_mode=PRODUCTION_EXECUTION_MODE)
 
 
-def _group_scope_manifests_by_day_state(
-    manifests: Sequence[Mapping[str, Any]],
-) -> "list[tuple[str, list[dict[str, Any]]]]":
-    """Split one event day's manifests by the day state each scope is in.
-
-    ``event_day_state`` reads like a property of the event day and is not:
-    it is a property of the day AT A STATION, and the fleet spans every
-    timezone.  So for the hours around midnight one event date is genuinely
-    ``open`` at some stations and ``not_started`` at others -- measured
-    2026-08-31T23:45Z, 2026-09-01 was open at 32 stations and not started at
-    16 -- and a merge that demanded one state for the whole day fail-closed
-    the entire cycle every night.
-
-    Merging across those two is not an option: the merged document carries a
-    single ``event_day_state`` and downstream reads it, so one group's
-    stations would be described by the other's state.  They are separate
-    ingress passes over the same day, in a stable order so a cycle's work is
-    reproducible.
-    """
-
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for item in manifests:
-        if not isinstance(item, Mapping):
-            continue
-        grouped.setdefault(
-            str(item.get("event_day_state") or ""), []
-        ).append(dict(item))
-    # Open first: it is the day that can still trade, and a cycle that runs
-    # out of lease should have spent it there rather than on a day that has
-    # not begun.
-    return sorted(
-        grouped.items(),
-        key=lambda entry: (entry[0] != "open", entry[0]),
-    )
 
 
-def _merge_scope_manifests(
-    manifests: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Fuse one event day's scope manifests into a single ingress document.
-
-    The ingress has always taken a station list; what forced one station per
-    cycle was this bridge handing it one scope at a time.  Merging is a
-    union of the per-token books and registries with the station allowlist
-    widened -- no quote is fetched, recomputed or reinterpreted, so a station
-    reads exactly as it would have on its own turn.
-
-    Refuses to merge across event days.  Downstream reads a single
-    ``event_date`` off the merged document and would silently attribute one
-    day's books to another; a mixed set is a programming error here, not
-    something to paper over.
-    """
-
-    usable = [dict(item) for item in manifests if isinstance(item, Mapping)]
-    if not usable:
-        raise ContractError("resident_target_ws_sweep_manifest_empty")
-    if len(usable) == 1:
-        return usable[0]
-    event_dates = {str(item.get("event_date") or "") for item in usable}
-    day_states = {str(item.get("event_day_state") or "") for item in usable}
-    if len(event_dates) != 1 or len(day_states) != 1:
-        raise ContractError("resident_target_ws_sweep_scope_not_one_day")
-
-    base = dict(usable[0])
-    stations: list[str] = []
-    quotes: dict[str, Any] = {}
-    side_state: dict[str, Any] = {}
-    markets: dict[str, Any] = {}
-    scope_keys: list[str] = []
-    for item in usable:
-        for station in _manifest_station_allowlist(item):
-            if station not in stations:
-                stations.append(station)
-        scope_keys.append(str(item.get("scope_key") or ""))
-        for key, value in (item.get("quotes_by_token") or {}).items():
-            quotes[str(key)] = value
-        for key, value in (
-            item.get("quote_side_state_by_token") or {}
-        ).items():
-            side_state[str(key)] = value
-        registry = item.get("market_registry_scope")
-        if isinstance(registry, Mapping):
-            for key, value in (
-                registry.get("markets_by_token") or {}
-            ).items():
-                markets[str(key)] = value
-
-    base["station_scope"] = {
-        **(base.get("station_scope") or {}),
-        "mode": "allowlist",
-        "station_ids": sorted(stations),
-    }
-    base["quotes_by_token"] = quotes
-    base["quote_side_state_by_token"] = side_state
-    base["market_registry_scope"] = {
-        **(base.get("market_registry_scope") or {}),
-        "markets_by_token": markets,
-    }
-    base["subscribed_token_count"] = len(quotes)
-    base["materialized_token_count"] = len(quotes)
-    base["received_book_token_count"] = len(quotes)
-    # The merged document is a different thing from any scope it came from,
-    # so it says so rather than wearing one member's identity.
-    base["scope_key"] = "SWEEP|" + str(base.get("event_date") or "")
-    base["swept_scope_keys"] = sorted(key for key in scope_keys if key)
-    base.pop("target_timezone", None)
-    base.pop("snapshot_sha256", None)
-    base["snapshot_sha256"] = content_sha256({
-        key: value
-        for key, value in base.items()
-        if key != "snapshot_sha256"
-    })
-    return base
 
 
 #: Scope discovery's probability read.  Bounded below by event date; see
@@ -3537,142 +3007,12 @@ def _settlement_day_open_in_every_zone(
     return True
 
 
-def _scope_manifest_station_day(item: Mapping[str, Any]) -> tuple[str, str]:
-    """The ``(STATION, event_date)`` one scope manifest describes.
-
-    Read off the manifest's own scope key and station allowlist.  The
-    publisher's scope manifests carry no ``station_id`` field, so a reader
-    that asked for one got "" on every live manifest: the listing pass's
-    station set was empty on every cycle it ran.
-    """
-
-    day = str(item.get("event_date") or "").strip()
-    key = str(item.get("scope_key") or "")
-    station = key.split("|", 1)[0].strip().upper() if "|" in key else ""
-    if not station or station == "SWEEP":
-        try:
-            stations = _manifest_station_allowlist(item)
-        except RuntimeError:
-            stations = ()
-        station = stations[0] if len(stations) == 1 else ""
-    return station, day
 
 
-def _admitted_evidence_groups(
-    manifests: Sequence[Mapping[str, Any]],
-    *,
-    listing_scope_keys: Collection[str],
-) -> "tuple[list[tuple[str, bool, list[dict[str, Any]]]], list[str]]":
-    """One event day's manifests as ingress passes, each under its own view.
-
-    The one date-admission rule for the main pass, the listing pass and the
-    mid-loop refresh.  Each ``(day_state, group)`` of
-    ``_group_scope_manifests_by_day_state`` becomes one pass, and the
-    registry view it reads is decided by the state the group is actually in:
-
-    - a group whose day has begun (``open``, ``closed``) reads the
-      started-day registry, as every started-day read always has;
-    - a ``not_started`` group reads the listed-day registry
-      (``listing_day_pass``) -- but only for the station-days charter 48
-      admits as listing scopes; a not-started scope without that
-      authorization has no registry view to read and is not passed at all.
-
-    The view used to be chosen by call site, not by group.  The main pass
-    never passed ``listing_day_pass``, so when the rotation selected a listed
-    scope as the cycle's lead -- which charter 85 does for any scope holding
-    a position -- its group read the started-day registry, found nothing for
-    a day that had not begun, and fail-closed the cycle with
-    ``no_registry_scope``: measured 2026-09-13, 44 listed scopes of
-    2026-09-14 whose registry held 11 tradable buckets each.  The refresh
-    chose it by date, which lent the listed view to every station of a date
-    including ones already open, and the listed view is not harmless there:
-    it admits an empty book as a bucket nobody has quoted yet, which on a
-    started day is the ``official_ws_book_empty`` defect.
-
-    Returns the admitted passes in the grouping's order and the
-    ``STATION|DATE`` keys refused for want of listing authorization.
-    """
-
-    admitted_keys = {
-        str(key or "").strip().upper()
-        for key in listing_scope_keys
-        if str(key or "").strip()
-    }
-    passes: list[tuple[str, bool, list[dict[str, Any]]]] = []
-    refused: list[str] = []
-    for day_state, group in _group_scope_manifests_by_day_state(manifests):
-        if day_state != "not_started":
-            passes.append((day_state, False, group))
-            continue
-        listed: list[dict[str, Any]] = []
-        for item in group:
-            station, day = _scope_manifest_station_day(item)
-            key = f"{station}|{day}".upper()
-            if station and day and key in admitted_keys:
-                listed.append(item)
-            else:
-                refused.append(f"{station}|{day}")
-        if listed:
-            passes.append((day_state, True, listed))
-    return passes, refused
 
 
-def _confine_blocked_scopes(
-    scopes: Sequence[tuple[str, str]],
-    exc: BaseException,
-) -> list[tuple[str, str]]:
-    """The open scopes a cycle-level exception may be recorded against.
-
-    An exception raised by the evidence passes carries the station-days of
-    the groups that failed (``EVIDENCE_GROUP_SCOPES_ATTR``); the blocker is
-    theirs and nobody else's.  Recording it against every open scope is how
-    one listed day's refusal was written into the ledger of forty-four
-    stations that were never in the pass.  Any other exception keeps the
-    fleet-wide record it has always had.
-    """
-
-    confined = getattr(exc, EVIDENCE_GROUP_SCOPES_ATTR, None)
-    if confined is None:
-        return list(scopes)
-    allowed = {
-        (str(station).upper(), str(day))
-        for station, day in confined
-    }
-    return [
-        scope
-        for scope in scopes
-        if (str(scope[0]).upper(), str(scope[1])) in allowed
-    ]
 
 
-def _compiled_listing_rows(
-    listing_rows: Sequence[tuple[str, str]],
-    *,
-    serve_listing: bool,
-    lead_listing_scopes: Collection[tuple[str, str]],
-) -> list[tuple[str, str]]:
-    """The listed scopes this cycle compiles.
-
-    All of them on the listed days' turn; otherwise only the listed scopes
-    this cycle's own lead pass materialized.  A listed scope's evidence is
-    written on its day's turn, and compiling one against last cycle's books
-    manufactures ``production_quote_expired`` rather than observing it --
-    but when the rotation leads with a listed scope (charter 85 does, for
-    one holding a position) the lead pass IS this cycle's evidence, and
-    leaving its scopes to the other turn compiled nothing at all: the open
-    rows are the listed date's open stations, which the lead group does not
-    contain.
-    """
-
-    if serve_listing:
-        return list(listing_rows)
-    lead = {
-        (str(station).upper(), str(day)) for station, day in lead_listing_scopes
-    }
-    return [
-        scope for scope in listing_rows
-        if (str(scope[0]).upper(), str(scope[1])) in lead
-    ]
 
 
 #: Set on an evidence-pass exception to the ``(STATION, DATE)`` pairs of the
@@ -3680,80 +3020,14 @@ def _compiled_listing_rows(
 EVIDENCE_GROUP_SCOPES_ATTR = "evidence_group_scopes"
 
 
-def _manifest_station_allowlist(root: Mapping[str, Any]) -> tuple[str, ...]:
-    """Preserve an explicit one-shot WS station scope during materialization."""
-
-    raw = root.get("station_scope")
-    if not isinstance(raw, Mapping) or str(raw.get("mode") or "") != "allowlist":
-        return ()
-    values = raw.get("station_ids")
-    if not isinstance(values, list):
-        raise RuntimeError("target_market_manifest_station_allowlist_invalid")
-    stations = tuple(sorted({
-        str(value or "").strip().upper()
-        for value in values
-        if str(value or "").strip()
-    }))
-    if not stations:
-        raise RuntimeError("target_market_manifest_station_allowlist_empty")
-    return stations
 
 
-def _read_json_or_empty(path: Path) -> Mapping[str, Any]:
-    """A bounded JSON object, or ``{}`` when it is absent or unreadable."""
-
-    try:
-        value = load_bounded_json(path)
-    except Exception:  # noqa: BLE001 -- absent/torn reads as no object
-        return {}
-    return value if isinstance(value, Mapping) else {}
 
 
-def _resident_ws_manifest_paused(root: Mapping[str, Any]) -> bool:
-    """The resident publisher's own paused manifest (user ruling 2026-11-10
-    「关闭期间停订」): every book-reading lane off, no socket held."""
-
-    return (
-        root.get("schema") == MULTI_SCOPE_WS_MANIFEST_SCHEMA
-        and root.get("state") == TARGET_WS_PAUSED_STATE
-        and root.get("evidence_only") is True
-        and root.get("authorizes_order") is False
-        and _manifest_content_sha_matches(root)
-    )
 
 
-def _manifest_content_sha_matches(value: Mapping[str, Any]) -> bool:
-    supplied = str(value.get("snapshot_sha256") or "").strip()
-    return bool(supplied) and supplied == content_sha256({
-        key: item
-        for key, item in value.items()
-        if key != "snapshot_sha256"
-    })
 
 
-def _active_forward_scopes(path: Path, *, horizon: date) -> set[tuple[str, str]]:
-    """Return the still-open (station, event_date) scopes held in one inbox."""
-
-    if not path.is_file():
-        return set()
-    try:
-        root = load_bounded_json(path)
-    except Exception:
-        return set()
-    if not isinstance(root, Mapping) or not isinstance(root.get("packets"), list):
-        return set()
-    scopes: set[tuple[str, str]] = set()
-    for packet in root["packets"]:
-        if not isinstance(packet, Mapping):
-            continue
-        event_date = str(packet.get("event_date") or "").strip()
-        parsed = _event_date_or_none(event_date)
-        if parsed is not None and parsed < horizon:
-            continue
-        station_id = str(packet.get("station_id") or "").strip().upper()
-        if station_id and event_date:
-            scopes.add((station_id, event_date))
-    return scopes
 
 
 def _active_registry_scopes(path: Path, *, horizon: date) -> set[tuple[str, str]]:
@@ -4465,63 +3739,8 @@ def _live_observation_watermark(
     )
 
 
-def _identity_table_rowids(
-    conn: sqlite3.Connection | None,
-) -> dict[str, int] | None:
-    """Charter 181: the newest rowid of each table the identity export reads.
-
-    A table the archive does not carry is recorded as 0 and contributes no
-    stations; an archive that cannot be asked is None, and the pass is full.
-    """
-
-    if conn is None:
-        return None
-    rowids: dict[str, int] = {}
-    try:
-        for table, _lane in _IDENTITY_STATION_TABLES:
-            present = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                (table,),
-            ).fetchone()
-            rowids[table] = (
-                int(conn.execute(f"SELECT COALESCE(MAX(rowid),0) FROM {table}").fetchone()[0])
-                if present is not None
-                else 0
-            )
-    except (sqlite3.Error, AttributeError, TypeError, ValueError):
-        return None
-    return rowids
 
 
-def _identity_changed_stations(
-    conn: sqlite3.Connection | None,
-    *,
-    since: Mapping[str, int],
-    until: Mapping[str, int],
-) -> set[str] | None:
-    """Stations with a row past ``since`` and at or before ``until``, in any
-    table the identity export reads.  None when any table cannot be asked."""
-
-    if conn is None:
-        return None
-    stations: set[str] = set()
-    try:
-        for table, lane in _IDENTITY_STATION_TABLES:
-            low = int(since.get(table, 0))
-            high = int(until.get(table, 0))
-            if high <= low:
-                continue
-            for (station,) in conn.execute(
-                f"SELECT DISTINCT station_id FROM {table}"
-                f" WHERE rowid>? AND rowid<=?{lane}",
-                (low, high),
-            ):
-                text = str(station or "").strip().upper()
-                if text:
-                    stations.add(text)
-    except (sqlite3.Error, AttributeError, TypeError, ValueError):
-        return None
-    return stations
 
 
 # Charter 148 (2026-09-18, operator ruling "改"): a report's P1 is written at
@@ -4537,6 +3756,35 @@ def _identity_changed_stations(
 # restores the single P1 pass inside the chain.
 EARLY_P1_ENABLED = (
     os.environ.get("PM_EARLY_P1", "1").strip().lower()
+    not in {"0", "off", "false", "no", ""}
+)
+
+# Charter 285 + 2026-12-02 ruling (「已退役的旧 P1不再计算」):
+# Production P1 is exclusively ``p0_mos_bayes_v10`` (computed asynchronously
+# by ResidentMOS and drained into SSOT via ``_drain_mos_bayes_handoff``).
+# Legacy joint-likelihood P1 (``p1_joint_likelihood_v49``) is retired and must
+# not run in production cycles.  ``PM_LEGACY_P1=1`` is retained only for
+# explicit offline/historical test harnesses.
+LEGACY_P1_ENABLED = (
+    os.environ.get("PM_LEGACY_P1", "0").strip().lower()
+    not in {"0", "off", "false", "no", ""}
+)
+
+# 2026-12-02 user ruling (「去掉：_capture_open_meteo_d2_daily 每日抓取」):
+# Live P0 serves 6 native global ensembles + p0_ngr_v9; Open-Meteo D+2
+# republisher capture is retired by default.
+OPEN_METEO_D2_CAPTURE_ENABLED = (
+    os.environ.get("PM_OPEN_METEO_D2_CAPTURE", "0").strip().lower()
+    not in {"0", "off", "false", "no", ""}
+)
+
+# 2026-12-02 user ruling (「彻底停掉篮子编译」):
+# Basket lane is retired; active live lanes (Proper, Fade, Consensus,
+# ObsVsFcShift, TailShort, CopyFollow, PairMaker) run independently on
+# materialized P0/P1 + official WS market evidence.  ``PM_BASKET_COMPILE=1``
+# is retained only for explicit offline/unit-test harnesses.
+BASKET_COMPILE_ENABLED = (
+    os.environ.get("PM_BASKET_COMPILE", "0").strip().lower()
     not in {"0", "off", "false", "no", ""}
 )
 
@@ -4576,15 +3824,6 @@ def _priority_station(station_id: Any) -> bool:
     return str(station_id or "").strip().upper() in PRIORITY_STATIONS
 
 
-def _priority_scopes_first(
-    rows: Sequence[tuple[Any, Any]],
-) -> list[tuple[Any, Any]]:
-    """``(station, day)`` rows with the priority stations' rows leading, stable."""
-
-    return (
-        [row for row in rows if _priority_station(row[0])]
-        + [row for row in rows if not _priority_station(row[0])]
-    )
 
 
 FAST_LANE_CHECKPOINTS_ENABLED = (
@@ -4674,122 +3913,14 @@ def _official_inbox_watermark(path: Any) -> tuple[int, str] | None:
     return (len(data), hashlib.sha256(data).hexdigest())
 
 
-def _later_report_watermark(
-    current: tuple[int, int, str] | None,
-    candidate: tuple[int, int, str] | None,
-) -> tuple[int, int, str] | None:
-    """The later of two report watermarks, by their archive rowids.
-
-    A covered mark only ever moves forward: a pass that covered more than a
-    later bookkeeping step knows about must not be undone by it (a mark set
-    too early re-runs P1 once, harmlessly; a mark set too late skips reports).
-    """
-
-    if current is None:
-        return candidate
-    if candidate is None:
-        return current
-    return candidate if (candidate[0], candidate[1]) >= (current[0], current[1]) else current
 
 
-def _stations_with_reports_after(
-    conn: sqlite3.Connection | None, covered: tuple[int, int, str] | None,
-) -> set[str] | None:
-    """Stations with an AWC report or a substitute fill past ``covered``.
-
-    The same two row families ``_live_observation_watermark`` counts.  None
-    when it cannot be answered, and the caller then runs the full pass.
-    """
-
-    if conn is None or covered is None:
-        return None
-    try:
-        rows = conn.execute(
-            "SELECT DISTINCT station_id FROM reported_trajectory_observations"
-            " WHERE (source_lane='awc' AND rowid>?)"
-            " OR (observation_id >= 'asos_p1_' AND observation_id < 'asos_p1`'"
-            " AND rowid>?)",
-            (int(covered[0] or 0), int(covered[1] or 0)),
-        ).fetchall()
-    except (sqlite3.Error, AttributeError, TypeError, ValueError):
-        return None
-    return {str(row[0]).strip().upper() for row in rows if row[0]}
 
 
-def _scopes_for_stations(stations: set[str], *, as_of_utc: str) -> set[tuple[str, str]]:
-    """Every event date a P1 could be open for, around this clock, per station.
-
-    The P1 pass keeps only the open ones, so a superset is safe."""
-
-    try:
-        today = datetime.fromisoformat(str(as_of_utc).replace("Z", "+00:00")).date()
-    except ValueError:
-        today = datetime.now(timezone.utc).date()
-    days = [(today + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)]
-    return {(station, day) for station in stations for day in days}
 
 
-def _covered_report_watermark(
-    *,
-    early_p1_ran: bool,
-    early_watermark: tuple[int, int, str] | None,
-    cycle_watermark: tuple[int, int, str] | None,
-) -> tuple[int, int, str] | None:
-    """The report watermark this cycle's P1 covered.
-
-    The head P1 runs before the intent reconcile and reads its own
-    watermark; a report landed after that read was seen by no P1 this cycle
-    when the head pass ran (the chain then re-roots only rebuilt scopes), so
-    only the head's read is covered.  Without a head pass the chain's full P1
-    covers the cycle's read.
-    """
-
-    return early_watermark if early_p1_ran else cycle_watermark
 
 
-def _merge_resident_p1_receipts(
-    early: Mapping[str, Any],
-    late: Mapping[str, Any] | None,
-    *,
-    late_scopes: Sequence[tuple[str, str]],
-) -> dict[str, Any]:
-    """One P1 receipt for a cycle that ran P1 twice.
-
-    The downstream reads -- the fail-closed check, the correction-review
-    wakeup, the status card -- see one pass's shape, so the two passes are
-    folded into it: receipts and blockers concatenate, and the state is the
-    same three-way rule the materializer applies to one pass.
-    """
-
-    receipts = list(early.get("receipts") or [])
-    blockers = list(early.get("blockers") or [])
-    if isinstance(late, Mapping):
-        receipts.extend(late.get("receipts") or [])
-        blockers.extend(late.get("blockers") or [])
-    merged = dict(early)
-    merged.update({
-        "state": (
-            "PARTIAL_FAIL_CLOSED"
-            if blockers and receipts
-            else "BLOCKED_FAIL_CLOSED"
-            if blockers
-            else "COMMITTED"
-        ),
-        "updated_scope_count": sum(
-            1 for item in receipts if item.get("state") == "COMMITTED"
-        ),
-        "p1_update_count": sum(
-            int(item.get("p1_update_count") or 0) for item in receipts
-        ),
-        "receipts": receipts,
-        "blockers": blockers,
-        "writes_target_ssot": any(
-            int(item.get("p1_update_count") or 0) > 0 for item in receipts
-        ),
-        "early_pass": True,
-        "late_pass_scopes": [f"{station}|{day}" for station, day in late_scopes],
-    })
-    return merged
 
 
 def _native_forward_packet_is_stale(
@@ -5463,6 +4594,77 @@ def portfolio_quota_from(
     return dict(allocation["quota_usdc_by_station"]), {**allocation, "_edges": edges}
 
 
+_STATION_UNIQUE_SETTLEMENT_UNIT_CACHE: dict[tuple[str, str], str] = {}
+
+
+def _registry_scope_settlement_units(
+    ssot_conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+) -> set[str]:
+    """Resolve non-empty settlement_unit values for (station_id, event_date).
+
+    ``basket_target_market_registry_scope_idx(station_id, event_date)`` does
+    not cover ``settlement_unit``, so scanning a 13.8 GiB table 160x/cycle
+    cost 25-33s/cycle.  ``basket_target_market_registry_unit_idx(station_id,
+    settlement_unit)`` IS a covering index: if a station carries a single
+    distinct non-empty unit across the covering index, every event_date of
+    that station has that exact unit (exact mathematical equivalence); only
+    a multi-unit or empty station falls back to the per-event_date scan.
+    """
+    st_key = str(station_id or "").strip()
+    db_file = ""
+    try:
+        for row in ssot_conn.execute("PRAGMA database_list"):
+            if str(row[1]) == "main":
+                db_file = str(row[2] or "")
+                break
+    except sqlite3.Error:
+        db_file = ""
+    if db_file and st_key:
+        cached = _STATION_UNIQUE_SETTLEMENT_UNIT_CACHE.get((db_file, st_key))
+        if cached:
+            return {cached}
+    try:
+        # Covering-index lookup on (station_id, settlement_unit).
+        station_units = {
+            str(r[0]).strip().upper()
+            for r in ssot_conn.execute(
+                "SELECT DISTINCT settlement_unit"
+                " FROM basket_target_market_registry"
+                " WHERE station_id=? AND settlement_unit IS NOT NULL"
+                "   AND settlement_unit<>'' LIMIT 4",
+                (station_id,),
+            ).fetchall()
+            if str(r[0] or "").strip()
+        }
+        if len(station_units) == 1:
+            unit = next(iter(station_units))
+            if db_file and st_key:
+                if len(_STATION_UNIQUE_SETTLEMENT_UNIT_CACHE) >= 2048:
+                    _STATION_UNIQUE_SETTLEMENT_UNIT_CACHE.clear()
+                _STATION_UNIQUE_SETTLEMENT_UNIT_CACHE[(db_file, st_key)] = unit
+            return {unit}
+    except sqlite3.Error:
+        pass
+    try:
+        unit_rows = ssot_conn.execute(
+            "SELECT DISTINCT UPPER(COALESCE(settlement_unit,''))"
+            " FROM basket_target_market_registry"
+            " WHERE station_id=? AND event_date=?"
+            "   AND COALESCE(settlement_unit,'')<>'' LIMIT 4",
+            (station_id, event_date),
+        ).fetchall()
+        return {
+            str(r[0]).strip().upper()
+            for r in unit_rows
+            if str(r[0] or "").strip()
+        }
+    except sqlite3.Error:
+        return set()
+
+
 def observed_running_high_c(
     ssot_conn: sqlite3.Connection,
     canonical_source_conn: sqlite3.Connection | None,
@@ -5518,14 +4720,67 @@ def observed_running_high_c(
         )
     except ContractError:
         return None
-    highs = [
-        float(item["reported_temperature_c"])
-        for item in observations
-        if item.get("reported_temperature_c") is not None
+    units: set[str] = set()
+    if ssot_conn is not None:
+        units = _registry_scope_settlement_units(
+            ssot_conn,
+            station_id=station_id,
+            event_date=event_date,
+        )
+    if units:
+        is_f_market = any(u in {"F", "FAHRENHEIT"} for u in units)
+    else:
+        is_f_market = False
+        try:
+            from . import settlement_basis  # noqa: PLC0415
+
+            cfg_doc = json.loads(
+                settlement_basis.CONFIG_PATH.read_text(encoding="utf-8")
+            )
+            cities = (
+                (cfg_doc.get("settlement_source_contract") or {}).get("cities")
+                or {}
+            )
+            st_upper = str(station_id or "").strip().upper()
+            for entry in cities.values():
+                if not isinstance(entry, Mapping):
+                    continue
+                prev = entry.get("previous_station")
+                prev_st = (
+                    str(prev.get("station_id") or "").strip().upper()
+                    if isinstance(prev, Mapping)
+                    else ""
+                )
+                if (
+                    str(entry.get("station_id") or "").strip().upper() == st_upper
+                    or prev_st == st_upper
+                ):
+                    is_f_market = str(entry.get("unit") or "").strip().upper() in {
+                        "F",
+                        "FAHRENHEIT",
+                    }
+                    break
+        except (OSError, ValueError, TypeError):
+            is_f_market = False
+    from .metar_precision import official_temperature_c  # noqa: PLC0415
+
+    highs: list[float] = []
+    for item in observations:
+        if item.get("reported_temperature_c") is None:
+            continue
         # SOFT_PATH carrier rows feed the path state only; a hard bound
         # is a claim about the METAR series settlement follows.
-        and str(item.get("evidence_role") or "").upper() == "FORMAL"
-    ]
+        if str(item.get("evidence_role") or "").upper() != "FORMAL":
+            continue
+        temp_c = float(item["reported_temperature_c"])
+        raw_text = item.get("raw_text")
+        if is_f_market and isinstance(raw_text, str) and raw_text.strip():
+            _, res_c = official_temperature_c(
+                raw_text, whole_degree_c=round(temp_c)
+            )
+            if res_c >= 0.5:
+                temp_c = temp_c - 0.5
+        highs.append(temp_c)
     if not highs:
         return None
     return max(highs)
@@ -7947,6 +7202,8 @@ class TargetProductionWorker:
             "live_submit_authorized": False,
             "orders_submitted": 0,
         }
+        if not LEGACY_P1_ENABLED:
+            return {"state": "SKIPPED_RETIRED_LEGACY_P1", **boundary}
         if (
             (getattr(self, "conn", None) is None and self.commit_conn is None)
             or self.canonical_source_db_path is None
@@ -8558,373 +7815,9 @@ class TargetProductionWorker:
             return allowlist
         return [station for station in allowlist if station in yielded]
 
-    def _identify_live_observations(self) -> dict[str, Any]:
-        """Canonically identify the live window's reports, inside the cycle.
 
-        P1's atomic root is the observation contract, and its lineage must
-        carry that observation's truth-revision hash before the station-day
-        can become an atomic fact.  The lane that mints those hashes ran as a
-        hosted sweep on a ten-minute contract -- and the SSOT is an exclusive
-        write domain that admits one sweep per turn, so a ten-minute job
-        competed with nine other members for a slot that comes once per
-        production cycle.  Measured 2026-09-01: it went from 08-31T23:25 to
-        07:19 without completing, eight hours and forty-seven missed rounds,
-        for a pass that takes 22.8 seconds.
 
-        Every P1 committed in that window was committed blind, and the
-        envelope table is append-only, so each one is permanently without its
-        sha and its station-day stays refused by the atomic-fact gate until a
-        newer P1 carries one.  Fifteen stations were blocked on
-        ``target_atomic_lineage_incomplete`` in a single cycle, and thirteen
-        of the fifteen had their revision fact in the store by the time it was
-        looked for -- it simply had not existed yet when P1 asked.
 
-        So the cycle identifies its own reports, the same way it materializes
-        its own truth: this is the one loop with a heartbeat and a watchdog,
-        it runs more often than the lane's own contract, and it cannot be
-        outbid for a turn because it *is* the turn.  Run before the
-        probability chain, because the chain is the consumer.
-
-        The hosted sweep keeps the same script and remains the backstop for
-        the rounds where the cycle itself is fail-closed.  Its single-instance
-        guard is what keeps the two from overlapping; a refused start exits
-        zero, which is why this reads the receipt rather than the exit code
-        to decide whether anything was staged.
-        """
-
-        boundary = {
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-        script = ROOT / "scripts" / "pr12_awc_observation_sweep.sh"
-        if not script.is_file():
-            return {"state": "NOT_CONFIGURED", **boundary}
-        # Only when the archive has a report the last pass did not see.  The
-        # pass re-derives the whole three-day window whatever arrived, 33s
-        # at the median and 16% of a cycle (2026-09-15), and most cycles
-        # arrive between one hour's METARs and the next: the archive's
-        # observation table is append-only (a correction is a new row), so
-        # its newest rowid is the watermark, and the window's own start
-        # moves once a day, so the UTC date is the rest of it.  Nothing new
-        # means the contract the last pass staged is the contract.
-        watermark = _live_observation_watermark(
-            getattr(self, "canonical_source_conn", None)
-        )
-        # Charter 181(七): a fresh process takes up the bookkeeping the last
-        # one left, instead of opening with a full pass (70-157 s on
-        # 2026-10-04, five restarts by 06:30Z).
-        adopted = None
-        if getattr(self, "_live_observation_identity_rowids", None) is None:
-            adopted = TargetProductionWorker._adopt_identity_pass_state(
-                self,
-                _identity_table_rowids(
-                    getattr(self, "canonical_source_conn", None)
-                ),
-            )
-        previous = getattr(self, "_live_observation_identity_last", None)
-        if (
-            watermark is not None
-            and isinstance(previous, Mapping)
-            and previous.get("state") == "STAGED"
-            and getattr(self, "_live_observation_identity_watermark", None)
-            == watermark
-        ):
-            return {
-                **previous,
-                "state": "SKIPPED_NO_NEW_REPORTS",
-                "duration_sec": 0.0,
-                "watermark": list(watermark),
-                **({"adopted_staged_at_utc": adopted} if adopted else {}),
-            }
-        started = time.monotonic()
-        started_utc = utc_now()
-        # Charter 181: which stations this pass has to re-derive.  Read
-        # before the pass, so a row landing while it runs is past the
-        # snapshot and named by the next one.
-        source_conn = getattr(self, "canonical_source_conn", None)
-        rowids = _identity_table_rowids(source_conn)
-        inputs = _identity_inputs_fingerprint(getattr(self, "conn", None))
-        try:
-            # Called through the class: this pass reports and never raises,
-            # and the scope is only an economy -- anything unexpected in it
-            # is a full pass, not an exception in front of P1.
-            stations, full_reason, skip_substitute = (
-                TargetProductionWorker._identity_pass_scope(
-                    self, watermark=watermark, rowids=rowids, conn=source_conn,
-                    inputs=inputs,
-                )
-            )
-        except Exception as exc:  # noqa: BLE001 -- see above
-            stations, full_reason, skip_substitute = (
-                None, f"scope_failed:{type(exc).__name__}", False,
-            )
-        env = None
-        if stations is not None:
-            env = {
-                **os.environ,
-                "PR12_STATIONS": ",".join(stations),
-                "PR12_SKIP_ASOS_SUBSTITUTE": "1" if skip_substitute else "0",
-            }
-        try:
-            completed = run_script_group_bounded(
-                ["/bin/bash", str(script)],
-                cwd=str(ROOT),
-                timeout=LIVE_OBSERVATION_IDENTITY_DEADLINE_SEC,
-                env=env,
-            )
-            if stations is not None and completed.returncode != 0:
-                # A subset the builder or the stage refused (a station
-                # outside the projection, a contract with nothing left to
-                # stage) is answered by the full pass, now.
-                full_reason = "subset_pass_failed"
-                stations = None
-                completed = run_script_group_bounded(
-                    ["/bin/bash", str(script)],
-                    cwd=str(ROOT),
-                    timeout=LIVE_OBSERVATION_IDENTITY_DEADLINE_SEC,
-                )
-        except subprocess.TimeoutExpired:
-            return {
-                "state": "DEADLINE_EXCEEDED",
-                "reason": (
-                    "live_observation_identity_exceeded_"
-                    f"{LIVE_OBSERVATION_IDENTITY_DEADLINE_SEC:.0f}s"
-                ),
-                "duration_sec": round(time.monotonic() - started, 3),
-                **boundary,
-            }
-        except Exception as exc:  # noqa: BLE001 -- observational
-            return {
-                "state": "FAILED",
-                "reason": f"{type(exc).__name__}:{str(exc)[:200]}",
-                "duration_sec": round(time.monotonic() - started, 3),
-                **boundary,
-            }
-        receipt: dict[str, Any] = {
-            "state": "STAGED" if completed.returncode == 0 else "FAILED",
-            "returncode": completed.returncode,
-            "duration_sec": round(time.monotonic() - started, 3),
-            "stderr": (completed.stderr or "").strip()[-200:],
-            "scope": "full" if stations is None else "stations",
-            "stations": list(stations or ()),
-            "full_pass_reason": full_reason if stations is None else "",
-            "substitute_skipped": bool(stations is not None and skip_substitute),
-            **({"adopted_staged_at_utc": adopted} if adopted else {}),
-            **boundary,
-        }
-        # Named on the cycle record: the pass runs at the head and at every
-        # fast-lane checkpoint with a new report, and its receipt was kept
-        # nowhere -- on 2026-10-04 the cycle spent 20 s a time in it with
-        # no record of whether that was the full pass or a few stations.
-        # ``getattr``: this pass reports and never raises, and stand-ins for
-        # the worker (tests, rotation helpers) carry no span ledger.
-        add_span = getattr(self, "_add_span", None)
-        if callable(add_span):
-            add_span(
-                "live_observation_identity_pass",
-                (time.monotonic() - started) * 1000.0,
-                label=(
-                    f"full:{full_reason or 'unscoped'}" if stations is None
-                    else f"{len(stations)} stations"
-                    + ("" if skip_substitute else " +substitute")
-                ),
-            )
-        # What was actually written, from the stage receipt rather than from
-        # the exit code: a start the single-instance guard refused also exits
-        # zero, and the two are not the same outcome.
-        try:
-            staged = load_bounded_json(
-                ROOT / "output" / "audits"
-                / "pr12_awc_observation_stage_latest.json"
-            )
-        except Exception:  # noqa: BLE001 -- observational
-            staged = None
-        if isinstance(staged, Mapping):
-            ingress = (
-                (staged.get("stage_receipt") or {})
-                .get("canonical_ingress_receipt")
-                if isinstance(staged.get("stage_receipt"), Mapping)
-                else None
-            )
-            receipt["revision_fact_count"] = staged.get("revision_fact_count")
-            receipt["staged_at_utc"] = staged.get("ingested_at_utc")
-            if isinstance(ingress, Mapping):
-                receipt["inserted_count"] = ingress.get("inserted_count")
-                receipt["replayed_count"] = ingress.get("replayed_count")
-        if receipt["state"] == "STAGED":
-            # The pass saw everything up to this row; a later row, or a
-            # later day, is what makes the next one due.
-            self._live_observation_identity_watermark = watermark
-            self._live_observation_identity_last = dict(receipt)
-            # Charter 181: the subset bookkeeping moves only on a stage this
-            # pass itself wrote.  A start the single-instance guard refused
-            # also exits zero, and the hosted sweep it deferred to may have
-            # read the archive before these rows: keeping the old snapshot
-            # names them again next time.
-            if str(receipt.get("staged_at_utc") or "") >= started_utc:
-                self._live_observation_identity_rowids = rowids
-                if stations is None:
-                    self._live_observation_identity_full_mono = started
-                    self._live_observation_identity_full_utc = started_utc
-                    self._live_observation_identity_inputs = inputs
-                TargetProductionWorker._keep_identity_pass_state(self, receipt)
-        return receipt
-
-    def _keep_identity_pass_state(self, receipt: Mapping[str, Any]) -> None:
-        """Charter 181(七): write the subset bookkeeping where a restart finds it.
-
-        Written only when a stage this process wrote moved it, and only by a
-        worker the resident pointed at the file.  Atomic rename; a write that
-        fails leaves the next process its full pass.
-        """
-
-        path = getattr(self, "identity_pass_state_path", None)
-        full_utc = getattr(self, "_live_observation_identity_full_utc", None)
-        rowids = getattr(self, "_live_observation_identity_rowids", None)
-        if path is None or not full_utc or not isinstance(rowids, Mapping):
-            return
-        watermark = getattr(self, "_live_observation_identity_watermark", None)
-        state = {
-            "schema": IDENTITY_PASS_STATE_SCHEMA,
-            "rowids": {str(k): int(v) for k, v in rowids.items()},
-            "watermark": list(watermark) if watermark else None,
-            "inputs": getattr(self, "_live_observation_identity_inputs", None),
-            "full_pass_started_utc": str(full_utc),
-            "receipt": dict(receipt),
-        }
-        target = Path(path)
-        scratch = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            scratch.write_text(
-                json.dumps(state, sort_keys=True, default=str), encoding="utf-8"
-            )
-            os.replace(scratch, target)
-        except OSError:
-            try:
-                scratch.unlink()
-            except OSError:
-                pass
-
-    def _adopt_identity_pass_state(
-        self, rowids_now: Mapping[str, int] | None
-    ) -> str | None:
-        """Charter 181(七): take up a previous process's subset bookkeeping.
-
-        Taken only whole: its full pass inside the period (by the wall
-        clock), every archive table it counted still at or past its count,
-        and a staged receipt.  The rest -- the UTC day, the inputs
-        fingerprint, the period itself -- is then asked by the subset rule
-        exactly as of a pass this process staged.  The bookkeeping says the
-        staged facts cover every station's rows up to its counts; a stage
-        by anyone since only adds to them.  Returns the adopted stage's
-        stamp, or None and the pass is full as before.
-        """
-
-        path = getattr(self, "identity_pass_state_path", None)
-        if path is None or not isinstance(rowids_now, Mapping):
-            return None
-        try:
-            target = Path(path)
-            if target.stat().st_size > 1024 * 1024:
-                return None
-            state = json.loads(target.read_text(encoding="utf-8"))
-            if (
-                not isinstance(state, Mapping)
-                or state.get("schema") != IDENTITY_PASS_STATE_SCHEMA
-            ):
-                return None
-            kept = {str(k): int(v) for k, v in dict(state["rowids"]).items()}
-            full_utc = str(state["full_pass_started_utc"])
-            age = (
-                datetime.now(timezone.utc)
-                - datetime.fromisoformat(full_utc.replace("Z", "+00:00"))
-            ).total_seconds()
-            receipt = dict(state["receipt"])
-            raw_watermark = state.get("watermark")
-            watermark = (
-                (int(raw_watermark[0]), int(raw_watermark[1]), str(raw_watermark[2]))
-                if raw_watermark
-                else None
-            )
-        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
-            return None
-        if (
-            not 0.0 <= age < LIVE_OBSERVATION_IDENTITY_FULL_PASS_SEC
-            or receipt.get("state") != "STAGED"
-            or set(kept) != {str(k) for k in rowids_now}
-            or any(kept[table] > int(rowids_now[table]) for table in kept)
-        ):
-            return None
-        self._live_observation_identity_rowids = kept
-        self._live_observation_identity_watermark = watermark
-        self._live_observation_identity_full_mono = time.monotonic() - age
-        self._live_observation_identity_full_utc = full_utc
-        self._live_observation_identity_inputs = state.get("inputs")
-        self._live_observation_identity_last = receipt
-        return str(receipt.get("staged_at_utc") or "") or full_utc
-
-    def _identity_pass_scope(
-        self,
-        *,
-        watermark: tuple[int, int, str] | None,
-        rowids: Mapping[str, int] | None,
-        conn: sqlite3.Connection | None,
-        inputs: str | None = None,
-    ) -> tuple[list[str] | None, str, bool]:
-        """Charter 181: ``(stations or None for a full pass, why full, skip
-        the substitute stage)``.
-
-        A subset needs a snapshot from a pass this process staged, the same
-        UTC day as that pass (the window's start moves once a day), a full
-        pass within ``LIVE_OBSERVATION_IDENTITY_FULL_PASS_SEC``, and at least
-        one station whose AWC rows moved.  Anything else is a full pass --
-        including a watermark that moved only on the substitute lane, which
-        the AWC export has nothing to say about.
-        """
-
-        previous_rowids = getattr(self, "_live_observation_identity_rowids", None)
-        previous_watermark = getattr(
-            self, "_live_observation_identity_watermark", None
-        )
-        last_full = getattr(self, "_live_observation_identity_full_mono", None)
-        if watermark is None or rowids is None:
-            return None, "archive_unreadable", False
-        if not isinstance(previous_rowids, Mapping) or last_full is None:
-            return None, "no_staged_snapshot", False
-        if not previous_watermark or previous_watermark[2] != watermark[2]:
-            return None, "utc_day_changed", False
-        # The projection, the script naming it and the station registry, as
-        # the last full pass read them: any change is a full pass now.  Inputs
-        # that cannot be read decide nothing here -- the periodic net below
-        # still runs -- rather than turning every pass into a full one.
-        kept_inputs = getattr(self, "_live_observation_identity_inputs", None)
-        if inputs is not None and inputs != kept_inputs:
-            return None, "identity_inputs_changed", False
-        if time.monotonic() - float(last_full) >= LIVE_OBSERVATION_IDENTITY_FULL_PASS_SEC:
-            return None, "periodic_full_pass", False
-        changed = _identity_changed_stations(
-            conn, since=previous_rowids, until=rowids,
-        )
-        if changed is None:
-            return None, "changed_stations_unreadable", False
-        # The fleet only, read where the builder reads it: its full pass
-        # exports the fleet and ignores registry rows staged for onboarding,
-        # but asked for one by name it refuses the whole subset
-        # (pr12_station_timezone_scope_missing), and the pass fell back to a
-        # full one -- 49 s at 03:37Z on 2026-10-04, while LTFM/UUWW/LLBG were
-        # still onboarding (they joined the fleet at 5e68ea74 the same
-        # morning, and this follows the fleet list with them).
-        changed &= {
-            str(value).strip().upper()
-            for value in coordinate_registry_manifest()["station_ids"]
-        }
-        if not changed:
-            return None, "no_awc_station_moved", False
-        skip_substitute = int(watermark[1]) == int(previous_watermark[1])
-        return sorted(changed), "", skip_substitute
 
 
     def _capture_historical_taf_daily(
@@ -9041,6 +7934,7 @@ class TargetProductionWorker:
         }
 
         def _run_capture() -> dict[str, Any]:
+            capture_started_wall = time.time()
             try:
                 completed = subprocess.run(
                     command,
@@ -9070,14 +7964,24 @@ class TargetProductionWorker:
                 )
             except Exception:
                 pass
-            # Captured archives are ingested in the same pass.  This lane
-            # originally left committing "a separate, explicit step", which is
-            # the same shape that froze every other system's training archive
-            # at the last day a person ran the manual step; an archive on disk
-            # that never reaches the table does not exist as far as the fit is
-            # concerned.  Ingest is a frozen-fact replay, so re-ingesting the
-            # rolling window's unchanged days verifies rather than duplicates.
-            archives = sorted(capture_root.glob("AWC_TAF_*.json"))
+            # Only ingest archives belonging to this capture window or written
+            # during this pass.  Globbing the entire directory re-ingested all
+            # 7,600+ historical files back to August (191 subprocesses × ~4 min
+            # each = ~14h of continuous SSOT BEGIN IMMEDIATE write-lock
+            # starvation blocking production cycles).
+            window_token = (
+                f"_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}"
+            )
+            archives: list[Path] = []
+            for candidate_path in sorted(capture_root.glob("AWC_TAF_*.json")):
+                if window_token in candidate_path.name:
+                    archives.append(candidate_path)
+                    continue
+                try:
+                    if candidate_path.stat().st_mtime >= capture_started_wall - 2.0:
+                        archives.append(candidate_path)
+                except OSError:
+                    continue
             ingested = 0
             ingest_failures: list[str] = []
             for start in range(0, len(archives), 40):
@@ -9228,6 +8132,12 @@ class TargetProductionWorker:
     def _capture_open_meteo_d2_daily(self, *, as_of_utc: str) -> dict[str, Any]:
         """Take today's republisher d2 members for all stations, once."""
 
+        if not OPEN_METEO_D2_CAPTURE_ENABLED:
+            return {
+                "state": "SKIPPED_RETIRED",
+                "orders_submitted": 0,
+                "calls_order_gateway": False,
+            }
         target_date = (
             _utc_date(as_of_utc)
             + timedelta(days=OPEN_METEO_D2_CAPTURE_LEAD_DAYS)
@@ -10483,257 +9393,9 @@ class TargetProductionWorker:
         self._account_equity_last = receipt
         return receipt
 
-    def _refresh_account_equity(self) -> None:
-        """A throttled mid-cycle read; failures stay in the receipt, never raise."""
 
-        try:
-            self._capture_account_equity(as_of_utc=utc_now())
-        except Exception as exc:  # noqa: BLE001 -- observational lane
-            self._account_equity_last = {
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}"[:160],
-            }
 
-    def _account_book_equity_usdc(
-        self, *, as_of_utc: str,
-    ) -> tuple[float | None, str]:
-        """The book's equity for sizing: the real account, capped by the budget.
 
-        ``(None, "account_equity_table_absent")`` on a store that has never
-        read the account (a fixture), which sizes exactly as before;
-        ``(None, "account_equity_stale")`` when the table is there and no
-        read is fresh -- the caller must not size anything off that.
-        """
-
-        conn = self.conn if self.conn is not None else self.commit_conn
-        if conn is None or not account_equity_table_present(conn):
-            return None, "account_equity_table_absent"
-        row = load_account_equity(conn, as_of_utc=as_of_utc)
-        if row is None:
-            return None, "account_equity_stale"
-        return (
-            budget_capped_equity(
-                row["equity_usdc"], _resolve_target_remaining_budget()
-            ),
-            "recorded",
-        )
-
-    def _scope_cycle_guard(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        candidate: Mapping[str, Any],
-    ) -> dict[str, Any] | None:
-        """Return a no-write decision when an unclosed target candidate exists."""
-
-        if self.commit_conn is None:
-            return None
-        has_training_facts = self.commit_conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='basket_policy_training_fact'"
-        ).fetchone() is not None
-        candidate_scope_key = ""
-        if has_training_facts:
-            market_snapshot = candidate.get("production_market_snapshot")
-            if not isinstance(market_snapshot, Mapping):
-                raise ContractError(
-                    "target_authority_zero_write_market_snapshot_missing"
-                )
-            candidate_scope_key = delta_v2_decision_scope_key(
-                compiled_plan=candidate,
-                market_snapshot=market_snapshot,
-            )
-        # Ask for this candidate's own scope, not the station-day's most
-        # recent one.  ``decision_scope_key`` is UNIQUE, so the question "has
-        # this exact decision already been recorded" has a direct answer, and
-        # reading the day's latest row answered a different question: the
-        # three stages interleave inside one station-day, so a P0 candidate
-        # was routinely compared against the P1 fact written between it and
-        # the last P0.  The keys differ, the guard falls through, and the
-        # ledger is entered with a key it already holds -- where the fact
-        # cannot land under this cycle_id, and the version-vector rows are
-        # written before the fact writer is even asked.
-        scope_fact = (
-            self.commit_conn.execute(
-                "SELECT fact_id,cycle_id,decision_id,decision_scope_key "
-                "FROM basket_policy_training_fact WHERE decision_scope_key=?",
-                (candidate_scope_key,),
-            ).fetchone()
-            if has_training_facts and candidate_scope_key
-            else None
-        )
-        latest_fact = scope_fact
-        if latest_fact is not None:
-            return {
-                "schema": SCHEMA,
-                "ok": True,
-                "state": "retained_existing_authority_decision",
-                "reason": "target_authority_input_zero_write_guard",
-                "cycle_id": str(latest_fact[1] or ""),
-                "decision_id": str(latest_fact[2] or ""),
-                "training_fact_id": str(latest_fact[0] or ""),
-                "decision_scope_key": candidate_scope_key,
-                "writes_target_ledger": False,
-                "execution_mode": PRODUCTION_EXECUTION_MODE,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-        has_decisions = self.commit_conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_trade_decisions'"
-        ).fetchone() is not None
-        if has_decisions:
-            rows = self.commit_conn.execute(
-                # A cycle with no decision row carries no authority, and
-                # this table is the blocking authority: the row that says
-                # what was decided is the row that makes a cycle standing.
-                # The NULL arm admitted the opposite, and on 2026-09-02 the
-                # decision-identity migration made that fatal -- it
-                # collapsed 67,492 decisions into 27,405 by economic
-                # content, leaving exactly 40,087 cycle rows whose decision
-                # had been merged into a sibling's.  768 of them name event
-                # 2026-09-03, so the moment a late station passed its P1
-                # entry window and reached this guard, two orphans answered
-                # and the scope was refused
-                # target_prepared_cycle_retention_violation on every cycle
-                # after -- fifteen station-days at 14:08Z, and a cycle that
-                # committed nothing at all published a reason-less
-                # blocked_fail_closed.  The orphan rows stay: the ledger is
-                # append-only and the reader is what was wrong.
-                "SELECT c.cycle_id,c.plan_id,c.state FROM basket_target_execution_cycles c "
-                "JOIN auto_trade_decisions d ON d.cycle_id=c.cycle_id "
-                "WHERE c.station_id=? AND c.event_date=? AND c.state IN "
-                "('prepared','submitting','submitted','reconcile_required') "
-                "AND d.decided_state<>'blocked' "
-                "ORDER BY c.created_at DESC,c.rowid DESC LIMIT 2",
-                (station_id, event_date),
-            ).fetchall()
-        else:
-            # Small in-memory fixtures from the guard tests predate the M5
-            # decision table.  Preserve their strict retention semantics.
-            rows = self.commit_conn.execute(
-                "SELECT cycle_id,plan_id,state FROM basket_target_execution_cycles "
-                "WHERE station_id=? AND event_date=? AND state IN "
-                "('prepared','submitting','submitted','reconcile_required') "
-                "ORDER BY created_at DESC, rowid DESC LIMIT 2",
-                (station_id, event_date),
-            ).fetchall()
-        if not rows:
-            return None
-        if len(rows) > MAX_PREPARED_CYCLES_PER_SCOPE:
-            return _blocked(
-                "target_prepared_cycle_retention_violation",
-                station_id=station_id,
-                event_date=event_date,
-            )
-        current_plan = ""
-        plan = candidate.get("plan")
-        if isinstance(plan, Mapping):
-            current_plan = str(plan.get("plan_id") or "")
-        latest = rows[0]
-        state = str(latest[2] or "")
-        if state != "prepared":
-            return _blocked(
-                "target_existing_cycle_not_quiescent",
-                station_id=station_id,
-                event_date=event_date,
-            )
-        # Full production facts can atomically retire a purely local no-live
-        # prepared candidate when newer P1/WS authority changes the scope.
-        # Legacy/minimal fixtures lack the facts required to prove this and
-        # therefore retain the conservative zero-write behavior.
-        #
-        # The fact this arm needs is the retiring cycle's own, not the
-        # station-day's most recent.  Blocked decisions write training facts
-        # too -- 9,913 of 10,392 as of 2026-08-26 -- so reading the day's
-        # latest disarmed the arm permanently the first time any scope was
-        # refused after a candidate was prepared: the guard fell through to a
-        # zero-write retention and that station-day committed no further
-        # decision, while its reservation had nothing left that could ever
-        # release it.  Measured on the cycles the settled-day sweep retired,
-        # 95 of 113 had been disarmed this way; EPWA 2026-08-16 by a blocked
-        # fact written four hours before Warsaw's event day opened, so the
-        # whole day wrote nothing.
-        retiring_fact = (
-            self.commit_conn.execute(
-                "SELECT fact_id,cycle_id,decision_id,decision_scope_key "
-                "FROM basket_policy_training_fact WHERE cycle_id=? "
-                "ORDER BY decision_at_utc DESC,rowid DESC LIMIT 1",
-                (str(latest[0]),),
-            ).fetchone()
-            if has_training_facts
-            else None
-        )
-        if (
-            has_training_facts
-            and retiring_fact is not None
-            and candidate_scope_key
-            # Same inputs as the candidate already prepared: there is nothing
-            # to supersede, and asking the ledger to would only earn a
-            # ``prepared_supersession_scope_unchanged`` refusal that fails the
-            # whole commit.  Retain instead.
-            and str(retiring_fact[3] or "") != candidate_scope_key
-        ):
-            return {
-                "schema": SCHEMA,
-                "ok": True,
-                "state": "supersede_existing_prepared_candidate",
-                "reason": "target_authority_input_superseded",
-                "cycle_id": str(latest[0]),
-                "decision_id": str(retiring_fact[2] or ""),
-                "training_fact_id": str(retiring_fact[0] or ""),
-                "old_decision_scope_key": str(retiring_fact[3] or ""),
-                "new_decision_scope_key": candidate_scope_key,
-                "writes_target_ledger": True,
-                "execution_mode": PRODUCTION_EXECUTION_MODE,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-        return {
-            "schema": SCHEMA,
-            "ok": True,
-            "state": "retained_existing_prepared_candidate",
-            "reason": "target_prepared_cycle_retention_guard",
-            "cycle_id": str(latest[0]),
-            "existing_plan_id": str(latest[1]),
-            "candidate_plan_id": current_plan,
-            "max_prepared_cycles_per_scope": MAX_PREPARED_CYCLES_PER_SCOPE,
-            "writes_target_ledger": False,
-            "execution_mode": PRODUCTION_EXECUTION_MODE,
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-
-    @staticmethod
-    def _event_day_started(
-        event_date: str,
-        *,
-        settlement_timezone: str,
-        as_of_utc: str,
-    ) -> bool:
-        """Allow only registry settlement days that have started.
-
-        A future market must not enter the decision scope before the event
-        day starts in the fixed ET timezone.
-        """
-
-        try:
-            state = event_day_window(
-                event_date,
-                as_of_utc=as_of_utc,
-                target_timezone=settlement_timezone,
-            )["state"]
-        except Exception:
-            # A malformed target identity is not a reason to manufacture a
-            # blocked decision row.  Leave it to the owning ingress audit.
-            return False
-        return state in {"open", "closed"}
 
     @staticmethod
     def _event_day_open(
@@ -10761,8 +9423,6 @@ class TargetProductionWorker:
             return False
         return state == "open"
 
-    def _listing_scope_turn_path(self) -> Path:
-        return self.nwp_runtime_root / "listing_scope_turn.json"
 
     # ------------------------------------------------------------------
     # The maintenance lane: same writer, same cycle, its own budget.
@@ -10846,6 +9506,9 @@ class TargetProductionWorker:
         if unserved is None or unserved >= MAINTENANCE_STARVATION_SEC:
             admissions[stage] = "starved"
             return True
+        if unserved < MAINTENANCE_MIN_INTERVAL_SEC:
+            admissions[stage] = "cooldown"
+            return False
         # What it is about to spend, not what has already been spent.
         # Checking only the running total admits a stage that costs three
         # times the whole allowance, because at the moment it is asked the
@@ -10939,37 +9602,6 @@ class TargetProductionWorker:
         except Exception:  # noqa: BLE001 -- telemetry and a restart hint
             pass
 
-    def _maintenance_deferred(self, stage: str) -> dict[str, Any]:
-        """The receipt a deferred stage leaves behind.
-
-        The state word carries neither BLOCK nor FAIL on purpose: the board
-        reads lane states by substring, and a deferred maintenance pass is
-        the lane working as designed, not an outage.  It still reports how
-        long the stage has gone unserved, so a lane that stops being
-        scheduled at all stays visible rather than merely quiet.
-        """
-
-        unserved = self._maintenance_unserved_seconds(
-            stage, now_utc=utc_now()
-        )
-        return {
-            "schema": "bayes_basket_target_maintenance_deferred_v1",
-            "state": "DEFERRED_MAINTENANCE_BUDGET",
-            "stage": stage,
-            "reason": "maintenance_budget_spent",
-            "budget_seconds": self._maintenance_budget(),
-            "spent_seconds": round(self._maintenance_spent(), 1),
-            "unserved_seconds": (
-                round(unserved, 1) if unserved is not None else None
-            ),
-            "starvation_seconds": MAINTENANCE_STARVATION_SEC,
-            "written_count": 0,
-            "appended_count": 0,
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "orders_submitted": 0,
-            "live_submit_authorized": False,
-        }
 
     def _maintenance_lane_report(self) -> dict[str, Any]:
         """What this cycle spent on maintenance, and what it put off."""
@@ -11036,87 +9668,6 @@ class TargetProductionWorker:
             "unclassified_stages": sorted(unclassified),
         }
 
-    def _take_listing_scope_turn(self, *, now_utc: str | None = None) -> bool:
-        """Whether this cycle serves the listed days.
-
-        Alternates with the current day, and the alternation is persisted
-        beside the NWP rotation cursor rather than held in memory.  Held in
-        memory it was reseeded to "current day first" by every restart, and
-        restarts are not rare here: nineteen on 2026-09-02, each from a
-        concurrent session redeploying, most of them inside one cycle of
-        the last.  A listed day's turn came second every time and therefore
-        almost never came at all -- charter 48 says listing is entry, and
-        the d2 day is the one only this lane can open (the 2026-09-01
-        stage-governs-its-own-day ruling).  Now a restart resumes the
-        alternation where it stood, and a listed day that has not been
-        served for ``LISTING_SCOPE_TURN_STARVATION_SEC`` takes the next
-        cycle regardless of whose turn it was.
-        """
-
-        now_text = str(now_utc or utc_now())
-        path = self._listing_scope_turn_path()
-        recorded: dict[str, Any] = {}
-        try:
-            loaded = load_bounded_json(path)
-            if isinstance(loaded, Mapping):
-                recorded = dict(loaded)
-        except Exception:  # noqa: BLE001 -- a turn, not a fact
-            recorded = {}
-        previous_turn = bool(recorded.get("listing_turn", False))
-        last_served = str(recorded.get("listing_served_at_utc") or "")
-        last_current = str(recorded.get("current_served_at_utc") or "")
-
-        def _starved_since(stamp: str) -> bool:
-            if not stamp:
-                return True
-            try:
-                age = (
-                    datetime.fromisoformat(now_text.replace("Z", "+00:00"))
-                    - datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-                ).total_seconds()
-            except ValueError:
-                return True
-            return age >= LISTING_SCOPE_TURN_STARVATION_SEC
-
-        starved = _starved_since(last_served)
-        # The override has to be symmetric, or it inverts (measured
-        # 2026-09-08).  ``listing_served_at_utc`` only advances on a listing
-        # cycle, so once a cycle takes longer than the starvation bound the
-        # listed days are starved at EVERY decision and take every cycle
-        # forever: the current day's last decision on 2026-09-08 was
-        # 10:32:15Z and it had not been served since, while the listed days
-        # were served at 11:28.  Its serve interval had been widening all
-        # day -- 31, 37, 52, 40 minutes -- as cycles grew past 900s.
-        #
-        # That is the opposite of what this guard is for.  A listed day is
-        # entered on a window measured in days and serving it late "costs it
-        # about seven minutes of freshness and nothing else"; the current
-        # day carries P1 and the live book, and a completion leg it does not
-        # get to judge is a naked position held to settlement.  So the
-        # listed days' override yields when the current day is itself
-        # starved, and the two fall back to strict alternation -- which is
-        # what the alternation was always meant to guarantee.
-        current_starved = _starved_since(last_current)
-        serve = (not previous_turn) or (starved and not current_starved)
-        record = {
-            "schema": "bayes_basket_target_listing_scope_turn_v1",
-            "listing_turn": bool(serve),
-            "listing_served_at_utc": now_text if serve else last_served,
-            # Recorded for the same reason the listing stamp is: the
-            # override cannot know the current day is starving unless
-            # somebody writes down when it last ran.
-            "current_served_at_utc": last_current if serve else now_text,
-            "decided_at_utc": now_text,
-            "starvation_seconds": LISTING_SCOPE_TURN_STARVATION_SEC,
-            "starved": bool(starved),
-            "current_starved": bool(current_starved),
-        }
-        try:
-            write_bounded_json_if_changed(path, record)
-        except Exception:  # noqa: BLE001 -- telemetry and a restart hint
-            pass
-        self._listing_scope_turn = bool(serve)
-        return bool(serve)
 
     def request_stop(self) -> None:
         """Ask the cycle in flight to stop at its next scope boundary.
@@ -11275,26 +9826,23 @@ class TargetProductionWorker:
             receipt["state"] = "not_attempted"
             return receipt
         try:
+            _lc_sig = (
+                int(self.commit_conn.execute("SELECT COALESCE(MAX(rowid),0) FROM basket_target_order_intents").fetchone()[0] or 0),
+                int(self.commit_conn.execute("SELECT COALESCE(MAX(rowid),0) FROM basket_target_order_reconciliations").fetchone()[0] or 0),
+            )
+            if getattr(self, "_settle_live_cycles_empty_sig", None) == _lc_sig:
+                return receipt
+            cutoff_utc = (
+                datetime.fromisoformat(as_of_utc.replace("Z", "+00:00")).astimezone(timezone.utc)
+                - timedelta(days=14)
+            ).isoformat().replace("+00:00", "Z")
             rows = self.commit_conn.execute(
                 "SELECT c.cycle_id, c.station_id, c.event_date"
-                # Charter 188 (after 187): start from the cycles that have
-                # an intent at all -- ~1,660 of them, read off the intents'
-                # covering index -- rather than from the ~61,600 prepared
-                # cycles, nearly all the identity migration's intent-less
-                # orphans (see the last clause's note).  187 put that test
-                # first and it still read every prepared cycle's row for
-                # its id and created_at: 0.1s warm, 5.5s cold in the cycle.
-                # CROSS JOIN fixes the order; every clause below is
-                # unchanged, so the rows are the same (cycles sharing one
-                # created_at were unordered before and still are).
-                " FROM (SELECT DISTINCT cycle_id"
-                "       FROM basket_target_order_intents) x"
-                " CROSS JOIN basket_target_execution_cycles c"
-                "   ON c.cycle_id=x.cycle_id"
-                " WHERE c.state='prepared'"
-                # Filled something, or every order was refused on the
-                # ledger's own account -- both carry reconciliation facts
-                # that supersession will not retire.
+                " FROM basket_target_execution_cycles c"
+                " WHERE c.state='prepared' AND c.created_at>=?"
+                "   AND EXISTS ("
+                "     SELECT 1 FROM basket_target_order_intents i"
+                "     WHERE i.cycle_id=c.cycle_id)"
                 "   AND ("
                 "     EXISTS ("
                 "       SELECT 1 FROM basket_target_order_intents i"
@@ -11304,9 +9852,6 @@ class TargetProductionWorker:
                 "         AND ((i.state='filled'"
                 "           AND r.state IN ('resolved_filled','resolved_partial'))"
                 "          OR (r.state='resolved_partial' AND r.filled_size>0)))"
-                # ...or every order was refused, a leg cancelled before it
-                # was ever sent counting with them (no reconciliation, no
-                # order event; the ledger re-checks every execution table).
                 "     OR (NOT EXISTS ("
                 "       SELECT 1 FROM basket_target_order_intents i"
                 "       LEFT JOIN basket_target_order_reconciliations r"
@@ -11337,30 +9882,15 @@ class TargetProductionWorker:
                 "       ON r.order_intent_id=i.order_intent_id"
                 "     WHERE i.cycle_id=c.cycle_id"
                 "       AND r.state IN ('pending','unknown'))"
-                # A cycle with no intent at all is not a live cycle: it
-                # is one of the ~55,000 prepared rows the identity
-                # migration orphaned, and it can never settle.  The
-                # all-refused branch above admitted them (NOT EXISTS
-                # over zero intents is vacuously true), so from the
-                # 2026-09-05 17:34Z restart the forty oldest -- all from
-                # 2026-07-26 -- filled the batch every pass and failed
-                # ``live_cycle_settle_no_intents``, while eight cycles
-                # that had really filled (KAUS/KATL/KORD/ZUUU/ZGGG/ZGSZ/
-                # ZSQD/SAEZ 2026-09-07) stayed prepared for seven hours:
-                # reservations unconsumed, and every later top-up on
-                # those station-days due to be refused as
-                # ``target_active_candidate_supersession_required``.
-                "   AND EXISTS ("
-                "     SELECT 1 FROM basket_target_order_intents i"
-                "     WHERE i.cycle_id=c.cycle_id)"
                 " ORDER BY c.created_at LIMIT ?",
-                (int(limit),),
+                (cutoff_utc, int(limit)),
             ).fetchall()
         except sqlite3.Error as exc:
             receipt["state"] = "blocked_fail_closed"
             receipt["reason"] = f"{type(exc).__name__}:{exc}"
             return receipt
         if not rows:
+            self._settle_live_cycles_empty_sig = _lc_sig
             return receipt
         receipt["examined"] = len(rows)
         for cycle_id, station, day in rows:
@@ -11518,6 +10048,7 @@ class TargetProductionWorker:
         if conn is None:
             return {"state": "not_attempted", "reason": "no_writer", **boundary}
         now = now_utc or utc_now()
+        station = ""
         try:
             stations = _candidate_ensemble_station_ids(
                 conn, limit=MAX_FORWARD_P0_STATIONS,
@@ -11525,6 +10056,29 @@ class TargetProductionWorker:
             if not stations:
                 return {"state": "no_candidate_stations", **boundary}
             signatures = _native_ensemble_truth_signatures(conn)
+            # Exclude retired stations that have rolled out of the hot
+            # basket_target_market_registry window (e.g. KBKF after Denver cut
+            # over to KDEN) so routine maintenance does not waste a 30-minute
+            # slot or append stale artifacts on restart.
+            try:
+                registry_stations = {
+                    str(row[0]).strip().upper()
+                    for row in conn.execute(
+                        "SELECT DISTINCT station_id "
+                        "FROM basket_target_market_registry "
+                        "WHERE station_id<>'' AND settlement_timezone<>''"
+                    )
+                }
+            except sqlite3.OperationalError:
+                registry_stations = set()
+            if registry_stations:
+                stations = [s for s in stations if s in registry_stations]
+                signatures = {
+                    s: sig for s, sig in signatures.items()
+                    if s in registry_stations
+                }
+                if not stations:
+                    return {"state": "no_candidate_stations", **boundary}
             previous = dict(getattr(
                 self, "_native_ensemble_oos_truth_signature_by_station", {},
             ))
@@ -11536,6 +10090,12 @@ class TargetProductionWorker:
                 vintage = _native_ensemble_artifact_vintage_by_station(conn)
                 station = min(changed, key=lambda item: (vintage.get(item, ""), item))
                 choice = "truth_moved_stalest_first"
+            elif previous:
+                return {
+                    "state": "SKIPPED_TRUTH_UNCHANGED",
+                    "changed_truth_station_count": 0,
+                    **boundary,
+                }
             else:
                 cursor = int(getattr(
                     self, "_native_ensemble_oos_station_cursor", 0,
@@ -11553,30 +10113,37 @@ class TargetProductionWorker:
                 min_train_days=FORWARD_ACCUMULATION_MIN_TRAIN_DAYS,
                 min_holdout_days=FORWARD_ACCUMULATION_MIN_HOLDOUT_DAYS,
             )
-            # The write lock is taken before the persist reads anything:
-            # in its own process this pass is a second writer, and a
-            # deferred transaction that read first could not upgrade past a
-            # cycle commit (SQLITE_BUSY_SNAPSHOT, which no busy handler
-            # waits out).  Held for the persist only; the build above ran
-            # outside any write.
-            with _writer_transaction(
-                conn, savepoint="native_ensemble_oos_maintenance",
-            ):
-                persist = persist_native_ensemble_oos(
-                    conn, report, activated_at_utc=now,
-                )
+            # P2.2-A: Commit each evaluation batch, ready-system batch, and
+            # passing cross candidate in its own short atomic transaction with a
+            # 50 ms yield between commits so maintenance never holds the SSOT
+            # write lock for 50-120 s against live production.
+            persist = persist_native_ensemble_oos(
+                conn,
+                report,
+                activated_at_utc=now,
+                unit_transaction=lambda label: _writer_transaction(
+                    conn, savepoint=label,
+                ),
+                yield_after_unit=lambda: time.sleep(0.05),
+            )
         except Exception as exc:  # noqa: BLE001 -- measurement, never fatal
-            return {
+            receipt = {
                 "state": "blocked_fail_closed",
                 "reason": f"{type(exc).__name__}:{exc}"[:300],
                 **boundary,
             }
+            if station:
+                receipt["station_id"] = station
+            return receipt
         passed = any(
             row.get("state") == "PRODUCTION_NO_LIVE_OOS_PASS"
             for row in report["cross_candidates"]
         )
         handoff = None
-        if passed:
+        last_shas: dict[str, str] = getattr(self, "_last_oos_handoff_sha_by_station", None) or {}
+        self._last_oos_handoff_sha_by_station = last_shas
+        if passed and last_shas.get(station) != report["content_sha256"]:
+            last_shas[station] = str(report["content_sha256"])
             handoff = append_oos_handoff({
                 "station_id": station,
                 "activated_at_utc": now,
@@ -11624,7 +10191,28 @@ class TargetProductionWorker:
         restarted is not lost; replaying one twice writes what it wrote.
         """
 
+        try:
+            _ho_st = MAINTENANCE_OOS_HANDOFF_PATH.stat()
+            _ho_sig: tuple[int, int] | None = (int(_ho_st.st_mtime_ns), int(_ho_st.st_size))
+        except OSError:
+            _ho_sig = (0, 0)
+        if (
+            _ho_sig is not None
+            and getattr(self, "_oos_handoff_seen_seq", None) is not None
+            and getattr(self, "_oos_handoff_file_sig", None) == _ho_sig
+        ):
+            return {
+                "state": "delegated_to_maintenance_worker",
+                "maintenance_worker": dict(delegate),
+                "handoff_count": 0,
+                "handoff_replays": [],
+                "isolated_from_probability_and_execution": True,
+                "calls_order_gateway": False,
+                "orders_submitted": 0,
+                "live_submit_authorized": False,
+            }
         entries = _read_oos_handoff()
+        self._oos_handoff_file_sig = _ho_sig
         seen = getattr(self, "_oos_handoff_seen_seq", None)
         if seen is None:
             horizon = (
@@ -11668,94 +10256,6 @@ class TargetProductionWorker:
             "live_submit_authorized": False,
         }
 
-    def _reprice_resting_rungs(
-        self,
-        *,
-        as_of_utc: str,
-        limit: int = 200,
-    ) -> dict[str, Any]:
-        """Charter 94: sync every resting rung with the exchange, then cancel
-        the ones that have fallen out of the bid-anchored ladder so the next
-        compile re-posts at the ladder that stands.  Reads the exchange
-        through the gateway (lookup, cancel), writes only the
-        reconciliation ledger; never places an order."""
-
-        receipt: dict[str, Any] = {
-            "schema": "bayes_basket_target_resting_reprice_v1",
-            "state": "not_applicable",
-            "examined": 0,
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "orders_submitted": 0,
-        }
-        if self.commit_conn is None:
-            receipt["state"] = "not_attempted"
-            return receipt
-        from .delta_v2_runtime import (  # noqa: PLC0415
-            EXECUTION_MODE as _order_family,
-            MAKER_LADDER_SHAPE as _ladder_shape,
-        )
-        if (
-            PRODUCTION_EXECUTION_MODE != "production_live"
-            or _order_family != "maker"
-            or _ladder_shape != "bid_anchored"
-        ):
-            receipt["reason"] = (
-                f"mode={PRODUCTION_EXECUTION_MODE};family={_order_family};"
-                f"shape={_ladder_shape}"
-            )
-            return receipt
-        try:
-            from clob_order_service_client import (  # noqa: PLC0415
-                ClobOrderServiceClient,
-            )
-            from .proper_bet_lane import benchmark_sealed_rung  # noqa: PLC0415
-            from .resting_ladder_lifecycle import (  # noqa: PLC0415
-                RESTING_LOOKUP_CONCURRENCY,
-                reprice_resting_rungs,
-            )
-
-            client = ClobOrderServiceClient(timeout_seconds=20.0)
-        except Exception as exc:  # noqa: BLE001 -- observational lane
-            receipt["state"] = "blocked_fail_closed"
-            receipt["reason"] = f"{type(exc).__name__}:{exc}"[:160]
-            return receipt
-        conn = self.commit_conn
-        receipt = reprice_resting_rungs(
-            conn,
-            as_of_utc=as_of_utc,
-            client=client,
-            write=lambda: _writer_transaction(
-                conn, savepoint="basket_target_resting_reprice"
-            ),
-            limit=limit,
-            # Charter 135 (二): the running high lives behind the canonical
-            # connection this worker owns, so the loader is supplied here.
-            dead_bucket_loader=self._resting_dead_buckets,
-            # Charter 174: a pass the gateway breaker cut short says where
-            # the next one starts, so no rung is asked first every time.
-            start_index=int(getattr(self, "_resting_reprice_cursor", 0) or 0),
-            # Charter 180: the lookups overlap; the pass does not.
-            lookup_concurrency=RESTING_LOOKUP_CONCURRENCY,
-            # Charter 258: a Proper rung on a bucket the benchmark cluster
-            # has traded against is cancelled.
-            benchmark_seal_loader=benchmark_sealed_rung,
-        )
-        self._resting_reprice_cursor = int(receipt.get("next_start_index") or 0)
-        # Charter 186: which orders the resting lane has just read, by their
-        # own exchange order id, as still resting.  The unresolved-intent
-        # lane leaves those to it (see ``_reconcile_unresolved_intents``).
-        now_mono = time.monotonic()
-        self._resting_lane_live = {
-            str(entry.get("order_intent_id") or ""): now_mono
-            for entry in receipt.get("rungs") or ()
-            if isinstance(entry, Mapping)
-            and str((entry.get("sync") or {}).get("state") or "")
-            in {"resting", "resting_partial"}
-            and entry.get("order_intent_id")
-        }
-        _publish_resting_reprice_receipt(receipt, as_of_utc=as_of_utc)
-        return receipt
 
     def _book_verdict_for_intent(
         self,
@@ -11867,7 +10367,8 @@ class TargetProductionWorker:
             return {"event": None}
         try:
             recorded = float(commit_conn.execute(
-                "SELECT COALESCE(SUM(r.filled_size),0)"
+                "SELECT COALESCE(SUM(CASE WHEN UPPER(COALESCE(i.order_action, 'BUY'))='SELL'"
+                " THEN -COALESCE(r.filled_size, 0) ELSE COALESCE(r.filled_size, 0) END), 0)"
                 " FROM basket_target_order_reconciliations r"
                 " JOIN basket_target_order_intents i"
                 "   ON i.order_intent_id=r.order_intent_id"
@@ -11876,33 +10377,62 @@ class TargetProductionWorker:
             ).fetchone()[0] or 0.0)
         except sqlite3.Error as exc:
             return {"failure": f"{type(exc).__name__}:{exc}"}
-        unrecorded = held - recorded
-        if unrecorded > VENUE_SHARE_QUANTUM:
-            if rival:
-                # Ambiguous by construction; say so rather than guess.
+        action_u = str(order_action or "BUY").strip().upper()
+        if action_u == "SELL":
+            # P0-1: For a timed-out SELL intent, a drop in venue position below signed net
+            # recorded holdings proves the SELL filled (in whole or part) on the exchange.
+            unrecorded_sell = recorded - held
+            if unrecorded_sell > VENUE_SHARE_QUANTUM:
+                if rival:
+                    return {"event": None}
+                matched = min(unrecorded_sell, float(requested_size or 0.0))
+                if matched <= VENUE_SHARE_QUANTUM:
+                    return {"event": None}
+                return {"event": {
+                    "event_type": "FILL",
+                    "exchange_order_id": "",
+                    "observed_at": as_of_utc,
+                    "matched_size": matched,
+                    "matched_notional_usdc": matched * float(limit_price or 0.0),
+                    "event_payload": {
+                        "idempotency_key": idempotency_key,
+                        "exchange_status": "position_confirmed",
+                        "recovered_by": "intent_reconcile_book_facts_sell",
+                        "token_position_shares": held,
+                        "ledger_recorded_shares": recorded,
+                        "open_order_enumeration_complete": True,
+                    },
+                }}
+            if unrecorded_sell < -VENUE_SHARE_QUANTUM:
                 return {"event": None}
-            matched = min(unrecorded, float(requested_size or 0.0))
-            if matched <= VENUE_SHARE_QUANTUM:
+        else:
+            unrecorded = held - recorded
+            if unrecorded > VENUE_SHARE_QUANTUM:
+                if rival:
+                    # Ambiguous by construction; say so rather than guess.
+                    return {"event": None}
+                matched = min(unrecorded, float(requested_size or 0.0))
+                if matched <= VENUE_SHARE_QUANTUM:
+                    return {"event": None}
+                return {"event": {
+                    "event_type": "FILL",
+                    "exchange_order_id": "",
+                    "observed_at": as_of_utc,
+                    "matched_size": matched,
+                    "matched_notional_usdc": matched * float(limit_price or 0.0),
+                    "event_payload": {
+                        "idempotency_key": idempotency_key,
+                        "exchange_status": "position_confirmed",
+                        "recovered_by": "intent_reconcile_book_facts",
+                        "token_position_shares": held,
+                        "ledger_recorded_shares": recorded,
+                        "open_order_enumeration_complete": True,
+                    },
+                }}
+            if unrecorded < -VENUE_SHARE_QUANTUM:
+                # The ledger claims more than the account holds.  Not this
+                # lane's to correct, and certainly not by writing another fill.
                 return {"event": None}
-            return {"event": {
-                "event_type": "FILL",
-                "exchange_order_id": "",
-                "observed_at": as_of_utc,
-                "matched_size": matched,
-                "matched_notional_usdc": matched * float(limit_price or 0.0),
-                "event_payload": {
-                    "idempotency_key": idempotency_key,
-                    "exchange_status": "position_confirmed",
-                    "recovered_by": "intent_reconcile_book_facts",
-                    "token_position_shares": held,
-                    "ledger_recorded_shares": recorded,
-                    "open_order_enumeration_complete": True,
-                },
-            }}
-        if unrecorded < -VENUE_SHARE_QUANTUM:
-            # The ledger claims more than the account holds.  Not this
-            # lane's to correct, and certainly not by writing another fill.
-            return {"event": None}
         # Nothing live, and the position holds nothing this intent has not
         # already been credited with.  If the ledger never credited it at
         # all, the order never reached the exchange.
@@ -12287,83 +10817,7 @@ class TargetProductionWorker:
         )
         return receipt
 
-    def _listing_entry_scopes(
-        self,
-        *,
-        as_of_utc: str,
-        station_allowlist: set[str] | frozenset[str] | None = None,
-        event_date: str | None = None,
-    ) -> list[tuple[str, str]]:
-        """Charter 48 scopes: a listed day this book may already open on.
 
-        Clause 48 of the 2026-08-14 ruling is "listing is entry" -- a market
-        becomes tradable when it is listed, not when its settlement day
-        begins.  The admission rule is not invented here: it is the one
-        ``_decision_scopes`` already carries for a not-started day, namely a
-        committed P0 or P0-M authority and no P1 (a future P1 cannot exist,
-        and a scope claiming one is not a listing scope).
-
-        The rule was live and producing between 2026-08-14 and 08-21 -- about
-        twenty entries a day, measured on the local calendar of each
-        station's settlement timezone -- then fell to zero.  The cycle scopes
-        exactly one ``manifest_event_date`` and requires it to be open, so a
-        listed day could not enter, and the preselection lane that does see
-        listed days writes plans no consumer reads.  This restores the path;
-        every downstream gate the current day passes still applies unchanged.
-
-        ``station_allowlist`` and ``event_date`` confine the reads, not only
-        the answer: see ``_decision_scopes``.
-        """
-
-        _listing_started = time.perf_counter()
-        allow = {str(item).upper() for item in (station_allowlist or ())}
-        listing: list[tuple[str, str]] = []
-        for station, day in self._decision_scopes(
-            as_of_utc=as_of_utc,
-            include_not_started=True,
-            event_date=event_date,
-            station_ids=allow or None,
-        ):
-            if allow and str(station).upper() not in allow:
-                continue
-            if self._event_day_open(
-                day,
-                settlement_timezone=self._scope_settlement_timezone(
-                    station, day
-                ),
-                as_of_utc=as_of_utc,
-            ):
-                # Already the current day for this station; the ordinary
-                # same-day path owns it and must not be duplicated here.
-                continue
-            listing.append((str(station), str(day)))
-        # Called three times inside the market-ingress window and once more
-        # in the sweep, each time re-running ``_decision_scopes`` and one
-        # timezone read per scope.  The window measured 472.1s on
-        # 2026-09-09 with 101s of it inside the evidence passes; this is
-        # one of the candidates for the rest, so it says so itself.
-        self._add_span(
-            "listing_entry_scopes",
-            (time.perf_counter() - _listing_started) * 1000.0,
-            label=f"{len(listing)} scopes",
-        )
-        return sorted(set(listing))
-
-    def _scope_settlement_timezone(self, station_id: str, event_date: str) -> str:
-        """The settlement timezone this scope is keyed on, or ""."""
-
-        if self.conn is None:
-            return ""
-        try:
-            row = self.conn.execute(
-                "SELECT settlement_timezone FROM basket_probability_envelope"
-                " WHERE station_id=? AND event_date=? AND settlement_timezone<>''"
-                " LIMIT 1",
-                (str(station_id), str(event_date)),
-            ).fetchone()
-        except sqlite3.Error:
-            return ""
-        return str(row[0]) if row else ""
 
     def _decision_scopes(
         self,
@@ -12549,2722 +11003,27 @@ class TargetProductionWorker:
             }
         return sorted(scopes)
 
-    @staticmethod
-    def _blocker_reason_codes(*values: Any) -> list[str]:
-        """Extract stable reason codes and keep volatile exception text in details."""
 
-        reasons: set[str] = set()
-        for value in values:
-            text = str(value or "").strip()
-            if not text:
-                continue
-            if ":" in text:
-                text = text.split(":", 1)[1].strip() or text.split(":", 1)[0].strip()
-            if text:
-                reasons.add(text)
-        return sorted(reasons) or ["target_candidate_blocked"]
 
-    def _standing_blocker_matches(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        reason_codes: Sequence[str],
-    ) -> str | None:
-        """When this exact blocker started standing, or None if it is new.
 
-        Compares against the scope's most recent decision only.  Anything
-        else -- a blocker that lifted and returned, a different set of codes,
-        a decision that was not blocked -- is a transition and has to be
-        recorded, so only an unbroken repeat of the standing blocker is
-        suppressed.
 
-        Read failures return None, which writes.  Losing a transition costs
-        the audit trail; writing one extra row costs a row.
-        """
 
-        try:
-            row = self.commit_conn.execute(
-                "SELECT decided_state,reason_codes_json,created_at "
-                "FROM auto_trade_decisions "
-                "WHERE station_id=? AND event_date=? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (station_id, event_date),
-            ).fetchone()
-        except sqlite3.Error:
-            return None
-        if row is None or str(row[0]) != "blocked":
-            return None
-        try:
-            standing = json.loads(str(row[1]))
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(standing, list):
-            return None
-        if [str(value) for value in standing] != [
-            str(value) for value in reason_codes
-        ]:
-            return None
-        return str(row[2])
 
-    def _commit_blocked_scope(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        reason_codes: list[str],
-        details: Mapping[str, Any] | None,
-        created_at_utc: str,
-    ) -> dict[str, Any]:
-        """Write only the authoritative blocker; never manufacture inputs.
 
-        A blocker that has not changed is not a new fact.  Every swept scope
-        used to append a cycle, a decision and a version vector whatever it
-        concluded, so 29,566 of 29,910 cycles -- 98.85% -- were empty shells
-        recording that nothing had happened again, and the decision table
-        alone reached 0.365 GiB of them.  That write amplification, not the
-        quote snapshots, is what put the store into its size ceiling and
-        stopped the whole chain today.
 
-        So the first occurrence of a blocker is written, every change of
-        blocker is written, and a repeat of the one already standing is not.
-        What that costs is the ability to say what the book looked like on
-        the 47th identical scan; what it keeps is every transition, which is
-        what an audit of "when did this start, and why" actually reads --
-        today's own three outages were diagnosed from exactly that sequence.
-        The sweep receipt below records that the scope was evaluated at all,
-        so "scanned and unchanged" stays distinguishable from "never
-        scanned", which it was not before.
-        """
 
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "writes_target_ledger": False,
-                "orders_submitted": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        try:
-            timezone_rows = self.commit_conn.execute(
-                "SELECT DISTINCT settlement_timezone "
-                "FROM basket_target_market_registry "
-                "WHERE station_id=? AND event_date=? "
-                "UNION SELECT DISTINCT settlement_timezone "
-                "FROM basket_probability_envelope "
-                "WHERE station_id=? AND event_date=?",
-                (station_id, event_date, station_id, event_date),
-            ).fetchall()
-            settlement_timezones = {
-                str(row[0] or "").strip()
-                for row in timezone_rows
-                if str(row[0] or "").strip()
-            }
-            if len(settlement_timezones) != 1:
-                raise RuntimeError(
-                    "target_scope_settlement_timezone_not_unique"
-                )
-            unchanged = self._standing_blocker_matches(
-                station_id=station_id,
-                event_date=event_date,
-                reason_codes=reason_codes,
-            )
-            if unchanged:
-                return {
-                    "state": "unchanged_blocker_not_rewritten",
-                    "reason": "auto_trade_decisions_blocked_authority",
-                    "writes_target_ledger": False,
-                    "standing_blocker": list(reason_codes),
-                    "standing_since_utc": unchanged,
-                    "intent_count": 0,
-                    "reserved_amount_usdc": 0.0,
-                    "orders_submitted": 0,
-                    "places_orders": False,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            receipt = commit_blocked_scope_decision(
-                self.commit_conn,
-                station_id=station_id,
-                event_date=event_date,
-                settlement_timezone=next(iter(settlement_timezones)),
-                strategy_lane="basket",
-                reason_codes=reason_codes,
-                details=details or {},
-                created_at_utc=created_at_utc,
-            )
-        except Exception as exc:
-            return {
-                "state": "blocked_fail_closed",
-                "reason": f"target_blocked_decision_write_failed:{type(exc).__name__}:{exc}",
-                "writes_target_ledger": False,
-                "orders_submitted": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        receipt_state = str(receipt.get("state") or "committed")
-        return {
-            "state": receipt_state,
-            "reason": "auto_trade_decisions_blocked_authority",
-            "writes_target_ledger": True,
-            "intent_count": 0,
-            "reserved_amount_usdc": 0.0,
-            "receipt": receipt,
-            "orders_submitted": 0,
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-        }
 
-    def _commit_blocked_scopes(
-        self,
-        *,
-        scopes: list[tuple[str, str]],
-        reason_codes: list[str],
-        details: Mapping[str, Any] | None,
-        created_at_utc: str,
-    ) -> list[dict[str, Any]]:
-        receipts: list[dict[str, Any]] = []
-        for station_id, event_date in scopes:
-            receipts.append({
-                "station_id": station_id,
-                "event_date": event_date,
-                **self._commit_blocked_scope(
-                    station_id=station_id,
-                    event_date=event_date,
-                    reason_codes=reason_codes,
-                    details=details,
-                    created_at_utc=created_at_utc,
-                ),
-            })
-        return receipts
 
-    @staticmethod
-    def _blocked_receipt_summary(receipts: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        return [
-            {
-                "station_id": str(item.get("station_id") or ""),
-                "event_date": str(item.get("event_date") or ""),
-                "state": str(item.get("state") or ""),
-                "reason": str(item.get("reason") or ""),
-                "cycle_id": str((item.get("receipt") or {}).get("cycle_id") or "")
-                if isinstance(item.get("receipt"), Mapping) else "",
-                "decision_id": str((item.get("receipt") or {}).get("decision_id") or "")
-                if isinstance(item.get("receipt"), Mapping) else "",
-                "idempotent": bool((item.get("receipt") or {}).get("idempotent", False))
-                if isinstance(item.get("receipt"), Mapping) else False,
-            }
-            for item in receipts
-        ]
 
-    def _commit_candidate(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        station_id: str,
-        event_date: str,
-        created_at_utc: str,
-    ) -> dict[str, Any]:
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "writes_target_ledger": False,
-                "orders_submitted": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        production_inputs = candidate.get("production_inputs")
-        if isinstance(production_inputs, Mapping):
-            delta_v2_blocker = str(
-                production_inputs.get("delta_v2_resolution_blocker") or ""
-            ).strip()
-            if delta_v2_blocker:
-                # Missing/unpromoted/OOS-failed v2 authority is not
-                # an optimizer HOLD. It is an incomplete decision contract.
-                # Preserve the exact resolver reason and do not let the
-                # downstream atomic-fact adapter mask it as a probability error
-                # or materialize a false forward training fact.
-                raise ContractError(delta_v2_blocker)
-        retained = self._scope_cycle_guard(
-            station_id=station_id,
-            event_date=event_date,
-            candidate=candidate,
-        )
-        supersession = None
-        if (
-            retained is not None
-            and retained.get("state")
-            == "supersede_existing_prepared_candidate"
-        ):
-            supersession = retained
-        elif retained is not None:
-            return retained
-        # P0 opens on the model ensemble and P0-M re-confirms on the TAF
-        # revision.  Neither has an observed METAR to root on, so the P1-shaped
-        # observation facts simply do not exist for them.  The ledger already
-        # picks its chain head from the stage, so hand it nothing here rather
-        # than a hollow observation that would let a forecast pose as a
-        # settled fact.
-        plan = candidate.get("plan")
-        plan_lineage = plan.get("lineage") if isinstance(plan, Mapping) else None
-        candidate_stage = (
-            str(plan_lineage.get("probability_stage") or "").strip().upper()
-            if isinstance(plan_lineage, Mapping)
-            else ""
-        )
-        if not candidate_stage:
-            # Ask the envelope, which is the authority on its own stage and
-            # is what the router twenty lines below already asks.  The plan
-            # lineage is a copy of that same value -- runtime.py writes
-            # "probability_stage": envelope.stage into it -- so this can never
-            # disagree when the lineage exists; it only supplies the answer
-            # when it does not.
-            #
-            # It does not, for any plan blocked before the success path adds
-            # a lineage.  An empty stage is not in {"P0", "P0-M"}, so such a
-            # plan fell through to the P1-shaped fact path, and a P0 envelope
-            # -- which has no observed METAR and by contract must not carry
-            # canonical observation keys -- was refused for lacking exactly
-            # the six keys it is forbidden to have.  Ten stations on
-            # 2026-08-31 read target_atomic_lineage_incomplete for that
-            # reason, none of them a lineage problem.
-            probability_envelope = candidate.get("probability_envelope")
-            candidate_stage = (
-                str(probability_envelope.get("stage") or "").strip().upper()
-                if isinstance(probability_envelope, Mapping)
-                else ""
-            )
-        facts = (
-            {
-                "awc_observation_contract": None,
-                "truth_observation_revision_content_sha256": "",
-                "bound": None,
-            }
-            if candidate_stage in {"P0", "P0-M"}
-            else target_atomic_facts_from_cycle(candidate)
-        )
-        market_snapshot = candidate.get("production_market_snapshot")
-        if not isinstance(market_snapshot, Mapping):
-            raise RuntimeError("production_market_snapshot_missing_for_atomic_commit")
-        if str(market_snapshot.get("station_id") or "") != station_id or str(market_snapshot.get("event_date") or "") != event_date:
-            raise RuntimeError("production_market_snapshot_scope_mismatch_for_atomic_commit")
-        with _writer_transaction(
-            self.commit_conn,
-            savepoint="candidate_persistence_cas",
-        ):
-            committed = commit_production_candidate_atomic(
-                self.commit_conn,
-                compiled_plan=candidate,
-                market_snapshot=market_snapshot,
-                awc_observation_contract=facts["awc_observation_contract"],
-                truth_observation_revision_content_sha256=facts[
-                    "truth_observation_revision_content_sha256"
-                ],
-                bound=facts["bound"],
-                created_at_utc=created_at_utc,
-                supersede_prepared_cycle_id=(
-                    str(supersession["cycle_id"])
-                    if supersession is not None
-                    else None
-                ),
-                new_decision_scope_key=(
-                    str(supersession["new_decision_scope_key"])
-                    if supersession is not None
-                    else None
-                ),
-            )
-            atomic_receipt = committed.get("receipt")
-            if not isinstance(atomic_receipt, Mapping):
-                raise ContractError(
-                    "candidate_atomic_receipt_mapping_required"
-                )
-            cycle_id = str(
-                atomic_receipt.get("cycle_id") or ""
-            ).strip()
-            if not cycle_id:
-                raise ContractError("candidate_atomic_cycle_id_missing")
-            vector_columns = ",".join(
-                "v." + field for field in EXECUTION_VERSION_FIELDS
-            )
-            vector_rows = self.commit_conn.execute(
-                "SELECT i.order_intent_id,"
-                + vector_columns
-                + ",v.vector_sha256 "
-                "FROM basket_target_order_intents i "
-                "JOIN basket_target_execution_version_vectors v "
-                "ON v.order_intent_id=i.order_intent_id "
-                "WHERE i.cycle_id=? ORDER BY i.order_intent_id",
-                (cycle_id,),
-            ).fetchall()
-            current_vectors = {
-                str(row[0]): {
-                    "schema": EXECUTION_VERSION_VECTOR_SCHEMA,
-                    **{
-                        field: row[index + 1]
-                        for index, field in enumerate(
-                            EXECUTION_VERSION_FIELDS
-                        )
-                    },
-                    "vector_sha256": row[
-                        len(EXECUTION_VERSION_FIELDS) + 1
-                    ],
-                }
-                for row in vector_rows
-            }
-            consumption_cas = (
-                validate_persisted_candidate_consumption_cas(
-                    self.commit_conn,
-                    cycle_id=cycle_id,
-                    current_vectors_by_intent=current_vectors,
-                    at_utc=created_at_utc,
-                )
-            )
-            if (
-                consumption_cas.get("authorizes_order") is not False
-                or consumption_cas.get("evidence_only") is not True
-                or consumption_cas.get("live_submit_authorized") is not False
-                or int(consumption_cas.get("orders_submitted", -1)) != 0
-            ):
-                raise ContractError(
-                    "candidate_consumption_no_live_boundary_invalid"
-                )
-            return {
-                **committed,
-                "candidate_consumption_cas": consumption_cas,
-                "authorizes_order": False,
-                "evidence_only": True,
-                # What the submission actually did, kept rather than dropped.
-                # commit_production_candidate_atomic returns it and this
-                # receipt is where an operator looks; without it a prepared
-                # intent that was never offered to the exchange and one that
-                # was offered and refused read identically, and the reason
-                # the submitter recorded is lost with the frame.
-                "order_submission": committed.get("order_submission"),
-            }
 
-    def _commit_stage_zero_execution_candidate(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        station_id: str,
-        event_date: str,
-        created_at_utc: str,
-    ) -> dict[str, Any]:
-        """Persist an open-day no-execution evaluation without fact writes."""
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "writes_target_ledger": False,
-                "intent_count": 0,
-                "reserved_amount_usdc": 0.0,
-                "orders_submitted": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        anchor = target_stage_zero_execution_anchor_from_cycle(candidate)
-        return commit_production_stage_zero_execution_atomic(
-            self.commit_conn,
-            compiled_plan=candidate,
-            anchor=anchor,
-            created_at_utc=created_at_utc,
-        )
 
-    def _commit_current_stage_no_execution_candidate(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        station_id: str,
-        event_date: str,
-        created_at_utc: str,
-    ) -> dict[str, Any]:
-        """Route every materialized probability stage to NO_EXECUTION only."""
 
-        probability = candidate.get("probability_envelope")
-        stage = (
-            str(probability.get("stage") or "").strip().upper()
-            if isinstance(probability, Mapping)
-            else ""
-        )
-        if stage not in {"P0", "P0-M", "P1"}:
-            raise ContractError(
-                "resident_current_scope_probability_stage_invalid"
-            )
-        # A plan the compile already refused carries no lineage -- that is
-        # added on the success path -- so handing it to the stage-zero
-        # commit only earns ``stage_zero_execution_plan_lineage_missing``,
-        # and the blocked decision then gets written under that name while
-        # the compile's own reason is lost.  Fourteen listed-day scopes on
-        # 2026-09-03 read as a lineage defect that way; every one was
-        # ``delta_v2_support_empty``, a book with nothing priced yet.  Name
-        # the refusal after what refused it, and let the caller's blocked
-        # path record it exactly as it records a compile that raised.
-        if str(candidate.get("status") or "").strip().lower() == "blocked":
-            codes = [
-                str(code).strip()
-                for code in (candidate.get("reason_codes") or ())
-                if str(code).strip()
-            ]
-            # ...and it carries the compile's funnel with it.  The solver
-            # attaches ``window_gate_counts`` to its own error, but that
-            # error never leaves ``_compile_target_plan``: the runtime
-            # absorbs ``delta_v2_support_empty`` into a blocked plan and
-            # files the funnel under ``delta_v2_audit``, and this line then
-            # minted a *fresh* ContractError from the reason code alone.
-            # The blocked-scope recorder reads the funnel off the exception
-            # with ``getattr``, so it found nothing: measured 2026-09-09,
-            # 0 of 1,808 blocked-scope rows since 09-01 carried a funnel,
-            # including all 254 ``delta_v2_support_empty`` ones.  The two
-            # tests that guard this checked the source text of the raise
-            # and the recorder, which were both correct; the loss was the
-            # hop between them.
-            raise _blocked_plan_error(
-                codes[0] if codes else "compiled_plan_blocked",
-                candidate=candidate,
-            )
-        # Stage-zero is intentionally limited to pre-final P0/P0-M.  Once
-        # official METAR/SPECI materializes P1, the final-authority path must
-        # atomically persist the canonical observation/bound together with
-        # the blocked no-live decision.  The ledger rejects a P1 stage-zero
-        # anchor by contract, so routing P1 through that helper would turn a
-        # healthy no-live candidate into a false fail-closed blocker.
-        if stage == "P1":
-            return self._commit_candidate(
-                candidate,
-                station_id=station_id,
-                event_date=event_date,
-                created_at_utc=created_at_utc,
-            )
-        return self._commit_stage_zero_execution_candidate(
-            candidate,
-            station_id=station_id,
-            event_date=event_date,
-            created_at_utc=created_at_utc,
-        )
 
-    def _flush_cash_phase_forward_observations_probe(self) -> dict[str, Any]:
-        """Materialize atomically bound receipts into the bounded OOS store.
 
-        The durable source is ``auto_trade_decisions.details_json``.  Scanning
-        it by an append-only rowid cursor makes a store-write failure retryable
-        and avoids an outbox or a second decision authority.
 
-        This method is the validation core.  The public wrapper below invokes
-        it in a one-row, no-write probe mode so a poison row can be quarantined
-        without losing the valid prefix that precedes it.
-        """
 
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "observation_count": 0,
-                "written": False,
-            }
-        store_path = getattr(self, "cash_phase_forward_store_path", None)
-        if store_path is None:
-            raise ContractError("cash_phase_forward_store_path_missing")
-        store_root = getattr(
-            self,
-            "cash_phase_forward_store_root",
-            Path(store_path).parent,
-        )
-        store_state = read_forward_store_state(
-            store_path,
-            allowed_root=store_root,
-        )
-        source_cursor = int(
-            getattr(
-                self,
-                "_forward_flush_source_cursor_override",
-                store_state["last_source_rowid"],
-            )
-        )
-        probe_rowid = getattr(self, "_forward_flush_probe_rowid", None)
-        probe_mode = bool(getattr(self, "_forward_flush_probe", False))
-        scan_limit = int(
-            getattr(
-                self,
-                "_forward_flush_scan_limit",
-                MAX_FORWARD_DECISIONS_PER_PASS,
-            )
-        )
-        if not 1 <= scan_limit <= MAX_FORWARD_DECISIONS_PER_PASS:
-            raise ContractError("cash_phase_forward_scan_limit_invalid")
-        if probe_rowid is not None:
-            try:
-                probe_rowid = int(probe_rowid)
-            except (TypeError, ValueError) as exc:
-                raise ContractError("cash_phase_forward_probe_rowid_invalid") from exc
-            if probe_rowid <= source_cursor:
-                raise ContractError("cash_phase_forward_probe_cursor_order_invalid")
-            header_sql = (
-                "SELECT d.rowid,d.decision_id,d.decision_sha256,"
-                "length(CAST(d.reason_codes_json AS BLOB)),"
-                "length(CAST(d.details_json AS BLOB)),"
-                "(SELECT COUNT(*) FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id),"
-                "(SELECT length(CAST(f.policy_version_vector_json AS BLOB)) "
-                " FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-                " LIMIT 1),"
-                "(SELECT length(CAST(f.feature_json AS BLOB)) "
-                " FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-                " LIMIT 1) "
-                "FROM auto_trade_decisions d "
-                "WHERE d.rowid=? AND d.details_json LIKE "
-                "'%\"forward_observation_status\":\"ELIGIBLE\"%' "
-                "LIMIT 1"
-            )
-            header_params: tuple[Any, ...] = (probe_rowid,)
-        else:
-            header_sql = (
-                "SELECT d.rowid,d.decision_id,d.decision_sha256,"
-                "length(CAST(d.reason_codes_json AS BLOB)),"
-                "length(CAST(d.details_json AS BLOB)),"
-                "(SELECT COUNT(*) FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id),"
-                "(SELECT length(CAST(f.policy_version_vector_json AS BLOB)) "
-                " FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-                " LIMIT 1),"
-                "(SELECT length(CAST(f.feature_json AS BLOB)) "
-                " FROM basket_policy_training_fact f "
-                " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-                " LIMIT 1) "
-                "FROM auto_trade_decisions d "
-                "WHERE d.rowid>? AND d.details_json LIKE "
-                "'%\"forward_observation_status\":\"ELIGIBLE\"%' "
-                "ORDER BY d.rowid LIMIT ?"
-            )
-            header_params = (source_cursor, scan_limit + 1)
-        header_rows = self.commit_conn.execute(
-            header_sql,
-            header_params,
-        ).fetchall()
-        more_pending = (
-            False
-            if probe_rowid is not None
-            else len(header_rows) > MAX_FORWARD_DECISIONS_PER_PASS
-        )
-        header_rows = header_rows[:scan_limit]
-        if not header_rows:
-            return {
-                "state": "already_current",
-                "reason": "no_new_eligible_atomic_receipts",
-                "observation_count": int(
-                    store_state.get("observation_count") or 0
-                ),
-                "written": False,
-                "generation": int(store_state.get("generation") or 0),
-            }
-        decision_ids: list[str] = []
-        total_json_bytes = 0
-        for header in header_rows:
-            decision_id = str(header[1] or "").strip()
-            field_sizes = (
-                int(header[3] or 0),
-                int(header[4] or 0),
-                int(header[6] or 0),
-                int(header[7] or 0),
-            )
-            if (
-                not decision_id
-                or int(header[0] or 0) <= source_cursor
-                or int(header[5] or 0) != 1
-                or any(
-                    size <= 0 or size > MAX_FORWARD_DECISION_JSON_BYTES
-                    for size in field_sizes
-                )
-            ):
-                raise ContractError(
-                    "cash_phase_forward_record_cardinality_or_size_invalid"
-                )
-            total_json_bytes += sum(field_sizes)
-            if total_json_bytes > MAX_FORWARD_SCAN_BYTES:
-                raise ContractError(
-                    "cash_phase_forward_decision_scan_bytes_exceeded"
-                )
-            decision_ids.append(decision_id)
-        assert_process_memory_budget(projected_bytes=total_json_bytes * 3)
 
-        full_row_sql = (
-            "SELECT d.cycle_id,d.decision_id,d.plan_id,d.station_id,"
-            "d.event_date,d.settlement_timezone,d.strategy_lane,"
-            "d.decided_state,d.will_order,d.target_execution_hard_deadline_at,"
-            "d.reason_codes_json,d.details_json,d.decision_sha256,d.created_at,"
-            "c.plan_sha256,c.plan_id,c.station_id,c.event_date,"
-            "c.settlement_timezone,c.strategy_lane,"
-            "f.decision_at_utc,f.probability_envelope_id,f.posterior_sha256,"
-            "f.quote_observed_at,f.quote_expires_at,f.quote_sha256,"
-            "f.inventory_sha256,f.order_state_sha256,"
-            "f.policy_version_vector_json,f.feature_json,"
-            "f.decision_sha256,f.plan_sha256,f.stage,"
-            "length(CAST(d.details_json AS BLOB)),"
-            "f.ws_snapshot_id,f.quote_version,"
-            "f.inventory_snapshot_id,f.inventory_version,"
-            "f.order_state_snapshot_id,f.order_state_version,"
-            "f.fact_id,f.content_sha256,f.authority_scope,d.rowid,"
-            "d.decision_scope_key "
-            "FROM auto_trade_decisions d "
-            "JOIN basket_target_execution_cycles c ON c.cycle_id=d.cycle_id "
-            "LEFT JOIN basket_policy_training_fact f "
-            "ON f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-            "WHERE d.decision_id=? "
-            "AND d.details_json LIKE "
-            "'%\"forward_observation_status\":\"ELIGIBLE\"%' LIMIT 2"
-        )
-        rows: list[tuple[Any, ...]] = []
-        for decision_id in decision_ids:
-            matches = self.commit_conn.execute(
-                full_row_sql,
-                (decision_id,),
-            ).fetchall()
-            if len(matches) != 1:
-                raise ContractError(
-                    "cash_phase_forward_record_exact_row_missing"
-                )
-            rows.append(tuple(matches[0]))
-        eligible = 0
-        store_records: list[dict[str, Any]] = []
-        for row in rows:
-            try:
-                reasons = json.loads(str(row[10] or "[]"))
-                details = json.loads(str(row[11] or "{}"))
-                policy_vector = json.loads(str(row[28] or "{}"))
-                feature = json.loads(str(row[29] or "{}"))
-            except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise ContractError(
-                    "cash_phase_forward_decision_json_invalid"
-                ) from exc
-            if (
-                not isinstance(reasons, list)
-                or not isinstance(details, Mapping)
-                or not isinstance(policy_vector, Mapping)
-                or not isinstance(feature, Mapping)
-            ):
-                raise ContractError(
-                    "cash_phase_forward_decision_json_shape_invalid"
-                )
-            binding = details.get("forward_evidence_binding")
-            if not isinstance(binding, Mapping):
-                raise ContractError(
-                    "cash_phase_forward_binding_mapping_required"
-                )
-            if details.get("forward_observation_status") != "ELIGIBLE":
-                raise ContractError(
-                    "cash_phase_forward_status_binding_mismatch"
-                )
-            probability_stage = str(
-                binding.get("probability_stage") or ""
-            ).strip().upper()
-            stage_zero_pre_final = probability_stage in {"P0", "P0-M"}
-            # Two writers stamp a forward-eligible decision, and each stamps
-            # its own mode: the stage-zero pre-final fact says
-            # ``production_no_live`` with submission never authorized
-            # (``atomic_ledger.commit_stage_zero_execution_scope_decision``),
-            # and the live-lane commit says the lane's mode with the lane's
-            # authorization (``production.py``).  Before go-live the two
-            # coincided, so the check read one mode and one flag.  Since
-            # 2026-08-31 the lane's mode is ``production_live`` and every
-            # ELIGIBLE row failed here on one clause or the other -- 838
-            # quarantined 2026-09-02..09-10, nothing materialized after
-            # 08-30.  The boundary is still "this decision placed no order"
-            # (``will_order`` 0, a prepared or blocked state); the mode and
-            # flag must only agree with the writer that stamped them.
-            decision_mode = details.get("execution_mode")
-            submit_authorized = details.get("live_submit_authorized")
-            boundary_stamp_consistent = (
-                decision_mode == NO_LIVE_EXECUTION_MODE
-                and submit_authorized is False
-            ) or (
-                decision_mode == PRODUCTION_EXECUTION_MODE
-                and submit_authorized is (
-                    PRODUCTION_EXECUTION_MODE == "production_live"
-                )
-            )
-            if (
-                str(row[6]) != "basket"
-                or int(row[8]) != 0
-                or str(row[7]) not in {"prepared", "blocked"}
-                or not boundary_stamp_consistent
-                or details.get("delta_v2_authorized") is not True
-            ):
-                raise ContractError(
-                    "cash_phase_forward_no_live_decision_boundary_invalid"
-                )
-            if stage_zero_pre_final:
-                # Pre-final P0/P0-M decisions use the deliberately smaller
-                # blocked-scope ledger receipt.  Its decision hash therefore
-                # excludes an execution deadline (no intent can exist before
-                # P1).  Require its full marker set before applying that
-                # exact identity rule; a generic blocked/P1 receipt cannot
-                # borrow the alternate schema.
-                if (
-                    str(row[7]) != "blocked"
-                    or row[9] is not None
-                    or details.get("stage_zero_execution_version") != 1
-                    or details.get("final_authority") != "P1"
-                    or details.get("capital_authorized") is not False
-                    or type(details.get("intents_written")) is not int
-                    or details.get("intents_written") != 0
-                    or type(details.get("reservations_written")) is not int
-                    or details.get("reservations_written") != 0
-                    or type(details.get("training_facts_written")) is not int
-                    or details.get("training_facts_written") != 1
-                ):
-                    raise ContractError(
-                        "cash_phase_forward_stage_zero_receipt_invalid"
-                    )
-            # The decision's content address is the ledger's to define, and
-            # this reader asks the ledger rather than keeping a copy of the
-            # rule.  The copy it kept was the v1 identity (cycle, plan, the
-            # commit clock); charter 69 (2026-09-02) made the decision its
-            # economic content under ``DECISION_SCHEMA_V2``, and from that day
-            # every row the copy re-derived mismatched.  The scope key is the
-            # one the ledger stored beside the row, which is the one it hashed:
-            # a training-fact decision carries its fact's key, a stage-zero
-            # fact carries none.
-            decision_identity = economic_decision_identity(
-                station_id=str(row[3]),
-                event_date=str(row[4]),
-                settlement_timezone=str(row[5]),
-                strategy_lane=str(row[6]),
-                decided_state=str(row[7]),
-                will_order=int(row[8]),
-                reason_codes=reasons,
-                details=details,
-                decision_scope_key=str(row[44] or "") or None,
-            )
-            expected_decision_sha = ledger_content_hash(
-                DECISION_SCHEMA_V2, decision_identity
-            )
-            expected_decision_id = ledger_derive_id(
-                "decision", decision_identity
-            )
-            if (
-                str(row[12]) != expected_decision_sha
-                or str(row[1]) != expected_decision_id
-            ):
-                raise ContractError(
-                    "cash_phase_forward_decision_content_address_mismatch"
-                )
-            cycle_identity = {
-                "plan_id": str(row[15]),
-                "station_id": str(row[16]),
-                "event_date": str(row[17]),
-                "settlement_timezone": str(row[18]),
-                "strategy_lane": str(row[19]),
-            }
-            if (
-                str(row[0])
-                != "cycle_" + content_sha256(cycle_identity)[:40]
-                or str(row[2]) != str(row[15])
-                or str(row[3]) != str(row[16])
-                or str(row[4]) != str(row[17])
-                or str(row[5]) != str(row[18])
-                or str(row[6]) != str(row[19])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_cycle_content_address_mismatch"
-                )
-            if (
-                row[20] is None
-                or str(row[20]) != str(row[13])
-                or str(row[30]) != str(row[12])
-                or str(row[31]) != str(row[14])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_training_fact_binding_mismatch"
-                )
-            if (
-                str(binding.get("station_id") or "") != str(row[3])
-                or str(binding.get("event_date") or "") != str(row[4])
-                or str(binding.get("settlement_timezone") or "")
-                != str(row[5])
-                or not timestamp_eq(
-                    str(binding.get("decision_at_utc") or ""),
-                    str(row[13]),
-                )
-                or str(binding.get("probability_stage") or "")
-                != str(row[32])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_binding_scope_or_clock_mismatch"
-                )
-            envelope_rows = self.commit_conn.execute(
-                "SELECT decision_at_utc,content_sha256,posterior_sha256,"
-                "settlement_timezone,station_id,event_date,stage "
-                "FROM basket_probability_envelope "
-                "WHERE envelope_id=? AND state='COMMITTED' LIMIT 2",
-                (str(row[21]),),
-            ).fetchall()
-            if len(envelope_rows) != 1:
-                raise ContractError(
-                    "cash_phase_forward_probability_exact_row_missing"
-                )
-            envelope = envelope_rows[0]
-            if (
-                not timestamp_eq(
-                    str(
-                        binding.get(
-                            "probability_decision_at_utc"
-                        )
-                        or ""
-                    ),
-                    str(envelope[0]),
-                )
-                or str(binding.get("probability_artifact_sha256") or "")
-                != str(envelope[1])
-                or str(binding.get("probability_lineage_sha256") or "")
-                != str(envelope[2])
-                or str(binding.get("settlement_timezone") or "")
-                != str(envelope[3])
-                or str(row[22]) != str(envelope[2])
-                or str(envelope[4]) != str(row[3])
-                or str(envelope[5]) != str(row[4])
-                or str(envelope[6]) != str(row[32])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_probability_binding_drift"
-                )
-            quote_rows = self.commit_conn.execute(
-                "SELECT quote_observed_at,quote_expires_at,"
-                "settlement_timezone,quote_source,buckets_json,"
-                "cash_phase_input_json,station_id,event_date,snapshot_id,"
-                "market_id,quote_version FROM basket_official_ws_snapshot "
-                # The scope first: content_sha256 has no index and sits
-                # behind both JSON columns, so the bare hash was a scan of
-                # 1.1M rows through their overflow pages -- 332 s of one
-                # cycle's settlement lane on 2026-10-02.  The binding was
-                # just checked to name this scope, so a quote from any other
-                # is not this receipt's either way.
-                "WHERE station_id=? AND event_date=? AND state='COMMITTED' "
-                "AND content_sha256=? LIMIT 2",
-                (str(row[3]), str(row[4]), str(row[25])),
-            ).fetchall()
-            if len(quote_rows) != 1:
-                raise ContractError(
-                    "cash_phase_forward_ws_exact_row_missing"
-                )
-            quote = quote_rows[0]
-            try:
-                quote_buckets = json.loads(str(quote[4] or "[]"))
-                cash_input = json.loads(str(quote[5] or "{}"))
-            except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise ContractError(
-                    "cash_phase_forward_ws_payload_invalid"
-                ) from exc
-            if (
-                not isinstance(quote_buckets, list)
-                or not isinstance(cash_input, Mapping)
-                or not timestamp_eq(
-                    str(binding.get("ws_quote_observed_at_utc") or ""),
-                    str(quote[0]),
-                )
-                or not timestamp_eq(
-                    str(binding.get("ws_quote_expires_at_utc") or ""),
-                    str(quote[1]),
-                )
-                or str(binding.get("settlement_timezone") or "")
-                != str(quote[2])
-                or str(quote[3]) != "OFFICIAL_CLOB_WS"
-                or int(binding.get("ws_quote_count") or 0)
-                != len(quote_buckets)
-                or str(binding.get("ws_snapshot_sha256") or "")
-                != str(row[25])
-                or not timestamp_eq(
-                    str(binding.get("cash_observed_at_utc") or ""),
-                    str(cash_input.get("observed_at_utc") or ""),
-                )
-                or str(binding.get("cash_checkpoint_id") or "")
-                != str(cash_input.get("checkpoint_id") or "")
-                or str(quote[6]) != str(row[3])
-                or str(quote[7]) != str(row[4])
-                or str(quote[8]) != str(row[34])
-                or not str(quote[9] or "").strip()
-                or str(quote[10]) != str(row[35])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_ws_or_cash_clock_binding_drift"
-                )
-            plan_feature = feature.get("plan")
-            plan_lineage = (
-                plan_feature.get("lineage")
-                if isinstance(plan_feature, Mapping)
-                else None
-            )
-            plan_delta_v2_audit = (
-                plan_feature.get("delta_v2_audit")
-                if isinstance(plan_feature, Mapping)
-                else None
-            )
-            station_policy = policy_vector.get("station_policy")
-            if (
-                not isinstance(plan_lineage, Mapping)
-                or not isinstance(plan_delta_v2_audit, Mapping)
-                or not isinstance(station_policy, Mapping)
-                or plan_delta_v2_audit.get("authorized") is not True
-                or str(binding.get("cash_decision_sha256") or "")
-                != str(
-                    plan_lineage.get("cash_phase_decision_sha256") or ""
-                )
-                or str(binding.get("cash_policy_sha256") or "")
-                != str(policy_vector.get("cash_phase_policy_sha256") or "")
-                or str(binding.get("station_policy_sha256") or "")
-                != str(station_policy.get("policy_sha256") or "")
-                or str(binding.get("delta_v2_artifact_sha256") or "")
-                != str(
-                    policy_vector.get("delta_v2_artifact_sha256") or ""
-                )
-                or str(binding.get("delta_v2_evaluation_sha256") or "")
-                != str(plan_delta_v2_audit.get("content_sha256") or "")
-                or str(binding.get("inventory_sha256") or "")
-                != str(row[26])
-                or str(binding.get("order_state_sha256") or "")
-                != str(row[27])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_policy_or_state_binding_drift"
-                )
-            inventory_rows = self.commit_conn.execute(
-                "SELECT station_id,event_date,inventory_version,complete,"
-                "content_sha256 FROM basket_confirmed_inventory_snapshot "
-                "WHERE inventory_snapshot_id=? AND state='COMMITTED' LIMIT 2",
-                (str(row[36]),),
-            ).fetchall()
-            if (
-                len(inventory_rows) != 1
-                or str(inventory_rows[0][0]) != str(row[3])
-                or str(inventory_rows[0][1]) != str(row[4])
-                or str(inventory_rows[0][2]) != str(row[37])
-                or int(inventory_rows[0][3]) != 1
-                or str(inventory_rows[0][4]) != str(row[26])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_inventory_ssot_drift"
-                )
-            order_state_rows = self.commit_conn.execute(
-                "SELECT station_id,event_date,order_state_version,known,"
-                "content_sha256 FROM basket_order_state_snapshot "
-                "WHERE order_state_snapshot_id=? AND state='COMMITTED' LIMIT 2",
-                (str(row[38]),),
-            ).fetchall()
-            if (
-                len(order_state_rows) != 1
-                or str(order_state_rows[0][0]) != str(row[3])
-                or str(order_state_rows[0][1]) != str(row[4])
-                or str(order_state_rows[0][2]) != str(row[39])
-                or int(order_state_rows[0][3]) != 1
-                or str(order_state_rows[0][4]) != str(row[27])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_order_state_ssot_drift"
-                )
-            fact_cursor = self.commit_conn.execute(
-                "SELECT * FROM basket_policy_training_fact "
-                "WHERE fact_id=? LIMIT 2",
-                (str(row[40]),),
-            )
-            fact_rows = fact_cursor.fetchall()
-            if len(fact_rows) != 1:
-                raise ContractError(
-                    "cash_phase_forward_training_fact_exact_row_missing"
-                )
-            fact_columns = [
-                str(column[0]) for column in fact_cursor.description or ()
-            ]
-            fact = dict(zip(fact_columns, tuple(fact_rows[0])))
-            # Charter 272: the identity is over the text as built.
-            fact["feature_json"] = hydrated_feature_json(
-                self.commit_conn, fact.get("feature_json")
-            )
-            fact_identity = {
-                key: value
-                for key, value in fact.items()
-                if key not in {"fact_id", "content_sha256"}
-            }
-            expected_fact_sha = content_sha256(
-                {"schema": FACT_SCHEMA, **fact_identity}
-            )
-            if (
-                str(fact.get("fact_id") or "")
-                != "d2fact_" + expected_fact_sha[:40]
-                or str(fact.get("content_sha256") or "")
-                != expected_fact_sha
-                or str(row[41]) != expected_fact_sha
-                or str(fact.get("authority_scope") or "")
-                != FACT_AUTHORITY_SCOPE
-                or str(row[42]) != FACT_AUTHORITY_SCOPE
-                or str(fact.get("station_id") or "") != str(row[3])
-                or str(fact.get("event_date") or "") != str(row[4])
-                or str(fact.get("settlement_timezone") or "") != str(row[5])
-            ):
-                raise ContractError(
-                    "cash_phase_forward_training_fact_content_address_mismatch"
-                )
-            receipt = {
-                "schema": "bayes_basket_target_atomic_forward_cycle_receipt_v1",
-                "cycle_id": str(row[0]),
-                "decision_id": str(row[1]),
-                "plan_id": str(row[2]),
-                "plan_sha256": str(row[14]),
-                "decision_sha256": str(row[12]),
-                "decision_at_utc": str(row[13]),
-                "forward_evidence_binding": dict(binding),
-                # The receipt's own mode, not the lane's: this receipt places
-                # no order whatever the lane is armed to do (every flag below
-                # says so), and the forward store admits only no-live
-                # evidence.  Stamping the lane's mode after go-live made every
-                # receipt inadmissible (``cycle_execution_mode_must_be_...``).
-                "execution_mode": NO_LIVE_EXECUTION_MODE,
-                "writes_target_ledger": True,
-                "orders_submitted": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "authorizes_order": False,
-                "evidence_only": True,
-            }
-            receipt["receipt_sha256"] = content_sha256(receipt)
-            station_id = str(binding.get("station_id") or "").strip()
-            event_date = str(binding.get("event_date") or "").strip()
-            registry_rows = self.commit_conn.execute(
-                "SELECT station_id,event_date,settlement_timezone "
-                "FROM basket_target_market_registry "
-                "WHERE station_id=? AND event_date=? "
-                "ORDER BY outcome,yes_token",
-                (station_id, event_date),
-            ).fetchall()
-            registry = {
-                "rows": [
-                    {
-                        "station_id": str(item[0]),
-                        "event_date": str(item[1]),
-                        "settlement_timezone": str(item[2]),
-                    }
-                    for item in registry_rows
-                ]
-            }
-            packet = build_forward_observation_packet(
-                cycle_receipt=receipt,
-                registry=registry,
-            )
-            packet_rows = packet.get("observations")
-            if (
-                not isinstance(packet_rows, list)
-                or len(packet_rows) != 1
-                or not isinstance(packet_rows[0], Mapping)
-            ):
-                raise ContractError(
-                    "cash_phase_forward_single_observation_expected"
-                )
-            store_records.append({
-                "observation": dict(packet_rows[0]),
-                "decision_id": str(row[1]),
-                "decision_sha256": str(row[12]),
-                "source_rowid": int(row[43]),
-            })
-            eligible += 1
-        if probe_mode:
-            if not store_records:
-                raise ContractError(
-                    "cash_phase_forward_probe_record_missing"
-                )
-            return {
-                "schema": "bayes_basket_target_forward_observation_probe_v1",
-                "state": "validated",
-                "records": store_records,
-                "last_source_rowid": max(
-                    int(record["source_rowid"]) for record in store_records
-                ),
-                "eligible_atomic_receipt_count": eligible,
-                "more_pending": more_pending,
-                "orders_submitted": 0,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        materialized = commit_forward_observation_batch(
-            store_path,
-            records=store_records,
-            expected_generation=int(store_state["generation"]),
-            last_source_rowid=max(
-                int(record["source_rowid"]) for record in store_records
-            ),
-            materialized_at_utc=utc_now(),
-            allowed_root=store_root,
-        )
-        return {
-            **materialized,
-            "state": (
-                "committed_more_pending"
-                if more_pending
-                else str(materialized["state"])
-            ),
-            "eligible_atomic_receipt_count": eligible,
-            "written": int(materialized.get("inserted") or 0) > 0,
-            "more_pending": more_pending,
-            "orders_submitted": 0,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-        }
 
-    def _flush_cash_phase_forward_observations(self) -> dict[str, Any]:
-        """Validate a bounded source prefix, then commit or quarantine it.
-
-        A poison source row is not allowed to pin the append-only cursor.  The
-        valid prefix is committed first; the first poison row is then handed
-        to the storage API as identity-only quarantine metadata.  Rows after
-        that poison row intentionally remain for the next pass so a failure
-        between the two storage calls cannot lose valid observations.
-
-        Canonical storage API::
-
-            quarantine_forward_observation_batch(
-                store_path, *, records, expected_generation,
-                quarantined_at_utc, allowed_root
-            ) -> Mapping
-
-        The API must atomically append only ``decision_id``, source SHA,
-        source rowid and error code, and update the store generation/cursor.
-        It must reject identity conflicts and resource-limit violations.
-        """
-
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "observation_count": 0,
-                "written": False,
-                "promotion_allowed": False,
-            }
-        store_path = getattr(self, "cash_phase_forward_store_path", None)
-        if store_path is None:
-            raise ContractError("cash_phase_forward_store_path_missing")
-        store_root = getattr(
-            self,
-            "cash_phase_forward_store_root",
-            Path(store_path).parent,
-        )
-        store_state = read_forward_store_state(
-            store_path,
-            allowed_root=store_root,
-        )
-        source_cursor = int(store_state.get("last_source_rowid") or 0)
-        # Charter 183: start past the rows an earlier empty scan already
-        # read.  ``auto_trade_decisions`` is append-only by trigger, so a row
-        # that did not match the ELIGIBLE filter never will; the store cursor
-        # moves only on a written observation, so without this every pass
-        # re-read every decision since the last ELIGIBLE one, details_json
-        # and all (2 passes, 16.4s at 11:40Z; 12.1s at 12:12Z).  A cursor
-        # that has moved back (a rebuilt store) or another store drops it.
-        scanned = getattr(self, "_forward_flush_scanned", None)
-        scan_after = source_cursor
-        if (
-            isinstance(scanned, tuple)
-            and scanned[0] == str(store_path)
-            and source_cursor >= int(scanned[1])
-        ):
-            scan_after = max(source_cursor, int(scanned[2]))
-        scan_ceiling = int(self.commit_conn.execute(
-            "SELECT COALESCE(MAX(rowid),0) FROM auto_trade_decisions"
-        ).fetchone()[0])
-        header_rows = self.commit_conn.execute(
-            "SELECT d.rowid,d.decision_id,d.decision_sha256,"
-            "length(CAST(d.reason_codes_json AS BLOB)),"
-            "length(CAST(d.details_json AS BLOB)),"
-            "(SELECT COUNT(*) FROM basket_policy_training_fact f "
-            " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id),"
-            "(SELECT length(CAST(f.policy_version_vector_json AS BLOB)) "
-            " FROM basket_policy_training_fact f "
-            " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-            " LIMIT 1),"
-            "(SELECT length(CAST(f.feature_json AS BLOB)) "
-            " FROM basket_policy_training_fact f "
-            " WHERE f.cycle_id=d.cycle_id AND f.decision_id=d.decision_id "
-            " LIMIT 1) "
-            "FROM auto_trade_decisions d "
-            "WHERE d.rowid>? AND d.details_json LIKE "
-            "'%\"forward_observation_status\":\"ELIGIBLE\"%' "
-            "ORDER BY d.rowid LIMIT ?",
-            (scan_after, MAX_FORWARD_DECISIONS_PER_PASS + 1),
-        ).fetchall()
-        more_pending = len(header_rows) > MAX_FORWARD_DECISIONS_PER_PASS
-        header_rows = header_rows[:MAX_FORWARD_DECISIONS_PER_PASS]
-        if not header_rows:
-            # Charter 183: nothing up to the ceiling read before the scan is
-            # ELIGIBLE, and nothing below it can become so.
-            self._forward_flush_scanned = (
-                str(store_path), source_cursor, scan_ceiling,
-            )
-            return {
-                "state": "already_current",
-                "reason": "no_new_eligible_atomic_receipts",
-                "observation_count": int(store_state.get("observation_count") or 0),
-                "written": False,
-                "generation": int(store_state.get("generation") or 0),
-                "promotion_allowed": True,
-                "orders_submitted": 0,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-
-        def _sha256(value: Any) -> bool:
-            text = str(value or "").strip()
-            return len(text) == 64 and all(
-                char in "0123456789abcdefABCDEF" for char in text
-            )
-
-        def _identity(header: tuple[Any, ...]) -> dict[str, Any] | None:
-            try:
-                rowid = int(header[0] or 0)
-            except (TypeError, ValueError):
-                return None
-            decision_id = str(header[1] or "").strip()
-            source_sha = str(header[2] or "").strip()
-            if rowid <= source_cursor or not decision_id or not _sha256(source_sha):
-                return None
-            return {
-                "decision_id": decision_id,
-                "source_decision_sha256": source_sha,
-                "source_rowid": rowid,
-            }
-
-        def _stable_error_code(exc: Exception) -> str:
-            base = str(exc).split(":", 1)[0].strip().lower()
-            normalized = re.sub(r"[^a-z0-9_.:-]+", "_", base).strip("_")
-            return (normalized or "cash_phase_forward_record_invalid")[:128]
-
-        total_header_bytes = 0
-        valid_records: list[dict[str, Any]] = []
-        poison: dict[str, Any] | None = None
-        for header in header_rows:
-            identity = _identity(tuple(header))
-            if identity is None:
-                return {
-                    "state": "blocked_fail_closed",
-                    "reason": "cash_phase_forward_identity_unstable",
-                    "promotion_allowed": False,
-                    "cursor_advanced": False,
-                    "quarantined_count": 0,
-                    "written": False,
-                    "observation_count": int(store_state.get("observation_count") or 0),
-                    "orders_submitted": 0,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            sizes = (
-                int(header[3] or 0),
-                int(header[4] or 0),
-                int(header[6] or 0),
-                int(header[7] or 0),
-            )
-            total_header_bytes += sum(sizes)
-            if total_header_bytes > MAX_FORWARD_SCAN_BYTES:
-                return {
-                    "state": "blocked_fail_closed",
-                    "reason": "cash_phase_forward_decision_scan_bytes_exceeded",
-                    "promotion_allowed": False,
-                    "cursor_advanced": False,
-                    "quarantined_count": 0,
-                    "written": False,
-                    "observation_count": int(store_state.get("observation_count") or 0),
-                    "orders_submitted": 0,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            if (
-                int(header[5] or 0) != 1
-                or any(size <= 0 or size > MAX_FORWARD_DECISION_JSON_BYTES for size in sizes)
-            ):
-                poison = {
-                    **identity,
-                    "error_code": "cash_phase_forward_record_cardinality_or_size_invalid",
-                }
-                break
-
-            previous = {
-                "_forward_flush_probe": getattr(self, "_forward_flush_probe", None),
-                "_forward_flush_probe_rowid": getattr(self, "_forward_flush_probe_rowid", None),
-                "_forward_flush_source_cursor_override": getattr(
-                    self, "_forward_flush_source_cursor_override", None
-                ),
-                "_forward_flush_scan_limit": getattr(self, "_forward_flush_scan_limit", None),
-            }
-            try:
-                self._forward_flush_probe = True
-                self._forward_flush_probe_rowid = identity["source_rowid"]
-                self._forward_flush_source_cursor_override = source_cursor
-                self._forward_flush_scan_limit = 1
-                probe = self._flush_cash_phase_forward_observations_probe()
-            except Exception as exc:
-                error_text = str(exc)
-                # Resource failures and unexpected implementation/database
-                # failures are not poison evidence: quarantine cannot prove a
-                # stable identity in those cases, so the cursor stays put.
-                if (
-                    not isinstance(exc, ContractError)
-                    or not error_text.startswith("cash_phase_forward_")
-                ):
-                    return {
-                        "state": "blocked_fail_closed",
-                        "reason": f"{type(exc).__name__}:{exc}",
-                        "promotion_allowed": False,
-                        "cursor_advanced": False,
-                        "quarantined_count": 0,
-                        "written": False,
-                        "observation_count": int(store_state.get("observation_count") or 0),
-                        "orders_submitted": 0,
-                        "calls_order_gateway": False,
-                        "live_submit_authorized": False,
-                    }
-                poison = {
-                    **identity,
-                    "error_code": _stable_error_code(exc),
-                }
-                break
-            finally:
-                for name, value in previous.items():
-                    if value is None:
-                        self.__dict__.pop(name, None)
-                    else:
-                        setattr(self, name, value)
-            probe_records = probe.get("records") if isinstance(probe, Mapping) else None
-            if (
-                not isinstance(probe_records, list)
-                or len(probe_records) != 1
-                or not isinstance(probe_records[0], Mapping)
-            ):
-                return {
-                    "state": "blocked_fail_closed",
-                    "reason": "cash_phase_forward_probe_result_invalid",
-                    "promotion_allowed": False,
-                    "cursor_advanced": False,
-                    "quarantined_count": 0,
-                    "written": False,
-                    "observation_count": int(store_state.get("observation_count") or 0),
-                    "orders_submitted": 0,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            valid_records.append(dict(probe_records[0]))
-
-        def _blocked_result(reason: str, *, cursor_advanced: bool = False, quarantined_count: int = 0, **extra: Any) -> dict[str, Any]:
-            return {
-                "state": "blocked_fail_closed",
-                "reason": reason,
-                "promotion_allowed": False,
-                "cursor_advanced": cursor_advanced,
-                "quarantined_count": quarantined_count,
-                "orders_submitted": 0,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                **extra,
-            }
-
-        materialized: dict[str, Any] | None = None
-        if valid_records:
-            try:
-                assert_process_memory_budget(projected_bytes=total_header_bytes * 3)
-                materialized = commit_forward_observation_batch(
-                    store_path,
-                    records=valid_records,
-                    expected_generation=int(store_state["generation"]),
-                    last_source_rowid=max(
-                        int(record["source_rowid"]) for record in valid_records
-                    ),
-                    materialized_at_utc=utc_now(),
-                    allowed_root=store_root,
-                )
-            except Exception as exc:
-                return _blocked_result(
-                    f"{type(exc).__name__}:{exc}",
-                    cursor_advanced=False,
-                    observation_count=int(store_state.get("observation_count") or 0),
-                    written=False,
-                )
-
-        if poison is not None:
-            try:
-                after_valid = read_forward_store_state(
-                    store_path,
-                    allowed_root=store_root,
-                )
-                quarantined = quarantine_forward_observation_batch(
-                    store_path,
-                    records=[{
-                        "decision_id": poison["decision_id"],
-                        "source_decision_sha256": poison["source_decision_sha256"],
-                        "source_rowid": int(poison["source_rowid"]),
-                        "error_code": str(poison["error_code"])[:128],
-                    }],
-                    expected_generation=int(after_valid["generation"]),
-                    quarantined_at_utc=utc_now(),
-                    allowed_root=store_root,
-                )
-            except Exception as exc:
-                return _blocked_result(
-                    f"{type(exc).__name__}:{exc}",
-                    cursor_advanced=bool(materialized),
-                    poison_cursor_advanced=False,
-                    observation_count=int((materialized or {}).get("observation_count") or store_state.get("observation_count") or 0),
-                    written=bool(materialized and materialized.get("inserted")),
-                )
-            return _blocked_result(
-                "cash_phase_forward_poison_quarantined",
-                cursor_advanced=True,
-                poison_cursor_advanced=True,
-                quarantined_count=int(
-                    quarantined.get("quarantined", quarantined.get("inserted", 1))
-                    if isinstance(quarantined, Mapping)
-                    else 1
-                ),
-                written=bool(materialized and materialized.get("inserted")),
-                observation_count=int(
-                    quarantined.get("observation_count", (materialized or {}).get("observation_count", 0))
-                    if isinstance(quarantined, Mapping)
-                    else (materialized or {}).get("observation_count", 0)
-                ),
-                more_pending=more_pending,
-            )
-
-        if materialized is None:
-            return _blocked_result(
-                "cash_phase_forward_no_valid_records",
-                cursor_advanced=False,
-                observation_count=int(store_state.get("observation_count") or 0),
-                written=False,
-            )
-        return {
-            **materialized,
-            "state": (
-                "committed_more_pending"
-                if more_pending
-                else str(materialized.get("state") or "committed")
-            ),
-            "promotion_allowed": True,
-            "cursor_advanced": bool(valid_records),
-            "eligible_atomic_receipt_count": len(valid_records),
-            "written": int(materialized.get("inserted") or 0) > 0,
-            "more_pending": more_pending,
-            "orders_submitted": 0,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-        }
-
-    def _consume_post_fill_recompute_requests(
-        self,
-        *,
-        activation: Mapping[str, Any],
-        scope_config: Mapping[str, Any],
-        as_of_utc: str,
-    ) -> dict[str, Any]:
-        """Recompile every authoritative full or terminal partial fill.
-
-        Receipt ingress only records the authoritative transition and a
-        content-addressed request.  The resident worker owns the next
-        probability -> quote -> inventory -> objective evaluation.  A request
-        is acknowledged only in the same writer transaction that commits the
-        replacement candidate; compile/commit failures therefore leave it
-        pending for a bounded retry.
-        """
-
-        if self.commit_conn is None:
-            return {
-                "schema": "bayes_basket_target_post_fill_recompute_batch_v1",
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "request_count": 0,
-                "applied_count": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-        requests = load_post_fill_recompute_requests(self.commit_conn)
-        if len(requests) > MAX_POST_FILL_RECOMPUTES_PER_PASS:
-            raise RuntimeError("post_fill_recompute_request_cap_exceeded")
-        results: list[dict[str, Any]] = []
-        blockers: list[dict[str, str]] = []
-        seen_request_ids: set[str] = set()
-        for request in requests:
-            try:
-                if not isinstance(request, Mapping):
-                    raise ContractError("post_fill_recompute_request_mapping_required")
-                request_id = str(request.get("request_id") or "").strip()
-                if not request_id or request_id in seen_request_ids:
-                    raise ContractError("post_fill_recompute_request_identity_invalid")
-                seen_request_ids.add(request_id)
-                request_scope = request.get("scope")
-                if not isinstance(request_scope, Mapping):
-                    raise ContractError("post_fill_recompute_scope_missing")
-                station = str(request_scope.get("station_id") or "").strip().upper()
-                day = str(request_scope.get("event_date") or "").strip()
-                settlement_timezone = str(
-                    request_scope.get("settlement_timezone") or ""
-                ).strip()
-                if not station or not day or not settlement_timezone:
-                    raise ContractError("post_fill_recompute_scope_incomplete")
-                from .execution_transition_runtime import (
-                    post_fill_recompute_binding_sha256,
-                )
-
-                source_binding_sha = post_fill_recompute_binding_sha256(
-                    request
-                )
-                if not self._event_day_open(
-                    day,
-                    settlement_timezone=settlement_timezone,
-                    as_of_utc=as_of_utc,
-                ):
-                    raise ContractError("post_fill_recompute_event_day_not_open")
-                transition = self.commit_conn.execute(
-                    "SELECT state,inventory_version,order_state_version,"
-                    "evidence_json,content_sha256,filled_size,"
-                    "filled_notional_usdc "
-                    "FROM basket_target_execution_transition_versions "
-                    "WHERE order_intent_id=?",
-                    (str(request.get("order_intent_id") or ""),),
-                ).fetchone()
-                if transition is None:
-                    raise ContractError("post_fill_recompute_transition_missing")
-                if str(transition[0]) not in {
-                    "FULL_FILLED",
-                    "PARTIAL_FILLED",
-                }:
-                    raise ContractError(
-                        "post_fill_recompute_transition_state_not_recomputable"
-                    )
-                if (
-                    str(transition[1]) != str(request.get("inventory_version") or "")
-                    or str(transition[2]) != str(request.get("order_state_version") or "")
-                ):
-                    raise ContractError("post_fill_recompute_transition_version_drift")
-                try:
-                    transition_evidence = json.loads(
-                        str(transition[3] or "")
-                    )
-                except (TypeError, ValueError, json.JSONDecodeError) as exc:
-                    raise ContractError(
-                        "post_fill_recompute_transition_evidence_invalid"
-                    ) from exc
-                if not isinstance(transition_evidence, Mapping):
-                    raise ContractError(
-                        "post_fill_recompute_transition_evidence_invalid"
-                    )
-                if (
-                    transition_evidence.get("version_vector")
-                    != request.get("source_execution_version_vector")
-                    or int(transition_evidence.get("quote_sequence", -1))
-                    != int(request.get("quote_sequence", -2))
-                    or str(transition_evidence.get("scope_sha256") or "")
-                    != str(request.get("source_scope_sha256") or "")
-                    or str(transition[4] or "")
-                    != str(request.get("source_transition_sha256") or "")
-                ):
-                    raise ContractError(
-                        "post_fill_recompute_transition_full_vector_drift"
-                    )
-                candidate = compile_production_cycle_from_ssot(
-                    self.conn,
-                    station_id=station,
-                    event_date=day,
-                    evaluation_at_utc=as_of_utc,
-                    season_bin=str(scope_config["season_bin"]),
-                    maturity_bin=str(scope_config["maturity_bin"]),
-                    liquidity_bin=str(scope_config["liquidity_bin"]),
-                    strategy_version=str(scope_config["strategy_version"]),
-                    policy_authority_scope=str(
-                        activation["policy_authority_scope"]
-                    ),
-                    base_policy=(
-                        scope_config.get("base_policy")
-                        if isinstance(scope_config.get("base_policy"), Mapping)
-                        else None
-                    ),
-                    # Charter 125: the day's own thermometer, read here
-                    # because this process is the one holding the canonical
-                    # observation connection.
-                    observed_running_high_c=self._observed_running_high_c(
-                        station_id=station,
-                        event_date=day,
-                        as_of_utc=as_of_utc,
-                    ),
-                )
-                self._assert_post_fill_candidate_projection(
-                    station_id=station,
-                    event_date=day,
-                    candidate=candidate,
-                    request=request,
-                    transition_content_sha256=str(transition[4] or ""),
-                    transition_filled_size=float(transition[5] or 0.0),
-                    transition_filled_notional_usdc=float(
-                        transition[6] or 0.0
-                    ),
-                )
-                post_fill_market = candidate.get(
-                    "production_market_snapshot"
-                )
-                if not isinstance(post_fill_market, Mapping):
-                    raise ContractError(
-                        "post_fill_recompute_market_snapshot_missing"
-                    )
-                completion = {
-                    "schema": "bayes_basket_target_post_fill_recompute_result_v1",
-                    "request_id": request_id,
-                    "order_intent_id": str(request.get("order_intent_id") or ""),
-                    "source_cycle_id": str(request.get("cycle_id") or ""),
-                    "station_id": station,
-                    "event_date": day,
-                    "settlement_timezone": settlement_timezone,
-                    "recomputed_at_utc": as_of_utc,
-                    "source_request_binding_sha256": source_binding_sha,
-                    "production_cycle_sha256": str(
-                        candidate.get("production_cycle_sha256") or ""
-                    ),
-                    "post_fill_inventory_sha256": str(
-                        post_fill_market.get("inventory_sha256") or ""
-                    ),
-                    "post_fill_order_state_sha256": str(
-                        post_fill_market.get("order_state_sha256") or ""
-                    ),
-                    "post_fill_transition_sha256": str(
-                        transition[4] or ""
-                    ),
-                    "status": str(candidate.get("status") or ""),
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                    "places_orders": False,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                    "orders_submitted": 0,
-                }
-                if not completion["production_cycle_sha256"]:
-                    raise ContractError("post_fill_recompute_candidate_sha_missing")
-                from .execution_transition_runtime import (
-                    complete_post_fill_recompute_request,
-                )
-
-                with _writer_transaction(
-                    self.commit_conn,
-                    savepoint="post_fill_recompute_scope",
-                ):
-                    atomic_commit = self._commit_candidate(
-                        candidate,
-                        station_id=station,
-                        event_date=day,
-                        created_at_utc=as_of_utc,
-                    )
-                    if atomic_commit.get("writes_target_ledger") is not True:
-                        raise ContractError(
-                            "post_fill_recompute_candidate_not_committed"
-                        )
-                    completion["atomic_commit"] = atomic_commit
-                    completed = complete_post_fill_recompute_request(
-                        self.commit_conn,
-                        request_id=request_id,
-                        scope=request_scope,
-                        inventory_version=str(request["inventory_version"]),
-                        order_state_version=str(request["order_state_version"]),
-                        result=completion,
-                        result_content_sha256=content_sha256(completion),
-                        completed_at_utc=as_of_utc,
-                    )
-                results.append({
-                    "request_id": request_id,
-                    "station_id": station,
-                    "event_date": day,
-                    "candidate": {
-                        **candidate,
-                        "atomic_commit": atomic_commit,
-                        "post_fill_recompute_request_id": request_id,
-                    },
-                    "completion": completed,
-                })
-            except Exception as exc:
-                blockers.append({
-                    "request_id": str(
-                        request.get("request_id") or ""
-                    ) if isinstance(request, Mapping) else "",
-                    "station_id": str(
-                        (request.get("scope") or {}).get("station_id") or ""
-                    ) if isinstance(request, Mapping) and isinstance(
-                        request.get("scope"), Mapping
-                    ) else "",
-                    "event_date": str(
-                        (request.get("scope") or {}).get("event_date") or ""
-                    ) if isinstance(request, Mapping) and isinstance(
-                        request.get("scope"), Mapping
-                    ) else "",
-                    "reason": f"{type(exc).__name__}:{exc}",
-                })
-            assert_process_memory_budget()
-        return {
-            "schema": "bayes_basket_target_post_fill_recompute_batch_v1",
-            "state": "BLOCKED_FAIL_CLOSED" if blockers else "COMMITTED",
-            "request_count": len(requests),
-            "applied_count": len(results),
-            "results": results,
-            "blockers": blockers,
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-
-    def _assert_post_fill_candidate_projection(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        candidate: Mapping[str, Any],
-        request: Mapping[str, Any],
-        transition_content_sha256: str,
-        transition_filled_size: float,
-        transition_filled_notional_usdc: float,
-    ) -> None:
-        """Prove that a recompute consumed the authoritative post-fill q.
-
-        The receipt transition versions are event-level identities.  Resident
-        market ingress folds all current transition rows into aggregate
-        inventory and order-state snapshots, whose versions intentionally
-        differ from the event-level versions.  A recompute is therefore
-        admissible only when both aggregate snapshots retain the exact
-        transition hash in lineage and the projected bucket position includes
-        at least the authoritative fill.
-        """
-
-        if self.commit_conn is None:
-            raise ContractError(
-                "post_fill_recompute_projection_writer_missing"
-            )
-        market = candidate.get("production_market_snapshot")
-        if not isinstance(market, Mapping):
-            raise ContractError(
-                "post_fill_recompute_market_snapshot_missing"
-            )
-        inventory_sha = str(market.get("inventory_sha256") or "")
-        order_state_sha = str(market.get("order_state_sha256") or "")
-        if not inventory_sha or not order_state_sha:
-            raise ContractError(
-                "post_fill_recompute_state_content_address_missing"
-            )
-        # Inside the request's station-day, so the (station_id, event_date,
-        # ...) indexes seek; content_sha256 alone scanned 2.2M rows each
-        # (query-plan guard, 2026-10-15).
-        inventory_row = self.commit_conn.execute(
-            "SELECT inventory_json FROM basket_confirmed_inventory_snapshot"
-            " WHERE station_id=? AND event_date=? AND content_sha256=?",
-            (str(station_id), str(event_date), inventory_sha),
-        ).fetchone()
-        order_state_row = self.commit_conn.execute(
-            "SELECT order_state_json FROM basket_order_state_snapshot"
-            " WHERE station_id=? AND event_date=? AND content_sha256=?",
-            (str(station_id), str(event_date), order_state_sha),
-        ).fetchone()
-        if inventory_row is None or order_state_row is None:
-            raise ContractError(
-                "post_fill_recompute_projected_state_missing"
-            )
-        try:
-            inventory = json.loads(str(inventory_row[0] or ""))
-            order_state = json.loads(str(order_state_row[0] or ""))
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ContractError(
-                "post_fill_recompute_projected_state_invalid"
-            ) from exc
-        if not isinstance(inventory, Mapping) or not isinstance(
-            order_state, Mapping
-        ):
-            raise ContractError(
-                "post_fill_recompute_projected_state_invalid"
-            )
-        source_transition = str(transition_content_sha256 or "").strip()
-        inventory_lineage = inventory.get("transition_content_sha256")
-        order_state_lineage = order_state.get(
-            "transition_content_sha256"
-        )
-        if (
-            not source_transition
-            or not isinstance(inventory_lineage, list)
-            or source_transition
-            not in {str(value) for value in inventory_lineage}
-            or not isinstance(order_state_lineage, list)
-            or source_transition
-            not in {str(value) for value in order_state_lineage}
-        ):
-            raise ContractError(
-                "post_fill_recompute_transition_not_materialized"
-            )
-        scope = request.get("scope")
-        if not isinstance(scope, Mapping):
-            raise ContractError("post_fill_recompute_scope_missing")
-        bucket = str(scope.get("bucket") or "")
-        filled_by_bucket = inventory.get("filled_by_bucket")
-        filled_cost_by_bucket = inventory.get("filled_cost_by_bucket")
-        if (
-            not bucket
-            or not isinstance(filled_by_bucket, Mapping)
-            or not isinstance(filled_cost_by_bucket, Mapping)
-        ):
-            raise ContractError(
-                "post_fill_recompute_inventory_projection_invalid"
-            )
-        try:
-            projected_size = float(filled_by_bucket.get(bucket, 0.0))
-            projected_notional = float(
-                filled_cost_by_bucket.get(bucket, 0.0)
-            )
-        except (TypeError, ValueError) as exc:
-            raise ContractError(
-                "post_fill_recompute_inventory_projection_invalid"
-            ) from exc
-        if projected_size + 1e-9 < float(transition_filled_size):
-            raise ContractError(
-                "post_fill_recompute_filled_size_not_projected"
-            )
-        if projected_notional + 1e-9 < float(
-            transition_filled_notional_usdc
-        ):
-            raise ContractError(
-                "post_fill_recompute_filled_notional_not_projected"
-            )
-
-    def _scope_day_quote_expiry(
-        self, event_date: str, station_id: str | None = None
-    ) -> datetime | None:
-        """When this scope's freshest book stops being usable, or None.
-
-        Read from the snapshot the compile itself validates against, so the
-        trigger and the failure answer the same question rather than one
-        being a proxy for the other.
-
-        With a station, the answer is that station-day's own newest expiry;
-        without one, the day's across the fleet.  Both callers exist and they
-        are asking different questions.  The trigger wants the station's,
-        because the compile fails on the station's: a fleet maximum says the
-        books are fine while the station in hand has been expired for hours,
-        which is precisely how a scope reaches production_quote_expired with
-        no refresh ever attempted for it.  The effectiveness test wants the
-        day's, because it is asking whether the pass wrote anything at all.
-
-        Cached by the caller, never asked once per scope unconditionally.  The
-        first version scanned the table and cost 6.8 seconds a call; both
-        forms are index reads now -- measured 2026-09-01, 2.3ms for all 44
-        stations of a day -- so per-station is affordable at this cadence.
-        """
-
-        if self.conn is None:
-            return None
-        station = str(station_id or "").strip()
-        try:
-            if station:
-                row = self.conn.execute(
-                    "SELECT MAX(quote_expires_at) "
-                    "FROM basket_official_ws_snapshot"
-                    " WHERE station_id=? AND event_date=?",
-                    (station, str(event_date)),
-                ).fetchone()
-            else:
-                row = self.conn.execute(
-                    "SELECT MAX(quote_expires_at) "
-                    "FROM basket_official_ws_snapshot"
-                    " WHERE event_date=?",
-                    (str(event_date),),
-                ).fetchone()
-        except sqlite3.Error:
-            return None
-        if row is None or not row[0]:
-            return None
-        try:
-            return datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
-        except ValueError:
-            return None
-
-    def _await_publisher_books(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        lease_seconds: float,
-        budget_seconds: float,
-    ) -> tuple[float, bool]:
-        """Wait until the publisher holds books that would renew this scope.
-
-        Returns the seconds waited and whether such books arrived.  The
-        manifest is re-read only when the file changes; a scope the
-        publisher does not carry returns at once, since no generation will
-        bring it.  ``QUOTE_PUBLISHER_WAIT_BUDGET_SECONDS`` says why.
-        """
-
-        started = time.monotonic()
-        last_identity: tuple[int, int] | None = None
-        station = str(station_id).strip().upper()
-        while True:
-            if self.stop_requested:
-                return time.monotonic() - started, False
-            try:
-                stat = os.stat(self.market_manifest_path)
-                identity: tuple[int, int] | None = (
-                    stat.st_mtime_ns, stat.st_size,
-                )
-            except OSError:
-                identity = None
-            if identity is not None and identity != last_identity:
-                last_identity = identity
-                try:
-                    manifest = next(
-                        (
-                            item["manifest"]
-                            for item in self._resident_ws_scope_catalog()
-                            if str(item.get("event_date") or "") == str(event_date)
-                            and str(item.get("station_id") or "").strip().upper()
-                            == station
-                            and isinstance(item.get("manifest"), Mapping)
-                        ),
-                        None,
-                    )
-                except Exception:  # noqa: BLE001 -- mid-write; read again
-                    manifest = {}
-                if manifest is None:
-                    return time.monotonic() - started, False
-                floor = publisher_book_floor_v1(manifest) if manifest else None
-                if floor is not None and (
-                    floor
-                    + timedelta(seconds=float(lease_seconds))
-                    - datetime.now(timezone.utc)
-                ).total_seconds() > QUOTE_EVIDENCE_REFRESH_SECONDS:
-                    return time.monotonic() - started, True
-            waited = time.monotonic() - started
-            if waited >= float(budget_seconds):
-                return waited, False
-            time.sleep(
-                min(QUOTE_PUBLISHER_POLL_SECONDS, float(budget_seconds) - waited)
-            )
-
-    def _refresh_scope_day_evidence(
-        self,
-        activation: Mapping[str, Any],
-        *,
-        event_date: str,
-        as_of_utc: str,
-        stations: Collection[str] | None = None,
-    ) -> dict[str, Any]:
-        """Re-read one event day's books and restate its evidence.
-
-        The publisher rewrites the scope catalog every couple of seconds, so
-        this is a bounded file read and the same validation path the cycle's
-        first pass took -- no quote is fetched, recomputed or reinterpreted.
-        It exists because the compile loop outlives the quote lease.
-
-        ``stations`` restates only those stations of the day (the decision
-        loop's reach, ``quote_refresh_reach_v1``); None restates them all.
-        ``day_scope_manifest_count`` says how many the whole day had, so a
-        caller can tell a day with nothing to restate from a subset that
-        has nothing.
-        """
-
-        catalog = self._resident_ws_scope_catalog()
-        day_items = [
-            item
-            for item in catalog
-            if str(item.get("event_date") or "") == str(event_date)
-            and isinstance(item.get("manifest"), Mapping)
-            and item.get("probability_evidence_fresh") is True
-            and not item.get("scope_blocker")
-        ]
-        wanted = (
-            None if stations is None
-            else {str(station).strip().upper() for station in stations}
-        )
-        day_scopes = [
-            item["manifest"]
-            for item in day_items
-            if wanted is None
-            or str(
-                item.get("station_id")
-                or _scope_manifest_station_day(item["manifest"])[0]
-                or ""
-            ).strip().upper() in wanted
-        ]
-        if not day_scopes:
-            return {
-                "event_date": str(event_date),
-                "state": "no_scope_manifest",
-                "day_scope_manifest_count": len(day_items),
-            }
-        # One pass per day state, each under the registry view its own state
-        # and listing authorization admit -- the rule the cycle's first pass
-        # uses; see _admitted_evidence_groups.  The refreshed snapshot the
-        # caller is waiting for belongs to the scopes that can still trade,
-        # so the open group's result is the one returned -- but a
-        # not-started group present in the same day still gets its evidence
-        # written rather than skipped, and one group's contract failure does
-        # not take the other group's refresh with it.
-        #
-        # Full, never evidence-cache-only: the point of the refresh is the
-        # snapshot the compile reads, and a cache-only pass returns before
-        # writing it and would leave the loop compiling against the stamp it
-        # was already failing on.
-        # The listing keys only decide what happens to a ``not_started``
-        # group (``_admitted_evidence_groups``), and reading them re-runs
-        # ``_decision_scopes`` over the fleet: 2 s a refresh, 46 s of 105 on
-        # 2026-10-03 15:35Z, where every refresh was of an open day.  Read
-        # only when the manifests restated hold such a group -- and only for
-        # the scopes in it: admission asks each manifest's own key and
-        # nothing else, and the fleet's took 2.8 s a refresh under load on
-        # 2026-10-04 05:15Z, 54 refreshes of the not-started 2026-10-05.
-        not_started = [
-            _scope_manifest_station_day(item)
-            for state, group in _group_scope_manifests_by_day_state(day_scopes)
-            if state == "not_started"
-            for item in group
-        ]
-        listing_stations = {station for station, _day in not_started if station}
-        listing_days = {day for _station, day in not_started}
-        outcomes, refused = self._materialize_evidence_groups(
-            activation,
-            manifests=day_scopes,
-            listing_scope_keys=(
-                self._listing_entry_scope_keys(
-                    as_of_utc=as_of_utc,
-                    event_date=(
-                        next(iter(listing_days)) if len(listing_days) == 1 else None
-                    ),
-                    station_ids=listing_stations or None,
-                )
-                if not_started
-                else frozenset()
-            ),
-            full_materialization=True,
-        )
-        succeeded = [item for item in outcomes if "error" not in item]
-        if not succeeded:
-            if outcomes:
-                raise outcomes[0]["error"]
-            return {
-                "event_date": str(event_date),
-                "state": "no_admitted_scope",
-                "refused_scope_count": len(refused),
-                "refused_scopes": refused[:10],
-            }
-        result = dict(succeeded[0]["ingress"])
-        result["day_scope_manifest_count"] = len(day_items)
-        failed = [item for item in outcomes if "error" in item]
-        if failed:
-            result["evidence_group_failures"] = [
-                self._evidence_group_summary(item) for item in failed
-            ]
-        return result
-
-    def _listing_entry_scope_keys(
-        self,
-        *,
-        as_of_utc: str,
-        event_date: str | None = None,
-        station_ids: Collection[str] | None = None,
-    ) -> frozenset[str]:
-        """Charter 48 listing scopes as ``STATION|DATE`` keys."""
-
-        return frozenset(
-            f"{str(station).upper()}|{day}"
-            for station, day in self._listing_entry_scopes(
-                as_of_utc=as_of_utc,
-                station_allowlist=(
-                    frozenset(str(item).upper() for item in station_ids)
-                    if station_ids is not None
-                    else None
-                ),
-                event_date=event_date,
-            )
-        )
-
-    def _materialize_evidence_groups(
-        self,
-        activation: Mapping[str, Any],
-        *,
-        manifests: Sequence[Mapping[str, Any]],
-        listing_scope_keys: Collection[str],
-        full_materialization: bool,
-        skip: Collection[tuple[str, str]] = (),
-    ) -> "tuple[list[dict[str, Any]], list[str]]":
-        """Materialize one event day group by group, each under its own view.
-
-        A group that fails its evidence contract -- no registry scope, no
-        book, nothing materialized -- fails as that group: the error is kept
-        on its outcome, unraised, and the next group is still passed.  Which
-        groups a cycle depends on, and what to do when those fail, is the
-        caller's decision; this function only refuses to let one group's
-        refusal stand in for another's.  Anything that is not a contract
-        failure (a locked database, a memory ceiling) is not a property of
-        the group and still propagates.
-
-        ``skip`` names ``(event_date, day_state)`` groups already passed this
-        cycle.
-        """
-
-        passes, refused = _admitted_evidence_groups(
-            manifests, listing_scope_keys=listing_scope_keys
-        )
-        skipped = {(str(day), str(state)) for day, state in skip}
-        outcomes: list[dict[str, Any]] = []
-        for day_state, listing_pass, group in passes:
-            scopes = sorted({
-                scope
-                for scope in (_scope_manifest_station_day(item) for item in group)
-                if scope[0] and scope[1]
-            })
-            event_date = scopes[0][1] if scopes else str(
-                group[0].get("event_date") or ""
-            )
-            if (event_date, day_state) in skipped:
-                continue
-            outcome: dict[str, Any] = {
-                "event_date": event_date,
-                "day_state": day_state,
-                "listing_day_pass": listing_pass,
-                "scopes": scopes,
-            }
-            try:
-                with self._temporary_scope_manifest(
-                    _merge_scope_manifests(group)
-                ) as group_manifest_path:
-                    outcome["ingress"] = (
-                        self._materialize_market_evidence_from_manifest(
-                            activation,
-                            manifest_path=group_manifest_path,
-                            full_materialization=full_materialization,
-                            listing_day_pass=listing_pass,
-                        )
-                    )
-            except ContractError as exc:
-                setattr(exc, EVIDENCE_GROUP_SCOPES_ATTR, frozenset(scopes))
-                outcome["error"] = exc
-            outcomes.append(outcome)
-        return outcomes, refused
-
-    def _materialize_cycle_market_evidence(
-        self,
-        activation: Mapping[str, Any],
-        *,
-        sweep_scopes: Sequence[Mapping[str, Any]],
-        selected_scope: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """The cycle's evidence: the selected scope's date, then listed days.
-
-        The main pass serves every scope of the selected scope's event date,
-        not that scope alone -- see the sweep -- and around midnight that
-        date is open at some stations and not started at others, so it is
-        one pass per day-state group, each under the view
-        ``_admitted_evidence_groups`` gives it.  The selected scope may be a
-        listed one: charter 85 leads the rotation with any scope holding a
-        position, whatever its day.
-
-        The cycle depends on the group holding the selected scope.  If that
-        group refuses, the cycle falls back to another group that did not,
-        then to a listed day's pass, and writes the lead's blocker against
-        the lead's own open scopes.  Only when every group refused is the
-        cycle failed, and only after the listed days have been passed --
-        with the exception confined to the groups that raised it.
-
-        Returns ``market_ingress`` (the receipt the compile reads),
-        ``materialized_at`` per day, ``serve_listing``, ``listing_stations``,
-        ``lead_listing_scopes`` and ``error`` (to raise, or None).
-        """
-
-        current_day = str(selected_scope.get("event_date") or "")
-        selected_key = (
-            str(selected_scope.get("station_id") or "").upper(),
-            current_day,
-        )
-        materialized_at: dict[str, float] = {}
-        # One admission set for both passes.  Read here rather than before
-        # selection: a scope that crossed its midnight since then is open now
-        # and must not borrow the listed view.
-        listing_scope_keys = self._listing_entry_scope_keys(
-            as_of_utc=utc_now()
-        )
-        current_outcomes, current_refused = self._materialize_evidence_groups(
-            activation,
-            manifests=[
-                item for item in sweep_scopes
-                if str(item.get("event_date") or "") == current_day
-            ],
-            listing_scope_keys=listing_scope_keys,
-            full_materialization=bool(
-                selected_scope["probability_evidence_fresh"]
-            ),
-        )
-        lead = next(
-            (item for item in current_outcomes if selected_key in item["scopes"]),
-            None,
-        ) or next(
-            (
-                item for item in current_outcomes
-                if item["day_state"]
-                == str(selected_scope.get("event_day_state") or "")
-            ),
-            None,
-        )
-        current_ok = [item for item in current_outcomes if "error" not in item]
-        if current_ok:
-            materialized_at[current_day] = time.monotonic()
-
-        # Charter 48, one day at a time.  _merge_scope_manifests refuses to
-        # fuse across event days because everything downstream reads a single
-        # event_date off the merged document, so a listed day gets its own
-        # merged manifests and its own passes, and its evidence lands in the
-        # same cache the current day's does.  Never fatal.
-        #
-        # One cycle serves the current day, the next serves the listed days.
-        # Restoring charter 48 roughly doubled the scopes a cycle carries --
-        # 45 to between 82 and 90 -- and the cycle went from 462 seconds to
-        # over 2,800 without completing, which stopped P0 for three hours.
-        # Halving is enough because the two days are not equally urgent: a
-        # listed day is entered on a window measured in days.
-        #
-        # A listed day is a (station, day) whose local day has not started --
-        # not a date other than the fleet's current one -- so the current
-        # date's own not-started group is a listed day too; the groups the
-        # main pass already passed are skipped rather than restated.
-        serve_listing = self._take_listing_scope_turn()
-        listing_days = sorted({
-            key.split("|", 1)[1] for key in listing_scope_keys if "|" in key
-        })
-        passed = {
-            (item["event_date"], item["day_state"]) for item in current_outcomes
-        }
-        listing_evidence: list[dict[str, Any]] = []
-        listing_outcomes: list[dict[str, Any]] = []
-        for listing_day in (listing_days if serve_listing else ()):
-            day_scopes = [
-                item for item in sweep_scopes
-                if str(item.get("event_date") or "") == listing_day
-            ]
-            if not day_scopes:
-                listing_evidence.append({
-                    "event_date": listing_day,
-                    "state": "no_scope_manifest",
-                })
-                continue
-            try:
-                outcomes, _refused = self._materialize_evidence_groups(
-                    activation,
-                    manifests=day_scopes,
-                    listing_scope_keys=listing_scope_keys,
-                    # Full, not evidence-cache-only.  The compile reads
-                    # basket_official_ws_snapshot and a cache-only pass
-                    # returns before writing it, so a listed day got fresh
-                    # evidence and a snapshot left over from its last full
-                    # pass -- measured 47 seconds behind the current day's,
-                    # against a 60-second lease.
-                    full_materialization=True,
-                    skip=passed,
-                )
-            except Exception as exc:  # noqa: BLE001 -- observational
-                listing_evidence.append({
-                    "event_date": listing_day,
-                    "state": "blocked_fail_closed",
-                    "reason": f"{type(exc).__name__}:{exc}"[:200],
-                })
-                continue
-            for item in outcomes:
-                if "error" in item:
-                    listing_evidence.append({
-                        "event_date": listing_day,
-                        "day_state": item["day_state"],
-                        "state": "blocked_fail_closed",
-                        "reason": (
-                            f"{type(item['error']).__name__}:{item['error']}"
-                        )[:200],
-                    })
-                else:
-                    listing_evidence.append(item["ingress"])
-            if any("error" not in item for item in outcomes):
-                materialized_at[listing_day] = time.monotonic()
-            listing_outcomes.extend(outcomes)
-
-        listing_ok = [item for item in listing_outcomes if "error" not in item]
-        source = (
-            lead if lead is not None and "error" not in lead
-            else (current_ok[0] if current_ok else None)
-        ) or (listing_ok[0] if listing_ok else None)
-        groups_receipt = [
-            self._evidence_group_summary(item) for item in current_outcomes
-        ]
-        error: BaseException | None = None
-        if source is None:
-            failed = [item for item in current_outcomes if "error" in item]
-            error = (
-                lead["error"] if lead is not None and "error" in lead
-                else (
-                    failed[0]["error"] if failed
-                    else ContractError("resident_target_ws_sweep_manifest_empty")
-                )
-            )
-            setattr(error, EVIDENCE_GROUP_SCOPES_ATTR, frozenset(
-                scope for item in failed for scope in item["scopes"]
-            ))
-            market_ingress: dict[str, Any] = {
-                "state": "blocked_fail_closed",
-                "reason": f"{type(error).__name__}:{error}",
-                "event_date": current_day,
-                "writes_target_ssot": False,
-            }
-        else:
-            market_ingress = source["ingress"]
-            if lead is not None and "error" in lead and lead["day_state"] == "open":
-                # The lead's scopes would have been this cycle's compile.
-                # They are not compiled now, so the ledger records why --
-                # their own blocker, not the fallback's absence of one.
-                lead_reason = f"{type(lead['error']).__name__}:{lead['error']}"
-                receipts = self._commit_blocked_scopes(
-                    scopes=list(lead["scopes"]),
-                    reason_codes=self._blocker_reason_codes(lead_reason),
-                    details={
-                        "blocked_scope_decision_version": 1,
-                        "exception_type": type(lead["error"]).__name__,
-                        "exception_reason": str(lead["error"]),
-                        "evidence_group_day_state": lead["day_state"],
-                        "no_market_snapshot_written": True,
-                        "no_intents_written": True,
-                        "no_capital_reserved": True,
-                        "no_orders_submitted": True,
-                        "execution_mode": PRODUCTION_EXECUTION_MODE,
-                    },
-                    created_at_utc=utc_now(),
-                )
-                if isinstance(market_ingress, dict):
-                    market_ingress["evidence_group_blocked_decisions"] = (
-                        self._blocked_receipt_summary(receipts)
-                    )
-        if isinstance(market_ingress, dict):
-            market_ingress["evidence_groups"] = groups_receipt
-            if current_refused:
-                market_ingress["evidence_group_refused_scopes"] = (
-                    current_refused[:10]
-                )
-            if listing_evidence:
-                market_ingress["listing_day_evidence"] = listing_evidence
-        materialized_listing = [
-            item for item in (*current_ok, *listing_ok)
-            if item["listing_day_pass"]
-        ]
-        return {
-            "market_ingress": market_ingress,
-            "materialized_at": materialized_at,
-            "serve_listing": serve_listing,
-            "listing_stations": {
-                station
-                for item in materialized_listing
-                for station, _day in item["scopes"]
-            },
-            "lead_listing_scopes": (
-                set(source["scopes"])
-                if source is not None and source["listing_day_pass"]
-                else set()
-            ),
-            "error": error,
-        }
-
-    @staticmethod
-    def _evidence_group_summary(outcome: Mapping[str, Any]) -> dict[str, Any]:
-        """One evidence group's receipt line, without its ingress payload."""
-
-        error = outcome.get("error")
-        ingress = outcome.get("ingress")
-        return {
-            "event_date": str(outcome.get("event_date") or ""),
-            "day_state": str(outcome.get("day_state") or ""),
-            "listing_day_pass": bool(outcome.get("listing_day_pass")),
-            "station_count": len(outcome.get("scopes") or ()),
-            "state": (
-                "blocked_fail_closed"
-                if error is not None
-                else str((ingress or {}).get("state") or "")
-            ),
-            "reason": (
-                f"{type(error).__name__}:{error}"[:200]
-                if error is not None
-                else str((ingress or {}).get("reason") or "")[:200]
-            ),
-        }
-
-    def _materialize_market_evidence(self, activation: Mapping[str, Any]) -> dict[str, Any]:
-        return self._materialize_market_evidence_from_manifest(
-            activation,
-            manifest_path=self.market_manifest_path,
-        )
-
-    def _materialize_market_evidence_from_manifest(
-        self,
-        activation: Mapping[str, Any],
-        *,
-        manifest_path: Path,
-        full_materialization: bool = True,
-        listing_day_pass: bool = False,
-    ) -> dict[str, Any]:
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "writes_target_ssot": False,
-            }
-        _manifest_read_started = time.perf_counter()
-        remaining_budget = _resolve_target_remaining_budget()
-        manifest_path = Path(manifest_path).expanduser().resolve()
-        manifest_root, _manifest_quotes = load_official_ws_quotes(
-            manifest_path
-        )
-        station_allowlist = _manifest_station_allowlist(manifest_root)
-        # The pass's own head, before either sub-pass.  The market-ingress
-        # window measured 472.1s on 2026-09-09 while the two spans inside it
-        # -- cache and snapshot -- accounted for 100.7s, so the rest was
-        # attributed to nothing.  Name the head and the whole pass, and what
-        # is left over is the call site's, not this function's.
-        self._add_span(
-            "market_evidence_manifest_read",
-            (time.perf_counter() - _manifest_read_started) * 1000.0,
-            label=f"{len(station_allowlist)} stations",
-        )
-        manifest_event_date = (
-            str(manifest_root.get("target_local_date") or "").strip()
-            if station_allowlist
-            else ""
-        )
-        if station_allowlist and not manifest_event_date:
-            raise RuntimeError("target_market_manifest_event_date_missing")
-        # One station's missing quotes are that station's problem.  This was
-        # a list comprehension, so the first ``ContractError`` aborted the
-        # whole pass: the stations after it never had their evidence
-        # materialized at all, and the cycle-level decision written for every
-        # one of the 45 carried the failing station's reason.  Measured
-        # 2026-08-20..22: 923 of 942 ``official_ws_evidence_complete_scope_missing``
-        # blockages were a *different* station's gap, most of them CYYZ's
-        # five unsubscribed buckets.  The remedy for a station with no book
-        # is to skip that station, which is what the per-scope contract
-        # already says; hoisting it to the fleet was the defect.
-        evidence_cache_failures: list[dict[str, str]] = []
-        if station_allowlist:
-            evidence_cache_receipts = []
-            # One manifest, one event day -- _merge_scope_manifests refuses
-            # to fuse across days on purpose, because everything downstream
-            # reads a single event_date off the merged document.  A listed
-            # day therefore gets its own merged manifest and its own pass at
-            # the call site; this function stays single-day, as its contract
-            # has always been.
-            evidence_scopes = [
-                (station_id, manifest_event_date)
-                for station_id in station_allowlist
-            ]
-            current_day_materialized = 0
-            _evidence_cache_started = time.perf_counter()
-            for station_id, scope_event_date in evidence_scopes:
-                try:
-                    evidence_cache_receipts.append(
-                        materialize_official_ws_evidence_cache(
-                            self.commit_conn,
-                            manifest_path=manifest_path,
-                            station_id=station_id,
-                            event_date=scope_event_date,
-                            commit=True,
-                            include_listing_days=listing_day_pass,
-                        )
-                    )
-                    if scope_event_date == manifest_event_date:
-                        current_day_materialized += 1
-                except ContractError as exc:
-                    evidence_cache_failures.append({
-                        "station_id": station_id,
-                        "event_date": scope_event_date,
-                        "reason": f"{type(exc).__name__}:{exc}",
-                    })
-            self._add_span(
-                "market_evidence_cache_pass",
-                (time.perf_counter() - _evidence_cache_started) * 1000.0,
-                label=f"{len(evidence_scopes)} stations",
-            )
-            # Counted in the loop, not inferred from the receipt: the
-            # receipt does not have to carry an event_date, and reading one
-            # off it turned every cycle fatal the moment listing scopes were
-            # added -- 51 scopes materialized and the filter still saw none.
-            if not current_day_materialized:
-                # Nothing was materialized for any station, so there is no
-                # partial pass to keep -- fail the way the single-scope
-                # contract does, naming what was skipped.
-                #
-                # For every group, including one whose day has not begun.
-                # This used to take ``optional_pass`` and return quietly for
-                # such a group, on the belief that a day before its first
-                # midnight has no registry scope to materialize (2026-09-01).
-                # It has one: the group was reading the started-day registry
-                # because its caller never passed ``listing_day_pass``.  A
-                # listed group admitted under its own view that still
-                # materializes nothing is a real gap, and the caller confines
-                # it to that group (``_materialize_evidence_groups``).
-                raise ContractError(
-                    "official_ws_evidence_complete_scope_missing:"
-                    + str(len(evidence_cache_failures))
-                    + " skipped:"
-                    + "; ".join(
-                        f"{row['station_id']}:{row['reason']}"
-                        for row in evidence_cache_failures[:5]
-                    )
-                )
-        else:
-            evidence_cache_receipts = [
-                materialize_official_ws_evidence_cache(
-                    self.commit_conn,
-                    manifest_path=manifest_path,
-                    commit=True,
-                )
-            ]
-        evidence_cache = {
-            "state": (
-                "committed" if not evidence_cache_failures
-                else "committed_with_skipped_scopes"
-            ),
-            "skipped_scope_count": len(evidence_cache_failures),
-            "skipped_scopes": evidence_cache_failures[:10],
-            "station_allowlist": list(station_allowlist),
-            "receipts": evidence_cache_receipts,
-        }
-        if not full_materialization:
-            return {
-                "state": "evidence_cache_only",
-                "writes_target_ssot": True,
-                "full_materialization": False,
-                "station_allowlist": list(station_allowlist),
-                "event_date": manifest_event_date,
-                "evidence_cache": evidence_cache,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-        # Per station, for the same reason the evidence cache above is per
-        # station: one station's missing book is that station's problem, and
-        # hoisting it to the fleet is what stops the day being written at all.
-        # That fix was made for the cache and not for the snapshot, and the
-        # snapshot is the row the compile actually reads -- so a single
-        # station raising here left every other station of the day on
-        # whatever generation it last had, and the mid-loop refresh, which
-        # calls straight back into this function, could never renew anything.
-        # Measured 2026-09-01: one refresh attempt, recorded ineffective, the
-        # day's refresh disabled behind it, and ten scopes on
-        # production_quote_expired with books minutes past their lease.
-        snapshot_failures: list[dict[str, str]] = []
-        first_snapshot_error: ContractError | None = None
-        try:
-            if station_allowlist:
-                resident_receipts = []
-                _snapshot_started = time.perf_counter()
-                for station_id in station_allowlist:
-                    try:
-                        resident_receipts.append(
-                            materialize_resident_no_live_market_evidence(
-                                self.commit_conn,
-                                manifest_path=manifest_path,
-                                activation_path=self.activation_path,
-                                remaining_budget_usdc=remaining_budget,
-                                policy_authority_scope=str(
-                                    activation["policy_authority_scope"]
-                                ),
-                                station_id=station_id,
-                                event_date=manifest_event_date,
-                                materialize_ws_cache=False,
-                                include_listing_days=listing_day_pass,
-                            )
-                        )
-                    except ContractError as exc:
-                        if first_snapshot_error is None:
-                            first_snapshot_error = exc
-                        snapshot_failures.append({
-                            "station_id": str(station_id),
-                            "event_date": manifest_event_date,
-                            "reason": f"{type(exc).__name__}:{exc}"[:200],
-                        })
-                self._add_span(
-                    "market_evidence_snapshot_pass",
-                    (time.perf_counter() - _snapshot_started) * 1000.0,
-                    label=f"{len(station_allowlist)} stations",
-                )
-                if not resident_receipts and first_snapshot_error is not None:
-                    # Nothing written for any station: there is no partial
-                    # pass to keep, so fail exactly as the whole-fleet form
-                    # did -- by raising the station's own error, unwrapped.
-                    # The blocker recorded against the scope has to stay the
-                    # real one; a synthetic "n stations skipped" heading in
-                    # front of it is precisely the substitution this function
-                    # already refuses to make one level down.  Who else was
-                    # skipped is carried in the receipt below, where a count
-                    # belongs.
-                    raise first_snapshot_error
-            else:
-                resident_receipts = [
-                    materialize_resident_no_live_market_evidence(
-                        self.commit_conn,
-                        manifest_path=manifest_path,
-                        activation_path=self.activation_path,
-                        remaining_budget_usdc=remaining_budget,
-                        policy_authority_scope=str(activation["policy_authority_scope"]),
-                        materialize_ws_cache=False,
-                    )
-                ]
-            result = {
-                "state": (
-                    "committed" if not snapshot_failures
-                    else "committed_with_skipped_scopes"
-                ),
-                "station_allowlist": list(station_allowlist),
-                "skipped_scope_count": len(snapshot_failures),
-                "skipped_scopes": snapshot_failures[:10],
-                "receipts": resident_receipts,
-            }
-        except Exception as exc:
-            return {
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "writes_target_ssot": True,
-                # Preserve the already registry-verified scope even when a
-                # downstream readiness gate (for example cash authority)
-                # fails.  Dropping it here caused the outer worker to replace
-                # the real blocker with target_market_station_allowlist_scope_required.
-                "station_allowlist": list(station_allowlist),
-                "event_date": manifest_event_date,
-                "evidence_cache": evidence_cache,
-                # Who else could not be written, beside the one whose error
-                # this is.  The reason above stays the station's own; this
-                # says how much of the day went with it.
-                "skipped_scope_count": len(snapshot_failures),
-                "skipped_scopes": snapshot_failures[:10],
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-        return {
-            # The lane's own state stays "committed": callers branch on it and
-            # a partial pass is still a pass that wrote.  What was skipped is
-            # named here rather than folded into the word, because a count
-            # dropped silently reads as full coverage -- and the nested
-            # market_evidence receipt says "committed_with_skipped_scopes" for
-            # a reader who wants it in one word.
-            "state": "committed",
-            "writes_target_ssot": True,
-            "station_allowlist": list(station_allowlist),
-            "event_date": manifest_event_date,
-            "snapshot_skipped_scope_count": len(snapshot_failures),
-            "snapshot_skipped_scopes": snapshot_failures[:10],
-            "market_evidence": result,
-            "evidence_cache": evidence_cache,
-        }
 
     #: Charter 126.  How stale an evidence-only scope's last capture may be
     #: before this cycle takes another.  Not the decision cadence: a scope
@@ -15289,1740 +11048,29 @@ class TargetProductionWorker:
         or 16
     )
 
-    def _evidence_only_capture_scopes(
-        self,
-        day_window_scopes: Sequence[Mapping[str, Any]],
-        *,
-        decidable: Sequence[Mapping[str, Any]],
-    ) -> list[Mapping[str, Any]]:
-        """Scopes this cycle may not act on but must still record.
 
-        The interval is held in memory on purpose.  A restart resets it,
-        which costs one extra capture per scope and never a missed one --
-        the opposite direction from the rotation cursors, where a reset
-        starves the tail, and the only direction that is safe for a rule
-        whose whole point is that a missed quote cannot be refetched.
-        """
-
-        if self.EVIDENCE_ONLY_CAPTURE_MIN_INTERVAL_SECONDS <= 0.0:
-            return []
-        decidable_keys = {
-            str(item.get("scope_key") or "") for item in decidable
-        }
-        captured = getattr(self, "_evidence_only_last_captured", None)
-        if captured is None:
-            captured = {}
-            self._evidence_only_last_captured = captured
-        elapsed_floor = float(
-            self.EVIDENCE_ONLY_CAPTURE_MIN_INTERVAL_SECONDS
-        )
-        clock = time.monotonic()
-        due: list[tuple[float, str, Mapping[str, Any]]] = []
-        for item in day_window_scopes:
-            key = str(item.get("scope_key") or "")
-            if not key or key in decidable_keys:
-                continue
-            last = captured.get(key)
-            if last is not None and (clock - float(last)) < elapsed_floor:
-                continue
-            # Never captured sorts first, then longest since.  A bound that
-            # dropped the same tail every cycle would be the starvation this
-            # whole change exists to remove.
-            due.append((float(last) if last is not None else -1.0, key, item))
-        due.sort(key=lambda row: (row[0], row[1]))
-        return [
-            item for _last, _key, item
-            in due[: self.MAX_EVIDENCE_ONLY_SCOPES_PER_CYCLE]
-        ]
-
-    def _mark_evidence_only_captured(
-        self,
-        evidence_only: Sequence[Mapping[str, Any]],
-        *,
-        swept: Sequence[Mapping[str, Any]],
-        as_of_utc: str,
-    ) -> None:
-        """Stamp only the evidence-only scopes the sweep actually carried.
-
-        The sweep drops scopes of an unrelated event day and stops at its
-        own cap, so a scope offered here and not taken must not be marked as
-        captured -- that would push its next attempt out by the whole
-        interval for a book that was never written.
-        """
-
-        del as_of_utc
-        captured = getattr(self, "_evidence_only_last_captured", None)
-        if captured is None:
-            captured = {}
-            self._evidence_only_last_captured = captured
-        taken = {
-            str(manifest.get("scope_key") or "")
-            for manifest in swept
-            if isinstance(manifest, Mapping)
-        }
-        clock = time.monotonic()
-        for item in evidence_only:
-            key = str(item.get("scope_key") or "")
-            if key and key in taken:
-                captured[key] = clock
 
     #: How many recent verdict changes one scope row keeps.  A ring, not a
     #: log: the table must answer "since when, and what stopped it" without
     #: growing with the cycle rate.
     WS_SCOPE_SERVING_TRANSITIONS_KEPT = 8
 
-    def _record_ws_scope_serving_state(
-        self,
-        catalog: Sequence[Mapping[str, Any]],
-        *,
-        as_of_utc: str,
-    ) -> dict[str, Any]:
-        """Persist each scope's serving verdict, on change only.
 
-        The actionable filter is silent by construction: a scope it drops
-        simply is not swept, so no book is written and no decision row is
-        raised, and the station looks identical to one nobody published.
-        ``_ws_scope_catalog_summary`` names the drops, but only into
-        status.json, which the next cycle overwrites -- so on 2026-09-09,
-        when ZUUU|2026-09-09 went 21.6 hours without a book across the first
-        13.2 hours of its own event day, the verdict that would have said
-        why no longer existed anywhere.
 
-        One row per (station, event_date), rewritten only when the verdict
-        changes.  ``state_since_utc`` and ``last_actionable_at_utc`` are the
-        answer to an outage; the ring beside them says what the last few
-        changes were.  Never fatal: a diagnostic that can stop a decision
-        cycle is worse than the blindness it removes.
-        """
 
-        if self.commit_conn is None or not catalog:
-            return {"state": "not_attempted", "written": 0}
-        rows = {}
-        for item in catalog:
-            station_id = str(item.get("station_id") or "")
-            event_date = str(item.get("event_date") or "")
-            if not station_id or not event_date:
-                continue
-            blocker = str(item.get("scope_blocker") or "")
-            fresh = item.get("probability_evidence_fresh") is True
-            rows[(station_id, event_date)] = {
-                "event_day_state": str(item.get("event_day_state") or ""),
-                "probability_stage": str(item.get("probability_stage") or ""),
-                "probability_evidence_fresh": 1 if fresh else 0,
-                "scope_blocker": blocker,
-                "actionable": 1 if (fresh and not blocker) else 0,
-            }
-        if not rows:
-            return {"state": "empty_catalog", "written": 0}
-        written = 0
-        unserved: list[dict[str, Any]] = []
-        try:
-            existing = {
-                (str(row[0]), str(row[1])): row
-                for row in self.commit_conn.execute(
-                    "SELECT station_id,event_date,event_day_state,"
-                    "probability_stage,probability_evidence_fresh,"
-                    "scope_blocker,actionable,state_since_utc,"
-                    "last_actionable_at_utc,transition_count,"
-                    "recent_transitions_json"
-                    " FROM basket_target_ws_scope_serving_state"
-                )
-            }
-            changes: list[tuple] = []
-            for (station_id, event_date), verdict in sorted(rows.items()):
-                previous = existing.get((station_id, event_date))
-                unchanged = previous is not None and (
-                    str(previous[2]) == verdict["event_day_state"]
-                    and str(previous[3]) == verdict["probability_stage"]
-                    and int(previous[4]) == verdict[
-                        "probability_evidence_fresh"
-                    ]
-                    and str(previous[5]) == verdict["scope_blocker"]
-                    and int(previous[6]) == verdict["actionable"]
-                )
-                last_actionable = (
-                    as_of_utc if verdict["actionable"]
-                    else (str(previous[8]) if previous and previous[8] else None)
-                )
-                if unchanged:
-                    if verdict["actionable"]:
-                        # Only the "still being served" stamp moves, and it
-                        # is the one field an outage is measured against.
-                        changes.append((
-                            station_id, event_date, verdict, previous,
-                            as_of_utc, str(previous[7]), False,
-                        ))
-                    else:
-                        unserved.append({
-                            "scope_key": f"{station_id}|{event_date}",
-                            "since": str(previous[7]),
-                            "blocker": verdict["scope_blocker"]
-                            or "resident_target_ws_probability_stale",
-                        })
-                    continue
-                changes.append((
-                    station_id, event_date, verdict, previous,
-                    last_actionable, as_of_utc, True,
-                ))
-                if not verdict["actionable"]:
-                    unserved.append({
-                        "scope_key": f"{station_id}|{event_date}",
-                        "since": as_of_utc,
-                        "blocker": verdict["scope_blocker"]
-                        or "resident_target_ws_probability_stale",
-                    })
-            if changes:
-                with _writer_transaction(
-                    self.commit_conn,
-                    savepoint="ws_scope_serving_state",
-                ):
-                    for (
-                        station_id, event_date, verdict, previous,
-                        last_actionable, state_since, is_change,
-                    ) in changes:
-                        ring = []
-                        if previous is not None and previous[10]:
-                            try:
-                                loaded = json.loads(str(previous[10]))
-                                if isinstance(loaded, list):
-                                    ring = [
-                                        row for row in loaded
-                                        if isinstance(row, Mapping)
-                                    ]
-                            except (TypeError, ValueError):
-                                ring = []
-                        if is_change:
-                            ring.append({
-                                "at": as_of_utc,
-                                "actionable": bool(verdict["actionable"]),
-                                "blocker": verdict["scope_blocker"],
-                                "fresh": bool(
-                                    verdict["probability_evidence_fresh"]
-                                ),
-                                "stage": verdict["probability_stage"],
-                                "day_state": verdict["event_day_state"],
-                            })
-                            ring = ring[
-                                -self.WS_SCOPE_SERVING_TRANSITIONS_KEPT:
-                            ]
-                        transition_count = (
-                            (int(previous[9]) + 1)
-                            if previous is not None and is_change
-                            else (int(previous[9]) if previous is not None else 1)
-                        )
-                        payload = {
-                            "station_id": station_id,
-                            "event_date": event_date,
-                            **verdict,
-                            "state_since_utc": state_since,
-                            "last_actionable_at_utc": last_actionable,
-                            "transition_count": transition_count,
-                            "recent_transitions_json": json.dumps(
-                                ring, sort_keys=True, ensure_ascii=False
-                            ),
-                        }
-                        self.commit_conn.execute(
-                            "INSERT INTO basket_target_ws_scope_serving_state("
-                            "station_id,event_date,event_day_state,"
-                            "probability_stage,probability_evidence_fresh,"
-                            "scope_blocker,actionable,state_since_utc,"
-                            "last_actionable_at_utc,transition_count,"
-                            "recent_transitions_json,updated_at,"
-                            "content_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                            " ON CONFLICT(station_id,event_date) DO UPDATE SET"
-                            " event_day_state=excluded.event_day_state,"
-                            " probability_stage=excluded.probability_stage,"
-                            " probability_evidence_fresh="
-                            "excluded.probability_evidence_fresh,"
-                            " scope_blocker=excluded.scope_blocker,"
-                            " actionable=excluded.actionable,"
-                            " state_since_utc=excluded.state_since_utc,"
-                            " last_actionable_at_utc="
-                            "excluded.last_actionable_at_utc,"
-                            " transition_count=excluded.transition_count,"
-                            " recent_transitions_json="
-                            "excluded.recent_transitions_json,"
-                            " updated_at=excluded.updated_at,"
-                            " content_sha256=excluded.content_sha256",
-                            (
-                                station_id,
-                                event_date,
-                                verdict["event_day_state"],
-                                verdict["probability_stage"],
-                                verdict["probability_evidence_fresh"],
-                                verdict["scope_blocker"],
-                                verdict["actionable"],
-                                state_since,
-                                last_actionable,
-                                transition_count,
-                                payload["recent_transitions_json"],
-                                as_of_utc,
-                                content_sha256(payload),
-                            ),
-                        )
-                        written += 1
-        except Exception as exc:  # noqa: BLE001
-            # A cycle must not fail because its own bookkeeping failed.
-            return {
-                "state": "error",
-                "reason": f"{type(exc).__name__}:{exc}"[:200],
-                "written": written,
-            }
-        unserved.sort(key=lambda row: str(row["since"]))
-        return {
-            "state": "recorded",
-            "scope_count": len(rows),
-            "written": written,
-            "unserved_scope_count": len(unserved),
-            # Longest first: the one an operator should look at.
-            "longest_unserved": unserved[:5],
-        }
 
-    @staticmethod
-    def _ws_scope_catalog_summary(
-        catalog: Sequence[Mapping[str, Any]],
-    ) -> dict[str, Any]:
-        """Name every scope the actionable filter drops, and why.
 
-        The filter that selects actionable scopes is a silent one: a scope
-        that fails it simply does not appear downstream, so a station whose
-        probability expired is indistinguishable from one that was never
-        published.  This is the only place those scopes are reported.
-        """
 
-        blocked: list[dict[str, str]] = []
-        for item in catalog:
-            fresh = item.get("probability_evidence_fresh") is True
-            blocker = str(item.get("scope_blocker") or "")
-            if fresh and not blocker:
-                continue
-            blocked.append({
-                "scope_key": str(item.get("scope_key") or ""),
-                "station_id": str(item.get("station_id") or ""),
-                "event_date": str(item.get("event_date") or ""),
-                "event_day_state": str(item.get("event_day_state") or ""),
-                "probability_stage": str(item.get("probability_stage") or ""),
-                "reason": (
-                    blocker or "resident_target_ws_probability_stale"
-                ),
-            })
-        return {
-            "scope_count": len(catalog),
-            "actionable_scope_count": len(catalog) - len(blocked),
-            "blocked_scope_count": len(blocked),
-            "blocked_scopes": sorted(
-                blocked, key=lambda row: row["scope_key"]
-            ),
-        }
 
-    def _resident_ws_scope_catalog(self) -> list[dict[str, Any]]:
-        """Verify and expose each bounded resident WS scope in memory."""
 
-        root = load_bounded_json(self.market_manifest_path)
-        if not isinstance(root, Mapping):
-            raise ContractError("resident_target_ws_manifest_mapping_required")
-        if str(root.get("schema") or "") != MULTI_SCOPE_WS_MANIFEST_SCHEMA:
-            # Legacy one-scope manifests remain readable during the cutover.
-            manifest = dict(root)
-            station_allowlist = _manifest_station_allowlist(manifest)
-            event_date = str(
-                manifest.get("target_local_date") or ""
-            ).strip()
-            if not station_allowlist or not event_date:
-                raise ContractError(
-                    "resident_target_ws_legacy_scope_invalid"
-                )
-            return [{
-                "scope_key": f"{station_allowlist[0]}|{event_date}",
-                "station_id": station_allowlist[0],
-                "event_date": event_date,
-                "event_day_state": "open",
-                "probability_stage": "",
-                "manifest": manifest,
-            }]
-        if _resident_ws_manifest_paused(root):
-            # User ruling 2026-11-10 「关闭期间停订」: every book-reading lane
-            # is off, so the publisher holds no socket.  No scope has books,
-            # which is an empty catalog -- not a torn manifest that would end
-            # the cycle before its probability work.
-            return []
-        if (
-            root.get("state") != "connected"
-            or root.get("source")
-            != "official_polymarket_clob_websocket"
-            or root.get("evidence_only") is not True
-            or root.get("authorizes_order") is not False
-            or root.get("calls_order_gateway") is not False
-            or root.get("live_submit_authorized") is not False
-            or int(root.get("orders_submitted", -1)) != 0
-            or not _manifest_content_sha_matches(root)
-        ):
-            raise ContractError(
-                "resident_target_ws_multi_scope_boundary_invalid"
-            )
-        summaries = root.get("scopes")
-        nested_by_scope = root.get("scope_manifests")
-        if (
-            not isinstance(summaries, list)
-            or not isinstance(nested_by_scope, Mapping)
-            or not 1 <= len(summaries) <= MAX_RESIDENT_WS_SCOPES
-            or len(nested_by_scope) != len(summaries)
-        ):
-            raise ContractError(
-                "resident_target_ws_multi_scope_cardinality_invalid"
-            )
-        catalog: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for summary in summaries:
-            if not isinstance(summary, Mapping):
-                raise ContractError(
-                    "resident_target_ws_scope_summary_invalid"
-                )
-            scope_key = str(summary.get("scope_key") or "").strip()
-            station_id = str(summary.get("station_id") or "").strip()
-            event_date = str(summary.get("event_date") or "").strip()
-            day_state = str(
-                summary.get("event_day_state") or ""
-            ).strip()
-            stage = str(
-                summary.get("probability_stage") or ""
-            ).strip()
-            probability_evidence_fresh = summary.get(
-                "probability_evidence_fresh"
-            )
-            nested = nested_by_scope.get(scope_key)
-            nested_stations = (
-                _manifest_station_allowlist(nested)
-                if isinstance(nested, Mapping)
-                else ()
-            )
-            if (
-                not scope_key
-                or scope_key in seen
-                or scope_key != f"{station_id}|{event_date}"
-                or day_state not in {"open", "not_started"}
-                or not isinstance(nested, Mapping)
-                or nested.get("schema")
-                != "clob_ws_latest_quote_snapshot_v1"
-                or nested.get("state") != "connected"
-                or nested.get("source")
-                != "official_polymarket_clob_websocket"
-                or nested.get("evidence_only") is not True
-                or nested.get("authorizes_order") is not False
-                or nested.get("calls_order_gateway") is not False
-                or nested.get("live_submit_authorized") is not False
-                or int(nested.get("orders_submitted", -1)) != 0
-                or str(nested.get("scope_key") or "") != scope_key
-                or str(nested.get("event_day_state") or "") != day_state
-                or str(nested.get("target_local_date") or "")
-                != event_date
-                or nested_stations != (station_id,)
-                or str(
-                    (nested.get("probability_authority") or {}).get(
-                        "stage"
-                    )
-                ) != stage
-                or probability_evidence_fresh not in {True, False}
-                or (
-                    nested.get("probability_authority") or {}
-                ).get("evidence_fresh") is not probability_evidence_fresh
-                or str(summary.get("scope_manifest_sha256") or "")
-                != str(nested.get("snapshot_sha256") or "")
-                or not _manifest_content_sha_matches(nested)
-            ):
-                raise ContractError(
-                    "resident_target_ws_scope_binding_invalid"
-                )
-            if day_state == "not_started" and stage not in {"P0", "P0-M", ""}:
-                raise ContractError(
-                    "resident_target_ws_future_stage_forbidden"
-                )
-            scope_blocker = ""
-            if day_state == "not_started" and not stage:
-                # A rootless listing-day scope: subscribed at listing (charter
-                # 48) so its book records from the first quote, while no
-                # probability claim exists yet to preselect from.  It must be
-                # observational, not fatal -- treating it as a forbidden stage
-                # killed this whole catalog on the first rootless scope, which
-                # silenced every healthy scope's preselection and open-day
-                # decision for as long as one unrooted listing existed.
-                scope_blocker = "resident_target_ws_future_scope_rootless"
-            elif day_state == "not_started" and probability_evidence_fresh is not True:
-                # A stale future scope is observational only.  Keep it in the
-                # catalog for auditability, but do not let one station-day
-                # suppress healthy open scopes or create a future P0 action.
-                scope_blocker = "resident_target_ws_future_probability_stale"
-            if day_state == "open" and stage not in {"P0", "P0-M", "P1", ""}:
-                raise ContractError(
-                    "resident_target_ws_open_scope_probability_stage_invalid"
-                )
-            if day_state == "open" and not stage:
-                # A rootless open scope: the market trades but no probability
-                # root ever compiled for it (a listing-day subscription whose
-                # station never landed a packet).  Same doctrine as the
-                # rootless future scope above -- keep recording its book,
-                # block decisions on it alone, never let it kill the catalog.
-                scope_blocker = "resident_target_ws_open_scope_rootless"
-            if (
-                day_state == "open"
-                and stage in {"P0", "P0-M"}
-                and probability_evidence_fresh is not True
-            ):
-                # Keep the blocker attached to this station-day.  The worker
-                # below excludes it from the actionable scope set while
-                # allowing other fresh scopes to proceed independently.
-                scope_blocker = (
-                    "resident_target_ws_open_scope_pre_p1_probability_stale"
-                )
-            if (
-                day_state == "open"
-                and stage == "P1"
-                and probability_evidence_fresh is not True
-            ):
-                # A stale open P1 is excluded by the freshness test either
-                # way, but without a blocker it left no trace at all: it is
-                # not a not-started scope, so it raises no preliminary
-                # decision, and the actionable filter drops it silently.  A
-                # station whose P1 expired then looks identical to one that
-                # was never scanned.
-                scope_blocker = (
-                    "resident_target_ws_open_scope_p1_probability_stale"
-                )
-            seen.add(scope_key)
-            catalog.append({
-                "scope_key": scope_key,
-                "station_id": station_id,
-                "event_date": event_date,
-                "event_day_state": day_state,
-                "probability_stage": stage,
-                "probability_evidence_fresh": probability_evidence_fresh,
-                "scope_blocker": scope_blocker,
-                "manifest": dict(nested),
-            })
-        return sorted(catalog, key=lambda item: item["scope_key"])
 
-    @staticmethod
-    def _ws_scope_manifest_age_sec(
-        scope: Mapping[str, Any],
-        *,
-        now: datetime,
-    ) -> float:
-        """How old this scope's book is, by the clock the compile will use.
 
-        ``compile_p0_preselection`` rejects a manifest whose
-        ``connection_observed_at`` is further than the performance budget's
-        ``max_ws_snapshot_age_sec`` from the evaluation instant.  Measuring
-        the same quantity here is what lets the sweep re-read *before* that
-        check can fail rather than discovering it forty scopes in.
 
-        An unreadable or unclocked stamp returns infinity: re-read rather
-        than compile against a manifest whose age cannot be established.
-        """
 
-        nested = scope.get("manifest")
-        observed = ""
-        if isinstance(nested, Mapping):
-            observed = str(nested.get("connection_observed_at") or "")
-        if not observed:
-            return float("inf")
-        try:
-            parsed = datetime.fromisoformat(observed.replace("Z", "+00:00"))
-        except ValueError:
-            return float("inf")
-        if parsed.tzinfo is None:
-            return float("inf")
-        return (now - parsed).total_seconds()
 
-    @staticmethod
-    def _forward_preselection_order(
-        scope_keys: Sequence[str],
-        *,
-        resume_at: str,
-        priority: Collection[str] = (),
-    ) -> list[str]:
-        """The catalog's own order, rotated to where the last pass stopped.
 
-        Every scope still appears exactly once -- this moves where a pass
-        begins, not what it covers.  It matters only when a pass does not
-        reach the end: without it the survivors are always the same head of
-        the alphabet, and the stations behind the truncation point are
-        starved every cycle rather than served on the next one.
 
-        ``priority`` (user ruling, 2026-09-05: the rotation serves the
-        station-days that hold live positions first) is lifted to the head
-        of the pass in its rotated order; the cursor still walks the whole
-        list, so nothing behind it is starved for longer than before.
-        """
 
-        order = list(scope_keys)
-        if resume_at in order:
-            start = order.index(resume_at)
-            order = order[start:] + order[:start]
-        wanted = {str(key) for key in priority}
-        if not wanted:
-            return order
-        return (
-            [key for key in order if key in wanted]
-            + [key for key in order if key not in wanted]
-        )
-
-    def _ledger_held_scope_keys(self) -> frozenset[str]:
-        """The station-days the reconciliation ledger says the book holds.
-
-        ``STATION|EVENT_DATE`` keys, the forward catalog's spelling: every
-        scope with a settled live BUY not yet sold flat.  These are the
-        scopes where money is already at risk, and the rotation serves them
-        first (user ruling, 2026-09-05) -- a half-filled basket waiting
-        behind forty flat scopes is the one place a truncated pass costs
-        real money.  Empty when the ledger tables are absent or the read
-        fails: the rotation then falls back to its own order.
-        """
-
-        conn = self.commit_conn if self.commit_conn is not None else self.conn
-        try:
-            rows = conn.execute(
-                "SELECT c.station_id, c.event_date,"
-                " SUM(CASE WHEN upper(i.order_action)='SELL'"
-                "          THEN -r.filled_size ELSE r.filled_size END) AS net"
-                " FROM basket_target_order_reconciliations r"
-                " JOIN basket_target_order_intents i"
-                "   ON i.order_intent_id=r.order_intent_id"
-                " JOIN basket_target_execution_cycles c"
-                "   ON c.cycle_id=i.cycle_id"
-                " WHERE r.state IN ('resolved_filled','resolved_partial')"
-                " GROUP BY c.station_id, c.event_date"
-            ).fetchall()
-        except sqlite3.Error:
-            return frozenset()
-        return frozenset(
-            f"{str(station).strip().upper()}|{str(day).strip()}"
-            for station, day, net in rows
-            if float(net or 0.0) > 1e-9
-        )
-
-    @staticmethod
-    def _forward_preselection_scope_skipped(scope: Any) -> bool:
-        """Whether this scope has no forward preselection to make right now."""
-
-        return (
-            not isinstance(scope, Mapping)
-            or scope.get("event_day_state") != "not_started"
-            or not scope.get("probability_evidence_fresh")
-            or bool(scope.get("scope_blocker"))
-        )
-
-    @staticmethod
-    def _scope_input_fingerprint(scope: Mapping[str, Any]) -> tuple[str, str]:
-        """What this scope's answer depends on: its probability and its book.
-
-        Returned as a pair so the two can be compared separately -- a new
-        envelope changes the answer, a moved book only may -- rather than as
-        one hash that would make every quote tick look like new evidence.
-        """
-
-        nested = scope.get("manifest")
-        if not isinstance(nested, Mapping):
-            return ("", "")
-        envelope_id = str(
-            (nested.get("probability_authority") or {}).get("envelope_id")
-            or ""
-        )
-        observed = ""
-        quotes = nested.get("quotes_by_token")
-        if isinstance(quotes, Mapping):
-            observed = max(
-                (
-                    str(quote.get("book_observed_at") or "")
-                    for quote in quotes.values()
-                    if isinstance(quote, Mapping)
-                ),
-                default="",
-            )
-        return (envelope_id, observed)
-
-    @staticmethod
-    def _warm_window_weight(
-        scope: Mapping[str, Any],
-        *,
-        as_of_utc: str,
-    ) -> float:
-        """How likely this station-day's high is still being set right now.
-
-        Measured, not assumed: across 1022 observed station-days the daily
-        high landed between 10:00 and 17:00 local 80% of the time, peaking at
-        15:00 but only 17.6% there -- so the signal is the window, not a
-        distance from any one hour.  Inside it an arriving observation can
-        still change the answer and the weight is 1; outside it decays with
-        hours from the nearest edge and reaches almost nothing overnight.
-
-        An unreadable timezone weighs low rather than raising: the rotation
-        orders work, and refusing to order one scope would hold up every
-        scope behind it.
-        """
-
-        nested = scope.get("manifest")
-        timezone_name = (
-            str(nested.get("target_timezone") or "")
-            if isinstance(nested, Mapping)
-            else ""
-        )
-        if not timezone_name:
-            return 0.05
-        try:
-            local = datetime.fromisoformat(
-                str(as_of_utc).replace("Z", "+00:00")
-            ).astimezone(ZoneInfo(timezone_name))
-        except (ValueError, KeyError, ZoneInfoNotFoundError):
-            return 0.05
-        hour = local.hour + local.minute / 60.0
-        # Not a flat window.  A plateau gave every station between 10:00 and
-        # 17:00 the identical score, so thirty-one of them tied at 1.0 and
-        # the ordering fell through to the tie-break, which is the scope key
-        # -- the alphabet, again, with a station at 10:09 ahead of one at
-        # 15:09.  The measured distribution is not flat either: of 1022
-        # observed station-days the high landed at 15:00 seven times more
-        # often than at 10:00, so the hour's own share of highs is the
-        # weight, interpolated between the measured points and floored so a
-        # quiet station still has a score for ageing to lift.
-        share = _warm_hour_share(hour)
-        return max(0.05, share / _WARM_HOUR_PEAK_SHARE)
-
-    @classmethod
-    def _scope_rotation_key(
-        cls,
-        scope: Mapping[str, Any],
-        *,
-        as_of_utc: str,
-        last_served: Mapping[str, Any] | None,
-        quota_usdc: float | None,
-        held: bool = False,
-    ) -> tuple[int, int, float, float, str]:
-        """Order scopes by what recompiling one now is actually worth.
-
-        ``held`` -- the station-day holds a live position in the
-        reconciliation ledger -- leads everything (user ruling, 2026-09-05:
-        the rotation serves the scopes with money at risk first).
-
-        The rotation hands out scarce compute, and every serve costs a
-        compile plus the SQLite writes behind it -- the store crossed its
-        size ceiling once already today -- so the ordering is by expected
-        value of the recompute, not by name.  It was the scope key, which is
-        the ICAO code: on a live catalog all thirteen stations then inside
-        their warm window sorted to positions 13-27 because Asia's codes
-        begin with R, W and Z, while the small hours took positions 0-8.
-
-        One ordering above the score, because it is not tradable against
-        anything: the event day under way precedes the day not started.  A
-        day being decided now cannot wait for one being planned.
-
-        A market never compiled is not a tier -- see below -- it is maximal
-        new evidence, which is what it actually is.
-
-        Within a tier, the score multiplies what would be gained:
-
-        - *new evidence*: a fresh probability envelope changes the answer, a
-          moved book may, and neither means the recompute reproduces the plan
-          it already has.  This is the term that matters most, because it is
-          the one that makes the rotation skip stations with nothing to say.
-        - *warm window*: whether the high is still being set locally.
-        - *actionable capital*: a station the allocator funded can act on
-          what it finds; one it could not fund to a whole basket cannot.
-
-        Ties break to the longest unserved, which is also why the caller
-        tracks serve times per station rather than advancing a cursor over
-        positions -- the ordering is recomputed every cycle, so a positional
-        cursor visits positions, not stations.
-        """
-
-        day_state = str(scope.get("event_day_state") or "")
-        # The day being decided leads the day being planned; that is the only
-        # ordering strong enough to override the score.  "Never compiled" is
-        # deliberately *not* a tier of its own: at a cold start every scope
-        # is unseen, so a tier would flatten them all and hand the ordering
-        # straight back to the scope key -- the alphabetical behaviour this
-        # replaced.  It enters the score instead, as maximal new evidence,
-        # which is exactly what it is.
-        tier = 0 if day_state == "open" else 1
-
-        envelope_id, observed_at = cls._scope_input_fingerprint(scope)
-        if last_served is None:
-            evidence = 1.0
-        elif envelope_id and envelope_id != str(
-            last_served.get("envelope_id") or ""
-        ):
-            evidence = 1.0
-        elif observed_at and observed_at > str(
-            last_served.get("book_observed_at") or ""
-        ):
-            evidence = 0.5
-        else:
-            # Nothing moved.  Recompiling reproduces the same plan and pays
-            # the full write cost for it; keep it possible, not preferred.
-            evidence = 0.1
-
-        actionable = (
-            1.0
-            if quota_usdc is None or float(quota_usdc) > 0.0
-            else 0.2
-        )
-        # Ageing is multiplicative, and it is what makes "nobody starves" a
-        # guarantee rather than a hope.  Breaking ties by serve time does
-        # nothing here because the scores are continuous and almost never
-        # equal: a station inside its warm window scored 0.1 against 0.027
-        # for one at dawn, and simply kept winning.  Growing the score with
-        # time waited means a quiet station rises until it is served -- in
-        # roughly three hours at that ratio -- so a position there is still
-        # revisited even on a day when nothing about it changes.
-        waited_hours = 0.0
-        served_at = str((last_served or {}).get("served_at_utc") or "")
-        if served_at:
-            try:
-                waited_hours = max(
-                    0.0,
-                    (
-                        datetime.fromisoformat(
-                            str(as_of_utc).replace("Z", "+00:00")
-                        )
-                        - datetime.fromisoformat(
-                            served_at.replace("Z", "+00:00")
-                        )
-                    ).total_seconds()
-                    / 3600.0,
-                )
-            except ValueError:
-                waited_hours = 0.0
-        ageing = 1.0 + min(waited_hours, ROTATION_AGEING_CAP_HOURS)
-        score = (
-            evidence
-            * cls._warm_window_weight(scope, as_of_utc=as_of_utc)
-            * actionable
-            * ageing
-        )
-        # Ascending sort: lower tier first, then higher score.  The scope key
-        # only ever settles an exact tie, so the ordering stays deterministic
-        # without the alphabet deciding anything that matters.
-        return (
-            0 if held else 1,
-            tier,
-            -score,
-            0.0,
-            str(scope.get("scope_key") or ""),
-        )
-
-    @staticmethod
-    def _starved_event_dates(
-        scopes: Sequence[Mapping[str, Any]],
-        *,
-        served: Mapping[str, Mapping[str, Any]],
-        as_of_utc: str,
-    ) -> set[str]:
-        """Open event days whose last capture is older than the bound.
-
-        A day never captured at all counts as starved from the moment it has
-        a scope, which is the case this exists for: a day opens, its P1 stage
-        starts speaking, and the ordering has no reason to prefer it because
-        every one of its stations is at local midnight.
-        """
-
-        try:
-            now = datetime.fromisoformat(str(as_of_utc).replace("Z", "+00:00"))
-        except ValueError:
-            return set()
-        latest: dict[str, str] = {}
-        present: set[str] = set()
-        for scope in scopes:
-            day = str(scope.get("event_date") or "")
-            if not day or str(scope.get("event_day_state") or "") != "open":
-                continue
-            present.add(day)
-            stamp = str(
-                (served.get(str(scope.get("scope_key") or "")) or {})
-                .get("served_at_utc") or ""
-            )
-            if stamp and stamp > latest.get(day, ""):
-                latest[day] = stamp
-        starved: set[str] = set()
-        for day in present:
-            stamp = latest.get(day)
-            if not stamp:
-                starved.add(day)
-                continue
-            try:
-                served_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            except ValueError:
-                starved.add(day)
-                continue
-            if (now - served_at).total_seconds() > EVENT_DAY_CAPTURE_BOUND_SEC:
-                starved.add(day)
-        return starved
-
-    def _sweep_scope_manifests(
-        self,
-        open_scopes: Sequence[Mapping[str, Any]],
-        *,
-        selected: Mapping[str, Any],
-        as_of_utc: str,
-    ) -> list[Mapping[str, Any]]:
-        """The scope manifests this cycle should ingest, best first.
-
-        All of them, in the priority order, bounded only by the sweep cap.
-        The cap is not a throughput choice -- 45 stations of inline books is
-        a bounded document either way -- it is the same fail-closed habit as
-        every other resource guard here: a catalog that somehow grew past the
-        station-day ceiling should stop, not swell the write.
-
-        Priority still decides, but now it decides who is ingested first
-        within one cycle rather than who waits minutes for a turn.  The
-        selected scope leads regardless, because the code downstream reads
-        its stage and freshness to decide how much to materialize.
-        """
-
-        _sweep_started = time.perf_counter()
-        ordered = [dict(selected)]
-        seen = {str(selected.get("scope_key") or "")}
-        quotas = (
-            getattr(self, "_portfolio_allocation_last", None) or {}
-        ).get("quota_usdc_by_station")
-        served = getattr(self, "_resident_scope_served", None) or {}
-        listing_days = {
-            day
-            for _station, day in self._listing_entry_scopes(as_of_utc=as_of_utc)
-        }
-        held_scopes = self._ledger_held_scope_keys()
-        for scope in sorted(
-            (dict(item) for item in open_scopes),
-            key=lambda item: self._scope_rotation_key(
-                item,
-                as_of_utc=as_of_utc,
-                last_served=served.get(str(item.get("scope_key") or "")),
-                quota_usdc=(
-                    quotas.get(str(item.get("station_id") or ""))
-                    if isinstance(quotas, Mapping)
-                    else None
-                ),
-                held=(
-                    str(item.get("scope_key") or "") in held_scopes
-                    or _priority_station(item.get("station_id"))
-                ),
-            ),
-        ):
-            key = str(scope.get("scope_key") or "")
-            if key in seen:
-                continue
-            scope_day = str(scope.get("event_date") or "")
-            if (
-                scope_day != str(selected.get("event_date") or "")
-                and scope_day not in listing_days
-            ):
-                # One event day per ingress -- the merged document carries a
-                # single event_date and everything downstream reads it -- so
-                # a scope from an unrelated day still waits for a cycle whose
-                # selection lands on it.  A charter 48 listed day is not
-                # unrelated: it is a day this book may already open on, and
-                # the caller merges and materializes it in its own pass, so
-                # its manifests have to survive the sweep to get there.
-                continue
-            seen.add(key)
-            ordered.append(scope)
-            if (
-                sum(
-                    1
-                    for item in ordered
-                    if str(item.get("event_date") or "")
-                    == str(selected.get("event_date") or "")
-                )
-                >= MAX_FORWARD_P0_STATION_DAYS
-            ):
-                # The cap is a fail-closed ceiling on the current day's
-                # write, which is what it was written for.  Counting listed
-                # scopes against it would let tomorrow starve today.
-                break
-        # Re-read the books at ingest time, keeping the ordering above.
-        # The catalog is captured early in the cycle to decide *which*
-        # scopes to serve, and the stages between that capture and this
-        # sweep cost minutes (the forward-P0 loop alone ran 90s on
-        # 2026-08-20) while a quote's lease is sixty seconds.  Ingesting the
-        # catalog's copies therefore wrote books that were already expired:
-        # every one of that cycle's 172 evidence rows carried one shared
-        # observation stamp 161s behind the compile clock, and 24 of 26
-        # candidates died on ``production_quote_expired``.  The publisher
-        # rewrites the manifest every couple of seconds, so a fresh read
-        # costs one bounded file read and re-validates on the same path.
-        # A scope that vanished or failed re-validation keeps the copy the
-        # ordering was decided on rather than dropping out of the sweep.
-        fresh_manifests: dict[str, Mapping[str, Any]] = {}
-        try:
-            for scope in self._resident_ws_scope_catalog():
-                scope_key = str(scope.get("scope_key") or "")
-                manifest = scope.get("manifest")
-                if scope_key and isinstance(manifest, Mapping):
-                    fresh_manifests[scope_key] = manifest
-        except ContractError:
-            fresh_manifests = {}
-        swept = [
-            fresh_manifests.get(
-                str(item.get("scope_key") or ""), item["manifest"]
-            )
-            for item in ordered
-            if isinstance(item.get("manifest"), Mapping)
-        ]
-        self._add_span(
-            "sweep_scope_manifests",
-            (time.perf_counter() - _sweep_started) * 1000.0,
-            label=f"{len(swept)} scopes",
-        )
-        return swept
-
-    def _select_resident_open_ws_scope(
-        self,
-        open_scopes: Sequence[Mapping[str, Any]],
-        *,
-        as_of_utc: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Serve the station-day closest to deciding, without starving any.
-
-        The rotation used to be the scope key's alphabetical order, which is
-        the ICAO code, which has nothing to do with when a station-day is
-        settled.  Measured on a live catalog it was actively perverse: every
-        one of the thirteen stations then within three hours of its warmest
-        hour sorted into positions 13-27, because they are the Asian codes and
-        Asia begins with R, W and Z -- while positions 0-8 went to stations at
-        one and two in the morning, thirteen hours from anything happening.
-
-        The basket is a bet on the day's high, so information arrives while a
-        station is warming and is nearly worthless before that.  Scopes are
-        therefore ordered by how close local time is to the warm hours, and
-        the cursor still advances through the whole ordering, so a station
-        that is far from its peak is served later rather than never.
-        """
-
-        if not open_scopes:
-            return None
-        if len(open_scopes) > MAX_FORWARD_P0_STATION_DAYS:
-            raise ContractError(
-                "resident_target_ws_open_scope_station_day_cap_exceeded"
-            )
-        as_of = as_of_utc or utc_now()
-        served = getattr(self, "_resident_scope_served", None)
-        if served is None:
-            served = {}
-            self._resident_scope_served = served
-        quotas = (
-            getattr(self, "_portfolio_allocation_last", None) or {}
-        ).get("quota_usdc_by_station")
-        # One ingress serves one event day (the sweep filters to the selected
-        # day), so a day that never wins the ordering is not merely served
-        # late -- it is not captured at all.  That is what happened on
-        # 2026-08-15: through the 16:00Z hour every one of the 136 captures
-        # went to 08-15 and 08-16 got none, which is precisely the hour
-        # 08-16's local day opens across Asia and its P1 stage first speaks.
-        # The ordering was right to prefer 08-15 -- 08-16's stations were at
-        # their own local midnight, the coldest point of the warm-window
-        # curve -- but the P1 decisions landed in that hour regardless, and
-        # with no book within thirty minutes of them, twelve stations
-        # produced no basket for the whole day.
-        #
-        # So the guarantee is at the day level, where the starvation is, and
-        # it only fires once a day has actually been starved.  Scoring is
-        # untouched: on any cycle where no open day is overdue this picks
-        # exactly what it picked before.
-        candidates = [dict(item) for item in open_scopes]
-        overdue = self._starved_event_dates(
-            candidates, served=served, as_of_utc=as_of
-        )
-        # The starved scopes themselves, not every scope sharing their date.
-        # A date is starved at the stations where it is open, and it is
-        # relieved only by serving one of those: a listed scope of the same
-        # date is not itself open, is never stamped against the date, and
-        # outranks the open ones whenever it holds a position (charter 85).
-        # Admitting it here let it take the guarantee every cycle.  Measured
-        # 2026-09-13: NZWN opened 2026-09-14 at 12:00Z, which made the 14th a
-        # starved open date; LFPB|2026-09-14, listed and held, then won every
-        # selection, and 2026-09-13 -- the day under way at 44 stations --
-        # wrote no book from 12:02Z on.
-        eligible = [
-            item for item in candidates
-            if str(item.get("event_date") or "") in overdue
-            and str(item.get("event_day_state") or "") == "open"
-        ] or candidates
-        held_scopes = self._ledger_held_scope_keys()
-        selected = min(
-            eligible,
-            key=lambda item: self._scope_rotation_key(
-                item,
-                as_of_utc=as_of,
-                last_served=served.get(str(item.get("scope_key") or "")),
-                quota_usdc=(
-                    quotas.get(str(item.get("station_id") or ""))
-                    if isinstance(quotas, Mapping)
-                    else None
-                ),
-                held=(
-                    str(item.get("scope_key") or "") in held_scopes
-                    or _priority_station(item.get("station_id"))
-                ),
-            ),
-        )
-        envelope_id, observed_at = self._scope_input_fingerprint(selected)
-        # Recorded per scope, not as a position: the ordering is rebuilt from
-        # current time and current evidence every cycle, so a positional
-        # cursor would march through positions while the stations under them
-        # changed.  Remembering what each scope was last served with is what
-        # makes "nothing moved since" answerable at all.
-        served[str(selected.get("scope_key") or "")] = {
-            "served_at_utc": as_of,
-            "envelope_id": envelope_id,
-            "book_observed_at": observed_at,
-        }
-        if len(served) > MAX_FORWARD_P0_STATION_DAYS * 2:
-            for key in sorted(
-                served, key=lambda k: str(served[k].get("served_at_utc") or "")
-            )[: len(served) - MAX_FORWARD_P0_STATION_DAYS]:
-                served.pop(key, None)
-        return selected
-
-    @contextmanager
-    def _temporary_scope_manifest(
-        self,
-        value: Mapping[str, Any],
-    ) -> Iterator[Path]:
-        """Bridge one verified in-memory scope to existing path consumers."""
-
-        assert_process_memory_budget()
-        with tempfile.TemporaryDirectory(
-            prefix="bayes-target-ws-scope-",
-        ) as temporary_root:
-            path = Path(temporary_root) / "manifest.json"
-            _write_started = time.perf_counter()
-            write_bounded_json(path, dict(value))
-            # A merged day of inline books, copied to disk once per pass and
-            # read back once per station by each sub-pass.  Named for the
-            # same reason the pass head is: the market-ingress window's
-            # 472.1s on 2026-09-09 was 100.7s of measured sub-passes and
-            # 371.4s of nothing in particular.
-            self._add_span(
-                "scope_manifest_write",
-                (time.perf_counter() - _write_started) * 1000.0,
-                label=str(value.get("target_local_date") or ""),
-            )
-            try:
-                yield path
-            finally:
-                # TemporaryDirectory removes the only duplicate immediately;
-                # no quote history or failed fragment is retained.
-                assert_process_memory_budget()
-
-    def _materialize_resident_p1(
-        self,
-        *,
-        as_of_utc: str,
-        freshness_seconds: int = 3600,
-        only_scopes: "set[tuple[str, str]] | None" = None,
-    ) -> dict[str, Any]:
-        """Append resident official new-high P1 through the unique compiler."""
-
-        envelope_as_of_utc = as_of_utc
-
-        if self.canonical_source_conn is None:
-            return {
-                "state": "not_configured",
-                "reason": self.canonical_source_error
-                or "resident_canonical_source_not_configured",
-                "writes_target_ssot": False,
-            }
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "writes_target_ssot": False,
-            }
-        assert_process_memory_budget()
-        # Clear the path before compiling: an unreviewed correction in the
-        # live window WILL halt its station-day below, and the standing
-        # policy that lifts it costs about a second.  Detect-and-clear here
-        # makes the halt last one compile instead of one scheduler cycle.
-        with self._span("p1_correction_preclear"):
-            correction_preclear = self._preclear_pending_corrections(
-                as_of_utc=as_of_utc,
-            )
-        with self._span("p1_started_registry_rows"):
-            rows = load_started_registry_rows(
-                self.commit_conn,
-                as_of_utc=as_of_utc,
-            )
-        # Which started scopes hold a committed P0/P0-M/P1 by this clock.
-        # Asked pair by pair on the (station, day, state, decision) index:
-        # the DISTINCT over the whole table this replaces read ~484k rows,
-        # 4.2s, on every P1 pass -- head, chain and fast-lane checkpoint
-        # alike (2026-09-19).  Only membership was ever read from it.
-        probability_scopes: set[tuple[str, str]] = set()
-        for row in rows:
-            pair = (
-                str(row.get("station_id") or "").strip().upper(),
-                str(row.get("event_date") or "").strip(),
-            )
-            if not pair[0] or not pair[1] or pair in probability_scopes:
-                continue
-            if self.commit_conn.execute(
-                "SELECT 1 FROM basket_probability_envelope "
-                "WHERE station_id=? AND event_date=? AND state='COMMITTED' "
-                "AND decision_at_utc<=? AND stage IN ('P0','P0-M','P1') LIMIT 1",
-                (pair[0], pair[1], as_of_utc),
-            ).fetchone():
-                probability_scopes.add(pair)
-        grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for row in rows:
-            station = str(
-                row.get("station_id") or ""
-            ).strip().upper()
-            day = str(row.get("event_date") or "").strip()
-            timezone_name = str(
-                row.get("settlement_timezone") or ""
-            ).strip()
-            if (
-                station
-                and day
-                and timezone_name
-                and (station, day) in probability_scopes
-                and self._event_day_open(
-                    day,
-                    settlement_timezone=timezone_name,
-                    as_of_utc=as_of_utc,
-                )
-            ):
-                grouped.setdefault((station, day), []).append(dict(row))
-        # Charter 148: the chain's second pass, in a cycle whose head already
-        # ran P1 over every scope, is only for the scopes this cycle rebuilt
-        # a root for.
-        if only_scopes is not None:
-            wanted = {
-                (str(station).strip().upper(), str(day).strip())
-                for station, day in only_scopes
-            }
-            grouped = {
-                key: value for key, value in grouped.items() if key in wanted
-            }
-        # Keyed by (station, day), so this counts station-days.  Capping it at
-        # the station count made the whole P1 pass fail the moment a second
-        # event day was open.
-        if len(grouped) > MAX_FORWARD_P0_STATION_DAYS:
-            raise RuntimeError("resident_p1_station_day_scope_cap_exceeded")
-        receipts: list[dict[str, Any]] = []
-        blockers: list[dict[str, str]] = []
-        for (station, day), registry_rows in sorted(grouped.items()):
-            try:
-                scope_label = f"{station}|{day}"
-                with self._span("p1_source_lane", label=scope_label):
-                    expected_source_lane = target_registry_source_lane(
-                        self.commit_conn,
-                        station_id=station,
-                        event_date=day,
-                    )
-                # This one reads the 21GB canonical archive, not the SSOT --
-                # a different file, a different cache, and the only phase of
-                # P1 that leaves the target database.  Timed separately so a
-                # slow archive is never diagnosed as a slow SSOT.
-                with self._span("p1_load_observations", label=scope_label):
-                    observations = load_resident_formal_observations(
-                        self.canonical_source_conn,
-                        registry_rows=registry_rows,
-                        station_id=station,
-                        event_date=day,
-                        as_of_utc=as_of_utc,
-                    )
-                # The observations come from the read-only canonical archive,
-                # but the revision facts P1's lineage must name live in the
-                # target SSOT.  Resolved here, against the same connection the
-                # neighbouring registry lookup uses, rather than by handing the
-                # loader a second database: the loader's job is the strict
-                # as-of read of the archive, and nothing else on that path
-                # needs SSOT access.
-                with self._span("p1_attach_revisions", label=scope_label):
-                    observations = attach_truth_observation_revisions(
-                        self.commit_conn,
-                        observations,
-                        station_id=station,
-                        as_of_utc=as_of_utc,
-                    )
-                if not observations:
-                    continue
-                with self._span("p1_load_envelopes", label=scope_label):
-                    envelopes = load_materialized_probability_envelopes(
-                        self.commit_conn,
-                        station_id=station,
-                        event_date=day,
-                        evaluation_at_utc=envelope_as_of_utc,
-                        expected_source_lane=expected_source_lane,
-                    )
-                prediction_root, predecessor, consumed, rebasing = (
-                    select_p1_replay_base(
-                    envelopes,
-                    as_of_utc=envelope_as_of_utc,
-                    )
-                )
-                source_lanes = {
-                    str(item.get("source_lane") or "").strip().lower()
-                    for item in observations
-                    if str(item.get("source_lane") or "").strip()
-                }
-                # The registry still binds every formal station to exactly
-                # one lane.  An AWC station-day may additionally carry
-                # OOS-governed ASOS substitutes for its own frozen METAR
-                # slots -- same sensor, same slots, admitted by the adapter
-                # at write time -- so the observation set is a subset of
-                # that trio, never a second registry lane.
-                admitted_observation_lanes = set(
-                    admissible_p1_source_lanes(expected_source_lane)
-                )
-                if not source_lanes:
-                    raise ContractError(
-                        "resident_p1_source_lane_ambiguous"
-                    )
-                if not source_lanes <= admitted_observation_lanes:
-                    raise ContractError(
-                        "resident_p1_source_lane_registry_mismatch"
-                    )
-                local_hour = datetime.fromisoformat(
-                    as_of_utc.replace("Z", "+00:00")
-                ).astimezone(
-                    ZoneInfo(prediction_root.settlement_timezone)
-                ).hour
-                local_time_bucket = (
-                    "NIGHT"
-                    if local_hour < 6
-                    else "MORNING"
-                    if local_hour < 12
-                    else "AFTERNOON"
-                    if local_hour < 18
-                    else "EVENING"
-                )
-                maturity_bin = "D0"
-                p1_trajectory_started = time.perf_counter()
-
-                def _resolve_trajectory_scope(bucket: str) -> Any:
-                    """One bucket's active artifact, promoted or candidate.
-
-                    Factored out because the compiler needs one per bucket the
-                    prefix spans, not one for the wall clock: an artifact is
-                    fitted for a single local-time bucket, so a morning step
-                    handed the afternoon's artifact falls to the identity
-                    fallback with its own bucket's activation sitting unused.
-
-                    The resolution itself lives in the evidence store now, so
-                    a measurement can resolve exactly what production would
-                    have served rather than a copy of it that drifts.  The
-                    fallback to the candidate is the 2026-08-18 ruling: the
-                    promotion gate is a label, not the switch on the layer --
-                    refusing to resolve a candidate left 301 of 350 P1
-                    station-days with no trajectory evidence, and P1 without
-                    it finds the settled bucket 45.7% of the time against
-                    75.8% with it.  Strength still rides on the artifact's own
-                    sample size.
-
-                    Artifact scopes are fitted per registry lane; a mixed
-                    observation set (AWC plus scheduled ASOS substitutes) must
-                    not let set iteration order pick a lane no artifact was
-                    ever fitted for.
-                    """
-
-                    return resolve_metar_trajectory_artifact_row(
-                        self.commit_conn,
-                        station_id=station,
-                        source_lane=expected_source_lane,
-                        season_bin=str(
-                            prediction_root.lineage.get("season_bin") or ""
-                        ),
-                        local_time_bucket=bucket,
-                        maturity_bin=maturity_bin,
-                        settlement_definition=str(
-                            prediction_root.lineage.get(
-                                "settlement_definition"
-                            )
-                            or ""
-                        ),
-                        as_of_utc=as_of_utc,
-                    )
-
-                trajectory_row = _resolve_trajectory_scope(local_time_bucket)
-                trajectory_artifact = (
-                    None
-                    if trajectory_row is None
-                    else MetarTrajectoryLikelihoodArtifact.from_mapping(
-                        trajectory_row["artifact"]
-                    )
-                )
-                # One artifact per bucket the day can contain, so every step of
-                # the replayed prefix is governed by the artifact fitted for
-                # the hour it happened in.  The wall-clock bucket keeps the
-                # resolution semantics it has always had, including its
-                # errors; the other three are best-effort, because a scope the
-                # compiler may never reach must not be able to fail a
-                # station-day that works today.  Whatever they refuse is named
-                # in the receipt rather than swallowed.
-                trajectory_artifact_by_bucket: dict[
-                    str, MetarTrajectoryLikelihoodArtifact
-                ] = {}
-                trajectory_scope_blockers: dict[str, str] = {}
-                for candidate_bucket in (
-                    "NIGHT", "MORNING", "AFTERNOON", "EVENING"
-                ):
-                    if candidate_bucket == local_time_bucket:
-                        candidate_row = trajectory_row
-                    else:
-                        try:
-                            candidate_row = _resolve_trajectory_scope(
-                                candidate_bucket
-                            )
-                        except ContractError as exc:
-                            trajectory_scope_blockers[candidate_bucket] = str(
-                                exc
-                            )
-                            continue
-                    if candidate_row is None:
-                        continue
-                    trajectory_artifact_by_bucket[candidate_bucket] = (
-                        MetarTrajectoryLikelihoodArtifact.from_mapping(
-                            candidate_row["artifact"]
-                        )
-                    )
-                self._add_span(
-                    "p1_trajectory_artifact",
-                    (time.perf_counter() - p1_trajectory_started) * 1000.0,
-                    label=scope_label,
-                )
-                # A missing or pre-curve artifact degrades P1, it does not
-                # stop it.  Requiring the hourly-curve successor before any
-                # P1 could run inverted the codebase's own cutover rule --
-                # the incumbent stays active until the successor passes its
-                # gate -- and the arithmetic made the outage open-ended: the
-                # gate needs 20 effective folds, curve-bearing roots exist
-                # only from 2026-08-03, and folds need settled truth, so no
-                # station could promote before late August.  P1 emitted
-                # nothing after 2026-08-01.
-                #
-                # The cost was not just the learned update.  P1 is the only
-                # writer of the reported-high hard bound into the atomic
-                # chain, so while it was dark the system kept pricing buckets
-                # the day's own observations had already excluded.  The
-                # compiler's identity-LR fallback prices nothing it cannot
-                # defend -- likelihood one everywhere, official running high
-                # still hard -- which is exactly the incumbent production ran
-                # on through 2026-08-01.  A promoted curve artifact takes
-                # over the moment one exists.
-                p1_trajectory_mode = p1_trajectory_mode_for_artifact(
-                    trajectory_artifact,
-                    hourly_curve_method_version=(
-                        METAR_TRAJECTORY_CONDITIONAL_HOURLY_CURVE_METHOD_VERSION
-                    ),
-                )
-                p1_compile_started = time.perf_counter()
-                refresh_refusals: list[str] = []
-                packets = compile_station_p1_packets(
-                    state_refresh_refusals_out=refresh_refusals,
-                    predecessor=predecessor,
-                    prediction_root=prediction_root,
-                    observations=observations,
-                    registry_rows=registry_rows,
-                    compilation_at_utc=as_of_utc,
-                    freshness_seconds=freshness_seconds,
-                    decision_floor_at_utc=(
-                        str(
-                            self.commit_conn.execute(
-                                "SELECT MAX(decision_at_utc) "
-                                "FROM basket_probability_envelope "
-                                "WHERE station_id=? AND event_date=? "
-                                "AND stage='P1' AND state='COMMITTED' "
-                                "AND decision_at_utc<=?",
-                                (station, day, as_of_utc),
-                            ).fetchone()[0]
-                            or ""
-                        )
-                        or None
-                    ),
-                    consumed_observation_ids=consumed,
-                    trajectory_artifact=trajectory_artifact,
-                    trajectory_artifact_by_local_time_bucket=(
-                        trajectory_artifact_by_bucket or None
-                    ),
-                    # The regional lane's runs for this station-day, read
-                    # once here; each prefix reads the freshest run its own
-                    # clock could have seen, as a covariate of the joint
-                    # likelihood (charter 150) and nothing else.
-                    regional_runs=load_regional_runs_for_station_day(
-                        self.commit_conn if self.commit_conn is not None else self.conn,
-                        station_id=str(predecessor.station_id),
-                        event_date=str(predecessor.event_date),
-                        as_of_utc=as_of_utc,
-                    ),
-                    regional_debias_artifact=(
-                        load_regional_point_debias_artifact()
-                    ),
-                    # Charter 150: P1 = root x hard bound x g(d | s)**alpha.
-                    # Handed in so a replay rebuilds the same envelope; the
-                    # loader follows the daily refit by modification time.
-                    observation_likelihood_artifact=(
-                        load_p1_observation_likelihood_artifact()
-                    ),
-                    # Charter 275: the station's AWC report rate and the
-                    # previous and event days' reports, one indexed archive
-                    # read; a failed read serves the two report-gap columns
-                    # at the block's own fill.
-                    report_context=self._p1_report_context(
-                        str(predecessor.station_id), str(predecessor.event_date),
-                        str(predecessor.settlement_timezone),
-                    ),
-                    # Charter 282: the day's TX bulletins received by now and
-                    # the daily fit; each step reads its own as-of revision.
-                    tx_bulletins=load_tx_bulletins(
-                        self.commit_conn if self.commit_conn is not None else self.conn,
-                        station_id=str(predecessor.station_id),
-                        event_date=str(predecessor.event_date),
-                        as_of_utc=as_of_utc,
-                    ),
-                    tx_revision_fit=tx_revision_fit_summary(
-                        load_tx_revision_fit()
-                    ),
-                    maturity_bin=maturity_bin,
-                )
-                self._add_span(
-                    "p1_compile_packets",
-                    (time.perf_counter() - p1_compile_started) * 1000.0,
-                    label=scope_label,
-                )
-                if not packets:
-                    # Nothing to write: no new reported high, and the state
-                    # refresh either had nothing newer to read or its clock
-                    # had not lapsed.  Nothing is renewed by copying.
-                    #
-                    # This branch used to append a reaffirmation -- the
-                    # predecessor's probabilities verbatim on a new decision
-                    # clock -- so a hot night's standing high (ZUUU
-                    # 2026-08-13: 31C at 00:06 local, ten morning reports
-                    # under it) would not age the envelope out of service.
-                    # That renewed a belief without updating it: 595 P1
-                    # envelopes written 2026-09-11..12 restated their
-                    # predecessor's numbers byte for byte, on reports the
-                    # walk had examined and not stepped on.  The compiler's
-                    # state refresh (60b24dfb) now recomputes on the current
-                    # clock over the complete prefix in exactly that case, and
-                    # of 2,810 P1 envelopes written after it landed none was a
-                    # reaffirmation.  What remains reachable here is a refresh
-                    # the compiler refused, and a refusal restated as a fresh
-                    # belief is the defect, not the fallback -- it is named in
-                    # the receipt and the envelope ages out on its own grace.
-                    receipts.append({
-                        "station_id": station,
-                        "event_date": day,
-                        "state": "NO_NEW_REPORTED_HIGH",
-                        **(
-                            {"state_refresh_refused": refresh_refusals[-1]}
-                            if refresh_refusals else {}
-                        ),
-                        "observation_count": len(observations),
-                        "p1_update_count": 0,
-                        "trajectory_mode": p1_trajectory_mode,
-                        "soft_likelihood_policy": SOFT_LIKELIHOOD_POLICY,
-                    })
-                    continue
-                final_envelope = ProbabilityEnvelope.from_mapping(
-                    packets[-1]["expected_envelope"]
-                )
-                # A delayed official new-high remains part of the immutable
-                # P1 replay history even when its decision-time freshness has
-                # already elapsed.  Refusing this append leaves the same
-                # observation perpetually unconsumed and blocks every later
-                # cycle.  Persist the deterministic cursor; the independent
-                # stage selector still rejects stale P1 for basket decisions
-                # and cannot silently downgrade to P0.
-                current_consumable = final_envelope.is_servable(as_of_utc)
-                with self._span(
-                    "p1_write_scope", label=scope_label
-                ), _writer_transaction(
-                    self.commit_conn,
-                    savepoint="resident_p1_scope",
-                ):
-                    writes = []
-                    for packet in packets:
-                        envelope = ProbabilityEnvelope.from_mapping(
-                            packet["expected_envelope"]
-                        )
-                        proof = dict(packet["trajectory_proof"])
-                        insert_probability_update_proof(
-                            self.commit_conn,
-                            {
-                                "proof_id": proof["proof_id"],
-                                "proof_kind": (
-                                    "METAR_TRAJECTORY_UPDATE"
-                                ),
-                                "station_id": station,
-                                "event_date": day,
-                                "settlement_timezone": (
-                                    envelope.settlement_timezone
-                                ),
-                                "prediction_root_checkpoint_id": (
-                                    prediction_root.checkpoint_id
-                                ),
-                                "artifact_id_or_none": (
-                                    proof["artifact_id"]
-                                ),
-                                "activation_id_or_none": (
-                                    proof["activation_id"]
-                                ),
-                                "canonical_sequence_sha256_or_none": (
-                                    proof[
-                                        "canonical_observation_sequence_sha256"
-                                    ]
-                                ),
-                                "decision_at_utc": (
-                                    envelope.decision_at_utc
-                                ),
-                                "proof": proof,
-                                "content_sha256": (
-                                    proof["content_sha256"]
-                                ),
-                            },
-                        )
-                        writes.append(
-                            insert_probability_envelope(
-                                self.commit_conn,
-                                envelope,
-                                created_at_utc=str(
-                                    packet["created_at_utc"]
-                                ),
-                            )
-                        )
-                write_count = sum(
-                    1 for write in writes if write.get("wrote") is True
-                )
-                receipts.append({
-                    "station_id": station,
-                    "event_date": day,
-                    "state": (
-                        "COMMITTED"
-                        if write_count
-                        else "ALREADY_COMMITTED"
-                    ),
-                    "observation_count": len(observations),
-                    "p1_update_count": write_count,
-                    "trajectory_mode": p1_trajectory_mode,
-                    "soft_likelihood_policy": SOFT_LIKELIHOOD_POLICY,
-                    # Which local-time buckets had an artifact to govern their
-                    # steps.  ``trajectory_mode`` is the wall-clock bucket's
-                    # answer alone and has been misread as the layer's coverage
-                    # before; this is the coverage.
-                    "trajectory_buckets_resolved": sorted(
-                        trajectory_artifact_by_bucket
-                    ),
-                    "trajectory_scope_blockers": trajectory_scope_blockers,
-                    # Whether the walk closed with a state refresh -- the
-                    # step that recomputes the belief on the current clock
-                    # over the complete prefix.  The compiler swallows a
-                    # refusal there rather than failing the station-day, so
-                    # this is where a refresh that never lands becomes
-                    # visible: on an event day it should be true on most
-                    # scopes that wrote anything at all.
-                    "state_refresh_written": any(
-                        str(packet.get("state_refresh_of_checkpoint_id") or "")
-                        for packet in packets
-                    ),
-                    **(
-                        {"state_refresh_refused": refresh_refusals[-1]}
-                        if refresh_refusals else {}
-                    ),
-                    "p0_rebase": rebasing,
-                    "current_consumable": current_consumable,
-                    "replay_cursor_only": not current_consumable,
-                    "p1_checkpoint_ids": [
-                        str(
-                            packet["expected_envelope"]["checkpoint_id"]
-                        )
-                        for packet in packets
-                    ],
-                    "writes": writes,
-                })
-            except Exception as exc:
-                blockers.append({
-                    "station_id": station,
-                    "event_date": day,
-                    "reason": f"{type(exc).__name__}:{exc}",
-                })
-            assert_process_memory_budget()
-        return {
-            "schema": "bayes_basket_target_resident_p1_ingress_v1",
-            "correction_preclear": correction_preclear,
-            # A correction/revision blocker halts only that station-day.  If
-            # other scopes committed successfully, preserve their P1 chain
-            # and surface the isolated halt as PARTIAL_FAIL_CLOSED; a wholly
-            # blocked pass remains globally blocked.
-            "state": (
-                "PARTIAL_FAIL_CLOSED"
-                if blockers and receipts
-                else "BLOCKED_FAIL_CLOSED"
-                if blockers
-                else "COMMITTED"
-            ),
-            "scope_count": len(grouped),
-            "probability_scope_count": len(probability_scopes),
-            "updated_scope_count": sum(
-                1
-                for item in receipts
-                if item["state"] == "COMMITTED"
-            ),
-            "p1_update_count": sum(
-                int(item.get("p1_update_count") or 0)
-                for item in receipts
-            ),
-            "receipts": receipts,
-            "blockers": blockers,
-            "writes_target_ssot": any(
-                int(item.get("p1_update_count") or 0) > 0
-                for item in receipts
-            ),
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-
-    def _observed_running_high_c(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        as_of_utc: str,
-    ) -> float | None:
-        """The day's observed running high (see ``observed_running_high_c``)."""
-
-        return observed_running_high_c(
-            self.commit_conn,
-            self.canonical_source_conn,
-            station_id=station_id,
-            event_date=event_date,
-            as_of_utc=as_of_utc,
-        )
-
-    def _resting_dead_buckets(
-        self,
-        conn: sqlite3.Connection,
-        *,
-        station_id: str,
-        event_date: str,
-        as_of_utc: str,
-    ) -> tuple[tuple[str, ...], float | None]:
-        """Charter 135 (二)'s dead buckets (see ``resting_dead_buckets``)."""
-
-        if not observed_high_floor_enabled():
-            return (), None
-        return resting_dead_buckets(
-            conn,
-            station_id=station_id,
-            event_date=event_date,
-            running_high=self._observed_running_high_c(
-                station_id=station_id,
-                event_date=event_date,
-                as_of_utc=as_of_utc,
-            ),
-        )
 
     def materialize_resident_p0(
         self,
@@ -17043,6 +11091,27 @@ class TargetProductionWorker:
                 "reason": "resident_p0_inbox_missing",
                 "writes_target_ssot": False,
             }
+        _p0_sig = None
+        try:
+            _p0_st = self.p0_inbox_path.stat()
+            _p0_db = ""
+            for _r in self.commit_conn.execute("PRAGMA database_list"):
+                if str(_r[1]) == "main":
+                    _p0_db = str(_r[2] or "")
+                    break
+            if _p0_db:
+                _p0_sig = (_p0_db, int(_p0_st.st_mtime_ns), int(_p0_st.st_size))
+        except (OSError, sqlite3.Error):
+            _p0_sig = None
+        if (
+            _p0_sig is not None
+            and isinstance(getattr(self, "_last_materialized_p0_inbox_cache", None), tuple)
+            and self._last_materialized_p0_inbox_cache[0] == _p0_sig
+        ):
+            cached_p0 = dict(self._last_materialized_p0_inbox_cache[1])
+            cached_p0["skipped_unchanged"] = True
+            cached_p0["writes_target_ssot"] = False
+            return cached_p0
         inbox = load_bounded_json(self.p0_inbox_path)
         if (
             not isinstance(inbox, Mapping)
@@ -17077,10 +11146,25 @@ class TargetProductionWorker:
         pending_by_scope_clock: dict[
             tuple[str, str, str], ProbabilityEnvelope
         ] = {}
+        committed_pkt_shas: set[str] = getattr(self, "_committed_p0_packet_shas", None)
+        if committed_pkt_shas is None:
+            committed_pkt_shas = set()
+            self._committed_p0_packet_shas = committed_pkt_shas
         for raw in rows:
             try:
                 if not isinstance(raw, Mapping):
                     raise ContractError("resident_p0_inbox_row_invalid")
+                pkt_sha = str(raw.get("packet_content_sha256") or "")
+                if pkt_sha and pkt_sha in committed_pkt_shas:
+                    pkt_inner = raw.get("packet")
+                    if isinstance(pkt_inner, Mapping):
+                        receipts.append({
+                            "station_id": str(pkt_inner.get("station_id") or ""),
+                            "event_date": str(pkt_inner.get("event_date") or ""),
+                            "state": "ALREADY_COMMITTED",
+                            "wrote": False,
+                        })
+                        continue
                 packet = raw.get("packet")
                 if (
                     raw.get("source_class")
@@ -17281,6 +11365,8 @@ class TargetProductionWorker:
                             "state": "ALREADY_COMMITTED",
                             "wrote": False,
                         })
+                        if pkt_sha:
+                            committed_pkt_shas.add(pkt_sha)
                         continue
                     if existing_decision > envelope.decision_at_utc:
                         receipts.append({
@@ -17374,11 +11460,32 @@ class TargetProductionWorker:
                             "checkpoint_id": envelope.checkpoint_id,
                         })
                 receipts.extend(committed_receipts)
+                if not blockers:
+                    for raw in rows:
+                        if isinstance(raw, Mapping):
+                            _ps = str(raw.get("packet_content_sha256") or "")
+                            if _ps:
+                                committed_pkt_shas.add(_ps)
+                committed_p0_stations = {
+                    str(item.get("station_id") or "").strip().upper()
+                    for item in committed_receipts
+                    if item.get("wrote") is True
+                }
+                committed_p0_stations.discard("")
+                if committed_p0_stations:
+                    try:
+                        from . import mos_bayes_runtime  # noqa: PLC0415
+
+                        mos_bayes_runtime.notify_p0_root_updated(
+                            committed_p0_stations
+                        )
+                    except Exception:  # noqa: BLE001 -- advisory wakeup only
+                        pass
             except Exception as exc:
                 blockers.append({
                     "reason": f"{type(exc).__name__}:{exc}",
                 })
-        return {
+        p0_out = {
             "schema": "bayes_basket_target_resident_p0_ingress_v1",
             "state": "BLOCKED_FAIL_CLOSED" if blockers else "COMMITTED",
             "receipts": receipts,
@@ -17391,464 +11498,17 @@ class TargetProductionWorker:
             "live_submit_authorized": False,
             "orders_submitted": 0,
         }
+        if _p0_sig is not None:
+            self._last_materialized_p0_inbox_cache = (_p0_sig, {**p0_out, "receipts": []})
+        return p0_out
 
-    def _materialize_resident_probability_chain(
-        self,
-        *,
-        as_of_utc: str,
-    ) -> dict[str, Any]:
-        """Run the only resident probability event chain in stage order.
 
-        The daemon may refresh bounded NWP inboxes before this method is
-        called.  This method alone owns their SSOT handoff order:
-        NWP/P0 -> METAR/SPECI/P1 (charter 283: P0-M retired, P1 roots on P0).
-        Each stage remains its own atomic append transaction, while the
-        returned receipt makes the order and no-live boundary explicit to the
-        caller.
-        """
 
-        # The chain is the cycle's largest pre-loop cost (239s measured
-        # 2026-08-16) and reported one number for three stages, so which of
-        # them owns it was unknown.  Mark each: the stages run in a fixed
-        # order and never overlap, so the three spans sum to what the single
-        # ``probability_chain`` mark used to report.
-        early = getattr(self, "_early_p1_this_cycle", None)
-        early_ran = isinstance(early, Mapping) and early.get("ran") is True
-        rowid_mark = self._envelope_rowid_ceiling() if early_ran else None
-        p0 = self.materialize_resident_p0(as_of_utc=as_of_utc)
-        self._mark("probability_p0")
-        if not early_ran:
-            p1 = self._materialize_resident_p1(as_of_utc=as_of_utc)
-        else:
-            # The head of the cycle already ran P1 over every scope on the
-            # roots committed before it.  What it could not see is a root
-            # this chain has just rebuilt; those scopes re-root here, exactly
-            # as the single pass would have, and nothing else is read twice.
-            rerooted = self._scopes_rooted_after(rowid_mark)
-            late = (
-                self._materialize_resident_p1(
-                    as_of_utc=as_of_utc,
-                    only_scopes=set(rerooted),
-                )
-                if rerooted else None
-            )
-            p1 = _merge_resident_p1_receipts(
-                early["p1"], late, late_scopes=rerooted
-            )
-        self._mark("probability_p1")
-        blocked_stages = [
-            stage
-            for stage, receipt in (("P0", p0), ("P1", p1))
-            if str(receipt.get("state") or "").upper()
-            == "BLOCKED_FAIL_CLOSED"
-        ]
-        return {
-            "schema": "bayes_basket_target_resident_probability_chain_v1",
-            "stage_order": ["P0", "P1"],
-            "state": (
-                "BLOCKED_FAIL_CLOSED" if blocked_stages else "COMMITTED"
-            ),
-            "blocked_stages": blocked_stages,
-            "as_of_utc": as_of_utc,
-            "p0": p0,
-            "p1": p1,
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
 
-    def _envelope_rowid_ceiling(self) -> int:
-        """The envelope table's newest rowid; append-only, so a watermark."""
 
-        return int(self.commit_conn.execute(
-            "SELECT COALESCE(MAX(rowid),0) FROM basket_probability_envelope"
-        ).fetchone()[0])
 
-    def _scopes_rooted_after(self, after_rowid: int | None) -> list[tuple[str, str]]:
-        """Station-days that gained a committed P0 past ``after_rowid``.
 
-        A rowid range seek; ``stage`` and ``state`` are filtered here rather
-        than in SQL for the reason ``_fresh_committed_envelope_scopes`` gives.
-        """
 
-        if after_rowid is None:
-            return []
-        scopes: set[tuple[str, str]] = set()
-        for station_id, event_date, stage, state in self.commit_conn.execute(
-            "SELECT station_id,event_date,stage,state"
-            " FROM basket_probability_envelope WHERE rowid>?",
-            (int(after_rowid),),
-        ):
-            if state == "COMMITTED" and stage == "P0":
-                scopes.add((
-                    str(station_id or "").strip().upper(),
-                    str(event_date or "").strip(),
-                ))
-        return sorted(scope for scope in scopes if all(scope))
-
-    def _identify_live_observations_for_chain(self) -> dict[str, Any]:
-        """The identity pass at the chain's position, whenever a report landed.
-
-        Until 2026-10-04 this skipped whenever the head pass had run or found
-        nothing uncovered, on the premise that the chain's P1 reads reports
-        as of the head's clock.  It does not: the chain reads as of its own
-        clock, taken after the intent reconcile and the cash-phase flush, so
-        a report that landed in between went into the chain's P1 with no
-        identity pass behind it.  Its envelope carried no truth-revision
-        hash and the atomic-fact gate refused that station-day until the
-        next report (SAEZ 11:16:16Z: cycle head 11:16:15, P1 in the chain
-        at 11:16:37, no identity pass that cycle; 68 such P1s on 10-03).
-
-        The pass decides for itself: it reads the archive watermark now --
-        after the chain's clock -- and skips at no cost when nothing landed
-        since the pass it last staged, and otherwise runs the subset for the
-        stations that moved (charter 181), a few seconds.
-        """
-
-        head = getattr(self, "_early_p1_this_cycle", None)
-        receipt = dict(self._identify_live_observations())
-        receipt["head_pass_state"] = str((head or {}).get("state") or "")
-        return receipt
-
-    def _copy_follow_if_due(self, label: str) -> dict[str, Any] | None:
-        """Charter 257 补记三: the copy-follow lane at a safe writer checkpoint.
-
-        The cluster's fills reach the resident through the fast feed (its own
-        read-only executor, every 15 s); this is where the writer acts on
-        them mid-cycle instead of at the next head or tail -- the head and the
-        tail runs stay, and every write is idempotent on the source key and
-        the intent id.  Never raises: the cycle is not the lane's to stop.
-        """
-
-        if PRODUCTION_EXECUTION_MODE != "production_live":
-            return None
-        connection = getattr(self, "commit_conn", None)
-        if connection is None or getattr(connection, "in_transaction", False):
-            return None
-        from .copy_follow_feed import FEED  # noqa: PLC0415
-        from .strategy_lanes import LANE_COPY_FOLLOW, lane_enabled  # noqa: PLC0415
-
-        now = time.monotonic()
-        last = getattr(self, "_last_copy_follow_check_mono", None)
-        seen = getattr(self, "_copy_follow_seen_feed_version", None)
-        if last is not None:
-            since = now - float(last)
-            if since < COPY_FOLLOW_CHECK_INTERVAL_SEC:
-                return None
-            if FEED.version == seen and since < COPY_FOLLOW_IDLE_RECHECK_SEC:
-                return None
-        if not lane_enabled(LANE_COPY_FOLLOW):
-            return None
-        self._last_copy_follow_check_mono = now
-        self._copy_follow_seen_feed_version = FEED.version
-        started = time.perf_counter()
-        try:
-            from .copy_follow_lane import execute_copy_follow  # noqa: PLC0415
-            from .exit_orders import default_transport  # noqa: PLC0415
-
-            receipt = execute_copy_follow(
-                connection,
-                getattr(self, "canonical_source_conn", None),
-                transport=default_transport,
-                now_utc=utc_now(),
-                live_submit_authorized=True,
-                ws_manifest_path=getattr(self, "market_manifest_path", None),
-                feed=FEED,
-                # Charter 264: inside the cycle the lane reads the feed only;
-                # an uncovered wallet waits for the head or the tail.
-                api_fallback=False,
-            )
-        except Exception as exc:  # noqa: BLE001 -- a lane failure is a receipt
-            receipt = {"ok": False, "error": f"{type(exc).__name__}:{str(exc)[:200]}"}
-        receipt = {**receipt, "reason": f"checkpoint:{label}"}
-        receipts = getattr(self, "_copy_follow_receipts", None)
-        if not isinstance(receipts, list):
-            receipts = []
-            self._copy_follow_receipts = receipts
-        receipts.append({k: receipt.get(k) for k in (
-            "reason", "state", "planned", "submitted", "filled", "refusals", "error", "ok")})
-        del receipts[:-20]
-        self._add_span("copy_follow_checkpoint", (time.perf_counter() - started) * 1000.0, label=label)
-        return receipt
-
-    def _fast_lane_official_p0(
-        self,
-        *,
-        as_of_utc: str,
-        official_watermark: tuple[int, str] | None,
-        materialize: bool,
-    ) -> dict[str, Any]:
-        """Charter 195 (一): compile the runs a capture merged mid-cycle.
-
-        The same compile, persistence and P0-inbox upsert the cycle's replay
-        compile runs (``native_p0_replay_compile``), restricted to the official
-        packets whose snapshot differs from the one that pass (or an earlier
-        checkpoint) compiled for the scope; station, date and activation
-        scope are the replay's own.  With ``materialize`` -- the chain has run
-        this cycle -- the new packets are committed as P0 now, and the caller
-        re-seats P0-M and P1 on them.  Before the chain they only reach the P0
-        inbox, which the chain's own P0 stage then reads in order.
-
-        Never raises: the next cycle's replay compile remains the fallback.
-        """
-
-        boundary = {
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-        started = time.perf_counter()
-        compiled_shas: dict[tuple[str, str], str] = getattr(
-            self, "_p0_replay_compiled_shas", None
-        ) or {}
-        self._p0_replay_compiled_shas = compiled_shas
-        active = getattr(self, "_p0_replay_active_stations", None)
-        compiled: list[dict[str, Any]] = []
-        failures: list[dict[str, Any]] = []
-        candidates = 0
-        try:
-            packets = _load_native_forward_inbox(
-                self.nwp_runtime_root
-                / "official_native_ensemble_forward_inbox.json",
-                error_code="official_native_forward_inbox_invalid",
-            )
-            now_dt = datetime.fromisoformat(
-                as_of_utc.replace("Z", "+00:00")
-            ).astimezone(timezone.utc)
-            for packet in packets:
-                if (
-                    str(packet.get("schema") or "")
-                    != OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA
-                    or not _forward_packet_in_cycle_scope(
-                        packet,
-                        station_allowlist=tuple(
-                            getattr(self, "station_allowlist", ())
-                        ),
-                        event_date_allowlist=tuple(
-                            getattr(self, "event_date_allowlist", ())
-                        ),
-                    )
-                ):
-                    continue
-                station = str(packet.get("station_id") or "").strip().upper()
-                event_date = str(packet.get("event_date") or "")
-                snapshot = str(packet.get("snapshot_content_sha256") or "")
-                if not station or not event_date or not snapshot:
-                    continue
-                if active is not None and station not in active:
-                    continue
-                if compiled_shas.get((station, event_date)) == snapshot:
-                    continue
-                try:
-                    closes_at = datetime.fromisoformat(
-                        str(
-                            settlement_day_window(
-                                event_date,
-                                str(packet.get("settlement_timezone") or ""),
-                            )["target_day_end_utc"]
-                        ).replace("Z", "+00:00")
-                    ).astimezone(timezone.utc)
-                except Exception:
-                    continue
-                if closes_at <= now_dt:
-                    continue
-                candidates += 1
-                # Attempted, not just succeeded: a packet the compiler refuses
-                # is refused again at every checkpoint, and the next cycle's
-                # replay compile retries it anyway.
-                compiled_shas[(station, event_date)] = snapshot
-                result, reasons, _source = (
-                    _compile_native_p0_with_republisher_fallback(
-                        self.commit_conn,
-                        scope=(station, event_date),
-                        preferred_packet=packet,
-                        official_packet=packet,
-                        republisher_packet=None,
-                        decision_at_utc=as_of_utc,
-                        native_oos_snapshot=self.native_oos_snapshot,
-                    )
-                )
-                if result is None:
-                    failures.extend(reasons)
-                    continue
-                result["forward_prediction_persistence"] = (
-                    persist_native_ensemble_forward_prediction(
-                        self.commit_conn, result
-                    )
-                )
-                compiled.append(result)
-            merge = (
-                _upsert_native_p0_inbox(
-                    self.p0_inbox_path,
-                    compiled_packets=compiled,
-                    generated_at_utc=as_of_utc,
-                )
-                if compiled else None
-            )
-            before = after = None
-            p0_state = None
-            if materialize and compiled:
-                before = self._envelope_rowid_ceiling()
-                p0 = self.materialize_resident_p0(as_of_utc=as_of_utc)
-                after = self._envelope_rowid_ceiling()
-                p0_state = str((p0 or {}).get("state") or "")
-        except Exception as exc:  # noqa: BLE001 -- the replay compile is the fallback
-            return {
-                "state": "FAILED",
-                "reason": f"{type(exc).__name__}:{str(exc)[:200]}",
-                "candidate_count": candidates,
-                "compiled_count": len(compiled),
-                "new_envelopes": False,
-                "duration_sec": round(time.perf_counter() - started, 3),
-                **boundary,
-            }
-        self._p0_covered_official_watermark = official_watermark
-        return {
-            "state": "RAN",
-            "candidate_count": candidates,
-            "compiled_count": len(compiled),
-            "failure_count": len(failures),
-            "p0_inbox_accepted": int((merge or {}).get("accepted_count") or 0),
-            "p0_state": p0_state,
-            "new_envelopes": (
-                before is not None and after is not None and after > before
-            ),
-            "rowid_before": before,
-            "duration_sec": round(time.perf_counter() - started, 3),
-            **boundary,
-        }
-
-    def _fast_lane_checkpoint(
-        self, label: str, *, mark: bool = True
-    ) -> dict[str, Any] | None:
-        """Update, mid-cycle, only what landed since the last pass covered it.
-
-        P0 when the official-native inbox moved (charter 195), and P1 for the
-        stations with a report past the covered watermark and for the scopes
-        a new P0 re-rooted.  Returns None, having marked nothing, when
-        neither moved.  Never raises: both passes catch their own
-        failures, and the chain and the next head remain the fallback.
-        """
-
-        if not FAST_LANE_CHECKPOINTS_ENABLED:
-            return None
-        started = time.perf_counter()
-        # Charter 165: the re-armed checkpoints read these two.  A pass that
-        # found nothing still counts as a check -- the watermark read is the
-        # cost being rationed -- and the clock is stamped again on the way
-        # out, so the next wait starts from when this pass ENDED and knows
-        # what it cost.
-        self._last_fast_lane_checkpoint_mono = time.monotonic()
-        self._last_fast_lane_checkpoint_cost_sec = 0.0
-        chain_ran = bool(getattr(self, "_probability_chain_ran", False))
-        archive = getattr(self, "canonical_source_conn", None)
-        report_mark = _live_observation_watermark(archive)
-        covered = getattr(self, "_p1_covered_watermark", None)
-        new_reports = (
-            report_mark is not None
-            and report_mark != covered
-            and _later_report_watermark(covered, report_mark) != covered
-        )
-        # Charter 195 (一): the official-native inbox moved since the replay
-        # compile covered it -- a capture merged a run mid-cycle.  Read before
-        # the clock (charter 148's order), like the report mark above.
-        nwp_covered = getattr(self, "_p0_covered_official_watermark", None)
-        nwp_mark = (
-            _official_inbox_watermark(
-                self.nwp_runtime_root
-                / "official_native_ensemble_forward_inbox.json"
-            )
-            if FAST_LANE_NWP_P0_ENABLED and nwp_covered is not None
-            else None
-        )
-        new_nwp = nwp_mark is not None and nwp_mark != nwp_covered
-        if not new_reports and not new_nwp:
-            return None
-        clock = utc_now()
-        nwp = (
-            self._fast_lane_official_p0(
-                as_of_utc=clock,
-                official_watermark=nwp_mark,
-                materialize=chain_ran,
-            )
-            if new_nwp else None
-        )
-        scopes: set[tuple[str, str]] | None = set()
-        if new_reports:
-            stations = _stations_with_reports_after(archive, covered)
-            scopes = (
-                None if stations is None
-                else _scopes_for_stations(stations, as_of_utc=clock)
-            )
-        if scopes is not None and (nwp or {}).get("new_envelopes"):
-            scopes |= set(self._scopes_rooted_after(nwp.get("rowid_before")))
-        p1 = None
-        if scopes is None or scopes:
-            p1 = self._materialize_early_p1(
-                as_of_utc=clock, report_watermark=report_mark, force=True,
-                only_scopes=scopes,
-            )
-            if p1.get("ran") and new_reports:
-                p1_state = str(((p1.get("p1") or {}).get("state")) or "").upper()
-                if p1_state != "BLOCKED_FAIL_CLOSED":
-                    self._p1_covered_watermark = _later_report_watermark(
-                        getattr(self, "_p1_covered_watermark", None), report_mark
-                    )
-                    self._early_p1_watermark = _later_report_watermark(
-                        getattr(self, "_early_p1_watermark", None), report_mark
-                    )
-        # A checkpoint inside the decision loop commits envelopes a later
-        # scope in the same loop may price: give them their companions now.
-        self._regime_catch_up(label=f"checkpoint_{label}")
-        receipt = {
-            "label": label,
-            "at_utc": clock,
-            "scopes": None if scopes is None else len(scopes),
-            "nwp_p0": nwp,
-            "p1": {k: v for k, v in (p1 or {}).items() if k != "p1"} or None,
-        }
-        receipts = getattr(self, "_fast_lane_receipts", None)
-        if not isinstance(receipts, list):
-            receipts = []
-            self._fast_lane_receipts = receipts
-        receipts.append(receipt)
-        self._last_fast_lane_checkpoint_cost_sec = time.perf_counter() - started
-        self._fast_lane_cycle_spent_sec = (
-            float(getattr(self, "_fast_lane_cycle_spent_sec", 0.0) or 0.0)
-            + self._last_fast_lane_checkpoint_cost_sec
-        )
-        self._last_fast_lane_checkpoint_mono = time.monotonic()
-        if mark:
-            self._mark(f"fast_lane_{label}")
-        else:
-            # Inside the decision loop: a mark would split that stage's
-            # timing, so the pass is recorded as a span and the loop's own
-            # time keeps it (it happened inside the loop).
-            self._add_span(
-                f"fast_lane_{label}", (time.perf_counter() - started) * 1000.0
-            )
-        return receipt
-
-    def _note_fast_lane_budget_skip(
-        self, label: str, *, spent_sec: float
-    ) -> None:
-        """Record, once per cycle, that the checkpoint budget is spent."""
-
-        if getattr(self, "_fast_lane_budget_skip_noted", False):
-            return
-        self._fast_lane_budget_skip_noted = True
-        receipts = getattr(self, "_fast_lane_receipts", None)
-        if not isinstance(receipts, list):
-            receipts = []
-            self._fast_lane_receipts = receipts
-        receipts.append({
-            "label": label,
-            "skipped": "cycle_budget_spent",
-            "spent_sec": round(float(spent_sec), 1),
-            "budget_sec": FAST_LANE_CHECKPOINT_CYCLE_BUDGET_SEC,
-        })
 
     def _begin_cycle_scratch(self) -> None:
         """Forget what one cycle may reuse but the next must not.
@@ -17862,776 +11522,87 @@ class TargetProductionWorker:
         self._fast_lane_cycle_spent_sec = 0.0
         self._fast_lane_budget_skip_noted = False
         self._portfolio_book_cycle_memo = None
+        self._realisation_checkpoint_receipt = None
 
-    def _fast_lane_checkpoint_if_due(
-        self, label: str, *, mark: bool = True
-    ) -> dict[str, Any] | None:
-        """Charter 165: the checkpoint again, wherever the cycle has time.
 
-        Called at the heavy stage boundaries and before each decision-loop
-        scope; runs the checkpoint at most once per
-        ``FAST_LANE_CHECKPOINT_MIN_INTERVAL_SEC``, so a report that landed
-        during a two-minute stage gets its P1 within the interval instead
-        of at the next head.  Everything else is the checkpoint's own rule
-        (charter 154): P1 only for the stations with reports past the
-        covered mark, P0-M only once the chain has settled the roots, never
-        raises.  Before the chain that means P1 alone.
-        """
 
-        # Charter 264 (user ruling 2026-10-09 「把其他策略移除快车道」): the
-        # copy-follow lane is the only strategy at the cycle's checkpoints;
-        # H1 and the P1 tail lane run at the head and the tail alone.
-        self._copy_follow_if_due(label)
-        if not FAST_LANE_CHECKPOINTS_ENABLED:
-            return None
-        spent = float(getattr(self, "_fast_lane_cycle_spent_sec", 0.0) or 0.0)
-        if spent >= FAST_LANE_CHECKPOINT_CYCLE_BUDGET_SEC:
-            self._note_fast_lane_budget_skip(label, spent_sec=spent)
-            return None
-        last = getattr(self, "_last_fast_lane_checkpoint_mono", None)
-        if last is not None:
-            wait = FAST_LANE_CHECKPOINT_MIN_INTERVAL_SEC
-            if FAST_LANE_CHECKPOINT_DUTY_CYCLE:
-                wait = max(
-                    wait,
-                    float(getattr(self, "_last_fast_lane_checkpoint_cost_sec", 0.0)),
-                )
-            if time.monotonic() - float(last) < wait:
-                return None
-        return self._fast_lane_checkpoint(label, mark=mark)
+    def _drain_mos_bayes_handoff(self) -> list[dict[str, Any]]:
+        """Charter 285: boot ResidentMOS and commit ready P0+MOS envelopes in the resident writer."""
 
-    def _materialize_early_p1(
-        self,
-        *,
-        as_of_utc: str,
-        report_watermark: tuple[int, int, str] | None,
-        force: bool = False,
-        only_scopes: "set[tuple[str, str]] | None" = None,
-    ) -> dict[str, Any]:
-        """Charter 148: P1 at the head of the cycle, for reports it has not seen.
-
-        Runs only when the archive holds a report newer than the last cycle
-        whose P1 covered its clock, and only when the report's identity pass
-        has staged its contract -- a P1 written ahead of that carries no
-        truth-revision hash and is refused by the atomic-fact gate until a
-        newer one does.  Anything short of a clean pass falls back to the
-        single P1 inside the chain, which is the behaviour before this stage.
-        """
-
-        boundary = {
-            "calls_order_gateway": False,
-            "places_orders": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
-        if not EARLY_P1_ENABLED:
-            return {"state": "DISABLED", "ran": False, **boundary}
-        if report_watermark is None and not force:
-            return {"state": "SKIPPED_WATERMARK_UNREADABLE", "ran": False, **boundary}
-        # ``force``: a checkpoint just committed new P0 roots, so P1 re-roots
-        # on them now rather than at the end of the chain.
-        if not force and getattr(self, "_p1_covered_watermark", None) == report_watermark:
-            return {"state": "SKIPPED_NO_UNCOVERED_REPORTS", "ran": False, **boundary}
-        started = time.perf_counter()
+        if getattr(self, "commit_conn", None) is None:
+            return []
         try:
-            identity = self._identify_live_observations()
-            if str(identity.get("state") or "") not in {
-                "STAGED", "SKIPPED_NO_NEW_REPORTS",
-            }:
-                return {
-                    "state": "SKIPPED_IDENTITY_NOT_STAGED",
-                    "ran": False,
-                    "identity_state": identity.get("state"),
-                    "duration_sec": round(time.perf_counter() - started, 3),
-                    **boundary,
-                }
-            resident: dict[str, Any] = {"as_of_utc": as_of_utc}
-            if only_scopes is not None:
-                resident["only_scopes"] = set(only_scopes)
-            p1 = self._materialize_resident_p1(**resident)
-        except Exception as exc:  # noqa: BLE001 -- the chain's pass is the fallback
-            return {
-                "state": "FAILED",
-                "ran": False,
-                "reason": f"{type(exc).__name__}:{str(exc)[:200]}",
-                "duration_sec": round(time.perf_counter() - started, 3),
-                **boundary,
-            }
-        if str(p1.get("state") or "") not in {
-            "COMMITTED", "PARTIAL_FAIL_CLOSED", "BLOCKED_FAIL_CLOSED",
-        }:
-            return {
-                "state": "SKIPPED_P1_NOT_ATTEMPTED",
-                "ran": False,
-                "p1_state": p1.get("state"),
-                "duration_sec": round(time.perf_counter() - started, 3),
-                **boundary,
-            }
-        return {
-            "state": "RAN",
-            "ran": True,
-            "identity_state": identity.get("state"),
-            "p1_state": p1.get("state"),
-            "p1_update_count": p1.get("p1_update_count"),
-            "p1": p1,
-            "duration_sec": round(time.perf_counter() - started, 3),
-            **boundary,
-        }
+            from . import mos_bayes_runtime  # noqa: PLC0415
 
-    def _fresh_committed_envelope_scopes(
-        self, *, fresh_after_utc: str
-    ) -> list[tuple[Any, Any]]:
-        """``SELECT DISTINCT station_id,event_date ... fresh_until_utc>?`` over COMMITTED envelopes.
-
-        Exactly that answer, sorted as that statement sorted it.  The statement
-        itself could not seek: ``fresh_until_utc`` is the ninth column of the
-        publisher index, so every cycle walked all ~448,000 committed envelopes
-        to keep ~100 scopes -- 5.7s on 2026-09-09, 7-8s on 2026-09-14.  And no
-        event-date bound can stand in for it: a P0-M envelope was minted for
-        CYYZ 2026-08-24 on 2026-09-01, and the freshness window has no
-        contracted ceiling (P0 measured 12.7h).
-
-        The envelope table is append-only by trigger -- no UPDATE, no DELETE --
-        so a scope's newest freshness only ever grows, and only by rows past
-        the last rowid read.  The first call aggregates the newest
-        ``fresh_until_utc`` per scope over the covering publisher index (a few
-        seconds, once per connection); every later call reads the rows appended
-        since, by rowid.  The ceiling is taken before the aggregate, so a row
-        landing between the two is counted twice and never missed.
-        """
-
-        conn = self.conn
-        index = getattr(self, "_committed_envelope_freshness", None)
-        if index is None or index.get("conn") is not conn:
-            ceiling = int(conn.execute(
-                "SELECT COALESCE(MAX(rowid),0) FROM basket_probability_envelope"
-            ).fetchone()[0])
-            newest: dict[tuple[Any, Any], Any] = {}
-            for station_id, event_date, fresh_until in conn.execute(
-                "SELECT station_id,event_date,MAX(fresh_until_utc)"
-                " FROM basket_probability_envelope"
-                " WHERE state='COMMITTED' GROUP BY station_id,event_date"
-            ):
-                newest[(station_id, event_date)] = fresh_until
-            index = {"conn": conn, "after_rowid": ceiling, "newest": newest}
-            self._committed_envelope_freshness = index
-        else:
-            newest = index["newest"]
-            # ``state`` stays out of the WHERE clause on purpose: given a
-            # term on it the planner walks the state index instead of seeking
-            # the rowid range (4.3s for 3,000 rows against 0.4s).
-            for rowid, station_id, event_date, fresh_until, state in conn.execute(
-                "SELECT rowid,station_id,event_date,fresh_until_utc,state"
-                " FROM basket_probability_envelope WHERE rowid>?",
-                (int(index["after_rowid"]),),
-            ):
-                if int(rowid) > int(index["after_rowid"]):
-                    index["after_rowid"] = int(rowid)
-                if state != "COMMITTED" or fresh_until is None:
-                    continue
-                key = (station_id, event_date)
-                held = newest.get(key)
-                if held is None or fresh_until > held:
-                    newest[key] = fresh_until
-        return sorted(
-            key
-            for key, fresh_until in index["newest"].items()
-            if fresh_until is not None and fresh_until > fresh_after_utc
-        )
-
-    def _regime_catch_up(self, *, label: str) -> dict[str, Any] | None:
-        """Companions for the envelopes committed since the regime pass.
-
-        The regime stage runs once, mid-cycle; the forward P0 loop and the
-        fast-lane checkpoints commit envelopes after it, and a decision that
-        prices one of them found no companion -- ``regime_ssot_missing`` --
-        until the next cycle's pass (NZWN 2026-10-03: envelopes 12:24-12:26Z,
-        decision 12:29:50Z, companions 12:31:58Z).  Runs only once this
-        cycle's regime pass has, reads the new envelopes' scopes by rowid,
-        and hands them to the same pass; companions are pure functions of
-        the committed row, so this is the pass, sooner.
-        """
-
-        if not getattr(self, "_regime_ran_this_cycle", False):
-            return None
-        mark = getattr(self, "_regime_rowid_mark", None)
-        if mark is None or self.conn is None:
-            return None
-        started = time.perf_counter()
-        ceiling = int(self.conn.execute(
-            "SELECT COALESCE(MAX(rowid),0) FROM basket_probability_envelope"
-        ).fetchone()[0])
-        if ceiling <= int(mark):
-            return None
-        scopes = {
-            (row[0], row[1])
-            for row in self.conn.execute(
-                "SELECT station_id,event_date FROM basket_probability_envelope"
-                " WHERE rowid>? AND rowid<=?",
-                (int(mark), ceiling),
-            )
-        }
-        self._regime_rowid_mark = ceiling
-        if not scopes:
-            return None
-        receipt = self._materialize_regime_ssot(
-            as_of_utc=utc_now(), only_scopes=scopes,
-        )
-        self._add_span(
-            f"regime_catch_up_{label}",
-            (time.perf_counter() - started) * 1000.0,
-            label=f"{len(scopes)} scopes",
-        )
-        return receipt
-
-    def _regime_scopes_owed(
-        self, fresh: Sequence[tuple[Any, Any]], *, ceiling: int,
-    ) -> list[tuple[Any, Any]]:
-        """The fresh scopes the stage's pass still owes a read.
-
-        The pass read every fresh station-day whole, every cycle, to find
-        that almost all of them had nothing new: 1,957 envelopes loaded and
-        rebuilt for 1-23 committed since the pass before (2026-10-03, 14 s
-        of a 197 s cycle).  Envelopes and companions are append-only, a
-        companion is a pure function of its envelope, and both the set of
-        fresh scopes and the set of servable envelopes only shrink while
-        nothing is committed -- so a scope a completed pass read without a
-        blocker is owed nothing until an envelope lands on it.  Owed: the
-        scopes of the envelopes committed since the last completed stage
-        pass (by rowid, catch-up or not), and the scopes whose last read
-        had a blocker.  The first pass of a process owes every fresh scope,
-        and so does any pass after one that did not finish.  "0" restores
-        every scope every cycle.
-        """
-
-        done = getattr(self, "_regime_full_done_mark", None)
-        if not REGIME_STAGE_INCREMENTAL or done is None or int(done) > int(ceiling):
-            return list(fresh)
-        owed = {
-            (str(scope[0]), str(scope[1]))
-            for scope in getattr(self, "_regime_retry_scopes", None) or ()
-        }
-        owed.update(
-            (str(row[0]), str(row[1]))
-            for row in self.conn.execute(
-                "SELECT station_id,event_date FROM basket_probability_envelope"
-                " WHERE rowid>? AND rowid<=?",
-                (int(done), int(ceiling)),
-            )
-        )
-        return [
-            scope for scope in fresh
-            if (str(scope[0]), str(scope[1])) in owed
-        ]
-
-    def _regime_note_pass(
-        self,
-        passed_scopes: Sequence[tuple[str, str]],
-        blockers: Sequence[Mapping[str, Any]],
-        *,
-        full_pass_ceiling: int | None,
-    ) -> None:
-        """What a finished pass leaves owed (``_regime_scopes_owed``)."""
-
-        blocked = {
-            (str(item.get("station_id") or ""), str(item.get("event_date") or ""))
-            for item in blockers
-        }
-        retry = set(getattr(self, "_regime_retry_scopes", None) or ())
-        retry.difference_update(passed_scopes)
-        retry.update(scope for scope in passed_scopes if scope in blocked)
-        self._regime_retry_scopes = retry
-        if full_pass_ceiling is not None:
-            self._regime_full_done_mark = int(full_pass_ceiling)
-
-    def _materialize_regime_ssot(
-        self,
-        *,
-        as_of_utc: str,
-        only_scopes: Collection[tuple[Any, Any]] | None = None,
-    ) -> dict[str, Any]:
-        """Append exact probability companions before any basket compile.
-
-        Regime is derived only from a committed probability envelope and its
-        model-envelope lineage. Missing disagreement lineage is a blocker; no
-        extrema or direction is synthesized at this boundary.
-        """
-
-        if self.conn is None or self.commit_conn is None:
-            return {
-                "schema": "bayes_basket_target_regime_batch_v1",
-                "state": "BLOCKED_FAIL_CLOSED",
-                "reason": "target_atomic_writer_not_injected",
-                "receipts": [],
-                "blockers": [],
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-            }
-        # No decision-time filter: companions are pure functions of the
-        # committed row, and the chain step this cycle just ran commits
-        # envelopes whose decision stamps sit past the cycle-start clock
-        # (deterministic +1s/+1us bumps).  Anchoring coverage to that clock
-        # left every such envelope companion-less for exactly one cycle,
-        # and the basket compile -- evaluating moments later with a fresher
-        # clock -- died on ``regime_ssot_not_unique`` for whichever station
-        # had just minted one (20 stations in one 2026-08-20 snapshot).
-        _regime_probe_started = time.perf_counter()
-        full_pass_ceiling: int | None = None
-        fresh_scope_count: int | None = None
-        if only_scopes is not None:
-            # A catch-up pass (``_regime_catch_up``): the scopes of the
-            # envelopes committed since the last pass, nothing else.
-            scopes = sorted(set(only_scopes))
-        else:
-            # Everything committed after this mark is the catch-up's.
-            self._regime_rowid_mark = int(self.conn.execute(
-                "SELECT COALESCE(MAX(rowid),0) FROM basket_probability_envelope"
-            ).fetchone()[0])
-            full_pass_ceiling = int(self._regime_rowid_mark)
-            self._regime_ran_this_cycle = True
-            scopes = self._fresh_committed_envelope_scopes(
-                # Widened by the serving grace: a P1 an hour past its roll is
-                # still the day's current reading (contracts.STAGES_SERVABLE_
-                # PAST_CADENCE) and its companion must exist for that long.
-                fresh_after_utc=shift_timestamp_utc(
-                    as_of_utc, -PROBABILITY_MAX_STALE_SECONDS
-                ),
-            )
-            fresh_scope_count = len(scopes)
-            scopes = self._regime_scopes_owed(
-                scopes, ceiling=full_pass_ceiling,
-            )
-        self._add_span(
-            "regime_scope_probe",
-            (time.perf_counter() - _regime_probe_started) * 1000.0,
-            label=f"{len(scopes)} scopes",
-        )
-        envelopes: list[ProbabilityEnvelope] = []
-        blockers: list[dict[str, str]] = []
-        passed_scopes = [(str(scope[0]), str(scope[1])) for scope in scopes]
-        _regime_load_started = time.perf_counter()
-        for station_id, event_date in scopes:
-            try:
-                expected_source_lane = target_registry_source_lane(
-                    self.conn,
-                    station_id=str(station_id),
-                    event_date=str(event_date),
-                )
-                envelopes.extend(
-                    envelope
-                    for envelope in load_materialized_probability_envelopes(
-                        self.conn,
-                        station_id=str(station_id),
-                        event_date=str(event_date),
-                        evaluation_at_utc=as_of_utc,
-                        expected_source_lane=expected_source_lane,
-                        include_future_decisions=True,
-                    )
-                    # Coverage is "every envelope a later evaluation could
-                    # see", and an already-expired envelope is exactly the
-                    # one no later evaluation can: ``load_regime_artifact``
-                    # matches on ``valid_until_utc > evaluation``, the window
-                    # is fixed, and evaluation clocks only move forward.  A
-                    # companion built here could therefore never be read
-                    # back.  The visibility rule that ``include_future_
-                    # decisions`` lifts is about decision stamps landing
-                    # ahead of the cycle clock -- it was never a licence to
-                    # reach backwards past expiry.
-                    #
-                    # This is also what makes the sixteen self-contradictory
-                    # P0-M rows of 2026-08-27 harmless.  Their 44ms windows
-                    # closed within a second of opening, so the SSOT's
-                    # CHECK -- a TEXT comparison, where ``'…:11Z'`` sorts
-                    # after ``'…:11.044000Z'`` -- rejected every companion
-                    # and fail-closed this lane on every cycle.  The table
-                    # is append-only by trigger, so those rows cannot be
-                    # repaired or retracted; they can only stop being asked
-                    # for, and they should never have been asked for.
-                    if timestamp_lt(
-                        as_of_utc,
-                        servable_horizon_utc(
-                            envelope.stage, envelope.fresh_until_utc
-                        ),
-                    )
-                )
-            except Exception as exc:
-                blockers.append({
-                    "station_id": str(station_id),
-                    "event_date": str(event_date),
-                    "reason": f"{type(exc).__name__}:{exc}",
-                })
-        self._add_span(
-            "regime_envelope_load",
-            (time.perf_counter() - _regime_load_started) * 1000.0,
-            label=f"{len(envelopes)} envelopes",
-        )
-        receipts: list[dict[str, Any]] = []
-        # Envelopes are append-only and immutable, so a companion built for
-        # one is final -- yet every cycle rebuilt and re-probed all of them.
-        # Measured 2026-08-16: 16,441 envelopes across 88 fresh scopes, each
-        # costing two idempotency SELECTs and its own savepoint transaction,
-        # for 103s a cycle of which ~79s wrote nothing.  Those 32,882 probes
-        # are one read of the same rows, so take it once: 0.5s warm.
-        #
-        # This is a shortcut around ``insert_regime_artifact``'s no-op branch
-        # and nothing else.  It fires only on an exact identity match -- one
-        # committed companion for the scope, with the same probability sha,
-        # content sha and artifact id -- which is precisely the case that
-        # function returns ``wrote=False`` for.  Every other shape (absent,
-        # duplicated, drifted) still goes through it, so the uniqueness and
-        # content-drift contracts remain where they were written.
-        #
-        # Read for the station-days in hand, not for the whole table.  "Take
-        # it once" was right and the scope was not: the artifact table is
-        # append-only beside the envelope table it companions, so by
-        # 2026-09-09 one read of it was 416,210 rows to answer 947
-        # questions -- 31.8 to 38.1 seconds warm against the live SSOT,
-        # every cycle, inside a stage that measured 363.5s.  Every lookup
-        # key below is built from an envelope in ``envelopes``, so the
-        # station-days of those envelopes are exactly the rows this map can
-        # ever be asked for: 0.9s for the same answer, over the unique
-        # committed index.  Tenth of this repo's read-the-whole-ledger bug.
-        committed_regime: dict[
-            tuple[str, str, str, str], list[tuple[str, str, str]]
-        ] = {}
-        _regime_prior_started = time.perf_counter()
-        prior_scopes = sorted({
-            (str(envelope.station_id), str(envelope.event_date))
-            for envelope in envelopes
-        })
-        for prior_station, prior_day in prior_scopes:
-            for prior_row in self.conn.execute(
-                "SELECT station_id,event_date,stage,checkpoint_id,"
-                "probability_sha256,content_sha256,artifact_id "
-                "FROM basket_regime_artifact WHERE state='COMMITTED'"
-                " AND station_id=? AND event_date=?",
-                (prior_station, prior_day),
-            ):
-                committed_regime.setdefault(
-                    (
-                        str(prior_row[0]),
-                        str(prior_row[1]),
-                        str(prior_row[2]),
-                        str(prior_row[3]),
+            if not mos_bayes_runtime.needs_handoff():
+                return []
+            # Commit each ready station in its own short transaction inside
+            # ``writer_handoff`` rather than wrapping up to 24 stations in one
+            # ``BEGIN IMMEDIATE`` (which held the SSOT write lock for 127 s on
+            # 2026-11-26 and starved concurrent capture/market writers).
+            with self._span("mos_bayes_handoff"):
+                drained = mos_bayes_runtime.writer_handoff(
+                    self.commit_conn,
+                    created_at_utc=utc_now(),
+                    materializer=lambda c, e, **kw: materialize_probability_bridge(
+                        c, e, _mos_handoff=False, **kw
                     ),
-                    [],
-                ).append(
-                    (str(prior_row[4]), str(prior_row[5]), str(prior_row[6]))
                 )
-        self._add_span(
-            "regime_prior_scan",
-            (time.perf_counter() - _regime_prior_started) * 1000.0,
-            label=f"{len(prior_scopes)} scopes",
-        )
-        _regime_build_started = time.perf_counter()
-        # Keep the resident pass resource-bounded without turning a healthy
-        # multi-stage 45-station SSOT into a global blocker once the number
-        # of committed envelopes exceeds the per-batch guard.  Each chunk is
-        # idempotent and transaction-fenced; a later cycle can safely replay
-        # the same rows if a transient fault interrupts a chunk.
-        for chunk_start in range(
-            0,
-            len(envelopes),
-            MAX_REGIME_ARTIFACTS_PER_PASS,
-        ):
-            chunk = envelopes[
-                chunk_start : chunk_start + MAX_REGIME_ARTIFACTS_PER_PASS
-            ]
-            assert_process_memory_budget()
-            for envelope in chunk:
-                try:
-                    artifact = build_regime_artifact(envelope)
-                    prior = committed_regime.get(
-                        (
-                            artifact.station_id,
-                            artifact.event_date,
-                            artifact.stage,
-                            artifact.checkpoint_id,
-                        )
-                    ) or []
-                    if len(prior) == 1 and prior[0] == (
-                        artifact.probability_sha256,
-                        artifact.content_sha256,
-                        artifact.artifact_id,
-                    ):
-                        receipt = {
-                            "artifact_id": artifact.artifact_id,
-                            "wrote": False,
-                            "idempotent": True,
+                self._last_mos_handoff_drain_mono = time.monotonic()
+                if drained:
+                    cb = getattr(self, "fast_react_callback", None)
+                    if callable(cb):
+                        committed_scopes = {
+                            (str(r["station_id"]), str(r["event_date"]))
+                            for r in drained
+                            if isinstance(r, Mapping) and r.get("station_id") and r.get("event_date")
                         }
-                    else:
-                        with _writer_transaction(
-                            self.commit_conn,
-                            savepoint="basket_target_regime_artifact",
-                        ):
-                            receipt = insert_regime_artifact(
-                                self.commit_conn,
-                                artifact,
-                                created_at_utc=as_of_utc,
-                            )
-                    receipts.append({
-                        **receipt,
-                        "station_id": envelope.station_id,
-                        "event_date": envelope.event_date,
-                        "stage": envelope.stage,
-                        "checkpoint_id": envelope.checkpoint_id,
-                        "probability_sha256": envelope.content_sha256,
-                    })
-                except Exception as exc:
-                    blockers.append({
-                        "station_id": envelope.station_id,
-                        "event_date": envelope.event_date,
-                        "stage": envelope.stage,
-                        "checkpoint_id": envelope.checkpoint_id,
-                        "reason": f"{type(exc).__name__}:{exc}",
-                    })
-        self._add_span(
-            "regime_artifact_build",
-            (time.perf_counter() - _regime_build_started) * 1000.0,
-            label=f"{len(envelopes)} envelopes",
-        )
-        self._regime_note_pass(
-            passed_scopes, blockers,
-            full_pass_ceiling=full_pass_ceiling if only_scopes is None else None,
-        )
-        return {
-            "schema": "bayes_basket_target_regime_batch_v1",
-            "state": "BLOCKED_FAIL_CLOSED" if blockers else "COMMITTED",
-            # The stage's pass names the fresh scopes it found and the ones
-            # it owed a read; a catch-up pass was handed its scopes.
-            "fresh_scope_count": (
-                fresh_scope_count if only_scopes is None else None
-            ),
-            "scope_count": len(passed_scopes),
-            "receipt_count": len(receipts),
-            "envelope_count": len(envelopes),
-            "chunk_count": (
-                (len(envelopes) + MAX_REGIME_ARTIFACTS_PER_PASS - 1)
-                // MAX_REGIME_ARTIFACTS_PER_PASS
-            ),
-            "written_count": sum(
-                1 for item in receipts if item.get("wrote") is True
-            ),
-            "receipts": receipts,
-            "blockers": blockers,
-            "calls_order_gateway": False,
-            "orders_submitted": 0,
-        }
+                        if committed_scopes:
+                            try:
+                                with self._span("mos_bayes_fast_react"):
+                                    self._last_fast_react_receipt = cb(
+                                        self.commit_conn,
+                                        getattr(self, "canonical_source_conn", None),
+                                        committed_scopes,
+                                    )
+                            except Exception as exc:  # noqa: BLE001 -- never interrupt probability chain
+                                self._last_fast_react_receipt = {
+                                    "ok": False,
+                                    "error": f"{type(exc).__name__}:{exc}"[:180],
+                                    "scopes": sorted(f"{s}|{d}" for s, d in committed_scopes),
+                                }
+            return drained
+        except Exception:  # noqa: BLE001 -- MOS handoff waits without blocking the cycle
+            return []
 
-    def _replay_root_mismatch_reason(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        as_of_utc: str,
-        validated_out: list[ProbabilityEnvelope] | None = None,
-    ) -> str | None:
-        """Refuse to trade a higher stage that has not caught up with its root.
+    def _drain_mos_bayes_handoff_if_due(
+        self, *, min_interval_sec: float = 0.25
+    ) -> list[dict[str, Any]]:
+        """Commit ready P0+MOS envelopes during long per-scope loops when no tx is open."""
 
-        The target is resolved by the compiler's own resolver
-        (``select_p1_replay_base``): the newest P0 (charter 283: P0-M is
-        retired).  A P1 is current only when both of its parents -- the
-        direct prediction root and the P0 ancestor, each by checkpoint and by
-        content -- are that target (``p1_stands_on_replay_base``).
-
-        Until 2026-09-13 this read the P0 ancestor alone, so a P1 still on a
-        P0-M the lane had just replaced passed as current, and it excused any
-        higher stage whose P0 had the same bucket probabilities as the newest
-        one.  That excuse predates re-rooting in the same cycle: it existed
-        because a confirmation could lag its root for hours.  Now the chain
-        re-roots before this runs, and the decision loop's clock is taken
-        after the chain has written, so a mismatch here means the rebuild did
-        not happen -- and equal probabilities are not equal inputs: 444 of
-        2,834 P0 transitions on 2026-09-11..12 kept the numbers and moved the
-        future temperature curve that P1's remaining-warming layer reads.
-        """
-
-        if self.conn is None:
-            return "resident_probability_read_only_connection_missing"
-        expected_source_lane = target_registry_source_lane(
-            self.conn,
-            station_id=station_id,
-            event_date=event_date,
-        )
-        envelopes = load_materialized_probability_envelopes(
-            self.conn,
-            station_id=station_id,
-            event_date=event_date,
-            evaluation_at_utc=as_of_utc,
-            expected_source_lane=expected_source_lane,
-            validated_out=validated_out,
-        )
-        p0_rows = [row for row in envelopes if row.stage == "P0"]
-        if not p0_rows:
-            return "resident_p0_root_missing"
-        latest_p0_at = max(row.decision_at_utc for row in p0_rows)
-        latest_p0_rows = [
-            row for row in p0_rows if row.decision_at_utc == latest_p0_at
-        ]
-        if len(latest_p0_rows) != 1:
-            return "resident_p0_scope_ambiguous"
-        latest_p0 = latest_p0_rows[0]
-        p1_rows = [row for row in envelopes if row.stage == "P1"]
-        if p1_rows:
-            latest_p1_at = max(row.decision_at_utc for row in p1_rows)
-            latest_p1 = [
-                row for row in p1_rows if row.decision_at_utc == latest_p1_at
-            ]
-            if len(latest_p1) != 1:
-                return "resident_p1_scope_ambiguous"
-            try:
-                base, _predecessor, _consumed, _rebasing = (
-                    select_p1_replay_base(envelopes, as_of_utc=as_of_utc)
-                )
-            except ContractError:
-                return "resident_p1_replay_required"
-            if p1_stands_on_replay_base(
-                latest_p1[0],
-                base=base,
-                p0_root_checkpoint_id=latest_p0.checkpoint_id,
-                p0_root_content_sha256=base.content_sha256,
-            ):
-                return None
-            return "resident_p1_replay_required"
-        return None
-
-    def _portfolio_quota(
-        self,
-        *,
-        stations: Sequence[str],
-        fallback_budget_usdc: float,
-        as_of_utc: str,
-    ) -> dict[str, float]:
-        """Per-station quota from the one bankroll, or the old flat budget.
-
-        Each station's edge and curve spread are measured from its own most
-        recent committed plan -- what a dollar bought it last time -- and the
-        atomic basket minimum comes from the activated clip grid.  A station
-        with no such history is left out of the split and keeps the flat
-        budget, so introducing the allocator cannot silently stop a station
-        that has never traded from trying.
-
-        The book half of this -- what the account holds, whether a Tier-1
-        bound is breached, the bankroll, the clip grid -- does not depend on
-        which station is asking, and the forward loop asks once per scope
-        with that scope's single station: 61 times a cycle at the 2026-09-19
-        median, 10.5s of a 202s cycle (54.7s at the worst), and one persisted
-        inventory snapshot per ask (10,929 and 17,171 rows on 09-20 and
-        09-19).  So the book is read once per cycle (``_portfolio_book_for_
-        cycle``) and the station half -- its edge and the allocation over the
-        stations asked about -- is computed per call exactly as before.  The
-        book is as of the first ask in the cycle; the forward loop places no
-        orders, so nothing it could hold changes between its asks.
-
-        Failure is not fatal here: the receipt is evidence, not authority,
-        and a book that cannot be split still plans at the configured budget.
-        """
-
+        if self.commit_conn is None or self.commit_conn.in_transaction:
+            return []
+        now_mono = time.monotonic()
+        last = float(getattr(self, "_last_mos_handoff_drain_mono", 0.0) or 0.0)
+        if now_mono - last < max(float(min_interval_sec), 0.0):
+            return []
         try:
-            book = self._portfolio_book_for_cycle(as_of_utc=as_of_utc)
-            inventory = book["inventory"]
-            self._portfolio_inventory_last = {
-                "open_notional_usdc": inventory["open_notional_usdc"],
-                "portfolio_hhi": inventory["portfolio_hhi"],
-                "breaches": inventory["breaches"],
-                "new_intents_allowed": inventory["new_intents_allowed"],
-                "drawdown": inventory["drawdown"],
-            }
-            quota, allocation = portfolio_quota_from(
-                stations=stations,
-                inventory=inventory,
-                edges_for=lambda: self._station_edge_evidence(
-                    stations=stations,
-                    minimum_clip_usdc=float(book["minimum_clip_usdc"]),
-                ),
-                blocks_by_station=book["blocks_by_station"],
-                policy=book["policy"],
-            )
-            if not inventory["new_intents_allowed"]:
-                self._portfolio_allocation_last = {
-                    "state": "PORTFOLIO_BOUND_BREACHED",
-                    "breaches": inventory["breaches"],
-                    "new_intents_allowed": False,
-                }
-                return quota
-            if allocation is None:
-                return quota
-            edges = allocation["_edges"]
-            allocation = {
-                key: value for key, value in allocation.items() if key != "_edges"
-            }
-            persist_portfolio_allocation(
-                self.commit_conn,
-                allocation,
-                as_of_utc=as_of_utc,
-                blocks_content_sha256=book["blocks_sha"],
-                created_at_utc=as_of_utc,
-            )
-            self._portfolio_allocation_last = {
-                "funded_station_count": allocation["funded_station_count"],
-                "station_count": allocation["station_count"],
-                "allocated_usdc": allocation["allocated_usdc"],
-                "bankroll_usdc": allocation["bankroll_usdc"],
-                "portfolio_sigma_usdc": allocation["portfolio_sigma_usdc"],
-                "naive_sigma_usdc": allocation["naive_sigma_usdc"],
-                "minimum_bankroll": derive_minimum_bankroll(
-                    station_edges=edges
-                ),
-            }
-            return dict(allocation["quota_usdc_by_station"])
-        except (ContractError, sqlite3.Error, ValueError, KeyError) as exc:
-            self._portfolio_allocation_last = {
-                "state": "ALLOCATION_UNAVAILABLE",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "fallback_budget_usdc": float(fallback_budget_usdc),
-            }
-            return {}
+            from . import mos_bayes_runtime  # noqa: PLC0415
 
-    def _portfolio_book_for_cycle(self, *, as_of_utc: str) -> dict[str, Any]:
-        """The station-independent half of the quota, read once per cycle.
+            if not mos_bayes_runtime.needs_handoff():
+                return []
+        except Exception:  # noqa: BLE001
+            return []
+        self._last_mos_handoff_drain_mono = now_mono
+        return self._drain_mos_bayes_handoff()
 
-        A failure is not remembered: the next ask in the same cycle reads the
-        book again, which is what every ask did before.
-        """
 
-        memo = getattr(self, "_portfolio_book_cycle_memo", None)
-        if isinstance(memo, dict):
-            memo["reused"] = int(memo.get("reused", 0)) + 1
-            return memo
-        blocks_by_station, blocks_sha = load_regional_blocks()
-        policy, _policy_sha = load_portfolio_capital_policy()
-        # What the book already holds decides whether it may hold more.
-        # A breached Tier-1 bound stops new baskets and leaves open ones
-        # to settle; closing them would realize the loss it is reacting
-        # to, at whatever price the book happens to show.
-        inventory = build_portfolio_inventory(
-            self.commit_conn,
-            as_of_utc=as_of_utc,
-            blocks_by_station=blocks_by_station,
-            policy=policy,
-            budget_usdc=_resolve_target_remaining_budget(),
-        )
-        persist_portfolio_inventory(
-            self.commit_conn, inventory, created_at_utc=as_of_utc
-        )
-        clip_row = self.conn.execute(
-            "SELECT artifact_json FROM basket_delta_v2_policy_artifact "
-            "ORDER BY rowid DESC LIMIT 1"
-        ).fetchone()
-        minimum_clip = min(
-            json.loads(str(clip_row[0]))["cash_clip_grid"]
-        ) if clip_row else 0.0
-        memo = {
-            "blocks_by_station": blocks_by_station,
-            "blocks_sha": blocks_sha,
-            "policy": policy,
-            "inventory": inventory,
-            "minimum_clip_usdc": float(minimum_clip),
-            "read_at_utc": as_of_utc,
-            "reused": 0,
-        }
-        self._portfolio_book_cycle_memo = memo
-        return memo
+
+
+
+
+
+
 
     def _station_edge_evidence(
         self,
@@ -18673,1347 +11644,14 @@ class TargetProductionWorker:
                 rows.append(edge)
         return rows
 
-    def _record_refused_compile_market_evidence(
-        self,
-        *,
-        station_id: str,
-        event_date: str,
-        evaluation_at_utc: str,
-        registry_snapshot: Mapping[str, Any],
-        ws_manifest: Mapping[str, Any],
-        ws_quotes: Mapping[str, Mapping[str, Any]],
-        planning_budget_usdc: float,
-        activation: Mapping[str, Any],
-        compile_blocker: str,
-        book_equity_usdc: float | None = None,
-    ) -> dict[str, Any]:
-        """Commit the book a refused forward compile was measured against.
 
-        Its own transaction, and it never raises.  The caller is already on
-        its way out with the compile's blocker, which is the answer to what
-        happened; this is only the observation, and an observation that
-        cannot be recorded must not replace or mask the refusal that brought
-        us here.  The receipt is kept for the sweep's blocked entry so the
-        status file says whether the book survived.
 
-        The budget must be the one the compile was given: it rides in the
-        quote row's content hash, and a bundle whose snapshot id already
-        exists with different bytes is rejected outright.
-        """
 
-        receipt: dict[str, Any] = {
-            "station_id": station_id,
-            "event_date": event_date,
-            "compile_blocker": compile_blocker,
-            "state": "BLOCKED",
-            "wrote_quote": False,
-            "places_orders": False,
-            "calls_order_gateway": False,
-        }
-        try:
-            if self.commit_conn is None:
-                raise ContractError("target_atomic_writer_not_injected")
-            market_snapshot = compile_p0_market_evidence(
-                self.conn,
-                station_id=station_id,
-                event_date=event_date,
-                evaluation_at_utc=evaluation_at_utc,
-                registry_snapshot=registry_snapshot,
-                ws_manifest=ws_manifest,
-                ws_quotes=ws_quotes,
-                planning_budget_usdc=planning_budget_usdc,
-                book_equity_usdc=book_equity_usdc,
-            )
-            (
-                quote_raw,
-                inventory_raw,
-                order_state_raw,
-            ) = _forward_market_evidence_rows(
-                market_snapshot,
-                quote_freshness_policy_sha256=(
-                    QuoteFreshnessPolicy.from_mapping(
-                        activation.get("quote_freshness_policy")
-                    ).content_sha256
-                ),
-            )
-            _forward_quote_sequence(self.commit_conn, quote_raw)
-            assert_connection_target_capacity(
-                self.commit_conn,
-                recover_oversized_wal=True,
-            )
-            with _writer_transaction(
-                self.commit_conn,
-                savepoint="basket_target_p0_refused_compile_evidence",
-            ):
-                bundle = insert_market_evidence_bundle(
-                    self.commit_conn,
-                    quote_raw,
-                    inventory_raw,
-                    order_state_raw,
-                )
-            receipt["state"] = "COMMITTED"
-            receipt["wrote_quote"] = bool(bundle["wrote_quote"])
-            receipt["quote_snapshot_id"] = bundle["quote_snapshot_id"]
-            receipt["quote_observed_at"] = str(
-                market_snapshot.get("quote_observed_at") or ""
-            )
-        except Exception as exc:  # noqa: BLE001 -- observational
-            receipt["market_evidence_blocker"] = f"{type(exc).__name__}:{exc}"
-        self._forward_market_evidence_last = receipt
-        return receipt
 
-    def materialize_forward_p0_preselections(
-        self,
-        *,
-        registry_snapshot_path: Path,
-        ws_manifest_path: Path,
-        event_date: str,
-        evaluation_at_utc: str,
-        station_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Compile and append future-day P0 plans through the sole worker.
 
-        This path atomically writes ``basket_p0_preselection_plan`` and its
-        zero-execution ``auto_trade_decisions`` authority row.  It never
-        creates an intent, reservation, order, or gateway call.
-        """
 
-        if self.conn is None:
-            return _blocked(
-                self._target_open_blocker(),
-                event_date=event_date,
-            )
-        if self.commit_conn is None:
-            return _blocked(
-                self.commit_error or "target_atomic_writer_not_injected",
-                event_date=event_date,
-            )
-        # Schema-dispatching on purpose: self.activation_path is the live
-        # contract in live mode, and the narrow loader shut production for
-        # seven hours the first time and one more cycle the second.
-        #
-        # The assignment below sat at twelve spaces for a day -- comments do
-        # not take part in indentation, so Python read it as the tail of the
-        # `if self.commit_conn is None:` block above, i.e. dead code behind
-        # its return.  On the live path `activation` was then never bound and
-        # every forward-day P0 preselection died on an UnboundLocalError:
-        # this lane is the only entry that plans tomorrow's baskets, so the
-        # 09-01 and 09-02 books had no P0 opening while the current-day
-        # chain looked healthy.
-        activation = load_activation(self.activation_path)
-        self._assert_db_activation(activation)
-        scope = activation.get("target_scope")
-        if not isinstance(scope, Mapping):
-            raise RuntimeError("target_scope_config_missing")
-        missing = [key for key in TARGET_SCOPE_KEYS if not str(scope.get(key) or "").strip()]
-        if missing:
-            raise RuntimeError("target_scope_missing:" + ",".join(missing))
-        registry_path = Path(registry_snapshot_path).expanduser().resolve()
-        manifest_path = Path(ws_manifest_path).expanduser().resolve()
-        if manifest_path == self.market_manifest_path:
-            raise RuntimeError("forward_p0_manifest_must_not_be_resident_manifest")
-        # Each of these runs once per scope, forty-odd times a cycle, inside
-        # the loop that now owns most of it.  Naming them separately is the
-        # difference between "the sweep is slow" and knowing whether it is
-        # the registry read, the visibility query, or the compile.
-        with self._span("fwd_registry_snapshot", label=str(station_id or "")):
-            registry = load_market_registry_snapshot(registry_path)
-        with self._span("fwd_ws_quotes", label=str(station_id or "")):
-            manifest, quotes = load_official_ws_quotes(manifest_path)
-        with self._span("fwd_visible_stations", label=str(station_id or "")):
-            stations = latest_visible_p0_station_ids(
-                self.conn,
-                event_date=event_date,
-                evaluation_at_utc=evaluation_at_utc,
-            )
-        if station_id is not None:
-            requested_station = str(station_id or "").strip().upper()
-            if not requested_station:
-                raise RuntimeError(
-                    "forward_p0_station_scope_invalid"
-                )
-            stations = [
-                value
-                for value in stations
-                if value == requested_station
-            ]
-        if not stations:
-            raise RuntimeError("forward_p0_probability_scope_empty")
-        if len(stations) > MAX_FORWARD_P0_STATIONS:
-            raise RuntimeError("forward_p0_station_scope_cap_exceeded")
-        assert_process_memory_budget()
-        planning_budget_usdc = _resolve_target_remaining_budget()
-        # The book's equity, read once for the whole loop and handed to every
-        # scope's snapshot as ``book_equity_usdc``.  The kernel's per-scope
-        # stake cap is 2% of the *book* (charter of 2026-08-26); the planning
-        # budget is the portfolio quota below, a quarter of the pool at most.
-        # With no equity on the snapshot the compiler fell back to the budget
-        # and the 2% rode on the quota: 514.29 x 0.25 x 0.02 x 0.6 = 1.54
-        # USDC for a P0 open, below one exchange lot on any leg above 0.30.
-        # Measured 2026-09-02: every positive-edge forward basket of the day
-        # (6 of 6) was refused for a missing leg it could have afforded at
-        # the 6.17 the ruling actually grants.  The paper ledger has sized
-        # off whole-book equity since it was built, so this is also what
-        # makes the two sides agree again.
-        # Charter 141: the real account, capped by the budget dial.  A stale
-        # read plans nothing: every station's budget is zeroed below.
-        book_equity_usdc, account_equity_state = self._account_book_equity_usdc(
-            as_of_utc=evaluation_at_utc,
-        )
-        # The bankroll is one book.  Handing every station the whole of it --
-        # which is what the configured budget did, forty-five times over the
-        # same 20 USDC -- only failed to over-commit because almost nothing
-        # traded.  The allocator splits it, charging stations under one air
-        # mass as a single position, and a station it cannot fund to a whole
-        # atomic basket gets nothing rather than an amount that buys nothing.
-        with self._span("fwd_portfolio_quota", label=str(station_id or "")):
-            quota_by_station = self._portfolio_quota(
-                stations=stations,
-                fallback_budget_usdc=planning_budget_usdc,
-                as_of_utc=evaluation_at_utc,
-            )
-        compiled = []
-        for station_id in stations:
-            if self.stop_requested:
-                # SIGTERM: stop at the scope boundary (see request_stop).
-                break
-            station_budget = float(
-                quota_by_station.get(station_id, planning_budget_usdc)
-            )
-            if account_equity_state == "account_equity_stale":
-                # Charter 141: no fresh account read, no plan that spends.
-                station_budget = 0.0
-            # An unfunded station is compiled at zero budget rather than
-            # skipped.  The two things this call produces are not the same
-            # kind of thing: the plan is a trading decision, but the market
-            # snapshot it commits is *evidence*, and evidence must be
-            # recorded whether or not the book can afford to act on it.
-            #
-            # Skipping cost us the whole forward-day book.  Measured
-            # 2026-08-15: the pool holds 20 USDC, the allocator's risk
-            # fraction leaves 7 to deploy, and the smallest whole atomic
-            # basket needs 11.43 -- so every station returned zero, every
-            # station was skipped, and not one 2026-08-16 quote reached
-            # basket_official_ws_snapshot even though the publisher had all
-            # 319 tokens live.  Quotes are ephemeral; a forward day dropped
-            # here is gone for good, and with it the ability to audit or
-            # replay what the listing window actually offered.
-            #
-            # Zero budget is a legal planning budget (only negative or
-            # non-finite is rejected), so the trading side stays fail-closed
-            # by arithmetic: nothing is affordable, no intent is written.
-            try:
-                with self._span("fwd_compile_preselection", label=station_id):
-                    compiled.append(compile_p0_preselection(
-                        self.conn,
-                        station_id=station_id,
-                        event_date=event_date,
-                        evaluation_at_utc=evaluation_at_utc,
-                        registry_snapshot=registry,
-                        ws_manifest=manifest,
-                        ws_quotes=quotes,
-                        season_bin=str(scope["season_bin"]),
-                        maturity_bin=str(scope["maturity_bin"]),
-                        liquidity_bin=str(scope["liquidity_bin"]),
-                        strategy_version=str(scope["strategy_version"]),
-                        planning_budget_usdc=max(0.0, station_budget),
-                        book_equity_usdc=book_equity_usdc,
-                        # Charter 125.  This lane plans forward days, whose
-                        # thermometer has usually said nothing yet -- but a
-                        # listing window can straddle the local midnight, and
-                        # a preliminary plan that shows dead rungs on the
-                        # board is the same error as buying them.
-                        observed_running_high_c=(
-                            self._observed_running_high_c(
-                                station_id=station_id,
-                                event_date=event_date,
-                                as_of_utc=evaluation_at_utc,
-                            )
-                        ),
-                        base_policy=(
-                            scope.get("base_policy")
-                            if isinstance(scope.get("base_policy"), Mapping)
-                            else None
-                        ),
-                    ))
-            except ResourceBoundError:
-                # A process at its resource ceiling must not be asked to do
-                # more work to be polite about it.
-                raise
-            except Exception as compile_error:  # noqa: BLE001
-                # Same rule the zero-budget branch above already follows,
-                # applied to the other way a plan can fail to appear.  A
-                # compile that raises is a refusal to trade -- the tape
-                # offered a sub-tick price, the regime disagreed with the
-                # support, delta-v2 had no artifact -- and none of those are
-                # reasons to discard the observation the refusal was measured
-                # against.  Measured 2026-08-16 12:06Z, one 43-scope sweep:
-                # 24 scopes raised and every one of them recorded no book at
-                # all, because the only writer of basket_official_ws_snapshot
-                # on this path sat downstream of the compile.  The quote is
-                # ephemeral -- a forward one missed cannot be refetched -- so
-                # the refusal cost the audit, the replay and the paper ledger
-                # a day of market history per scope.
-                #
-                # The blocker still propagates: this records the book, it does
-                # not forgive the plan.
-                self._record_refused_compile_market_evidence(
-                    station_id=station_id,
-                    event_date=event_date,
-                    evaluation_at_utc=evaluation_at_utc,
-                    registry_snapshot=registry,
-                    ws_manifest=manifest,
-                    ws_quotes=quotes,
-                    planning_budget_usdc=max(0.0, station_budget),
-                    activation=activation,
-                    compile_blocker=(
-                        f"{type(compile_error).__name__}:{compile_error}"
-                    ),
-                    book_equity_usdc=book_equity_usdc,
-                )
-                raise
-            assert_process_memory_budget()
-        with self._span("fwd_capacity_guard"):
-            assert_connection_target_capacity(
-                self.commit_conn,
-                recover_oversized_wal=True,
-            )
-        # The write side of a scope, separated from the compile above it: one
-        # is read-bound work, the other holds the single writer lock, and the
-        # remedy for each is a different one.
-        with self._span("fwd_commit"), _writer_transaction(
-            self.commit_conn,
-            savepoint="basket_target_p0_worker_batch",
-        ):
-            receipts = []
-            decision_receipts = []
-            for item in compiled:
-                preselection_receipt = commit_p0_preselection(
-                    self.commit_conn,
-                    item,
-                    created_at_utc=evaluation_at_utc,
-                )
-                receipts.append(preselection_receipt)
-                # Shadow-score the approved log-wealth objective next to the
-                # committed plan: same buckets, same prices, same budget, no
-                # authority.  Its own savepoint -- a scoring defect must never
-                # cost a preselection.
-                try:
-                    self.commit_conn.execute(
-                        "SAVEPOINT shadow_objective_score"
-                    )
-                    try:
-                        shadow_compiled = item["compiled_plan"]
-                        bankroll_row = self.commit_conn.execute(
-                            "SELECT balance_usdc FROM "
-                            "basket_target_capital_pool LIMIT 1"
-                        ).fetchone()
-                        shadow_score = build_shadow_objective_score(
-                            station_id=str(item["station_id"]),
-                            event_date=str(item["event_date"]),
-                            probability_stage=str(
-                                item["probability_stage"]
-                            ),
-                            checkpoint_id=str(item["checkpoint_id"]),
-                            decision_at_utc=str(item["decision_at_utc"]),
-                            candidate_rows=(
-                                shadow_compiled.get(
-                                    "order_sizing_decisions"
-                                ) or []
-                            ),
-                            probabilities_by_bucket=(
-                                shadow_compiled.get(
-                                    "probability_envelope", {}
-                                ).get("probabilities") or {}
-                            ),
-                            budget_usdc=float(
-                                item.get("planning_budget_usdc") or 0.0
-                            ),
-                            bankroll_usdc=float(
-                                bankroll_row[0]
-                            ) if bankroll_row else 0.0,
-                            created_at_utc=evaluation_at_utc,
-                        )
-                        if shadow_score is not None:
-                            persist_shadow_objective_score(
-                                self.commit_conn, shadow_score
-                            )
-                            preselection_receipt["shadow_objective"] = {
-                                "growth_actual": shadow_score[
-                                    "actual_curve"
-                                ]["expected_log_growth"],
-                                "growth_shadow": shadow_score[
-                                    "shadow_curve"
-                                ]["expected_log_growth"],
-                            }
-                        self.commit_conn.execute(
-                            "RELEASE shadow_objective_score"
-                        )
-                    except Exception as exc:  # noqa: BLE001 -- observational
-                        self.commit_conn.execute(
-                            "ROLLBACK TO shadow_objective_score"
-                        )
-                        self.commit_conn.execute(
-                            "RELEASE shadow_objective_score"
-                        )
-                        preselection_receipt["shadow_objective"] = {
-                            "state": "SCORING_FAILED",
-                            "error": f"{type(exc).__name__}:{exc}",
-                        }
-                except sqlite3.Error:
-                    pass
-                # P0 is the opening stage: a forward day is precisely when the
-                # ensemble has something to say that the tape does not yet.
-                # The quotes here come from the resident official WS book
-                # sliced to this scope, so an opening intent is priced against
-                # the live market, not a stale forward cache.  Plans that are
-                # not compile-ready keep the preliminary no-execution record.
-                market_snapshot = item.get(
-                    UNPERSISTED_MARKET_SNAPSHOT_KEY
-                )
-                compiled_plan = item.get("compiled_plan")
-                opened = None
-                # Charter 46: the preliminary record is only ever allowed
-                # *after* a named stage-open failure, never as a gate that
-                # runs instead of one.  When the inputs stage-open needs are
-                # absent it cannot be attempted, and that absence is itself
-                # the blocker -- naming it here is what keeps the record
-                # below a receipt rather than a prior refusal.
-                if not isinstance(market_snapshot, Mapping):
-                    preselection_receipt["stage_open_blocker"] = (
-                        "stage_open_not_attempted:market_snapshot_missing"
-                    )
-                elif not isinstance(compiled_plan, Mapping):
-                    preselection_receipt["stage_open_blocker"] = (
-                        "stage_open_not_attempted:compiled_plan_missing"
-                    )
-                elif str(compiled_plan.get("status") or "") == "blocked":
-                    # The runtime already decided: a blocked compile carries
-                    # its reasons and no plan.  Attempting to open it only
-                    # renamed those reasons -- the ledger refused the plan it
-                    # never had as ``production_compiled_plan_missing``, and
-                    # the status file said "plan missing" about fourteen
-                    # forward scopes a cycle whose plan was a named HOLD
-                    # (delta_v2_support_empty, 2026-09-02 07:48Z).  Name the
-                    # runtime's own reasons instead, and do not attempt.
-                    preselection_receipt["stage_open_blocker"] = (
-                        "stage_open_not_attempted:compiled_plan_blocked:"
-                        + ",".join(
-                            str(code)
-                            for code in (
-                                compiled_plan.get("reason_codes") or ()
-                            )
-                        )
-                    )
-                if (
-                    isinstance(market_snapshot, Mapping)
-                    and isinstance(compiled_plan, Mapping)
-                    and str(compiled_plan.get("status") or "") != "blocked"
-                ):
-                    # Two savepoints, because two different kinds of thing are
-                    # written here.  The evidence bundle is the book as it
-                    # stood; the stage open is a trading decision about it.
-                    # They used to share one, so every stage-open refusal
-                    # rolled the quote back out with it -- and a station whose
-                    # opens all refuse then has no book at all.  Measured
-                    # 2026-08-16: KORD, KSEA and ZUUU each refused every
-                    # 2026-08-17 open on
-                    # ``stage_evidence_intent_outside_bound`` -- the soft-bound
-                    # gate of the day, an audit fact since charter 82 -- and
-                    # between them wrote zero rows to
-                    # basket_official_ws_snapshot for that day while the
-                    # publisher held all 11 tokens of each live.  The forward
-                    # book is ephemeral: the quote that was rolled back cannot
-                    # be fetched again, so the refusal cost the audit, the
-                    # replay and the paper ledger a day of market history
-                    # apiece.  Same rule the zero-budget compile above already
-                    # follows: evidence is recorded whether or not the book can
-                    # act on it.
-                    #
-                    # The stage open still binds to *persisted* rows -- the
-                    # forward validation joins the quote by snapshot_id and the
-                    # inventory/order state by version -- so the bundle has to
-                    # be committed before it, not merely attempted beside it.
-                    # A forward day has no resident ingress writing that trio,
-                    # and _insert_once makes the write idempotent across
-                    # recompiles of the same quote version.
-                    (
-                        quote_raw,
-                        inventory_raw,
-                        order_state_raw,
-                    ) = _forward_market_evidence_rows(
-                        market_snapshot,
-                        quote_freshness_policy_sha256=(
-                            QuoteFreshnessPolicy.from_mapping(
-                                activation.get("quote_freshness_policy")
-                            ).content_sha256
-                        ),
-                    )
-                    _forward_quote_sequence(self.commit_conn, quote_raw)
-                    # Evidence first, in a savepoint of its own.  Set before
-                    # the bundle is written, not after: the bundle refuses a
-                    # quote whose version does not match the inventory row
-                    # beside it, and the assignment sitting below the call left
-                    # every scope failing that check.
-                    evidence_written = False
-                    try:
-                        with _writer_transaction(
-                            self.commit_conn,
-                            savepoint="basket_target_p0_market_evidence",
-                        ):
-                            insert_market_evidence_bundle(
-                                self.commit_conn,
-                                quote_raw,
-                                inventory_raw,
-                                order_state_raw,
-                            )
-                        evidence_written = True
-                    except (ContractError, AtomicLedgerError) as exc:
-                        preselection_receipt[
-                            "market_evidence_blocker"
-                        ] = f"{type(exc).__name__}:{exc}"
-                    # The forward binding names the persisted rows by content
-                    # hash; recompute them through the same builders the insert
-                    # used.
-                    quote_raw["inventory_sha256"] = (
-                        build_confirmed_inventory_snapshot(
-                            inventory_raw
-                        )["content_sha256"]
-                    )
-                    quote_raw["order_state_sha256"] = (
-                        build_order_state_snapshot(
-                            order_state_raw
-                        )["content_sha256"]
-                    )
-                    if not evidence_written:
-                        # The open binds to persisted rows, so without them it
-                        # cannot be attempted -- and that absence is the
-                        # blocker, named per charter 46 rather than left to the
-                        # preliminary record to imply.
-                        preselection_receipt["stage_open_blocker"] = (
-                            "stage_open_not_attempted:"
-                            "market_evidence_not_persisted"
-                        )
-                    else:
-                        # Its own savepoint: a plan that fails partway through
-                        # must leave no half-written cycle behind for the
-                        # preliminary record that follows it -- and now no
-                        # longer takes the book down with it.
-                        try:
-                            with _writer_transaction(
-                                self.commit_conn,
-                                savepoint="basket_target_p0_stage_open",
-                            ):
-                                opened = commit_production_candidate_atomic(
-                                    self.commit_conn,
-                                    compiled_plan=compiled_plan,
-                                    market_snapshot=quote_raw,
-                                    awc_observation_contract=None,
-                                    truth_observation_revision_content_sha256=(
-                                        ""
-                                    ),
-                                    bound=None,
-                                    created_at_utc=evaluation_at_utc,
-                                )
-                        except (ContractError, AtomicLedgerError) as exc:
-                            opened = None
-                            preselection_receipt[
-                                "stage_open_blocker"
-                            ] = f"{type(exc).__name__}:{exc}"
-                if opened is not None:
-                    # The submission receipt is the only record of what
-                    # happened at the exchange boundary -- which intents were
-                    # gated, which reached the send and stopped there, and the
-                    # payload hash a live run would have to reproduce byte for
-                    # byte.  It rides the preselection receipt so it is
-                    # readable from the status file without opening the
-                    # ledger.
-                    submission = opened.get("order_submission")
-                    if isinstance(submission, Mapping):
-                        preselection_receipt["order_submission"] = {
-                            "cycle_id": submission.get("cycle_id"),
-                            "intent_count": submission.get("intent_count"),
-                            "orders_submitted": submission.get(
-                                "orders_submitted"
-                            ),
-                            "live_submit_authorized": submission.get(
-                                "live_submit_authorized"
-                            ),
-                            "calls_order_gateway": submission.get(
-                                "calls_order_gateway"
-                            ),
-                            "submissions": [
-                                {
-                                    key: entry.get(key)
-                                    for key in (
-                                        "order_intent_id",
-                                        "state",
-                                        "reason",
-                                        "payload_sha256",
-                                        "exchange_post_started",
-                                    )
-                                    if key in entry
-                                }
-                                for entry in (
-                                    submission.get("submissions") or ()
-                                )
-                                if isinstance(entry, Mapping)
-                            ][:8],
-                        }
-                    decision_receipts.append(opened)
-                    continue
-                decision_receipts.append(
-                    commit_preliminary_scope_decision(
-                        self.commit_conn,
-                        # Every path to here is a stage-open that did not
-                        # open, and each one has to say which: raised (the
-                        # except branch named it), never attempted (the
-                        # guard above named it), or attempted and returned
-                        # nothing -- the last had no name, and since the
-                        # record now refuses to be written without one, an
-                        # unnamed case aborted the whole production cycle
-                        # rather than logging a blocked scope.
-                        stage_open_blocker=(
-                            str(
-                                preselection_receipt.get(
-                                    "stage_open_blocker"
-                                )
-                                or ""
-                            ).strip()
-                            or "stage_open_returned_no_candidate"
-                        ),
-                        preselection_id=str(item["preselection_id"]),
-                        station_id=str(item["station_id"]),
-                        event_date=str(item["event_date"]),
-                        settlement_timezone=str(
-                            item["settlement_timezone"]
-                        ),
-                        checkpoint_id=str(item["checkpoint_id"]),
-                        probability_stage=str(item["probability_stage"]),
-                        quote_manifest_sha256=str(
-                            preselection_receipt[
-                                "quote_manifest_sha256"
-                            ]
-                        ),
-                        preselection_plan_sha256=str(
-                            item["plan_sha256"]
-                        ),
-                        created_at_utc=evaluation_at_utc,
-                    )
-                )
-        return {
-            "schema": "bayes_basket_target_worker_p0_batch_v1",
-            "state": "COMMITTED",
-            "event_date": event_date,
-            "portfolio_allocation": getattr(
-                self, "_portfolio_allocation_last", None
-            ),
-            "portfolio_inventory": getattr(
-                self, "_portfolio_inventory_last", None
-            ),
-            "station_count": len(compiled),
-            "written_count": sum(1 for item in receipts if item["wrote"]),
-            "receipts": receipts,
-            "preliminary_decision_count": len(decision_receipts),
-            "preliminary_decisions": decision_receipts,
-            "write_authority": "TargetProductionWorker",
-            "final_authority": "P1",
-            "intents_written": 0,
-            "reservations_written": 0,
-            "places_orders": False,
-            "calls_order_gateway": False,
-            "live_submit_authorized": False,
-            "orders_submitted": 0,
-        }
 
-    def _delta_v2_label_cursor_path(self) -> Path | None:
-        root = getattr(self, "nwp_runtime_root", None)
-        return root / "delta_v2_label_cursor.json" if isinstance(root, Path) else None
 
-    def _load_persisted_delta_v2_label_cursor(self) -> None:
-        """Seed the label cursor from the last page a previous process wrote.
-
-        The cursor lived only in memory, so every restart rescanned the
-        training facts from rowid 0: 235s on the first cycle after the
-        2026-09-21 05:44Z restart, 180s at the worst before the outage, and
-        restarts are not rare -- four that day.  The retry lane already
-        wraps to rowid 0 on its own, so resuming from the persisted page
-        skips nothing a page would not revisit anyway.
-
-        Read once per process, and only when the cursor has not been set by
-        a page this process committed.  Discarded, with a cold rescan, when
-        the file is malformed, its lanes are inconsistent, or the rowid it
-        names is past the store's newest fact -- which is what a rebuilt or
-        substituted store looks like.
-        """
-
-        if getattr(self, "_delta_v2_label_cursor_initialized", False):
-            return
-        if getattr(self, "_delta_v2_label_cursor_loaded_from_disk", False):
-            return
-        self._delta_v2_label_cursor_loaded_from_disk = True
-        path = self._delta_v2_label_cursor_path()
-        if path is None or self.commit_conn is None:
-            return
-        try:
-            raw = load_bounded_json(path)
-        except Exception:  # noqa: BLE001 -- a hint, not a fact
-            return
-        if not isinstance(raw, Mapping) or raw.get("schema") != "delta_v2_label_cursor_v2":
-            return
-        try:
-            scan = int(raw["scan_after_rowid"])
-            retry = int(raw["retry_after_rowid"])
-            lane = str(raw["next_lane"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if scan < 0 or retry < 0 or retry > scan or lane not in {"retry", "new"}:
-            return
-        try:
-            newest = self.commit_conn.execute(
-                "SELECT MAX(rowid) FROM basket_policy_training_fact"
-            ).fetchone()
-        except sqlite3.Error:
-            return
-        if newest is None or newest[0] is None or scan > int(newest[0]):
-            return
-        self._delta_v2_label_fact_cursor = scan
-        idle = raw.get("retry_idle_truth_mark")
-        self._delta_v2_label_cursor_state = {
-            "schema": "delta_v2_label_cursor_v2",
-            "scan_after_rowid": scan,
-            "retry_after_rowid": retry,
-            "next_lane": lane,
-            # The empty retry pass's truth mark (delta_v2_settlement_label):
-            # kept across restarts so the first turn does not re-sweep.
-            **(
-                {"retry_idle_truth_mark": [int(idle[0]), str(idle[1])]}
-                if isinstance(idle, list) and len(idle) == 2
-                and isinstance(idle[0], int) and isinstance(idle[1], str)
-                else {}
-            ),
-        }
-        self._delta_v2_label_cursor_initialized = True
-
-    def _persist_delta_v2_label_cursor(self, *, as_of_utc: str) -> None:
-        """Write the committed cursor beside the maintenance turn."""
-
-        path = self._delta_v2_label_cursor_path()
-        if path is None:
-            return
-        state = dict(getattr(self, "_delta_v2_label_cursor_state", None) or {})
-        if not state:
-            return
-        try:
-            write_bounded_json_if_changed(
-                path,
-                {
-                    "schema": "delta_v2_label_cursor_v2",
-                    "scan_after_rowid": int(state.get("scan_after_rowid", 0)),
-                    "retry_after_rowid": int(state.get("retry_after_rowid", 0)),
-                    "next_lane": str(state.get("next_lane") or "retry"),
-                    **(
-                        {"retry_idle_truth_mark": list(state["retry_idle_truth_mark"])}
-                        if state.get("retry_idle_truth_mark") else {}
-                    ),
-                    "persisted_at_utc": as_of_utc,
-                },
-            )
-        except Exception:  # noqa: BLE001 -- telemetry and a restart hint
-            pass
-
-    def _materialize_delta_v2_labels(
-        self,
-        *,
-        as_of_utc: str,
-        enforce_interval: bool = True,
-    ) -> dict[str, Any]:
-        """Run bounded, independently throttled post-settlement label pages."""
-
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "appended_count": 0,
-            }
-        if enforce_interval:
-            now_monotonic = time.monotonic()
-            interval = (
-                DELTA_V2_LABEL_BACKLOG_SCAN_INTERVAL_SECONDS
-                if getattr(self, "_delta_v2_label_backlog", False)
-                else DELTA_V2_LABEL_SCAN_INTERVAL_SECONDS
-            )
-            if (
-                self._last_delta_v2_label_scan_monotonic is not None
-                and now_monotonic
-                - self._last_delta_v2_label_scan_monotonic
-                < interval
-            ):
-                return {
-                    "state": "throttled",
-                    "reason": "delta_v2_label_scan_interval",
-                    "appended_count": 0,
-                }
-            self._last_delta_v2_label_scan_monotonic = now_monotonic
-        assert_process_memory_budget()
-        self._load_persisted_delta_v2_label_cursor()
-        source_cursor = (
-            int(getattr(self, "_delta_v2_label_fact_cursor", 0))
-            if bool(
-                getattr(
-                    self,
-                    "_delta_v2_label_cursor_initialized",
-                    False,
-                )
-            )
-            else 0
-        )
-        committed_cursor = source_cursor
-        committed_cursor_state = dict(
-            getattr(self, "_delta_v2_label_cursor_state", {})
-            or {
-                "schema": "delta_v2_label_cursor_v2",
-                "scan_after_rowid": source_cursor,
-                "retry_after_rowid": 0,
-                "next_lane": "retry",
-            }
-        )
-        if int(
-            committed_cursor_state.get("scan_after_rowid", -1)
-        ) != source_cursor:
-            committed_cursor_state = {
-                "schema": "delta_v2_label_cursor_v2",
-                "scan_after_rowid": source_cursor,
-                "retry_after_rowid": 0,
-                "next_lane": "retry",
-            }
-        page_limit = MAX_DELTA_V2_LABEL_AUTHORITY_PAGES_PER_PASS
-        page_results: list[dict[str, Any]] = []
-        try:
-            # One transaction per page, not one around all eight.  Paging
-            # exists to bound the work; wrapping the loop in a single writer
-            # transaction gave that bound away, because the lock is held for
-            # the sum of the pages rather than for one of them.  Measured
-            # 2026-09-09: this savepoint held the writer for 561.6 seconds in
-            # a single call -- 9.4 minutes of a cycle whose target is 300
-            # seconds, and 59% of every millisecond the writer lock was held
-            # that cycle.  Eight pages now take eight locks and release seven
-            # of them early.
-            #
-            # The failure semantics improve with it.  A page that comes back
-            # ``blocked_fail_closed`` already broke the loop and kept its
-            # predecessors -- that path is unchanged.  What changes is a page
-            # that RAISES: it used to roll back the seven good pages with it
-            # and leave the cursor where the pass began, so the next cycle
-            # redid all of them.  Now the completed pages stand, and because
-            # the cursor advances with each commit rather than after the
-            # loop, the next pass resumes at the first page that did not
-            # land instead of repeating the ones that did.
-            for _page_number in range(page_limit):
-                assert_process_memory_budget()
-                with _writer_transaction(
-                    self.commit_conn,
-                    savepoint="delta_v2_settlement_labels",
-                ):
-                    page = materialize_delta_v2_settled_training_labels(
-                        self.commit_conn,
-                        as_of_utc=as_of_utc,
-                        after_fact_rowid=committed_cursor,
-                        cursor_state=committed_cursor_state,
-                        max_facts=MAX_LABEL_BATCH,
-                    )
-                page_results.append(dict(page))
-                committed_cursor = int(
-                    page.get("source_cursor_after")
-                    or committed_cursor
-                )
-                next_cursor_state = page.get("cursor_state_after")
-                if isinstance(next_cursor_state, Mapping):
-                    committed_cursor_state = dict(next_cursor_state)
-                else:
-                    committed_cursor_state = {
-                        "schema": "delta_v2_label_cursor_v2",
-                        "scan_after_rowid": committed_cursor,
-                        "retry_after_rowid": 0,
-                        "next_lane": "retry",
-                    }
-                # Advanced per committed page, so a later raise cannot cost
-                # the pages that are already durable.
-                self._delta_v2_label_fact_cursor = committed_cursor
-                self._delta_v2_label_cursor_state = committed_cursor_state
-                self._delta_v2_label_cursor_initialized = True
-                self._persist_delta_v2_label_cursor(as_of_utc=as_of_utc)
-                if (
-                    page.get("state") == "blocked_fail_closed"
-                    or int(page.get("candidate_count") or 0) == 0
-                    or not bool(page.get("has_more"))
-                ):
-                    break
-        except Exception as exc:
-            self._delta_v2_label_backlog = False
-            return {
-                "schema": LABEL_BATCH_SCHEMA,
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "appended_count": 0,
-                "forward_settlement_label_sync": {
-                    "state": "blocked_fail_closed",
-                    "reason": f"{type(exc).__name__}:{exc}",
-                },
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-                "live_submit_authorized": False,
-            }
-        result = {
-            "schema": LABEL_BATCH_SCHEMA,
-            "state": (
-                "blocked_fail_closed"
-                if any(
-                    page.get("state") == "blocked_fail_closed"
-                    for page in page_results
-                )
-                else (
-                    "committed"
-                    if sum(
-                        int(page.get("appended_count") or 0)
-                        for page in page_results
-                    )
-                    else "no_new_final_labels"
-                )
-            ),
-            "candidate_count": sum(
-                int(page.get("candidate_count") or 0)
-                for page in page_results
-            ),
-            "appended_count": sum(
-                int(page.get("appended_count") or 0)
-                for page in page_results
-            ),
-            "blockers": [
-                blocker
-                for page in page_results
-                for blocker in (
-                    page.get("blockers")
-                    if isinstance(page.get("blockers"), list)
-                    else []
-                )
-            ],
-            "source_cursor_before": source_cursor,
-            "source_cursor_after": committed_cursor,
-            "page_count": len(page_results),
-            "page_limit": page_limit,
-            "has_more": bool(
-                page_results
-                and page_results[-1].get("has_more")
-                and len(page_results) >= page_limit
-            ),
-            "skipped_open_count": sum(
-                int(page.get("skipped_open_count") or 0)
-                for page in page_results
-            ),
-        }
-        self._delta_v2_label_backlog = bool(result["has_more"])
-        # The target label table is the append-only authority; the separate
-        # v2 store is a replayable projection.  Commit the authority first.
-        # A projection failure leaves a retryable lag, never an orphaned store
-        # label copied from a source transaction that later rolled back.
-        try:
-            store_path = (
-                DEFAULT_STORE_PATH
-                if getattr(self, "cash_phase_forward_store_path", None) is None
-                else self.cash_phase_forward_store_path
-            )
-            store_root = getattr(
-                self,
-                "cash_phase_forward_store_root",
-                DEFAULT_STORE_ROOT,
-            )
-            store_state = read_forward_store_state(
-                store_path,
-                allowed_root=store_root,
-            )
-            sync_pages: list[dict[str, Any]] = []
-            for _page_number in range(
-                MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-            ):
-                label_sync = append_forward_settlement_labels(
-                    store_path,
-                    source_conn=self.commit_conn,
-                    expected_generation=int(store_state["generation"]),
-                    as_of_utc=as_of_utc,
-                    allowed_root=store_root,
-                )
-                if not isinstance(label_sync, Mapping):
-                    raise ContractError(
-                        "forward_store_settlement_label_sync_result_invalid"
-                    )
-                sync_pages.append(dict(label_sync))
-                if not bool(label_sync.get("more_pending")):
-                    break
-                store_state = read_forward_store_state(
-                    store_path,
-                    allowed_root=store_root,
-                )
-            label_sync = {
-                "state": (
-                    "committed"
-                    if any(
-                        int(page.get("ingested") or 0) > 0
-                        or page.get("state") == "committed"
-                        for page in sync_pages
-                    )
-                    else "already_current"
-                ),
-                "page_count": len(sync_pages),
-                "page_limit": MAX_DELTA_V2_LABEL_PAGES_PER_PASS,
-                "inserted": sum(
-                    int(page.get("inserted") or 0)
-                    for page in sync_pages
-                ),
-                "skipped_ineligible": sum(
-                    int(page.get("skipped_ineligible") or 0)
-                    for page in sync_pages
-                ),
-                "ingested": sum(
-                    int(page.get("ingested") or 0)
-                    for page in sync_pages
-                ),
-                "more_pending": bool(
-                    sync_pages
-                    and sync_pages[-1].get("more_pending")
-                    and len(sync_pages)
-                    >= MAX_DELTA_V2_LABEL_PAGES_PER_PASS
-                ),
-                "generation": (
-                    sync_pages[-1].get("generation")
-                    if sync_pages
-                    else store_state.get("generation")
-                ),
-            }
-        except Exception as exc:
-            return {
-                **result,
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "source_labels_committed": True,
-                "forward_settlement_label_sync": {
-                    "state": "blocked_fail_closed",
-                    "reason": f"{type(exc).__name__}:{exc}",
-                },
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-                "live_submit_authorized": False,
-            }
-        return {
-            **result,
-            "source_labels_committed": True,
-            "forward_settlement_label_sync": dict(label_sync),
-            "calls_order_gateway": False,
-            "orders_submitted": 0,
-            "live_submit_authorized": False,
-        }
-
-    def _materialize_delta_v2_truths(
-        self,
-        *,
-        as_of_utc: str,
-    ) -> dict[str, Any]:
-        """Freeze bounded registry-timezone truth before label materialization."""
-
-        if self.commit_conn is None:
-            return {
-                "state": "not_attempted",
-                "reason": "target_atomic_writer_not_injected",
-                "written_count": 0,
-            }
-        if self.canonical_source_conn is None:
-            return {
-                "state": "blocked_fail_closed",
-                "reason": self.canonical_source_error
-                or "resident_canonical_source_not_configured",
-                "written_count": 0,
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-                "live_submit_authorized": False,
-            }
-        now_monotonic = time.monotonic()
-        last_truth_scan = getattr(
-            self,
-            "_last_delta_v2_truth_scan_monotonic",
-            None,
-        )
-        if (
-            last_truth_scan is not None
-            and now_monotonic - last_truth_scan
-            < DELTA_V2_LABEL_SCAN_INTERVAL_SECONDS
-        ):
-            return {
-                "state": "throttled",
-                "reason": "delta_v2_settlement_scan_interval",
-                "written_count": 0,
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-                "live_submit_authorized": False,
-            }
-        self._last_delta_v2_truth_scan_monotonic = now_monotonic
-        assert_process_memory_budget()
-        committed_cursor: int | None = None
-        committed_initialization = bool(
-            getattr(
-                self,
-                "_delta_v2_truth_cursor_initialized",
-                False,
-            )
-        )
-        try:
-            with _writer_transaction(
-                self.commit_conn,
-                savepoint="delta_v2_settlement_truths",
-            ):
-                if committed_initialization:
-                    source_cursor = int(
-                        getattr(
-                            self,
-                            "_delta_v2_truth_fact_cursor",
-                            0,
-                        )
-                    )
-                else:
-                    # A resident restart must not spend its first bounded
-                    # pass on the oldest historical scopes while the current
-                    # 45-station page waits behind them.  Start immediately
-                    # before the newest bounded page, then use the normal
-                    # end-of-keyset wrap to revisit history.
-                    newest_page = self.commit_conn.execute(
-                        "SELECT min(source_rowid) FROM ("
-                        "SELECT max(rowid) AS source_rowid "
-                        "FROM basket_policy_training_fact "
-                        "GROUP BY station_id,event_date "
-                        "ORDER BY source_rowid DESC LIMIT ?"
-                        ")",
-                        (MAX_FORWARD_P0_STATIONS,),
-                    ).fetchone()
-                    first_source_rowid = int(
-                        newest_page[0] or 0
-                    ) if newest_page is not None else 0
-                    source_cursor = max(0, first_source_rowid - 1)
-                additional_scopes: list[tuple[str, str]] = []
-                candidate_scopes = _candidate_ensemble_scopes_without_truth(
-                    self.commit_conn,
-                    limit=expected_station_count() * 4,
-                )
-                if candidate_scopes:
-                    # Bootstrap truth directly from bounded forward member
-                    # scope identities.  Without this bridge the first strict
-                    # OOS P0 is circular: basket facts require P0, while truth
-                    # discovery previously required basket facts.  This is
-                    # intentionally source-neutral at the storage boundary:
-                    # both tables remain candidate-only until the later
-                    # closed-AWC strict-OOS validator accepts their evidence.
-                    as_of = datetime.fromisoformat(
-                        as_of_utc.replace("Z", "+00:00")
-                    ).astimezone(timezone.utc)
-                    timezone_by_scope: dict[
-                        tuple[str, str], set[str]
-                    ] = {}
-                    for row in candidate_scopes:
-                        scope = (
-                            str(row[0] or "").strip().upper(),
-                            str(row[1] or "").strip(),
-                        )
-                        timezone_by_scope.setdefault(
-                            scope,
-                            set(),
-                        ).add(str(row[2] or "").strip())
-                    settled_scopes: list[tuple[str, str]] = []
-                    for scope, timezone_names in sorted(
-                        timezone_by_scope.items()
-                    ):
-                        if len(timezone_names) != 1 or "" in timezone_names:
-                            raise ContractError(
-                                "native_truth_scope_timezone_not_unique"
-                            )
-                        window = settlement_day_window(
-                            scope[1],
-                            next(iter(timezone_names)),
-                        )
-                        closed_at = datetime.fromisoformat(
-                            str(
-                                window["target_day_end_utc"]
-                            ).replace("Z", "+00:00")
-                        ).astimezone(timezone.utc)
-                        if closed_at <= as_of:
-                            settled_scopes.append(scope)
-                    # Rotate rather than always taking the first page of a
-                    # station-sorted list.  The candidate set is routinely
-                    # larger than one page, and cutting it at a fixed offset
-                    # meant the same alphabetical prefix was served every
-                    # cycle: stations late in the alphabet were never asked
-                    # about at all.  They did not fail any gate -- a read-only
-                    # replay of their scopes reaches the write -- they simply
-                    # never got a turn, which is indistinguishable from a
-                    # source outage in every receipt.
-                    if settled_scopes:
-                        page = min(45, len(settled_scopes))
-                        start = int(
-                            getattr(
-                                self,
-                                "_delta_v2_truth_bootstrap_cursor",
-                                0,
-                            )
-                        ) % len(settled_scopes)
-                        additional_scopes = [
-                            settled_scopes[
-                                (start + offset) % len(settled_scopes)
-                            ]
-                            for offset in range(page)
-                        ]
-                        self._delta_v2_truth_bootstrap_cursor = (
-                            start + page
-                        ) % len(settled_scopes)
-                truth_kwargs: dict[str, Any] = {
-                    "as_of_utc": as_of_utc,
-                    "max_scopes": expected_station_count(),
-                    "after_fact_rowid": source_cursor,
-                }
-                if additional_scopes:
-                    truth_kwargs["additional_scopes"] = additional_scopes
-                result = materialize_settled_training_truths(
-                    self.commit_conn,
-                    self.canonical_source_conn,
-                    **truth_kwargs,
-                )
-                if (
-                    result.get("state") == "blocked_fail_closed"
-                    and not result.get("advance_safe")
-                ):
-                    blockers = [
-                        item
-                        for item in (result.get("blockers") or [])
-                        if isinstance(item, Mapping)
-                    ]
-                    # Name the blocker that actually stopped the batch, not
-                    # whichever happened to be first.  An all-availability
-                    # batch no longer reaches here, so what remains is a trust
-                    # failure -- and reporting an unrelated availability gap
-                    # instead sends the reader looking for a missing report
-                    # when the real problem is a contradiction.
-                    consistency = [
-                        item
-                        for item in blockers
-                        if item.get("blocker_class") != "AVAILABILITY"
-                    ]
-                    culprit = (consistency or blockers or [{}])[0]
-                    raise ContractError(
-                        "delta_v2_settlement_truth_blocked:"
-                        + str(culprit.get("reason") or "unknown")
-                        + ":"
-                        + str(culprit.get("station_id") or "?")
-                        + "|"
-                        + str(culprit.get("event_date") or "?")
-                        + f":consistency={len(consistency)}"
-                        + f"/total={len(blockers)}"
-                    )
-                # A batch in which every scope was merely unsettleable is not a
-                # system failure, and refusing to advance past it is what turned
-                # a source gap into a standstill: 126 station-days with no
-                # eligible hourly report filled the batch window from
-                # 2026-08-02, every batch came back all-failed, the cursor was
-                # never committed, and the same doomed scopes were reselected
-                # forever.  No later station-day was ever reached, so settled
-                # truth stopped for all 45 stations and P1 with it.
-                #
-                # The original caution above still holds for the case it was
-                # written for -- a transaction that may yet fail must not move
-                # the cursor past a page it could roll back.  An all-unavailable
-                # batch wrote nothing, so there is no such page.
-                committed_cursor = int(
-                    result.get("source_cursor_after") or 0
-                )
-            # The in-memory cursor is only a post-commit optimization.  It
-            # must never move while the database transaction can still fail,
-            # otherwise a failed COMMIT would skip the rolled-back page.
-            self._delta_v2_truth_fact_cursor = int(committed_cursor or 0)
-            self._delta_v2_truth_cursor_initialized = True
-        except Exception as exc:
-            # A failed truth scan must never become a "safe throttle" on the
-            # next resident cycle; otherwise an older accepted truth could
-            # reach the label writer while the unresolved blocker is merely
-            # being rate-limited.
-            self._last_delta_v2_truth_scan_monotonic = None
-            return {
-                "schema": (
-                    "bayes_basket_target_resident_settlement_truth_batch_v1"
-                ),
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "written_count": 0,
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-                "live_submit_authorized": False,
-            }
-        return result
-
-    def _serve_delta_v2_settlement(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The settlement lane's turn: run it when admitted, else defer it."""
-
-        if not self._maintenance_admits("delta_v2_settlement"):
-            deferred = self._maintenance_deferred("delta_v2_settlement")
-            return deferred, self._maintenance_deferred("delta_v2_settlement")
-        started = time.perf_counter()
-        truth, labels = self._run_delta_v2_settlement_maintenance(as_of_utc=utc_now())
-        self._record_maintenance_served(
-            "delta_v2_settlement", time.perf_counter() - started,
-        )
-        return truth, labels
-
-    def _run_delta_v2_settlement_maintenance(
-        self,
-        *,
-        as_of_utc: str,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Run closed-day truth/label work outside the current quote lease."""
-
-        truth: dict[str, Any] | None = None
-        try:
-            truth = self._materialize_delta_v2_truths(
-                as_of_utc=as_of_utc,
-            )
-            if truth.get("state") == "blocked_fail_closed":
-                return truth, {
-                    "state": "blocked_fail_closed",
-                    "reason": "delta_v2_truth_required_before_label",
-                    "appended_count": 0,
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                }
-            labels = self._materialize_delta_v2_labels(
-                as_of_utc=as_of_utc,
-                enforce_interval=True,
-            )
-            return truth, labels
-        except Exception as exc:
-            reason = f"{type(exc).__name__}:{exc}"
-            return (
-                truth
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "written_count": 0,
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                },
-                {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "appended_count": 0,
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                },
-            )
 
     def _mark(self, stage: str) -> None:
         """Close the current stage of ``run`` and open the next one.
@@ -20039,17 +11677,6 @@ class TargetProductionWorker:
         if isinstance(mark_log, list):
             mark_log.append((stage, now))
 
-    def _p1_report_context(self, station: str, day: str, timezone_name: str) -> dict[str, Any] | None:
-        from .p1_report_gap import report_context  # noqa: PLC0415
-
-        try:
-            with self._span("p1_report_context", label=f"{station}:{day}"):
-                return report_context(
-                    self.canonical_source_conn, station_id=station,
-                    event_date=day, timezone_name=timezone_name,
-                )
-        except Exception:  # noqa: BLE001 -- a feature read may never stop a compile
-            return None
 
     def _add_span(
         self, name: str, elapsed_ms: float, *, label: str = ""
@@ -20200,75 +11827,194 @@ class TargetProductionWorker:
                 result["cycle_interrupted"] = True
         return result
 
-    def _order_housekeeping(self) -> dict[str, Any]:
-        """The cycle's order housekeeping and cash-phase flush, run behind the
-        probability chain while live is on (user 2026-11-02 「生产概率（p0、p1）优先」).
+    def _reconcile_resting_orders(self, *, as_of_utc: str, limit: int = 30) -> dict[str, Any]:
+        """Sync exchange fill/cancel state for resting GTC/GTD orders (notably 0.999 recycle sells).
 
-        Unchanged in substance from when they led the cycle: close the intents
-        the exchange answered, reprice and retire resting rungs, settle ended
-        live cycles, read the account, then flush the cash-phase observations.
-        Each part is a receipt and never raises."""
+        Read-only against the exchange (never places or cancels orders); writes
+        only authoritative fill/cancel transitions back to the local ledger.
+        """
+        receipt: dict[str, Any] = {
+            "schema": "bayes_basket_target_resting_sync_v1",
+            "state": "no_resting_orders",
+            "examined": 0,
+            "filled": 0,
+            "cancelled": 0,
+            "unchanged": 0,
+            "errors": [],
+        }
+        if self.commit_conn is None:
+            receipt["state"] = "not_attempted"
+            return receipt
+        from .resting_ladder_lifecycle import (  # noqa: PLC0415
+            _exchange_view,
+            load_resting_maker_intents,
+            reconcile_departed_intent,
+            sync_resting_intent,
+        )
+
+        intents = load_resting_maker_intents(self.commit_conn, limit=int(limit))
+        if not intents:
+            return receipt
+        try:
+            from clob_order_service_client import (  # noqa: PLC0415
+                ClobOrderServiceClient,
+            )
+
+            client = ClobOrderServiceClient(timeout_seconds=15.0)
+        except Exception as exc:  # noqa: BLE001
+            receipt["state"] = "gateway_unavailable"
+            receipt["errors"].append(f"{type(exc).__name__}:{exc}"[:160])
+            return receipt
+
+        receipt["state"] = "ok"
+        attributed: dict[str, float] = {}
+        for intent in intents:
+            receipt["examined"] += 1
+            ex_id = str(intent.get("exchange_order_id") or "").strip()
+            if not ex_id:
+                continue
+            try:
+                lookup = client.lookup_exchange_order({"exchange_order_id": ex_id})
+                view = _exchange_view(lookup)
+                res = sync_resting_intent(
+                    self.commit_conn,
+                    intent=intent,
+                    view=view,
+                    as_of_utc=as_of_utc,
+                    write=lambda: _writer_transaction(
+                        self.commit_conn,
+                        savepoint="resting_order_sync",
+                    ),
+                )
+                st = str(res.get("state") or "")
+                if st == "unknown" and not view.get("ok"):
+                    dep = reconcile_departed_intent(
+                        self.commit_conn,
+                        intent=intent,
+                        client=client,
+                        as_of_utc=as_of_utc,
+                        write=lambda: _writer_transaction(
+                            self.commit_conn,
+                            savepoint="resting_order_departed_sync",
+                        ),
+                        attributed=attributed,
+                    )
+                    st = str(dep.get("state") or st)
+                if st in {"filled", "partial"}:
+                    receipt["filled"] += 1
+                elif st in {"cancelled", "expired"}:
+                    receipt["cancelled"] += 1
+                else:
+                    receipt["unchanged"] += 1
+            except Exception as exc:  # noqa: BLE001
+                receipt["errors"].append(f"{intent.get('order_intent_id')}:{type(exc).__name__}:{exc}"[:160])
+        return receipt
+
+    def _order_housekeeping(self) -> dict[str, Any]:
+        """Minimal order housekeeping for active lanes plus resting recycle-sell reconciliation."""
+
+        _hk_sig = None
+        _pending_resting = 0
+        if self.commit_conn is not None:
+            try:
+                _i_max = self.commit_conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM basket_target_order_intents"
+                ).fetchone()[0]
+                _r_max = self.commit_conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM basket_target_order_reconciliations"
+                ).fetchone()[0]
+                _pending_resting = int(
+                    self.commit_conn.execute(
+                        "SELECT COUNT(*) FROM basket_target_order_intents i"
+                        " JOIN basket_target_order_reconciliations r"
+                        "   ON r.order_intent_id=i.order_intent_id"
+                        " WHERE i.state IN ('submitted','reconcile_required')"
+                        "   AND r.state IN ('pending','unknown')"
+                        "   AND r.exchange_order_id IS NOT NULL AND r.exchange_order_id<>''"
+                    ).fetchone()[0]
+                    or 0
+                )
+                _hk_sig = (int(_i_max or 0), int(_r_max or 0), _pending_resting)
+            except sqlite3.Error:
+                _hk_sig = None
+        _hk_cache = getattr(self, "_order_housekeeping_cache", None)
+        _hk_now = time.monotonic()
+        _hk_ttl = 60.0 if _pending_resting > 0 else ORDER_HOUSEKEEPING_IDLE_INTERVAL_SEC
+        if (
+            _hk_sig is not None
+            and isinstance(_hk_cache, tuple)
+            and len(_hk_cache) == 3
+            and _hk_cache[0] == _hk_sig
+            and (_hk_now - _hk_cache[1]) < _hk_ttl
+        ):
+            self._mark("intent_reconcile")
+            return dict(_hk_cache[2])
 
         try:
             with self._span("account_equity_capture"):
                 account_equity_receipt = self._capture_account_equity(
                     as_of_utc=utc_now(),
                 )
-        except Exception as exc:  # noqa: BLE001 -- observational lane
+        except Exception as exc:  # noqa: BLE001
             account_equity_receipt = {
                 "state": "blocked_fail_closed",
                 "reason": f"{type(exc).__name__}:{exc}"[:160],
+            }
+
+        if (
+            _hk_sig is not None
+            and isinstance(_hk_cache, tuple)
+            and len(_hk_cache) == 3
+            and _hk_cache[0] == _hk_sig
+            and (_hk_now - _hk_cache[1]) < ORDER_HOUSEKEEPING_IDLE_INTERVAL_SEC
+        ):
+            hk_out = {**dict(_hk_cache[2]), "account_equity": account_equity_receipt}
+            self._order_housekeeping_cache = (_hk_sig, _hk_now, hk_out)
+            self._mark("intent_reconcile")
+            return hk_out
+
+        try:
+            with self._span("reconcile_resting_orders"):
+                resting_sync = self._reconcile_resting_orders(
+                    as_of_utc=utc_now(),
+                )
+        except Exception as exc:  # noqa: BLE001
+            resting_sync = {
+                "schema": "bayes_basket_target_resting_sync_v1",
+                "state": "blocked_fail_closed",
+                "reason": f"{type(exc).__name__}:{exc}"[:160],
+                "filled": 0,
             }
         try:
             with self._span("reconcile_unresolved_intents"):
                 intent_reconcile = self._reconcile_unresolved_intents(
                     as_of_utc=utc_now(),
                 )
-        except Exception as exc:  # noqa: BLE001 -- observational lane
+        except Exception as exc:  # noqa: BLE001
             intent_reconcile = {
                 "schema": "bayes_basket_target_intent_reconcile_v1",
                 "state": "blocked_fail_closed",
                 "reason": f"{type(exc).__name__}:{exc}"[:160],
                 "closed": 0,
             }
-        # Charter 94: the resting ladder follows the bid.  Every resting
-        # rung is synced with the exchange (a resting order is polled by
-        # nothing else) and a rung off the ladder that stands is cancelled,
-        # which frees its bucket for the re-post the next compile makes.
-        try:
-            with self._span("reprice_resting_rungs"):
-                resting_reprice = self._reprice_resting_rungs(
-                    as_of_utc=utc_now(),
-                )
-        except Exception as exc:  # noqa: BLE001 -- observational lane
-            resting_reprice = {
-                "schema": "bayes_basket_target_resting_reprice_v1",
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}"[:160],
-            }
-        # And retire the ones no cycle will ever submit, which would
-        # otherwise hold their buckets shut indefinitely.
         try:
             with self._span("retire_stranded_intents"):
                 intent_retire = self._retire_stranded_prepared_intents(
                     as_of_utc=utc_now(),
                 )
-        except Exception as exc:  # noqa: BLE001 -- observational lane
+        except Exception as exc:  # noqa: BLE001
             intent_retire = {
                 "schema": "bayes_basket_target_intent_retire_v1",
                 "state": "blocked_fail_closed",
                 "reason": f"{type(exc).__name__}:{exc}"[:160],
                 "retired": 0,
             }
-        # And settle the live cycles whose orders have all ended: a batch
-        # that traded and is over must stop standing as the station-day's
-        # active candidate, or nothing after it can be committed.
         try:
             with self._span("settle_live_cycles"):
                 live_cycle_settle = self._settle_live_cycles(
                     as_of_utc=utc_now()
                 )
-        except Exception as exc:  # noqa: BLE001 -- observational lane
+        except Exception as exc:  # noqa: BLE001
             live_cycle_settle = {
                 "schema": "bayes_basket_target_live_cycle_settle_v1",
                 "state": "blocked_fail_closed",
@@ -20276,150 +12022,132 @@ class TargetProductionWorker:
                 "settled": 0,
             }
         self._mark("intent_reconcile")
-        try:
-            cash_phase_forward_observations = (
-                self._flush_cash_phase_forward_observations()
-            )
-        except Exception as exc:
-            cash_phase_forward_observations = {
-                "state": "blocked_fail_closed",
-                "reason": f"{type(exc).__name__}:{exc}",
-                "observation_count": 0,
-                "written": False,
-                "orders_submitted": 0,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-            }
-        self._mark("cash_phase_flush")
-        return {
+        hk_out = {
             "account_equity": account_equity_receipt,
+            "resting_sync": resting_sync,
             "intent_reconcile": intent_reconcile,
-            "resting_reprice": resting_reprice,
             "intent_retire": intent_retire,
             "live_cycle_settle": live_cycle_settle,
-            "cash_phase_forward_observations": cash_phase_forward_observations,
         }
+        if _hk_sig is not None:
+            try:
+                _i_after = self.commit_conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM basket_target_order_intents"
+                ).fetchone()[0]
+                _r_after = self.commit_conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM basket_target_order_reconciliations"
+                ).fetchone()[0]
+                _hk_sig_after = (int(_i_after or 0), int(_r_after or 0))
+            except sqlite3.Error:
+                _hk_sig_after = _hk_sig
+            self._order_housekeeping_cache = (_hk_sig_after, time.monotonic(), hk_out)
+        return hk_out
+
+    def _load_cached_forward_inbox(self, path: Path, *, error_code: str) -> tuple[tuple[int, int] | None, list[Mapping[str, Any]]]:
+        """Cache parsed NWP forward inbox JSON by (mtime_ns, size) in memory."""
+        if not path.is_file():
+            return None, []
+        try:
+            st = path.stat()
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            sig = None
+        cache: dict[str, tuple[tuple[int, int], list[Mapping[str, Any]]]] = getattr(
+            self, "_parsed_forward_inbox_cache", None
+        )
+        if cache is None:
+            cache = {}
+            self._parsed_forward_inbox_cache = cache
+        key = str(path)
+        if sig is not None and key in cache and cache[key][0] == sig:
+            return sig, cache[key][1]
+        packets = list(_load_native_forward_inbox(path, error_code=error_code))
+        if sig is not None:
+            cache[key] = (sig, packets)
+        return sig, packets
 
     def _run_stages(self) -> dict[str, Any]:
+        """Pruned, memory-hot incremental probability & reconciliation engine (basket/delta_v2 removed)."""
         if self.conn is None:
             return _blocked(self._target_open_blocker())
         if self.commit_error is not None:
             return _blocked(self.commit_error)
         if self.commit_conn is None:
-            # A writer that was never enabled is not an error, so it leaves
-            # ``commit_error`` unset and slips past the guard above with a
-            # None connection -- which then reaches the first of a dozen
-            # bare ``self.commit_conn.execute`` calls a hundred lines later
-            # and surfaces as ``AttributeError: 'NoneType' object has no
-            # attribute 'execute'``, naming neither the connection nor the
-            # switch.  It cost a wrong lead during the 2026-08-15 stall
-            # diagnosis.  Same reason string the forward preselection path
-            # already uses for the same condition.
             return _blocked("target_atomic_writer_not_injected")
+
+        # 1. Fast-cached activation & live switch check (<0.03 ms when unchanged)
         try:
-            # Schema-dispatching on purpose: self.activation_path is the live
-            # contract in live mode, and the narrow loader shut production for
-            # seven hours the first time and one more cycle the second.
-            activation = load_activation(self.activation_path)
-            self._assert_db_activation(activation)
-        except Exception as exc:
-            return _blocked(f"target_activation_invalid:{type(exc).__name__}:{exc}")
-        self._record_quote_lease_seconds(activation)
-        # Read once per cycle: the operator's live switch armed and the gateway
-        # pause flag down.  Off, the cycle is probability and market evidence only.
-        self._strategy_on = _live_strategy_on()
+            _act_st = self.activation_path.stat()
+            _act_sig = (int(_act_st.st_mtime_ns), int(_act_st.st_size))
+        except OSError:
+            _act_sig = None
+        _act_cached = getattr(self, "_activation_fast_cache", None)
+        if _act_sig is not None and isinstance(_act_cached, tuple) and _act_cached[0] == _act_sig:
+            activation = _act_cached[1]
+        else:
+            try:
+                activation = load_activation(self.activation_path)
+                self._assert_db_activation(activation)
+                self._record_quote_lease_seconds(activation)
+                if _act_sig is not None:
+                    self._activation_fast_cache = (_act_sig, activation)
+            except Exception as exc:
+                return _blocked(f"target_activation_invalid:{type(exc).__name__}:{exc}")
+
+        try:
+            _pause_exists = LIVE_PAUSE_FLAG_PATH.exists()
+            _li_st = LIVE_INTENT_PATH.stat() if LIVE_INTENT_PATH.exists() else None
+            _li_sig = (_pause_exists, int(_li_st.st_mtime_ns) if _li_st else 0, os.environ.get("PM_STRATEGY_STAGES", ""))
+        except OSError:
+            _li_sig = None
+        _li_cached = getattr(self, "_live_switch_fast_cache", None)
+        if _li_sig is not None and isinstance(_li_cached, tuple) and _li_cached[0] == _li_sig:
+            self._strategy_on = bool(_li_cached[1])
+        else:
+            self._strategy_on = _live_strategy_on()
+            if _li_sig is not None:
+                self._live_switch_fast_cache = (_li_sig, self._strategy_on)
         self._mark("activation")
-        # The fast lane, first of all (user, 2026-09-19: 「把taf和metar的抓取
-        # 入库和bayes更新优先级提高最高」).  New TAFs become P0-M and new
-        # reports become P1 before the intent reconcile below, which measured
-        # a 49s median and delayed both for no dependency: neither stage reads
-        # an intent, and the reconcile still runs before anything is priced
-        # or ordered.  Both read their watermark before their clock (charter
-        # 148's rule) and neither can raise, so nothing here can keep the
-        # reconcile from running.
-        self._early_p1_this_cycle = None
-        self._fast_lane_receipts = []
-        self._copy_follow_receipts = []
+
+        # 2. Drain any ready ResidentMOS (p0_mos_bayes_v10 + p0_seb_bayes_v5) envelopes immediately
+        self._early_p1_this_cycle = {"state": "SKIPPED_RETIRED_LEGACY_P1", "ran": False}
         self._probability_chain_ran = False
-        self._regime_ran_this_cycle = False
-        early_report_watermark = _live_observation_watermark(
-            getattr(self, "canonical_source_conn", None)
-        )
-        early_now = utc_now()
-        self._early_p1_this_cycle = self._materialize_early_p1(
-            as_of_utc=early_now,
-            report_watermark=early_report_watermark,
-        )
-        self._early_p1_watermark = early_report_watermark
+        self._drain_mos_bayes_handoff()
         self._mark("early_p1")
-        self._last_fast_lane_checkpoint_mono = time.monotonic()
-        self._last_fast_lane_checkpoint_cost_sec = 0.0
-        # Close intents the exchange has already answered about, before the
-        # cycle spends anything on anything else.
-        #
-        # Above the market ingress on purpose.  This lane reads the exchange
-        # by deterministic order id and writes only this ledger; it has no
-        # use for quotes, inventory or a scope catalog, and it was sitting
-        # downstream of all of them.  That gate is soft today -- a failed
-        # ingress lets the cycle continue -- so the lane still ran, but a
-        # question about whether real money is resting at an exchange should
-        # not be answerable only when the market evidence happens to
-        # materialize.  Nothing above this point can keep it from running.
-        # Charter 141: read the real account before anything sizes off it.
-        # At most once a minute; a failed read leaves the last row to age out,
-        # and production refuses once it is older than the freshness bound.
-        # Probability first (user 2026-11-02 「生产周期里：生产概率（p0、p1）优先！」): the
-        # order housekeeping and the cash-phase flush below are strategy, not
-        # probability, and move behind the probability chain (``_order_housekeeping``,
-        # called after the truth increment); while live is off they do not run at
-        # all (「实盘关闭就跳过策略环节」).  Neither feeds P0 or P1, and their only
-        # consumers -- the forward plans and the decision loop -- still follow them.
+
         housekeeping = _skipped_housekeeping(
             "deferred_behind_probability" if self._strategy_on else "skipped_live_off"
         )
-        account_equity_receipt = housekeeping["account_equity"]
-        intent_reconcile = housekeeping["intent_reconcile"]
-        resting_reprice = housekeeping["resting_reprice"]
-        intent_retire = housekeeping["intent_retire"]
-        live_cycle_settle = housekeeping["live_cycle_settle"]
-        cash_phase_forward_observations = housekeeping["cash_phase_forward_observations"]
-        scope = activation.get("target_scope")
-        if not isinstance(scope, Mapping):
-            return _blocked("target_scope_config_missing")
-        missing = [key for key in TARGET_SCOPE_KEYS if not str(scope.get(key) or "").strip()]
-        if missing:
-            return _blocked("target_scope_missing:" + ",".join(missing))
-        # Charter 148: read before the clock, so a report committed in
-        # between is inside this cycle's as-of read and at worst makes
-        # the next cycle's head pass run once more -- never the reverse.
-        cycle_report_watermark = _live_observation_watermark(
-            getattr(self, "canonical_source_conn", None)
-        )
         now = utc_now()
-        market_ingress: dict[str, Any] | None = None
-        resident_p0_ingress: dict[str, Any] | None = None
-        resident_p1_ingress: dict[str, Any] | None = None
-        resident_probability_chain: dict[str, Any] | None = None
-        regime_ingress: dict[str, Any] | None = None
-        truth_materialization: dict[str, Any] | None = None
-        delta_v2_truth_ingress: dict[str, Any] | None = None
-        delta_v2_label_ingress: dict[str, Any] | None = None
-        post_fill_recompute: dict[str, Any] | None = None
         resident_registry_ingress: dict[str, Any] | None = None
         native_ensemble_ingress: dict[str, Any] | None = None
         native_ensemble_oos_ingress: dict[str, Any] | None = None
-        forward_p0_preselections: list[dict[str, Any]] = []
+        resident_p0_ingress: dict[str, Any] | None = None
+        resident_p1_ingress: dict[str, Any] | None = None
+        resident_probability_chain: dict[str, Any] | None = None
+        truth_materialization: dict[str, Any] | None = None
+
         try:
-            registry_path = (
-                self.nwp_runtime_root / "market_registry_forward.json"
-            )
+            # 3. Fast-cached Market Registry Ingress (<0.02 ms when file unchanged)
+            registry_path = self.nwp_runtime_root / "market_registry_forward.json"
             if registry_path.is_file():
-                resident_registry_ingress = ingest_target_market_registry(
-                    self.commit_conn,
-                    snapshot_path=registry_path,
-                    commit=True,
-                    as_of_utc=now,
-                )
+                try:
+                    _reg_st = registry_path.stat()
+                    _reg_sig: tuple[int, int] | None = (int(_reg_st.st_mtime_ns), int(_reg_st.st_size))
+                except OSError:
+                    _reg_sig = None
+                _reg_cache = getattr(self, "_registry_ingress_fast_cache", None)
+                if _reg_sig is not None and isinstance(_reg_cache, tuple) and _reg_cache[0] == _reg_sig:
+                    resident_registry_ingress = {**dict(_reg_cache[1]), "skipped_unchanged": True, "wrote_rows": 0}
+                else:
+                    resident_registry_ingress = ingest_target_market_registry(
+                        self.commit_conn,
+                        snapshot_path=registry_path,
+                        commit=True,
+                        as_of_utc=now,
+                    )
+                    if _reg_sig is not None and isinstance(resident_registry_ingress, Mapping):
+                        self._registry_ingress_fast_cache = (_reg_sig, dict(resident_registry_ingress))
             else:
                 resident_registry_ingress = {
                     "state": "not_available",
@@ -20430,580 +12158,381 @@ class TargetProductionWorker:
                     "places_orders": False,
                 }
             self._mark("registry_ingress")
-            native_inbox_path = (
-                self.nwp_runtime_root
-                / "native_ensemble_forward_inbox.json"
-            )
-            official_inbox_path = (
-                self.nwp_runtime_root
-                / "official_native_ensemble_forward_inbox.json"
-            )
-            if (
-                native_inbox_path.is_file()
-                or official_inbox_path.is_file()
-            ):
-                # The coordinator freezes the current station×event-date
-                # scope in the environment.  Resident inboxes may retain
-                # older/future observational packets, but those packets must
-                # not be ingested or replayed in this cycle: mixing dates
-                # turns the 45-station cap into a station-day cap and can
-                # fail the whole chain closed.  Empty allowlists preserve the
-                # bounded standalone/research worker behavior.
-                allowed_stations = tuple(
-                    getattr(self, "station_allowlist", ())
-                )
-                allowed_event_dates = tuple(
-                    getattr(self, "event_date_allowlist", ())
-                )
 
-                # Charter 195 (一): what the replay compile below covers, read
-                # before the inbox itself so a merge landing in between moves
-                # the mark past it and the next checkpoint compiles it.
-                official_mark = _official_inbox_watermark(official_inbox_path)
-                raw_native_packets: list[Mapping[str, Any]] = []
-                if native_inbox_path.is_file():
-                    raw_native_packets.extend(
-                        _load_native_forward_inbox(
-                            native_inbox_path,
-                            error_code=(
-                                "native_ensemble_forward_inbox_invalid"
-                            ),
-                        )
+            # 4. Dirty-Scope Native NWP Ingest & P0 Replay Compile (<0.05 ms when inboxes & hour unchanged)
+            native_inbox_path = self.nwp_runtime_root / "native_ensemble_forward_inbox.json"
+            official_inbox_path = self.nwp_runtime_root / "official_native_ensemble_forward_inbox.json"
+            if native_inbox_path.is_file() or official_inbox_path.is_file():
+                try:
+                    _nat_st = native_inbox_path.stat() if native_inbox_path.is_file() else None
+                    _off_st = official_inbox_path.stat() if official_inbox_path.is_file() else None
+                    _inboxes_sig = (
+                        (int(_nat_st.st_mtime_ns), int(_nat_st.st_size)) if _nat_st else (0, 0),
+                        (int(_off_st.st_mtime_ns), int(_off_st.st_size)) if _off_st else (0, 0),
                     )
-                if official_inbox_path.is_file():
-                    raw_native_packets.extend(
-                        _load_native_forward_inbox(
-                            official_inbox_path,
-                            error_code=(
-                                "official_native_forward_inbox_invalid"
-                            ),
-                        )
+                except OSError:
+                    _inboxes_sig = None
+
+                ngr_sig = _p0_ngr_artifact_signature(self.nwp_runtime_root)
+                reg_sig = _regional_point_db_signature()
+                hour_bucket = str(now)[:13]
+                now_mono_p0 = time.monotonic()
+
+                _act_row_cache = getattr(self, "_act_max_rowid_fast_cache", None)
+                if isinstance(_act_row_cache, tuple) and (now_mono_p0 - _act_row_cache[0]) < 60.0:
+                    _act_max_rowid = int(_act_row_cache[1])
+                else:
+                    _act_max_rowid = int(
+                        self.commit_conn.execute(
+                            "SELECT COALESCE(MAX(rowid),0) FROM calibration_native_ensemble_activation"
+                        ).fetchone()[0]
                     )
-                if len(raw_native_packets) > MAX_COMBINED_FORWARD_INBOX_PACKETS:
-                    raise ContractError(
-                        "combined_native_forward_inbox_limit_exceeded"
-                    )
-                if any(
-                    packet.get("schema")
-                    not in {
-                        OPEN_METEO_FORWARD_PACKET_SCHEMA,
-                        OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA,
-                    }
-                    for packet in raw_native_packets
+                    self._act_max_rowid_fast_cache = (now_mono_p0, _act_max_rowid)
+
+                _p0_stage_key = (_inboxes_sig, ngr_sig, reg_sig, hour_bucket, _act_max_rowid)
+                _p0_stage_cached = getattr(self, "_native_p0_stage_fast_cache", None)
+                if (
+                    _inboxes_sig is not None
+                    and isinstance(_p0_stage_cached, tuple)
+                    and len(_p0_stage_cached) == 3
+                    and _p0_stage_cached[0] == _p0_stage_key
                 ):
-                    raise ContractError(
-                        "native_forward_packet_schema_invalid"
+                    native_ensemble_ingress = dict(_p0_stage_cached[1])
+                    valid_native_packets = _p0_stage_cached[2]
+                    self._mark("native_inbox_ingest")
+                    self._mark("native_p0_replay_compile")
+                else:
+                    allowed_stations = tuple(getattr(self, "station_allowlist", ()))
+                    allowed_event_dates = tuple(getattr(self, "event_date_allowlist", ()))
+                    official_mark = _official_inbox_watermark(official_inbox_path)
+                    _, _nat_pkts = self._load_cached_forward_inbox(
+                        native_inbox_path, error_code="native_ensemble_forward_inbox_invalid"
                     )
-                valid_native_packets = [
-                    packet
-                    for packet in raw_native_packets
-                    if _forward_packet_in_cycle_scope(
-                        packet,
-                        station_allowlist=allowed_stations,
-                        event_date_allowlist=allowed_event_dates,
+                    _, _off_pkts = self._load_cached_forward_inbox(
+                        official_inbox_path, error_code="official_native_forward_inbox_invalid"
                     )
-                ]
-                pending_native_packets: list[Mapping[str, Any]] = []
-                for packet in valid_native_packets:
-                    if packet.get("schema") != (
-                        OPEN_METEO_FORWARD_PACKET_SCHEMA
+                    raw_native_packets = _nat_pkts + _off_pkts
+                    if len(raw_native_packets) > MAX_COMBINED_FORWARD_INBOX_PACKETS:
+                        raise ContractError("combined_native_forward_inbox_limit_exceeded")
+                    if any(
+                        packet.get("schema") not in {OPEN_METEO_FORWARD_PACKET_SCHEMA, OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA}
+                        for packet in raw_native_packets
                     ):
-                        continue
-                    station_id = str(
-                        packet.get("station_id") or ""
-                    ).strip().upper()
-                    event_date = str(
-                        packet.get("event_date") or ""
+                        raise ContractError("native_forward_packet_schema_invalid")
+                    valid_native_packets = [
+                        packet
+                        for packet in raw_native_packets
+                        if _forward_packet_in_cycle_scope(
+                            packet,
+                            station_allowlist=allowed_stations,
+                            event_date_allowlist=allowed_event_dates,
+                        )
+                    ]
+                    pending_native_packets: list[Mapping[str, Any]] = []
+                    _om_bucket_cache: set[tuple[str, str, str, str, str]] = getattr(
+                        self, "_open_meteo_bucket_exists_cache", None
                     )
-                    bucket_contract_sha = str(
-                        packet.get("bucket_contract_sha256") or ""
-                    )
-                    for system in packet.get("systems") or []:
-                        if not isinstance(system, Mapping):
+                    if _om_bucket_cache is None:
+                        _om_bucket_cache = set()
+                        self._open_meteo_bucket_exists_cache = _om_bucket_cache
+                    for packet in valid_native_packets:
+                        if packet.get("schema") != OPEN_METEO_FORWARD_PACKET_SCHEMA:
                             continue
-                        if not _open_meteo_packet_bucket_exists(
-                            self.commit_conn,
-                            ensemble_system_id=str(
-                                system.get("ensemble_system_id") or ""
-                            ),
-                            station_id=station_id,
-                            event_date=event_date,
-                            member_set_sha256=str(
-                                system.get("member_set_sha256") or ""
-                            ),
-                            bucket_contract_sha256=bucket_contract_sha,
-                        ):
-                            pending_native_packets.append(packet)
-                            break
-                selected_native_packets = pending_native_packets[
-                    :MAX_RESIDENT_NWP_SCOPES_PER_CYCLE
-                ]
-                native_receipts = [
-                    ingest_forward_packet(
-                        self.commit_conn,
-                        packet,
-                    )
-                    for packet in selected_native_packets
-                ]
-                native_ensemble_ingress = {
-                    "schema": "native_ensemble_forward_ingress_batch_v1",
-                    "state": "COMMITTED",
-                    "packet_count": len(native_receipts),
-                    "inbox_packet_count": len(valid_native_packets),
-                    "raw_inbox_packet_count": len(raw_native_packets),
-                    "filtered_out_of_scope_packet_count": (
-                        len(raw_native_packets) - len(valid_native_packets)
-                    ),
-                    "station_allowlist": sorted(allowed_stations),
-                    "event_date_allowlist": sorted(allowed_event_dates),
-                    "event_date_scope_source": str(
-                        getattr(self, "event_date_scope_source", "unconfigured")
-                    ),
-                    "pending_packet_count_before": len(
-                        pending_native_packets
-                    ),
-                    "remaining_packet_count_after": max(
-                        0,
-                        len(pending_native_packets)
-                        - len(selected_native_packets),
-                    ),
-                    "max_packets_per_cycle":
-                        MAX_RESIDENT_NWP_SCOPES_PER_CYCLE,
-                    "receipts": native_receipts,
-                    "writes_target_database": any(
-                        sum(receipt["counts"].values()) > 0
-                        for receipt in native_receipts
-                    ),
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                }
-                active_native_stations = {
-                    str(row[0]).strip().upper()
-                    # Station by station, an index seek each (a skip scan
-                    # written out), then one seek for a valid row: the bare
-                    # DISTINCT went through the artifact_kind index and read
-                    # every CROSS activation row, 9-19 s of every cycle on
-                    # 2026-10-02, for 45 stations.  Same rows (station_id is
-                    # NOT NULL), 0.06 s.
-                    for row in self.commit_conn.execute(
-                        "WITH RECURSIVE s(station_id) AS ("
-                        " SELECT (SELECT MIN(station_id)"
-                        " FROM calibration_native_ensemble_activation)"
-                        " UNION ALL SELECT (SELECT MIN(station_id)"
-                        " FROM calibration_native_ensemble_activation"
-                        " WHERE station_id>s.station_id)"
-                        " FROM s WHERE s.station_id IS NOT NULL)"
-                        " SELECT s.station_id FROM s"
-                        " WHERE s.station_id IS NOT NULL AND EXISTS ("
-                        "SELECT 1 FROM calibration_native_ensemble_activation a"
-                        " WHERE a.station_id=s.station_id"
-                        " AND a.artifact_kind='CROSS_NATIVE_ENSEMBLE'"
-                        " AND a.valid_until_utc>?"
-                        " AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY'"
-                        " AND a.valid_from_utc<=?)"
-                        " ORDER BY s.station_id LIMIT ?",
-                        (now, now, MAX_FORWARD_P0_STATIONS),
-                    )
-                }
-                self._mark("native_inbox_ingest")
-                # Official native remains first choice for each station-day.
-                # If it is absent at this evidence instant, retain the
-                # explicitly labelled Open-Meteo packet for the compiler's
-                # independently enforced, closed-day strict-OOS no-live
-                # fallback gate.  This selection never upgrades transport
-                # lineage or lets a republisher replace a native packet.
-                (
-                    preferred_p0_packets,
-                    official_by_scope,
-                    republisher_by_scope,
-                ) = _preferred_forward_packets_for_p0(valid_native_packets)
-                active_replay_packets = []
-                for _scope, packet in sorted(
-                    preferred_p0_packets.items(),
-                    key=lambda item: (item[0][1], item[0][0]),
-                    reverse=True,
-                ):
-                    station = str(
-                        packet.get("station_id") or ""
-                    ).strip().upper()
-                    if station not in active_native_stations:
-                        continue
-                    try:
-                        window = settlement_day_window(
-                            str(packet.get("event_date") or ""),
-                            str(
-                                packet.get("settlement_timezone")
-                                or ""
-                            ),
-                        )
-                        closes_at = datetime.fromisoformat(
-                            str(
-                                window["target_day_end_utc"]
-                            ).replace("Z", "+00:00")
-                        ).astimezone(timezone.utc)
-                    except Exception:
-                        continue
-                    if closes_at <= datetime.fromisoformat(
-                        now.replace("Z", "+00:00")
-                    ).astimezone(timezone.utc):
-                        continue
-                    active_replay_packets.append(packet)
-                # One packet per station-day, so several open days put this
-                # above the station count without anything being wrong.
-                if len(active_replay_packets) > MAX_FORWARD_P0_STATION_DAYS:
-                    raise ContractError("official_native_forward_scope_bound_exceeded")
-                # PRIORITY_STATIONS compile first (user 2026-10-22 「把原生 P0
-                # 编译也改成 ZUUU 先编」); stable, every packet still compiled.
-                active_replay_packets.sort(
-                    key=lambda packet: not _priority_station(
-                        packet.get("station_id")
-                    )
-                )
-                active_replay_compiled = []
-                active_replay_failures = []
-                active_replay_fallback_attempts = []
-                active_republisher_fallback_used = 0
-                for replay_packet in active_replay_packets:
-                    replay_scope = (
-                        str(replay_packet.get("station_id") or "")
-                        .strip()
-                        .upper(),
-                        str(replay_packet.get("event_date") or ""),
-                    )
-                    compiled, failures, source_class = (
-                        _compile_native_p0_with_republisher_fallback(
-                            self.commit_conn,
-                            scope=replay_scope,
-                            preferred_packet=replay_packet,
-                            official_packet=official_by_scope.get(replay_scope),
-                            republisher_packet=republisher_by_scope.get(
-                                replay_scope
-                            ),
-                            decision_at_utc=now,
-                            native_oos_snapshot=self.native_oos_snapshot,
-                        )
-                    )
-                    if compiled is None:
-                        active_replay_failures.extend(failures)
-                        continue
-                    try:
-                        compiled["forward_prediction_persistence"] = (
-                            persist_native_ensemble_forward_prediction(
+                        station_id = str(packet.get("station_id") or "").strip().upper()
+                        event_date = str(packet.get("event_date") or "")
+                        bucket_contract_sha = str(packet.get("bucket_contract_sha256") or "")
+                        for system in packet.get("systems") or []:
+                            if not isinstance(system, Mapping):
+                                continue
+                            _ens_id = str(system.get("ensemble_system_id") or "")
+                            _msha = str(system.get("member_set_sha256") or "")
+                            _bkey = (_ens_id, station_id, event_date, _msha, bucket_contract_sha)
+                            if _bkey in _om_bucket_cache:
+                                continue
+                            if _open_meteo_packet_bucket_exists(
                                 self.commit_conn,
-                                compiled,
+                                ensemble_system_id=_ens_id,
+                                station_id=station_id,
+                                event_date=event_date,
+                                member_set_sha256=_msha,
+                                bucket_contract_sha256=bucket_contract_sha,
+                            ):
+                                _om_bucket_cache.add(_bkey)
+                            else:
+                                pending_native_packets.append(packet)
+                                break
+                    selected_native_packets = pending_native_packets[:MAX_RESIDENT_NWP_SCOPES_PER_CYCLE]
+                    native_receipts = []
+                    for packet in selected_native_packets:
+                        with _writer_transaction(
+                            self.commit_conn,
+                            savepoint="native_ensemble_forward_ingress_packet",
+                        ):
+                            native_receipts.append(
+                                ingest_forward_packet(self.commit_conn, packet)
                             )
-                        )
-                    except Exception as exc:
-                        active_replay_failures.append({
-                            "station_id": replay_scope[0],
-                            "event_date": replay_scope[1],
-                            "source_class": source_class,
-                            "reason": f"{type(exc).__name__}:{exc}",
-                        })
-                        continue
-                    if source_class == "aggregator_republisher":
-                        active_replay_fallback_attempts.extend(failures)
-                        active_republisher_fallback_used += 1
-                    active_replay_compiled.append(compiled)
-                active_activation_p0_replay = (
-                    _upsert_native_p0_inbox(
-                        self.p0_inbox_path,
-                        compiled_packets=active_replay_compiled,
-                        generated_at_utc=now,
-                    )
-                    if active_replay_compiled
-                    else {
-                        "state": "NO_COMPILED_P0",
-                        "accepted_count": 0,
-                        "packet_count": 0,
-                        "wrote": False,
+                    native_ensemble_ingress = {
+                        "schema": "native_ensemble_forward_ingress_batch_v1",
+                        "state": "COMMITTED",
+                        "packet_count": len(native_receipts),
+                        "inbox_packet_count": len(valid_native_packets),
+                        "raw_inbox_packet_count": len(raw_native_packets),
+                        "filtered_out_of_scope_packet_count": len(raw_native_packets) - len(valid_native_packets),
+                        "station_allowlist": sorted(allowed_stations),
+                        "event_date_allowlist": sorted(allowed_event_dates),
+                        "event_date_scope_source": str(getattr(self, "event_date_scope_source", "unconfigured")),
+                        "pending_packet_count_before": len(pending_native_packets),
+                        "remaining_packet_count_after": max(0, len(pending_native_packets) - len(selected_native_packets)),
+                        "max_packets_per_cycle": MAX_RESIDENT_NWP_SCOPES_PER_CYCLE,
+                        "receipts": native_receipts,
+                        "writes_target_database": any(sum(receipt["counts"].values()) > 0 for receipt in native_receipts),
                         "calls_order_gateway": False,
                         "orders_submitted": 0,
                         "live_submit_authorized": False,
                     }
-                )
-                active_activation_p0_replay["active_station_count"] = (
-                    len(active_native_stations)
-                )
-                active_activation_p0_replay["official_packet_count"] = (
-                    len(official_by_scope)
-                )
-                active_activation_p0_replay[
-                    "republisher_fallback_packet_count"
-                ] = len(republisher_by_scope)
-                active_activation_p0_replay[
-                    "republisher_fallback_used_count"
-                ] = active_republisher_fallback_used
-                active_activation_p0_replay[
-                    "republisher_fallback_attempts"
-                ] = active_replay_fallback_attempts
-                active_activation_p0_replay["failures"] = (
-                    active_replay_failures
-                )
-                native_ensemble_ingress[
-                    "active_activation_p0_replay"
-                ] = active_activation_p0_replay
-                # Charter 195 (一): the checkpoints compile only what moved
-                # past this pass -- the snapshots it compiled, the stations it
-                # had activations for, and the inbox content it read.
-                self._p0_replay_compiled_shas = {
-                    (
-                        str(packet.get("station_id") or "").strip().upper(),
-                        str(packet.get("event_date") or ""),
-                    ): str(packet.get("snapshot_content_sha256") or "")
-                    for packet in active_replay_packets
-                    if str(packet.get("schema") or "")
-                    == OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA
-                }
-                self._p0_replay_active_stations = set(active_native_stations)
-                self._p0_covered_official_watermark = official_mark
-                self._mark("native_p0_replay_compile")
-                # No P1 checkpoint here or after the OOS replay (user 2026-11-02
-                # 「生产概率（p0、p1）优先」): the probability chain right below
-                # writes the new P0 and then P1, and the after_regime checkpoint
-                # catches any report that landed meanwhile; a pass here only kept
-                # the new P0 waiting (12 s median, 38 s p90).
-                now_mono = time.monotonic()
-                last_oos_scan = getattr(
-                    self,
-                    "_last_native_ensemble_oos_scan_monotonic",
-                    None,
-                )
-                # Charter 189: a live maintenance worker owns the OOS pass;
-                # this cycle only replays what it handed over (below), and
-                # skips the candidate scan the pass alone needs.
+                    _act_cache = getattr(self, "_active_native_stations_cache", None)
+                    if (
+                        isinstance(_act_cache, tuple)
+                        and len(_act_cache) == 3
+                        and _act_cache[0] == _act_max_rowid
+                        and timestamp_lt(now, _act_cache[1])
+                    ):
+                        active_native_stations = set(_act_cache[2])
+                    else:
+                        active_native_stations = {
+                            str(row[0]).strip().upper()
+                            for row in self.commit_conn.execute(
+                                "WITH RECURSIVE s(station_id) AS ("
+                                " SELECT (SELECT MIN(station_id)"
+                                " FROM calibration_native_ensemble_activation)"
+                                " UNION ALL SELECT (SELECT MIN(station_id)"
+                                " FROM calibration_native_ensemble_activation"
+                                " WHERE station_id>s.station_id)"
+                                " FROM s WHERE s.station_id IS NOT NULL)"
+                                " SELECT s.station_id FROM s"
+                                " WHERE s.station_id IS NOT NULL AND EXISTS ("
+                                "SELECT 1 FROM calibration_native_ensemble_activation a"
+                                " WHERE a.station_id=s.station_id"
+                                " AND a.artifact_kind='CROSS_NATIVE_ENSEMBLE'"
+                                " AND a.valid_until_utc>?"
+                                " AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY'"
+                                " AND a.valid_from_utc<=?)"
+                                " ORDER BY s.station_id LIMIT ?",
+                                (now, now, MAX_FORWARD_P0_STATIONS),
+                            )
+                        }
+                        self._active_native_stations_cache = (
+                            _act_max_rowid,
+                            shift_timestamp_utc(now, 600.0),
+                            frozenset(active_native_stations),
+                        )
+                    self._mark("native_inbox_ingest")
+
+                    preferred_p0_packets, official_by_scope, republisher_by_scope = (
+                        _preferred_forward_packets_for_p0(valid_native_packets)
+                    )
+                    active_replay_packets = []
+                    now_dt_utc = datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(timezone.utc)
+                    for _scope, packet in sorted(
+                        preferred_p0_packets.items(),
+                        key=lambda item: (item[0][1], item[0][0]),
+                        reverse=True,
+                    ):
+                        station = str(packet.get("station_id") or "").strip().upper()
+                        if station not in active_native_stations:
+                            continue
+                        try:
+                            window = settlement_day_window(
+                                str(packet.get("event_date") or ""),
+                                str(packet.get("settlement_timezone") or ""),
+                            )
+                            closes_at = datetime.fromisoformat(
+                                str(window["target_day_end_utc"]).replace("Z", "+00:00")
+                            ).astimezone(timezone.utc)
+                        except Exception:
+                            continue
+                        if closes_at <= now_dt_utc:
+                            continue
+                        active_replay_packets.append(packet)
+                    if len(active_replay_packets) > MAX_FORWARD_P0_STATION_DAYS:
+                        raise ContractError("official_native_forward_scope_bound_exceeded")
+                    active_replay_packets.sort(key=lambda packet: not _priority_station(packet.get("station_id")))
+                    active_replay_compiled = []
+                    active_replay_failures = []
+                    active_replay_fallback_attempts = []
+                    active_republisher_fallback_used = 0
+                    d2_unchanged_skipped = 0
+                    all_unchanged_skipped = 0
+                    d2_fingerprints: dict[tuple[str, str], str] = getattr(self, "_d2_p0_compiled_fingerprints", None)
+                    all_p0_fingerprints: dict[tuple[str, str], tuple[str, float]] = getattr(self, "_all_p0_compiled_fingerprints", None)
+                    if d2_fingerprints is None or all_p0_fingerprints is None:
+                        d2_fingerprints = d2_fingerprints or {}
+                        all_p0_fingerprints = all_p0_fingerprints or {}
+                        try:
+                            if P0_FINGERPRINTS_CACHE_PATH.is_file():
+                                _saved_fp = json.loads(P0_FINGERPRINTS_CACHE_PATH.read_text(encoding="utf-8"))
+                                _now_wall = time.time()
+                                _now_m = time.monotonic()
+                                for _k, _v in (_saved_fp.get("d2") or {}).items():
+                                    if "|" in _k and isinstance(_v, str) and _v:
+                                        _s, _d = _k.split("|", 1)
+                                        d2_fingerprints[(_s, _d)] = _v
+                                for _k, _v in (_saved_fp.get("all") or {}).items():
+                                    if "|" in _k and isinstance(_v, list) and len(_v) == 2:
+                                        _s, _d = _k.split("|", 1)
+                                        _age = max(0.0, _now_wall - float(_v[1]))
+                                        if _age < P0_INPUT_FINGERPRINT_MAX_AGE_SEC:
+                                            all_p0_fingerprints[(_s, _d)] = (str(_v[0]), _now_m - _age)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self._d2_p0_compiled_fingerprints = d2_fingerprints
+                    self._all_p0_compiled_fingerprints = all_p0_fingerprints
+                    for replay_packet in active_replay_packets:
+                        self._drain_mos_bayes_handoff_if_due()
+                        replay_scope = (
+                            str(replay_packet.get("station_id") or "").strip().upper(),
+                            str(replay_packet.get("event_date") or ""),
+                        )
+                        is_d2_scope = _is_d2_or_later_scope(
+                            replay_scope[1],
+                            str(replay_packet.get("settlement_timezone") or ""),
+                            now,
+                        )
+                        base_fp = _d2_p0_input_fingerprint(replay_packet, ngr_sig=ngr_sig, reg_sig=reg_sig)
+                        if is_d2_scope and base_fp and d2_fingerprints.get(replay_scope) == base_fp:
+                            d2_unchanged_skipped += 1
+                            all_unchanged_skipped += 1
+                            continue
+                        scope_fp = f"{base_fp}|h={hour_bucket}" if base_fp else ""
+                        prev_fp_entry = all_p0_fingerprints.get(replay_scope)
+                        if (
+                            not is_d2_scope
+                            and scope_fp
+                            and prev_fp_entry is not None
+                            and prev_fp_entry[0] == scope_fp
+                            and (now_mono_p0 - prev_fp_entry[1]) < P0_INPUT_FINGERPRINT_MAX_AGE_SEC
+                        ):
+                            all_unchanged_skipped += 1
+                            continue
+                        compiled, failures, source_class = _compile_native_p0_with_republisher_fallback(
+                            self.commit_conn,
+                            scope=replay_scope,
+                            preferred_packet=replay_packet,
+                            official_packet=official_by_scope.get(replay_scope),
+                            republisher_packet=republisher_by_scope.get(replay_scope),
+                            decision_at_utc=now,
+                            native_oos_snapshot=self.native_oos_snapshot,
+                        )
+                        if compiled is None:
+                            active_replay_failures.extend(failures)
+                            continue
+                        try:
+                            compiled["forward_prediction_persistence"] = persist_native_ensemble_forward_prediction(
+                                self.commit_conn, compiled
+                            )
+                        except Exception as exc:
+                            active_replay_failures.append({
+                                "station_id": replay_scope[0],
+                                "event_date": replay_scope[1],
+                                "source_class": source_class,
+                                "reason": f"{type(exc).__name__}:{exc}",
+                            })
+                            continue
+                        if is_d2_scope and base_fp:
+                            d2_fingerprints[replay_scope] = base_fp
+                        else:
+                            d2_fingerprints.pop(replay_scope, None)
+                        if scope_fp:
+                            all_p0_fingerprints[replay_scope] = (scope_fp, time.monotonic())
+                        if source_class == "aggregator_republisher":
+                            active_replay_fallback_attempts.extend(failures)
+                            active_republisher_fallback_used += 1
+                        active_replay_compiled.append(compiled)
+
+                    for stale_scope in list(d2_fingerprints):
+                        if stale_scope not in preferred_p0_packets:
+                            d2_fingerprints.pop(stale_scope, None)
+                    for stale_scope in list(all_p0_fingerprints):
+                        if stale_scope not in preferred_p0_packets:
+                            all_p0_fingerprints.pop(stale_scope, None)
+                    if active_replay_compiled:
+                        try:
+                            _now_wall = time.time()
+                            _now_m = time.monotonic()
+                            _fp_payload = {
+                                "d2": {f"{s}|{d}": v for (s, d), v in d2_fingerprints.items()},
+                                "all": {
+                                    f"{s}|{d}": [fp, _now_wall - max(0.0, _now_m - ts_m)]
+                                    for (s, d), (fp, ts_m) in all_p0_fingerprints.items()
+                                },
+                            }
+                            P0_FINGERPRINTS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                            _fp_tmp = P0_FINGERPRINTS_CACHE_PATH.with_name(f".{P0_FINGERPRINTS_CACHE_PATH.name}.{os.getpid()}.tmp")
+                            _fp_tmp.write_text(json.dumps(_fp_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                            os.replace(_fp_tmp, P0_FINGERPRINTS_CACHE_PATH)
+                        except OSError:
+                            pass
+                    active_activation_p0_replay = (
+                        _upsert_native_p0_inbox(
+                            self.p0_inbox_path,
+                            compiled_packets=active_replay_compiled,
+                            generated_at_utc=now,
+                        )
+                        if active_replay_compiled
+                        else {
+                            "state": "NO_COMPILED_P0",
+                            "accepted_count": 0,
+                            "packet_count": 0,
+                            "wrote": False,
+                            "calls_order_gateway": False,
+                            "orders_submitted": 0,
+                            "live_submit_authorized": False,
+                        }
+                    )
+                    active_activation_p0_replay["active_station_count"] = len(active_native_stations)
+                    active_activation_p0_replay["official_packet_count"] = len(official_by_scope)
+                    active_activation_p0_replay["republisher_fallback_packet_count"] = len(republisher_by_scope)
+                    active_activation_p0_replay["republisher_fallback_used_count"] = active_republisher_fallback_used
+                    active_activation_p0_replay["republisher_fallback_attempts"] = active_replay_fallback_attempts
+                    active_activation_p0_replay["failures"] = active_replay_failures
+                    active_activation_p0_replay["d2_unchanged_skipped_count"] = d2_unchanged_skipped
+                    active_activation_p0_replay["unchanged_skipped_count"] = all_unchanged_skipped
+                    native_ensemble_ingress["active_activation_p0_replay"] = active_activation_p0_replay
+                    self._p0_replay_compiled_shas = {
+                        (str(p.get("station_id") or "").strip().upper(), str(p.get("event_date") or "")): str(p.get("snapshot_content_sha256") or "")
+                        for p in active_replay_packets
+                        if str(p.get("schema") or "") == OFFICIAL_NATIVE_FORWARD_PACKET_SCHEMA
+                    }
+                    self._p0_replay_active_stations = set(active_native_stations)
+                    self._p0_covered_official_watermark = official_mark
+                    if _inboxes_sig is not None and not pending_native_packets and not active_replay_failures:
+                        self._native_p0_stage_fast_cache = (_p0_stage_key, dict(native_ensemble_ingress), valid_native_packets)
+                    self._mark("native_p0_replay_compile")
+
+                # 5. Fast-cached Delegated OOS Handoff (<0.02 ms when handoff file unchanged)
                 oos_delegate = (
                     maintenance_worker_alive()
-                    if str(os.environ.get("PM_MAINTENANCE_WORKER", "1")).strip()
-                    not in {"0", "false", "off"}
+                    if str(os.environ.get("PM_MAINTENANCE_WORKER", "1")).strip() not in {"0", "false", "off"}
                     else {"alive": False, "reason": "disabled"}
                 )
-                oos_delegated = bool(oos_delegate.get("alive"))
-                new_oos_stations = [] if oos_delegated else sorted({
-                    str(receipt["station_id"])
-                    for receipt in native_receipts
-                    if sum(receipt["counts"].values()) > 0
-                })
-                all_oos_stations = [] if oos_delegated else (
-                    _candidate_ensemble_station_ids(
-                        self.commit_conn,
-                        limit=MAX_FORWARD_P0_STATIONS,
-                    )
-                )
-                truth_signatures = {} if oos_delegated else (
-                    _native_ensemble_truth_signatures(
-                        self.commit_conn,
-                    )
-                )
-                previous_truth_signatures = dict(getattr(
-                    self,
-                    "_native_ensemble_oos_truth_signature_by_station",
-                    {},
-                ))
-                changed_truth_stations = [
-                    station
-                    for station, signature
-                    in sorted(truth_signatures.items())
-                    if previous_truth_signatures.get(station)
-                    != signature
-                ]
-                new_oos_stations = sorted(set(
-                    new_oos_stations + changed_truth_stations
-                ))
-                self._mark("oos_candidate_scan")
-                # One station per production cycle, throttled only enough to
-                # keep a fast cycle from spinning the sweep.  At 600s the
-                # sweep took 45 x 10min = 7.5 hours to carry a calibration
-                # change fleet-wide, while the work itself is 13-19s per
-                # station -- a 4% duty cycle, and the reason 41 weight rows
-                # sat 3 to 13 days stale with nothing wrong except the
-                # clock.  The real floor is the production cycle it rides
-                # inside (~175s), so this bound stops being the binding
-                # constraint and the sweep lands near 2 hours.
-                # The interval below stopped binding once truth began
-                # landing fleet-wide daily: ``new_oos_stations`` is then
-                # non-empty on nearly every cycle, so "due" meant "always"
-                # and the sweep took 70.8s out of every decision.  It is
-                # measurement -- the receipt says so itself -- so it is due
-                # when the budget can carry it, or when it has been starved.
-                if oos_delegated:
-                    oos_admitted = False
-                    oos_due = False
+                if bool(oos_delegate.get("alive")):
                     native_ensemble_oos_ingress = self._delegated_oos_handoff(
                         valid_native_packets=valid_native_packets,
                         now=now,
                         delegate=oos_delegate,
                     )
                 else:
-                    oos_admitted = self._maintenance_admits("native_ensemble_oos")
-                    oos_due = oos_admitted and (
-                        bool(new_oos_stations)
-                        or last_oos_scan is None
-                        or now_mono - float(last_oos_scan)
-                        >= NATIVE_ENSEMBLE_OOS_SCAN_MIN_INTERVAL_SEC
-                    )
-                    if not oos_admitted:
-                        native_ensemble_oos_ingress = self._maintenance_deferred(
-                            "native_ensemble_oos"
-                        )
-                _oos_started = time.perf_counter()
-                if oos_due and all_oos_stations:
-                    if new_oos_stations:
-                        # Stalest artifact first, never the alphabet.  Truth
-                        # lands for the whole fleet every day, so the changed
-                        # list almost always holds many stations and taking
-                        # its first element let the alphabet head re-queue
-                        # ahead of the tail forever: measured 2026-08-27,
-                        # 24 L-Z stations frozen at the 08-25 full pass
-                        # (RCSS serving a bias fit that predates its four
-                        # worst miss days) while C-L refreshed hourly.  Same
-                        # starvation class, same fix shape, as the P1 stage
-                        # rotation and the hosted-sweep scheduler.
-                        vintage = (
-                            _native_ensemble_artifact_vintage_by_station(
-                                self.commit_conn,
-                            )
-                        )
-                        oos_station = min(
-                            new_oos_stations,
-                            key=lambda station: (
-                                vintage.get(station, ""),
-                                station,
-                            ),
-                        )
-                    else:
-                        cursor = int(getattr(
-                            self,
-                            "_native_ensemble_oos_station_cursor",
-                            0,
-                        )) % len(all_oos_stations)
-                        oos_station = all_oos_stations[cursor]
-                        self._native_ensemble_oos_station_cursor = (
-                            cursor + 1
-                        ) % len(all_oos_stations)
-                    self._last_native_ensemble_oos_scan_monotonic = (
-                        now_mono
-                    )
-                    if oos_station in truth_signatures:
-                        previous_truth_signatures[oos_station] = (
-                            truth_signatures[oos_station]
-                        )
-                    self._native_ensemble_oos_truth_signature_by_station = (
-                        previous_truth_signatures
-                    )
-                    try:
-                        # Forward-accumulation window (user decision): the
-                        # 20/8 profile ejected any family with one hole in
-                        # its latest eight settled days, which kept ECCC out
-                        # on thirty days of history and priced ICON three
-                        # weeks away.  Training still uses every settled day;
-                        # only the gate's holdout shrinks, and thin evidence
-                        # is priced by the weight ramp instead of barred.
-                        oos_report = build_native_ensemble_oos(
-                            self.commit_conn,
-                            station_id=oos_station,
-                            as_of_utc=now,
-                            min_train_days=(
-                                FORWARD_ACCUMULATION_MIN_TRAIN_DAYS
-                            ),
-                            min_holdout_days=(
-                                FORWARD_ACCUMULATION_MIN_HOLDOUT_DAYS
-                            ),
-                        )
-                        oos_persist = persist_native_ensemble_oos(
-                            self.commit_conn,
-                            oos_report,
-                            activated_at_utc=now,
-                        )
-                    except Exception as exc:
-                        native_ensemble_oos_ingress = {
-                            "state": "blocked_fail_closed",
-                            "reason": f"{type(exc).__name__}:{exc}",
-                            "station_id": oos_station,
-                            "isolated_from_probability_and_execution":
-                                True,
-                            "calls_order_gateway": False,
-                            "orders_submitted": 0,
-                            "live_submit_authorized": False,
-                        }
-                    else:
-                        activation_replay = self._replay_oos_activation_p0(
-                            oos_station=oos_station,
-                            valid_native_packets=valid_native_packets,
-                            now=now,
-                            oos_report=oos_report,
-                        )
-                        native_ensemble_oos_ingress = {
-                            "schema": oos_report["schema"],
-                            "state": (
-                                "OOS_READY"
-                                if oos_report["cross_candidates"]
-                                else "ACCUMULATING_STRICT_OOS"
-                            ),
-                            "station_id": oos_station,
-                            "registered_system_count": oos_report[
-                                "registered_system_count"
-                            ],
-                            "threshold_profile": oos_report[
-                                "threshold_profile"
-                            ],
-                            "min_train_days": oos_report[
-                                "min_train_days"
-                            ],
-                            "min_holdout_days": oos_report[
-                                "min_holdout_days"
-                            ],
-                            "formal_p0_eligible": oos_report[
-                                "formal_p0_eligible"
-                            ],
-                            "readiness": oos_report["readiness"],
-                            "cross_candidate_states": [
-                                {
-                                    "season_bin": row["season_bin"],
-                                    "lead_bucket": row["lead_bucket"],
-                                    "run_cycle": row["run_cycle"],
-                                    "state": row["state"],
-                                    "selected_system_count": row[
-                                        "selected_system_count"
-                                    ],
-                                    "independent_family_count": row[
-                                        "independent_family_count"
-                                    ],
-                                    "oos_metrics": row["oos_metrics"],
-                                }
-                                for row in oos_report[
-                                    "cross_candidates"
-                                ]
-                            ],
-                            "persist": oos_persist,
-                            "activation_p0_replay": activation_replay,
-                            "report_content_sha256": oos_report[
-                                "content_sha256"
-                            ],
-                            "calls_order_gateway": False,
-                            "orders_submitted": 0,
-                            "live_submit_authorized": False,
-                        }
-                elif oos_admitted:
                     native_ensemble_oos_ingress = {
                         "state": "throttled",
-                        "reason": "native_ensemble_oos_scan_interval",
+                        "reason": "maintenance_worker_owned",
                         "calls_order_gateway": False,
                         "orders_submitted": 0,
                         "live_submit_authorized": False,
                     }
-                if oos_due:
-                    self._record_maintenance_served(
-                        "native_ensemble_oos",
-                        time.perf_counter() - _oos_started,
-                    )
             else:
                 native_ensemble_ingress = {
                     "state": "not_available",
-                    "reason": (
-                        "native_ensemble_forward_inbox_missing"
-                    ),
+                    "reason": "native_ensemble_forward_inbox_missing",
                     "writes_target_database": False,
                     "calls_order_gateway": False,
                     "orders_submitted": 0,
@@ -21017,1565 +12546,107 @@ class TargetProductionWorker:
                     "live_submit_authorized": False,
                 }
             self._mark("native_ensemble_oos")
-            # Before the chain, because the chain is the consumer: P1 resolves
-            # each observation's truth-revision hash at compile time, and a
-            # report identified after that compile is one this cycle's P1
-            # could not carry -- permanently, the envelope table being
-            # append-only.
-            live_observation_identity = (
-                self._identify_live_observations_for_chain()
-            )
-            self._mark("live_observation_identity")
-            resident_probability_chain = self._materialize_resident_probability_chain(
-                as_of_utc=now,
-            )
-            self._probability_chain_ran = True
-            resident_p0_ingress = resident_probability_chain["p0"]
-            resident_p1_ingress = resident_probability_chain["p1"]
-            # Charter 148: this cycle's P1 covered every report committed by
-            # its clock; the next head pass runs only for later ones.  A
-            # wholly blocked pass covers nothing and is not recorded.
-            # When the head P1 ran, it ran before the reconcile and read its
-            # own watermark; reports that landed in between were seen by no P1
-            # this cycle, so only that earlier read is covered.
-            covered_mark = _covered_report_watermark(
-                early_p1_ran=bool((self._early_p1_this_cycle or {}).get("ran")),
-                early_watermark=getattr(self, "_early_p1_watermark", None),
-                cycle_watermark=cycle_report_watermark,
-            )
-            if (
-                covered_mark is not None
-                and str(resident_p1_ingress.get("state") or "").upper()
-                != "BLOCKED_FAIL_CLOSED"
-            ):
-                self._p1_covered_watermark = _later_report_watermark(
-                    getattr(self, "_p1_covered_watermark", None), covered_mark
-                )
-            resident_probability_chain["early_p1"] = {
-                key: value
-                for key, value in (self._early_p1_this_cycle or {}).items()
-                if key != "p1"
+
+            # 6. Probability Chain: P0 commit + observation correction pre-clear
+            p0_res = self.materialize_resident_p0(as_of_utc=now)
+            self._mark("probability_p0")
+            correction_preclear = None
+            if self.canonical_source_conn is not None:
+                _obs_wm = _live_observation_watermark(self.canonical_source_conn)
+                if _obs_wm != getattr(self, "_last_correction_preclear_wm", None):
+                    with self._span("p1_correction_preclear"):
+                        correction_preclear = self._preclear_pending_corrections(as_of_utc=now)
+                    self._last_correction_preclear_wm = _obs_wm
+            p1_res = {
+                "state": "SKIPPED_RETIRED_LEGACY_P1",
+                "reason": "charter_285_legacy_p1_retired_use_p0_mos_bayes",
+                "writes_target_ssot": False,
+                "p1_update_count": 0,
+                "correction_preclear": correction_preclear,
             }
-            # A correction/revision halt belongs to one station-day.  It must
-            # remain fail-closed for that scope, but must not suppress healthy
-            # stations from reaching their own WS/decision path.  Only a
-            # malformed unscoped P1 blocker is a global chain blocker.
-            if (
-                str(resident_p1_ingress.get("state") or "").upper()
-                == "BLOCKED_FAIL_CLOSED"
-            ):
-                p1_blockers = resident_p1_ingress.get("blockers")
-                if not isinstance(p1_blockers, list) or any(
-                    not isinstance(item, Mapping)
-                    or not str(item.get("station_id") or "").strip()
-                    or not str(item.get("event_date") or "").strip()
-                    for item in p1_blockers
-                ):
-                    raise ContractError(
-                        "resident_p1_blocked_before_current_scope_market"
-                    )
-            # A pending correction review halts that station-day's P1 -- the
-            # only writer of the reported-high hard bound -- until the standing
-            # auto-clear policy runs, and that runs on a six-hour timer.
-            # Measured over 128 corrections since 2026-08-23: median wait 0.8h,
-            # but 55 waited over an hour, 14 over three, one 16.  The blocker
-            # itself is the cheap, precise signal that work is pending, so let
-            # it retire the timer; the next poll runs the same policy
-            # subprocess it always would, and the halt lasts a poll instead of
-            # a shift.  Only the throttle is cleared -- never the in-flight
-            # guard, which is what keeps one subprocess running at a time.
-            if correction_review_pending(
-                resident_p1_ingress.get("blockers")
-            ):
-                self._correction_auto_clear_last_mono = None
-            regime_ingress = self._materialize_regime_ssot(as_of_utc=now)
-            self._mark("regime")
-            self._fast_lane_checkpoint_if_due("after_regime")
-            if self._maintenance_admits("truth_increment"):
+            blocked_stages = [
+                st for st, rec in (("P0", p0_res), ("P1", p1_res))
+                if str(rec.get("state") or "").upper() == "BLOCKED_FAIL_CLOSED"
+            ]
+            resident_probability_chain = {
+                "schema": "bayes_basket_target_resident_probability_chain_v1",
+                "stage_order": ["P0", "P1"],
+                "state": "BLOCKED_FAIL_CLOSED" if blocked_stages else "COMMITTED",
+                "blocked_stages": blocked_stages,
+                "as_of_utc": now,
+                "p0": p0_res,
+                "p1": p1_res,
+                "calls_order_gateway": False,
+                "places_orders": False,
+                "live_submit_authorized": False,
+                "orders_submitted": 0,
+            }
+            resident_p0_ingress = p0_res
+            resident_p1_ingress = p1_res
+            self._probability_chain_ran = True
+            self._drain_mos_bayes_handoff()
+            self._mark("probability_p1")
+
+            # 7. Throttled Closed-Day Truth Increment (once every 300s; <0.01 ms otherwise)
+            _now_mono_tr = time.monotonic()
+            _last_tr = float(getattr(self, "_last_truth_increment_mono", -1e9))
+            if (_now_mono_tr - _last_tr) >= 300.0 and self._maintenance_admits("truth_increment"):
                 _truth_started = time.perf_counter()
-                truth_materialization = self._materialize_truth_increment(
-                    as_of_utc=now,
-                )
-                self._record_maintenance_served(
-                    "truth_increment",
-                    time.perf_counter() - _truth_started,
-                )
+                truth_materialization = self._materialize_truth_increment(as_of_utc=now)
+                self._last_truth_increment_mono = _now_mono_tr
+                self._record_maintenance_served("truth_increment", time.perf_counter() - _truth_started)
             else:
-                truth_materialization = self._maintenance_deferred(
-                    "truth_increment"
-                )
+                truth_materialization = {"state": "throttled_fast_cycle", "writes_target_ssot": False}
             self._mark("truth_increment")
+
+            # 8. Fast Order Housekeeping (watermarked; <0.03 ms when no new intents/reconciliations)
             if self._strategy_on:
                 housekeeping = self._order_housekeeping()
-                account_equity_receipt = housekeeping["account_equity"]
-                intent_reconcile = housekeeping["intent_reconcile"]
-                resting_reprice = housekeeping["resting_reprice"]
-                intent_retire = housekeeping["intent_retire"]
-                live_cycle_settle = housekeeping["live_cycle_settle"]
-                cash_phase_forward_observations = housekeeping["cash_phase_forward_observations"]
-            ws_scope_catalog = (
-                self._resident_ws_scope_catalog()
-                if self.market_manifest_path.is_file()
-                else []
-            )
-            self._mark("ws_scope_catalog")
-            # Charter 141: refresh the account before a loop that sizes off
-            # it (throttled; a long cycle must not age the read out).
-            self._refresh_account_equity()
-            registry_snapshot_path = (
-                self.nwp_runtime_root / "market_registry_forward.json"
-            )
-            # The catalog was snapshotted at loop entry, but each scope
-            # evaluates at its own now(): a compile costs seconds, so forty-odd
-            # scopes in, the snapshot's connection clock is past the
-            # strict-as-of age budget and every remaining scope dies
-            # manifest_stale.  Measured 2026-08-16: scopes 0-19 committed and
-            # LTAC onward -- twenty-two of forty-three -- all raised
-            # p0_preselection_manifest_stale, losing those stations' forward
-            # book for the day, because a forward quote missed is not
-            # refetchable.
-            #
-            # A re-read every sixty seconds was already here and did not fix
-            # it: it rebound only the single scope in hand and discarded the
-            # rest of the refreshed catalog, so exactly one late scope per
-            # minute survived.  That signature is visible in the same
-            # measurement -- RJTT, and only RJTT, committed after the
-            # truncation point.
-            #
-            # Re-read against the budget the compile actually enforces, and
-            # keep the answer for every scope behind this one.  A read costs
-            # ~360ms against a ~4s compile.
-            #
-            # Measured 2026-08-16, because it sizes the threshold: the
-            # publisher republishes every 60-100s, not every few seconds, so
-            # the manifest's own age sawtooths most of the way to the 120s
-            # budget on its own.  A re-read therefore often returns the same
-            # document -- that is fine and cheap -- and when the publisher is
-            # genuinely behind, the scope fails closed on a book that really
-            # is too old.  What must not happen again is one stale read
-            # condemning every scope behind it.
-            try:
-                max_ws_snapshot_age_sec = float(
-                    load_performance_budget()["limits"][
-                        "max_ws_snapshot_age_sec"
-                    ]
-                )
-            except Exception:
-                max_ws_snapshot_age_sec = 120.0
-            # Half the budget: the age is re-measured at the far end of a
-            # compile, so the refresh has to leave room for one to run.
-            preselection_manifest_max_age_sec = max(
-                15.0, max_ws_snapshot_age_sec / 2.0
-            )
-            preselection_catalog_by_key = {
-                item["scope_key"]: item for item in ws_scope_catalog
-            }
-            # Rotate the start so a truncated pass does not starve the same
-            # tail every cycle.  The order is otherwise the catalog's, and
-            # every scope is still visited exactly once per pass -- this moves
-            # where the pass begins, not which scopes it covers.
-            preselection_order = self._forward_preselection_order(
-                [item["scope_key"] for item in ws_scope_catalog],
-                resume_at=self._forward_p0_rotation_cursor,
-                # The station-days holding live positions lead the pass.
-                priority=set(self._ledger_held_scope_keys()) | {
-                    str(item["scope_key"])
-                    for item in ws_scope_catalog
-                    if _priority_station(item.get("station_id"))
-                },
-            )
-            if not self._strategy_on:
-                # Basket plans are strategy: none while live is off.
-                preselection_order = []
-            for position, scope_key in enumerate(preselection_order):
-                # Advance before the work, not after: whatever ends this pass
-                # -- an escaping exception, a lock, a restart -- the next one
-                # resumes at the scope this one did not finish.
-                self._forward_p0_rotation_cursor = preselection_order[
-                    (position + 1) % len(preselection_order)
-                ]
-                ws_scope = preselection_catalog_by_key.get(scope_key)
-                if self._forward_preselection_scope_skipped(ws_scope):
-                    continue
-                if (
-                    self._ws_scope_manifest_age_sec(
-                        ws_scope, now=datetime.now(timezone.utc)
-                    )
-                    > preselection_manifest_max_age_sec
-                ):
-                    try:
-                        with self._span(
-                            "forward_p0_catalog_reread", label=scope_key
-                        ):
-                            preselection_catalog_by_key = {
-                                item["scope_key"]: item
-                                for item in self._resident_ws_scope_catalog()
-                            }
-                    except (ContractError, ResourceBoundError):
-                        # A torn or rejected read is not this sweep's to fail
-                        # on: keep the catalog in hand and let the compile's
-                        # own freshness check refuse the scope.  Letting it
-                        # escape here would abort the pass and lose every
-                        # scope behind it, which is the failure being fixed.
-                        pass
-                    ws_scope = preselection_catalog_by_key.get(scope_key)
-                    if self._forward_preselection_scope_skipped(ws_scope):
-                        continue
-                try:
-                    preselection_evaluation_at = utc_now()
-                    # Cleared per scope: a receipt left over from an earlier
-                    # scope's refusal must not be read as this one's book.
-                    self._forward_market_evidence_last = None
-                    with self._span(
-                        "forward_p0_scope", label=scope_key
-                    ), self._temporary_scope_manifest(
-                        ws_scope["manifest"]
-                    ) as scope_manifest_path:
-                        forward_p0_preselections.append(
-                            self.materialize_forward_p0_preselections(
-                                registry_snapshot_path=(
-                                    registry_snapshot_path
-                                ),
-                                ws_manifest_path=scope_manifest_path,
-                                event_date=str(ws_scope["event_date"]),
-                                evaluation_at_utc=(
-                                    preselection_evaluation_at
-                                ),
-                                station_id=str(
-                                    ws_scope["station_id"]
-                                ),
-                            )
-                        )
-                except Exception as exc:
-                    forward_p0_preselections.append({
-                        **_blocked(
-                            f"{type(exc).__name__}:{exc}",
-                            station_id=str(ws_scope["station_id"]),
-                            event_date=str(ws_scope["event_date"]),
-                        ),
-                        # A bare exception name is undiagnosable from the
-                        # status file, and this receipt is the only trace a
-                        # failed forward scope leaves.  Keep the innermost
-                        # frames so the site is readable without reproducing
-                        # the exact drain race that triggered it.
-                        "blocked_traceback_tail": [
-                            line.strip()
-                            for line in traceback.format_exception(exc)[-4:]
-                        ],
-                        # A blocked plan no longer implies a lost book.  This
-                        # says which of the two happened, without opening the
-                        # ledger.
-                        "market_evidence": (
-                            self._forward_market_evidence_last
-                        ),
-                        "preliminary_decision_count": 0,
-                        "intents_written": 0,
-                        "reservations_written": 0,
-                    })
-            self._mark("forward_p0_loop")
-            self._fast_lane_checkpoint_if_due("after_forward_p0_loop")
-            self._refresh_account_equity()
-            # Charter 48: a listed day's scope belongs in the merged manifest
-            # the ingress reads.  The publisher already subscribes it and
-            # rewrites its book alongside the open ones -- both days' scope
-            # manifests sit in the catalog, each with a full set of quoted
-            # tokens -- but this filter admitted only "open", so the listed
-            # scope's book never reached the evidence lane and every listing
-            # scope resolved to no quotes at all.  Freshness and the scope's
-            # own blocker still apply to both, unchanged.
-            listing_scope_keys = {
-                f"{station}|{day}"
-                # utc_now(), not `now`: that name is bound further down, after
-                # market ingress.  Reading it here is the UnboundLocalError
-                # that killed the forward preselection lane for a day.
-                for station, day in self._listing_entry_scopes(
-                    as_of_utc=utc_now()
-                )
-            }
-            # Charter 126: what this cycle may DECIDE on, and what it must
-            # RECORD, are two questions, and this filter answered only the
-            # first.
-            #
-            # Every blocker the catalog attaches is documented, in the
-            # catalog itself, as a reason not to act -- "observational, not
-            # fatal", "keep recording its book, block decisions on it
-            # alone", "excluded from the actionable scope set while allowing
-            # other fresh scopes to proceed".  None of them is a reason not
-            # to write down what the market said.  But the sweep below drew
-            # its scopes from this one list, so a scope the decision rule
-            # dropped lost its book too -- and a quote is ephemeral: a
-            # forward one missed cannot be refetched.  That is the same
-            # lesson ``_record_refused_compile_market_evidence`` learned for
-            # the forward compile, and the 2026-09-06 ruling learned for the
-            # publisher (a not-started day keeps its book while its P0 is
-            # stale); the publisher was changed and this half was not.
-            #
-            # Measured 2026-09-09 11:52Z, the first reading of the serving
-            # state table: 41 of 45 stations' D+1 scope was unserved on
-            # ``future_probability_stale`` -- the standing condition, not a
-            # restart artifact -- and ZUUU|2026-09-09 recorded no book at
-            # all for 21.6 hours across the first 13.2 hours of its own
-            # event day, over which 27C went from 0.30 to 0.998 with nothing
-            # written down.  ``production_quote_expired`` is the top blocked
-            # reason in the store (348 since 09-01) and is what a scope
-            # decides on when its book was never taken.
-            #
-            # The cost is rows, so the widening is not at the decision
-            # cadence: an evidence-only scope is captured on a floor
-            # interval, which keeps a repricing visible without writing a
-            # 17KB book every cycle for a scope nobody may act on.
-            day_window_scopes = [
-                item
-                for item in ws_scope_catalog
-                if (
-                    item["event_day_state"] == "open"
-                    or str(item.get("scope_key") or "") in listing_scope_keys
-                )
-            ]
-            open_ws_scopes = [
-                item
-                for item in day_window_scopes
-                if (
-                    item["probability_evidence_fresh"] is True
-                    and not item.get("scope_blocker")
-                )
-            ]
-            evidence_only_ws_scopes = self._evidence_only_capture_scopes(
-                day_window_scopes,
-                decidable=open_ws_scopes,
-            )
-            # The verdict above is the one field that decides whether a
-            # scope's book is recorded at all, and until now it lived only
-            # in a status file the next cycle overwrote.  Persist it before
-            # anything can return, so an outage is measurable while it is
-            # happening rather than reconstructed afterwards -- which, for
-            # ZUUU 2026-09-09, it could not be.
-            ws_scope_serving = self._record_ws_scope_serving_state(
-                ws_scope_catalog, as_of_utc=now
-            )
-            self._mark("ws_scope_serving_state")
-            if ws_scope_catalog and not open_ws_scopes:
-                if not forward_p0_preselections and self._strategy_on:
-                    raise ContractError(
-                        "resident_target_ws_actionable_scope_missing"
-                    )
-                preliminary_ok = all(
-                    item.get("state") == "COMMITTED"
-                    for item in forward_p0_preselections
-                )
-                return {
-                    "schema": SCHEMA,
-                    "ok": preliminary_ok,
-                    "state": (
-                        "preliminary_no_live"
-                        if preliminary_ok
-                        else "blocked_fail_closed"
-                    ),
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                    "candidate_count": 0,
-                    "candidates": [],
-                    "forward_p0_preselections": (
-                        forward_p0_preselections
-                    ),
-                    "ws_scope_catalog": self._ws_scope_catalog_summary(
-                        ws_scope_catalog
-                    ),
-                    "ws_scope_serving": ws_scope_serving,
-                    "places_orders": False,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                    "orders_submitted": 0,
-                    "resident_registry_ingress": (
-                        resident_registry_ingress
-                    ),
-                    "native_ensemble_ingress": (
-                        native_ensemble_ingress
-                    ),
-                    "native_ensemble_oos_ingress": (
-                        native_ensemble_oos_ingress
-                    ),
-                    "resident_probability_chain": (
-                        resident_probability_chain
-                    ),
-                    "regime_ingress": regime_ingress,
-                    "worker_checked_at": now,
-                }
-            # Probability is the sole weather authority.  Commit every
-            # newly available official-observation P1 before binding the
-            # market snapshot so downstream selection can prove that its
-            # quote is at or after the current checkpoint.  Reversing these
-            # calls creates a stale P0-era market snapshot immediately
-            # before a P1 update and breaks the canonical
-            # P1 -> official WS -> basket ordering.
-            selected_open_scope = self._select_resident_open_ws_scope(
-                open_ws_scopes,
-                as_of_utc=now,
-            )
-            # Bound before the branch, not inside one of them.  The compile
-            # loop below reads it on every path, and a name bound only in the
-            # else arm is an UnboundLocalError waiting for the day the other
-            # arm is taken -- twice today already.
-            evidence_materialized_at: dict[str, float] = {}
-            # Bound before the branch: the scope assembly below reads it on
-            # every path, and the other arm never sets it.
-            serve_listing = False
-            # Likewise: read by the listing-row assembly on every path, and
-            # bound only in the else arm until now.
-            listing_stations: set[str] = set()
-            lead_listing_scopes: set[tuple[str, str]] = set()
-            def live_off_result(market_ingress: Mapping[str, Any]) -> dict[str, Any]:
-                # Live off: probability and the market evidence the board and the
-                # readings use are done; post-fill recompute, the committed-scope
-                # sweep and the decision loop are strategy.  The settlement lane
-                # is not (user 2026-11-03 「照常跑」), so it also runs when the
-                # market evidence is paused (user 2026-11-10 「关闭期间停订」).
-                (
-                    live_off_truth_ingress,
-                    live_off_label_ingress,
-                ) = self._serve_delta_v2_settlement()
-                return {
-                    "schema": SCHEMA,
-                    "ok": True,
-                    "state": "probability_only_live_off",
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                    "candidate_count": 0,
-                    "candidates": [],
-                    "ws_scope_catalog": self._ws_scope_catalog_summary(
-                        ws_scope_catalog
-                    ),
-                    "ws_scope_serving": ws_scope_serving,
-                    "market_ingress": market_ingress,
-                    "places_orders": False,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                    "orders_submitted": 0,
-                    "resident_registry_ingress": resident_registry_ingress,
-                    "native_ensemble_ingress": native_ensemble_ingress,
-                    "native_ensemble_oos_ingress": native_ensemble_oos_ingress,
-                    "resident_probability_chain": resident_probability_chain,
-                    "regime_ingress": regime_ingress,
-                    "truth_materialization": truth_materialization,
-                    "maintenance_lane": self._maintenance_lane_report(),
-                    "delta_v2_truth_ingress": live_off_truth_ingress,
-                    "delta_v2_label_ingress": live_off_label_ingress,
-                    "strategy_stages": "skipped_live_off",
-                    "worker_checked_at": now,
-                }
-            if (
-                not self._strategy_on
-                and not ws_scope_catalog
-                and _resident_ws_manifest_paused(
-                    _read_json_or_empty(self.market_manifest_path)
-                )
-            ):
-                # Every book-reading lane is off and market_ws holds no socket:
-                # there is no market evidence to materialize, and that is the
-                # operator's state, not a fault (user 2026-11-10 「关闭期间停订」).
-                self._mark("market_ingress")
-                return live_off_result({
-                    "state": TARGET_WS_PAUSED_STATE,
-                    "market_evidence": "paused_no_book_reading_lane",
-                })
-            if not ws_scope_catalog or not selected_open_scope or not str(
-                selected_open_scope["probability_stage"]
-            ):
-                market_ingress = self._materialize_market_evidence(
-                    activation
-                )
-            else:
-                # Every open scope of this event day, not one of them.
-                # Serving a single scope per cycle meant a full pass over 33
-                # stations took five to eight minutes, while the quote lease
-                # it depends on is sixty seconds -- so a station's book had
-                # expired several times over before its turn came round
-                # again, which is where the recurring
-                # ``production_quote_expired`` came from.  P1 is the dynamic
-                # stage; at one station per cycle it was not dynamic, it was
-                # occasional.
-                #
-                # Nothing new is fetched to do this: the publisher already
-                # holds every scope's book in the manifest it rewrites every
-                # two seconds, and the ingress below has always taken a
-                # station list.  The single-scope bridge was the only thing
-                # making it one at a time.
-                sweep_scopes = self._sweep_scope_manifests(
-                    # Charter 126: the evidence-only scopes join the same
-                    # sweep, so they inherit its rotation order, its
-                    # one-event-day rule and its cap.  The selected scope
-                    # still leads; the count admitted here is bounded above
-                    # so the cap cannot be reached by them.
-                    [*open_ws_scopes, *evidence_only_ws_scopes],
-                    selected=selected_open_scope,
-                    as_of_utc=now,
-                )
-                self._mark_evidence_only_captured(
-                    evidence_only_ws_scopes,
-                    swept=sweep_scopes,
-                    as_of_utc=now,
-                )
-                cycle_evidence = self._materialize_cycle_market_evidence(
-                    activation,
-                    sweep_scopes=sweep_scopes,
-                    selected_scope=selected_open_scope,
-                )
-                market_ingress = cycle_evidence["market_ingress"]
-                evidence_materialized_at.update(
-                    cycle_evidence["materialized_at"]
-                )
-                serve_listing = cycle_evidence["serve_listing"]
-                listing_stations = cycle_evidence["listing_stations"]
-                lead_listing_scopes = cycle_evidence["lead_listing_scopes"]
-                if cycle_evidence["error"] is not None:
-                    # Raised only now, after the listed days have had their
-                    # pass: every group this cycle depended on refused, and
-                    # the exception names the groups whose blocker it is.
-                    raise cycle_evidence["error"]
-            station_allowlist = {
-                str(value or "").strip().upper()
-                for value in market_ingress.get("station_allowlist", [])
-                if str(value or "").strip()
-            }
-            manifest_event_date = str(
-                market_ingress.get("event_date") or ""
-            ).strip()
-            if not station_allowlist or not manifest_event_date:
-                raise ContractError(
-                    "target_market_station_allowlist_scope_required"
-                )
-            # The market bundle is materialized after the cycle's initial
-            # probability clock.  Compile against a clock captured after that
-            # atomic write; otherwise the new quote can be invisible while
-            # its inventory/order versions are already visible, producing a
-            # false cross-generation drift.
-            now = utc_now()
-            self._mark("market_ingress")
-            if not self._strategy_on:
-                # Live off: probability and the market evidence the board and the
-                # readings use are done; post-fill recompute, the committed-scope
-                # sweep and the decision loop are strategy.  The settlement lane
-                # is not (user 2026-11-03 「照常跑」): closed-day truth and the
-                # training labels are maintenance, placed no order and read no
-                # book -- skipped here from 11-02 06:25Z, no label was written
-                # for a day and the truth link's backlog grew to 41 station-days.
-                return live_off_result(market_ingress)
-            self._fast_lane_checkpoint_if_due("after_market_ingress")
-            post_fill_recompute = self._consume_post_fill_recompute_requests(
-                activation=activation,
-                scope_config=scope,
-                as_of_utc=now,
-            )
-            if post_fill_recompute.get("state") == "BLOCKED_FAIL_CLOSED":
-                raise ContractError("post_fill_recompute_blocked")
-            self._mark("post_fill_recompute")
-            recomputed_scopes = {
-                (
-                    str(item.get("station_id") or ""),
-                    str(item.get("event_date") or ""),
-                )
-                for item in post_fill_recompute.get("results", [])
-                if isinstance(item, Mapping)
-            }
-            # Every committed scope ever written was listed here and then
-            # thrown away by the event-date test below -- 478 scopes read to
-            # keep the handful belonging to this cycle's day.  The day is
-            # already known and non-empty (guarded above), so ask for it:
-            # the sweep drops from 59,120 index entries to one day's worth,
-            # and with the committed-scope index it stops touching the table
-            # at all.  The Python filters are unchanged and still authoritative.
-            all_rows = self.conn.execute(
-                "SELECT DISTINCT station_id,event_date,settlement_timezone FROM basket_probability_envelope "
-                "WHERE state='COMMITTED' AND event_date=? ORDER BY station_id,event_date",
-                (manifest_event_date,),
-            ).fetchall()
-            rows = [
-                (station_id, event_date)
-                for station_id, event_date, settlement_timezone in all_rows
-                if str(station_id).upper() in station_allowlist
-                and str(event_date) == manifest_event_date
-                and self._event_day_open(
-                    str(event_date),
-                    settlement_timezone=str(settlement_timezone or ""),
-                    as_of_utc=now,
-                )
-            ]
-            # Charter 48, restored.  The query above asks for one day and the
-            # predicate requires it to be open, so a listed-but-not-started
-            # day -- the thing clause 48 says is tradable the moment it is
-            # listed -- could never enter this list.  Its scopes are appended
-            # here under the admission rule _decision_scopes already carries
-            # for them (committed P0/P0-M authority, no P1), and they then
-            # meet every downstream gate the current day meets, unchanged.
-            # The listing rows' station set is the main pass's allowlist
-            # joined with every station a listing pass materialized this
-            # cycle: the allowlist alone names only the current date's open
-            # stations, which is exactly the set a not-started scope is
-            # never in.
-            listing_rows = [
-                (station_id, event_date)
-                for station_id, event_date in self._listing_entry_scopes(
-                    as_of_utc=now,
-                    station_allowlist=(
-                        set(station_allowlist) | set(listing_stations)
-                    ),
-                )
-                if (station_id, event_date) not in set(rows)
-            ]
-            # Only on the listed days' turn.  Their evidence was not
-            # materialized this cycle otherwise, and compiling a scope
-            # against last cycle's books is how production_quote_expired is
-            # manufactured rather than observed.
-            rows = list(rows) + _compiled_listing_rows(
-                listing_rows,
-                serve_listing=serve_listing,
-                lead_listing_scopes=lead_listing_scopes,
-            )
-            rows = _priority_scopes_first(rows)
-            self._mark("committed_scope_sweep")
-            # Decisions price the freshest update there is.
-            self._copy_follow_if_due("before_decisions")
-            self._fast_lane_checkpoint("before_decisions")
-            # ...and every envelope committed since the regime pass gets its
-            # companion before anything prices it.
-            self._regime_catch_up(label="before_decisions")
-            if not rows:
-                # Preliminary future scopes have their own zero-execution
-                # decision chain above.  A current-scope blocker must never
-                # be copied into a not-started day or wait for that day to
-                # open/settle.
-                scopes = self._decision_scopes(
-                    as_of_utc=now,
-                    include_not_started=False,
-                )
-                reason_codes = self._blocker_reason_codes(
-                    "materialized_probability_envelope_missing",
-                    market_ingress.get("reason") if isinstance(market_ingress, Mapping) else None,
-                )
-                details = {
-                    "blocked_scope_decision_version": 1,
-                    "probability_envelope_count": 0,
-                    "market_ingress_state": str((market_ingress or {}).get("state") or "unknown"),
-                    "market_ingress_reason_code": self._blocker_reason_codes(
-                        (market_ingress or {}).get("reason") if isinstance(market_ingress, Mapping) else None
-                    )[0],
-                    "no_market_snapshot_written": True,
-                    "no_intents_written": True,
-                    "no_capital_reserved": True,
-                    "no_orders_submitted": True,
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                }
-                receipts = self._commit_blocked_scopes(
-                    scopes=scopes,
-                    reason_codes=reason_codes,
-                    details=details,
-                    created_at_utc=now,
-                )
-                return {
-                    **_blocked("materialized_probability_envelope_missing"),
-                    "worker_checked_at": now,
-                    "candidate_count": 0,
-                    "scope_count": len(scopes),
-                    "durable_blocked_decision_count": sum(
-                        1 for item in receipts if item.get("writes_target_ledger") is True
-                    ),
-                    "durable_blocked_decisions": self._blocked_receipt_summary(receipts),
-                    "market_ingress": market_ingress,
-                    "resident_p0_ingress": resident_p0_ingress,
-                    "resident_p1_ingress": resident_p1_ingress,
-                    "regime_ingress": regime_ingress,
-                    "delta_v2_truth_ingress": delta_v2_truth_ingress,
-                    "delta_v2_label_ingress": delta_v2_label_ingress,
-                    "post_fill_recompute": post_fill_recompute,
-                }
-            results: list[dict[str, Any]] = [
-                dict(item["candidate"])
-                for item in post_fill_recompute.get("results", [])
-                if isinstance(item, Mapping)
-                and isinstance(item.get("candidate"), Mapping)
-            ]
-            # One evidence read, then a compile loop several times longer
-            # than the lease it depends on.  Measured 2026-08-31: the books
-            # were stamped 09:48:25, the cycle ran to 09:51:03, and the quote
-            # lease is sixty seconds -- so every scope compiled after
-            # 09:49:25 died on production_quote_expired no matter how healthy
-            # it was.  Eighty-two scopes over a 158-second window against a
-            # 60-second lease can only ever commit the first third.
-            #
-            # An earlier fix moved this from one scope per cycle to all of
-            # them in one ingest, which removed the worst of it; what was
-            # left is this, and the answer is the same as it was then.  Read
-            # the books again -- the publisher rewrites the manifest every
-            # couple of seconds and it costs one bounded file read -- rather
-            # than lengthening the lease, which would mint a freshness the
-            # evidence never had and is the one move the freshness contract
-            # exists to forbid.
-            #
-            # Refreshed per day, not per scope: one re-materialization serves
-            # every scope of that day still to come, so a 158-second loop
-            # costs three reads instead of eighty-two.
-            # Seeded from when each day's evidence was actually written, not
-            # from when this loop began.  Those are not the same instant: the
-            # current day is materialized first and a listed day after it,
-            # measured 45 seconds apart, so seeding both at loop start told
-            # the listed day it had a full lease when most of it was already
-            # spent.  Its scopes also compile last, which is where the
-            # remaining production_quote_expired came from.
-            loop_started = time.monotonic()
-            evidence_refreshed_at: dict[str, float] = {
-                day_key: evidence_materialized_at.get(day_key, loop_started)
-                for day_key in {str(item[1]) for item in rows}
-            }
-            quote_refresh_failures: list[dict[str, str]] = []
-            quote_refresh_attempts: list[str] = []
-            quote_refresh_receipts: list[dict[str, Any]] = []
-            # One read per scope, kept until that scope's day is refreshed.
-            #
-            # Per station-day, not per day.  The lease this triggers on has
-            # to be the lease the compile below fails on, and that one is the
-            # station's: ``load_production_market_snapshot`` reads the newest
-            # snapshot for *this* station-day and refuses it if the
-            # evaluation instant is past its expiry.  Keyed by day alone the
-            # trigger read a fleet maximum, so one station holding a fresh
-            # book told every other station of that day it had one -- and a
-            # station whose own book was hours old never asked for a refresh
-            # at all.  Measured 2026-09-01: 21 scopes on production_quote_
-            # expired against a single refresh attempt for the whole cycle.
-            scope_quote_expiry: dict[tuple[str, str], datetime | None] = {}
-            refresh_ineffective_days: set[str] = set()
-            day_refresh_counts: dict[str, int] = {}
-            # Attempts that did not renew the lease -- the ones the cap
-            # exists for.  Kept apart from the attempt count above, which
-            # stays whole so the receipt still reports what was tried.
-            day_unproductive_refreshes: dict[str, int] = {}
-            # Where the next refresh's reach is measured from: this loop's own
-            # cost per position once it has a few, the last loop's before.
-            seconds_per_position_seed = getattr(
-                self, "_decision_loop_seconds_per_position", None
-            )
-            refresh_ineffective_scopes: set[tuple[str, str]] = set()
-            restated_station_count = 0
-            # Days whose last refresh renewed nothing: the next one waits for
-            # the publisher's next generation first
-            # (``QUOTE_PUBLISHER_WAIT_BUDGET_SECONDS``).
-            days_awaiting_publisher: set[str] = set()
-            publisher_wait_budget = QUOTE_PUBLISHER_WAIT_BUDGET_SECONDS
-            publisher_waits: list[dict[str, Any]] = []
-            try:
-                quote_lease_seconds: float | None = float(
-                    QuoteFreshnessPolicy.from_mapping(
-                        activation.get("quote_freshness_policy")
-                    ).max_quote_age_seconds
-                )
-            except Exception:  # noqa: BLE001 -- no lease, no wait
-                quote_lease_seconds = None
-            for position, (station_id, event_date) in enumerate(rows):
-                if self.stop_requested:
-                    # SIGTERM: stop at the scope boundary.  The scopes not
-                    # reached keep last cycle's decisions; the next cycle
-                    # serves them first because nothing was written.
-                    break
-                station = str(station_id)
-                day = str(event_date)
-                if (station, day) in recomputed_scopes:
-                    continue
-                if (station, day) not in scope_quote_expiry:
-                    _probe_started = time.perf_counter()
-                    scope_quote_expiry[(station, day)] = (
-                        self._scope_day_quote_expiry(day, station)
-                    )
-                    self._add_span(
-                        "decision_loop_lease_probe",
-                        (time.perf_counter() - _probe_started) * 1000.0,
-                        label=f"{station}|{day}",
-                    )
-                expiry = scope_quote_expiry[(station, day)]
-                lease_left = (
-                    (expiry - datetime.now(timezone.utc)).total_seconds()
-                    if expiry is not None
-                    else 0.0
-                )
-                if quote_refresh_admitted_v1(
-                    lease_left_seconds=lease_left,
-                    day_is_ineffective=(
-                        day in refresh_ineffective_days
-                        or (station, day) in refresh_ineffective_scopes
-                    ),
-                    unproductive_attempts=day_unproductive_refreshes.get(
-                        day, 0
-                    ),
-                ):
-                    if (
-                        QUOTE_REFRESH_AWAIT_PUBLISHER
-                        and day in days_awaiting_publisher
-                        and quote_lease_seconds is not None
-                        and publisher_wait_budget > 0.0
-                    ):
-                        waited, arrived = self._await_publisher_books(
-                            station_id=station,
-                            event_date=day,
-                            lease_seconds=quote_lease_seconds,
-                            budget_seconds=publisher_wait_budget,
-                        )
-                        publisher_wait_budget -= waited
-                        publisher_waits.append({
-                            "scope": f"{station}|{day}",
-                            "waited_seconds": round(waited, 1),
-                            "books_arrived": arrived,
-                        })
-                        self._add_span(
-                            "decision_loop_publisher_wait",
-                            waited * 1000.0,
-                            label=f"{station}|{day}",
-                        )
-                    evidence_refreshed_at[day] = time.monotonic()
-                    quote_refresh_attempts.append(day)
-                    day_refresh_counts[day] = (
-                        day_refresh_counts.get(day, 0) + 1
-                    )
-                    # The stations of this day the loop will reach while the
-                    # renewed lease holds (``quote_refresh_reach_v1``): this
-                    # one, and the day's scopes in the positions after it,
-                    # not yet compiled and not known to have nothing to
-                    # restate.  None restates the whole day, as before.
-                    refresh_stations: list[str] | None = None
-                    if QUOTE_REFRESH_WITHIN_REACH:
-                        reach = quote_refresh_reach_v1(
-                            seconds_per_position=(
-                                (time.monotonic() - loop_started) / position
-                                if position >= 3
-                                else seconds_per_position_seed
-                            ),
-                        )
-                        refresh_stations = quote_refresh_stations_v1(
-                            rows,
-                            position=position,
-                            reach=reach,
-                            skip=set(recomputed_scopes) | refresh_ineffective_scopes,
-                        )
-                    # The books it restates are the ones whose cached expiry
-                    # is now stale -- and the ones whose renewal says whether
-                    # it worked.
-                    day_expiry_before = (
-                        self._scope_day_quote_expiry(day)
-                        if refresh_stations is None
-                        else max(
-                            (
-                                expiry
-                                for expiry in (
-                                    self._scope_day_quote_expiry(day, item)
-                                    for item in refresh_stations
-                                )
-                                if expiry is not None
-                            ),
-                            default=None,
-                        )
-                    )
-                    for cached_key in [
-                        key for key in scope_quote_expiry
-                        if key[1] == day
-                        and (refresh_stations is None or key[0] in refresh_stations)
-                    ]:
-                        scope_quote_expiry.pop(cached_key, None)
-                    try:
-                        # Kept, not discarded.  "Ineffective" is a verdict
-                        # about a pass whose own receipt says why it wrote
-                        # nothing -- no_scope_manifest, blocked_fail_closed
-                        # with a reason, or committed_with_skipped_scopes --
-                        # and throwing it away left the cycle reporting an
-                        # ineffective day with no way to tell those apart.
-                        _refresh_started = time.perf_counter()
-                        refresh_receipt = self._refresh_scope_day_evidence(
-                            activation,
-                            event_date=day,
-                            as_of_utc=utc_now(),
-                            stations=refresh_stations,
-                        )  # writes the snapshot the compile reads
-                        self._add_span(
-                            "decision_loop_quote_refresh",
-                            (time.perf_counter() - _refresh_started) * 1000.0,
-                            label=day,
-                        )
-                        restated_count = (
-                            len(refresh_stations)
-                            if refresh_stations is not None
-                            else len(
-                                (refresh_receipt or {}).get("station_allowlist")
-                                or ()
-                            )
-                        )
-                        restated_station_count += restated_count
-                        quote_refresh_receipts.append({
-                            "event_date": day,
-                            # The reach: how many stations this pass restated.
-                            "station_count": restated_count,
-                            "state": str(
-                                (refresh_receipt or {}).get("state") or ""
-                            ),
-                            "reason": str(
-                                (refresh_receipt or {}).get("reason") or ""
-                            )[:200],
-                            "skipped_scope_count": (
-                                (refresh_receipt or {}).get(
-                                    "snapshot_skipped_scope_count"
-                                )
-                                if (refresh_receipt or {}).get(
-                                    "snapshot_skipped_scope_count"
-                                ) is not None
-                                else (refresh_receipt or {}).get(
-                                    "skipped_scope_count"
-                                )
-                            ),
-                        })
-                        refresh_wrote = str(
-                            (refresh_receipt or {}).get("state") or ""
-                        ) == "committed"
-                        now = utc_now()
-                        # Did it actually renew anything?  A refresh that
-                        # cannot -- the day has no fresh scope manifest to
-                        # merge, so the pass returns without writing -- leaves
-                        # the expiry exactly where it was, and every remaining
-                        # scope of that day then asks for the same refresh
-                        # again.  Measured: 44 refreshes for one event day in
-                        # one cycle, none of them renewing anything, and the
-                        # cycle went from eight minutes to fourteen.
-                        #
-                        # Asked of the day, not of the station in hand.  "Did
-                        # this pass write anything" is a question about the
-                        # pass; a station the manifest no longer carries can
-                        # fail to renew while the pass restated thirty
-                        # others, and reading that as a dead day disabled the
-                        # refresh for every one of them.  The station's own
-                        # expiry is what decides whether *it* still needs a
-                        # refresh, and it is re-read above.
-                        #
-                        # And only when the pass did not write.  A refresh
-                        # that commits and still leaves the expiry where it
-                        # was has not failed -- it has restated the newest
-                        # book the publisher has, which republishes every
-                        # 60-100 seconds and so is often the same generation
-                        # twice running.  Reading that as a dead day disabled
-                        # the day's refresh over an unremarkable republish
-                        # gap: measured 2026-09-01 04:55, three passes, all
-                        # three committed with no scope skipped, the third
-                        # landing between generations -- and ten scopes
-                        # behind it died on production_quote_expired.  The
-                        # attempt cap is what bounds a genuinely dead day
-                        # now; this flag is for a pass that wrote nothing.
-                        # Asked of what the pass restated: the day when it
-                        # restated the day, its reach when it restated that.
-                        renewed_day = (
-                            self._scope_day_quote_expiry(day)
-                            if refresh_stations is None
-                            else max(
-                                (
-                                    expiry
-                                    for expiry in (
-                                        self._scope_day_quote_expiry(day, item)
-                                        for item in refresh_stations
-                                    )
-                                    if expiry is not None
-                                ),
-                                default=None,
-                            )
-                        )
-                        renewed = (
-                            day_expiry_before is not None
-                            and renewed_day is not None
-                            and renewed_day > day_expiry_before
-                        )
-                        if not renewed:
-                            day_unproductive_refreshes[day] = (
-                                day_unproductive_refreshes.get(day, 0) + 1
-                            )
-                            days_awaiting_publisher.add(day)
-                        else:
-                            days_awaiting_publisher.discard(day)
-                        if (
-                            not refresh_wrote
-                            and day_expiry_before is not None
-                            and (
-                                renewed_day is None
-                                or renewed_day <= day_expiry_before
-                            )
-                        ):
-                            # A day with nothing to restate latches the day,
-                            # as before; a reach with nothing latches only
-                            # its own stations, so one station the catalog no
-                            # longer carries cannot disable the others.
-                            day_manifests = (refresh_receipt or {}).get(
-                                "day_scope_manifest_count"
-                            )
-                            if refresh_stations is None or day_manifests == 0:
-                                refresh_ineffective_days.add(day)
-                            else:
-                                refresh_ineffective_scopes.update(
-                                    (item, day) for item in refresh_stations
-                                )
-                        scope_quote_expiry[(station, day)] = (
-                            self._scope_day_quote_expiry(day, station)
-                        )
-                    except Exception as exc:  # noqa: BLE001 -- observational
-                        # A failed refresh leaves the previous books in
-                        # place; the scope then fails on its own expiry with
-                        # its own reason, which is the honest outcome.
-                        #
-                        # It also renewed nothing, and the ineffective latch
-                        # does not catch it -- the latch asks whether a pass
-                        # WROTE, and this pass threw.  So it counts against
-                        # the cap: an erroring refresh is precisely the case
-                        # a bounded number of attempts is still for.
-                        day_unproductive_refreshes[day] = (
-                            day_unproductive_refreshes.get(day, 0) + 1
-                        )
-                        days_awaiting_publisher.add(day)
-                        quote_refresh_failures.append(
-                            {"event_date": day, "reason": f"{type(exc).__name__}:{exc}"[:160]}
-                        )
-                # Cleared before the compile so the except arm can tell a
-                # compile-side throw (candidate still None) from a
-                # commit-side one (candidate exists and carries the plan's
-                # own status and reason codes -- the upstream story the
-                # receipt used to drop on the floor).
-                candidate = None
-                # What the replay check reads is what the compile below would
-                # read: the same station-day at the same instant, with no
-                # write between them.  Read once (125 station-day reads a
-                # cycle, 2026-10-04).
-                scope_validated: list[ProbabilityEnvelope] = []
-                try:
-                    replay_blocker = self._replay_root_mismatch_reason(
-                        station_id=station,
-                        event_date=day,
-                        as_of_utc=now,
-                        validated_out=scope_validated,
-                    )
-                    if replay_blocker is not None:
-                        raise ContractError(replay_blocker)
-                    _compile_started = time.perf_counter()
-                    candidate = compile_production_cycle_from_ssot(
-                        self.conn,
-                        station_id=station,
-                        event_date=day,
-                        evaluation_at_utc=now,
-                        season_bin=str(scope["season_bin"]),
-                        maturity_bin=str(scope["maturity_bin"]),
-                        liquidity_bin=str(scope["liquidity_bin"]),
-                        strategy_version=str(scope["strategy_version"]),
-                        policy_authority_scope=str(activation["policy_authority_scope"]),
-                        base_policy=scope.get("base_policy") if isinstance(scope.get("base_policy"), Mapping) else None,
-                        # Charter 125: the day's own thermometer, read here
-                        # because this process is the one holding the
-                        # canonical observation connection.  None before the
-                        # day reports anything, which is every pre-day P0.
-                        observed_running_high_c=self._observed_running_high_c(
-                            station_id=station,
-                            event_date=day,
-                            as_of_utc=now,
-                        ),
-                        preloaded_validated=scope_validated or None,
-                    )
-                    self._add_span(
-                        "decision_loop_compile",
-                        (time.perf_counter() - _compile_started) * 1000.0,
-                        label=f"{station}|{day}",
-                    )
-                    # A complete current-stage + WS compile is a valid
-                    # no-live decision point. Every stage commits only the
-                    # content-addressed NO_EXECUTION authority; dry-run must
-                    # not materialize P1 observation/bound/training facts.
-                    _commit_started = time.perf_counter()
-                    _atomic_commit = (
-                        self._commit_current_stage_no_execution_candidate(
-                            candidate,
-                            station_id=station,
-                            event_date=day,
-                            created_at_utc=now,
-                        )
-                    )
-                    self._add_span(
-                        "decision_loop_commit",
-                        (time.perf_counter() - _commit_started) * 1000.0,
-                        label=f"{station}|{day}",
-                    )
-                    candidate = {
-                        **candidate,
-                        "atomic_commit": _atomic_commit,
-                    }
-                    # The chain's stake factor is the opener's, forever:
-                    # the first authorized P0 plan writes one row and every
-                    # later stage compiles against it (INSERT OR IGNORE, so
-                    # a re-authorized P0 cycle does not re-decide).
-                    record_chain_opener_tilt(
-                        self.commit_conn,
-                        station_id=station,
-                        event_date=day,
-                        plan=candidate,
-                        decided_at_utc=now,
-                    )
-                    # Charter 257 补记三: the decision loop is the cycle's
-                    # longest stage; the copy-follow lane looks between scopes.
-                    self._copy_follow_if_due("in_decision_loop")
-                    results.append(candidate)
-                except Exception as exc:
-                    reason = f"{type(exc).__name__}:{exc}"
-                    _blocked_funnel = _window_funnel_from(
-                        exc, candidate=candidate
-                    )
-                    _blocked_started = time.perf_counter()
-                    blocked_commit = self._commit_blocked_scope(
-                        station_id=station,
-                        event_date=day,
-                        reason_codes=self._blocker_reason_codes(reason),
-                        details={
-                            "blocked_scope_decision_version": 1,
-                            "exception_type": type(exc).__name__,
-                            "exception_reason": str(exc),
-                            # Which gate emptied the window list, when
-                            # the compile died there (2026-09-05): the
-                            # funnel the solver attached to its error,
-                            # and the per-window solve failures when the
-                            # list was not empty but nothing on it solved.
-                            "window_gate_counts": _blocked_funnel[0],
-                            "window_failures": _blocked_funnel[1],
-                            "no_market_snapshot_written": True,
-                            "no_intents_written": True,
-                            "no_capital_reserved": True,
-                            "no_orders_submitted": True,
-                            "execution_mode": PRODUCTION_EXECUTION_MODE,
-                        },
-                        created_at_utc=now,
-                    )
-                    self._add_span(
-                        "decision_loop_blocked_commit",
-                        (time.perf_counter() - _blocked_started) * 1000.0,
-                        label=f"{station}|{day}",
-                    )
-                    wrapper = {
-                        **_blocked(reason, station_id=station, event_date=day),
-                        "atomic_commit": blocked_commit,
-                    }
-                    if isinstance(candidate, Mapping):
-                        # The commit refused a candidate the compile had
-                        # already produced.  What that plan claimed about
-                        # itself -- blocked/hold/ready, and why -- is the
-                        # diagnosis; without it, seven stations spent three
-                        # cycles today naming a different shape error each
-                        # round while the real upstream reasons stayed
-                        # unreadable.
-                        wrapper["compiled_plan_status"] = str(
-                            candidate.get("status") or ""
-                        )
-                        wrapper["compiled_plan_reason_codes"] = [
-                            str(code)
-                            for code in (candidate.get("reason_codes") or ())
-                        ][:8]
-                        wrapper["failed_in"] = "commit"
-                    else:
-                        wrapper["failed_in"] = "compile"
-                    results.append(wrapper)
-            if rows:
-                self._decision_loop_seconds_per_position = (
-                    (time.monotonic() - loop_started) / len(rows)
-                )
-            # The loop above ran unnamed until 2026-09-07.  Every stall since
-            # the timeline was introduced was diagnosed from a profile that
-            # covered 41% of the cycle: measured that morning, 1768s of named
-            # stages inside a 4285s cycle, with the other 2517s -- 90 scopes,
-            # 86 of them dying on ``production_quote_expired`` -- attributed
-            # to nothing at all.  That blind spot is why the same overrun has
-            # been "fixed" repeatedly from whichever statement the point-in-
-            # time probe happened to catch.
-            self._mark("decision_loop")
-            # Closed-day truth and labels are maintenance work, not inputs to
-            # the current action.  Running their scans before market ingress
-            # consumed the strict quote lease and could turn a fresh official
-            # WS generation stale before DeltaBasketScore compiled.  Keep the
-            # settlement lane independent and non-blocking after every current
-            # scope has completed its current-stage -> JIT WS -> decision path.
-            (
-                delta_v2_truth_ingress,
-                delta_v2_label_ingress,
-            ) = self._serve_delta_v2_settlement()
-            try:
-                cash_phase_forward_observations = (
-                    self._flush_cash_phase_forward_observations()
-                )
-            except Exception as exc:
-                cash_phase_forward_observations = {
-                    "state": "blocked_fail_closed",
-                    "reason": f"{type(exc).__name__}:{exc}",
-                    "observation_count": 0,
-                    "written": False,
-                    "orders_submitted": 0,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            # One blocked scope out of thirty-eight used to turn this whole
-            # receipt blocked_fail_closed -- all-or-nothing, over a fleet
-            # where some scopes are always in a soft per-station refusal
-            # (support_empty is HOLD semantics, not a fault).  The light was
-            # red on the first cycle that ever carried nine fully committed
-            # live-authority decisions, and the operator read an outage.
-            #
-            # The verdict now counts what the ledger says: a scope whose
-            # atomic commit landed (or was idempotently retained) is
-            # committed; a scope that refused is blocked and its reason is
-            # tallied.  The whole cycle is blocked_fail_closed only when it
-            # produced nothing at all -- no results, or results and not one
-            # of them committed -- which is also exactly the shape of the
-            # worker-level failures the except arm below already reports.
-            self._mark("settlement_lane")
-            committed_scopes, blocked_scope_reasons = _scope_verdict_tally(
-                results
-            )
-            blocked_scopes = sum(blocked_scope_reasons.values())
-            scope_defects = _scope_defect_tally(results)
-            # A cycle that committed nothing says why on its own receipt.
-            # The board's fail-closed branch reads ``reason`` and nothing
-            # else, and a listing turn that served only tomorrow's stations
-            # -- every one refused on the P1 entry window -- printed
-            # "blocked_fail_closed" with no reason at all (2026-09-03
-            # 16:56Z, 16 of 16).  A worker-level failure keeps its own
-            # reason from the except arm below; this names the refusals.
-            summary_reason = (
-                # A fleet-wide code defect is named ahead of the refusal
-                # tally, and ahead of "committed something", because it can
-                # take most of the fleet while a handful of scopes still
-                # commit -- and the board reads ``reason`` and nothing else.
-                "fleet_wide_scope_defect:" + next(
-                    iter(scope_defects["defect_reasons"])
-                )
-                if scope_defects["fleet_wide_defect"]
-                else None
-                if committed_scopes > 0 or not results
-                else "all_scopes_refused:" + ",".join(
-                    f"{key}x{count}"
-                    for key, count in sorted(
-                        blocked_scope_reasons.items(),
-                        key=lambda item: (-item[1], item[0]),
-                    )
-                )
-                if blocked_scope_reasons
-                else "no_scope_committed_or_refused"
-            )
+
             return {
                 "schema": SCHEMA,
-                "ok": bool(results) and committed_scopes > 0,
-                "state": (
-                    "blocked_fail_closed"
-                    if not results or committed_scopes == 0
-                    else "cycle_committed"
-                    if blocked_scopes == 0
-                    else "cycle_committed_partial"
-                ),
-                **({"reason": summary_reason} if summary_reason else {}),
-                "committed_scope_count": committed_scopes,
-                "blocked_scope_count": blocked_scopes,
-                "blocked_scope_reasons": blocked_scope_reasons,
-                # Which of those refusals were a rule speaking and which
-                # were a bug.  The tally above cannot tell them apart by
-                # construction; this is the line that can.
-                "scope_defect_blockers": scope_defects,
-                "refusal_split": split_refusals_by_capability(
-                    blocked_scope_reasons
-                ),
+                "ok": not blocked_stages,
+                "state": "blocked_fail_closed" if blocked_stages else "cycle_committed",
                 "execution_mode": PRODUCTION_EXECUTION_MODE,
-                "candidate_count": len(results),
-                "candidates": results,
-                "copy_follow_checkpoints": list(getattr(self, "_copy_follow_receipts", None) or []),
-                "listing_scope_turn": serve_listing,
-                "account_equity": account_equity_receipt,
-                "intent_reconcile": intent_reconcile,
-                "resting_reprice": resting_reprice,
-                "intent_retire": intent_retire,
-                "live_cycle_settle": live_cycle_settle,
-                "quote_evidence_refresh": {
-                    # Lease HEADROOM, not a cadence -- the constant's own
-                    # comment has to open with "Not a cadence" to fight its
-                    # name, and this receipt was printing that name.  A
-                    # refresh fires when a day's books have less than this
-                    # much lease left, so the number does not bound how
-                    # often anything happens; on a 595-second cycle with a
-                    # 60-second lease, several renewals a day is the lease
-                    # working, not a loop spinning.  Read as an interval it
-                    # says the opposite: 2026-09-10, eight committed
-                    # refreshes were read off this field as "a 12-second
-                    # cadence inside a ten-minute cycle" and proposed for
-                    # widening -- which is the change that killed 43 of 44
-                    # scopes on production_quote_expired on 2026-09-08.
-                    "lease_headroom_seconds": QUOTE_EVIDENCE_REFRESH_SECONDS,
-                    # Counted, not inferred.  A refresh loop reports how many
-                    # times it fired and for which day, because "zero
-                    # failures" reads the same whether it ran twice or never.
-                    "attempts": len(quote_refresh_attempts),
-                    # And how many of those did what they are for.  The cap
-                    # counts only the unproductive ones, so a reader who
-                    # sees "attempts: 8" and wants to know whether that is
-                    # eight renewals or eight wasted reads had to subtract
-                    # two other fields to find out.
-                    "productive_attempts": (
-                        len(quote_refresh_attempts)
-                        - sum(day_unproductive_refreshes.values())
-                    ),
-                    "attempts_by_day": {
-                        day: quote_refresh_attempts.count(day)
-                        for day in sorted(set(quote_refresh_attempts))
-                    },
-                    "ineffective_days": sorted(refresh_ineffective_days),
-                    "ineffective_scopes": sorted(
-                        f"{item[0]}|{item[1]}" for item in refresh_ineffective_scopes
-                    ),
-                    # Station writes the attempts made between them: one a
-                    # scope that needed one when they restate the reach, a
-                    # whole day each before.
-                    "restated_station_count": restated_station_count,
-                    "within_reach": QUOTE_REFRESH_WITHIN_REACH,
-                    # Each wait for the publisher's next generation after a
-                    # refresh renewed nothing, and whether the books came.
-                    "await_publisher": QUOTE_REFRESH_AWAIT_PUBLISHER,
-                    "publisher_wait_budget_seconds": (
-                        QUOTE_PUBLISHER_WAIT_BUDGET_SECONDS
-                    ),
-                    "publisher_wait_seconds": round(
-                        sum(item["waited_seconds"] for item in publisher_waits), 1
-                    ),
-                    "publisher_waits": publisher_waits[:10],
-                    # What the cap actually counts since 2026-09-08: an
-                    # attempt that renewed nothing.  ``attempts_by_day``
-                    # below stays the whole count, so a reader can still see
-                    # a healthy day refreshing more than six times.
-                    "unproductive_by_day": dict(day_unproductive_refreshes),
-                    # What each pass said about itself, so an ineffective day
-                    # names its cause instead of only its verdict.
-                    "receipts": quote_refresh_receipts[:10],
-                    # The bound and how close the day came to it.  A day that
-                    # keeps hitting the cap is a loop outrunning its lease,
-                    # which is a different fault from a day that cannot renew
-                    # -- and the two used to be indistinguishable here.
-                    "max_refreshes_per_day": (
-                        MAX_QUOTE_EVIDENCE_REFRESHES_PER_DAY
-                    ),
-                    # Capped means the cap actually stopped the day, so it
-                    # reads the number the cap turns on.  Against the whole
-                    # attempt count it reported "capped" for a day that had
-                    # simply refreshed six productive times and was free to
-                    # refresh again -- which is how 2026-09-08 looked capped
-                    # while nothing was wrong with it.
-                    "capped_days": sorted(
-                        day
-                        for day, count in day_unproductive_refreshes.items()
-                        if count >= MAX_QUOTE_EVIDENCE_REFRESHES_PER_DAY
-                    ),
-                    "failures": quote_refresh_failures[:10],
-                    "failure_count": len(quote_refresh_failures),
-                },
-                "ws_scope_serving": ws_scope_serving,
-                "ws_scope_catalog": self._ws_scope_catalog_summary(
-                    ws_scope_catalog
-                ),
+                "candidate_count": 0,
+                "candidates": [],
+                "account_equity": housekeeping.get("account_equity"),
+                "intent_reconcile": housekeeping.get("intent_reconcile"),
+                "intent_retire": housekeeping.get("intent_retire"),
+                "live_cycle_settle": housekeeping.get("live_cycle_settle"),
                 "places_orders": False,
                 "calls_order_gateway": False,
                 "live_submit_authorized": False,
                 "orders_submitted": 0,
-                "market_ingress": market_ingress,
                 "resident_registry_ingress": resident_registry_ingress,
                 "native_ensemble_ingress": native_ensemble_ingress,
-                "native_ensemble_oos_ingress": (
-                    native_ensemble_oos_ingress
-                ),
+                "native_ensemble_oos_ingress": native_ensemble_oos_ingress,
                 "resident_p0_ingress": resident_p0_ingress,
                 "resident_p1_ingress": resident_p1_ingress,
                 "resident_probability_chain": resident_probability_chain,
-                "regime_ingress": regime_ingress,
-                "live_observation_identity": live_observation_identity,
                 "truth_materialization": truth_materialization,
                 "maintenance_lane": self._maintenance_lane_report(),
-                "delta_v2_truth_ingress": delta_v2_truth_ingress,
-                "delta_v2_label_ingress": delta_v2_label_ingress,
-                "post_fill_recompute": post_fill_recompute,
-                "forward_p0_preselections": forward_p0_preselections,
-                "cash_phase_forward_observations": (
-                    cash_phase_forward_observations
-                ),
                 "worker_checked_at": now,
             }
         except Exception as exc:
             reason = f"{type(exc).__name__}:{exc}"
-            # Which of SQLite's two "database is locked" faults ended the
-            # cycle: a lock starved past busy_timeout (5) or this
-            # connection's own stale read snapshot (517), which waiting can
-            # never fix.  The board prints ``reason`` and nothing else, and
-            # the three cycles lost on 2026-09-26 all read the bare sentence.
-            # The stored reason codes keep the plain text.
             lock_kind = sqlite_busy.busy_kind(exc)
             receipt_reason = (
                 f"{reason}:{lock_kind[0]}:{lock_kind[1]}"
                 if lock_kind is not None else reason
             )
-            if (
-                delta_v2_truth_ingress is None
-                and delta_v2_label_ingress is None
-            ):
-                (
-                    delta_v2_truth_ingress,
-                    delta_v2_label_ingress,
-                ) = self._serve_delta_v2_settlement()
-            try:
-                cash_phase_forward_observations = (
-                    self._flush_cash_phase_forward_observations()
-                )
-            except Exception as forward_exc:
-                cash_phase_forward_observations = {
-                    "state": "blocked_fail_closed",
-                    "reason": (
-                        f"{type(forward_exc).__name__}:{forward_exc}"
-                    ),
-                    "observation_count": 0,
-                    "written": False,
-                    "orders_submitted": 0,
-                    "calls_order_gateway": False,
-                    "live_submit_authorized": False,
-                }
-            # Future P0/P0-M is already materialized by the preliminary
-            # no-live lane.  The ordinary atomic ledger is open-day only, so
-            # do not turn a current-scope exception into a false
-            # future_event_day_not_allowed blocker.
-            scopes = _confine_blocked_scopes(
-                self._decision_scopes(
-                    as_of_utc=now,
-                    include_not_started=False,
-                ),
-                exc,
-            )
-            receipts = self._commit_blocked_scopes(
-                scopes=scopes,
-                reason_codes=self._blocker_reason_codes(reason),
-                details={
-                    "blocked_scope_decision_version": 1,
-                    "exception_type": type(exc).__name__,
-                    "exception_reason": str(exc),
-                    # Which statement, not just which sentence.
-                    "failed_statement": last_failed_statement(),
-                    "sqlite_busy_kind": (
-                        list(lock_kind) if lock_kind is not None else None
-                    ),
-                    "no_market_snapshot_written": True,
-                    "no_intents_written": True,
-                    "no_capital_reserved": True,
-                    "no_orders_submitted": True,
-                    "execution_mode": PRODUCTION_EXECUTION_MODE,
-                },
-                created_at_utc=now,
-            )
-            payload = {
+            return {
                 **_blocked(receipt_reason),
                 "failed_statement": last_failed_statement(),
                 "worker_checked_at": now,
-                "scope_count": len(scopes),
-                "durable_blocked_decision_count": sum(
-                    1 for item in receipts if item.get("writes_target_ledger") is True
-                ),
-                "durable_blocked_decisions": self._blocked_receipt_summary(receipts),
+                "resident_registry_ingress": resident_registry_ingress,
+                "native_ensemble_ingress": native_ensemble_ingress,
+                "native_ensemble_oos_ingress": native_ensemble_oos_ingress,
+                "resident_p0_ingress": resident_p0_ingress,
+                "resident_p1_ingress": resident_p1_ingress,
+                "resident_probability_chain": resident_probability_chain,
             }
-            payload["market_ingress"] = market_ingress or {
-                "state": "blocked_fail_closed",
-                "reason": reason,
-                "writes_target_ssot": False,
-            }
-            payload["resident_registry_ingress"] = (
-                resident_registry_ingress
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "wrote_rows": 0,
-                    "writes_target_database": False,
-                    "calls_order_gateway": False,
-                    "places_orders": False,
-                }
-            )
-            payload["native_ensemble_ingress"] = (
-                native_ensemble_ingress
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "writes_target_database": False,
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                }
-            )
-            payload["native_ensemble_oos_ingress"] = (
-                native_ensemble_oos_ingress
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "calls_order_gateway": False,
-                    "orders_submitted": 0,
-                    "live_submit_authorized": False,
-                }
-            )
-            payload["resident_p0_ingress"] = resident_p0_ingress or {
-                "state": "blocked_fail_closed",
-                "reason": reason,
-                "writes_target_ssot": False,
-            }
-            payload["resident_p1_ingress"] = resident_p1_ingress or {
-                "state": "blocked_fail_closed",
-                "reason": reason,
-                "writes_target_ssot": False,
-            }
-            payload["resident_probability_chain"] = resident_probability_chain or {
-                "schema": "bayes_basket_target_resident_probability_chain_v1",
-                "stage_order": ["P0", "P1"],
-                "state": "BLOCKED_FAIL_CLOSED",
-                "reason": reason,
-                "calls_order_gateway": False,
-                "places_orders": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-            payload["regime_ingress"] = regime_ingress or {
-                "schema": "bayes_basket_target_regime_batch_v1",
-                "state": "BLOCKED_FAIL_CLOSED",
-                "reason": reason,
-                "receipts": [],
-                "blockers": [],
-                "calls_order_gateway": False,
-                "orders_submitted": 0,
-            }
-            payload["delta_v2_label_ingress"] = (
-                delta_v2_label_ingress
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "appended_count": 0,
-                }
-            )
-            payload["delta_v2_truth_ingress"] = (
-                delta_v2_truth_ingress
-                or {
-                    "state": "blocked_fail_closed",
-                    "reason": reason,
-                    "written_count": 0,
-                }
-            )
-            payload["post_fill_recompute"] = post_fill_recompute or {
-                "schema": "bayes_basket_target_post_fill_recompute_batch_v1",
-                "state": "blocked_fail_closed",
-                "reason": reason,
-                "request_count": 0,
-                "applied_count": 0,
-                "places_orders": False,
-                "calls_order_gateway": False,
-                "live_submit_authorized": False,
-                "orders_submitted": 0,
-            }
-            payload["forward_p0_preselections"] = (
-                forward_p0_preselections
-            )
-            payload["cash_phase_forward_observations"] = (
-                cash_phase_forward_observations
-            )
-            return payload
+
 
     def close(self) -> None:
         pool = getattr(self, "_official_native_capture_pool", None)

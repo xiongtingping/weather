@@ -202,13 +202,18 @@ def _kept(parameters: Mapping[str, Any], cases: Sequence[Mapping[str, Any]]) -> 
     return kept
 
 
-def _fit_scope(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    from .native_ensemble_oos import _fit_parameters  # noqa: PLC0415
+def _fit_scope(
+    cases: Sequence[Mapping[str, Any]],
+    *,
+    fit_parameters: Any = None,
+) -> dict[str, Any] | None:
+    if fit_parameters is None:
+        from .native_ensemble_oos import _fit_parameters as fit_parameters  # noqa: PLC0415
 
     if len({str(case["event_date"]) for case in cases}) < MIN_TRAIN_DAYS:
         return None
     try:
-        return _kept(_fit_parameters(cases), cases)
+        return _kept(fit_parameters(cases), cases)
     except (ContractError, ValueError, ZeroDivisionError):
         return None
 
@@ -230,10 +235,14 @@ def fit_calibration(
     about the day's maximum and never trains.
     """
 
+    from .native_ensemble_oos import _fit_parameters  # noqa: PLC0415
+
     bound = date.fromisoformat(str(before_date)[:10])
     floor = (bound - timedelta(days=WINDOW_DAYS)).isoformat()
     ceiling = bound.isoformat()
-    by_cycle: dict[tuple[str, str, str], dict[str, Mapping[str, Any]]] = defaultdict(dict)
+    by_cycle: dict[tuple[str, str], dict[str, dict[str, Mapping[str, Any]]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
     by_station: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for run in runs:
         day = str(run["target_local_date"])
@@ -257,25 +266,29 @@ def fit_calibration(
         )
         # One run per day per cycle scope, as in the global layer; a rerun
         # of the same cycle (a later fetch of the same label) replaces it.
-        by_cycle[(system, station, key)][day] = run
+        by_cycle[(system, station)][key][day] = run
     systems: dict[str, dict[str, Any]] = {}
     for (system, station), days in sorted(by_station.items()):
-        station_fit = _fit_scope([
-            {"values": values, "actual_tmax_c": truth[(station, day)],
-             "event_date": day}
-            for day, values in sorted(days.items())
-        ])
+        station_fit = _fit_scope(
+            [
+                {"values": values, "actual_tmax_c": truth[(station, day)],
+                 "event_date": day}
+                for day, values in sorted(days.items())
+            ],
+            fit_parameters=_fit_parameters,
+        )
         if station_fit is None:
             continue
         cycles: dict[str, Any] = {}
-        for (cycle_system, cycle_station, key), per_day in by_cycle.items():
-            if cycle_system != system or cycle_station != station:
-                continue
-            fitted = _fit_scope([
-                {"values": [float(run["forecast_tmax_c"])],
-                 "actual_tmax_c": truth[(station, day)], "event_date": day}
-                for day, run in sorted(per_day.items())
-            ])
+        for key, per_day in by_cycle.get((system, station), {}).items():
+            fitted = _fit_scope(
+                [
+                    {"values": [float(run["forecast_tmax_c"])],
+                     "actual_tmax_c": truth[(station, day)], "event_date": day}
+                    for day, run in sorted(per_day.items())
+                ],
+                fit_parameters=_fit_parameters,
+            )
             if fitted is not None:
                 cycles[key] = fitted
         systems.setdefault(system, {"stations": {}})["stations"][station] = {
@@ -304,16 +317,26 @@ def fit_calibration(
 # ---------------------------------------------------------------------------
 
 def _load(path: Path, schema: str, key_prefix: str) -> dict[str, Any] | None:
-    key = key_prefix + str(path)
-    if key not in _CACHE:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            payload = None
-        if payload is not None and payload.get("schema") != schema:
-            payload = None
-        _CACHE[key] = payload
-    return _CACHE[key]
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    key = f"{key_prefix}{path}|{sig[0]}:{sig[1]}"
+    if key in _CACHE:
+        return _CACHE[key]
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("schema") != schema:
+        return None
+    # Prune prior version keys for the same prefix+path
+    old_prefix = f"{key_prefix}{path}|"
+    for k in [ck for ck in list(_CACHE) if ck.startswith(old_prefix)]:
+        _CACHE.pop(k, None)
+    _CACHE[key] = payload
+    return payload
 
 
 def load_artifact(path: Path | None = None) -> dict[str, Any] | None:

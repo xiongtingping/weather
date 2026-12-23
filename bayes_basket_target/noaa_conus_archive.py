@@ -585,20 +585,18 @@ class GridPointReader:
                                 ctypes.byref(length),
                             )
                             if rc != 0 or int(length.value) <= 0:
-                                _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
+                                # P1-6: Never poison _GRID_INDEX_CACHE with transient None failures
                                 continue
                             best = min(range(int(length.value)), key=lambda i: distances[i])
                             reference = float(nvals[best])
                             if not 180.0 <= reference <= 340.0:
-                                _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = None
                                 continue
-                            _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = (
-                                index if float(values[index]) == reference else None
-                            )
+                            if float(values[index]) == reference:
+                                _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))] = index
                     finally:
                         library.codes_grib_nearest_delete(nearest_handle)
         return [
-            _GRID_INDEX_CACHE[(identity, float(point_lat), float(point_lon))]
+            _GRID_INDEX_CACHE.get((identity, float(point_lat), float(point_lon)))
             for point_lat, point_lon in self._points
         ]
 

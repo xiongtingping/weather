@@ -64,14 +64,20 @@ as a same-day round trip.
 from __future__ import annotations
 
 import faulthandler
+import gzip
 import json
+import math
 import os
+import queue
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +90,7 @@ if str(ROOT) not in sys.path:
 # would be a second answer to "who may trade", and the board proved on
 # 2026-08-31 how quickly two copies drift.
 from bayes_basket_target import live_station_scope as scope_rules  # noqa: E402
+from bayes_basket_target.database import HOT_ROOT as _HOT_ROOT  # noqa: E402
 POLICY_PATH = ROOT / "config/trading/portfolio_capital_policy_v1.json"
 RUNTIME_PATH = ROOT / "config/bayes_basket_target/no_live_runtime_v1.json"
 # The live twin.  Production in production_live mode reads this file, not the
@@ -279,6 +286,7 @@ def state() -> dict:
         # Charter 146/252: every dialled lane's per-trade stake, and the lane
         # switches beside them.
         "lane_stakes": _lane_stakes_state(),
+        "lane_daily_costs": _lane_daily_costs_state(),
         "strategy_lanes": _strategy_lanes_state(),
         "live": {
             "enabled": intent["live_enabled"],
@@ -432,27 +440,43 @@ def _lane_opening_stages(doc: dict) -> dict:
         out[lanes.LANE_BASKET] = [s for s in order if s in BASKET_BUYING_STAGES]
     except Exception:  # noqa: BLE001
         pass
-    try:
-        tiebreak = lanes.opening_stages(doc["lanes"][lanes.LANE_TIEBREAK])
-        out[lanes.LANE_TIEBREAK] = [s for s in order if s in tiebreak]
-    except Exception:  # noqa: BLE001
-        pass
-    # The lanes whose stages live in their own lane file (charters 231, 234).
-    for name in (lanes.LANE_PROPER_BET, lanes.LANE_TAIL_SHORT):
-        try:
-            stages = lanes.opening_stages(doc["lanes"][name])
-            out[name] = [s for s in order if s in stages]
-        except Exception:  # noqa: BLE001
-            pass
-    # Charter 277: 反向线 B opens on one stage (``stage``); A left with P0-M
-    # (charter 283).
-    for name in (lanes.LANE_FADE_P0,):
-        try:
-            stage = str(doc["lanes"][name].get("stage") or "").strip().upper()
-            out[name] = [s for s in order if s == stage]
-        except Exception:  # noqa: BLE001
-            pass
     return out
+
+
+_PNL_CALENDAR_CACHE_LOCK = threading.Lock()
+_PNL_CALENDAR_CACHE: dict[str, Any] = {"ts": 0.0, "payload": None}
+_PNL_CALENDAR_CACHE_TTL_SEC = 15.0
+
+
+def _pnl_calendar_state(*, force: bool = False) -> dict:
+    """Fast read-only snapshot of active-lane PnL calendar (obs_vs_fc_shift + seb_edge_stop)."""
+    now_mono = time.monotonic()
+    with _PNL_CALENDAR_CACHE_LOCK:
+        cached = _PNL_CALENDAR_CACHE.get("payload")
+        if (
+            not force
+            and cached is not None
+            and (now_mono - float(_PNL_CALENDAR_CACHE.get("ts") or 0.0)) < _PNL_CALENDAR_CACHE_TTL_SEC
+        ):
+            return cached
+
+    import calibration_dashboard as cd  # noqa: PLC0415
+
+    conn = cd._connect(cd.DEFAULT_DB)
+    try:
+        obs_lane = cd.collect_obs_vs_fc_shift_lane(conn)
+        seb_lane = cd.collect_seb_edge_stop_lane(conn)
+    finally:
+        conn.close()
+    payload = {
+        "refreshed_at_utc": _now(),
+        "obs_vs_fc_shift_lane": obs_lane,
+        "seb_edge_stop_lane": seb_lane,
+    }
+    with _PNL_CALENDAR_CACHE_LOCK:
+        _PNL_CALENDAR_CACHE["ts"] = time.monotonic()
+        _PNL_CALENDAR_CACHE["payload"] = payload
+    return payload
 
 
 def _lane_stakes_state() -> dict:
@@ -461,14 +485,37 @@ def _lane_stakes_state() -> dict:
 
     lanes = _lanes_module()
     doc = _read_strategy_lanes()
+    out: dict[str, dict] = {}
+    for name, dial in lanes.STAKE_DIALS.items():
+        target_lane = str(dial.get("lane") or name)
+        field = str(dial.get("field") or "stake_usdc")
+        lane_doc = doc["lanes"][target_lane]
+        val = lane_doc.get(field)
+        if val is None:
+            val = lane_doc.get("stake_usdc")
+        out[name] = {
+            "stake_usdc": val,
+            "bounds": list(dial["bounds"]),
+            "step": dial["step"],
+            "enabled": lane_doc.get("enabled") is True,
+        }
+    return out
+
+
+def _lane_daily_costs_state() -> dict:
+    """Each dialled lane's daily cost cap as the lane will read it, with its bounds
+    (``strategy_lanes.DAILY_COST_DIALS``)."""
+
+    lanes = _lanes_module()
+    doc = _read_strategy_lanes()
     return {
         name: {
-            "stake_usdc": doc["lanes"][name].get("stake_usdc"),
+            "max_daily_cost_usdc": doc["lanes"][name].get("max_daily_cost_usdc"),
             "bounds": list(dial["bounds"]),
             "step": dial["step"],
             "enabled": doc["lanes"][name].get("enabled") is True,
         }
-        for name, dial in lanes.STAKE_DIALS.items()
+        for name, dial in lanes.DAILY_COST_DIALS.items()
     }
 
 
@@ -498,19 +545,39 @@ def _write_strategy_lanes(mutate) -> None:
 
 
 def set_lane_stake(lane: str, value: float) -> dict:
-    """POST /api/lane-stake {"lane": "tail_short", "value": 10}: one dialled
-    lane's per-trade stake."""
+    """POST /api/lane-stake {"lane": "obs_vs_fc_shift_a", "value": 3}: one dialled
+    lane or sub-lane's per-trade stake."""
 
     lanes = _lanes_module()
     name = str(lane or "").strip()
     stake = lanes.validate_lane_stake(name, value)
+    dial = lanes.STAKE_DIALS[name]
+    target_lane = str(dial.get("lane") or name)
+    field = str(dial.get("field") or "stake_usdc")
     before = _lane_stakes_state()[name]["stake_usdc"]
 
     def mutate(document: dict) -> None:
-        document["lanes"][name]["stake_usdc"] = stake
+        document["lanes"][target_lane][field] = stake
 
     _write_strategy_lanes(mutate)
-    _audit({"knob": f"{name}_stake_usdc", "before": before, "after": stake})
+    _audit({"knob": f"{name}_{field}", "before": before, "after": stake})
+    return state()
+
+
+def set_lane_daily_cost(lane: str, value: float) -> dict:
+    """POST /api/lane-daily-cost {"lane": "obs_vs_fc_shift", "value": 100}: one
+    dialled lane's daily budget ceiling (max_daily_cost_usdc)."""
+
+    lanes = _lanes_module()
+    name = str(lane or "").strip()
+    cap = lanes.validate_lane_daily_cost(name, value)
+    before = _lane_daily_costs_state()[name]["max_daily_cost_usdc"]
+
+    def mutate(document: dict) -> None:
+        document["lanes"][name]["max_daily_cost_usdc"] = cap
+
+    _write_strategy_lanes(mutate)
+    _audit({"knob": f"{name}_max_daily_cost_usdc", "before": before, "after": cap})
     return state()
 
 
@@ -901,12 +968,24 @@ def set_station_bar(station: str, barred: bool, by: str = "") -> dict:
     # A barred station cannot stay pinned: the two lists are asserted
     # disjoint and the migration refuses to run on an overlap.
     intent = _read(INTENT_PATH)
+    intent_changed = False
     pinned = [
         s for s in (intent.get("station_allowlist") or [])
         if str(s).strip().upper() != station
     ]
     if barred and pinned != list(intent.get("station_allowlist") or []):
         intent["station_allowlist"] = pinned
+        intent_changed = True
+    # P0-2: Unbarring a station (when not explicitly held) syncs station_probation_waivers & prunes retired KBKF
+    waivers_raw = [str(s).strip().upper() for s in (intent.get("station_probation_waivers") or []) if str(s).strip()]
+    waivers_clean = [s for s in waivers_raw if s != "KBKF"]
+    holds_set = {str(s).strip().upper() for s in (intent.get("station_holds") or []) if str(s).strip()}
+    if (not barred) and station != "KBKF" and station not in holds_set and station not in waivers_clean:
+        waivers_clean.append(station)
+    if waivers_clean != list(intent.get("station_probation_waivers") or []):
+        intent["station_probation_waivers"] = sorted(set(waivers_clean))
+        intent_changed = True
+    if intent_changed:
         intent["updated_at_utc"] = _now()
         _write_atomic(INTENT_PATH, intent)
     _audit({
@@ -1344,8 +1423,9 @@ def native_order_confirmation(body: dict) -> tuple[bool, str]:
 # (bayes_basket_target.station_day_board, ~0.5 s of read-only reads); answers
 # within STATION_DAY_CACHE_SEC are shared so several open tabs poll one read,
 # and ``force=1`` (the panel's refresh button) skips the cache.
-STATION_DAY_CACHE_SEC = 20.0
+STATION_DAY_CACHE_SEC = 120.0
 _STATION_DAY_CACHE: dict[str, tuple[float, dict]] = {}
+_STATION_DAY_ENCODED_CACHE: dict[str, tuple[float, bytes, bytes]] = {}
 _STATION_DAY_LOCK = threading.Lock()
 # A build runs on its own thread and a request waits for it at most this
 # long.  Under a saturated disk one build took minutes (2026-11-01); the board
@@ -1353,28 +1433,490 @@ _STATION_DAY_LOCK = threading.Lock()
 # (user 「点击"确认下单"无效」).  Past the wait the last payload is served
 # marked stale_busy and the build keeps filling the cache; the order
 # endpoints re-check the newest book themselves.
-STATION_DAY_WAIT_SEC = 10.0
+# Sub-second interactive wait (user 2026-12-07 「极致提速到1s内」): when a
+# previous payload exists, wait at most 0.75 s for a fresh rebuild before
+# returning stale-while-revalidate; the background build + proactive warmer
+# keep active stations fresh in memory for <5 ms pre-encoded gzip cache hits.
+STATION_DAY_WAIT_SEC = 0.75
+STATION_DAY_COLD_WAIT_SEC = 20.0
 _STATION_DAY_BUILDS: dict[str, threading.Thread] = {}
+_STATION_DAY_INTERACTIVE_SEM = threading.Semaphore(4)
+_STATION_DAY_WARMER_SEM = threading.Semaphore(1)
+_STATION_DAY_INTERACTIVE_INFLIGHT = 0
+_STATION_DAY_OM_REFRESH_INFLIGHT: set[str] = set()
+_STATION_DAY_POOL_LOCK = threading.Lock()
+_STATION_DAY_POOL: ProcessPoolExecutor | None = None
+_STATION_DAY_QUEUE: queue.PriorityQueue = queue.PriorityQueue()
+_STATION_DAY_SEQ = 0
+_STATION_DAY_DISPATCHER_STARTED = False
+_PROB_TOKEN_CACHE: dict[str, tuple[float, dict]] = {}
+_PROB_TOKEN_TTL_SEC = 10.0
+_PROB_TOKEN_LOCK = threading.Lock()
 
 
-def _station_day_build(station: str, force: bool) -> None:
+def _raise_nofile_limit(target_soft: int = 8192) -> None:
+    """Prevent macOS launchd's default 256-FD soft ceiling from causing SQLite
+    ``OperationalError: unable to open database file`` under attached cold/hot DBs."""
+    try:
+        import resource  # noqa: PLC0415
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft >= target_soft:
+            return
+        if hard == resource.RLIM_INFINITY or hard < 0:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target_soft, hard))
+        else:
+            new_hard = max(hard, target_soft)
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (min(target_soft, new_hard), new_hard))
+            except (ValueError, OSError):
+                if hard > soft:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (min(target_soft, hard), hard))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _sd_worker_init() -> None:
+    _raise_nofile_limit(8192)
+    os.environ["PM_BOARD_SAT_CACHE_ONLY"] = "1"
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        import bayes_basket_target.station_day_board  # noqa: F401, PLC0415
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _sd_worker_build_station(station: str, fleet_shape_doc: dict) -> tuple[dict, bytes, bytes]:
     from bayes_basket_target import station_day_board  # noqa: PLC0415
 
+    om_token = station_day_board.open_meteo_cache_only.set(True)
     try:
-        payload = {**station_day_board.build(station), "fleet_shape": _fleet_shape(force),
-                   "skew_history": station_day_board.skew_history(),
-                   "mode_agreement": station_day_board.mode_agreement_history()}
+        payload = {
+            **station_day_board.build(station),
+            "fleet_shape": fleet_shape_doc,
+            "skew_history": station_day_board.skew_history(),
+            "mode_agreement": station_day_board.mode_agreement_history(),
+        }
+    finally:
+        station_day_board.open_meteo_cache_only.reset(om_token)
+    raw_hit, gz_hit = _encode_json_pair({**payload, "cache": "hit"})
+    return payload, raw_hit, gz_hit
+
+
+def _get_station_day_pool() -> ProcessPoolExecutor:
+    global _STATION_DAY_POOL
+    with _STATION_DAY_POOL_LOCK:
+        if _STATION_DAY_POOL is None:
+            # Single resident worker avoids multi-process import storms on the
+            # 250-IOPS external HDD while keeping the HTTP server GIL 100% free.
+            _STATION_DAY_POOL = ProcessPoolExecutor(max_workers=1, initializer=_sd_worker_init)
+        return _STATION_DAY_POOL
+
+
+def _reset_station_day_pool(stale_pool: ProcessPoolExecutor | None) -> None:
+    """Tear down a stuck or broken station-day worker pool so a single timed-out
+    station cannot pile up zombie futures in the max_workers=1 executor and
+    starve every subsequent station build."""
+    global _STATION_DAY_POOL
+    if stale_pool is None:
+        return
+    with _STATION_DAY_POOL_LOCK:
+        if _STATION_DAY_POOL is stale_pool:
+            _STATION_DAY_POOL = None
+    procs = list((getattr(stale_pool, "_processes", None) or {}).values())
+    try:
+        stale_pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:  # noqa: BLE001
+        pass
+    for proc in procs:
+        try:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=2.0)
+            if proc.is_alive():
+                proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _commit_station_day_result(
+    station: str,
+    payload: dict,
+    encoded: tuple[bytes, bytes] | None = None,
+) -> None:
+    built_m = time.monotonic()
+    with _STATION_DAY_LOCK:
+        _STATION_DAY_CACHE[station] = (built_m, payload)
+        if encoded is not None:
+            _STATION_DAY_ENCODED_CACHE[station] = (built_m, encoded[0], encoded[1])
+        else:
+            _STATION_DAY_ENCODED_CACHE.pop(station, None)
+        _STATION_DAY_DISK_SEEDED.discard(station)
+        _STATION_DAY_ERRORS.pop(station, None)
+    _save_station_day_snapshot(station, payload)
+
+
+def _ensure_station_day_dispatcher() -> None:
+    global _STATION_DAY_DISPATCHER_STARTED
+    with _STATION_DAY_POOL_LOCK:
+        if _STATION_DAY_DISPATCHER_STARTED:
+            return
+        _STATION_DAY_DISPATCHER_STARTED = True
+
+    def _loop() -> None:
+        while True:
+            _prio, _seq, station, force, done_ev, box = _STATION_DAY_QUEUE.get()
+            enqueued_m = float(box.get("enqueued_m") or time.monotonic())
+            if box.get("abandoned"):
+                done_ev.set()
+                _STATION_DAY_QUEUE.task_done()
+                continue
+            pool: ProcessPoolExecutor | None = None
+            run_start = time.monotonic()
+            q_sec = max(0.0, run_start - enqueued_m)
+            try:
+                fleet_doc = _fleet_shape(force)
+                pool = _get_station_day_pool()
+                fut = pool.submit(_sd_worker_build_station, station, fleet_doc)
+                try:
+                    res = fut.result(timeout=120.0)
+                    box["result"] = res
+                    # Commit immediately inside the dispatcher so a completed
+                    # build is never discarded even if the waiting thread timed out.
+                    payload, raw_hit, gz_hit = res
+                    _commit_station_day_result(station, payload, (raw_hit, gz_hit))
+                    box["committed"] = True
+                    run_sec = time.monotonic() - run_start
+                    if run_sec >= 15.0 or q_sec >= 15.0:
+                        print(
+                            f"[live_control] station-day {station} ok queue={q_sec:.1f}s run={run_sec:.1f}s",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                except TimeoutError:
+                    fut.cancel()
+                    _reset_station_day_pool(pool)
+                    run_sec = time.monotonic() - run_start
+                    box["error"] = f"TimeoutError: station-day worker timed out (queue={q_sec:.1f}s run={run_sec:.1f}s)"
+            except Exception as exc:  # noqa: BLE001
+                if pool is not None and type(exc).__name__ == "BrokenProcessPool":
+                    _reset_station_day_pool(pool)
+                box["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                done_ev.set()
+                _STATION_DAY_QUEUE.task_done()
+
+    threading.Thread(target=_loop, name="station-day-priority-dispatcher", daemon=True).start()
+
+
+def _is_station_daylight(station: str, now_utc: datetime | None = None) -> bool:
+    """True iff the station's current solar elevation angle is strictly positive (> 0 deg)."""
+    from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+    coords = station_day_board._COORDINATES_FOR_BOARD(station)
+    if coords is None:
+        return False
+    lat, lon = coords
+    when = now_utc or datetime.now(timezone.utc)
+    return float(station_day_board._solar_elevation_deg(lat, lon, when)) > 0.0
+
+
+def _preload_ssd_snapshots_to_ram() -> int:
+    """Bulk-load persisted SSD snapshots for currently sunlit (solar elevation > 0)
+    stations into RAM on startup so active daytime stations render in <5ms
+    immediately after a reload without wasting RAM/CPU on nighttime stations."""
+    if STATION_DAY_SNAPSHOT_DIR is None or not STATION_DAY_SNAPSHOT_DIR.is_dir():
+        return 0
+    now_utc = datetime.now(timezone.utc)
+    loaded = 0
+    for p in sorted(STATION_DAY_SNAPSHOT_DIR.glob("*.json")):
+        st_id = p.stem.upper()
+        if not re.fullmatch(r"[A-Z]{4}", st_id):
+            continue
+        if not _is_station_daylight(st_id, now_utc):
+            continue
+        restored = _load_station_day_snapshot(st_id)
+        if restored is None:
+            continue
+        try:
+            raw_stale, gz_stale = _encode_json_pair({
+                **restored[1],
+                "cache": "stale_busy",
+                "cache_age_seconds": round(max(0.0, time.monotonic() - restored[0]), 1),
+            })
+        except Exception:  # noqa: BLE001
+            continue
+        with _STATION_DAY_LOCK:
+            if st_id not in _STATION_DAY_CACHE:
+                _STATION_DAY_CACHE[st_id] = restored
+                _STATION_DAY_ENCODED_CACHE[st_id] = (restored[0], raw_stale, gz_stale)
+                _STATION_DAY_DISK_SEEDED.add(st_id)
+                loaded += 1
+    return loaded
+
+
+def _encode_json_pair(payload: dict) -> tuple[bytes, bytes]:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    gz = gzip.compress(raw, compresslevel=1)
+    return raw, gz
+
+
+def _refresh_open_meteo_bg(station: str) -> None:
+    """Asynchronously refresh Open-Meteo disk caches for a station without ever
+    blocking interactive /api/station-day responses."""
+    with _STATION_DAY_LOCK:
+        if station in _STATION_DAY_OM_REFRESH_INFLIGHT:
+            return
+        _STATION_DAY_OM_REFRESH_INFLIGHT.add(station)
+
+    def _run() -> None:
+        from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+        try:
+            om_token = station_day_board.open_meteo_cache_only.set(False)
+            try:
+                station_day_board.build_sky_fast(station)
+            finally:
+                station_day_board.open_meteo_cache_only.reset(om_token)
+        except Exception:  # noqa: BLE001 -- best-effort background refresh
+            pass
+        finally:
+            with _STATION_DAY_LOCK:
+                _STATION_DAY_OM_REFRESH_INFLIGHT.discard(station)
+
+    threading.Thread(target=_run, name=f"station-day-om-{station}", daemon=True).start()
+
+
+def _cached_probability_token(station: str) -> dict:
+    from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+    now_m = time.monotonic()
+    with _PROB_TOKEN_LOCK:
+        hit = _PROB_TOKEN_CACHE.get(station)
+        if hit is not None and (now_m - hit[0]) < _PROB_TOKEN_TTL_SEC:
+            return hit[1]
+    tok = station_day_board.probability_token(station)
+    with _PROB_TOKEN_LOCK:
+        _PROB_TOKEN_CACHE[station] = (time.monotonic(), tok)
+        if len(_PROB_TOKEN_CACHE) > 128:
+            _PROB_TOKEN_CACHE.pop(next(iter(_PROB_TOKEN_CACHE)))
+    return tok
+# 2026-12-02 (user ruling 「加」): persist the last successful station-day
+# payload per station on the internal SSD hot layer (~/weather_hot/station_day_cache/)
+# so that a code-reload restart still has a previous payload to serve as
+# stale_busy while the first post-restart rebuild runs or yields to a large WAL.
+STATION_DAY_SNAPSHOT_SCHEMA = "station_day_snapshot_v2"
+STATION_DAY_SNAPSHOT_MAX_AGE_SEC = 24 * 3600.0
+STATION_DAY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
+STATION_DAY_SNAPSHOT_MIN_FREE_BYTES = 512 * 1024 * 1024
+STATION_DAY_SNAPSHOT_DIR: Path | None = (
+    (_HOT_ROOT / "station_day_cache") if _HOT_ROOT.is_dir() else None
+)
+_STATION_DAY_DISK_SEEDED: set[str] = set()
+
+
+def _station_day_snapshot_path(station: str) -> Path | None:
+    if STATION_DAY_SNAPSHOT_DIR is None or not re.fullmatch(r"[A-Z]{4}", station):
+        return None
+    return STATION_DAY_SNAPSHOT_DIR / f"{station}.json"
+
+
+def _is_persistable_station_day_payload(station: str, payload: object) -> bool:
+    return (
+        isinstance(payload, dict)
+        and "error" not in payload
+        and payload.get("schema") == "station_day_board_v1"
+        and payload.get("station_id") == station
+        and isinstance(payload.get("built_at_utc"), str)
+    )
+
+
+def _save_station_day_snapshot(station: str, payload: dict) -> bool:
+    if not _is_persistable_station_day_payload(station, payload):
+        return False
+    path = _station_day_snapshot_path(station)
+    if path is None:
+        return False
+    tmp_path: str | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(path.parent).free < STATION_DAY_SNAPSHOT_MIN_FREE_BYTES:
+            return False
+        raw = json.dumps(
+            {
+                "schema": STATION_DAY_SNAPSHOT_SCHEMA,
+                "station_id": station,
+                "saved_at_epoch": time.time(),
+                "payload": payload,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(raw) > STATION_DAY_SNAPSHOT_MAX_BYTES:
+            return False
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{station}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(raw)
+            handle.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _load_station_day_snapshot(station: str) -> tuple[float, dict] | None:
+    path = _station_day_snapshot_path(station)
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        if st.st_size <= 0 or st.st_size > STATION_DAY_SNAPSHOT_MAX_BYTES:
+            return None
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(doc, dict)
+            or doc.get("schema") != STATION_DAY_SNAPSHOT_SCHEMA
+            or doc.get("station_id") != station
+        ):
+            return None
+        payload = doc.get("payload")
+        if not _is_persistable_station_day_payload(station, payload):
+            return None
+        saved_at = float(doc["saved_at_epoch"])
+        if not math.isfinite(saved_at):
+            return None
+        age = max(0.0, time.time() - saved_at)
+        if age > STATION_DAY_SNAPSHOT_MAX_AGE_SEC:
+            return None
+        try:
+            from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+            station_day_board.seed_closed_day_cache_from_snapshot(payload)
+        except Exception:  # noqa: BLE001 -- optimization only
+            pass
+        return (time.monotonic() - age, payload)
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _is_transient_db_yield_error(error: str) -> bool:
+    if not error.startswith("OperationalError:"):
+        return False
+    low = error.lower()
+    return ("interrupted" in low) or ("database is locked" in low) or ("database is busy" in low)
+
+
+def _station_day_build(station: str, force: bool, *, interactive: bool = True) -> None:
+    global _STATION_DAY_INTERACTIVE_INFLIGHT, _STATION_DAY_SEQ
+
+    # Run heavy station_day_board.build() + JSON/gzip encoding inside the single
+    # resident worker process via PriorityQueue so interactive cold stations
+    # always jump ahead of background warmer jobs without multi-process HDD storms.
+    if force:
+        _refresh_open_meteo_bg(station)
+    _ensure_station_day_dispatcher()
+    if interactive:
+        with _STATION_DAY_LOCK:
+            _STATION_DAY_INTERACTIVE_INFLIGHT += 1
+    encoded: tuple[bytes, bytes] | None = None
+    try:
+        done_ev = threading.Event()
+        box: dict[str, Any] = {"enqueued_m": time.monotonic()}
+        prio = 0 if interactive else 2
+        with _STATION_DAY_LOCK:
+            _STATION_DAY_SEQ += 1
+            seq = _STATION_DAY_SEQ
+        _STATION_DAY_QUEUE.put((prio, seq, station, force, done_ev, box))
+        finished = done_ev.wait(timeout=130.0)
+        if not finished:
+            box["abandoned"] = True
+        if "result" in box:
+            payload, raw_hit, gz_hit = box["result"]
+            encoded = (raw_hit, gz_hit)
+        else:
+            err_msg = box.get("error") or "TimeoutError: station-day queue wait timed out"
+            payload = {"error": err_msg}
+            print(f"[live_control] station-day {station} build error: {err_msg}", file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001 -- the next request reports it
         payload = {"error": f"{type(exc).__name__}: {exc}"}
-    with _STATION_DAY_LOCK:
-        if "error" not in payload:
-            _STATION_DAY_CACHE[station] = (time.monotonic(), payload)
-        else:
+        print(f"[live_control] station-day {station} build error: {payload['error']}", file=sys.stderr, flush=True)
+    finally:
+        if interactive:
+            with _STATION_DAY_LOCK:
+                _STATION_DAY_INTERACTIVE_INFLIGHT = max(0, _STATION_DAY_INTERACTIVE_INFLIGHT - 1)
+    if "error" not in payload:
+        if not box.get("committed"):
+            _commit_station_day_result(station, payload, encoded)
+        with _STATION_DAY_LOCK:
+            _STATION_DAY_BUILDS.pop(station, None)
+    else:
+        with _STATION_DAY_LOCK:
             _STATION_DAY_ERRORS[station] = payload["error"]
-        _STATION_DAY_BUILDS.pop(station, None)
+            _STATION_DAY_BUILDS.pop(station, None)
 
 
 _STATION_DAY_ERRORS: dict[str, str] = {}
+
+
+def _station_day_fast_hit_bytes(query: str) -> tuple[bytes, bytes] | None:
+    """Zero-serialization, zero-SQLite fast path for /api/station-day RAM hits."""
+    from urllib.parse import parse_qs  # noqa: PLC0415
+
+    params = parse_qs(query or "")
+    if str((params.get("token_only") or ["0"])[0]) == "1":
+        return None
+    if str((params.get("force") or ["0"])[0]) == "1":
+        return None
+    station = str((params.get("station") or ["ZUUU"])[0]).strip().upper()
+    if not re.fullmatch(r"[A-Z]{4}", station):
+        return None
+    with _STATION_DAY_LOCK:
+        cached = _STATION_DAY_CACHE.get(station)
+        seeded = station in _STATION_DAY_DISK_SEEDED
+        enc = _STATION_DAY_ENCODED_CACHE.get(station)
+    if (
+        cached is not None
+        and enc is not None
+        and enc[0] == cached[0]
+    ):
+        if seeded:
+            # Trigger interactive-priority background refresh so the station the
+            # user is actively viewing jumps ahead of background warmer jobs,
+            # while immediately serving the pre-encoded SSD snapshot in <2ms.
+            with _STATION_DAY_LOCK:
+                if station not in _STATION_DAY_BUILDS:
+                    t = threading.Thread(
+                        target=_station_day_build,
+                        args=(station, False),
+                        kwargs={"interactive": True},
+                        name=f"station-day-{station}",
+                        daemon=True,
+                    )
+                    _STATION_DAY_BUILDS[station] = t
+                    t.start()
+            return (enc[1], enc[2])
+        if (time.monotonic() - cached[0]) < STATION_DAY_CACHE_SEC:
+            # If cached probability token is already known in RAM and differs,
+            # miss so a fresh build runs; never block on SQLite here.
+            with _PROB_TOKEN_LOCK:
+                tok_hit = _PROB_TOKEN_CACHE.get(station)
+            if tok_hit is None or tok_hit[1].get("token") == cached[1].get("token"):
+                return (enc[1], enc[2])
+    return None
 
 
 def station_day(query: str) -> dict:
@@ -1388,13 +1930,27 @@ def station_day(query: str) -> dict:
         raise ValueError(f"station must be four letters: {station!r}")
     force = str((params.get("force") or ["0"])[0]) == "1"
     if str((params.get("token_only") or ["0"])[0]) == "1":
-        # The panel's poll: one index seek a day, no build.
-        return station_day_board.probability_token(station)
+        # The panel's poll: one index seek a day, cached 10s, no build.
+        return _cached_probability_token(station)
 
     with _STATION_DAY_LOCK:
         cached = _STATION_DAY_CACHE.get(station)
-    if (cached and not force and time.monotonic() - cached[0] < STATION_DAY_CACHE_SEC
-            and cached[1].get("token") == station_day_board.probability_token(station)["token"]):
+        seeded = station in _STATION_DAY_DISK_SEEDED
+    if cached is None:
+        restored = _load_station_day_snapshot(station)
+        if restored is not None:
+            with _STATION_DAY_LOCK:
+                cached = _STATION_DAY_CACHE.get(station)
+                if cached is None:
+                    _STATION_DAY_CACHE[station] = restored
+                    _STATION_DAY_DISK_SEEDED.add(station)
+                    cached = restored
+                    seeded = True
+                else:
+                    seeded = station in _STATION_DAY_DISK_SEEDED
+    if (cached and not seeded and not force
+            and time.monotonic() - cached[0] < STATION_DAY_CACHE_SEC
+            and cached[1].get("token") == _cached_probability_token(station)["token"]):
         return {**cached[1], "cache": "hit"}
     # Only the request that starts a build waits for it.  One arriving while
     # a build is already running gets the last payload at once: the board's
@@ -1405,23 +1961,87 @@ def station_day(query: str) -> dict:
         started = build is None
         if started:
             _STATION_DAY_ERRORS.pop(station, None)
-            build = threading.Thread(target=_station_day_build, args=(station, force),
-                                     name=f"station-day-{station}", daemon=True)
+            use_interactive = True
+            build = threading.Thread(
+                target=_station_day_build,
+                args=(station, force),
+                kwargs={"interactive": use_interactive},
+                name=f"station-day-{station}",
+                daemon=True,
+            )
             _STATION_DAY_BUILDS[station] = build
             build.start()
     if started:
+        # When restoring from a persisted SSD snapshot (seeded=True), return it
+        # immediately so the user sees the panels in <20ms while the interactive
+        # worker refreshes in the background.
+        if not seeded:
+            build.join(STATION_DAY_COLD_WAIT_SEC if cached is None else STATION_DAY_WAIT_SEC)
+    elif cached is None and build.is_alive():
         build.join(STATION_DAY_WAIT_SEC)
     with _STATION_DAY_LOCK:
         fresh = _STATION_DAY_CACHE.get(station)
         error = _STATION_DAY_ERRORS.get(station)
-    if fresh and (cached is None or fresh[0] > cached[0]):
+        still_seeded = station in _STATION_DAY_DISK_SEEDED
+    if fresh and not still_seeded and (cached is None or seeded or fresh[0] > cached[0]):
         return {**fresh[1], "cache": "miss"}
     if not build.is_alive() and error:
+        if fresh and _is_transient_db_yield_error(error):
+            return {**fresh[1], "cache": "stale_busy",
+                    "cache_age_seconds": round(max(0.0, time.monotonic() - fresh[0]), 1),
+                    "refresh_error": error}
         raise RuntimeError(error)
     if fresh:
         return {**fresh[1], "cache": "stale_busy",
-                "cache_age_seconds": round(time.monotonic() - fresh[0], 1)}
-    raise TimeoutError("station-day 正在重算（后台继续），还没有可用的上一份数据")
+                "cache_age_seconds": round(max(0.0, time.monotonic() - fresh[0]), 1)}
+    return {
+        "schema": "station_day_board_v1",
+        "station_id": station,
+        "available": False,
+        "building": True,
+        "reason": "station-day 正在首次计算（后台继续），稍后自动刷新",
+    }
+
+
+STATION_DAY_SKY_CACHE_SEC = 10.0
+STATION_DAY_SKY_HISTORY_CACHE_SEC = 300.0
+_STATION_DAY_SKY_LOCK = threading.Lock()
+_STATION_DAY_SKY_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def station_day_sky(query: str) -> dict[str, Any]:
+    """Highest-priority read-only fast path for 「逐小时天气实况与预报」."""
+    from urllib.parse import parse_qs  # noqa: PLC0415
+    from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+    params = parse_qs(query or "")
+    station = str((params.get("station") or ["ZUUU"])[0]).strip().upper()
+    if not re.fullmatch(r"[A-Z]{4}", station):
+        raise ValueError(f"station must be four letters: {station!r}")
+    event_date = str((params.get("event_date") or [""])[0]).strip()
+    if event_date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", event_date):
+        raise ValueError(f"event_date must be YYYY-MM-DD: {event_date!r}")
+    force = str((params.get("force") or ["0"])[0]) == "1"
+    cache_key = (station, event_date)
+    now_m = time.monotonic()
+    if not force:
+        with _STATION_DAY_SKY_LOCK:
+            cached = _STATION_DAY_SKY_CACHE.get(cache_key)
+        if cached:
+            ttl = (
+                STATION_DAY_SKY_HISTORY_CACHE_SEC
+                if cached[1].get("role") == "history"
+                else STATION_DAY_SKY_CACHE_SEC
+            )
+            if (now_m - cached[0]) < ttl:
+                return {**cached[1], "cache": "hit"}
+    doc = station_day_board.build_sky_fast(station, event_date=event_date or None)
+    with _STATION_DAY_SKY_LOCK:
+        _STATION_DAY_SKY_CACHE[cache_key] = (time.monotonic(), doc)
+        if len(_STATION_DAY_SKY_CACHE) > 256:
+            oldest_key = min(_STATION_DAY_SKY_CACHE, key=lambda k: _STATION_DAY_SKY_CACHE[k][0])
+            _STATION_DAY_SKY_CACHE.pop(oldest_key, None)
+    return {**doc, "cache": "miss"}
 
 
 # The fleet's mean-rung-against-mode tally rides on every panel read (user
@@ -1429,32 +2049,86 @@ def station_day(query: str) -> dict:
 # of read-only seeks over the 48 stations, shared for FLEET_SHAPE_CACHE_SEC.
 FLEET_SHAPE_CACHE_SEC = 60.0
 _FLEET_SHAPE_CACHE: list = []
+_FLEET_SHAPE_LOCK = threading.Lock()
+_FLEET_SHAPE_BUILD: threading.Thread | None = None
+
+
+def _fleet_shape_build() -> None:
+    global _FLEET_SHAPE_BUILD
+    try:
+        # Run the 48-station fleet scan in an isolated subprocess so it never
+        # contends for live_control_server's Python GIL with /api/station-day.
+        proc = subprocess.run(
+            [
+                sys.executable, "-c",
+                "import json; from bayes_basket_target import station_day_board as s; "
+                "print(json.dumps(s.fleet_shape(), ensure_ascii=False))",
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise RuntimeError((proc.stderr or f"exit {proc.returncode}").strip().splitlines()[-1])
+        doc = json.loads(proc.stdout)
+    except Exception as exc:  # noqa: BLE001 -- the panel still draws without the tally
+        with _FLEET_SHAPE_LOCK:
+            doc = {**(_FLEET_SHAPE_CACHE[1] if _FLEET_SHAPE_CACHE else {}),
+                   "refresh_error": f"{type(exc).__name__}: {exc}"}
+    with _FLEET_SHAPE_LOCK:
+        _FLEET_SHAPE_CACHE[:] = [time.monotonic(), doc]
+        _FLEET_SHAPE_BUILD = None
 
 
 def _fleet_shape(force: bool) -> dict:
-    from bayes_basket_target import station_day_board  # noqa: PLC0415
+    """A fleet scan must never delay publishing one station's new decision.
 
-    if _FLEET_SHAPE_CACHE and not force and time.monotonic() - _FLEET_SHAPE_CACHE[0] < FLEET_SHAPE_CACHE_SEC:
-        return _FLEET_SHAPE_CACHE[1]
-    try:
-        doc = station_day_board.fleet_shape()
-    except Exception as exc:  # noqa: BLE001 -- the panel still draws without the tally
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    _FLEET_SHAPE_CACHE[:] = [time.monotonic(), doc]
-    return doc
+    Under cold I/O the fleet scan takes minutes, not the former 0.5 seconds.
+    Share one background reader across all station requests and serve its
+    last completed reading while it refreshes; no SSOT writes or writer slot.
+    """
+
+    global _FLEET_SHAPE_BUILD
+    with _FLEET_SHAPE_LOCK:
+        cached = _FLEET_SHAPE_CACHE
+        if cached and not force and time.monotonic() - cached[0] < FLEET_SHAPE_CACHE_SEC:
+            return cached[1]
+        if _FLEET_SHAPE_BUILD is None and (force or _STATION_DAY_INTERACTIVE_INFLIGHT == 0):
+            _FLEET_SHAPE_BUILD = threading.Thread(
+                target=_fleet_shape_build, name="station-day-fleet-shape", daemon=True,
+            )
+            _FLEET_SHAPE_BUILD.start()
+        return cached[1] if cached else {"state": "building", "days": []}
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _accepts_gzip(self) -> bool:
+        return "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+
+    def _send_preencoded(self, code: int, raw_body: bytes, gz_body: bytes | None = None) -> None:
+        use_gz = gz_body is not None and self._accepts_gzip()
+        body = gz_body if use_gz else raw_body
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def _send(self, code: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        gz_body = gzip.compress(raw_body, compresslevel=1) if (len(raw_body) >= 4096 and self._accepts_gzip()) else None
+        self._send_preencoded(code, raw_body, gz_body)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send(200, {"ok": True})
@@ -1463,6 +2137,15 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path.rstrip("/") == "/api/state":
             self._send(200, state())
+        elif path.rstrip("/") == "/api/pnl-calendar":
+            from urllib.parse import parse_qs  # noqa: PLC0415
+
+            params = parse_qs(query or "")
+            force = str((params.get("force") or [""])[0]).strip() in {"1", "true", "yes"}
+            try:
+                self._send(200, _pnl_calendar_state(force=force))
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
         elif path.rstrip("/") == "/api/station-day-holdings":
             # Reads the account (gateway point lookups + the data API): the
             # wallet's own positions are no one else's business, so the same
@@ -1501,10 +2184,28 @@ class Handler(BaseHTTPRequestHandler):
                                         str((params.get("event_date") or [""])[0])))
             except Exception as exc:  # noqa: BLE001 -- the board shows the reason
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+        elif path.rstrip("/") == "/api/station-day-sky":
+            try:
+                self._send(200, station_day_sky(query))
+            except Exception as exc:  # noqa: BLE001 -- the board shows the reason
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
         elif path.rstrip("/") == "/api/station-day":
             try:
-                self._send(200, station_day(query))
+                fast = _station_day_fast_hit_bytes(query)
+                if fast is not None:
+                    self._send_preencoded(200, fast[0], fast[1])
+                else:
+                    self._send(200, station_day(query))
             except Exception as exc:  # noqa: BLE001 -- the board shows the reason
+                self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
+        elif path.rstrip("/") == "/api/seb-bsm-check":
+            from urllib.parse import parse_qs  # noqa: PLC0415
+
+            params = parse_qs(query or "")
+            st = str((params.get("station") or [""])[0]).strip().upper() or None
+            try:
+                self._send(200, check_seb_bsm_updates(station=st))
+            except Exception as exc:  # noqa: BLE001
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
         else:
             self._send(404, {"error": "unknown endpoint"})
@@ -1535,6 +2236,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif self.path.rstrip("/") == "/api/lane-stake":
                 out = set_lane_stake(str(body.get("lane") or ""), body["value"])
+            elif self.path.rstrip("/") == "/api/lane-daily-cost":
+                out = set_lane_daily_cost(str(body.get("lane") or ""), body["value"])
             elif self.path.rstrip("/") == "/api/lane":
                 out = set_lane_enabled(
                     str(body.get("lane") or ""),
@@ -1609,10 +2312,17 @@ class Handler(BaseHTTPRequestHandler):
                 out = set_probation_waivers(
                     list(body.get("stations") or [])
                 )
+            elif self.path.rstrip("/") == "/api/seb-bsm-refresh":
+                out = refresh_seb_bsm_board(
+                    station=str(body.get("station") or "").strip().upper() or None,
+                    force=bool(body.get("force", True)),
+                )
             else:
                 self._send(404, {"error": "unknown endpoint"})
                 return
             self._send(200, out)
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
             self._send(400, {"error": str(exc)})
         except RuntimeError as exc:
@@ -1626,7 +2336,230 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+# 2026-11-28 (user ruling 「加」): long-lived live_control_server stayed on the
+# pre-upgrade P0_MOS_POSTERIOR_VERSION in memory after production switched from
+# p0_mos_bayes_v4 to p0_mos_bayes_v5, making the board show stale v4 for 9.5h.
+# Watch loaded project Python files and gracefully shut down the HTTP server
+# (launchd KeepAlive immediately respawns it) once modified files settle and
+# compile cleanly.
+_SEB_BSM_REFRESH_LOCK = threading.Lock()
+
+
+def check_seb_bsm_updates(*, station: str | None = None) -> dict:
+    """Fast read-only check whether SSOT has newer P1 v10 data than the SEB-BSM board snapshot."""
+    from scripts import seb_bsm_board as board  # noqa: PLC0415
+
+    return board.check_updates(station=station)
+
+
+def refresh_seb_bsm_board(*, station: str | None = None, force: bool = True) -> dict:
+    """Trigger a read-only SEB-BSM board snapshot rebuild (fast single-station or full)."""
+    with _SEB_BSM_REFRESH_LOCK:
+        from scripts import seb_bsm_board as board  # noqa: PLC0415
+
+        doc = board.build(
+            only_station=station,
+            force=force,
+            l2_join_timeout_seconds=0.0,
+        )
+    return {
+        "ok": True,
+        "station": station,
+        "updated": doc.get("updated"),
+        "snapshot": doc,
+    }
+
+
+def _seb_bsm_watcher_loop(stop_event: threading.Event, poll_sec: float = 15.0) -> None:
+    """Background daemon: watch SSOT every 15s and incrementally update SEB-BSM on new P1."""
+    # Wait briefly after boot so HTTP server binds port 8788 and serves initial station-day requests first.
+    if stop_event.wait(15.0):
+        return
+    while not stop_event.is_set():
+        # Yield to interactive station-day builds so 46-station SEB-BSM sync
+        # does not compete for SSD/SSOT page cache while the user is waiting.
+        while _STATION_DAY_INTERACTIVE_INFLIGHT > 0:
+            if stop_event.wait(1.0):
+                return
+        try:
+            with _SEB_BSM_REFRESH_LOCK:
+                # Run in a child process so 46-station SEB-BSM sync never steals the
+                # HTTP server's GIL from interactive /api/station-day requests.
+                proc = subprocess.run(
+                    [
+                        sys.executable, "-c",
+                        "import json; from scripts import seb_bsm_board as b; "
+                        "print(json.dumps(b.sync_updated_stations(l2_join_timeout_seconds=0.0)))",
+                    ],
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
+                )
+                changed = json.loads(proc.stdout.strip().splitlines()[-1]) if (proc.returncode == 0 and proc.stdout.strip()) else []
+            if changed:
+                print(f"[live_control] seb_bsm synced {len(changed)} station(s): {','.join(changed[:8])}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[live_control] seb_bsm watcher error: {type(exc).__name__}: {exc}", flush=True)
+        if stop_event.wait(max(float(poll_sec), 5.0)):
+            return
+
+
+_CODE_WATCH_CORE_RELPATHS: tuple[str, ...] = (
+    "scripts/live_control_server.py",
+    "scripts/seb_bsm_board.py",
+    "bayes_basket_target/contracts.py",
+    "bayes_basket_target/station_day_board.py",
+    "bayes_basket_target/stage_authority.py",
+    "bayes_basket_target/live_book.py",
+    "bayes_basket_target/manual_maker.py",
+    "bayes_basket_target/manual_basket_order.py",
+    "bayes_basket_target/manual_basket_sell.py",
+)
+CODE_RELOAD_POLL_SECONDS = 15.0
+CODE_RELOAD_SETTLE_SECONDS = 3.0
+
+
+def _watched_code_paths(root: Path = ROOT) -> list[Path]:
+    """Core files plus every currently loaded project Python module under ``root``."""
+
+    resolved_root = root.resolve()
+    paths: set[Path] = set()
+    for rel in _CODE_WATCH_CORE_RELPATHS:
+        candidate = (resolved_root / rel).resolve()
+        if candidate.is_file():
+            paths.add(candidate)
+    for mod in list(sys.modules.values()):
+        mod_file = getattr(mod, "__file__", None)
+        if not mod_file or not str(mod_file).endswith(".py"):
+            continue
+        try:
+            candidate = Path(mod_file).resolve()
+            rel_path = candidate.relative_to(resolved_root)
+        except (OSError, ValueError):
+            continue
+        # SEB-BSM runs in an isolated child process per poll so edits under
+        # bayes_basket_target/seb_bsm/ never require restarting :8788 and
+        # wiping the 49-station RAM cache.
+        if rel_path.parts[:2] == ("bayes_basket_target", "seb_bsm"):
+            continue
+        if candidate.is_file():
+            paths.add(candidate)
+    return sorted(paths)
+
+
+def _snapshot_code_state(paths: list[Path]) -> dict[Path, tuple[int, int]]:
+    snap: dict[Path, tuple[int, int]] = {}
+    for path in paths:
+        try:
+            st = path.stat()
+            snap[path] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return snap
+
+
+def _detect_code_changes(
+    baseline: dict[Path, tuple[int, int]],
+    current: dict[Path, tuple[int, int]],
+) -> list[Path]:
+    changed: list[Path] = []
+    for path, meta in current.items():
+        prev = baseline.get(path)
+        if prev is not None and prev != meta:
+            changed.append(path)
+    return sorted(changed)
+
+
+def _code_files_valid_python(paths: list[Path]) -> bool:
+    for path in paths:
+        try:
+            source = path.read_text(encoding="utf-8")
+            compile(source, str(path), "exec")
+        except (OSError, SyntaxError, ValueError):
+            return False
+    return True
+
+
+def _arm_hard_exit_watchdog(delay_sec: float) -> threading.Timer:
+    """Force-exit if shutdown hangs in atexit or non-daemon worker threads."""
+
+    def _force_exit() -> None:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(0)
+
+    timer = threading.Timer(max(float(delay_sec), 0.5), _force_exit)
+    timer.name = "live-control-hard-exit"
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _start_code_reload_watcher(
+    server: ThreadingHTTPServer,
+    *,
+    poll_interval_sec: float = CODE_RELOAD_POLL_SECONDS,
+    settle_sec: float = CODE_RELOAD_SETTLE_SECONDS,
+    root: Path = ROOT,
+    stop_event: threading.Event | None = None,
+    hard_exit_sec: float | None = None,
+) -> threading.Thread:
+    """Shut down ``server`` cleanly when watched project code changes on disk."""
+
+    resolved_root = root.resolve()
+    baseline = _snapshot_code_state(_watched_code_paths(resolved_root))
+    event = stop_event or threading.Event()
+
+    def _watch() -> None:
+        while not event.wait(max(float(poll_interval_sec), 0.1)):
+            paths = _watched_code_paths(resolved_root)
+            current = _snapshot_code_state(paths)
+            # Newly lazy-imported modules enter the baseline without triggering reload.
+            for path, meta in current.items():
+                if path not in baseline:
+                    baseline[path] = meta
+            changed = _detect_code_changes(baseline, current)
+            if not changed:
+                continue
+            if settle_sec > 0 and event.wait(float(settle_sec)):
+                return
+            settled = _snapshot_code_state(changed)
+            if any(settled.get(p) != current.get(p) for p in changed):
+                continue  # Still being edited; wait for next poll.
+            if not _code_files_valid_python(changed):
+                continue  # Do not restart into a syntax error.
+            rel_names = []
+            for p in changed[:5]:
+                try:
+                    rel_names.append(str(p.relative_to(resolved_root)))
+                except ValueError:
+                    rel_names.append(str(p))
+            print(
+                f"[live_control] code changed ({', '.join(rel_names)}); "
+                "shutting down gracefully for launchd reload",
+                flush=True,
+            )
+            if hard_exit_sec is not None:
+                _arm_hard_exit_watchdog(hard_exit_sec)
+            server.shutdown()
+            return
+
+    thread = threading.Thread(target=_watch, name="code-reload-watcher", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> None:
+    _raise_nofile_limit(8192)
+    # Keep live_control_server's GIL dedicated to sub-second HTTP responses:
+    # satellite caches are maintained by the resident daemon; never spawn
+    # in-process HDF5/NetCDF/HTTPS satellite downloaders inside :8788.
+    os.environ.setdefault("PM_BOARD_SAT_CACHE_ONLY", "1")
     # `kill -USR1 <pid>` writes every thread's stack to the err log: the
     # 2026-11-01 hang could only be seen as "a thread blocked in read".
     import signal  # noqa: PLC0415
@@ -1635,8 +2568,103 @@ def main() -> None:
     from bayes_basket_target.manual_maker import run_forever  # noqa: PLC0415
     threading.Thread(target=run_forever, name="manual-maker", daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"live control: http://127.0.0.1:{PORT}/api/state  (Ctrl-C 停止)")
-    server.serve_forever()
+    # Prevent slow/half-open request threads from blocking server_close() during
+    # code-reload shutdown (otherwise :8788 closes while the process hangs forever).
+    server.daemon_threads = True
+    server.block_on_close = False
+    stop_watcher = threading.Event()
+
+    def _on_term(_signum: int, _frame: Any) -> None:
+        stop_watcher.set()
+        _arm_hard_exit_watchdog(4.0)
+        threading.Thread(target=server.shutdown, name="sigterm-shutdown", daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _on_term)
+    _start_code_reload_watcher(server, stop_event=stop_watcher, hard_exit_sec=5.0)
+    threading.Thread(
+        target=_seb_bsm_watcher_loop,
+        args=(stop_watcher, 15.0),
+        name="seb-bsm-watcher",
+        daemon=True,
+    ).start()
+    def _station_day_warmer_loop() -> None:
+        # Proactively keep currently sunlit stations (solar elevation > 0 deg)
+        # warm in RAM (pre-encoded gzip) + SSD so daytime switches hit RAM in
+        # <5 ms; nighttime stations are skipped until opened on demand.
+        if stop_watcher.wait(2.0):
+            return
+        from bayes_basket_target import station_day_board  # noqa: PLC0415
+
+        while not stop_watcher.is_set():
+            try:
+                now_utc = datetime.now(timezone.utc)
+                candidates: list[str] = ["ZUUU", "RJTT", "RCSS"]
+                if STATION_DAY_SNAPSHOT_DIR is not None and STATION_DAY_SNAPSHOT_DIR.is_dir():
+                    for p in sorted(STATION_DAY_SNAPSHOT_DIR.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+                        st_id = p.stem.upper()
+                        if re.fullmatch(r"[A-Z]{4}", st_id) and st_id not in candidates:
+                            candidates.append(st_id)
+                try:
+                    conn_ro = station_day_board._open_target_read_only(station_day_board.DEFAULT_DB)
+                    try:
+                        conn_ro.execute("PRAGMA query_only=1")
+                        for row in station_day_board.fleet(conn_ro):
+                            st_id = str(row.get("station_id") or "").strip().upper()
+                            if re.fullmatch(r"[A-Z]{4}", st_id) and st_id not in candidates:
+                                candidates.append(st_id)
+                    finally:
+                        conn_ro.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                daylight_candidates = [st for st in candidates if _is_station_daylight(st, now_utc)]
+                for st_id in daylight_candidates:
+                    if stop_watcher.is_set():
+                        return
+                    # Yield immediately whenever an interactive station-day build is running.
+                    while _STATION_DAY_INTERACTIVE_INFLIGHT > 0:
+                        if stop_watcher.wait(0.25):
+                            return
+                    with _STATION_DAY_LOCK:
+                        in_flight = st_id in _STATION_DAY_BUILDS
+                        cached = _STATION_DAY_CACHE.get(st_id)
+                        seeded = st_id in _STATION_DAY_DISK_SEEDED
+                    if in_flight:
+                        continue
+                    try:
+                        tok = _cached_probability_token(st_id).get("token")
+                    except Exception:  # noqa: BLE001
+                        continue
+                    needs_refresh = (
+                        cached is None
+                        or seeded
+                        or cached[1].get("token") != tok
+                        or (time.monotonic() - cached[0]) >= STATION_DAY_CACHE_SEC
+                    )
+                    if needs_refresh:
+                        _station_day_build(st_id, False, interactive=False)
+                        if stop_watcher.wait(0.25):
+                            return
+            except Exception:  # noqa: BLE001
+                pass
+            if stop_watcher.wait(20.0):
+                return
+
+    threading.Thread(
+        target=_preload_ssd_snapshots_to_ram,
+        name="station-day-ssd-preload",
+        daemon=True,
+    ).start()
+    threading.Thread(target=_station_day_warmer_loop, name="station-day-warmer", daemon=True).start()
+    print(f"live control: http://127.0.0.1:{PORT}/api/state  (Ctrl-C 停止)", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        stop_watcher.set()
+        server.server_close()
+        _reset_station_day_pool(_STATION_DAY_POOL)
+        # Guard against non-daemon thread pools (e.g. ThreadPoolExecutor) or
+        # atexit hooks keeping the process alive after port 8788 has closed.
+        _arm_hard_exit_watchdog(3.0)
 
 
 if __name__ == "__main__":

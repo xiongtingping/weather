@@ -205,7 +205,8 @@ def _latest_book(
         live = live_ws_snapshot(conn, ws_root, station_id=station_id, event_date=event_date,
                                 now_utc=now_utc, include_listing_days=True)
     row = None
-    if live is None and _has_table(conn, "basket_official_ws_snapshot"):
+    # P1-8: In live mode (`ws_root is not None`), NEVER fall back to retired cold table `basket_official_ws_snapshot`.
+    if live is None and ws_root is None and _has_table(conn, "basket_official_ws_snapshot"):
         row = conn.execute(
             "SELECT observed_at, buckets_json, settlement_timezone FROM basket_official_ws_snapshot"
             " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND observed_at<=?"

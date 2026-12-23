@@ -2351,7 +2351,8 @@ def _evidence_clock_refusal(
     if lag < 0 or lag > max_lag:
         return "evidence_hour_stale"
     max_age = _finite_float(cfg.get("max_model_age_seconds"))
-    if lag > 0 and max_age is not None and model_age_seconds is not None and model_age_seconds > float(max_age):
+    # P1-2: Enforce max_model_age_seconds unconditionally for ALL lag >= 0 (never dead code when max_lag=0)
+    if max_age is not None and model_age_seconds is not None and model_age_seconds > float(max_age):
         return "model_envelope_stale"
     return None
 
@@ -3099,6 +3100,28 @@ def _run_stop_loss_pass(
             skip(f"stop_{ev_err}")
             continue
         is_dead = bucket in {str(x) for x in (inputs.get("hard_excluded_buckets") or ())}
+        if not is_dead:
+            # P1-1: Enforce canonical observation freshness + transit guard before p1_mid soft stop-loss
+            # (confirmed physical dead buckets remain 100% exempt so hard stops execute immediately).
+            obs_fresh_err = canonical_observation_freshness_refusal(
+                canonical_conn,
+                station_id=station_id,
+                event_date=event_date,
+                now_utc=now_utc,
+                envelope_decision_at_utc=inputs.get("model_decision_at_utc"),
+                max_observation_age_seconds=_finite_float(cfg.get("max_observation_age_seconds")),
+            )
+            if obs_fresh_err is not None:
+                skip(f"stop_{obs_fresh_err}")
+                continue
+            transit_err = observation_transit_or_stale_floor_refusal(
+                canonical_conn,
+                station_id=station_id,
+                now_utc=now_utc,
+            )
+            if transit_err is not None:
+                skip(f"stop_{transit_err}")
+                continue
         if (not is_dead) and require_consistent_sat and bool(inputs.get("satellite_degraded_today")):
             skip("stop_sat_mode_degraded_dropout")
             continue

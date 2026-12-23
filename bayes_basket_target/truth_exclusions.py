@@ -51,11 +51,11 @@ def load_truth_exclusions(
     """
 
     resolved = Path(path) if path is not None else DEFAULT_EXCLUSIONS_PATH
-    key = str(resolved)
-    if key in _CACHE:
-        return _CACHE[key]
     if not resolved.is_file():
-        _CACHE[key] = frozenset()
+        return frozenset()
+    st = resolved.stat()
+    key = f"{resolved}|{st.st_mtime_ns}:{st.st_size}"
+    if key in _CACHE:
         return _CACHE[key]
     raw = json.loads(resolved.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping) or raw.get("schema") != SCHEMA:

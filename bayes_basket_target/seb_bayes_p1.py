@@ -52,8 +52,11 @@ ARCHETYPES_PATH = ROOT / "config" / "stations" / "station_archetypes_and_regimes
 TERRAIN_PATH = ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
 CLIM_8YR_PATH = ROOT / "config" / "stations" / "station_8yr_hourly_clim_v1.json"
 _STATION_META_CACHE: dict[str, dict[str, Any]] | None = None
+_STATION_META_MTIME: tuple[int, int] | None = None
 _STATION_ELEV_CACHE: dict[str, float] | None = None
+_STATION_ELEV_MTIME: tuple[int, int] | None = None
 _CLIM_8YR_CACHE: dict[str, Any] | None = None
+_CLIM_8YR_MTIME: tuple[int, int] | None = None
 _GEO_SECTORS_CACHE: tuple[dict[str, tuple[float, float]], dict[str, tuple[float, float]], dict[str, tuple[float, float]]] | None = None
 _CLEAR_SKY_SCALE_CACHE: dict[tuple[float, float, str, str], float] = {}
 
@@ -93,6 +96,7 @@ ARTIFACT_SCHEMA_V32 = "seb_bayes_p1_artifact_v32"
 ARTIFACT_SCHEMA_V32_1 = "seb_bayes_p1_artifact_v32_1"
 ARTIFACT_SCHEMA_V34 = "seb_bayes_p1_artifact_v34"
 ARTIFACT_SCHEMA_V35 = "seb_bayes_p1_artifact_v35"
+ARTIFACT_SCHEMA_V35_1 = "seb_bayes_p1_artifact_v35_1"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -120,13 +124,14 @@ POSTERIOR_VERSION_V32 = "p0_seb_bayes_v32"
 POSTERIOR_VERSION_V32_1 = "p0_seb_bayes_v32_1"
 POSTERIOR_VERSION_V34 = "p0_seb_bayes_v34"
 POSTERIOR_VERSION_V35 = "p0_seb_bayes_v35"
+POSTERIOR_VERSION_V35_1 = "p0_seb_bayes_v35_1"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
     [f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)]
-    + [ARTIFACT_SCHEMA_V32_1, ARTIFACT_SCHEMA_V34, ARTIFACT_SCHEMA_V35]
+    + [ARTIFACT_SCHEMA_V32_1, ARTIFACT_SCHEMA_V34, ARTIFACT_SCHEMA_V35, ARTIFACT_SCHEMA_V35_1]
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
     [f"p0_seb_bayes_v{i}" for i in range(1, 33)]
-    + [POSTERIOR_VERSION_V32_1, POSTERIOR_VERSION_V34, POSTERIOR_VERSION_V35]
+    + [POSTERIOR_VERSION_V32_1, POSTERIOR_VERSION_V34, POSTERIOR_VERSION_V35, POSTERIOR_VERSION_V35_1]
 )
 STAGE_A_PHYSICS_SCHEMA_LEGACY: str = "v32_1_legacy"
 STAGE_A_PHYSICS_SCHEMA_V34: str = "v34_ou_nis_frz"
@@ -3528,13 +3533,18 @@ def k_range(n: int) -> range:
 
 
 def _load_clim_8yr() -> dict[str, Any]:
-    global _CLIM_8YR_CACHE
-    if _CLIM_8YR_CACHE is None:
+    global _CLIM_8YR_CACHE, _CLIM_8YR_MTIME
+    sig = None
+    if CLIM_8YR_PATH.is_file():
+        st_f = CLIM_8YR_PATH.stat()
+        sig = (st_f.st_mtime_ns, st_f.st_size)
+    if _CLIM_8YR_CACHE is None or _CLIM_8YR_MTIME != sig:
         if CLIM_8YR_PATH.is_file():
             doc = json.loads(CLIM_8YR_PATH.read_text(encoding="utf-8"))
             _CLIM_8YR_CACHE = dict(doc.get("stations") or {})
         else:
             _CLIM_8YR_CACHE = {}
+        _CLIM_8YR_MTIME = sig
     return _CLIM_8YR_CACHE
 
 
@@ -3575,8 +3585,12 @@ def _compute_clim_scale_v5(
 
 
 def _load_station_elevations() -> dict[str, float]:
-    global _STATION_ELEV_CACHE
-    if _STATION_ELEV_CACHE is None:
+    global _STATION_ELEV_CACHE, _STATION_ELEV_MTIME
+    sig = None
+    if TERRAIN_PATH.is_file():
+        st_f = TERRAIN_PATH.stat()
+        sig = (st_f.st_mtime_ns, st_f.st_size)
+    if _STATION_ELEV_CACHE is None or _STATION_ELEV_MTIME != sig:
         elevs: dict[str, float] = {}
         if TERRAIN_PATH.is_file():
             doc = json.loads(TERRAIN_PATH.read_text(encoding="utf-8"))
@@ -3587,6 +3601,7 @@ def _load_station_elevations() -> dict[str, float]:
                     if isinstance(rec, Mapping) and rec.get("station_elevation_m") is not None:
                         elevs[str(st_id).upper()] = float(rec["station_elevation_m"])
         _STATION_ELEV_CACHE = elevs
+        _STATION_ELEV_MTIME = sig
     return _STATION_ELEV_CACHE
 
 
@@ -3704,10 +3719,13 @@ def compute_upper_air_operators_v3(
 
 
 def _load_station_meta() -> dict[str, dict[str, Any]]:
-    global _STATION_META_CACHE
-    if _STATION_META_CACHE is None:
+    global _STATION_META_CACHE, _STATION_META_MTIME
+    st_f = ARCHETYPES_PATH.stat()
+    sig = (st_f.st_mtime_ns, st_f.st_size)
+    if _STATION_META_CACHE is None or _STATION_META_MTIME != sig:
         doc = json.loads(ARCHETYPES_PATH.read_text(encoding="utf-8"))
         _STATION_META_CACHE = dict(doc.get("stations") or {})
+        _STATION_META_MTIME = sig
     return _STATION_META_CACHE
 
 
@@ -4975,7 +4993,8 @@ def build_live_seb_state(
                 td_prev = _val(hw - 1, "dew_c", "dewpoint_c")
             dtd = (float(td_w) - float(td_prev)) if (td_w is not None and td_prev is not None) else 0.0
             lo_w = float(_val(hw, "mos_low_cloud_proxy") or 0.0)
-            vis_w = float(_val(hw, "visibility_m", "vis_m") or 10000.0)
+            _vis_w_raw = _val(hw, "visibility_m", "vis_m")
+            vis_w = float(_vis_w_raw) if (_vis_w_raw is not None and math.isfinite(float(_vis_w_raw))) else 10000.0
             if 6 <= hw <= 12:
                 if lo_w >= 0.70 or vis_w <= 3500.0:
                     had_heavy_deck = True
@@ -5025,7 +5044,8 @@ def build_live_seb_state(
         )
         foehn_warm = max(fn_eff, 0.45 * wa_eff) if (fn_eff > 0.0 and wa_eff > 0.0) else (fn_eff + 0.45 * wa_eff)
 
-        vis_now = float(_val(h_clamped, "visibility_m", "vis_m") or 10000.0)
+        _vis_now_raw = _val(h_clamped, "visibility_m", "vis_m")
+        vis_now = float(_vis_now_raw) if (_vis_now_raw is not None and math.isfinite(float(_vis_now_raw))) else 10000.0
         if 0.08 <= tau <= 0.92 and had_heavy_deck and low_obs_val <= 0.45 and (vis_now >= min_morn_vis + 500.0 or vis_now >= 5000.0):
             # v19 atomic (C3_P11_CLEAR_ONLY): keep scale crit_trans only; phi[11] is pure continuous 2h clearing rate
             crit_trans += 0.4 * sw_day_scale

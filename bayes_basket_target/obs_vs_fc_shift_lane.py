@@ -2890,10 +2890,9 @@ def plan_obs_vs_fc_shift(
         if ev_lag > max_ev_lag:
             skip("evidence_hour_stale")
             continue
-        if ev_lag > 0:
-            max_model_age = _finite_float(cfg.get("max_model_age_seconds"))
-            if max_model_age is None:
-                max_model_age = 600.0
+        # P1-2: Enforce max_model_age_seconds unconditionally for ALL ev_lag >= 0 (never dead code when max_ev_lag=0)
+        max_model_age = _finite_float(cfg.get("max_model_age_seconds"))
+        if max_model_age is not None and float(max_model_age) > 0.0:
             dec_at = inputs.get("model_decision_at_utc")
             if dec_at:
                 try:

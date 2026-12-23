@@ -1625,11 +1625,17 @@ def writer_handoff(conn,*,created_at_utc,materializer):
     global _RUNTIME
     paths=[str(row[2]) for row in conn.execute('PRAGMA database_list') if row[1]=='main']
     if len(paths)!=1 or Path(paths[0]).resolve()!=DEFAULT_TARGET_DB.resolve() or not CONFIG.exists():return []
+    try:
+        _cfg_st = CONFIG.stat()
+        _cfg_sig = (_cfg_st.st_mtime_ns, _cfg_st.st_size)
+    except OSError:
+        _cfg_sig = None
     with _LOCK:
-        if _RUNTIME is None:
+        if _RUNTIME is None or (_cfg_sig is not None and getattr(_RUNTIME, '_config_mtime_sig', None) != _cfg_sig):
             config=load_config()
             if not config['enabled']:return []
             _RUNTIME=ResidentMOS(config)
+            _RUNTIME._config_mtime_sig = _cfg_sig
         resident=_RUNTIME
     with resident.lock:ready=list(resident.ready.items())[:24]
     receipts=[]

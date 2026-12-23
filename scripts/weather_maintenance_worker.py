@@ -31,6 +31,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -42,7 +43,12 @@ if str(ROOT) not in sys.path:
 # The same file production_worker.MAINTENANCE_WORKER_HEARTBEAT_PATH names,
 # spelled here so the code-skew check below can answer before anything
 # heavy is imported (a test holds the two equal).
-HEARTBEAT_PATH = ROOT / "data" / "runtime" / "maintenance_worker_heartbeat.json"
+_HOT_RUNTIME_DIR = Path.home() / "weather_hot" / "runtime"
+HEARTBEAT_PATH = (
+    _HOT_RUNTIME_DIR / "maintenance_worker_heartbeat.json"
+    if _HOT_RUNTIME_DIR.is_dir()
+    else ROOT / "data" / "runtime" / "maintenance_worker_heartbeat.json"
+)
 SKEW_BEAT_EVERY_SEC = 20.0
 
 
@@ -170,12 +176,17 @@ from bayes_basket_target.production_worker import (  # noqa: E402
     utc_now,
 )
 
-LOCK_PATH = ROOT / "data" / "runtime" / "maintenance_worker.lock"
+LOCK_PATH = (
+    _HOT_RUNTIME_DIR / "maintenance_worker.lock"
+    if _HOT_RUNTIME_DIR.is_dir()
+    else ROOT / "data" / "runtime" / "maintenance_worker.lock"
+)
 DEFAULT_ARCHIVE_DB = ROOT / "data" / "archive.db"
 LANES: tuple[str, ...] = ("native_ensemble_oos",)
-# One station per step, no closer than the cycle's own floor for the pass.
+# One station per step; throttled to 30m default so unchanged settled truth
+# does not spam OOS rows or invalidate the resident P0 inbox cache every 60s.
 STEP_MIN_INTERVAL_SEC = float(
-    os.environ.get("PM_MAINTENANCE_OOS_INTERVAL_SEC", "") or 60.0
+    os.environ.get("PM_MAINTENANCE_OOS_INTERVAL_SEC", "") or 1800.0
 )
 HEARTBEAT_EVERY_SEC = 20.0
 # After this many failed steps in a row the lane goes back to the cycle
@@ -256,8 +267,53 @@ class MaintenanceLoop:
 
     def step(self) -> dict[str, Any]:
         started = self.clock()
+        # P1-7: Respect main writer_turn / production_inflight to eliminate SSOT write-lock contention
+        if getattr(self, "parent_pid", None) is not None:
+            _wt_path = ROOT / "data" / "runtime" / "writer_turn.json"
+            _st_path = ROOT / "data" / "runtime" / "weather_basket_yes_status.json"
+            _defer_reason: str | None = None
+            try:
+                if _wt_path.is_file():
+                    _wt = json.loads(_wt_path.read_text(encoding="utf-8"))
+                    if str(_wt.get("turn") or "").strip().lower() == "production":
+                        _defer_reason = "writer_turn_production"
+                if _defer_reason is None and _st_path.is_file():
+                    _st_doc = json.loads(_st_path.read_text(encoding="utf-8"))
+                    if isinstance(_st_doc.get("production_inflight"), dict):
+                        _defer_reason = "production_inflight"
+            except Exception:
+                _defer_reason = None
+            if _defer_reason is not None:
+                receipt: dict[str, Any] = {
+                    "state": f"deferred_{_defer_reason}",
+                    "deferred": True,
+                    "duration_sec": round(self.clock() - started, 3),
+                    "finished_at_utc": utc_now(),
+                }
+                self.last = receipt
+                self.beat("idle")
+                return receipt
         self.beat("running")
-        receipt = dict(self.worker.run_maintenance_oos_step(now_utc=utc_now()))
+        # Keep the heartbeat fresh while a long OOS station step (>240s) is in
+        # flight; otherwise MAINTENANCE_WORKER_STALE_SEC (300s) expires mid-step
+        # and the production cycle runs native_ensemble_oos concurrently on the
+        # same SSOT write lock.
+        done_event = threading.Event()
+
+        def _keepalive() -> None:
+            while not done_event.wait(HEARTBEAT_EVERY_SEC):
+                try:
+                    self.beat("running")
+                except Exception:  # noqa: BLE001
+                    pass
+
+        beat_thread = threading.Thread(target=_keepalive, daemon=True)
+        beat_thread.start()
+        try:
+            receipt = dict(self.worker.run_maintenance_oos_step(now_utc=utc_now()))
+        finally:
+            done_event.set()
+            beat_thread.join(timeout=1.0)
         receipt["duration_sec"] = round(self.clock() - started, 3)
         receipt["finished_at_utc"] = utc_now()
         self.steps += 1
