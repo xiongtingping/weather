@@ -250,7 +250,15 @@ def ingest_forward_packet(
         "member_runs": 0,
         "member_buckets": 0,
     }
-    conn.execute("SAVEPOINT native_ensemble_forward_ingress")
+    # A bare SAVEPOINT outside an active transaction starts an implicit
+    # DEFERRED transaction in SQLite; upgrading it from SELECT to INSERT under
+    # a competing writer fails immediately with SQLITE_BUSY without waiting for
+    # busy_timeout.  Acquire the write lock upfront when we own the transaction.
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    else:
+        conn.execute("SAVEPOINT native_ensemble_forward_ingress")
     try:
         for raw_system in systems:
             if not isinstance(raw_system, Mapping):
@@ -449,20 +457,29 @@ def ingest_forward_packet(
         # savepoint before control reaches this handler.  Cleanup must never
         # mask the original error with ``no such savepoint``; the resident
         # worker needs the original ``disk I/O error`` to reopen its handle.
-        try:
-            conn.execute(
-                "ROLLBACK TO native_ensemble_forward_ingress"
-            )
-        except sqlite3.Error:
-            pass
-        try:
-            conn.execute(
-                "RELEASE native_ensemble_forward_ingress"
-            )
-        except sqlite3.Error:
-            pass
+        if own_transaction:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+        else:
+            try:
+                conn.execute(
+                    "ROLLBACK TO native_ensemble_forward_ingress"
+                )
+            except sqlite3.Error:
+                pass
+            try:
+                conn.execute(
+                    "RELEASE native_ensemble_forward_ingress"
+                )
+            except sqlite3.Error:
+                pass
         raise
-    conn.execute("RELEASE native_ensemble_forward_ingress")
+    if own_transaction:
+        conn.commit()
+    else:
+        conn.execute("RELEASE native_ensemble_forward_ingress")
     return {
         "schema": "native_ensemble_forward_ingress_v1",
         "state": "COMMITTED",
