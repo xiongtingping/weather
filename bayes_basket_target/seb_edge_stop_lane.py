@@ -133,6 +133,7 @@ REGIME_STEADY = "STEADY"
 BRAKE_MODE_P1_ENTROPY = "p1_entropy_brake"
 BRAKE_MODE_LEGACY_DISAGREE_K = "legacy_disagree_k"
 BRAKE_MODE_LCB_VAR = "lcb_var_brake"
+STOP_POLICY_P1_BID_NET = "p1_bid_net"
 STOP_POLICY_P1_MID = "p1_mid"
 STOP_POLICY_DUAL_MODEL_MID = "dual_model_mid"
 LOCK_CAP_MIN_PEAK_LOCKED: float = 0.72
@@ -1064,6 +1065,65 @@ def steady_min_kelly_edge_floor(
     return round(k * (1.0 - ba), 6)
 
 
+def bayes_product_rival_odds_ratio(
+    *,
+    ordered_buckets: Sequence[str],
+    target_idx: int,
+    min_live_idx: int,
+    hard_excluded_buckets: Sequence[str] | set[str] | frozenset[str],
+    p1_map: Mapping[str, float],
+    by_bucket: Mapping[str, Mapping[str, Any]],
+    max_spread_cap: float = 0.10,
+) -> float:
+    """0-DOF cross-bucket Bayesian product dominance ratio for ``TAKER_1B``.
+
+    Computes ``max_{j != k*} [P1(j) * q_mid_safe(j)] / [P1(k*) * q_mid_safe(k*)]``
+    across all live non-excluded rival buckets ``j`` with valid two-sided quotes
+    (``0 < bid_j <= ask_j``). Under Bayes' rule fusing model ``P1`` with market
+    prior ``q_mid``, target bucket ``k*`` stays the posterior mode iff ratio <= 1.0.
+    Rival asks are spread-capped at ``min(ask_j, bid_j + max_spread_cap)`` so
+    empty-book stub asks (e.g. ``bid=0.01, ask=0.95``) cannot fabricate fake dominance.
+    """
+    n = len(ordered_buckets)
+    if not (0 <= target_idx < n):
+        return 0.0
+    hard_set = (
+        hard_excluded_buckets
+        if isinstance(hard_excluded_buckets, (set, frozenset))
+        else {str(b) for b in (hard_excluded_buckets or ())}
+    )
+    target_bkt = str(ordered_buckets[target_idx])
+    p1_star = max(1e-9, float(p1_map.get(target_bkt, 0.0)))
+    f_star = book_features(by_bucket.get(target_bkt))
+    ba_s = _finite_float(f_star.get("best_ask"))
+    bb_s = _finite_float(f_star.get("best_bid"))
+    if ba_s is None or bb_s is None or bb_s <= 0.0 or ba_s <= 0.0 or bb_s > ba_s:
+        return 0.0
+    sp_cap = max(0.01, float(max_spread_cap))
+    eff_ask_s = min(ba_s, min(1.0, bb_s + sp_cap))
+    q_mid_star = max(1e-6, 0.5 * (bb_s + eff_ask_s))
+
+    max_ratio = 0.0
+    for j in range(max(0, int(min_live_idx)), n):
+        if j == target_idx:
+            continue
+        b_j = str(ordered_buckets[j])
+        if b_j in hard_set:
+            continue
+        fj = book_features(by_bucket.get(b_j))
+        ba_j = _finite_float(fj.get("best_ask"))
+        bb_j = _finite_float(fj.get("best_bid"))
+        if ba_j is None or bb_j is None or bb_j <= 0.0 or ba_j <= 0.0 or bb_j > ba_j:
+            continue
+        eff_ask_j = min(ba_j, min(1.0, bb_j + sp_cap))
+        q_mid_j = 0.5 * (bb_j + eff_ask_j)
+        p1_j = max(0.0, float(p1_map.get(b_j, 0.0)))
+        ratio_j = (p1_j / p1_star) * (q_mid_j / q_mid_star)
+        if ratio_j > max_ratio:
+            max_ratio = ratio_j
+    return round(max_ratio, 6)
+
+
 def select_seb_bsm_p1_action(
     *,
     ordered_buckets: Sequence[str],
@@ -1189,6 +1249,7 @@ def select_seb_bsm_p1_action(
         tau=tau if "tau" in (cfg or {}) or bool(c.get("min_entry_tau")) else None,
     )
     max_spread = float(c.get("max_spread", 0.18))
+    req_bayes_dom_1b = bool(c.get("require_bayes_product_dominance_1b", False))
     sp_pen = float(c.get("spread_penalty_k", 0.35))
     sp_free = float(c.get("spread_free_allowance", 0.04))
     wall_k = max(0.0, float(_finite_float(c.get("steady_ask_depth_wall_k")) or 0.0))
@@ -1262,6 +1323,15 @@ def select_seb_bsm_p1_action(
         round(mode_raw_edge - sp_pen * max(0.0, mode_eff_sp - sp_free), 6)
         if mode_raw_edge is not None else None
     )
+    mode_bayes_ratio = bayes_product_rival_odds_ratio(
+        ordered_buckets=ordered,
+        target_idx=mode_idx,
+        min_live_idx=min_live_idx,
+        hard_excluded_buckets=hard_set,
+        p1_map=p1_map,
+        by_bucket=by_bucket,
+        max_spread_cap=max_spread,
+    )
     best_raw = {
         "bucket": mode_bkt,
         "p1": float(p1_map.get(mode_bkt, 0.0)),
@@ -1282,6 +1352,7 @@ def select_seb_bsm_p1_action(
         "prepeak_tau_penalty": mode_tau_add,
         "falling_knife_penalty": mode_fk_add,
         "steady_kelly_floor": mode_kelly_floor,
+        "bayes_product_rival_ratio": mode_bayes_ratio,
         "edge": mode_raw_edge,
         "adj_edge": mode_adj_edge,
         "req_edge": round(req_edge, 6),
@@ -1330,6 +1401,21 @@ def select_seb_bsm_p1_action(
         p1_v = float(p1_map.get(b_name, 0.0))
         ps_v = float(ps_map.get(b_name, 0.0))
         if p1_v < ba + min_confirm - 1e-9 or ((not pure_p1) and ps_v < ba + min_confirm - 1e-9):
+            continue
+        bkt_bayes_ratio = (
+            mode_bayes_ratio
+            if idx == mode_idx
+            else bayes_product_rival_odds_ratio(
+                ordered_buckets=ordered,
+                target_idx=idx,
+                min_live_idx=min_live_idx,
+                hard_excluded_buckets=hard_set,
+                p1_map=p1_map,
+                by_bucket=by_bucket,
+                max_spread_cap=max_spread,
+            )
+        )
+        if req_bayes_dom_1b and bkt_bayes_ratio > 1.0 + 1e-9:
             continue
         bkt_regime, bkt_req_edge = _resolve_bucket_regime_and_req(idx)
         bkt_dep_sh = _finite_float(feat.get("ask_depth_shares"))
@@ -1400,6 +1486,7 @@ def select_seb_bsm_p1_action(
                 "prepeak_tau_penalty": bkt_tau_add,
                 "falling_knife_penalty": bkt_fk_add,
                 "steady_kelly_floor": bkt_kelly_floor,
+                "bayes_product_rival_ratio": bkt_bayes_ratio,
                 "edge": raw_ed,
                 "adj_edge": adj_ed,
                 "req_edge": round(bkt_req_edge, 6),
@@ -1586,6 +1673,12 @@ def select_seb_bsm_p1_action(
             "best_raw": best_raw,
             "refusal": "p1_confirm_failed" if pure_p1 else "dual_model_confirm_failed",
         }
+    if req_bayes_dom_1b and mode_bayes_ratio > 1.0 + 1e-9:
+        return {
+            "selected": None,
+            "best_raw": best_raw,
+            "refusal": f"mode_bayes_product_dominated:{mode_bayes_ratio:.3f}>1.000",
+        }
     return {
         "selected": None,
         "best_raw": best_raw,
@@ -1683,10 +1776,15 @@ def evaluate_stop_loss_mid(
     stop_min_bid: float = 0.02,
     max_stop_spread: float = 0.05,
     stop_policy: str = "dual_model_mid",
+    stop_walk_ticks: int = 1,
+    tick_size: float = 0.01,
 ) -> dict[str, Any]:
-    """Active ``StopLoss_Mid``: trigger ONLY when losing (``bid < entry_px``)
+    """Active stop-loss evaluator: trigger ONLY when losing (``bid < entry_px``)
     AND (bucket hard-excluded OR model invalidation):
-      - ``p1_mid`` (Stage-A-free pure-``P1`` production policy): ``P1(t) <= ref_mid(t)``;
+      - ``p1_bid_net`` (0-DOF net-EV production policy): ``P1(t) < exec_sell_px(t)``
+        where ``exec_sell_px = max(stop_min_bid, bid - stop_walk_ticks * max(tick, 0.01))``
+        is the actual realizable FAK sell floor after spread & walk friction;
+      - ``p1_mid`` (legacy pure-``P1``): ``P1(t) <= ref_mid(t)``;
       - ``dual_model_mid`` (legacy): BOTH ``P1(t) <= ref_mid(t)`` and ``P_seb(t) <= ref_mid(t)``.
     ``ref_mid`` caps wide illiquid asks at ``best_bid + max_stop_spread`` so dead-book
     wide asks cannot block genuine downside stop-outs.
@@ -1698,7 +1796,9 @@ def evaluate_stop_loss_mid(
             "losing": False,
             "invalidated": False,
             "mid": None,
+            "exec_sell_px": None,
             "edge_vs_mid": None,
+            "edge_vs_exec_sell": None,
             "reason": "stop_bid_below_floor",
         }
     ba = _finite_float(best_ask)
@@ -1706,12 +1806,18 @@ def evaluate_stop_loss_mid(
     raw_ask = ba if (ba is not None and 0.0 < ba < 1.0) else min(1.0, bb + sp_cap)
     eff_ask = min(raw_ask, min(1.0, bb + sp_cap))
     mid = round(0.5 * (bb + eff_ask), 6)
+    tk = _finite_float(tick_size) or 0.01
+    stop_step = max(tk, 0.01) if tk < 0.01 else tk
+    exec_sell_px = max(float(stop_min_bid), round(bb - max(0, int(stop_walk_ticks)) * stop_step, 6))
     ps_val = float(p_seb_bucket)
     p1_val = float(p1_bucket) if p1_bucket is not None else ps_val
     epx = float(entry_px)
     losing = bb < epx - 1e-9
     pol = str(stop_policy or STOP_POLICY_DUAL_MODEL_MID).strip().lower()
-    if pol == STOP_POLICY_P1_MID:
+    if pol == STOP_POLICY_P1_BID_NET:
+        invalidated = bool(is_dead_bucket) or (p1_val < exec_sell_px - 1e-9)
+        edge_ref = p1_val
+    elif pol == STOP_POLICY_P1_MID:
         invalidated = bool(is_dead_bucket) or (p1_val <= mid + 1e-9)
         edge_ref = p1_val
     else:
@@ -1721,16 +1827,22 @@ def evaluate_stop_loss_mid(
     reason = (
         "stop_loss_dead_bucket"
         if (trigger and is_dead_bucket)
-        else "stop_loss_mid_triggered"
-        if trigger
-        else ("not_losing" if not losing else "edge_still_positive")
+        else (
+            "stop_loss_bid_net_triggered"
+            if (trigger and pol == STOP_POLICY_P1_BID_NET)
+            else "stop_loss_mid_triggered"
+            if trigger
+            else ("not_losing" if not losing else "edge_still_positive")
+        )
     )
     return {
         "trigger": trigger,
         "losing": losing,
         "invalidated": invalidated,
         "mid": mid,
+        "exec_sell_px": exec_sell_px,
         "edge_vs_mid": round(edge_ref - mid, 6),
+        "edge_vs_exec_sell": round(p1_val - exec_sell_px, 6),
         "reason": reason,
     }
 
@@ -2900,7 +3012,7 @@ def _run_stop_loss_pass(
     max_stop_attempts = int(cfg.get("max_stop_attempts_per_leg", 4))
     fresh_sec = float(cfg.get("send_book_fresh_seconds", 60.0))
     live = cfg.get("live_ws_book", True) is True
-    stop_policy_raw = str(cfg.get("stop_policy") or STOP_POLICY_P1_MID).strip().lower()
+    stop_policy_raw = str(cfg.get("stop_policy") or STOP_POLICY_P1_BID_NET).strip().lower()
     if is_pure_p1_mode(cfg=cfg) and stop_policy_raw == STOP_POLICY_DUAL_MODEL_MID:
         stop_policy_eff = STOP_POLICY_P1_MID
     else:
@@ -3032,9 +3144,11 @@ def _run_stop_loss_pass(
                 stop_min_bid=stop_min_bid,
                 max_stop_spread=float(cfg.get("max_stop_spread", 0.05)),
                 stop_policy=stop_policy_eff,
+                stop_walk_ticks=stop_walk_ticks,
+                tick_size=tick_est,
             )
             if (enable_stop and not same_ev_hour)
-            else {"trigger": False, "mid": None, "edge_vs_mid": None, "reason": "stop_same_evidence_hour" if same_ev_hour else "stop_disabled"}
+            else {"trigger": False, "mid": None, "exec_sell_px": None, "edge_vs_mid": None, "edge_vs_exec_sell": None, "reason": "stop_same_evidence_hour" if same_ev_hour else "stop_disabled"}
         )
         tp_dec = (
             evaluate_overpriced_take_profit(
@@ -3145,7 +3259,9 @@ def _run_stop_loss_pass(
             "features_json": json.dumps(
                 {
                     "exit_reason": exit_reason,
-                    "stop_policy": str(cfg.get("stop_policy") or "dual_model_mid"),
+                    "stop_policy": stop_policy_eff,
+                    "exec_sell_px": stop_dec.get("exec_sell_px"),
+                    "edge_vs_exec_sell": stop_dec.get("edge_vs_exec_sell"),
                     "remaining_lane_shares": remaining,
                     "buy_intent_ids": pos["buy_intent_ids"],
                 },
@@ -4281,6 +4397,7 @@ def plan_seb_edge_stop(
                     "prepeak_tau_penalty": selected.get("prepeak_tau_penalty"),
                     "falling_knife_penalty": selected.get("falling_knife_penalty"),
                     "steady_kelly_floor": selected.get("steady_kelly_floor"),
+                    "bayes_product_rival_ratio": selected.get("bayes_product_rival_ratio"),
                     "rad_forcing_c": inputs.get("rad_forcing_c"),
                     "wind_forcing_c": inputs.get("wind_forcing_c"),
                     "upper_air_forcing_c": inputs.get("upper_air_forcing_c"),

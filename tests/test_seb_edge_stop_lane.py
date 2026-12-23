@@ -1065,7 +1065,8 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["dedup_mode"] == "none"
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["enable_stop_loss"] is True
-    assert cfg["stop_policy"] == "p1_mid"
+    assert cfg["stop_policy"] == "p1_bid_net"
+    assert cfg["require_bayes_product_dominance_1b"] is True
     assert cfg["enable_overpriced_tp"] is False
     assert cfg["max_entries_per_station_day"] == 2
     assert cfg["entry_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
@@ -1623,7 +1624,7 @@ def test_fractional_sell_shares_full_exit_and_spread_capped_stop(tmp_path, monke
     rec_sl = L.execute_seb_edge_stop(
         conn, transport=_fill_transport(sent_sl, fill=True), now_utc="2026-12-01T05:06:10Z",
         live_submit_authorized=True,
-        settings={**strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS, "enabled": True, "live_ws_book": False, "enable_2b_cover": False},
+        settings={**strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS, "enabled": True, "live_ws_book": False, "enable_2b_cover": False, "stop_policy": "p1_mid"},
         admission=lambda st, c: {"admitted": False, "reason": "entry_off"},
         pause_flag_path=None,
         position_reader=lambda tok: {"ok": True, "shares": 6.39},
@@ -2386,6 +2387,7 @@ def test_v14_alignment_p1_p3_p5_strict_mode_knife_edge_sigma_and_non_cannibalizi
     cfg["steady_min_kelly_f"] = 0.0
     cfg["open_peak_edge_floor"] = 0.0
     cfg["uncensored_sigma_penalty_k"] = 0.06
+    cfg["require_bayes_product_dominance_1b"] = False
 
     # 1) P1: comode_max_gap=0.0 blocks Rank-2 co-mode adverse selection even when Rank-2 is cheaper!
     p1_tie = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.44, "21°C": 0.42, "22°C": 0.10, "23°C": 0.03, ">=24°C": 0.01}
@@ -2729,8 +2731,8 @@ def test_stop_loss_cancels_resting_recycle998_offer_before_selling(tmp_path, mon
         decision_at_utc="2026-12-01T05:05:00Z", fresh_until_utc="2026-12-01T07:05:00Z",
         evidence_hour=13, mu_fut_c=21.8, sigma_fut_c=0.45, p0_root_sha=p0_sha,
     )
-    asks_13 = {"<=18°C": 0.02, "19°C": 0.05, "20°C": 0.05, "21°C": 0.45, "22°C": 0.20, "23°C": 0.08, ">=24°C": 0.04}
-    bids_13 = {"<=18°C": 0.01, "19°C": 0.03, "20°C": 0.03, "21°C": 0.42, "22°C": 0.17, "23°C": 0.05, ">=24°C": 0.02}
+    asks_13 = {"<=18°C": 0.02, "19°C": 0.05, "20°C": 0.08, "21°C": 0.45, "22°C": 0.20, "23°C": 0.08, ">=24°C": 0.04}
+    bids_13 = {"<=18°C": 0.01, "19°C": 0.03, "20°C": 0.06, "21°C": 0.42, "22°C": 0.17, "23°C": 0.05, ">=24°C": 0.02}
     _insert_ws_snapshot(
         conn, seq=2, station="ZUUU", day="2026-12-01", tz="Asia/Shanghai",
         observed_at="2026-12-01T05:05:50Z", asks=asks_13, bids=bids_13,
@@ -2817,6 +2819,7 @@ def test_sw2_select_action_blocks_thin_steady_wall_allows_huge_edge_and_exempts_
         "uncensored_sigma_penalty_k": 0.0,
         "steady_ask_depth_wall_k": 0.08,
         "steady_min_kelly_f": 0.0,
+        "require_bayes_product_dominance_1b": False,
         "spread_penalty_k": 0.35,
         "spread_free_allowance": 0.04,
         "min_ask": 0.18,
@@ -2966,6 +2969,7 @@ def test_t3_select_action_defers_thin_early_non_surge_allows_midday_huge_edge_an
         "steady_ask_depth_wall_k": 0.0,
         "prepeak_horizon_penalty_k": 0.025,
         "steady_min_kelly_f": 0.0,
+        "require_bayes_product_dominance_1b": False,
         "spread_penalty_k": 0.35,
         "spread_free_allowance": 0.04,
         "min_ask": 0.18,
@@ -3140,6 +3144,7 @@ def test_steady_min_kelly_select_action_blocks_midprice_trap_keeps_high_ask_and_
         "steady_ask_depth_wall_k": 0.08,
         "prepeak_horizon_penalty_k": 0.0,
         "steady_min_kelly_f": 0.30,
+        "require_bayes_product_dominance_1b": False,
         "spread_penalty_k": 0.35,
         "spread_free_allowance": 0.04,
         "min_ask": 0.18,
@@ -3394,6 +3399,140 @@ def test_madis_soft_bucket_exceeded_refusal_since_awc_and_fail_soft() -> None:
         conn, station_id="KLGA", bucket_upper_c=10.8333, now_utc="2026-12-09T17:41:55Z"
     ) == "madis_soft_bucket_exceeded"
     conn.close()
+
+
+def test_plan_a_bayes_product_dominance_1b_veto_fallthrough_and_stub_cap() -> None:
+    """Plan A (0-DOF): solo TAKER_1B requires P1(k*)*q_mid_safe(k*) >= max_{j!=k*} P1(j)*q_mid_safe(j).
+    When a rival dominates, TAKER_1B is vetoed and naturally falls through to TAKER_2B; empty-book
+    wide stub asks on rivals are spread-capped and must never falsely veto TAKER_1B.
+    """
+    cfg = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "require_bayes_product_dominance_1b": True,
+        "enable_2b_cover": True,
+        "enable_maker_wide": False,
+        "max_spread": 0.10,
+    }
+    # 1) Narrow P1 lead (0.46 vs 0.42) while market prefers 21°C (0.50 vs 0.25):
+    #    rival odds ratio = (0.42/0.46) * (0.49/0.24) = 1.864 > 1.0 -> veto 1B, fall through to 2B!
+    p1_flip = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.46, "21°C": 0.42, "22°C": 0.08, "23°C": 0.03, ">=24°C": 0.01}
+    b_flip = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ORDERED_C, geometry=GEOM_C, p1_probabilities=p1_flip, p_seb=p1_flip,
+        mu_fut_c=20.4, tau=0.55, p_peak_locked=0.35, sigma_fut_eff_c=0.55,
+        hard_excluded_buckets=["<=18°C", "19°C"],
+        brake_mode="p1_entropy_brake", brake_entropy_c=0.055,
+    )
+    assert b_flip is not None and b_flip["mode_bucket"] == "20°C"
+    asks_flip = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.24, "21°C": 0.48, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.02}
+    bids_flip = {k: max(0.01, round(v - 0.02, 2)) for k, v in asks_flip.items()}
+    book_flip = _book_rows(ORDERED_C, asks_flip, bids_flip, depths={"20°C": 25.0, "21°C": 25.0})
+
+    res_fb = L.select_seb_bsm_p1_action(
+        ordered_buckets=ORDERED_C, belief=b_flip, book_buckets=book_flip,
+        hard_excluded_buckets=["<=18°C", "19°C"], local_hour=13, cfg=cfg,
+    )
+    assert res_fb["selected"] is not None
+    assert res_fb["selected"]["execution_mode"] == L.MODE_TAKER_2B
+    assert res_fb["selected"]["buckets"] == ("20°C", "21°C")
+    assert res_fb["best_raw"]["bayes_product_rival_ratio"] > 1.0
+
+    # With 2B disabled, explicit refusal explains the Bayes-product veto
+    res_no2b = L.select_seb_bsm_p1_action(
+        ordered_buckets=ORDERED_C, belief=b_flip, book_buckets=book_flip,
+        hard_excluded_buckets=["<=18°C", "19°C"], local_hour=13, cfg={**cfg, "enable_2b_cover": False},
+    )
+    assert res_no2b["selected"] is None
+    assert str(res_no2b["refusal"]).startswith("mode_bayes_product_dominated:")
+
+    # 2) Strong unimodal P1 lead (0.68 vs 0.18) with aligned/moderate rival -> ratio <= 1.0 -> TAKER_1B passes!
+    p1_dom = {"<=18°C": 0.0, "19°C": 0.0, "20°C": 0.68, "21°C": 0.18, "22°C": 0.09, "23°C": 0.03, ">=24°C": 0.02}
+    b_dom = L.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ORDERED_C, geometry=GEOM_C, p1_probabilities=p1_dom, p_seb=p1_dom,
+        mu_fut_c=20.1, tau=0.55, p_peak_locked=0.50, sigma_fut_eff_c=0.45,
+        hard_excluded_buckets=["<=18°C", "19°C"],
+        brake_mode="p1_entropy_brake", brake_entropy_c=0.055,
+    )
+    assert b_dom is not None
+    asks_dom = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.36, "21°C": 0.40, "22°C": 0.12, "23°C": 0.05, ">=24°C": 0.02}
+    bids_dom = {k: max(0.01, round(v - 0.02, 2)) for k, v in asks_dom.items()}
+    book_dom = _book_rows(ORDERED_C, asks_dom, bids_dom, depths={"20°C": 25.0, "21°C": 25.0})
+    res_dom = L.select_seb_bsm_p1_action(
+        ordered_buckets=ORDERED_C, belief=b_dom, book_buckets=book_dom,
+        hard_excluded_buckets=["<=18°C", "19°C"], local_hour=13, cfg=cfg,
+    )
+    assert res_dom["selected"] is not None
+    assert res_dom["selected"]["execution_mode"] == L.MODE_TAKER_1B
+    assert res_dom["selected"]["bucket"] == "20°C"
+    assert res_dom["selected"]["bayes_product_rival_ratio"] <= 1.0
+
+    # 3) Empty-book wide stub ask on rival (bid=0.01, ask=0.95): spread-capped at 0.01+0.10=0.11 -> q_mid_safe=0.06
+    #    Must NEVER fabricate fake rival dominance against 20°C!
+    asks_stub = {**asks_dom, "21°C": 0.95}
+    bids_stub = {**bids_dom, "21°C": 0.01}
+    book_stub = _book_rows(ORDERED_C, asks_stub, bids_stub, depths={"20°C": 25.0, "21°C": 25.0})
+    res_stub = L.select_seb_bsm_p1_action(
+        ordered_buckets=ORDERED_C, belief=b_dom, book_buckets=book_stub,
+        hard_excluded_buckets=["<=18°C", "19°C"], local_hour=13, cfg=cfg,
+    )
+    assert res_stub["selected"] is not None
+    assert res_stub["selected"]["execution_mode"] == L.MODE_TAKER_1B
+    assert res_stub["selected"]["bayes_product_rival_ratio"] < 0.20
+
+
+def test_plan_a_p1_bid_net_stop_policy_spread_aware_ev_and_dead_bucket() -> None:
+    """Plan A (0-DOF): p1_bid_net stops ONLY when losing AND (dead bucket OR P1 < realizable FAK sell price)."""
+    # Case 1: bid=0.22, ask=0.27 (mid=0.245, exec_sell_px=0.21), P1=0.24:
+    #   Old p1_mid triggered (0.24 <= 0.245), burning spread; p1_bid_net HOLDS (0.24 >= 0.21)!
+    ev_mid = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.24, p1_bucket=0.24,
+        best_bid=0.22, best_ask=0.27, stop_policy="p1_mid",
+    )
+    ev_net = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.24, p1_bucket=0.24,
+        best_bid=0.22, best_ask=0.27, stop_policy="p1_bid_net",
+        stop_walk_ticks=1, tick_size=0.01,
+    )
+    assert ev_mid["trigger"] is True
+    assert ev_net["trigger"] is False
+    assert ev_net["exec_sell_px"] == pytest.approx(0.21)
+    assert ev_net["edge_vs_exec_sell"] == pytest.approx(0.03)
+    assert ev_net["reason"] == "edge_still_positive"
+
+    # Case 2: P1=0.20 < exec_sell_px=0.21 (even on 0.001 tick -> stop_step=0.01) -> TRIGGERS!
+    ev_trig = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.20, p1_bucket=0.20,
+        best_bid=0.22, best_ask=0.27, stop_policy="p1_bid_net",
+        stop_walk_ticks=1, tick_size=0.001,
+    )
+    assert ev_trig["trigger"] is True
+    assert ev_trig["exec_sell_px"] == pytest.approx(0.21)
+    assert ev_trig["reason"] == "stop_loss_bid_net_triggered"
+
+    # Case 3: Physically dead bucket ALWAYS triggers when losing, even if stale P1 > exec_sell_px
+    ev_dead = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.50, p1_bucket=0.50,
+        best_bid=0.22, best_ask=0.27, is_dead_bucket=True,
+        stop_policy="p1_bid_net", stop_walk_ticks=1, tick_size=0.01,
+    )
+    assert ev_dead["trigger"] is True
+    assert ev_dead["reason"] == "stop_loss_dead_bucket"
+
+    # Case 4: Low bid near stop_min_bid=0.02 floors exec_sell_px at 0.02
+    ev_floor_hold = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.025, p1_bucket=0.025,
+        best_bid=0.02, best_ask=0.04, stop_policy="p1_bid_net",
+        stop_min_bid=0.02, stop_walk_ticks=1, tick_size=0.01,
+    )
+    assert ev_floor_hold["exec_sell_px"] == pytest.approx(0.02)
+    assert ev_floor_hold["trigger"] is False
+    ev_floor_trig = L.evaluate_stop_loss_mid(
+        entry_px=0.35, p_seb_bucket=0.015, p1_bucket=0.015,
+        best_bid=0.02, best_ask=0.04, stop_policy="p1_bid_net",
+        stop_min_bid=0.02, stop_walk_ticks=1, tick_size=0.01,
+    )
+    assert ev_floor_trig["trigger"] is True
+    assert ev_floor_trig["reason"] == "stop_loss_bid_net_triggered"
+
 
 
 

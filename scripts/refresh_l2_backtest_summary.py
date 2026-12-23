@@ -136,6 +136,11 @@ def _build_rule_label() -> str:
             parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}/h2p≤{h2p}h")
         else:
             parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
+    if seb.get("require_bayes_product_dominance_1b"):
+        parts.append("1B乘积占优门")
+    sp_pol = str(seb.get("stop_policy") or "").strip().lower()
+    if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
+        parts.append("p1_bid_net止损")
     if obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
         parts.append("早盘偏移A→P1主线→午后辅助B(纯P1让行)")
     if obs.get("require_sky_agreement_a") is False:

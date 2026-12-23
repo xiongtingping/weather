@@ -42,7 +42,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg["brake_mode"] == "p1_entropy_brake"
     assert cfg["brake_entropy_c"] == pytest.approx(0.055)
     assert cfg["disagree_penalty_k"] == pytest.approx(0.0)
-    assert cfg["stop_policy"] == "p1_mid"
+    assert cfg["stop_policy"] == "p1_bid_net"
+    assert cfg["require_bayes_product_dominance_1b"] is True
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
     assert cfg["falling_knife_low_px_k"] == pytest.approx(0.35)
     assert "falling_knife_low_px_anchor" not in cfg
@@ -492,4 +493,46 @@ def test_causal_metar_enforces_charter276_speci_exclusion_and_us_f_quantization_
     assert hb_sub == pytest.approx(22.0)
     ex_sub = rlc.hard_bound_excluded_buckets(ordered_f, hi_map_f, hb_sub)
     assert "70-71°F" in ex_sub
+
+
+def test_plan_a_replay_judges_pass_stop_walk_ticks_and_honor_p1_bid_net() -> None:
+    """Verify live seb_edge_stop_lane and both L2 replay judges share identical production
+    select_seb_bsm_p1_action (require_bayes_product_dominance_1b) and evaluate_stop_loss_mid
+    (p1_bid_net) contracts with zero drift."""
+    import inspect
+
+    rlc_src = inspect.getsource(rlc.simulate_seb_regime)
+    ojp_src = inspect.getsource(jpl2.simulate_joint_portfolio)
+    assert "select_seb_bsm_p1_action(" in rlc_src and "evaluate_stop_loss_mid(" in rlc_src and "stop_policy=" in rlc_src
+    assert "select_seb_bsm_p1_action(" in ojp_src and "evaluate_stop_loss_mid(" in ojp_src and "stop_policy=" in ojp_src
+    # Confirm live config flows into evaluate_stop_loss_mid cleanly (both explicit and default stop_walk_ticks=1)
+    cfg_seb = load_strategy_lanes()["lanes"]["seb_edge_stop"]
+    assert cfg_seb["stop_policy"] == "p1_bid_net"
+    assert cfg_seb["require_bayes_product_dominance_1b"] is True
+    ev_def = seb_lane.evaluate_stop_loss_mid(
+        entry_px=0.40,
+        p_seb_bucket=0.25,
+        p1_bucket=0.25,
+        best_bid=0.23,
+        best_ask=0.28,
+        stop_min_bid=float(cfg_seb["stop_min_bid"]),
+        max_stop_spread=float(cfg_seb["max_stop_spread"]),
+        stop_policy=str(cfg_seb["stop_policy"]),
+    )
+    ev_exp = seb_lane.evaluate_stop_loss_mid(
+        entry_px=0.40,
+        p_seb_bucket=0.25,
+        p1_bucket=0.25,
+        best_bid=0.23,
+        best_ask=0.28,
+        stop_min_bid=float(cfg_seb["stop_min_bid"]),
+        max_stop_spread=float(cfg_seb["max_stop_spread"]),
+        stop_policy=str(cfg_seb["stop_policy"]),
+        stop_walk_ticks=int(cfg_seb["stop_walk_ticks"]),
+        tick_size=0.01,
+    )
+    assert ev_def == ev_exp
+    assert ev_def["exec_sell_px"] == pytest.approx(0.22)
+    assert ev_def["trigger"] is False
+
 

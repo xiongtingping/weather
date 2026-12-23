@@ -5020,7 +5020,7 @@ _SEB_LANE_SETTING_KEYS: tuple[str, ...] = (
     "min_leg_p_exec_2b", "min_pair_cost_2b", "max_pair_spread_sum_2b",
     "min_pair_share_ev_roi_2b", "stop_min_bid", "max_stop_spread",
     "stop_min_bid_depth_shares", "stop_require_newer_evidence_hour",
-    "min_ask", "max_ask", "max_spread", "min_ask_depth_usdc",
+    "min_ask", "max_ask", "max_spread", "require_bayes_product_dominance_1b", "min_ask_depth_usdc",
     "max_leg_notional_usdc", "enable_2b_cover", "max_pair_cost_2b",
     "max_pair_notional_usdc", "enable_maker_wide", "min_maker_edge",
     "min_maker_spread", "enable_stop_loss", "stop_policy",

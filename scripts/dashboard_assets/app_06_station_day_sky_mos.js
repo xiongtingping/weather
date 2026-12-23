@@ -2414,7 +2414,9 @@ function sdObsShiftPanel(day){
         ? pill("准入", `τ≥${fmtPct(HS.min_entry_tau)} · 距预计峰值 ≤${fmtH(HS.max_entry_hours_to_peak)}`)
         : pill("准入", `单一 τ≥${fmtPct(HS.min_entry_tau)} (无时钟限)`));
     const askCapM = `${fmtAsk(HS.min_ask)}–${fmtAsk(HS.max_ask)}${HS.f_afternoon_max_ask != null ? ` (°F≤${fmtAsk(HS.f_afternoon_max_ask)})` : ""}`;
-    const stopPolicyTxt = HS.stop_policy === "p1_mid" ? "P1 ≤ 止损中价（纯P1）" : "双模 ≤ 止损中价";
+    const stopPolicyTxt = HS.stop_policy === "p1_bid_net"
+      ? "P1 < 实得卖价（0参现值止损）"
+      : (HS.stop_policy === "p1_mid" ? "P1 ≤ 止损中价（纯P1）" : "双模 ≤ 止损中价");
     const stopFoot = HS.enable_stop_loss === true
       ? `<span class="sd-sg-badge stop">FAK 止损</span><span><b class="mono">${sdEsc(fmtHrs(HS.stop_local_hours, []))}</b> ${HS.stop_require_newer_evidence_hour ? "证据更新后" : ""}买一低于入场且死桶或${stopPolicyTxt}（点差 ≤${sdEsc(fmtAsk(HS.max_stop_spread))} · 买一 ≥${sdEsc(fmtAsk(HS.stop_min_bid))} · 深 ≥${sdEsc(String(HS.stop_min_bid_depth_shares ?? "—"))} 股，自动撤 0.999）；止损/死桶下小时独立复入（≤${sdEsc(String(HS.max_entries_per_station_day ?? "—"))} 轮，禁重买旧桶）</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}`
       : `<span class="sd-sg-badge off">${HS.enable_stop_loss === false ? "止损关闭" : "止损待更新"}</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}`;
@@ -2423,6 +2425,9 @@ function sdObsShiftPanel(day){
       `点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_spread))}</b>（超 ${sdEsc(fmtAsk(spFree))} ×${sdEsc(fmtK(spK, 2))}）`,
       `连续方程 <b class="mono">${sdEsc(fmtPct(HS.steady_min_kelly_f ?? 0.28))}·(1−ask) + ${sdEsc(fmtK(HS.falling_knife_low_px_k ?? 0.35, 2))}·跌刀·(1−ask)</b>`,
     ];
+    if(HS.require_bayes_product_dominance_1b === true){
+      riskPartsM.push(`0参贝叶斯乘积占优门 <b class="mono">P1·q_mid 须居首（否→降级2B）</b>`);
+    }
     if(HS.steady_ask_depth_wall_k != null && Number(HS.steady_ask_depth_wall_k) > 0){
       riskPartsM.push(`卖盘厚墙 <b class="mono">k=${sdEsc(fmtK(HS.steady_ask_depth_wall_k, 2))}</b>`);
     }

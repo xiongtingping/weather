@@ -1,7 +1,7 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-23T02:06:00Z",
-  "rationale": "Active lanes (2026-12-23 v35 OBS_A P1_LINSP_NOLEAD_T35): (1) Execution order OBS_A (morning pure P_seb shift, min_tau_pos_a=min_tau_neg_a=0.35 monotone plateau) -> P1主线 (pure-P1 primary, dedup_mode=none, zero OBS_B interference) -> OBS_B (pure-P1 auxiliary 2B, use_pure_p1_b=true, dedup_mode=decouple_a_yield_b yields to active SEB while keeping a_blocks_b). (2) OBS_A pure subtraction (-2 constants): pure linear spread penalty spread_penalty_frac_a=0.50 & spread_penalty_free_a=0.0, zero hard shift lead min_seb_shift_lead_a=0.0 (OOS45 OBS_A +$37.84 -> +$44.47, joint +$157.34 -> +$163.03, Sharpe 6.34 -> 6.72, 101.3% retention), require_sky_agreement_a=false, wind agreement=true. (3) seb_edge_stop: pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + p1_mid stop-loss (all nested-OOS optimal under v35).",
+  "updated_at_utc": "2026-12-23T16:45:00Z",
+  "rationale": "Active lanes (2026-12-23 Plan A: 0-DOF Bayes-Product Dominance 1B Gate + p1_bid_net Net-EV Stop): (1) Execution order OBS_A (morning pure P_seb shift, min_tau_pos_a=min_tau_neg_a=0.35) -> P1主线 (pure-P1 primary, dedup_mode=none, zero OBS_B interference) -> OBS_B (pure-P1 auxiliary 2B, use_pure_p1_b=true, dedup_mode=decouple_a_yield_b yields to active SEB while keeping a_blocks_b). (2) OBS_A: linear spread penalty spread_penalty_frac_a=0.50 & spread_penalty_free_a=0.0, min_seb_shift_lead_a=0.0, require_sky_agreement_a=false, wind agreement=true. (3) seb_edge_stop: pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + 0-DOF TAKER_1B Bayes-product dominance gate (require_bayes_product_dominance_1b=true, natural fallback to TAKER_2B) + 0-DOF realizable net-bid EV stop-loss (stop_policy=p1_bid_net).",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -183,6 +183,7 @@
       "min_ask": 0.18,
       "max_ask": 0.76,
       "max_spread": 0.1,
+      "require_bayes_product_dominance_1b": true,
       "min_ask_depth_usdc": 1.5,
       "max_leg_notional_usdc": 3.85,
       "enable_2b_cover": true,
@@ -200,7 +201,7 @@
       "kelly_sizing_enabled": false,
       "require_consistent_sat_mode": false,
       "enable_stop_loss": true,
-      "stop_policy": "p1_mid",
+      "stop_policy": "p1_bid_net",
       "stop_min_bid": 0.02,
       "stop_walk_ticks": 1,
       "stop_min_bid_depth_shares": 1.0,
@@ -218,7 +219,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-22 A2+P1）：彻底脱钩 Stage-A 私有 P_seb 与 0.145*(1-p_peak_locked)，dedup_mode=none 零 OBS_A/B 持仓拦截（OBS_B 后置让行），唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.055*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask)，单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免），全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35、walk_only_when_needed=True；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与纯 P1 确认 0.04 / 股数加权 EV +6%；p1_mid 主动止损（死桶免受同小时/卫星拦截）。"
+      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-23 方案 A）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截（OBS_B 后置让行），唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.055*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门（require_bayes_product_dominance_1b=true，未过自然降级 TAKER_2B），单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免），全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与纯 P1 确认 0.04 / 股数加权 EV +6%；p1_bid_net 零参净卖价现值止损（P1 < 实得卖价或物理死桶才平仓，死桶免受同小时/卫星拦截）。"
     },
     "tail_overpriced_no": {
       "enabled": false,

@@ -3,7 +3,7 @@
 ## 目标与现行生产车道
 - **总纲**：实盘无自动买 NO 车道；`basket` 永久停买（`enabled=false`），仅驱 P0/P1 生产链；开关与预算（`STAKE_DIALS`，宪章 252）由 `config/trading/strategy_lanes_v1.json`（`strategy_lanes.py`）托管。
 - **`obs_vs_fc_shift`（`bayes_basket_target/obs_vs_fc_shift_lane.py`）**：`max_evidence_lag_hours=0`，同轮 `OBS_A -> SEB -> OBS_B`，`decouple_a_yield_b`；A（37 `C` 站早盘 `tau∈[0.30,0.50)` `P_seb` 买 YES），B（49 站午后 `tau≥0.45` 纯 `P1` 纠缠双桶辅助，遇活跃 `SEB` 让行，禁白天丢星）。
-- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：纯 `P1` 主执行线（`p0_seb_bayes_v34`，`dedup_mode=none` 零 `OBS` 拦截），经归一化香农熵刹车（`c_H=0.055`，零 `P_seb` 耦合）与纯凯利 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），`p1_mid` 止损。
+- **`seb_edge_stop`（`bayes_basket_target/seb_edge_stop_lane.py`）**：纯 `P1` 主执行线（`p0_seb_bayes_v34`，`dedup_mode=none` 零 `OBS` 拦截），经归一化香农熵刹车（`c_H=0.055`）、`1B` 零参贝叶斯乘积占优门（未过降级 `2B`）与纯凯利 49 站 `TAKER_1B/2B` 买 YES（`max_evidence_lag_hours=0`），`p1_bid_net` 净卖价现值止损。
 - **`certain_win_recycle`（宪章 100/264，`bayes_basket_target/certain_win_recycle.py`）**：已锁必胜份额在新鲜官方 `0.001` tick 盘口挂 `0.999` GTC 卖出回笼资金。
 
 ## 概率引擎与预报源

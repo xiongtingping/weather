@@ -801,7 +801,7 @@ const LC_LANES = {
     on:"实盘举旗时，同轮顺序 早盘偏移A → P1主线 → 午后辅助B：早盘偏移A（37 °C 站 P_seb 单桶偏移）最先入场；午后辅助B（49 站纯 P1 纠缠双桶）遇活跃 P1主线自动让行",
     off:"整条车道跳过：不评估、不发新单；已买到的腿照常持有到结算"},
   seb_edge_stop: {name:"P1主线（纯P1单/双桶+止损）",
-    on:"实盘举旗时，纯 P1 归一化香农熵刹车 P_exec = max(0, P1 − cH·H̃(P1))，dedup_mode=none 零 OBS 拦截，执行 P1主线·1B / 2B 与 p1_mid 止损",
+    on:"实盘举旗时，纯 P1 归一化香农熵刹车 P_exec = max(0, P1 − cH·H̃(P1))，1B 0参贝叶斯乘积占优门（未过自然降级2B），dedup_mode=none 零 OBS 拦截，执行 P1主线·1B / 2B 与 p1_bid_net 现值止损",
     off:"整条车道跳过：不评估、不发新单"},
   tail_overpriced_no: {name:"双模证伪 NO 线",
     on:"实盘举旗时，全 49 站当地 10–17h 对双模同时判低（max(P1,P_seb)≤0.10）而盘口买一虚高（YES_bid∈[0.18,0.85]、点差≤0.12、不与己方 YES 同桶对冲）的桶 FOK 买入 NO（1/4 凯利，单腿硬顶由单笔按钮控，默认 6U），锁胜后由 0.999 回收",
@@ -837,8 +837,9 @@ function _lcLaneLiveOnText(key){
       const h2pTxt = (HS.max_entry_hours_to_peak != null && Number(HS.max_entry_hours_to_peak) > 0)
         ? ` & h2p≤${HS.max_entry_hours_to_peak}h`
         : "（无时钟硬限）";
-      const stopTxt = HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_mid"})`;
-      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行 P1主线·1B${HS.enable_2b_cover ? "+2B" : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+      const stopTxt = HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`;
+      const bayesDomTxt = HS.require_bayes_product_dominance_1b ? " + 1B乘积占优门" : "";
+      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行 P1主线·1B${HS.enable_2b_cover ? "+2B" : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
     }
   }
   return (LC_LANES[key] && LC_LANES[key].on) || "";
