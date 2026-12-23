@@ -5567,7 +5567,7 @@ def _obs_vs_fc_shift_view(
         "max_evidence_lag_hours": cfg.get("max_evidence_lag_hours"),
         "use_calibrated_seb_shift_a": use_cal_seb_cfg,
         "use_calibrated_seb_mode_a": use_cal_seb_cfg,
-        "min_seb_shift_lead_a": float(cfg.get("min_seb_shift_lead_a", 0.05)),
+        "min_seb_shift_lead_a": float(cfg.get("min_seb_shift_lead_a", 0.0)),
         "min_kelly_f_a": cfg.get("min_kelly_f_a"),
         "min_kelly_f_b": cfg.get("min_kelly_f_b"),
         "require_zone_zero_b": bool(cfg.get("require_zone_zero_b", False)),
@@ -5579,7 +5579,7 @@ def _obs_vs_fc_shift_view(
         "walk_ticks": walk_ticks_a_cfg,
         "max_spread_a": float(cfg.get("max_spread_a", 0.10)),
         "spread_penalty_frac_a": float(cfg.get("spread_penalty_frac_a", 0.50)),
-        "spread_penalty_free_a": float(cfg.get("spread_penalty_free_a", 0.02)),
+        "spread_penalty_free_a": float(cfg.get("spread_penalty_free_a", 0.0)),
         "min_abs_obs_vs_p0_b_a": (
             float(cfg["min_abs_obs_vs_p0_b_a"])
             if cfg.get("min_abs_obs_vs_p0_b_a") is not None

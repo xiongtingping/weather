@@ -3332,7 +3332,7 @@ def plan_obs_vs_fc_shift(
                         refuse_a(f"obs_vs_p0_mismatch:{obs_p0:+.2f}_vs_z{z:+d}")
                         break
                 if cal_seb_a and seb_target_prob is not None and seb_p0_prob is not None:
-                    min_lead_a = float(cfg.get("min_seb_shift_lead_a", 0.05))
+                    min_lead_a = float(cfg.get("min_seb_shift_lead_a", 0.0))
                     if float(seb_target_prob) < float(seb_p0_prob) + min_lead_a - 1e-12:
                         refuse_a(
                             f"seb_shift_lead_weak:{float(seb_target_prob):.3f}_vs_p0_{float(seb_p0_prob):.3f}"
@@ -3452,7 +3452,7 @@ def plan_obs_vs_fc_shift(
                     break
 
                 sp_pen_frac_a = float(cfg.get("spread_penalty_frac_a", 0.50))
-                sp_pen_free_a = float(cfg.get("spread_penalty_free_a", 0.02))
+                sp_pen_free_a = float(cfg.get("spread_penalty_free_a", 0.0))
                 sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
                 fallback_max_leg_a = max(
                     float(cfg.get("max_leg_notional_usdc_a", 2.75)),

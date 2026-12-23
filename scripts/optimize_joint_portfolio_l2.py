@@ -653,9 +653,9 @@ def simulate_joint_portfolio(
                                     sky_tol_a = float(cfg_obs.get("sky_oppose_tolerance_c", 0.02))
                                     req_wind_a = bool(cfg_obs.get("require_wind_agreement_a", True))
                                     wind_tol_a = float(cfg_obs.get("wind_oppose_tolerance_c", 0.0))
-                                    min_lead_a = float(cfg_obs.get("min_seb_shift_lead_a", 0.05))
+                                    min_lead_a = float(cfg_obs.get("min_seb_shift_lead_a", 0.0))
                                     sp_pen_frac_a = float(cfg_obs.get("spread_penalty_frac_a", 0.50))
-                                    sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.02))
+                                    sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.0))
                                     sky_ok = (not req_sky_a) or (not ((z_a > 0 and sky_c < -sky_tol_a - 1e-12) or (z_a < 0 and sky_c > sky_tol_a + 1e-12)))
                                     wind_ok = (not req_wind_a) or (not ((z_a > 0 and wind_c < -wind_tol_a - 1e-12) or (z_a < 0 and wind_c > wind_tol_a + 1e-12)))
                                     lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12

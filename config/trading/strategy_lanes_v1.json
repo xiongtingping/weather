@@ -1,7 +1,7 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-23T01:06:00Z",
-  "rationale": "Active lanes (2026-12-23 v35 OBS_A tau alignment): (1) Execution order OBS_A (morning P_seb shift, min_tau_pos_a=min_tau_neg_a=0.35 monotone plateau under WN3+v35: OOS45 +$18.49 / 96.6% ret / ALL60 +$14.65) -> P1主线 (pure-P1 primary, dedup_mode=none, zero OBS_B interference) -> OBS_B (pure-P1 auxiliary 2B, use_pure_p1_b=true, dedup_mode=decouple_a_yield_b yields to active SEB while keeping a_blocks_b). (2) OBS_A Plan 2: spread_penalty_frac_a=0.50 & spread_penalty_free_a=0.02, require_sky_agreement_a=false, wind agreement=true & min_seb_shift_lead_a=0.05. (3) seb_edge_stop: pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + p1_mid stop-loss (all nested-OOS optimal under v35).",
+  "updated_at_utc": "2026-12-23T02:06:00Z",
+  "rationale": "Active lanes (2026-12-23 v35 OBS_A P1_LINSP_NOLEAD_T35): (1) Execution order OBS_A (morning pure P_seb shift, min_tau_pos_a=min_tau_neg_a=0.35 monotone plateau) -> P1主线 (pure-P1 primary, dedup_mode=none, zero OBS_B interference) -> OBS_B (pure-P1 auxiliary 2B, use_pure_p1_b=true, dedup_mode=decouple_a_yield_b yields to active SEB while keeping a_blocks_b). (2) OBS_A pure subtraction (-2 constants): pure linear spread penalty spread_penalty_frac_a=0.50 & spread_penalty_free_a=0.0, zero hard shift lead min_seb_shift_lead_a=0.0 (OOS45 OBS_A +$37.84 -> +$44.47, joint +$157.34 -> +$163.03, Sharpe 6.34 -> 6.72, 101.3% retention), require_sky_agreement_a=false, wind agreement=true. (3) seb_edge_stop: pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + p1_mid stop-loss (all nested-OOS optimal under v35).",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -83,14 +83,14 @@
       "max_ask_a": 0.76,
       "max_spread_a": 0.1,
       "spread_penalty_frac_a": 0.5,
-      "spread_penalty_free_a": 0.02,
+      "spread_penalty_free_a": 0.0,
       "min_ask_depth_usdc_a": 2.0,
       "max_leg_notional_usdc_a": 2.75,
       "min_abs_obs_vs_p0_b_a": 0.0,
       "forbid_mkt_mode_a": false,
       "require_non_negative_seb_edge_a": true,
       "use_calibrated_seb_shift_a": true,
-      "min_seb_shift_lead_a": 0.05,
+      "min_seb_shift_lead_a": 0.0,
       "min_kelly_f_a": 0.15,
       "min_seb_edge_a": 0.0,
       "min_kelly_f_b": 0.25,
@@ -119,7 +119,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "偏移/辅助线 v18（2026-12-22 A2+P1 + 早盘A 方案2 去硬编码）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注。同轮顺序 早盘偏移A -> P1主线 -> 午后辅助B：早盘偏移A（37 °C 站，P_seb 驱动，最先入场）：tau∈[0.30, 0.50)，ΔP≥+5%，1-DOF 凯利 0.15*(1-ask)，点差扣减参数化 0.50*max(0, sp-0.02)，ask∈[0.05, 0.76]，max_spread_a=0.10，关闭重复扣减的辐射反向硬门（require_sky_agreement_a=false），保留风场方向确认（require_wind_agreement_a=true），与 P1主线完全解耦。午后辅助B（49 站午后纠缠双桶，P1主线的纯 P1 辅助补位，use_pure_p1_b=true 零 P_seb 耦合）：tau>=0.45，1-DOF 凯利 0.25*(1-合价) + 纯 P1 股数加权 EV ROI>=+4%，max_pair_spread_sum_b=0.24，dedup_mode=decouple_a_yield_b 遇活跃 P1主线持仓自动让行且保留早盘存活 A 互斥。",
+      "note": "偏移/辅助线 v19（2026-12-23 早盘A 删2常数极简化 P1_LINSP_NOLEAD_T35）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注。同轮顺序 早盘偏移A -> P1主线 -> 午后辅助B：早盘偏移A（37 °C 站，纯 P_seb 驱动，最先入场）：tau∈[0.35, 0.50)，取消硬领先门槛（min_seb_shift_lead_a=0），1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.05, 0.76]，max_spread_a=0.10，关闭重复扣减的辐射反向硬门（require_sky_agreement_a=false），保留风场方向确认（require_wind_agreement_a=true），与 P1主线完全解耦。午后辅助B（49 站午后纠缠双桶，P1主线的纯 P1 辅助补位，use_pure_p1_b=true 零 P_seb 耦合）：tau>=0.45，1-DOF 凯利 0.25*(1-合价) + 纯 P1 股数加权 EV ROI>=+4%，max_pair_spread_sum_b=0.24，dedup_mode=decouple_a_yield_b 遇活跃 P1主线持仓自动让行且保留早盘存活 A 互斥。",
       "fok_retry_seconds": 5.0
     },
     "seb_edge_stop": {
