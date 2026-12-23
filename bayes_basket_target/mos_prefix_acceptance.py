@@ -23,6 +23,7 @@ from .mos_native_shape import (
     TEMPERATURE_REFERENCE_MODE_NATIVE,
     TEMPERATURE_REFERENCE_MODE_OM,
     TEMPERATURE_REFERENCE_MODES,
+    p0_curve_anchor_c,
     p0_unmasked_mean_c,
     validate_native_shape_evidence,
 )
@@ -359,7 +360,10 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                 as_of_utc=as_of_utc,
                 computed_at_utc=computed_at_utc,
             )
-            mu_p0_c = p0_unmasked_mean_c(reference)
+            mu_p0_c = p0_curve_anchor_c(
+                reference,
+                shape_aggregation_mode=native_shape.get('shape_aggregation_mode'),
+            )
         else:
             if native_shape_evidence is not None:
                 raise ContractError('MOS_NATIVE_SHAPE_UNEXPECTED_FOR_OM_MODEL')

@@ -209,10 +209,12 @@ SUPPORTED_BUILDER_PROFILES = frozenset({
     "v30_p3d_pure_no_gpm",
     "v31_gfs_lowcloud_s1b_k1",
     "v35_wn3_t4_abc_s1b_k1",
+    "v36_wn3_t4_abc_ef_s1b_k1",
 })
 ZERO_LEAK_V2_PROFILES = frozenset({
     "v31_gfs_lowcloud_s1b_k1",
     "v35_wn3_t4_abc_s1b_k1",
+    "v36_wn3_t4_abc_ef_s1b_k1",
 })
 
 BRAIN_V29 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
@@ -1098,7 +1100,11 @@ def sync_active_l2_panel(
         if sync_p0_upstream and feat_prof in ZERO_LEAK_V2_PROFILES and not upstream_ok2:
             art_raw_sync = json.loads(active_seb["artifact_path"].read_text(encoding="utf-8"))
             req_shape_agg = str(art_raw_sync.get("shape_aggregation_mode") or "")
-            req_shape_mode = "v3" if req_shape_agg == "SKILL_AGE_DELTA_STITCH_V3" else "v2"
+            req_shape_mode = (
+                "v4_p5"
+                if req_shape_agg == "SKILL_AGE_DELTA_STITCH_V4_P5"
+                else ("v3" if req_shape_agg == "SKILL_AGE_DELTA_STITCH_V3" else "v2")
+            )
             if req_shape_mode == "v2" and feat_prof == "v31_gfs_lowcloud_s1b_k1":
                 _refresh_zero_leakage_panel_v2(
                     p0_trigger_sha=active_p0["p0_fit_sha256"],

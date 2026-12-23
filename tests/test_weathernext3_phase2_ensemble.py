@@ -344,7 +344,7 @@ def test_seven_family_layout_and_exact_train_serve_parity() -> None:
     import fit_p0_ngr as FIT  # noqa: PLC0415
 
     assert NGR.FAMILIES == NGR.NATIVE_ENSEMBLE_FAMILIES + ("GOOGLE_WN3",)
-    assert NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_BOUNDS) == len(NGR.THETA_REG_VEC) == 30
+    assert NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_BOUNDS) == len(NGR.THETA_REG_VEC) == 31
     assert NGR.THETA_NAMES[6] == "beta_GOOGLE_WN3" and "WN3_0P05" in NGR.DET_PRODUCTS
     terrain = NGR.load_terrain_table()
     fit = _fit7()
@@ -396,7 +396,7 @@ def test_a_six_family_fit_serves_bit_for_bit_as_before(monkeypatch: pytest.Monke
     fit6["theta"] = th7[:6] + th7[7:]
     fit6["ens_band_offset"].pop("GOOGLE_WN3")
     fit6["ens_skill_mult"].pop("GOOGLE_WN3")
-    assert len(fit6["theta"]) == 29
+    assert len(fit6["theta"]) == 30
     vec_new, rec_new = _serve(fit6, terrain)
     assert rec_new["wn3_family_seated"] is False and rec_new["fit_families"] == list(NGR.NATIVE_ENSEMBLE_FAMILIES)
     no_families = dict(fit6)

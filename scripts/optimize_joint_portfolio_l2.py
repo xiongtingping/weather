@@ -438,6 +438,8 @@ def simulate_joint_portfolio(
         cfg_seb["min_ask"] = float(p["min_ask_seb"])
     if "steady_min_kelly_f" in p:
         cfg_seb["steady_min_kelly_f"] = float(p["steady_min_kelly_f"])
+    if "brake_entropy_c" in p:
+        cfg_seb["brake_entropy_c"] = float(p["brake_entropy_c"])
     if all_regime_kelly_f > 0.0:
         cfg_seb["steady_min_kelly_f"] = max(float(cfg_seb.get("steady_min_kelly_f", 0.0) or 0.0), all_regime_kelly_f)
     if "pair_min_leg_ask_seb" in p:

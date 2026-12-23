@@ -26,7 +26,7 @@ from .mos_increment_likelihood import (
 from .mos_base_model_reference import RMAX_SCOPE_ALL_SETTLING
 from .mos_native_shape import (
     SHAPE_AGGREGATION_SKILL_AGE, SHAPE_AGGREGATION_SKILL_MODES, TEMPERATURE_REFERENCE_MODE_NATIVE,
-    p0_discrete_mean_c, p0_unmasked_mean_c,
+    p0_curve_anchor_c, p0_discrete_mean_c, p0_unmasked_mean_c,
 )
 from .metar_trajectory import hard_bound_excluded_buckets
 from .dirty_metar_guard import blend_soft_floor_probability_vectors
@@ -442,7 +442,10 @@ def _materialize(root,prefix,artifact,*,decision_at_utc,root_committed_at_utc,ex
         if (not isinstance(shape_systems, list) or not shape_systems
                 or any(not isinstance(s, str) or not s for s in shape_systems)):
             raise ContractError('mos_materializer_native_shape_systems_invalid')
-        expected_mu_p0 = p0_unmasked_mean_c(reference)
+        expected_mu_p0 = p0_curve_anchor_c(
+            reference,
+            shape_aggregation_mode=doc.get('shape_aggregation_mode'),
+        )
         if abs(number(doc['forecast_tmax_c']) - expected_mu_p0) > 1e-6:
             raise ContractError('mos_materializer_p0_centre_mismatch')
     elif doc.get('temperature_reference_mode') == TEMPERATURE_REFERENCE_MODE_NATIVE:

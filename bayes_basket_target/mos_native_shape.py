@@ -24,6 +24,12 @@ from scipy.interpolate import PchipInterpolator
 from .contracts import ContractError
 from .mos_forecast_reference import hourly_axis
 from .mos_increment_likelihood import finite_geometry
+from .p5_clean_curve_v15 import (
+    P5_SHAPE_PRODUCTS_CHARTER267,
+    UKMO_SYSTEM_ID,
+    guarded_cubic_spline_eval,
+    shift_ukmo_period_end_to_midpoint,
+)
 from .physical_increment_evidence import COLLECTION_CLASS, instant, number, sealed, sha, verify
 from .regional_point_lane import SYSTEM_IDS
 
@@ -39,20 +45,24 @@ SHAPE_AGGREGATION_MEDIAN = 'UNWEIGHTED_MEDIAN_V1'
 SHAPE_AGGREGATION_SKILL_AGE = 'SKILL_AGE_WEIGHTED_MEAN_V1'
 SHAPE_AGGREGATION_DELTA_STITCH_V2 = 'SKILL_AGE_DELTA_STITCH_V2'
 SHAPE_AGGREGATION_DELTA_STITCH_V3 = 'SKILL_AGE_DELTA_STITCH_V3'
+SHAPE_AGGREGATION_DELTA_STITCH_V4_P5 = 'SKILL_AGE_DELTA_STITCH_V4_P5'
 SHAPE_AGGREGATION_DELTA_STITCH_MODES = frozenset({
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
     SHAPE_AGGREGATION_DELTA_STITCH_V3,
+    SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
 })
 SHAPE_AGGREGATION_SKILL_MODES = frozenset({
     SHAPE_AGGREGATION_SKILL_AGE,
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
     SHAPE_AGGREGATION_DELTA_STITCH_V3,
+    SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
 })
 SHAPE_AGGREGATION_MODES = frozenset({
     SHAPE_AGGREGATION_MEDIAN,
     SHAPE_AGGREGATION_SKILL_AGE,
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
     SHAPE_AGGREGATION_DELTA_STITCH_V3,
+    SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
 })
 SHAPE_RES_3H_WEIGHT_MULT = 0.50
 SHAPE_3H_MEDIAN_STEP_THRESHOLD_H = 1.5
@@ -82,12 +92,15 @@ SHAPE_PRODUCTS_V2: tuple[str, ...] = (
     'MSM',
 )
 SHAPE_PRODUCTS_V3: tuple[str, ...] = SHAPE_PRODUCTS_V2 + ('WN3_0P05',)
+SHAPE_PRODUCTS_V4_P5: tuple[str, ...] = P5_SHAPE_PRODUCTS_CHARTER267
 SHAPE_SYSTEM_IDS: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS)
 SHAPE_SYSTEM_IDS_V2: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS_V2)
 SHAPE_SYSTEM_IDS_V3: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS_V3)
+SHAPE_SYSTEM_IDS_V4_P5: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS_V4_P5)
 PROD_OF_SYS: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS}
 PROD_OF_SYS_V2: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS_V2}
 PROD_OF_SYS_V3: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS_V3}
+PROD_OF_SYS_V4_P5: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS_V4_P5}
 MAX_SHAPE_ROWS = 768
 SHAPE_AGE_DECAY_HOURS = 36.0
 SHAPE_AGE_CAP_HOURS = 48.0
@@ -95,12 +108,13 @@ SHAPE_MAE_FLOOR_C = 0.4
 SHAPE_SPREAD_CAP_C = 6.0
 DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[1] / 'config' / 'ui' / 'mos_native_shape_skill_v1.json'
 DEFAULT_SKILL_PATH_V2 = Path(__file__).resolve().parents[1] / 'config' / 'ui' / 'mos_native_shape_skill_v2.json'
+DEFAULT_SKILL_PATH_V3 = Path(__file__).resolve().parents[1] / 'config' / 'ui' / 'mos_native_shape_skill_v3.json'
 
 
 def default_skill_path_for_mode(aggregation_mode: str) -> Path:
     """Resolve canonical diurnal-shape skill table path for an aggregation mode."""
-    if aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3:
-        return DEFAULT_SKILL_PATH_V2
+    if aggregation_mode in (SHAPE_AGGREGATION_DELTA_STITCH_V3, SHAPE_AGGREGATION_DELTA_STITCH_V4_P5):
+        return DEFAULT_SKILL_PATH_V3
     return DEFAULT_SKILL_PATH
 
 _SHAPE_FIELDS = frozenset({
@@ -186,11 +200,15 @@ def _parse_local_hourly_curve_meta(
     event_date: str,
     settlement_timezone: str,
     require_24h_axis: bool = True,
+    use_p5_clean: bool = False,
+    system_id: str = '',
+    run_init_utc: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, bool, float] | None:
-    """Parse & PCHIP-interpolate one native deterministic curve onto local 0..23h.
+    """Parse & interpolate one native deterministic curve onto local 0..23h.
 
     Returns ``(arr_24, cov_mask_24, is_3h_run, med_step_h)`` where:
-      - ``arr_24`` is the 24-hour PCHIP curve (clamped at endpoints for V1 parity),
+      - ``arr_24`` is the 24-hour curve (PCHIP for V1..V3; guarded Natural CubicSpline on
+        coarse ``>=1.5h`` grids + UKMO period-midpoint shift when ``use_p5_clean=True``),
       - ``cov_mask_24`` marks hours truly inside ``[x_arr[0], x_arr[-1]]`` (for S4b delta stitching),
       - ``is_3h_run`` dynamically detects coarse 3-hourly runs from native daytime knot spacing (S1b).
     """
@@ -212,16 +230,21 @@ def _parse_local_hourly_curve_meta(
         return None
     if not isinstance(raw, dict) or len(raw) < 5:
         return None
-    pts: list[tuple[float, float]] = []
+    pts_utc: list[tuple[datetime, float]] = []
     for k, v in raw.items():
         if v is None:
             continue
         try:
-            ts = instant(k).timestamp()
+            dt_u = instant(k)
             val = number(v)
         except ContractError:
             continue
-        h_rel = (ts - t0_s) / 3600.0
+        pts_utc.append((dt_u, val))
+    if use_p5_clean and system_id == UKMO_SYSTEM_ID:
+        pts_utc = shift_ukmo_period_end_to_midpoint(pts_utc, run_init_utc=run_init_utc)
+    pts: list[tuple[float, float]] = []
+    for dt_u, val in pts_utc:
+        h_rel = (dt_u.timestamp() - t0_s) / 3600.0
         if -6.0 <= h_rel <= 30.0:
             pts.append((h_rel, val))
     if len(pts) < 5:
@@ -244,10 +267,13 @@ def _parse_local_hourly_curve_meta(
     x_day = x_arr[in_day]
     med_step = float(np.median(np.diff(x_day))) if len(x_day) >= 3 else float(np.median(diffs))
     is_3h_run = med_step > SHAPE_3H_MEDIAN_STEP_THRESHOLD_H
-    interp = PchipInterpolator(x_arr, y_arr, extrapolate=False)
     hours_grid = np.arange(24, dtype=float)
-    query = np.clip(hours_grid, x_arr[0], x_arr[-1])
-    out = np.asarray(interp(query), dtype=float)
+    if use_p5_clean and med_step >= SHAPE_3H_MEDIAN_STEP_THRESHOLD_H:
+        out = guarded_cubic_spline_eval(x_arr, y_arr, hours_grid)
+    else:
+        interp = PchipInterpolator(x_arr, y_arr, extrapolate=False)
+        query = np.clip(hours_grid, x_arr[0], x_arr[-1])
+        out = np.asarray(interp(query), dtype=float)
     if out.shape != (24,) or not np.all(np.isfinite(out)):
         return None
     cov_mask = (hours_grid >= x_arr[0] - 1e-6) & (hours_grid <= x_arr[-1] + 1e-6)
@@ -334,6 +360,24 @@ def p0_unmasked_mean_c(reference: Mapping[str, Any]) -> float:
     return ngr_mu if ngr_mu is not None else disc_mu
 
 
+def p0_curve_anchor_c(
+    reference: Mapping[str, Any],
+    *,
+    shape_aggregation_mode: str | None = None,
+) -> float:
+    """Resolve the P0 scalar anchor for 24h benchmark curve ``c_fut(h) = anchor + shape_c_24[h]``.
+
+    - For ``SKILL_AGE_DELTA_STITCH_V4_P5`` (P5 dual-anchor conservation): strictly returns
+      the calibrated discrete expectation ``E[T_max | P0]`` (``p0_discrete_mean_c``) so that
+      paired with strictly re-zeroed ``shape_c_24`` (``max_h shape_c_24 == 0``),
+      ``|E[T_max | P0] - max_h c_fut(h)| < 1e-12`` holds identically on every frame.
+    - For legacy modes (``V1/V2/V3``): preserves ``p0_unmasked_mean_c(reference)`` bit-for-bit.
+    """
+    if shape_aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5:
+        return p0_discrete_mean_c(reference)
+    return p0_unmasked_mean_c(reference)
+
+
 def build_native_shape_from_runs(
     runs: Sequence[Mapping[str, Any]],
     *,
@@ -355,10 +399,15 @@ def build_native_shape_from_runs(
         raise ContractError('MOS_NATIVE_SHAPE_CLOCK_INVALID')
     if require_24h_axis:
         hourly_axis(event_date, settlement_timezone)
+    use_v4_p5 = aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5
     use_v3 = aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3
     use_v2 = aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES
     use_delta_stitch = aggregation_mode in SHAPE_AGGREGATION_DELTA_STITCH_MODES
-    prod_map = PROD_OF_SYS_V3 if use_v3 else (PROD_OF_SYS_V2 if use_v2 else PROD_OF_SYS)
+    prod_map = (
+        PROD_OF_SYS_V4_P5
+        if use_v4_p5
+        else (PROD_OF_SYS_V3 if use_v3 else (PROD_OF_SYS_V2 if use_v2 else PROD_OF_SYS))
+    )
     cands_by_sys: dict[str, list[tuple[tuple[Any, ...], datetime, str, str, str, str]]] = {}
     for row in runs:
         if row.get('station_id') != station_id or row.get('target_local_date') != event_date:
@@ -396,6 +445,9 @@ def build_native_shape_from_runs(
                 event_date=event_date,
                 settlement_timezone=settlement_timezone,
                 require_24h_axis=require_24h_axis,
+                use_p5_clean=use_v4_p5,
+                system_id=sid,
+                run_init_utc=init_u,
             )
             if parsed is None:
                 continue
@@ -512,17 +564,19 @@ def build_native_shape_from_runs(
         else:
             core_level = float(np.mean(np.sum(mat[:, 10:17] * w_norm[:, None], axis=0)))
         mean_raw = curve_int + (core_level - float(np.mean(curve_int[10:17])))
-        # S5A_UNREZEROED_DEFICIT: preserve true conditional deficit E[T(h) - T_max] <= 0.
-        # On predawn cold-front days where newer models miss midnight, stitching can push
-        # h=0 above 0; shifting down by max(0, max(mean_raw)) enforces the physical
-        # tautology T(h) <= T_max without altering any normal-day curve (max <= 0).
-        mx_raw = float(np.max(mean_raw))
-        if mx_raw > 0.0:
-            sh_w = mean_raw - mx_raw
-        elif mx_raw < SHAPE_UNREZEROED_MAX_FLOOR_C:
-            sh_w = mean_raw + (SHAPE_UNREZEROED_MAX_FLOOR_C - mx_raw)
+        if use_v4_p5:
+            # P5 strict re-zeroing: eliminate S5A_UNREZEROED_DEFICIT Jensen sag so
+            # max_h(shape_c_24) === 0.0 and max_h(E[T_max | P0] + shape_c_24) === E[T_max | P0].
+            sh_w = mean_raw - float(np.max(mean_raw))
         else:
-            sh_w = mean_raw
+            # S5A_UNREZEROED_DEFICIT (legacy V2/V3): preserve conditional deficit E[T(h) - T_max] <= 0.
+            mx_raw = float(np.max(mean_raw))
+            if mx_raw > 0.0:
+                sh_w = mean_raw - mx_raw
+            elif mx_raw < SHAPE_UNREZEROED_MAX_FLOOR_C:
+                sh_w = mean_raw + (SHAPE_UNREZEROED_MAX_FLOOR_C - mx_raw)
+            else:
+                sh_w = mean_raw
     else:
         sh_w = m_ref - float(np.max(m_ref))
     if len(shapes) >= 2:
@@ -572,7 +626,9 @@ def extract_native_shape_from_conn(
     if aggregation_mode not in SHAPE_AGGREGATION_MODES:
         raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
     hourly_axis(event_date, settlement_timezone)
-    if aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3:
+    if aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5:
+        sys_ids = SHAPE_SYSTEM_IDS_V4_P5
+    elif aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3:
         sys_ids = SHAPE_SYSTEM_IDS_V3
     elif aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES:
         sys_ids = SHAPE_SYSTEM_IDS_V2
@@ -640,9 +696,13 @@ def validate_native_shape_evidence(
         if agg_mode_pre not in SHAPE_AGGREGATION_SKILL_MODES:
             raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
         allowed_products = (
-            set(SHAPE_PRODUCTS_V3)
-            if agg_mode_pre == SHAPE_AGGREGATION_DELTA_STITCH_V3
-            else set(SHAPE_PRODUCTS_V2)
+            set(SHAPE_PRODUCTS_V4_P5)
+            if agg_mode_pre == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5
+            else (
+                set(SHAPE_PRODUCTS_V3)
+                if agg_mode_pre == SHAPE_AGGREGATION_DELTA_STITCH_V3
+                else set(SHAPE_PRODUCTS_V2)
+            )
         )
     else:
         if set(doc) != _SHAPE_FIELDS:
@@ -694,7 +754,10 @@ def validate_native_shape_evidence(
         agg_mode = doc['shape_aggregation_mode']
         if agg_mode not in SHAPE_AGGREGATION_SKILL_MODES:
             raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
-        if agg_mode in SHAPE_AGGREGATION_DELTA_STITCH_MODES:
+        if agg_mode == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5:
+            if any(v > 1e-9 or v < -60.0 for v in vals) or abs(max(vals)) > 1e-9:
+                raise ContractError('MOS_NATIVE_SHAPE_VECTOR_INVALID')
+        elif agg_mode in SHAPE_AGGREGATION_DELTA_STITCH_MODES:
             if any(v > 1e-9 or v < -60.0 for v in vals) or not (SHAPE_UNREZEROED_MAX_FLOOR_C - 1e-9 <= max(vals) <= 1e-9):
                 raise ContractError('MOS_NATIVE_SHAPE_VECTOR_INVALID')
         else:

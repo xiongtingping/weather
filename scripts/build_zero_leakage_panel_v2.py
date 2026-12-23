@@ -92,11 +92,14 @@ from bayes_basket_target.metar_trajectory import (
 from bayes_basket_target.mos_native_shape import (
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
     SHAPE_AGGREGATION_DELTA_STITCH_V3,
+    SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
     SHAPE_SYSTEM_IDS_V2,
     SHAPE_SYSTEM_IDS_V3,
+    SHAPE_SYSTEM_IDS_V4_P5,
     build_native_shape_from_runs,
     default_skill_path_for_mode,
     load_shape_skill_mae,
+    p0_discrete_mean_c,
     p0_unmasked_mean_c,
 )
 from bayes_basket_target.mos_prefix_acceptance import match_hours
@@ -503,6 +506,7 @@ def build_strict_p0_timelines(
         bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
         train, test, ens_bo, ens_sk = fpn.with_wn3_family(train_raw, test_raw, aux, ref_d)
         rad_prior = rad_store.as_of(ref_d)
+        icon_cyc_off = fpn.fit_icon_eps_cycle_offsets(train, ref_d)
 
         b_tr0 = fpn.Batch(
             train, bias, station_bias=st_bias, terrain_table=terrain,
@@ -511,6 +515,7 @@ def build_strict_p0_timelines(
             det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
             inv_mae_power=NGR.DET_INV_MAE_POWER,
             ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
+            icon_eps_cycle_offsets_c=icon_cyc_off,
         )
         if not b_tr0.records:
             continue
@@ -537,6 +542,7 @@ def build_strict_p0_timelines(
             ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
             station_sd_mult=st_sd_map,
             copula_calibrator=copula_params,
+            icon_eps_cycle_offsets_c=icon_cyc_off,
         )
         if not bt.records:
             continue
@@ -557,6 +563,7 @@ def build_strict_p0_timelines(
                 ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
                 station_sd_mult=st_sd_map,
                 copula_calibrator=copula_params,
+                icon_eps_cycle_offsets_c=icon_cyc_off,
             )
             if bt_orig.records:
                 _, _, _, clo_o, chi_o = bt_orig.predict_with_cdfs(warm)
@@ -1130,7 +1137,14 @@ def _worker_station(station: str) -> dict[str, Any]:
                 stats[f"skip_no_shape_m{minute_cut}"] += 1
                 return None
             sh27, sp27, has_nat = syn
-            p0_mu = float(p0_item["p0_mu"])
+            if shape_agg_mode == SHAPE_AGGREGATION_DELTA_STITCH_V4_P5:
+                p0_mu = float(p0_discrete_mean_c({
+                    "ordered_buckets": p0_item["ordered"],
+                    "bucket_intervals_c": dict(zip(p0_item["ordered"], p0_item["ivs"])),
+                    "probabilities": dict(zip(p0_item["ordered"], [float(x) for x in p0_item["p0_u"]])),
+                }))
+            else:
+                p0_mu = float(p0_item["p0_mu"])
             c24_v27 = p0_mu + sh27
 
             # Direct production `build_live_seb_state(..., feature_profile=feature_profile)`:
@@ -1305,7 +1319,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-only", action="store_true", help="Check sync status without rebuilding (non-zero if stale)")
     ap.add_argument("--workers", type=int, default=3, help="Fork worker count (default 3 for 8 GB Mac)")
     ap.add_argument("--p0-trigger-sha", default="", help="Optional upstream trigger SHA256 tag recorded in manifest")
-    ap.add_argument("--shape-mode", choices=("v2", "v3"), default="v2", help="Diurnal-shape mode: v2 (live 11-model) or v3 (11+WN3)")
+    ap.add_argument("--shape-mode", choices=("v2", "v3", "v4_p5"), default="v2", help="Diurnal-shape mode: v2 (live 11-model), v3 (11+WN3), or v4_p5 (P5 clean curve)")
     ap.add_argument(
         "--feature-profile",
         default=seb_p1.FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
@@ -1317,8 +1331,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     shape_mode = str(args.shape_mode)
-    shape_agg_mode = SHAPE_AGGREGATION_DELTA_STITCH_V3 if shape_mode == "v3" else SHAPE_AGGREGATION_DELTA_STITCH_V2
-    shape_sys_ids = SHAPE_SYSTEM_IDS_V3 if shape_mode == "v3" else SHAPE_SYSTEM_IDS_V2
+    if shape_mode == "v4_p5":
+        shape_agg_mode = SHAPE_AGGREGATION_DELTA_STITCH_V4_P5
+        shape_sys_ids = SHAPE_SYSTEM_IDS_V4_P5
+    elif shape_mode == "v3":
+        shape_agg_mode = SHAPE_AGGREGATION_DELTA_STITCH_V3
+        shape_sys_ids = SHAPE_SYSTEM_IDS_V3
+    else:
+        shape_agg_mode = SHAPE_AGGREGATION_DELTA_STITCH_V2
+        shape_sys_ids = SHAPE_SYSTEM_IDS_V2
     feature_profile = str(args.feature_profile)
     skill_path = default_skill_path_for_mode(shape_agg_mode)
     skill_sha256 = hashlib.sha256(skill_path.read_bytes()).hexdigest() if skill_path.is_file() else ""

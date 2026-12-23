@@ -23,7 +23,7 @@ def sample(tmp_path, monkeypatch):
         event_date TEXT,decision_at_utc TEXT,created_at_utc TEXT,envelope_content_sha256 TEXT,state TEXT);
       INSERT INTO basket_probability_envelope VALUES('env','P0','TEST','2026-12-01',
         '2026-11-30T12:00:00Z','2026-11-30T12:00:00Z','2026-11-30T13:00:00Z','outer',
-        '{"p0_ngr_json":{"rule":"p0_ngr_v14","state":"SERVED"}}','envsha','COMMITTED','UTC');
+        '{"p0_ngr_json":{"rule":"p0_ngr_v15","state":"SERVED"}}','envsha','COMMITTED','UTC');
       INSERT INTO basket_probability_bridge_history VALUES('hist','env','P0','TEST','2026-12-01',
         '2026-11-30T12:00:00Z','2026-11-30T12:00:00Z','envsha','COMMITTED');
     """)

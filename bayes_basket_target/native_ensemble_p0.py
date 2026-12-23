@@ -5604,6 +5604,9 @@ def compile_native_ensemble_p0(
         cloudcover_mean_pct=cloudcover_mean_pct,
         latitude_deg=radiation_latitude,
         windspeed_10m_max_kmh=windspeed_10m_max_kmh,
+        icon_eps_cycle=(official_lineage.get("run_cycle_by_system") or {}).get(
+            "DWD_ICON_GLOBAL_EPS"
+        ),
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])
     model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)

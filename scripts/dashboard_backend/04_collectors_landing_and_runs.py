@@ -1772,7 +1772,7 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
         mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
     except Exception:  # noqa: BLE001
         return {"available": False, "path": str(path)}
-    if not isinstance(raw, dict) or raw.get("schema") != NGR.FIT_SCHEMA:
+    if not isinstance(raw, dict) or raw.get("schema") not in NGR.SUPPORTED_FIT_SCHEMAS:
         return {"available": False, "path": str(path), "reason": "schema"}
     forward = raw.get("walk_forward") or {}
     listing_summary: dict[str, Any] = {"available": False}

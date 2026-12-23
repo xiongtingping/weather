@@ -303,7 +303,7 @@ def test_the_lead_term_is_floored_to_the_hour():
 
     assert NGR.lead_covariate(5.988) == NGR.lead_covariate(5.01) == (5 - 36.0) / 24.0
     assert NGR.lead_covariate(6.0) == (6 - 36.0) / 24.0
-    assert NGR.RULE_VERSION == "p0_ngr_v14"
+    assert NGR.RULE_VERSION == "p0_ngr_v15"
     root = Path(__file__).resolve().parents[1]
     for script in ("scripts/fit_p0_ngr.py", "scripts/build_p0_ngr_root_replay.py",
                    "bayes_basket_target/p0_ngr.py"):
@@ -460,7 +460,7 @@ def test_l1_terrain_and_l2_station_bias_and_station_weights_match_between_batch_
     assert receipt["family_priors"] == {"ECMWF": 0.15, "NOAA_GEFS": 0.85}
     assert receipt["station_rad_prior"] == pytest.approx(0.42, abs=1e-5)
     assert receipt["centre_terms"]["rad_prior_c"] == pytest.approx(0.25 * 0.42 * 0.8, abs=1e-4)
-    assert receipt["rule"] == "p0_ngr_v14" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
+    assert receipt["rule"] == "p0_ngr_v15" and receipt["df"] == pytest.approx(NGR.theta_df(fit["theta"]), abs=1e-2)
 
 
 def test_v8_zuuu_dedicated_det_prefers_gfs_sflux_and_matches_batch_and_serve():
@@ -923,7 +923,7 @@ def test_p0_ngr_v13_analytic_grad_bounds_and_serve_parity():
     dmask = np.array([i == 1 for i in range(n)], bool)
 
     theta = NGR.initial_theta()
-    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 30
+    assert len(theta) == NGR.N_THETA == len(NGR.THETA_NAMES) == len(NGR.THETA_REG_VEC) == len(NGR.THETA_BOUNDS) == 31
     assert NGR.THETA_BOUNDS[NGR.MU_CLD_LAT_IDX] == (-1.5, 0.0)
     assert NGR.THETA_BOUNDS[NGR.SD_RAD_IDX] == (-0.35, 0.0)
     assert NGR.THETA_BOUNDS[NGR.MU_PEAK_OFF_NOON_IDX] == (-0.5, 0.0)
@@ -1028,7 +1028,7 @@ def test_p0_ngr_v14_d3a_ens_rmse_p20_allband_skill_mult():
     from datetime import date, timedelta  # noqa: PLC0415
     import fit_p0_ngr as FIT  # noqa: PLC0415
 
-    assert NGR.RULE_VERSION == "p0_ngr_v14"
+    assert NGR.RULE_VERSION == "p0_ngr_v15"
     assert NGR.ENS_SKILL_POWER == 2.0
     assert NGR.ENS_SKILL_SHRINK_N0 == 20.0
     assert NGR.ENS_SKILL_FLOOR_C == 0.40

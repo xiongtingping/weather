@@ -117,7 +117,7 @@ from .materialization import PROBABILITY_MODEL_ZERO_FLOOR, floor_probabilities
 from .regional_point_lane import SYSTEM_IDS
 from .station_archetypes import F_UNIT_STATIONS
 
-RULE_VERSION = "p0_ngr_v14"
+RULE_VERSION = "p0_ngr_v15"
 CLOUD_LAT_REF_DEG = 45.0
 DEDICATED_SIDED_STATIONS: tuple[str, ...] = ("ZUUU",)
 DEDICATED_DET_STATIONS: frozenset[str] = frozenset(DEDICATED_SIDED_STATIONS)
@@ -146,7 +146,18 @@ ENS_SKILL_SHRINK_N0 = 20.0
 ENS_SKILL_FLOOR_C = 0.40
 LINEAGE_KEY = "p0_ngr_json"
 INVERSION_FOG_TABLE = "calibration_station_forecast_inversion_fog_version"
-FIT_SCHEMA = "bayes_basket_target_p0_ngr_fit_v1"
+FIT_SCHEMA_V1 = "bayes_basket_target_p0_ngr_fit_v1"
+FIT_SCHEMA = "bayes_basket_target_p0_ngr_fit_v15"
+SUPPORTED_FIT_SCHEMAS: frozenset[str] = frozenset({FIT_SCHEMA_V1, FIT_SCHEMA})
+ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY: Mapping[str, str] = {
+    "ECMWF": "ECMWF_IFS_ENS_OPEN_PF50",
+    "ECMWF_AIFS": "ECMWF_AIFS_ENS_GLOBAL",
+    "NOAA_GEFS": "NOAA_GEFS_05",
+    "NOAA_AIGEFS": "NOAA_AIGEFS_OPS_025",
+    "DWD_ICON_EPS": "DWD_ICON_GLOBAL_EPS",
+    "ECCC_GEM": "ECCC_GEM_GLOBAL_ENS",
+    "GOOGLE_WN3": "GOOGLE_WN3_0P05_STAT_MEAN",
+}
 ROOT = Path(__file__).resolve().parents[1]
 FIT_ARTIFACT_PATH = Path(
     os.environ.get("PM_P0_NGR_FIT")
@@ -218,37 +229,43 @@ FLOOR = 1e-3
 N_THETA_V10 = len(FAMILIES) + 12
 N_THETA_V11 = len(FAMILIES) + 19
 N_THETA_V12 = len(FAMILIES) + 21
-N_THETA = len(FAMILIES) + 23
+N_THETA_V14 = len(FAMILIES) + 23
+N_THETA = len(FAMILIES) + 24
 SD_FLOOR_IDX = len(FAMILIES) + 18
 MU_CLD_LAT_IDX = len(FAMILIES) + 19
 SD_RAD_IDX = len(FAMILIES) + 20
 MU_PEAK_OFF_NOON_IDX = len(FAMILIES) + 21
 SD_LOG_WIND_IDX = len(FAMILIES) + 22
+MU_LAPSE_RAD_IDX = len(FAMILIES) + 23
 MU_CLD_LAT_BOUNDS: tuple[float, float] = (-1.5, 0.0)
 SD_RAD_BOUNDS: tuple[float, float] = (-0.35, 0.0)
 MU_PEAK_OFF_NOON_BOUNDS: tuple[float, float] = (-0.5, 0.0)
 SD_LOG_WIND_BOUNDS: tuple[float, float] = (-0.35, 0.0)
+MU_LAPSE_RAD_BOUNDS: tuple[float, float] = (0.0, 0.60)
 PEAK_OFF_NOON_CENTER_H = 14.5
 PEAK_OFF_NOON_DEADZONE_H = 1.0
 LOG_WIND_CENTER = 2.6
 #: Theta layout: one log-multiplier per family (6 native + GOOGLE_WN3), 12 v10 core scalars,
 #: 7 v11 calibration scalars,
 #: + 2 v12 C8_CLD_LAT_SD physical scalars (mu_cld_lat <= 0, sd_rad <= 0),
-#: + 2 v13 C2_WIND_SD+PEAK physical scalars (mu_peak_off_noon <= 0, sd_log_wind <= 0).
+#: + 2 v13 C2_WIND_SD+PEAK physical scalars (mu_peak_off_noon <= 0, sd_log_wind <= 0),
+#: + 1 v15 P1_CLOUDY cloudy-sided unified-17+ dynamic lapse scalar (beta_lapse_rad >= 0).
 THETA_NAMES: tuple[str, ...] = tuple(f"beta_{f}" for f in FAMILIES) + (
     "a", "w0", "w1", "c0", "c1", "c2", "c3", "r_warm", "r_cold", "log_df", "alpha_rad", "c4",
     "a_f", "c_f", "c_gap", "w_prec", "log_skew0", "k_asym", "sd_floor",
     "mu_cld_lat", "sd_rad",
     "mu_peak_off_noon", "sd_log_wind",
+    "beta_lapse_rad",
 )
 THETA_REG_VEC: tuple[float, ...] = (REG_L2,) * N_THETA_V10 + (
     1.5e-3, 1.5e-3, 2.0e-3, 2.0e-3, 2.0e-3, 2.0e-3, 2.0e-3,
     2.0e-3, 2.0e-3,
     2.0e-3, 2.0e-3,
+    2.0e-3,
 )
 THETA_BOUNDS: tuple[tuple[float | None, float | None], ...] = (
     ((None, None),) * N_THETA_V11
-    + (MU_CLD_LAT_BOUNDS, SD_RAD_BOUNDS, MU_PEAK_OFF_NOON_BOUNDS, SD_LOG_WIND_BOUNDS)
+    + (MU_CLD_LAT_BOUNDS, SD_RAD_BOUNDS, MU_PEAK_OFF_NOON_BOUNDS, SD_LOG_WIND_BOUNDS, MU_LAPSE_RAD_BOUNDS)
 )
 SD_FLOOR_CAP_C = 0.55
 LOG_SKEW0_CLIP = (-0.35, 0.35)
@@ -273,7 +290,7 @@ def theta_df(theta: Sequence[float]) -> float | None:
     return DF_MIN + math.exp(val)
 
 
-_THETA_TAIL_LENGTHS = (12, 19, 21, 23)  # v10 / v11 / v12 / current non-family scalars
+_THETA_TAIL_LENGTHS = (12, 19, 21, 23, 24)  # v10 / v11 / v12 / v14 / v15 non-family scalars
 
 
 def fit_families(fit: Mapping[str, Any] | None) -> tuple[str, ...]:
@@ -361,9 +378,14 @@ def family_moments(
 
 
 def load_terrain_table(path: Path | None = None) -> dict[str, Any] | None:
-    """L1 elevation lapse-rate table, cached on modification time."""
+    """L1 elevation lapse-rate table (prefers v2 unified 17+ native HSURF table), cached on mtime."""
 
-    target = Path(path or terrain.TERRAIN_PATH)
+    if path is not None:
+        target = Path(path)
+    elif terrain.TERRAIN_PATH_V2.is_file():
+        target = terrain.TERRAIN_PATH_V2
+    else:
+        target = Path(terrain.TERRAIN_PATH)
     try:
         stamp = target.stat().st_mtime_ns
     except OSError:
@@ -377,6 +399,97 @@ def load_terrain_table(path: Path | None = None) -> dict[str, Any] | None:
     _TERRAIN_CACHE.clear()
     _TERRAIN_CACHE[str(target)] = (stamp, payload)
     return payload
+
+
+def build_dz_hm_table(terrain_table: Mapping[str, Any] | None) -> dict[str, dict[str, float]]:
+    """Extract hectometer grid-minus-station elevation offset ``(height_m - elev_m) / 100.0``
+    for all deterministic products and native ensemble families in ``terrain_table``."""
+
+    if not isinstance(terrain_table, Mapping):
+        return {}
+    systems = terrain_table.get("systems")
+    if not isinstance(systems, Mapping):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for prod in (*ALL_DET_PRODUCTS, "GFS_SFLUX"):
+        sid = SYSTEM_IDS.get(prod)
+        st_map = systems.get(sid) if sid else None
+        if not isinstance(st_map, Mapping):
+            continue
+        dz_p: dict[str, float] = {}
+        for st, info in st_map.items():
+            if not isinstance(info, Mapping):
+                continue
+            hm, se = info.get("height_m"), info.get("station_elevation_m")
+            if isinstance(hm, (int, float)) and isinstance(se, (int, float)):
+                dz_p[str(st).upper()] = (float(hm) - float(se)) / 100.0
+        if dz_p:
+            out[prod] = dz_p
+    for fam, sid in ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY.items():
+        st_map = systems.get(sid)
+        if not isinstance(st_map, Mapping):
+            continue
+        dz_f: dict[str, float] = {}
+        for st, info in st_map.items():
+            if not isinstance(info, Mapping):
+                continue
+            hm, se = info.get("height_m"), info.get("station_elevation_m")
+            if isinstance(hm, (int, float)) and isinstance(se, (int, float)):
+                dz_f[str(st).upper()] = (float(hm) - float(se)) / 100.0
+        if dz_f:
+            out[f"FAM:{fam}"] = dz_f
+    return out
+
+
+def compute_cloudy_lapse_rad_scalar(
+    *,
+    station_id: str | None,
+    rad_eff: float,
+    det_products_present: Sequence[str],
+    seated_families: Sequence[str],
+    family_prior_weights: Mapping[str, float] | Sequence[float] | None,
+    dz_table: Mapping[str, Mapping[str, float]] | None,
+    station_mae: Mapping[str, Mapping[str, float]] | None = None,
+    fleet_mae: Mapping[str, float] | None = None,
+) -> float:
+    """P1_CLOUDY unified-17+ dynamic lapse covariate: ``min(rad_eff, 0.0) * (dz_hm / 5.0)``.
+
+    Thermodynamic asymmetry: static L1 already applies 8.5 C/km (near the 9.8 C/km dry-adiabatic
+    ceiling). Strictly 0.0 on sunny days (``rad_eff >= 0``); monotonically flattens excessive L1
+    warming/cooling on overcast/inversion days (``rad_eff < 0``) when ``beta_lapse_rad >= 0``.
+    """
+
+    r_neg = min(float(rad_eff), 0.0)
+    if abs(r_neg) < 1e-9 or not station_id or not dz_table:
+        return 0.0
+    st = str(station_id).upper()
+    det_num, det_den = 0.0, 0.0
+    for p in det_products_present:
+        pm = dz_table.get(p)
+        if pm and st in pm:
+            mae_p = float((station_mae or {}).get(p, {}).get(st, (fleet_mae or {}).get(p, 1.0)))
+            wp = 1.0 / (max(mae_p, 0.40) ** 2)
+            det_num += wp * float(pm[st])
+            det_den += wp
+    dz_det = (det_num / det_den) if det_den > 1e-9 else 0.0
+
+    ens_num, ens_den = 0.0, 0.0
+    for j, fam in enumerate(FAMILIES):
+        if fam not in seated_families:
+            continue
+        fm = dz_table.get(f"FAM:{fam}")
+        if fm and st in fm:
+            if isinstance(family_prior_weights, Mapping):
+                wf_j = max(float(family_prior_weights.get(fam, 1.0)), 1e-6)
+            elif family_prior_weights is not None and j < len(family_prior_weights):
+                wf_j = max(float(family_prior_weights[j]), 1e-6)
+            else:
+                wf_j = 1.0
+            ens_num += wf_j * float(fm[st])
+            ens_den += wf_j
+    dz_ens = (ens_num / ens_den) if ens_den > 1e-9 else dz_det
+    dz_hm = 0.55 * dz_det + 0.45 * dz_ens
+    return float(r_neg * (dz_hm / 5.0))
 
 
 def _product_retired_for_station(product: str, station_id: str | None) -> bool:
@@ -877,11 +990,24 @@ def adjust_ensemble_inputs(
     ens_band_offset: Mapping[str, Mapping[str, float]] | None = None,
     ens_skill_mult: Mapping[str, Mapping[str, float]] | None = None,
     all_band_skill: bool = True,
+    icon_eps_cycle: str | None = None,
+    icon_eps_cycle_offsets_c: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], list[float]]:
-    """Apply P2 causal ensemble lead-band offsets & station skill prior sharpening."""
+    """Apply P2 causal ensemble lead-band offsets, P4 ICON_EPS cycle-phase offset & station skill prior sharpening."""
 
     adj_m: dict[str, tuple[float, float]] = {f: (float(v[0]), float(v[1])) for f, v in moments.items()}
     adj_p: list[float] = [float(x) for x in priors]
+    if icon_eps_cycle_offsets_c and icon_eps_cycle and "DWD_ICON_EPS" in adj_m:
+        cyc = str(icon_eps_cycle).strip().upper()
+        if cyc in ("06Z", "18Z"):
+            d_ic = float(icon_eps_cycle_offsets_c.get("delta_6h_c", 0.0))
+        elif cyc in ("00Z", "12Z"):
+            d_ic = float(icon_eps_cycle_offsets_c.get("delta_3h_c", 0.0))
+        else:
+            d_ic = 0.0
+        if abs(d_ic) > 1e-9:
+            mf_ic, sf_ic = adj_m["DWD_ICON_EPS"]
+            adj_m["DWD_ICON_EPS"] = (mf_ic + d_ic, sf_ic)
     if not (ens_band_offset or ens_skill_mult) or not adj_m:
         return adj_m, adj_p
     st_u = str(station_id).upper() if station_id else ""
@@ -980,8 +1106,9 @@ def centre_terms(
     sd_det: np.ndarray | None = None, is_f: np.ndarray | None = None,
     cld_lat: np.ndarray | None = None,
     peak_off_noon: np.ndarray | None = None,
+    lapse_rad: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """The centre's parts: mu = mu_e + constant_c + f_pull + rad_warm + rad_cold + rad_prior + cloud_lat + peak_off_noon."""
+    """The centre's parts: mu = mu_e + constant_c + f_pull + rad_warm + rad_cold + rad_prior + cloud_lat + peak_off_noon + lapse_rad."""
 
     theta = np.asarray(theta, float)
     nf = len(FAMILIES)
@@ -1019,10 +1146,15 @@ def centre_terms(
         if (len(theta) > MU_PEAK_OFF_NOON_IDX and peak_off_noon is not None)
         else 0.0 * mu_e
     )
+    lapse_term = (
+        float(np.clip(theta[MU_LAPSE_RAD_IDX], *MU_LAPSE_RAD_BOUNDS)) * np.asarray(lapse_rad, float)
+        if (len(theta) > MU_LAPSE_RAD_IDX and lapse_rad is not None)
+        else 0.0 * mu_e
+    )
     return {"pi": pi, "tot": tot, "mu_e": mu_e, "a": const_term, "f_weight": f_weight,
             "f_pull": f_weight * (F - mu_e), "rad_warm": rw * np.maximum(rad, 0.0),
             "rad_cold": rc * np.minimum(rad, 0.0), "rad_prior": rp_term, "cloud_lat": cld_term,
-            "peak_off_noon": peak_term}
+            "peak_off_noon": peak_term, "lapse_rad": lapse_term}
 
 
 def _student_t_cdf(z: np.ndarray, df: float) -> np.ndarray:
@@ -1165,6 +1297,7 @@ def predict_batch(
     cld_lat: np.ndarray | None = None,
     peak_off_noon: np.ndarray | None = None,
     log_wind: np.ndarray | None = None,
+    lapse_rad: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Bucket probabilities (floored), mu and sd for n decisions (arrays n x families / n x buckets)."""
 
@@ -1178,6 +1311,7 @@ def predict_batch(
     t = centre_terms(
         theta, m=m, has=has, F=F, L=L, rad=rad, w_prior=w_prior, rad_prior=rad_prior,
         s=s, Z=Z, sd_det=sd_det, is_f=is_f_arr, cld_lat=cld_lat, peak_off_noon=peak_off_noon,
+        lapse_rad=lapse_rad,
     )
     pi, tot, mu_e, fw = t["pi"], t["tot"], t["mu_e"], t["f_weight"]
     within = (pi * s ** 2).sum(1) / tot
@@ -1194,7 +1328,7 @@ def predict_batch(
             + np.asarray(dedicated_bc, float) * np.minimum(rad, 0.0)
         )
         rad_total = np.where(dmask, ded_rad, rad_total)
-    mu = mu_e + t["a"] + t["f_pull"] + rad_total
+    mu = mu_e + t["a"] + t["f_pull"] + rad_total + t["lapse_rad"]
 
     c_f = float(theta[nf + 13]) if len(theta) >= nf + 14 else 0.0
     c_gap_root = float(theta[nf + 14]) if len(theta) >= nf + 15 else 0.0
@@ -1292,6 +1426,7 @@ def logscore_and_grad(
     cld_lat: np.ndarray | None = None,
     peak_off_noon: np.ndarray | None = None,
     log_wind: np.ndarray | None = None,
+    lapse_rad: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray]:
     """Mean LogScore (+ optional L2 penalty) and exact analytic gradient for L-BFGS-B."""
 
@@ -1312,6 +1447,7 @@ def logscore_and_grad(
     has_sd_rad = len(theta) > SD_RAD_IDX
     has_peak_off = len(theta) > MU_PEAK_OFF_NOON_IDX
     has_sd_wind = len(theta) > SD_LOG_WIND_IDX
+    has_lapse = len(theta) > MU_LAPSE_RAD_IDX and lapse_rad is not None
 
     a_f = float(theta[nf + 12]) if has_f_unit else 0.0
     c_f = float(theta[nf + 13]) if has_f_unit else 0.0
@@ -1328,12 +1464,14 @@ def logscore_and_grad(
     sd_rad_w = float(theta[SD_RAD_IDX]) if has_sd_rad else 0.0
     mu_peak_off_w = float(theta[MU_PEAK_OFF_NOON_IDX]) if has_peak_off else 0.0
     sd_wind_w = float(theta[SD_LOG_WIND_IDX]) if has_sd_wind else 0.0
+    beta_lap = float(np.clip(theta[MU_LAPSE_RAD_IDX], *MU_LAPSE_RAD_BOUNDS)) if has_lapse else 0.0
 
     is_f_arr = np.zeros(n, float) if is_f is None else np.asarray(is_f, float)
     dmask = np.zeros(n, bool) if dedicated_mask is None else np.asarray(dedicated_mask, bool)
     cld_lat_arr = None if cld_lat is None else np.asarray(cld_lat, float)
     peak_off_arr = None if peak_off_noon is None else np.asarray(peak_off_noon, float)
     log_wind_arr = None if log_wind is None else np.asarray(log_wind, float)
+    lapse_arr = None if lapse_rad is None else np.asarray(lapse_rad, float)
 
     prior = 1.0 if w_prior is None else np.asarray(w_prior, float)
     pi = np.where(has, prior * np.exp(beta_c)[None, :], 0.0)
@@ -1372,6 +1510,8 @@ def logscore_and_grad(
 
     dfe = F - mu_e
     mu = mu_e + a + a_f * is_f_arr + fw * dfe + rad_term
+    if has_lapse and lapse_arr is not None:
+        mu = mu + beta_lap * lapse_arr
 
     fwc = np.clip(fw, 0.1, 0.9)
     var_c = var_e + c_gap * fwc * (1.0 - fwc) * (dfe ** 2)
@@ -1519,6 +1659,8 @@ def logscore_and_grad(
         grad[MU_PEAK_OFF_NOON_IDX] = float((g_mu * np.where(not_ded, peak_off_arr, 0.0)).sum())
     if has_sd_wind and log_wind_arr is not None:
         grad[SD_LOG_WIND_IDX] = float((g_eta * np.where(not_ded, log_wind_arr, 0.0)).sum())
+    if has_lapse and lapse_arr is not None:
+        grad[MU_LAPSE_RAD_IDX] = float((g_mu * lapse_arr).sum())
 
     reg_arr = np.asarray(reg_l2, float)
     if np.any(reg_arr > 0.0):
@@ -1551,8 +1693,57 @@ def initial_theta() -> np.ndarray:
 # The artifact and serving (Zero-fallback fail-closed: decoupled from retired old chain).
 
 
+def validate_v15_fit_artifact(payload: Mapping[str, Any]) -> bool:
+    """Fail-closed structural guard for ``bayes_basket_target_p0_ngr_fit_v15`` artifacts."""
+
+    if payload.get("schema") != FIT_SCHEMA:
+        return False
+    raw_th = payload.get("theta")
+    fams = fit_families(payload)
+    expected_len = len(fams) + (N_THETA - len(FAMILIES))
+    if not isinstance(raw_th, list) or len(raw_th) not in (expected_len, len(fams) + 23):
+        return False
+    if "theta_dim" in payload and int(payload.get("theta_dim", -1)) != len(raw_th):
+        return False
+    names = payload.get("theta_names")
+    require_names = payload.get("schema_version") == RULE_VERSION
+    if require_names and not isinstance(names, list):
+        return False
+    if names is not None:
+        if not isinstance(names, list):
+            return False
+        expected_names = THETA_NAMES if fams == FAMILIES else tuple(f"beta_{f}" for f in fams) + THETA_NAMES[len(FAMILIES):]
+        if tuple(names) != expected_names[: len(raw_th)]:
+            return False
+    named = payload.get("theta_named")
+    if isinstance(named, Mapping):
+        expected_names = THETA_NAMES if fams == FAMILIES else tuple(f"beta_{f}" for f in fams) + THETA_NAMES[len(FAMILIES):]
+        exp_slice = expected_names[: len(raw_th)]
+        if set(named.keys()) != set(exp_slice):
+            return False
+        for idx_t, nm in enumerate(exp_slice):
+            try:
+                v_arr = float(raw_th[idx_t])
+                v_map = float(named[nm])
+            except (TypeError, ValueError):
+                return False
+            if not (math.isfinite(v_arr) and math.isfinite(v_map)) or abs(v_arr - v_map) > 1e-6:
+                return False
+    try:
+        vals = [float(x) for x in raw_th]
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(x) for x in vals):
+        return False
+    if len(vals) == expected_len:
+        beta_lap = vals[-1]
+        if not (MU_LAPSE_RAD_BOUNDS[0] - 1e-9 <= beta_lap <= MU_LAPSE_RAD_BOUNDS[1] + 1e-9):
+            return False
+    return True
+
+
 def load_fit_artifact(path: Path | None = None) -> dict[str, Any] | None:
-    """The daily fit, cached on its modification time."""
+    """The daily fit, cached on its modification time (accepts v15 strictly and legacy v1 during rolling cutover)."""
 
     target = Path(path or FIT_ARTIFACT_PATH)
     try:
@@ -1566,7 +1757,9 @@ def load_fit_artifact(path: Path | None = None) -> dict[str, Any] | None:
         payload = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(payload, dict) or payload.get("schema") != FIT_SCHEMA:
+    if not isinstance(payload, dict) or payload.get("schema") not in SUPPORTED_FIT_SCHEMAS:
+        return None
+    if payload.get("schema") == FIT_SCHEMA and not validate_v15_fit_artifact(payload):
         return None
     _FIT_CACHE.clear()
     _FIT_CACHE[str(target)] = (stamp, payload)
@@ -1626,6 +1819,7 @@ def serve(
     cloudcover_mean_pct: Any = None,
     latitude_deg: Any = None,
     windspeed_10m_max_kmh: Any = None,
+    icon_eps_cycle: str | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """The vector P0 serves and its receipt.
 
@@ -1731,7 +1925,7 @@ def serve(
     sflux_stations = fit.get("sflux_stations") or ()
     t_table = (
         load_terrain_table()
-        if (station_id and terrain_table is None and (fit.get("station_bias") or has_ded_det or sflux_stations))
+        if (station_id and terrain_table is None and (fit.get("terrain_loaded") or fit.get("station_bias") or has_ded_det or sflux_stations))
         else terrain_table
     )
     features = det_features(
@@ -1762,6 +1956,8 @@ def serve(
         ens_band_offset=fit.get("ens_band_offset"),
         ens_skill_mult=fit.get("ens_skill_mult"),
         all_band_skill=bool(fit.get("all_band_ens_skill", True)),
+        icon_eps_cycle=icon_eps_cycle,
+        icon_eps_cycle_offsets_c=fit.get("icon_eps_cycle_offsets_c"),
     )
     L = lead_covariate(hours_to_settlement)
     rp_map = fit.get("station_rad_prior") or {}
@@ -1792,13 +1988,25 @@ def serve(
     cld_lat_arr = np.array([cld_lat_val])
     peak_off_arr = np.array([peak_off_noon_val])
     log_wind_arr = np.array([log_wind_val])
+    dz_table = build_dz_hm_table(t_table)
+    lapse_rad_val = compute_cloudy_lapse_rad_scalar(
+        station_id=station_id,
+        rad_eff=rad_eff,
+        det_products_present=tuple(values.keys()),
+        seated_families=tuple(adj_moments.keys()),
+        family_prior_weights=adj_priors,
+        dz_table=dz_table,
+        station_mae=fit.get("station_mae"),
+        fleet_mae=fit.get("fleet_mae"),
+    )
+    lapse_rad_arr = np.array([lapse_rad_val])
     q, mu, sd = predict_batch(
         theta, m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
         rad=np.array([rad_eff]), tlo=np.array([geom["tlo"]]), thi=np.array([geom["thi"]]),
         mask=np.ones((1, len(ordered)), bool), w_prior=wp, rad_prior=rp_arr,
         sd_det=np.array([sd_det_val]), is_f=is_f_arr, station_sd_mult=np.array([st_sd_val]),
         bands=[band_lbl], copula_calibrator=copula_cal, cld_lat=cld_lat_arr,
-        peak_off_noon=peak_off_arr, log_wind=log_wind_arr, **ded_kw,
+        peak_off_noon=peak_off_arr, log_wind=log_wind_arr, lapse_rad=lapse_rad_arr, **ded_kw,
     )
     ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
     pure_pool = pure_ensemble_pool_vector(ordered, system_probabilities, system_weights)
@@ -1806,7 +2014,7 @@ def serve(
         theta, m=m, has=has, F=np.array([F]), L=np.array([L]),
         rad=np.array([rad_eff]), w_prior=wp, rad_prior=rp_arr,
         s=s, Z=np.array([Z]), sd_det=np.array([sd_det_val]), is_f=is_f_arr,
-        cld_lat=cld_lat_arr, peak_off_noon=peak_off_arr,
+        cld_lat=cld_lat_arr, peak_off_noon=peak_off_arr, lapse_rad=lapse_rad_arr,
     )
     df_val = theta_df(theta)
     ct_dict = {
@@ -1817,6 +2025,7 @@ def serve(
         "rad_prior_c": round(float(terms["rad_prior"][0]), 4),
         "cloud_lat_c": round(float(terms["cloud_lat"][0]), 4),
         "peak_off_noon_c": round(float(terms["peak_off_noon"][0]), 4),
+        "lapse_rad_c": round(float(terms["lapse_rad"][0]), 4),
         "constant_c": round(float(terms["a"][0]), 4),
     }
     if isinstance(ded_cfg, Mapping) and "bw" in ded_cfg:
@@ -1858,6 +2067,8 @@ def serve(
         "peak_off_noon_feature": round(peak_off_noon_val, 4),
         "windspeed_10m_max_kmh": None if wind_kmh_val is None else round(wind_kmh_val, 2),
         "log_wind_feature": round(log_wind_val, 5),
+        "lapse_rad_feature": round(lapse_rad_val, 5),
+        "icon_eps_cycle": icon_eps_cycle,
         "midnight_peak_rad_mult": rad_mult,
         "hours_to_settlement": hours_to_settlement,
         "f_c": round(F, 4),

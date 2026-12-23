@@ -97,6 +97,7 @@ ARTIFACT_SCHEMA_V32_1 = "seb_bayes_p1_artifact_v32_1"
 ARTIFACT_SCHEMA_V34 = "seb_bayes_p1_artifact_v34"
 ARTIFACT_SCHEMA_V35 = "seb_bayes_p1_artifact_v35"
 ARTIFACT_SCHEMA_V35_1 = "seb_bayes_p1_artifact_v35_1"
+ARTIFACT_SCHEMA_V36 = "seb_bayes_p1_artifact_v36"
 INFERENCE_SCHEMA = "seb_bayes_p1_inference_v1"
 POSTERIOR_VERSION = "p0_seb_bayes_v9"
 POSTERIOR_VERSION_V11 = "p0_seb_bayes_v11"
@@ -125,13 +126,14 @@ POSTERIOR_VERSION_V32_1 = "p0_seb_bayes_v32_1"
 POSTERIOR_VERSION_V34 = "p0_seb_bayes_v34"
 POSTERIOR_VERSION_V35 = "p0_seb_bayes_v35"
 POSTERIOR_VERSION_V35_1 = "p0_seb_bayes_v35_1"
+POSTERIOR_VERSION_V36 = "p0_seb_bayes_v36"
 SUPPORTED_ARTIFACT_SCHEMAS: frozenset[str] = frozenset(
     [f"seb_bayes_p1_artifact_v{i}" for i in range(1, 33)]
-    + [ARTIFACT_SCHEMA_V32_1, ARTIFACT_SCHEMA_V34, ARTIFACT_SCHEMA_V35, ARTIFACT_SCHEMA_V35_1]
+    + [ARTIFACT_SCHEMA_V32_1, ARTIFACT_SCHEMA_V34, ARTIFACT_SCHEMA_V35, ARTIFACT_SCHEMA_V35_1, ARTIFACT_SCHEMA_V36]
 )
 SUPPORTED_POSTERIOR_VERSIONS: tuple[str, ...] = tuple(
     [f"p0_seb_bayes_v{i}" for i in range(1, 33)]
-    + [POSTERIOR_VERSION_V32_1, POSTERIOR_VERSION_V34, POSTERIOR_VERSION_V35, POSTERIOR_VERSION_V35_1]
+    + [POSTERIOR_VERSION_V32_1, POSTERIOR_VERSION_V34, POSTERIOR_VERSION_V35, POSTERIOR_VERSION_V35_1, POSTERIOR_VERSION_V36]
 )
 STAGE_A_PHYSICS_SCHEMA_LEGACY: str = "v32_1_legacy"
 STAGE_A_PHYSICS_SCHEMA_V34: str = "v34_ou_nis_frz"
@@ -168,17 +170,23 @@ FEATURE_PROFILE_V29_SMOOTH_W1BCD: str = "v29_smooth_w1bcd"
 FEATURE_PROFILE_V30_P3D_PURE_NO_GPM: str = "v30_p3d_pure_no_gpm"
 FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1: str = "v31_gfs_lowcloud_s1b_k1"
 FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1: str = "v35_wn3_t4_abc_s1b_k1"
+FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1: str = "v36_wn3_t4_abc_ef_s1b_k1"
 SUPPORTED_FEATURE_PROFILES: frozenset[str] = frozenset({
     FEATURE_PROFILE_LEGACY_V28,
     FEATURE_PROFILE_V29_SMOOTH_W1BCD,
     FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
     FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
     FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+    FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
 })
 V35_T4_ACTIVE_ACT_PHI_SLOTS: tuple[int, ...] = (0, 3, 4, 7, 9, 11, 16, 18, 19, 20, 22, 24)
 V35_SHAPE_AGGREGATION_MODE: str = "SKILL_AGE_DELTA_STITCH_V3"
 V35_FEATURE_PROFILE: str = FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1
 V35_MAGIC_BUDGET_CAP: int = 373
+V36_SHAPE_AGGREGATION_MODE: str = "SKILL_AGE_DELTA_STITCH_V4_P5"
+V36_FEATURE_PROFILE: str = FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1
+V36_ARM_EF_RH_FALLBACK: float = 0.75
+V36_ARM_EF_SW_SCALE_FLOOR: float = 0.15
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -340,6 +348,7 @@ class SchemaCapabilities:
     retired_scale_slots: tuple[int, ...]
     retired_pool_slots: tuple[int, ...]
     serial_pchip_stage_b: bool
+    is_v36_plus: bool
     is_v35_plus: bool
     is_v34_plus: bool
     is_v32_1_plus: bool
@@ -394,6 +403,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     if raw_schema not in SUPPORTED_ARTIFACT_SCHEMAS:
         raise ContractError("seb_p1_artifact_schema_invalid")
     ver, minor = schema_version_tuple(raw_schema)
+    is_v36 = ver >= 36
     is_v35 = ver >= 35
     is_v34 = ver >= 34
     is_v32_1 = (ver, minor) >= (32, 1)
@@ -403,12 +413,16 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
     is_v29 = ver >= 29
     boxcar_mode = str(doc_map.get("boxcar_mode") or (V29_BOXCAR_MODE if is_v29 else BOXCAR_MODE_LEGACY))
     default_fp = (
-        V35_FEATURE_PROFILE
-        if is_v35
+        V36_FEATURE_PROFILE
+        if is_v36
         else (
-            V31_FEATURE_PROFILE
-            if is_v31
-            else (V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28))
+            V35_FEATURE_PROFILE
+            if is_v35
+            else (
+                V31_FEATURE_PROFILE
+                if is_v31
+                else (V30_FEATURE_PROFILE if is_v30 else (V29_FEATURE_PROFILE if is_v29 else FEATURE_PROFILE_LEGACY_V28))
+            )
         )
     )
     feature_profile = str(doc_map.get("feature_profile") or default_fp)
@@ -427,6 +441,7 @@ def resolve_schema_capabilities(artifact_or_schema: Mapping[str, Any] | str) -> 
         retired_scale_slots=(V29_RETIRED_SCALE_SLOTS if is_v29 else (V22_RETIRED_SCALE_SLOTS if ver >= 22 else ())),
         retired_pool_slots=(V29_RETIRED_POOL_SLOTS if ver >= 23 else ()),
         serial_pchip_stage_b=is_v32,
+        is_v36_plus=is_v36,
         is_v35_plus=is_v35,
         is_v34_plus=is_v34,
         is_v32_1_plus=is_v32_1,
@@ -2227,6 +2242,37 @@ def v35_apply_t4_abc_transforms(
     return phi, xsc, act_t4
 
 
+def v36_apply_arm_ef_transforms(
+    phi_29_v34: Sequence[float],
+    *,
+    rh_obs_pct: float | None,
+    sw_day_scale: float | None,
+) -> list[float]:
+    """Apply 0-DOF, 0-magic ``Arm_EF_COMBO`` onto v35 T4+ABC feature vector ``phi_29_v34``.
+
+    - Arm-E (RH^4 saturation gate on precip/wet evaporative cooling ``phi[4]``):
+      ``phi[4] *= clip(rh_obs_pct / 100.0, 0.0, 1.0) ** 4`` (neutral fallback ``0.75`` when RH absent).
+    - Arm-F (de-double-counted solar-scale normalization on satellite radiation anomaly ``phi[0]``):
+      ``phi[0] /= max(sw_day_scale, 0.15)``.
+    """
+    phi = [float(v) for v in phi_29_v34]
+    if rh_obs_pct is not None and math.isfinite(float(rh_obs_pct)):
+        rh_f = max(0.0, min(1.0, float(rh_obs_pct) / 100.0))
+    else:
+        rh_f = V36_ARM_EF_RH_FALLBACK
+    r2 = rh_f * rh_f
+    phi[4] = phi[4] * (r2 * r2)
+    sw_sc = (
+        max(float(sw_day_scale), V36_ARM_EF_SW_SCALE_FLOOR)
+        if (sw_day_scale is not None and math.isfinite(float(sw_day_scale)) and float(sw_day_scale) > 0.0)
+        else 1.0
+    )
+    phi[0] = phi[0] / sw_sc
+    for rj in V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+        phi[rj] = 0.0
+    return phi
+
+
 def v34_apply_kalman_stage_a_modulation(
     mu_lk: float,
     sb_base: float,
@@ -2291,12 +2337,20 @@ def validate_artifact(
         if caps.is_v12_plus:
             if "continuous_obs_clock" in doc and not isinstance(doc.get("continuous_obs_clock"), bool):
                 raise ContractError("seb_p1_artifact_continuous_obs_clock_invalid")
-            expected_shape_agg = V35_SHAPE_AGGREGATION_MODE if caps.is_v35_plus else V27_SHAPE_AGGREGATION_MODE
+            expected_shape_agg = (
+                V36_SHAPE_AGGREGATION_MODE
+                if caps.is_v36_plus
+                else (V35_SHAPE_AGGREGATION_MODE if caps.is_v35_plus else V27_SHAPE_AGGREGATION_MODE)
+            )
             if caps.is_v27_plus and doc.get("shape_aggregation_mode") != expected_shape_agg:
                 raise ContractError(
-                    "seb_p1_artifact_v35_shape_aggregation_mode_invalid"
-                    if caps.is_v35_plus
-                    else "seb_p1_artifact_v27_shape_aggregation_mode_invalid"
+                    "seb_p1_artifact_v36_shape_aggregation_mode_invalid"
+                    if caps.is_v36_plus
+                    else (
+                        "seb_p1_artifact_v35_shape_aggregation_mode_invalid"
+                        if caps.is_v35_plus
+                        else "seb_p1_artifact_v27_shape_aggregation_mode_invalid"
+                    )
                 )
             expected_sb_mode = V32_STAGE_B_POOLING_MODE if caps.is_v32_plus else V28_STAGE_B_POOLING_MODE
             if caps.is_v28_plus and doc.get("stage_b_pooling_mode") != expected_sb_mode:
@@ -2309,25 +2363,33 @@ def validate_artifact(
                 if doc.get("boxcar_mode") != V29_BOXCAR_MODE:
                     raise ContractError("seb_p1_artifact_v29_boxcar_mode_invalid")
                 expected_fp = (
-                    V35_FEATURE_PROFILE
-                    if caps.is_v35_plus
+                    V36_FEATURE_PROFILE
+                    if caps.is_v36_plus
                     else (
-                        V31_FEATURE_PROFILE
-                        if caps.is_v31_plus
-                        else (V30_FEATURE_PROFILE if caps.is_v30_plus else V29_FEATURE_PROFILE)
+                        V35_FEATURE_PROFILE
+                        if caps.is_v35_plus
+                        else (
+                            V31_FEATURE_PROFILE
+                            if caps.is_v31_plus
+                            else (V30_FEATURE_PROFILE if caps.is_v30_plus else V29_FEATURE_PROFILE)
+                        )
                     )
                 )
                 if doc.get("feature_profile") != expected_fp:
                     raise ContractError(
-                        "seb_p1_artifact_v35_feature_profile_invalid"
-                        if caps.is_v35_plus
+                        "seb_p1_artifact_v36_feature_profile_invalid"
+                        if caps.is_v36_plus
                         else (
-                            "seb_p1_artifact_v31_feature_profile_invalid"
-                            if caps.is_v31_plus
+                            "seb_p1_artifact_v35_feature_profile_invalid"
+                            if caps.is_v35_plus
                             else (
-                                "seb_p1_artifact_v30_feature_profile_invalid"
-                                if caps.is_v30_plus
-                                else "seb_p1_artifact_v29_feature_profile_invalid"
+                                "seb_p1_artifact_v31_feature_profile_invalid"
+                                if caps.is_v31_plus
+                                else (
+                                    "seb_p1_artifact_v30_feature_profile_invalid"
+                                    if caps.is_v30_plus
+                                    else "seb_p1_artifact_v29_feature_profile_invalid"
+                                )
                             )
                         )
                     )
@@ -4630,21 +4692,28 @@ def build_live_seb_state(
     eff_feature_profile = str(feature_profile or FEATURE_PROFILE_LEGACY_V28)
     if eff_feature_profile not in SUPPORTED_FEATURE_PROFILES:
         raise ContractError(f"seb_p1_feature_profile_invalid:{eff_feature_profile}")
-    is_v35_wn3_t4_abc = eff_feature_profile == FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1
+    is_v36_arm_ef = eff_feature_profile == FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1
+    is_v35_wn3_t4_abc = eff_feature_profile in {
+        FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+        FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
+    }
     is_v31_s1b_k1 = eff_feature_profile in {
         FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
         FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+        FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
     }
     is_v30_p3d = eff_feature_profile in {
         FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
         FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
         FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+        FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
     }
     is_v29_smooth = eff_feature_profile in {
         FEATURE_PROFILE_V29_SMOOTH_W1BCD,
         FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
         FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
         FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+        FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
     }
     st = str(station_id).strip().upper()
     meta = _load_station_meta().get(st, {})
@@ -5563,6 +5632,17 @@ def build_live_seb_state(
             r_rem_solar=_r_rem_v35,
             solar_elev_deg=float(elev_deg),
             solar_noon_elev_deg=float(_sol_noon_el_v34),
+        )
+    if is_v36_arm_ef:
+        _rh_v36 = extract_canonical_report_rh(cur_rec) if isinstance(cur_rec, Mapping) else None
+        if _rh_v36 is None:
+            _rh_v36_raw = _val(h_clamped, "rh_pct")
+            if _rh_v36_raw is not None and math.isfinite(float(_rh_v36_raw)):
+                _rh_v36 = float(_rh_v36_raw)
+        _phi_v34 = v36_apply_arm_ef_transforms(
+            _phi_v34,
+            rh_obs_pct=_rh_v36,
+            sw_day_scale=float(sw_day_scale),
         )
 
     from . import p2_intraday_kalman as _p2_kf_state

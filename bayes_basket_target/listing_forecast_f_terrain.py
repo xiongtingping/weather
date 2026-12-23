@@ -41,7 +41,12 @@ ROOT = Path(__file__).resolve().parents[1]
 TERRAIN_PATH = Path(
     os.environ.get("PM_LISTING_FORECAST_F_TERRAIN_PATH") or ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
 )
+TERRAIN_PATH_V2 = Path(
+    os.environ.get("PM_LISTING_FORECAST_F_TERRAIN_V2_PATH") or ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v2.json"
+)
 SCHEMA = "listing_forecast_f_terrain_v1"
+SCHEMA_V2 = "listing_forecast_f_terrain_v2"
+SUPPORTED_SCHEMAS = frozenset({SCHEMA, SCHEMA_V2})
 # Daytime convective boundary layer static lapse rate for daily T_max (8.5 C/km).
 # Calibrated on 40,965 multi-season (JJA/SON/DJF) native deterministic model-station-days:
 # monotonically lowers MAE across all 10/10 deterministic models and 3/3 seasons with zero
@@ -371,7 +376,7 @@ def read(path: Path = TERRAIN_PATH) -> dict[str, Any] | None:
         payload = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA or not isinstance(payload.get("systems"), dict):
+    if not isinstance(payload, dict) or payload.get("schema") not in SUPPORTED_SCHEMAS or not isinstance(payload.get("systems"), dict):
         return None
     return payload
 
@@ -395,6 +400,7 @@ def land_fraction(table: Mapping[str, Any], *, system_id: str, station_id: str) 
 
 
 __all__ = [
-    "LAPSE_RATE_C_PER_M", "PRODUCTS", "SCHEMA", "TERRAIN_PATH", "build", "land_fraction",
+    "LAPSE_RATE_C_PER_M", "PRODUCTS", "SCHEMA", "SCHEMA_V2", "SUPPORTED_SCHEMAS",
+    "TERRAIN_PATH", "TERRAIN_PATH_V2", "build", "land_fraction",
     "model_heights", "nearest_value", "offset_c", "read", "station_elevations", "write",
 ]

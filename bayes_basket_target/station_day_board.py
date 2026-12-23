@@ -4430,13 +4430,13 @@ def _p0_native_temp_curve(
 
     from .contracts import ContractError  # noqa: PLC0415
     from .mos_native_shape import (  # noqa: PLC0415
-        SHAPE_AGGREGATION_DELTA_STITCH_V3,
+        SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
         TEMPERATURE_REFERENCE_MODE_NATIVE,
         TEMPERATURE_REFERENCE_MODE_OM,
         default_skill_path_for_mode,
         extract_native_shape_from_conn,
         load_shape_skill_mae,
-        p0_unmasked_mean_c,
+        p0_curve_anchor_c,
     )
 
     if conn is None:
@@ -4453,12 +4453,12 @@ def _p0_native_temp_curve(
     lineage = p0_head.get("lineage") or {}
     intervals = _json(lineage.get("bucket_intervals_c_json"), {})
     try:
-        mu_p0_c = p0_unmasked_mean_c({
+        mu_p0_c = p0_curve_anchor_c({
             "ordered_buckets": ordered,
             "bucket_intervals_c": intervals,
             "probabilities": p0_head.get("vector") or {},
             "lineage": lineage,
-        })
+        }, shape_aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V4_P5)
         now_utc = datetime.now(timezone.utc)
         end_of_day_utc = datetime.combine(date.fromisoformat(day) + timedelta(days=1), dtime(0), zone).astimezone(timezone.utc)
         as_of_dt = min(now_utc, end_of_day_utc)
@@ -4471,8 +4471,8 @@ def _p0_native_temp_curve(
             settlement_timezone=str(zone.key),
             as_of_utc=as_of_utc,
             computed_at_utc=computed_at_utc,
-            aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V3,
-            skill_mae=load_shape_skill_mae(default_skill_path_for_mode(SHAPE_AGGREGATION_DELTA_STITCH_V3)),
+            aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
+            skill_mae=load_shape_skill_mae(default_skill_path_for_mode(SHAPE_AGGREGATION_DELTA_STITCH_V4_P5)),
         )
     except (ContractError, sqlite3.Error, ValueError, TypeError) as exc:
         return None, {"mode": TEMPERATURE_REFERENCE_MODE_OM, "reason": str(exc)}
