@@ -156,3 +156,99 @@ console.log(JSON.stringify({ htmlGood, htmlBad }));
     bad = res["htmlBad"]
     assert "去偏宽度比 σ/(k·分歧) 偏离理想 [0.85,1.15]×: 1/1 组 (最大 1.35×)" in bad
     assert "过窄" in bad
+
+
+def test_collect_single_system_width_includes_google_wn3_all_four_leads() -> None:
+    conn = _make_ssot_conn()
+    conn.executescript(
+        """
+        CREATE TABLE calibration_station_daily_high_truth (
+            station_id TEXT,
+            local_date TEXT,
+            official_tmax_c REAL,
+            source_lane TEXT,
+            qc_status TEXT,
+            revision_no INTEGER
+        );
+        CREATE TABLE calibration_regional_point_run (
+            ensemble_system_id TEXT,
+            station_id TEXT,
+            target_local_date TEXT,
+            run_init_utc TEXT,
+            lead_hours_to_local_day_start REAL,
+            forecast_tmax_c REAL,
+            remaining_peak_complete INTEGER
+        );
+        CREATE TABLE calibration_regional_point_run_quantiles (
+            ensemble_system_id TEXT,
+            station_id TEXT,
+            target_local_date TEXT,
+            run_init_utc TEXT,
+            hourly_p10_json TEXT,
+            hourly_p90_json TEXT
+        );
+        """
+    )
+    z90_10 = 2.5631031310892007
+    # 6 closed days with known bias (+0.5C), debiased residual sigma (1.0C), raw spread (1.0C -> factor 1.0x)
+    errs = [-1.0, -1.0, -1.0, +1.0, +1.0, +1.0]  # mean 0, std 1.0
+    lead_specs = [
+        ("h00_12", 6.0, "18:00:00Z"),
+        ("h12_24", 18.0, "06:00:00Z"),
+        ("h24_48", 30.0, "18:00:00Z"),
+        ("h48_plus", 54.0, "18:00:00Z"),
+    ]
+    for idx, e in enumerate(errs, 1):
+        dy = f"2026-12-0{idx}"
+        fc = 20.0
+        truth = fc + 0.5 + e
+        conn.execute(
+            "INSERT INTO calibration_station_daily_high_truth VALUES (?,?,?,?,?,?)",
+            ("KSFO", dy, truth, "AWC", "ACCEPTED", 1),
+        )
+        # Also insert an older lead inside h00_12 (10h vs 6h) to verify dedup picks newest pre-day run!
+        conn.execute(
+            "INSERT INTO calibration_regional_point_run VALUES (?,?,?,?,?,?,?)",
+            ("GOOGLE_WN3_0P05_STAT_MEAN", "KSFO", dy, f"{dy}T00:00:00Z", 10.0, 99.0, 1),
+        )
+        conn.execute(
+            "INSERT INTO calibration_regional_point_run_quantiles VALUES (?,?,?,?,?,?)",
+            ("GOOGLE_WN3_0P05_STAT_MEAN", "KSFO", dy, f"{dy}T00:00:00Z",
+             json.dumps({"h1": 0.0}), json.dumps({"h1": 100.0})),
+        )
+        for _lb, lh, suffix in lead_specs:
+            rinit = f"2026-12-0{idx}T{suffix}"
+            conn.execute(
+                "INSERT INTO calibration_regional_point_run VALUES (?,?,?,?,?,?,?)",
+                ("GOOGLE_WN3_0P05_STAT_MEAN", "KSFO", dy, rinit, lh, fc, 1),
+            )
+            p10_v = 19.0
+            p90_v = p10_v + 1.0 * z90_10  # exact spread = 1.0C
+            conn.execute(
+                "INSERT INTO calibration_regional_point_run_quantiles VALUES (?,?,?,?,?,?)",
+                ("GOOGLE_WN3_0P05_STAT_MEAN", "KSFO", dy, rinit,
+                 json.dumps({"h14": p10_v}), json.dumps({"h14": p90_v})),
+            )
+    conn.commit()
+    try:
+        out = C.collect_single_system_width(conn)
+    finally:
+        conn.close()
+
+    wn3_summary = {s["lead"]: s for s in out["summary"] if s["system_id"] == "GOOGLE_WN3_0P05_STAT_MEAN"}
+    assert set(wn3_summary.keys()) == {"h00_12", "h12_24", "h24_48", "h48_plus"}
+    for lb, s in wn3_summary.items():
+        assert s["label"] == "WN3", lb
+        assert s["stations"] == 1
+        assert s["fits"] == 1
+        assert s["bias_median"] == pytest.approx(0.5, abs=1e-6)
+        assert s["member_spread_c"] == pytest.approx(1.0, abs=1e-6)
+        assert s["residual_sigma_c"] == pytest.approx(1.0, abs=1e-6)
+        assert s["rmse_c"] == pytest.approx(math.hypot(1.0, 0.5), abs=1e-6)
+        assert s["factor_median"] == pytest.approx(1.0, abs=1e-6)
+        assert s["debiased_width_ratio"] == pytest.approx(1.0, abs=1e-6)
+        assert s["raw_rmse_to_sigma"] == pytest.approx(math.hypot(1.0, 0.5), abs=1e-6)
+        assert s["extreme_factor_n"] == 0
+    wn3_rows = [r for r in out["rows"] if r["system_id"] == "GOOGLE_WN3_0P05_STAT_MEAN"]
+    assert len(wn3_rows) == 4
+    assert all(r["season"] == "TROUGH" and r["cycle"] == "ALL" for r in wn3_rows)

@@ -2340,6 +2340,180 @@ def collect_member_admission(
 
 
 SINGLE_SYSTEM_LEADS = ("h00_12", "h12_24", "h24_48", "h48_plus")
+WN3_WIDTH_SYSTEM_ID = "GOOGLE_WN3_0P05_STAT_MEAN"
+WN3_WIDTH_LABEL = "WN3"
+WN3_WIDTH_MIN_DAYS = 5
+
+
+def _lead_bucket_from_hours(lead_hours: float) -> str:
+    if lead_hours < 12.0:
+        return "h00_12"
+    if lead_hours < 24.0:
+        return "h12_24"
+    if lead_hours < 48.0:
+        return "h24_48"
+    return "h48_plus"
+
+
+def _collect_wn3_single_system_width_rows(
+    conn: sqlite3.Connection,
+    *,
+    spread_lo: float,
+    spread_hi: float,
+    station_seasons: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Compute WeatherNext 3 (GOOGLE_WN3) single-system width calibration rows.
+
+    Uses the exact same debiased residual-sigma definition as native ensembles:
+      - raw ensemble spread: ``max(0.25, (max_p90 - max_p10) / 2.5631)`` over the
+        station's local day (matching ``p0_ngr.wn3_spread_sigma``)
+      - error = ``official_tmax_c - forecast_tmax_c`` (1 newest pre-day complete
+        run per station-day per lead band over the latest 60 closed truth days)
+      - ``residual_sigma_c = sqrt(mean((err - bias_c)^2))``,
+        ``rmse_c = sqrt(mean(err^2))``,
+        ``spread_factor = clip(residual_sigma_c / max(member_spread_c, 0.1), lo, hi)``.
+    """
+
+    try:
+        from bayes_basket_target.p0_ngr import (  # noqa: PLC0415
+            WN3_SIGMA_FLOOR_C,
+            WN3_Z90_MINUS_Z10,
+        )
+    except Exception:  # noqa: BLE001
+        WN3_SIGMA_FLOOR_C = 0.25
+        WN3_Z90_MINUS_Z10 = 2.5631031310892007
+
+    try:
+        floor_hint = (_now().date() - timedelta(days=SKILL_WINDOW_DAYS + 15)).isoformat()
+        truth_raw = conn.execute(
+            "SELECT station_id, local_date, official_tmax_c"
+            " FROM calibration_station_daily_high_truth"
+            " WHERE local_date>=? AND source_lane IN " + FORMAL_TRUTH_LANES_SQL
+            + " AND qc_status='ACCEPTED'"
+            " ORDER BY revision_no",
+            (floor_hint,),
+        ).fetchall()
+        if not truth_raw:
+            truth_raw = conn.execute(
+                "SELECT station_id, local_date, official_tmax_c"
+                " FROM calibration_station_daily_high_truth"
+                " WHERE source_lane IN " + FORMAL_TRUTH_LANES_SQL
+                + " AND qc_status='ACCEPTED'"
+                " ORDER BY revision_no"
+            ).fetchall()
+        if not truth_raw:
+            return []
+        latest_day = max(str(r[1]) for r in truth_raw)
+        since_day = (
+            date.fromisoformat(latest_day) - timedelta(days=SKILL_WINDOW_DAYS - 1)
+        ).isoformat()
+        truth: dict[tuple[str, str], float] = {}
+        stations_set: set[str] = set()
+        for st, dy, val in truth_raw:
+            s_dy = str(dy)
+            if s_dy < since_day or val is None:
+                continue
+            s_st = str(st)
+            truth[(s_st, s_dy)] = float(val)
+            stations_set.add(s_st)
+        if not truth:
+            return []
+
+        best: dict[tuple[str, str, str], tuple[float, str, float]] = {}
+        for st in sorted(stations_set):
+            for dy, rinit, lh, fmax in conn.execute(
+                "SELECT target_local_date, run_init_utc,"
+                " lead_hours_to_local_day_start, forecast_tmax_c"
+                " FROM calibration_regional_point_run"
+                " WHERE ensemble_system_id=? AND station_id=?"
+                " AND target_local_date BETWEEN ? AND ?"
+                " AND remaining_peak_complete=1"
+                " AND lead_hours_to_local_day_start>=0",
+                (WN3_WIDTH_SYSTEM_ID, st, since_day, latest_day),
+            ):
+                s_dy = str(dy)
+                if (st, s_dy) not in truth or fmax is None or lh is None:
+                    continue
+                flh = float(lh)
+                lb = _lead_bucket_from_hours(flh)
+                key = (st, lb, s_dy)
+                prev = best.get(key)
+                if prev is None or flh < prev[0] or (flh == prev[0] and str(rinit) > prev[1]):
+                    best[key] = (flh, str(rinit), float(fmax))
+        if not best:
+            return []
+
+        wanted_by_st: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for (st, _lb, s_dy), (_lh, rinit, _fmax) in best.items():
+            wanted_by_st[st].add((s_dy, rinit))
+
+        q_map: dict[tuple[str, str, str], tuple[str, str]] = {}
+        for st, wanted in wanted_by_st.items():
+            for dy, rinit, p10_j, p90_j in conn.execute(
+                "SELECT target_local_date, run_init_utc,"
+                " hourly_p10_json, hourly_p90_json"
+                " FROM calibration_regional_point_run_quantiles"
+                " WHERE ensemble_system_id=? AND station_id=?"
+                " AND target_local_date BETWEEN ? AND ?",
+                (WN3_WIDTH_SYSTEM_ID, st, since_day, latest_day),
+            ):
+                s_dy, s_rinit = str(dy), str(rinit)
+                if (s_dy, s_rinit) in wanted and p10_j and p90_j:
+                    q_map[(st, s_dy, s_rinit)] = (str(p10_j), str(p90_j))
+    except sqlite3.Error:
+        return []
+
+    groups: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    for (st, lb, s_dy), (_lh, rinit, fmax) in best.items():
+        qp = q_map.get((st, s_dy, rinit))
+        if not qp:
+            continue
+        try:
+            p10 = json.loads(qp[0])
+            p90 = json.loads(qp[1])
+            if not isinstance(p10, Mapping) or not isinstance(p90, Mapping):
+                continue
+            v10 = [float(v) for v in p10.values() if v is not None]
+            v90 = [float(v) for v in p90.values() if v is not None]
+            if not v10 or not v90:
+                continue
+            raw_spread = max(
+                float(WN3_SIGMA_FLOOR_C),
+                (max(v90) - max(v10)) / float(WN3_Z90_MINUS_Z10),
+            )
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(raw_spread):
+            continue
+        groups[(st, lb)].append((truth[(st, s_dy)] - fmax, raw_spread))
+
+    wn3_rows: list[dict[str, Any]] = []
+    for (st, lb), cases in groups.items():
+        if len(cases) < WN3_WIDTH_MIN_DAYS:
+            continue
+        n = len(cases)
+        bias_c = sum(e for e, _ in cases) / n
+        rmse_c = math.sqrt(sum(e * e for e, _ in cases) / n)
+        residual_sigma_c = math.sqrt(sum((e - bias_c) ** 2 for e, _ in cases) / n)
+        member_spread_c = sum(s for _, s in cases) / n
+        spread_factor = min(
+            spread_hi,
+            max(spread_lo, residual_sigma_c / max(member_spread_c, 0.1)),
+        )
+        wn3_rows.append({
+            "station_id": st,
+            "system_id": WN3_WIDTH_SYSTEM_ID,
+            "label": WN3_WIDTH_LABEL,
+            "lead": lb,
+            "cycle": "ALL",
+            "season": str(station_seasons.get(st, "")),
+            "spread_factor": float(spread_factor),
+            "member_spread_c": float(member_spread_c),
+            "residual_sigma_c": float(residual_sigma_c),
+            "rmse_c": float(rmse_c),
+            "bias_c": float(bias_c),
+        })
+    return wn3_rows
 
 
 def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -2357,6 +2531,7 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
 
     now = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
     families = {system_id: label for system_id, label, _t, _b in MEMBER_FAMILIES}
+    families[WN3_WIDTH_SYSTEM_ID] = WN3_WIDTH_LABEL
     latest: dict[tuple[str, str, str, str], tuple] = {}
     try:
         cursor = conn.execute(
@@ -2384,6 +2559,7 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
     except sqlite3.Error:
         return {"available": False}
     rows: list[dict[str, Any]] = []
+    station_seasons: dict[str, str] = {}
     for (station, system, lead, cycle), (_rank, row) in latest.items():
         try:
             spread = json.loads(row[7] or "{}")
@@ -2393,10 +2569,13 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
         factor = spread.get("spread_factor")
         if factor is None:
             continue
+        season_str = str(row[4] or "")
+        if season_str and station not in station_seasons:
+            station_seasons[station] = season_str
         rows.append({
             "station_id": station, "system_id": system,
             "label": families[system], "lead": lead, "cycle": cycle,
-            "season": str(row[4] or ""),
+            "season": season_str,
             "spread_factor": float(factor),
             "member_spread_c": spread.get("train_mean_spread_c"),
             "residual_sigma_c": spread.get("train_residual_sigma_c"),
@@ -2417,6 +2596,15 @@ def collect_single_system_width(conn: sqlite3.Connection) -> dict[str, Any]:
         spread_lo, spread_hi = float(LOGLOSS_REFIT_SPREAD_BOUNDS[0]), float(LOGLOSS_REFIT_SPREAD_BOUNDS[1])
     except Exception:  # noqa: BLE001
         spread_lo, spread_hi = 0.5, 5.0
+
+    rows.extend(
+        _collect_wn3_single_system_width_rows(
+            conn,
+            spread_lo=spread_lo,
+            spread_hi=spread_hi,
+            station_seasons=station_seasons,
+        )
+    )
 
     summary = []
     for system_id, label in families.items():
