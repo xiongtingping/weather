@@ -449,14 +449,35 @@ def build_native_shape_from_runs(
             'formal_oos_eligible': False,
         })
 
+    ages_s = [
+        (cutoff - curves_by_prod[p][1]).total_seconds()
+        for p in systems_sorted
+    ]
+    # Shift by min(capped_age) before exp() so the common exp(-cutoff / tau)
+    # factor cancels analytically rather than via float division.  When every
+    # run is strictly inside [0, SHAPE_AGE_CAP_HOURS), relative ages depend
+    # solely on init_dt differences, eliminating 1-ULP wall-clock wobble in
+    # shape_c_24 / kalman_state across 60s P1 idempotency refreshes.
+    if all(0.0 <= a < SHAPE_AGE_CAP_HOURS * 3600.0 for a in ages_s):
+        newest_init = max(curves_by_prod[p][1] for p in systems_sorted)
+        rel_ages_h = [
+            (newest_init - curves_by_prod[p][1]).total_seconds() / 3600.0
+            for p in systems_sorted
+        ]
+    else:
+        capped_ages_h = [
+            min(max(0.0, a / 3600.0), SHAPE_AGE_CAP_HOURS)
+            for a in ages_s
+        ]
+        min_age_h = min(capped_ages_h)
+        rel_ages_h = [a - min_age_h for a in capped_ages_h]
+
     raw_weights: list[float] = []
-    for p in systems_sorted:
-        init_dt = curves_by_prod[p][1]
+    for p, rel_age_h in zip(systems_sorted, rel_ages_h):
         is_3h_run = curves_by_prod[p][6]
-        age_h = max(0.0, (cutoff - init_dt).total_seconds() / 3600.0)
         mae_p = _skill_mae_for(skill_mae, station_id, p)
         w_p = (1.0 / (max(mae_p, SHAPE_MAE_FLOOR_C) ** 2)) * math.exp(
-            -min(age_h, SHAPE_AGE_CAP_HOURS) / SHAPE_AGE_DECAY_HOURS
+            -rel_age_h / SHAPE_AGE_DECAY_HOURS
         )
         if use_delta_stitch and is_3h_run:
             w_p *= SHAPE_RES_3H_WEIGHT_MULT

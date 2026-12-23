@@ -1145,3 +1145,58 @@ def test_delta_stitch_v2_default_s4b_s1b_s5a_and_v1_backward_compat():
     )
 
 
+def test_native_shape_weights_and_curve_are_wallclock_invariant_inside_age_cap():
+    """Advancing as_of_utc while all runs stay within SHAPE_AGE_CAP_HOURS must
+    produce bit-for-bit identical shape_c_24 (zero ULP wobble across 60s P1 dedup)."""
+    import math
+    def _curve_json(hrs, fn):
+        return json.dumps({f'{DAY}T{h:02d}:00:00Z': round(float(fn(h)), 4) for h in hrs if h < 24})
+
+    runs = [
+        {
+            'station_id': 'EGLC', 'target_local_date': DAY,
+            'ensemble_system_id': SYSTEM_IDS['IFS_HRES'],
+            'run_init_utc': DAY + 'T00:00:00Z', 'knowable_at_utc': DAY + 'T04:00:00Z',
+            'hourly_c_json': _curve_json(range(0, 24, 3), lambda h: 8.0 + 4.5 * math.sin(math.pi * max(0, h - 5) / 14.0)),
+            'content_sha256': 'a' * 64,
+        },
+        {
+            'station_id': 'EGLC', 'target_local_date': DAY,
+            'ensemble_system_id': SYSTEM_IDS['GFS_HOURLY'],
+            'run_init_utc': DAY + 'T03:00:00Z', 'knowable_at_utc': DAY + 'T06:00:00Z',
+            'hourly_c_json': _curve_json(range(0, 24), lambda h: 7.5 + 5.1 * math.sin(math.pi * max(0, h - 5) / 14.0)),
+            'content_sha256': 'b' * 64,
+        },
+        {
+            'station_id': 'EGLC', 'target_local_date': DAY,
+            'ensemble_system_id': SYSTEM_IDS['ICON_GLOBAL'],
+            'run_init_utc': DAY + 'T06:00:00Z', 'knowable_at_utc': DAY + 'T08:00:00Z',
+            'hourly_c_json': _curve_json(range(0, 24), lambda h: 8.2 + 4.8 * math.sin(math.pi * max(0, h - 5) / 14.0)),
+            'content_sha256': 'c' * 64,
+        },
+    ]
+    skill = {'default_mae_c': 1.0, 'by_product_mae_c': {'IFS_HRES': 0.71, 'GFS_HOURLY': 0.89, 'ICON_GLOBAL': 0.83}}
+    t1 = DAY + 'T11:21:21.838472Z'
+    t2 = DAY + 'T11:22:22.650665Z'
+    t3 = DAY + 'T14:59:59.123456Z'
+    d1 = N.build_native_shape_from_runs(
+        runs, station_id='EGLC', event_date=DAY, settlement_timezone='UTC',
+        as_of_utc=t1, computed_at_utc=t1,
+        aggregation_mode=N.SHAPE_AGGREGATION_DELTA_STITCH_V3, skill_mae=skill,
+    )
+    d2 = N.build_native_shape_from_runs(
+        runs, station_id='EGLC', event_date=DAY, settlement_timezone='UTC',
+        as_of_utc=t2, computed_at_utc=t2,
+        aggregation_mode=N.SHAPE_AGGREGATION_DELTA_STITCH_V3, skill_mae=skill,
+    )
+    d3 = N.build_native_shape_from_runs(
+        runs, station_id='EGLC', event_date=DAY, settlement_timezone='UTC',
+        as_of_utc=t3, computed_at_utc=t3,
+        aggregation_mode=N.SHAPE_AGGREGATION_DELTA_STITCH_V3, skill_mae=skill,
+    )
+    assert d1['shape_c_24'] == d2['shape_c_24'] == d3['shape_c_24']
+    assert d1['shape_spread_c_24'] == d2['shape_spread_c_24'] == d3['shape_spread_c_24']
+    assert d1['weights_by_system'] == d2['weights_by_system'] == d3['weights_by_system']
+
+
+
