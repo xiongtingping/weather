@@ -60,9 +60,10 @@ def test_cold_shift_tau_refusal_does_not_lock_hour() -> None:
 
 
 def test_production_config_and_defaults_enable_a1a() -> None:
-    """Both defaults and production strategy_lanes_v1.json pin min_tau_neg_a=0.25."""
-    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["min_tau_neg_a"] == 0.25
+    """Both defaults and production strategy_lanes_v1.json pin min_tau_pos_a=min_tau_neg_a=0.35 under v35."""
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["min_tau_neg_a"] == 0.35
     doc = json.loads((ROOT / "config" / "trading" / "strategy_lanes_v1.json").read_text())
     cfg = doc["lanes"]["obs_vs_fc_shift"]
-    assert cfg["min_tau_neg_a"] == 0.25
+    assert cfg["min_tau_neg_a"] == 0.35
+    assert cfg["min_tau_pos_a"] == 0.35
     assert cfg["max_tau_a"] == 0.5

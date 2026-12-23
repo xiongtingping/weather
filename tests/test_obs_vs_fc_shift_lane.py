@@ -616,8 +616,8 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     assert lane_cfg["enabled"] is True
     assert 1.0 <= float(lane_cfg["stake_usdc"]) <= 100.0
     assert lane_cfg["entry_local_hours_a"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-    assert lane_cfg["min_tau_pos_a"] == 0.30
-    assert lane_cfg["min_tau_neg_a"] == 0.30
+    assert lane_cfg["min_tau_pos_a"] == 0.35
+    assert lane_cfg["min_tau_neg_a"] == 0.35
     assert lane_cfg["max_tau_a"] == 0.50
     assert lane_cfg["min_kelly_f_a"] == 0.15
     assert lane_cfg["min_seb_edge_a"] == 0.0
@@ -2644,7 +2644,7 @@ def test_cal_seb_a_enforces_obs_vs_p0_b_non_opposite_sign_gate(tmp_path: Path, m
             "mu_fut_c": 20.50,
             "sigma_fut_c": 0.95,
             "nu": 5.0,
-            "tau": 0.30,
+            "tau": 0.36,
             "excluded_indices": [0, 1],
         },
     )

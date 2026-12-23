@@ -63,8 +63,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
         assert retired_seb_key not in cfg
 
     cfg_obs = lanes["obs_vs_fc_shift"]
-    assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.30)
-    assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.30)
+    assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.35)
+    assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.35)
     assert cfg_obs["max_tau_a"] == pytest.approx(0.50)
     assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
     assert cfg_obs["min_seb_edge_a"] == pytest.approx(0.0)

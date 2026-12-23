@@ -471,14 +471,14 @@ def test_decouple_a_resonance_b_end_to_end_both_directions_and_dead_a_unlocks_b(
     assert rec_free_b["filled"] == 1 and len(sent_seb_b_live) == 1
     assert sent_seb_b_live[0][1]["token_id"] == "tok_ZUUU_3"
 
-    # --- 3) Live SEB on '19°C' does NOT block OBS_A planning '22°C' (at tau=0.34 >= 0.30!) ---
+    # --- 3) Live SEB on '19°C' does NOT block OBS_A planning '22°C' (at tau=0.36 >= 0.35!) ---
     conn_a, p0_sha_a = _seed_store(tmp_path / "seb_no_blk_a", mu_fut_c=22.1, sigma_fut_c=0.45, evidence_hour=9)
     S.ensure_lane_schema(conn_a)
     O.ensure_lane_schema(conn_a)
     _insert_p1_envelope(
         conn_a, checkpoint_id="p1_h09_warm", station="ZUUU", day="2026-12-01", tz="Asia/Shanghai",
         decision_at_utc="2026-12-01T01:05:00Z", fresh_until_utc="2026-12-01T04:05:00Z",
-        evidence_hour=9, mu_fut_c=22.1, sigma_fut_c=0.45, tau=0.34, hours_to_peak=4.8, p0_root_sha=p0_sha_a,
+        evidence_hour=9, mu_fut_c=22.1, sigma_fut_c=0.45, tau=0.36, hours_to_peak=4.8, p0_root_sha=p0_sha_a,
     )
     conn_a.execute(
         """
@@ -655,7 +655,7 @@ def test_adversarial_redteam_pure_engineering_fixes(tmp_path, monkeypatch) -> No
         evidence_hour=10,
         mu_fut_c=22.1,
         sigma_fut_c=0.45,
-        tau=0.34,
+        tau=0.36,
         p0_root_sha=p0_sha_c,
     )
     asks_a = {"<=18°C": 0.01, "19°C": 0.05, "20°C": 0.12, "21°C": 0.26, "22°C": 0.28, "23°C": 0.14, ">=24°C": 0.04}
