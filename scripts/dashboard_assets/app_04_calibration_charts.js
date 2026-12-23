@@ -2683,6 +2683,39 @@ function sdP0History30dBlock(){
     <div class="sd-p0h-grid">${cells}</div>
   </div>`;
 }
+function sdDetHistory30dBlock(){
+  const H = (typeof SD !== "undefined" && SD && SD.data) ? SD.data.det_history_30d : null;
+  if(!H || !Array.isArray(H.days) || !H.days.length) return "";
+  const scored = Number(H.scored || 0);
+  const hits = Number(H.hits || 0);
+  const misses = Number(H.misses || 0);
+  const pct = scored > 0 && H.hit_rate != null ? `${(Number(H.hit_rate) * 100).toFixed(1)}%` : "—";
+  const mae = H.mae_c != null ? ` · MAE ${sdTempDiff(H.mae_c, 2)}` : "";
+  const bias = H.bias_c != null ? ` · 偏差 ${sdTempSg(H.bias_c, 2)}` : "";
+  const cells = H.days.map(r => {
+    const cls = r.hit === true ? "hit" : r.hit === false ? "miss" : "none";
+    const dd = String(r.date || "").slice(8, 10) || "—";
+    const status = r.hit === true ? "命中" : r.hit === false ? "Miss" : "无数据";
+    const detTxt = r.det_bucket
+      ? `${r.det_bucket}${r.det_c != null ? `（${sdTemp(r.det_c, 2)}）` : ""}`
+      : (r.det_c != null ? sdTemp(r.det_c, 2) : "—");
+    const trTxt = r.truth_c != null
+      ? `${sdTemp(r.truth_c, 1)}${r.truth_bucket ? `（${r.truth_bucket}）` : ""}`
+      : "未结算";
+    const errTxt = (r.truth_c != null && r.det_c != null) ? ` · 真值−确定性 ${sdTempSg(r.truth_c - r.det_c, 2)}` : "";
+    const srcTxt = r.source === "envelope" ? "最新 F" : r.source === "first_forecast" ? "挂牌 F" : "";
+    const tip = `${r.date} · ${status}\n确定性预报：${detTxt}${srcTxt ? ` [${srcTxt}]` : ""}\n正式真值：${trTxt}${errTxt}`;
+    return `<span class="sd-p0h-cell ${cls}" title="${sdEsc(tip)}">${sdEsc(dd)}</span>`;
+  }).join("");
+  const rangeStr = `${H.days[0].date.slice(5)} ~ ${H.days[H.days.length - 1].date.slice(5)}`;
+  return `<div class="sd-p0h-box">
+    <div class="sd-p0h-head">
+      <span class="sd-p0h-title">近 30 天确定性命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
+      <span class="sd-p0h-legend"><i class="sd-p0h-dot hit"></i>命中 ${hits} <i class="sd-p0h-dot miss"></i>Miss ${misses} <span class="muted">· ${sdEsc(rangeStr)}</span></span>
+    </div>
+    <div class="sd-p0h-grid">${cells}</div>
+  </div>`;
+}
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
                        NO_HOURS_TO_SETTLEMENT: "距结算未知", GATE_NOT_PASSED: "每日前推未过 240 门", MODE_SHADOW: "影子模式", ERROR: "出错"};
 function sdNgrBlock(g){

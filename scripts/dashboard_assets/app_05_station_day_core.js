@@ -453,7 +453,8 @@ function sdDeterministic(day, chain){
     ? (T.systems || []).filter(r => !basis.member(r) && !(useSflux && r.product === "GFS_SFLUX")).map(r => SD_DET_LABEL[r.product] || r.product)
     : [];
   const body = `<div class="sd-det-grid">${chips}</div>`
-    + (others.length ? `<div class="muted sd-sub" style="margin-top:4px">另 ${others.length} 家未进本期 P0：${sdEsc(others.join("、"))}</div>` : "");
+    + (others.length ? `<div class="muted sd-sub" style="margin-top:4px">另 ${others.length} 家未进本期 P0：${sdEsc(others.join("、"))}</div>` : "")
+    + (typeof sdDetHistory30dBlock === "function" ? sdDetHistory30dBlock() : "");
   const rawBody2 = sdDetRecent(day, basis.ngr ? rows : rows, basis);
   const body2 = chain ? sdFoldRecent("upstream-det-recent", "最近 10 次确定性变化", rawBody2) : rawBody2;
   const newest = rows.map(r => r.knowable_at_utc).filter(Boolean).sort().pop();
