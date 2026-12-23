@@ -754,6 +754,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
         if not math.isfinite(total): raise ContractError('MOS_COMPOSITE_NONFINITE')
         from .seb_bayes_p1 import (
             FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+            FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
             build_live_seb_state,
             resolve_obs_local_hour,
         )
@@ -781,7 +782,10 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                 yday_ua_series_verified = yday_raw
         eff_seb_fp = str(seb_feature_profile or 'legacy_v28')
         gfs_ua_profile_doc = dict(gfs_upper_air_profile) if isinstance(gfs_upper_air_profile, Mapping) else None
-        if eff_seb_fp == FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1 and gfs_ua_profile_doc is None:
+        if (
+            eff_seb_fp in {FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1, FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1}
+            and gfs_ua_profile_doc is None
+        ):
             legacy_ua_fb = None
             if isinstance(ua_series_verified, Mapping):
                 try:

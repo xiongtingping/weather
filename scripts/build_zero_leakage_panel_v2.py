@@ -53,7 +53,6 @@ ROOT = Path("/Users/xiong/weather_ssd")
 HOT = Path("/Users/xiong/weather_hot")
 COLD = Path("/Volumes/weather_data/weather_cold")
 BRAIN30 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
-BRAIN_CUR = Path("/Users/xiong/.gemini/antigravity/brain/8575f9f9-43f0-4ac3-bd93-c169eee57c6f")
 PRIOR_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/a7ce077f-d95a-4218-a172-3fd466729251/scratch")
 LANE_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/0fee9e02-8f22-4547-8820-9ca471e667c6/scratch")
 AB_SCRATCH = Path("/Users/xiong/.gemini/antigravity/brain/ab6e20c8-a980-445b-b6c4-e096cc2f124b/scratch")
@@ -68,8 +67,6 @@ for _p in (
     BRAIN30 / "scratch" / "v29_clean",
     BRAIN30 / "scratch" / "v30_core",
     BRAIN30 / "scratch" / "v31_audit" / "task2b",
-    BRAIN30 / "scratch" / "winter-diag",
-    BRAIN_CUR / "scratch" / "v32_panel_bugfix_audit",
 ):
     sp = str(_p)
     if sp not in sys.path:
@@ -83,23 +80,31 @@ from bayes_basket_target.awc_meteorology import (
     ols_slope_per_hour,
     summarize_settling_temperature_trajectory,
 )
+from bayes_basket_target.contracts import ContractError
 from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
 from bayes_basket_target.mos_native_shape import (
+    SHAPE_AGGREGATION_DELTA_STITCH_V2,
+    SHAPE_AGGREGATION_DELTA_STITCH_V3,
     SHAPE_SYSTEM_IDS_V2,
+    SHAPE_SYSTEM_IDS_V3,
+    build_native_shape_from_runs,
+    default_skill_path_for_mode,
     load_shape_skill_mae,
     p0_unmasked_mean_c,
 )
 from bayes_basket_target.mos_prefix_acceptance import match_hours
+from bayes_basket_target.regional_point_lane import retired_cell_row
 from bayes_basket_target.settlement_basis import report_settles
 
-import build_f1_f6_sandbox_components as bf16
 import build_v23_83d_dual_mode_panel as b83
-import build_v27_diag_cache as bv27
 import fit_p0_ngr as fpn
 import shape_v2_ablation_fullchain as fc2
 
 OUT_PKL = HOT / "cache" / "zero_leakage_panel_v2.pkl"
 OUT_MANIFEST = HOT / "cache" / "zero_leakage_panel_v2.manifest.json"
+OUT_PKL_SHAPEV3 = HOT / "cache" / "zero_leakage_panel_v2_shapev3.pkl"
+OUT_MANIFEST_SHAPEV3 = HOT / "cache" / "zero_leakage_panel_v2_shapev3.manifest.json"
+REGIONAL_DB = HOT / "regional_point_runs.sqlite"
 GFS_2YR_DB = COLD / "gfs025_upper_air_2yr.db"
 SAT_2YR_DB = COLD / "v30_near_nadir_sat_2yr.db"
 SSOT_DB = HOT / "bayes_basket_target_ssot.db"
@@ -574,6 +579,90 @@ def _compute_dp_syn_frame_end(
     return float(slope) - tide
 
 
+def load_native_runs_by_day_inrepo(
+    station: str,
+    d_lo: str,
+    d_hi: str,
+    *,
+    sys_ids: tuple[str, ...] = SHAPE_SYSTEM_IDS_V2,
+    regional_db: Path = REGIONAL_DB,
+) -> dict[str, list[dict[str, Any]]]:
+    """In-repo strictly-read-only loader for `calibration_regional_point_run` (matching production `extract_native_shape_from_conn`)."""
+    rcon = ro_connect(regional_db)
+    marks = ",".join("?" * len(sys_ids))
+    out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for d_str, sid, rinit, know, hjson, csha, ev in rcon.execute(
+        f"""
+        SELECT target_local_date, ensemble_system_id, run_init_utc, knowable_at_utc,
+               hourly_c_json, content_sha256, extraction_version
+        FROM calibration_regional_point_run
+        WHERE station_id = ?
+          AND target_local_date BETWEEN ? AND ?
+          AND ensemble_system_id IN ({marks})
+          AND knowable_at_utc IS NOT NULL AND knowable_at_utc != ''
+          AND hourly_c_json IS NOT NULL
+        """,
+        (station, d_lo, d_hi, *sys_ids),
+    ):
+        if retired_cell_row(str(sid), station, str(ev or "")):
+            continue
+        try:
+            know_ts = _parse_iso_ts(know)
+        except Exception:
+            continue
+        out[str(d_str)].append({
+            "station_id": station,
+            "target_local_date": str(d_str),
+            "ensemble_system_id": str(sid),
+            "run_init_utc": str(rinit),
+            "knowable_at_utc": str(know),
+            "hourly_c_json": str(hjson),
+            "content_sha256": str(csha),
+            "_knowable_ts": know_ts,
+        })
+    rcon.close()
+    return out
+
+
+def synthesize_production_shape_asof(
+    sd_runs: list[dict[str, Any]],
+    *,
+    station: str,
+    event_date: str,
+    settlement_timezone: str,
+    hour: int,
+    cutoff_dt: datetime,
+    cutoff_ts: float,
+    aggregation_mode: str,
+    skill_mae: dict[str, Any] | None,
+    om_shape: np.ndarray | None,
+) -> tuple[np.ndarray, float, bool] | None:
+    """Synthesize strict-as-of diurnal shape directly via production `mos_native_shape.build_native_shape_from_runs`."""
+    cand_runs = [r for r in sd_runs if float(r["_knowable_ts"]) <= cutoff_ts]
+    if cand_runs:
+        as_of_iso = cutoff_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            doc = build_native_shape_from_runs(
+                cand_runs,
+                station_id=station,
+                event_date=event_date,
+                settlement_timezone=settlement_timezone,
+                as_of_utc=as_of_iso,
+                computed_at_utc=as_of_iso,
+                aggregation_mode=aggregation_mode,
+                skill_mae=skill_mae,
+                require_24h_axis=False,
+            )
+            sh = np.asarray(doc["shape_c_24"], dtype=float)
+            sp_h = float(doc["shape_spread_c_24"][int(hour)])
+            return sh, sp_h, True
+        except ContractError:
+            pass
+    if om_shape is not None:
+        return om_shape.copy(), 0.5, False
+    return None
+
+
 def _worker_station(station: str) -> dict[str, Any]:
     sh = _G
     zone = sh["tz_map"][station]
@@ -584,12 +673,14 @@ def _worker_station(station: str) -> dict[str, Any]:
     is_int = str(st_meta.get("unit", "C")).upper() != "F"
     sat_lag_m = sat_delivery_lag_minutes(station)
     static_skill = sh["static_skill"]
+    shape_agg_mode = str(sh["shape_agg_mode"])
+    shape_sys_ids = tuple(sh["shape_sys_ids"])
+    feature_profile = str(sh["feature_profile"])
 
     # Load all METARs for this station (2026-09-21..2026-12-16)
     metar_all = fc2._load_station_archive_metars(station, "2026-09-21T00:00:00", "2026-12-17T06:00:00")
-    # Load native shapes (strictly filtered by knowable_at_utc <= cutoff_ts at eval time)
-    native_by_day = bf16._load_native_runs_by_day(station, "2026-09-22", "2026-12-15")
-    interp_cache: dict[str, dict[str, Any] | None] = {}
+    # Load native shapes in-repo (strictly filtered by knowable_at_utc <= cutoff_ts at eval time)
+    native_by_day = load_native_runs_by_day_inrepo(station, "2026-09-22", "2026-12-15", sys_ids=shape_sys_ids)
 
     # Load train.db strictly D-1 forecast_d1_hourly + sw_measured_hourly
     d1_train: dict[datetime, dict[str, float]] = defaultdict(dict)
@@ -788,16 +879,26 @@ def _worker_station(station: str) -> dict[str, Any]:
             max_sw_h = min(H - 1, 17) if sat_locked == 1 else min(H, 17)
             sw_clip = {hh: vv for hh, vv in sw_day.items() if 6 <= hh <= max_sw_h}
 
-            sel = fc2._select_runs_strict_asof(sd_runs, t0_s=day0_ts, cutoff_ts=cutoff_ts, interp_cache=interp_cache)
-            shapes_by_var, has_nat = bv27._synth_v26_v27(
-                sel, station=station, H=H, cutoff_ts=cutoff_ts, om_shape=om_shape, static_skill=static_skill
+            syn = synthesize_production_shape_asof(
+                sd_runs,
+                station=station,
+                event_date=d,
+                settlement_timezone=zone,
+                hour=H,
+                cutoff_dt=cutoff_dt,
+                cutoff_ts=cutoff_ts,
+                aggregation_mode=shape_agg_mode,
+                skill_mae=static_skill,
+                om_shape=om_shape,
             )
+            if syn is None:
+                stats[f"skip_no_shape_m{minute_cut}"] += 1
+                return None
+            sh27, sp27, has_nat = syn
             p0_mu = float(p0_item["p0_mu"])
-            sh27, sp27 = shapes_by_var["v27"]
-            sh26 = shapes_by_var["v26"][0]
             c24_v27 = p0_mu + sh27
 
-            # Direct production `build_live_seb_state(..., feature_profile="v31_gfs_lowcloud_s1b_k1")`:
+            # Direct production `build_live_seb_state(..., feature_profile=feature_profile)`:
             # computes exact production phi_29, x_scale_v12, tau_24h, g_m4, A2_PLUS_H2P true peak labels,
             # dt_airmass_24h_c (from strict D-1 GFS), and wspd_obs_ms — ZERO legacy transform chain!
             st_v31 = seb_p1.build_live_seb_state(
@@ -823,7 +924,7 @@ def _worker_station(station: str) -> dict[str, Any]:
                 all_settling_reports=reps_h,
                 continuous_obs_clock=True,
                 apply_v26_dry_gates=True,
-                feature_profile="v31_gfs_lowcloud_s1b_k1",
+                feature_profile=feature_profile,
                 gfs_upper_air_profile=gfs_prof,
                 _include_gear_history=False,
             )
@@ -900,10 +1001,12 @@ def is_zero_leakage_panel_in_sync(
     *,
     p0_corpus_fp: str | None = None,
     p0_trigger_sha: str = "",
+    shape_mode: str = "",
+    feature_profile: str = "",
     out_pkl: Path = OUT_PKL,
     out_manifest: Path = OUT_MANIFEST,
 ) -> tuple[bool, dict[str, Any]]:
-    """Fast-path check whether `zero_leakage_panel_v2.pkl` matches current P0 corpus & trigger SHA."""
+    """Fast-path check whether `zero_leakage_panel_v2.pkl` matches current P0 corpus, trigger SHA, shape & feature profile."""
     fp = p0_corpus_fp or compute_p0_corpus_fingerprint()
     if not out_pkl.is_file() or not out_manifest.is_file():
         return False, {"reason": "panel_or_manifest_missing", "expected_fp": fp}
@@ -923,6 +1026,18 @@ def is_zero_leakage_panel_in_sync(
             "expected_trigger": str(p0_trigger_sha),
             "manifest_trigger": str(man.get("p0_trigger_sha256") or ""),
         }
+    if shape_mode and str(man.get("shape_mode") or "v2") != str(shape_mode):
+        return False, {
+            "reason": "shape_mode_mismatch",
+            "expected_shape_mode": str(shape_mode),
+            "manifest_shape_mode": str(man.get("shape_mode") or "v2"),
+        }
+    if feature_profile and str(man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1") != str(feature_profile):
+        return False, {
+            "reason": "feature_profile_mismatch",
+            "expected_feature_profile": str(feature_profile),
+            "manifest_feature_profile": str(man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1"),
+        }
     return True, man
 
 
@@ -933,13 +1048,46 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-only", action="store_true", help="Check sync status without rebuilding (non-zero if stale)")
     ap.add_argument("--workers", type=int, default=3, help="Fork worker count (default 3 for 8 GB Mac)")
     ap.add_argument("--p0-trigger-sha", default="", help="Optional upstream trigger SHA256 tag recorded in manifest")
+    ap.add_argument("--shape-mode", choices=("v2", "v3"), default="v2", help="Diurnal-shape mode: v2 (live 11-model) or v3 (11+WN3)")
+    ap.add_argument(
+        "--feature-profile",
+        default=seb_p1.FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1,
+        choices=sorted(seb_p1.SUPPORTED_FEATURE_PROFILES),
+        help="SEB feature profile passed to build_live_seb_state",
+    )
+    ap.add_argument("--out-pkl", default="", help="Optional custom output panel pickle path")
+    ap.add_argument("--out-manifest", default="", help="Optional custom output manifest JSON path")
     args = ap.parse_args(argv)
+
+    shape_mode = str(args.shape_mode)
+    shape_agg_mode = SHAPE_AGGREGATION_DELTA_STITCH_V3 if shape_mode == "v3" else SHAPE_AGGREGATION_DELTA_STITCH_V2
+    shape_sys_ids = SHAPE_SYSTEM_IDS_V3 if shape_mode == "v3" else SHAPE_SYSTEM_IDS_V2
+    feature_profile = str(args.feature_profile)
+    skill_path = default_skill_path_for_mode(shape_agg_mode)
+    skill_sha256 = hashlib.sha256(skill_path.read_bytes()).hexdigest() if skill_path.is_file() else ""
+
+    if args.out_pkl:
+        out_pkl = Path(args.out_pkl)
+        out_manifest = Path(args.out_manifest) if args.out_manifest else out_pkl.with_suffix(".manifest.json")
+    elif shape_mode == "v3" or feature_profile != seb_p1.FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1:
+        out_pkl = OUT_PKL_SHAPEV3
+        out_manifest = Path(args.out_manifest) if args.out_manifest else OUT_MANIFEST_SHAPEV3
+    else:
+        out_pkl = OUT_PKL
+        out_manifest = Path(args.out_manifest) if args.out_manifest else OUT_MANIFEST
 
     p0_corpus_fp = compute_p0_corpus_fingerprint()
     if args.check_only or (args.auto and not args.force):
-        ok, info = is_zero_leakage_panel_in_sync(p0_corpus_fp=p0_corpus_fp, p0_trigger_sha=args.p0_trigger_sha)
+        ok, info = is_zero_leakage_panel_in_sync(
+            p0_corpus_fp=p0_corpus_fp,
+            p0_trigger_sha=args.p0_trigger_sha,
+            shape_mode=shape_mode,
+            feature_profile=feature_profile,
+            out_pkl=out_pkl,
+            out_manifest=out_manifest,
+        )
         if ok:
-            print(json.dumps({"ok": True, "action": "noop_in_sync", "p0_corpus_fingerprint": p0_corpus_fp[:12], "panel_path": str(OUT_PKL)}, ensure_ascii=False), flush=True)
+            print(json.dumps({"ok": True, "action": "noop_in_sync", "p0_corpus_fingerprint": p0_corpus_fp[:12], "panel_path": str(out_pkl)}, ensure_ascii=False), flush=True)
             return 0
         if args.check_only:
             print(json.dumps({"ok": False, "action": "stale", **info}, ensure_ascii=False), flush=True)
@@ -950,7 +1098,11 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"zero_leakage_cold_db_unavailable:{','.join(missing_dbs)}")
 
     t0 = time.time()
-    print(f"=== Building 100% Zero-Leakage Strict-as-of 83d Evaluation & L2 Panel v2 (workers={args.workers}, fp={p0_corpus_fp[:12]}) ===", flush=True)
+    print(
+        f"=== Building 100% Zero-Leakage Strict-as-of 83d Evaluation & L2 Panel v2 "
+        f"(shape_mode={shape_mode}, fp_seb={feature_profile}, workers={args.workers}, fp={p0_corpus_fp[:12]}) ===",
+        flush=True,
+    )
     fc2._install_bitexact_solar_cache()
 
     scon = ro_connect(SSOT_DB)
@@ -960,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
     scon.close()
     assert len(tz_map) == 49
     meta_all = json.loads(b83.META_PATH.read_text(encoding="utf-8"))["stations"]
-    static_skill = load_shape_skill_mae()
+    static_skill = load_shape_skill_mae(skill_path)
 
     # Load target (st, day, H) index + official settlement truth yt from existing clean panel (truth label ONLY)
     with CLEAN_F1_F6_PKL.open("rb") as fh:
@@ -1036,6 +1188,9 @@ def main(argv: list[str] | None = None) -> int:
         "tz_map": tz_map,
         "meta_all": meta_all,
         "static_skill": static_skill,
+        "shape_agg_mode": shape_agg_mode,
+        "shape_sys_ids": shape_sys_ids,
+        "feature_profile": feature_profile,
         "p0_timelines": p0_timelines,
         "gfs_ua": gfs_ua,
         "gfs_day_map": gfs_day_map,
@@ -1086,6 +1241,11 @@ def main(argv: list[str] | None = None) -> int:
         "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
         "p0_families": list(NGR.FAMILIES),
         "p0_theta_dim": int(NGR.N_THETA),
+        "shape_mode": shape_mode,
+        "shape_aggregation_mode": shape_agg_mode,
+        "shape_skill_path": str(skill_path),
+        "shape_skill_sha256": skill_sha256,
+        "feature_profile": feature_profile,
         "rows_55": rows_55,
         "rows_29": rows_29,
         "rows_early": rows_early,
@@ -1099,6 +1259,11 @@ def main(argv: list[str] | None = None) -> int:
             "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
             "p0_families": list(NGR.FAMILIES),
             "p0_theta_dim": int(NGR.N_THETA),
+            "shape_mode": shape_mode,
+            "shape_aggregation_mode": shape_agg_mode,
+            "shape_skill_path": str(skill_path),
+            "shape_skill_sha256": skill_sha256,
+            "feature_profile": feature_profile,
             "n_rows_55": len(rows_55),
             "n_rows_29": len(rows_29),
             "n_rows_early": len(rows_early),
@@ -1113,17 +1278,18 @@ def main(argv: list[str] | None = None) -> int:
             "worker_stats": dict(tot_stats),
         },
     }
-    OUT_PKL.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUT_PKL.with_suffix(".pkl.tmp")
+    out_pkl.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_pkl.with_suffix(".pkl.tmp")
     with tmp.open("wb") as fh:
         pickle.dump(out_doc, fh, protocol=pickle.HIGHEST_PROTOCOL)
-    tmp.replace(OUT_PKL)
-    tmp_man = OUT_MANIFEST.with_suffix(".json.tmp")
+    tmp.replace(out_pkl)
+    out_manifest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_man = out_manifest.with_suffix(".json.tmp")
     tmp_man.write_text(json.dumps(out_doc["zero_leakage_audit"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp_man.replace(OUT_MANIFEST)
-    sz_mb = OUT_PKL.stat().st_size / (1024 * 1024)
+    tmp_man.replace(out_manifest)
+    sz_mb = out_pkl.stat().st_size / (1024 * 1024)
     print(
-        f"[DONE] Saved {OUT_PKL} ({sz_mb:.1f} MB) in {time.time()-t0:.1f}s "
+        f"[DONE] Saved {out_pkl} ({sz_mb:.1f} MB) in {time.time()-t0:.1f}s "
         f"(workers={time.time()-t_w:.1f}s, rows_55={len(rows_55)}, rows_29={len(rows_29)}, rows_early={len(rows_early)})",
         flush=True,
     )

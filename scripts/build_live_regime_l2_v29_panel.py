@@ -165,6 +165,10 @@ def _refresh_zero_leakage_panel_v2(
     p0_trigger_sha: str,
     workers: int = 3,
     force: bool = False,
+    shape_mode: str = "v2",
+    feature_profile: str = "v31_gfs_lowcloud_s1b_k1",
+    out_pkl: Path = ZERO_LEAK_PANEL_PKL,
+    out_manifest: Path = ZERO_LEAK_MANIFEST_JSON,
 ) -> None:
     """Invoke `scripts/build_zero_leakage_panel_v2.py --auto` in a bounded isolated subprocess."""
     script_path = ROOT / "scripts" / "build_zero_leakage_panel_v2.py"
@@ -176,6 +180,14 @@ def _refresh_zero_leakage_panel_v2(
         str(max(1, min(4, int(workers)))),
         "--p0-trigger-sha",
         str(p0_trigger_sha or ""),
+        "--shape-mode",
+        str(shape_mode),
+        "--feature-profile",
+        str(feature_profile),
+        "--out-pkl",
+        str(out_pkl),
+        "--out-manifest",
+        str(out_manifest),
     ]
     if force:
         cmd.append("--force")
@@ -183,7 +195,11 @@ def _refresh_zero_leakage_panel_v2(
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
         env[k] = "1"
     env["PYTHONPATH"] = str(ROOT)
-    print(f"[AUTO-SYNC] Refreshing upstream zero_leakage_panel_v2 (p0_sha={p0_trigger_sha[:12]}, workers={workers})...", flush=True)
+    print(
+        f"[AUTO-SYNC] Refreshing upstream zero_leakage_panel_v2 "
+        f"(shape={shape_mode}, fp={feature_profile}, p0_sha={p0_trigger_sha[:12]}, workers={workers})...",
+        flush=True,
+    )
     proc = subprocess.run(cmd, env=env, cwd=str(ROOT), check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"zero_leakage_panel_v2_refresh_failed:exit={proc.returncode}")
@@ -192,6 +208,11 @@ SUPPORTED_BUILDER_PROFILES = frozenset({
     "v29_smooth_w1bcd",
     "v30_p3d_pure_no_gpm",
     "v31_gfs_lowcloud_s1b_k1",
+    "v35_wn3_t4_abc_s1b_k1",
+})
+ZERO_LEAK_V2_PROFILES = frozenset({
+    "v31_gfs_lowcloud_s1b_k1",
+    "v35_wn3_t4_abc_s1b_k1",
 })
 
 BRAIN_V29 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
@@ -303,9 +324,9 @@ def build_l2_panel_for_artifact(
     print(f"[{art_ver}] Loaded sealed artifact: {art.get('schema')} / profile={feat_prof} / sha={art_sha[:12]}", flush=True)
 
     # Phase 1: Prefer 100% Zero-Leakage Strict-as-of Panel v2 (zero future P0, zero 0-6h upper-air
-    # analysis, zero future satellite delivery lag, dual H:03 early + H:25 main frames, native v31 state).
+    # analysis, zero future satellite delivery lag, dual H:03 early + H:25 main frames, native v31/v35 state).
     zero_leak_path = CACHE_DIR / "zero_leakage_panel_v2.pkl"
-    using_zero_leak_v2 = zero_leak_path.is_file() and feat_prof == "v31_gfs_lowcloud_s1b_k1"
+    using_zero_leak_v2 = zero_leak_path.is_file() and feat_prof in ZERO_LEAK_V2_PROFILES
     if using_zero_leak_v2:
         with zero_leak_path.open("rb") as fh_zl:
             zp = pickle.load(fh_zl)
@@ -884,9 +905,16 @@ def _check_sync_state(
         if zero_leak_panel_path.is_file() and zero_leak_manifest_path.is_file():
             try:
                 zl_man = json.loads(zero_leak_manifest_path.read_text(encoding="utf-8"))
+                art_raw = json.loads(active_seb["artifact_path"].read_text(encoding="utf-8"))
+                req_fp = str(art_raw.get("feature_profile") or "")
+                req_shape = str(art_raw.get("shape_aggregation_mode") or "")
+                zl_fp = str(zl_man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1")
+                zl_shape = str(zl_man.get("shape_aggregation_mode") or "SKILL_AGE_DELTA_STITCH_V2")
                 zl_ok = (
                     str(zl_man.get("p0_corpus_fingerprint") or "") == p0_fp
                     and str(zl_man.get("p0_trigger_sha256") or "") == p0_sha
+                    and (not req_fp or zl_fp == req_fp)
+                    and (not req_shape or zl_shape == req_shape)
                 )
             except Exception:
                 zl_ok = False
@@ -978,11 +1006,24 @@ def sync_active_l2_panel(
             f"P0={active_p0['p0_fit_sha256'][:12]}; refreshing full chain...",
             flush=True,
         )
-        if sync_p0_upstream and feat_prof == "v31_gfs_lowcloud_s1b_k1" and not upstream_ok2:
-            _refresh_zero_leakage_panel_v2(
-                p0_trigger_sha=active_p0["p0_fit_sha256"],
-                workers=workers,
-            )
+        if sync_p0_upstream and feat_prof in ZERO_LEAK_V2_PROFILES and not upstream_ok2:
+            art_raw_sync = json.loads(active_seb["artifact_path"].read_text(encoding="utf-8"))
+            req_shape_agg = str(art_raw_sync.get("shape_aggregation_mode") or "")
+            req_shape_mode = "v3" if req_shape_agg == "SKILL_AGE_DELTA_STITCH_V3" else "v2"
+            if req_shape_mode == "v2" and feat_prof == "v31_gfs_lowcloud_s1b_k1":
+                _refresh_zero_leakage_panel_v2(
+                    p0_trigger_sha=active_p0["p0_fit_sha256"],
+                    workers=workers,
+                )
+            else:
+                _refresh_zero_leakage_panel_v2(
+                    p0_trigger_sha=active_p0["p0_fit_sha256"],
+                    workers=workers,
+                    shape_mode=req_shape_mode,
+                    feature_profile=feat_prof,
+                    out_pkl=zero_leak_panel_path,
+                    out_manifest=zero_leak_manifest_path,
+                )
         meta = build_l2_panel_for_artifact(
             artifact_path=active_seb["artifact_path"],
             expected_sha256=active_seb["expected_sha256"],

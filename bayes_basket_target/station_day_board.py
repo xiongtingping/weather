@@ -4430,9 +4430,10 @@ def _p0_native_temp_curve(
 
     from .contracts import ContractError  # noqa: PLC0415
     from .mos_native_shape import (  # noqa: PLC0415
-        SHAPE_AGGREGATION_DELTA_STITCH_V2,
+        SHAPE_AGGREGATION_DELTA_STITCH_V3,
         TEMPERATURE_REFERENCE_MODE_NATIVE,
         TEMPERATURE_REFERENCE_MODE_OM,
+        default_skill_path_for_mode,
         extract_native_shape_from_conn,
         load_shape_skill_mae,
         p0_unmasked_mean_c,
@@ -4470,8 +4471,8 @@ def _p0_native_temp_curve(
             settlement_timezone=str(zone.key),
             as_of_utc=as_of_utc,
             computed_at_utc=computed_at_utc,
-            aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V2,
-            skill_mae=load_shape_skill_mae(),
+            aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V3,
+            skill_mae=load_shape_skill_mae(default_skill_path_for_mode(SHAPE_AGGREGATION_DELTA_STITCH_V3)),
         )
     except (ContractError, sqlite3.Error, ValueError, TypeError) as exc:
         return None, {"mode": TEMPERATURE_REFERENCE_MODE_OM, "reason": str(exc)}

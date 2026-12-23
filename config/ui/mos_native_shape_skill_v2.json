@@ -1,0 +1,585 @@
+{
+ "schema": "mos_native_shape_skill_v2",
+ "fitted_at_utc": "2026-12-22T16:47:52Z",
+ "window": [
+  "2026-07-15",
+  "2026-10-07"
+ ],
+ "strict_causal_max_date": "2026-10-07",
+ "ref_day": "2026-10-08",
+ "cutoff_local_hour": 10.5,
+ "decay_days": 25.0,
+ "shrink_n0": 40.0,
+ "mae_floor_c": 0.4,
+ "age_decay_hours": 36.0,
+ "age_cap_hours": 48.0,
+ "metric": "mae24 newest run knowable <= 10:30 local, production PCHIP parser, vs AWC obs shape",
+ "products": [
+  "IFS_HRES",
+  "GFS_HOURLY",
+  "GFS",
+  "GDPS",
+  "ICON_GLOBAL",
+  "UKMO_GLOBAL",
+  "ARPEGE",
+  "HRRR",
+  "NBM",
+  "ICON_EU",
+  "MSM",
+  "WN3_0P05"
+ ],
+ "raw_scored_days": {
+  "IFS_HRES": 2671,
+  "GFS_HOURLY": 2857,
+  "GFS": 2763,
+  "GDPS": 128,
+  "ICON_GLOBAL": 0,
+  "UKMO_GLOBAL": 2812,
+  "ARPEGE": 512,
+  "HRRR": 415,
+  "NBM": 493,
+  "ICON_EU": 269,
+  "MSM": 93,
+  "WN3_0P05": 3497
+ },
+ "product_scored_windows": {
+  "IFS_HRES": [
+   "2026-08-10",
+   "2026-10-07"
+  ],
+  "GFS_HOURLY": [
+   "2026-08-08",
+   "2026-10-07"
+  ],
+  "GFS": [
+   "2026-08-10",
+   "2026-10-07"
+  ],
+  "GDPS": [
+   "2026-10-05",
+   "2026-10-07"
+  ],
+  "ICON_GLOBAL": null,
+  "UKMO_GLOBAL": [
+   "2026-08-09",
+   "2026-10-07"
+  ],
+  "ARPEGE": [
+   "2026-09-27",
+   "2026-10-07"
+  ],
+  "HRRR": [
+   "2026-08-23",
+   "2026-10-07"
+  ],
+  "NBM": [
+   "2026-08-23",
+   "2026-10-07"
+  ],
+  "ICON_EU": [
+   "2026-09-07",
+   "2026-10-07"
+  ],
+  "MSM": [
+   "2026-09-06",
+   "2026-10-07"
+  ],
+  "WN3_0P05": [
+   "2026-07-17",
+   "2026-10-07"
+  ]
+ },
+ "prior_fallback_products": [
+  "ICON_GLOBAL"
+ ],
+ "global_prior_mae_c": 1.4142,
+ "n_obs_station_days": 3498,
+ "elapsed_s": 7.58,
+ "fleet": {
+  "ARPEGE": 1.3846,
+  "GDPS": 1.3791,
+  "GFS": 1.4438,
+  "GFS_HOURLY": 1.5173,
+  "HRRR": 1.4821,
+  "ICON_EU": 1.0872,
+  "ICON_GLOBAL": 1.4142,
+  "IFS_HRES": 1.3666,
+  "MSM": 1.0939,
+  "NBM": 1.2591,
+  "UKMO_GLOBAL": 2.024,
+  "WN3_0P05": 1.045
+ },
+ "stations": {
+  "CYYZ": {
+   "IFS_HRES": 1.2694,
+   "GFS_HOURLY": 1.6586,
+   "GFS": 1.5383,
+   "GDPS": 1.3874,
+   "UKMO_GLOBAL": 2.0294,
+   "ARPEGE": 1.3513,
+   "HRRR": 1.4541,
+   "NBM": 1.1813,
+   "WN3_0P05": 1.172
+  },
+  "EDDM": {
+   "IFS_HRES": 1.7825,
+   "GFS_HOURLY": 1.8788,
+   "GFS": 1.8673,
+   "GDPS": 1.456,
+   "UKMO_GLOBAL": 2.5614,
+   "ARPEGE": 1.5888,
+   "ICON_EU": 1.1579,
+   "WN3_0P05": 1.1129
+  },
+  "EFHK": {
+   "IFS_HRES": 1.3093,
+   "GFS_HOURLY": 1.4264,
+   "GFS": 1.3776,
+   "GDPS": 1.3413,
+   "UKMO_GLOBAL": 1.8964,
+   "ARPEGE": 1.3455,
+   "ICON_EU": 1.0397,
+   "WN3_0P05": 1.0128
+  },
+  "EGLC": {
+   "IFS_HRES": 1.2108,
+   "GFS_HOURLY": 1.3876,
+   "GFS": 1.27,
+   "GDPS": 1.3712,
+   "UKMO_GLOBAL": 1.9199,
+   "ARPEGE": 1.3169,
+   "ICON_EU": 1.0646,
+   "WN3_0P05": 1.0836
+  },
+  "EHAM": {
+   "IFS_HRES": 1.2597,
+   "GFS_HOURLY": 1.3719,
+   "GFS": 1.3261,
+   "GDPS": 1.3582,
+   "UKMO_GLOBAL": 2.0343,
+   "ARPEGE": 1.3406,
+   "ICON_EU": 1.0069,
+   "WN3_0P05": 0.9496
+  },
+  "EPWA": {
+   "IFS_HRES": 1.3519,
+   "GFS_HOURLY": 1.5187,
+   "GFS": 1.4931,
+   "GDPS": 1.3445,
+   "UKMO_GLOBAL": 2.168,
+   "ARPEGE": 1.3467,
+   "ICON_EU": 1.0567,
+   "WN3_0P05": 1.0339
+  },
+  "FACT": {
+   "IFS_HRES": 1.4351,
+   "GFS_HOURLY": 1.7252,
+   "GFS": 1.6906,
+   "GDPS": 1.3853,
+   "UKMO_GLOBAL": 2.3334,
+   "ARPEGE": 1.4422,
+   "WN3_0P05": 1.1819
+  },
+  "KATL": {
+   "IFS_HRES": 1.2985,
+   "GFS_HOURLY": 1.4592,
+   "GFS": 1.3403,
+   "GDPS": 1.3419,
+   "UKMO_GLOBAL": 2.0486,
+   "ARPEGE": 1.3137,
+   "HRRR": 1.4624,
+   "NBM": 1.2189,
+   "WN3_0P05": 1.0949
+  },
+  "KAUS": {
+   "IFS_HRES": 1.5291,
+   "GFS_HOURLY": 1.5351,
+   "GFS": 1.5262,
+   "GDPS": 1.412,
+   "UKMO_GLOBAL": 2.1726,
+   "ARPEGE": 1.5376,
+   "HRRR": 1.4279,
+   "NBM": 1.3793,
+   "WN3_0P05": 1.1871
+  },
+  "KBKF": {
+   "IFS_HRES": 1.4711,
+   "GFS_HOURLY": 1.6289,
+   "GFS": 1.597,
+   "GDPS": 1.3887,
+   "UKMO_GLOBAL": 2.2616,
+   "ARPEGE": 1.4934,
+   "HRRR": 1.5375,
+   "NBM": 1.4099,
+   "WN3_0P05": 1.1469
+  },
+  "KDAL": {
+   "IFS_HRES": 1.3192,
+   "GFS_HOURLY": 1.4069,
+   "GFS": 1.3647,
+   "GDPS": 1.4199,
+   "UKMO_GLOBAL": 2.0626,
+   "ARPEGE": 1.4058,
+   "HRRR": 1.5273,
+   "NBM": 1.2808,
+   "WN3_0P05": 1.0642
+  },
+  "KDEN": {
+   "WN3_0P05": 1.0349
+  },
+  "KHOU": {
+   "IFS_HRES": 1.2861,
+   "GFS_HOURLY": 1.4486,
+   "GFS": 1.3658,
+   "GDPS": 1.352,
+   "UKMO_GLOBAL": 2.0335,
+   "ARPEGE": 1.3822,
+   "HRRR": 1.4404,
+   "NBM": 1.2484,
+   "WN3_0P05": 1.0044
+  },
+  "KLAX": {
+   "IFS_HRES": 2.0519,
+   "GFS_HOURLY": 1.617,
+   "GFS": 1.6284,
+   "GDPS": 1.4612,
+   "UKMO_GLOBAL": 2.0671,
+   "ARPEGE": 1.4637,
+   "NBM": 1.2983,
+   "WN3_0P05": 1.0115
+  },
+  "KLGA": {
+   "IFS_HRES": 1.3196,
+   "GFS_HOURLY": 1.4708,
+   "GFS": 1.3317,
+   "GDPS": 1.4207,
+   "UKMO_GLOBAL": 1.793,
+   "ARPEGE": 1.2914,
+   "HRRR": 1.4405,
+   "NBM": 1.1517,
+   "WN3_0P05": 1.0276
+  },
+  "KMIA": {
+   "IFS_HRES": 1.3586,
+   "GFS_HOURLY": 1.6335,
+   "GFS": 1.5936,
+   "GDPS": 1.3404,
+   "UKMO_GLOBAL": 1.9418,
+   "ARPEGE": 1.2832,
+   "HRRR": 1.4542,
+   "NBM": 1.253,
+   "WN3_0P05": 1.0546
+  },
+  "KORD": {
+   "IFS_HRES": 1.2824,
+   "GFS_HOURLY": 1.3978,
+   "GFS": 1.3403,
+   "GDPS": 1.3613,
+   "UKMO_GLOBAL": 2.1362,
+   "ARPEGE": 1.3016,
+   "HRRR": 1.3985,
+   "NBM": 1.2288,
+   "WN3_0P05": 1.0542
+  },
+  "KSEA": {
+   "IFS_HRES": 1.2763,
+   "GFS_HOURLY": 1.6377,
+   "GFS": 1.5251,
+   "GDPS": 1.3865,
+   "UKMO_GLOBAL": 2.0608,
+   "ARPEGE": 1.3557,
+   "HRRR": 1.3689,
+   "NBM": 1.1852,
+   "WN3_0P05": 1.015
+  },
+  "KSFO": {
+   "IFS_HRES": 1.4556,
+   "GFS_HOURLY": 1.6868,
+   "GFS": 1.6001,
+   "GDPS": 1.3878,
+   "UKMO_GLOBAL": 2.0673,
+   "ARPEGE": 1.3837,
+   "HRRR": 1.8409,
+   "NBM": 1.2706,
+   "WN3_0P05": 1.0961
+  },
+  "LEMD": {
+   "IFS_HRES": 1.425,
+   "GFS_HOURLY": 1.7752,
+   "GFS": 1.7095,
+   "GDPS": 1.3955,
+   "UKMO_GLOBAL": 2.3791,
+   "ARPEGE": 1.578,
+   "ICON_EU": 1.2515,
+   "WN3_0P05": 1.0436
+  },
+  "LFPB": {
+   "IFS_HRES": 1.2711,
+   "GFS_HOURLY": 1.5536,
+   "GFS": 1.3639,
+   "GDPS": 1.3383,
+   "UKMO_GLOBAL": 2.2763,
+   "ARPEGE": 1.4162,
+   "ICON_EU": 1.0734,
+   "WN3_0P05": 0.9845
+  },
+  "LIMC": {
+   "IFS_HRES": 1.4066,
+   "GFS_HOURLY": 1.4884,
+   "GFS": 1.3969,
+   "GDPS": 1.3787,
+   "UKMO_GLOBAL": 2.3281,
+   "ARPEGE": 1.4593,
+   "ICON_EU": 1.0522,
+   "WN3_0P05": 1.0269
+  },
+  "LLBG": {
+   "IFS_HRES": 1.3512,
+   "GFS_HOURLY": 1.4118,
+   "GFS": 1.2618,
+   "GDPS": 1.406,
+   "UKMO_GLOBAL": 1.7657,
+   "ARPEGE": 1.3335,
+   "WN3_0P05": 0.934
+  },
+  "LTAC": {
+   "IFS_HRES": 1.43,
+   "GFS_HOURLY": 1.6194,
+   "GFS": 1.5491,
+   "GDPS": 1.3563,
+   "UKMO_GLOBAL": 2.0208,
+   "ARPEGE": 1.3994,
+   "ICON_EU": 1.0819,
+   "WN3_0P05": 0.9661
+  },
+  "LTFM": {
+   "IFS_HRES": 1.2353,
+   "GFS_HOURLY": 1.41,
+   "GFS": 1.3154,
+   "GDPS": 1.3688,
+   "UKMO_GLOBAL": 1.9209,
+   "ARPEGE": 1.3132,
+   "WN3_0P05": 1.1012
+  },
+  "MMMX": {
+   "IFS_HRES": 1.3908,
+   "GFS_HOURLY": 1.515,
+   "GFS": 1.4214,
+   "GDPS": 1.3859,
+   "UKMO_GLOBAL": 2.207,
+   "ARPEGE": 1.446,
+   "WN3_0P05": 1.0239
+  },
+  "MPMG": {
+   "IFS_HRES": 1.5383,
+   "GFS_HOURLY": 1.5144,
+   "GFS": 1.437,
+   "GDPS": 1.3865,
+   "UKMO_GLOBAL": 2.0528,
+   "ARPEGE": 1.4443,
+   "WN3_0P05": 1.0803
+  },
+  "NZWN": {
+   "IFS_HRES": 1.2497,
+   "GFS_HOURLY": 1.3984,
+   "GFS": 1.3759,
+   "GDPS": 1.3628,
+   "UKMO_GLOBAL": 1.7432,
+   "ARPEGE": 1.3039,
+   "WN3_0P05": 1.0777
+  },
+  "OEJN": {
+   "IFS_HRES": 1.6303,
+   "GFS_HOURLY": 1.8296,
+   "GFS": 1.66,
+   "GDPS": 1.4194,
+   "UKMO_GLOBAL": 2.1337,
+   "ARPEGE": 1.397,
+   "WN3_0P05": 1.0091
+  },
+  "OPKC": {
+   "IFS_HRES": 1.37,
+   "GFS_HOURLY": 1.3385,
+   "GFS": 1.3048,
+   "GDPS": 1.3673,
+   "UKMO_GLOBAL": 1.8528,
+   "ARPEGE": 1.3921,
+   "WN3_0P05": 0.9563
+  },
+  "RCSS": {
+   "IFS_HRES": 1.2688,
+   "GFS_HOURLY": 1.388,
+   "GFS": 1.3306,
+   "GDPS": 1.3503,
+   "UKMO_GLOBAL": 2.0483,
+   "ARPEGE": 1.3906,
+   "MSM": 1.1093,
+   "WN3_0P05": 1.1908
+  },
+  "RJTT": {
+   "IFS_HRES": 1.3476,
+   "GFS_HOURLY": 1.4002,
+   "GFS": 1.3332,
+   "GDPS": 1.3665,
+   "UKMO_GLOBAL": 1.9249,
+   "ARPEGE": 1.319,
+   "MSM": 1.0499,
+   "WN3_0P05": 0.9834
+  },
+  "RKPK": {
+   "IFS_HRES": 1.2014,
+   "GFS_HOURLY": 1.4033,
+   "GFS": 1.3395,
+   "GDPS": 1.359,
+   "UKMO_GLOBAL": 1.8708,
+   "ARPEGE": 1.3601,
+   "MSM": 1.1225,
+   "WN3_0P05": 0.9936
+  },
+  "RKSI": {
+   "IFS_HRES": 1.1936,
+   "GFS_HOURLY": 1.3255,
+   "GFS": 1.2702,
+   "GDPS": 1.4173,
+   "UKMO_GLOBAL": 1.8346,
+   "ARPEGE": 1.4322,
+   "WN3_0P05": 0.9824
+  },
+  "RPLL": {
+   "IFS_HRES": 1.3342,
+   "GFS_HOURLY": 1.3992,
+   "GFS": 1.3489,
+   "GDPS": 1.3584,
+   "UKMO_GLOBAL": 1.9134,
+   "ARPEGE": 1.3588,
+   "WN3_0P05": 0.9939
+  },
+  "SAEZ": {
+   "IFS_HRES": 1.4782,
+   "GFS_HOURLY": 1.6603,
+   "GFS": 1.5607,
+   "GDPS": 1.3872,
+   "UKMO_GLOBAL": 2.2795,
+   "ARPEGE": 1.4426,
+   "WN3_0P05": 1.0708
+  },
+  "SBGR": {
+   "IFS_HRES": 1.45,
+   "GFS_HOURLY": 1.6877,
+   "GFS": 1.5162,
+   "GDPS": 1.3582,
+   "UKMO_GLOBAL": 2.1461,
+   "ARPEGE": 1.4124,
+   "WN3_0P05": 1.0812
+  },
+  "UUWW": {
+   "IFS_HRES": 1.3024,
+   "GFS_HOURLY": 1.4806,
+   "GFS": 1.3728,
+   "GDPS": 1.3306,
+   "UKMO_GLOBAL": 1.8847,
+   "ARPEGE": 1.2984,
+   "WN3_0P05": 1.1143
+  },
+  "VILK": {
+   "IFS_HRES": 1.2644,
+   "GFS_HOURLY": 1.4538,
+   "GFS": 1.3826,
+   "GDPS": 1.3755,
+   "UKMO_GLOBAL": 1.8634,
+   "ARPEGE": 1.299,
+   "WN3_0P05": 0.9774
+  },
+  "WMKK": {
+   "IFS_HRES": 1.3119,
+   "GFS_HOURLY": 1.464,
+   "GFS": 1.3663,
+   "GDPS": 1.3901,
+   "UKMO_GLOBAL": 1.85,
+   "ARPEGE": 1.3355,
+   "WN3_0P05": 0.9548
+  },
+  "WSSS": {
+   "IFS_HRES": 1.2529,
+   "GFS_HOURLY": 1.346,
+   "GFS": 1.3095,
+   "GDPS": 1.3898,
+   "UKMO_GLOBAL": 1.8515,
+   "ARPEGE": 1.4087,
+   "WN3_0P05": 1.0857
+  },
+  "ZBAA": {
+   "IFS_HRES": 1.5704,
+   "GFS_HOURLY": 1.7305,
+   "GFS": 1.7187,
+   "GDPS": 1.4069,
+   "UKMO_GLOBAL": 2.3042,
+   "ARPEGE": 1.4858,
+   "WN3_0P05": 1.2108
+  },
+  "ZGGG": {
+   "IFS_HRES": 1.3347,
+   "GFS_HOURLY": 1.4736,
+   "GFS": 1.4247,
+   "GDPS": 1.3694,
+   "UKMO_GLOBAL": 1.9696,
+   "ARPEGE": 1.3728,
+   "WN3_0P05": 1.0597
+  },
+  "ZGSZ": {
+   "IFS_HRES": 1.2555,
+   "GFS_HOURLY": 1.6207,
+   "GFS": 1.4864,
+   "GDPS": 1.3893,
+   "UKMO_GLOBAL": 1.8325,
+   "ARPEGE": 1.318,
+   "WN3_0P05": 0.985
+  },
+  "ZHHH": {
+   "IFS_HRES": 1.3398,
+   "GFS_HOURLY": 1.4583,
+   "GFS": 1.3939,
+   "GDPS": 1.3735,
+   "UKMO_GLOBAL": 1.8608,
+   "ARPEGE": 1.3785,
+   "WN3_0P05": 1.0263
+  },
+  "ZSPD": {
+   "IFS_HRES": 1.1743,
+   "GFS_HOURLY": 1.3746,
+   "GFS": 1.3051,
+   "GDPS": 1.3544,
+   "UKMO_GLOBAL": 1.6522,
+   "ARPEGE": 1.3286,
+   "WN3_0P05": 0.9244
+  },
+  "ZSQD": {
+   "IFS_HRES": 1.263,
+   "GFS_HOURLY": 1.4927,
+   "GFS": 1.4102,
+   "GDPS": 1.3877,
+   "UKMO_GLOBAL": 1.9617,
+   "ARPEGE": 1.4167,
+   "WN3_0P05": 0.996
+  },
+  "ZUCK": {
+   "IFS_HRES": 1.31,
+   "GFS_HOURLY": 1.3989,
+   "GFS": 1.3268,
+   "GDPS": 1.3462,
+   "UKMO_GLOBAL": 1.854,
+   "ARPEGE": 1.3106,
+   "WN3_0P05": 0.9762
+  },
+  "ZUUU": {
+   "IFS_HRES": 1.3692,
+   "GFS_HOURLY": 1.514,
+   "GFS": 1.5126,
+   "GDPS": 1.4036,
+   "UKMO_GLOBAL": 1.9556,
+   "ARPEGE": 1.3622,
+   "WN3_0P05": 1.0545
+  }
+ },
+ "content_sha256": "481f8b7d7fe96af14a5ab942a82432982e5a18247eedb733874ca2791ece3ac7"
+}

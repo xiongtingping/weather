@@ -34,6 +34,7 @@ from .mos_native_shape import (
     TEMPERATURE_REFERENCE_MODE_NATIVE,
     TEMPERATURE_REFERENCE_MODE_OM,
     TEMPERATURE_REFERENCE_MODES,
+    default_skill_path_for_mode,
     extract_native_shape_from_conn,
     load_shape_skill_mae,
     validate_native_shape_evidence,
@@ -1246,7 +1247,11 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
                     computed_at_utc=now_utc(),
                 )
             else:
-                skill_mae=load_shape_skill_mae() if shape_agg_mode in SHAPE_AGGREGATION_SKILL_MODES else None
+                skill_mae=(
+                    load_shape_skill_mae(default_skill_path_for_mode(shape_agg_mode))
+                    if shape_agg_mode in SHAPE_AGGREGATION_SKILL_MODES
+                    else None
+                )
                 with _readonly(request['target_db'],started) as conn:
                     native_shape=extract_native_shape_from_conn(
                         conn,

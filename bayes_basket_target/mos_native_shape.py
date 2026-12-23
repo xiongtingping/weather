@@ -38,14 +38,21 @@ TEMPERATURE_REFERENCE_MODES = frozenset({
 SHAPE_AGGREGATION_MEDIAN = 'UNWEIGHTED_MEDIAN_V1'
 SHAPE_AGGREGATION_SKILL_AGE = 'SKILL_AGE_WEIGHTED_MEAN_V1'
 SHAPE_AGGREGATION_DELTA_STITCH_V2 = 'SKILL_AGE_DELTA_STITCH_V2'
+SHAPE_AGGREGATION_DELTA_STITCH_V3 = 'SKILL_AGE_DELTA_STITCH_V3'
+SHAPE_AGGREGATION_DELTA_STITCH_MODES = frozenset({
+    SHAPE_AGGREGATION_DELTA_STITCH_V2,
+    SHAPE_AGGREGATION_DELTA_STITCH_V3,
+})
 SHAPE_AGGREGATION_SKILL_MODES = frozenset({
     SHAPE_AGGREGATION_SKILL_AGE,
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
+    SHAPE_AGGREGATION_DELTA_STITCH_V3,
 })
 SHAPE_AGGREGATION_MODES = frozenset({
     SHAPE_AGGREGATION_MEDIAN,
     SHAPE_AGGREGATION_SKILL_AGE,
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
+    SHAPE_AGGREGATION_DELTA_STITCH_V3,
 })
 SHAPE_RES_3H_WEIGHT_MULT = 0.50
 SHAPE_3H_MEDIAN_STEP_THRESHOLD_H = 1.5
@@ -74,16 +81,27 @@ SHAPE_PRODUCTS_V2: tuple[str, ...] = (
     'ICON_EU',
     'MSM',
 )
+SHAPE_PRODUCTS_V3: tuple[str, ...] = SHAPE_PRODUCTS_V2 + ('WN3_0P05',)
 SHAPE_SYSTEM_IDS: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS)
 SHAPE_SYSTEM_IDS_V2: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS_V2)
+SHAPE_SYSTEM_IDS_V3: tuple[str, ...] = tuple(SYSTEM_IDS[p] for p in SHAPE_PRODUCTS_V3)
 PROD_OF_SYS: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS}
 PROD_OF_SYS_V2: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS_V2}
+PROD_OF_SYS_V3: dict[str, str] = {SYSTEM_IDS[p]: p for p in SHAPE_PRODUCTS_V3}
 MAX_SHAPE_ROWS = 768
 SHAPE_AGE_DECAY_HOURS = 36.0
 SHAPE_AGE_CAP_HOURS = 48.0
 SHAPE_MAE_FLOOR_C = 0.4
 SHAPE_SPREAD_CAP_C = 6.0
 DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[1] / 'config' / 'ui' / 'mos_native_shape_skill_v1.json'
+DEFAULT_SKILL_PATH_V2 = Path(__file__).resolve().parents[1] / 'config' / 'ui' / 'mos_native_shape_skill_v2.json'
+
+
+def default_skill_path_for_mode(aggregation_mode: str) -> Path:
+    """Resolve canonical diurnal-shape skill table path for an aggregation mode."""
+    if aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3:
+        return DEFAULT_SKILL_PATH_V2
+    return DEFAULT_SKILL_PATH
 
 _SHAPE_FIELDS = frozenset({
     'schema',
@@ -326,6 +344,7 @@ def build_native_shape_from_runs(
     computed_at_utc: str,
     aggregation_mode: str = SHAPE_AGGREGATION_DELTA_STITCH_V2,
     skill_mae: Mapping[str, Any] | None = None,
+    require_24h_axis: bool = True,
 ) -> dict[str, Any]:
     """Build strictly-as-of rolling multi-model diurnal shape from candidate runs."""
     if aggregation_mode not in SHAPE_AGGREGATION_MODES:
@@ -334,10 +353,12 @@ def build_native_shape_from_runs(
     computed = instant(computed_at_utc)
     if cutoff > computed:
         raise ContractError('MOS_NATIVE_SHAPE_CLOCK_INVALID')
-    hourly_axis(event_date, settlement_timezone)
+    if require_24h_axis:
+        hourly_axis(event_date, settlement_timezone)
+    use_v3 = aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3
     use_v2 = aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES
-    use_delta_stitch = aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V2
-    prod_map = PROD_OF_SYS_V2 if use_v2 else PROD_OF_SYS
+    use_delta_stitch = aggregation_mode in SHAPE_AGGREGATION_DELTA_STITCH_MODES
+    prod_map = PROD_OF_SYS_V3 if use_v3 else (PROD_OF_SYS_V2 if use_v2 else PROD_OF_SYS)
     cands_by_sys: dict[str, list[tuple[tuple[Any, ...], datetime, str, str, str, str]]] = {}
     for row in runs:
         if row.get('station_id') != station_id or row.get('target_local_date') != event_date:
@@ -371,7 +392,10 @@ def build_native_shape_from_runs(
             cands_by_sys[sid], key=lambda item: item[0], reverse=True
         ):
             parsed = _parse_local_hourly_curve_meta(
-                hjson, event_date=event_date, settlement_timezone=settlement_timezone,
+                hjson,
+                event_date=event_date,
+                settlement_timezone=settlement_timezone,
+                require_24h_axis=require_24h_axis,
             )
             if parsed is None:
                 continue
@@ -527,7 +551,12 @@ def extract_native_shape_from_conn(
     if aggregation_mode not in SHAPE_AGGREGATION_MODES:
         raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
     hourly_axis(event_date, settlement_timezone)
-    sys_ids = SHAPE_SYSTEM_IDS_V2 if aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES else SHAPE_SYSTEM_IDS
+    if aggregation_mode == SHAPE_AGGREGATION_DELTA_STITCH_V3:
+        sys_ids = SHAPE_SYSTEM_IDS_V3
+    elif aggregation_mode in SHAPE_AGGREGATION_SKILL_MODES:
+        sys_ids = SHAPE_SYSTEM_IDS_V2
+    else:
+        sys_ids = SHAPE_SYSTEM_IDS
     marks = ','.join('?' * len(sys_ids))
     from .regional_point_lane import retired_cell_row  # noqa: PLC0415
 
@@ -586,7 +615,14 @@ def validate_native_shape_evidence(
         if set(doc) != _SHAPE_FIELDS_V2:
             raise ContractError('MOS_NATIVE_SHAPE_FIELDS_INVALID')
         verify(doc, SCHEMA_V2)
-        allowed_products = set(SHAPE_PRODUCTS_V2)
+        agg_mode_pre = doc.get('shape_aggregation_mode')
+        if agg_mode_pre not in SHAPE_AGGREGATION_SKILL_MODES:
+            raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
+        allowed_products = (
+            set(SHAPE_PRODUCTS_V3)
+            if agg_mode_pre == SHAPE_AGGREGATION_DELTA_STITCH_V3
+            else set(SHAPE_PRODUCTS_V2)
+        )
     else:
         if set(doc) != _SHAPE_FIELDS:
             raise ContractError('MOS_NATIVE_SHAPE_FIELDS_INVALID')
@@ -637,7 +673,7 @@ def validate_native_shape_evidence(
         agg_mode = doc['shape_aggregation_mode']
         if agg_mode not in SHAPE_AGGREGATION_SKILL_MODES:
             raise ContractError('MOS_NATIVE_SHAPE_AGGREGATION_INVALID')
-        if agg_mode == SHAPE_AGGREGATION_DELTA_STITCH_V2:
+        if agg_mode in SHAPE_AGGREGATION_DELTA_STITCH_MODES:
             if any(v > 1e-9 or v < -60.0 for v in vals) or not (SHAPE_UNREZEROED_MAX_FLOOR_C - 1e-9 <= max(vals) <= 1e-9):
                 raise ContractError('MOS_NATIVE_SHAPE_VECTOR_INVALID')
         else:
