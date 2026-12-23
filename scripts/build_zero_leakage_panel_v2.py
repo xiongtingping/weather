@@ -120,10 +120,17 @@ SAT_2YR_DB = COLD / "v30_near_nadir_sat_2yr.db"
 SSOT_DB = HOT / "bayes_basket_target_ssot.db"
 METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
 WIN15_FIX_PKL = BRAIN30 / "scratch" / "v30_core" / "win15_fixed_sat_clock.pkl"
-CLEAN_F1_F6_PKL = (
-    HOT / "cache" / "v32_clean_panel_f1_f6.pkl"
-    if (HOT / "cache" / "v32_clean_panel_f1_f6.pkl").is_file()
-    else HOT / "cache" / "_archived_v32" / "v32_clean_panel_f1_f6.pkl"
+CLEAN_F1_F6_PKL = next(
+    (
+        p
+        for p in (
+            HOT / "cache" / "v32_clean_panel_f1_f6.pkl",
+            HOT / "cache" / "_archived_v32" / "v32_clean_panel_f1_f6.pkl",
+            COLD / "derived_cache_snapshots" / "l2_cache_archive_20261223" / "_archived_v32" / "v32_clean_panel_f1_f6.pkl",
+        )
+        if p.is_file()
+    ),
+    HOT / "cache" / "_archived_v32" / "v32_clean_panel_f1_f6.pkl",
 )
 P0_NGR_RECS_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
 P0_NGR_DET_HIST_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_det_history_cache_v1.json"
