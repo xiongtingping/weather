@@ -915,33 +915,57 @@ function liveReadiness(){
     || shrSlots.find(s => s.key === (SHR.default_slot || "tau_050"))
     || shrSlots[0] || null;
   const shrBySt = Object.fromEntries(((shrSlot && shrSlot.stations) || []).map(r => [r.station, r]));
+  const shrStDaily = (shrSlot && shrSlot.station_daily) || {};
+  const shrFleetDaily = Array.isArray(shrSlot && shrSlot.daily) ? shrSlot.daily : [];
   const shrSlotLabel = shrSlot ? shrSlot.label : "正午 τ=0.50";
   const shrPct1 = v => v == null || !Number.isFinite(Number(v)) ? "—" : (100 * Number(v)).toFixed(1) + "%";
-  const shrHitCell = (row, stId, stageKey, stageTitle, clickable) => {
+  // Recent-3-day hit-rate delta vs window overall (in probability units; shown when >= 4 settled days exist).
+  const shrRecent3OfStation = (stId, stageIdx, overallHit) => {
+    const tuples = shrStDaily[stId];
+    if(!Array.isArray(tuples) || tuples.length < 4 || overallHit == null) return null;
+    const last3 = tuples.slice(-3);
+    const hits3 = last3.reduce((s, t) => s + Number(t[stageIdx] || 0), 0);
+    const rate3 = hits3 / last3.length;
+    return {rate3, hits3, n3: last3.length, delta: rate3 - Number(overallHit)};
+  };
+  const shrRecent3OfFleet = (stageKey, overallHit) => {
+    if(shrFleetDaily.length < 4 || overallHit == null) return null;
+    const last3 = shrFleetDaily.slice(-3);
+    let n3 = 0, h3 = 0;
+    last3.forEach(r => {
+      const n = Number(r.n || 0);
+      if(n > 0 && r[stageKey + "_hit"] != null){ n3 += n; h3 += Number(r[stageKey + "_hit"]) * n; }
+    });
+    if(!n3) return null;
+    const rate3 = h3 / n3;
+    return {rate3, hits3: Math.round(h3), n3, delta: rate3 - Number(overallHit)};
+  };
+  const shrDeltaBadge = r3 => {
+    if(!r3 || !Number.isFinite(r3.delta)) return "";
+    const pts = 100 * r3.delta;
+    if(Math.abs(pts) < 0.5) return ` <span class="muted" style="font-size:10px">→0</span>`;
+    const up = pts > 0;
+    return ` <span class="${up ? "up" : "down"}" style="font-size:10px">${up ? "↑+" : "↓"}${Math.round(pts)}</span>`;
+  };
+  const shrHitCell = (row, stId, stageKey, stageTitle, clickable, r3Override) => {
     if(!row || row[stageKey + "_hit"] == null) return ['class="mono muted" data-sort=""', "—"];
     const v = Number(row[stageKey + "_hit"]);
     const hits = row[stageKey + "_hits"];
     const n = row.n;
     const prob = row[stageKey + "_prob"];
+    const stageIdx = stageKey === "p0" ? 1 : (stageKey === "pseb" ? 2 : 3);
+    const r3 = r3Override !== undefined ? r3Override : (stId ? shrRecent3OfStation(stId, stageIdx, v) : null);
+    const r3Tip = r3
+      ? ` · 近3天 ${shrPct1(r3.rate3)}（${r3.hits3}/${r3.n3}，较累计 ${r3.delta >= 0 ? "+" : ""}${(100 * r3.delta).toFixed(1)} 点）`
+      : "";
     const probTxt = prob != null ? ` · 真值均概 ${shrPct1(prob)}` : "";
     const sub = (hits != null && n != null) ? `${hits}/${n}` : (n != null ? `${n}日` : "");
-    const tip = `${stageTitle}（${shrSlotLabel}）：${shrPct1(v)}${sub ? `（${sub}）` : ""}${probTxt}${clickable ? " · 点击跳看下方该站单站曲线" : ""}`;
+    const tip = `${stageTitle}（${shrSlotLabel}）：${shrPct1(v)}${sub ? `（${sub}）` : ""}${r3Tip}${probTxt}${clickable ? " · 点击跳看下方该站单站曲线" : ""}`;
     const body = clickable
       ? `<button type="button" class="shr-st-pick" onclick="shrJumpToStation('${h(stId)}')" title="${h(tip)}"><b>${shrPct1(v)}</b></button>`
       : `${shrPct1(v)}`;
     return [`class="mono" data-sort="${v.toFixed(4)}" title="${h(tip)}"`,
-      `${body}${sub ? `<br><span class="muted" style="font-size:10.5px">${sub}</span>` : ""}`];
-  };
-  const shrDiffCell = row => {
-    if(!row || row.p1_hit == null || row.p0_hit == null) return ['class="mono muted" data-sort=""', "—"];
-    const d = Number(row.p1_hit) - Number(row.p0_hit);
-    const cls = d > 0.001 ? "up" : d < -0.001 ? "down" : "muted";
-    const pTxt = (row.p0_prob != null && row.pseb_prob != null && row.p1_prob != null)
-      ? `${(100*row.p0_prob).toFixed(0)}/${(100*row.pseb_prob).toFixed(0)}/${(100*row.p1_prob).toFixed(0)}%`
-      : "";
-    const tip = `P1 − P0 命中率增量（${shrSlotLabel}）：${d > 0 ? "+" : ""}${(100*d).toFixed(1)} 点${pTxt ? ` · 真值均概 P0/P_seb/P1 = ${pTxt}` : ""}`;
-    return [`class="mono ${cls}" data-sort="${d.toFixed(4)}" title="${h(tip)}"`,
-      `${d > 0 ? "+" : ""}${(100*d).toFixed(1)}点${pTxt ? `<br><span class="muted" style="font-size:10.5px">${pTxt}</span>` : ""}`];
+      `${body}${shrDeltaBadge(r3)}${sub ? `<br><span class="muted" style="font-size:10.5px">${sub}</span>` : ""}`];
   };
   const obsOf = sid => OBS_ST[sid] || {
     entries:0, a_entries:0, b_entries:0, pending_entries:0, settled_entries:0,
@@ -1268,14 +1292,12 @@ function liveReadiness(){
         }},
     ]],
     ...(shrSlot ? [[`三线真值命中（${shrSlotLabel}）`, [
-      {th:[`title="P0 盘前众数桶命中率（同帧绑定根 · ${shrSlotLabel}；下排为命中/站日数）"`, "P0命中"],
+      {th:[`title="P0 盘前众数桶命中率（同帧绑定根 · ${shrSlotLabel}）；右侧小箭头＝近 3 天相对窗口累计的百分点变化，下排为命中/站日数"`, "P0命中"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
-      {th:[`title="P_seb 物理层众数桶命中率（${shrSlotLabel}；下排为命中/站日数）"`, "P_seb"],
+      {th:[`title="P_seb 物理层众数桶命中率（${shrSlotLabel}）；右侧小箭头＝近 3 天相对窗口累计的百分点变化，下排为命中/站日数"`, "P_seb"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false)},
-      {th:[`title="P1 融合众数桶命中率（${shrSlotLabel}；点击可直达下方单站曲线）"`, "P1命中"],
+      {th:[`title="P1 融合众数桶命中率（${shrSlotLabel}）；右侧小箭头＝近 3 天相对窗口累计的百分点变化，点击可直达下方单站曲线"`, "P1命中"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
-      {th:[`title="P1 − P0 命中率增量（点）；下排为真值桶平均赋予概率 P0 / P_seb / P1"`, "P1−P0"],
-        td:r=>shrDiffCell(shrBySt[r.station])},
     ]]] : []),
     [`模型校准（${calWindowLabel}）`, [
       {th:[`title="P0 LogScore（NLL，越小越准）· ${calWindowLabel}已结算站日"`, "P0_LS"],
@@ -1386,10 +1408,9 @@ function liveReadiness(){
         p0_prob: sm.p0_prob, pseb_prob: sm.pseb_prob, p1_prob: sm.p1_prob,
       };
       return [
-        shrHitCell(fRow, "", "p0", "全队 P0 命中率", false),
-        shrHitCell(fRow, "", "pseb", "全队 P_seb 命中率", false),
-        shrHitCell(fRow, "", "p1", "全队 P1 命中率", false),
-        shrDiffCell(fRow),
+        shrHitCell(fRow, "", "p0", "全队 P0 命中率", false, shrRecent3OfFleet("p0", sm.p0_hit)),
+        shrHitCell(fRow, "", "pseb", "全队 P_seb 命中率", false, shrRecent3OfFleet("pseb", sm.pseb_hit)),
+        shrHitCell(fRow, "", "p1", "全队 P1 命中率", false, shrRecent3OfFleet("p1", sm.p1_hit)),
       ];
     })() : []),
     lsCell(p0Fleet, "P0"),

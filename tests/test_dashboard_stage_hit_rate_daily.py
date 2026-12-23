@@ -201,6 +201,9 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     assert "data-lc-shr-slot" in html
     assert "shrJumpToStation" in html
     assert "三线真值命中" in html
+    assert "shrRecent3OfStation" in html
+    assert "shrDeltaBadge" in html
+    assert ',"P1−P0"' not in html and '"P1−P0"' not in html.split("function liveReadiness", 1)[1].split("function lcApi", 1)[0]
 
     # Syntax-check concatenated dashboard script via node --check
     script = html.split("<script>", 2)[-1].rsplit("</script>", 1)[0]
