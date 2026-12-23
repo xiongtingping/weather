@@ -42,8 +42,20 @@ import numpy as np
 ROOT = Path("/Users/xiong/weather_ssd")
 HOT = Path("/Users/xiong/weather_hot")
 CACHE_DIR = HOT / "cache"
-SKELETON_PANEL_PKL = CACHE_DIR / "live_regime_l2_clob_60d.pkl"
+COLD_L2_ARCHIVE = Path("/Volumes/weather_data/weather_cold/derived_cache_snapshots/l2_cache_archive_20261223")
 CURRENT_PANEL_LINK = CACHE_DIR / "live_regime_l2_clob_60d_current.pkl"
+SKELETON_PANEL_PKL = next(
+    (
+        p
+        for p in (
+            CACHE_DIR / "live_regime_l2_clob_60d.pkl",
+            CURRENT_PANEL_LINK.resolve() if CURRENT_PANEL_LINK.exists() else CACHE_DIR / "__missing__",
+            COLD_L2_ARCHIVE / "live_regime_l2_clob_60d.pkl",
+        )
+        if p.is_file()
+    ),
+    CACHE_DIR / "live_regime_l2_clob_60d.pkl",
+)
 CURRENT_MANIFEST_JSON = CACHE_DIR / "live_regime_l2_clob_current.json"
 ZERO_LEAK_PANEL_PKL = CACHE_DIR / "zero_leakage_panel_v2.pkl"
 ZERO_LEAK_MANIFEST_JSON = CACHE_DIR / "zero_leakage_panel_v2.manifest.json"
