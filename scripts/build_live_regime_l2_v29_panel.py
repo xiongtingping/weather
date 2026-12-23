@@ -335,14 +335,17 @@ def build_l2_panel_for_artifact(
             zp = pickle.load(fh_zl)
         with skeleton_panel_path.open("rb") as fh:
             l2_panel = pickle.load(fh)
-        sd_meta = l2_panel["sd_meta"]
-        orig_frames = l2_panel["frames"]
+        sd_meta = {k: v for k, v in l2_panel["sd_meta"].items() if str(k[0]) != "KBKF"}
+        orig_frames = {k: v for k, v in l2_panel["frames"].items() if str(k[0]) != "KBKF"}
+        l2_panel["sd_meta"] = sd_meta
+        l2_panel["mp_books"] = {k: v for k, v in l2_panel["mp_books"].items() if str(k[0]) != "KBKF"}
+        l2_panel["legacy_books"] = {k: v for k, v in l2_panel["legacy_books"].items() if str(k[0]) != "KBKF"}
         meta_all_st = json.loads(rlc.META_PATH.read_text(encoding="utf-8"))["stations"]
         metar_by_sd = rlc._load_metar_day_series(list(sd_meta.keys()), meta_all_st)
         rlc.refresh_mp_books_causal_metar(
             l2_panel["mp_books"], sd_meta, metar_by_sd, meta_all=meta_all_st
         )
-        print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name} (Charter-276 & quant-safe METAR synced)", flush=True)
+        print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name} (Charter-276 & quant-safe METAR synced, KBKF dropped)", flush=True)
 
         main_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
         for r in (list(zp["rows_55"]) + list(zp["rows_29"])):
@@ -352,6 +355,14 @@ def build_l2_panel_for_artifact(
         del zp
         gc.collect()
 
+        def _row_evidence_mode(r_row: Mapping[str, Any]) -> str:
+            # P0-6: Dynamic evidence_mode routing matching live production (FULL_SAT vs METAR_ONLY_NO_SAT)
+            if "has_full_sat" in r_row:
+                return "FULL_SAT" if bool(r_row["has_full_sat"]) else "METAR_ONLY_NO_SAT"
+            if "n_sw_obs" in r_row:
+                return "FULL_SAT" if int(r_row["n_sw_obs"]) > 0 else "METAR_ONLY_NO_SAT"
+            return "FULL_SAT"
+
         def _score_zl_lookup(
             lookup: dict[tuple[str, str, int], dict[str, Any]],
         ) -> tuple[dict[tuple[str, str, int], dict[str, Any]], int, int, float]:
@@ -359,15 +370,18 @@ def build_l2_panel_for_artifact(
             n_ok = 0
             n_sk = 0
             mx_err = 0.0
-            is_v34_fs = (
-                seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT")
-                == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
-            )
-            kf_map: dict[tuple[str, str, int], tuple[float, float, float]] = {}
-            elev_map = seb_p1._load_station_elevations() if is_v34_fs else {}
-            if is_v34_fs and lookup:
+            is_v34_by_mode = {
+                m_nm: (
+                    seb_p1.resolve_mode_stage_a_physics_schema(art, m_nm)
+                    == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
+                )
+                for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT")
+            }
+            any_v34 = any(is_v34_by_mode.values())
+            kf_map_by_mode: dict[str, dict[tuple[str, str, int], tuple[float, float, float]]] = {}
+            elev_map = seb_p1._load_station_elevations() if any_v34 else {}
+            if any_v34 and lookup:
                 from bayes_basket_target import p2_intraday_kalman as p2_kf
-                p2_p = art["modes"]["FULL_SAT"]["v34_0_p2_kalman_params"]
                 lk_keys = list(lookup.keys())
                 st_arr = np.array([k[0] for k in lk_keys], dtype=object)
                 day_arr = np.array([k[1] for k in lk_keys], dtype=object)
@@ -379,20 +393,26 @@ def build_l2_panel_for_artifact(
                     dtype=np.float64,
                 )
                 packed_zl = p2_kf.pack_causal_trajectories(st_arr, day_arr, h_arr, eh_arr, to_arr, cn_arr)
-                kf_zl = p2_kf.run_causal_ou2d_kalman(
-                    packed_zl,
-                    float(p2_p["lam"]),
-                    float(p2_p["kap"]),
-                    float(p2_p["s_bet"]),
-                    float(p2_p["r_obs"]),
-                    prior_nis_df=float(p2_p.get("prior_nis_df", 2.0)),
-                )
-                for idx_k, kk in enumerate(lk_keys):
-                    kf_map[kk] = (
-                        float(kf_zl["b_hat"][idx_k]),
-                        float(kf_zl["v_hat"][idx_k]),
-                        float(kf_zl["nis"][idx_k]),
+                for m_nm, is_m_v34 in is_v34_by_mode.items():
+                    if not is_m_v34:
+                        continue
+                    p2_p = art["modes"][m_nm]["v34_0_p2_kalman_params"]
+                    kf_zl = p2_kf.run_causal_ou2d_kalman(
+                        packed_zl,
+                        float(p2_p["lam"]),
+                        float(p2_p["kap"]),
+                        float(p2_p["s_bet"]),
+                        float(p2_p["r_obs"]),
+                        prior_nis_df=float(p2_p.get("prior_nis_df", 2.0)),
                     )
+                    kf_m: dict[tuple[str, str, int], tuple[float, float, float]] = {}
+                    for idx_k, kk in enumerate(lk_keys):
+                        kf_m[kk] = (
+                            float(kf_zl["b_hat"][idx_k]),
+                            float(kf_zl["v_hat"][idx_k]),
+                            float(kf_zl["nis"][idx_k]),
+                        )
+                    kf_map_by_mode[m_nm] = kf_m
             for k, orig_fr in orig_frames.items():
                 st, day, H = k
                 r = lookup.get(k)
@@ -424,11 +444,14 @@ def build_l2_panel_for_artifact(
                     hb_src = rm_src
                 ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, hb_src))
                 ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
+                ev_mode = _row_evidence_mode(r)
+                is_v34_row = is_v34_by_mode[ev_mode]
                 s_feat = dict(r["state"])
                 s_feat["feature_profile"] = feat_prof
-                if is_v34_fs:
-                    if k in kf_map:
-                        s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_map[k]
+                if is_v34_row:
+                    kf_m = kf_map_by_mode.get(ev_mode) or {}
+                    if k in kf_m:
+                        s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_m[k]
                     if s_feat.get("phi_29_v34") is None and s_feat.get("phi_29") is not None:
                         _p29 = [float(x) for x in s_feat["phi_29"]]
                         _p29[7] = _p29[7] * seb_p1.v34_compute_density_ratio(float(elev_map.get(st, 50.0)))
@@ -453,14 +476,14 @@ def build_l2_panel_for_artifact(
                     artifact=art,
                     station_id=st,
                     event_date=day,
-                    evidence_mode="FULL_SAT",
+                    evidence_mode=ev_mode,
                     ordered_buckets=ord_b,
                     bucket_intervals_c=ivd,
                     prior_p0=p0_u,
                     p0_mu_c=float(r["p0_mu"]),
                     excluded_indices=ex_idx,
                     seb_state=s_feat,
-                    rmax_c=rm_src,
+                    rmax_c=hb_src,
                     cool_from_peak_c=float(s_feat["cool_day_c"]),
                     hours_since_peak=float(s_feat["hrs_since_day_peak"]),
                 )
@@ -474,6 +497,23 @@ def build_l2_panel_for_artifact(
                 p0_mu_v = float(r["p0_mu"])
                 delta_disc = float(e_disc - p0_mu_v)
                 mx_err = max(mx_err, abs((p0_mu_v + delta_disc) - e_disc))
+                # Compact canonical infer kwargs base for P0-5 native sub-hourly left-censoring re-infer
+                infer_kw_base = {
+                    ik: iv
+                    for ik, iv in kw.items()
+                    if ik not in ("artifact", "ordered_buckets", "bucket_intervals_c", "prior_p0", "intraday_obs_series")
+                }
+                h2p_lane = float(
+                    s_feat["hours_to_peak_true"]
+                    if s_feat.get("hours_to_peak_true") is not None
+                    else s_feat["hours_to_peak"]
+                )
+                pk_reg_lane = str(s_feat.get("peak_regime_true") or s_feat.get("peak_regime") or "")
+                post_adv_lane = float(
+                    s_feat["post_pk_adv_true"]
+                    if s_feat.get("post_pk_adv_true") is not None
+                    else s_feat.get("post_pk_adv", 0.0)
+                )
                 sf = eh.sync_clob_replay_frame(
                     orig_fr,
                     ordered_buckets=ord_b,
@@ -483,15 +523,17 @@ def build_l2_panel_for_artifact(
                         "p0_probs": dict(zip(ord_b, p0_u)),
                         "p0_decision_ts": float(r["p0_decision_ts"]),
                         "sat_locked": int(r["sat_locked"]),
+                        "evidence_mode": ev_mode,
                         "ex_idx": ex_idx,
                         "rmax_c": rm_src,
+                        "hard_bound_c": hb_src,
                         "raw_cool_c": float(r["raw_cool"]),
                         "p0_mu_c": p0_mu_v,
                         "eff_local_hour": float(s_feat["eff_local_hour"]),
                         "tau": float(res["tau"]),
-                        "hours_to_peak": float(s_feat["hours_to_peak"]),
-                        "peak_regime": str(s_feat["peak_regime"]),
-                        "post_pk_adv": float(s_feat["post_pk_adv"]),
+                        "hours_to_peak": h2p_lane,
+                        "peak_regime": pk_reg_lane,
+                        "post_pk_adv": post_adv_lane,
                         "mu_fut_c": float(res["mu_fut_c"]),
                         "sigma_fut_c": float(res["sigma_fut_c"]),
                         "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
@@ -505,6 +547,7 @@ def build_l2_panel_for_artifact(
                         "snow_melt_pin": float(res["snow_melt_pin"]),
                         "rem_climb_c": float(res["rem_climb_c"]),
                         "p_peak_locked": float(res["p_peak_locked"]),
+                        "infer_kw_base": infer_kw_base,
                     },
                 )
                 eh.assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
@@ -544,7 +587,9 @@ def build_l2_panel_for_artifact(
             "schema": "live_regime_multipoint_l2_clob_zero_leak_v2",
             "built_at_utc": built_at,
             "artifact_version": art_ver,
+            "artifact_path": str(artifact_path.resolve()),
             "artifact_sha256": art_sha,
+            "retired_stations_excluded": ["KBKF"],
             "feature_profile": feat_prof,
             "stage_a_physics_schema": seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT"),
             "zero_leakage_panel_v2": True,
@@ -604,7 +649,11 @@ def build_l2_panel_for_artifact(
         return meta
 
     # Legacy fallback path (when zero_leakage_panel_v2.pkl is unavailable or older feature_profile):
-    clean_panel_path = CACHE_DIR / "v32_clean_panel_f1_f6.pkl"
+    clean_panel_path = (
+        CACHE_DIR / "v32_clean_panel_f1_f6.pkl"
+        if (CACHE_DIR / "v32_clean_panel_f1_f6.pkl").is_file()
+        else CACHE_DIR / "_archived_v32" / "v32_clean_panel_f1_f6.pkl"
+    )
     using_clean_f1_f6 = clean_panel_path.is_file()
     if using_clean_f1_f6:
         with clean_panel_path.open("rb") as fh_cp:
@@ -938,8 +987,14 @@ def _check_sync_state(
                 art_raw = json.loads(active_seb["artifact_path"].read_text(encoding="utf-8"))
                 req_fp = str(art_raw.get("feature_profile") or "")
                 req_shape = str(art_raw.get("shape_aggregation_mode") or "")
+                req_skill_rel = str(art_raw.get("shape_skill_table_path") or "")
+                req_skill_raw_sha = str(art_raw.get("shape_skill_table_raw_sha256") or "")
                 zl_fp = str(zl_man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1")
                 zl_shape = str(zl_man.get("shape_aggregation_mode") or "SKILL_AGE_DELTA_STITCH_V2")
+                zl_skill_path = str(zl_man.get("shape_skill_path") or "")
+                zl_skill_sha = str(zl_man.get("shape_skill_sha256") or "")
+                skill_path_ok = (not req_skill_rel) or (zl_skill_path.endswith(req_skill_rel))
+                skill_sha_ok = (not req_skill_raw_sha) or (zl_skill_sha == req_skill_raw_sha)
                 zl_ok = (
                     str(zl_man.get("p0_corpus_fingerprint") or "") == p0_fp
                     and str(zl_man.get("p0_trigger_sha256") or "") == p0_sha
@@ -947,6 +1002,8 @@ def _check_sync_state(
                     and int(zl_man.get("p0_timeline_days") or 0) >= 75
                     and (not req_fp or zl_fp == req_fp)
                     and (not req_shape or zl_shape == req_shape)
+                    and skill_path_ok
+                    and skill_sha_ok
                 )
             except Exception:
                 zl_ok = False

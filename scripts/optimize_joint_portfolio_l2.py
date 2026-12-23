@@ -53,13 +53,15 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import replay_live_regime_clob as _rlc
 
+RETIRED_STATIONS = _rlc.RETIRED_STATIONS
+
 CLUSTERS_5 = {
     "C1_COAST": (
         "KLAX", "KSFO", "FACT", "LLBG", "LTFM", "RJTT", "RCSS", "RKSI", "NZWN", "OEJN", "KLGA",
         "CYYZ", "EGLC", "EHAM", "KHOU", "KORD", "KSEA", "RKPK", "RPLL", "SAEZ", "WMKK", "WSSS", "ZSPD", "ZSQD",
     ),
     "C2_BASIN": ("ZUCK", "ZUUU", "ZHHH", "LIMC"),
-    "C3_HIGHLAND": ("MMMX", "KBKF", "KDEN", "LTAC", "SBGR", "LEMD", "ZBAA"),
+    "C3_HIGHLAND": ("MMMX", "KDEN", "LTAC", "SBGR", "LEMD", "ZBAA"),
     "C4_HIGHLAT": ("EDDM", "EFHK", "EPWA", "LFPB", "UUWW"),
     "C5_DRYLINE_MONSOON": ("KAUS", "KDAL", "KATL", "VILK", "OPKC", "MPMG", "ZGGG", "ZGSZ", "KMIA"),
 }
@@ -137,8 +139,13 @@ def precompute_multipoint_states(
             ex_set |= set(fr["ex_idx"])
         if len(ex_set) >= K:
             continue
-        p1_vec = _renorm_causal_probs(fr["p1_vec"], ex_set)
-        pseb_vec = _renorm_causal_probs(fr["pseb_vec"], ex_set)
+        p1_vec, pseb_vec, fr = _rlc.recompute_causal_probs_native(
+            panel,
+            meta=meta,
+            fr=fr,
+            ex_set=ex_set,
+            hard_bound_c=bk.get("hard_bound_asof"),
+        )
         hard_ex = [ordered[i] for i in sorted(ex_set)]
         b_rows = _materialize_book_rows(ordered, bk)
         p0_probs_eff = fr.get("p0_probs") or meta.get("p0_probs")
@@ -377,13 +384,13 @@ def simulate_joint_portfolio(
     seb_before_obs_b = bool(p.get("seb_before_obs_b", obs_b_yield_active_seb or seb_ignore_obs_b))
     use_pure_p1_b = bool(p.get("use_pure_p1_b", cfg_obs.get("use_pure_p1_b", False)))
 
-    # --- 2. Sub-lane A physical timing & quality knobs ---
+    # --- 2. Sub-lane A physical timing & quality knobs (100% bound to strategy_lanes_v1.json) ---
     min_h_a = int(p.get("min_hour_a", min(cfg_obs["entry_local_hours_a"])))
     min_h_neg_a = int(p.get("min_hour_neg_a", min_h_a))
     max_h_a = int(p.get("max_hour_a", max(cfg_obs["entry_local_hours_a"])))
-    hours_a = set(range(7, 19)) if pure_phys else {h for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
-    min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.30) if pure_phys else 0.0))
-    min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.30)))
+    hours_a = {int(h) for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
+    min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.35)))
+    min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.35)))
     max_tau_a = float(p.get("max_tau_a", cfg_obs.get("max_tau_a", 0.50)))
     max_h2p_pos_a = float(p.get("max_h2p_pos_a", cfg_obs.get("max_h2p_pos_a") or 99.0))
     max_h2p_neg_a = float(p.get("max_h2p_neg_a", cfg_obs.get("max_h2p_neg_a") or 99.0))
@@ -398,14 +405,15 @@ def simulate_joint_portfolio(
     fk60_a_k = float(p.get("fk60_a_k", 0.0))
     skip_a_sub0_early = bool(p.get("skip_a_sub0_early", False))
 
-    # --- 3. Sub-lane B physical timing & entangled-pair selection knobs ---
-    use_entangled_b = bool(p.get("use_entangled_b", cfg_obs.get("use_entangled_pair_b", pure_phys)))
+    # --- 3. Sub-lane B physical timing & entangled-pair selection knobs (100% bound to strategy_lanes_v1.json) ---
+    use_entangled_b = bool(p.get("use_entangled_b", cfg_obs.get("use_entangled_pair_b", True)))
     min_tau_b = float(p.get("min_tau_b", cfg_obs.get("min_tau_b", 0.45)))
     near_peak_tau_b = float(p.get("near_peak_tau_b", cfg_obs.get("near_peak_tau_b", 9.0) if cfg_obs.get("near_peak_tau_b") is not None else 9.0))
     near_peak_h2p_b = float(p.get("near_peak_h2p_b", cfg_obs.get("near_peak_h2p_b") if cfg_obs.get("near_peak_h2p_b") is not None else -99.0))
     req_zone0_b = bool(p.get("require_zone_zero_b", cfg_obs.get("require_zone_zero_b", False)))
-    hours_b = set(range(9, 21)) if pure_phys else {int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= int(p.get("min_hour_b", 12))}
-    allow_b_after_a = bool(p.get("allow_b_after_dead_a", cfg_obs.get("allow_b_after_dead_a", pure_phys)))
+    min_h_b = int(p.get("min_hour_b", min(cfg_obs["entry_local_hours_b"])))
+    hours_b = {int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= min_h_b}
+    allow_b_after_a = bool(p.get("allow_b_after_dead_a", cfg_obs.get("allow_b_after_dead_a", True)))
 
     # --- 4. Hybrid lane (SEB) physical timing, non-double-stacked tau/h2p, and falling-knife knobs ---
     min_h_seb = int(p.get("min_hour_seb", min(cfg_seb.get("entry_local_hours", range(9, 19)))))
@@ -450,16 +458,61 @@ def simulate_joint_portfolio(
 
     by_day_sds: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for st, d in sd_meta:
-        if d in days_set:
+        if d in days_set and st not in RETIRED_STATIONS:
             by_day_sds[d].append((st, d))
 
     trades_by_lane: dict[str, list[dict[str, Any]]] = {"OBS_A": [], "OBS_B": [], "SEB_1B": [], "SEB_2B": []}
     stats = defaultdict(int)
+    stop_min_sell_sh = float(cfg_seb.get("min_shares", 5.0))
+    stop_min_bid_sh = float(cfg_seb.get("stop_min_bid_depth_shares", 1.0))
 
     for day in sorted(by_day_sds):
         spend_obs = 0.0
         spend_seb = 0.0
-        for st, _ in sorted(by_day_sds[day]):
+
+        # Per-station intraday state + first eligible hour for OBS_A
+        st_ctx: dict[str, dict[str, Any]] = {}
+        events: list[tuple[float, str, int, int]] = []
+        for st, _ in by_day_sds[day]:
+            first_elig_a_h: int | None = None
+            for h_chk in sorted(hours_a):
+                fr_c = frames.get((st, day, h_chk))
+                if fr_c is None:
+                    continue
+                if float(fr_c["tau"]) >= min_tau_pos_a - 1e-9 and morning_solar_tau_refusal(
+                    lane_kind="obs_vs_fc_shift_a", local_hour=h_chk, tau=fr_c["tau"],
+                    rmax_c=fr_c["rmax_c"], cooling_from_peak_c=fr_c["raw_cool_c"],
+                    p0_mu_c=fr_c["p0_mu_c"], snow_melt_pin=fr_c["snow_melt_pin"], max_morning_hour=15,
+                ) is None and obs_lane.sublane_a_solar_tau_upper_refusal(
+                    local_hour=h_chk, tau=fr_c["tau"], max_tau_a=max_tau_a,
+                ) is None:
+                    first_elig_a_h = h_chk
+                    break
+            st_ctx[st] = {
+                "obs_a_entered": False,
+                "obs_b_entered": False,
+                "obs_a_bkts": set(),
+                "obs_b_bkts": set(),
+                "seb_open_pos": None,
+                "seb_rounds": 0,
+                "seb_has_2b": False,
+                "seb_exited_bkts": set(),
+                "used_depth": defaultdict(float),
+                "first_elig_a_h": first_elig_a_h,
+            }
+            for H in range(7, 23):
+                for sub in (0, 1, 2):
+                    if (st, day, H, sub) not in joint_cache:
+                        continue
+                    bk_e = mp_books.get((st, day, H, sub))
+                    if bk_e is None:
+                        continue
+                    sort_ts = float(bk_e.get("obs_ts") or (H * 3600 + sub * 1200))
+                    events.append((sort_ts, st, H, sub))
+        # P0-7: Global UTC `obs_ts` chronological ordering across all stations for daily budget parity
+        events.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+
+        for _sort_ts, st, H, sub in events:
             meta = sd_meta[(st, day)]
             ordered = meta["ordered"]
             K = len(ordered)
@@ -470,575 +523,602 @@ def simulate_joint_portfolio(
             winner_k = int(meta["winner"])
             cluster = ST_TO_CLUSTER5.get(st, st_cluster.get(st, "UNKNOWN"))
 
-            obs_a_entered = False
-            obs_b_entered = False
-            obs_a_bkts: set[str] = set()
-            obs_b_bkts: set[str] = set()
+            sc = st_ctx[st]
+            obs_a_entered = sc["obs_a_entered"]
+            obs_b_entered = sc["obs_b_entered"]
+            obs_a_bkts = sc["obs_a_bkts"]
+            obs_b_bkts = sc["obs_b_bkts"]
+            seb_open_pos = sc["seb_open_pos"]
+            seb_rounds = sc["seb_rounds"]
+            seb_has_2b = sc["seb_has_2b"]
+            seb_exited_bkts = sc["seb_exited_bkts"]
+            used_depth = sc["used_depth"]
+            first_elig_a_h = sc["first_elig_a_h"]
 
-            seb_open_pos: dict[str, Any] | None = None
-            seb_rounds = 0
-            seb_has_2b = False
-            seb_exited_bkts: set[str] = set()
-            used_depth: dict[tuple[int, int, int], float] = defaultdict(float)
+            st_state = joint_cache.get((st, day, H, sub))
+            if st_state is None:
+                continue
+            bk = mp_books[(st, day, H, sub)]
+            fr = st_state["fr"]
+            ev_h = st_state["ev_h"]
+            ev_lag = int(st_state.get("ev_lag", int(H - ev_h)))
+            if ev_lag > stop_max_lag_eff:
+                continue
+            ex_set = st_state["ex_set"]
+            p1_vec = st_state["p1_vec"]
+            pseb_vec = st_state["pseb_vec"]
+            hard_ex = st_state["hard_ex"]
+            hard_ex_set = st_state["hard_ex_set"]
+            joint = st_state["joint"]
+            pre_reading = st_state["reading"]
+            base_book_rows = st_state["b_rows"]
+            drop60 = bk.get("ask_drop_60m") or ([0.0] * K)
+            bid_sh_arr = bk.get("bid_depth_sh") or ([0.0] * K)
+            ticks_arr = bk.get("ticks") or (0.01,) * K
+            loc_min = int(bk.get("local_minute", 45))
+            if joint is None and seb_open_pos is None:
+                continue
 
-            # First eligible hour for Sub-lane A
-            first_elig_a_h: int | None = None
-            for h_chk in sorted(hours_a):
-                fr_c = frames.get((st, day, h_chk))
-                if fr_c is None:
-                    continue
-                if float(fr_c["tau"]) >= min_tau_pos_a and morning_solar_tau_refusal(
-                    lane_kind="obs_vs_fc_shift_a", local_hour=h_chk, tau=fr_c["tau"],
-                    rmax_c=fr_c["rmax_c"], cooling_from_peak_c=fr_c["raw_cool_c"],
-                    p0_mu_c=fr_c["p0_mu_c"], snow_melt_pin=fr_c["snow_melt_pin"], max_morning_hour=15,
-                ) is None and obs_lane.sublane_a_solar_tau_upper_refusal(
-                    local_hour=h_chk, tau=fr_c["tau"], max_tau_a=max_tau_a,
-                ) is None:
-                    first_elig_a_h = h_chk
-                    break
-
-            for H in range(7, 23):
-                for sub in (0, 1, 2):
-                    st_state = joint_cache.get((st, day, H, sub))
-                    if st_state is None:
-                        continue
-                    bk = mp_books[(st, day, H, sub)]
-                    fr = st_state["fr"]
-                    ev_h = st_state["ev_h"]
-                    ev_lag = int(st_state.get("ev_lag", int(H - ev_h)))
-                    if ev_lag > stop_max_lag_eff:
-                        continue
-                    ex_set = st_state["ex_set"]
-                    p1_vec = st_state["p1_vec"]
-                    pseb_vec = st_state["pseb_vec"]
-                    hard_ex = st_state["hard_ex"]
-                    hard_ex_set = st_state["hard_ex_set"]
-                    joint = st_state["joint"]
-                    pre_reading = st_state["reading"]
-                    base_book_rows = st_state["b_rows"]
-                    drop60 = bk.get("ask_drop_60m") or ([0.0] * K)
-                    bid_sh_arr = bk.get("bid_depth_sh") or ([0.0] * K)
-                    loc_min = int(bk.get("local_minute", 45))
-                    if joint is None and seb_open_pos is None:
-                        continue
-
-                    # ----------------------------------------------------------
-                    # STEP A: Active SELL_STOP on open SEB 1B position (real L2, allows stop_max_lag_eff)
-                    # ----------------------------------------------------------
-                    if seb_open_pos is not None and len(seb_open_pos["buckets"]) == 1 and H in stop_hours and ev_h > seb_open_pos["entry_ev_h"]:
-                        bk_i = seb_open_pos["buckets"][0]
-                        bb = bk["bids"][bk_i]
-                        ba = bk["asks"][bk_i]
-                        bsh = float(bid_sh_arr[bk_i])
-                        is_dead = bk_i in ex_set
-                        seb_pure_p1_st = seb_lane.is_pure_p1_mode(cfg=cfg_seb)
-                        st_pol_raw = str(cfg_seb.get("stop_policy") or "p1_mid").strip().lower()
-                        st_pol_eff = "p1_mid" if (seb_pure_p1_st and st_pol_raw == "dual_model_mid") else st_pol_raw
-                        st_ev = seb_lane.evaluate_stop_loss_mid(
-                            entry_px=seb_open_pos["eff_price"],
-                            p_seb_bucket=float(pseb_vec[bk_i]),
-                            best_bid=bb, best_ask=ba, p1_bucket=float(p1_vec[bk_i]),
-                            is_dead_bucket=is_dead, stop_min_bid=0.02, max_stop_spread=0.05,
-                            stop_policy=st_pol_eff,
-                        )
-                        if st_ev["trigger"] and bb is not None and bsh >= 1.0:
-                            spx = max(0.02, round(float(bb) - 0.01, 4))
-                            sold_sh = min(seb_open_pos["shares"], bsh)
-                            rem_sh = seb_open_pos["shares"] - sold_sh
-                            rem_pay = rem_sh if seb_open_pos["hit"] else 0.0
-                            seb_open_pos["pnl_net"] = round(spx * sold_sh + rem_pay - seb_open_pos["cost_net"], 4)
-                            seb_open_pos["exit_type"] = "SELL_STOP"
-                            seb_exited_bkts.add(ordered[bk_i])
-                            seb_open_pos = None
-
-                    # H2c unlock if all open SEB buckets are physically dead
-                    if seb_open_pos is not None and all(bi in ex_set for bi in seb_open_pos["buckets"]) and H > seb_open_pos["entry_h"]:
-                        for bi in seb_open_pos["buckets"]:
-                            seb_exited_bkts.add(ordered[bi])
+            # ----------------------------------------------------------
+            # STEP A: Active SELL_STOP on open SEB 1B position (real L2, min_shares=5.0, partial fill stays open!)
+            # ----------------------------------------------------------
+            if seb_open_pos is not None and len(seb_open_pos["buckets"]) == 1 and H in stop_hours and ev_h > seb_open_pos["entry_ev_h"]:
+                bk_i = seb_open_pos["buckets"][0]
+                bb = bk["bids"][bk_i]
+                ba = bk["asks"][bk_i]
+                bsh = float(bid_sh_arr[bk_i])
+                is_dead = bk_i in ex_set
+                seb_pure_p1_st = seb_lane.is_pure_p1_mode(cfg=cfg_seb)
+                st_pol_raw = str(cfg_seb.get("stop_policy") or "p1_mid").strip().lower()
+                st_pol_eff = "p1_mid" if (seb_pure_p1_st and st_pol_raw == "dual_model_mid") else st_pol_raw
+                st_ev = seb_lane.evaluate_stop_loss_mid(
+                    entry_px=seb_open_pos["eff_price"],
+                    p_seb_bucket=float(pseb_vec[bk_i]),
+                    best_bid=bb, best_ask=ba, p1_bucket=float(p1_vec[bk_i]),
+                    is_dead_bucket=is_dead, stop_min_bid=0.02, max_stop_spread=0.05,
+                    stop_policy=st_pol_eff,
+                )
+                rem_open_sh = float(seb_open_pos.get("remaining_shares", seb_open_pos["shares"]))
+                sold_sh = min(rem_open_sh, bsh)
+                if st_ev["trigger"] and bb is not None and bsh >= stop_min_bid_sh and sold_sh >= stop_min_sell_sh - 1e-9:
+                    spx = max(0.02, round(float(bb) - 0.01, 4))
+                    new_rem_sh = max(0.0, rem_open_sh - sold_sh)
+                    stop_proc = float(seb_open_pos.get("stop_proceeds", 0.0)) + spx * sold_sh
+                    seb_open_pos["stop_proceeds"] = round(stop_proc, 6)
+                    seb_open_pos["remaining_shares"] = round(new_rem_sh, 4)
+                    rem_rec = _rlc.recycle_friction_usdc(new_rem_sh, seb_open_pos.get("entry_tick_size"), bool(seb_open_pos["hit"]))
+                    rem_pay = (new_rem_sh - rem_rec) if seb_open_pos["hit"] else 0.0
+                    seb_open_pos["pnl_net"] = round(stop_proc + rem_pay - seb_open_pos["cost_net"], 4)
+                    if new_rem_sh < 1e-6:
+                        seb_open_pos["exit_type"] = "SELL_STOP"
+                        seb_exited_bkts.add(ordered[bk_i])
                         seb_open_pos = None
+                        sc["seb_open_pos"] = None
+                    else:
+                        seb_open_pos["exit_type"] = "PARTIAL_SELL_STOP"
 
-                    # Entries strictly enforce `max_evidence_lag_hours` (matching live `seb_edge_stop_lane` & `obs_vs_fc_shift_lane`)
-                    if ev_lag > entry_max_lag_eff:
-                        continue
+            # H2c unlock if all open SEB buckets are physically dead
+            if seb_open_pos is not None and all(bi in ex_set for bi in seb_open_pos["buckets"]) and H > seb_open_pos["entry_h"]:
+                for bi in seb_open_pos["buckets"]:
+                    seb_exited_bkts.add(ordered[bi])
+                seb_open_pos = None
+                sc["seb_open_pos"] = None
 
-                    seb_active_bkts = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
-                    used_now = {k_i: v for (hh, ss, k_i), v in used_depth.items() if hh == H and ss == sub}
+            # Entries strictly enforce `max_evidence_lag_hours` (matching live `seb_edge_stop_lane` & `obs_vs_fc_shift_lane`)
+            if ev_lag > entry_max_lag_eff:
+                continue
 
-                    tau_val = float(fr["tau"])
-                    h2p_val = fr.get("hours_to_peak")
-                    p_lock_val = float(fr.get("p_peak_locked") or 0.0)
-                    post_adv_val = float(fr.get("post_pk_adv") or 0.0)
-                    overnight_locked = is_overnight_frontal_peak_locked(
-                        rmax_c=fr["rmax_c"], cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
+            seb_active_bkts = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
+            used_now = {k_i: v for (hh, ss, k_i), v in used_depth.items() if hh == H and ss == sub}
+
+            tau_val = float(fr["tau"])
+            h2p_val = fr.get("hours_to_peak")
+            _j_plk = joint.get("p_peak_locked") if isinstance(joint, Mapping) else None
+            eff_p_lock_val = float(_j_plk if _j_plk is not None else (fr.get("p_peak_locked") or 0.0))
+            post_adv_val = float(fr.get("post_pk_adv") or 0.0)
+            overnight_locked = is_overnight_frontal_peak_locked(
+                rmax_c=fr["rmax_c"], cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
+            )
+            is_noct_adv = (
+                str(fr.get("peak_regime") or "").strip().upper() == "NOCTURNAL_WARM_ADV"
+                or post_adv_val > 0.05 + 1e-9
+            )
+            frontal_locked = (not is_noct_adv) and overnight_locked
+
+            # ----------------------------------------------------------
+            # STEP B1: Sub-lane A (`OBS_A`, 37 C-stations morning shift)
+            # ----------------------------------------------------------
+            can_a = (not obs_a_entered) and (not obs_b_entered) and (H in hours_a) and is_int and (joint is not None)
+            if can_a and not (skip_a_sub0_early and sub == 0 and H <= min_h_a):
+                if pure_phys:
+                    tau_a_ok = (min_tau_pos_a - 1e-9 <= tau_val < max_tau_a - 1e-9) or (overnight_locked and tau_val < max_tau_a - 1e-9)
+                else:
+                    tau_low_ref = morning_solar_tau_refusal(
+                        lane_kind="obs_vs_fc_shift_a", local_hour=H, tau=tau_val,
+                        rmax_c=fr["rmax_c"], cooling_from_peak_c=fr["raw_cool_c"],
+                        p0_mu_c=fr["p0_mu_c"], snow_melt_pin=fr["snow_melt_pin"], max_morning_hour=15,
                     )
-                    is_noct_adv = (
-                        str(fr.get("peak_regime") or "").strip().upper() == "NOCTURNAL_WARM_ADV"
-                        or post_adv_val > 0.05 + 1e-9
+                    tau_hi_ref = obs_lane.sublane_a_solar_tau_upper_refusal(
+                        local_hour=H, tau=tau_val, max_tau_a=max_tau_a,
                     )
-                    frontal_locked = (not is_noct_adv) and overnight_locked
+                    tau_a_ok = (tau_low_ref is None and tau_hi_ref is None and tau_val >= min_tau_pos_a - 1e-9)
+                if tau_a_ok:
+                    if base_book_rows is None:
+                        base_book_rows = _materialize_book_rows(ordered, bk)
+                    book_rows_a = _consume_book_rows(base_book_rows, used_now)
+                    p0_probs_cur = fr.get("p0_probs") or p0_probs
+                    reading = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
+                        p0_probabilities=p0_probs_cur, geometry=geom, p0_mu_c=fr["p0_mu_c"],
+                        delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
+                        book_buckets=book_rows_a, hard_excluded_buckets=hard_ex,
+                        baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
+                    )
+                    if reading.get("state") == "complete":
+                        ml_i = int(reading["min_live_idx"])
+                        p0_base_i = ordered.index(str(reading["p0_base_bucket"]))
+                        live_ks = [i for i in range(ml_i, K) if i not in ex_set]
+                        if live_ks:
+                            sel_vec = [float(joint["p_exec"].get(b, 0.0)) for b in ordered] if use_p_exec_a else pseb_vec
+                            mode_i = max(live_ks, key=lambda idx: float(sel_vec[idx]))
+                            bkt_a = ordered[mode_i]
+                            target_p = float(sel_vec[mode_i])
+                            p0_base_p = float(sel_vec[p0_base_i]) if p0_base_i not in ex_set else 0.0
+                            z_a = 0 if mode_i == p0_base_i else max(-2, min(2, mode_i - p0_base_i))
 
-                    # ----------------------------------------------------------
-                    # STEP B1: Sub-lane A (`OBS_A`, 37 C-stations morning shift)
-                    # ----------------------------------------------------------
-                    can_a = (not obs_a_entered) and (not obs_b_entered) and (H in hours_a) and is_int and (joint is not None)
-                    if can_a and not (skip_a_sub0_early and sub == 0 and H <= min_h_a):
-                        if pure_phys:
-                            tau_a_ok = (min_tau_pos_a - 1e-9 <= tau_val < max_tau_a - 1e-9) or (overnight_locked and tau_val < max_tau_a - 1e-9)
-                        else:
-                            tau_low_ref = morning_solar_tau_refusal(
-                                lane_kind="obs_vs_fc_shift_a", local_hour=H, tau=tau_val,
-                                rmax_c=fr["rmax_c"], cooling_from_peak_c=fr["raw_cool_c"],
-                                p0_mu_c=fr["p0_mu_c"], snow_melt_pin=fr["snow_melt_pin"], max_morning_hour=15,
-                            )
-                            tau_hi_ref = obs_lane.sublane_a_solar_tau_upper_refusal(
-                                local_hour=H, tau=tau_val, max_tau_a=max_tau_a,
-                            )
-                            tau_a_ok = (tau_low_ref is None and tau_hi_ref is None and tau_val >= min_tau_pos_a - 1e-9)
-                        if tau_a_ok:
-                            if base_book_rows is None:
-                                base_book_rows = _materialize_book_rows(ordered, bk)
-                            book_rows_a = _consume_book_rows(base_book_rows, used_now)
-                            p0_probs_cur = fr.get("p0_probs") or p0_probs
-                            reading = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
-                                p0_probabilities=p0_probs_cur, geometry=geom, p0_mu_c=fr["p0_mu_c"],
-                                delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
-                                book_buckets=book_rows_a, hard_excluded_buckets=hard_ex,
-                                baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
-                            )
-                            if reading.get("state") == "complete":
-                                ml_i = int(reading["min_live_idx"])
-                                p0_base_i = ordered.index(str(reading["p0_base_bucket"]))
-                                live_ks = [i for i in range(ml_i, K) if i not in ex_set]
-                                if live_ks:
-                                    sel_vec = [float(joint["p_exec"].get(b, 0.0)) for b in ordered] if use_p_exec_a else pseb_vec
-                                    mode_i = max(live_ks, key=lambda idx: float(sel_vec[idx]))
-                                    bkt_a = ordered[mode_i]
-                                    target_p = float(sel_vec[mode_i])
-                                    p0_base_p = float(sel_vec[p0_base_i]) if p0_base_i not in ex_set else 0.0
-                                    z_a = 0 if mode_i == p0_base_i else max(-2, min(2, mode_i - p0_base_i))
+                            cold_ref = None
+                            if z_a < 0:
+                                if tau_val < min_tau_neg_a - 1e-9 and not overnight_locked:
+                                    cold_ref = "cold_shift_tau_too_early"
+                                elif h2p_val is not None and float(h2p_val) > max_h2p_neg_a + 1e-9 and not overnight_locked:
+                                    cold_ref = "cold_shift_h2p_too_early"
+                                elif (not pure_phys) and H < min_h_neg_a:
+                                    cold_ref = "cold_shift_before_min_hour"
+                            elif z_a > 0:
+                                if h2p_val is not None and float(h2p_val) > max_h2p_pos_a + 1e-9 and not overnight_locked:
+                                    cold_ref = "warm_shift_h2p_too_early"
+                            # De-conflict check: if decouple_a_seb=True, SEB never blocks Sub-lane A!
+                            conflict_a = False
+                            if not decouple_a_seb and seb_active_bkts and bkt_a not in seb_active_bkts:
+                                conflict_a = True
+                                stats["a_blocked_by_seb"] += 1
 
-                                    if pure_phys:
-                                        cold_ref = None
-                                        if z_a < 0:
-                                            if tau_val < min_tau_neg_a - 1e-9 and not overnight_locked:
-                                                cold_ref = "cold_shift_tau_too_early"
-                                            elif h2p_val is not None and float(h2p_val) > max_h2p_neg_a + 1e-9 and not overnight_locked:
-                                                cold_ref = "cold_shift_h2p_too_early"
-                                        elif z_a > 0:
-                                            if h2p_val is not None and float(h2p_val) > max_h2p_pos_a + 1e-9 and not overnight_locked:
-                                                cold_ref = "warm_shift_h2p_too_early"
-                                    else:
-                                        cold_ref = obs_lane.sublane_a_cold_shift_solar_tau_refusal(
-                                            zone=int(z_a), local_hour=H, tau=tau_val, min_tau_neg_a=min_tau_neg_a,
-                                        )
-                                        if z_a < 0 and H < min_h_neg_a:
-                                            cold_ref = "cold_shift_before_min_hour"
-                                    # De-conflict check: if decouple_a_seb=True, SEB never blocks Sub-lane A!
-                                    conflict_a = False
-                                    if not decouple_a_seb and seb_active_bkts and bkt_a not in seb_active_bkts:
-                                        conflict_a = True
-                                        stats["a_blocked_by_seb"] += 1
+                            min_obs_p0_raw = cfg_obs.get("min_abs_obs_vs_p0_b_a")
+                            obs_p0_ok = True
+                            if min_obs_p0_raw is not None:
+                                min_obs_p0 = float(min_obs_p0_raw)
+                                obs_p0 = float(reading["obs_vs_p0_b"])
+                                if (z_a < 0 and obs_p0 > -min_obs_p0 + 1e-12) or (z_a > 0 and obs_p0 < min_obs_p0 - 1e-12):
+                                    obs_p0_ok = False
+                                    stats["a_blocked_by_obs_vs_p0_mismatch"] += 1
 
-                                    min_obs_p0_raw = cfg_obs.get("min_abs_obs_vs_p0_b_a")
-                                    obs_p0_ok = True
-                                    if min_obs_p0_raw is not None:
-                                        min_obs_p0 = float(min_obs_p0_raw)
-                                        obs_p0 = float(reading["obs_vs_p0_b"])
-                                        if (z_a < 0 and obs_p0 > -min_obs_p0 + 1e-12) or (z_a > 0 and obs_p0 < min_obs_p0 - 1e-12):
-                                            obs_p0_ok = False
-                                            stats["a_blocked_by_obs_vs_p0_mismatch"] += 1
+                            sky_c, wind_c = fr["rad_forcing_c"], fr["wind_forcing_c"]
+                            req_sky_a = bool(cfg_obs.get("require_sky_agreement_a", False))
+                            sky_tol_a = float(cfg_obs.get("sky_oppose_tolerance_c", 0.02))
+                            req_wind_a = bool(cfg_obs.get("require_wind_agreement_a", True))
+                            wind_tol_a = float(cfg_obs.get("wind_oppose_tolerance_c", 0.0))
+                            min_lead_a = float(cfg_obs.get("min_seb_shift_lead_a", 0.0))
+                            sp_pen_frac_a = float(cfg_obs.get("spread_penalty_frac_a", 0.50))
+                            sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.0))
+                            sky_ok = (not req_sky_a) or (not ((z_a > 0 and sky_c < -sky_tol_a - 1e-12) or (z_a < 0 and sky_c > sky_tol_a + 1e-12)))
+                            wind_ok = (not req_wind_a) or (not ((z_a > 0 and wind_c < -wind_tol_a - 1e-12) or (z_a < 0 and wind_c > wind_tol_a + 1e-12)))
+                            lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12
 
-                                    sky_c, wind_c = fr["rad_forcing_c"], fr["wind_forcing_c"]
-                                    req_sky_a = bool(cfg_obs.get("require_sky_agreement_a", False))
-                                    sky_tol_a = float(cfg_obs.get("sky_oppose_tolerance_c", 0.02))
-                                    req_wind_a = bool(cfg_obs.get("require_wind_agreement_a", True))
-                                    wind_tol_a = float(cfg_obs.get("wind_oppose_tolerance_c", 0.0))
-                                    min_lead_a = float(cfg_obs.get("min_seb_shift_lead_a", 0.0))
-                                    sp_pen_frac_a = float(cfg_obs.get("spread_penalty_frac_a", 0.50))
-                                    sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.0))
-                                    sky_ok = (not req_sky_a) or (not ((z_a > 0 and sky_c < -sky_tol_a - 1e-12) or (z_a < 0 and sky_c > sky_tol_a + 1e-12)))
-                                    wind_ok = (not req_wind_a) or (not ((z_a > 0 and wind_c < -wind_tol_a - 1e-12) or (z_a < 0 and wind_c > wind_tol_a + 1e-12)))
-                                    lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12
-
-                                    ak, bbid = bk["asks"][mode_i], bk["bids"][mode_i]
-                                    sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
-                                    sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
-                                    if (
-                                        z_a in {-2, -1, 1, 2} and cold_ref is None and not conflict_a
-                                        and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
-                                        and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
-                                        and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
-                                    ):
-                                        fk_pen_a = fk60_a_k * max(0.0, -float(drop60[mode_i]))
-                                        est_edge_a = target_p - float(ak) - sp_pen_a - fk_pen_a
-                                        t_stake_a, max_leg_a = resolve_kelly_leg_sizing(
-                                            eff_edge=est_edge_a, price=float(ak), cfg=cfg_obs,
-                                            fallback_stake=float(cfg_obs.get("stake_usdc_a", 1.0)),
-                                            fallback_max_leg_notional=float(cfg_obs.get("max_leg_notional_usdc_a", 2.75)),
-                                        )
-                                        take_a = obs_lane.small_stake_taker_take(
-                                            book_rows_a[mode_i], t_stake_a,
-                                            tick_size=book_rows_a[mode_i].get("price_tick_size") or 0.01,
-                                            min_shares=5.0, walk_ticks=int(cfg_obs.get("walk_ticks", 1)),
-                                            min_ask_depth_usdc=float(cfg_obs.get("min_ask_depth_usdc_a", 2.0)),
-                                            max_leg_notional_usdc=max_leg_a, max_price_cap=max_ask_a,
-                                        )
-                                        if not take_a.get("refusal"):
-                                            px_a = float(take_a["limit_price"])
-                                            sh_a = float(take_a["shares"])
-                                            cost_a = float(take_a["cost_usdc"])
-                                            if pure_phys:
-                                                base_req_a = min_edge_a_rest + tau_edge_k_a * max(0.0, tau_mature_a - tau_val)
-                                                kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
-                                                req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
-                                            else:
-                                                first_h = first_elig_a_h if first_elig_a_h is not None else min_h_a
-                                                base_req_a = min_edge_a_first if H <= first_h else min_edge_a_rest
-                                                kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
-                                                req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
-                                            net_e_a = target_p - px_a - sp_pen_a
-                                            if net_e_a >= req_e_a - 1e-12 and target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
-                                                hit_a = (winner_k == mode_i)
-                                                rec_c = round(0.001 * sh_a, 4) if hit_a else 0.0
-                                                pnl_a = round((sh_a - rec_c if hit_a else 0.0) - cost_a, 4)
-                                                trades_by_lane["OBS_A"].append({
-                                                    "lane": "OBS_A", "station": st, "day": day, "season": meta["season"],
-                                                    "cluster": cluster, "H": H, "sub": sub, "minute": loc_min,
-                                                    "tau": round(tau_val, 4), "zone": z_a, "buckets": (mode_i,),
-                                                    "bucket": bkt_a, "hit": hit_a, "eff_price": round(px_a, 4),
-                                                    "p_exec": round(target_p, 4), "shares": round(sh_a, 4),
-                                                    "cost_net": round(cost_a, 4), "pnl_net": pnl_a,
-                                                    "drop60": round(float(drop60[mode_i]), 4), "exit_type": "HOLD",
-                                                })
-                                                obs_a_entered = True
-                                                obs_a_bkts.add(bkt_a)
-                                                spend_obs += cost_a
-                                                used_depth[(H, sub, mode_i)] += cost_a
-                                                used_now[mode_i] = used_depth[(H, sub, mode_i)]
-
-                    # ----------------------------------------------------------
-                    # STEP B2 / STEP C helpers (order: OBS_A -> SEB -> OBS_B under P1,
-                    # or legacy OBS_A -> OBS_B -> SEB when seb_before_obs_b=False)
-                    # ----------------------------------------------------------
-                    def _run_step_obs_b() -> None:
-                        nonlocal base_book_rows, obs_b_entered, obs_b_bkts, spend_obs
-                        seb_active_bkts_b = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
-                        if obs_b_yield_active_seb and seb_active_bkts_b:
-                            return
-                        a_blocks_b = obs_a_entered and not (allow_b_after_a and obs_a_bkts.issubset(hard_ex_set))
-                        can_b = (not obs_b_entered) and (not a_blocks_b) and (H in hours_b)
-                        if not can_b:
-                            return
-                        if pure_phys:
-                            tau_b_ok = (tau_val >= min_tau_b - 1e-9) or (
-                                tau_val >= near_peak_tau_b - 1e-9 and h2p_val is not None and float(h2p_val) <= near_peak_h2p_b + 1e-9
-                            )
-                        else:
-                            tau_b_ok = (obs_lane.sublane_b_solar_tau_refusal(local_hour=H, tau=fr["tau"], min_tau_b=min_tau_b) is None)
-                        if not tau_b_ok:
-                            return
-                        if base_book_rows is None:
-                            base_book_rows = _materialize_book_rows(ordered, bk)
-                        book_rows_b = _consume_book_rows(base_book_rows, used_now)
-                        p0_probs_cur_b = fr.get("p0_probs") or p0_probs
-                        reading_b = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
-                            p0_probabilities=p0_probs_cur_b, geometry=geom, p0_mu_c=fr["p0_mu_c"],
-                            delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
-                            book_buckets=book_rows_b, hard_excluded_buckets=hard_ex,
-                            baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
-                        )
-                        if not (reading_b.get("state") == "complete" and ((not req_zone0_b) or (int(reading_b["zone_bc"]) == 0 and not reading_b.get("afternoon_primary_clamped")))):
-                            return
-                        ml_i = int(reading_b["min_live_idx"])
-                        mkt_i = int(reading_b["mkt_mode_idx"])
-                        eff_pseb_b = p1_vec if use_pure_p1_b else pseb_vec
-                        chosen_b = None
-                        if use_entangled_b:
-                            chosen_b = select_entangled_pair_b(
-                                ordered=ordered, book_rows=book_rows_b, asks=bk["asks"],
-                                p1_vec=p1_vec, pseb_vec=eff_pseb_b, ex_set=ex_set,
-                                min_live_idx=ml_i, mkt_mode_idx=mkt_i,
-                                cfg_obs=cfg_obs, entangled_cfg={**p, "use_pure_p1_b": use_pure_p1_b},
-                            )
-                        else:
-                            k1 = int(reading_b["afternoon_k1_idx"])
-                            k2 = reading_b["afternoon_k2_idx"]
-                            if k2 is not None and min(k1, int(k2)) == ml_i:
-                                k2_i = int(k2)
-                                pt = obs_lane.dual_bucket_equal_payout_take(
-                                    book_rows_b[k1], book_rows_b[k2_i],
-                                    float(cfg_obs.get("stake_usdc_b", 4.0)),
-                                    tick_size_1=book_rows_b[k1].get("price_tick_size") or 0.01,
-                                    tick_size_2=book_rows_b[k2_i].get("price_tick_size") or 0.01,
-                                    min_shares_1=5.0, min_shares_2=5.0,
-                                    walk_ticks=int(cfg_obs.get("walk_ticks_b", 1)),
-                                    max_pair_cost=float(cfg_obs.get("afternoon_max_pair_cost", 0.86)),
-                                    min_leg_ask=float(cfg_obs.get("afternoon_min_leg_ask", 0.03)),
-                                    min_leg_depth_usdc=float(cfg_obs.get("afternoon_min_leg_depth_usdc", 2.0)),
-                                    max_leg_notional_usdc=max(float(cfg_obs.get("afternoon_max_leg_notional_usdc", 4.5)), round(float(cfg_obs.get("stake_usdc_b", 4.0)) * 1.25, 2)),
-                                    max_pair_notional_usdc=max(float(cfg_obs.get("afternoon_max_pair_notional_usdc", 5.5)), round(float(cfg_obs.get("stake_usdc_b", 4.0)) * 1.50, 2)),
+                            ak, bbid = bk["asks"][mode_i], bk["bids"][mode_i]
+                            sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
+                            sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
+                            if (
+                                z_a in {-2, -1, 1, 2} and cold_ref is None and not conflict_a
+                                and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
+                                and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
+                                and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
+                            ):
+                                fk_pen_a = fk60_a_k * max(0.0, -float(drop60[mode_i]))
+                                est_edge_a = target_p - float(ak) - sp_pen_a - fk_pen_a
+                                t_stake_a, max_leg_a = resolve_kelly_leg_sizing(
+                                    eff_edge=est_edge_a, price=float(ak), cfg=cfg_obs,
+                                    fallback_stake=float(cfg_obs.get("stake_usdc_a", 1.0)),
+                                    fallback_max_leg_notional=float(cfg_obs.get("max_leg_notional_usdc_a", 2.75)),
                                 )
-                                if not pt.get("refusal"):
-                                    l1, l2 = pt["legs"][0], pt["legs"][1]
-                                    q1, q2 = float(l1["shares"]), float(l2["shares"])
-                                    tot_c = float(pt["total_cost_usdc"])
-                                    min_eb = float(cfg_obs.get("min_seb_pair_edge_b", 0.04))
-                                    p_seb_pair = float(eff_pseb_b[k1] + eff_pseb_b[k2_i])
-                                    ev_min = min(q1 * float(eff_pseb_b[k1]) + q2 * float(eff_pseb_b[k2_i]), q1 * float(p1_vec[k1]) + q2 * float(p1_vec[k2_i]))
-                                    if p_seb_pair >= float(pt["pair_cost_sum"]) + min_eb - 1e-12 and tot_c > 0 and ev_min >= tot_c * (1.0 + min_eb) - 1e-9:
-                                        chosen_b = (k1, k2_i, pt)
-                        if chosen_b is None:
-                            return
-                        i1, i2, pt = chosen_b
-                        b1_nm, b2_nm = ordered[i1], ordered[i2]
-                        conflict_b = bool(seb_active_bkts_b and not seb_active_bkts_b.issubset({b1_nm, b2_nm}))
-                        tot_c = float(pt["total_cost_usdc"])
-                        if not conflict_b and (spend_obs + tot_c <= daily_cap_obs + 1e-9):
+                                tick_a = book_rows_a[mode_i].get("price_tick_size") or (ticks_arr[mode_i] if mode_i < len(ticks_arr) else 0.01)
+                                take_a = obs_lane.small_stake_taker_take(
+                                    book_rows_a[mode_i], t_stake_a,
+                                    tick_size=tick_a,
+                                    min_shares=5.0, walk_ticks=int(cfg_obs.get("walk_ticks", 1)),
+                                    min_ask_depth_usdc=float(cfg_obs.get("min_ask_depth_usdc_a", 2.0)),
+                                    max_leg_notional_usdc=max_leg_a, max_price_cap=max_ask_a,
+                                )
+                                if not take_a.get("refusal"):
+                                    px_a = float(take_a["limit_price"])
+                                    sh_a = float(take_a["shares"])
+                                    cost_a = float(take_a["cost_usdc"])
+                                    if pure_phys:
+                                        base_req_a = min_edge_a_rest + tau_edge_k_a * max(0.0, tau_mature_a - tau_val)
+                                        kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
+                                        req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
+                                    else:
+                                        first_h = first_elig_a_h if first_elig_a_h is not None else min_h_a
+                                        base_req_a = min_edge_a_first if H <= first_h else min_edge_a_rest
+                                        kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
+                                        req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
+                                    net_e_a = target_p - px_a - sp_pen_a
+                                    if net_e_a >= req_e_a - 1e-12 and target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
+                                        hit_a = (winner_k == mode_i)
+                                        rec_c = _rlc.recycle_friction_usdc(sh_a, tick_a, hit_a)
+                                        pnl_a = round((sh_a - rec_c if hit_a else 0.0) - cost_a, 4)
+                                        trades_by_lane["OBS_A"].append({
+                                            "lane": "OBS_A", "station": st, "day": day, "season": meta["season"],
+                                            "cluster": cluster, "H": H, "sub": sub, "minute": loc_min,
+                                            "tau": round(tau_val, 4), "zone": z_a, "buckets": (mode_i,),
+                                            "bucket": bkt_a, "hit": hit_a, "eff_price": round(px_a, 4),
+                                            "p_exec": round(target_p, 4), "shares": round(sh_a, 4),
+                                            "cost_net": round(cost_a, 4), "pnl_net": pnl_a,
+                                            "drop60": round(float(drop60[mode_i]), 4), "exit_type": "HOLD",
+                                        })
+                                        obs_a_entered = True
+                                        sc["obs_a_entered"] = True
+                                        obs_a_bkts.add(bkt_a)
+                                        spend_obs += cost_a
+                                        used_depth[(H, sub, mode_i)] += cost_a
+                                        used_now[mode_i] = used_depth[(H, sub, mode_i)]
+
+            # ----------------------------------------------------------
+            # STEP B2 / STEP C helpers (order: OBS_A -> SEB -> OBS_B under P1,
+            # or legacy OBS_A -> OBS_B -> SEB when seb_before_obs_b=False)
+            # ----------------------------------------------------------
+            def _run_step_obs_b() -> None:
+                nonlocal base_book_rows, obs_b_entered, spend_obs
+                seb_active_bkts_b = {ordered[bi] for bi in seb_open_pos["buckets"]} if seb_open_pos is not None else set()
+                if obs_b_yield_active_seb and seb_active_bkts_b:
+                    return
+                a_blocks_b = obs_a_entered and not (allow_b_after_a and obs_a_bkts.issubset(hard_ex_set))
+                can_b = (not obs_b_entered) and (not a_blocks_b) and (H in hours_b)
+                if not can_b:
+                    return
+                if pure_phys:
+                    tau_b_ok = (tau_val >= min_tau_b - 1e-9) or (
+                        tau_val >= near_peak_tau_b - 1e-9 and h2p_val is not None and float(h2p_val) <= near_peak_h2p_b + 1e-9
+                    )
+                else:
+                    tau_b_ok = (obs_lane.sublane_b_solar_tau_refusal(local_hour=H, tau=fr["tau"], min_tau_b=min_tau_b) is None)
+                if not tau_b_ok:
+                    return
+                if base_book_rows is None:
+                    base_book_rows = _materialize_book_rows(ordered, bk)
+                book_rows_b = _consume_book_rows(base_book_rows, used_now)
+                p0_probs_cur_b = fr.get("p0_probs") or p0_probs
+                reading_b = pre_reading if (pre_reading is not None and not used_now) else obs_lane.obs_vs_fc_shift_reading(
+                    p0_probabilities=p0_probs_cur_b, geometry=geom, p0_mu_c=fr["p0_mu_c"],
+                    delta_v10_c=fr["delta_total_c"], sky_forcing_c=fr["rad_forcing_c"],
+                    book_buckets=book_rows_b, hard_excluded_buckets=hard_ex,
+                    baseline_a="p0_mu_bucket", sigma_fut_c=fr["sigma_fut_c"], threshold_mode_a="sigma_fut_v1",
+                )
+                if not (reading_b.get("state") == "complete" and ((not req_zone0_b) or (int(reading_b["zone_bc"]) == 0 and not reading_b.get("afternoon_primary_clamped")))):
+                    return
+                ml_i = int(reading_b["min_live_idx"])
+                mkt_i = int(reading_b["mkt_mode_idx"])
+                eff_pseb_b = p1_vec if use_pure_p1_b else pseb_vec
+                chosen_b = None
+                if use_entangled_b:
+                    chosen_b = select_entangled_pair_b(
+                        ordered=ordered, book_rows=book_rows_b, asks=bk["asks"],
+                        p1_vec=p1_vec, pseb_vec=eff_pseb_b, ex_set=ex_set,
+                        min_live_idx=ml_i, mkt_mode_idx=mkt_i,
+                        cfg_obs=cfg_obs, entangled_cfg={**p, "use_pure_p1_b": use_pure_p1_b},
+                    )
+                else:
+                    k1 = int(reading_b["afternoon_k1_idx"])
+                    k2 = reading_b["afternoon_k2_idx"]
+                    if k2 is not None and min(k1, int(k2)) == ml_i:
+                        k2_i = int(k2)
+                        pt = obs_lane.dual_bucket_equal_payout_take(
+                            book_rows_b[k1], book_rows_b[k2_i],
+                            float(cfg_obs.get("stake_usdc_b", 4.0)),
+                            tick_size_1=book_rows_b[k1].get("price_tick_size") or 0.01,
+                            tick_size_2=book_rows_b[k2_i].get("price_tick_size") or 0.01,
+                            min_shares_1=5.0, min_shares_2=5.0,
+                            walk_ticks=int(cfg_obs.get("walk_ticks_b", 1)),
+                            max_pair_cost=float(cfg_obs.get("afternoon_max_pair_cost", 0.86)),
+                            min_leg_ask=float(cfg_obs.get("afternoon_min_leg_ask", 0.03)),
+                            min_leg_depth_usdc=float(cfg_obs.get("afternoon_min_leg_depth_usdc", 2.0)),
+                            max_leg_notional_usdc=max(float(cfg_obs.get("afternoon_max_leg_notional_usdc", 4.5)), round(float(cfg_obs.get("stake_usdc_b", 4.0)) * 1.25, 2)),
+                            max_pair_notional_usdc=max(float(cfg_obs.get("afternoon_max_pair_notional_usdc", 5.5)), round(float(cfg_obs.get("stake_usdc_b", 4.0)) * 1.50, 2)),
+                        )
+                        if not pt.get("refusal"):
                             l1, l2 = pt["legs"][0], pt["legs"][1]
+                            q1, q2 = float(l1["shares"]), float(l2["shares"])
+                            tot_c = float(pt["total_cost_usdc"])
+                            min_eb = float(cfg_obs.get("min_seb_pair_edge_b", 0.04))
+                            p_seb_pair = float(eff_pseb_b[k1] + eff_pseb_b[k2_i])
+                            ev_min = min(q1 * float(eff_pseb_b[k1]) + q2 * float(eff_pseb_b[k2_i]), q1 * float(p1_vec[k1]) + q2 * float(p1_vec[k2_i]))
+                            if p_seb_pair >= float(pt["pair_cost_sum"]) + min_eb - 1e-12 and tot_c > 0 and ev_min >= tot_c * (1.0 + min_eb) - 1e-9:
+                                chosen_b = (k1, k2_i, pt)
+                if chosen_b is None:
+                    return
+                i1, i2, pt = chosen_b
+                b1_nm, b2_nm = ordered[i1], ordered[i2]
+                conflict_b = bool(seb_active_bkts_b and not seb_active_bkts_b.issubset({b1_nm, b2_nm}))
+                tot_c = float(pt["total_cost_usdc"])
+                if not conflict_b and (spend_obs + tot_c <= daily_cap_obs + 1e-9):
+                    l1, l2 = pt["legs"][0], pt["legs"][1]
+                    q1, c1 = float(l1["shares"]), float(l1["cost_usdc"])
+                    q2, c2 = float(l2["shares"]), float(l2["cost_usdc"])
+                    hit_b = winner_k in (i1, i2)
+                    win_sh = q1 if winner_k == i1 else (q2 if winner_k == i2 else 0.0)
+                    win_tick_b = (book_rows_b[i1].get("price_tick_size") or ticks_arr[i1]) if winner_k == i1 else ((book_rows_b[i2].get("price_tick_size") or ticks_arr[i2]) if winner_k == i2 else None)
+                    rec_c = _rlc.recycle_friction_usdc(win_sh, win_tick_b, hit_b)
+                    pnl_b = round((win_sh - rec_c if hit_b else 0.0) - tot_c, 4)
+                    min_leg_px = min(float(l1["limit_price"]), float(l2["limit_price"]))
+                    p_exec_b_rec = (
+                        float(p1_vec[i1] + p1_vec[i2])
+                        if use_pure_p1_b
+                        else float(min(p1_vec[i1] + p1_vec[i2], pseb_vec[i1] + pseb_vec[i2]))
+                    )
+                    trades_by_lane["OBS_B"].append({
+                        "lane": "OBS_B", "station": st, "day": day, "season": meta["season"],
+                        "cluster": cluster, "H": H, "sub": sub, "minute": loc_min,
+                        "tau": round(float(fr["tau"]), 4), "buckets": (i1, i2),
+                        "bucket": f"{b1_nm}+{b2_nm}", "hit": hit_b,
+                        "eff_price": round(float(pt["pair_cost_sum"]), 4),
+                        "min_leg_px": round(min_leg_px, 4),
+                        "p_exec": round(p_exec_b_rec, 4),
+                        "shares": round(min(q1, q2), 2),
+                        "cost_net": round(tot_c, 4), "pnl_net": pnl_b,
+                        "drop60": 0.0, "exit_type": "HOLD",
+                    })
+                    obs_b_entered = True
+                    sc["obs_b_entered"] = True
+                    obs_b_bkts.update({b1_nm, b2_nm})
+                    spend_obs += tot_c
+                    used_depth[(H, sub, i1)] += c1
+                    used_depth[(H, sub, i2)] += c2
+                    used_now[i1] = used_depth[(H, sub, i1)]
+                    used_now[i2] = used_depth[(H, sub, i2)]
+
+            def _run_step_seb() -> None:
+                nonlocal base_book_rows, seb_open_pos, seb_rounds, seb_has_2b, spend_seb
+                can_seb = (seb_open_pos is None) and (seb_rounds < max_seb_entries) and (not seb_has_2b) and (H in hours_seb) and (joint is not None)
+                if not (can_seb and not (skip_seb_open_sub0 and sub == 0 and H <= min_h_seb)):
+                    return
+                # P1-10: Pass pure-P1 `joint["p_peak_locked"]` (NOT Stage-A `fr["p_peak_locked"]`) to entry gates!
+                h2p_ref = seb_lane.hours_to_peak_entry_refusal(
+                    local_hour=H, hours_to_peak=h2p_val,
+                    max_entry_hours_to_peak=max_h2p_seb,
+                    p_peak_locked=eff_p_lock_val, peak_regime=fr["peak_regime"],
+                    post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
+                    cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
+                )
+                tau_ref = seb_lane.solar_tau_entry_refusal(
+                    tau=tau_val, min_entry_tau=min_tau_seb, local_hour=H,
+                    p_peak_locked=eff_p_lock_val, peak_regime=fr["peak_regime"],
+                    post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
+                    cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
+                )
+                if h2p_ref is not None or tau_ref is not None:
+                    return
+                if seb_ignore_obs_b:
+                    eff_obs_held: set[str] = set()
+                else:
+                    eff_obs_held = (obs_b_bkts - hard_ex_set) if decouple_a_seb else ((obs_a_bkts | obs_b_bkts) - hard_ex_set)
+                    if (not decouple_a_seb) and (obs_a_bkts - hard_ex_set):
+                        stats["seb_checked_under_live_a"] += 1
+                blocked_bkts = ({b for b in ordered if b not in eff_obs_held} if eff_obs_held else set()) | seb_exited_bkts
+
+                joint_seb = _rlc.attach_joint_auxiliary_fields(joint, fr)
+                if mkt_shrink_w > 0.0 or low_px_shrink_w > 0.0:
+                    joint_seb = dict(joint_seb)
+                    new_pe = dict(joint_seb.get("p_exec") or {})
+                    for k_i, b_nm in enumerate(ordered):
+                        ba_k, bb_k = bk["asks"][k_i], bk["bids"][k_i]
+                        if ba_k is None:
+                            continue
+                        mid_k = 0.5 * (ba_k + bb_k) if bb_k is not None else ba_k
+                        pe1 = float(new_pe.get(b_nm, 0.0))
+                        if mkt_shrink_w > 0.0:
+                            pe1 = (1.0 - mkt_shrink_w) * pe1 + mkt_shrink_w * mid_k
+                        if low_px_shrink_w > 0.0:
+                            w_eff = low_px_shrink_w * (max(0.0, 1.0 - mid_k / 0.50) ** 2)
+                            pe1 = (1.0 - w_eff) * pe1 + w_eff * mid_k
+                        new_pe[b_nm] = round(pe1, 6)
+                    joint_seb["p_exec"] = new_pe
+                    live_idx_s = [i for i in range(K) if i not in ex_set]
+                    if live_idx_s:
+                        joint_seb["mode_p_exec"] = max(float(new_pe.get(ordered[i], 0.0)) for i in live_idx_s)
+                        best_i_s = max(live_idx_s, key=lambda idx: (float(new_pe.get(ordered[idx], 0.0)), -idx))
+                        joint_seb["mode_bucket"] = ordered[best_i_s]
+
+                if base_book_rows is None:
+                    base_book_rows = _materialize_book_rows(ordered, bk)
+                book_rows_s = _consume_book_rows(base_book_rows, used_now)
+                sel_wrap = seb_lane.select_seb_bsm_p1_action(
+                    ordered_buckets=ordered, belief=joint_seb, book_buckets=book_rows_s,
+                    hard_excluded_buckets=hard_ex, blocked_buckets=sorted(blocked_bkts),
+                    local_hour=H, settlement_unit=st_unit, hours_to_peak=h2p_val,
+                    cfg=cfg_seb,
+                )
+                selected = sel_wrap.get("selected") if isinstance(sel_wrap, Mapping) and "selected" in sel_wrap else sel_wrap
+                if isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_1B":
+                    bkt_s = str(selected["bucket"])
+                    bk_i = ordered.index(bkt_s)
+                    d60 = float(drop60[bk_i])
+                    extra_pen = fk60_seb_k * max(0.0, -d60)
+                    adj_ed = float(selected.get("adj_edge") or 0.0)
+                    req_ed = float(selected.get("req_edge") or 0.08)
+                    wall_pen = max(0.0, float(selected.get("steady_wall_penalty") or 0.0))
+                    h2p_pen = max(0.0, float(selected.get("prepeak_horizon_penalty") or 0.0))
+                    fk_pen_native = max(0.0, float(selected.get("falling_knife_penalty") or 0.0))
+                    req_tot = round(req_ed + extra_pen, 6)
+                    if extra_pen <= 0.0 or adj_ed >= req_tot - 1e-9:
+                        tau_for_caps = tau_val if (cfg_seb.get("f_afternoon_min_tau") is not None or bool(cfg_seb.get("min_entry_tau"))) else None
+                        eff_max_ask, scope_max_leg = seb_lane.effective_1b_caps(
+                            cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
+                            stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps,
+                        )
+                        sp_pen_s = float(cfg_seb.get("spread_penalty_k", 0.35))
+                        sp_free_s = float(cfg_seb.get("spread_free_allowance", 0.04))
+                        sp_v_s = selected.get("spread")
+                        sp_cost_s = round(sp_pen_s * max(0.0, float(sp_v_s) - sp_free_s), 6) if sp_v_s is not None else 0.0
+                        seb_pure_p1_1b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
+                        min_conf_s = float(cfg_seb.get("min_model_confirm_edge", 0.04))
+                        conf_cap_s = (
+                            round(float(selected["p1"]) - min_conf_s, 6)
+                            if seb_pure_p1_1b
+                            else round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_s, 6)
+                        )
+                        max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot - sp_cost_s, 6), conf_cap_s)
+                        t_stake, hard_cap = resolve_kelly_leg_sizing(
+                            eff_edge=adj_ed - wall_pen - h2p_pen - fk_pen_native - extra_pen,
+                            price=float(selected["best_ask"]), cfg=cfg_seb,
+                            fallback_stake=float(cfg_seb.get("stake_usdc", 3.0)),
+                            fallback_max_leg_notional=scope_max_leg,
+                        )
+                        tick_s = book_rows_s[bk_i].get("price_tick_size") or (ticks_arr[bk_i] if bk_i < len(ticks_arr) else 0.01)
+                        sized = obs_lane.small_stake_taker_take(
+                            book_rows_s[bk_i], t_stake,
+                            tick_size=tick_s,
+                            min_shares=5.0, walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
+                            min_ask_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
+                            max_leg_notional_usdc=hard_cap, max_price_cap=max_buy_cap,
+                            walk_only_when_needed=True,
+                        )
+                        if not sized.get("refusal"):
+                            px_s = float(sized["limit_price"])
+                            sh_s = float(sized["shares"])
+                            cost_s = float(sized["cost_usdc"])
+                            if spend_seb + cost_s <= daily_cap_seb + 1e-9:
+                                hit_s = (winner_k == bk_i)
+                                rec_c = _rlc.recycle_friction_usdc(sh_s, tick_s, hit_s)
+                                pnl_s = round((sh_s - rec_c if hit_s else 0.0) - cost_s, 4)
+                                tr_s = {
+                                    "lane": "SEB_1B", "station": st, "day": day, "season": meta["season"],
+                                    "cluster": cluster, "H": H, "entry_h": H, "entry_ev_h": ev_h,
+                                    "sub": sub, "minute": loc_min, "tau": round(tau_val, 4),
+                                    "regime": str(selected.get("seb_regime") or "STEADY"),
+                                    "buckets": (bk_i,), "bucket": bkt_s, "hit": hit_s,
+                                    "eff_price": round(px_s, 4),
+                                    "p_exec": round(float(selected["p_exec"]), 4),
+                                    "shares": round(sh_s, 4), "remaining_shares": round(sh_s, 4),
+                                    "entry_tick_size": float(tick_s or 0.01),
+                                    "cost_net": round(cost_s, 4),
+                                    "pnl_net": pnl_s, "drop60": round(d60, 4), "exit_type": "HOLD",
+                                }
+                                trades_by_lane["SEB_1B"].append(tr_s)
+                                seb_open_pos = tr_s
+                                sc["seb_open_pos"] = tr_s
+                                seb_rounds += 1
+                                sc["seb_rounds"] = seb_rounds
+                                spend_seb += cost_s
+                                used_depth[(H, sub, bk_i)] += cost_s
+                                used_now[bk_i] = used_depth[(H, sub, bk_i)]
+                elif enable_seb_2b and isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_2B" and seb_rounds == 0:
+                    b1_s, b2_s = selected["buckets"]
+                    i1, i2 = ordered.index(str(b1_s)), ordered.index(str(b2_s))
+                    min_leg_2b = float(p.get("pair_min_leg_ask_seb", 0.04))
+                    min_ratio_2b = float(p.get("pair_min_ratio_seb", 0.0))
+                    a1_s, a2_s = bk["asks"][i1], bk["asks"][i2]
+                    ratio_ok = True
+                    if min_ratio_2b > 0.0 and a1_s is not None and a2_s is not None and max(a1_s, a2_s) > 0:
+                        ratio_ok = (min(a1_s, a2_s) / max(a1_s, a2_s)) >= min_ratio_2b - 1e-9
+                    d60_2b = min(float(drop60[i1]), float(drop60[i2]))
+                    fk_pen_2b = fk60_seb_k * max(0.0, -d60_2b)
+                    if ratio_ok and (fk_pen_2b <= 0.0 or float(selected["adj_edge"]) >= float(selected["req_edge"]) + fk_pen_2b - 1e-9):
+                        pair_stake = float(cfg_seb.get("pair_stake_usdc", 3.0))
+                        max_leg_n = float(cfg_seb.get("max_leg_notional_usdc", 3.85))
+                        eff_pair_stake, kelly_leg_cap_2b = resolve_kelly_leg_sizing(
+                            eff_edge=float(selected["adj_edge"]) - fk_pen_2b,
+                            price=float(selected["pair_cost_sum"]),
+                            cfg=cfg_seb,
+                            fallback_stake=pair_stake,
+                            fallback_max_leg_notional=max(4.5, max_leg_n),
+                        )
+                        eff_leg_cap_2b = max(4.5, max_leg_n, kelly_leg_cap_2b)
+                        eff_pair_cap_2b = (
+                            max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
+                            if bool(cfg_seb.get("kelly_sizing_enabled", False))
+                            else float(cfg_seb.get("max_pair_notional_usdc", 4.5))
+                        )
+                        tick_2b_1 = book_rows_s[i1].get("price_tick_size") or (ticks_arr[i1] if i1 < len(ticks_arr) else 0.01)
+                        tick_2b_2 = book_rows_s[i2].get("price_tick_size") or (ticks_arr[i2] if i2 < len(ticks_arr) else 0.01)
+                        pt2 = obs_lane.dual_bucket_equal_payout_take(
+                            book_rows_s[i1], book_rows_s[i2],
+                            eff_pair_stake,
+                            tick_size_1=tick_2b_1,
+                            tick_size_2=tick_2b_2,
+                            min_shares_1=5.0, min_shares_2=5.0,
+                            walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
+                            max_pair_cost=float(cfg_seb.get("max_pair_cost_2b", 0.85)),
+                            min_leg_ask=min_leg_2b,
+                            min_leg_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
+                            max_leg_notional_usdc=eff_leg_cap_2b,
+                            max_pair_notional_usdc=eff_pair_cap_2b,
+                        )
+                        if not pt2.get("refusal"):
+                            # P0-7: Post-walk confirm & spread-adjusted Kelly edge re-check matching `seb_edge_stop_lane.py:4385-4405`
+                            seb_pure_p1_2b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
+                            walked_csum_2b = float(pt2["pair_cost_sum"])
+                            min_conf_2b = float(cfg_seb.get("min_model_confirm_edge", 0.04))
+                            p1_sum_2b = float(p1_vec[i1] + p1_vec[i2])
+                            ps_sum_2b = float(pseb_vec[i1] + pseb_vec[i2])
+                            pe_sum_2b = float(joint_seb["p_exec"][str(b1_s)]) + float(joint_seb["p_exec"][str(b2_s)])
+                            if p1_sum_2b < walked_csum_2b + min_conf_2b - 1e-9 or ((not seb_pure_p1_2b) and ps_sum_2b < walked_csum_2b + min_conf_2b - 1e-9):
+                                return
+                            sp_pen_2b = float(cfg_seb.get("spread_penalty_k", 0.35))
+                            sp_free_2b = float(cfg_seb.get("spread_free_allowance", 0.04))
+                            sp_sum_2b = float(selected.get("spread") or 0.0)
+                            adj_ed_2b_walk = round(pe_sum_2b - walked_csum_2b - sp_pen_2b * max(0.0, sp_sum_2b - 2.0 * sp_free_2b), 6)
+                            steady_kf_2b = max(0.0, float(cfg_seb.get("steady_min_kelly_f") or 0.0))
+                            req_2b_walk = (
+                                round(steady_kf_2b * max(0.0, 1.0 - walked_csum_2b), 6)
+                                if steady_kf_2b > 0.0
+                                else float(selected.get("req_edge") or 0.085)
+                            )
+                            if adj_ed_2b_walk < req_2b_walk + fk_pen_2b - 1e-9:
+                                return
+
+                            l1, l2 = pt2["legs"][0], pt2["legs"][1]
                             q1, c1 = float(l1["shares"]), float(l1["cost_usdc"])
                             q2, c2 = float(l2["shares"]), float(l2["cost_usdc"])
-                            hit_b = winner_k in (i1, i2)
-                            win_sh = q1 if winner_k == i1 else (q2 if winner_k == i2 else 0.0)
-                            rec_c = round(0.001 * win_sh, 4) if hit_b else 0.0
-                            pnl_b = round((win_sh - rec_c if hit_b else 0.0) - tot_c, 4)
-                            min_leg_px = min(float(l1["limit_price"]), float(l2["limit_price"]))
-                            p_exec_b_rec = (
-                                float(p1_vec[i1] + p1_vec[i2])
-                                if use_pure_p1_b
-                                else float(min(p1_vec[i1] + p1_vec[i2], pseb_vec[i1] + pseb_vec[i2]))
-                            )
-                            trades_by_lane["OBS_B"].append({
-                                "lane": "OBS_B", "station": st, "day": day, "season": meta["season"],
-                                "cluster": cluster, "H": H, "sub": sub, "minute": loc_min,
-                                "tau": round(float(fr["tau"]), 4), "buckets": (i1, i2),
-                                "bucket": f"{b1_nm}+{b2_nm}", "hit": hit_b,
-                                "eff_price": round(float(pt["pair_cost_sum"]), 4),
-                                "min_leg_px": round(min_leg_px, 4),
-                                "p_exec": round(p_exec_b_rec, 4),
-                                "shares": round(min(q1, q2), 2),
-                                "cost_net": round(tot_c, 4), "pnl_net": pnl_b,
-                                "drop60": 0.0, "exit_type": "HOLD",
-                            })
-                            obs_b_entered = True
-                            obs_b_bkts.update({b1_nm, b2_nm})
-                            spend_obs += tot_c
-                            used_depth[(H, sub, i1)] += c1
-                            used_depth[(H, sub, i2)] += c2
-                            used_now[i1] = used_depth[(H, sub, i1)]
-                            used_now[i2] = used_depth[(H, sub, i2)]
+                            tot_c = float(pt2["total_cost_usdc"])
+                            ev_p1_2b = q1 * float(p1_vec[i1]) + q2 * float(p1_vec[i2])
+                            ev_ps_2b = q1 * float(pseb_vec[i1]) + q2 * float(pseb_vec[i2])
+                            ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)
+                            min_ev_roi_2b = float(cfg_seb.get("min_pair_share_ev_roi_2b", 0.06))
+                            if tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):
+                                hit_2 = winner_k in (i1, i2)
+                                win_sh = q1 if winner_k == i1 else (q2 if winner_k == i2 else 0.0)
+                                win_tick_2 = tick_2b_1 if winner_k == i1 else (tick_2b_2 if winner_k == i2 else None)
+                                rec_c = _rlc.recycle_friction_usdc(win_sh, win_tick_2, hit_2)
+                                pnl_2 = round((win_sh - rec_c if hit_2 else 0.0) - tot_c, 4)
+                                tr_2 = {
+                                    "lane": "SEB_2B", "station": st, "day": day, "season": meta["season"],
+                                    "cluster": cluster, "H": H, "entry_h": H, "entry_ev_h": ev_h,
+                                    "sub": sub, "minute": loc_min, "tau": round(tau_val, 4),
+                                    "regime": "TAKER_2B", "buckets": (i1, i2),
+                                    "bucket": f"{b1_s}+{b2_s}", "hit": hit_2,
+                                    "eff_price": round(walked_csum_2b, 4),
+                                    "min_leg_px": round(min(float(l1["limit_price"]), float(l2["limit_price"])), 4),
+                                    "p_exec": round(float(selected["p_exec"]), 4) if seb_pure_p1_2b else round(float(min(p1_sum_2b, ps_sum_2b)), 4),
+                                    "shares": round(min(q1, q2), 2), "cost_net": round(tot_c, 4),
+                                    "pnl_net": pnl_2, "drop60": round(d60_2b, 4), "exit_type": "HOLD",
+                                }
+                                trades_by_lane["SEB_2B"].append(tr_2)
+                                seb_open_pos = tr_2
+                                sc["seb_open_pos"] = tr_2
+                                seb_rounds += 1
+                                sc["seb_rounds"] = seb_rounds
+                                seb_has_2b = True
+                                sc["seb_has_2b"] = True
+                                spend_seb += tot_c
+                                used_depth[(H, sub, i1)] += c1
+                                used_depth[(H, sub, i2)] += c2
+                                used_now[i1] = used_depth[(H, sub, i1)]
+                                used_now[i2] = used_depth[(H, sub, i2)]
 
-                    def _run_step_seb() -> None:
-                        nonlocal base_book_rows, seb_open_pos, seb_rounds, seb_has_2b, spend_seb
-                        can_seb = (seb_open_pos is None) and (seb_rounds < max_seb_entries) and (not seb_has_2b) and (H in hours_seb) and (joint is not None)
-                        if not (can_seb and not (skip_seb_open_sub0 and sub == 0 and H <= min_h_seb)):
-                            return
-                        h2p_ref = seb_lane.hours_to_peak_entry_refusal(
-                            local_hour=H, hours_to_peak=h2p_val,
-                            max_entry_hours_to_peak=max_h2p_seb,
-                            p_peak_locked=fr["p_peak_locked"], peak_regime=fr["peak_regime"],
-                            post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
-                            cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
-                        )
-                        tau_ref = seb_lane.solar_tau_entry_refusal(
-                            tau=tau_val, min_entry_tau=min_tau_seb, local_hour=H,
-                            p_peak_locked=fr["p_peak_locked"], peak_regime=fr["peak_regime"],
-                            post_pk_adv=fr["post_pk_adv"], rmax_c=fr["rmax_c"],
-                            cooling_from_peak_c=fr["raw_cool_c"], p0_mu_c=fr["p0_mu_c"],
-                        )
-                        if h2p_ref is not None or tau_ref is not None:
-                            return
-                        if seb_ignore_obs_b:
-                            eff_obs_held: set[str] = set()
-                        else:
-                            eff_obs_held = (obs_b_bkts - hard_ex_set) if decouple_a_seb else ((obs_a_bkts | obs_b_bkts) - hard_ex_set)
-                            if (not decouple_a_seb) and (obs_a_bkts - hard_ex_set):
-                                stats["seb_checked_under_live_a"] += 1
-                        blocked_bkts = ({b for b in ordered if b not in eff_obs_held} if eff_obs_held else set()) | seb_exited_bkts
-
-                        joint_seb = _rlc.attach_joint_auxiliary_fields(joint, fr)
-                        if mkt_shrink_w > 0.0 or low_px_shrink_w > 0.0:
-                            joint_seb = dict(joint_seb)
-                            new_pe = dict(joint_seb.get("p_exec") or {})
-                            for k_i, b_nm in enumerate(ordered):
-                                ba_k, bb_k = bk["asks"][k_i], bk["bids"][k_i]
-                                if ba_k is None:
-                                    continue
-                                mid_k = 0.5 * (ba_k + bb_k) if bb_k is not None else ba_k
-                                pe1 = float(new_pe.get(b_nm, 0.0))
-                                if mkt_shrink_w > 0.0:
-                                    pe1 = (1.0 - mkt_shrink_w) * pe1 + mkt_shrink_w * mid_k
-                                if low_px_shrink_w > 0.0:
-                                    w_eff = low_px_shrink_w * (max(0.0, 1.0 - mid_k / 0.50) ** 2)
-                                    pe1 = (1.0 - w_eff) * pe1 + w_eff * mid_k
-                                new_pe[b_nm] = round(pe1, 6)
-                            joint_seb["p_exec"] = new_pe
-                            live_idx_s = [i for i in range(K) if i not in ex_set]
-                            if live_idx_s:
-                                joint_seb["mode_p_exec"] = max(float(new_pe.get(ordered[i], 0.0)) for i in live_idx_s)
-                                best_i_s = max(live_idx_s, key=lambda idx: (float(new_pe.get(ordered[idx], 0.0)), -idx))
-                                joint_seb["mode_bucket"] = ordered[best_i_s]
-
-                        if base_book_rows is None:
-                            base_book_rows = _materialize_book_rows(ordered, bk)
-                        book_rows_s = _consume_book_rows(base_book_rows, used_now)
-                        sel_wrap = seb_lane.select_seb_bsm_p1_action(
-                            ordered_buckets=ordered, belief=joint_seb, book_buckets=book_rows_s,
-                            hard_excluded_buckets=hard_ex, blocked_buckets=sorted(blocked_bkts),
-                            local_hour=H, settlement_unit=st_unit, hours_to_peak=h2p_val,
-                            cfg=cfg_seb,
-                        )
-                        selected = sel_wrap.get("selected") if isinstance(sel_wrap, Mapping) and "selected" in sel_wrap else sel_wrap
-                        if isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_1B":
-                            bkt_s = str(selected["bucket"])
-                            bk_i = ordered.index(bkt_s)
-                            d60 = float(drop60[bk_i])
-                            extra_pen = fk60_seb_k * max(0.0, -d60)
-                            adj_ed = float(selected.get("adj_edge") or 0.0)
-                            req_ed = float(selected.get("req_edge") or 0.08)
-                            wall_pen = max(0.0, float(selected.get("steady_wall_penalty") or 0.0))
-                            h2p_pen = max(0.0, float(selected.get("prepeak_horizon_penalty") or 0.0))
-                            fk_pen_native = max(0.0, float(selected.get("falling_knife_penalty") or 0.0))
-                            req_tot = round(req_ed + extra_pen, 6)
-                            if extra_pen <= 0.0 or adj_ed >= req_tot - 1e-9:
-                                tau_for_caps = tau_val if (cfg_seb.get("f_afternoon_min_tau") is not None or bool(cfg_seb.get("min_entry_tau"))) else None
-                                eff_max_ask, scope_max_leg = seb_lane.effective_1b_caps(
-                                    cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
-                                    stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps,
-                                )
-                                sp_pen_s = float(cfg_seb.get("spread_penalty_k", 0.35))
-                                sp_free_s = float(cfg_seb.get("spread_free_allowance", 0.04))
-                                sp_v_s = selected.get("spread")
-                                sp_cost_s = round(sp_pen_s * max(0.0, float(sp_v_s) - sp_free_s), 6) if sp_v_s is not None else 0.0
-                                seb_pure_p1_1b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
-                                min_conf_s = float(cfg_seb.get("min_model_confirm_edge", 0.04))
-                                conf_cap_s = (
-                                    round(float(selected["p1"]) - min_conf_s, 6)
-                                    if seb_pure_p1_1b
-                                    else round(min(float(selected["p1"]), float(selected["p_seb"])) - min_conf_s, 6)
-                                )
-                                max_buy_cap = min(eff_max_ask, round(float(selected["p_exec"]) - req_tot - sp_cost_s, 6), conf_cap_s)
-                                t_stake, hard_cap = resolve_kelly_leg_sizing(
-                                    eff_edge=adj_ed - wall_pen - h2p_pen - fk_pen_native - extra_pen,
-                                    price=float(selected["best_ask"]), cfg=cfg_seb,
-                                    fallback_stake=float(cfg_seb.get("stake_usdc", 3.0)),
-                                    fallback_max_leg_notional=scope_max_leg,
-                                )
-                                sized = obs_lane.small_stake_taker_take(
-                                    book_rows_s[bk_i], t_stake,
-                                    tick_size=book_rows_s[bk_i].get("price_tick_size") or 0.01,
-                                    min_shares=5.0, walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
-                                    min_ask_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
-                                    max_leg_notional_usdc=hard_cap, max_price_cap=max_buy_cap,
-                                    walk_only_when_needed=True,
-                                )
-                                if not sized.get("refusal"):
-                                    px_s = float(sized["limit_price"])
-                                    sh_s = float(sized["shares"])
-                                    cost_s = float(sized["cost_usdc"])
-                                    if spend_seb + cost_s <= daily_cap_seb + 1e-9:
-                                        hit_s = (winner_k == bk_i)
-                                        rec_c = round(0.001 * sh_s, 4) if hit_s else 0.0
-                                        pnl_s = round((sh_s - rec_c if hit_s else 0.0) - cost_s, 4)
-                                        tr_s = {
-                                            "lane": "SEB_1B", "station": st, "day": day, "season": meta["season"],
-                                            "cluster": cluster, "H": H, "entry_h": H, "entry_ev_h": ev_h,
-                                            "sub": sub, "minute": loc_min, "tau": round(tau_val, 4),
-                                            "regime": str(selected.get("seb_regime") or "STEADY"),
-                                            "buckets": (bk_i,), "bucket": bkt_s, "hit": hit_s,
-                                            "eff_price": round(px_s, 4),
-                                            "p_exec": round(float(selected["p_exec"]), 4),
-                                            "shares": round(sh_s, 4), "cost_net": round(cost_s, 4),
-                                            "pnl_net": pnl_s, "drop60": round(d60, 4), "exit_type": "HOLD",
-                                        }
-                                        trades_by_lane["SEB_1B"].append(tr_s)
-                                        seb_open_pos = tr_s
-                                        seb_rounds += 1
-                                        spend_seb += cost_s
-                                        used_depth[(H, sub, bk_i)] += cost_s
-                                        used_now[bk_i] = used_depth[(H, sub, bk_i)]
-                        elif enable_seb_2b and isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_2B" and seb_rounds == 0:
-                            b1_s, b2_s = selected["buckets"]
-                            i1, i2 = ordered.index(str(b1_s)), ordered.index(str(b2_s))
-                            min_leg_2b = float(p.get("pair_min_leg_ask_seb", 0.04))
-                            min_ratio_2b = float(p.get("pair_min_ratio_seb", 0.0))
-                            a1_s, a2_s = bk["asks"][i1], bk["asks"][i2]
-                            ratio_ok = True
-                            if min_ratio_2b > 0.0 and a1_s is not None and a2_s is not None and max(a1_s, a2_s) > 0:
-                                ratio_ok = (min(a1_s, a2_s) / max(a1_s, a2_s)) >= min_ratio_2b - 1e-9
-                            d60_2b = min(float(drop60[i1]), float(drop60[i2]))
-                            fk_pen_2b = fk60_seb_k * max(0.0, -d60_2b)
-                            if ratio_ok and (fk_pen_2b <= 0.0 or float(selected["adj_edge"]) >= float(selected["req_edge"]) + fk_pen_2b - 1e-9):
-                                pair_stake = float(cfg_seb.get("pair_stake_usdc", 3.0))
-                                max_leg_n = float(cfg_seb.get("max_leg_notional_usdc", 3.85))
-                                eff_pair_stake, kelly_leg_cap_2b = resolve_kelly_leg_sizing(
-                                    eff_edge=float(selected["adj_edge"]) - fk_pen_2b,
-                                    price=float(selected["pair_cost_sum"]),
-                                    cfg=cfg_seb,
-                                    fallback_stake=pair_stake,
-                                    fallback_max_leg_notional=max(4.5, max_leg_n),
-                                )
-                                eff_leg_cap_2b = max(4.5, max_leg_n, kelly_leg_cap_2b)
-                                eff_pair_cap_2b = (
-                                    max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
-                                    if bool(cfg_seb.get("kelly_sizing_enabled", False))
-                                    else float(cfg_seb.get("max_pair_notional_usdc", 4.5))
-                                )
-                                pt2 = obs_lane.dual_bucket_equal_payout_take(
-                                    book_rows_s[i1], book_rows_s[i2],
-                                    eff_pair_stake,
-                                    tick_size_1=book_rows_s[i1].get("price_tick_size") or 0.01,
-                                    tick_size_2=book_rows_s[i2].get("price_tick_size") or 0.01,
-                                    min_shares_1=5.0, min_shares_2=5.0,
-                                    walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
-                                    max_pair_cost=float(cfg_seb.get("max_pair_cost_2b", 0.85)),
-                                    min_leg_ask=min_leg_2b,
-                                    min_leg_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
-                                    max_leg_notional_usdc=eff_leg_cap_2b,
-                                    max_pair_notional_usdc=eff_pair_cap_2b,
-                                )
-                                if not pt2.get("refusal"):
-                                    l1, l2 = pt2["legs"][0], pt2["legs"][1]
-                                    q1, c1 = float(l1["shares"]), float(l1["cost_usdc"])
-                                    q2, c2 = float(l2["shares"]), float(l2["cost_usdc"])
-                                    tot_c = float(pt2["total_cost_usdc"])
-                                    seb_pure_p1_2b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
-                                    ev_p1_2b = q1 * float(p1_vec[i1]) + q2 * float(p1_vec[i2])
-                                    ev_ps_2b = q1 * float(pseb_vec[i1]) + q2 * float(pseb_vec[i2])
-                                    ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)
-                                    min_ev_roi_2b = float(cfg_seb.get("min_pair_share_ev_roi_2b", 0.06))
-                                    if tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):
-                                        hit_2 = winner_k in (i1, i2)
-                                        win_sh = q1 if winner_k == i1 else (q2 if winner_k == i2 else 0.0)
-                                        rec_c = round(0.001 * win_sh, 4) if hit_2 else 0.0
-                                        pnl_2 = round((win_sh - rec_c if hit_2 else 0.0) - tot_c, 4)
-                                        tr_2 = {
-                                            "lane": "SEB_2B", "station": st, "day": day, "season": meta["season"],
-                                            "cluster": cluster, "H": H, "entry_h": H, "entry_ev_h": ev_h,
-                                            "sub": sub, "minute": loc_min, "tau": round(tau_val, 4),
-                                            "regime": "TAKER_2B", "buckets": (i1, i2),
-                                            "bucket": f"{b1_s}+{b2_s}", "hit": hit_2,
-                                            "eff_price": round(float(pt2["pair_cost_sum"]), 4),
-                                            "min_leg_px": round(min(float(l1["limit_price"]), float(l2["limit_price"])), 4),
-                                            "p_exec": round(float(selected["p_exec"]), 4) if seb_pure_p1_2b else round(float(min(p1_vec[i1] + p1_vec[i2], pseb_vec[i1] + pseb_vec[i2])), 4),
-                                            "shares": round(min(q1, q2), 2), "cost_net": round(tot_c, 4),
-                                            "pnl_net": pnl_2, "drop60": round(d60_2b, 4), "exit_type": "HOLD",
-                                        }
-                                        trades_by_lane["SEB_2B"].append(tr_2)
-                                        seb_open_pos = tr_2
-                                        seb_rounds += 1
-                                        seb_has_2b = True
-                                        spend_seb += tot_c
-                                        used_depth[(H, sub, i1)] += c1
-                                        used_depth[(H, sub, i2)] += c2
-                                        used_now[i1] = used_depth[(H, sub, i1)]
-                                        used_now[i2] = used_depth[(H, sub, i2)]
-
-                    if seb_before_obs_b:
-                        _run_step_seb()
-                        _run_step_obs_b()
-                    else:
-                        _run_step_obs_b()
-                        _run_step_seb()
+            if seb_before_obs_b:
+                _run_step_seb()
+                _run_step_obs_b()
+            else:
+                _run_step_obs_b()
+                _run_step_seb()
 
     all_trades = trades_by_lane["OBS_A"] + trades_by_lane["OBS_B"] + trades_by_lane["SEB_1B"] + trades_by_lane["SEB_2B"]
     return {"by_lane": trades_by_lane, "all": all_trades, "stats": dict(stats)}

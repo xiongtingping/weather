@@ -117,7 +117,11 @@ SAT_2YR_DB = COLD / "v30_near_nadir_sat_2yr.db"
 SSOT_DB = HOT / "bayes_basket_target_ssot.db"
 METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
 WIN15_FIX_PKL = BRAIN30 / "scratch" / "v30_core" / "win15_fixed_sat_clock.pkl"
-CLEAN_F1_F6_PKL = HOT / "cache" / "v32_clean_panel_f1_f6.pkl"
+CLEAN_F1_F6_PKL = (
+    HOT / "cache" / "v32_clean_panel_f1_f6.pkl"
+    if (HOT / "cache" / "v32_clean_panel_f1_f6.pkl").is_file()
+    else HOT / "cache" / "_archived_v32" / "v32_clean_panel_f1_f6.pkl"
+)
 P0_NGR_RECS_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
 P0_NGR_DET_HIST_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_det_history_cache_v1.json"
 
@@ -155,6 +159,156 @@ def sat_delivery_lag_minutes(station: str) -> float:
 
 
 P0_TIMELINES_CACHE = HOT / "cache" / "_zero_leak_p0_timelines_v2.pkl"
+P0_MORN0730_RECS_CACHE = HOT / "cache" / "_zero_leak_p0_morn0730_recs_v1.json"
+
+
+def _load_or_build_morning_0730_p0_records(
+    tz_map: Mapping[str, str],
+    *,
+    start_day: str,
+    end_day: str,
+    cache_path: Path = P0_MORN0730_RECS_CACHE,
+    force_rebuild: bool = False,
+) -> list[dict[str, Any]]:
+    """Load strictly-causal ~07:30L (hours_to_settlement in [15.5, 19.5], latest <= 07:30L)
+    morning P0 records from hot/cold SSOT `basket_probability_envelope` so offline morning
+    08:00..11:45L frames are not starved on 20-23.5h stale D-1 noon P0 snapshots (P0-9(2)).
+    Never alters `fit_p0_ngr.py` live 3-band (`far/near/lt12`) training weights.
+    """
+    if not force_rebuild and cache_path.is_file():
+        try:
+            doc = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                doc.get("schema") == "zero_leak_p0_morn0730_recs_v1"
+                and str(doc.get("start_day") or "") <= start_day
+                and str(doc.get("end_day") or "") >= end_day
+                and isinstance(doc.get("records"), list)
+            ):
+                recs = [r for r in doc["records"] if start_day <= str(r.get("day", "")) <= end_day]
+                print(f"  [P0 MORN0730] Loaded {len(recs)} cached 07:30L morning P0 records", flush=True)
+                return recs
+        except Exception:
+            pass
+
+    t0 = time.time()
+    roster = sorted(tz_map.keys())
+    scon = ro_connect(SSOT_DB)
+    try:
+        from scripts.ssot_cold_offload import index_hint  # noqa: PLC0415
+
+        envelopes_sql = fpn.ENVELOPES_SQL_TEMPLATE.format(
+            hint=index_hint(scon, "basket_probability_envelope", "basket_probability_envelope_asof_idx")
+        )
+        truth_by_st: dict[str, dict[str, float]] = {}
+        picks_by_sd: dict[tuple[str, str], dict[str, tuple]] = {}
+        missing_sds: set[tuple[str, str]] = set()
+        for st in roster:
+            truth: dict[str, float] = {}
+            for d_str, _rev, tmax in scon.execute(fpn.TRUTH_SQL, (st, start_day, end_day)):
+                if tmax is not None:
+                    truth[str(d_str)] = float(tmax)
+            if not truth:
+                continue
+            truth_by_st[st] = truth
+            for d_str in sorted(truth):
+                best_morn: tuple[float, tuple] | None = None
+                for row in scon.execute(envelopes_sql, (st, d_str)):
+                    try:
+                        hrs = float(fpn.hours_to_settlement(d_str, as_of_utc=row[0], settlement_timezone=row[1]))
+                    except Exception:
+                        continue
+                    # Local 04:30..07:30 => hours_to_settlement in [16.5, 19.5]; pick latest <= 07:30L (min hrs >= 16.5)
+                    if 16.5 - 1e-6 <= hrs <= 20.5:
+                        if best_morn is None or hrs < best_morn[0]:
+                            best_morn = (hrs, row)
+                    elif hrs < 16.5 - 1e-6:
+                        break
+                if best_morn is not None:
+                    picks_by_sd[(st, d_str)] = {"near": best_morn}
+                else:
+                    missing_sds.add((st, d_str))
+
+        hot_days = fpn._hot_populated_days(scon, start=start_day, end=end_day)
+        missing_cold_by_day: dict[str, set[str]] = defaultdict(set)
+        for st, d_str in missing_sds:
+            if d_str not in hot_days:
+                missing_cold_by_day[d_str].add(st)
+        cold_env_path = fpn._resolve_cold_envelope_path(
+            db=SSOT_DB, missing_cold_days=set(missing_cold_by_day.keys())
+        )
+        if cold_env_path is not None and missing_cold_by_day:
+            ccon = ro_connect(cold_env_path)
+            try:
+                header_sql = (
+                    "SELECT rowid, station_id, decision_at_utc, settlement_timezone"
+                    " FROM basket_probability_envelope"
+                    " WHERE event_date=? AND state='COMMITTED' AND stage='P0'"
+                )
+                for d_str in sorted(missing_cold_by_day):
+                    wanted = missing_cold_by_day[d_str]
+                    best_cold: dict[str, tuple[float, int]] = {}
+                    for rid, st_raw, dec, tz_s in ccon.execute(header_sql, (d_str,)):
+                        st_s = str(st_raw)
+                        if st_s not in wanted:
+                            continue
+                        try:
+                            hrs = float(fpn.hours_to_settlement(d_str, as_of_utc=dec, settlement_timezone=tz_s))
+                        except Exception:
+                            continue
+                        if 16.5 - 1e-6 <= hrs <= 20.5:
+                            prev = best_cold.get(st_s)
+                            if prev is None or hrs < prev[0]:
+                                best_cold[st_s] = (hrs, int(rid))
+                    if not best_cold:
+                        continue
+                    rids = sorted(v[1] for v in best_cold.values())
+                    rid_to_st = {v[1]: (st_s, v[0]) for st_s, v in best_cold.items()}
+                    marks = ",".join("?" for _ in rids)
+                    psql = (
+                        "SELECT rowid, decision_at_utc, settlement_timezone, probabilities_json, bucket_ordinals_json,"
+                        " json_extract(lineage_json,'$.bucket_intervals_c_json'),"
+                        " json_extract(lineage_json,'$.native_system_probabilities_json'),"
+                        " json_extract(lineage_json,'$.system_family_ids_json'),"
+                        " json_extract(lineage_json,'$.synoptic_cooling_json'),"
+                        " json_extract(lineage_json,'$.system_weights_json')"
+                        f" FROM basket_probability_envelope WHERE rowid IN ({marks}) ORDER BY rowid"
+                    )
+                    for prow in ccon.execute(psql, tuple(rids)):
+                        st_s, hrs = rid_to_st[int(prow[0])]
+                        picks_by_sd[(st_s, d_str)] = {"near": (hrs, prow[1:])}
+            finally:
+                ccon.close()
+    finally:
+        scon.close()
+
+    rcon = ro_connect(REGIONAL_DB)
+    try:
+        morn_recs, _cnt = fpn._materialize_records_from_picks(
+            rcon, roster=roster, truth_by_st=truth_by_st, picks_by_sd=picks_by_sd
+        )
+    finally:
+        rcon.close()
+    for r in morn_recs:
+        r["band"] = "near"
+        r["is_morn_0730"] = True
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_c = cache_path.with_suffix(".json.tmp")
+    tmp_c.write_text(
+        json.dumps(
+            {
+                "schema": "zero_leak_p0_morn0730_recs_v1",
+                "start_day": start_day,
+                "end_day": end_day,
+                "n_records": len(morn_recs),
+                "records": morn_recs,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    tmp_c.replace(cache_path)
+    print(f"  [P0 MORN0730] Built & cached {len(morn_recs)} causal 07:30L morning P0 records in {time.time()-t0:.1f}s", flush=True)
+    return morn_recs
 
 
 def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_JSON) -> str:
@@ -210,6 +364,8 @@ def build_strict_p0_timelines(
                 cached = pickle.load(fh)
             if (
                 bool(cached.get("p0_full_75d_unified")) is True
+                and bool(cached.get("p0_continuous_mu_v1")) is True
+                and bool(cached.get("p0_morn0730_included")) is True
                 and int(cached.get("p0_timeline_days") or 0) >= expected_days
                 and list(cached.get("p0_families") or []) == list(NGR.FAMILIES)
                 and cached.get("p0_corpus_fingerprint") == fp
@@ -313,6 +469,19 @@ def build_strict_p0_timelines(
 
     warm = None
     copula = fpn.SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
+    morn_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if eval_days:
+        try:
+            morn_recs = _load_or_build_morning_0730_p0_records(
+                tz_map,
+                start_day=eval_days[0],
+                end_day=eval_days[-1],
+                force_rebuild=bool(force_rebuild),
+            )
+            for mr in morn_recs:
+                morn_by_day[str(mr["day"])].append(mr)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [P0 MORN0730] Warning: could not load 07:30L morning snapshots ({exc})", flush=True)
     n_unified_snaps = 0
     unified_days_built: set[str] = set()
     print(
@@ -323,7 +492,7 @@ def build_strict_p0_timelines(
     )
     for di, day in enumerate(eval_days):
         train_raw = [r for r in all_ngr_recs if str(r["day"]) < day]
-        test_raw = [r for r in all_ngr_recs if str(r["day"]) == day]
+        test_raw = [r for r in all_ngr_recs if str(r["day"]) == day] + list(morn_by_day.get(day) or ())
         if not test_raw or len({str(r["day"]) for r in train_raw}) < fpn.MIN_TRAIN_DAYS:
             continue
         assert all(str(r["day"]) < day for r in train_raw), f"P0_TRAIN_FUTURE_LEAK:{day}"
@@ -373,7 +542,25 @@ def build_strict_p0_timelines(
             continue
         _q_raw, _mu, _sd, clo_raw, chi_raw = bt.predict_with_cdfs(warm)
         q_pred = bt.predict(warm, copula_calibrator=copula_params)
-        copula.add_batch(day, bt, clo_raw, chi_raw)
+        # Only feed canonical 3-band records into copula calibrator (keep copula state 100% identical to fit_p0_ngr)
+        orig_mask = [idx_r for idx_r, rr in enumerate(bt.records) if not rr.get("is_morn_0730")]
+        if len(orig_mask) == len(bt.records):
+            copula.add_batch(day, bt, clo_raw, chi_raw)
+        elif orig_mask:
+            bt_orig = fpn.Batch(
+                [r for r in test if not r.get("is_morn_0730")],
+                bias, station_bias=st_bias, terrain_table=terrain,
+                station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+                station_dedicated=st_ded,
+                det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+                inv_mae_power=NGR.DET_INV_MAE_POWER,
+                ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
+                station_sd_mult=st_sd_map,
+                copula_calibrator=copula_params,
+            )
+            if bt_orig.records:
+                _, _, _, clo_o, chi_o = bt_orig.predict_with_cdfs(warm)
+                copula.add_batch(day, bt_orig, clo_o, chi_o)
 
         for i, rec in enumerate(bt.records):
             st = str(rec["station"])
@@ -396,17 +583,19 @@ def build_strict_p0_timelines(
             pv = np.asarray(q_pred[i, :k_len], dtype=float)
             pv = pv / max(float(pv.sum()), 1e-12)
             ivd = dict(zip(ordered, ivs))
-            mu = float(p0_unmasked_mean_c({
+            # P0-9(3): Preserve continuous NGR mean `_mu[i]` (matching live `ngr_doc['mu_c']`) instead of discrete bucket midpoint mean
+            mu_cont = float(_mu[i]) if (i < len(_mu) and math.isfinite(float(_mu[i]))) else float(p0_unmasked_mean_c({
                 "ordered_buckets": ordered,
                 "bucket_intervals_c": ivd,
                 "probabilities": dict(zip(ordered, pv.tolist())),
             }))
+            band_tag = "morn0730" if rec.get("is_morn_0730") else str(rec.get("band", "unk"))
             raw_by_sd[(st, day)].append((dec_ts, {
                 "ordered": ordered,
                 "ivs": ivs,
                 "p0_u": pv.astype(np.float32),
-                "p0_mu": mu,
-                "src": f"p0_ngr_unified_strict_wf_{rec.get('band', 'unk')}",
+                "p0_mu": mu_cont,
+                "src": f"p0_ngr_unified_strict_wf_{band_tag}",
                 "decision_ts": dec_ts,
             }))
             n_unified_snaps += 1
@@ -443,6 +632,8 @@ def build_strict_p0_timelines(
             {
                 "timelines": out,
                 "p0_full_75d_unified": True,
+                "p0_continuous_mu_v1": True,
+                "p0_morn0730_included": True,
                 "p0_timeline_days": p0_timeline_days,
                 "p0_timeline_date_range": [eval_days[0], eval_days[-1]] if eval_days else [],
                 "n_unified_snaps": n_unified_snaps,
@@ -920,6 +1111,8 @@ def _worker_station(station: str) -> dict[str, Any]:
             sat_locked = 0 if (float(minute_cut) >= sat_lag_m) else 1
             max_sw_h = min(H - 1, 17) if sat_locked == 1 else min(H, 17)
             sw_clip = {hh: vv for hh, vv in sw_day.items() if 6 <= hh <= max_sw_h}
+            sat_min_end = max(6, min(H, 17) - 1)
+            has_full_sat = bool(H > 6 and sw_clip and all(hh in sw_clip for hh in range(6, sat_min_end + 1)))
 
             syn = synthesize_production_shape_asof(
                 sd_runs,
@@ -973,13 +1166,8 @@ def _worker_station(station: str) -> dict[str, Any]:
             if st_v31 is None:
                 return None
 
-            # Use decoupled production true peak labels (c_pk_day subtrahend, ZERO H:59 sidecar!)
-            if st_v31.get("post_pk_adv_true") is not None:
-                st_v31["post_pk_adv"] = float(st_v31["post_pk_adv_true"])
-            if st_v31.get("peak_regime_true") is not None:
-                st_v31["peak_regime"] = str(st_v31["peak_regime_true"])
-            if st_v31.get("hours_to_peak_true") is not None:
-                st_v31["hours_to_peak"] = float(st_v31["hours_to_peak_true"])
+            # P0-6: Preserve original 24h-curve `st_v31["hours_to_peak"]` for Stage-B `g_pk_v28` parity!
+            # Downstream execution lanes read `hours_to_peak_true` / `peak_regime_true` / `post_pk_adv_true` separately.
 
             # Strictly causal ex_idx from quantization-safe `hb_f` ONLY (NEVER peeking at winner `wi`!)
             ordered = list(p0_item["ordered"])
@@ -1013,6 +1201,8 @@ def _worker_station(station: str) -> dict[str, Any]:
                 "p0_src": str(p0_item["src"]),
                 "ua_src": "GFS025_STRICT_D1_06L",
                 "sat_locked": int(sat_locked),
+                "has_full_sat": bool(has_full_sat),
+                "n_sw_obs": int(len(sw_clip)),
                 "lat_lh": lat_lh,
                 "ordered": ordered,
                 "ivs": ivs,
@@ -1050,6 +1240,8 @@ def is_zero_leakage_panel_in_sync(
     p0_trigger_sha: str = "",
     shape_mode: str = "",
     feature_profile: str = "",
+    shape_skill_path: str = "",
+    shape_skill_sha256: str = "",
     out_pkl: Path = OUT_PKL,
     out_manifest: Path = OUT_MANIFEST,
 ) -> tuple[bool, dict[str, Any]]:
@@ -1084,6 +1276,18 @@ def is_zero_leakage_panel_in_sync(
             "reason": "feature_profile_mismatch",
             "expected_feature_profile": str(feature_profile),
             "manifest_feature_profile": str(man.get("feature_profile") or "v31_gfs_lowcloud_s1b_k1"),
+        }
+    if shape_skill_path and str(man.get("shape_skill_path") or "") != str(shape_skill_path):
+        return False, {
+            "reason": "shape_skill_path_mismatch",
+            "expected_shape_skill_path": str(shape_skill_path),
+            "manifest_shape_skill_path": str(man.get("shape_skill_path") or ""),
+        }
+    if shape_skill_sha256 and str(man.get("shape_skill_sha256") or "") != str(shape_skill_sha256):
+        return False, {
+            "reason": "shape_skill_sha256_mismatch",
+            "expected_shape_skill_sha256": str(shape_skill_sha256),
+            "manifest_shape_skill_sha256": str(man.get("shape_skill_sha256") or ""),
         }
     if not bool(man.get("p0_full_75d_unified")) or int(man.get("p0_timeline_days") or 0) < P0_UNIFIED_EXPECTED_DAYS:
         return False, {
@@ -1136,6 +1340,8 @@ def main(argv: list[str] | None = None) -> int:
             p0_trigger_sha=args.p0_trigger_sha,
             shape_mode=shape_mode,
             feature_profile=feature_profile,
+            shape_skill_path=str(skill_path),
+            shape_skill_sha256=skill_sha256,
             out_pkl=out_pkl,
             out_manifest=out_manifest,
         )

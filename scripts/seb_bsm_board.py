@@ -25,6 +25,14 @@ from bayes_basket_target.awc_meteorology import (
     summarize_settling_temperature_trajectory,
 )
 from bayes_basket_target.forecast_upper_air_asof import resolve_upper_air_hourly_as_of
+from bayes_basket_target.metar_precision import (
+    REMARK_RESOLUTION_C,
+    WHOLE_DEGREE_RESOLUTION_C,
+)
+from bayes_basket_target.metar_trajectory import (
+    hard_bound_excluded_buckets,
+    quantization_safe_hard_bound_c,
+)
 from bayes_basket_target.mos_prefix_acceptance import (
     decode_metar_physics,
     hourly_axis,
@@ -365,17 +373,42 @@ def _compute_stage_a_bsm_fusion(
     last_raw_text: str | None = None
     last_act = 0.0
 
-    gfs_ua_profile_board: dict[str, Any] | None = None
-    if caps.is_v31_plus:
+    _legacy_ua_fb_board: dict[str, Any] | None = None
+    if caps.is_v31_plus and isinstance(ua_series, dict):
+        try:
+            _blh_arr = ua_series.get("blh_m") or ()
+            _t925_arr = ua_series.get("t925_c") or ()
+            _t850_arr = ua_series.get("t850_c") or ()
+            _t700_arr = ua_series.get("t700_c") or ()
+            _day_idxs = [
+                k for k in range(9, min(19, len(_blh_arr)))
+                if _blh_arr[k] is not None and math.isfinite(float(_blh_arr[k]))
+            ]
+            if _day_idxs:
+                _k_pk = max(_day_idxs, key=lambda k: float(_blh_arr[k]))
+                if _k_pk < len(_t925_arr) and _k_pk < len(_t850_arr) and _k_pk < len(_t700_arr):
+                    _legacy_ua_fb_board = {
+                        "blh_pk_m": _blh_arr[_k_pk],
+                        "t925_c": _t925_arr[_k_pk],
+                        "t850_c": _t850_arr[_k_pk],
+                        "t700_c": _t700_arr[_k_pk],
+                    }
+        except Exception:
+            _legacy_ua_fb_board = None
+
+    def _query_board_gfs_profile(cut_dt: datetime) -> dict[str, Any] | None:
+        if not caps.is_v31_plus:
+            return None
         try:
             from bayes_basket_target.gfs025_upper_air_live_stream import query_asof_upper_air_profile
             _gfs_prof = query_asof_upper_air_profile(
                 station_id=station,
                 local_date=day,
-                decision_utc=cut_dt_final,
+                decision_utc=cut_dt,
                 settlement_timezone=zone,
+                legacy_fallback=_legacy_ua_fb_board,
             )
-            gfs_ua_profile_board = {
+            return {
                 "state": _gfs_prof.state,
                 "g_deep": _gfs_prof.g_deep,
                 "blh_pk_m": _gfs_prof.blh_pk_m,
@@ -385,7 +418,10 @@ def _compute_stage_a_bsm_fusion(
                 "t700_c": getattr(_gfs_prof, "t700_c", None),
             }
         except Exception:
-            gfs_ua_profile_board = None
+            return None
+
+    _sat_lag_minutes = 26.0 if str(station).upper() in {"OEJN", "LLBG"} else 20.0
+    _ub_map_board = {bk: geom["bucket_intervals_c"][bk][1] for bk in buckets}
 
     n_rows = len(enriched_rows)
     for idx, rep in enumerate(enriched_rows):
@@ -428,17 +464,28 @@ def _compute_stage_a_bsm_fusion(
         cool_unc_i = float(traj_i["cooling_uncertainty_c"])
         hrs_since_i = float(traj_i["hours_since_peak"])
         shape_spread_i = float(spread_24[hour_i])
-        swobs_i = swobs_by_hour if is_last else {hk: hv for hk, hv in swobs_by_hour.items() if hk <= hour_i}
-        rmax_eff_i = max(rmax_obs_i, hard_bound_c) if is_last else rmax_obs_i
-
+        swobs_i = (
+            swobs_by_hour
+            if is_last
+            else {
+                hk: hv
+                for hk, hv in swobs_by_hour.items()
+                if hk <= hour_i
+                and 0 <= hk < len(axis)
+                and frame_cut_dt >= (axis[hk] + timedelta(minutes=_sat_lag_minutes))
+            }
+        )
         if is_last:
+            rmax_eff_i = max(rmax_obs_i, hard_bound_c)
             ex_idx_i = final_excluded_indices
         else:
-            ex_idx_i = [
-                bi for bi, bk in enumerate(buckets[:-1])
-                if geom["bucket_intervals_c"][bk][1] is not None
-                and float(geom["bucket_intervals_c"][bk][1]) < rmax_eff_i - 1e-9
-            ]
+            peak_res_i = REMARK_RESOLUTION_C if bool(traj_i.get("peak_is_subdegree")) else WHOLE_DEGREE_RESOLUTION_C
+            hb_i = float(quantization_safe_hard_bound_c(rmax_obs_i, _ub_map_board, resolution_c=peak_res_i))
+            rmax_eff_i = hb_i
+            ex_names_i = set(hard_bound_excluded_buckets(buckets, _ub_map_board, hb_i))
+            ex_idx_i = [bi for bi, bk in enumerate(buckets) if bk in ex_names_i]
+
+        gfs_ua_profile_i = _query_board_gfs_profile(frame_cut_dt)
 
         use_committed_seb_state = (
             is_last
@@ -477,7 +524,7 @@ def _compute_stage_a_bsm_fusion(
                 cooling_uncertainty_c=cool_unc_i,
                 continuous_obs_clock=continuous_obs_clock,
                 feature_profile=caps.feature_profile,
-                gfs_upper_air_profile=gfs_ua_profile_board,
+                gfs_upper_air_profile=gfs_ua_profile_i,
                 _include_gear_history=False,
             )
         infer_kw_i = seb_p1.build_canonical_infer_kwargs(
@@ -876,9 +923,9 @@ def _compute_board_seb_and_exec(
     tau = seb_doc.get("tau")
     if tau is None:
         tau = math_rec.get("tau")
-    temps_seen = [float(r["values"]["temp_c"]) for r in merged_rows if r.get("values", {}).get("temp_c") is not None]
-    if temps_seen:
-        cool_c = max(0.0, max(temps_seen) - temps_seen[-1])
+    traj_exec = summarize_settling_temperature_trajectory(merged_rows) if merged_rows else {}
+    if traj_exec.get("cooling_from_peak_c") is not None:
+        cool_c = float(traj_exec["cooling_from_peak_c"])
     else:
         cool_c = float(math_rec.get("cooling_from_peak_c") or 0.0)
     rad_f = seb_doc.get("rad_forcing_c")
@@ -1424,20 +1471,20 @@ def _extend_inputs_with_live_metar(inputs, archive, station: str, day: str, zone
     merged_rows = list(rows) + [extra_by_slot[k] for k in sorted(extra_by_slot)]
     new_proof = dict(proof)
     old_bound = model.number(proof["hard_bound_c"])
-    canon_temps = [tv for r in merged_rows if (tv := extract_canonical_report_temperature(r)[0]) is not None]
-    new_bound = max([old_bound, *canon_temps])
+    ordered = sorted(env["bucket_ordinals"], key=env["bucket_ordinals"].get)
+    intervals = json.loads(env["lineage"]["bucket_intervals_c_json"])
+    ub_map_ext = {b: intervals[b][1] for b in ordered}
+    traj_ext = summarize_settling_temperature_trajectory(merged_rows)
+    peak_c_ext = traj_ext.get("running_max_c")
+    if peak_c_ext is not None:
+        peak_res_ext = REMARK_RESOLUTION_C if bool(traj_ext.get("peak_is_subdegree")) else WHOLE_DEGREE_RESOLUTION_C
+        hb_ext = float(quantization_safe_hard_bound_c(float(peak_c_ext), ub_map_ext, resolution_c=peak_res_ext))
+    else:
+        hb_ext = old_bound
+    new_bound = max(old_bound, hb_ext)
     if new_bound > old_bound:
         new_proof["hard_bound_c"] = float(new_bound)
-        ordered = sorted(env["bucket_ordinals"], key=env["bucket_ordinals"].get)
-        intervals = json.loads(env["lineage"]["bucket_intervals_c_json"])
-        excluded = list(proof.get("excluded_buckets") or [])
-        for b in ordered[len(excluded):-1]:
-            hi = intervals[b][1]
-            if hi is not None and float(hi) < new_bound - 1e-9:
-                excluded.append(b)
-            else:
-                break
-        new_proof["excluded_buckets"] = excluded
+        new_proof["excluded_buckets"] = list(hard_bound_excluded_buckets(ordered, ub_map_ext, new_bound))
     return (env, tmax, shape, fc, merged_rows, merged_raw, sat, new_proof), True, merged_rows[-1]["valid_at"]
 
 
