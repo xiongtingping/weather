@@ -379,3 +379,117 @@ def test_replay_judges_honor_max_entries_per_station_day(monkeypatch) -> None:
     monkeypatch.setattr(jpl2, "load_strategy_lanes", lambda: _load_with_cap(1))
     r1 = jpl2.simulate_joint_portfolio(panel, [day], params={"pure_physical": True}, joint_cache=jc)
     assert len(r1["by_lane"]["SEB_1B"]) == 1
+
+
+def test_causal_metar_enforces_charter276_speci_exclusion_and_us_f_quantization_safety(tmp_path: Path) -> None:
+    """Regression guard for Stop #12 (KORD 2026-11-03 70-71°F) & Stop #14 (KATL 2026-11-04 70-71°F):
+
+    1. Post-2026-10-23 (Charter 276 `routine_metar_only_from`): non-settling `SPECI` observations
+       (e.g. `SPECI KORD 031842Z ... T02220161` = 22.2°C or `SPECI KATL 042147Z ... 22/21` = 22.0°C)
+       MUST NOT advance `rmax_asof` or kill the winning `70-71°F` bucket (`hi = 21.9444°C`),
+       nor advance `matched_metar_h`.
+    2. Whole-degree Celsius reports lacking `RMK Tsnnn` (`resolution_c = 1.0°C`, e.g. `22/21` on a
+       US `2°F` ladder) MUST shift `hard_bound_asof` via `quantization_safe_hard_bound_c` (`22.0 -> 21.5°C`)
+       so `70-71°F` (`hi = 21.9444°C`) is never falsely hard-excluded, whereas an exact sub-degree
+       `RMK T0220...` (`resolution_c = 0.1°C`) DOES exclude `70-71°F`.
+    """
+    import sqlite3
+
+    arch_db = tmp_path / "archive.db"
+    con = sqlite3.connect(str(arch_db))
+    con.execute(
+        """
+        CREATE TABLE reported_trajectory_observations (
+            observation_id TEXT PRIMARY KEY,
+            source_lane TEXT,
+            station_id TEXT,
+            report_type TEXT,
+            valid_at TEXT,
+            reported_temperature_c REAL,
+            raw_text TEXT,
+            canonical_committed_at TEXT,
+            correction_suspected INTEGER
+        )
+        """
+    )
+    rows = [
+        # KORD 2026-11-03 (post-10-23): SPECI at 18:42Z (22.2C) must be ignored; routine METAR at 18:51Z is 21.7C
+        (
+            "kord_sp", "awc", "KORD", "SPECI", "2026-11-03T18:42:00.000Z", 22.2,
+            "SPECI KORD 031842Z 19017G27KT 10SM BKN028 BKN070 22/16 A2985 RMK AO2 T02220161 $",
+            "2026-11-03T18:43:00.000Z", 0,
+        ),
+        (
+            "kord_mt", "awc", "KORD", "METAR", "2026-11-03T18:51:00.000Z", 21.7,
+            "METAR KORD 031851Z 19017G30KT 10SM BKN028 BKN070 BKN250 22/16 A2985 RMK AO2 SLP104 T02170161 $",
+            "2026-11-03T18:53:00.000Z", 0,
+        ),
+        # KATL 2026-10-06 (pre-10-23): routine whole-degree METAR without RMK T-group (22/16 -> 22.0C, res=1.0C)
+        (
+            "katl_whole", "awc", "KATL", "METAR", "2026-10-06T18:52:00.000Z", 22.0,
+            "METAR KATL 061852Z 09011KT 9SM SCT015 22/16 A3014 RMK AO2",
+            "2026-10-06T18:54:00.000Z", 0,
+        ),
+        # KATL 2026-10-07: exact sub-degree RMK T02200160 (22.0C, res=0.1C)
+        (
+            "katl_sub", "awc", "KATL", "METAR", "2026-10-07T18:52:00.000Z", 22.0,
+            "METAR KATL 071852Z 09011KT 9SM SCT015 22/16 A3014 RMK AO2 SLP204 T02200160",
+            "2026-10-07T18:54:00.000Z", 0,
+        ),
+    ]
+    con.executemany(
+        "INSERT INTO reported_trajectory_observations VALUES (?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    con.commit()
+    con.close()
+
+    meta_all = {
+        "KORD": {"settlement_timezone": "America/Chicago", "unit": "F"},
+        "KATL": {"settlement_timezone": "America/New_York", "unit": "F"},
+    }
+    series = rlc._load_metar_day_series(
+        [("KORD", "2026-11-03"), ("KATL", "2026-10-06"), ("KATL", "2026-10-07")],
+        meta_all,
+        archive_db_path=arch_db,
+        metar_db_path=tmp_path / "missing_metar.sqlite",
+    )
+
+    ordered_f = ["<=67°F", "68-69°F", "70-71°F", ">=72°F"]
+    ivs_f = [
+        (None, (67.5 - 32.0) * 5.0 / 9.0),
+        ((67.5 - 32.0) * 5.0 / 9.0, (69.5 - 32.0) * 5.0 / 9.0),
+        ((69.5 - 32.0) * 5.0 / 9.0, (71.5 - 32.0) * 5.0 / 9.0),  # hi = 21.944444C
+        ((71.5 - 32.0) * 5.0 / 9.0, None),
+    ]
+    hi_map_f = {b: hi for b, (_, hi) in zip(ordered_f, ivs_f)}
+
+    # 1) KORD 2026-11-03: non-settling SPECI 22.2C dropped -> rmax_asof = 21.7C, 70-71°F (idx 2) stays ALIVE!
+    assert len(series[("KORD", "2026-11-03")]) == 1
+    rm_kord, hb_kord, _, _ = rlc.causal_metar_bounds_asof(
+        series[("KORD", "2026-11-03")], hi_map_f, cutoff_ts=1e12
+    )
+    assert rm_kord == pytest.approx(21.7)
+    assert hb_kord == pytest.approx(21.7)
+    ex_kord = rlc.hard_bound_excluded_buckets(ordered_f, hi_map_f, hb_kord)
+    assert "70-71°F" not in ex_kord
+    assert list(ex_kord) == ["<=67°F", "68-69°F"]
+
+    # 2) KATL 2026-10-06: whole-degree 22C without RMK T (res=1.0C) -> rmax=22.0, hard_bound=21.5 -> 70-71°F stays ALIVE!
+    rm_whole, hb_whole, _, _ = rlc.causal_metar_bounds_asof(
+        series[("KATL", "2026-10-06")], hi_map_f, cutoff_ts=1e12
+    )
+    assert rm_whole == pytest.approx(22.0)
+    assert hb_whole == pytest.approx(21.5)
+    ex_whole = rlc.hard_bound_excluded_buckets(ordered_f, hi_map_f, hb_whole)
+    assert "70-71°F" not in ex_whole
+
+    # 3) KATL 2026-10-07: sub-degree RMK T0220 (22.0C = 71.6F -> 72F, res=0.1C) -> hard_bound=22.0 -> 70-71°F IS excluded!
+    rm_sub, hb_sub, _, _ = rlc.causal_metar_bounds_asof(
+        series[("KATL", "2026-10-07")], hi_map_f, cutoff_ts=1e12
+    )
+    assert rm_sub == pytest.approx(22.0)
+    assert hb_sub == pytest.approx(22.0)
+    ex_sub = rlc.hard_bound_excluded_buckets(ordered_f, hi_map_f, hb_sub)
+    assert "70-71°F" in ex_sub
+

@@ -330,13 +330,19 @@ def build_l2_panel_for_artifact(
     zero_leak_path = CACHE_DIR / "zero_leakage_panel_v2.pkl"
     using_zero_leak_v2 = zero_leak_path.is_file() and feat_prof in ZERO_LEAK_V2_PROFILES
     if using_zero_leak_v2:
+        import replay_live_regime_clob as rlc
         with zero_leak_path.open("rb") as fh_zl:
             zp = pickle.load(fh_zl)
         with skeleton_panel_path.open("rb") as fh:
             l2_panel = pickle.load(fh)
         sd_meta = l2_panel["sd_meta"]
         orig_frames = l2_panel["frames"]
-        print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name}", flush=True)
+        meta_all_st = json.loads(rlc.META_PATH.read_text(encoding="utf-8"))["stations"]
+        metar_by_sd = rlc._load_metar_day_series(list(sd_meta.keys()), meta_all_st)
+        rlc.refresh_mp_books_causal_metar(
+            l2_panel["mp_books"], sd_meta, metar_by_sd, meta_all=meta_all_st
+        )
+        print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name} (Charter-276 & quant-safe METAR synced)", flush=True)
 
         main_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
         for r in (list(zp["rows_55"]) + list(zp["rows_29"])):
@@ -407,7 +413,16 @@ def build_l2_panel_for_artifact(
                     continue
                 p0_u = [x / s0 for x in p0_u]
                 rm_src = float(r["rm"])
-                ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, rm_src))
+                if r.get("hard_bound_c") is not None:
+                    hb_src = float(r["hard_bound_c"])
+                elif metar_by_sd.get((st, day)) and r.get("cutoff_ts") is not None:
+                    _rm_c, _hb_c, _, _ = rlc.causal_metar_bounds_asof(
+                        metar_by_sd[(st, day)], hi_map, cutoff_ts=float(r["cutoff_ts"]) - 60.0
+                    )
+                    hb_src = float(_hb_c) if _hb_c is not None else rm_src
+                else:
+                    hb_src = rm_src
+                ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, hb_src))
                 ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
                 s_feat = dict(r["state"])
                 s_feat["feature_profile"] = feat_prof
@@ -512,6 +527,8 @@ def build_l2_panel_for_artifact(
             "h59_sidecar_removed": True,
             "rows_w11_removed": True,
             "causal_ex_idx_from_src_rm": True,
+            "mp_books_charter276_quant_safe": True,
+            "frame_hard_bound_quant_safe": True,
             "per_frame_causal_p0": True,
             "gfs_strict_d1_upper_air": True,
             "sat_delivery_lag_gated": True,
@@ -900,6 +917,9 @@ def _check_sync_state(
         reasons.append("seb_sha256_mismatch")
     if cur.get("posterior_version") != active_seb["posterior_version"]:
         reasons.append("seb_version_mismatch")
+    cur_cstats = cur.get("a2_a3_contract_stats")
+    if isinstance(cur_cstats, dict) and not bool(cur_cstats.get("mp_books_charter276_quant_safe", False)):
+        reasons.append("mp_books_charter276_stale")
 
     upstream_zl_synced = True
     p0_sha = str(active_p0.get("p0_fit_sha256") or "")

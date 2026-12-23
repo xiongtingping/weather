@@ -81,7 +81,14 @@ from bayes_basket_target.awc_meteorology import (
     summarize_settling_temperature_trajectory,
 )
 from bayes_basket_target.contracts import ContractError
-from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
+from bayes_basket_target.metar_precision import (
+    REMARK_RESOLUTION_C,
+    WHOLE_DEGREE_RESOLUTION_C,
+)
+from bayes_basket_target.metar_trajectory import (
+    hard_bound_excluded_buckets,
+    quantization_safe_hard_bound_c,
+)
 from bayes_basket_target.mos_native_shape import (
     SHAPE_AGGREGATION_DELTA_STITCH_V2,
     SHAPE_AGGREGATION_DELTA_STITCH_V3,
@@ -974,11 +981,14 @@ def _worker_station(station: str) -> dict[str, Any]:
             if st_v31.get("hours_to_peak_true") is not None:
                 st_v31["hours_to_peak"] = float(st_v31["hours_to_peak_true"])
 
-            # Strictly causal ex_idx from `rm_f` ONLY (NEVER peeking at winner `wi`!)
+            # Strictly causal ex_idx from quantization-safe `hb_f` ONLY (NEVER peeking at winner `wi`!)
             ordered = list(p0_item["ordered"])
             ivs = list(p0_item["ivs"])
             ub_map = {b: hi for b, (_, hi) in zip(ordered, ivs)}
-            ex_names = set(hard_bound_excluded_buckets(ordered, ub_map, rm_f))
+            peak_is_sub = bool(traj_h.get("peak_is_subdegree"))
+            peak_res_c = REMARK_RESOLUTION_C if peak_is_sub else WHOLE_DEGREE_RESOLUTION_C
+            hb_f = float(quantization_safe_hard_bound_c(rm_f, ub_map, resolution_c=peak_res_c))
+            ex_names = set(hard_bound_excluded_buckets(ordered, ub_map, hb_f))
             ex_idx = [bi for bi, b in enumerate(ordered) if b in ex_names]
 
             # Winner index on THIS P0's ordered buckets (evaluated ONLY for scoring, never fed to model!)
@@ -1011,6 +1021,8 @@ def _worker_station(station: str) -> dict[str, Any]:
                 "ex_idx": ex_idx,
                 "wi": int(wi),
                 "rm": rm_f,
+                "hard_bound_c": hb_f,
+                "peak_is_sub": peak_is_sub,
                 "raw_cool": cool,
                 "is_int": bool(is_int),
                 "yday_err": float(prod_yday_err),

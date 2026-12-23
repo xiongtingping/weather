@@ -34,6 +34,7 @@ import json
 import math
 import os
 import pickle
+import re
 import sqlite3
 import sys
 import time
@@ -54,6 +55,7 @@ COLD_WS_DIR = Path("/Volumes/weather_data/weather_cold/ssot_rows")
 COLD_MAIN_WS = COLD_WS_DIR / "basket_official_ws_snapshot.sqlite"
 COLD_DEC_WS = COLD_WS_DIR / "basket_official_ws_snapshot_2026_12.sqlite"
 HOT_MWS_WS = HOT / "market_ws_official_evidence.sqlite"
+ARCHIVE_DB = HOT / "archive.db"
 METAR_2YR_DB = HOT / "cache" / "metar_raw_2yr_full_v1.sqlite"
 META_PATH = ROOT / "config/stations/station_archetypes_and_regimes_v1.json"
 
@@ -75,7 +77,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bayes_basket_target import seb_edge_stop_lane as seb_lane
-from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
+from bayes_basket_target.metar_precision import (
+    REMARK_RESOLUTION_C,
+    WHOLE_DEGREE_RESOLUTION_C,
+    official_temperature_c,
+)
+from bayes_basket_target.metar_trajectory import (
+    hard_bound_excluded_buckets,
+    quantization_safe_hard_bound_c,
+)
+from bayes_basket_target.settlement_basis import report_settles
 from bayes_basket_target.strategy_lanes import load_strategy_lanes, resolve_kelly_leg_sizing
 
 
@@ -256,38 +267,26 @@ def build_causal_slot_arrival_map(
     # Fast-path: reuse pre-attached `matched_metar_h` when every checkpoint already carries it
     if all("matched_metar_h" in bk for bk in mp_books.values()):
         return {k: bk.get("matched_metar_h") for k, bk in mp_books.items()}
-    if not metar_db_path.exists():
+    if not metar_db_path.exists() and not ARCHIVE_DB.exists():
         return {}
     if meta_all is None:
         meta_all = json.loads(META_PATH.read_text())["stations"]
     sd_meta = panel["sd_meta"]
-    by_st_days: dict[str, set[str]] = defaultdict(set)
-    for st, d in sd_meta:
-        by_st_days[st].add(d)
-
-    con = sqlite3.connect(f"file:{metar_db_path}?mode=ro", uri=True, timeout=15.0)
+    metar_by_sd = _load_metar_day_series(
+        list(sd_meta.keys()),
+        meta_all,
+        archive_db_path=ARCHIVE_DB if metar_db_path == METAR_2YR_DB else Path("/nonexistent_archive_override"),
+        metar_db_path=metar_db_path,
+    )
     zi_cache: dict[str, ZoneInfo] = {}
-    metar_ts_by_sd: dict[tuple[str, str], list[float]] = defaultdict(list)
-    try:
-        for st, dset in sorted(by_st_days.items()):
-            tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
-            if tz_s not in zi_cache:
-                zi_cache[tz_s] = ZoneInfo(tz_s)
-            tz = zi_cache[tz_s]
-            d_min, d_max = min(dset), max(dset)
-            t_lo = (datetime.fromisoformat(d_min) - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
-            t_hi = (datetime.fromisoformat(d_max) + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
-            for (v_utc,) in con.execute(
-                "SELECT valid_utc FROM metar_full_reports WHERE station=? AND valid_utc>=? AND valid_utc<=? AND tmp_c IS NOT NULL ORDER BY valid_utc ASC",
-                (st, t_lo, t_hi),
-            ):
-                dt = _parse_iso(v_utc)
-                loc = dt.astimezone(tz)
-                d_loc = loc.strftime("%Y-%m-%d")
-                if d_loc in dset:
-                    metar_ts_by_sd[(st, d_loc)].append(dt.timestamp())
-    finally:
-        con.close()
+    for st, _ in sd_meta:
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
+        if tz_s not in zi_cache:
+            zi_cache[tz_s] = ZoneInfo(tz_s)
+    metar_ts_by_sd: dict[tuple[str, str], list[float]] = {
+        sd_k: [float(item[0]) for item in series]
+        for sd_k, series in metar_by_sd.items()
+    }
 
     out: dict[tuple[str, str, int, int], int | None] = {}
     d_cache: dict[str, Any] = {}
@@ -433,40 +432,217 @@ def attach_joint_auxiliary_fields(joint: Mapping[str, Any] | None, fr: Mapping[s
     return out
 
 
+_METAR_BODY_STOP = frozenset({"RMK", "TREND", "BECMG", "TEMPO", "NOSIG", "PROB30", "PROB40"})
+_METAR_TD_RE = re.compile(r"^(M?\d{2}|/{1,2})/(M?\d{2}|/{1,2})$")
+_METAR_CCA_RE = re.compile(r"^CC[A-Z]$")
+
+
+def _decode_settling_metar_entry(
+    *,
+    station: str,
+    valid_utc: str,
+    raw_text: str | None,
+    fallback_tmp_c: float | None,
+    reported_type: str | None,
+    tz: ZoneInfo,
+    allowed_days: set[str],
+) -> tuple[str, tuple[float, int, float, float]] | None:
+    """Decode one raw observation with Charter-276 `report_settles` & RMK tenths vs 1°C resolution parity."""
+    raw_s = str(raw_text or "").strip()
+    eff_type: str
+    tc: float | None = None
+    res_c: float = WHOLE_DEGREE_RESOLUTION_C
+    if raw_s:
+        toks = raw_s.rstrip("=").split()
+        stop_i = next((i for i, t in enumerate(toks) if t in _METAR_BODY_STOP), len(toks))
+        body = toks[:stop_i]
+        if "NIL" in body or "COR" in body or any(_METAR_CCA_RE.fullmatch(t) for t in body[:5]):
+            return None
+        is_speci = (str(reported_type or "").strip().upper() == "SPECI") or (
+            bool(toks) and toks[0].upper() == "SPECI"
+        )
+        eff_type = "SPECI" if is_speci else "METAR"
+        whole_c: int | None = None
+        for tok in body:
+            m_td = _METAR_TD_RE.match(tok)
+            if m_td is not None:
+                t_part = m_td.group(1)
+                if t_part.startswith("/"):
+                    return None
+                whole_c = -int(t_part[1:]) if t_part.startswith("M") else int(t_part)
+                break
+        if whole_c is None:
+            if fallback_tmp_c is None or not math.isfinite(float(fallback_tmp_c)):
+                return None
+            whole_c = int(round(float(fallback_tmp_c)))
+        tc_val, res_val = official_temperature_c(raw_s, whole_degree_c=whole_c)
+        tc = float(tc_val)
+        res_c = float(res_val)
+    else:
+        if fallback_tmp_c is None or not math.isfinite(float(fallback_tmp_c)):
+            return None
+        tc = float(fallback_tmp_c)
+        eff_type = "SPECI" if str(reported_type or "").strip().upper() == "SPECI" else "METAR"
+        res_c = REMARK_RESOLUTION_C if abs(tc - round(tc)) > 1e-6 else WHOLE_DEGREE_RESOLUTION_C
+
+    if tc is None:
+        return None
+    dt = _parse_iso(valid_utc)
+    loc = dt.astimezone(tz)
+    d_loc = loc.strftime("%Y-%m-%d")
+    if d_loc not in allowed_days:
+        return None
+    if not report_settles(station, d_loc, eff_type):
+        return None
+    return d_loc, (dt.timestamp(), int(loc.hour), float(tc), float(res_c))
+
+
 def _load_metar_day_series(
     stations_days: Sequence[tuple[str, str]],
     meta_all: Mapping[str, Any],
-) -> dict[tuple[str, str], list[tuple[float, int, float]]]:
-    """Load strictly-causal METAR (valid_ts, local_hour, temp_c) per (station, day) from SSD cache."""
+    *,
+    archive_db_path: Path = ARCHIVE_DB,
+    metar_db_path: Path = METAR_2YR_DB,
+) -> dict[tuple[str, str], list[tuple[float, int, float, float]]]:
+    """Load strictly-causal settling METAR `(valid_ts, local_hour, temp_c, resolution_c)` per `(station, day)`.
+
+    Prefers the dedicated SSD sidecar `METAR_2YR_DB` (zero live `archive.db` read IOPS) and falls back
+    to `archive_db_path` for any uncovered station-days or synthetic unit-test DBs.
+    Enforces Charter 276 (`report_settles`), NIL/COR rejection, and canonical sub-degree (`0.1°C` RMK T)
+    vs whole-degree (`1.0°C`) resolution parity with `mos_bayes_runtime.read_scope` & `build_zero_leakage_panel_v2`.
+    """
     t0 = time.time()
-    con = sqlite3.connect(f"file:{METAR_2YR_DB}?mode=ro", uri=True, timeout=15.0)
     by_st_days: dict[str, set[str]] = defaultdict(set)
     for st, d in stations_days:
         by_st_days[st].add(d)
 
-    out: dict[tuple[str, str], list[tuple[float, int, float]]] = defaultdict(list)
+    out: dict[tuple[str, str], list[tuple[float, int, float, float]]] = defaultdict(list)
     zi_cache: dict[str, ZoneInfo] = {}
-    for st, dset in sorted(by_st_days.items()):
-        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or "UTC")
-        if tz_s not in zi_cache:
-            zi_cache[tz_s] = ZoneInfo(tz_s)
-        tz = zi_cache[tz_s]
-        d_min = min(dset)
-        d_max = max(dset)
-        t_lo = (datetime.fromisoformat(d_min) - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
-        t_hi = (datetime.fromisoformat(d_max) + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
-        for v_utc, tmp_c in con.execute(
-            "SELECT valid_utc, tmp_c FROM metar_full_reports WHERE station=? AND valid_utc>=? AND valid_utc<=? AND tmp_c IS NOT NULL ORDER BY valid_utc ASC",
-            (st, t_lo, t_hi),
-        ):
-            dt = _parse_iso(v_utc)
-            loc = dt.astimezone(tz)
-            d_loc = loc.strftime("%Y-%m-%d")
-            if d_loc in dset:
-                out[(st, d_loc)].append((dt.timestamp(), int(loc.hour), float(tmp_c)))
-    con.close()
-    print(f"[METAR] Loaded {sum(len(v) for v in out.values())} obs across {len(out)} station-days in {time.time()-t0:.1f}s", flush=True)
+    mcon = (
+        sqlite3.connect(f"file:{metar_db_path}?mode=ro", uri=True, timeout=15.0)
+        if metar_db_path.is_file()
+        else None
+    )
+    if mcon is not None:
+        mcon.execute("PRAGMA query_only=ON")
+    acon: sqlite3.Connection | None = None
+
+    try:
+        m_has_raw = False
+        if mcon is not None:
+            m_cols = {str(r[1]) for r in mcon.execute("PRAGMA table_info(metar_full_reports)")}
+            m_has_raw = "raw_text" in m_cols
+        raw_sel = "raw_text" if m_has_raw else "NULL AS raw_text"
+
+        for st, dset in sorted(by_st_days.items()):
+            tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or ("America/Denver" if st == "KBKF" else "UTC"))
+            if tz_s not in zi_cache:
+                zi_cache[tz_s] = ZoneInfo(tz_s)
+            tz = zi_cache[tz_s]
+            d_min = min(dset)
+            d_max = max(dset)
+            t_lo = (datetime.fromisoformat(d_min) - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
+            t_hi = (datetime.fromisoformat(d_max) + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
+
+            loaded_days: set[str] = set()
+            if mcon is not None:
+                by_ts_m: dict[float, tuple[str, tuple[float, int, float, float]]] = {}
+                for v_utc, tmp_c, raw_txt in mcon.execute(
+                    f"SELECT valid_utc, tmp_c, {raw_sel} FROM metar_full_reports "
+                    "WHERE station=? AND valid_utc>=? AND valid_utc<=? AND tmp_c IS NOT NULL ORDER BY valid_utc ASC",
+                    (st, t_lo, t_hi),
+                ):
+                    parsed = _decode_settling_metar_entry(
+                        station=st,
+                        valid_utc=str(v_utc),
+                        raw_text=raw_txt,
+                        fallback_tmp_c=tmp_c,
+                        reported_type=None,
+                        tz=tz,
+                        allowed_days=dset,
+                    )
+                    if parsed is not None:
+                        by_ts_m[parsed[1][0]] = parsed
+                for d_loc, entry in sorted(by_ts_m.values(), key=lambda x: x[1][0]):
+                    out[(st, d_loc)].append(entry)
+                    loaded_days.add(d_loc)
+
+            missing_days = dset - loaded_days
+            if missing_days and archive_db_path.is_file():
+                if acon is None:
+                    acon = sqlite3.connect(f"file:{archive_db_path}?mode=ro", uri=True, timeout=15.0)
+                    acon.execute("PRAGMA query_only=ON")
+                by_ts_arch: dict[float, tuple[str, tuple[float, int, float, float]]] = {}
+                for rtype, v_utc, rep_c, raw_txt in acon.execute(
+                    """
+                    SELECT report_type, valid_at, reported_temperature_c, raw_text
+                    FROM reported_trajectory_observations
+                    WHERE source_lane='awc' AND station_id=? AND valid_at>=? AND valid_at<=?
+                      AND correction_suspected=0
+                    ORDER BY valid_at ASC, canonical_committed_at ASC
+                    """,
+                    (st, t_lo, t_hi),
+                ):
+                    parsed = _decode_settling_metar_entry(
+                        station=st,
+                        valid_utc=str(v_utc),
+                        raw_text=raw_txt,
+                        fallback_tmp_c=rep_c,
+                        reported_type=rtype,
+                        tz=tz,
+                        allowed_days=missing_days,
+                    )
+                    if parsed is not None:
+                        by_ts_arch[parsed[1][0]] = parsed
+                for d_loc, entry in sorted(by_ts_arch.values(), key=lambda x: x[1][0]):
+                    out[(st, d_loc)].append(entry)
+    finally:
+        if mcon is not None:
+            mcon.close()
+        if acon is not None:
+            acon.close()
+
+    for sd_k in out:
+        out[sd_k].sort(key=lambda x: x[0])
+    print(f"[METAR] Loaded {sum(len(v) for v in out.values())} settling obs across {len(out)} station-days in {time.time()-t0:.1f}s", flush=True)
     return dict(out)
+
+
+def causal_metar_bounds_asof(
+    m_series: Sequence[tuple[Any, ...]],
+    hi_map: Mapping[str, float | None],
+    *,
+    cutoff_ts: float,
+) -> tuple[float | None, float | None, int | None, float | None]:
+    """Compute `(rmax_asof, hard_bound_asof, last_m_h, last_m_ts)` strictly `<= cutoff_ts`.
+
+    Applies `quantization_safe_hard_bound_c` per report resolution (`0.1°C` RMK T-group vs `1.0°C`
+    whole-degree body) so non-1°C ladders (such as US 2°F markets) never falsely hard-exclude a
+    live winning bucket from a whole-degree rounded observation.
+    """
+    rmax_asof: float | None = None
+    hard_bound_asof: float | None = None
+    last_m_h: int | None = None
+    last_m_ts: float | None = None
+    for item in m_series:
+        mts = float(item[0])
+        if mts > cutoff_ts:
+            break
+        mh = int(item[1])
+        tc = float(item[2])
+        res_c = (
+            float(item[3])
+            if len(item) >= 4 and item[3] is not None
+            else (REMARK_RESOLUTION_C if abs(tc - round(tc)) > 1e-6 else WHOLE_DEGREE_RESOLUTION_C)
+        )
+        safe_b = float(quantization_safe_hard_bound_c(tc, hi_map, resolution_c=res_c))
+        if rmax_asof is None or tc > rmax_asof:
+            rmax_asof = tc
+        if hard_bound_asof is None or safe_b > hard_bound_asof:
+            hard_bound_asof = safe_b
+        last_m_h = mh
+        last_m_ts = mts
+    return rmax_asof, hard_bound_asof, last_m_h, last_m_ts
 
 
 def _extract_multipoint_l2_books(
@@ -648,31 +824,76 @@ def _attach_price_momentum_and_causal_metar(
             bk["ask_drop_prev"] = drop_prev
             bk["mid_drop_60m"] = mid_drop_60m
 
-            # Strictly-causal METAR running max <= ts_now - 60s
-            rmax_asof = None
-            last_m_h = None
-            last_m_ts = None
-            for mts, mh, tc in m_series:
-                if mts <= ts_now - 60.0:
-                    if rmax_asof is None or tc > rmax_asof:
-                        rmax_asof = tc
-                    last_m_h = mh
-                    last_m_ts = mts
-                else:
-                    break
+            # Strictly-causal settling METAR running max & quantization-safe hard bound <= ts_now - 60s
+            rmax_asof, hard_bound_asof, last_m_h, last_m_ts = causal_metar_bounds_asof(
+                m_series, hi_map, cutoff_ts=ts_now - 60.0
+            )
             bk["rmax_asof"] = rmax_asof
+            bk["hard_bound_asof"] = hard_bound_asof
             bk["last_metar_h"] = last_m_h
             bk["matched_metar_h"] = _matched_metar_hour_asof(
                 m_ts_list, d_obj=d_obj, tz=tz, H=H, cutoff_ts=ts_now - 60.0
             )
             bk["metar_age_min"] = round((ts_now - last_m_ts) / 60.0, 2) if last_m_ts is not None else None
-            if rmax_asof is not None:
-                ex_keys = set(hard_bound_excluded_buckets(ordered, hi_map, rmax_asof))
+            if hard_bound_asof is not None:
+                ex_keys = set(hard_bound_excluded_buckets(ordered, hi_map, hard_bound_asof))
                 bk["causal_ex_idx"] = [i for i, b in enumerate(ordered) if b in ex_keys]
             else:
                 bk["causal_ex_idx"] = []
 
     print(f"[CAUSAL] Attached falling-knife price trajectories & strict-as-of METAR bounds in {time.time()-t0:.1f}s", flush=True)
+
+
+def refresh_mp_books_causal_metar(
+    mp_books: dict[tuple[str, str, int, int], dict[str, Any]],
+    sd_meta: Mapping[tuple[str, str], Mapping[str, Any]],
+    metar_by_sd: Mapping[tuple[str, str], Sequence[tuple[Any, ...]]] | None = None,
+    *,
+    meta_all: Mapping[str, Any] | None = None,
+) -> None:
+    """Refresh causal METAR fields (`rmax_asof`, `hard_bound_asof`, `causal_ex_idx`, `matched_metar_h`)
+    on existing `mp_books` in-place without re-extracting L2 orderbooks or altering `ask_drop_60m`."""
+    if meta_all is None:
+        meta_all = json.loads(META_PATH.read_text())["stations"]
+    if metar_by_sd is None:
+        metar_by_sd = _load_metar_day_series(list(sd_meta.keys()), meta_all)
+    zi_cache: dict[str, ZoneInfo] = {}
+    by_sd: dict[tuple[str, str], list[tuple[int, int, dict[str, Any]]]] = defaultdict(list)
+    for (st, d, H, sub), bk in mp_books.items():
+        by_sd[(st, d)].append((H, sub, bk))
+
+    for (st, d), items in by_sd.items():
+        if (st, d) not in sd_meta:
+            continue
+        ordered = list(sd_meta[(st, d)]["ordered"])
+        ivs = dict(zip(ordered, sd_meta[(st, d)]["intervals"]))
+        hi_map = {b: ivs[b][1] for b in ordered}
+        m_series = metar_by_sd.get((st, d), ())
+        m_ts_list = [float(x[0]) for x in m_series]
+        tz_s = str((meta_all.get(st) or {}).get("settlement_timezone") or ("America/Denver" if st == "KBKF" else "UTC"))
+        if tz_s not in zi_cache:
+            zi_cache[tz_s] = ZoneInfo(tz_s)
+        tz = zi_cache[tz_s]
+        d_obj = datetime.fromisoformat(d).date()
+        for H, _sub, bk in items:
+            if "obs_ts" not in bk:
+                continue
+            ts_now = float(bk["obs_ts"])
+            rmax_asof, hard_bound_asof, last_m_h, last_m_ts = causal_metar_bounds_asof(
+                m_series, hi_map, cutoff_ts=ts_now - 60.0
+            )
+            bk["rmax_asof"] = rmax_asof
+            bk["hard_bound_asof"] = hard_bound_asof
+            bk["last_metar_h"] = last_m_h
+            bk["matched_metar_h"] = _matched_metar_hour_asof(
+                m_ts_list, d_obj=d_obj, tz=tz, H=H, cutoff_ts=ts_now - 60.0
+            )
+            bk["metar_age_min"] = round((ts_now - last_m_ts) / 60.0, 2) if last_m_ts is not None else None
+            if hard_bound_asof is not None:
+                ex_keys = set(hard_bound_excluded_buckets(ordered, hi_map, hard_bound_asof))
+                bk["causal_ex_idx"] = [i for i, b in enumerate(ordered) if b in ex_keys]
+            else:
+                bk["causal_ex_idx"] = []
 
 
 def build_panel(cache_path: Path = DEFAULT_CACHE_PKL) -> dict[str, Any]:
