@@ -224,8 +224,8 @@ console.log(JSON.stringify({ htmlA, htmlB, wt6Html, wt7Html, ssw6Html, ssw7Html,
     assert "Phase 2 首轮" in wt6
     assert "ngr-ai-inline" in wt6 and "Aurora 0.25° AI · 在服 MAE 1.11°C" in wt6
 
-    # Single-System Width Calibration: clarifies single-member det vs GOOGLE_WN3 64-member spread
-    assert "Aurora 0.25° AI" in res["ssw6Html"] and "64 成员 5km" in res["ssw6Html"]
+    # Single-System Width Calibration: concise plain-language subtitle reflecting WN3 seat status
+    assert "WeatherNext 3 待入座" in res["ssw6Html"]
 
     # Case B (7-family live): GOOGLE_WN3 auto-lights up across weights card, det leaderboard, spread & station-day
     html_b = res["htmlB"]
