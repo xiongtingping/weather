@@ -696,19 +696,31 @@ const _NGR_THETA_DIM_NOW = (() => {
   const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
   return G.theta_dim || 29;
 })();
+const _P0_V16_META_NOW = (() => {
+  const G = (typeof D !== "undefined" && D && D.p0_ngr) || {};
+  const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const cap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c).toFixed(2) : "0.40";
+  const copMeta = G.copula_meta || {};
+  const copTxt = isV16
+    ? `SmoothUnitCopulaCalibrator(hl=${copMeta.half_life_days ?? 40}d, rw=${copMeta.rel_weight ?? 6})`
+    : "单调 Copula CDF 校准";
+  return {isV16, cap, copTxt, arm04: G.arm04_curve_rule || ""};
+})();
 const GROUPS = [
   // One area per layer, in the order of the chain (user rulings,
   // 2026-09-16), and inside the model area one container per layer of the
   // probability chain (2026-09-18 -> 2026-12-17: explicit white-box P_seb Stage-A + P1 Stage-B).
   {id:"model", label:"模型", short:"模型", tone:"#d2a8ff",
-   note:`全链统一结构：总览（宪章 240）→ ① P0 盘前（${_CUR_P0_RULE}：单系统 / 多系统 / 分布层）→ ② P_seb 物理层（Stage-A 白盒）→ ③ P1·SEB 融合层（${_CUR_P1_VER} · Stage-B）→ ④ L2 评估面板`,
+   note:`全链统一结构：总览（宪章 240）→ ① P0 盘前（${_CUR_P0_RULE}${_P0_V16_META_NOW.isV16 ? " · 全天集合契约" : ""}：单系统 / 多系统 / 分布层）→ ② P_seb 物理层（Stage-A 白盒）→ ③ P1·SEB 融合层（${_CUR_P1_VER} · Stage-B）→ ④ L2 评估面板`,
    sections:[
      {box:"总览：现行全链与模型准不准", nav:"总览", kind:"audit",
       note:"现行全链状态 · 宪章 240 评估（LogScore / CRPS / Brier）· 逐站校准排序",
       sections:[[modelChainSummary,"现行全链状态"],[modelAccuracyBoard,"模型准不准 · 总检"],
         [stationCalibrationRank,"逐站校准排序"]]},
-     {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
-      note:`单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 [含 Aurora 0.25° AI / WeatherNext 3 5km] ＋ ${_ENS_FAM_TOTAL_NOW} 套原生集合宽度）→ 多系统（${_ENS_FAM_TOTAL_NOW} 家族权重＋精度感知 F 融合）→ 分布层（${_NGR_THETA_DIM_NOW} 维偏斜 Student-t ＋ 单调 Copula 校准）`,
+     {box:`① P0 盘前概率（${_CUR_P0_RULE}${_P0_V16_META_NOW.isV16 ? " · 全天契约" : ""}）`, nav:"P0", kind:"live",
+      note:_P0_V16_META_NOW.isV16
+        ? `单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 ＋ ${_ENS_FAM_TOTAL_NOW} 套全天原生集合 [init≤当地00:00, 含h48_plus] ＋ 半桶软封顶±${_P0_V16_META_NOW.cap}°C）→ 多系统（${_ENS_FAM_TOTAL_NOW} 家族权重＋全队 MAE 诊断＋精度感知 F 融合）→ 分布层（${_NGR_THETA_DIM_NOW} 维偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}${_P0_V16_META_NOW.arm04 ? " ＋ Arm-04 24h闭环" : ""} ＋ S3b 手术式变换审计）`
+        : `单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 [含 Aurora 0.25° AI / WeatherNext 3 5km] ＋ ${_ENS_FAM_TOTAL_NOW} 套原生集合宽度）→ 多系统（${_ENS_FAM_TOTAL_NOW} 家族权重＋精度感知 F 融合）→ 分布层（${_NGR_THETA_DIM_NOW} 维偏斜 Student-t ＋ 单调 Copula 校准）`,
       subnav:[["sec-model-1-0","单系统"],["sec-model-1-2","多系统"],["sec-model-1-3","分布层"]],
       sections:[[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
         [ngrWeightsSection,"在服务的权重"],[ngrCoreSection,"分布回归"]]},
@@ -813,9 +825,13 @@ const LANES = {
     role:"样本外 CRPS / Brier / NLL 够不够格"},
   // Charter 281: what P0 serves (dynamic current P0 rule).
   "分布回归": {layer:`概率层 · 分布（${_CUR_P0_RULE}）`, status:"live",
-    role:"Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},
+    role:_P0_V16_META_NOW.isV16
+      ? `Fernandez-Steel 偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}：全天集合契约＋半桶软封顶 ±${_P0_V16_META_NOW.cap}°C＋S3b 手术式变换审计＋49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验；零回退解耦旧链`
+      : "Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},
   "在服务的权重": {layer:`概率层 · 融合（${_CUR_P0_RULE}）`, status:"live",
-    role:"分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/RMSE²）＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"},
+    role:_P0_V16_META_NOW.isV16
+      ? "全天集合契约（init≤当地00:00）＋ 分布回归家族乘子 w_st·g_st·e^β（全提前量 1/RMSE² 技能锐化）＋ 全队 MAE 只读诊断 ＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"
+      : "分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/RMSE²）＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"},
   "确定性预报去偏": {layer:`概率层 · 单系统（${_CUR_P0_RULE}）`, status:"live",
     role:`${_DET_TOTAL_NOW} 家纯原生确定性（含 Aurora 0.25° AI lsm门控 / WeatherNext 3 5km 站点头）L1地形＋L2长短双窗(120d+6.5d)＋因果 GFS_SFLUX(0.015°C)＋逆 MAE²×账龄加权，输出均值 F 与内部离散 SD_w`},
   "逐站校准排序": {layer:"概率层 · 读数", status:"audit",
