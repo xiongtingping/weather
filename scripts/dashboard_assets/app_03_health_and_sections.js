@@ -2225,14 +2225,14 @@ function psebPhysicsBoard(){
   // 1) Live 18h P_seb mean / variance / mixture summary cards (strictly decoupled prior vs censored floor)
   const sStat = k => PS[k] || {};
   const liveMvBox = PL.station_count ? `<div id="pseb-mv" class="os-box" style="margin-top:10px">
-    <div class="os-box-t">实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²（最近 ${L.hours ?? 18}h · ${PL.station_count} 站 · 物理先验与截断期望严格解耦）</div>
+    <div class="os-box-t">实盘全队 P<sub>seb</sub> 均值 · 尺度 σ · 方差 σ²（最近 ${L.hours ?? 18}h · ${PL.station_count} 站）</div>
     <div class="sd-pnl-g" style="margin-top:6px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
-      <div class="sd-pnl-c"><span>物理均值偏移 Δμ (μ<sub>fut</sub>−c<sub>fut</sub>)</span><b>${f3(sStat("delta_mu_c").mean)}°C</b><i>SD ${n3(sStat("delta_mu_c").sd)}°C · [P10,P90] [${f3(sStat("delta_mu_c").p10)}, ${f3(sStat("delta_mu_c").p90)}]</i></div>
-      <div class="sd-pnl-c"><span>截断下界抬升 (E[T|≥obs]−μ<sub>fut</sub>)</span><b>${f3(sStat("floor_lift_c").mean)}°C</b><i>中位 ${f3(sStat("floor_lift_c").median)}°C · 最大 ${f3(sStat("floor_lift_c").max)}°C</i></div>
-      <div class="sd-pnl-c"><span>校准标准差 σ<sub>e</sub>（原始 σ<sub>fut</sub>）</span><b>${n3(sStat("sigma_eff_c").median)}°C</b><i>均值 ${n3(sStat("sigma_eff_c").mean)}° · 原始中位 ${n3(sStat("sigma_fut_c").median)}° · [${n2(sStat("sigma_eff_c").p10)}, ${n2(sStat("sigma_eff_c").p90)}]</i></div>
-      <div class="sd-pnl-c"><span>实盘尺度方差 σ<sub>e</sub>²（°C²）</span><b>${n3(sStat("var_eff_c2").median)}°C²</b><i>均值 ${n3(sStat("var_eff_c2").mean)} · [P10,P90] [${n2(sStat("var_eff_c2").p10)}, ${n2(sStat("var_eff_c2").p90)}]</i></div>
-      <div class="sd-pnl-c"><span>Student-t 理论总方差 ν/(ν−2)·σ<sub>e</sub>²</span><b>${n3(sStat("theo_var_c2").median)}°C²</b><i>均值 ${n3(sStat("theo_var_c2").mean)} · ν 中位 ${n2(sStat("nu").median)}（重尾放大）</i></div>
-      <div class="sd-pnl-c"><span>M4 阻尼变速箱 ρ<sub>static</sub>→ρ<sub>eff</sub></span><b>${n2(sStat("rho_static").median)} → ${n2(sStat("rho_eff").median)}</b><i>g<sub>m4</sub> 均 ${n3(sStat("m4_gate").mean)} · w<sub>seb</sub> ${n2(sStat("w_seb").median)} · 2h 鞭打均 ${n3(sStat("whipsaw_2h_c").mean)}°</i></div>
+      <div class="sd-pnl-c" title="未截断物理均值偏移 μ_fut − c_fut"><span>物理均值偏移 Δμ</span><b>${f3(sStat("delta_mu_c").mean)}°C</b><i>SD ${n3(sStat("delta_mu_c").sd)}°C · [P10,P90] [${f3(sStat("delta_mu_c").p10)}, ${f3(sStat("delta_mu_c").p90)}]</i></div>
+      <div class="sd-pnl-c" title="硬下界截断抬升 E[T|T≥已报最高] − μ_fut"><span>截断下界抬升</span><b>${f3(sStat("floor_lift_c").mean)}°C</b><i>中位 ${f3(sStat("floor_lift_c").median)}°C · 最大 ${f3(sStat("floor_lift_c").max)}°C</i></div>
+      <div class="sd-pnl-c" title="校准后有效标准差 σ_e（括号内原始 σ_fut 中位）"><span>校准标准差 σ<sub>e</sub></span><b>${n3(sStat("sigma_eff_c").median)}°C</b><i>均值 ${n3(sStat("sigma_eff_c").mean)}° · 原始 ${n3(sStat("sigma_fut_c").median)}°</i></div>
+      <div class="sd-pnl-c" title="尺度方差 σ_e² (°C²)"><span>实盘尺度方差 σ<sub>e</sub>²</span><b>${n3(sStat("var_eff_c2").median)}°C²</b><i>均值 ${n3(sStat("var_eff_c2").mean)} · [P10,P90] [${n2(sStat("var_eff_c2").p10)}, ${n2(sStat("var_eff_c2").p90)}]</i></div>
+      <div class="sd-pnl-c" title="Student-t 理论总方差 [ν/(ν−2)]·σ_e²"><span>Student-t 理论总方差</span><b>${n3(sStat("theo_var_c2").median)}°C²</b><i>均值 ${n3(sStat("theo_var_c2").mean)} · ν 中位 ${n2(sStat("nu").median)}</i></div>
+      <div class="sd-pnl-c" title="M4 阻尼前后传导率 ρ_static → ρ_eff"><span>阻尼传导率 ρ</span><b>${n2(sStat("rho_static").median)} → ${n2(sStat("rho_eff").median)}</b><i>g<sub>m4</sub> ${n3(sStat("m4_gate").mean)} · w<sub>seb</sub> ${n2(sStat("w_seb").median)} · 2h 鞭打 ${n3(sStat("whipsaw_2h_c").mean)}°</i></div>
     </div>
   </div>` : "";
 
@@ -2325,20 +2325,23 @@ function psebPhysicsBoard(){
     : `单模 ${REG.station_season_count ?? "—"}×${REG.station_season_active_dims ?? "—"} + ${REG.global_extra_dof ?? "—"} 全局`;
   const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid #f59e0b">
     <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <span>Stage-A 三层收缩正则与参数体检（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）</span>
+      <span>Stage-A 参数与正则体检</span>
       <span>${regSrcTag}</span>
-    </div>
-    <div class="mono" style="font-size:12px;margin:6px 0;padding:6px 8px;border-radius:6px;background:rgba(148,163,184,.08);line-height:1.6">
-      <b>三层 L2 正则指数：</b>
-      Fleet <code>reg_fl=${fmtExp(REG.reg_fl)}</code> → 7 Archetypes <code>reg_arch=${fmtExp(REG.reg_arch)}</code> → Station×Season <code>reg_st=${fmtExp(REG.reg_st_base)}</code>（常规/动力学）· <code>${fmtExp(REG.reg_st_scale)}</code>（尺度）· <code>${fmtExp(REG.reg_st_upper_air)}</code>（高空/峰后 φ[18..28]）· <code>ν=${fmtExp(REG.reg_st_nu)}</code>（全局池化）
-      ｜ <b>EB 缩放：</b><code>${h(REG.eb_formula || "eb = clip(2500 / n_s, 0.25, 1.50)")}</code>
     </div>
     <div class="sd-pnl-g sd-kpi4" style="margin-top:6px">
       <div class="sd-pnl-c ${REG.nominal_active_dof > 2500 ? "down" : "up"}"><span>单模式名义活跃 DOF</span><b>${Number(REG.nominal_active_dof).toLocaleString()} 参</b><i>${h(edfTxt)}</i></div>
       <div class="sd-pnl-c ${(REG.mean_pinned_zero_pct || 0) >= 20 ? "down" : "up"}"><span>活跃均值平均卡零率</span><b>${REG.mean_pinned_zero_pct == null ? "—" : Number(REG.mean_pinned_zero_pct).toFixed(1) + "%"}</b><i>高卡零槽(≥35%)：${REG.mean_high_zero_slot_count ?? 0} / ${SB.active_mean_count ?? 21}</i></div>
-      <div class="sd-pnl-c ${(REG.outlier_gt35_total || 0) > 0 ? "down" : "up"}"><span>G1-Dynamics 离群 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
-      <div class="sd-pnl-c ${(REG.b0_span || 0) >= 1.0 ? "down" : "up"}"><span>截距 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
+      <div class="sd-pnl-c ${(REG.outlier_gt35_total || 0) > 0 ? "down" : "up"}"><span>离群异常 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
+      <div class="sd-pnl-c ${(REG.b0_span || 0) >= 1.0 ? "down" : "up"}"><span>偏置 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
     </div>
+    <details style="margin-top:6px">
+      <summary class="muted" style="cursor:pointer;font-size:11px">正则超参与缩放公式（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）</summary>
+      <div class="mono" style="font-size:11.5px;margin:5px 0 0;padding:6px 8px;border-radius:6px;background:rgba(148,163,184,.08);line-height:1.6">
+        <b>Stage-A 三层收缩正则与参数体检（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）：</b>
+        Fleet <code>reg_fl=${fmtExp(REG.reg_fl)}</code> → 7 Archetypes <code>reg_arch=${fmtExp(REG.reg_arch)}</code> → Station×Season <code>reg_st=${fmtExp(REG.reg_st_base)}</code>（常规/动力学）· <code>${fmtExp(REG.reg_st_scale)}</code>（尺度）· <code>${fmtExp(REG.reg_st_upper_air)}</code>（高空/峰后 φ[18..28]）· <code>ν=${fmtExp(REG.reg_st_nu)}</code>（全局池化）
+        ｜ <b>EB 缩放：</b><code>${h(REG.eb_formula || "eb = clip(2500 / n_s, 0.25, 1.50)")}</code>
+      </div>
+    </details>
   </div>` : "";
 
   // Module 1: Single-station x season 49-dim inspector + Outlier/Pinned-zero Radar
@@ -2460,12 +2463,23 @@ function psebPhysicsBoard(){
     <td class="mono">${s.nu_median == null ? "—" : Number(s.nu_median).toFixed(2)}</td></tr>`).join("");
 
   const formulaBox = `<div${PL.station_count ? "" : ' id="pseb-mv"'} class="card" style="margin-top:8px;border-left:3px solid #38bdf8;font-size:12.5px;line-height:1.65">
-    <div style="font-weight:700;margin-bottom:4px">白盒前向方程（无黑箱 · 算术守恒 · 单次左删失）</div>
-    <div class="mono" style="font-size:12px">
-      <div><b>① 物理均值</b>：μ<sub>fut</sub> = c<sub>fut</sub> + ρ(τ)·T<sub>dev</sub> + b<sub>0</sub>·rem + Σ<sub>j=0..28</sub> φ<sub>j</sub>·θ<sub>j</sub> + θ<sub>8</sub>·y<sub>day</sub>·(1−ρ)，其中 ρ(τ) = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²)·(1 − κ·g<sub>m4</sub>)</div>
-      <div><b>② 尺度与方差</b>：σ<sub>fut</sub> = σ<sub>fl</sub> + exp(Σ<sub>k=0..14</sub> x<sub>k</sub>·s<sub>k</sub>) → σ<sub>b</sub> = σ<sub>fut</sub>·exp(s<sub>0</sub>+s<sub>1</sub>rem+s<sub>2</sub>τ·rem) → 尺度方差 σ<sub>e</sub>² = σ<sub>b</sub>² + (rem/12)·I<sub>整度</sub>，Student-t 理论总方差 Var(T) = [ν/(ν−2)]·σ<sub>e</sub>²</div>
-      <div><b>③ 三态突破混合 + A2Floor + 硬下界</b>：P<sub>seb</sub> = (1−w<sub>tail</sub>)·[(1−π<sub>bk</sub>−π<sub>adv</sub>)·t<sub>ν</sub>(μ<sub>lk</sub>,σ<sub>e</sub>) + π<sub>bk</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>bk</sub>,σ<sub>e</sub>) + π<sub>adv</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>adv</sub>,σ<sub>e</sub>)] + w<sub>tail</sub>·t<sub>ν_tail</sub>(max(μ<sub>lk</sub>,T<sub>obs</sub>),σ<sub>tail</sub>)，对 T &lt; T<sub>obs</sub> 做单次左删失归并至最低活桶。</div>
+    <div style="font-weight:700;margin-bottom:4px">P<sub>seb</sub> 计算逻辑（3 步）</div>
+    <div style="display:grid;gap:2px">
+      <div><b>① 物理均值</b>：从盘前基准曲线出发，叠加当前实况温差与 6 大物理通道修正</div>
+      <div><b>② 尺度与方差</b>：按剩余时间与不确定性算标准差，叠加重尾缓冲防极端跳变</div>
+      <div><b>③ 混合与硬下界</b>：综合常态 / 破雾 / 平流三种可能，剔除低于已出最高温的不可能低温</div>
     </div>
+    <details style="margin-top:6px">
+      <summary class="muted" style="cursor:pointer;font-size:11px">技术细节与白盒前向方程</summary>
+      <div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)">
+        <div style="font-weight:700;margin-bottom:4px">白盒前向方程（无黑箱 · 算术守恒 · 单次左删失）</div>
+        <div class="mono" style="font-size:11.5px;line-height:1.55">
+          <div><b>① 物理均值</b>：μ<sub>fut</sub> = c<sub>fut</sub> + ρ(τ)·T<sub>dev</sub> + b<sub>0</sub>·rem + Σ<sub>j=0..28</sub> φ<sub>j</sub>·θ<sub>j</sub> + θ<sub>8</sub>·y<sub>day</sub>·(1−ρ)，其中 ρ(τ) = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²)·(1 − κ·g<sub>m4</sub>)</div>
+          <div><b>② 尺度与方差</b>：σ<sub>fut</sub> = σ<sub>fl</sub> + exp(Σ<sub>k=0..14</sub> x<sub>k</sub>·s<sub>k</sub>) → σ<sub>b</sub> = σ<sub>fut</sub>·exp(s<sub>0</sub>+s<sub>1</sub>rem+s<sub>2</sub>τ·rem) → 尺度方差 σ<sub>e</sub>² = σ<sub>b</sub>² + (rem/12)·I<sub>整度</sub>，Student-t 理论总方差 Var(T) = [ν/(ν−2)]·σ<sub>e</sub>²</div>
+          <div><b>③ 三态突破混合 + A2Floor + 硬下界</b>：P<sub>seb</sub> = (1−w<sub>tail</sub>)·[(1−π<sub>bk</sub>−π<sub>adv</sub>)·t<sub>ν</sub>(μ<sub>lk</sub>,σ<sub>e</sub>) + π<sub>bk</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>bk</sub>,σ<sub>e</sub>) + π<sub>adv</sub>·t<sub>ν</sub>(μ<sub>lk</sub>+Δμ<sub>adv</sub>,σ<sub>e</sub>)] + w<sub>tail</sub>·t<sub>ν_tail</sub>(max(μ<sub>lk</sub>,T<sub>obs</sub>),σ<sub>tail</sub>)，对 T &lt; T<sub>obs</sub> 做单次左删失归并至最低活桶。</div>
+        </div>
+      </div>
+    </details>
   </div>`;
 
   const p1VerS = SB.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
@@ -2489,38 +2503,41 @@ function psebPhysicsBoard(){
       <tbody>${chRows}</tbody>
     </table></div>
   </div>` : ""}
-  <div class="grid g2" style="margin-top:8px">
-    <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
-      <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
-        <tr><td class="mono">a0 / a1 / a2</td><td class="mono">${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)}</td><td class="mono">${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</td><td class="muted">实况偏离传导率 ρ(τ)</td></tr>
-        <tr><td class="mono">b0_rem</td><td class="mono">${f4(FS.b0_rem)}</td><td class="mono">${f4(MO.b0_rem)}</td><td class="muted">剩余日照基准项 b₀·rem</td></tr>
-        <tr><td class="mono">m4_kappa / ν</td><td class="mono">${GMT_FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${GMT_MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
-        <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(GMT_FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(GMT_MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
-      </tbody></table>
+  <details class="note" style="margin-top:10px">
+    <summary style="cursor:pointer;font-size:12px;font-weight:600">底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
+    <div class="grid g2" style="margin-top:8px">
+      <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
+        <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
+          <tr><td class="mono">a0 / a1 / a2</td><td class="mono">${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)}</td><td class="mono">${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</td><td class="muted">实况偏离传导率 ρ(τ)</td></tr>
+          <tr><td class="mono">b0_rem</td><td class="mono">${f4(FS.b0_rem)}</td><td class="mono">${f4(MO.b0_rem)}</td><td class="muted">剩余日照基准项 b₀·rem</td></tr>
+          <tr><td class="mono">m4_kappa / ν</td><td class="mono">${GMT_FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${GMT_MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
+          <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(GMT_FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(GMT_MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
+        </tbody></table>
+      </div>
+      <div class="card"><div class="muted">模块 ② · 三态突破混合分支（辐射破雾 + 冷垫平流 + A2Floor 重尾垫层）</div>
+        <table style="margin-top:6px;width:auto"><thead><tr><th>分支</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理机制</th></tr></thead><tbody>
+          <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(GMT_FS.mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
+          <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(GMT_FS.adv_mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
+          <tr><td><b>A2Floor</b> [ε,σ,ν]</td><td class="mono" colspan="2">${A2.eps_tail ?? "—"} / ${A2.sigma_tail_c ?? "—"}°C / ${A2.nu_tail ?? "—"}（0-DOF 固定）</td><td class="muted">早中盘极端突变重尾垫层，23h 归零</td></tr>
+        </tbody></table>
+      </div>
     </div>
-    <div class="card"><div class="muted">模块 ② · 三态突破混合分支（辐射破雾 + 冷垫平流 + A2Floor 重尾垫层）</div>
-      <table style="margin-top:6px;width:auto"><thead><tr><th>分支</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理机制</th></tr></thead><tbody>
-        <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(GMT_FS.mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
-        <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(GMT_FS.adv_mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
-        <tr><td><b>A2Floor</b> [ε,σ,ν]</td><td class="mono" colspan="2">${A2.eps_tail ?? "—"} / ${A2.sigma_tail_c ?? "—"}°C / ${A2.nu_tail ?? "—"}（0-DOF 固定）</td><td class="muted">早中盘极端突变重尾垫层，23h 归零</td></tr>
-      </tbody></table>
+    ${regBox}
+    <div class="os-box" style="margin-top:10px">
+      <div class="os-box-t">均值通量算子全表：φ[0..28]（${SB.active_mean_count ?? 19} 活跃单调 + ${SB.retired_mean_count ?? 10} 原地冻结退役 · 含 ${ssTot} 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
+      <div class="scroll" style="max-height:420px"><table class="os-tab">
+        <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
+        <tbody>${meanRows}</tbody>
+      </table></div>
     </div>
-  </div>
-  ${regBox}
-  <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">均值通量算子全表：φ[0..28]（${SB.active_mean_count ?? 19} 活跃单调 + ${SB.retired_mean_count ?? 10} 原地冻结退役 · 含 ${ssTot} 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
-    <div class="scroll" style="max-height:420px"><table class="os-tab">
-      <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
-      <tbody>${meanRows}</tbody>
-    </table></div>
-  </div>
-  <div class="os-box" style="margin-top:10px">
-    <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（${SB.active_scale_count ?? 10} 活跃 + ${SB.retired_scale_count ?? 5} 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
-    <div class="scroll" style="max-height:360px"><table class="os-tab">
-      <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
-      <tbody>${scaleRows}</tbody>
-    </table></div>
-  </div>
+    <div class="os-box" style="margin-top:10px">
+      <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（${SB.active_scale_count ?? 10} 活跃 + ${SB.retired_scale_count ?? 5} 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
+      <div class="scroll" style="max-height:360px"><table class="os-tab">
+        <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
+        <tbody>${scaleRows}</tbody>
+      </table></div>
+    </div>
+  </details>
   ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
     <details class="note" style="margin:6px 0">
       <summary style="font-size:12px;cursor:pointer">📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
@@ -2804,12 +2821,23 @@ function mosBayesBoard(){
         </details>
       </div>`
     : `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
-        <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
-        <div class="mono" style="font-size:12px">
-          <div><b>① 先条件截断 P0</b>：先按实测硬下界 {b ≥ b<sub>obs</sub>} 重归一得到 P<sub>0|L</sub>（保留原温度 1.0），计算 μ<sub>0|L</sub>、σ<sub>0|L</sub></div>
-          <div><b>② 信息权重与精度门控</b>：w<sub>raw</sub> = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²+0·rprec<sub>L</sub>)，log g = g<sub>0</sub>+g<sub>1</sub>rem+g<sub>mid</sub>τ·rem+g<sub>sig0</sub>rem·log(σ<sub>0|L</sub>/1.2)+k<sub>dis</sub>·|μ<sub>seb</sub>−μ<sub>0|L</sub>|</div>
-          <div><b>③ 中心去收缩与对数-线性融合</b>：shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·(μ<sub>seb</sub>−μ<sub>0|L</sub>)，λ<sub>lin</sub> = 0.35·σ(raw_lam)（FULL_SAT=${FS.lam_lin ?? "—"} / METAR_ONLY=${MO.lam_lin ?? "—"}），合并 P<sub>0|L</sub> 与 P<sub>seb</sub> 输出校准后 P1。</div>
+        <div style="font-weight:700;margin-bottom:4px">Stage-B 融合逻辑（3 步）</div>
+        <div style="display:grid;gap:2px">
+          <div><b>① 条件截断 P<sub>0</sub></b>：按实测硬下界剔除死桶后重归一</div>
+          <div><b>② 动态权重</b>：按时段与不确定性计算实况与先验权重</div>
+          <div><b>③ 融合输出</b>：去收缩后合并 P<sub>0</sub> 与 P<sub>seb</sub> 输出 <b>P<sub>1</sub></b></div>
         </div>
+        <details style="margin-top:6px">
+          <summary class="muted" style="cursor:pointer;font-size:11px">技术细节与白盒方程</summary>
+          <div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)">
+            <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
+            <div class="mono" style="font-size:11.5px;line-height:1.55">
+              <div><b>① 先条件截断 P0</b>：先按实测硬下界 {b ≥ b<sub>obs</sub>} 重归一得到 P<sub>0|L</sub>（保留原温度 1.0），计算 μ<sub>0|L</sub>、σ<sub>0|L</sub></div>
+              <div><b>② 信息权重与精度门控</b>：w<sub>raw</sub> = σ(a<sub>0</sub>+a<sub>1</sub>τ+a<sub>2</sub>τ²+0·rprec<sub>L</sub>)，log g = g<sub>0</sub>+g<sub>1</sub>rem+g<sub>mid</sub>τ·rem+g<sub>sig0</sub>rem·log(σ<sub>0|L</sub>/1.2)+k<sub>dis</sub>·|μ<sub>seb</sub>−μ<sub>0|L</sub>|</div>
+              <div><b>③ 中心去收缩与对数-线性融合</b>：shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·(μ<sub>seb</sub>−μ<sub>0|L</sub>)，λ<sub>lin</sub> = 0.35·σ(raw_lam)（FULL_SAT=${FS.lam_lin ?? "—"} / METAR_ONLY=${MO.lam_lin ?? "—"}），合并 P<sub>0|L</sub> 与 P<sub>seb</sub> 输出校准后 P1。</div>
+            </div>
+          </div>
+        </details>
       </div>`;
 
   const fgPass = FG.available ? Boolean(FG.all_pass) : true;
