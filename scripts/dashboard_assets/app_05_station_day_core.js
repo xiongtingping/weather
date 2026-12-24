@@ -224,53 +224,16 @@ function sdLegacyP1(day){
 }
 
 function sdChain(day){
-  const arrow = (word, tip) => `<div class="sd-chain-a" title="${sdEsc(tip)}"><span>→</span><small>${word}</small></div>`;
-  // User 2026-10-26 「我看不出确定性预报和p0的关系」: the first arrow says how far F
-  // moved P0's centre -- its share of the gap between F and the ensemble centre.
   const ngrObj = (((day.stages || {})["P0"] || {}).ngr) || {};
-  const ct = ngrObj.centre_terms;
   const ngrRuleLabel = ngrObj.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
-  const hasDedDet = !!((((day.deterministic || {}).f) || {}).dedicated);
-  const fWord = ct ? `${hasDedDet ? "确定性拉" : "F 拉"} ${sdTempSg(ct.f_pull_c, 2, day)}` : "回归输入";
-  const fTip = ct
-    ? (hasDedDet
-        ? `P0 中心＝集合中心 ${sdTemp(ct.ensemble_c, 2, day)} ＋ 确定性拉动 ${sdTempSg(ct.f_pull_c, 2, day)}（确定性去偏基值与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdTempSg(ct.radiation_c, 2, day)} ＋ 常数 ${sdTempSg(ct.constant_c, 2, day)}（宪章 281 · ${ngrRuleLabel}）`
-        : `P0 中心＝集合中心 ${sdTemp(ct.ensemble_c, 2, day)} ＋ F 拉动 ${sdTempSg(ct.f_pull_c, 2, day)}（F 与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%）＋ 辐射 ${sdTempSg(ct.radiation_c, 2, day)} ＋ 常数 ${sdTempSg(ct.constant_c, 2, day)}（宪章 281 · ${ngrRuleLabel}）`)
-    : "纯原生确定性预报（全球＋≤36h 区域高分）经 L1 地形与 L2 逐站双窗去偏、逆 MAE² 与账龄加权合成 F 与内部离散 SD_w，与各家集合一起进 P0 分布回归（宪章 281）";
-  const p1 = (day.stages || {})["P1"];
-  const isSebP1 = !!(p1 && (p1.probability_method === "P0_SEB_BAYES" || String(p1.version || "").startsWith("p0_seb_bayes_") || p1.seb));
-  const sebW = isSebP1 && p1.seb && p1.seb.w_seb != null ? ` · w ${Math.round(p1.seb.w_seb * 100)}%` : "";
-  const mosWord = isSebP1 && p1.delta_total_c != null
-    ? `× SEB ${sdTempSg(p1.delta_total_c, 2, day)}${sebW}`
-    : p1 && p1.probability_method === "P0_MOS_BAYES" && p1.delta_total_c != null
-    ? `× MOS ${sdTempSg(p1.delta_total_c, 2, day)}`
-    : "× SEB 贝叶斯";
-  const p1VerChain = (p1 && p1.version) || (typeof curP1Ver === "function" ? curP1Ver() : "P1");
-  const wbChain = (typeof D !== "undefined" && D && D.seb_bayes_whitebox) || {};
-  const hsChain = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
-  const isV32Chain = wbChain.stage_b_pooling_mode === "S3_SERIAL_PCHIP_D3_V32" || /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(p1VerChain));
-  const d3OnChain = wbChain.enable_d3 === true;
-  const bModeChain = String(hsChain.brake_mode || "p1_entropy_brake").toLowerCase();
-  const brakeDescChain = bModeChain === "p1_entropy_brake"
-    ? `纯P1归一化香农熵刹车（cH=${hsChain.brake_entropy_c ?? 0.055}，零Stage-A耦合）`
-    : (bModeChain === "lcb_var_brake"
-      ? `Brake_LCB_VAR06（λ=${hsChain.brake_lcb_lambda ?? 0.75}, c0=${hsChain.brake_var_c0 ?? 0.06}, c1=${hsChain.brake_center_c1 ?? 0.02}）`
-      : `legacy_disagree_k（k=${hsChain.disagree_penalty_k ?? 0.25}）`);
-  const mosTip = isSebP1
-    ? (isV32Chain
-      ? `P1（${p1VerChain} · ${wbChain.stage_b_pooling_mode || "串行解耦"}）＝Stage-A 三态物理核${d3OnChain ? "＋D3 细网格自校准输出 P_seb_cal" : ""} → Stage-B 纯 NumPy PCHIP 刚性平移＋Condition-First 外置总温控串行贝叶斯更新（${wbChain.active_pool_count ?? 10} 活跃标量，零 CDF 回调，盘中 P0 换根零旧锚残留）→ 下游 ${brakeDescChain}；零宽限，不回退旧 P1。`
-      : `P1（${p1VerChain}）＝盘中三态物理推演（维持态 / 破云态 / 平流突破态，全字段机场报文＋卫星日照）× 极简融合（${wbChain.active_pool_count ?? 10} 活跃标量，先排除已超低温桶再融合，零气象补丁、零单站特权，含防极端归零保底）；零宽限，不回退旧 P1。`)
-    : `P1（${p1VerChain} / p0_mos_bayes_v10）＝盘前预报 × 盘中实况更新，并排除低于已出最高温的温度桶；零宽限，不回退旧 P1。`;
   const det = sdDeterministic(day, true);
   const p = sdProbabilityCards(day, true);
   const reports = sdTafMetar(day);
-  // User 2026-12-09: P1 概率（P0＋SEB）已移至「SEB-BSM 盘中物理状态机与时间轴」下方；
-  // 顶部「模型概率」板块专注上游盘前输入（确定性预报 · P0 分布回归）。
   const modelsHtml = sdModels(day);
   const modelsInner = modelsHtml
-    ? `<div class="sd-models-inner" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"><div class="sd-box-h" style="margin-bottom:6px">模型明细 <small>确定性预报明细 · 集合模型 run 与权重</small></div>${modelsHtml}</div>`
+    ? `<details class="sd-fold-recent" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" data-sd-fold="upstream-models-detail"><summary>模型明细（单一预报 & 集合各轮起报与权重）</summary><div class="sd-models-inner" style="margin-top:6px">${modelsHtml}</div></details>`
     : "";
-  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>双通道输入（原生确定性 F ＋ 全天集合）→ ${sdEsc(ngrRuleLabel)}（${mosWord}）</small></div>
+  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>均值 → 方差 → 分布（${sdEsc(ngrRuleLabel)}，供给下方盘中更新）</small></div>
     <div class="sd-chain sd-upstream-row${det ? "" : " sd-chain-1"}">${det || ""}${p.P0 || ""}</div>
     ${modelsInner}</section>
     ${reports ? `<div class="sd-four sd-reports">${reports}</div>` : ""}`;
@@ -513,11 +476,11 @@ function sdDeterministic(day, chain){
       ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
     const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 拉动权重 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
-    return sdChainCard({title, tag: `${ngr.rule || "P0"} · 单一预报`, color: SD_COL.DET, trend, body2,
+    return sdChainCard({title: "单一预报（F）", tag: `${ngr.rule || "P0"} · 均值/分歧`, color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
       value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；按真实权重降序排列`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 最终中心"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权`)}">${rows.length} 家按精度加权${ngr.sd_det_c != null ? ` · 各家分歧 ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（执行层对照，不进盘前概率）">挂牌前 ${sdTemp(F.f_c, 2, day)}</span>`,
+      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（执行层对照，不进盘前概率）">挂牌前 ${sdTemp(F.f_c, 2, day)}</span>`,
       body, foot: "按权重从高到低排；角标＝占比 %（高亮≥15%），箭头＝比上一轮变化"});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,

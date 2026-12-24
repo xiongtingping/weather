@@ -338,7 +338,7 @@ const modHtml = sdModels({
     }
   }
 });
-for (const tok of ['sd-ngr-caps', '仅用午夜前起报', '单次纠偏 ≤0.40°C', '概率校准开', '升温曲线对齐', 'WeatherNext 已参与', 'sd-ngr-wf', '云量/时段/地形', '最终中心', '各家分歧 0.42°C', '全天轮次替换：ECMWF_IFS_ENS_OPEN_PF50(24日00Z→23日18Z)', '午夜截断剔除：NOAA_GEFS_05']) {
+for (const tok of ['盘前概率（p0_ngr_v16）', '<b>均值</b>', 'sd-ngr-wf', '云量/时段/地形', '最终中心', '<b>方差</b>', '各家分歧 <b>0.42°C</b>', '<b>分布</b>', '全天轮次替换：ECMWF_IFS_ENS_OPEN_PF50(24日00Z→23日18Z)', '午夜截断剔除：NOAA_GEFS_05']) {
   if (!cardHtml.includes(tok)) { console.error('CARD MISSING:', tok); process.exit(2); }
 }
 for (const tok of ['>全天替<', '2026-12-24T00:00:00Z 已回退为全天轮次 2026-12-23T18:00:00Z', '>午夜截断剔除<']) {

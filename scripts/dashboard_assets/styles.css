@@ -1060,6 +1060,7 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-ngr-guard.warn{border-color:color-mix(in srgb,#d97706 45%,transparent);background:color-mix(in srgb,#d97706 9%,transparent);color:var(--pill-amber-fg)}
 .sd-ngr-guard.ok{border-color:color-mix(in srgb,#0f766e 35%,transparent);background:color-mix(in srgb,#0f766e 7%,transparent);color:#0f766e}
 .sd-det-wt{font-weight:700;color:var(--accent,#0969da)}
+.sd-ngr-sec{font-size:10.5px;color:var(--muted);line-height:1.35;margin-top:3px}.sd-ngr-sec b{color:var(--text);font-weight:700}
 .sd-fold-recent{margin-top:6px}
 .sd-fold-recent>summary{cursor:pointer;font-size:11px;color:var(--muted);padding:4px 8px;border-radius:6px;background:color-mix(in srgb,var(--line) 22%,transparent);user-select:none;list-style:none}
 .sd-fold-recent>summary::-webkit-details-marker{display:none}
