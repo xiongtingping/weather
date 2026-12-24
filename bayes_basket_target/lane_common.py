@@ -766,6 +766,14 @@ def record_consumed_ask_depth(
         del entries[:-32]
 
 
+def _ts_ge(fill_ts: str, obs_ts: str) -> bool:
+    """Compare UTC ISO timestamps chronologically (avoids ASCII mismatch like 'Z' > '.')."""
+    try:
+        return _utc(fill_ts) >= _utc(obs_ts)
+    except (ValueError, TypeError):
+        return fill_ts >= obs_ts
+
+
 def _apply_consumed_ask_depth_overlay(
     conn: sqlite3.Connection,
     *,
@@ -774,12 +782,13 @@ def _apply_consumed_ask_depth_overlay(
     buckets: Sequence[Mapping[str, Any]],
     observed_at: str,
 ) -> list[dict[str, Any]]:
-    """Deduct intra-cycle consumed ask USDC from any bucket whose WS snapshot ``observed_at``
-    is older than or equal to the fill timestamp; auto-prunes once WS advances past the fill."""
+    """Deduct intra-cycle consumed ask USDC from any bucket whose WS snapshot ``book_observed_at``
+    (or scope ``observed_at``) is older than or equal to the fill timestamp; auto-prunes once WS
+    advances past the fill."""
     scope_map = _RECENT_ASK_DEPTH_SPEND.get(_cash_scope_key(conn))
     if not scope_map:
         return [dict(b) for b in buckets]
-    obs_ts = str(observed_at or "").strip()
+    scope_obs_ts = str(observed_at or "").strip()
     out: list[dict[str, Any]] = []
     for row in buckets:
         bkt = str(row.get("bucket") or "").strip()
@@ -788,8 +797,9 @@ def _apply_consumed_ask_depth_overlay(
         if not entries:
             out.append(dict(row))
             continue
+        obs_ts = str(row.get("book_observed_at") or scope_obs_ts).strip()
         if obs_ts:
-            entries[:] = [(ts, amt) for ts, amt in entries if ts >= obs_ts]
+            entries[:] = [(ts, amt) for ts, amt in entries if _ts_ge(ts, obs_ts)]
         if not entries:
             scope_map.pop(key, None)
             out.append(dict(row))
@@ -801,14 +811,17 @@ def _apply_consumed_ask_depth_overlay(
         r2 = dict(row)
         lvls = r2.get("ask_levels")
         if isinstance(lvls, Sequence) and lvls:
-            new_lvls: list[dict[str, Any]] = []
+            parsed_lvls: list[tuple[float, float, dict[str, Any]]] = []
             for lv in lvls:
                 if not isinstance(lv, Mapping):
                     continue
                 px = float(lv.get("price") or 0.0)
                 sh = float(lv.get("shares") or 0.0)
-                if px <= 0.0 or sh <= 0.0:
-                    continue
+                if px > 0.0 and sh > 0.0:
+                    parsed_lvls.append((px, sh, dict(lv)))
+            parsed_lvls.sort(key=lambda item: item[0])
+            new_lvls: list[dict[str, Any]] = []
+            for px, sh, orig in parsed_lvls:
                 lv_usd = px * sh
                 if rem_u >= lv_usd - 1e-9:
                     rem_u -= lv_usd
@@ -817,7 +830,7 @@ def _apply_consumed_ask_depth_overlay(
                     sh = max(0.0, (lv_usd - rem_u) / px)
                     rem_u = 0.0
                 if sh > 1e-6:
-                    new_lvls.append({**dict(lv), "price": px, "shares": round(sh, 4)})
+                    new_lvls.append({**orig, "price": px, "shares": round(sh, 4)})
             r2["ask_levels"] = new_lvls
             r2["ask_available"] = bool(new_lvls)
             if new_lvls:

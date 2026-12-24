@@ -578,3 +578,99 @@ def test_b6_obs_b_max_leg_spread_010_isomorphic_guard_and_judge_parity() -> None
     assert sel_judge_ok is not None
     assert (sel_judge_ok[0], sel_judge_ok[1]) == (1, 2)
 
+
+def test_consumed_ask_depth_overlay_sorts_levels_and_compares_per_bucket_timestamps() -> None:
+    conn = sqlite3.connect(":memory:")
+    lane_common.record_consumed_ask_depth(
+        conn,
+        station_id="EHAM",
+        event_date="2026-12-24",
+        bucket="12°C",
+        observed_at_utc="2026-12-24T12:00:01Z",
+        consumed_usdc=2.0,
+    )
+    # Unsorted ask_levels & older per-bucket book_observed_at despite newer scope observed_at
+    # must deduct from best ask (0.50), NOT deep ask (0.60), and must NOT expire prematurely!
+    out = lane_common._apply_consumed_ask_depth_overlay(
+        conn,
+        station_id="EHAM",
+        event_date="2026-12-24",
+        buckets=[{
+            "bucket": "12°C",
+            "book_observed_at": "2026-12-24T12:00:00.500Z",
+            "ask_levels": [{"price": 0.60, "shares": 10.0}, {"price": 0.50, "shares": 6.0}],
+        }],
+        observed_at="2026-12-24T12:00:05.000Z",
+    )
+    assert out[0]["best_ask"] == pytest.approx(0.50)
+    assert out[0]["ask_levels"][0]["shares"] == pytest.approx(2.0)
+    assert out[0]["ask_levels"][1]["shares"] == pytest.approx(10.0)
+
+    # Different ISO format (12:00:01.500Z is chronologically AFTER fill 12:00:01Z even though ASCII '.' < 'Z')
+    # must expire the overlay cleanly.
+    out2 = lane_common._apply_consumed_ask_depth_overlay(
+        conn,
+        station_id="EHAM",
+        event_date="2026-12-24",
+        buckets=[{
+            "bucket": "12°C",
+            "book_observed_at": "2026-12-24T12:00:01.500Z",
+            "ask_levels": [{"price": 0.50, "shares": 6.0}],
+        }],
+        observed_at="2026-12-24T12:00:01.500Z",
+    )
+    assert out2[0]["ask_levels"][0]["shares"] == pytest.approx(6.0)
+    conn.close()
+
+
+def test_obs_b_orphan_custody_waits_for_inflight_partner_leg() -> None:
+    conn = _new_db()
+    conn.execute(
+        "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,settlement_timezone,"
+        "strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
+        " VALUES('cb','pb','EHAM','2026-12-24','Europe/Amsterdam','basket',?,4.0,'settled','2026-12-24T12:00:00Z','2026-12-24T12:00:00Z')",
+        ("c" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('ob1','d1','cb','12°C','t12','YES','BUY',0.40,6.0,2.4,'filled',1,'ob1','{}',?,'2026-12-24T12:00:00Z')",
+        ("d" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('ob2','d2','cb','13°C','t13','YES','BUY',0.35,6.0,2.1,'reconcile_required',1,'ob2','{}',?,'2026-12-24T12:00:01Z')",
+        ("e" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations(order_intent_id,exchange_order_id,state,filled_size,"
+        "filled_notional_usdc,updated_at) VALUES('ob1','0x1','resolved_filled',6.0,2.4,'2026-12-24T12:00:01Z')"
+    )
+    for eid, bkt, px, fill, iid, ts in (
+        ("ev_ob1", "12°C", 0.40, 6.0, "ob1", "2026-12-24T12:00:00Z"),
+        ("ev_ob2", "13°C", 0.35, 0.0, "ob2", "2026-12-24T12:00:01Z"),
+    ):
+        conn.execute(
+            "INSERT INTO obs_vs_fc_shift_lane_evaluation("
+            " evaluation_id, lane, sub_lane, shadow_control, sent, pair_group_id,"
+            " station_id, event_date, settlement_timezone, bucket, side, rule_version,"
+            " evidence_hour, price, filled_shares, order_intent_id, evaluated_at_utc)"
+            " VALUES(?,'obs_vs_fc_shift','B_afternoon_2b',0,1,'pg1','EHAM','2026-12-24',"
+            " 'Europe/Amsterdam',?,'YES','v14',13,?,?,?,?)",
+            (eid, bkt, px, fill, iid, ts),
+        )
+    # Leg 2 is still reconcile_required -> Leg 1 MUST NOT be treated as an unhedged orphan yet!
+    assert seb_lane._open_own_positions(
+        conn, now_utc="2026-12-24T12:05:00Z", lookback_days=1, include_obs_b_orphans=True
+    ) == []
+    # Once Leg 2 settles with 0 fill -> Leg 1 IS an unhedged orphan under stop-loss custody!
+    conn.execute("UPDATE basket_target_order_intents SET state='cancelled' WHERE order_intent_id='ob2'")
+    pos = seb_lane._open_own_positions(
+        conn, now_utc="2026-12-24T12:05:00Z", lookback_days=1, include_obs_b_orphans=True
+    )
+    assert len(pos) == 1 and pos[0]["bucket"] == "12°C" and pos[0]["source_lane"] == "obs_vs_fc_shift_orphan_b"
+    conn.close()
+

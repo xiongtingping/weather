@@ -3274,15 +3274,19 @@ def _open_own_positions(
             (LANE_OBS_VS_FC_SHIFT, oldest_day),
         ).fetchall()
         obs_filled_by_pair: dict[str, set[str]] = {}
+        obs_inflight_pairs: set[str] = set()
         for _st, _day, _tz, bkt, _ev_h, _e_px, e_filled, _iid, pgid, _tok, _lpx, ist, rsz, _rnot in obs_rows:
-            if not pgid or str(ist) in {"prepared", "submitting", "submitted", "reconcile_required"}:
+            if not pgid:
+                continue
+            if str(ist) in {"prepared", "submitting", "submitted", "reconcile_required"}:
+                obs_inflight_pairs.add(str(pgid))
                 continue
             fchk = float(rsz or 0.0) if float(rsz or 0.0) > 0.0 else float(e_filled or 0.0)
             if fchk > 1e-9 and bkt:
                 obs_filled_by_pair.setdefault(str(pgid), set()).add(str(bkt))
         for st, day, tz, bkt, ev_h, e_px, e_filled, intent_id, pgid, token_id, lim_px, i_state, r_sz, r_not in obs_rows:
-            # Only take custody of unhedged single-leg OBS_B orphans (exactly 1 filled leg in pair_group)
-            if not pgid or len(obs_filled_by_pair.get(str(pgid), ())) != 1:
+            # Only take custody of unhedged single-leg OBS_B orphans (exactly 1 filled leg and no in-flight partner)
+            if not pgid or str(pgid) in obs_inflight_pairs or len(obs_filled_by_pair.get(str(pgid), ())) != 1:
                 continue
             if str(i_state) in {"prepared", "submitting", "submitted", "reconcile_required"}:
                 continue
