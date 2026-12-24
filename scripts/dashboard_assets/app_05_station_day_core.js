@@ -392,8 +392,8 @@ function sdDeterministic(day, chain){
     const tag = nw != null
       ? `<span class="sd-det-wt">${(100 * nw).toFixed(0)}%</span>`
       : (ded
-        ? (wVal != null ? `<span class="sd-det-wt">${Math.round(wVal * 100)}%</span>` : "进 P0")
-        : (basis.ngr ? "进 P0" : r.in_f ? "进 F" : r.relay ? "转发" : "只采集"));
+        ? (wVal != null ? `<span class="sd-det-wt">${Math.round(wVal * 100)}%</span>` : `<span>进 P0</span>`)
+        : `<span>${basis.ngr ? "进 P0" : r.in_f ? "进 F" : r.relay ? "转发" : "只采集"}</span>`);
     const b = ded && dedBiases[wKey] != null ? Number(dedBiases[wKey]) : basis.bias[r.product];
     const wmTip = nw != null
       ? `；权重 ${(100 * nw).toFixed(1)}%${wm.age_hours != null ? `（账龄 ${sdN(wm.age_hours, 1)}h ×${sdN(wm.age_mult, 2)}）` : ""}${wm.reg_mult != null && Number(wm.reg_mult) > 1.001 ? `（区域提权 ×${sdN(wm.reg_mult, 2)}）` : ""}${wm.lsm_w != null && Number(wm.lsm_w) < 0.999 ? `（lsm门控 ${sdN(100 * Number(wm.lsm_w), 0)}%）` : ""}`
@@ -412,7 +412,7 @@ function sdDeterministic(day, chain){
     const chipAiCls = aiMeta ? ` ${aiMeta.chipCls}` : "";
     const isTopW = nw != null && nw >= 0.15;
     return `<div class="sd-det${chipAiCls}${basis.ngr ? (isTopW ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
-      + `<b>${sdTempV(r.tmax_c, 1, day)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdTempDiffV(d, 1, day)}</span><span>${tag}</span></div></div>`;
+      + `<b>${sdTempV(r.tmax_c, 1, day)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdTempDiffV(d, 1, day)}</span>${tag}</div></div>`;
   }).join("");
   const title = "确定性预报";
   // Every run on the clock it arrived: each F system thin, and the median of
@@ -425,7 +425,6 @@ function sdDeterministic(day, chain){
     ? (T.systems || []).filter(r => !basis.member(r) && !(useSflux && r.product === "GFS_SFLUX")).map(r => SD_DET_LABEL[r.product] || r.product)
     : [];
   const body = `<div class="sd-det-grid">${chips}</div>`
-    + (others.length ? `<div class="muted sd-sub" style="margin-top:4px">另 ${others.length} 家未进本期 P0：${sdEsc(others.join("、"))}</div>` : "")
     + (typeof sdDetHistory30dBlock === "function" ? sdDetHistory30dBlock() : "");
   const rawBody2 = sdDetRecent(day, basis.ngr ? rows : rows, basis);
   const body2 = chain ? sdFoldRecent("upstream-det-recent", "最近 10 次确定性变化", rawBody2) : rawBody2;
@@ -463,8 +462,8 @@ function sdDeterministic(day, chain){
         fresh: fresh + sdTrendBadge(mv, "确定性预报最近一次到货的变化"),
         value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
         cmp: [["比 P0", p0Ref == null ? null : F.f_c - p0Ref, "确定性预报减 P0 最终中心"], ["比市场", mk == null ? null : F.f_c - mk, "确定性预报减市场均值"]],
-        sub: `<span title="${sdEsc(dedTip)}">${dedSubClean}</span>`,
-        body, foot: "按权重从高到低排；角标＝占比 %，箭头＝比上一轮变化"});
+        sub: `<span title="${sdEsc(dedTip + (others.length ? `\n未进本期：${others.join("、")}` : ""))}">${dedSubClean}</span>`,
+        body});
     }
     return sdModelCard({title, tag: dedTag, color: SD_COL.DET, fresh, trend, body2,
       value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
@@ -486,8 +485,8 @@ function sdDeterministic(day, chain){
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
       value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率；挂牌前对照 ${sdTemp(F.f_c, 2, day)}`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 最终中心"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权；挂牌前对照 ${sdTemp(F.f_c, 2, day)}`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>方差(分歧)</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
-      body, foot: "按权重从高到低排；角标＝占比 %（高亮≥15%），箭头＝比上一轮变化"});
+      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权；挂牌前对照 ${sdTemp(F.f_c, 2, day)}${others.length ? `\n未进本期：${others.join("、")}` : ""}`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>方差(分歧)</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
+      body});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
     value: `F ${sdTemp(F.f_c, 2, day)}`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,

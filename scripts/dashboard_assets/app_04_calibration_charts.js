@@ -2750,8 +2750,7 @@ function sdProbabilityCards(day, split){
       cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
             ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "分布均值减市场均值"]],
       sub: stage === "P0"
-        ? [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
-           (e.ngr && e.ngr.sd_c != null) ? `<span title="预测分布的标准差宽度">宽度 <b>${sdTempDiff(e.ngr.sd_c, 2, day)}</b></span>` : ""].filter(Boolean).join(" · ")
+        ? [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`].join("")
         : [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
            st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
            `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>`,
@@ -2793,8 +2792,8 @@ function sdP0History30dBlock(){
   const rangeStr = `${H.days[0].date.slice(5)} ~ ${H.days[H.days.length - 1].date.slice(5)}`;
   return `<div class="sd-p0h-box">
     <div class="sd-p0h-head">
-      <span class="sd-p0h-title">近 30 天 P0 命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
-      <span class="sd-p0h-legend"><i class="sd-p0h-dot hit"></i>命中 ${hits} <i class="sd-p0h-dot miss"></i>Miss ${misses} <span class="muted">· ${sdEsc(rangeStr)}</span></span>
+      <span class="sd-p0h-title">近 30 天命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
+      <span class="sd-p0h-legend muted" title="${sdEsc(`命中 ${hits} · 未中 ${misses}`)}">${sdEsc(rangeStr)}</span>
     </div>
     <div class="sd-p0h-grid">${cells}</div>
   </div>`;
@@ -2826,8 +2825,8 @@ function sdDetHistory30dBlock(){
   const rangeStr = `${H.days[0].date.slice(5)} ~ ${H.days[H.days.length - 1].date.slice(5)}`;
   return `<div class="sd-p0h-box">
     <div class="sd-p0h-head">
-      <span class="sd-p0h-title">近 30 天确定性命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
-      <span class="sd-p0h-legend"><i class="sd-p0h-dot hit"></i>命中 ${hits} <i class="sd-p0h-dot miss"></i>Miss ${misses} <span class="muted">· ${sdEsc(rangeStr)}</span></span>
+      <span class="sd-p0h-title">近 30 天命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
+      <span class="sd-p0h-legend muted" title="${sdEsc(`命中 ${hits} · 未中 ${misses}`)}">${sdEsc(rangeStr)}</span>
     </div>
     <div class="sd-p0h-grid">${cells}</div>
   </div>`;
@@ -2870,27 +2869,18 @@ function sdNgrBlock(g){
       ].filter(Boolean).join(" · ")
     : "";
   const v16GuardHtml = (() => {
-    if(pmFiltered.length || fdRepKeys.length){
-      const fmtInitShort = t => t ? `${String(t).slice(8, 10)}日${String(t).slice(11, 13)}Z` : "?";
-      let repHtml = "";
-      if(fdRepKeys.length){
-        const shown = fdRepKeys.slice(0, 3).map(k => {
-          const info = fdReplaced[k] || {};
-          const oldI = fmtInitShort(info.from_init_utc || info.old_init_utc);
-          const newI = fmtInitShort(info.to_init_utc || info.full_day_init_utc);
-          return `${sdEsc(k)}(${sdEsc(oldI)}→${sdEsc(newI)})`;
-        }).join("、");
-        const more = fdRepKeys.length > 3 ? ` 等 ${fdRepKeys.length} 家` : "";
-        const fullTip = fdRepKeys.map(k => {
-          const info = fdReplaced[k] || {};
-          return `${k}: ${info.from_init_utc || info.old_init_utc || "?"} → ${info.to_init_utc || info.full_day_init_utc || "?"}`;
-        }).join("\n");
-        repHtml = `<span title="${sdEsc(fullTip)}">全天轮次替换：${shown}${more}</span>`;
-      }
-      const filtHtml = pmFiltered.length ? `午夜截断剔除：${sdEsc(pmFiltered.join("、"))}` : "";
-      return `<div class="sd-ngr-guard warn">${repHtml}${repHtml && filtHtml ? " · " : ""}${filtHtml}</div>`;
+    const pills = [];
+    if(fdRepKeys.length){
+      const fullTip = fdRepKeys.map(k => {
+        const info = fdReplaced[k] || {};
+        return `${k}: ${info.from_init_utc || info.old_init_utc || "?"} → ${info.to_init_utc || info.full_day_init_utc || "?"}`;
+      }).join("\n");
+      pills.push(`<span class="sd-ngr-guard warn" title="${sdEsc(`全天轮次替换：\n${fullTip}`)}">回退全天 ${fdRepKeys.length} 家</span>`);
     }
-    return isV16Card ? `<div class="sd-ngr-guard ok" title="${sdEsc(v16SummaryTip)}">正常 · 仅用覆盖全天轮次，无缺数据</div>` : "";
+    if(pmFiltered.length){
+      pills.push(`<span class="sd-ngr-guard warn" title="${sdEsc(`午夜截断剔除：${pmFiltered.join("、")}`)}">剔除 ${pmFiltered.length} 家</span>`);
+    }
+    return pills.join("");
   })();
   const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：${v16SummaryTip ? `${v16SummaryTip}。\n` : ""}`
     + `最终中心 ${sdTemp(g.mu_c, 2)} · 波动宽度 ${sdTempDiff(g.sd_c, 2)}${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 日照 ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
@@ -2915,26 +2905,36 @@ function sdNgrBlock(g){
     const radOnly = Number(ct.radiation_c || 0) - cldV - pkV;
     const step = (lbl, val, tipTxt, sumCls) => `<div class="sd-ngr-step${sumCls ? " is-sum" : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
     const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}`;
+    const varTip = [
+      g.sd_c != null ? `分布标准差宽度 ${sdTempDiff(g.sd_c, 2)}` : "",
+      g.sd_det_c != null ? `确定性各家分歧 ${sdTempDiff(g.sd_det_c, 2)}` : "",
+      g.radiation_standardised != null ? `日照 ${sdSg(g.radiation_standardised, 2)}σ` : "",
+      g.icon_eps_cycle ? `ICON ${g.icon_eps_cycle}` : "",
+    ].filter(Boolean).join(" · ");
     bodyHtml = `<div class="sd-ngr-sec"><b>均值</b></div>`
       + `<div class="sd-ngr-wf">`
-      + step("集合平均", sdTempV(ct.ensemble_c, 2), "各套覆盖全天集合预报的加权平均")
-      + step(`${isDed ? "单一拉动" : "确定性拉动"} (${sdN(100 * ct.f_weight, 0)}%)`, sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${sdN(100 * ct.f_weight, 0)}%`)
-      + step(isDed ? "专属日照" : "日照修正", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
-      + (!isDed && Math.abs(physSum) >= 0.005 ? step("云量/时段/地形", sdTempDiffV(physSum, 2), physTip) : "")
-      + step("常驻偏置", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移")
-      + step("最终中心", sdTemp(g.mu_c, 2), "严格相加等于最终中心温度", true)
+      + step("集合", sdTempV(ct.ensemble_c, 2), "各套覆盖全天集合预报的加权平均")
+      + step("确定性", sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${sdN(100 * ct.f_weight, 0)}%`)
+      + step("日照", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
+      + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他", sdTempDiffV(physSum, 2), physTip) : "")
+      + step("偏置", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移")
+      + step("中心", sdTemp(g.mu_c, 2), "拟合中心 μ（严格相加等于此值；经偏斜与离散化后得到上方分布均值）", true)
       + `</div>`
-      + `<div class="sd-ngr-sec" style="margin-top:5px"><b>方差</b> · ${g.sd_det_c != null ? `各家分歧 <b>${sdTempDiff(g.sd_det_c, 2)}</b> · ` : ""}日照 ${sdSg(g.radiation_standardised, 2)}σ${g.icon_eps_cycle ? ` · ICON ${sdEsc(g.icon_eps_cycle)}` : ""}</div>`;
+      + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> · 宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {
-    bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}</div>`;
+    bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml}</div>`;
   }
-  const bList = ((g.move && g.move.buckets) || g.buckets || []).filter(b => b.post != null && b.post >= 0.005);
+  const bNum = s => { const m = String(s || "").match(/-?\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
+  const bList = ((g.move && g.move.buckets) || g.buckets || [])
+    .filter(b => b.post != null && b.post >= 0.005)
+    .slice()
+    .sort((a, b) => bNum(a.bucket) - bNum(b.bucket));
   const bMax = bList.reduce((m, b) => Math.max(m, b.post || 0), 0);
   const bChips = bList.map(b =>
     `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
   ).join("");
   const bTable = bChips ? `<div class="sd-ngr-sec" style="margin-top:5px"><b>分布</b></div><div class="sd-ngr-buckets" title="最终盘前概率分布">${bChips}</div>` : "";
-  return `<div class="sd-cons" title="${sdEsc(tip)}">${bodyHtml}${v16GuardHtml}${bTable}</div>`;
+  return `<div class="sd-cons" title="${sdEsc(tip)}">${bodyHtml}${bTable}</div>`;
 }
 // User 2026-10-25 「…应该体现…挪动效果」: P1 shows its own update -- the root it
 // multiplied against what it serves (station_day_board._stage_move).  P0-M
