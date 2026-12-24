@@ -3415,7 +3415,7 @@ def collect_model_accuracy_trend(
 
 #: Closed-day memo for P0 / P_seb / P1 daily truth hit-rate curves.
 RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
-STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v2"
+STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v3"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
 STAGE_HIT_RATE_DEFAULT_EDITION = "d3"
@@ -3741,18 +3741,75 @@ def collect_stage_hit_rate_daily(
             if rows:
                 p1_idx[(st, ev_d)] = rows
 
-        p1_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float, str]] = {}
+        p1_payloads: dict[
+            str,
+            tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float, str, float | None, float | None],
+        ] = {}
         tau_by_eid: dict[str, float | None] = {}
         p0_ckpts: set[str] = set()
+
+        def _parse_bucket_centers_c(
+            probs_map: Mapping[str, Any],
+            ords_map: Mapping[str, Any] | None,
+        ) -> dict[str, float]:
+            ordered_keys = sorted(
+                (str(k) for k in probs_map),
+                key=lambda k: (int((ords_map or {}).get(k, 0)), k),
+            )
+            parsed: list[tuple[str, float | None, float, bool, str]] = []
+            for bk in ordered_keys:
+                s = bk.strip()
+                low_s = s.lower()
+                is_f = ("°f" in low_s) or ("f" in low_s and "°c" not in low_s and "c" not in low_s)
+                is_lo = any(tok in low_s for tok in ("below", "under", "lower", "≤", "<=", "以下"))
+                is_hi = any(tok in low_s for tok in ("higher", "above", "over", "≥", ">=", "以上", "+"))
+                m_rng = re.search(
+                    r"(-?\d+(?:\.\d+)?)\s*(?:(?:°?\s*[cf]\s+)?to\s+|[-–—]\s*)(-?\d+(?:\.\d+)?)",
+                    s,
+                    re.I,
+                )
+                if m_rng:
+                    a_v, b_v = float(m_rng.group(1)), float(m_rng.group(2))
+                    c_raw = 0.5 * (a_v + b_v)
+                    w_raw = abs(b_v - a_v) + 1.0
+                    c_c = (c_raw - 32.0) * 5.0 / 9.0 if is_f else c_raw
+                    w_c = (w_raw * 5.0 / 9.0) if is_f else w_raw
+                    parsed.append((bk, c_c, max(w_c, 0.5), True, ""))
+                    continue
+                m_one = re.search(r"(-?\d+(?:\.\d+)?)", s)
+                if not m_one:
+                    parsed.append((bk, None, 1.0, False, ""))
+                    continue
+                v_raw = float(m_one.group(1))
+                w_c = (2.0 * 5.0 / 9.0) if is_f else 1.0
+                if is_lo or is_hi:
+                    c_edge = (v_raw - 32.0) * 5.0 / 9.0 if is_f else v_raw
+                    parsed.append((bk, c_edge, w_c, False, "lo" if is_lo else "hi"))
+                else:
+                    c_c = (v_raw - 32.0) * 5.0 / 9.0 if is_f else v_raw
+                    parsed.append((bk, c_c, w_c, True, ""))
+            step_w = next((w for _k, _c, w, fin, _t in parsed if fin and w > 0.0), 1.0)
+            out_c: dict[str, float] = {}
+            for idx_b, (bk, c_val, _w, fin, tail) in enumerate(parsed):
+                if fin and c_val is not None:
+                    out_c[bk] = c_val
+                elif tail == "lo" and (idx_b + 1) < len(parsed) and parsed[idx_b + 1][3] and parsed[idx_b + 1][1] is not None:
+                    out_c[bk] = float(parsed[idx_b + 1][1]) - step_w
+                elif tail == "hi" and idx_b > 0 and parsed[idx_b - 1][3] and parsed[idx_b - 1][1] is not None:
+                    out_c[bk] = float(parsed[idx_b - 1][1]) + step_w
+                elif c_val is not None:
+                    out_c[bk] = c_val - (0.5 * step_w if tail == "lo" else (-0.5 * step_w if tail == "hi" else 0.0))
+            return out_c
 
         def _fetch_p1_eids(eids: set[str] | list[str]) -> None:
             missing = sorted(e for e in set(eids) if e not in tau_by_eid)
             for i in range(0, len(missing), 200):
                 chunk = missing[i:i + 200]
                 ph = ",".join("?" for _ in chunk)
-                for eid, pr_raw, ord_raw, pos_ver, p0_ck, upd_raw in conn.execute(
+                for eid, pr_raw, ord_raw, pos_ver, p0_ck, m_ctr_raw, upd_raw in conn.execute(
                     f"SELECT envelope_id, probabilities_json, bucket_ordinals_json, {post_ver_expr},"
                     " json_extract(lineage_json, '$.p0_root_checkpoint_id'),"
+                    " json_extract(lineage_json, '$.model_center_c'),"
                     " json_extract(lineage_json, '$.mos_bayes_update_json')"
                     f" FROM basket_probability_envelope WHERE envelope_id IN ({ph})",
                     chunk,
@@ -3778,8 +3835,25 @@ def collect_stage_hit_rate_daily(
                                     sb_ver = str(
                                         sb.get("posterior_version") or pos_ver or ""
                                     ).strip()
+                                    m_ctr_f: float | None = None
+                                    if m_ctr_raw is not None:
+                                        try:
+                                            mc_v = float(m_ctr_raw)
+                                            if math.isfinite(mc_v):
+                                                m_ctr_f = mc_v
+                                        except (TypeError, ValueError):
+                                            pass
+                                    sf_f: float | None = None
+                                    sf_raw = sb.get("sigma_fut_c")
+                                    if sf_raw is not None:
+                                        try:
+                                            sf_v = float(sf_raw)
+                                            if math.isfinite(sf_v) and sf_v >= 0.0:
+                                                sf_f = sf_v
+                                        except (TypeError, ValueError):
+                                            pass
                                     p1_payloads[eid_s] = (
-                                        p1_probs, ords, dict(pseb), str(p0_ck), tau_parsed, sb_ver,
+                                        p1_probs, ords, dict(pseb), str(p0_ck), tau_parsed, sb_ver, m_ctr_f, sf_f,
                                     )
                         except Exception:  # noqa: BLE001
                             tau_parsed = None
@@ -3857,21 +3931,54 @@ def collect_stage_hit_rate_daily(
             picks[(sk, st, ev_d)] = chosen_eid
             p0_ckpts.add(payload[3])
 
-        p0_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {}
+        p0_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], str, float | None]] = {}
         ck_list = sorted(p0_ckpts)
         for i in range(0, len(ck_list), 200):
             chunk = ck_list[i:i + 200]
             ph = ",".join("?" for _ in chunk)
-            for ck, pr_raw, ord_raw, p0_ver in conn.execute(
-                f"SELECT checkpoint_id, probabilities_json, bucket_ordinals_json, {post_ver_expr}"
+            for ck, pr_raw, ord_raw, p0_ver, ngr_raw, ctrs_raw in conn.execute(
+                f"SELECT checkpoint_id, probabilities_json, bucket_ordinals_json, {post_ver_expr},"
+                " json_extract(lineage_json, '$.p0_ngr_json'),"
+                " json_extract(lineage_json, '$.native_calibrated_system_centers_c_json')"
                 f" FROM basket_probability_envelope WHERE checkpoint_id IN ({ph}) AND stage='P0'",
                 chunk,
             ):
                 try:
+                    sp_c: float | None = None
+                    model_vals: list[float] = []
+                    if ctrs_raw:
+                        try:
+                            c_obj = json.loads(ctrs_raw) if isinstance(ctrs_raw, str) else ctrs_raw
+                            if isinstance(c_obj, Mapping):
+                                for mv in c_obj.values():
+                                    if mv is not None and math.isfinite(float(mv)):
+                                        model_vals.append(float(mv))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if ngr_raw:
+                        try:
+                            n_obj = json.loads(ngr_raw) if isinstance(ngr_raw, str) else ngr_raw
+                            if isinstance(n_obj, Mapping):
+                                det_map = n_obj.get("deterministic")
+                                if isinstance(det_map, Mapping):
+                                    for dv in det_map.values():
+                                        if isinstance(dv, Mapping) and dv.get("day_max_c") is not None:
+                                            dm = float(dv["day_max_c"])
+                                            if math.isfinite(dm):
+                                                model_vals.append(dm)
+                                if len(model_vals) < 2 and n_obj.get("sd_det_c") is not None:
+                                    sdd = float(n_obj["sd_det_c"])
+                                    if math.isfinite(sdd) and sdd >= 0.0:
+                                        sp_c = round(sdd, 4)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if len(model_vals) >= 2:
+                        sp_c = round(float(statistics.pstdev(model_vals)), 4)
                     p0_payloads[str(ck)] = (
                         json.loads(pr_raw or "{}"),
                         json.loads(ord_raw or "{}"),
                         str(p0_ver or "").strip(),
+                        sp_c,
                     )
                 except Exception:  # noqa: BLE001
                     continue
@@ -3885,11 +3992,11 @@ def collect_stage_hit_rate_daily(
                     eid = picks.get((sk, st, ev_d))
                     if not eid or eid not in p1_payloads:
                         continue
-                    p1_probs, ords, pseb_probs, p0_ck, tau_f, sb_ver = p1_payloads[eid]
-                    p0_triple = p0_payloads.get(p0_ck)
-                    if not p0_triple:
+                    p1_probs, ords, pseb_probs, p0_ck, tau_f, sb_ver, m_ctr_f, sf_f = p1_payloads[eid]
+                    p0_quad = p0_payloads.get(p0_ck)
+                    if not p0_quad:
                         continue
-                    p0_probs, p0_ords, p0_ver = p0_triple
+                    p0_probs, p0_ords, p0_ver, p0_spread_c = p0_quad
                     h0 = 1 if _argmax_prob_bucket(p0_probs, p0_ords) == tb else 0
                     hs = 1 if _argmax_prob_bucket(pseb_probs, ords) == tb else 0
                     h1 = 1 if _argmax_prob_bucket(p1_probs, ords) == tb else 0
@@ -3897,7 +4004,47 @@ def collect_stage_hit_rate_daily(
                     ps_t = round(float(pseb_probs.get(tb, 0.0) or 0.0), 4)
                     p1_t = round(float(p1_probs.get(tb, 0.0) or 0.0), 4)
                     tau_r = round(tau_f, 3) if tau_f is not None else -1.0
-                    slots_day[sk][st] = [h0, hs, h1, p0_t, ps_t, p1_t, tau_r, sb_ver, p0_ver]
+
+                    centers_map = _parse_bucket_centers_c(p1_probs, ords)
+                    truth_c = centers_map.get(tb)
+                    p1_mu_c = m_ctr_f
+                    if p1_mu_c is None and centers_map:
+                        w_p1 = 0.0
+                        s_p1 = 0.0
+                        for bk, pv_raw in p1_probs.items():
+                            bk_s = str(bk)
+                            if bk_s in centers_map:
+                                pv = max(0.0, float(pv_raw or 0.0))
+                                w_p1 += pv
+                                s_p1 += pv * centers_map[bk_s]
+                        if w_p1 > 1e-9:
+                            p1_mu_c = s_p1 / w_p1
+                    err_c = (
+                        round(float(truth_c - p1_mu_c), 4)
+                        if (truth_c is not None and p1_mu_c is not None and math.isfinite(truth_c - p1_mu_c))
+                        else None
+                    )
+
+                    sig_rat: float | None = None
+                    if sf_f is not None and centers_map:
+                        live_pts = [
+                            (centers_map[str(bk)], max(0.0, float(p0_probs.get(str(bk), 0.0) or 0.0)))
+                            for bk, pv_raw in p1_probs.items()
+                            if str(bk) in centers_map and float(pv_raw or 0.0) > 0.0
+                        ]
+                        w0_sum = sum(pw for _c, pw in live_pts)
+                        if len(live_pts) >= 2 and w0_sum > 1e-9:
+                            mu0_l = sum(cv * pw for cv, pw in live_pts) / w0_sum
+                            var0_l = max(0.0, sum(pw * ((cv - mu0_l) ** 2) for cv, pw in live_pts) / w0_sum)
+                            sp0_l = math.sqrt(var0_l)
+                            if sp0_l > 1e-6:
+                                sig_rat = round(float(sf_f / sp0_l), 4)
+
+                    sf_r = round(float(sf_f), 4) if sf_f is not None else None
+                    slots_day[sk][st] = [
+                        h0, hs, h1, p0_t, ps_t, p1_t, tau_r, sb_ver, p0_ver,
+                        err_c, p0_spread_c, sf_r, sig_rat,
+                    ]
             day_records[ev_d] = slots_day
             if ev_d <= close_cutoff_day:
                 kept_days[ev_d] = {
@@ -3971,6 +4118,8 @@ def collect_stage_hit_rate_daily(
             station_daily: dict[str, list[list[Any]]] = defaultdict(list)
             tot_n = tot_h0 = tot_hs = tot_h1 = 0
             tot_p0 = tot_ps = tot_p1 = 0.0
+            fl_err_n = fl_sp_n = fl_sf_n = fl_sr_n = 0
+            fl_err_sum = fl_mae_sum = fl_sp_sum = fl_sf_sum = fl_sr_sum = 0.0
             taus_actual: list[float] = []
 
             for ev_d in active_dates:
@@ -3995,9 +4144,13 @@ def collect_stage_hit_rate_daily(
                     tot_p1 += float(rec[5])
                     if len(rec) >= 7 and rec[6] is not None and float(rec[6]) >= 0.0:
                         taus_actual.append(float(rec[6]))
+                    err_v = float(rec[9]) if len(rec) >= 10 and rec[9] is not None else None
+                    sp_v = float(rec[10]) if len(rec) >= 11 and rec[10] is not None else None
+                    sf_v = float(rec[11]) if len(rec) >= 12 and rec[11] is not None else None
+                    sr_v = float(rec[12]) if len(rec) >= 13 and rec[12] is not None else None
                     acc = st_accum.get(st)
                     if acc is None:
-                        acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        acc = [0.0] * 16
                         st_accum[st] = acc
                     acc[0] += 1.0
                     acc[1] += float(rec[0])
@@ -4006,17 +4159,48 @@ def collect_stage_hit_rate_daily(
                     acc[4] += float(rec[3])
                     acc[5] += float(rec[4])
                     acc[6] += float(rec[5])
+                    if err_v is not None and math.isfinite(err_v):
+                        acc[7] += 1.0
+                        acc[8] += err_v
+                        acc[9] += abs(err_v)
+                        fl_err_n += 1
+                        fl_err_sum += err_v
+                        fl_mae_sum += abs(err_v)
+                    if sp_v is not None and math.isfinite(sp_v):
+                        acc[10] += 1.0
+                        acc[11] += sp_v
+                        fl_sp_n += 1
+                        fl_sp_sum += sp_v
+                    if sf_v is not None and math.isfinite(sf_v):
+                        acc[12] += 1.0
+                        acc[13] += sf_v
+                        fl_sf_n += 1
+                        fl_sf_sum += sf_v
+                    if sr_v is not None and math.isfinite(sr_v):
+                        acc[14] += 1.0
+                        acc[15] += sr_v
+                        fl_sr_n += 1
+                        fl_sr_sum += sr_v
                     station_daily[st].append([
                         d_idx, int(rec[0]), int(rec[1]), int(rec[2]),
                         round(float(rec[3]), 4), round(float(rec[4]), 4), round(float(rec[5]), 4),
+                        round(err_v, 4) if err_v is not None else None,
+                        round(sp_v, 4) if sp_v is not None else None,
+                        round(sf_v, 4) if sf_v is not None else None,
+                        round(sr_v, 4) if sr_v is not None else None,
                     ])
                 for ckey, cvals in by_cluster_day.items():
                     cluster_daily[ckey].append(_agg_daily(cvals, ev_d))
 
             station_summary = []
             for st in sorted(st_accum):
-                cnt, h0s, hss, h1s, p0s, pss, p1s = st_accum[st]
+                acc = st_accum[st]
+                cnt, h0s, hss, h1s, p0s, pss, p1s = acc[:7]
                 n_i = int(cnt)
+                en_i = int(acc[7])
+                spn_i = int(acc[10])
+                sfn_i = int(acc[12])
+                srn_i = int(acc[14])
                 station_summary.append({
                     "station": st,
                     "label": STATION_LABELS.get(st, ""),
@@ -4031,6 +4215,12 @@ def collect_stage_hit_rate_daily(
                     "p0_prob": round(p0s / n_i, 4) if n_i else None,
                     "pseb_prob": round(pss / n_i, 4) if n_i else None,
                     "p1_prob": round(p1s / n_i, 4) if n_i else None,
+                    "p1_err_n": en_i,
+                    "p1_bias_c": round(acc[8] / en_i, 4) if en_i else None,
+                    "p1_mae_c": round(acc[9] / en_i, 4) if en_i else None,
+                    "spread_c": round(acc[11] / spn_i, 4) if spn_i else None,
+                    "sigma_fut_c": round(acc[13] / sfn_i, 4) if sfn_i else None,
+                    "sigma_fut_p0_ratio": round(acc[15] / srn_i, 4) if srn_i else None,
                 })
 
             taus_actual.sort()
@@ -4050,6 +4240,12 @@ def collect_stage_hit_rate_daily(
                     "p0_prob": round(tot_p0 / tot_n, 4) if tot_n else None,
                     "pseb_prob": round(tot_ps / tot_n, 4) if tot_n else None,
                     "p1_prob": round(tot_p1 / tot_n, 4) if tot_n else None,
+                    "p1_err_n": fl_err_n,
+                    "p1_bias_c": round(fl_err_sum / fl_err_n, 4) if fl_err_n else None,
+                    "p1_mae_c": round(fl_mae_sum / fl_err_n, 4) if fl_err_n else None,
+                    "spread_c": round(fl_sp_sum / fl_sp_n, 4) if fl_sp_n else None,
+                    "sigma_fut_c": round(fl_sf_sum / fl_sf_n, 4) if fl_sf_n else None,
+                    "sigma_fut_p0_ratio": round(fl_sr_sum / fl_sr_n, 4) if fl_sr_n else None,
                 },
                 "daily": daily_rows,
                 "cluster_daily": dict(cluster_daily),

@@ -929,31 +929,52 @@ function liveReadiness(){
   const shrFleetDaily = Array.isArray(shrSlot && shrSlot.daily) ? shrSlot.daily : [];
   const shrBaseEd = shrEditions ? (shrEditions.d15 || shrEditions[shrWinOrder[shrWinOrder.length - 1]] || null) : null;
   const shrBaseSlot = (shrBaseEd && shrSlot) ? ((shrBaseEd.slots || []).find(s => s.key === shrSlot.key) || null) : null;
+  const shrBaseBySt = Object.fromEntries(((shrBaseSlot && shrBaseSlot.stations) || []).map(r => [r.station, r]));
   const shrBaseStDaily = (shrBaseSlot && shrBaseSlot.station_daily) || shrStDaily;
   const shrBaseSummary = (shrBaseSlot && shrBaseSlot.summary) || null;
   const shrD3Slot = (shrEditions && shrEditions.d3 && shrSlot)
     ? ((shrEditions.d3.slots || []).find(s => s.key === shrSlot.key) || null) : null;
+  const shrD3BySt = Object.fromEntries(((shrD3Slot && shrD3Slot.stations) || []).map(r => [r.station, r]));
+  const shrActiveWinDays = Number((shrActiveEd && shrActiveEd.window_days) || (shrEditionKey === "d7" ? 7 : (shrEditionKey === "d15" ? 15 : 3)));
+  const shrAllDates = (shrBaseSlot && Array.isArray(shrBaseSlot.dates) && shrBaseSlot.dates.length)
+    ? shrBaseSlot.dates : ((shrSlot && Array.isArray(shrSlot.dates)) ? shrSlot.dates : []);
+  const shrMaxSettledDate = shrAllDates.length ? shrAllDates[shrAllDates.length - 1] : null;
+  const shrShiftIsoDate = (iso, deltaDays) => {
+    if(!iso) return null;
+    const ms = Date.parse(iso + "T00:00:00Z");
+    if(!Number.isFinite(ms)) return null;
+    return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+  };
+  const shrOrderMinDate = shrMaxSettledDate ? shrShiftIsoDate(shrMaxSettledDate, -(shrActiveWinDays - 1)) : null;
+  const shrOrderD3MinDate = shrMaxSettledDate ? shrShiftIsoDate(shrMaxSettledDate, -2) : null;
   const shrSlotLabel = shrSlot ? shrSlot.label : "正午 τ=0.50";
   const shrShortLabel = shrSlot ? (shrSlot.short || shrSlot.label) : "τ=0.50";
   const shrFloor = 1e-3; // charter 224 probability floor
-  const shrLsBySt = {};
-  let _flN = 0, _flL0 = 0, _flLs = 0, _flL1 = 0;
-  Object.entries(shrStDaily).forEach(([sid, rows]) => {
-    if(!Array.isArray(rows) || !rows.length) return;
-    let n = 0, s0 = 0, ss = 0, s1 = 0;
-    rows.forEach(t => {
-      const p0 = Number(t[4]), ps = Number(t[5]), p1 = Number(t[6]);
-      if(!Number.isFinite(p0) || !Number.isFinite(ps) || !Number.isFinite(p1)) return;
-      s0 += -Math.log(Math.max(p0, shrFloor));
-      ss += -Math.log(Math.max(ps, shrFloor));
-      s1 += -Math.log(Math.max(p1, shrFloor));
-      n += 1;
+  const _calcLsFromStDaily = stDailyMap => {
+    const bySt = {};
+    let fN = 0, f0 = 0, fs = 0, f1 = 0;
+    Object.entries(stDailyMap || {}).forEach(([sid, rows]) => {
+      if(!Array.isArray(rows) || !rows.length) return;
+      let n = 0, s0 = 0, ss = 0, s1 = 0;
+      rows.forEach(t => {
+        const p0 = Number(t[4]), ps = Number(t[5]), p1 = Number(t[6]);
+        if(!Number.isFinite(p0) || !Number.isFinite(ps) || !Number.isFinite(p1)) return;
+        s0 += -Math.log(Math.max(p0, shrFloor));
+        ss += -Math.log(Math.max(ps, shrFloor));
+        s1 += -Math.log(Math.max(p1, shrFloor));
+        n += 1;
+      });
+      if(!n) return;
+      bySt[sid] = {n, p0_ls: s0/n, pseb_ls: ss/n, p1_ls: s1/n};
+      fN += n; f0 += s0; fs += ss; f1 += s1;
     });
-    if(!n) return;
-    shrLsBySt[sid] = {n, p0_ls: s0/n, pseb_ls: ss/n, p1_ls: s1/n};
-    _flN += n; _flL0 += s0; _flLs += ss; _flL1 += s1;
-  });
-  const shrLsFleet = _flN > 0 ? {n: _flN, p0_ls: _flL0/_flN, pseb_ls: _flLs/_flN, p1_ls: _flL1/_flN} : null;
+    return {bySt, fleet: fN > 0 ? {n: fN, p0_ls: f0/fN, pseb_ls: fs/fN, p1_ls: f1/fN} : null};
+  };
+  const _curLsPack = _calcLsFromStDaily(shrStDaily);
+  const _baseLsPack = shrBaseStDaily === shrStDaily ? _curLsPack : _calcLsFromStDaily(shrBaseStDaily);
+  const _d3LsPack = (shrD3Slot && shrD3Slot.station_daily) ? _calcLsFromStDaily(shrD3Slot.station_daily) : _curLsPack;
+  const shrLsBySt = _curLsPack.bySt;
+  const shrLsFleet = _curLsPack.fleet;
   const _p1LsVals = Object.values(shrLsBySt).filter(x => x.n >= 3).map(x => x.p1_ls).sort((a, b) => a - b);
   const p1LsMedian = _p1LsVals.length ? _p1LsVals[Math.floor(_p1LsVals.length / 2)] : null;
   // Anomaly thresholds (calibrated against live 48-station distribution so red flags spotlight real outliers, not noise).
@@ -1034,6 +1055,34 @@ function liveReadiness(){
     if(pts <= -100 * ANOM.hitR3Drop) return ` <span class="lc-bad-txt" style="font-size:10px">↓${Math.round(pts)}</span>`;
     return ` <span class="muted" style="font-size:10px">${pts > 0 ? "↑+" : "↓"}${Math.round(pts)}</span>`;
   };
+  // Compact continuous-metric trend arrow (for LS, P1 bias/MAE, order offset/variance, spread, sigma_fut).
+  const metricDeltaBadge = (delta, opts = {}) => {
+    if(delta == null || !Number.isFinite(Number(delta))) return "";
+    const d = Number(delta);
+    const minAbs = opts.minAbs != null ? opts.minAbs : 0.04;
+    if(Math.abs(d) < minAbs) return "";
+    const digits = opts.digits != null ? opts.digits : 2;
+    const isBad = typeof opts.badIf === "function" ? Boolean(opts.badIf(d)) : false;
+    const txt = d > 0 ? `↑+${d.toFixed(digits)}` : `↓${d.toFixed(digits)}`;
+    return ` <span class="${isBad ? "lc-bad-txt" : "muted"}" style="font-size:10px">${txt}</span>`;
+  };
+  const shrCompareRecent3Metric = (stId, fieldKey, isFleet = false) => {
+    const r3Row = isFleet ? (shrD3Slot && shrD3Slot.summary) : shrD3BySt[stId];
+    const curRow = isFleet ? (shrSlot && shrSlot.summary) : shrBySt[stId];
+    const baseRow = isFleet ? shrBaseSummary : shrBaseBySt[stId];
+    if(!r3Row || r3Row[fieldKey] == null) return null;
+    const v3 = Number(r3Row[fieldKey]);
+    const n3 = Number(isFleet ? (r3Row.station_days || 0) : (r3Row.n || 0));
+    const refRow = shrEditionKey === "d3" ? baseRow : curRow;
+    const refN = refRow ? Number(isFleet ? (refRow.station_days || 0) : (refRow.n || 0)) : 0;
+    if(!refRow || refRow[fieldKey] == null || refN <= n3) return null;
+    const vRef = Number(refRow[fieldKey]);
+    if(!Number.isFinite(v3) || !Number.isFinite(vRef)) return null;
+    return {
+      v3, vRef, delta: v3 - vRef,
+      baseLabel: shrEditionKey === "d3" ? `近15天(${refN}${isFleet ? "站日" : "日"})` : (shrWinShort ? `近${shrWinShort}` : "当前窗"),
+    };
+  };
   const shrHitCell = (row, stId, stageKey, stageTitle, clickable, r3Override) => {
     if(!row || row[stageKey + "_hit"] == null) return ['class="mono muted" data-sort=""', "—"];
     const v = Number(row[stageKey + "_hit"]);
@@ -1059,7 +1108,7 @@ function liveReadiness(){
     return [`class="mono${cellCls}" data-sort="${v.toFixed(4)}" title="${h(tip)}"`,
       `${body}${shrDeltaBadge(r3)}${sub ? `<br><span class="muted" style="font-size:10px">${sub}</span>` : ""}`];
   };
-  const shrLsCell = (lsRow, stageKey, stageTitle, isFleet = false) => {
+  const shrLsCell = (lsRow, stageKey, stageTitle, isFleet = false, stId = "") => {
     if(!lsRow || lsRow[stageKey + "_ls"] == null) return ['class="mono muted" data-sort=""', "—"];
     const v = Number(lsRow[stageKey + "_ls"]);
     const n = Number(lsRow.n || 0);
@@ -1068,14 +1117,21 @@ function liveReadiness(){
     const reg = (!isFleet && prevV != null && n >= 3 && v - prevV > ANOM.lsRegress) ? (v - prevV) : null;
     const tailGap = (!isFleet && stageKey === "p1" && n >= 3 && p1LsMedian != null && v - p1LsMedian > ANOM.lsTailGap) ? (v - p1LsMedian) : null;
     const isBad = reg != null || tailGap != null;
+    const d3Row = isFleet ? _d3LsPack.fleet : _d3LsPack.bySt[stId];
+    const refLsRow = shrEditionKey === "d3" ? (isFleet ? _baseLsPack.fleet : _baseLsPack.bySt[stId]) : lsRow;
+    const lsDeltaObj = (d3Row && refLsRow && d3Row[stageKey + "_ls"] != null && refLsRow[stageKey + "_ls"] != null && Number(refLsRow.n || 0) > Number(d3Row.n || 0))
+      ? {delta: Number(d3Row[stageKey + "_ls"]) - Number(refLsRow[stageKey + "_ls"]), v3: Number(d3Row[stageKey + "_ls"]), baseLabel: shrEditionKey === "d3" ? "近15天" : `近${shrWinShort || "窗"}`}
+      : null;
     const notes = [];
     if(reg != null) notes.push(`⚠ 较${prevKey === "p0" ? "P0" : "P_seb"}劣化 +${reg.toFixed(3)}`);
     if(tailGap != null) notes.push(`⚠ 高于全队中位(${p1LsMedian.toFixed(3)}) +${tailGap.toFixed(3)}`);
+    if(lsDeltaObj) notes.push(`近3天 ${lsDeltaObj.v3.toFixed(3)}（较${lsDeltaObj.baseLabel} ${lsDeltaObj.delta >= 0 ? "+" : ""}${lsDeltaObj.delta.toFixed(3)}）`);
     const tip = `${stageTitle} LogScore（同帧 ${shrSlotLabel} · ${n}站日 · 越小越准）：${v.toFixed(3)}${notes.length ? " · " + notes.join(" · ") : ""}`;
+    const arrow = lsDeltaObj ? metricDeltaBadge(lsDeltaObj.delta, {minAbs: 0.04, digits: 2, badIf: d => d >= 0.15}) : "";
     const sub = reg != null ? `<span class="lc-bad-txt" style="font-size:10px">+${reg.toFixed(2)}</span>`
       : (tailGap != null ? `<span class="lc-bad-txt" style="font-size:10px">尾高</span>` : "");
     return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${v.toFixed(4)}" title="${h(tip)}"`,
-      `${v.toFixed(3)}${sub ? `<br>${sub}` : ""}`];
+      `${v.toFixed(3)}${arrow}${sub ? `<br>${sub}` : ""}`];
   };
   const obsOf = sid => OBS_ST[sid] || {
     entries:0, a_entries:0, b_entries:0, pending_entries:0, settled_entries:0,
@@ -1117,28 +1173,104 @@ function liveReadiness(){
     const s = Math.abs(num - Math.round(num)) < 0.05 ? String(Math.round(num)) : num.toFixed(1);
     return `${num > 0 ? "+" : ""}${s}°`;
   };
-  const orderTruthRangeCell = (minC, maxC, diffSum, n, label = "该站", isFleet = false) => {
+  // Merge per-day settled order offsets across obs_vs_fc_shift + seb_edge_stop for 3d/7d/15d windowing + trend arrows.
+  const _sumOrderDayTuples = (dayArr, minDate) => {
+    let n = 0, ds = 0, sq = 0, lo = null, hi = null;
+    (dayArr || []).forEach(t => {
+      const evd = String(t[0] || "");
+      if(minDate && evd < minDate) return;
+      const cnt = Number(t[1] || 0);
+      if(cnt <= 0) return;
+      n += cnt;
+      ds += Number(t[2] || 0);
+      sq += Number(t[3] || 0);
+      const tLo = t[4] != null ? Number(t[4]) : null;
+      const tHi = t[5] != null ? Number(t[5]) : null;
+      if(tLo != null) lo = lo == null ? tLo : Math.min(lo, tLo);
+      if(tHi != null) hi = hi == null ? tHi : Math.max(hi, tHi);
+    });
+    const mean = n > 0 ? ds / n : null;
+    const variance = n > 0 ? Math.max(0, sq / n - mean * mean) : null;
+    return {n, ds, sq, lo, hi, mean, variance};
+  };
+  const _buildOrderOffsetWindow = (dayTuples, fallbackCur) => {
+    if(!dayTuples || !shrOrderMinDate){
+      return {cur: fallbackCur, deltaMean: null, deltaVar: null, trendTip: ""};
+    }
+    const cur = _sumOrderDayTuples(dayTuples, shrOrderMinDate);
+    const d3 = _sumOrderDayTuples(dayTuples, shrOrderD3MinDate);
+    const allBase = _sumOrderDayTuples(dayTuples, null);
+    const ref = shrEditionKey === "d3" ? allBase : cur;
+    const refLbl = shrEditionKey === "d3" ? `累计(${allBase.n}腿)` : `近${shrWinShort}(${cur.n}腿)`;
+    let deltaMean = null, deltaVar = null, trendTip = "";
+    if(d3.n > 0 && ref.n > d3.n && d3.mean != null && ref.mean != null){
+      deltaMean = d3.mean - ref.mean;
+      deltaVar = (d3.n >= 2 && ref.n >= 3 && d3.variance != null && ref.variance != null) ? (d3.variance - ref.variance) : null;
+      const varPart = (d3.n >= 2 && d3.variance != null) ? `/σ²=${d3.variance.toFixed(2)}` : "";
+      trendTip = ` · 近3天(${d3.n}腿) 均${d3.mean >= 0 ? "+" : ""}${d3.mean.toFixed(2)}°${varPart}（较${refLbl} ${deltaMean >= 0 ? "+" : ""}${deltaMean.toFixed(2)}°）`;
+    }
+    return {cur, deltaMean, deltaVar, trendTip};
+  };
+  const orderOffsetWindowOf = sid => {
+    const x = obsOf(sid), y = hybOf(sid);
+    const xN = Number(x.order_truth_n||0), yN = Number(y.order_truth_n||0);
+    const hasDaily = (xN === 0 || Array.isArray(x.order_truth_by_day))
+      && (yN === 0 || Array.isArray(y.order_truth_by_day))
+      && (Array.isArray(x.order_truth_by_day) || Array.isArray(y.order_truth_by_day));
+    const n = xN + yN;
+    const ds = Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
+    const sq = Number(x.order_truth_sq_sum_c||0) + Number(y.order_truth_sq_sum_c||0);
+    const mins = [x.order_truth_min_c, y.order_truth_min_c].filter(v => v != null).map(Number);
+    const maxs = [x.order_truth_max_c, y.order_truth_max_c].filter(v => v != null).map(Number);
+    const mean = n > 0 ? ds / n : null;
+    const variance = n > 0 ? Math.max(0, sq / n - mean * mean) : null;
+    const fb = {n, ds, sq, lo: mins.length ? Math.min(...mins) : null, hi: maxs.length ? Math.max(...maxs) : null, mean, variance};
+    if(!hasDaily) return {cur: fb, deltaMean: null, deltaVar: null, trendTip: ""};
+    return _buildOrderOffsetWindow([...(x.order_truth_by_day || []), ...(y.order_truth_by_day || [])], fb);
+  };
+  const orderTruthRangeCell = (minC, maxC, diffSum, n, label = "该站", isFleet = false, deltaMean = null, trendTip = "") => {
     if(!n || minC == null || maxC == null) return ['class="mono muted" data-sort=""', "—"];
     const lo = Number(minC), hi = Number(maxC);
     const mean = Number(diffSum || 0) / n;
     const isBad = !isFleet && n >= ANOM.ordMinN && Math.abs(mean) >= ANOM.ordMeanC;
-    const maxAbs = Math.max(Math.abs(lo), Math.abs(hi));
     const same = Math.abs(hi - lo) < 0.05;
     const rangeTxt = same ? fmtDegShort(lo) : `${fmtDegShort(lo)}~${fmtDegShort(hi)}`;
     const meanTxt = `${mean >= 0 ? "+" : ""}${mean.toFixed(2)}°`;
-    const tip = `${label}已结算 ${n} 腿：订单桶 − 真值桶偏移范围 ${rangeTxt} · 均值 ${meanTxt}（正＝买高/偏暖，负＝买低/偏冷）${isBad ? ` · ⚠ ≥${ANOM.ordMinN}腿且平均偏移 ≥ ${ANOM.ordMeanC.toFixed(2)}°C` : ""}`;
+    const arrow = metricDeltaBadge(deltaMean, {
+      minAbs: 0.08, digits: 1,
+      badIf: d => Math.abs(mean) >= ANOM.ordMeanC && Math.abs(mean + d) > Math.abs(mean),
+    });
+    const winTxt = shrWinShort ? `（近${shrWinShort}）` : "";
+    const tip = `${label}${winTxt}已结算 ${n} 腿：订单桶 − 真值桶偏移范围 ${rangeTxt} · 均值 ${meanTxt}（正＝买高/偏暖，负＝买低/偏冷）${trendTip}${isBad ? ` · ⚠ ≥${ANOM.ordMinN}腿且平均偏移 ≥ ${ANOM.ordMeanC.toFixed(2)}°C` : ""}`;
     return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${(isBad ? 100 : 0) + Math.abs(mean)}" title="${h(tip)}"`,
-      `<div class="lc-cell2"><span>${rangeTxt}</span><span class="lc-cell2-sub${isBad ? " lc-bad-txt" : ""}">${n}腿·均${meanTxt}</span></div>`];
+      `<div class="lc-cell2"><span>${rangeTxt}${arrow}</span><span class="lc-cell2-sub${isBad ? " lc-bad-txt" : ""}">${n}腿·均${meanTxt}</span></div>`];
   };
-  const orderTruthVarCell = (diffSum, sqSum, n, label = "该站", isFleet = false) => {
+  const orderTruthVarCell = (diffSum, sqSum, n, label = "该站", isFleet = false, deltaVar = null, trendTip = "") => {
     if(!n) return ['class="mono muted" data-sort=""', "—"];
     const mean = Number(diffSum) / n;
     const variance = Math.max(0, Number(sqSum) / n - mean * mean);
     const sd = Math.sqrt(variance);
     const isBad = !isFleet && n >= ANOM.ordMinN && variance >= ANOM.ordVarC2;
-    const tip = `${label}已结算 ${n} 腿：偏移方差 σ²=${variance.toFixed(2)}°C² · 标准差 σ=${sd.toFixed(2)}°C · 均值 ${mean>=0?"+":""}${mean.toFixed(2)}°C${isBad ? ` · ⚠ ≥${ANOM.ordMinN}腿且方差 ≥ ${ANOM.ordVarC2.toFixed(2)}°C²（离散过大）` : ""}`;
+    const arrow = metricDeltaBadge(deltaVar, {minAbs: 0.10, digits: 2, badIf: d => d >= 0.60});
+    const winTxt = shrWinShort ? `（近${shrWinShort}）` : "";
+    const tip = `${label}${winTxt}已结算 ${n} 腿：偏移方差 σ²=${variance.toFixed(2)}°C² · 标准差 σ=${sd.toFixed(2)}°C · 均值 ${mean>=0?"+":""}${mean.toFixed(2)}°C${trendTip}${isBad ? ` · ⚠ ≥${ANOM.ordMinN}腿且方差 ≥ ${ANOM.ordVarC2.toFixed(2)}°C²（离散过大）` : ""}`;
     return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${variance.toFixed(4)}" title="${h(tip)}"`,
-      `<div class="lc-cell2"><span>${variance.toFixed(2)}</span><span class="lc-cell2-sub${isBad ? " lc-bad-txt" : ""}">σ ${sd.toFixed(2)}°</span></div>`];
+      `<div class="lc-cell2"><span>${variance.toFixed(2)}${arrow}</span><span class="lc-cell2-sub${isBad ? " lc-bad-txt" : ""}">σ ${sd.toFixed(2)}°</span></div>`];
+  };
+  const p1BiasMaeOf = (sid, isFleet = false) => {
+    const shrObj = isFleet ? (shrSlot && shrSlot.summary) : shrBySt[sid];
+    if(shrObj && (shrObj.p1_bias_c != null || shrObj.p1_mae_c != null)){
+      return {
+        bias_c: shrObj.p1_bias_c,
+        mae_c: shrObj.p1_mae_c,
+        station_days: shrObj.p1_err_n || (isFleet ? shrObj.station_days : shrObj.n),
+        winLabel: shrWinShort ? `近 ${shrWinShort} · ${shrShortLabel}` : calWindowLabel,
+        biasCmp: shrCompareRecent3Metric(sid, "p1_bias_c", isFleet),
+        maeCmp: shrCompareRecent3Metric(sid, "p1_mae_c", isFleet),
+      };
+    }
+    const fb = isFleet ? (p1CalTbl.fleet || null) : p1CalBySt[sid];
+    return fb ? {...fb, winLabel: calWindowLabel, biasCmp: null, maeCmp: null} : null;
   };
   const p1BiasMaeCell = (p1, isFleet = false) => {
     if(!p1 || (p1.bias_c == null && p1.mae_c == null)) return ['class="mono muted" data-sort=""', "—"];
@@ -1149,10 +1281,20 @@ function liveReadiness(){
     const isBad = badB || badM;
     const bTxt = b != null ? `${b >= 0 ? "+" : ""}${b.toFixed(2)}°` : "—";
     const mTxt = m != null ? `MAE ${m.toFixed(2)}°` : "";
-    const tip = `P1 均值偏差 = 真值 − P1 均值（正＝模型偏冷，负＝模型偏暖）：${bTxt}${m != null ? ` · MAE ${m.toFixed(2)}°C` : ""} · ${calWindowLabel} ${p1.station_days ?? "—"} 站日${badB ? " · ⚠ 系统性偏差显著" : ""}${badM ? " · ⚠ MAE 偏大" : ""}`;
+    const bArrow = p1.biasCmp ? metricDeltaBadge(p1.biasCmp.delta, {
+      minAbs: 0.04, digits: 2,
+      badIf: d => Math.abs(p1.biasCmp.v3) >= ANOM.biasAbsC && (Math.abs(p1.biasCmp.v3) - Math.abs(p1.biasCmp.vRef)) >= 0.15,
+    }) : "";
+    const mArrow = p1.maeCmp ? metricDeltaBadge(p1.maeCmp.delta, {
+      minAbs: 0.04, digits: 2, badIf: d => d >= 0.20,
+    }) : "";
+    const cmpTip = p1.maeCmp
+      ? ` · 近3天偏 ${p1.biasCmp ? (p1.biasCmp.v3 >= 0 ? "+" : "") + p1.biasCmp.v3.toFixed(2) + "°/" : ""}MAE ${p1.maeCmp.v3.toFixed(2)}°（较${p1.maeCmp.baseLabel} MAE ${p1.maeCmp.delta >= 0 ? "+" : ""}${p1.maeCmp.delta.toFixed(2)}°）`
+      : "";
+    const tip = `P1 均值偏差 = 真值 − P1 均值（正＝模型偏冷，负＝模型偏暖）：${bTxt}${m != null ? ` · MAE ${m.toFixed(2)}°C` : ""} · ${p1.winLabel || calWindowLabel} ${p1.station_days ?? "—"} 站日${cmpTip}${badB ? " · ⚠ 系统性偏差显著" : ""}${badM ? " · ⚠ MAE 偏大" : ""}`;
     const sortVal = b != null ? Math.abs(b) : (m != null ? m : 0);
     return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${sortVal.toFixed(4)}" title="${h(tip)}"`,
-      `<div class="lc-cell2"><span class="${badB ? "lc-bad-txt" : ""}">${bTxt}</span>${mTxt ? `<span class="lc-cell2-sub${badM ? " lc-bad-txt" : ""}">${mTxt}</span>` : ""}</div>`];
+      `<div class="lc-cell2"><span class="${badB ? "lc-bad-txt" : ""}">${bTxt}${bArrow}</span>${mTxt ? `<span class="lc-cell2-sub${badM ? " lc-bad-txt" : ""}">${mTxt}${mArrow}</span>` : ""}</div>`];
   };
   const ARCH_CLUSTER_META = {
     G1_BASIN_VALLEY_FOG:     {code:"A1", zh:"盆地河谷雾站"},
@@ -1401,79 +1543,88 @@ function liveReadiness(){
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
     ]]] : []),
     ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill var">概率校准</span>`, [
-      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；综合考核中心＋方差＋尾部）"`, "P0_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0")},
+      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；右标为近3天趋势变化）"`, "P0_LS"],
+        td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0", false, r.station)},
       {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb")},
+        td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb", false, r.station)},
       {th:[`title="【概率校准】P1 融合层 LogScore（同帧严格可比）；较 P_seb 劣化 > +0.05 或高出全队中位 > +0.35 标红"`, "P1_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "p1", "P1")},
+        td:r=>shrLsCell(shrLsBySt[r.station], "p1", "P1", false, r.station)},
     ]]] : []),
-    [`均值偏差（${calWindowLabel}）<span class="lc-grp-pill mean">均值</span>`, [
-      {th:[`title="【均值类】上排：P1 偏差 = 真值 − P1 均值（正＝偏冷，负＝偏暖；|偏|≥0.25°标红）；下排：P1 MAE（≥0.60°标红）"`, "P1偏/MAE"],
-        td:r=>p1BiasMaeCell(p1CalBySt[r.station])},
-      {th:['title="【均值类】已结算订单桶中点 − 真值桶中点（正＝买高/偏暖，负＝买低/偏冷）；下排为腿数与均值（≥5腿且|均值|≥1.00°标红）"', "单偏°"],
+    [`均值偏差（${shrWinShort ? h(shrWinShort) : calWindowLabel}）<span class="lc-grp-pill mean">均值</span>`, [
+      {th:[`title="【均值类】上排：P1 偏差 = 真值 − P1 均值（正＝偏冷，负＝偏暖；|偏|≥0.25°标红）＋近3天趋势箭头；下排：P1 MAE（≥0.60°标红）＋近3天趋势箭头；随 3天/7天/15天 与定格 τ 同步切换"`, "P1偏/MAE"],
+        td:r=>p1BiasMaeCell(p1BiasMaeOf(r.station, false))},
+      {th:['title="【均值类】当前窗口内已结算订单桶中点 − 真值桶中点（正＝买高/偏暖，负＝买低/偏冷）＋近3天趋势箭头；下排为腿数与均值（≥5腿且|均值|≥1.00°标红）"', "单偏°"],
         td:r=>{
-          const x=obsOf(r.station), y=hybOf(r.station);
-          const n = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
-          const ds = Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
-          const mins = [x.order_truth_min_c, y.order_truth_min_c].filter(v => v != null).map(Number);
-          const maxs = [x.order_truth_max_c, y.order_truth_max_c].filter(v => v != null).map(Number);
-          const lo = mins.length ? Math.min(...mins) : null;
-          const hi = maxs.length ? Math.max(...maxs) : null;
-          return orderTruthRangeCell(lo, hi, ds, n, `${r.station_label||r.station}`);
+          const ow = orderOffsetWindowOf(r.station);
+          return orderTruthRangeCell(ow.cur.lo, ow.cur.hi, ow.cur.ds, ow.cur.n, `${r.station_label||r.station}`, false, ow.deltaMean, ow.trendTip);
         }},
     ]],
-    [`方差与分歧<span class="lc-grp-pill var">方差/分歧</span>`, [
-      {th:['title="【方差类】已结算订单偏移方差 σ²（°C²，越小越稳；下排为标准差 σ；≥5腿且 σ²≥1.80 标红）"', "偏方差"],
+    [`方差与分歧（${shrWinShort ? h(shrWinShort) : "实时"}）<span class="lc-grp-pill var">方差/分歧</span>`, [
+      {th:['title="【方差类】当前窗口内已结算订单偏移方差 σ²（°C²，越小越稳）＋近3天趋势箭头；下排为标准差 σ（≥5腿且 σ²≥1.80 标红）"', "偏方差"],
         td:r=>{
-          const x=obsOf(r.station), y=hybOf(r.station);
-          const n = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
-          const ds = Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
-          const sq = Number(x.order_truth_sq_sum_c||0) + Number(y.order_truth_sq_sum_c||0);
-          return orderTruthVarCell(ds, sq, n, `${r.station_label||r.station}`);
+          const ow = orderOffsetWindowOf(r.station);
+          return orderTruthVarCell(ow.cur.ds, ow.cur.sq, ow.cur.n, `${r.station_label||r.station}`, false, ow.deltaVar, ow.trendTip);
         }},
-      {th:['title="【分歧/方差类】当前多模日变化曲线分歧度 shape_spread_c（≥0.90°黄、≥1.50°红，属天气状态不计入异常站筛选）；下排为 Stage-A sc4 动态不确定度乘数 ×"', "分歧°"],
+      {th:['title="【分歧/方差类】当前窗口内多模温度分歧度均值（°C，≥0.90°黄、≥1.50°红）＋近3天趋势箭头；下排为 Stage-A sc4 动态不确定度乘数 ×（悬停可看今日实时 shape_spread_c）"', "分歧°"],
         td:r=>{
-          const sp = r.shape_spread_c != null ? Number(r.shape_spread_c) : null;
+          const shrRow = shrBySt[r.station];
+          const winSp = (shrRow && shrRow.spread_c != null) ? Number(shrRow.spread_c) : null;
+          const liveSp = r.shape_spread_c != null ? Number(r.shape_spread_c) : null;
+          const sp = winSp != null ? winSp : liveSp;
           const sc4 = r.shape_spread_sc4 != null ? Number(r.shape_spread_sc4) : null;
-          const mult = r.shape_spread_mult != null ? Number(r.shape_spread_mult) : null;
           if(sp == null) return ['class="mono muted" data-sort="-999"', sc4 != null ? `—<br><span style="font-size:10px">w=${sc4.toFixed(2)}</span>` : "—"];
+          const mult = sc4 != null ? Math.exp(sc4 * Math.max(0, sp)) : (r.shape_spread_mult != null ? Number(r.shape_spread_mult) : null);
+          const spCmp = winSp != null ? shrCompareRecent3Metric(r.station, "spread_c", false) : null;
+          const arrow = spCmp ? metricDeltaBadge(spCmp.delta, {
+            minAbs: 0.04, digits: 2,
+            badIf: d => d >= 0.30 && spCmp.v3 >= ANOM.spreadWarnC,
+          }) : "";
           const isBad = sp >= ANOM.spreadC;
           const isWarn = !isBad && sp >= ANOM.spreadWarnC;
           const sub = mult != null ? `×${mult.toFixed(2)}` : (sc4 != null ? `w=${sc4.toFixed(2)}` : "");
-          const tip = `${r.station_label||r.station} · shape_spread_c ${sp.toFixed(3)}°C${sc4!=null?` · sc4=${sc4.toFixed(3)}`:""}${mult!=null?` · 动态尺度 ×${mult.toFixed(3)}`:""}${isBad ? ` · 极端分歧 ≥ ${ANOM.spreadC.toFixed(2)}°C` : (isWarn ? ` · 分歧偏大 ≥ ${ANOM.spreadWarnC.toFixed(2)}°C` : "")}`;
+          const cmpTip = spCmp ? ` · 近3天 ${spCmp.v3.toFixed(2)}°（较${spCmp.baseLabel} ${spCmp.delta >= 0 ? "+" : ""}${spCmp.delta.toFixed(2)}°）` : "";
+          const liveTip = (winSp != null && liveSp != null) ? ` · 今日实时 shape_spread=${liveSp.toFixed(2)}°C` : "";
+          const tip = `${r.station_label||r.station} · ${winSp != null ? `近${shrWinShort || "窗"}多模分歧均值` : "实时 shape_spread_c"} ${sp.toFixed(3)}°C${cmpTip}${liveTip}${sc4!=null?` · sc4=${sc4.toFixed(3)}`:""}${mult!=null?` · 动态尺度 ×${mult.toFixed(3)}`:""}`;
           return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${sp.toFixed(4)}" title="${h(tip)}"`,
-            `<span class="${isWarn ? "down" : ""}">${sp.toFixed(2)}°</span>${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
+            `<span class="${isWarn ? "down" : ""}">${sp.toFixed(2)}°</span>${arrow}${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
         }},
-      {th:['title="【方差/宽度类】Stage-A 盘中物理对剩余时段最高温的条件尺度参数 σ_fut（°C，越小越收敛锐利）；下排为相对同帧条件盘前 P0 标准差倍数 ×P0（已锁顶时显示锁顶率；未锁顶且 σ_fut≥1.35° 且 ≥1.35×P0 标红提示信息反常增熵）"', "σ_fut"],
+      {th:['title="【方差/宽度类】同帧定格 τ 下 Stage-A 条件尺度参数 σ_fut 窗口均值（°C，越小越收敛锐利）＋近3天趋势箭头；下排为相对同帧条件盘前 P0 标准差倍数 ×P0（悬停查看今日实时 σ_fut 与锁顶率）"', "σ_fut"],
         td:r=>{
-          const sf = r.sigma_fut_c != null ? Number(r.sigma_fut_c) : null;
+          const shrRow = shrBySt[r.station];
+          const winSf = (shrRow && shrRow.sigma_fut_c != null) ? Number(shrRow.sigma_fut_c) : null;
+          const liveSf = r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c)) ? Number(r.sigma_fut_c) : null;
+          const sf = winSf != null ? winSf : liveSf;
           if(sf == null || !Number.isFinite(sf)) return ['class="mono muted" data-sort="-999"', "—"];
-          const se = r.sigma_eff_c != null && Number.isFinite(Number(r.sigma_eff_c)) ? Number(r.sigma_eff_c) : null;
+          const winRat = (shrRow && shrRow.sigma_fut_p0_ratio != null) ? Number(shrRow.sigma_fut_p0_ratio) : null;
           const sp0 = r.sigma_p0_c != null && Number.isFinite(Number(r.sigma_p0_c)) ? Number(r.sigma_p0_c) : null;
-          const ratio = r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))
+          const liveRat = r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))
             ? Number(r.sigma_fut_p0_ratio)
-            : (sp0 != null && sp0 > 1e-6 ? sf / sp0 : null);
+            : (liveSf != null && sp0 != null && sp0 > 1e-6 ? liveSf / sp0 : null);
+          const ratio = winSf != null ? winRat : liveRat;
           const pLock = r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked)) ? Number(r.p_peak_locked) : null;
-          const tau = r.seb_tau != null && Number.isFinite(Number(r.seb_tau)) ? Number(r.seb_tau) : null;
-          const locked = pLock != null && pLock >= 0.85;
+          const locked = winSf == null && pLock != null && pLock >= 0.85;
+          const sfCmp = winSf != null ? shrCompareRecent3Metric(r.station, "sigma_fut_c", false) : null;
+          const arrow = sfCmp ? metricDeltaBadge(sfCmp.delta, {minAbs: 0.04, digits: 2, badIf: d => d >= 0.25}) : "";
           const isBad = !locked && sf >= ANOM.sigFutMinC && (ratio != null ? ratio >= ANOM.sigFutRatioBad : sf >= 2.20);
           const isWarn = !isBad && !locked && sf >= 1.10 && ratio != null && ratio >= ANOM.sigFutRatioWarn;
           const isTight = !locked && sf <= 0.75 && (ratio == null || ratio <= 0.90);
           const sub = locked
             ? `锁${Math.round(100 * pLock)}%`
-            : (ratio != null ? `${ratio.toFixed(2)}×P0` : (se != null ? `eff ${se.toFixed(2)}°` : ""));
+            : (ratio != null ? `${ratio.toFixed(2)}×P0` : "");
+          const cmpTip = sfCmp ? `近3天 ${sfCmp.v3.toFixed(2)}°（较${sfCmp.baseLabel} ${sfCmp.delta >= 0 ? "+" : ""}${sfCmp.delta.toFixed(2)}°）` : "";
+          const liveTip = (winSf != null && liveSf != null)
+            ? `今日实时 σ_fut=${liveSf.toFixed(2)}°C${pLock != null ? `（封顶率 ${(100 * pLock).toFixed(0)}%）` : ""}`
+            : "";
           const tip = [
-            `${r.station_label||r.station} · σ_fut=${sf.toFixed(3)}°C`,
-            se != null ? `σ_eff(NIS后)=${se.toFixed(3)}°C` : "",
-            sp0 != null ? `同帧 σ_P0=${sp0.toFixed(3)}°C${ratio!=null?`（${ratio.toFixed(2)}×P0）`:""}` : "",
-            tau != null ? `τ=${(100 * tau).toFixed(0)}%` : "",
-            pLock != null ? `封顶率=${(100 * pLock).toFixed(1)}%` : "",
-            isBad ? "⚠ 信息反常增熵（未锁顶盘中物理显著宽于盘前 P0，分布被拉扁）" : "",
+            `${r.station_label||r.station} · ${winSf != null ? `近${shrWinShort || "窗"}(${shrShortLabel}) σ_fut均值` : "实时 σ_fut"}=${sf.toFixed(3)}°C`,
+            ratio != null ? `${ratio.toFixed(2)}×P0` : "",
+            cmpTip,
+            liveTip,
+            isBad ? "⚠ 信息反常增熵（未锁顶盘中物理显著宽于盘前 P0）" : "",
           ].filter(Boolean).join(" · ");
           const valCls = isWarn ? "down" : (isTight ? "up" : "");
           return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${sf.toFixed(4)}" title="${h(tip)}"`,
-            `<span${valCls ? ` class="${valCls}"` : ""}>${sf.toFixed(2)}°</span>${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
+            `<span${valCls ? ` class="${valCls}"` : ""}>${sf.toFixed(2)}°</span>${arrow}${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
         }},
     ]],
   ];
@@ -1524,14 +1675,15 @@ function liveReadiness(){
         checks.add("查Stage-B融合权重");
       }
     }
-    const p1c = p1CalBySt[sid];
-    if(p1c && p1c.bias_c != null && Math.abs(Number(p1c.bias_c)) >= ANOM.biasAbsC){
+    const p1c = p1BiasMaeOf(sid, false);
+    const minDiagDays = shrEditionKey === "d3" ? 3 : 5;
+    if(p1c && p1c.bias_c != null && Number(p1c.station_days || 0) >= minDiagDays && Math.abs(Number(p1c.bias_c)) >= ANOM.biasAbsC){
       const bv = Number(p1c.bias_c);
       modelIssue = true; hasBias = true; score += 2 + Math.abs(bv) * 3;
       probs.push(`系统${bv >= 0 ? "偏冷" : "偏暖"} ${bv >= 0 ? "+" : ""}${bv.toFixed(2)}°`);
       checks.add("查局地冷暖偏置/先验锚点");
     }
-    if(p1c && p1c.mae_c != null && Number(p1c.mae_c) >= ANOM.maeC){
+    if(p1c && p1c.mae_c != null && Number(p1c.station_days || 0) >= minDiagDays && Number(p1c.mae_c) >= ANOM.maeC){
       const mv = Number(p1c.mae_c);
       modelIssue = true; score += 1 + mv;
       probs.push(`MAE偏大 ${mv.toFixed(2)}°`);
@@ -1539,26 +1691,27 @@ function liveReadiness(){
     }
     if(lsTailFlag && !hasBias) checks.add("中心无明显偏，查尾部/方差校准");
     else if(lsTailFlag) checks.add("查先验与尾部校准");
-    const x = obsOf(sid), y = hybOf(sid);
-    const on = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
-    if(on >= ANOM.ordMinN){
-      const ods = Number(x.order_truth_diff_sum_c||0) + Number(y.order_truth_diff_sum_c||0);
-      const osq = Number(x.order_truth_sq_sum_c||0) + Number(y.order_truth_sq_sum_c||0);
-      const om = ods / on;
-      const ov = Math.max(0, osq / on - om * om);
-      if(Math.abs(om) >= ANOM.ordMeanC){
+    const owDiag = orderOffsetWindowOf(sid);
+    if(owDiag.cur.n >= ANOM.ordMinN){
+      const om = owDiag.cur.mean;
+      const ov = owDiag.cur.variance;
+      if(om != null && Math.abs(om) >= ANOM.ordMeanC){
         orderIssue = true; score += 1.5 + Math.abs(om);
         probs.push(`实盘${om >= 0 ? "买高" : "买低"} ${om >= 0 ? "+" : ""}${om.toFixed(1)}°`);
       }
-      if(ov >= ANOM.ordVarC2){
+      if(ov != null && ov >= ANOM.ordVarC2){
         orderIssue = true; score += 1.5 + (ov - ANOM.ordVarC2) * 1.5;
         probs.push(`下单飘 σ²=${ov.toFixed(2)}`);
       }
     }
-    if(r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c))){
-      const sfv = Number(r.sigma_fut_c);
-      const pLk = r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked)) ? Number(r.p_peak_locked) : 0;
-      const rat = r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio)) ? Number(r.sigma_fut_p0_ratio) : null;
+    const winSfDiag = (shrR && shrR.sigma_fut_c != null && Number.isFinite(Number(shrR.sigma_fut_c))) ? Number(shrR.sigma_fut_c) : null;
+    const liveSfDiag = (r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c))) ? Number(r.sigma_fut_c) : null;
+    const sfv = winSfDiag != null ? winSfDiag : liveSfDiag;
+    if(sfv != null){
+      const pLk = (winSfDiag == null && r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked))) ? Number(r.p_peak_locked) : 0;
+      const rat = winSfDiag != null
+        ? ((shrR && shrR.sigma_fut_p0_ratio != null && Number.isFinite(Number(shrR.sigma_fut_p0_ratio))) ? Number(shrR.sigma_fut_p0_ratio) : null)
+        : ((r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))) ? Number(r.sigma_fut_p0_ratio) : null);
       if(pLk < 0.85 && sfv >= ANOM.sigFutMinC && (rat != null ? rat >= ANOM.sigFutRatioBad : sfv >= 2.20)){
         modelIssue = true; score += 2.5 + (rat != null ? rat : sfv);
         probs.push(`盘中增熵宽 ${sfv.toFixed(2)}°${rat != null ? `(${rat.toFixed(2)}×P0)` : ""}`);
@@ -1602,19 +1755,19 @@ function liveReadiness(){
         </ul>
       </div>
       <div class="lc-legend-box var">
-        <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧° · σ_fut）</b>
+        <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧° · σ_fut，随 3/7/15天 联动＋近3天箭头）</b>
         <ul>
-          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角 τ 下拉框联动。标红：下游劣化 <code>&gt;+0.05</code> 或 P1_LS 高出全队中位 <code>&gt;+0.35</code>。</li>
-          <li><b>偏方差（纯方差，单位 °C²）</b>：已结算订单偏移方差 σ²（下排标准差 σ）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
-          <li><b>分歧°（输入端分歧，单位 °C）</b>：当前多模日变化分歧度 <code>shape_spread_c</code>（下排 ×m 为动态放宽倍数）；≥0.90° 黄、<code>≥1.50°</code> 红（属天气状态，不计入异常站筛选）。</li>
-          <li><b>σ_fut（条件尺度，单位 °C）</b>：Stage-A 盘中物理对剩余最高温的条件尺度参数（越小越锐利；下排 <code>×P0</code> 为相对同帧盘前标准差倍数，已过峰显示锁顶率）；未锁顶且 <code>≥1.35° &amp; ≥1.35×P0</code> 标红（信息反常增熵）。</li>
+          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角统计窗口与 τ 下拉框联动。标红：下游劣化 <code>&gt;+0.05</code> 或 P1_LS 高出全队中位 <code>&gt;+0.35</code>。</li>
+          <li><b>偏方差（纯方差，单位 °C²）</b>：窗口内已结算订单偏移方差 σ²（下排标准差 σ，右标近 3 天变化）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
+          <li><b>分歧°（输入端分歧，单位 °C）</b>：窗口内多模温度分歧度均值（下排 ×m 为动态放宽倍数，右标近 3 天变化，悬停看今日实时 <code>shape_spread_c</code>）；≥0.90° 黄、<code>≥1.50°</code> 红。</li>
+          <li><b>σ_fut（条件尺度，单位 °C）</b>：同帧定格 τ 下 Stage-A 盘中物理条件尺度窗口均值（越小越锐利；下排 <code>×P0</code> 为相对同帧盘前标准差倍数，右标近 3 天变化）；<code>≥1.35° &amp; ≥1.35×P0</code> 标红（信息反常增熵）。</li>
         </ul>
       </div>
       <div class="lc-legend-box mean">
-        <b>⚖️ 均值类（${h(calWindowLabel)}，看中心有没有单边偏）</b>
+        <b>⚖️ 均值类（${h(shrWinShort ? "近" + shrWinShort : calWindowLabel)}，看中心有没有单边偏＋近3天箭头）</b>
         <ul>
-          <li><b>P1偏/MAE</b>：上排 <code>真值 − P1均值</code>（<b>正＝模型偏冷，负＝偏暖</b>）；下排平均绝对误差 MAE。标红：<code>|偏|≥0.25°</code> 或 <code>MAE≥0.60°</code>。</li>
-          <li><b>单偏°</b>：<code>订单桶 − 真值桶</code>（<b>符号与 P1偏 相反！正＝买高，负＝买低</b>）；下排为腿数与均值。≥5 腿且 <code>|均值|≥1.00°</code> 标红。</li>
+          <li><b>P1偏/MAE</b>：上排 <code>真值 − P1均值</code>（<b>正＝模型偏冷，负＝偏暖</b>）＋近 3 天趋势箭头；下排平均绝对误差 MAE＋近 3 天趋势箭头。标红：<code>|偏|≥0.25°</code> 或 <code>MAE≥0.60°</code>。</li>
+          <li><b>单偏°</b>：窗口内 <code>订单桶 − 真值桶</code>（<b>符号与 P1偏 相反！正＝买高，负＝买低</b>）＋近 3 天趋势箭头；下排为腿数与均值。≥5 腿且 <code>|均值|≥1.00°</code> 标红。</li>
           <li><b>诊断口诀</b>：P1_LS 差但 P1偏 小 → 尾部/方差失准；P1偏 大且单偏反号 → 系统性冷暖偏；仅偏方差大 → 执行/时机问题。</li>
         </ul>
       </div>
@@ -1678,7 +1831,24 @@ function liveReadiness(){
   const allCost = tot.obs_cost + tot.hyb_cost;
   const allPnl = tot.obs_pnl + tot.hyb_pnl;
   const allRoi = allCost > 0 ? allPnl / allCost : null;
-  const p1Fleet = p1CalTbl.fleet || {};
+  const fleetOrderDaily = [];
+  stationRows.forEach(r => {
+    const x = obsOf(r.station), y = hybOf(r.station);
+    if(Array.isArray(x.order_truth_by_day)) fleetOrderDaily.push(...x.order_truth_by_day);
+    if(Array.isArray(y.order_truth_by_day)) fleetOrderDaily.push(...y.order_truth_by_day);
+  });
+  const fleetOrderFb = {
+    n: tot.ot_n, ds: tot.ot_diff_sum, sq: tot.ot_sq_sum, lo: tot.ot_min, hi: tot.ot_max,
+    mean: tot.ot_n > 0 ? tot.ot_diff_sum / tot.ot_n : null,
+    variance: tot.ot_n > 0 ? Math.max(0, tot.ot_sq_sum / tot.ot_n - (tot.ot_diff_sum / tot.ot_n) ** 2) : null,
+  };
+  const fleetOw = _buildOrderOffsetWindow(fleetOrderDaily.length ? fleetOrderDaily : null, fleetOrderFb);
+  const fleetSm = (shrSlot && shrSlot.summary) || {};
+  const fleetSpCmp = fleetSm.spread_c != null ? shrCompareRecent3Metric("", "spread_c", true) : null;
+  const fleetSfCmp = fleetSm.sigma_fut_c != null ? shrCompareRecent3Metric("", "sigma_fut_c", true) : null;
+  const fleetSpVal = fleetSm.spread_c != null ? Number(fleetSm.spread_c) : (tot.sp_n > 0 ? tot.sp_sum / tot.sp_n : null);
+  const fleetSfVal = fleetSm.sigma_fut_c != null ? Number(fleetSm.sigma_fut_c) : (tot.sf_n > 0 ? tot.sf_sum / tot.sf_n : null);
+  const fleetSfRat = fleetSm.sigma_fut_p0_ratio != null ? Number(fleetSm.sigma_fut_p0_ratio) : (tot.sf_rat_n > 0 ? tot.sf_rat_sum / tot.sf_rat_n : null);
   const archCount = new Set(stationRows.map(archKeyOf).filter(k => ARCH_CLUSTER_META[k])).size;
   const footCells = [
     ['class="mono"', `合计 (${stationRows.length}站)`],
@@ -1706,16 +1876,16 @@ function liveReadiness(){
         shrLsCell(shrLsFleet, "p1", "全队 P1", true),
       ];
     })() : []),
-    p1BiasMaeCell(p1Fleet, true),
-    orderTruthRangeCell(tot.ot_min, tot.ot_max, tot.ot_diff_sum, tot.ot_n, "全队", true),
-    orderTruthVarCell(tot.ot_diff_sum, tot.ot_sq_sum, tot.ot_n, "全队", true),
-    tot.sp_n > 0
-      ? [`class="mono" title="全队 ${tot.sp_n} 站当前 shape_spread_c 均值"`,
-         `${(tot.sp_sum/tot.sp_n).toFixed(2)}°<br><span class="muted" style="font-size:10px">${tot.sp_mult_n>0?`×${(tot.sp_mult_sum/tot.sp_mult_n).toFixed(2)}`:`${tot.sp_n}站`}</span>`]
+    p1BiasMaeCell(p1BiasMaeOf("", true), true),
+    orderTruthRangeCell(fleetOw.cur.lo, fleetOw.cur.hi, fleetOw.cur.ds, fleetOw.cur.n, "全队", true, fleetOw.deltaMean, fleetOw.trendTip),
+    orderTruthVarCell(fleetOw.cur.ds, fleetOw.cur.sq, fleetOw.cur.n, "全队", true, fleetOw.deltaVar, fleetOw.trendTip),
+    fleetSpVal != null
+      ? [`class="mono" title="全队${shrWinShort ? `近${shrWinShort}` : ""}多模温度分歧均值${fleetSpCmp ? ` · 近3天 ${fleetSpCmp.v3.toFixed(2)}°（较${fleetSpCmp.baseLabel} ${fleetSpCmp.delta >= 0 ? "+" : ""}${fleetSpCmp.delta.toFixed(2)}°）` : ""}"`,
+         `${fleetSpVal.toFixed(2)}°${fleetSpCmp ? metricDeltaBadge(fleetSpCmp.delta, {minAbs: 0.04, digits: 2}) : ""}<br><span class="muted" style="font-size:10px">${tot.sp_mult_n>0?`×${(tot.sp_mult_sum/tot.sp_mult_n).toFixed(2)}`:`${fleetSm.station_days||tot.sp_n}站日`}</span>`]
       : ['class="mono muted"', "—"],
-    tot.sf_n > 0
-      ? [`class="mono" title="全队 ${tot.sf_n} 站当前 Stage-A σ_fut 均值${tot.sf_rat_n>0?` · 未锁顶 ${tot.sf_rat_n} 站平均 ${(tot.sf_rat_sum/tot.sf_rat_n).toFixed(2)}×P0`:""}"`,
-         `${(tot.sf_sum/tot.sf_n).toFixed(2)}°<br><span class="muted" style="font-size:10px">${tot.sf_rat_n>0?`${(tot.sf_rat_sum/tot.sf_rat_n).toFixed(2)}×P0`:`${tot.sf_n}站`}</span>`]
+    fleetSfVal != null
+      ? [`class="mono" title="全队${shrWinShort ? `近${shrWinShort}(${shrShortLabel})` : ""} Stage-A σ_fut 均值${fleetSfCmp ? ` · 近3天 ${fleetSfCmp.v3.toFixed(2)}°（较${fleetSfCmp.baseLabel} ${fleetSfCmp.delta >= 0 ? "+" : ""}${fleetSfCmp.delta.toFixed(2)}°）` : ""}"`,
+         `${fleetSfVal.toFixed(2)}°${fleetSfCmp ? metricDeltaBadge(fleetSfCmp.delta, {minAbs: 0.04, digits: 2}) : ""}<br><span class="muted" style="font-size:10px">${fleetSfRat!=null?`${fleetSfRat.toFixed(2)}×P0`:`${fleetSm.station_days||tot.sf_n}站日`}</span>`]
       : ['class="mono muted"', "—"],
   ];
   const groupEdges = new Set();
@@ -1724,14 +1894,14 @@ function liveReadiness(){
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
   const shrEditionSelect = shrEditions
-    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="切换三线真值命中率与三线分布 LS 的统计窗口（3天 / 7天 / 15天，按各站最近已结算日统计；默认 3天）">三线窗口
+    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="切换三线真值命中、三线分布 LS、均值偏差、方差与分歧的统计窗口（3天 / 7天 / 15天，默认 3天）">统计窗口
         <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${shrWinOrder.filter(k => shrEditions[k]).map(k => {
           const ed = shrEditions[k];
           return `<option value="${h(k)}"${k === shrEditionKey ? " selected" : ""}>近 ${h(ed.label || k)}</option>`;
         }).join("")}</select></label>` : "";
   const shrSlotSelect = shrSlots.length > 1
     ? `<label class="muted" style="margin-left:${shrEditionSelect ? "6px" : "auto"};font-size:12px;display:inline-flex;align-items:center;gap:5px">三线命中定格
-        <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率与三线分布 LS 列，以及下方每日曲线图的 SEB 热力升温进度 τ≤目标值 定格时刻">${shrSlots.map(s =>
+        <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率、三线分布 LS、P1偏/MAE、分歧° 与 σ_fut 列，以及下方每日曲线图的 SEB 热力升温进度 τ≤目标值 定格时刻">${shrSlots.map(s =>
           `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
         ).join("")}</select></label>` : "";
   return `<h2>站点闸门与各站实盘明细（早盘偏移A / 午后辅助B ＋ P1主线）</h2>

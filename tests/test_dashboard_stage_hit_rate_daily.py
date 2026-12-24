@@ -283,9 +283,20 @@ def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_day_windows_3_
     assert s50_d3["summary"]["pseb_hit"] == 1.0
     assert s50_d3["summary"]["p1_hit"] == 1.0
 
-    # d7 and d15 include all 5 settled days
+    # d7 and d15 include all 5 settled days, with P1 bias / MAE populated on every window
     assert out["editions"]["d7"]["station_days"] == 5
     assert out["editions"]["d15"]["station_days"] == 5
+    assert s50_d3["summary"]["p1_err_n"] == 3
+    assert s50_d3["summary"]["p1_bias_c"] is not None
+    assert s50_d3["summary"]["p1_mae_c"] is not None
+    ot_stats = C._order_truth_offset_stats([
+        {"event_date": "2026-12-18", "bucket": "7°C", "settled_bucket": "6°C"},
+        {"event_date": "2026-12-23", "bucket": "7°C", "settled_bucket": "8°C"},
+    ])
+    assert ot_stats["order_truth_by_day"] == [
+        ["2026-12-18", 1, 1.0, 1.0, 1.0, 1.0],
+        ["2026-12-23", 1, -1.0, 1.0, -1.0, -1.0],
+    ]
 
 
 def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
@@ -304,6 +315,9 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     assert "shrRecent3OfStation" in html
     assert "shrBaseStDaily" in html
     assert "shrDeltaBadge" in html
+    assert "metricDeltaBadge" in html
+    assert "orderOffsetWindowOf" in html
+    assert "p1BiasMaeOf" in html
     assert ',"P1−P0"' not in html and '"P1−P0"' not in html.split("function liveReadiness", 1)[1].split("function lcApi", 1)[0]
 
     # Syntax-check concatenated dashboard script via node --check
@@ -478,3 +492,105 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     """
     proc2 = subprocess.run(["node", "-e", clean_runner], text=True, capture_output=True, check=False)
     assert proc2.returncode == 0 and "OK" in proc2.stdout, proc2.stderr
+
+    # Smoke-execute liveReadiness() across d3 / d7 / d15 to verify dynamic linkage + trend arrows on 均值偏差 & 方差与分歧
+    lr_runner = f"""
+    const fs = require("fs");
+    const vm = require("vm");
+    const script = fs.readFileSync({json.dumps(str(js_path))}, "utf8");
+    const store = {{}};
+    const elStub = () => ({{
+      style:{{}}, dataset:{{}}, classList:{{add(){{}},remove(){{}},toggle(){{return false;}},contains(){{return false;}}}},
+      setAttribute(){{}}, removeAttribute(){{}}, appendChild(){{}}, replaceWith(){{}},
+      querySelector(){{return null;}}, querySelectorAll(){{return [];}},
+      addEventListener(){{}}, removeEventListener(){{}}, getBoundingClientRect(){{return {{left:0,top:0,width:800,height:300}};}}
+    }});
+    const ctx = {{
+      __PAYLOAD__: {{}},
+      console, Math, Number, String, Boolean, Array, Object, Set, Map, Date, JSON, RegExp, Error, TypeError,
+      parseFloat, parseInt, isFinite, isNaN, Infinity, NaN, encodeURIComponent, decodeURIComponent,
+      setTimeout:()=>1, clearTimeout:()=>{{}}, setInterval:()=>1, clearInterval:()=>{{}}, requestAnimationFrame:()=>1,
+      addEventListener:()=>{{}}, removeEventListener:()=>{{}},
+      fetch:()=>Promise.reject(new Error("offline")),
+      localStorage:{{getItem:k=>store[k]||null, setItem:(k,v)=>{{store[k]=String(v);}}}},
+      location:{{search:"",hash:"",pathname:"/cal_dashboard.html",href:"http://127.0.0.1:8791/cal_dashboard.html"}},
+      history:{{replaceState(){{}}}}, navigator:{{clipboard:{{writeText:()=>Promise.resolve()}}}},
+      document:{{body:elStub(),documentElement:elStub(),getElementById:()=>elStub(),querySelector:()=>null,querySelectorAll:()=>[],createElement:()=>elStub(),addEventListener:()=>{{}},removeEventListener:()=>{{}}}}
+    }};
+    ctx.window = ctx; ctx.globalThis = ctx;
+    const bootIdx = script.lastIndexOf("loadPayload()");
+    const safeScript = (bootIdx > 0 ? script.slice(0, script.lastIndexOf("(", bootIdx)) : script)
+      + "\\n;globalThis.__setD = v => {{ Object.assign(D, v); }}; globalThis.__live = () => liveReadiness();";
+    vm.createContext(ctx); vm.runInContext(safeScript, ctx);
+    const mkSlot = (dates, p1Bias, p1Mae, sp, sf, nDays, stDaily) => ({{
+      key: "tau_050", label: "正午 τ≤0.50", short: "τ≤0.50", tau: 0.50, dates,
+      summary: {{
+        station_days: nDays, event_days: nDays, median_tau: 0.48,
+        p0_hit: 0.40, pseb_hit: 0.60, p1_hit: 0.70,
+        p0_prob: 0.35, pseb_prob: 0.50, p1_prob: 0.55,
+        p1_err_n: nDays, p1_bias_c: p1Bias, p1_mae_c: p1Mae,
+        spread_c: sp, sigma_fut_c: sf, sigma_fut_p0_ratio: 0.95
+      }},
+      daily: [], cluster_daily: {{}},
+      stations: [{{
+        station: "ZUUU", label: "成都", cluster: "C2_BASIN", n: nDays,
+        p0_hits: 1, pseb_hits: 2, p1_hits: 2,
+        p0_hit: 0.40, pseb_hit: 0.60, p1_hit: 0.70,
+        p0_prob: 0.35, pseb_prob: 0.50, p1_prob: 0.55,
+        p1_err_n: nDays, p1_bias_c: p1Bias, p1_mae_c: p1Mae,
+        spread_c: sp, sigma_fut_c: sf, sigma_fut_p0_ratio: 0.95
+      }}],
+      station_daily: {{ ZUUU: stDaily }}
+    }});
+    const d3Dates = ["2026-12-21","2026-12-22","2026-12-23"];
+    const d7Dates = ["2026-12-17","2026-12-18","2026-12-19","2026-12-20",...d3Dates];
+    const d15Dates = ["2026-12-10","2026-12-11","2026-12-12","2026-12-13","2026-12-14","2026-12-15","2026-12-16",...d7Dates];
+    const d15Tuples = d15Dates.map((_, i) => [i, i%2, 1, 1, i>=12 ? 0.60 : 0.25, 0.55, i>=12 ? 0.75 : 0.40]);
+    ctx.__setD({{
+      live_readiness: {{
+        available: true,
+        stations: [{{station:"ZUUU", station_label:"成都", archetype:"G1_BASIN_VALLEY_FOG", shape_spread_c:0.80, shape_spread_sc4:0.30, sigma_fut_c:0.90}}],
+        station_allowlist: ["ZUUU"], station_exclusions: [], station_probation: [],
+        station_probation_waivers: [], station_probation_holds: [], auto_barred: []
+      }},
+      obs_vs_fc_shift_lane: {{
+        by_station: {{
+          ZUUU: {{
+            entries: 6, settled_entries: 6, wins: 4, cost_usdc: 12, pnl_usdc: 4,
+            order_truth_n: 6, order_truth_diff_sum_c: 3.6, order_truth_sq_sum_c: 6.2, order_truth_min_c: -1, order_truth_max_c: 2,
+            order_truth_by_day: [
+              ["2026-12-12", 2, 2.4, 3.2, 1.0, 1.4],
+              ["2026-12-18", 2, 1.0, 2.2, -0.5, 1.5],
+              ["2026-12-22", 2, 0.2, 0.08, -0.1, 0.3]
+            ]
+          }}
+        }}
+      }},
+      seb_edge_stop_lane: {{ by_station: {{}} }},
+      stage_hit_rate_daily: {{
+        available: true, default_slot: "tau_050", default_edition: "d3", window_order: ["d3","d7","d15"],
+        editions: {{
+          d3: {{ key:"d3", label:"3天", window_days:3, station_days:3, event_days:3, slots:[mkSlot(d3Dates, -0.10, 0.42, 0.92, 0.78, 3, d15Tuples.slice(-3))] }},
+          d7: {{ key:"d7", label:"7天", window_days:7, station_days:7, event_days:7, slots:[mkSlot(d7Dates, +0.18, 0.65, 0.74, 0.95, 7, d15Tuples.slice(-7))] }},
+          d15: {{ key:"d15", label:"15天", window_days:15, station_days:15, event_days:15, slots:[mkSlot(d15Dates, +0.28, 0.72, 0.68, 1.02, 15, d15Tuples)] }}
+        }}
+      }}
+    }});
+    store["shr-window-days"] = "d3";
+    const h3 = ctx.__live();
+    if (!h3.includes("均值偏差（3天）") || !h3.includes("方差与分歧（3天）")) throw new Error("missing d3 group headers");
+    if (!h3.includes("↓-0.38") || !h3.includes("↓-0.30") || !h3.includes("↑+0.24") || !h3.includes("↓-0.24")) {{
+      throw new Error("missing expected d3 vs d15 trend arrows on P1 bias/MAE, spread, sigma_fut");
+    }}
+    if (!h3.includes("↓-0.5") || !h3.includes("↓-0.52")) {{
+      throw new Error("missing expected d3 vs cumulative trend arrows on order offset & variance");
+    }}
+    store["shr-window-days"] = "d15";
+    const h15 = ctx.__live();
+    if (!h15.includes("均值偏差（15天）") || !h15.includes("方差与分歧（15天）") || !h15.includes("+0.28°")) {{
+      throw new Error("d15 window switch did not update headers or P1 bias value");
+    }}
+    console.log("LR_OK");
+    """
+    proc3 = subprocess.run(["node", "-e", lr_runner], text=True, capture_output=True, check=False)
+    assert proc3.returncode == 0 and "LR_OK" in proc3.stdout, proc3.stderr

@@ -4745,6 +4745,7 @@ def _bucket_center_c(label: Any) -> float | None:
 def _order_truth_offset_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Order bucket centre minus settled truth bucket centre (°C) across settled filled legs."""
     diffs: list[float] = []
+    by_day: dict[str, list[float]] = defaultdict(list)
     for x in rows:
         b = x.get("bucket")
         sb = x.get("settled_bucket")
@@ -4753,13 +4754,29 @@ def _order_truth_offset_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
         bc = _bucket_center_c(b)
         sc = _bucket_center_c(sb)
         if bc is not None and sc is not None:
-            diffs.append(bc - sc)
+            d_val = bc - sc
+            diffs.append(d_val)
+            ev_d = str(x.get("event_date") or "").strip()
+            if ev_d:
+                by_day[ev_d].append(d_val)
     n = len(diffs)
     diff_sum = round(sum(diffs), 4)
     abs_sum = round(sum(abs(d) for d in diffs), 4)
     sq_sum = round(sum(d * d for d in diffs), 4)
     mean_d = (diff_sum / n) if n > 0 else None
     var_c2 = round(max(0.0, (sq_sum / n) - (mean_d * mean_d)), 4) if (n > 0 and mean_d is not None) else None
+    day_tuples = [
+        [
+            ev_d,
+            len(ds),
+            round(sum(ds), 4),
+            round(sum(d * d for d in ds), 4),
+            round(min(ds), 2),
+            round(max(ds), 2),
+        ]
+        for ev_d, ds in sorted(by_day.items())
+        if ds
+    ]
     return {
         "order_truth_n": n,
         "order_truth_diff_sum_c": diff_sum,
@@ -4770,6 +4787,7 @@ def _order_truth_offset_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
         "order_truth_max_c": round(max(diffs), 2) if n > 0 else None,
         "order_truth_bias_c": round(diff_sum / n, 3) if n > 0 else None,
         "order_truth_mae_c": round(abs_sum / n, 3) if n > 0 else None,
+        "order_truth_by_day": day_tuples,
     }
 
 
@@ -5608,6 +5626,7 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
             "order_truth_max_c": st_all["order_truth_max_c"],
             "order_truth_bias_c": st_all["order_truth_bias_c"],
             "order_truth_mae_c": st_all["order_truth_mae_c"],
+            "order_truth_by_day": st_all["order_truth_by_day"],
             "a_cost_usdc": sa["cost_usdc"],
             "a_pnl_usdc": sa["pnl_usdc"],
             "a_roi": sa["roi"],
@@ -6109,6 +6128,7 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
             "cost_usdc": cost,
             "pnl_usdc": pnl,
             "roi": round(pnl / cost, 4) if cost > 0 else None,
+            # schema: order_truth_by_day_v1 (per-day settled leg offset tuples for 3d/7d/15d gate windows)
             **_order_truth_offset_stats(settled_legs),
         }
 
