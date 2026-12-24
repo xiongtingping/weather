@@ -403,7 +403,7 @@ def predict(inputs, conn, archive, meta, elevation, *, diagnose=False, upper_air
     station, day, zone = env['station_id'], env['event_date'], env['settlement_timezone']
     axis = hourly_axis(day, zone)
     ngr = json.loads(env['lineage']['p0_ngr_json'])
-    require(ngr.get('rule') in ('p0_ngr_v10', 'p0_ngr_v11', 'p0_ngr_v12', 'p0_ngr_v13', 'p0_ngr_v14'), 'p0_version')
+    require(ngr.get('rule') in ('p0_ngr_v10', 'p0_ngr_v11', 'p0_ngr_v12', 'p0_ngr_v13', 'p0_ngr_v14', 'p0_ngr_v15', 'p0_ngr_v16'), 'p0_version')
     decision_cut = instant(env['decision_at_utc'])
     terrain = preset(station, meta, elevation, cut=decision_cut)
     rain, rain_sha = previous_day_rain(conn, station, day, zone)
@@ -438,6 +438,7 @@ def predict(inputs, conn, archive, meta, elevation, *, diagnose=False, upper_air
     )
     timeline = []
     l2_fill_count = 0
+    last_low_cloud_pct = None
     for row in rows:
         v, at = row['values'], row['valid_at']
         raw_body = raw[row['observation_id']]
@@ -461,13 +462,18 @@ def predict(inputs, conn, archive, meta, elevation, *, diagnose=False, upper_air
                   number(v['rh_pct']),sat_rad_wm2=sat_val,raw_metar=raw_body,sat_ref_hour=sat_ref_h)
         # The issuer uses body temperatures (whole degrees) for this AWC prefix.
         # METAR precipitation is occurrence only. Pass the actual weather codes, never invented mm.
-        require(v['wind_mps'] is not None and v['mos_low_cloud_proxy'] is not None,
-                'incomplete_wind_visibility_cloud')
+        require(v['wind_mps'] is not None, 'incomplete_wind_visibility_cloud')
         frame.wind_speed_mps = number(v['wind_mps'])
         frame.wind_dir_deg = v['wind_direction_deg']
         frame.wind_gust_mps = v['wind_gust_mps']
         frame.vis_m = number(v['visibility_m']) if v['visibility_m'] is not None else 10000.0
-        frame.low_cloud_pct = 100 * number(v['mos_low_cloud_proxy'])
+        if v['mos_low_cloud_proxy'] is not None:
+            frame.low_cloud_pct = 100 * number(v['mos_low_cloud_proxy'])
+            last_low_cloud_pct = frame.low_cloud_pct
+        elif last_low_cloud_pct is not None:
+            frame.low_cloud_pct = last_low_cloud_pct
+        else:
+            frame.low_cloud_pct = float(interpolate_hourly_forecast(forecasts, frame.local_hour).d1_cloud_total_pct)
         output = engine.step(frame, bucket_range=range(0), diagnose_cap=diagnose and row is rows[-1])
         if diagnose:
             fc_now = interpolate_hourly_forecast(forecasts, frame.local_hour)
