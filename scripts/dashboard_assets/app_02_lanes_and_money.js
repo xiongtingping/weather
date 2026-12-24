@@ -927,6 +927,12 @@ function liveReadiness(){
   const shrBySt = Object.fromEntries(((shrSlot && shrSlot.stations) || []).map(r => [r.station, r]));
   const shrStDaily = (shrSlot && shrSlot.station_daily) || {};
   const shrFleetDaily = Array.isArray(shrSlot && shrSlot.daily) ? shrSlot.daily : [];
+  const shrBaseEd = shrEditions ? (shrEditions.d15 || shrEditions[shrWinOrder[shrWinOrder.length - 1]] || null) : null;
+  const shrBaseSlot = (shrBaseEd && shrSlot) ? ((shrBaseEd.slots || []).find(s => s.key === shrSlot.key) || null) : null;
+  const shrBaseStDaily = (shrBaseSlot && shrBaseSlot.station_daily) || shrStDaily;
+  const shrBaseSummary = (shrBaseSlot && shrBaseSlot.summary) || null;
+  const shrD3Slot = (shrEditions && shrEditions.d3 && shrSlot)
+    ? ((shrEditions.d3.slots || []).find(s => s.key === shrSlot.key) || null) : null;
   const shrSlotLabel = shrSlot ? shrSlot.label : "正午 τ=0.50";
   const shrShortLabel = shrSlot ? (shrSlot.short || shrSlot.label) : "τ=0.50";
   const shrFloor = 1e-3; // charter 224 probability floor
@@ -971,17 +977,46 @@ function liveReadiness(){
   let anomOnlyOn = false;
   try{ anomOnlyOn = localStorage.getItem("lc-anom-only") === "1"; }catch(e){}
   const shrPct1 = v => v == null || !Number.isFinite(Number(v)) ? "—" : (100 * Number(v)).toFixed(1) + "%";
-  // Recent-3-day hit-rate delta vs window overall (in probability units; shown when >= 4 settled days exist).
+  // Recent-3-day hit-rate delta: vs current window overall on d7/d15 (>=4 days), or vs 15d baseline when viewing d3.
   const shrRecent3OfStation = (stId, stageIdx, overallHit) => {
     const tuples = shrStDaily[stId];
-    if(!Array.isArray(tuples) || tuples.length < 4 || overallHit == null) return null;
-    const last3 = tuples.slice(-3);
-    const hits3 = last3.reduce((s, t) => s + Number(t[stageIdx] || 0), 0);
-    const rate3 = hits3 / last3.length;
-    return {rate3, hits3, n3: last3.length, delta: rate3 - Number(overallHit)};
+    if(Array.isArray(tuples) && tuples.length >= 4 && overallHit != null){
+      const last3 = tuples.slice(-3);
+      const hits3 = last3.reduce((s, t) => s + Number(t[stageIdx] || 0), 0);
+      const rate3 = hits3 / last3.length;
+      return {rate3, hits3, n3: last3.length, delta: rate3 - Number(overallHit), baseLabel: shrWinShort ? `近${shrWinShort}` : "累计"};
+    }
+    const baseTuples = shrBaseStDaily[stId];
+    if(Array.isArray(baseTuples) && baseTuples.length >= 4){
+      const last3 = baseTuples.slice(-3);
+      const hits3 = last3.reduce((s, t) => s + Number(t[stageIdx] || 0), 0);
+      const rate3 = hits3 / last3.length;
+      const baseRate = baseTuples.reduce((s, t) => s + Number(t[stageIdx] || 0), 0) / baseTuples.length;
+      return {rate3, hits3, n3: last3.length, delta: rate3 - baseRate, baseLabel: `近15天(${baseTuples.length}日)`};
+    }
+    return null;
   };
   const shrRecent3OfFleet = (stageKey, overallHit) => {
-    if(shrFleetDaily.length < 4 || overallHit == null) return null;
+    if(overallHit == null) return null;
+    if(shrEditionKey === "d3"){
+      if(shrBaseSummary && shrBaseSummary[stageKey + "_hit"] != null){
+        const n3 = Number((shrSlot && shrSlot.summary && shrSlot.summary.station_days) || 0);
+        const nBase = Number(shrBaseSummary.station_days || 0);
+        if(n3 > 0 && nBase > n3){
+          const rate3 = Number(overallHit);
+          return {rate3, hits3: Math.round(rate3 * n3), n3, delta: rate3 - Number(shrBaseSummary[stageKey + "_hit"]), baseLabel: "近15天"};
+        }
+      }
+      return null;
+    }
+    if(shrD3Slot && shrD3Slot.summary && shrD3Slot.summary[stageKey + "_hit"] != null){
+      const n3 = Number(shrD3Slot.summary.station_days || 0);
+      const rate3 = Number(shrD3Slot.summary[stageKey + "_hit"]);
+      if(n3 > 0){
+        return {rate3, hits3: Math.round(rate3 * n3), n3, delta: rate3 - Number(overallHit), baseLabel: shrWinShort ? `近${shrWinShort}` : "累计"};
+      }
+    }
+    if(shrFleetDaily.length < 4) return null;
     const last3 = shrFleetDaily.slice(-3);
     let n3 = 0, h3 = 0;
     last3.forEach(r => {
@@ -990,7 +1025,7 @@ function liveReadiness(){
     });
     if(!n3) return null;
     const rate3 = h3 / n3;
-    return {rate3, hits3: Math.round(h3), n3, delta: rate3 - Number(overallHit)};
+    return {rate3, hits3: Math.round(h3), n3, delta: rate3 - Number(overallHit), baseLabel: "累计"};
   };
   const shrDeltaBadge = r3 => {
     if(!r3 || !Number.isFinite(r3.delta)) return "";
@@ -1011,7 +1046,7 @@ function liveReadiness(){
     const prevV = (prevKey && row[prevKey + "_hit"] != null) ? Number(row[prevKey + "_hit"]) : null;
     const dropVsPrev = (prevV != null && n >= ANOM.hitMinN && v < prevV - ANOM.hitDrop) ? (v - prevV) : null;
     const r3Tip = r3
-      ? ` · 近3天 ${shrPct1(r3.rate3)}（${r3.hits3}/${r3.n3}，较累计 ${r3.delta >= 0 ? "+" : ""}${(100 * r3.delta).toFixed(1)} 点）`
+      ? ` · 近3天 ${shrPct1(r3.rate3)}（${r3.hits3}/${r3.n3}，较${r3.baseLabel || "累计"} ${r3.delta >= 0 ? "+" : ""}${(100 * r3.delta).toFixed(1)} 点）`
       : "";
     const probTxt = prob != null ? ` · 真值均概 ${shrPct1(prob)}` : "";
     const regTxt = dropVsPrev != null ? ` · ⚠ 较${prevKey === "p0" ? "P0" : "P_seb"}跌 ${(100 * Math.abs(dropVsPrev)).toFixed(1)} 点` : "";
