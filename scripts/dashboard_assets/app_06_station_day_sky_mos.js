@@ -3576,8 +3576,7 @@ function sdSky(day){
   return `<details open class="sd-skybox"><summary><b>${isP0Temp ? "实况（真实观测）：气温对 temp_c_p0 · 其余对 D1" : "实况（真实观测）：对 D1"}</b>${histTag} <span class="sd-sub">${headline}</span></summary>
     <div class="sd-sub"><span class="pill sd-warm">偏暖</span> <span class="muted">少云 · 日照强 · 气温高</span>　<span class="pill sd-cold">偏冷</span> <span class="muted">多云 · 日照弱 · 气温低 · 霾雾 · 降水</span></div>
     ${p0CurveNote}
-    ${metarSection}
-    <div class="sd-pnl-g sd-sun-g">${cards}</div></details>`;
+    ${metarSection}</details>`;
 }
 // METAR and TAF as tables of their groups (user 2026-10-10「metar改为表格形式，
 // 拆分报文及对应简要说明和趋势」「TAF 同理」): every group a few words over its
