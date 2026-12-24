@@ -566,13 +566,14 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         1800.0,
     ),
     # Automatic SHA256-triggered refresh of the L2 evaluation panel chain
-    # (_zero_leak_p0_timelines_v2 -> zero_leakage_panel_v2 -> 60d current panel).
-    # Read-only executor (domain="none", zero SSOT lock): exits <0.1s when synced.
+    # (_zero_leak_p0_timelines_v2 -> zero_leakage_panel_v2 -> 60d current panel
+    # -> backtest summary). Read-only executor (domain="none", zero SSOT lock):
+    # exits <1s when synced; full rebuild measured ~43-54m so timeout is 3600s.
     (
         "sync_l2_eval_panel",
         "scripts/sync_l2_eval_panel_sweep.sh",
         3600.0,
-        1800.0,
+        3600.0,
     ),
     # Legacy P1 TX-revision fit retired from scheduling on 2026-11-30;
     # production P1 is now P0 + MOS, not the former P1/TX layer.
