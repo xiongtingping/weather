@@ -711,29 +711,25 @@ const GROUPS = [
   // 2026-09-16), and inside the model area one container per layer of the
   // probability chain (2026-09-18 -> 2026-12-17: explicit white-box P_seb Stage-A + P1 Stage-B).
   {id:"model", label:"模型", short:"模型", tone:"#d2a8ff",
-   note:`全链统一结构：总览（宪章 240）→ ① P0 盘前（${_CUR_P0_RULE}${_P0_V16_META_NOW.isV16 ? "：输入与守卫 / 融合与先验 / 分布与曲线" : "：单系统 / 多系统 / 分布层"}）→ ② P_seb 物理层（Stage-A 白盒）→ ③ P1·SEB 融合层（${_CUR_P1_VER} · Stage-B）→ ④ L2 评估面板`,
+   note:`全链统一结构：总览 → ① P0 盘前概率（${_CUR_P0_RULE}：P0 总览 / 均值 / 方差 / 分布）→ ② P_seb 物理层 → ③ P1·SEB 融合层 → ④ L2 评估面板`,
    sections:[
      {box:"总览：现行全链与模型准不准", nav:"总览", kind:"audit",
       note:"现行全链状态 · 宪章 240 评估（LogScore / CRPS / Brier）· 逐站校准排序",
       sections:[[modelChainSummary,"现行全链状态"],[modelAccuracyBoard,"模型准不准 · 总检"],
         [stationCalibrationRank,"逐站校准排序"]]},
      {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
-      note:_P0_V16_META_NOW.isV16
-        ? `用 7 套覆盖全天的集合预报 + ${_DET_TOTAL_NOW} 家单一预报合成盘前最高温概率，已做偏置订正与防缺数据保护。`
-        : `确定性预报 + 集合预报 → 权重融合 → 最终概率`,
+      note:`顺着概率论三步：均值（报几度）→ 方差（多拿不准）→ 分布（落桶准不准）。`,
       subnav:[
         ["sec-model-1-0","P0 总览"],
-        ["sec-model-1-1","单一预报"],
-        ["sec-model-1-2","集合偏置与宽度"],
-        ["sec-model-1-3","集合融合权重"],
-        ["sec-model-1-4","校准验收"],
+        ["sec-model-1-1","均值"],
+        ["sec-model-1-2","方差"],
+        ["sec-model-1-3","分布"],
       ],
       sections:[
-        [ngrInputGuardsSection,"P0 总览"],
-        [ngrDeterministicSection,"单一预报"],
-        [singleSystemWidth,"集合偏置与宽度"],
-        [ngrWeightsSection,"集合融合权重"],
-        [ngrCoreSection,"校准验收"],
+        [ngrOverviewSection,"P0 总览"],
+        [ngrMeanSection,"均值"],
+        [ngrVarianceSection,"方差"],
+        [ngrDistributionSection,"分布"],
       ]},
      {box:`② P_seb 物理层（Stage-A 白盒 · ${_CUR_P1_VER}）`, nav:"P_seb", kind:"live",
       note:`纯物理地表能量收支状态空间（双模式原生单调闭环）：49 维参数（29 均值算子 ＋ 15 方差尺度算子 ＋ 4 动力学 ＋ ν）＋ 6 大正交通道 ＋ 三态混合与 A2Floor，0 符号违例`,
@@ -834,27 +830,15 @@ const LANES = {
     role:"逐站看原始集合成员落在结算档 / ±1 档的比例与原始偏差，按起报距当地 15:00 的提前量画曲线；只读，不进任何决策"},
   "OOS 打分": {layer:"概率层 · 读数", status:"audit",
     role:"样本外 CRPS / Brier / NLL 够不够格"},
-  // Charter 281: what P0 serves (dynamic current P0 rule).
-  "P0 总览": {layer:"P0 · 盘前概率", status:"live",
-    role:"一眼看清当前准不准、用了哪些预报、有没有缺数据异常、全天升温曲线是否正常"},
-  "单一预报": {layer:"P0 · 单一预报", status:"live",
-    role:`${_DET_TOTAL_NOW} 家单一预报的偏置、误差与加权占比，已做地形与历史偏置订正`},
-  "集合偏置与宽度": {layer:"P0 · 集合检查", status:"live",
-    role:"各家集合平时偏几度、散得够不够宽（倍数≈1×、宽度比≈1× 为准）"},
-  "集合融合权重": {layer:"P0 · 权重融合", status:"live",
-    role:"各套集合家族的实盘权重、误差对比，以及单一预报在不同提前量占多少份量"},
-  "校准验收": {layer:"P0 · 准不准", status:"live",
-    role:"对比单用集合是否更准（总体＋按提前量分段），技术参数与细节默认折叠"},
-  "分布回归": {layer:`P0 · 校准验收`, status:"live",
-    role:_P0_V16_META_NOW.isV16
-      ? `Fernandez-Steel 偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}：全天集合契约＋半桶软封顶 ±${_P0_V16_META_NOW.cap}°C＋S3b 手术式变换审计＋49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验；零回退解耦旧链`
-      : "Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},
-  "在服务的权重": {layer:`概率层 · 融合（${_CUR_P0_RULE}）`, status:"live",
-    role:_P0_V16_META_NOW.isV16
-      ? "全天集合契约（init≤当地00:00）＋ 分布回归家族乘子 w_st·g_st·e^β（全提前量 1/RMSE² 技能锐化）＋ 全队 MAE 只读诊断 ＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"
-      : "分布回归家族乘子 w_st·g_st·e^β（全提前量逐站技能锐化 1/RMSE²）＋ 集合总方差拆解 ＋ 确定性 F 精度感知融合"},
-  "确定性预报去偏": {layer:`概率层 · 单系统（${_CUR_P0_RULE}）`, status:"live",
-    role:`${_DET_TOTAL_NOW} 家纯原生确定性（含 Aurora 0.25° AI lsm门控 / WeatherNext 3 5km 站点头）L1地形＋L2长短双窗(120d+6.5d)＋因果 GFS_SFLUX(0.015°C)＋逆 MAE²×账龄加权，输出均值 F 与内部离散 SD_w`},
+  // Charter 281: P0 clean 4-section architecture (Overview -> Mean -> Variance -> Distribution).
+  "P0 总览": {layer:"P0 · 总览", status:"live",
+    role:"一眼看清准不准、用了哪些预报、有没有缺数据异常、全天升温曲线是否正常"},
+  "均值": {layer:"P0 · 报几度", status:"live",
+    role:"集合预报与单一预报各自偏多少、准不准、各占几成合成最终中心温度"},
+  "方差": {layer:"P0 · 多拿不准", status:"live",
+    role:"总波动拆解（族内 vs 族间 vs 两拨分歧）与各家集合放大倍数/宽度比体检"},
+  "分布": {layer:"P0 · 准不准", status:"live",
+    role:"把均值与方差切进温度桶后的最终表现（对比单用集合）与默认折叠的技术明细"},
   "逐站校准排序": {layer:"概率层 · 读数", status:"audit",
     role:"每站的中心偏差（真值−均值，档）与宽度÷误差各排一次名，站名点开最新挂牌的盘口"},
   // --- edge: what our probability is worth against the market ---

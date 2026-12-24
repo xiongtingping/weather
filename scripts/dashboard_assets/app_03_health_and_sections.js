@@ -1621,116 +1621,14 @@ function tablesWeights(){
   ${behind.length > 10 ? `<div class="muted" style="font-size:12px;margin-top:2px">落后最多的前 10 个，共 ${behind.length} 个</div>` : ""}` : ""}`;
 }
 
-function singleSystemWidth(){
-  const S = D.single_system_width || {};
-  if(!S.available) return "";
-  const leadWord = {h00_12: "0–12h", h12_24: "12–24h", h24_48: "24–48h", h48_plus: "48h+"};
-  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
-  const f2 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2);
-  const bnd = Array.isArray(S.spread_factor_bounds) && S.spread_factor_bounds.length >= 2
-    ? [Number(S.spread_factor_bounds[0]), Number(S.spread_factor_bounds[1])]
-    : [0.5, 5.0];
-  const [capLo, capHi] = bnd;
-  const bar = f => {
-    const x = Math.max(0, Math.min(capHi, f || 0)) / capHi * 100;
-    return `<span class="ssw-bar"><i style="width:${x.toFixed(0)}%"></i><b style="left:${(100 / capHi).toFixed(1)}%"></b></span>`;
-  };
-  const isWn3Row = r => {
-    const k = String(r.system_id || r.family || r.label || "");
-    return k.includes("GOOGLE_WN3") || k.includes("WeatherNext") || k === "WN3";
-  };
-  const widthRatioOf = r => {
-    if(r.debiased_width_ratio != null) return Number(r.debiased_width_ratio);
-    if(r.residual_sigma_c != null && r.factor_median != null && r.member_spread_c != null
-       && Number(r.factor_median) > 1e-6 && Number(r.member_spread_c) > 1e-6) {
-      return Number(r.residual_sigma_c) / (Number(r.factor_median) * Number(r.member_spread_c));
-    }
-    return null;
-  };
-  const sumRows = S.summary || [];
-  // Diagnostic triage for single-system ensemble calibration
-  const sAmbers = [];
-  const severeOver = sumRows.filter(r => r.factor_median != null && Number(r.factor_median) >= 1.8);
-  if(severeOver.length) sAmbers.push(`严重过自信 (倍数≥1.8×): ${severeOver.slice(0, 4).map(r => `${r.label} ${leadWord[r.lead] || r.lead}(${n2(r.factor_median)}×)`).join(" / ")}${severeOver.length > 4 ? ` 等${severeOver.length}组` : ""}`);
-  const underCal = sumRows.filter(r => {
-    const wr = widthRatioOf(r);
-    return wr != null && (wr >= 1.25 || wr <= 0.80);
-  });
-  if(underCal.length) sAmbers.push(`去偏宽度比 σ/(k·分歧) 偏离理想 [0.85,1.15]×: ${underCal.length}/${sumRows.length} 组 (最大 ${n2(Math.max(...underCal.map(r => widthRatioOf(r))))}×)`);
-  const extremeTot = sumRows.reduce((a, r) => a + Number(r.extreme_factor_n || 0), 0);
-  if(extremeTot > 0) sAmbers.push(`触界放大件 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot} 份`);
-  const hiBias = sumRows.filter(r => r.bias_median != null && Math.abs(Number(r.bias_median)) >= 0.8);
-  if(hiBias.length) sAmbers.push(`高均值偏置 |b|≥0.8°C: ${hiBias.length} 组`);
-  const triage = `<div class="card" style="margin:8px 0;padding:8px 12px;border-left:4px solid ${sAmbers.length ? "#f59e0b" : "#22c55e"}">
-    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-      <b>诊断：</b>
-      ${sAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}
-      ${!sAmbers.length ? `<span class="pill green">全集合单系统宽度与偏置校准均衡</span>` : ""}
-    </div>
-  </div>`;
-
-  const rows = sumRows.map(r => {
-    const wn3 = isWn3Row(r);
-    const lbl = wn3 ? "WeatherNext 3 集合" : r.label;
-    const badge = wn3 ? ` <span class="pill det-ai-wn3">AI · 5km · 64成员</span>` : "";
-    const ratio = widthRatioOf(r);
-    const ratioBadge = ratio == null ? "" : (ratio >= 1.30 ? _diagPill("bad", "过窄") : ratio >= 1.15 ? _diagPill("warn", "偏窄") : ratio <= 0.85 ? _diagPill("warn", "偏宽") : _diagPill("good", "准"));
-    const ratioCls = ratio == null ? "muted" : (ratio >= 1.25 || ratio <= 0.80 ? "down" : "up");
-    const fac = r.factor_median != null ? Number(r.factor_median) : null;
-    const facBadge = fac == null ? "" : (fac >= 1.8 ? _diagPill("bad", "过自信") : fac >= 1.4 ? _diagPill("warn", "偏紧") : fac <= 0.75 ? _diagPill("warn", "过散") : _diagPill("good", "良"));
-    const biasCell = r.bias_median != null
-      ? `<span class="${Math.abs(Number(r.bias_median)) >= 0.8 ? "down" : (Math.abs(Number(r.bias_median)) <= 0.4 ? "up" : "")}" title="${r.bias_sd != null ? `站间偏置 ±${n2(r.bias_sd)}°C · ${r.stations} 站` : `${r.stations} 站`}">${f2(r.bias_median)}°C</span>`
-      : "—";
-    const rawRmsTip = `未去偏原值训练 RMSE（含站级静态偏置，等于 √(σ²+bias²)；非校准后误差）${r.raw_rmse_to_sigma != null ? `；原值 RMSE/σ = ${n2(r.raw_rmse_to_sigma)}×` : ""}`;
-    const facTip = `P10–P90: [${n2(r.factor_p10)}, ${n2(r.factor_p90)}]× · 成员分歧 ${n2(r.member_spread_c)}°C · 需撒开 ${pctS(r.over_confident_share)}`;
-    return `<tr class="${wn3 ? "det-row-wn3" : ""}">
-    <td><b>${h(lbl)}</b>${badge}</td><td class="mono">${h(leadWord[r.lead] || r.lead)}</td>
-    <td class="mono">${biasCell}</td>
-    <td class="mono" title="${h(facTip)}">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge}${r.extreme_factor_n ? ` <span class="down" title="触界件数 (≤${capLo}×或≥${capHi}×)">(!${r.extreme_factor_n})</span>` : ""}</td>
-    <td class="mono" title="${r.residual_sigma_c != null ? `方差 σ² = ${n2(Number(r.residual_sigma_c) ** 2)}` : ""}">${n2(r.residual_sigma_c)}°C</td>
-    <td class="mono"><b class="${ratioCls}" title="真实去偏宽度比 σ_res / (k·成员分歧)，理想 ≈1.0×">${ratio == null ? "—" : n2(ratio) + "×"}</b>${ratioBadge}<div class="muted sd-sub" title="${h(rawRmsTip)}">原值RMSE ${n2(r.rmse_c)}°C</div></td></tr>`;
-  }).join("");
-  const buildDetail = () => {
-    const detail = (S.rows || []).map(r => {
-      const wn3 = isWn3Row(r);
-      return `<tr class="${wn3 ? "det-row-wn3" : ""}"><td class="mono">${h(r.station_id)}</td><td>${h(wn3 ? "WeatherNext 3 集合" : r.label)}${wn3 ? ` <span class="pill det-ai-wn3">AI · 5km</span>` : ""}</td>
-      <td class="mono">${h(leadWord[r.lead] || r.lead)} · ${h(r.cycle)}</td><td class="mono">${h(r.season)}</td>
-      <td class="mono">${r.bias_c == null ? "—" : f2(r.bias_c)}</td>
-      <td class="mono">${n2(r.member_spread_c)}</td><td class="mono"><b>${n2(r.spread_factor)}×</b></td>
-      <td class="mono">${n2(r.residual_sigma_c)}</td><td class="mono">${n2(r.rmse_c)}</td></tr>`;
-    }).join("");
-    return `<div class="scroll" style="max-height:380px"><table><thead><tr><th>站</th><th>模型</th><th>提前量·起报</th><th>季节</th>
-      <th>均值偏置</th><th>成员分歧</th><th>放大倍数</th><th>校准宽度 σ</th><th title="未去偏原值训练 RMSE（含站级静态偏置，等于 √(σ²+bias²)）">原值 RMSE（未去偏）</th></tr></thead>
-      <tbody>${detail}</tbody></table></div>`;
-  };
-  const detailSummary = `逐站单系统宽度与偏置明细（${(S.rows || []).length} 份在用件）`;
-  const detailHtml = typeof lazyDetails === "function"
-    ? lazyDetails(detailSummary, buildDetail, 'class="note"')
-    : `<details class="note"><summary>${detailSummary}</summary>${buildDetail()}</details>`;
-  const Gngr = D.p0_ngr || {};
-  const wn3EnsOn = (Gngr.families || []).includes("GOOGLE_WN3") || ("beta_GOOGLE_WN3" in (Gngr.theta || {}));
-  return `<h2>集合偏置与宽度</h2>
-  <p class="sub">看各家集合平时偏几度、散得够不够宽（倍数≈1×、宽度比≈1× 为准；${wn3EnsOn ? "WeatherNext 3 已作第 7 族在服" : "WeatherNext 3 待入座"}）。</p>
-  ${triage}
-  <div class="scroll"><table><thead><tr><th>模型</th><th>提前量</th>
-    <th title="单系统中心去偏量中位（站间标准差见悬停）；健康 |偏置| < 0.5°C">平均偏置</th>
-    <th title="理想 0.8–1.4×，≥1.8× 成员过自信；物理边界 ${capLo}–${capHi}×">放大倍数</th>
-    <th title="去偏后残差标准差 σ（方差见悬停）">校准宽度 σ</th>
-    <th title="去偏宽度比 = σ/(k·分歧)，理想 ≈1.0×；灰字为未去偏原值 RMSE">去偏宽度比 · 原值RMSE</th></tr></thead>
-    <tbody>${rows}</tbody></table></div>
-  ${detailHtml}`;
-}
-
-// Charter 281's regression on the model area's three layers (user 2026-11-02
-// 「前端所有单系统、融合层、分布层，都按照最新的增加核心的内容」): what P0 serves now --
-// each family's weight and the deterministic F's share (融合层), the ten
-// deterministic products' fleet bias (单系统), the fit, its walk-forward and
-// whether the fleet is served by it (分布层).  Read from D.p0_ngr (the fit
-// artifact and each live station-day's newest receipt).
+// Clean 4-section P0 architecture (no legacy layering):
+// 1. P0 总览 (ngrOverviewSection)
+// 2. 均值 · 报几度 (ngrMeanSection)
+// 3. 方差 · 多拿不准 (ngrVarianceSection)
+// 4. 分布 · 准不准 (ngrDistributionSection)
 const NGR_FAM_LABEL = {ECMWF: "IFS 集合", ECMWF_AIFS: "AIFS 集合", NOAA_GEFS: "GEFS", NOAA_AIGEFS: "AIGEFS",
                        DWD_ICON_EPS: "ICON 集合", ECCC_GEM: "GEM 集合",
                        GOOGLE_WN3: "WeatherNext 3 集合", GOOGLE_WN3_0P05_STAT_MEAN: "WeatherNext 3 集合", WN3: "WeatherNext 3 集合"};
-// Compact diagnostic badge helper: hoisted across all model-layer sections so every number shows good/warn/bad
 function _diagPill(level, label){
   const cls = level === "good" ? "green" : (level === "bad" ? "red" : (level === "warn" ? "amber" : "muted"));
   return `<span class="pill ${cls}" style="margin-left:4px;font-size:10px;padding:0 5px">${h(label)}</span>`;
@@ -1750,7 +1648,7 @@ const NGR_FAM_META = {
     desc: "Google WeatherNext 3（0.05°/5km 站点头 · 64 成员 p90-p10 宽度 · 24 轮/日逐小时 · 第 7 原生集合家族）",
   },
 };
-// pi_f = exp(beta_f), renormalised over the active families seated (6 pre-refit, 7 once GOOGLE_WN3 lands).
+const NGR_BAND = {lt12: "距结算 <12 h", near: "12–36 h", far: ">36 h"};
 function ngrFamilyWeights(theta, seated, families){
   const T = theta || {};
   let base;
@@ -1765,30 +1663,25 @@ function ngrFamilyWeights(theta, seated, families){
   const tot = Object.values(raw).reduce((a, b) => a + b, 0);
   return Object.fromEntries(fams.map(f => [f, tot ? raw[f] / tot : null]));
 }
-// The share of the gap F - mu_E the centre takes at ``hours`` to settlement (L floored, p0_ngr.lead_covariate).
 function ngrFWeight(theta, hours){
   const L = (Math.floor(hours) - 36) / 24;
   return Number((theta || {}).w0) + Number((theta || {}).w1) * L;
 }
-function ngrInputGuardsSection(){
+
+// 1. P0 总览
+function ngrOverviewSection(){
   const G = D.p0_ngr || {};
   if(!G.available) return "";
-  const F = G.fleet || {}, T = G.theta || {}, fw = G.walk_forward || {}, ls = fw.logscore || {};
+  const F = G.fleet || {}, fw = G.walk_forward || {}, ls = fw.logscore || {};
   const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
   const softCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
-  const v16TC = G.v16_transform_counts || {};
   const gLive = F.v16_guard_live || {};
-  const ruleCnts = F.rule_counts || {};
   const famCnt = (G.families || []).length || 6;
   const globCnt = (G.det_products || []).length || 9;
   const regCnt = (G.regional_products || []).length || 4;
   const sfluxCnt = (G.sflux_stations || []).length;
-  const dedCnt = Object.keys(G.station_dedicated || {}).length;
-  const copMeta = G.copula_meta || {};
   const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
-  const fmtInt = v => v == null ? "—" : Number(v).toLocaleString();
   const n3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
-  const fmtRuleMix = Object.entries(ruleCnts).filter(([k, n]) => k && n > 0).map(([k, n]) => `${k} ${n}`).join(" · ") || "—";
   const repSd = Number(gLive.replaced_station_days || 0);
   const filSd = Number(gLive.filtered_station_days || 0);
   const guardTotal = repSd + filSd;
@@ -1799,7 +1692,9 @@ function ngrInputGuardsSection(){
     ? `近 ${F.hours ?? 3}h 检查 ${gLive.full_day_guard_n} 站日${softCap != null ? ` · 单次纠偏 ≤${softCap.toFixed(2)}°C` : ""}`
     : (isV16 ? "防止预报缺上午数据或纠偏过头" : "旧版未开启覆盖全天检查");
   const okPass = fw.verdict === "PASS";
-  const kpi = `<div class="sd-pnl-g sd-kpi4" style="margin:8px 0 6px">
+  return `<h2>P0 总览（${h(p0Rule)}）</h2>
+  <p class="sub">按 <b>均值（报几度） → 方差（多拿不准） → 分布（准不准）</b> 三步生成盘前最高温概率。</p>
+  <div class="sd-pnl-g sd-kpi4" style="margin:8px 0 4px">
     <div class="sd-pnl-c ${okPass ? "up" : "down"}">
       <span>准不准（对比单用集合）${_diagPill(okPass ? "good" : "bad", okPass ? "通过" : "未过")}</span>
       <b>${okPass ? "更准" : h(fw.verdict || "—")}${ls.delta != null ? ` · ${n3(ls.delta)}` : ""}</b>
@@ -1815,184 +1710,29 @@ function ngrInputGuardsSection(){
       <b>${h(guardMain)}</b>
       <i>${h(guardSub)}</i>
     </div>
-    <div class="sd-pnl-c ${G.arm04_curve_rule ? "up" : ""}" title="${h(G.arm04_curve_rule ? `内部规则：${G.arm04_curve_rule}（用 WeatherNext 逐小时形状 + 近 45 天误差加权，最高温与盘前预报完全对齐）` : "")}">
+    <div class="sd-pnl-c ${G.arm04_curve_rule ? "up" : ""}" title="${h(G.arm04_curve_rule ? `内部规则：${G.arm04_curve_rule}（最高温与盘前预报严格对齐）` : "")}">
       <span>全天升温曲线</span>
       <b>${G.arm04_curve_rule ? "正常运行" : "—"}</b>
       <i>最高点与盘前预报完全对齐</i>
     </div>
   </div>`;
-  const engDetails = isV16 ? `<details class="note" style="margin-top:4px">
-    <summary>技术明细（底层管道与统计计数）</summary>
-    <div class="p0-pipe" style="margin-top:8px">
-      <div class="p0-pipe-s is-ens"><div class="p0-pipe-h"><span>① 全天集合轨</span><span class="pill green">${famCnt} 家族</span></div><div class="p0-pipe-b"><code>init ≤ 当地00:00</code>（含 <code>h48_plus</code>）· 软封顶 <code>${(softCap ?? 0.40).toFixed(2)}·tanh(s/${(softCap ?? 0.40).toFixed(2)})</code></div></div>
-      <div class="p0-pipe-s is-det"><div class="p0-pipe-h"><span>② 确定性轨</span><span class="pill muted">${globCnt}+${regCnt}</span></div><div class="p0-pipe-b">L1 地形＋L2 双窗(120d+6.5d) · 逆 MAE² 加权输出 F 与 SD<sub>w</sub></div></div>
-      <div class="p0-pipe-s is-fuse"><div class="p0-pipe-h"><span>③ 融合先验</span><span class="pill muted">${G.theta_dim || 31} 维</span></div><div class="p0-pipe-b"><code>α_rad=${T.alpha_rad == null ? "—" : Number(T.alpha_rad).toFixed(3)}</code> · <code>β_lapse=${T.beta_lapse_rad == null ? "—" : Number(T.beta_lapse_rad).toFixed(3)}</code> · 专属 ${dedCnt} 站</div></div>
-      <div class="p0-pipe-s is-post"><div class="p0-pipe-h"><span>④ 校准后验</span><span class="pill green">df ${G.df == null ? "—" : Number(G.df).toFixed(1)}</span></div><div class="p0-pipe-b">偏斜 Student-t ＋ ${h(copMeta.calibrator || "Copula")}（普通站开/专属跳过）</div></div>
-    </div>
-    <div class="scroll" style="margin-top:6px"><table style="width:auto"><tbody>
-      <tr><td>S3b 全天应用数</td><td class="mono"><b>${fmtInt(v16TC.s3b_fullday_entries_applied)}</b></td><td>原生软封顶条目</td><td class="mono">${fmtInt(v16TC.s3b_native_fullday_softcapped)}</td><td>触发截断</td><td class="mono"><b>${fmtInt(v16TC.ll_shift_gt_soft_cap_count)}</b></td></tr>
-      <tr><td>午夜冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td><td>回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>近 ${F.hours ?? 3}h 规则分布</td><td class="mono">${h(fmtRuleMix)}</td></tr>
-    </tbody></table></div>
-  </details>` : "";
-  return `<h2>P0 总览（${h(p0Rule)}）</h2>
-  <p class="sub">用 7 套全天集合与 ${globCnt + regCnt} 家确定性预报生成盘前最高温概率，已做偏置订正与防截断保护。</p>
-  ${kpi}
-  ${engDetails}`;
 }
-const NGR_BAND = {lt12: "距结算 <12 h", near: "12–36 h", far: ">36 h"};
-function ngrWeightsSection(){
+
+// 2. 均值 · 报几度 (中心融合 + 集合权重 + 单一预报偏置/MAE/权重)
+function ngrMeanSection(){
   const G = D.p0_ngr || {};
   if(!G.available) return "";
   const T = G.theta || {}, W = ngrFamilyWeights(T, null, G.families);
   const wmax = Math.max(...Object.values(W).map(v => v || 0), 0.01);
-  const EBO = G.ens_band_offset || {}, F = G.fleet || {};
+  const B = G.bias || {}, M = G.fleet_mae || {}, F = G.fleet || {}, SB = G.station_bias_counts || {};
+  const DBO = G.det_band_offset || {}, EBO = G.ens_band_offset || {};
   const EWB = G.ens_whitebox || {}, ESK = EWB.ens_skill_by_family || {};
   const EFM = G.ens_fleet_mae || {};
-  const EL = F.ens_live || {}, ELF = EL.by_family || {}, DL = F.det_live || {};
-  const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
-  const softCapC = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
-  const gLive = F.v16_guard_live || {};
   const hasEnsMae = Object.keys(EFM).length > 0;
-  const fmtOff = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "°C";
-  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
-  const famKeys = Object.keys(W);
-  const wn3InEns = famKeys.includes("GOOGLE_WN3");
-  const skillCnt = G.ens_skill_station_count || 0;
-  const p0R = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0"));
-
-  const famRows = Object.entries(W).sort((a, b) => b[1] - a[1]).map(([f, w]) => {
-    const bo = EBO[f] || {}, sk = ESK[f] || {}, lf = ELF[f] || {};
-    const fm = NGR_FAM_META[f] || null;
-    const badge = fm ? ` <span class="pill ${fm.badgeCls}" title="${h(fm.desc)}">${h(fm.badge)}</span>` : "";
-    const bVal = T["beta_" + f];
-    const skTxt = sk.med != null ? `${Number(sk.med).toFixed(2)}× <span class="muted">[${Number(sk.min).toFixed(2)}, ${Number(sk.max).toFixed(2)}]</span>` : "—";
-    const maeTd = hasEnsMae
-      ? `<td class="mono">${EFM[f] != null ? `<b>${Number(EFM[f]).toFixed(2)}°C</b>` : "—"}</td>`
-      : "";
-    const famTip = [
-      fm ? fm.desc : f,
-      bVal != null ? `β = ${Number(bVal).toFixed(3)}` : "",
-      sk.med != null ? `站级技能乘子 g_st 中位 ${Number(sk.med).toFixed(2)}× [${Number(sk.min).toFixed(2)}, ${Number(sk.max).toFixed(2)}]` : "",
-      `近/远漂移 ${fmtOff(bo.near)} / ${fmtOff(bo.far)}`,
-    ].filter(Boolean).join(" · ");
-    return `<tr class="${fm ? fm.rowCls : ""}" title="${h(famTip)}">
-      <td><b>${h(NGR_FAM_LABEL[f] || f)}</b>${badge}</td>
-      <td style="min-width:120px"><div class="sd-wbar${fm ? " " + fm.barCls : ""}"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono"><b>${(100 * w).toFixed(1)}%</b></span> <small class="muted">β ${bVal == null ? "—" : Number(bVal).toFixed(3)}</small></td>
-      <td class="mono">${lf.prior_pct_med != null ? `<b>${Number(lf.prior_pct_med).toFixed(1)}%</b>` : "—"}</td>
-      ${maeTd}
-      <td class="mono muted">${lf.sigma_med != null ? `${n2(lf.sigma_med)}°C` : "—"}</td>
-    </tr>`;
-  }).join("");
-
-  const leads = [6, 12, 24, 36, 48, 72];
-  const fRow = leads.map(x => `<td class="mono"><b>${(100 * ngrFWeight(T, x)).toFixed(1)}%</b></td>`).join("");
-  const seV = EL.se_med != null ? Number(EL.se_med) : null;
-  const seSt = seV == null ? ["muted", "待刷"] : (seV < 0.55 ? ["bad", "过窄"] : seV < 0.75 ? ["warn", "偏窄"] : seV <= 1.50 ? ["good", "健康"] : seV <= 1.90 ? ["warn", "偏宽"] : ["bad", "发散"]);
-  const bwV = EL.between_var_pct_med != null ? Number(EL.between_var_pct_med) : null;
-  const bwSt = bwV == null ? ["muted", "待刷"] : (bwV < 12 ? ["warn", "过趋同"] : bwV <= 38 ? ["good", "均衡"] : bwV <= 50 ? ["warn", "分歧偏大"] : ["bad", "打架"]);
-  const fwLiveV = DL.f_weight_med != null ? Number(DL.f_weight_med) : null;
-  const fwSt = fwLiveV == null ? ["muted", "基准"] : (fwLiveV > 0.96 || fwLiveV < 0.35 ? ["bad", "失衡"] : fwLiveV > 0.92 ? ["warn", "偏高"] : fwLiveV < 0.55 ? ["warn", "偏低"] : ["good", "健康"]);
-  const kpiStrip = `<div class="sd-pnl-g sd-kpi4" style="margin:8px 0 10px">
-    <div class="sd-pnl-c ${_cardTone(seSt[0])}" title="近 3h 集合池总离散 S_E 与总方差 S_E² = 族内方差 + 族间方差；健康标尺 0.75–1.50°C">
-      <span>集合总离散 S<sub>E</sub> / 方差（近 ${F.hours ?? 3}h）${_diagPill(seSt[0], seSt[1])}</span>
-      <b>${EL.se_med != null ? `${n2(EL.se_med)}°C <span class="muted" style="font-size:13px;font-weight:400">(σ² ${n2(EL.se_var_med)})</span>` : "—"}</b>
-      <i>P90 ${n2(EL.se_p90)}°C · 标尺 0.75–1.50°C</i>
-    </div>
-    <div class="sd-pnl-c ${_cardTone(bwSt[0])}" title="全方差定律拆解：集合总方差中族内发散 vs 族间分歧占比；健康标尺族间 12–38%">
-      <span>集合方差来源（族内 / 族间）${_diagPill(bwSt[0], bwSt[1])}</span>
-      <b>${EL.within_var_pct_med != null ? `${Number(EL.within_var_pct_med).toFixed(1)}% / ${Number(EL.between_var_pct_med).toFixed(1)}%` : "—"}</b>
-      <i>标尺：族间 12–38%（&gt;50% 为跨家打架）</i>
-    </div>
-    <div class="sd-pnl-c ${_cardTone(fwSt[0])}" title="两拨预报有分歧时，最终中心向单一预报 F 靠拢的比例；正常标尺 55–92%">
-      <span>单一预报实盘占比${_diagPill(fwSt[0], fwSt[1])}</span>
-      <b>${DL.f_weight_med != null ? `${(100 * Number(DL.f_weight_med)).toFixed(1)}%` : (T.w0 != null ? `${(100 * Number(T.w0)).toFixed(1)}%` : "—")}</b>
-      <i>${DL.f_weight_p10 != null ? `常见范围 ${(100 * DL.f_weight_p10).toFixed(0)}–${(100 * DL.f_weight_p90).toFixed(0)}%` : "基准值（待实盘刷新）"}</i>
-    </div>
-    <div class="sd-pnl-c ${wn3InEns ? "up" : ""}">
-      <span>在座集合家族与技能锐化${_diagPill(wn3InEns ? "good" : "warn", wn3InEns ? "7族满编" : "6族在服")}</span>
-      <b>${famKeys.length} 家族${wn3InEns ? " (含WN3)" : ""}</b>
-      <i>${G.all_band_ens_skill ? "全提前量" : "≥12h"} 1/RMSE² · 覆盖 ${skillCnt || 48} 站${!wn3InEns ? " · WN3 待重拟" : ""}</i>
-    </div>
-  </div>`;
-
-  const detAll = G.all_det_products || [...(G.det_products || []), ...(G.regional_products || [])];
-  const M = G.fleet_mae || {};
-  const auroLive = detAll.includes("AURO_IFS") && M.AURO_IFS != null;
-  const wn3DetLive = detAll.includes("WN3_0P05") && M.WN3_0P05 != null;
-  const aiDetBadges = [
-    `<span class="pill det-ai-auro">Aurora 0.25° AI · ${auroLive ? `在服 MAE ${Number(M.AURO_IFS).toFixed(2)}°C` : "待重拟"}</span>`,
-    `<span class="pill det-ai-wn3">WeatherNext 3 (5km) · ${wn3InEns ? (wn3DetLive ? `第7集合＋确定性 MAE ${Number(M.WN3_0P05).toFixed(2)}°C` : "第7集合家族") : (wn3DetLive ? `确定性 MAE ${Number(M.WN3_0P05).toFixed(2)}°C` : "待重拟")}</span>`,
-  ].join("");
-  const wn3EnsFoot = !wn3InEns
-    ? `<div class="muted" style="font-size:11.5px;margin-top:6px"><code>GOOGLE_WN3</code> <span class="pill det-ai-wn3">AI · 5km · 64成员</span> 待 Phase 2 首轮重拟入座。</div>`
-    : `<div class="muted" style="font-size:11.5px;margin-top:6px"><span class="pill det-ai-wn3">第 7 集合家族在服</span> <code>GOOGLE_WN3</code>（5km · 64成员）已参与集合均值与方差。</div>`;
-
-  const guardNote = isV16
-    ? (() => {
-        const repSd = Number(gLive.replaced_station_days || 0);
-        const filSd = Number(gLive.filtered_station_days || 0);
-        const repSys = Object.entries(gLive.replaced_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
-        const filSys = Object.entries(gLive.filtered_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
-        return `<div class="muted" style="font-size:11.5px;margin-top:6px"><span class="pill green">全天集合守卫</span> <code>init ≤ 当地00:00</code>（含 <code>h48_plus</code>）${softCapC != null ? ` · <span class="pill green">半桶软封顶</span> <code>${softCapC.toFixed(2)}·tanh(ll_shift/${softCapC.toFixed(2)})</code>` : ""} · 近 ${F.hours ?? 3}h 覆盖 ${gLive.full_day_guard_n ?? 0} 站日${repSd ? ` · <b>全天替换 ${repSd}</b>（${h(repSys)}）` : ""}${filSd ? ` · <b>午夜截断剔除 ${filSd}</b>（${h(filSys)}）` : (!repSd ? " · 零午夜后截断冲突" : "")}</div>`;
-      })()
-    : "";
-
-  return `<h2>集合融合权重（${h(p0R)}）</h2>
-  <p class="sub">比较 ${famKeys.length} 套原生集合家族权重与误差（越低越准），以及确定性 F 在不同提前量所占份量。</p>
-  ${kpiStrip}
-  <div class="grid g2">
-    <div class="card">
-      <div class="muted">${famKeys.length} 套原生集合家族权重、全队 MAE 与实盘宽度</div>
-      <div class="scroll"><table style="margin-top:6px;width:auto">
-        <thead><tr><th>集合家族</th><th>全局权重</th><th title="近 3h 全队实盘 family_priors 中位占比">实盘权重</th>${hasEnsMae ? `<th title="只读诊断用全队收缩 MAE（越小越准）">全队 MAE</th>` : ""}<th title="近 3h 实盘校准后标准差 s_f 中位">实盘宽度</th></tr></thead>
-        <tbody>${famRows}</tbody>
-      </table></div>${wn3EnsFoot}
-    </div>
-    <div class="card">
-      <div class="muted"><b>集合预报 vs 单一预报：各占几成</b></div>
-      ${(() => {
-        const isLiveW = DL.f_weight_med != null;
-        const wNow = isLiveW ? Number(DL.f_weight_med) : (T.w0 != null ? Number(T.w0) : null);
-        if(wNow == null) return `<div class="muted" style="margin-top:8px">暂无权重数据</div>`;
-        const fPct = Math.max(0, Math.min(100, 100 * wNow));
-        const ePct = 100 - fPct;
-        const exVal = (20 + wNow).toFixed(2);
-        return `<div style="margin-top:10px">
-          <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
-            <span><b style="color:#d97706">单一预报 ${fPct.toFixed(0)}%</b>${isLiveW ? "" : ` <small class="muted">（基准）</small>`}</span>
-            <span><b style="color:#0f766e">集合预报 ${ePct.toFixed(0)}%</b></span>
-          </div>
-          <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--border)">
-            <div style="width:${fPct.toFixed(1)}%;background:#f59e0b"></div>
-            <div style="width:${ePct.toFixed(1)}%;background:#14b8a6"></div>
-          </div>
-          <div style="font-size:12px;margin-top:8px;line-height:1.5;color:var(--text)">
-            例如集合说 <b>20.0°C</b>、单一预报说 <b>21.0°C</b>，合成中心约 <b>${exVal}°C</b>。
-          </div>
-          <div class="muted" style="font-size:11.5px;margin-top:4px">
-            哪一拨预报内部意见更统一，系统就会临时多听哪一拨一点。
-          </div>
-        </div>`;
-      })()}
-      <div class="muted" style="font-size:12px;margin-top:8px">两拨预报目前相差：中位 <b>${n2(DL.gap_abs_med)}°C</b> · 90% 分位 <b>${n2(DL.gap_abs_p90)}°C</b></div>
-      <div class="ngr-ai-inline" style="margin-top:8px">${aiDetBadges}</div>
-      <details class="note" style="margin-top:8px">
-        <summary>按距结算时间的基准比例（不含实时动态调整）</summary>
-        <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>单一占比</td>${fRow}</tr></tbody></table>
-      </details>
-    </div>
-  </div>`;
-}
-function ngrDeterministicSection(){
-  const G = D.p0_ngr || {};
-  if(!G.available) return "";
-  const B = G.bias || {}, M = G.fleet_mae || {}, F = G.fleet || {}, SB = G.station_bias_counts || {};
-  const DBO = G.det_band_offset || {}, T = G.theta || {};
-  const WB = G.det_whitebox || {}, WBP = WB.products || {}, DL = F.det_live || {};
+  const EL = F.ens_live || {}, ELF = EL.by_family || {}, DL = F.det_live || {};
+  const WB = G.det_whitebox || {}, WBP = WB.products || {};
   const maePow = Number(WB.inv_mae_power || G.inv_mae_power || 2);
-  const globals = G.det_products || [];
-  const regionals = G.regional_products || [];
-  const regSet = new Set(regionals);
+  const globals = G.det_products || [], regionals = G.regional_products || [], regSet = new Set(regionals);
   const newAiOrder = typeof SD_DET_NEW_AI_ORDER !== "undefined" ? SD_DET_NEW_AI_ORDER : ["WN3_0P05", "AURO_IFS"];
   const laneBySid = Object.fromEntries((((D.regional || {}).lanes) || []).map(l => [l.system_id, l]));
   const baseProducts = WB.ordered_products && WB.ordered_products.length
@@ -2000,8 +1740,6 @@ function ngrDeterministicSection(){
     : (G.all_det_products || (globals.length || regionals.length ? [...globals, ...regionals] : Object.keys(B)));
   const allProducts = [...baseProducts];
   newAiOrder.forEach(p => { if(!allProducts.includes(p)) allProducts.push(p); });
-
-  // Fallback global baseline weights when det_whitebox is absent (e.g. minimal unit-test mock payloads)
   const maeFloor = Number(WB.mae_floor_c || 0.26);
   const fbRawW = {};
   let fbWTot = 0;
@@ -2012,404 +1750,348 @@ function ngrDeterministicSection(){
       fbWTot += w;
     }
   });
-
   const fmtOff = (v, d=2) => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(d) + "°C";
   const fmtN = (v, d=2) => v == null ? "—" : Number(v).toFixed(d);
-  const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0"));
+  const fmtSg = (v, d=1) => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(d);
+  const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  const famKeys = Object.keys(W);
+  const wn3InEns = famKeys.includes("GOOGLE_WN3");
 
-  // 1) Diagnostic triage strip (red / amber / green)
-  const dReds = [], dAmbers = [];
-  const highBiasProds = allProducts.filter(p => B[p] != null && Math.abs(Number(B[p])) >= 1.0);
-  if(highBiasProds.length) dAmbers.push(`高系统偏置 |b|≥1°C: ${highBiasProds.map(p => `${SD_DET_LABEL[p] || p}(${fmtOff(B[p], 1)})`).join(" / ")}`);
-  const highHetProds = allProducts.filter(p => WBP[p] && WBP[p].st_bias_sd != null && Number(WBP[p].st_bias_sd) >= 0.8);
-  if(highHetProds.length) dAmbers.push(`站间偏置高离散 SD≥0.8°C: ${highHetProds.map(p => SD_DET_LABEL[p] || p).join(" / ")}`);
-  if(DL.floor_hit_pct != null && Number(DL.floor_hit_pct) >= 15) dAmbers.push(`内部离散触底 0.05°C 占比 ${fmtN(DL.floor_hit_pct, 1)}%`);
-  if(DL.sd_det_p90 != null && Number(DL.sd_det_p90) >= 1.5) dAmbers.push(`近 ${F.hours || 3}h 内部离散 P90 偏高 (${fmtN(DL.sd_det_p90, 2)}°C)`);
-  if(DL.gap_abs_p90 != null && Number(DL.gap_abs_p90) >= 1.2) dAmbers.push(`跨阵营分歧 |F−μE| P90=${fmtN(DL.gap_abs_p90, 2)}°C`);
-  const lsmGate = WB.lsm_gate || {};
-  const lsmExcl = lsmGate.excluded || [], lsmAtten = lsmGate.attenuated || [];
-  if(lsmExcl.length) dAmbers.push(`Aurora lsm≤${lsmGate.lo ?? 0.5} 剔除 ${lsmExcl.length} 站 (${lsmExcl.map(x => x.station).join("/")})`);
-  const sfluxDiag = WB.sflux_diag || {count: (G.sflux_stations || []).length, stations: G.sflux_stations || [], margin_c: 0.015};
-  if(sfluxDiag.mae_gain_med != null && Number(sfluxDiag.mae_gain_med) < 0){
-    dAmbers.push(`GFS_SFLUX ${sfluxDiag.count} 站双窗 MAE 差中位 ${fmtOff(sfluxDiag.mae_gain_med, 3)}（60d/120d 口径差）`);
-  }
-  const pendingAi = newAiOrder.filter(p => !(baseProducts.includes(p) && (M[p] != null || B[p] != null)));
-  if(pendingAi.length) dAmbers.push(`待重拟入模: ${pendingAi.map(p => SD_DET_LABEL[p] || p).join(" / ")}`);
-
-  const triageBar = `<div class="card" style="margin:8px 0;padding:8px 12px;border-left:4px solid ${dReds.length ? "#ef4444" : (dAmbers.length ? "#f59e0b" : "#22c55e")}">
-    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-      <b>诊断：</b>
-      ${dReds.map(x => `<span class="pill red">${h(x)}</span>`).join("")}
-      ${dAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}
-      ${!dReds.length && !dAmbers.length ? `<span class="pill green">全源偏置、离散与门控正常</span>` : ""}
-    </div>
+  // Ensemble vs Single-run ratio bar
+  const isLiveW = DL.f_weight_med != null;
+  const wNow = isLiveW ? Number(DL.f_weight_med) : (T.w0 != null ? Number(T.w0) : null);
+  const leads = [6, 12, 24, 36, 48, 72];
+  const fRow = leads.map(x => `<td class="mono"><b>${(100 * ngrFWeight(T, x)).toFixed(1)}%</b></td>`).join("");
+  const detAll = G.all_det_products || [...globals, ...regionals];
+  const auroLive = detAll.includes("AURO_IFS") && M.AURO_IFS != null;
+  const wn3DetLive = detAll.includes("WN3_0P05") && M.WN3_0P05 != null;
+  const aiDetBadges = [
+    `<span class="pill det-ai-auro">Aurora 0.25° AI · ${auroLive ? `MAE ${Number(M.AURO_IFS).toFixed(2)}°C` : "待重拟"}</span>`,
+    `<span class="pill det-ai-wn3">WeatherNext 3 (5km) · ${wn3InEns ? (wn3DetLive ? `集合＋单一 MAE ${Number(M.WN3_0P05).toFixed(2)}°C` : "第7集合家族") : (wn3DetLive ? `单一 MAE ${Number(M.WN3_0P05).toFixed(2)}°C` : "待重拟")}</span>`,
+  ].join("");
+  const blendCard = `<div class="card">
+    <div class="muted"><b>集合预报 vs 单一预报：最终中心听谁多</b></div>
+    ${wNow == null ? `<div class="muted" style="margin-top:8px">暂无权重数据</div>` : (() => {
+      const fPct = Math.max(0, Math.min(100, 100 * wNow));
+      const ePct = 100 - fPct;
+      const exVal = (20 + wNow).toFixed(2);
+      return `<div style="margin-top:8px">
+        <div style="display:flex;justify-content:space-between;font-size:13.5px;margin-bottom:5px">
+          <span><b style="color:#d97706">单一预报 ${fPct.toFixed(0)}%</b>${isLiveW ? "" : ` <small class="muted">（基准）</small>`}</span>
+          <span><b style="color:#0f766e">集合预报 ${ePct.toFixed(0)}%</b></span>
+        </div>
+        <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--border)">
+          <div style="width:${fPct.toFixed(1)}%;background:#f59e0b"></div>
+          <div style="width:${ePct.toFixed(1)}%;background:#14b8a6"></div>
+        </div>
+        <div style="font-size:12px;margin-top:7px;line-height:1.5">
+          例如集合说 <b>20.0°C</b>、单一预报说 <b>21.0°C</b>，合成中心约 <b>${exVal}°C</b>（哪边自己更意见统一，就会多听哪边一点）。
+        </div>
+      </div>`;
+    })()}
+    <div class="ngr-ai-inline" style="margin-top:8px">${aiDetBadges}</div>
+    <details class="note" style="margin-top:6px">
+      <summary>按距结算时间的基准比例（不含实时动态调整）</summary>
+      <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>单一占比</td>${fRow}</tr></tbody></table>
+    </details>
   </div>`;
 
-  // 2) Four high-signal diagnostic KPI cards: Internal SD/Var, Cross-paradigm Gap, Effective Weight w_F, AI Status
-  const aiCompactRows = newAiOrder.map(p => {
-    const meta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || {label: SD_DET_LABEL[p] || p, badge: "AI", badgeCls: "det-ai-auro", desc: p, systemId: ""};
-    const inFit = baseProducts.includes(p) && (M[p] != null || B[p] != null);
-    const inEns = p === "WN3_0P05" && ((G.families || []).includes("GOOGLE_WN3") || ("beta_GOOGLE_WN3" in T) || !!G.wn3_family_fitted);
-    const lane = laneBySid[meta.systemId] || null;
-    const wInfo = WBP[p] || {};
-    const statusPill = inFit
-      ? `<span class="pill green">在服 P0</span>${inEns ? ` <span class="pill det-ai-wn3">第 7 集合家族</span>` : ""}`
-      : (inEns
-        ? `<span class="pill det-ai-wn3">在服第 7 集合家族</span>`
-        : (lane && (lane.row_count || 0) > 0
-          ? `<span class="pill amber">采集中 · 待首轮重拟</span>`
-          : `<span class="pill muted">待接入重拟</span>`));
-    const wPct = wInfo.w_st_med_pct != null ? `${fmtN(wInfo.w_st_med_pct, 1)}%` : (fbWTot > 0 && fbRawW[p] != null ? `${fmtN(100 * fbRawW[p] / fbWTot, 1)}%` : "—");
-    const cov = SB[p] != null ? `${SB[p]} 站` : (lane ? `${lane.station_count || 0}/${lane.roster_count || 49} 站` : "—");
-    const extra = p === "AURO_IFS" && lsmExcl.length ? ` · 剔${lsmExcl.length}/衰${lsmAtten.length}` : "";
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;margin-top:4px" title="${h(meta.desc)}">
-      <span><b>${h(meta.label)}</b> <span class="pill ${meta.badgeCls}">${h(meta.badge)}</span> ${statusPill}</span>
-      <span class="mono muted">${inFit && M[p] != null ? `MAE ${fmtN(M[p], 2)}°C · 权 ${wPct} · ${cov}${extra}` : `${cov} · ${lane ? hours(lane.last_capture_age_hours) : "待重拟"}`}</span>
-    </div>`;
+  // Left: Ensemble family weights & MAE
+  const famRows = Object.entries(W).sort((a, b) => b[1] - a[1]).map(([f, w]) => {
+    const bo = EBO[f] || {}, sk = ESK[f] || {}, lf = ELF[f] || {};
+    const fm = NGR_FAM_META[f] || null;
+    const badge = fm ? ` <span class="pill ${fm.badgeCls}" title="${h(fm.desc)}">${h(fm.badge)}</span>` : "";
+    const bVal = T["beta_" + f];
+    const famTip = [
+      fm ? fm.desc : f,
+      bVal != null ? `β = ${Number(bVal).toFixed(3)}` : "",
+      sk.med != null ? `站级技能乘子中位 ${Number(sk.med).toFixed(2)}× [${Number(sk.min).toFixed(2)}, ${Number(sk.max).toFixed(2)}]` : "",
+      `近/远漂移 ${fmtOff(bo.near)} / ${fmtOff(bo.far)}`,
+    ].filter(Boolean).join(" · ");
+    return `<tr class="${fm ? fm.rowCls : ""}" title="${h(famTip)}">
+      <td><b>${h(NGR_FAM_LABEL[f] || f)}</b>${badge}</td>
+      <td style="min-width:110px"><div class="sd-wbar${fm ? " " + fm.barCls : ""}"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono"><b>${(100 * w).toFixed(1)}%</b></span></td>
+      <td class="mono">${lf.prior_pct_med != null ? `<b>${Number(lf.prior_pct_med).toFixed(1)}%</b>` : "—"}</td>
+      ${hasEnsMae ? `<td class="mono">${EFM[f] != null ? `<b>${Number(EFM[f]).toFixed(2)}°C</b>` : "—"}</td>` : ""}
+    </tr>`;
   }).join("");
 
-  const w0Val = T.w0 != null ? Number(T.w0) : null;
-  const wPrecVal = T.w_prec != null ? Number(T.w_prec) : null;
-  const sdDetV = DL.sd_det_med != null ? Number(DL.sd_det_med) : null;
-  const flHitV = DL.floor_hit_pct != null ? Number(DL.floor_hit_pct) : 0;
-  const sdDetSt = sdDetV == null ? ["muted", "待刷"] : (sdDetV > 1.5 || flHitV >= 20 ? ["bad", sdDetV > 1.5 ? "撕裂" : "触底"] : (sdDetV < 0.35 ? ["warn", "过同"] : sdDetV <= 1.10 && flHitV < 10 ? ["good", "健康"] : ["warn", "偏散"]));
-  const gapAbsV = DL.gap_abs_med != null ? Number(DL.gap_abs_med) : null;
-  const gapSgnV = DL.gap_signed_med != null ? Number(DL.gap_signed_med) : 0;
-  const gapSt = gapAbsV == null ? ["muted", "待刷"] : (gapAbsV >= 0.80 ? ["bad", "背离"] : (gapAbsV >= 0.45 ? ["warn", "分歧"] : Math.abs(gapSgnV) > 0.20 ? ["warn", gapSgnV > 0 ? "偏暖" : "偏冷"] : ["good", "一致"]));
-  const wfDetV = DL.f_weight_med != null ? Number(DL.f_weight_med) : null;
-  const wfDetSt = wfDetV == null ? ["muted", "基准"] : (wfDetV > 0.96 || wfDetV < 0.35 ? ["bad", "失衡"] : wfDetV > 0.92 ? ["warn", "偏高"] : wfDetV < 0.55 ? ["warn", "偏低"] : ["good", "健康"]);
-  const kpiStrip = `<div class="sd-pnl-g sd-kpi4" style="margin:8px 0 10px">
-    <div class="sd-pnl-c ${_cardTone(sdDetSt[0])}" title="确定性内部加权标准差 SD_w 与方差 SD_w²；健康标尺 0.35–1.10°C 且触底 <10%">
-      <span>内部离散 SD<sub>w</sub> / 方差（近 ${F.hours ?? 3}h）${_diagPill(sdDetSt[0], sdDetSt[1])}</span>
-      <b>${DL.sd_det_med != null ? `${fmtN(DL.sd_det_med, 2)}°C <span class="muted" style="font-size:13px;font-weight:400">(σ² ${fmtN(DL.var_det_med, 2)})</span>` : "—"}</b>
-      <i>P90 ${fmtN(DL.sd_det_p90, 2)}°C · 触底 ${DL.floor_hit_pct != null ? `${fmtN(DL.floor_hit_pct, 1)}%` : "—"} · 标尺 0.35–1.10°C</i>
-    </div>
-    <div class="sd-pnl-c ${_cardTone(gapSt[0])}" title="确定性均值 F 与集合中心 μ_E 之差；健康标尺 |F−μ_E| <0.45°C 且符号中位 ≤0.20°C">
-      <span>跨阵营均值差 |F − μ<sub>E</sub>|（近 ${F.hours ?? 3}h）${_diagPill(gapSt[0], gapSt[1])}</span>
-      <b>${DL.gap_abs_med != null ? `${fmtN(DL.gap_abs_med, 2)}°C` : "—"}${DL.gap_signed_med != null ? ` <span class="muted" style="font-size:13px;font-weight:400">(偏 ${fmtOff(DL.gap_signed_med, 2)})</span>` : ""}</b>
-      <i>P90 ${fmtN(DL.gap_abs_p90, 2)}°C · 最大 ${fmtN(DL.gap_abs_max, 2)}°C${(DL.top_divergent && DL.top_divergent[0]) ? ` (${h(DL.top_divergent[0].station_id)})` : ""} · 标尺 &lt;0.45°C</i>
-    </div>
-    <div class="sd-pnl-c ${_cardTone(wfDetSt[0])}" title="F 实际吃掉 F−μ_E 的动态权重 w_F；健康标尺 55–92%">
-      <span>生效融合权重 w<sub>F</sub> · 拉动${_diagPill(wfDetSt[0], wfDetSt[1])}</span>
-      <b>${DL.f_weight_med != null ? `${(100 * Number(DL.f_weight_med)).toFixed(1)}%` : (w0Val != null ? `${(100 * w0Val).toFixed(1)}% (w₀)` : "—")}</b>
-      <i>P10–P90 ${DL.f_weight_p10 != null ? `${(100 * DL.f_weight_p10).toFixed(0)}–${(100 * DL.f_weight_p90).toFixed(0)}%` : "—"} · |拉动| ${F.f_pull_abs_median_c != null ? `${fmtN(F.f_pull_abs_median_c, 2)}°C` : "—"} · 标尺 55–92%</i>
-    </div>
-    <div class="sd-pnl-c">
-      <span>新 AI 源与门控态</span>
-      ${aiCompactRows}
-    </div>
-  </div>`;
-
-  // 3) Core white-box per-product table (L1 terrain, fleet bias, cross-station bias SD/range, drift, MAE, real inv-MAE^p weight share)
+  // Right / Below: Deterministic bias, MAE, weights
+  const dAmbers = [];
+  const highBiasProds = allProducts.filter(p => B[p] != null && Math.abs(Number(B[p])) >= 1.0);
+  if(highBiasProds.length) dAmbers.push(`偏置≥1°C: ${highBiasProds.map(p => `${SD_DET_LABEL[p] || p}(${fmtOff(B[p], 1)})`).join(" / ")}`);
+  const lsmGate = WB.lsm_gate || {}, lsmExcl = lsmGate.excluded || [], lsmAtten = lsmGate.attenuated || [];
+  const sfluxDiag = WB.sflux_diag || {count: (G.sflux_stations || []).length, stations: G.sflux_stations || [], margin_c: 0.015};
+  if(lsmExcl.length) dAmbers.push(`Aurora 沿海剔除 ${lsmExcl.length} 站`);
+  const pendingAi = newAiOrder.filter(p => !(baseProducts.includes(p) && (M[p] != null || B[p] != null)));
+  if(pendingAi.length) dAmbers.push(`待重拟入模: ${pendingAi.map(p => SD_DET_LABEL[p] || p).join(" / ")}`);
+  const detTriage = dAmbers.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${dAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}</div>`
+    : "";
   const maxWBar = Math.max(
     ...allProducts.map(p => {
       const r = WBP[p] || {};
-      const wv = r.w_st_med_pct != null ? Number(r.w_st_med_pct) : (fbWTot > 0 && fbRawW[p] != null ? 100 * fbRawW[p] / fbWTot : 0);
-      return wv || 0;
-    }),
-    1
+      return (r.w_st_med_pct != null ? Number(r.w_st_med_pct) : (fbWTot > 0 && fbRawW[p] != null ? 100 * fbRawW[p] / fbWTot : 0)) || 0;
+    }), 1
   );
-  const rows = allProducts.map(p => {
-    const r = WBP[p] || {};
-    const bo = DBO[p] || {};
+  const detRows = allProducts.map(p => {
+    const r = WBP[p] || {}, bo = DBO[p] || {};
     const meta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || null;
-    const isSflux = p === "GFS_SFLUX";
-    const isReg = regSet.has(p);
+    const isSflux = p === "GFS_SFLUX", isReg = regSet.has(p);
     const inFit = baseProducts.includes(p) && (M[p] != null || B[p] != null);
     const lane = meta ? (laneBySid[meta.systemId] || null) : null;
     const badgeHtml = typeof sdDetBadge === "function" ? sdDetBadge(p, false) : "";
-    const statusTag = !inFit && meta
-      ? (lane && (lane.row_count || 0) > 0 ? ` <span class="pill amber">待重拟</span>` : ` <span class="pill muted">待接入</span>`)
-      : "";
-    const scopeTxt = isSflux
-      ? `13km 替代源（${sfluxDiag.count} 站优选）`
-      : isReg
-        ? `区域 ≤${G.regional_max_hours ?? 36}h${p === "MSM" ? " · 仅 RJTT/RKPK/RCSS" : ""}`
-        : (meta ? meta.scope : "全球原生");
-
-    const l1Cell = p === "WN3_0P05"
-      ? `<span class="muted">0.00 (站点头)</span>`
-      : (r.l1_med_abs != null ? `${fmtN(r.l1_med_abs, 2)} / ${fmtN(r.l1_max_abs, 2)}` : "—");
-
+    const statusTag = !inFit && meta ? (lane && (lane.row_count || 0) > 0 ? ` <span class="pill amber">待重拟</span>` : ` <span class="pill muted">待接入</span>`) : "";
+    const scopeTxt = isSflux ? `GFS 高分（${sfluxDiag.count} 站优选）` : (isReg ? `区域 ≤${G.regional_max_hours ?? 36}h${p === "MSM" ? " · 仅3站" : ""}` : (meta ? meta.scope : "全球"));
     const bVal = r.fleet_bias != null ? r.fleet_bias : B[p];
     const bCls = bVal == null ? "muted" : (Math.abs(Number(bVal)) >= 1.0 ? "down" : (Number(bVal) > 0 ? "up" : ""));
-    const fmtSg = (v, d=1) => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(d);
-    const stBiasCell = r.st_bias_sd != null
-      ? `<span class="${Number(r.st_bias_sd) >= 0.8 ? "down" : ""}">±${fmtN(r.st_bias_sd, 2)}</span> <span class="muted">[${fmtSg(r.st_bias_min, 1)}, ${fmtSg(r.st_bias_max, 1)}]</span>`
-      : "—";
-
     const maeFl = r.fleet_mae != null ? r.fleet_mae : M[p];
-    const maeCell = maeFl == null
-      ? "—"
-      : `<b>${fmtN(maeFl, 2)}°C</b>${r.st_mae_min != null ? ` <span class="muted">[${fmtN(r.st_mae_min, 2)}–${fmtN(r.st_mae_max, 2)}]</span>` : ""}`;
-
-    const wMed = r.w_st_med_pct != null
-      ? Number(r.w_st_med_pct)
-      : (fbWTot > 0 && fbRawW[p] != null ? 100 * fbRawW[p] / fbWTot : null);
-    const wCell = wMed == null
-      ? `<span class="muted">—</span>`
-      : `<div style="display:flex;align-items:center;gap:6px"><div class="sd-wbar" style="width:54px"><i style="width:${Math.min(100, 100 * wMed / maxWBar).toFixed(1)}%"></i></div><span><b>${fmtN(wMed, 1)}%</b>${r.w_st_min_pct != null ? ` <span class="muted">[${fmtN(r.w_st_min_pct, 1)}–${fmtN(r.w_st_max_pct, 1)}%]</span>` : ""}</span></div>`;
-
+    const wMed = r.w_st_med_pct != null ? Number(r.w_st_med_pct) : (fbWTot > 0 && fbRawW[p] != null ? 100 * fbRawW[p] / fbWTot : null);
     const covN = SB[p] != null ? SB[p] : r.n_stations;
-    const covCell = covN != null
-      ? `${covN} 站${p === "AURO_IFS" && lsmExcl.length ? ` <span class="muted">(剔${lsmExcl.length})</span>` : (isSflux ? ` <span class="muted">(活${sfluxDiag.count})</span>` : (p === "GFS" && r.active_weight_stations != null && sfluxDiag.count > 0 ? ` <span class="muted">(活${r.active_weight_stations})</span>` : ""))}`
-      : (!inFit && lane ? `${lane.station_count || 0}/${lane.roster_count || 49} 站(采集)` : "—");
-
+    const covCell = covN != null ? `${covN} 站` : (!inFit && lane ? `${lane.station_count || 0}/${lane.roster_count || 49} 站` : "—");
     const prodVerdict = !inFit ? _diagPill("warn", "待重拟")
       : (maeFl != null && Number(maeFl) <= 0.85 && (bVal == null || Math.abs(Number(bVal)) < 0.6) ? _diagPill("good", "主力优")
-        : ((bVal != null && Math.abs(Number(bVal)) >= 1.0) || (r.st_bias_sd != null && Number(r.st_bias_sd) >= 0.85) ? _diagPill("warn", "高偏/异质")
-          : (maeFl != null && Number(maeFl) >= 1.15 ? _diagPill("warn", "偏噪") : _diagPill("good", "稳健"))));
-
+        : ((bVal != null && Math.abs(Number(bVal)) >= 1.0) ? _diagPill("warn", "高偏") : (maeFl != null && Number(maeFl) >= 1.15 ? _diagPill("warn", "偏噪") : _diagPill("good", "稳健"))));
     const rowTip = [
       meta ? meta.desc : scopeTxt,
-      `L1 地形 |Δ|：${l1Cell.replace(/<[^>]+>/g, "")}`,
       r.st_bias_sd != null ? `站间偏置 SD ±${fmtN(r.st_bias_sd, 2)} [${fmtSg(r.st_bias_min, 1)}, ${fmtSg(r.st_bias_max, 1)}]` : "",
       `近/远漂移：${fmtOff(bo.near, 2)} / ${isReg ? "—" : fmtOff(bo.far, 2)}`,
       r.st_mae_min != null ? `逐站 MAE [${fmtN(r.st_mae_min, 2)}–${fmtN(r.st_mae_max, 2)}]` : "",
     ].filter(Boolean).join(" · ");
-    const wSimpleCell = wMed == null
-      ? `<span class="muted">—</span>`
-      : `<div style="display:flex;align-items:center;gap:6px"><div class="sd-wbar" style="width:54px"><i style="width:${Math.min(100, 100 * wMed / maxWBar).toFixed(1)}%"></i></div><span><b>${fmtN(wMed, 1)}%</b></span></div>`;
     return `<tr class="${meta ? meta.rowCls : ""}" title="${h(rowTip)}">
-      <td><b>${h(isSflux ? "GFS 通量 13km" : (SD_DET_LABEL[p] || p))}</b>${badgeHtml}${statusTag}${prodVerdict}<div class="muted" style="font-size:11px">${h(scopeTxt)}</div></td>
+      <td><b>${h(isSflux ? "GFS 高分 13km" : (SD_DET_LABEL[p] || p))}</b>${badgeHtml}${statusTag}${prodVerdict}<div class="muted" style="font-size:11px">${h(scopeTxt)}</div></td>
       <td class="mono ${bCls}">${fmtOff(bVal, 2)}</td>
       <td class="mono">${maeFl == null ? "—" : `<b>${fmtN(maeFl, 2)}°C</b>`}</td>
-      <td class="mono">${wSimpleCell}</td>
+      <td class="mono">${wMed == null ? "—" : `<div style="display:flex;align-items:center;gap:6px"><div class="sd-wbar" style="width:48px"><i style="width:${Math.min(100, 100 * wMed / maxWBar).toFixed(1)}%"></i></div><b>${fmtN(wMed, 1)}%</b></div>`}</td>
       <td class="mono muted">${covCell}</td>
     </tr>`;
   }).join("");
 
-  // 4) Collapsible diagnostic drawers (default closed to eliminate noise)
   const dedList = WB.dedicated_stations || [];
-  const dedRows = dedList.map(d => {
-    const topTxt = (d.top3 || []).map(x => `${SD_DET_LABEL[x.product] || x.product} ${fmtN(x.pct, 1)}%`).join(" · ");
-    const bVals = Object.entries(d.det_bias || {});
-    const bMax = bVals.length ? bVals.reduce((a, b) => Math.abs(b[1]) > Math.abs(a[1]) ? b : a) : null;
-    return `<tr>
-      <td class="mono"><b>${h(d.station)}</b></td>
-      <td class="mono">${d.prefer_gfs_sflux ? "GFS_SFLUX 13km" : "默认 GFS"}</td>
-      <td class="mono">${d.preserve_band_offset ? "保留漂移" : "不叠加漂移"}</td>
-      <td class="mono">${d.sd_mult == null ? "—" : fmtN(d.sd_mult, 3) + "×"}</td>
-      <td class="mono">${bMax ? `${h(SD_DET_LABEL[bMax[0]] || bMax[0])} ${fmtOff(bMax[1], 2)}` : "—"}</td>
-      <td class="mono">${h(topTxt || "—")}</td>
-    </tr>`;
-  }).join("");
-  const dedDrawer = dedList.length ? `<details class="note" style="margin-top:8px">
-    <summary>盆地专属确定性（${h(dedList.map(d => d.station).join(" / "))} · 120d 无收缩偏置与归一权重%）</summary>
-    <div class="scroll" style="margin-top:6px"><table style="width:auto">
-      <thead><tr><th>站点</th><th>GFS 源</th><th>段漂移</th><th>尺度乘子</th><th>最大单源偏置</th><th>权重 Top 3（归一%）</th></tr></thead>
-      <tbody>${dedRows}</tbody>
-    </table></div>
-  </details>` : "";
-
   const exclTxt = lsmExcl.length ? lsmExcl.map(x => `${x.station}(${fmtN(x.lsm, 2)})`).join(" · ") : "无";
-  const attenTxt = lsmAtten.length ? lsmAtten.map(x => `${x.station}(lsm=${fmtN(x.lsm, 2)}, g=${fmtN(x.g, 2)})`).join(" · ") : "无";
-  const divRows = (DL.top_divergent || []).map(r => `<tr>
-    <td class="mono"><b>${h(r.station_id)}</b> ${h(String(r.event_date || "").slice(5))}</td>
-    <td class="mono">${fmtN(r.f_c, 2)}°C</td>
-    <td class="mono">${fmtN(r.ensemble_c, 2)}°C</td>
-    <td class="mono ${Math.abs(r.gap_c || 0) >= 1.0 ? "down" : ""}">${fmtOff(r.gap_c, 2)}</td>
-    <td class="mono ${Number(r.sd_det_c) >= 1.5 ? "down" : ""}">${fmtN(r.sd_det_c, 2)}°C</td>
-    <td class="mono">${r.f_weight == null ? "—" : (100 * r.f_weight).toFixed(1) + "%"}</td>
-    <td class="mono">${fmtOff(r.f_pull_c, 2)}</td>
-  </tr>`).join("");
-  const gateDrawer = `<details class="note" style="margin-top:6px">
-    <summary>门控与高分歧诊断明细（Aurora lsm 剔 ${lsmExcl.length}/衰 ${lsmAtten.length} · GFS_SFLUX ${sfluxDiag.count} 站 · 近 ${F.hours ?? 3}h 分歧 Top 5）</summary>
+  const attenTxt = lsmAtten.length ? lsmAtten.map(x => `${x.station}(${fmtN(x.lsm, 2)})`).join(" · ") : "无";
+  const gateDrawer = `<details class="note" style="margin-top:8px">
+    <summary>特殊站点与门控明细（盆地专属 ${dedList.length} 站 · Aurora 沿海剔 ${lsmExcl.length}/衰 ${lsmAtten.length} · GFS 高分 ${sfluxDiag.count} 站）</summary>
     <div style="font-size:12px;margin-top:6px;line-height:1.6">
-      <div><b>Aurora 海岸陆地门控</b>（<code>lsm≤${lsmGate.lo ?? 0.5}</code> 剔除，<code>(${lsmGate.lo ?? 0.5},${lsmGate.hi ?? 0.85})</code> 二次衰减，<code>≥${lsmGate.hi ?? 0.85}</code> 满权 ${lsmGate.full_count ?? "—"} 站）：<br>
-      <span class="muted">剔除：</span><span class="mono">${h(exclTxt)}</span><br>
-      <span class="muted">衰减：</span><span class="mono">${h(attenTxt)}</span></div>
-      <div style="margin-top:6px"><b>13km GFS_SFLUX 优选（${sfluxDiag.count} 站，门槛 ${sfluxDiag.margin_c ?? 0.015}°C）</b>：切换站偏置中位 <span class="mono">${fmtOff(sfluxDiag.bias_gfs_med, 2)} → ${fmtOff(sfluxDiag.bias_sflux_med, 2)}</span>${sfluxDiag.mae_gain_med != null ? ` · 双窗 MAE 降幅中位 <span class="mono">${fmtOff(sfluxDiag.mae_gain_med, 3)}</span>（最大 ${fmtOff(sfluxDiag.mae_gain_max, 3)}）` : ""} · 站点：<span class="mono muted">${h((sfluxDiag.stations || []).join(" · ") || "—")}</span></div>
-      ${divRows ? `<div style="margin-top:8px"><b>近 ${F.hours ?? 3}h 跨阵营分歧 |F − μ<sub>E</sub>| Top 5</b>
-        <table style="margin-top:4px;width:auto"><thead><tr><th>站日</th><th>F</th><th>μ<sub>E</sub></th><th>F − μ<sub>E</sub></th><th>SD<sub>w</sub></th><th>w<sub>F</sub></th><th>拉动</th></tr></thead><tbody>${divRows}</tbody></table></div>` : ""}
+      <div><b>Aurora 沿海剔除</b>：<span class="mono">${h(exclTxt)}</span> ｜ <b>衰减</b>：<span class="mono">${h(attenTxt)}</span></div>
+      <div><b>GFS 高分优选（${sfluxDiag.count} 站）</b>：<span class="mono muted">${h((sfluxDiag.stations || []).join(" · ") || "—")}</span></div>
+      ${dedList.length ? `<div style="margin-top:4px"><b>盆地专属站</b>：${dedList.map(d => `${h(d.station)}(${d.prefer_gfs_sflux ? "GFS高分" : "GFS"} · ${(d.top3 || []).map(x => `${SD_DET_LABEL[x.product] || x.product} ${fmtN(x.pct, 0)}%`).join("/")})`).join(" ｜ ")}</div>` : ""}
     </div>
   </details>`;
 
-  return `<h2>单一预报 · 误差与权重（${h(p0Rule)}）</h2>
-  <p class="sub">${globals.length || 9} 家全球＋${regionals.length || 4} 家区域，已做地形与偏置订正，按误差反比加权合成中心 F。</p>
-  ${triageBar}
-  ${kpiStrip}
-  <div class="scroll"><table style="width:auto"><thead><tr>
-    <th>产品 / 范围</th>
-    <th title="<12h 平均偏置（正＝报冷向上抬）；站间离散与漂移见悬停">平均偏置</th>
-    <th title="全队 MAE（越小越准）；逐站区间见悬停">MAE</th>
-    <th title="归一化权重中位占比（逐站区间见悬停）">权重占比</th>
-    <th>覆盖</th>
-  </tr></thead><tbody>${rows}</tbody></table></div>
-  ${dedDrawer}
+  return `<h2>均值 · 报几度（${h(p0Rule)}）</h2>
+  <p class="sub">先纠偏各家平时偏冷偏暖，再按误差反比加权：谁更准，最终中心温度就更听谁。</p>
+  ${blendCard}
+  <div class="grid g2" style="margin-top:8px">
+    <div class="card">
+      <div class="muted"><b>${famKeys.length} 套集合家族：权重与误差</b></div>
+      <div class="scroll"><table style="margin-top:6px;width:auto">
+        <thead><tr><th>集合家族</th><th>全局权重</th><th>实盘权重</th>${hasEnsMae ? `<th>平均误差 MAE</th>` : ""}</tr></thead>
+        <tbody>${famRows}</tbody>
+      </table></div>
+      ${!wn3InEns ? `<div class="muted" style="font-size:11.5px;margin-top:6px">WeatherNext 3 集合待首轮重拟入座。</div>` : ""}
+    </div>
+    <div class="card">
+      <div class="muted"><b>${allProducts.length} 家单一预报：偏置、误差与权重</b></div>
+      ${detTriage}
+      <div class="scroll"><table style="margin-top:6px;width:auto">
+        <thead><tr><th>产品 / 范围</th><th>平均偏置</th><th>平均误差 MAE</th><th>权重占比</th><th>覆盖</th></tr></thead>
+        <tbody>${detRows}</tbody>
+      </table></div>
+    </div>
+  </div>
   ${gateDrawer}`;
 }
-function ngrCoreSection(){
+
+// 3. 方差 · 多拿不准 (整体波动拆解 + 各家集合放大倍数/宽度比体检)
+function ngrVarianceSection(){
+  const G = D.p0_ngr || {}, S = D.single_system_width || {};
+  const F = G.fleet || {}, EL = F.ens_live || {}, DL = F.det_live || {}, DistL = F.dist_live || {};
+  const sdm = G.station_sd_mult_summary || {};
+  if(!G.available && !S.available) return "";
+  const n2 = v => v == null ? "—" : Number(v).toFixed(2);
+  const f2 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2);
+  const leadWord = {h00_12: "0–12h", h12_24: "12–24h", h24_48: "24–48h", h48_plus: "48h+"};
+  const seV = EL.se_med != null ? Number(EL.se_med) : null;
+  const seSt = seV == null ? ["muted", "待刷"] : (seV < 0.55 ? ["bad", "过窄"] : seV < 0.75 ? ["warn", "偏窄"] : seV <= 1.50 ? ["good", "正常"] : seV <= 1.90 ? ["warn", "偏宽"] : ["bad", "发散"]);
+  const bwV = EL.between_var_pct_med != null ? Number(EL.between_var_pct_med) : null;
+  const bwSt = bwV == null ? ["muted", "待刷"] : (bwV < 12 ? ["warn", "过趋同"] : bwV <= 38 ? ["good", "均衡"] : bwV <= 50 ? ["warn", "分歧偏大"] : ["bad", "打架"]);
+  const gapAbsV = DL.gap_abs_med != null ? Number(DL.gap_abs_med) : null;
+  const gapSt = gapAbsV == null ? ["muted", "待刷"] : (gapAbsV >= 0.80 ? ["bad", "背离"] : (gapAbsV >= 0.45 ? ["warn", "分歧"] : ["good", "一致"]));
+  const p0SdV = DistL.sd_med != null ? Number(DistL.sd_med) : null;
+  const p0SdSt = p0SdV == null ? ["muted", "待刷"] : (p0SdV < 0.55 ? ["bad", "过窄"] : (p0SdV > 1.25 ? ["warn", "偏宽"] : ["good", "适中"]));
+
+  const kpi = `<div class="sd-pnl-g sd-kpi4" style="margin:8px 0 8px">
+    <div class="sd-pnl-c ${_cardTone(seSt[0])}" title="集合池整体标准差与方差；正常 0.75–1.50°C">
+      <span>集合总波动 σ（近 ${F.hours ?? 3}h）${_diagPill(seSt[0], seSt[1])}</span>
+      <b>${seV != null ? `${n2(seV)}°C` : "—"}</b>
+      <i>方差 σ² ${n2(EL.se_var_med)} · P90 ${n2(EL.se_p90)}°C</i>
+    </div>
+    <div class="sd-pnl-c ${_cardTone(bwSt[0])}" title="总方差拆解：一家自己拿不准（族内） vs 各家互相打架（族间）">
+      <span>波动来源（族内 / 族间）${_diagPill(bwSt[0], bwSt[1])}</span>
+      <b>${EL.within_var_pct_med != null ? `${Number(EL.within_var_pct_med).toFixed(0)}% / ${Number(EL.between_var_pct_med).toFixed(0)}%` : "—"}</b>
+      <i>族间 &gt;50% 代表各家在打架</i>
+    </div>
+    <div class="sd-pnl-c ${_cardTone(gapSt[0])}" title="单一预报 F 与集合平均相差多大">
+      <span>两拨预报分歧${_diagPill(gapSt[0], gapSt[1])}</span>
+      <b>${gapAbsV != null ? `${n2(gapAbsV)}°C` : "—"}</b>
+      <i>90% 分位 ${n2(DL.gap_abs_p90)}°C · 最大 ${n2(DL.gap_abs_max)}°C</i>
+    </div>
+    <div class="sd-pnl-c ${_cardTone(p0SdSt[0])}" title="合成后的最终盘前宽度与各站波动倍率区间">
+      <span>最终宽度 σ · 站倍率${_diagPill(p0SdSt[0], p0SdSt[1])}</span>
+      <b>${p0SdV != null ? `${n2(p0SdV)}°C` : "—"}</b>
+      <i>各站倍率 ${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</i>
+    </div>
+  </div>`;
+
+  let sswHtml = "";
+  if(S.available){
+    const bnd = Array.isArray(S.spread_factor_bounds) && S.spread_factor_bounds.length >= 2
+      ? [Number(S.spread_factor_bounds[0]), Number(S.spread_factor_bounds[1])] : [0.5, 5.0];
+    const [capLo, capHi] = bnd;
+    const bar = f => `<span class="ssw-bar"><i style="width:${(Math.max(0, Math.min(capHi, f || 0)) / capHi * 100).toFixed(0)}%"></i><b style="left:${(100 / capHi).toFixed(1)}%"></b></span>`;
+    const isWn3Row = r => {
+      const k = String(r.system_id || r.family || r.label || "");
+      return k.includes("GOOGLE_WN3") || k.includes("WeatherNext") || k === "WN3";
+    };
+    const widthRatioOf = r => {
+      if(r.debiased_width_ratio != null) return Number(r.debiased_width_ratio);
+      if(r.residual_sigma_c != null && r.factor_median != null && r.member_spread_c != null && Number(r.factor_median) > 1e-6 && Number(r.member_spread_c) > 1e-6) {
+        return Number(r.residual_sigma_c) / (Number(r.factor_median) * Number(r.member_spread_c));
+      }
+      return null;
+    };
+    const sumRows = S.summary || [];
+    const sAmbers = [];
+    const severeOver = sumRows.filter(r => r.factor_median != null && Number(r.factor_median) >= 1.8);
+    if(severeOver.length) sAmbers.push(`严重过自信 (≥1.8×): ${severeOver.slice(0, 4).map(r => `${r.label} ${leadWord[r.lead] || r.lead}(${n2(r.factor_median)}×)`).join(" / ")}`);
+    const underCal = sumRows.filter(r => { const wr = widthRatioOf(r); return wr != null && (wr >= 1.25 || wr <= 0.80); });
+    if(underCal.length) sAmbers.push(`宽度比偏离 [0.85,1.15]×: ${underCal.length}/${sumRows.length} 组`);
+    const extremeTot = sumRows.reduce((a, r) => a + Number(r.extreme_factor_n || 0), 0);
+    if(extremeTot > 0) sAmbers.push(`触界件数 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot} 份`);
+    const triage = `<div class="card" style="margin:6px 0;padding:8px 12px;border-left:4px solid ${sAmbers.length ? "#f59e0b" : "#22c55e"}">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
+        <b>单家体检：</b>${sAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${!sAmbers.length ? `<span class="pill green">各家偏置与宽度校准均衡</span>` : ""}
+      </div></div>`;
+    const rows = sumRows.map(r => {
+      const wn3 = isWn3Row(r), lbl = wn3 ? "WeatherNext 3 集合" : r.label;
+      const badge = wn3 ? ` <span class="pill det-ai-wn3">AI · 5km · 64成员</span>` : "";
+      const ratio = widthRatioOf(r);
+      const ratioBadge = ratio == null ? "" : (ratio >= 1.30 ? _diagPill("bad", "过窄") : ratio >= 1.15 ? _diagPill("warn", "偏窄") : ratio <= 0.85 ? _diagPill("warn", "偏宽") : _diagPill("good", "准"));
+      const fac = r.factor_median != null ? Number(r.factor_median) : null;
+      const facBadge = fac == null ? "" : (fac >= 1.8 ? _diagPill("bad", "过自信") : fac >= 1.4 ? _diagPill("warn", "偏紧") : fac <= 0.75 ? _diagPill("warn", "过散") : _diagPill("good", "良"));
+      const facTip = `P10–P90: [${n2(r.factor_p10)}, ${n2(r.factor_p90)}]× · 成员分歧 ${n2(r.member_spread_c)}°C`;
+      return `<tr class="${wn3 ? "det-row-wn3" : ""}">
+        <td><b>${h(lbl)}</b>${badge}</td><td class="mono">${h(leadWord[r.lead] || r.lead)}</td>
+        <td class="mono">${r.bias_median != null ? `${f2(r.bias_median)}°C` : "—"}</td>
+        <td class="mono" title="${h(facTip)}">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge}</td>
+        <td class="mono">${n2(r.residual_sigma_c)}°C</td>
+        <td class="mono"><b>${ratio == null ? "—" : n2(ratio) + "×"}</b>${ratioBadge}<div class="muted sd-sub">原值RMSE ${n2(r.rmse_c)}°C</div></td></tr>`;
+    }).join("");
+    const buildDetail = () => {
+      const detail = (S.rows || []).map(r => `<tr class="${isWn3Row(r) ? "det-row-wn3" : ""}"><td class="mono">${h(r.station_id)}</td><td>${h(isWn3Row(r) ? "WeatherNext 3 集合" : r.label)}</td><td class="mono">${h(leadWord[r.lead] || r.lead)} · ${h(r.cycle)}</td><td class="mono">${h(r.season)}</td><td class="mono">${r.bias_c == null ? "—" : f2(r.bias_c)}</td><td class="mono">${n2(r.member_spread_c)}</td><td class="mono"><b>${n2(r.spread_factor)}×</b></td><td class="mono">${n2(r.residual_sigma_c)}</td><td class="mono">${n2(r.rmse_c)}</td></tr>`).join("");
+      return `<div class="scroll" style="max-height:360px"><table><thead><tr><th>站</th><th>模型</th><th>提前量·起报</th><th>季节</th><th>偏置</th><th>分歧</th><th>倍数</th><th>宽度 σ</th><th>原值RMSE</th></tr></thead><tbody>${detail}</tbody></table></div>`;
+    };
+    const detailSummary = `逐站集合偏置与宽度明细（${(S.rows || []).length} 份）`;
+    const detailHtml = typeof lazyDetails === "function" ? lazyDetails(detailSummary, buildDetail, 'class="note"') : `<details class="note"><summary>${detailSummary}</summary>${buildDetail()}</details>`;
+    sswHtml = `${triage}<div class="scroll"><table><thead><tr><th>集合模型</th><th>提前量</th><th>平均偏置</th><th title="理想 0.8–1.4×；≥1.8× 说明成员太抱团过自信">放大倍数</th><th>校准宽度 σ</th><th title="实际误差 ÷ 拉宽后的范围，理想 ≈1.0×">去偏宽度比 · 原值RMSE</th></tr></thead><tbody>${rows}</tbody></table></div>${detailHtml}`;
+  }
+  return `<h2>方差 · 多拿不准</h2>
+  <p class="sub">看各家集合散得够不够宽（倍数≈1×、宽度比≈1× 最准），以及总波动来自“自家拿不准”还是“各家在打架”。</p>
+  ${kpi}
+  ${sswHtml}`;
+}
+
+// 4. 分布 · 准不准 (最终落桶概率的验收 + 折叠技术细节)
+function ngrDistributionSection(){
   const G = D.p0_ngr || {};
-  if(!G.available) return `<h2>分布回归（宪章 281）</h2><p class="sub">拟合文件还没有。</p>`;
+  if(!G.available) return "";
   const T = G.theta || {}, fw = G.walk_forward || {}, ls = fw.logscore || {}, F = G.fleet || {};
-  const DistL = F.dist_live || {}, EWB = G.ens_whitebox || {};
+  const DistL = F.dist_live || {}, EWB = G.ens_whitebox || {}, sdm = G.station_sd_mult_summary || {};
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const n3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
   const n4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
+  const fmtInt = v => v == null ? "—" : Number(v).toLocaleString();
   const ci = c => c ? `[${n3(c[0])}, ${n3(c[1])}]` : "";
   const states = Object.entries(F.states || {}).map(([k, n]) => `${h(k === "SERVED" ? "在服务" : k)} ${n}`).join(" · ");
   const bands = Object.entries(fw.by_band || {}).map(([k, v]) => `<tr><td>${h(NGR_BAND[k] || k)}</td><td class="mono">${n3(v.delta_logscore)}</td><td class="mono">${v.n}</td></tr>`).join("");
-  const skewVal = T.log_skew0 != null ? Math.exp(Number(T.log_skew0)) : null;
-  const cop = G.copula_calibrator || {};
-  const copMeta = G.copula_meta || {};
-  const isV16Core = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
-  const softCapCore = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
-  const v16TC = G.v16_transform_counts || {};
-  const gLiveCore = F.v16_guard_live || {};
-  const ruleCntsCore = F.rule_counts || {};
+  const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const softCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
+  const cop = G.copula_calibrator || {}, copMeta = G.copula_meta || {}, v16TC = G.v16_transform_counts || {};
   const copLabel = copMeta.calibrator === "SmoothUnitCopulaCalibrator"
     ? `SmoothUnitCopulaCalibrator（hl=${copMeta.half_life_days ?? 40}d, rw=${copMeta.rel_weight ?? 6}）`
     : "单调 Copula CDF 校准器";
   const copRows = Object.entries(cop).map(([unit, coeffs]) => {
     const arr = Array.isArray(coeffs) ? coeffs : [];
     const expB = arr[1] != null ? ` (${Math.exp(Number(arr[1])).toFixed(3)}×)` : "";
-    return `<tr><td><b>${unit === "C" ? "°C 站（37 站）" : unit === "F" ? "°F 站（12 站）" : h(unit)}</b></td>
-      <td class="mono">${n4(arr[0])}</td><td class="mono">${n4(arr[1])}${expB}</td><td class="mono">${n4(arr[2])}</td><td class="mono">${n4(arr[3])}</td></tr>`;
+    return `<tr><td><b>${unit === "C" ? "°C 站（37 站）" : unit === "F" ? "°F 站（12 站）" : h(unit)}</b></td><td class="mono">${n4(arr[0])}</td><td class="mono">${n4(arr[1])}${expB}</td><td class="mono">${n4(arr[2])}</td><td class="mono">${n4(arr[3])}</td></tr>`;
   }).join("");
-  const sdm = G.station_sd_mult_summary || {};
-  const dfNote = G.df != null ? `Fernandez-Steel 偏斜 Student-t（df=${Number(G.df).toFixed(2)}${skewVal != null ? `, γ₀=${skewVal.toFixed(3)}` : ""}）＋ ${isV16Core ? "SmoothUnitCopula 校准" : "单调 Copula CDF 校准"}` : "正态分布";
-  const v16AuditCard = isV16Core ? (() => {
-    const fmtInt = v => v == null ? "—" : Number(v).toLocaleString();
-    const ruleSummary = Object.entries(ruleCntsCore).filter(([k, n]) => k && n > 0).map(([k, n]) => `${k} ${n}`).join(" · ") || "—";
-    const repEv = (gLiveCore.recent_events || []).slice(0, 4).map(ev => {
-      const fTxt = (ev.filtered || []).length ? `剔:${ev.filtered.join("/")}` : "";
-      const rTxt = Object.keys(ev.replaced || {}).length ? `替:${Object.keys(ev.replaced).join("/")}` : "";
-      return `${ev.station_id}(${String(ev.event_date || "").slice(5)}) ${[rTxt, fTxt].filter(Boolean).join(" ")}`;
-    }).join(" · ");
-    return `<div class="card" style="margin-top:8px;border-left:3px solid #0f766e">
-      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
-        <b>S3b 手术式变换与全天集合守卫审计（${h(G.rule || "v16")}）</b>
-        <span class="pill green">全天契约 init ≤ 当地00:00</span>
-        ${softCapCore != null ? `<span class="pill green">软封顶 ±${softCapCore.toFixed(2)}°C</span>` : ""}
-        ${G.arm04_curve_rule ? `<span class="pill muted">${h(G.arm04_curve_rule)}</span>` : ""}
-      </div>
-      <div class="scroll"><table style="width:auto"><tbody>
-        <tr><td>拟合期全天 S3b 应用数</td><td class="mono"><b>${fmtInt(v16TC.s3b_fullday_entries_applied)}</b></td><td>原生全天软封顶条目</td><td class="mono">${fmtInt(v16TC.s3b_native_fullday_softcapped)}</td></tr>
-        <tr><td>触发 |ll_shift| &gt; 软封顶计数</td><td class="mono"><b>${fmtInt(v16TC.ll_shift_gt_soft_cap_count)}</b></td><td>午夜后冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td></tr>
-        <tr><td>拟合期 S3b 回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>近 ${F.hours ?? 3}h 实盘规则分布</td><td class="mono">${h(ruleSummary)}</td></tr>
-        <tr><td>近 ${F.hours ?? 3}h 实盘守卫站日</td><td class="mono">${fmtInt(gLiveCore.full_day_guard_n)}（替 ${gLiveCore.replaced_station_days || 0} / 拦 ${gLiveCore.filtered_station_days || 0}）</td><td>近期守卫事件</td><td class="mono muted">${h(repEv || "无")}</td></tr>
-      </tbody></table></div>
-    </div>`;
-  })() : "";
-
-  // Live centre term contribution breakdown (realized |Δμ| magnitudes over last 3h)
   const ctAbs = DistL.centre_terms_abs || {};
-  const ctSpec = [
-    ["f_pull_c", "确定性拉动 w_F(F−μ_E)"],
-    ["radiation_c", "辐射总项"],
-    ["rad_prior_c", "└ 站点辐射先验 α·δ_r"],
-    ["cloud_lat_c", "云量×纬度先验 μ_cld·lat"],
-    ["peak_off_noon_c", "峰偏正午先验 μ_peak"],
-    ["lapse_rad_c", "阴天高程递减率×辐射 β_lapse"],
-    ["constant_c", "常数截距 a+a_F"],
-  ];
+  const ctSpec = [["f_pull_c", "确定性拉动"], ["radiation_c", "日照总修正"], ["rad_prior_c", "└ 站点日照先验"], ["cloud_lat_c", "云量×纬度"], ["peak_off_noon_c", "峰偏正午"], ["lapse_rad_c", "地形递减率×日照"], ["constant_c", "常驻偏置"]];
   const ctLiveRows = ctSpec.filter(([k]) => ctAbs[k]).map(([k, lbl]) => {
     const x = ctAbs[k];
-    const med = Number(x.med || 0);
-    const st = med >= 0.15 ? _diagPill("good", "主驱动") : med >= 0.04 ? _diagPill("good", "活跃") : (Number(x.p90 || 0) >= 0.05 ? _diagPill("warn", "条件触发") : _diagPill("muted", "微弱"));
-    return `<tr><td>${lbl}</td><td class="mono"><b>${n3(x.med).replace("+", "")}°C</b></td><td class="mono muted">${n3(x.p90).replace("+", "")}°C</td><td class="mono muted">${n2(x.max)}°C</td><td>${st}</td></tr>`;
+    return `<tr><td>${lbl}</td><td class="mono"><b>${n3(x.med).replace("+", "")}°C</b></td><td class="mono muted">${n3(x.p90).replace("+", "")}°C</td><td class="mono muted">${n2(x.max)}°C</td></tr>`;
   }).join("");
-
-  // Dedicated basin table covering ALL admitted stations (ZBAA / ZUCK / ZUUU), not only ZUUU
-  const dedMap = G.station_dedicated || {};
-  const dedStations = Object.keys(dedMap).sort();
+  const dedMap = G.station_dedicated || {}, dedStations = Object.keys(dedMap).sort();
   const dedRows = dedStations.map(st => {
     const d = dedMap[st] || {};
-    return `<tr>
-      <td class="mono"><b>${h(st)}</b></td>
-      <td class="mono up">${n3(d.bw)}°C/σ</td>
-      <td class="mono">${n3(d.bc)}°C/σ</td>
-      <td class="mono">${n3(d.c0)}°C</td>
-      <td class="mono"><b>${d.sd_mult == null ? "—" : Number(d.sd_mult).toFixed(3) + "×"}</b></td>
-      <td class="mono muted">${d.prefer_gfs_sflux ? "GFS_SFLUX" : "默认 GFS"}</td>
-    </tr>`;
+    return `<tr><td class="mono"><b>${h(st)}</b></td><td class="mono up">${n3(d.bw)}</td><td class="mono">${n3(d.bc)}</td><td class="mono">${n3(d.c0)}</td><td class="mono"><b>${d.sd_mult == null ? "—" : Number(d.sd_mult).toFixed(3) + "×"}</b></td><td class="mono muted">${d.prefer_gfs_sflux ? "GFS高分" : "默认GFS"}</td></tr>`;
   }).join("");
-  const dedBlock = dedRows ? `<div class="card" style="margin-top:8px;border-left:3px solid var(--accent)">
-    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
-      <b>盆地/逆温专属双侧辐射与尺度门（${h(dedStations.join(" / "))}）</b>
-      <span class="pill green">${dedStations.length} 站因果准入</span>
-    </div>
-    <div class="scroll"><table style="width:auto">
-      <thead><tr><th>站</th><th>晴暖斜率 bw</th><th>阴冷斜率 bc</th><th>截距 c0</th><th>尺度乘子 sd_mult</th><th>GFS 源</th></tr></thead>
-      <tbody>${dedRows}</tbody>
-    </table></div>
-  </div>` : "";
-
   const fmtExt = (arr, unit="") => (arr || []).map(x => `${x.station} ${x.val}${unit}`).join(" · ") || "—";
   const sdExt = EWB.sd_mult_extremes || {}, radExt = EWB.rad_prior_extremes || {};
-
   const p0Reds = [], p0Ambers = [];
-  if(fw.verdict && fw.verdict !== "PASS") p0Reds.push(`宪章 240 前推未过 (${fw.verdict})`);
-  if(G.age_days != null && Number(G.age_days) > 2) p0Ambers.push(`拟合工件已 ${Number(G.age_days).toFixed(1)} 天未重拟`);
-  if(F.station_days && F.served != null && F.served < F.station_days) p0Ambers.push(`全队在服缺口 ${F.station_days - F.served} 站日 (${F.served}/${F.station_days})`);
-  if(T.a != null && Math.abs(Number(T.a)) >= 0.12) p0Ambers.push(`全局常数截距偏大 (a=${n3(T.a)}°C)`);
-  if(sdm.max != null && Number(sdm.max) >= 1.35) p0Ambers.push(`存在高尺度放大站 (sd_mult 最大 ${sdm.max}×)`);
+  if(fw.verdict && fw.verdict !== "PASS") p0Reds.push(`前推检验未过 (${fw.verdict})`);
+  if(G.age_days != null && Number(G.age_days) > 2) p0Ambers.push(`参数已 ${Number(G.age_days).toFixed(1)} 天未更新`);
+  if(F.station_days && F.served != null && F.served < F.station_days) p0Ambers.push(`在服缺口 ${F.station_days - F.served} 站日`);
   Object.entries(fw.by_band || {}).forEach(([k, v]) => {
-    if(v && v.delta_logscore != null && Number(v.delta_logscore) >= 0) p0Reds.push(`${NGR_BAND[k] || k} 分段 LogScore 未优于基准 (${n3(v.delta_logscore)})`);
+    if(v && v.delta_logscore != null && Number(v.delta_logscore) >= 0) p0Reds.push(`${NGR_BAND[k] || k} 未优于单用集合`);
   });
-  const p0TriageBox = `<div id="p0-ngr-triage" class="card" style="margin-top:8px;padding:8px 12px;border-left:4px solid ${p0Reds.length ? "#ef4444" : (p0Ambers.length ? "#f59e0b" : "#22c55e")}">
-    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-      <b>体检：</b>
-      ${p0Reds.map(x => `<span class="pill red">红灯 · ${h(x)}</span>`).join("")}
-      ${p0Ambers.map(x => `<span class="pill amber">关注 · ${h(x)}</span>`).join("")}
-      ${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部正常（比单用集合更准 · 全部站日在服）</span>` : ""}
-      ${isV16Core ? `<span class="pill green">仅用覆盖全天轮次</span>${softCapCore != null ? `<span class="pill green">单次纠偏 ≤${softCapCore.toFixed(2)}°C</span>` : ""}` : ""}
-    </div>
-  </div>`;
-  const p0SdV = DistL.sd_med != null ? Number(DistL.sd_med) : null;
-  const p0DfV = G.df != null ? Number(G.df) : null;
-  const p0SdSt = p0SdV == null ? ["muted", "待刷"] : (p0SdV < 0.55 ? ["bad", "过锐"] : (p0SdV < 0.60 || p0SdV > 1.25 || (p0DfV != null && p0DfV < 6) ? ["warn", p0SdV > 1.25 ? "偏宽" : "注意"] : ["good", "适中"]));
-  const sdmMaxV = sdm.max != null ? Number(sdm.max) : null;
-  const sdmMinV = sdm.min != null ? Number(sdm.min) : null;
-  const sdmSt = sdmMaxV == null ? ["muted", "—"] : (sdmMaxV >= 1.35 || (sdmMinV != null && sdmMinV <= 0.75) ? ["bad", "离散过大"] : (sdmMaxV <= 1.20 && (sdmMinV == null || sdmMinV >= 0.85) ? ["good", "收敛"] : ["warn", "局部放大"]));
-  const lsSt = fw.verdict === "PASS" && ls.delta != null && Number(ls.delta) <= -0.02 ? ["good", "优胜"] : (fw.verdict === "PASS" ? ["warn", "微优"] : ["bad", "未过"]);
+  const lsSt = fw.verdict === "PASS" && ls.delta != null && Number(ls.delta) <= -0.02 ? ["good", "更准"] : (fw.verdict === "PASS" ? ["warn", "微优"] : ["bad", "未过"]);
   const srvSt = F.station_days && F.served != null ? (F.served >= F.station_days ? ["good", "满编"] : ["bad", "缺口"]) : ["muted", "—"];
-  return `<h2>校准验收（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</h2>
-  <p class="sub">把集合中心、确定性 F 与天气修正合成为最终温度概率分布；下面先看是否比纯集合基准更准，公式与参数收在折叠明细里。</p>
-  ${p0TriageBox}
+  const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  return `<h2>分布 · 准不准（${h(p0Rule)}）</h2>
+  <p class="sub">把上面的 <b>均值</b> 与 <b>方差</b> 切进每个温度桶得到最终盘前概率；下面检验它是否比单用集合更准。</p>
+  <div id="p0-ngr-triage" class="card" style="margin-top:6px;padding:8px 12px;border-left:4px solid ${p0Reds.length ? "#ef4444" : (p0Ambers.length ? "#f59e0b" : "#22c55e")}">
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
+      <b>结论：</b>${p0Reds.map(x => `<span class="pill red">${h(x)}</span>`).join("")}${p0Ambers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部正常（各时间段均优于单用集合 · 全部站日在服）</span>` : ""}${isV16 ? `<span class="pill green">仅用覆盖全天轮次</span>${softCap != null ? `<span class="pill green">单次纠偏 ≤${softCap.toFixed(2)}°C</span>` : ""}` : ""}
+    </div>
+  </div>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c ${_cardTone(lsSt[0])}" title="对比只用集合预报：对数分越负越准"><span>前推检验 · 对比单用集合${_diagPill(lsSt[0], lsSt[1])}</span><b>${fw.verdict === "PASS" ? "通过" : h(fw.verdict || "—")} · ${n3(ls.delta)}</b><i>${fw.days_better ?? "—"}/${fw.n_days ?? "—"} 天更准 · 误差评分 ${n3((fw.crps || {}).delta)}</i></div>
-    <div class="sd-pnl-c ${_cardTone(p0SdSt[0])}" title="实盘预测区间标准差（越合适概率越准）"><span>实盘宽度 σ${_diagPill(p0SdSt[0], p0SdSt[1])}</span><b>${DistL.sd_med != null ? `${n2(DistL.sd_med)}°C` : (G.df != null ? `厚尾 ${Number(G.df).toFixed(1)}` : "—")}</b><i>P90 ${n2(DistL.sd_p90)}°C · 极端尾宽 ${G.df == null ? "—" : Number(G.df).toFixed(1)}</i></div>
-    <div class="sd-pnl-c ${_cardTone(sdmSt[0])}"><span>各站波动倍率${_diagPill(sdmSt[0], sdmSt[1])}</span><b>${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</b><i>中位 ${sdm.median ?? "—"}×（${sdm.count || 0} 站）</i></div>
+    <div class="sd-pnl-c ${_cardTone(lsSt[0])}"><span>对比单用集合${_diagPill(lsSt[0], lsSt[1])}</span><b>${fw.verdict === "PASS" ? "通过" : h(fw.verdict || "—")} · ${n3(ls.delta)}</b><i>${fw.days_better ?? "—"}/${fw.n_days ?? "—"} 天更准 · 误差评分 ${n3((fw.crps || {}).delta)}</i></div>
+    <div class="sd-pnl-c"><span>实盘宽度 σ</span><b>${DistL.sd_med != null ? `${n2(DistL.sd_med)}°C` : "—"}</b><i>P90 ${n2(DistL.sd_p90)}°C · 极端尾宽 ${G.df == null ? "—" : Number(G.df).toFixed(1)}</i></div>
+    <div class="sd-pnl-c"><span>各站波动倍率</span><b>${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</b><i>中位 ${sdm.median ?? "—"}×（${sdm.count || 0} 站）</i></div>
     <div class="sd-pnl-c ${_cardTone(srvSt[0])}"><span>全队在服（近 ${F.hours ?? "—"} h）${_diagPill(srvSt[0], srvSt[1])}</span><b>${F.served ?? "—"} / ${F.station_days ?? "—"}</b><i>${states || "—"}</i></div>
   </div>
   ${bands ? `<div class="card" style="margin-top:8px"><div class="muted" style="margin-bottom:4px">各时间段相对单用集合的准确度提升（负＝更准）</div><table style="width:auto"><thead><tr><th>提前量分段</th><th>对数分变化</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : ""}
   <details class="note" style="margin-top:8px">
-    <summary>参数与校准细节（${G.theta_dim || 31} 维白盒方程 · ${h(copLabel)} · 实盘项幅度）</summary>
-    <p class="muted" style="font-size:12px;margin:6px 0"><code>μ = μ_E + a + a_F·I_F + w_F(F−μ_E) + r·radZ + α_rad·δ_r + μ_cld·lat + μ_peak + β_lapse·rad</code> · <code>log σ = c0 + c_F·I_F + c1·L + c2·log S_tot + c3·Z + c4·max(−L,0) + sd_rad + sd_wind</code>（${dfNote}）。</p>
-    <div class="grid g2" style="margin-top:6px"><div class="card"><div class="muted">中心与物理先验参数</div>
-      <table style="margin-top:6px;width:auto"><tbody>
-        <tr><td>常数截距 a / F 站偏移 a<sub>F</sub></td><td class="mono">${n3(T.a)} / ${n3(T.a_f)}°C</td></tr>
-        <tr><td>确定性份量 w<sub>0</sub> / 提前量 w<sub>1</sub> / 精度感知 w<sub>prec</sub></td><td class="mono">${n3(T.w0)} / ${n3(T.w1)} / <b>${n3(T.w_prec)}</b></td></tr>
-        <tr><td>全队辐射斜率 r<sub>warm</sub> / r<sub>cold</sub></td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)}</td></tr>
-        <tr><td>站点辐射先验权重 α<sub>rad</sub>（${G.station_rad_prior_count || 49} 站）</td><td class="mono"><b>${n3(T.alpha_rad)}</b></td></tr>
-        <tr><td>云量×纬度 μ<sub>cld·lat</sub> / 峰偏正午 μ<sub>peak</sub></td><td class="mono">${n3(T.mu_cld_lat)} / ${n3(T.mu_peak_off_noon)}</td></tr>
-        <tr><td>高程递减率×辐射 β<sub>lapse·rad</sub></td><td class="mono"><b>${n3(T.beta_lapse_rad)}</b></td></tr>
-      </tbody></table></div>
-    <div class="card"><div class="muted">宽度、偏斜与重尾参数</div>
-      <table style="margin-top:6px;width:auto"><tbody>
-        <tr><td>常数 c<sub>0</sub> / c<sub>F</sub> / 提前量 c<sub>1</sub></td><td class="mono">${n3(T.c0)} / ${n3(T.c_f)} / ${n3(T.c1)}</td></tr>
-        <tr><td>集合离散 c<sub>2</sub> / 分歧 c<sub>3</sub> / 短提前量 c<sub>4</sub></td><td class="mono">${n3(T.c2)} / ${n3(T.c3)} / ${n3(T.c4)}</td></tr>
-        <tr><td>辐射 sd<sub>rad</sub> / 风速 sd<sub>log_wind</sub> / 缺口 c<sub>gap</sub></td><td class="mono">${n3(T.sd_rad)} / ${n3(T.sd_log_wind)} / ${n3(T.c_gap)}</td></tr>
-        <tr><td>偏斜 log_skew0 / 非对称 k<sub>asym</sub> / 地板 sd<sub>floor</sub></td><td class="mono">${n3(T.log_skew0)}${skewVal != null ? ` (${skewVal.toFixed(3)})` : ""} / ${n3(T.k_asym)} / ${n3(T.sd_floor)}</td></tr>
-        <tr><td>df / 站级乘子（${sdm.count || 0} 站）</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b>${sdm.count ? ` · [${sdm.min}×, ${sdm.max}×]` : ""}</td></tr>
-      </tbody></table></div></div>
+    <summary>技术明细（${G.theta_dim || 31} 维参数 · ${h(copLabel)} · 底层统计 · 极值）</summary>
     <div class="grid g2" style="margin-top:8px">
-      ${copRows ? `<div class="card"><div class="muted">${h(copLabel)}（普通站启用，盆地专属站跳过）</div>
-        <table style="margin-top:6px;width:auto"><thead><tr><th>单位组</th><th>平移 α</th><th>尺度 log β (e<sup>β</sup>)</th><th>肩部 γ</th><th>偏斜 δ</th></tr></thead><tbody>${copRows}</tbody></table></div>` : ""}
-      ${ctLiveRows ? `<div class="card"><div class="muted">近 ${F.hours ?? 3}h 实盘中心项真实幅度 |Δμ|</div>
-        <table style="margin-top:6px;width:auto"><thead><tr><th>中心项</th><th>中位</th><th>P90</th><th>最大</th><th>活跃度</th></tr></thead><tbody>${ctLiveRows}</tbody></table></div>` : ""}
+      <div class="card"><div class="muted">中心与物理参数</div><table style="margin-top:6px;width:auto"><tbody>
+        <tr><td>常数 a / F 站 a<sub>F</sub></td><td class="mono">${n3(T.a)} / ${n3(T.a_f)}°C</td></tr>
+        <tr><td>w<sub>0</sub> / w<sub>1</sub> / w<sub>prec</sub></td><td class="mono">${n3(T.w0)} / ${n3(T.w1)} / <b>${n3(T.w_prec)}</b></td></tr>
+        <tr><td>r<sub>warm</sub> / r<sub>cold</sub> / α<sub>rad</sub></td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)} / <b>${n3(T.alpha_rad)}</b></td></tr>
+        <tr><td>μ<sub>cld·lat</sub> / μ<sub>peak</sub> / β<sub>lapse·rad</sub></td><td class="mono">${n3(T.mu_cld_lat)} / ${n3(T.mu_peak_off_noon)} / <b>${n3(T.beta_lapse_rad)}</b></td></tr>
+      </tbody></table></div>
+      <div class="card"><div class="muted">宽度、偏斜与厚尾参数</div><table style="margin-top:6px;width:auto"><tbody>
+        <tr><td>c<sub>0</sub> / c<sub>F</sub> / c<sub>1</sub></td><td class="mono">${n3(T.c0)} / ${n3(T.c_f)} / ${n3(T.c1)}</td></tr>
+        <tr><td>c<sub>2</sub> / c<sub>3</sub> / c<sub>4</sub></td><td class="mono">${n3(T.c2)} / ${n3(T.c3)} / ${n3(T.c4)}</td></tr>
+        <tr><td>sd<sub>rad</sub> / sd<sub>log_wind</sub> / c<sub>gap</sub></td><td class="mono">${n3(T.sd_rad)} / ${n3(T.sd_log_wind)} / ${n3(T.c_gap)}</td></tr>
+        <tr><td>log_skew0 / k<sub>asym</sub> / df</td><td class="mono">${n3(T.log_skew0)} / ${n3(T.k_asym)} / <b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b></td></tr>
+      </tbody></table></div>
     </div>
-    ${G.arm04_curve_rule ? `<div class="card" style="margin-top:8px;border-left:3px solid #059669"><span class="pill green">${h(G.arm04_curve_rule)}</span> <span class="muted">WN3 1h ＋ 45d 动态技能 · UKMO 中点回退 · 闭环误差 0°C</span></div>` : ""}
-  </details>
-  <details class="note" style="margin-top:6px">
-    <summary>盆地专属站、极值与窗口明细（${G.n_days ?? "—"} 天 ${G.n_records ?? "—"} 条）</summary>
-    ${dedBlock}
-    <div style="font-size:12px;margin-top:6px;line-height:1.6">
-      <div><b>站级尺度乘子极值</b>：最低 <span class="mono">${h(fmtExt(sdExt.low, "×"))}</span> ｜ 最高 <span class="mono">${h(fmtExt(sdExt.high, "×"))}</span></div>
-      <div><b>站级辐射先验极值</b>：最低 <span class="mono">${h(fmtExt(radExt.low))}</span> ｜ 最高 <span class="mono">${h(fmtExt(radExt.high))}</span></div>
-      <div class="muted" style="margin-top:4px">窗口 ${h((G.window || []).join(" ~ "))} · 前推自 ${h(String(G.score_from_decision_utc || "").slice(0, 10))} · LogScore CI ${ci(ls.ci)}</div>
+    <div class="grid g2" style="margin-top:8px">
+      ${copRows ? `<div class="card"><div class="muted">${h(copLabel)}（普通站启用，盆地专属站跳过）</div><table style="margin-top:6px;width:auto"><thead><tr><th>单位组</th><th>平移 α</th><th>尺度 log β (e<sup>β</sup>)</th><th>肩部 γ</th><th>偏斜 δ</th></tr></thead><tbody>${copRows}</tbody></table></div>` : ""}
+      ${ctLiveRows ? `<div class="card"><div class="muted">近 ${F.hours ?? 3}h 实盘中心项幅度 |Δμ|</div><table style="margin-top:6px;width:auto"><thead><tr><th>项目</th><th>中位</th><th>P90</th><th>最大</th></tr></thead><tbody>${ctLiveRows}</tbody></table></div>` : ""}
+    </div>
+    ${isV16 ? `<div class="scroll" style="margin-top:8px"><table style="width:auto"><tbody>
+      <tr><td>拟合期全天 S3b 应用数</td><td class="mono"><b>${fmtInt(v16TC.s3b_fullday_entries_applied)}</b></td><td>软封顶条目</td><td class="mono">${fmtInt(v16TC.s3b_native_fullday_softcapped)}</td><td>触发截断</td><td class="mono"><b>${fmtInt(v16TC.ll_shift_gt_soft_cap_count)}</b></td></tr>
+      <tr><td>冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td><td>回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>曲线规则</td><td class="mono">${h(G.arm04_curve_rule || "—")}</td></tr>
+    </tbody></table></div>` : ""}
+    ${dedRows ? `<div style="margin-top:8px"><b>盆地专属站（${h(dedStations.join(" / "))}）</b><table style="margin-top:4px;width:auto"><thead><tr><th>站</th><th>bw</th><th>bc</th><th>c0</th><th>倍率</th><th>GFS</th></tr></thead><tbody>${dedRows}</tbody></table></div>` : ""}
+    <div style="font-size:12px;margin-top:8px;line-height:1.6">
+      <div><b>站级倍率极值</b>：<span class="mono">${h(fmtExt(sdExt.low, "×"))}</span> ｜ <span class="mono">${h(fmtExt(sdExt.high, "×"))}</span></div>
+      <div><b>站级日照先验极值</b>：<span class="mono">${h(fmtExt(radExt.low))}</span> ｜ <span class="mono">${h(fmtExt(radExt.high))}</span></div>
+      <div class="muted">窗口 ${h((G.window || []).join(" ~ "))} · 前推自 ${h(String(G.score_from_decision_utc || "").slice(0, 10))} · LogScore CI ${ci(ls.ci)} · ${G.n_days ?? "—"} 天 ${G.n_records ?? "—"} 条</div>
     </div>
   </details>`;
 }

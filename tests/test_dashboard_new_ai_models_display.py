@@ -106,9 +106,9 @@ const sandbox = {
 vm.runInNewContext(src4 + "\n" + src3 + "\n" + src5, sandbox);
 
 // Case A (6-family pre-refit): AURO_IFS live, WN3_0P05 collecting & pending refit
-const htmlA = sandbox.ngrDeterministicSection();
-const wt6Html = sandbox.ngrWeightsSection();
-const ssw6Html = sandbox.singleSystemWidth();
+const htmlA = sandbox.ngrMeanSection();
+const wt6Html = htmlA;
+const ssw6Html = sandbox.ngrVarianceSection();
 
 // Case B (7-family live): Both AURO_IFS and WN3_0P05 live + GOOGLE_WN3 promoted to 7th Ensemble Family
 sandbox.D.p0_ngr.det_products.push("WN3_0P05");
@@ -124,9 +124,9 @@ sandbox.D.single_system_width.summary.push({
   label: "GOOGLE_WN3", system_id: "GOOGLE_WN3_0P05_STAT_MEAN", lead: "h12_24", stations: 49,
   member_spread_c: 0.74, factor_median: 1.02, factor_p10: 0.85, factor_p90: 1.25, residual_sigma_c: 0.78, rmse_c: 0.81, over_confident_share: 0.51
 });
-const htmlB = sandbox.ngrDeterministicSection();
-const wt7Html = sandbox.ngrWeightsSection();
-const ssw7Html = sandbox.singleSystemWidth();
+const htmlB = sandbox.ngrMeanSection();
+const wt7Html = htmlB;
+const ssw7Html = sandbox.ngrVarianceSection();
 
 // Collector board
 const regHtml = sandbox.regionalBoard();
@@ -211,32 +211,32 @@ console.log(JSON.stringify({ htmlA, htmlB, wt6Html, wt7Html, ssw6Html, ssw7Html,
     # Case A (6-family pre-refit): AURO_IFS live, WN3_0P05 gracefully pending refit while collecting
     html_a = res["htmlA"]
     assert "Aurora 0.25° AI" in html_a and "WeatherNext 3 (5km)" in html_a
-    assert "在服 P0" in html_a and "采集中 · 待首轮重拟" in html_a
+    assert "待重拟" in html_a
     assert "MAE 1.11°C" in html_a and "47 站" in html_a
     assert "det-ai-auro" in html_a and "det-ai-wn3" in html_a
-    assert "仅 RJTT/RKPK/RCSS" in html_a
+    assert "仅3站" in html_a
 
-    # Hero Weights Card (6-family pre-refit): clean 6 families, no NaN, inline AI strip on right card
+    # Mean section (6-family pre-refit): clean 6 families, no NaN, ensemble-vs-single ratio bar
     wt6 = res["wt6Html"]
-    assert "6 套原生集合家族权重" in wt6
+    assert "6 套集合家族" in wt6
     assert "NaN" not in wt6
-    assert "β 2.282" not in wt6
-    assert "Phase 2 首轮" in wt6
-    assert "ngr-ai-inline" in wt6 and "Aurora 0.25° AI · 在服 MAE 1.11°C" in wt6
+    assert "β = 2.282" not in wt6
+    assert "待首轮重拟入座" in wt6
+    assert "ngr-ai-inline" in wt6 and "Aurora 0.25° AI · MAE 1.11°C" in wt6
 
-    # Single-System Width Calibration: concise plain-language subtitle reflecting WN3 seat status
-    assert "WeatherNext 3 待入座" in res["ssw6Html"]
+    # Variance section (pre-refit): renders cleanly with plain title
+    assert "方差 · 多拿不准" in res["ssw6Html"]
 
-    # Case B (7-family live): GOOGLE_WN3 auto-lights up across weights card, det leaderboard, spread & station-day
+    # Case B (7-family live): GOOGLE_WN3 auto-lights up across mean & variance sections
     html_b = res["htmlB"]
-    assert "MAE 0.76°C" in html_b and "49 站" in html_b and "第 7 集合家族" in html_b
+    assert "MAE 0.76°C" in html_b and "49 站" in html_b and "集合＋单一 MAE 0.76°C" in html_b
     assert "待首轮重拟" not in html_b and "待接入" not in html_b
 
     wt7 = res["wt7Html"]
-    assert "7 套原生集合家族权重" in wt7
+    assert "7 套集合家族" in wt7
     assert "WeatherNext 3 集合" in wt7 and "AI · 5km · 64成员" in wt7
-    assert "sd-wbar-wn3" in wt7 and "β 2.282" in wt7 and "第 7 集合家族在服" in wt7
-    assert "Phase 2 首轮" not in wt7
+    assert "sd-wbar-wn3" in wt7 and "β = 2.282" in wt7
+    assert "待首轮重拟入座" not in wt7
 
     ssw7 = res["ssw7Html"]
     assert "WeatherNext 3 集合" in ssw7 and "det-row-wn3" in ssw7 and "AI · 5km · 64成员" in ssw7

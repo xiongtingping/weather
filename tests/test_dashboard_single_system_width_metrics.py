@@ -133,11 +133,11 @@ const sandbox = {
   Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, isNaN,
 };
 vm.runInNewContext(src3, sandbox);
-const htmlGood = sandbox.singleSystemWidth();
+const htmlGood = sandbox.ngrVarianceSection();
 
 // Now inject a genuinely under-calibrated debiased ratio (1.35x) to confirm alert still fires!
 sandbox.D.single_system_width.summary[0].debiased_width_ratio = 1.35;
-const htmlBad = sandbox.singleSystemWidth();
+const htmlBad = sandbox.ngrVarianceSection();
 
 console.log(JSON.stringify({ htmlGood, htmlBad }));
 """
@@ -149,13 +149,11 @@ console.log(JSON.stringify({ htmlGood, htmlBad }));
     res = json.loads(done.stdout)
     good = res["htmlGood"]
     assert "1.00×" in good and "原值RMSE 1.72°C" in good
-    assert "去偏宽度比 σ/(k·分歧) 偏离理想" not in good
-    assert "≤0.5× 或 ≥5×" in good
+    assert "宽度比偏离" not in good
     assert "≥3.0×" not in good
-    assert "原值 RMSE（未去偏）" in good
 
     bad = res["htmlBad"]
-    assert "去偏宽度比 σ/(k·分歧) 偏离理想 [0.85,1.15]×: 1/1 组 (最大 1.35×)" in bad
+    assert "宽度比偏离 [0.85,1.15]×: 1/1 组" in bad
     assert "过窄" in bad
 
 
