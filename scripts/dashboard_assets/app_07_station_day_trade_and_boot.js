@@ -717,12 +717,12 @@ const GROUPS = [
       note:"现行全链状态 · 宪章 240 评估（LogScore / CRPS / Brier）· 逐站校准排序",
       sections:[[modelChainSummary,"现行全链状态"],[modelAccuracyBoard,"模型准不准 · 总检"],
         [stationCalibrationRank,"逐站校准排序"]]},
-     {box:`① P0 盘前概率（${_CUR_P0_RULE}${_P0_V16_META_NOW.isV16 ? " · 全天契约" : ""}）`, nav:"P0", kind:"live",
+     {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
       note:_P0_V16_META_NOW.isV16
-        ? `双通道输入与守卫（7 套全天集合 [init≤当地00:00] ＋ 软封顶±${_P0_V16_META_NOW.cap}°C ＋ ${_DET_TOTAL_NOW} 家原生确定性）→ 精度融合与 31 维物理先验（w_F · α_rad · β_lapse_rad · μ_cld_lat）→ 偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}${_P0_V16_META_NOW.arm04 ? " ＋ Arm-04 24h闭环" : ""}`
-        : `单系统（${_DET_TOTAL_NOW} 家纯原生确定性 F v2 ＋ ${_ENS_FAM_TOTAL_NOW} 套原生集合宽度）→ 多系统（${_ENS_FAM_TOTAL_NOW} 家族权重＋精度感知 F 融合）→ 分布层（${_NGR_THETA_DIM_NOW} 维偏斜 Student-t ＋ 单调 Copula 校准）`,
-      subnav:[["sec-model-1-0","输入与守卫"],["sec-model-1-3","融合与先验"],["sec-model-1-4","分布与曲线"]],
-      sections:[[ngrInputGuardsSection,"S3b 守卫与双通道"],[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
+        ? `用 7 套覆盖全天的集合预报 + ${_DET_TOTAL_NOW} 家单一预报合成盘前最高温概率，已做偏置订正与防缺数据保护。`
+        : `单系统（${_DET_TOTAL_NOW} 家确定性 + ${_ENS_FAM_TOTAL_NOW} 套集合）→ 权重融合 → 最终概率`,
+      subnav:[["sec-model-1-0","总览与输入"],["sec-model-1-3","权重对比"],["sec-model-1-4","准不准与详情"]],
+      sections:[[ngrInputGuardsSection,"总览与输入"],[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
         [ngrWeightsSection,"在服务的权重"],[ngrCoreSection,"分布回归"]]},
      {box:`② P_seb 物理层（Stage-A 白盒 · ${_CUR_P1_VER}）`, nav:"P_seb", kind:"live",
       note:`纯物理地表能量收支状态空间（双模式原生单调闭环）：49 维参数（29 均值算子 ＋ 15 方差尺度算子 ＋ 4 动力学 ＋ ν）＋ 6 大正交通道 ＋ 三态混合与 A2Floor，0 符号违例`,
@@ -824,9 +824,9 @@ const LANES = {
   "OOS 打分": {layer:"概率层 · 读数", status:"audit",
     role:"样本外 CRPS / Brier / NLL 够不够格"},
   // Charter 281: what P0 serves (dynamic current P0 rule).
-  "S3b 守卫与双通道": {layer:`P0 · 输入与守卫（${_CUR_P0_RULE}）`, status:"live",
-    role:"按真实生产流水线展示：全天集合契约（init≤当地00:00，含 h48_plus）＋ 半桶软封顶 ＋ 原生确定性双通道 ＋ 拟合期/实盘 S3b 手术式变换与守卫事件"},
-  "分布回归": {layer:`P0 · 分布与曲线（${_CUR_P0_RULE}）`, status:"live",
+  "总览与输入": {layer:`P0 · 盘前概率`, status:"live",
+    role:"一眼看清当前准不准、用了哪些预报、有没有缺数据异常、全天升温曲线是否正常"},
+  "分布回归": {layer:`P0 · 准不准与详情`, status:"live",
     role:_P0_V16_META_NOW.isV16
       ? `Fernandez-Steel 偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}：全天集合契约＋半桶软封顶 ±${_P0_V16_META_NOW.cap}°C＋S3b 手术式变换审计＋49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验；零回退解耦旧链`
       : "Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},

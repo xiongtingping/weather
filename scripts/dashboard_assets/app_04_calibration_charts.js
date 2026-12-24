@@ -2859,13 +2859,13 @@ function sdNgrBlock(g){
   const copActive = g.copula_calibrated;
   const v16CapsHtml = isV16Card
     ? `<div class="sd-ngr-caps">`
-      + `<span class="sd-ngr-cap ok" title="native_run_init_utc ≤ 当地 00:00（含 h48_plus）">全天集合</span>`
-      + (softCapCard != null ? `<span class="sd-ngr-cap ok" title="单系统 logloss_shift_c 平滑软封顶 ${softCapCard.toFixed(2)}·tanh(s/${softCapCard.toFixed(2)})">软封顶 ${softCapCard.toFixed(2)}°C</span>` : "")
+      + `<span class="sd-ngr-cap ok" title="仅使用午夜前起报、覆盖全天的集合轮次（native_run_init_utc ≤ 当地 00:00）">仅用午夜前起报</span>`
+      + (softCapCard != null ? `<span class="sd-ngr-cap ok" title="防止单个模型纠偏过头（${softCapCard.toFixed(2)}·tanh(s/${softCapCard.toFixed(2)})）">单次纠偏 ≤${softCapCard.toFixed(2)}°C</span>` : "")
       + (copActive === true
-        ? `<span class="sd-ngr-cap info" title="SmoothUnitCopulaCalibrator（hl=40d, rw=6.0）已按单位组校准 CDF">SmoothCopula 开</span>`
-        : (copActive === false ? `<span class="sd-ngr-cap skip" title="盆地专属双侧站跳过全局 Copula 校准">专属站跳过 Copula</span>` : ""))
-      + `<span class="sd-ngr-cap ok" title="Arm-04 19M 24h 闭环基准曲线：max(curve_c_24) === E[T_max | P0]">Arm-04 闭环</span>`
-      + (g.wn3_family_seated ? `<span class="sd-ngr-cap info" title="GOOGLE_WN3 5km 64成员已入座第 7 集合家族">WN3 家族在座</span>` : "")
+        ? `<span class="sd-ngr-cap info" title="SmoothUnitCopulaCalibrator（hl=40d, rw=6.0）已校准概率">概率校准开</span>`
+        : (copActive === false ? `<span class="sd-ngr-cap skip" title="盆地专属站跳过全局校准">专属站独立校准</span>` : ""))
+      + `<span class="sd-ngr-cap ok" title="全天升温曲线最高点与盘前预报严格对齐（内部规则 Arm-04）">升温曲线对齐</span>`
+      + (g.wn3_family_seated ? `<span class="sd-ngr-cap info" title="WeatherNext 3（5km 64 成员）已参与集合平均">WeatherNext 已参与</span>` : "")
       + `</div>`
     : "";
   const v16GuardHtml = (() => {
@@ -2889,7 +2889,7 @@ function sdNgrBlock(g){
       const filtHtml = pmFiltered.length ? `午夜截断剔除：${sdEsc(pmFiltered.join("、"))}` : "";
       return `<div class="sd-ngr-guard warn">${repHtml}${repHtml && filtHtml ? " · " : ""}${filtHtml}</div>`;
     }
-    return isV16Card ? `<div class="sd-ngr-guard ok">全天集合守卫：0 午夜截断冲突</div>` : "";
+    return isV16Card ? `<div class="sd-ngr-guard ok">异常轮次防护：未缺数据</div>` : "";
   })();
   const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：P0＝一次分布回归——各家集合校准后的均值与离散度${isV16Card ? `（全天契约 init ≤ 当地 00:00，单系统 ll_shift 半桶软封顶 ${softCapCard != null ? softCapCard.toFixed(2) : "0.40"}°C）` : ""}、纯原生确定性预报（全球＋≤36h 区域高分，经 L1 地形与 L2 逐站去偏）、辐射标准分 radZ（普通站按全队 r_warm/r_cold＋站点先验 α·δ_r，盆地专属站按 c0＋bw/bc）及物理先验（云纬/峰偏/阴天高程递减率），中心与宽度一起按 LogScore 每日前推拟合，过 240 门才服务${isV16Card ? "（SmoothUnitCopula 校准＋Arm-04 24h闭环）" : ""}。\n`
     + `中心 μ ${sdTemp(g.mu_c, 2)} · 宽度 σ ${sdTempDiff(g.sd_c, 2)}${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 距结算项 L ${sdN(g.L, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
@@ -2917,14 +2917,14 @@ function sdNgrBlock(g){
     const step = (lbl, val, tipTxt, sumCls) => `<div class="sd-ngr-step${sumCls ? " is-sum" : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
     const physTip = `云纬 μ_cld·lat ${sdTempDiffV(cldV, 3)} · 峰偏 μ_peak ${sdTempDiffV(pkV, 3)} · 阴天高程递减率×辐射 β_lapse·rad ${sdTempDiffV(lrV, 3)}`;
     bodyHtml = `<div class="sd-ngr-wf">`
-      + step("集合中心 μ_E", sdTempV(ct.ensemble_c, 2), "入座全天集合家族按先验×技能锐化后的加权中心")
-      + step(`${pullWord} (${sdN(100 * ct.f_weight, 0)}%)`, sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家确定性逆 MAE² 加权）与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%`)
-      + step(isDed ? "专属辐射" : "辐射先验", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
-      + (!isDed && Math.abs(physSum) >= 0.005 ? step("云纬/峰/递减", sdTempDiffV(physSum, 2), physTip) : "")
-      + step("常数截距", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移 a + a_F")
-      + step("回归中心 μ", sdTemp(g.mu_c, 2), "严格守恒：集合中心 + 各增量项之和", true)
+      + step("集合平均", sdTempV(ct.ensemble_c, 2), "各套覆盖全天集合预报的加权平均")
+      + step(`${isDed ? "单一拉动" : "确定性拉动"} (${sdN(100 * ct.f_weight, 0)}%)`, sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${sdN(100 * ct.f_weight, 0)}%`)
+      + step(isDed ? "专属日照修正" : "日照修正", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
+      + (!isDed && Math.abs(physSum) >= 0.005 ? step("云量/时段/地形", sdTempDiffV(physSum, 2), physTip) : "")
+      + step("常驻偏置", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移 a + a_F")
+      + step("最终中心", sdTemp(g.mu_c, 2), "严格相加等于最终中心温度", true)
       + `</div>`
-      + `<div class="sd-ngr-meta">σ <b>${sdTempDiff(g.sd_c, 2)}</b>${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""}${g.sd_det_c != null ? ` · SD<sub>w</sub> ${sdTempDiff(g.sd_det_c, 2)}` : ""}${g.z != null ? ` · Z ${sdN(g.z, 2)}` : ""} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}${g.icon_eps_cycle ? ` · ICON ${sdEsc(g.icon_eps_cycle)}` : ""}</div>`;
+      + `<div class="sd-ngr-meta">波动宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${g.sd_det_c != null ? ` · 各家分歧 ${sdTempDiff(g.sd_det_c, 2)}` : ""} · 日照 ${sdSg(g.radiation_standardised, 2)}σ${g.icon_eps_cycle ? ` · ICON ${sdEsc(g.icon_eps_cycle)}` : ""}</div>`;
   } else {
     bodyHtml = `<div class="sd-cons-p">${detSummary}（${names.length} 家，去偏后）· μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}</div>`;
   }

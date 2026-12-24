@@ -512,13 +512,13 @@ function sdDeterministic(day, chain){
     const scopeNote = basis.v3
       ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
-    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 占差 w<sub>F</sub> ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
-    return sdChainCard({title, tag: `${ngr.rule || "P0"} · 确定性轨`, color: SD_COL.DET, trend, body2,
+    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 拉动权重 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
+    return sdChainCard({title, tag: `${ngr.rule || "P0"} · 单一预报`, color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
-      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，P0 分布回归的确定性输入（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；按真实归一化逆 MAE² 权重降序排列`,
-      cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 回归中心 μ"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按逆 MAE²×账龄×近端区域提权加权平均`)}">${rows.length} 家逆 MAE² 加权${ngr.sd_det_c != null ? ` · SD<sub>w</sub> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（宪章 267 · F v2 全队链）：执行层数字，不进 P0">挂牌前 F ${sdTemp(F.f_c, 2, day)}</span>`,
-      body, foot: "按进入 P0 的归一化权重降序；角标＝真实权重 %（高亮≥15%），箭头＝较上一轮原值变化"});
+      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；按真实权重降序排列`,
+      cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 最终中心"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
+      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权`)}">${rows.length} 家按精度加权${ngr.sd_det_c != null ? ` · 各家分歧 ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（执行层对照，不进盘前概率）">挂牌前 ${sdTemp(F.f_c, 2, day)}</span>`,
+      body, foot: "按权重从高到低排；角标＝占比 %（高亮≥15%），箭头＝比上一轮变化"});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
     value: `F ${sdTemp(F.f_c, 2, day)}`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,

@@ -923,12 +923,12 @@ function modelChainSummary(){
     ? ` · 守卫 替${p0GuardLive.replaced_station_days || 0}/拦${p0GuardLive.filtered_station_days || 0}`
     : "";
   const p0V16Meta = isP0V16
-    ? ` · 全天集合${p0SoftCap != null ? ` · 软封顶±${p0SoftCap.toFixed(2)}°C` : ""}${G.arm04_curve_rule ? " · Arm-04闭环" : ""}`
+    ? ` · 仅用午夜前起报${p0SoftCap != null ? ` · 纠偏上限${p0SoftCap.toFixed(2)}°C` : ""}${G.arm04_curve_rule ? " · 升温曲线正常" : ""}`
     : "";
   return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "p1_entropy_brake" ? ` → P_exec [P1_ENT cH=${bEntM}]` : (bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : "")}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
-    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||8} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 SFLUX${h(newAiTag)}</i></div>
-    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）${isP0V16 ? _diagPill("good", "全天契约") : ""}</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${ensFamCnt} 套原生集合${wn3InEns ? "(含WN3)" : ""} · ${G.theta_dim || 29} 维＋${isP0V16 ? "SmoothCopula" : "Copula"}${h(p0V16Meta)} · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日${h(p0MixSub)}${h(p0GuardSub)}</i></div>
+    <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||8} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 GFS 高分</i></div>
+    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ 盘前概率（${h(p0RuleNow)}）${isP0V16 ? _diagPill("good", "正常") : ""}</span><b>${fw.verdict === "PASS" ? "通过" : h(fw.verdict || "—")} · ${n3(ls.delta)}</b><i>${ensFamCnt} 套集合${wn3InEns ? "(含WN3)" : ""}${h(p0V16Meta)} · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日${h(p0MixSub)}${h(p0GuardSub)}</i></div>
     <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A${isV32M && d3OnM ? " + D3" : ""}）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
     <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>${isV32M ? h(v32GateSub) : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}`}</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 纯报文降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
@@ -1794,35 +1794,35 @@ function ngrInputGuardsSection(){
   const guardTotal = repSd + filSd;
   const fitAt = String(G.fitted_at_utc || "—").slice(5, 16).replace("T", " ");
   const hasFleetGuard = gLive.full_day_guard_n != null;
-  const guardMain = guardTotal ? `替 ${repSd} / 剔 ${filSd}` : (hasFleetGuard ? "0 冲突" : `软封顶 ±${(softCap ?? 0.40).toFixed(2)}°C`);
+  const guardMain = guardTotal ? `替换 ${repSd} / 剔除 ${filSd}` : (hasFleetGuard ? "0 异常" : `单次纠偏 ≤${(softCap ?? 0.40).toFixed(2)}°C`);
   const guardSub = hasFleetGuard
-    ? `近 ${F.hours ?? 3}h 覆盖 ${gLive.full_day_guard_n} 站日${softCap != null ? ` · 软封顶 ±${softCap.toFixed(2)}°C` : ""}`
-    : (isV16 ? "防午夜截断冷崖 · 全天轮次契约" : "旧版无全天轮次守卫");
+    ? `近 ${F.hours ?? 3}h 检查 ${gLive.full_day_guard_n} 站日${softCap != null ? ` · 单次纠偏 ≤${softCap.toFixed(2)}°C` : ""}`
+    : (isV16 ? "防止预报缺上午数据或纠偏过头" : "旧版未开启覆盖全天检查");
   const okPass = fw.verdict === "PASS";
   const kpi = `<div class="sd-pnl-g sd-kpi4" style="margin:8px 0 6px">
     <div class="sd-pnl-c ${okPass ? "up" : "down"}">
-      <span>当前状态 · 比纯集合${_diagPill(okPass ? "good" : "bad", okPass ? "正常" : "未过")}</span>
-      <b>${h(fw.verdict || "—")}${ls.delta != null ? ` · ${n3(ls.delta)}` : ""}</b>
-      <i>${fw.days_better ?? "—"}/${fw.n_days ?? "—"} 天更准 · 拟合 ${h(fitAt)}Z</i>
+      <span>准不准（对比单用集合）${_diagPill(okPass ? "good" : "bad", okPass ? "通过" : "未过")}</span>
+      <b>${okPass ? "更准" : h(fw.verdict || "—")}${ls.delta != null ? ` · ${n3(ls.delta)}` : ""}</b>
+      <i>近 ${fw.n_days ?? "—"} 天里 ${fw.days_better ?? "—"} 天更准 · 更新 ${h(fitAt)}Z</i>
     </div>
     <div class="sd-pnl-c">
-      <span>在服输入源${_diagPill(isV16 ? "good" : "muted", isV16 ? "全天轮次" : "标准")}</span>
-      <b>${famCnt} 集合 · ${globCnt + regCnt} 确定性</b>
-      <i>${globCnt} 全球＋${regCnt} 区域 · SFLUX ${sfluxCnt} 站</i>
+      <span>用到的预报${_diagPill(isV16 ? "good" : "muted", isV16 ? "仅用覆盖全天" : "标准")}</span>
+      <b>${famCnt} 套集合 · ${globCnt + regCnt} 家单一预报</b>
+      <i>${globCnt} 家全球＋${regCnt} 家区域 · ${sfluxCnt} 站用 GFS 高分</i>
     </div>
     <div class="sd-pnl-c ${guardTotal ? "" : "up"}">
-      <span>截断护栏${_diagPill(guardTotal ? "warn" : "good", guardTotal ? "已拦截" : "平稳")}</span>
+      <span>异常轮次防护${_diagPill(guardTotal ? "warn" : "good", guardTotal ? "已处理" : "平稳")}</span>
       <b>${h(guardMain)}</b>
       <i>${h(guardSub)}</i>
     </div>
-    <div class="sd-pnl-c ${G.arm04_curve_rule ? "up" : ""}">
-      <span>24h 基准曲线</span>
-      <b>${G.arm04_curve_rule ? "Arm-04 在服" : "—"}</b>
-      <i>WN3 逐小时＋45d 动态权重 · 闭环零误差</i>
+    <div class="sd-pnl-c ${G.arm04_curve_rule ? "up" : ""}" title="${h(G.arm04_curve_rule ? `内部规则：${G.arm04_curve_rule}（用 WeatherNext 逐小时形状 + 近 45 天误差加权，最高温与盘前预报完全对齐）` : "")}">
+      <span>全天升温曲线</span>
+      <b>${G.arm04_curve_rule ? "正常运行" : "—"}</b>
+      <i>最高点与盘前预报完全对齐</i>
     </div>
   </div>`;
   const engDetails = isV16 ? `<details class="note" style="margin-top:4px">
-    <summary>工程明细（五段架构 · S3b 变换账本 · ${G.theta_dim || 31} 维摘要）</summary>
+    <summary>技术明细（底层管道与统计计数）</summary>
     <div class="p0-pipe" style="margin-top:8px">
       <div class="p0-pipe-s is-ens"><div class="p0-pipe-h"><span>① 全天集合轨</span><span class="pill green">${famCnt} 家族</span></div><div class="p0-pipe-b"><code>init ≤ 当地00:00</code>（含 <code>h48_plus</code>）· 软封顶 <code>${(softCap ?? 0.40).toFixed(2)}·tanh(s/${(softCap ?? 0.40).toFixed(2)})</code></div></div>
       <div class="p0-pipe-s is-det"><div class="p0-pipe-h"><span>② 确定性轨</span><span class="pill muted">${globCnt}+${regCnt}</span></div><div class="p0-pipe-b">L1 地形＋L2 双窗(120d+6.5d) · 逆 MAE² 加权输出 F 与 SD<sub>w</sub></div></div>
@@ -2323,11 +2323,11 @@ function ngrCoreSection(){
   });
   const p0TriageBox = `<div id="p0-ngr-triage" class="card" style="margin-top:8px;padding:8px 12px;border-left:4px solid ${p0Reds.length ? "#ef4444" : (p0Ambers.length ? "#f59e0b" : "#22c55e")}">
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-      <b>P0 体检：</b>
+      <b>体检：</b>
       ${p0Reds.map(x => `<span class="pill red">红灯 · ${h(x)}</span>`).join("")}
       ${p0Ambers.map(x => `<span class="pill amber">关注 · ${h(x)}</span>`).join("")}
-      ${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部健康（宪章 240 PASS · 三分段全负 · 在服满编）</span>` : ""}
-      ${isV16Core ? `<span class="pill green">全天集合契约</span>${softCapCore != null ? `<span class="pill green">软封顶 0.40·tanh(s/${softCapCore.toFixed(2)})</span>` : ""}<span class="pill muted">SmoothCopula hl=${copMeta.half_life_days ?? 40}d</span>` : ""}
+      ${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部正常（比单用集合更准 · 全部站日在服）</span>` : ""}
+      ${isV16Core ? `<span class="pill green">仅用覆盖全天轮次</span>${softCapCore != null ? `<span class="pill green">单次纠偏 ≤${softCapCore.toFixed(2)}°C</span>` : ""}` : ""}
     </div>
   </div>`;
   const p0SdV = DistL.sd_med != null ? Number(DistL.sd_med) : null;
@@ -2342,12 +2342,12 @@ function ngrCoreSection(){
   <p class="sub">把集合中心、确定性 F 与天气修正合成为最终温度概率分布；下面先看是否比纯集合基准更准，公式与参数收在折叠明细里。</p>
   ${p0TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c ${_cardTone(lsSt[0])}"><span>前推判决 · ΔLogScore${_diagPill(lsSt[0], lsSt[1])}</span><b>${h(fw.verdict || "—")} · ${n3(ls.delta)}</b><i>${fw.days_better ?? "—"}/${fw.n_days ?? "—"} 天更准 · CRPS ${n3((fw.crps || {}).delta)}</i></div>
-    <div class="sd-pnl-c ${_cardTone(p0SdSt[0])}"><span>实盘宽度 σ${_diagPill(p0SdSt[0], p0SdSt[1])}</span><b>${DistL.sd_med != null ? `${n2(DistL.sd_med)}°C` : (G.df != null ? `df ${Number(G.df).toFixed(1)}` : "—")}</b><i>P90 ${n2(DistL.sd_p90)}°C · df ${G.df == null ? "—" : Number(G.df).toFixed(1)}</i></div>
-    <div class="sd-pnl-c ${_cardTone(sdmSt[0])}"><span>站级波动乘子${_diagPill(sdmSt[0], sdmSt[1])}</span><b>${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</b><i>中位 ${sdm.median ?? "—"}×（${sdm.count || 0} 站）</i></div>
+    <div class="sd-pnl-c ${_cardTone(lsSt[0])}" title="对比只用集合预报：对数分越负越准"><span>前推检验 · 对比单用集合${_diagPill(lsSt[0], lsSt[1])}</span><b>${fw.verdict === "PASS" ? "通过" : h(fw.verdict || "—")} · ${n3(ls.delta)}</b><i>${fw.days_better ?? "—"}/${fw.n_days ?? "—"} 天更准 · 误差评分 ${n3((fw.crps || {}).delta)}</i></div>
+    <div class="sd-pnl-c ${_cardTone(p0SdSt[0])}" title="实盘预测区间标准差（越合适概率越准）"><span>实盘宽度 σ${_diagPill(p0SdSt[0], p0SdSt[1])}</span><b>${DistL.sd_med != null ? `${n2(DistL.sd_med)}°C` : (G.df != null ? `厚尾 ${Number(G.df).toFixed(1)}` : "—")}</b><i>P90 ${n2(DistL.sd_p90)}°C · 极端尾宽 ${G.df == null ? "—" : Number(G.df).toFixed(1)}</i></div>
+    <div class="sd-pnl-c ${_cardTone(sdmSt[0])}"><span>各站波动倍率${_diagPill(sdmSt[0], sdmSt[1])}</span><b>${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</b><i>中位 ${sdm.median ?? "—"}×（${sdm.count || 0} 站）</i></div>
     <div class="sd-pnl-c ${_cardTone(srvSt[0])}"><span>全队在服（近 ${F.hours ?? "—"} h）${_diagPill(srvSt[0], srvSt[1])}</span><b>${F.served ?? "—"} / ${F.station_days ?? "—"}</b><i>${states || "—"}</i></div>
   </div>
-  ${bands ? `<div class="card" style="margin-top:8px"><div class="muted" style="margin-bottom:4px">各提前量相对纯集合基准的 LogScore 改善（负＝更准）</div><table style="width:auto"><thead><tr><th>提前量分段</th><th>ΔLogScore</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : ""}
+  ${bands ? `<div class="card" style="margin-top:8px"><div class="muted" style="margin-bottom:4px">各时间段相对单用集合的准确度提升（负＝更准）</div><table style="width:auto"><thead><tr><th>提前量分段</th><th>对数分变化</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : ""}
   <details class="note" style="margin-top:8px">
     <summary>参数与校准细节（${G.theta_dim || 31} 维白盒方程 · ${h(copLabel)} · 实盘项幅度）</summary>
     <p class="muted" style="font-size:12px;margin:6px 0"><code>μ = μ_E + a + a_F·I_F + w_F(F−μ_E) + r·radZ + α_rad·δ_r + μ_cld·lat + μ_peak + β_lapse·rad</code> · <code>log σ = c0 + c_F·I_F + c1·L + c2·log S_tot + c3·Z + c4·max(−L,0) + sd_rad + sd_wind</code>（${dfNote}）。</p>
