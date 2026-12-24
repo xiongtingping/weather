@@ -347,263 +347,233 @@ function sdPremarketPriorsPanel(day){
   const CP = P.capture_progress || null;
   const cpUp = CP && CP.upper_air, cpLc = CP && CP.lowcloud, cpPh = CP && CP.physics;
   const totalSt = (CP && CP.total_stations) || 49;
-  const upFoot = "GFS 74天验算已收口 · 仅作盘前只读参考（不入 P0）";
-  const lcFoot = "GFS 74天验算已收口（弱于现役云量项）· 仅作盘前参考";
-  const p0RuleLive = (typeof curP0Rule === "function" ? curP0Rule() : "P0");
-  const phFoot = `已上线 ${p0RuleLive}（74天四门过门）`;
 
   // 1) 低空层结稳定度 T925(14h) - T850(14h)
   const lapse = P.lapse_925_850_14h_c;
-  let lapseTag = "中心·无数据", lapseTone = "neutral", lapseDesc = "待高空预报存档";
+  let lapseTag = "无数据", lapseTone = "neutral", lapseDesc = "待高空存档";
   if(lapse != null){
     if(lapse >= 5.5){
-      lapseTag = "中心·偏暖"; lapseTone = "warm";
-      lapseDesc = "层结不稳定、对流混合顺畅，历史显著偏暖";
-      warmReasons.push(`低空层结偏强（温差 ${sdTempSg(lapse, 1, day)}，对流混合顺畅）`);
+      lapseTag = "偏暖"; lapseTone = "warm";
+      lapseDesc = "对流混合顺畅，偏暖";
+      warmReasons.push("层结偏强");
     } else if(lapse <= 2.5){
-      lapseTag = "中心·偏冷"; lapseTone = "cold";
-      lapseDesc = "低空强稳定/逆温盖压制，实况易较预报偏冷";
-      coldReasons.push(`低空强稳定/逆温盖（温差仅 ${sdTempSg(lapse, 1, day)}）`);
+      lapseTag = "偏冷"; lapseTone = "cold";
+      lapseDesc = "逆温盖压制，易偏冷";
+      coldReasons.push("层结逆温");
     } else {
-      lapseTag = "中心·中性"; lapseTone = "neutral";
-      lapseDesc = "低空垂直混合常规，无明显逆温锁冷";
+      lapseTag = "中性"; lapseTone = "neutral";
+      lapseDesc = "垂直混合常规";
     }
   }
   const lapseSub = (P.t925_14h_c != null && P.t850_14h_c != null)
-    ? `14h 925hPa ${sdTemp(P.t925_14h_c, 1, day)} / 850hPa ${sdTemp(P.t850_14h_c, 1, day)}`
+    ? `925hPa ${sdTemp(P.t925_14h_c, 1, day)} / 850hPa ${sdTemp(P.t850_14h_c, 1, day)}`
     : "925hPa 对比 850hPa（14h）";
   cards.push({
-    title: "低空层结稳定度（T925−T850）",
+    title: "层结稳定度",
     tag: lapseTag, tone: lapseTone,
     val: lapse != null ? sdTempSg(lapse, 2, day) : "—",
     sub: lapseSub,
-    desc: `${lapseDesc} · ${upFoot}`,
+    desc: lapseDesc,
   });
 
   // 2) 午后峰值边界层高度 blh_pk (11-16h max)
   const blh = P.blh_pk_m;
-  let blhTag = "中心·无数据", blhTone = "neutral", blhDesc = "待高空边界层存档";
+  let blhTag = "无数据", blhTone = "neutral", blhDesc = "待边界层存档";
   if(blh != null){
     if(blh >= 1300){
-      blhTag = "中心·偏暖"; blhTone = "warm";
-      blhDesc = "边界层深厚、垂直通风充分，利好午后冲高";
-      warmReasons.push(`边界层深厚（${Math.round(blh)} m，通风充分）`);
+      blhTag = "偏暖"; blhTone = "warm";
+      blhDesc = "通风充分，利好冲高";
+      warmReasons.push("边界层深厚");
     } else if(blh <= 500){
-      blhTag = "中心·偏冷"; blhTone = "cold";
-      blhDesc = "浅薄边界层闷盖锁冷，冷湿空气难散";
-      coldReasons.push(`边界层浅薄闷盖（仅 ${Math.round(blh)} m）`);
+      blhTag = "偏冷"; blhTone = "cold";
+      blhDesc = "浅薄闷盖，冷湿难散";
+      coldReasons.push("边界层浅薄");
     } else {
-      blhTag = "中心·中性"; blhTone = "neutral";
-      blhDesc = "边界层高度适中，垂直交换正常";
+      blhTag = "中性"; blhTone = "neutral";
+      blhDesc = "高度适中，交换正常";
     }
   }
   const blhSub = P.blh_vent != null
-    ? `11–16h 峰值 · 通风指数 ${sdSg(P.blh_vent, 2)}`
-    : "11–16h 预报最高边界层厚度";
+    ? `11–16h 峰值 · 通风 ${sdSg(P.blh_vent, 2)}`
+    : "11–16h 最高边界层";
   cards.push({
-    title: "午后峰值边界层高度",
+    title: "边界层高度",
     tag: blhTag, tone: blhTone,
     val: blh != null ? `${Math.round(blh)} m` : "—",
     sub: blhSub,
-    desc: `${blhDesc} · ${upFoot}`,
+    desc: blhDesc,
   });
 
   // 3) 分层低云量 fc_low (09-15h mean)
   const fcl = P.fc_low_09_15h_pct;
-  let fclTag = "中心·无数据", fclTone = "neutral", fclDesc = "待分层低云采集";
+  let fclTag = "无数据", fclTone = "neutral", fclDesc = "待低云存档";
   if(fcl != null){
     if(fcl >= 55){
-      fclTag = "中心·偏冷"; fclTone = "cold";
-      fclDesc = "低云厚重强遮阳（反照率远高于高云），实况易偏冷";
-      coldReasons.push(`09–15h 低云厚重（${sdN(fcl, 0)}%）`);
+      fclTag = "偏冷"; fclTone = "cold";
+      fclDesc = "低云厚重遮阳，易偏冷";
+      coldReasons.push("低云厚重");
     } else if(fcl >= 20){
-      fclTag = "中心·轻压"; fclTone = "neutral";
-      fclDesc = "存在局部低云遮挡，留意午间透光变化";
+      fclTag = "轻压"; fclTone = "neutral";
+      fclDesc = "局部低云遮挡";
     } else {
-      fclTag = "中心·透光"; fclTone = "warm";
-      fclDesc = "低云稀薄不挡光，利于地面辐射升温";
-      warmReasons.push(`白天低云稀薄（${sdN(fcl, 0)}%）`);
+      fclTag = "透光"; fclTone = "warm";
+      fclDesc = "低云稀薄，利好升温";
+      warmReasons.push("低云稀薄");
     }
   }
   const hasMidHigh = P.fc_mid_09_15h_pct != null || P.fc_high_09_15h_pct != null;
   const fclSub = hasMidHigh
     ? `中云 ${P.fc_mid_09_15h_pct != null ? `${sdN(P.fc_mid_09_15h_pct, 0)}%` : "—"} · 高云 ${P.fc_high_09_15h_pct != null ? `${sdN(P.fc_high_09_15h_pct, 0)}%` : "—"}`
-    : (P.lowcloud_source === "hourly_sky_fallback" ? "来自逐小时预报低云（09–15h 均值）" : "09–15h 低层云覆盖均值");
+    : (P.lowcloud_source === "hourly_sky_fallback" ? "逐小时低云均值（09–15h）" : "09–15h 低云均值");
   cards.push({
-    title: "分层低云量（09–15h）",
+    title: "低云量",
     tag: fclTag, tone: fclTone,
     val: fcl != null ? `${sdN(fcl, 0)}%` : "—",
     sub: fclSub,
-    desc: `${fclDesc} · ${lcFoot}`,
+    desc: fclDesc,
   });
 
   // 4) 预报日较差（T2m 振幅）与峰值时点偏移
   const dtr = P.t2m_dtr_c, pkHr = P.peak_local_hour, pkOff = P.peak_off_noon_h;
   const isOffPeak = pkOff != null && pkOff > 0;
-  let dtrTag = "中心·常规", dtrTone = "neutral", dtrDesc = "常规太阳日循环峰值";
+  let dtrTag = "常规", dtrTone = "neutral", dtrDesc = "正常午后峰值";
   if(isOffPeak){
-    dtrTag = "宽度·拉宽"; dtrTone = "wide";
-    dtrDesc = "非午后异常峰值（锋面/平流主导），预报易偏离或误差放大";
-    wideReasons.push(`峰值出现在 ${String(pkHr).padStart(2, "0")}:00（偏离正午 ${sdN(pkOff, 1)}h）`);
+    dtrTag = "拉宽"; dtrTone = "wide";
+    dtrDesc = "非午后峰值，误差易放大";
+    wideReasons.push("非午后峰值");
   } else if(dtr != null && dtr >= 11){
-    dtrTag = "中心·大振幅"; dtrTone = "warm";
-    dtrDesc = "晴干辐射主导大日较差，午后升温弹性较高";
-    warmReasons.push(`大日较差辐射升温（${sdTempDiff(dtr, 1, day)}）`);
+    dtrTag = "大振幅"; dtrTone = "warm";
+    dtrDesc = "辐射主导，升温弹性高";
+    warmReasons.push("大日较差");
   } else if(dtr != null && dtr <= 5){
-    dtrTag = "中心·小振幅"; dtrTone = "cold";
-    dtrDesc = "日较差偏窄（阴湿或平流控温），升温空间受限";
+    dtrTag = "小振幅"; dtrTone = "cold";
+    dtrDesc = "日较差窄，升温受限";
   }
   const dtrVal = (dtr != null ? sdTempDiff(dtr, 1, day) : "—")
     + (pkHr != null ? ` · ${String(pkHr).padStart(2, "0")}:00` : "");
   const dtrSub = pkHr != null
-    ? `预报最高温峰值 ${String(pkHr).padStart(2, "0")}:00${isOffPeak ? `（偏离午后 ${sdN(pkOff, 1)}h）` : "（正常午后窗）"}`
-    : "全天 2m 气温最高减最低";
+    ? `${isOffPeak ? `偏离午后 ${sdN(pkOff, 1)}h` : "正常午后窗"} · 入 P0`
+    : "全天 2m 温差 · 入 P0";
   cards.push({
-    title: "预报日较差与峰值时点",
+    title: "日较差 / 峰值",
     tag: dtrTag, tone: dtrTone,
     val: dtrVal,
     sub: dtrSub,
-    desc: `${dtrDesc} · 峰值偏移 ${phFoot}`,
+    desc: dtrDesc,
   });
 
   // 5) 高空 850hPa 日内冷暖平流 T850(15h) - T850(06h)
   const adv = P.t850_adv_day_c;
-  let advTag = "宽度·无数据", advTone = "neutral", advDesc = "待高空 850hPa 存档";
+  let advTag = "无数据", advTone = "neutral", advDesc = "待 850hPa 存档";
   if(adv != null){
     if(adv >= 1.5){
-      advTag = "宽度·收窄"; advTone = "narrow";
-      advDesc = "白天高空暖平流/稳定下沉，预报误差趋于收敛";
-      narrowReasons.push(`850hPa 暖平流（${sdTempSg(adv, 1, day)}）`);
+      advTag = "收窄"; advTone = "narrow";
+      advDesc = "暖平流下沉，误差收敛";
+      narrowReasons.push("暖平流");
     } else if(adv <= -1.5){
-      advTag = "宽度·拉宽"; advTone = "wide";
-      advDesc = "白天高空冷平流切入，冷空气过境时点差易放大误差";
-      wideReasons.push(`850hPa 冷平流切入（${sdTempSg(adv, 1, day)}）`);
+      advTag = "拉宽"; advTone = "wide";
+      advDesc = "冷平流切入，误差放大";
+      wideReasons.push("冷平流");
     } else {
-      advTag = "宽度·常规"; advTone = "neutral";
-      advDesc = "850hPa 高空平流平稳，误差宽度正常";
+      advTag = "常规"; advTone = "neutral";
+      advDesc = "高空平流平稳";
     }
   }
   const advSub = (P.t850_06h_c != null && P.t850_15h_c != null)
-    ? `850hPa 06h ${sdTemp(P.t850_06h_c, 1, day)} → 15h ${sdTemp(P.t850_15h_c, 1, day)}`
-    : "15h 对比 06h 高空气团变温";
+    ? `06h ${sdTemp(P.t850_06h_c, 1, day)} → 15h ${sdTemp(P.t850_15h_c, 1, day)}`
+    : "15h 对比 06h 变温";
   cards.push({
-    title: "高空 850hPa 日内平流",
+    title: "850hPa 平流",
     tag: advTag, tone: advTone,
     val: adv != null ? sdTempSg(adv, 2, day) : "—",
     sub: advSub,
-    desc: `${advDesc} · ${upFoot}`,
+    desc: advDesc,
   });
 
   // 6) 地面预报日最大风速
   const wind = P.windspeed_10m_max_kmh, wMed = P.wind_med_kmh;
   const wRatio = (wind != null && wMed != null && wMed > 0) ? (wind / wMed) : null;
-  let windTag = "宽度·无数据", windTone = "neutral", windDesc = "待日最大风速预报";
+  let windTag = "无数据", windTone = "neutral", windDesc = "待风速预报";
   if(wind != null){
     if(wind >= 22 || (wRatio != null && wRatio >= 1.35)){
-      windTag = "宽度·收窄"; windTone = "narrow";
-      windDesc = "强风混合充分，打破局地微气候与逆温，分布更集中";
-      narrowReasons.push(`强风充分混合（${sdN(wind, 1)} km/h）`);
+      windTag = "收窄"; windTone = "narrow";
+      windDesc = "强风混合充分，分布集中";
+      narrowReasons.push("强风混合");
     } else if(wind <= 10 || (wRatio != null && wRatio <= 0.70)){
-      windTag = "宽度·拉宽"; windTone = "wide";
-      windDesc = "静风微风易现局地雾冷或热岛分化，需防尾部偏离";
-      wideReasons.push(`静风微风易分化（${sdN(wind, 1)} km/h）`);
+      windTag = "拉宽"; windTone = "wide";
+      windDesc = "静风微风，易局地分化";
+      wideReasons.push("静风分化");
     } else {
-      windTag = "宽度·常规"; windTone = "neutral";
-      windDesc = "地面风力适中，误差宽度处于常年水平";
+      windTag = "常规"; windTone = "neutral";
+      windDesc = "风力适中";
     }
   }
   const windSub = wMed != null
-    ? `对比本站中位 ${sdN(wMed, 1)} km/h${wRatio != null ? `（${sdN(wRatio, 2)}×）` : ""}`
-    : "当日 10m 预报最大风速";
+    ? `中位 ${sdN(wMed, 1)} km/h${wRatio != null ? `（${sdN(wRatio, 2)}×）` : ""} · 入 P0`
+    : "10m 预报最大风 · 入 P0";
   cards.push({
-    title: "地面日最大风速",
+    title: "日最大风速",
     tag: windTag, tone: windTone,
     val: wind != null ? `${sdN(wind, 1)} km/h` : "—",
     sub: windSub,
-    desc: `${windDesc} · ${phFoot}`,
+    desc: windDesc,
   });
 
-  // GFS 74 天验算收口结论与本地归档健康条
+  // 存档状态默认折叠为一行
   let progHtml = "";
-  const p0RuleCur = (typeof curP0Rule === "function" ? curP0Rule() : "P0");
-  const milestonePill = `<span class="sd-priors-badge is-ready">${sdEsc(p0RuleCur)} 已上线 · 74天验算收口</span>`;
   if(CP){
     const streamDefs = [
-      {
-        label: "日最大风速 / 峰值时点偏移",
-        obj: cpPh,
-        stCls: "ready",
-        badge: `已上线 ${p0RuleCur}`,
-        note: "74天四门全过（P0 -0.00137 / CLOB 0误杀），已并入现役 P0",
-      },
-      {
-        label: "高空层结 / 边界层 / 850hPa 平流",
-        obj: cpUp,
-        stCls: "closed",
-        badge: "74天验算收口 · 只读参考",
-        note: "GFS 74天全样本已验（权重归零），仅作冬季逆温人工参考、不入 P0",
-      },
-      {
-        label: "分层低云 / 日较差（Phase 1）",
-        obj: cpLc,
-        stCls: "closed",
-        badge: "74天验算收口 · 只读参考",
-        note: "GFS 74天全样本已验（弱于现役云量项），持续存档供盘前参考、不入 P0",
-      },
+      { label: "风速 / 峰值偏移", obj: cpPh, stCls: "ready", badge: "入 P0" },
+      { label: "层结 / 边界层 / 平流", obj: cpUp, stCls: "closed", badge: "参考" },
+      { label: "低云 / 日较差", obj: cpLc, stCls: "closed", badge: "参考" },
     ];
-    const bannerText = `GFS 74 天严格验算已收口：非午后峰值偏移 ＋ 地面日最大风速（C2_WIND_SD+PEAK）全四门通过，已正式上线 ${p0RuleCur}；高空层结 / 边界层 / 分层低云 / 850hPa 平流经 74 天全样本实测仅冬季寒潮偶发、全季无稳健增益，保留为盘前只读气象参考、不写入 P0。`;
-
-    const progCards = streamDefs.map(sd => {
+    const dPh = (cpPh && cpPh.days_collected) || 0;
+    const dUp = (cpUp && cpUp.days_collected) || 0;
+    const dLc = (cpLc && cpLc.days_collected) || 0;
+    const progRows = streamDefs.map(sd => {
       const o = sd.obj || {};
       const days = o.days_collected || 0;
       const todaySt = o.today_stations || 0;
-      const since = o.first_date ? `${o.first_date} 起 · ` : "";
+      const since = o.first_date ? `${o.first_date} 起` : "";
       return `<div class="sd-priors-prog-card st-${sd.stCls}">`
         + `<div class="sd-priors-prog-top"><span>${sdEsc(sd.label)}</span><em class="sd-priors-prog-st st-${sd.stCls}">${sdEsc(sd.badge)}</em></div>`
-        + `<div class="sd-priors-prog-meta"><b>本地已存 ${days} 天</b><span>今日覆盖 ${todaySt}/${totalSt} 站</span></div>`
-        + `<div class="sd-priors-prog-eta">${sdEsc(since + sd.note)}</div>`
+        + `<div class="sd-priors-prog-meta"><b>${days} 天</b><span>今日 ${todaySt}/${totalSt} 站${since ? ` · ${sdEsc(since)}` : ""}</span></div>`
         + `</div>`;
     }).join("");
-
-    progHtml = `<div class="sd-priors-prog st-ready">`
-      + `<div class="sd-priors-prog-banner"><b>GFS 74 天验算收口结论：</b>${sdEsc(bannerText)}</div>`
-      + `<div class="sd-priors-prog-grid">${progCards}</div>`
-      + `</div>`;
+    progHtml = `<details class="sd-priors-fold">`
+      + `<summary>数据存档 · 物理 ${dPh} 天 · 高空 ${dUp} 天 · 低云 ${dLc} 天（今日 ${Math.min((cpPh && cpPh.today_stations) || 0, totalSt)}/${totalSt} 站）</summary>`
+      + `<div class="sd-priors-prog-grid">${progRows}</div>`
+      + `</details>`;
   }
 
-  // 综合解读
-  let overallTag = "中心中性", overallColor = "#64748b", centerText = "各项盘前中心因子大体中性，未见单边强偏差";
+  // 头部简短标签
+  let overallTag = "中心中性", overallColor = "#64748b";
   if(warmReasons.length > 0 && coldReasons.length === 0){
-    overallTag = "中心偏暖倾向"; overallColor = "#d97706";
-    centerText = `中心偏暖驱动：${warmReasons.join("、")}`;
+    overallTag = "中心偏暖"; overallColor = "#d97706";
   } else if(coldReasons.length > 0 && warmReasons.length === 0){
-    overallTag = "中心偏冷压制"; overallColor = "#2563eb";
-    centerText = `中心偏冷压制：${coldReasons.join("、")}`;
+    overallTag = "中心偏冷"; overallColor = "#2563eb";
   } else if(warmReasons.length > 0 && coldReasons.length > 0){
-    overallTag = "中心多空并存"; overallColor = "#7c3aed";
-    centerText = `偏暖（${warmReasons.join("、")}）与偏冷（${coldReasons.join("、")}）并存，关注盘中实况确认`;
+    overallTag = "中心多空"; overallColor = "#7c3aed";
   }
 
-  let spreadPill = "", spreadText = "误差宽度处于常规区间";
+  let spreadPill = "";
   if(wideReasons.length > 0 && narrowReasons.length === 0){
-    spreadPill = `<span class="sd-priors-badge is-wide">误差警惕拉宽</span>`;
-    spreadText = `误差宽度警惕拉宽：${wideReasons.join("、")}`;
+    spreadPill = `<span class="sd-priors-badge is-wide">宽度拉宽</span>`;
   } else if(narrowReasons.length > 0 && wideReasons.length === 0){
-    spreadPill = `<span class="sd-priors-badge is-narrow">误差趋于收窄</span>`;
-    spreadText = `误差宽度趋于收窄：${narrowReasons.join("、")}`;
+    spreadPill = `<span class="sd-priors-badge is-narrow">宽度收窄</span>`;
   } else if(wideReasons.length > 0 && narrowReasons.length > 0){
-    spreadPill = `<span class="sd-priors-badge is-neutral">宽度因子互抵</span>`;
-    spreadText = `收窄（${narrowReasons.join("、")}）与拉宽（${wideReasons.join("、")}）因子并存`;
+    spreadPill = `<span class="sd-priors-badge is-neutral">宽度互抵</span>`;
   }
 
+  const fmtShortTs = t => t ? String(sdLocal(t, true)).slice(-5) : "";
   const srcParts = [];
-  if(P.upper_air_captured_at_utc) srcParts.push(`高空 ${sdLocal(P.upper_air_captured_at_utc, true)}`);
+  if(P.upper_air_captured_at_utc) srcParts.push(`高空 ${fmtShortTs(P.upper_air_captured_at_utc)}`);
   if(P.lowcloud_source === "ssot_forward"){
-    srcParts.push(`低云 SSOT${P.lowcloud_captured_at_utc ? ` ${sdLocal(P.lowcloud_captured_at_utc, true)}` : ""}`);
+    srcParts.push(`低云 ${P.lowcloud_captured_at_utc ? fmtShortTs(P.lowcloud_captured_at_utc) : "已存"}`);
   } else if(P.lowcloud_source === "hourly_sky_fallback"){
-    srcParts.push("低云 逐小时预报回退");
+    srcParts.push("低云 逐小时");
   }
-  const srcLine = srcParts.length ? srcParts.join(" · ") : "只读盘前先验";
+  const srcLine = srcParts.length ? srcParts.join(" · ") : "只读参考";
 
   const cardsHtml = cards.map(c =>
     `<div class="sd-priors-item tone-${c.tone}">`
@@ -616,11 +586,10 @@ function sdPremarketPriorsPanel(day){
 
   return `<div class="sd-priors${isToday ? " is-today" : ""}" style="--pr-c:${overallColor}">`
     + `<div class="sd-priors-hd">`
-    + `<span class="sd-priors-title">${roleLabel}盘前物理先验信号（高空层结 · 边界层 · 分层低云 · 峰值与平流）`
-    + `<span class="sd-priors-badge">${sdEsc(overallTag)}</span>${spreadPill}${milestonePill}</span>`
+    + `<span class="sd-priors-title">${roleLabel}盘前物理参考`
+    + `<span class="sd-priors-badge">${sdEsc(overallTag)}</span>${spreadPill}</span>`
     + `<span class="muted" style="font-size:11px">${sdEsc(srcLine)}</span>`
     + `</div>`
-    + `<div class="sd-priors-note"><b>${roleLabel}先验综合解读：</b>${sdEsc(centerText)}；${sdEsc(spreadText)}。</div>`
     + `<div class="sd-priors-grid">${cardsHtml}</div>`
     + progHtml
     + `</div>`;
