@@ -1029,21 +1029,6 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-chain.sd-upstream-row .sd-f-note,.sd-chain.sd-upstream-row .sd-mc-foot{margin-top:4px;font-size:10.5px;line-height:1.3}
 .sd-chain.sd-upstream-row .sd-rec-fold,.sd-chain.sd-upstream-row .sd-fold-recent{margin-top:6px}
 .sd-ngr-cons-r{justify-content:space-between;align-items:baseline;gap:6px 10px}
-.sd-ngr-curve-box{margin-top:8px;padding:7px 8px 4px;border-radius:7px;background:color-mix(in srgb,var(--card,#fff) 86%,transparent);border:1px solid color-mix(in srgb,var(--c,var(--accent)) 20%,var(--line))}
-.sd-ngr-curve-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;margin-bottom:3px;font-size:11px;line-height:1.3}
-.sd-ngr-curve-title{font-weight:700;color:var(--text);white-space:nowrap}
-.sd-ngr-leg{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--muted);font-size:10.5px}
-.sd-ngr-leg-i{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
-.sd-ngr-sw{display:inline-block;width:12px;height:0;vertical-align:middle}
-.sd-ngr-sw.p0{border-top:2.2px solid var(--c,var(--accent))}
-.sd-ngr-sw.pre{border-top:1.5px dashed #64748b}
-.sd-ngr-sw.mkt{border-top:1.7px dashed #f778ba}
-.sd-ngr-curve-foot{margin-top:2px;padding-top:3px;border-top:1px dashed color-mix(in srgb,var(--line) 75%,transparent);min-height:16px;line-height:1.35}
-.sd-ngr-curve-hover{color:var(--muted);font-size:10.5px;font-variant-numeric:tabular-nums}
-.sd-ngr-curve-hover b{color:var(--text)}
-.sd-ngr-curve-svg{width:100%;height:auto;display:block;overflow:visible}
-.sd-ngr-hit{fill:transparent;cursor:pointer}
-.sd-ngr-hit:hover{fill:color-mix(in srgb,var(--c,var(--accent)) 7%,transparent)}
 .sd-ngr-buckets{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;padding-top:4px;border-top:1px dashed var(--line)}
 .sd-ngr-bchip{display:inline-flex;align-items:baseline;gap:4px;padding:2px 7px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;background:var(--bg);border:1px solid var(--border);color:var(--muted)}
 .sd-ngr-bchip b{color:var(--text);font-weight:600}
