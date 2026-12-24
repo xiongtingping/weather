@@ -3154,12 +3154,20 @@ def _is_bucket_physically_dead_from_canonical(
         hi = _finite_float(reg.get("upper_c"))
         if hi is None:
             hi_raw = _finite_float(reg.get("upper"))
-            if hi_raw is not None:
-                unit = str(reg.get("unit") or "").strip().upper()
-                if unit == "F":
-                    hi = (hi_raw - 32.0) * 5.0 / 9.0
-                else:
-                    hi = hi_raw
+            if hi_raw is None:
+                # Open-top tail ("or higher") can never be physically ruled out.
+                return False
+            # Production reported_trajectory_market_registry_v1 stores integer closed label
+            # ``upper`` + ``settlement_unit`` ("C" or "F"), NOT continuous Celsius ``upper_c``.
+            # Match p0_producer.bucket_intervals_from_registry_rows: add the +0.5 rounding edge
+            # before converting F -> C, and fail closed if settlement_unit is missing/unknown.
+            unit = str(reg.get("settlement_unit") or reg.get("unit") or "").strip().upper()
+            if unit == "C":
+                hi = float(hi_raw) + 0.5
+            elif unit == "F":
+                hi = (float(hi_raw) + 0.5 - 32.0) * 5.0 / 9.0
+            else:
+                return False
         if hi is None:
             return False
         from .metar_trajectory import hard_bound_excluded_buckets  # noqa: PLC0415

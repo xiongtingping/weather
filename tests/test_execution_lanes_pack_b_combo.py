@@ -66,7 +66,7 @@ def test_b2_active_window_keeps_stop_24h_and_canonical_dead_bypasses_hours_and_r
     )
     conn.execute(
         "INSERT INTO basket_target_market_registry VALUES ('EGLC','2026-12-24','10°C','tok_10',1,0.01,5.0,?,'2026-12-24T23:00:00Z')",
-        (json.dumps({"upper_c": 10.5, "unit": "C", "accepting_orders": True}),),
+        (json.dumps({"upper": 10.0, "settlement_unit": "C", "accepting_orders": True}),),
     )
     # Seed filled SEB_1B buy of 10 shares
     conn.execute(
@@ -153,6 +153,68 @@ def test_b2_active_window_keeps_stop_24h_and_canonical_dead_bypasses_hours_and_r
     assert res["filled"] == 1
     assert len(sent_payloads) == 1
     assert sent_payloads[0]["size"] == pytest.approx(10.0)
+
+
+def test_canonical_dead_bucket_uses_half_step_upper_edge_and_settlement_unit() -> None:
+    """Regression for live EHAM 12°C & CYYZ 14°C false stop_loss_dead_bucket exits (2026-12-24):
+    production registry_json carries closed integer ``upper`` + ``settlement_unit``, so the
+    continuous Celsius exclusion boundary is ``(upper + 0.5)`` converted to °C."""
+    conn = sqlite3.connect(":memory:")
+    canonical = sqlite3.connect(":memory:")
+    canonical.execute(
+        "CREATE TABLE reported_trajectory_canonical_station_day_bounds"
+        " (station_id TEXT, event_date TEXT, observed_max_c REAL)"
+    )
+    conn.execute(
+        "CREATE TABLE basket_target_market_registry ("
+        " station_id TEXT, event_date TEXT, outcome TEXT, yes_token TEXT, market_accepting_orders INTEGER,"
+        " tick_size REAL, min_size REAL, registry_json TEXT, refreshed_at TEXT)"
+    )
+    # EHAM 12°C: observed_max_c = 12.0 is ALIVE (upper edge is 12.5°C); 12.5°C is DEAD.
+    conn.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('EHAM','2026-12-24','12°C','t12',1,0.01,5.0,?,'2026-12-24T12:00:00Z')",
+        (json.dumps({"lower": 12.0, "upper": 12.0, "settlement_unit": "C"}),),
+    )
+    canonical.execute("INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES ('EHAM','2026-12-24',12.0)")
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="EHAM", event_date="2026-12-24", bucket="12°C"
+    ) is False
+    canonical.execute("UPDATE reported_trajectory_canonical_station_day_bounds SET observed_max_c=12.5 WHERE station_id='EHAM'")
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="EHAM", event_date="2026-12-24", bucket="12°C"
+    ) is True
+
+    # US °F bucket 54-55°F (settlement_unit='F'): upper edge = (55.5 - 32)*5/9 = 13.0556°C.
+    conn.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('KLGA','2026-12-24','54-55°F','t55',1,0.01,5.0,?,'2026-12-24T12:00:00Z')",
+        (json.dumps({"lower": 54.0, "upper": 55.0, "settlement_unit": "F"}),),
+    )
+    canonical.execute("INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES ('KLGA','2026-12-24',12.8)")
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KLGA", event_date="2026-12-24", bucket="54-55°F"
+    ) is False
+    canonical.execute("UPDATE reported_trajectory_canonical_station_day_bounds SET observed_max_c=13.3 WHERE station_id='KLGA'")
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KLGA", event_date="2026-12-24", bucket="54-55°F"
+    ) is True
+
+    # Open-top bucket (upper=None) & missing settlement_unit must both return False (fail closed).
+    conn.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('EHAM','2026-12-24','16°C or higher','t16',1,0.01,5.0,?,'2026-12-24T12:00:00Z')",
+        (json.dumps({"lower": 16.0, "upper": None, "settlement_unit": "C"}),),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('EHAM','2026-12-24','11°C','t11',1,0.01,5.0,?,'2026-12-24T12:00:00Z')",
+        (json.dumps({"lower": 11.0, "upper": 11.0}),),
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="EHAM", event_date="2026-12-24", bucket="16°C or higher"
+    ) is False
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="EHAM", event_date="2026-12-24", bucket="11°C"
+    ) is False
+    conn.close()
+    canonical.close()
 
 
 def test_b3_short_fill_499_visibility_and_l2_stop_anti_dust_guard(monkeypatch: pytest.MonkeyPatch) -> None:
