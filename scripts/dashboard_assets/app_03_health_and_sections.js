@@ -1903,10 +1903,10 @@ function ngrWeightsSection(){
       <b>${EL.within_var_pct_med != null ? `${Number(EL.within_var_pct_med).toFixed(1)}% / ${Number(EL.between_var_pct_med).toFixed(1)}%` : "—"}</b>
       <i>标尺：族间 12–38%（&gt;50% 为跨家打架）</i>
     </div>
-    <div class="sd-pnl-c ${_cardTone(fwSt[0])}" title="确定性 F 对集合中心 μ_E 的实盘融合权重 w_F；正常标尺 55–92%">
-      <span>确定性实盘融合权重 w<sub>F</sub>${_diagPill(fwSt[0], fwSt[1])}</span>
-      <b>${DL.f_weight_med != null ? `${(100 * Number(DL.f_weight_med)).toFixed(1)}%` : (T.w0 != null ? `${(100 * Number(T.w0)).toFixed(1)}% (w₀)` : "—")}</b>
-      <i>P10–P90 ${DL.f_weight_p10 != null ? `${(100 * DL.f_weight_p10).toFixed(0)}–${(100 * DL.f_weight_p90).toFixed(0)}%` : "—"} · 标尺 55–92%</i>
+    <div class="sd-pnl-c ${_cardTone(fwSt[0])}" title="两拨预报有分歧时，最终中心向单一预报 F 靠拢的比例；正常标尺 55–92%">
+      <span>单一预报实盘占比${_diagPill(fwSt[0], fwSt[1])}</span>
+      <b>${DL.f_weight_med != null ? `${(100 * Number(DL.f_weight_med)).toFixed(1)}%` : (T.w0 != null ? `${(100 * Number(T.w0)).toFixed(1)}%` : "—")}</b>
+      <i>${DL.f_weight_p10 != null ? `常见范围 ${(100 * DL.f_weight_p10).toFixed(0)}–${(100 * DL.f_weight_p90).toFixed(0)}%` : "基准值（待实盘刷新）"}</i>
     </div>
     <div class="sd-pnl-c ${wn3InEns ? "up" : ""}">
       <span>在座集合家族与技能锐化${_diagPill(wn3InEns ? "good" : "warn", wn3InEns ? "7族满编" : "6族在服")}</span>
@@ -1949,10 +1949,37 @@ function ngrWeightsSection(){
       </table></div>${wn3EnsFoot}
     </div>
     <div class="card">
-      <div class="muted">确定性 F 份量（按距结算时间）</div>
-      <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>基准份量</td>${fRow}</tr></tbody></table>
+      <div class="muted"><b>集合预报 vs 单一预报：各占几成</b></div>
+      ${(() => {
+        const isLiveW = DL.f_weight_med != null;
+        const wNow = isLiveW ? Number(DL.f_weight_med) : (T.w0 != null ? Number(T.w0) : null);
+        if(wNow == null) return `<div class="muted" style="margin-top:8px">暂无权重数据</div>`;
+        const fPct = Math.max(0, Math.min(100, 100 * wNow));
+        const ePct = 100 - fPct;
+        const exVal = (20 + wNow).toFixed(2);
+        return `<div style="margin-top:10px">
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:5px">
+            <span><b style="color:#d97706">单一预报 ${fPct.toFixed(0)}%</b>${isLiveW ? "" : ` <small class="muted">（基准）</small>`}</span>
+            <span><b style="color:#0f766e">集合预报 ${ePct.toFixed(0)}%</b></span>
+          </div>
+          <div style="display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--border)">
+            <div style="width:${fPct.toFixed(1)}%;background:#f59e0b"></div>
+            <div style="width:${ePct.toFixed(1)}%;background:#14b8a6"></div>
+          </div>
+          <div style="font-size:12px;margin-top:8px;line-height:1.5;color:var(--text)">
+            例如集合说 <b>20.0°C</b>、单一预报说 <b>21.0°C</b>，合成中心约 <b>${exVal}°C</b>。
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:4px">
+            哪一拨预报内部意见更统一，系统就会临时多听哪一拨一点。
+          </div>
+        </div>`;
+      })()}
+      <div class="muted" style="font-size:12px;margin-top:8px">两拨预报目前相差：中位 <b>${n2(DL.gap_abs_med)}°C</b> · 90% 分位 <b>${n2(DL.gap_abs_p90)}°C</b></div>
       <div class="ngr-ai-inline" style="margin-top:8px">${aiDetBadges}</div>
-      <div class="muted" style="font-size:12px;margin-top:6px">跨阵营分歧 <code>|F−μ_E|</code>：中位 ${n2(DL.gap_abs_med)}°C · P90 ${n2(DL.gap_abs_p90)}°C。</div>
+      <details class="note" style="margin-top:8px">
+        <summary>按距结算时间的基准比例（不含实时动态调整）</summary>
+        <table style="margin-top:6px;width:auto"><thead><tr><th>距结算</th>${leads.map(x => `<th>${x} h</th>`).join("")}</tr></thead><tbody><tr><td>单一占比</td>${fRow}</tr></tbody></table>
+      </details>
     </div>
   </div>`;
 }
