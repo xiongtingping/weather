@@ -1087,6 +1087,9 @@ const SD_REFUSAL_ZH = {
   dual_model_confirm_failed: "双模确认未通过",
   hours_to_peak_too_early: "距峰值过早(未进峰前窗)",
   mode_hard_excluded: "众数桶已被实况淘汰",
+  mode_inversion_1b_vetoed: "众数倒挂否决(转2B)",
+  min5_1b_net_ev_fail: "5股取整净EV不足(1B)",
+  min5_2b_net_ev_fail: "5股取整净EV不足(2B)",
   mode_no_ask: "众数桶盘口无卖一",
   no_two_sided_book: "盘口缺双边报价",
   no_bucket_in_ask_spread_window: "无桶满足价差与卖一窗口",
@@ -2507,6 +2510,12 @@ function sdObsShiftPanel(day){
     if(HS.require_bayes_product_dominance_1b === true){
       riskPartsM.push(`0参贝叶斯乘积占优门 <b class="mono">P1·q_mid 须居首（否→降级2B）</b>`);
     }
+    if(HS.mode_inversion_1b_veto_to_2b === true){
+      riskPartsM.push(`众数倒挂否决 <b class="mono">（否决1B→转2B）</b>`);
+    }
+    if(HS.min5_post_rounding_net_ev_filter === true){
+      riskPartsM.push(`5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>`);
+    }
     if(HS.steady_ask_depth_wall_k != null && Number(HS.steady_ask_depth_wall_k) > 0){
       riskPartsM.push(`卖盘厚墙 <b class="mono">k=${sdEsc(fmtK(HS.steady_ask_depth_wall_k, 2))}</b>`);
     }
@@ -2547,7 +2556,7 @@ function sdObsShiftPanel(day){
       ],
       rows: [
         row("触发", "P1主线·1B 未触发或弱把握被凯利/门槛拒绝后，原生降级评估相邻双桶互补覆盖"),
-        row("风控", `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · ${isPureP1Brake ? "纯 P1" : "双模"}股数加权预期收益率 <b class="mono">≥${sdEsc(fmtPct(HS.min_pair_share_ev_roi_2b))}</b>`),
+        row("风控", `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · ${isPureP1Brake ? "纯 P1" : "双模"}股数加权预期收益率 <b class="mono">≥${sdEsc(fmtPct(HS.min_pair_share_ev_roi_2b))}</b>${HS.min5_post_rounding_net_ev_filter === true ? ` · 5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>` : ""}`),
       ],
       foot: holdFoot,
     }) : "";

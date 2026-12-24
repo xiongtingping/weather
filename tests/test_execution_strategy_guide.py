@@ -164,6 +164,27 @@ assert(htmlLemdExec.includes(">当地</th>"), "execution table header should lab
 assert(htmlLemdExec.includes(">12-24 12:50</td>"), "LEMD 11:50Z must display as 12-24 12:50 local");
 assert(htmlLemdExec.includes("UTC: 2026-12-24T11:50:21.624Z"), "UTC timestamp must remain in tooltip");
 assert(htmlLemdExec.includes("子车道 A</b> <span class=\\"mono muted\\">12:50</span>"), "snapshot fold must render HH:MM local_time verbatim");
+
+// Regression: v2 Plan B flags (0.062 entropy brake, mode inversion veto, min5 post-rounding net EV)
+const prevHsEnt = hs.brake_entropy_c;
+hs.brake_entropy_c = 0.062;
+hs.mode_inversion_1b_veto_to_2b = true;
+hs.min5_post_rounding_net_ev_filter = true;
+hs.enable_2b_cover = true;
+const htmlV2 = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.6}}},
+  obs_vs_fc_shift: {
+    settings: wideSettings,
+    reading: {available: true, evidence_hour: 15, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 0},
+  },
+});
+assert(htmlV2.includes("0.062"), "expected active v2 brake_entropy_c 0.062");
+assert(htmlV2.includes("众数倒挂否决"), "expected mode_inversion_1b_veto_to_2b badge");
+assert(htmlV2.includes("5股取整净EV护栏"), "expected min5_post_rounding_net_ev_filter badge");
+hs.brake_entropy_c = prevHsEnt;
+delete hs.mode_inversion_1b_veto_to_2b;
+delete hs.min5_post_rounding_net_ev_filter;
 """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                    check=True, timeout=10)
