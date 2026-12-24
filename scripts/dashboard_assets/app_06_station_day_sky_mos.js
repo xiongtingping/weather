@@ -2143,10 +2143,16 @@ function sdObsShiftPanel(day){
   })();
 
   // 仅保留与执行明细表不重复的物理现场上下文（默认折叠）
+  const fmtSnapLocal = (sp) => {
+    const lt = sp && sp.local_time != null ? String(sp.local_time).trim() : "";
+    if(/^\d{2}:\d{2}$/.test(lt)) return lt;
+    if(lt.length >= 16 && (lt.includes("T") || lt.includes(" "))) return lt.slice(11, 16);
+    return sp && sp.evidence_hour != null ? `${String(sp.evidence_hour).padStart(2, "0")}:00` : "—";
+  };
   const orderSnapBlock = snaps.length ? (() => {
     const rowsHtml = snaps.map(sp => {
       const lName = sp.sub_lane === "C_postpeak_0_1b" ? "子车道 C" : sp.sub_lane === "B_afternoon_2b" ? "子车道 B" : "子车道 A";
-      const tm = sp.local_time ? String(sp.local_time).slice(11, 16) : (sp.evidence_hour != null ? `${String(sp.evidence_hour).padStart(2, "0")}:00` : "—");
+      const tm = fmtSnapLocal(sp);
       const tgt = sp.bucket || "—";
       const chips = [];
       if(sp.implied_tmax_c != null || sp.p0_mu_c != null || sp.delta_v10_c != null){
@@ -2213,6 +2219,8 @@ function sdObsShiftPanel(day){
         : Number(obsLaneSettings.stake_usdc_a ?? S.stake_usdc_a ?? 1);
       merged.push({
         evaluated_at_utc: ts,
+        local_time: r.local_time || null,
+        settlement_timezone: r.settlement_timezone || null,
         lane_label: laneLabel,
         action: "BUY",
         execution_mode: execMode,
@@ -2256,6 +2264,8 @@ function sdObsShiftPanel(day){
       const cap = Number(HS.stake_usdc ?? HS.kelly_max_leg_notional_usdc ?? 3);
       return {
         evaluated_at_utc: String(r.evaluated_at_utc || ""),
+        local_time: r.local_time || null,
+        settlement_timezone: r.settlement_timezone || null,
         lane_label: "P1主线",
         action: r.action || "BUY",
         execution_mode: r.execution_mode || "—",
@@ -2280,14 +2290,43 @@ function sdObsShiftPanel(day){
   })();
 
   const hybRecBlock = allLaneRecs.length ? (() => {
+    const boardTz = (day && day.timezone) || (typeof SD !== "undefined" && SD && SD.data && SD.data.timezone) || null;
+    const fmtExecLocal = (r) => {
+      const ts = r && r.evaluated_at_utc ? String(r.evaluated_at_utc) : "";
+      const tz = (r && r.settlement_timezone) || boardTz || null;
+      const utcTip = ts ? `UTC: ${ts}${tz ? ` · ${tz}` : ""}` : "";
+      if(ts && tz){
+        try{
+          const dObj = new Date(ts);
+          if(isFinite(dObj.getTime())){
+            const locStr = new Intl.DateTimeFormat("zh-CN", {
+              timeZone: tz,
+              hour12: false,
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+            }).format(dObj).replace(/\//g, "-");
+            return {text: locStr, tip: utcTip};
+          }
+        }catch(e){}
+      }
+      if(ts && typeof sdLocal === "function" && typeof SD !== "undefined" && SD && SD.data && SD.data.timezone){
+        return {text: sdLocal(ts, true), tip: utcTip};
+      }
+      const lt = r && r.local_time != null ? String(r.local_time).trim() : "";
+      if(lt) return {text: lt, tip: utcTip};
+      return {text: ts ? `${ts.slice(5, 16)}Z` : "—", tip: utcTip};
+    };
     const liveEq = (() => {
       const eq = (typeof window !== "undefined" && window.__lcState && window.__lcState.capital_layer && window.__lcState.capital_layer.account)
         ? Number(window.__lcState.capital_layer.account.equity_usdc)
         : NaN;
       return (isFinite(eq) && eq > 0) ? eq : null;
     })();
-    return `<div class="sd-os-hyb-recs"><div class="scroll sd-seb-rec-wrap"><table class="sd-tab sd-seb-rec-tab"><thead><tr><th>UTC</th><th>车道</th><th>动作</th><th>模式</th><th>体制</th><th>目标桶</th><th title="P1主线为 P_exec，早盘偏移A 为 P_seb，午后辅助B 为纯 P1">概率</th><th>限价 / Edge</th><th title="1/4 凯利参考比例 = 0.25 × max(0, (概率 − 限价) / (1 − 限价))；当前实盘已切诚实平注，单笔金额由旋钮直控">凯利参考</th><th title="实际成交显示：成交股数 · 实付 USDC @ 实际成交均价">裁决（实盘成交）</th><th>盈亏</th></tr></thead><tbody>${
+    return `<div class="sd-os-hyb-recs"><div class="scroll sd-seb-rec-wrap"><table class="sd-tab sd-seb-rec-tab"><thead><tr><th title="本站当地时间（与上方物理时段窗口同口径，悬停查看 UTC）">当地</th><th>车道</th><th>动作</th><th>模式</th><th>体制</th><th>目标桶</th><th title="P1主线为 P_exec，早盘偏移A 为 P_seb，午后辅助B 为纯 P1">概率</th><th>限价 / Edge</th><th title="1/4 凯利参考比例 = 0.25 × max(0, (概率 − 限价) / (1 − 限价))；当前实盘已切诚实平注，单笔金额由旋钮直控">凯利参考</th><th title="实际成交显示：成交股数 · 实付 USDC @ 实际成交均价">裁决（实盘成交）</th><th>盈亏</th></tr></thead><tbody>${
       allLaneRecs.slice(0, 12).map(r => {
+        const tmCell = fmtExecLocal(r);
         const filled = Number(r.filled_shares || 0);
         const st = (() => {
           if(filled > 0){
@@ -2325,7 +2364,7 @@ function sdObsShiftPanel(day){
             : r.round2_reentry_reason === "tp"
               ? ` <span class="pill" title="首笔止盈后，下一实况小时独立复入第 2 轮">止盈复入</span>`
               : "";
-        return `<tr><td class="mono">${sdEsc(String(r.evaluated_at_utc || "").slice(5, 16))}</td><td>${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}${r2Tag}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
+        return `<tr><td class="mono"${tmCell.tip ? ` title="${sdEsc(tmCell.tip)}"` : ""}>${sdEsc(tmCell.text)}</td><td>${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}${r2Tag}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
       }).join("")
     }</tbody></table></div></div>`;
   })() : "";

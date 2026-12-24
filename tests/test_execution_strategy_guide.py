@@ -133,6 +133,37 @@ curDayRef = {
   obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 11}},
 };
 assert.equal(sdCurrentExecLanesSummary().text, "P1主线");
+
+// Regression: execution detail table and snapshot fold must show station local time (with UTC in title)
+const htmlLemdExec = sdObsShiftPanel({
+  timezone: "Europe/Madrid",
+  axis: [{bucket: "13°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "13°C"}, seb: {p_peak_locked: 0.001, tau: 0.3891, hours_to_peak: 3.22}}},
+  obs_vs_fc_shift: {
+    settings: wideSettings,
+    reading: {available: true, evidence_hour: 12, min_live_bucket: "8°C", seb_mode_bucket: "13°C", zone_a: -1},
+    order_snapshots: [{
+      sub_lane: "A_morning_1b",
+      local_time: "12:50",
+      evidence_hour: 12,
+      evaluated_at_utc: "2026-12-24T11:50:21.624Z",
+      bucket: "13°C",
+      zone: -1,
+      zone_label: "中度偏冷",
+      seb_target_prob: 0.4003,
+      yes_ask: 0.24,
+      price: 0.24,
+      filled_shares: 5.0,
+      sent: true,
+      implied_tmax_c: 13.46,
+    }],
+  },
+});
+assert(htmlLemdExec.includes(">当地</th>"), "execution table header should label local time");
+assert(htmlLemdExec.includes(">12-24 12:50</td>"), "LEMD 11:50Z must display as 12-24 12:50 local");
+assert(htmlLemdExec.includes("UTC: 2026-12-24T11:50:21.624Z"), "UTC timestamp must remain in tooltip");
+assert(htmlLemdExec.includes("子车道 A</b> <span class=\\"mono muted\\">12:50</span>"), "snapshot fold must render HH:MM local_time verbatim");
 """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                    check=True, timeout=10)
