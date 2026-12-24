@@ -130,11 +130,26 @@ def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
     return h.hexdigest()
 
 
+def _resolve_default_p0_fit_path() -> Path:
+    """Resolve the live active P0 fit artifact pointer (falls back to P0_NGR_FIT_PATH)."""
+    try:
+        _ensure_builder_paths()
+        from bayes_basket_target import p0_ngr as NGR
+
+        p = NGR.resolve_active_fit_artifact_path()
+        if isinstance(p, Path):
+            return p
+        return Path(str(p))
+    except Exception:
+        return P0_NGR_FIT_PATH
+
+
 def resolve_active_p0_fit(
-    p0_fit_path: Path = P0_NGR_FIT_PATH,
+    p0_fit_path: Path | None = None,
     p0_recs_path: Path = P0_NGR_RECS_PATH,
 ) -> dict[str, Any]:
     """Read active production P0 fit SHA256 + schema metadata & settled P0 corpus fingerprint."""
+    p0_fit_path = _resolve_default_p0_fit_path() if p0_fit_path is None else p0_fit_path
     fp = compute_p0_corpus_fingerprint(p0_recs_path)
     out: dict[str, Any] = {
         "p0_fit_path": p0_fit_path,
@@ -1103,7 +1118,7 @@ def sync_active_l2_panel(
     auto_rebuild: bool = True,
     mos_prod_path: Path = MOS_PROD_PATH,
     manifest_path: Path = CURRENT_MANIFEST_JSON,
-    p0_fit_path: Path = P0_NGR_FIT_PATH,
+    p0_fit_path: Path | None = None,
     p0_recs_path: Path = P0_NGR_RECS_PATH,
     zero_leak_panel_path: Path = ZERO_LEAK_PANEL_PKL,
     zero_leak_manifest_path: Path = ZERO_LEAK_MANIFEST_JSON,
