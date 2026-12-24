@@ -107,6 +107,7 @@ import os
 import statistics
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from scipy.special import gammaln, ndtr, ndtri, stdtr
@@ -118,6 +119,12 @@ from .regional_point_lane import SYSTEM_IDS
 from .station_archetypes import F_UNIT_STATIONS
 
 RULE_VERSION = "p0_ngr_v15"
+RULE_VERSION_V16 = "p0_ngr_v16"
+#: Half-bucket (<0.5 C) physical soft-cap on single-system ``logloss_shift_c``
+#: (`0.40 * tanh(shift / 0.40)`). Bounds OOS logloss-shift extrapolation to less
+#: than one half of a 1 C settlement bucket while staying near-linear for small
+#: shifts (verified on 82d strict-as-of walk-forward across all 5 clusters).
+HALF_BUCKET_LLSHIFT_SOFT_CAP_C: float = 0.40
 CLOUD_LAT_REF_DEG = 45.0
 DEDICATED_SIDED_STATIONS: tuple[str, ...] = ("ZUUU",)
 DEDICATED_DET_STATIONS: frozenset[str] = frozenset(DEDICATED_SIDED_STATIONS)
@@ -148,7 +155,8 @@ LINEAGE_KEY = "p0_ngr_json"
 INVERSION_FOG_TABLE = "calibration_station_forecast_inversion_fog_version"
 FIT_SCHEMA_V1 = "bayes_basket_target_p0_ngr_fit_v1"
 FIT_SCHEMA = "bayes_basket_target_p0_ngr_fit_v15"
-SUPPORTED_FIT_SCHEMAS: frozenset[str] = frozenset({FIT_SCHEMA_V1, FIT_SCHEMA})
+FIT_SCHEMA_V16 = "bayes_basket_target_p0_ngr_fit_v16"
+SUPPORTED_FIT_SCHEMAS: frozenset[str] = frozenset({FIT_SCHEMA_V1, FIT_SCHEMA, FIT_SCHEMA_V16})
 ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY: Mapping[str, str] = {
     "ECMWF": "ECMWF_IFS_ENS_OPEN_PF50",
     "ECMWF_AIFS": "ECMWF_AIFS_ENS_GLOBAL",
@@ -159,9 +167,14 @@ ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY: Mapping[str, str] = {
     "GOOGLE_WN3": "GOOGLE_WN3_0P05_STAT_MEAN",
 }
 ROOT = Path(__file__).resolve().parents[1]
+_RUNTIME_NWP_DIR = ROOT / "data" / "runtime" / "bayes_basket_target_nwp"
+_DEFAULT_FIT_ARTIFACT_PATH = _RUNTIME_NWP_DIR / "p0_ngr_fit.json"
+FIT_ARTIFACT_PATH_V16 = _RUNTIME_NWP_DIR / "p0_ngr_fit_v16.json"
+ACTIVE_POINTER_PATH = _RUNTIME_NWP_DIR / "p0_ngr_active_pointer.json"
 FIT_ARTIFACT_PATH = Path(
-    os.environ.get("PM_P0_NGR_FIT")
-    or ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json"
+    os.environ.get("PM_P0_NGR_FIT_PATH")
+    or os.environ.get("PM_P0_NGR_FIT")
+    or _DEFAULT_FIT_ARTIFACT_PATH
 )
 #: ``serve`` serves an admitted artifact; ``shadow`` records the NGR vector and serves the fallback.
 MODE = os.environ.get("PM_P0_NGR_MODE", "serve").strip().lower()
@@ -1693,10 +1706,106 @@ def initial_theta() -> np.ndarray:
 # The artifact and serving (Zero-fallback fail-closed: decoupled from retired old chain).
 
 
-def validate_v15_fit_artifact(payload: Mapping[str, Any]) -> bool:
-    """Fail-closed structural guard for ``bayes_basket_target_p0_ngr_fit_v15`` artifacts."""
+def soft_cap_llshift_c(
+    raw_shift_c: float,
+    *,
+    cap_c: float = HALF_BUCKET_LLSHIFT_SOFT_CAP_C,
+) -> float:
+    """Smooth half-bucket soft-cap ``cap * tanh(shift / cap)`` on single-system ``logloss_shift_c``."""
 
-    if payload.get("schema") != FIT_SCHEMA:
+    val = float(raw_shift_c)
+    cap = float(cap_c)
+    if not math.isfinite(val):
+        return 0.0
+    if not math.isfinite(cap) or cap <= 0.0:
+        return val
+    return cap * math.tanh(val / cap)
+
+
+def local_day_start_utc(event_date: str | date, tz_name: str) -> datetime | None:
+    """UTC instant corresponding to local 00:00 of ``event_date`` in ``tz_name``."""
+
+    if not tz_name:
+        return None
+    try:
+        d_obj = event_date if isinstance(event_date, date) and not isinstance(event_date, datetime) else date.fromisoformat(str(event_date)[:10])
+        zone = ZoneInfo(str(tz_name))
+        return datetime(d_obj.year, d_obj.month, d_obj.day, 0, 0, 0, tzinfo=zone).astimezone(timezone.utc)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def is_full_day_ensemble_run(
+    native_run_init_utc: str | datetime | None,
+    event_date: str | date,
+    tz_name: str,
+) -> bool:
+    """True iff ``native_run_init_utc <= local 00:00`` (full-day ensemble contract, zero post-midnight truncation)."""
+
+    if native_run_init_utc is None:
+        return False
+    day_start = local_day_start_utc(event_date, tz_name)
+    if day_start is None:
+        return False
+    if isinstance(native_run_init_utc, datetime):
+        init_dt = native_run_init_utc
+    else:
+        raw = str(native_run_init_utc).strip()
+        if not raw:
+            return False
+        try:
+            init_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if init_dt.tzinfo is None or init_dt.utcoffset() is None:
+        return False
+    return init_dt.astimezone(timezone.utc) <= day_start
+
+
+def resolve_active_fit_artifact_path(
+    path: Path | str | None = None,
+    *,
+    pointer_path: Path | None = None,
+) -> Path:
+    """Resolve active P0 NGR fit artifact path with atomic pointer support and 30s rollback.
+
+    Precedence:
+      1. Explicit ``path`` argument.
+      2. Env ``PM_P0_NGR_FIT_PATH`` (or legacy ``PM_P0_NGR_FIT``).
+      3. Pointer JSON ``p0_ngr_active_pointer.json["artifact_path"]`` (when present & target exists).
+      4. Legacy ``FIT_ARTIFACT_PATH`` (``data/runtime/bayes_basket_target_nwp/p0_ngr_fit.json``).
+    """
+
+    if path is not None:
+        return Path(path)
+    env_override = (os.environ.get("PM_P0_NGR_FIT_PATH") or os.environ.get("PM_P0_NGR_FIT") or "").strip()
+    if env_override:
+        return Path(env_override)
+    # Respect tests that monkeypatch ``p0_ngr.FIT_ARTIFACT_PATH`` directly unless an explicit
+    # ``pointer_path`` was supplied.
+    if pointer_path is not None or FIT_ARTIFACT_PATH == _DEFAULT_FIT_ARTIFACT_PATH:
+        ptr = Path(pointer_path or ACTIVE_POINTER_PATH)
+        if ptr.is_file():
+            try:
+                meta = json.loads(ptr.read_text(encoding="utf-8"))
+                if isinstance(meta, Mapping):
+                    art = str(meta.get("artifact_path") or "").strip()
+                    if art:
+                        art_path = Path(art)
+                        if art_path.is_file():
+                            return art_path
+            except (OSError, ValueError):
+                pass
+    return Path(FIT_ARTIFACT_PATH)
+
+
+def _validate_fit_artifact_common(
+    payload: Mapping[str, Any],
+    *,
+    expected_schema: str,
+    expected_rule: str,
+) -> bool:
+    if payload.get("schema") != expected_schema:
         return False
     raw_th = payload.get("theta")
     fams = fit_families(payload)
@@ -1706,7 +1815,7 @@ def validate_v15_fit_artifact(payload: Mapping[str, Any]) -> bool:
     if "theta_dim" in payload and int(payload.get("theta_dim", -1)) != len(raw_th):
         return False
     names = payload.get("theta_names")
-    require_names = payload.get("schema_version") == RULE_VERSION
+    require_names = payload.get("schema_version") == expected_rule
     if require_names and not isinstance(names, list):
         return False
     if names is not None:
@@ -1742,15 +1851,49 @@ def validate_v15_fit_artifact(payload: Mapping[str, Any]) -> bool:
     return True
 
 
-def load_fit_artifact(path: Path | None = None) -> dict[str, Any] | None:
-    """The daily fit, cached on its modification time (accepts v15 strictly and legacy v1 during rolling cutover)."""
+def validate_v15_fit_artifact(payload: Mapping[str, Any]) -> bool:
+    """Fail-closed structural guard for ``bayes_basket_target_p0_ngr_fit_v15`` artifacts."""
 
-    target = Path(path or FIT_ARTIFACT_PATH)
+    return _validate_fit_artifact_common(
+        payload,
+        expected_schema=FIT_SCHEMA,
+        expected_rule=RULE_VERSION,
+    )
+
+
+def validate_v16_fit_artifact(payload: Mapping[str, Any]) -> bool:
+    """Fail-closed structural guard for ``bayes_basket_target_p0_ngr_fit_v16`` artifacts."""
+
+    if not _validate_fit_artifact_common(
+        payload,
+        expected_schema=FIT_SCHEMA_V16,
+        expected_rule=RULE_VERSION_V16,
+    ):
+        return False
+    cap = payload.get("half_bucket_llshift_soft_cap_c")
+    if cap is not None:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not (0.0 < float(cap) <= 1.0):
+            return False
+    guard = payload.get("full_day_ensemble_guard")
+    if guard is not None and not isinstance(guard, bool):
+        return False
+    return True
+
+
+def load_fit_artifact(
+    path: Path | None = None,
+    *,
+    pointer_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """The daily fit, resolved via active pointer and cached on ``(resolved_path, mtime_ns)``."""
+
+    target = resolve_active_fit_artifact_path(path, pointer_path=pointer_path)
     try:
         stamp = target.stat().st_mtime_ns
     except OSError:
         return None
-    cached = _FIT_CACHE.get(str(target))
+    cache_key = str(target)
+    cached = _FIT_CACHE.get(cache_key)
     if cached and cached[0] == stamp:
         return cached[1]
     try:
@@ -1759,10 +1902,13 @@ def load_fit_artifact(path: Path | None = None) -> dict[str, Any] | None:
         return None
     if not isinstance(payload, dict) or payload.get("schema") not in SUPPORTED_FIT_SCHEMAS:
         return None
-    if payload.get("schema") == FIT_SCHEMA and not validate_v15_fit_artifact(payload):
+    schema = payload.get("schema")
+    if schema == FIT_SCHEMA and not validate_v15_fit_artifact(payload):
+        return None
+    if schema == FIT_SCHEMA_V16 and not validate_v16_fit_artifact(payload):
         return None
     _FIT_CACHE.clear()
-    _FIT_CACHE[str(target)] = (stamp, payload)
+    _FIT_CACHE[cache_key] = (stamp, payload)
     return payload
 
 
@@ -1820,6 +1966,10 @@ def serve(
     latitude_deg: Any = None,
     windspeed_10m_max_kmh: Any = None,
     icon_eps_cycle: str | None = None,
+    run_init_utc_by_system: Mapping[str, Any] | None = None,
+    event_date: str | None = None,
+    settlement_timezone: str | None = None,
+    full_day_replaced_systems: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """The vector P0 serves and its receipt.
 
@@ -1839,9 +1989,24 @@ def serve(
     if hours_to_settlement is None:
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_HOURS_TO_SETTLEMENT")
 
+    is_v16 = bool(fit.get("schema") == FIT_SCHEMA_V16 or fit.get("full_day_ensemble_guard"))
+    effective_sys_probs: Mapping[str, Mapping[str, float]] = system_probabilities
+    post_midnight_filtered_systems: list[str] = []
+    if is_v16 and run_init_utc_by_system and event_date and settlement_timezone:
+        filtered_probs: dict[str, Mapping[str, float]] = {}
+        for sys_id, vec in system_probabilities.items():
+            init_raw = run_init_utc_by_system.get(sys_id)
+            if init_raw is not None and str(init_raw).strip() and not is_full_day_ensemble_run(
+                init_raw, event_date, settlement_timezone,
+            ):
+                post_midnight_filtered_systems.append(str(sys_id))
+                continue
+            filtered_probs[sys_id] = vec
+        effective_sys_probs = filtered_probs
+
     det_systems = dict((deterministic or {}).get("systems") or {})
     geom = geometry(ordered, intervals)
-    moments = family_moments(system_probabilities, family_by_system, ordered, geom)
+    moments = family_moments(effective_sys_probs, family_by_system, ordered, geom)
     if not moments:
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_SEATED_FAMILY")
 
@@ -2009,7 +2174,7 @@ def serve(
         peak_off_noon=peak_off_arr, log_wind=log_wind_arr, lapse_rad=lapse_rad_arr, **ded_kw,
     )
     ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
-    pure_pool = pure_ensemble_pool_vector(ordered, system_probabilities, system_weights)
+    pure_pool = pure_ensemble_pool_vector(ordered, effective_sys_probs, system_weights)
     terms = centre_terms(
         theta, m=m, has=has, F=np.array([F]), L=np.array([L]),
         rad=np.array([rad_eff]), w_prior=wp, rad_prior=rp_arr,
@@ -2050,7 +2215,7 @@ def serve(
         else ("GFS" if "GFS" in values else None)
     )
     receipt: dict[str, Any] = {
-        "rule": RULE_VERSION,
+        "rule": RULE_VERSION_V16 if fit.get("schema") == FIT_SCHEMA_V16 else RULE_VERSION,
         "mode": mode,
         "state": "SERVED",
         "fit_fitted_at_utc": fit.get("fitted_at_utc"),
@@ -2087,6 +2252,14 @@ def serve(
         "pure_ensemble_pool_probabilities": {k: round(float(pure_pool[k]), 10) for k in ordered},
         "ngr_probabilities": {k: round(float(ngr[k]), 10) for k in ordered},
     }
+    if is_v16:
+        receipt["half_bucket_llshift_soft_cap_c"] = float(
+            fit.get("half_bucket_llshift_soft_cap_c") or HALF_BUCKET_LLSHIFT_SOFT_CAP_C
+        )
+        receipt["full_day_ensemble_guard"] = True
+        receipt["post_midnight_filtered_systems"] = sorted(post_midnight_filtered_systems)
+        if full_day_replaced_systems:
+            receipt["full_day_replaced_systems"] = dict(full_day_replaced_systems)
     if isinstance(inversion_fog_readonly, Mapping):
         receipt["inversion_fog_readonly"] = dict(inversion_fog_readonly)
     return ngr, receipt

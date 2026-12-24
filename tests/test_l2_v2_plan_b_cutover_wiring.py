@@ -1,0 +1,391 @@
+"""Focused unit tests for L2 v2 Locked Plan B (Arm-05) production cutover wiring.
+
+Covers:
+  1. `strategy_lanes.py` co-existing pointer resolution precedence:
+     explicit path > `PM_STRATEGY_LANES_PATH` env > `strategy_lanes_active_pointer.json` > `strategy_lanes_v1.json`,
+     plus instant 30s rollback fallback & fail-closed bool validation.
+  2. Co-existing `config/trading/strategy_lanes_v2.json` sealed SHA256 & Plan B flags,
+     while legacy `config/trading/strategy_lanes_v1.json` remains 100% unchanged (`False` defaults).
+  3. `seb_edge_stop_lane.py` Arm-04 (`mode_inversion_1b_veto_to_2b`):
+     1B veto -> clean fallthrough to `TAKER_2B`, clear refusal when no `2B` qualifies,
+     and 100% bit-for-bit legacy parity when flag is `False`.
+  4. `seb_edge_stop_lane.py` Arm-05 (`min5_post_rounding_net_ev_filter`):
+     exact post-5-share rounding & `0.999` recycle-friction net EV gate on `TAKER_1B` and `TAKER_2B`
+     both at pure helper level and inside `plan_seb_edge_stop` (never affecting OBS).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bayes_basket_target import seb_edge_stop_lane as seb_lane
+from bayes_basket_target import strategy_lanes
+from bayes_basket_target.mos_increment_likelihood import finite_geometry
+
+ROOT = Path(__file__).resolve().parents[1]
+LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
+LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
+EXPECTED_LANES_V2_SHA256 = "2bed544ef0d09b8468a6047cae79fa0f0848ad3b3d725a1342eb1c20b9de4e4d"
+
+
+def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
+    assert LANES_V1_PATH.is_file()
+    assert LANES_V2_PATH.is_file()
+
+    actual_sha = hashlib.sha256(LANES_V2_PATH.read_bytes()).hexdigest()
+    assert actual_sha == EXPECTED_LANES_V2_SHA256
+
+    v1 = strategy_lanes.load_strategy_lanes(LANES_V1_PATH)
+    assert v1["source"] == "file"
+    seb_v1 = v1["lanes"]["seb_edge_stop"]
+    assert seb_v1["mode_inversion_1b_veto_to_2b"] is False
+    assert seb_v1["min5_post_rounding_net_ev_filter"] is False
+
+    v2 = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)
+    assert v2["source"] == "file"
+    seb_v2 = v2["lanes"]["seb_edge_stop"]
+    assert seb_v2["brake_mode"] == "p1_entropy_brake"
+    assert seb_v2["brake_entropy_c"] == pytest.approx(0.062)
+    assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
+    assert seb_v2["min5_post_rounding_net_ev_filter"] is True
+
+
+def test_strategy_lanes_pointer_resolution_precedence_and_30s_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ptr_file = tmp_path / "strategy_lanes_active_pointer.json"
+    v1_copy = tmp_path / "v1.json"
+    v2_copy = tmp_path / "v2.json"
+    env_copy = tmp_path / "env_override.json"
+    v1_copy.write_text(LANES_V1_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    v2_copy.write_text(LANES_V2_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    env_copy.write_text(LANES_V1_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setattr(strategy_lanes, "ACTIVE_POINTER_PATH", ptr_file)
+    monkeypatch.setattr(strategy_lanes, "DEFAULT_PATH", v1_copy)
+    monkeypatch.delenv(strategy_lanes.ENV_VAR, raising=False)
+
+    # 1. No pointer file -> falls back to DEFAULT_PATH (v1)
+    assert strategy_lanes.config_path() == v1_copy
+    assert strategy_lanes.lane_settings("seb_edge_stop")["mode_inversion_1b_veto_to_2b"] is False
+
+    # 2. Pointer switched to v2 -> resolves v2 (Plan B)
+    ptr_file.write_text(
+        json.dumps({"active_namespace": "strategy_lanes_v2", "config_path": str(v2_copy)}),
+        encoding="utf-8",
+    )
+    assert strategy_lanes.config_path() == v2_copy
+    seb_active = strategy_lanes.lane_settings("seb_edge_stop")
+    assert seb_active["brake_entropy_c"] == pytest.approx(0.062)
+    assert seb_active["mode_inversion_1b_veto_to_2b"] is True
+    assert seb_active["min5_post_rounding_net_ev_filter"] is True
+
+    # 3. Env override takes precedence over pointer
+    monkeypatch.setenv(strategy_lanes.ENV_VAR, str(env_copy))
+    assert strategy_lanes.config_path() == env_copy
+    # Explicit path argument takes precedence over env override
+    assert strategy_lanes.config_path(v2_copy) == v2_copy
+    monkeypatch.delenv(strategy_lanes.ENV_VAR, raising=False)
+
+    # 4. 30s atomic rollback: pointer switched back to v1 -> instantly restores v1
+    ptr_file.write_text(
+        json.dumps({"active_namespace": "strategy_lanes_v1", "config_path": str(v1_copy)}),
+        encoding="utf-8",
+    )
+    assert strategy_lanes.config_path() == v1_copy
+    assert strategy_lanes.lane_settings("seb_edge_stop")["mode_inversion_1b_veto_to_2b"] is False
+
+    # 5. Missing target or corrupt pointer -> safely falls back to DEFAULT_PATH (v1)
+    ptr_file.write_text(json.dumps({"config_path": str(tmp_path / "does_not_exist.json")}), encoding="utf-8")
+    assert strategy_lanes.config_path() == v1_copy
+    ptr_file.write_text("{corrupt json", encoding="utf-8")
+    assert strategy_lanes.config_path() == v1_copy
+
+
+def test_strategy_lanes_bool_validator_fails_closed_on_string_flag(tmp_path: Path) -> None:
+    bad_file = tmp_path / "bad_lanes.json"
+    doc = json.loads(LANES_V2_PATH.read_text(encoding="utf-8"))
+    doc["lanes"]["seb_edge_stop"]["mode_inversion_1b_veto_to_2b"] = "false"
+    bad_file.write_text(json.dumps(doc), encoding="utf-8")
+
+    loaded = strategy_lanes.load_strategy_lanes(bad_file)
+    assert loaded["source"] == "unreadable"
+    assert "lane_bool_invalid:seb_edge_stop.mode_inversion_1b_veto_to_2b" in loaded["reason"]
+    assert loaded["lanes"]["seb_edge_stop"]["enabled"] is False
+
+
+def _sample_mode_inversion_setup() -> tuple[list[str], dict[str, Any], list[dict[str, Any]]]:
+    ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {
+            "<=18°C": [None, 18.5],
+            "19°C": [18.5, 19.5],
+            "20°C": [19.5, 20.5],
+            ">=21°C": [20.5, None],
+        },
+    )
+    # Model P1 favors 19°C (0.50) with strong entangled neighbor 20°C (0.44);
+    # market mid favors 20°C (0.37) over 19°C (0.24) -> mode inversion!
+    # Combined pair ask = 0.25 + 0.38 = 0.63; P1 sum = 0.94 -> strong TAKER_2B fallback.
+    p1 = {"<=18°C": 0.03, "19°C": 0.50, "20°C": 0.44, ">=21°C": 0.03}
+    belief = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities=p1,
+        p_seb=p1,
+        mu_fut_c=19.4,
+        tau=0.60,
+        brake_mode="p1_entropy_brake",
+        brake_entropy_c=0.062,
+    )
+    assert belief is not None
+    books = [
+        {"bucket": "<=18°C", "best_bid": 0.01, "best_ask": 0.03, "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+        {"bucket": "19°C", "best_bid": 0.20, "best_ask": 0.22, "ask_levels": [{"price": 0.22, "shares": 50.0}], "bid_levels": [{"price": 0.20, "shares": 50.0}]},
+        {"bucket": "20°C", "best_bid": 0.36, "best_ask": 0.38, "ask_levels": [{"price": 0.38, "shares": 50.0}], "bid_levels": [{"price": 0.36, "shares": 50.0}]},
+        {"bucket": ">=21°C", "best_bid": 0.01, "best_ask": 0.03, "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+    ]
+    return ordered, belief, books
+
+
+def test_mode_inversion_1b_veto_routes_to_2b_and_preserves_legacy_when_off() -> None:
+    ordered, belief, books = _sample_mode_inversion_setup()
+    base_cfg = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "brake_mode": "p1_entropy_brake",
+        "brake_entropy_c": 0.062,
+        "require_bayes_product_dominance_1b": False,
+        "steady_min_kelly_f": 0.28,
+        "enable_2b_cover": True,
+        "min_tau_2b": 0.45,
+        "enable_maker_wide": False,
+    }
+
+    # Legacy (flag False): picks TAKER_1B on 19°C
+    res_off = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=books,
+        local_hour=14,
+        cfg={**base_cfg, "mode_inversion_1b_veto_to_2b": False},
+    )
+    assert res_off["selected"] is not None
+    assert res_off["selected"]["execution_mode"] == seb_lane.MODE_TAKER_1B
+    assert res_off["selected"]["bucket"] == "19°C"
+
+    # Plan B (flag True): vetoes inverted 19°C 1B and cleanly falls through to TAKER_2B (19°C+20°C)
+    res_on = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=books,
+        local_hour=14,
+        cfg={**base_cfg, "mode_inversion_1b_veto_to_2b": True},
+    )
+    assert res_on["selected"] is not None
+    assert res_on["selected"]["execution_mode"] == seb_lane.MODE_TAKER_2B
+    assert res_on["selected"]["buckets"] == ("19°C", "20°C")
+    assert res_on["best_raw"].get("mode_inversion_1b_vetoed") is True
+    assert res_on["best_raw"].get("market_mode_bucket") == "20°C"
+
+    # Plan B (flag True) when no valid 2B exists -> logs clear mode_inversion_1b_vetoed refusal
+    res_no_2b = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=books,
+        local_hour=14,
+        cfg={**base_cfg, "mode_inversion_1b_veto_to_2b": True, "enable_2b_cover": False},
+    )
+    assert res_no_2b["selected"] is None
+    assert str(res_no_2b["refusal"]).startswith("mode_inversion_1b_vetoed:19°C<mkt_mode=20°C")
+
+
+def test_min5_post_rounding_net_ev_helpers_1b_and_2b() -> None:
+    # 1B: borderline edge passes before 0.001 recycle friction, fails after recycle friction
+    err_1b = seb_lane.min5_post_rounding_net_ev_1b_refusal(
+        shares=5.0,
+        cost_usdc=3.50,  # eff_px = 0.70
+        p_exec=0.7842,   # raw edge = 0.0842 >= 0.0840, but 0.7842 * 0.999 - 0.70 = 0.083416 < 0.0840
+        p1=0.80,
+        req_edge=0.084,
+        spread=0.04,
+    )
+    assert err_1b is not None and err_1b.startswith("min5_1b_net_ev_fail:")
+
+    ok_1b = seb_lane.min5_post_rounding_net_ev_1b_refusal(
+        shares=5.0,
+        cost_usdc=3.00,  # eff_px = 0.60
+        p_exec=0.78,
+        p1=0.82,
+        req_edge=0.112,
+        spread=0.04,
+    )
+    assert ok_1b is None
+
+    # 2B: 5-share rounding on expensive leg leaves share-weighted net ROI below +6% after 0.999 friction
+    err_2b = seb_lane.min5_post_rounding_net_ev_2b_refusal(
+        shares_1=5.0,
+        shares_2=5.0,
+        p1_1=0.45,
+        p1_2=0.40,
+        total_cost_usdc=4.01,  # gross EV = 4.25 (+5.98%), net after 0.999 = 4.24575 -> ROI +5.88% < 6.0%
+        min_pair_share_ev_roi_2b=0.06,
+    )
+    assert err_2b is not None and err_2b.startswith("min5_2b_net_ev_fail:")
+
+    ok_2b = seb_lane.min5_post_rounding_net_ev_2b_refusal(
+        shares_1=5.0,
+        shares_2=5.0,
+        p1_1=0.50,
+        p1_2=0.42,
+        total_cost_usdc=3.80,
+        min_pair_share_ev_roi_2b=0.06,
+    )
+    assert ok_2b is None
+
+
+def test_plan_seb_edge_stop_min5_net_ev_filter_flag_controls_1b_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end check inside `plan_seb_edge_stop`: flag False admits borderline 1B, flag True refuses."""
+    conn = sqlite3.connect(":memory:")
+    seb_lane.ensure_lane_schema(conn)
+    ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {
+            "<=18°C": [None, 18.5],
+            "19°C": [18.5, 19.5],
+            "20°C": [19.5, 20.5],
+            ">=21°C": [20.5, None],
+        },
+    )
+    # Construct borderline 1B at ask=0.70, req_edge = 0.28*(1-0.70) = 0.0840.
+    # Choose p1 so p_exec = 0.7843 (passes 0.7843 - 0.70 = 0.0843 >= 0.0840 when flag=False,
+    # but fails 0.7843 * 0.999 - 0.70 = 0.083516 < 0.0840 when min5_post_rounding_net_ev_filter=True!).
+    p1_map = {"<=18°C": 0.02, "19°C": 0.8115, "20°C": 0.1485, ">=21°C": 0.02}
+    belief = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities=p1_map,
+        p_seb=p1_map,
+        mu_fut_c=19.0,
+        tau=0.65,
+        brake_mode="p1_entropy_brake",
+        brake_entropy_c=0.062,
+    )
+    assert belief is not None
+    # Verify borderline condition: raw adj_edge >= 0.084, post-0.999 net_edge < 0.084
+    pe_19 = belief["p_exec"]["19°C"]
+    assert 0.7840 <= pe_19 < 0.7848, f"Adjust test fixture p1_map; got pe_19={pe_19}"
+
+    fake_inputs = {
+        "model_envelope_id": "env_test",
+        "posterior_version": "p0_seb_bayes_v36_1",
+        "model_decision_at_utc": "2026-12-24T13:55:00Z",
+        "model_age_seconds": 300.0,
+        "model_envelope_sha256": "a" * 64,
+        "p0_root_checkpoint_id": "p0_root_test",
+        "p0_root_content_sha256": "b" * 64,
+        "geometry": geom,
+        "ordered_buckets": ordered,
+        "bucket_width_c": 1.0,
+        "mu_fut_c": 19.0,
+        "sigma_fut_c": 0.5,
+        "nu": 6.0,
+        "p0_mu_c": 19.0,
+        "rmax_c": 18.8,
+        "p1": belief["p1"],
+        "p_seb": belief["p_seb"],
+        "p_exec": belief["p_exec"],
+        "belief": belief,
+        "seb_regime": belief["seb_regime"],
+        "p_peak_locked": belief["p_peak_locked"],
+        "peak_regime": "NORMAL_SOLAR",
+        "post_pk_adv": 0.0,
+        "hours_to_peak": 1.0,
+        "cooling_from_peak_c": 0.0,
+        "rad_forcing_c": 0.0,
+        "wind_forcing_c": 0.0,
+        "upper_air_forcing_c": 0.0,
+        "shallow_inv_forcing_c": 0.0,
+        "evidence_hour": 14,
+        "hard_excluded_buckets": [],
+        "evidence_mode": "FULL_SAT_MOS",
+        "satellite_source_mode": "LIVE",
+        "satellite_degraded_today": False,
+        "tau": 0.65,
+        "canonical_observation_event_id": "obs_1",
+        "suspend_lock_cap": False,
+    }
+    fake_book = {
+        "snapshot_id": "snap_1",
+        "book_source": "official_ws",
+        "observed_at": "2026-12-24T13:59:50Z",
+        "age_seconds": 10.0,
+        "buckets": [
+            {"bucket": "<=18°C", "token_id": "t0", "best_bid": 0.01, "best_ask": 0.03, "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+            {"bucket": "19°C", "token_id": "t1", "best_bid": 0.68, "best_ask": 0.70, "ask_levels": [{"price": 0.70, "shares": 50.0}], "bid_levels": [{"price": 0.68, "shares": 50.0}]},
+            {"bucket": "20°C", "token_id": "t2", "best_bid": 0.13, "best_ask": 0.16, "ask_levels": [{"price": 0.16, "shares": 50.0}], "bid_levels": [{"price": 0.13, "shares": 50.0}]},
+            {"bucket": ">=21°C", "token_id": "t3", "best_bid": 0.01, "best_ask": 0.03, "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+        ],
+    }
+
+    monkeypatch.setattr(seb_lane, "_active_v10_scopes", lambda *a, **kw: [("EGLL", "2026-12-24", "UTC")])
+    monkeypatch.setattr(seb_lane, "_book", lambda *a, **kw: (fake_book, None))
+    monkeypatch.setattr(seb_lane, "_station_settlement_unit", lambda *a, **kw: "C")
+    monkeypatch.setattr(
+        seb_lane,
+        "_registry_rows",
+        lambda *a, **kw: {"19°C": {"yes_token": "t1", "tick_size": 0.01, "min_size": 5.0, "accepting_orders": 1}},
+    )
+    monkeypatch.setattr(seb_lane, "_cash_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(seb_lane, "open_buy_orders_on_station_day", lambda *a, **kw: [])
+    monkeypatch.setattr(seb_lane, "canonical_observation_freshness_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(seb_lane, "observation_transit_or_stale_floor_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(seb_lane, "madis_soft_bucket_exceeded_refusal", lambda *a, **kw: None)
+
+    base_cfg = {
+        **strategy_lanes.SEB_EDGE_STOP_DEFAULT_SETTINGS,
+        "enabled": True,
+        "stake_usdc": 3.0,
+        "brake_mode": "p1_entropy_brake",
+        "brake_entropy_c": 0.062,
+        "steady_min_kelly_f": 0.28,
+        "walk_ticks": 0,
+        "enable_2b_cover": False,
+        "enable_maker_wide": False,
+    }
+
+    # With flag False: borderline 1B is planned cleanly
+    res_off = seb_lane.plan_seb_edge_stop(
+        conn,
+        None,
+        now_utc="2026-12-24T14:00:00Z",
+        cfg={**base_cfg, "min5_post_rounding_net_ev_filter": False},
+        gate=lambda st, c: {"admitted": True},
+        manifest_root=lambda: None,
+        read_inputs=lambda *a, **kw: (fake_inputs, None),
+    )
+    assert len(res_off["plans"]) == 1
+    assert res_off["plans"][0]["bucket"] == "19°C"
+
+    # With flag True: same borderline 1B is refused with min5_1b_net_ev_fail
+    conn2 = sqlite3.connect(":memory:")
+    seb_lane.ensure_lane_schema(conn2)
+    res_on = seb_lane.plan_seb_edge_stop(
+        conn2,
+        None,
+        now_utc="2026-12-24T14:00:00Z",
+        cfg={**base_cfg, "min5_post_rounding_net_ev_filter": True},
+        gate=lambda st, c: {"admitted": True},
+        manifest_root=lambda: None,
+        read_inputs=lambda *a, **kw: (fake_inputs, None),
+    )
+    assert len(res_on["plans"]) == 0
+    assert any(str(e.get("refusal") or "").startswith("min5_1b_net_ev_fail:") for e in res_on["evaluations"])

@@ -23,7 +23,9 @@ SSOT ``mode=ro``; writes no database.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from collections import defaultdict
+import gc
 import json
 import math
 import os
@@ -44,7 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from bayes_basket_target import native_ensemble_oos as OOS  # noqa: E402
 from bayes_basket_target import p0_ngr as NGR  # noqa: E402
+from bayes_basket_target import p5_clean_curve_v15 as P5_CURVE  # noqa: E402
 from bayes_basket_target.delta_v2_settlement_label import _winning_bucket  # noqa: E402
 from bayes_basket_target.listing_forecast_f_mos import load_station_dedicated_params  # noqa: E402
 from bayes_basket_target.regional_point_lane import runs_for  # noqa: E402
@@ -935,34 +939,49 @@ def fit_v9_aux_stats(
             ens_band_offset[fam] = bo_f
 
     # P2b (p0_ngr_v14 / D3a_ENS_RMSE_P20): all-band (including lt12) shrunk
-    # station x family inverse-RMSE^2.0 skill multiplier (n0=20, floor=0.40 C).
+    # station x family inverse-RMSE^2.0 skill multiplier (n0=20, floor=0.40 C),
+    # plus diagnostic-only shrunk MAE (ens_station_mae / ens_fleet_mae, n0=5,
+    # matching deterministic MAE convention; read-only, never alters weights).
     ens_skill_mult: dict[str, dict[str, float]] = {}
+    ens_station_mae: dict[str, dict[str, float]] = {}
+    ens_fleet_mae: dict[str, float] = {}
     for fam in NGR.FAMILIES:
         bo_f = ens_band_offset.get(fam) or {}
         st_sq: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+        st_abs: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
         for (st, day_str, b_nm), r_b in by_sdb.items():
             r_b_mom = r_b.get("moments") or {}
             if fam not in r_b_mom:
                 continue
             mf = float(r_b_mom[fam][0]) + float(bo_f.get(b_nm, 0.0))
             err = float(r_b["y_c"]) - mf
-            st_sq[st][date.fromisoformat(day_str).toordinal()].append(err * err)
+            ord_d = date.fromisoformat(day_str).toordinal()
+            st_sq[st][ord_d].append(err * err)
+            st_abs[st][ord_d].append(abs(err))
         if len(st_sq) < 3:
             continue
-        all_sq, all_w = [], []
+        all_sq, all_abs, all_w = [], [], []
         raw_m_e: dict[str, tuple[float, float]] = {}
+        raw_mae_e: dict[str, tuple[float, float]] = {}
         for st, by_o in st_sq.items():
             do_a = np.array(sorted(by_o), int)
             sq_a = np.array([float(np.mean(by_o[o])) for o in do_a], float)
+            abs_a = np.array([float(np.mean(st_abs[st][o])) for o in do_a], float)
             w = decay_base ** np.maximum(0, ref_ord - do_a)
             all_sq.append(sq_a)
+            all_abs.append(abs_a)
             all_w.append(w)
             ws = float(w.sum())
             neff = float((ws * ws) / max(float((w * w).sum()), 1e-9))
             raw_m_e[st] = (float((w * sq_a).sum() / ws), neff)
-        asq, aw = np.concatenate(all_sq), np.concatenate(all_w)
-        fleet_rmse = max(math.sqrt(float((aw * asq).sum() / float(aw.sum()))), NGR.ENS_SKILL_FLOOR_C)
+            raw_mae_e[st] = (float((w * abs_a).sum() / ws), neff)
+        asq, aabs, aw = np.concatenate(all_sq), np.concatenate(all_abs), np.concatenate(all_w)
+        aw_sum = float(aw.sum())
+        fleet_rmse = max(math.sqrt(float((aw * asq).sum() / aw_sum)), NGR.ENS_SKILL_FLOOR_C)
+        f_mae = max(float((aw * aabs).sum() / aw_sum), NGR.STATION_MAE_FLOOR_C)
+        ens_fleet_mae[fam] = round(f_mae, 4)
         mult_map: dict[str, float] = {}
+        mae_map: dict[str, float] = {}
         for st, (mse_s, neff) in sorted(raw_m_e.items()):
             rmse_raw = math.sqrt(max(mse_s, 0.01))
             rmse_shrunk = max(
@@ -970,7 +989,14 @@ def fit_v9_aux_stats(
                 NGR.ENS_SKILL_FLOOR_C,
             )
             mult_map[st] = round(float((fleet_rmse / rmse_shrunk) ** NGR.ENS_SKILL_POWER), 5)
+            mae_raw = raw_mae_e[st][0]
+            mae_shrunk = max(
+                f_mae + (neff / (neff + NGR.STATION_MAE_SHRINK_N0)) * (mae_raw - f_mae),
+                NGR.STATION_MAE_FLOOR_C,
+            )
+            mae_map[st] = round(float(mae_shrunk), 4)
         ens_skill_mult[fam] = mult_map
+        ens_station_mae[fam] = mae_map
 
     return {
         "bias": fleet_bias, "station_bias": station_bias,
@@ -978,6 +1004,7 @@ def fit_v9_aux_stats(
         "prod_ratio": prod_ratio, "sd_errors": sd_errors, "loo_lookup": loo_lookup,
         "det_band_offset": det_band_offset, "sflux_stations": sflux_stations,
         "ens_band_offset": ens_band_offset, "ens_skill_mult": ens_skill_mult,
+        "ens_station_mae": ens_station_mae, "ens_fleet_mae": ens_fleet_mae,
     }
 
 
@@ -2351,7 +2378,222 @@ def walk_forward(
     return out
 
 
-def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> dict:
+_V16_PUBLISH_LAG_H: Mapping[str, float] = {
+    "ECMWF": 7.0,
+    "ECMWF_AIFS": 7.0,
+    "NOAA_GEFS": 4.0,
+    "NOAA_AIGEFS": 4.0,
+    "DWD_ICON_EPS": 4.0,
+    "ECCC_GEM": 4.0,
+}
+
+
+def _apply_v16_surgical_s3b_and_full_day_guard(
+    records: list[dict],
+    *,
+    db: Path,
+    start: str,
+    end: str,
+    zones: Mapping[str, str],
+    soft_cap_c: float = NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C,
+) -> tuple[list[dict], dict[str, int]]:
+    """Apply P0 v16 surgical S3b 0.40 C soft-cap + full-day (``<= local 00:00``) guard in memory.
+
+    Reads SSOT strictly read-only (``?mode=ro``, ``PRAGMA query_only=ON``) via covering index
+    ``calibration_native_member_skill_idx`` and never mutates the shared v15 records cache.
+    """
+
+    if not records:
+        return [], {}
+    canon_fams = tuple(NGR.NATIVE_ENSEMBLE_FAMILIES)
+    sys_by_fam = {f: NGR.ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY[f] for f in canon_fams}
+    fam_by_sys = {sid: f for f, sid in sys_by_fam.items()}
+    sids = tuple(sys_by_fam.values())
+    start_iso = f"{start}T00:00:00Z"
+
+    sys_art_idx: dict[tuple[str, str, str, str], tuple[list[str], list[tuple[str, dict[str, Any]]]]] = {}
+    fd_runs: dict[tuple[str, str, str], list[tuple[str, str, str, float, float]]] = defaultdict(list)
+
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        # 1. Load causal single-system calibration artifacts (tiny projection -> low RAM)
+        raw_arts: dict[tuple[str, str, str, str], list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
+        marks = ",".join("?" for _ in sids)
+        for esid, st, lb, rc, vf, vu, bp_json in conn.execute(
+            f"SELECT ensemble_system_id, station_id, lead_bucket, run_cycle, "
+            f"valid_from_utc, valid_until_utc, bias_parameters_json "
+            f"FROM calibration_native_ensemble_system_artifact "
+            f"WHERE ensemble_system_id IN ({marks}) AND valid_until_utc >= ?",
+            (*sids, start_iso),
+        ):
+            try:
+                bp_full = json.loads(bp_json) if bp_json else None
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(bp_full, dict):
+                continue
+            bp_slim: dict[str, Any] = {
+                "correction_form": bp_full.get("correction_form") or "constant",
+                "bias_c": float(bp_full.get("bias_c") or 0.0),
+                "logloss_shift_c": float(bp_full.get("logloss_shift_c") or 0.0),
+            }
+            if bp_full.get("correction_form") == OOS.BIAS_CORRECTION_FORM:
+                bp_slim["bias_bin_cuts_c"] = list(bp_full.get("bias_bin_cuts_c") or ())
+                bp_slim["bias_bin_shifts_c"] = list(bp_full.get("bias_bin_shifts_c") or ())
+            raw_arts[(str(esid), str(st).upper(), str(lb), str(rc))].append((str(vf), str(vu), bp_slim))
+        for k_art, items in raw_arts.items():
+            items.sort(key=lambda x: x[0])
+            sys_art_idx[k_art] = ([x[0] for x in items], [(x[1], x[2]) for x in items])
+        del raw_arts
+
+        # 2. Load full-day (native_run_init_utc <= local 00:00) member moments via covering index
+        for sid in sids:
+            fam = fam_by_sys[sid]
+            lag_h = _V16_PUBLISH_LAG_H.get(fam, 4.0)
+            tp_row = conn.execute(
+                "SELECT transport_provider_id FROM calibration_native_ensemble_historical_member_run "
+                "WHERE ensemble_system_id=? LIMIT 1",
+                (sid,),
+            ).fetchone()
+            if not tp_row or not tp_row[0]:
+                continue
+            tp_id = str(tp_row[0])
+            try:
+                cur = conn.execute(
+                    "SELECT station_id, target_local_date, native_run_init_utc, run_cycle, "
+                    "AVG(raw_tmax_c), AVG(raw_tmax_c * raw_tmax_c), COUNT(*) "
+                    "FROM calibration_native_ensemble_historical_member_run "
+                    "INDEXED BY calibration_native_member_skill_idx "
+                    "WHERE ensemble_system_id=? AND transport_provider_id=? AND qc_status='ACCEPTED' "
+                    "AND target_local_date>=? AND target_local_date<=? "
+                    "GROUP BY station_id, target_local_date, native_run_init_utc, run_cycle",
+                    (sid, tp_id, start, end),
+                )
+            except sqlite3.OperationalError:
+                cur = conn.execute(
+                    "SELECT station_id, target_local_date, native_run_init_utc, run_cycle, "
+                    "AVG(raw_tmax_c), AVG(raw_tmax_c * raw_tmax_c), COUNT(*) "
+                    "FROM calibration_native_ensemble_historical_member_run "
+                    "WHERE ensemble_system_id=? AND qc_status='ACCEPTED' "
+                    "AND target_local_date>=? AND target_local_date<=? "
+                    "GROUP BY station_id, target_local_date, native_run_init_utc, run_cycle",
+                    (sid, start, end),
+                )
+            for st_r, d_r, ri_u, rc_r, m1, m2, cnt in cur:
+                if not cnt or int(cnt) < 5 or m1 is None or m2 is None or not ri_u:
+                    continue
+                st_u = str(st_r).upper()
+                d_s = str(d_r)
+                tz_s = zones.get(st_u) or zones.get(str(st_r)) or "UTC"
+                if not NGR.is_full_day_ensemble_run(str(ri_u), d_s, tz_s):
+                    continue
+                try:
+                    ri_dt = datetime.fromisoformat(str(ri_u).replace("Z", "+00:00")).astimezone(timezone.utc)
+                except ValueError:
+                    continue
+                eff_k = (ri_dt + timedelta(hours=lag_h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                mean_v = float(m1)
+                var_v = max(0.0, float(m2) - mean_v * mean_v)
+                sd_v = max(0.25, math.sqrt(var_v))
+                fd_runs[(st_u, d_s, fam)].append((eff_k, str(ri_u), str(rc_r), mean_v, sd_v))
+    finally:
+        conn.close()
+
+    for k_fd in fd_runs:
+        fd_runs[k_fd].sort(key=lambda x: x[0])
+
+    def _lookup_bp(esid: str, st_u: str, lb: str, rc: str, dec_u: str) -> dict[str, Any] | None:
+        entry = sys_art_idx.get((esid, st_u, lb, rc))
+        if entry is None:
+            return None
+        vfs, payloads = entry
+        idx = bisect_right(vfs, dec_u) - 1
+        while idx >= 0:
+            vu, bp = payloads[idx]
+            if vu > dec_u:
+                return bp
+            idx -= 1
+        return None
+
+    n_native_kept = 0
+    n_postmid_replaced = 0
+    n_ll_capped = 0
+    n_fallback = 0
+    out_records: list[dict] = []
+
+    for r in records:
+        st_u = str(r["station"]).upper()
+        day_s = str(r["day"])
+        dec_u = str(r["decision_at_utc"])
+        tz_s = zones.get(st_u) or zones.get(str(r["station"])) or "UTC"
+        ds_dt = NGR.local_day_start_utc(day_s, tz_s)
+        try:
+            dec_dt = datetime.fromisoformat(dec_u.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            dec_dt = None
+        is_post_mid_dec = bool(ds_dt is not None and dec_dt is not None and dec_dt > ds_dt)
+
+        m_out: dict[str, list[float]] = {}
+        for fam, mv in (r.get("moments") or {}).items():
+            orig_mu, orig_sd = float(mv[0]), float(mv[1])
+            if fam not in sys_by_fam or ds_dt is None:
+                m_out[fam] = [round(orig_mu, 4), round(orig_sd, 4)]
+                continue
+            cand = fd_runs.get((st_u, day_s, fam))
+            best_run = None
+            if cand:
+                for row_fd in cand:
+                    if row_fd[0] <= dec_u:
+                        if best_run is None or row_fd[1] >= best_run[1]:
+                            best_run = row_fd
+                    else:
+                        break
+            if best_run is None:
+                m_out[fam] = [round(orig_mu, 4), round(orig_sd, 4)]
+                n_fallback += 1
+                continue
+            _eff_k, ri_u, rc_s, rm_raw, rsd_raw = best_run
+            ri_dt = datetime.fromisoformat(ri_u.replace("Z", "+00:00")).astimezone(timezone.utc)
+            lh = (ds_dt - ri_dt).total_seconds() / 3600.0
+            lb = "h00_12" if lh < 12.0 else ("h12_24" if lh < 24.0 else ("h24_48" if lh < 48.0 else "h48_plus"))
+            bp = _lookup_bp(sys_by_fam[fam], st_u, lb, rc_s, dec_u)
+            if bp is None:
+                m_out[fam] = [round(orig_mu, 4), round(orig_sd, 4)]
+                n_fallback += 1
+                continue
+            b_served = OOS._resolved_bias_c(rm_raw, bp)
+            ll_shift = float(bp.get("logloss_shift_c") or 0.0)
+            if abs(ll_shift) > soft_cap_c:
+                n_ll_capped += 1
+            dcap = NGR.soft_cap_llshift_c(ll_shift, cap_c=soft_cap_c) - ll_shift
+            mu_fd = rm_raw + b_served
+            sd_v = orig_sd
+            if is_post_mid_dec and (orig_mu < mu_fd - 1.5 or (orig_sd < 0.45 and abs(orig_mu - mu_fd) > 1.5)):
+                mu_v = mu_fd + dcap
+                if orig_sd < 0.45:
+                    sd_v = max(orig_sd, rsd_raw)
+                n_postmid_replaced += 1
+            else:
+                mu_v = orig_mu + dcap
+                n_native_kept += 1
+            m_out[fam] = [round(mu_v, 4), round(sd_v, 4)]
+        nr = dict(r)
+        nr["moments"] = m_out
+        out_records.append(nr)
+
+    del sys_art_idx, fd_runs
+    gc.collect()
+    return out_records, {
+        "s3b_fullday_entries_applied": n_native_kept + n_postmid_replaced,
+        "s3b_native_fullday_softcapped": n_native_kept,
+        "s3b_postmid_cliff_replaced": n_postmid_replaced,
+        "ll_shift_gt_soft_cap_count": n_ll_capped,
+        "s3b_fallback_entries": n_fallback,
+    }
+
+
+def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: bool = False) -> dict:
     from bayes_basket_target import listing_forecast_f as LF  # noqa: PLC0415
     from bayes_basket_target.deterministic_forecast_family import global_roster  # noqa: PLC0415
     from bayes_basket_target.regional_point_store import HOT_REGIONAL_POINT_DB, attach_regional_point_store  # noqa: PLC0415
@@ -2466,6 +2708,16 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
             pass
     records.extend(fresh_records)
     records.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r["decision_at_utc"])))
+    v16_transform_counts: dict[str, int] | None = None
+    if v16:
+        records, v16_transform_counts = _apply_v16_surgical_s3b_and_full_day_guard(
+            records,
+            db=db,
+            start=start,
+            end=end,
+            zones=zones,
+            soft_cap_c=NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C,
+        )
     counts = {
         "stations": len(truth_by_st),
         "station_days": fresh_counts["station_days"] + cached_sd_hits,
@@ -2515,8 +2767,18 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
     )
     df_val = NGR.theta_df(theta)
     theta_rounded = [round(float(t), 6) for t in theta]
-    return {
-        "schema": NGR.FIT_SCHEMA, "schema_version": NGR.RULE_VERSION, "rule": NGR.RULE_VERSION,
+    ens_station_mae = {k: dict(v) for k, v in (aux.get("ens_station_mae") or {}).items()}
+    ens_fleet_mae = dict(aux.get("ens_fleet_mae") or {})
+    if NGR.WN3_FAMILY in NGR.FAMILIES:
+        if NGR.WN3_FAMILY not in ens_station_mae and NGR.WN3_PRODUCT in station_mae:
+            ens_station_mae[NGR.WN3_FAMILY] = dict(station_mae[NGR.WN3_PRODUCT])
+        if NGR.WN3_FAMILY not in ens_fleet_mae and NGR.WN3_PRODUCT in fleet_mae:
+            ens_fleet_mae[NGR.WN3_FAMILY] = round(float(fleet_mae[NGR.WN3_PRODUCT]), 4)
+
+    payload_out: dict[str, Any] = {
+        "schema": NGR.FIT_SCHEMA_V16 if v16 else NGR.FIT_SCHEMA,
+        "schema_version": NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION,
+        "rule": NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION,
         "fitted_at_utc": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "window": [start, end], "families": list(NGR.FAMILIES),
         "det_products": list(NGR.DET_PRODUCTS), "regional_products": list(NGR.REGIONAL_PRODUCTS),
@@ -2533,6 +2795,8 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
         "sflux_stations": aux["sflux_stations"],
         "ens_band_offset": ens_band_offset,
         "ens_skill_mult": ens_skill_mult,
+        "ens_station_mae": ens_station_mae,
+        "ens_fleet_mae": ens_fleet_mae,
         "all_band_ens_skill": True,
         "station_rad_prior": station_rad_prior,
         "station_sd_mult": station_sd_mult,
@@ -2544,6 +2808,12 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int) -> di
         "score_from_decision_utc": NGR.SCORE_FROM_DECISION_UTC, "walk_forward": forward,
         "counts": counts, "elapsed_seconds": {"collect": round(collected, 1), "total": round(time.time() - started, 1)},
     }
+    if v16:
+        payload_out["half_bucket_llshift_soft_cap_c"] = NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C
+        payload_out["full_day_ensemble_guard"] = True
+        payload_out["arm04_curve_rule"] = P5_CURVE.ARM04_CURVE_RULE
+        payload_out["v16_transform_counts"] = v16_transform_counts or {}
+    return payload_out
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -2588,24 +2858,36 @@ def _spawn_auto_panel_sync() -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", type=Path, default=DB)
-    parser.add_argument("--out", type=Path, default=NGR.FIT_ARTIFACT_PATH)
+    parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--stations", default="")
     parser.add_argument("--days", type=int, default=WINDOW_DAYS)
+    parser.add_argument("--v16", action="store_true", help="Fit P0 v16 (surgical S3b 0.40 C soft-cap + full-day guard) and emit co-existing p0_ngr_fit_v16.json")
+    parser.add_argument("--v15", action="store_true", help="Force legacy P0 v15 fit even when p0_ngr_active_pointer.json points to p0_ngr_v16")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-panel-sync", action="store_true", help="Skip detached auto L2 panel sync after production write")
     args = parser.parse_args()
+    use_v16 = bool(args.v16)
+    if not use_v16 and not args.v15 and NGR.ACTIVE_POINTER_PATH.is_file():
+        try:
+            _ptr = json.loads(NGR.ACTIVE_POINTER_PATH.read_text(encoding="utf-8"))
+            if str(_ptr.get("active_namespace") or "").strip() == NGR.RULE_VERSION_V16:
+                use_v16 = True
+        except Exception:
+            pass
+    out_path: Path = args.out or (NGR.FIT_ARTIFACT_PATH_V16 if use_v16 else NGR.FIT_ARTIFACT_PATH)
     stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()] or None
-    payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days)
+    payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days, v16=use_v16)
     wf = payload["walk_forward"]
-    print(json.dumps({"n_records": payload["n_records"], "n_days": payload["n_days"],
+    print(json.dumps({"schema": payload["schema"], "n_records": payload["n_records"], "n_days": payload["n_days"],
                       "df": payload["df"], "theta": dict(zip(NGR.THETA_NAMES, payload["theta"])),
                       "copula_calibrator": payload["copula_calibrator"],
                       "walk_forward": wf, "elapsed": payload["elapsed_seconds"]}, ensure_ascii=False))
     if not args.dry_run:
-        _write(args.out, payload)
-        print(f"wrote {args.out}")
+        _write(out_path, payload)
+        print(f"wrote {out_path}")
         try:
-            is_prod_out = args.out.resolve() == NGR.FIT_ARTIFACT_PATH.resolve()
+            resolved_out = out_path.resolve()
+            is_prod_out = resolved_out in (NGR.FIT_ARTIFACT_PATH.resolve(), NGR.FIT_ARTIFACT_PATH_V16.resolve())
         except OSError:
             is_prod_out = False
         if is_prod_out and not args.no_panel_sync:

@@ -2490,11 +2490,16 @@ def _is_d2_or_later_scope(
 
 
 def _p0_ngr_artifact_signature(nwp_runtime_root: Path) -> str:
-    """Cheap stat signature of ``p0_ngr_fit.json`` so daily refits re-trigger D2."""
+    """Cheap stat signature of active P0 NGR fit artifact (v16 pointer or legacy v15) so daily refits re-trigger D2."""
 
     try:
-        st = (Path(nwp_runtime_root) / "p0_ngr_fit.json").stat()
-        return f"{st.st_mtime_ns}:{st.st_size}"
+        from . import p0_ngr as _p0_ngr_mod
+
+        active_path = _p0_ngr_mod.resolve_active_fit_artifact_path()
+        if not active_path.is_file():
+            active_path = Path(nwp_runtime_root) / "p0_ngr_fit.json"
+        st = active_path.stat()
+        return f"{active_path.name}:{st.st_mtime_ns}:{st.st_size}"
     except OSError:
         return ""
 

@@ -138,6 +138,7 @@ STOP_POLICY_P1_MID = "p1_mid"
 STOP_POLICY_DUAL_MODEL_MID = "dual_model_mid"
 LOCK_CAP_MIN_PEAK_LOCKED: float = 0.72
 LOCK_CAP_MAX_POST_PK_ADV: float = 0.05
+CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE: float = 0.001
 
 
 def is_pure_p1_mode(
@@ -1124,6 +1125,115 @@ def bayes_product_rival_odds_ratio(
     return round(max_ratio, 6)
 
 
+def detect_mode_inversion_1b(
+    *,
+    ordered_buckets: Sequence[str],
+    selected_bucket: str,
+    p1_map: Mapping[str, float],
+    by_bucket: Mapping[str, Mapping[str, Any]],
+    hard_excluded_buckets: Sequence[str] | set[str] | frozenset[str] = (),
+    min_pair_p_exec: float = 0.72,
+    min_leg_p_exec_2b: float = 0.18,
+) -> tuple[bool, str | None]:
+    """Detect orderbook mode-inversion on a ``TAKER_1B`` candidate (L2 v2 Plan B Arm-04).
+
+    Returns ``(True, market_mode_bucket)`` when a live non-excluded rival bucket
+    strictly leads the selected bucket in two-sided orderbook mid price AND is
+    entangled with the selected bucket under ``P1`` (``P1(sel) + P1(mkt) >= min_pair_p_exec``
+    or ``P1(mkt) >= min_leg_p_exec_2b``). When triggered, ``TAKER_1B`` is vetoed so
+    execution cleanly falls through to ``TAKER_2B``.
+    """
+    hard_set = (
+        hard_excluded_buckets
+        if isinstance(hard_excluded_buckets, (set, frozenset))
+        else {str(b) for b in (hard_excluded_buckets or ())}
+    )
+    sel_bkt = str(selected_bucket or "")
+    mids: dict[str, float] = {}
+    for b in ordered_buckets:
+        b_str = str(b)
+        if b_str in hard_set:
+            continue
+        f = book_features(by_bucket.get(b_str))
+        bb = _finite_float(f.get("best_bid"))
+        ba = _finite_float(f.get("best_ask"))
+        if bb is not None and ba is not None and bb > 0.0 and ba >= bb:
+            mids[b_str] = 0.5 * (bb + ba)
+    if not mids or sel_bkt not in mids:
+        return False, None
+    mkt_mode_bkt = max(mids.keys(), key=lambda b: mids[b])
+    if mkt_mode_bkt == sel_bkt or mids[mkt_mode_bkt] <= mids[sel_bkt] + 1e-6:
+        return False, mkt_mode_bkt
+    p1_sel = float(p1_map.get(sel_bkt, 0.0))
+    p1_mkt = float(p1_map.get(mkt_mode_bkt, 0.0))
+    entangled = (
+        (p1_sel + p1_mkt >= float(min_pair_p_exec) - 1e-9)
+        or (p1_mkt >= float(min_leg_p_exec_2b) - 1e-9)
+    )
+    return (bool(entangled), mkt_mode_bkt)
+
+
+def min5_post_rounding_net_ev_1b_refusal(
+    *,
+    shares: float,
+    cost_usdc: float,
+    p_exec: float,
+    p1: float,
+    req_edge: float,
+    spread: float | None,
+    spread_penalty_k: float = 0.35,
+    spread_free_allowance: float = 0.04,
+    min_model_confirm_edge: float = 0.04,
+    recycle_friction_per_share: float = CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE,
+) -> str | None:
+    """Verify true net EV after 5-share minimum venue rounding & ``0.999`` recycle friction (``TAKER_1B``)."""
+    sh = _finite_float(shares)
+    cost = _finite_float(cost_usdc)
+    if sh is None or cost is None or sh <= 0.0 or cost <= 0.0:
+        return None
+    eff_px = cost / sh
+    fric = max(0.0, float(recycle_friction_per_share))
+    sp_v = _finite_float(spread)
+    sp_cost = (
+        float(spread_penalty_k) * max(0.0, sp_v - float(spread_free_allowance))
+        if sp_v is not None
+        else 0.0
+    )
+    ev_net = float(p_exec) * (sh - fric * sh) - cost
+    net_edge_after_round = (float(p_exec) * (1.0 - fric)) - eff_px - sp_cost
+    if (
+        ev_net <= 0.0
+        or net_edge_after_round < float(req_edge) - 1e-9
+        or (float(p1) - eff_px) < float(min_model_confirm_edge) - 1e-9
+    ):
+        return f"min5_1b_net_ev_fail:ev={ev_net:.4f},net_ed={net_edge_after_round:.4f}<{float(req_edge):.4f}"
+    return None
+
+
+def min5_post_rounding_net_ev_2b_refusal(
+    *,
+    shares_1: float,
+    shares_2: float,
+    p1_1: float,
+    p1_2: float,
+    total_cost_usdc: float,
+    min_pair_share_ev_roi_2b: float = 0.06,
+    recycle_friction_per_share: float = CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE,
+) -> str | None:
+    """Verify true net EV & share-weighted ROI after 5-share rounding & ``0.999`` recycle friction (``TAKER_2B``)."""
+    q1 = _finite_float(shares_1)
+    q2 = _finite_float(shares_2)
+    tot_cost = _finite_float(total_cost_usdc)
+    if q1 is None or q2 is None or tot_cost is None or tot_cost <= 0.0:
+        return None
+    fric = max(0.0, float(recycle_friction_per_share))
+    ev_net = float(p1_1) * q1 * (1.0 - fric) + float(p1_2) * q2 * (1.0 - fric) - tot_cost
+    min_roi = float(min_pair_share_ev_roi_2b)
+    if ev_net <= 0.0 or (ev_net / tot_cost) < min_roi - 1e-9:
+        return f"min5_2b_net_ev_fail:ev={ev_net:.4f},roi={ev_net / tot_cost:.4f}<{min_roi:.4f}"
+    return None
+
+
 def select_seb_bsm_p1_action(
     *,
     ordered_buckets: Sequence[str],
@@ -1495,6 +1605,23 @@ def select_seb_bsm_p1_action(
             if best_1b is None or score > best_1b["score"]:
                 best_1b = cand
 
+    mode_inv_veto_reason: str | None = None
+    if best_1b is not None and bool(c.get("mode_inversion_1b_veto_to_2b", False)):
+        inv_hit, mkt_mode_bkt = detect_mode_inversion_1b(
+            ordered_buckets=ordered,
+            selected_bucket=str(best_1b["bucket"]),
+            p1_map=p1_map,
+            by_bucket=by_bucket,
+            hard_excluded_buckets=hard_set,
+            min_pair_p_exec=float(c.get("min_pair_p_exec", 0.72)),
+            min_leg_p_exec_2b=float(c.get("min_leg_p_exec_2b", 0.18)),
+        )
+        if inv_hit and mkt_mode_bkt is not None:
+            best_raw["mode_inversion_1b_vetoed"] = True
+            best_raw["market_mode_bucket"] = mkt_mode_bkt
+            mode_inv_veto_reason = f"mode_inversion_1b_vetoed:{best_1b['bucket']}<mkt_mode={mkt_mode_bkt}"
+            best_1b = None
+
     if best_1b is not None:
         return {"selected": best_1b, "best_raw": best_raw, "refusal": None}
 
@@ -1632,6 +1759,12 @@ def select_seb_bsm_p1_action(
                 "refusal": None,
             }
 
+    if mode_inv_veto_reason:
+        return {
+            "selected": None,
+            "best_raw": best_raw,
+            "refusal": mode_inv_veto_reason,
+        }
     if not dual_same_mode:
         return {
             "selected": None,
@@ -4497,6 +4630,18 @@ def plan_seb_edge_stop(
                         {"pair_cost_sum": pair_sum_c},
                     )
                     continue
+            if bool(cfg.get("min5_post_rounding_net_ev_filter", False)):
+                min5_comp_err = min5_post_rounding_net_ev_2b_refusal(
+                    shares_1=sh_f,
+                    shares_2=sh_m,
+                    p1_1=p1_f,
+                    p1_2=p1_m,
+                    total_cost_usdc=tot_c_c,
+                    min_pair_share_ev_roi_2b=min_share_ev_roi_c,
+                )
+                if min5_comp_err:
+                    refuse_2b_comp(min5_comp_err, {"pair_cost_sum": pair_sum_c})
+                    continue
             fee_m = taker_fee_usdc(px_m, sh_m, fee_rate)
             day_budget_left = _budget_left(event_date)
             if cost_m + fee_m > day_budget_left + 1e-9:
@@ -4895,6 +5040,18 @@ def plan_seb_edge_stop(
                 if tot_c_s > 0.0 and ev_min_2b < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
                     refuse_2b(f"pair_share_ev_low:{ev_min_2b / tot_c_s - 1.0:+.3f}<{min_share_ev_roi:+.3f}")
                     continue
+            if bool(cfg.get("min5_post_rounding_net_ev_filter", False)):
+                min5_2b_err = min5_post_rounding_net_ev_2b_refusal(
+                    shares_1=float(sized_pair["legs"][0]["shares"]),
+                    shares_2=float(sized_pair["legs"][1]["shares"]),
+                    p1_1=float(lp1["p1"]),
+                    p1_2=float(lp2["p1"]),
+                    total_cost_usdc=float(sized_pair["total_cost_usdc"]),
+                    min_pair_share_ev_roi_2b=min_share_ev_roi,
+                )
+                if min5_2b_err:
+                    refuse_2b(min5_2b_err)
+                    continue
 
             leg_specs = [
                 (b1_name, b2_name, tok1, m1, lp1, sized_pair["legs"][0]),
@@ -5177,6 +5334,21 @@ def plan_seb_edge_stop(
                 continue
             shares = float(sized["shares"])
             cost = float(sized["cost_usdc"])
+            if bool(cfg.get("min5_post_rounding_net_ev_filter", False)):
+                min5_1b_err = min5_post_rounding_net_ev_1b_refusal(
+                    shares=shares,
+                    cost_usdc=cost,
+                    p_exec=float(selected["p_exec"]),
+                    p1=float(selected["p1"]),
+                    req_edge=req_e,
+                    spread=sp_val_1b,
+                    spread_penalty_k=sp_pen_1b,
+                    spread_free_allowance=sp_free_1b,
+                    min_model_confirm_edge=min_confirm_1b,
+                )
+                if min5_1b_err:
+                    refuse_1b(min5_1b_err, size_extra)
+                    continue
             fee = taker_fee_usdc(price, shares, fee_rate)
             exec_cand = EXECUTION_CANDIDATE
             ord_type = "FOK"
@@ -5619,6 +5791,7 @@ __all__ = [
     "BRAKE_MODE_LCB_VAR",
     "BRAKE_MODE_LEGACY_DISAGREE_K",
     "BRAKE_MODE_P1_ENTROPY",
+    "CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE",
     "EVALUATION_TABLE",
     "EXECUTION_CANDIDATE",
     "INTENT_PREFIX",
@@ -5639,6 +5812,7 @@ __all__ = [
     "classify_seb_bsm_regime",
     "compute_pure_seb_probabilities",
     "compute_seb_bsm_p1_joint_belief",
+    "detect_mode_inversion_1b",
     "ensure_lane_schema",
     "evaluate_overpriced_take_profit",
     "evaluate_stop_loss_mid",
@@ -5646,6 +5820,8 @@ __all__ = [
     "is_pure_p1_mode",
     "lane_cost_today",
     "low_price_falling_knife_penalty",
+    "min5_post_rounding_net_ev_1b_refusal",
+    "min5_post_rounding_net_ev_2b_refusal",
     "open_peak_edge_floor",
     "plan_seb_edge_stop",
     "prepeak_horizon_penalty",

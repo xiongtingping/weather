@@ -1118,6 +1118,49 @@ def _interval_probability(
     }
 
 
+def _latest_full_day_member_values(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    system_id: str,
+    timezone_name: str,
+    decision_at_utc: str,
+) -> tuple[list[float], str] | None:
+    """Latest strict-as-of full-day (``native_run_init_utc <= local 00:00``) member vector from SSOT."""
+
+    day_start = p0_ngr.local_day_start_utc(event_date, timezone_name)
+    if day_start is None:
+        return None
+    mid_iso = day_start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        rows = conn.execute(
+            "SELECT native_run_init_utc, archive_query_at_utc, member_id, raw_tmax_c "
+            "FROM calibration_native_ensemble_historical_member_run "
+            "WHERE station_id=? AND target_local_date=? AND ensemble_system_id=? "
+            "AND qc_status='ACCEPTED' AND native_run_init_utc<=? AND archive_query_at_utc<=?",
+            (station_id, event_date, system_id, mid_iso, decision_at_utc),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+    if not rows:
+        return None
+    best_init = max(str(r[0]) for r in rows if r[0])
+    by_member: dict[str, tuple[str, float]] = {}
+    for init_u, q_u, m_id, val in rows:
+        if str(init_u) != best_init or val is None:
+            continue
+        m_key = str(m_id)
+        q_str = str(q_u or "")
+        prev = by_member.get(m_key)
+        if prev is None or q_str >= prev[0]:
+            by_member[m_key] = (q_str, float(val))
+    values = [v for _q, v in by_member.values()]
+    if len(values) < 5:
+        return None
+    return values, best_init
+
+
 def _calibrated_system_probability(
     *,
     values: Sequence[float],
@@ -1125,6 +1168,7 @@ def _calibrated_system_probability(
     bias_parameters: Mapping[str, Any],
     spread_parameters: Mapping[str, Any],
     reliability_parameters: Mapping[str, Any],
+    soft_cap_llshift_c: float | None = None,
 ) -> dict[str, float]:
     current = [float(value) for value in values]
     mean = sum(current) / len(current)
@@ -1143,7 +1187,9 @@ def _calibrated_system_probability(
         raise ContractError(
             "native_ensemble_p0_calibration_correction_form_unsupported"
         )
-    bias = _resolved_bias_c(mean, bias_parameters)
+    bias = _resolved_bias_c(
+        mean, bias_parameters, soft_cap_llshift_c=soft_cap_llshift_c,
+    )
     # Every shift the artifact could ever apply is range-checked, not just
     # the one today's level selects: a bin holding an insane number is a
     # malformed artifact even on the days it is not chosen.
@@ -4948,6 +4994,27 @@ def compile_native_ensemble_p0(
     system_calibration_lead_by_system: dict[str, str | None] = {}
     system_spread_factor: dict[str, float] = {}
     deferred_provisional: list[tuple[str, Any, str]] = []
+    # P0 v16 cutover: load active NGR fit once so surgical S3b half-bucket
+    # soft-cap and full-day ensemble run guard (native_run_init_utc <= local
+    # 00:00) engage atomically when FIT_SCHEMA_V16 is active while keeping
+    # legacy v14/v15 artifacts 100% bit-for-bit untouched.
+    active_p0_ngr_fit = p0_ngr.load_fit_artifact()
+    v16_active = bool(
+        isinstance(active_p0_ngr_fit, Mapping)
+        and active_p0_ngr_fit.get("schema") == p0_ngr.FIT_SCHEMA_V16
+    )
+    v16_llshift_soft_cap_c: float | None = (
+        float(
+            active_p0_ngr_fit.get("half_bucket_llshift_soft_cap_c")
+            or p0_ngr.HALF_BUCKET_LLSHIFT_SOFT_CAP_C
+        )
+        if v16_active and isinstance(active_p0_ngr_fit, Mapping)
+        else None
+    )
+    effective_run_init_by_system: dict[str, Any] = dict(
+        official_lineage.get("run_init_utc_by_system") or {}
+    )
+    full_day_replaced_systems: dict[str, dict[str, str]] = {}
     for system_id in system_ids:
         if system_id in provisional_rider_ids:
             # Zero certified weight: no calibration demanded, no probability
@@ -4996,6 +5063,33 @@ def compile_native_ensemble_p0(
             raise ContractError(
                 "native_ensemble_p0_member_set_incomplete"
             )
+        if (
+            v16_active
+            and official_snapshot
+            and system_id in effective_run_init_by_system
+            and not p0_ngr.is_full_day_ensemble_run(
+                effective_run_init_by_system[system_id],
+                event_date,
+                timezone_name,
+            )
+        ):
+            fd_hit = _latest_full_day_member_values(
+                conn,
+                station_id=station_id,
+                event_date=event_date,
+                system_id=system_id,
+                timezone_name=timezone_name,
+                decision_at_utc=decision_at_utc,
+            )
+            if fd_hit is not None:
+                fd_vals, fd_init_utc = fd_hit
+                orig_init_utc = str(effective_run_init_by_system[system_id])
+                members = [{"raw_tmax_c": v} for v in fd_vals]
+                effective_run_init_by_system[system_id] = fd_init_utc
+                full_day_replaced_systems[system_id] = {
+                    "from_init_utc": orig_init_utc,
+                    "to_init_utc": fd_init_utc,
+                }
         system_run_cycle = str(
             official_lineage["run_cycle_by_system"].get(system_id)
             or ""
@@ -5265,6 +5359,7 @@ def compile_native_ensemble_p0(
                     json.loads(str(system_artifact[1]))
                 ),
                 reliability_parameters=reliability_parameters,
+                soft_cap_llshift_c=v16_llshift_soft_cap_c,
             )
         )
         raw_center = (
@@ -5276,7 +5371,11 @@ def compile_native_ensemble_p0(
         # the bias a peer can see -- and borrow -- is the shift this run's
         # own level selects: the number actually moving today's centre, not
         # a bin nobody is standing in.
-        resolved_bias_c = _resolved_bias_c(raw_center, bias_parameters)
+        resolved_bias_c = _resolved_bias_c(
+            raw_center,
+            bias_parameters,
+            soft_cap_llshift_c=v16_llshift_soft_cap_c,
+        )
         calibrated_system_centers_c[system_id] = (
             raw_center + resolved_bias_c
         )
@@ -5592,7 +5691,7 @@ def compile_native_ensemble_p0(
         ),
         hours_to_settlement=hours_to_settlement,
         radiation_standardised=(synoptic_cooling_receipt or {}).get("standardised"),
-        fit=p0_ngr.load_fit_artifact(),
+        fit=active_p0_ngr_fit,
         station_id=station_id,
         system_weights=system_weights,
         inversion_fog_readonly=p0_ngr.read_pre_event_inversion_fog(
@@ -5606,6 +5705,14 @@ def compile_native_ensemble_p0(
         windspeed_10m_max_kmh=windspeed_10m_max_kmh,
         icon_eps_cycle=(official_lineage.get("run_cycle_by_system") or {}).get(
             "DWD_ICON_GLOBAL_EPS"
+        ),
+        run_init_utc_by_system=(
+            effective_run_init_by_system if v16_active else None
+        ),
+        event_date=event_date if v16_active else None,
+        settlement_timezone=timezone_name if v16_active else None,
+        full_day_replaced_systems=(
+            full_day_replaced_systems if (v16_active and full_day_replaced_systems) else None
         ),
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])

@@ -187,6 +187,34 @@ V36_SHAPE_AGGREGATION_MODE: str = "SKILL_AGE_DELTA_STITCH_V4_P5"
 V36_FEATURE_PROFILE: str = FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1
 V36_ARM_EF_RH_FALLBACK: float = 0.75
 V36_ARM_EF_SW_SCALE_FLOOR: float = 0.15
+# Stage-B v2 (SB_03_BIDIR_2DOF): artifact-driven bidirectional Bayesian precision restoration
+# & sunrise-inversion-hardened midday expectation-mismatch prior decay (zero effect when absent).
+STAGE_B_V2_REQUIRED_MISMATCH_SOURCE: str = "stage_a_v36_expectation_divergence"
+STAGE_B_V2_KAPPA_PREC_MAX: float = 1.5
+STAGE_B_V2_BETA_PREC_MAX: float = 8.0
+STAGE_B_V2_Q_PREC_LO: float = 1.0
+STAGE_B_V2_Q_PREC_HI: float = 4.0
+STAGE_B_V2_DEFAULT_Q_PREC: float = 2.0
+STAGE_B_V2_ALPHA_DECAY_MAX: float = 5.0
+STAGE_B_V2_P_TAU_LO: float = 1.5
+STAGE_B_V2_P_TAU_HI: float = 4.0
+STAGE_B_V2_DEFAULT_P_TAU: float = 2.0
+STAGE_B_V2_CTEMP_MIS_MAX: float = 1.5
+STAGE_B_V2_DEFAULT_CTEMP_MIS: float = 0.50
+STAGE_B_V2_SIGMA_JOINT_FLOOR_C: float = 0.35
+STAGE_B_V2_SIG0_FLOOR_C: float = 0.25
+STAGE_B_V2_SIG0_REF_C: float = 1.20
+STAGE_B_V2_LOG_SIG0_LO: float = -1.60
+STAGE_B_V2_LOG_SIG0_HI: float = 1.40
+STAGE_B_V2_DIS_CAP_C: float = 4.00
+STAGE_B_V2_ETA_CLIP: float = 12.0
+STAGE_B_V2_LOG_G_LO: float = -0.95
+STAGE_B_V2_LOG_G_HI: float = 1.15
+STAGE_B_V2_LAM_SCALE: float = 0.35
+STAGE_B_V2_CLOSS_FLOOR: float = 0.15
+STAGE_B_V2_GMIS_LOG_FLOOR: float = 0.05
+STAGE_B_V2_NEG_INF_LOGIT: float = -1e9
+STAGE_B_V2_EPS_PROB: float = 1e-12
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -2576,6 +2604,8 @@ def validate_artifact(
             dual_bad = stage_a_dual_mode_sign_violations(doc)
             if dual_bad:
                 raise ContractError(f"seb_p1_artifact_dual_mode_stage_a_violation:{len(dual_bad)}:{dual_bad[0]}")
+        if doc.get("stage_b_v2_params") is not None or doc.get("stage_b_v2") is not None:
+            extract_stage_b_v2_params(doc)
         return dict(doc)
 
     if art_schema in {ARTIFACT_SCHEMA, ARTIFACT_SCHEMA_V10, ARTIFACT_SCHEMA_V8, ARTIFACT_SCHEMA_V7, ARTIFACT_SCHEMA_V6, ARTIFACT_SCHEMA_V5, ARTIFACT_SCHEMA_V4}:
@@ -2643,6 +2673,263 @@ def validate_artifact(
                     for v in vec:
                         _finite_float(v, f"seb_p1_artifact_{ov_field}_nonfinite:{mode_name}:{ov_key}:{pk}")
     return dict(doc)
+
+
+def extract_stage_b_v2_params(artifact: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Validate and extract Stage-B v2 bidirectional fusion parameters from an artifact.
+
+    Supports both sealed `stage_b_v2_params` and `stage_b_v2` keys. Returns `None` when
+    absent, explicitly disabled (`enabled=False`), or all active gates are zero (identity
+    nesting), guaranteeing 100% bit-for-bit Stage-B v1 backward compatibility on legacy
+    `v36`/`v34`/`v32` artifacts.
+    """
+    raw = artifact.get("stage_b_v2_params")
+    if raw is None:
+        raw = artifact.get("stage_b_v2")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ContractError("seb_p1_stage_b_v2_params_invalid")
+    if raw.get("enabled") is False:
+        return None
+
+    kappa_prec = _finite_float(raw.get("kappa_prec", 0.0), "seb_p1_stage_b_v2_kappa_prec_nonfinite")
+    beta_prec = _finite_float(raw.get("beta_prec", 0.0), "seb_p1_stage_b_v2_beta_prec_nonfinite")
+    q_prec = _finite_float(raw.get("q_prec", STAGE_B_V2_DEFAULT_Q_PREC), "seb_p1_stage_b_v2_q_prec_nonfinite")
+    alpha_decay = _finite_float(raw.get("alpha_decay", 0.0), "seb_p1_stage_b_v2_alpha_decay_nonfinite")
+    p_tau = _finite_float(raw.get("p_tau", STAGE_B_V2_DEFAULT_P_TAU), "seb_p1_stage_b_v2_p_tau_nonfinite")
+    default_ctm = STAGE_B_V2_DEFAULT_CTEMP_MIS if alpha_decay > 0.0 else 0.0
+    c_temp_mis = _finite_float(raw.get("c_temp_mis", default_ctm), "seb_p1_stage_b_v2_ctemp_mis_nonfinite")
+    mismatch_source = str(raw.get("mismatch_source", STAGE_B_V2_REQUIRED_MISMATCH_SOURCE))
+    sigma_joint_floor_c = _finite_float(
+        raw.get("sigma_joint_floor_c", STAGE_B_V2_SIGMA_JOINT_FLOOR_C),
+        "seb_p1_stage_b_v2_sigma_joint_floor_nonfinite",
+    )
+
+    if mismatch_source != STAGE_B_V2_REQUIRED_MISMATCH_SOURCE:
+        raise ContractError(f"seb_p1_stage_b_v2_mismatch_source_invalid:{mismatch_source}")
+    if not (0.0 <= kappa_prec <= STAGE_B_V2_KAPPA_PREC_MAX):
+        raise ContractError(f"seb_p1_stage_b_v2_kappa_prec_range:{kappa_prec}")
+    if not (0.0 <= beta_prec <= STAGE_B_V2_BETA_PREC_MAX):
+        raise ContractError(f"seb_p1_stage_b_v2_beta_prec_range:{beta_prec}")
+    if not (STAGE_B_V2_Q_PREC_LO <= q_prec <= STAGE_B_V2_Q_PREC_HI):
+        raise ContractError(f"seb_p1_stage_b_v2_q_prec_range:{q_prec}")
+    if not (0.0 <= alpha_decay <= STAGE_B_V2_ALPHA_DECAY_MAX):
+        raise ContractError(f"seb_p1_stage_b_v2_alpha_decay_range:{alpha_decay}")
+    if not (STAGE_B_V2_P_TAU_LO <= p_tau <= STAGE_B_V2_P_TAU_HI):
+        raise ContractError(f"seb_p1_stage_b_v2_p_tau_range:{p_tau}")
+    if not (0.0 <= c_temp_mis <= STAGE_B_V2_CTEMP_MIS_MAX):
+        raise ContractError(f"seb_p1_stage_b_v2_ctemp_mis_range:{c_temp_mis}")
+    if sigma_joint_floor_c <= 0.0:
+        raise ContractError(f"seb_p1_stage_b_v2_sigma_joint_floor_range:{sigma_joint_floor_c}")
+
+    if kappa_prec == 0.0 and beta_prec == 0.0 and alpha_decay == 0.0:
+        return None
+    return {
+        "kappa_prec": kappa_prec,
+        "beta_prec": beta_prec,
+        "q_prec": q_prec,
+        "alpha_decay": alpha_decay,
+        "p_tau": p_tau,
+        "c_temp_mis": c_temp_mis,
+        "mismatch_source": mismatch_source,
+        "sigma_joint_floor_c": sigma_joint_floor_c,
+    }
+
+
+def _infer_stage_b_v2_serial_pchip_frame(
+    *,
+    sb_pchip: Any,
+    x0: float,
+    dx: float,
+    w_bin: float,
+    F_u_1d: np.ndarray,
+    shi_raw: np.ndarray,
+    p0_L_1d: np.ndarray,
+    mu0_L: float,
+    sig0_L: float,
+    k_cnt: int,
+    live_mask_1d: np.ndarray,
+    b0: int,
+    n_live: int,
+    tau: float,
+    g_pk: float,
+    s3: Sequence[float],
+    stage_b_v2_params: Mapping[str, Any],
+    d3_params: Mapping[str, Any] | None = None,
+    s_nar: float = 0.0,
+    s_ent: float = 0.0,
+    floor: float = PROBABILITY_FLOOR,
+) -> dict[str, Any]:
+    """Single-frame Stage-B v2 bidirectional precision-restoration & mismatch-decay PCHIP fusion."""
+    x0_a = np.array([float(x0)], dtype=np.float64)
+    dx_a = np.array([float(dx)], dtype=np.float64)
+    wb_a = np.array([float(w_bin)], dtype=np.float64)
+    F_a = np.maximum.accumulate(np.clip(np.asarray(F_u_1d, dtype=np.float64)[None, :], 0.0, 1.0), axis=1)
+    shi_a = np.asarray(shi_raw, dtype=np.float64)[None, :]
+    p0_a = np.asarray(p0_L_1d, dtype=np.float64)[None, :]
+    lm_a = np.asarray(live_mask_1d, dtype=bool)[None, :]
+    kc_a = np.array([int(k_cnt)], dtype=np.int64)
+    b0_a = np.array([int(b0)], dtype=np.int64)
+    nl_a = np.array([int(n_live)], dtype=np.int64)
+    tv_a = np.array([float(tau)], dtype=np.float64)
+    gpk_a = np.array([float(g_pk)], dtype=np.float64)
+    m0_a = np.array([float(mu0_L)], dtype=np.float64)
+    s0_a = np.array([float(sig0_L)], dtype=np.float64)
+
+    if d3_params is not None and isinstance(d3_params.get("params"), Sequence):
+        t_vec = [float(v) for v in d3_params["params"]]
+        c_nar = float(d3_params.get("c_nar", sb_pchip.D3_CNAR_DEFAULT))
+        F_cal, mu_cal, sig_cal, inv_t_eff = sb_pchip.apply_d3_temp_fine_cdf_narrow(
+            x0_a, dx_a, F_a, wb_a, t_vec, tv_a, c_nar=c_nar,
+        )
+    else:
+        _, _, mu_cal, sig_cal = sb_pchip.fine_cdf_to_density_mean_sd(x0_a, dx_a, F_a)
+        F_cal = F_a
+        inv_t_eff = np.ones(1, dtype=np.float64)
+
+    slopes_cal = sb_pchip.pchip_precompute_slopes(F_cal)
+    ps_unsh = sb_pchip.extract_market_pseb_from_cdf(
+        x0_a, dx_a, F_cal, shi_a, kc_a, lm_a, b0_a, nl_a, floor=0.0, slopes=slopes_cal,
+    )
+    p_seb_cal = sb_pchip.apply_floor_live(ps_unsh, lm_a, nl_a, floor=floor)
+
+    # Canonical bucket midpoints reconstructed from right edges & bin width
+    mid = np.zeros((1, int(k_cnt)), dtype=np.float64)
+    mid[0, 0] = shi_a[0, 0] - 0.5 * wb_a[0]
+    if k_cnt > 1:
+        mid[0, 1:] = 0.5 * (shi_a[0, :-1] + shi_a[0, 1:])
+        mid[0, k_cnt - 1] = shi_a[0, k_cnt - 2] + 0.5 * wb_a[0]
+    e_pseb_live = float(np.sum(np.where(lm_a[0], ps_unsh[0], 0.0) * mid[0]))
+
+    tv_cl = max(0.0, min(1.0, float(tau)))
+    rem_v = max(0.0, 1.0 - float(tau))
+    s0_v = max(float(sig0_L), 0.0)
+    ss_v = max(float(sig_cal[0]), 0.0)
+    s0_fl = max(s0_v, STAGE_B_V2_SIG0_FLOOR_C)
+    ss_fl = max(ss_v, STAGE_B_V2_SIG0_FLOOR_C)
+
+    ls0 = max(
+        STAGE_B_V2_LOG_SIG0_LO,
+        min(STAGE_B_V2_LOG_SIG0_HI, math.log(s0_fl / STAGE_B_V2_SIG0_REF_C)),
+    )
+    diff_live = float(mu_cal[0]) - float(mu0_L)
+    dis_f = min(STAGE_B_V2_DIS_CAP_C, abs(diff_live))
+    nar_term = max(0.0, float(s_nar)) * max(0.0, math.log(float(w_bin) / max(ss_v, 0.25 * float(w_bin))))
+    if float(s_ent) > 0.0:
+        ent_term = max(0.0, float(s_ent)) * (1.0 - float(sb_pchip.compute_norm_entropy_live(ps_unsh, lm_a, nl_a)[0]))
+    else:
+        ent_term = 0.0
+
+    # Base Stage-B v1 pooling weight
+    w_raw = float(
+        sb_pchip.expit_np(
+            max(
+                -STAGE_B_V2_ETA_CLIP,
+                min(STAGE_B_V2_ETA_CLIP, float(s3[0]) + float(s3[1]) * float(tau) + max(0.0, float(s3[2])) * float(g_pk)),
+            )
+        )
+    )
+
+    kappa_prec = float(stage_b_v2_params["kappa_prec"])
+    beta_prec = float(stage_b_v2_params["beta_prec"])
+    q_prec = float(stage_b_v2_params["q_prec"])
+    alpha_decay = float(stage_b_v2_params["alpha_decay"])
+    p_tau = float(stage_b_v2_params["p_tau"])
+    c_temp_mis = float(stage_b_v2_params["c_temp_mis"])
+    sig_joint_floor = float(stage_b_v2_params["sigma_joint_floor_c"])
+
+    # Optional morning weight attenuation (default beta_prec = 0.0)
+    if beta_prec > 0.0:
+        excess_var = max(0.0, (ss_fl / s0_fl) ** 2 - 1.0)
+        g_prec = 1.0 / (1.0 + beta_prec * (max(0.0, 1.0 - tv_cl) ** q_prec) * excess_var)
+    else:
+        g_prec = 1.0
+    w_seb_gated = w_raw * g_prec
+
+    # Gate (b): Sunrise-inversion-hardened midday expectation-mismatch prior decay
+    sigma_joint = max(math.hypot(s0_v, ss_v), sig_joint_floor)
+    z_stage_a = abs(e_pseb_live - float(mu0_L)) / sigma_joint
+    if alpha_decay > 0.0:
+        g_mis = max(0.0, min(1.0, 1.0 / (1.0 + alpha_decay * (tv_cl ** p_tau) * (z_stage_a * z_stage_a))))
+    else:
+        g_mis = 1.0
+    w_p0_base = 1.0 - w_seb_gated
+    w_p0_eff = w_p0_base * g_mis
+    w_eff = w_seb_gated / max(w_seb_gated + w_p0_eff, STAGE_B_V2_EPS_PROB)
+
+    # Gate (a): Morning Bayesian precision restoration (<= 0 when sig_seb > sig0 at low tau)
+    r_var = min(1.0, (s0_fl / ss_fl) ** 2)
+    c_loss = max(STAGE_B_V2_CLOSS_FLOOR, 1.0 - w_eff * (1.0 - r_var))
+    delta_log_g_prec = kappa_prec * (rem_v ** q_prec) * math.log(c_loss) if kappa_prec > 0.0 else 0.0
+    # Gate (b) paired disagreement cushion (>= 0 when g_mismatch < 1)
+    delta_log_g_mis = (
+        -c_temp_mis * math.log(max(g_mis, STAGE_B_V2_GMIS_LOG_FLOOR))
+        if (c_temp_mis > 0.0 and alpha_decay > 0.0)
+        else 0.0
+    )
+
+    log_g = max(
+        STAGE_B_V2_LOG_G_LO,
+        min(
+            STAGE_B_V2_LOG_G_HI,
+            float(s3[4])
+            + float(s3[5]) * rem_v
+            + float(s3[6]) * float(tau) * rem_v
+            + float(s3[7]) * rem_v * ls0
+            + max(0.0, float(s3[8])) * dis_f
+            + nar_term
+            + ent_term
+            + delta_log_g_prec
+            + delta_log_g_mis,
+        ),
+    )
+    inv_g = math.exp(-log_g)
+    lam_v = float(
+        STAGE_B_V2_LAM_SCALE
+        * sb_pchip.expit_np(max(-STAGE_B_V2_ETA_CLIP, min(STAGE_B_V2_ETA_CLIP, float(s3[10]))))
+    )
+
+    shift_c = float(s3[9]) * (1.0 - w_eff) * diff_live
+    c_hi_p = sb_pchip.pchip_eval_batch_np(x0_a, dx_a, F_cal, shi_a - shift_c, slopes=slopes_cal)
+    ps_L = sb_pchip.cdf_edges_to_live_probs(c_hi_p, kc_a, lm_a, b0_a, nl_a, floor=0.0)
+
+    log_p0 = np.where(lm_a, np.log(np.maximum(p0_a, STAGE_B_V2_EPS_PROB)), STAGE_B_V2_NEG_INF_LOGIT)
+    log_ps = np.where(lm_a, np.log(np.maximum(ps_L, STAGE_B_V2_EPS_PROB)), STAGE_B_V2_NEG_INF_LOGIT)
+    lp = np.where(lm_a, inv_g * (log_p0 + w_eff * (log_ps - log_p0)), STAGE_B_V2_NEG_INF_LOGIT)
+    p_geo = np.where(lm_a, np.exp(lp - sb_pchip.logsumexp_np(lp, axis=1, keepdims=True)), 0.0)
+    p1_raw = np.where(lm_a, (1.0 - lam_v) * p_geo + lam_v * ((1.0 - w_eff) * p0_a + w_eff * ps_L), 0.0)
+    p1 = sb_pchip.apply_floor_live(p1_raw, lm_a, nl_a, floor=floor)
+
+    return {
+        "p1": p1[0],
+        "p_seb_cal": p_seb_cal[0],
+        "w_raw": w_raw,
+        "w_eff": w_eff,
+        "lam_lin": lam_v,
+        "inv_g": inv_g,
+        "inv_t_seb": float(inv_t_eff[0]),
+        "shift_c": shift_c,
+        "dis": dis_f,
+        "mu_seb_cal_u": float(mu_cal[0]),
+        "sig_seb_cal_u": float(sig_cal[0]),
+        "stage_b_v2_diagnostics": {
+            "g_prec": round(g_prec, 6),
+            "c_loss": round(c_loss, 6),
+            "g_mismatch": round(g_mis, 6),
+            "z_stage_a": round(z_stage_a, 6),
+            "sigma_joint_c": round(sigma_joint, 6),
+            "w_raw": round(w_raw, 6),
+            "w_p0_eff": round(w_p0_eff, 6),
+            "w_eff": round(w_eff, 6),
+            "inv_g": round(inv_g, 6),
+            "kappa_prec": kappa_prec,
+            "alpha_decay": alpha_decay,
+            "c_temp_mis": c_temp_mis,
+            "p_tau": p_tau,
+            "q_prec": q_prec,
+        },
+    }
 
 
 def infer(
@@ -3178,6 +3465,7 @@ def infer(
             return c
 
         loc_tail_seb = max(mu_lk, rm)
+        sbv2_diag: dict[str, Any] | None = None
         if caps.serial_pchip_stage_b:
             # v32+ Form-3 decoupled path (supports enable_d3=True [04B_PLUS] & enable_d3=False [04A]):
             # Stage-A evaluates _mix_cdf ONCE on uniform fine grid; Stage-B is 100% pure NumPy.
@@ -3204,31 +3492,62 @@ def infer(
                 if enable_d3
                 else mode_doc.get("pooling_s3_global_no_d3", s3_eta)
             )
-            v32_out = _sb_pchip.infer_v32_serial_pchip_frame(
-                x0=x0_f,
-                dx=dx_f,
-                w_bin=w_bin_f,
-                F_u_1d=F_u_fine,
-                shi_raw=shi_raw,
-                p0_L_1d=p0_L,
-                mu0_L=mu0_L,
-                sig0_L=sig0_L,
-                k_cnt=k_cnt,
-                live_mask_1d=live_mask,
-                b0=b0,
-                n_live=len(live_idx),
-                tau=tv,
-                g_pk=g_pk_v28,
-                s3=eff_s3,
-                d3_params=(d3_cfg if enable_d3 else None),
-                s_nar=(float(mode_doc.get("stage_b_s_nar", 0.0)) if enable_d3 else 0.0),
-                s_ent=(float(mode_doc.get("stage_b_s_ent", 0.0)) if enable_d3 else 0.0),
-                floor=float(floor),
-            )
-            p_seb_v = np.asarray(v32_out["p_seb_cal"], dtype=float)
-            out = np.asarray(v32_out["p1"], dtype=float)
-            w_eff = float(v32_out["w_raw"])
-            lam_lin = float(v32_out["lam_lin"])
+            sbv2_params = extract_stage_b_v2_params(artifact)
+            if sbv2_params is not None:
+                v32_out = _infer_stage_b_v2_serial_pchip_frame(
+                    sb_pchip=_sb_pchip,
+                    x0=x0_f,
+                    dx=dx_f,
+                    w_bin=w_bin_f,
+                    F_u_1d=F_u_fine,
+                    shi_raw=shi_raw,
+                    p0_L_1d=p0_L,
+                    mu0_L=mu0_L,
+                    sig0_L=sig0_L,
+                    k_cnt=k_cnt,
+                    live_mask_1d=live_mask,
+                    b0=b0,
+                    n_live=len(live_idx),
+                    tau=tv,
+                    g_pk=g_pk_v28,
+                    s3=eff_s3,
+                    stage_b_v2_params=sbv2_params,
+                    d3_params=(d3_cfg if enable_d3 else None),
+                    s_nar=(float(mode_doc.get("stage_b_s_nar", 0.0)) if enable_d3 else 0.0),
+                    s_ent=(float(mode_doc.get("stage_b_s_ent", 0.0)) if enable_d3 else 0.0),
+                    floor=float(floor),
+                )
+                p_seb_v = np.asarray(v32_out["p_seb_cal"], dtype=float)
+                out = np.asarray(v32_out["p1"], dtype=float)
+                w_eff = float(v32_out["w_eff"])
+                lam_lin = float(v32_out["lam_lin"])
+                sbv2_diag = dict(v32_out["stage_b_v2_diagnostics"])
+            else:
+                v32_out = _sb_pchip.infer_v32_serial_pchip_frame(
+                    x0=x0_f,
+                    dx=dx_f,
+                    w_bin=w_bin_f,
+                    F_u_1d=F_u_fine,
+                    shi_raw=shi_raw,
+                    p0_L_1d=p0_L,
+                    mu0_L=mu0_L,
+                    sig0_L=sig0_L,
+                    k_cnt=k_cnt,
+                    live_mask_1d=live_mask,
+                    b0=b0,
+                    n_live=len(live_idx),
+                    tau=tv,
+                    g_pk=g_pk_v28,
+                    s3=eff_s3,
+                    d3_params=(d3_cfg if enable_d3 else None),
+                    s_nar=(float(mode_doc.get("stage_b_s_nar", 0.0)) if enable_d3 else 0.0),
+                    s_ent=(float(mode_doc.get("stage_b_s_ent", 0.0)) if enable_d3 else 0.0),
+                    floor=float(floor),
+                )
+                p_seb_v = np.asarray(v32_out["p_seb_cal"], dtype=float)
+                out = np.asarray(v32_out["p1"], dtype=float)
+                w_eff = float(v32_out["w_raw"])
+                lam_lin = float(v32_out["lam_lin"])
         else:
             # Backward-compatible v11..v31 path: 100% bit-exact zero drift preserved.
             c_hi_s = _mix_cdf(shi_raw, mu_lk)
@@ -3423,6 +3742,8 @@ def infer(
             receipt_v11["stage_a_physics_schema"] = mode_stage_a_schema
             if kalman_diag is not None:
                 receipt_v11["kalman_state"] = kalman_diag
+        if sbv2_diag is not None:
+            receipt_v11["stage_b_v2_diagnostics"] = sbv2_diag
         return _seal(receipt_v11)
 
     raw_expected_tmax = censored_student_t_expectation(mu_fut, sigma_fut, nu, rm)

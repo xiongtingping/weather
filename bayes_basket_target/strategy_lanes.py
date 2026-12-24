@@ -25,6 +25,11 @@ from typing import Any
 SCHEMA = "basket_strategy_lanes_v1"
 ENV_VAR = "PM_STRATEGY_LANES_PATH"
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "trading" / "strategy_lanes_v1.json"
+ACTIVE_POINTER_PATH = Path(__file__).resolve().parents[1] / "config" / "trading" / "strategy_lanes_active_pointer.json"
+_SEB_V2_BOOL_FLAGS: tuple[str, ...] = (
+    "mode_inversion_1b_veto_to_2b",
+    "min5_post_rounding_net_ev_filter",
+)
 
 KNOWN_STAGES: tuple[str, ...] = ("P0", "P1")
 
@@ -164,6 +169,8 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_ask": 0.76,
     "max_spread": 0.10,
     "require_bayes_product_dominance_1b": True,
+    "mode_inversion_1b_veto_to_2b": False,
+    "min5_post_rounding_net_ev_filter": False,
     "min_ask_depth_usdc": 1.50,
     "max_leg_notional_usdc": 3.85,
     "enable_2b_cover": True,
@@ -262,11 +269,33 @@ DEFAULT_LANES: dict[str, dict[str, Any]] = {
 }
 
 
+def _resolve_active_pointer_path() -> Path | None:
+    """Resolve co-existing ``strategy_lanes_active_pointer.json`` if present and valid."""
+    try:
+        if not ACTIVE_POINTER_PATH.is_file():
+            return None
+        doc = json.loads(ACTIVE_POINTER_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    raw = str(doc.get("config_path") or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = ACTIVE_POINTER_PATH.parents[2] / candidate
+    return candidate if candidate.is_file() else None
+
+
 def config_path(path: Path | str | None = None) -> Path:
     if path is not None:
         return Path(path)
     override = os.environ.get(ENV_VAR, "").strip()
-    return Path(override) if override else DEFAULT_PATH
+    if override:
+        return Path(override)
+    pointed = _resolve_active_pointer_path()
+    return pointed if pointed is not None else DEFAULT_PATH
 
 
 def load_strategy_lanes(path: Path | str | None = None) -> dict[str, Any]:
@@ -298,6 +327,10 @@ def load_strategy_lanes(path: Path | str | None = None) -> dict[str, Any]:
             merged.update(declared)
         elif declared is not None:
             return _unreadable(target, f"lane_not_a_table:{name}")
+        if name == LANE_SEB_EDGE_STOP:
+            for flag in _SEB_V2_BOOL_FLAGS:
+                if not isinstance(merged.get(flag), bool):
+                    return _unreadable(target, f"lane_bool_invalid:{name}.{flag}")
         lanes[name] = merged
     return {
         "schema": SCHEMA,
@@ -485,6 +518,7 @@ def resolve_kelly_leg_sizing(
 
 
 __all__ = [
+    "ACTIVE_POINTER_PATH",
     "BENCHMARK_CLUSTER_WALLETS",
     "DAILY_COST_DIALS",
     "DEFAULT_LANES",

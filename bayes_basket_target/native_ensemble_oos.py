@@ -2177,6 +2177,8 @@ def _level_bin(mean: float, cuts: Sequence[float]) -> int:
 def _resolved_bias_c(
     mean: float,
     parameters: Mapping[str, Any],
+    *,
+    soft_cap_llshift_c: float | None = None,
 ) -> float:
     """The shift this centre actually earns, whatever form fitted it.
 
@@ -2184,12 +2186,18 @@ def _resolved_bias_c(
     exactly these two disagreeing -- so the form gate lives here: a
     parameters payload naming a form this build cannot run is refused, never
     silently served as the constant.
+
+    When ``soft_cap_llshift_c`` is provided (``p0_ngr_v16`` surgical S3b
+    half-bucket soft-cap), ONLY the ``logloss_shift_c`` component is bounded by
+    ``cap * tanh(logloss_shift_c / cap)`` while preserving the level-terciles
+    bias structure.  Legacy callers omit ``soft_cap_llshift_c`` (``None``) and
+    remain bit-for-bit identical.
     """
 
     form = str(parameters.get("correction_form") or "constant")
     if form == "constant":
-        return float(parameters["bias_c"])
-    if form == BIAS_CORRECTION_FORM:
+        raw_bias = float(parameters["bias_c"])
+    elif form == BIAS_CORRECTION_FORM:
         cuts = [float(cut) for cut in parameters["bias_bin_cuts_c"]]
         shifts = [
             float(shift) for shift in parameters["bias_bin_shifts_c"]
@@ -2198,15 +2206,31 @@ def _resolved_bias_c(
             raise ContractError(
                 "native_ensemble_oos_binned_bias_malformed"
             )
-        return shifts[_level_bin(float(mean), cuts)]
-    raise ContractError(
-        "native_ensemble_oos_correction_form_unsupported"
-    )
+        raw_bias = shifts[_level_bin(float(mean), cuts)]
+    else:
+        raise ContractError(
+            "native_ensemble_oos_correction_form_unsupported"
+        )
+    if soft_cap_llshift_c is not None:
+        cap = float(soft_cap_llshift_c)
+        ll_raw = parameters.get("logloss_shift_c")
+        if (
+            math.isfinite(cap)
+            and cap > 0.0
+            and isinstance(ll_raw, (int, float))
+            and not isinstance(ll_raw, bool)
+            and math.isfinite(float(ll_raw))
+        ):
+            ll_val = float(ll_raw)
+            return raw_bias + (cap * math.tanh(ll_val / cap) - ll_val)
+    return raw_bias
 
 
 def _corrected_center(
     mean: float,
     parameters: Mapping[str, Any],
+    *,
+    soft_cap_llshift_c: float | None = None,
 ) -> float:
     """Where the calibrated distribution centers.
 
@@ -2216,7 +2240,9 @@ def _corrected_center(
     differently from the server hands out certificates it did not earn.
     """
 
-    return mean + _resolved_bias_c(mean, parameters)
+    return mean + _resolved_bias_c(
+        mean, parameters, soft_cap_llshift_c=soft_cap_llshift_c,
+    )
 
 
 def _apply_parameters(
@@ -2554,15 +2580,23 @@ def _holdout_conditioning_signals(
     radiation_by_day: dict[str, float] = {}
     radiation_history: list[float] = []
     try:
-        for local_date, radiation in conn.execute(
-            "SELECT local_date,shortwave_radiation_sum "
-            "FROM calibration_station_forecast_physics "
-            "WHERE station_id=? AND reference_only=1 "
-            "AND shortwave_radiation_sum IS NOT NULL",
-            (station_id,),
-        ):
-            radiation_by_day[str(local_date)] = float(radiation)
-            radiation_history.append(float(radiation))
+        from .native_ensemble_p0 import _load_forecast_radiation_index  # noqa: PLC0415
+
+        cached_rad = _load_forecast_radiation_index(conn)
+        if cached_rad is not None:
+            for local_date, radiation in cached_rad.get(station_id, ()):
+                radiation_by_day[local_date] = radiation
+                radiation_history.append(radiation)
+        else:
+            for local_date, radiation in conn.execute(
+                "SELECT local_date,shortwave_radiation_sum "
+                "FROM calibration_station_forecast_physics "
+                "WHERE station_id=? AND reference_only=1 "
+                "AND shortwave_radiation_sum IS NOT NULL",
+                (station_id,),
+            ):
+                radiation_by_day[str(local_date)] = float(radiation)
+                radiation_history.append(float(radiation))
     except sqlite3.Error:
         radiation_by_day = {}
         radiation_history = []
@@ -3816,6 +3850,57 @@ def _recent_packet_cycle_maps(
     return dict(maps)
 
 
+LIVE_P50_ARRIVAL_LAG_HOURS: Mapping[str, float] = {
+    "ECMWF_IFS_ENS_OPEN_PF50": 8.0,
+    "ECMWF_AIFS_ENS_GLOBAL": 7.5,
+    "NOAA_GEFS_05": 5.0,
+    "NOAA_AIGEFS_OPS_025": 5.0,
+    "DWD_ICON_GLOBAL_EPS": 4.5,
+    "ECCC_GEM_GLOBAL_ENS": 5.5,
+    "NOAA_MLWP_AURO_IFS_025": 11.17,
+    "UKMO_GLOBAL_10KM_NATIVE_POINT": 8.5,
+    "NOAA_AIGFS_025_NATIVE_POINT": 5.0,
+}
+
+
+def apply_backfill_clock_hygiene(
+    *,
+    system_id: str,
+    run_init_utc: str,
+    knowable_at_utc: str,
+    archive_query_at_utc: str,
+    live_lag_floor_h: float | None = None,
+) -> str:
+    """Mod-1 P0_v15 clock hygiene for offline chronological replay.
+
+    - Live-captured rows (`archive_query_at_utc - knowable_at_utc <= 1h`): keep `knowable_at_utc`.
+    - Historical backfill rows (`archive_query_at_utc - knowable_at_utc > 1h`): clamp optimistic
+      S3/static `knowable_at_utc` up to `max(knowable_at_utc, run_init_utc + live_p50_lag_h)`
+      instead of leaking `run_init_utc` or collapsing to raw backfill `archive_query_at_utc`.
+    """
+
+    know_s = str(knowable_at_utc or "").strip()
+    aq_s = str(archive_query_at_utc or "").strip()
+    init_s = str(run_init_utc or know_s).strip()
+    if not know_s:
+        return aq_s
+    try:
+        dt_init = datetime.fromisoformat(init_s.replace("Z", "+00:00")).astimezone(timezone.utc)
+        dt_know = datetime.fromisoformat(know_s.replace("Z", "+00:00")).astimezone(timezone.utc)
+        dt_aq = datetime.fromisoformat(aq_s.replace("Z", "+00:00")).astimezone(timezone.utc) if aq_s else dt_know
+    except ValueError:
+        return know_s
+    lag_h = float(
+        live_lag_floor_h
+        if live_lag_floor_h is not None
+        else LIVE_P50_ARRIVAL_LAG_HOURS.get(str(system_id), 5.0)
+    )
+    is_backfill = (dt_aq - dt_know).total_seconds() > 3600.0
+    dt_floor = dt_init + timedelta(hours=lag_h)
+    eff = dt_floor if (is_backfill and dt_know < dt_floor) else dt_know
+    return eff.isoformat().replace("+00:00", "Z")
+
+
 def _historical_transport_scope_allowed(
     *,
     system_id: str,
@@ -4062,22 +4147,26 @@ def _load_cases(
         "WHERE station_id=? AND settlement_timezone<>''",
         (station,),
     ).fetchall()
-    if len(timezone_rows) != 1:
+    if len(timezone_rows) > 1:
         raise ContractError(
             "native_ensemble_oos_market_timezone_not_unique"
         )
-    timezone_name = str(timezone_rows[0][0])
     binding_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND "
         "name='calibration_station_market_timezone_binding'"
     ).fetchone()
-    if binding_table is not None:
-        binding = conn.execute(
+    binding = (
+        conn.execute(
             "SELECT settlement_timezone,market_registry_timezone_count "
             "FROM calibration_station_market_timezone_binding "
             "WHERE station_id=?",
             (station,),
         ).fetchone()
+        if binding_table is not None
+        else None
+    )
+    if len(timezone_rows) == 1:
+        timezone_name = str(timezone_rows[0][0])
         if (
             binding is not None
             and (
@@ -4088,6 +4177,19 @@ def _load_cases(
             raise ContractError(
                 "native_ensemble_oos_market_timezone_binding_mismatch"
             )
+    else:
+        # Station rolled out of the hot market_registry_retention window (e.g.
+        # retired KBKF after Denver cut over to KDEN): fall back only to the
+        # append-only canonical market timezone binding table.
+        if (
+            binding is None
+            or not str(binding[0] or "").strip()
+            or int(binding[1]) != 1
+        ):
+            raise ContractError(
+                "native_ensemble_oos_market_timezone_not_unique"
+            )
+        timezone_name = str(binding[0])
     settlement_definition = str(station_row[0])
     systems = _load_systems(conn)
     truth = {
@@ -4203,10 +4305,17 @@ def _load_cases(
                 and str(row[8]) in OFFICIAL_ARCHIVE_TRANSPORT_PROVIDER_IDS
                 and bool(str(row[9] or "").strip())
             )
+            _know_ts = str(row[9] or "").strip()
+            _aq_ts = str(row[4] or "").strip()
             decision_at = (
-                str(row[9])
+                apply_backfill_clock_hygiene(
+                    system_id=str(row[0]),
+                    run_init_utc=_know_ts,
+                    knowable_at_utc=_know_ts,
+                    archive_query_at_utc=_aq_ts,
+                )
                 if offline_oos_eligible
-                else str(row[4])
+                else _aq_ts
             )
             grouped[
                 (
@@ -7116,6 +7225,8 @@ def persist_native_ensemble_oos_evaluations(
     *,
     evaluated_at_utc: str,
     _manage_savepoint: bool = True,
+    unit_transaction: Any = None,
+    yield_after_unit: Any = None,
 ) -> dict[str, Any]:
     """Append PASS and REJECTED evidence without creating activations.
 
@@ -7131,46 +7242,95 @@ def persist_native_ensemble_oos_evaluations(
         raise ContractError(
             "native_ensemble_oos_evaluation_timestamp_invalid"
         ) from exc
-    if _manage_savepoint:
-        conn.execute("SAVEPOINT native_ensemble_oos_evaluations")
+    identities = []
+    for candidate in report.get("cross_candidates") or []:
+        selection_sha = content_sha256(_selection_identity(candidate))
+        identities.append(_evaluation_identity(
+            candidate,
+            selection_evidence_sha256=selection_sha,
+            evaluated_at_utc=evaluated_at_utc,
+        ))
+    # Two evaluations of one reader key in one scan share a clock, which
+    # readers refuse as not exact; skipping one of them would turn that
+    # refusal into an answer, so such a key is always written whole.
+    shared_keys = Counter(
+        tuple(identity[column] for column in _EVALUATION_READER_KEY)
+        for identity in identities
+    )
     count = 0
     restatements = 0
-    try:
-        identities = []
-        for candidate in report.get("cross_candidates") or []:
-            selection_sha = content_sha256(_selection_identity(candidate))
-            identities.append(_evaluation_identity(
-                candidate,
-                selection_evidence_sha256=selection_sha,
-                evaluated_at_utc=evaluated_at_utc,
-            ))
-        # Two evaluations of one reader key in one scan share a clock, which
-        # readers refuse as not exact; skipping one of them would turn that
-        # refusal into an answer, so such a key is always written whole.
-        shared_keys = Counter(
-            tuple(identity[column] for column in _EVALUATION_READER_KEY)
-            for identity in identities
+
+    def _insert_one(evaluation_identity: Mapping[str, Any]) -> tuple[int, int]:
+        if shared_keys[
+            tuple(evaluation_identity[column] for column in _EVALUATION_READER_KEY)
+        ] == 1 and _restates_latest_evaluation(conn, evaluation_identity):
+            return 0, 1
+        evaluation_sha = content_sha256(evaluation_identity)
+        evaluation_row = {
+            "evaluation_id": (
+                "native-oos-evaluation-" + evaluation_sha[:24]
+            ),
+            **evaluation_identity,
+            "content_sha256": evaluation_sha,
+        }
+        inserted = _insert_content_row(
+            conn,
+            table="calibration_cross_native_ensemble_oos_evaluation",
+            primary_key="evaluation_id",
+            row=evaluation_row,
         )
+        return inserted, 0
+
+    if unit_transaction is not None:
+        # P2.2-A: Pre-filter restated single-key evaluations read-only, then
+        # group remaining rows by reader key into bounded short transactions
+        # (<=16 rows per commit) so maintenance never starves live production.
+        grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
+        group_order: list[tuple[Any, ...]] = []
         for evaluation_identity in identities:
-            if shared_keys[
-                tuple(evaluation_identity[column] for column in _EVALUATION_READER_KEY)
-            ] == 1 and _restates_latest_evaluation(conn, evaluation_identity):
+            rkey = tuple(evaluation_identity[column] for column in _EVALUATION_READER_KEY)
+            if shared_keys[rkey] == 1 and _restates_latest_evaluation(conn, evaluation_identity):
                 restatements += 1
                 continue
-            evaluation_sha = content_sha256(evaluation_identity)
-            evaluation_row = {
-                "evaluation_id": (
-                    "native-oos-evaluation-" + evaluation_sha[:24]
-                ),
-                **evaluation_identity,
-                "content_sha256": evaluation_sha,
-            }
-            count += _insert_content_row(
-                conn,
-                table="calibration_cross_native_ensemble_oos_evaluation",
-                primary_key="evaluation_id",
-                row=evaluation_row,
-            )
+            if rkey not in grouped:
+                grouped[rkey] = []
+                group_order.append(rkey)
+            grouped[rkey].append(evaluation_identity)
+        batch: list[Mapping[str, Any]] = []
+        batches: list[list[Mapping[str, Any]]] = []
+        for rkey in group_order:
+            items = grouped[rkey]
+            if batch and len(batch) + len(items) > 16:
+                batches.append(batch)
+                batch = []
+            batch.extend(items)
+        if batch:
+            batches.append(batch)
+        for chunk in batches:
+            with unit_transaction("native_ensemble_oos_eval_batch"):
+                for evaluation_identity in chunk:
+                    ins, rst = _insert_one(evaluation_identity)
+                    count += ins
+                    restatements += rst
+            if yield_after_unit is not None:
+                yield_after_unit()
+        return {
+            "schema": "native_ensemble_oos_evaluation_persist_v1",
+            "state": "COMMITTED" if count else "NOOP_IDEMPOTENT",
+            "oos_evaluations": count,
+            "oos_evaluation_restatements_skipped": restatements,
+            "calls_order_gateway": False,
+            "orders_submitted": 0,
+            "live_submit_authorized": False,
+        }
+
+    if _manage_savepoint:
+        conn.execute("SAVEPOINT native_ensemble_oos_evaluations")
+    try:
+        for evaluation_identity in identities:
+            ins, rst = _insert_one(evaluation_identity)
+            count += ins
+            restatements += rst
     except Exception:
         # SQLITE_FULL takes the savepoint with the whole transaction.
         if _manage_savepoint and conn.in_transaction:
@@ -7591,8 +7751,18 @@ def persist_native_ensemble_oos(
     *,
     activated_at_utc: str,
     valid_days: int = DEFAULT_VALID_DAYS,
+    unit_transaction: Any = None,
+    yield_after_unit: Any = None,
 ) -> dict[str, Any]:
-    """Persist passing candidate artifacts and no-live activations."""
+    """Persist passing candidate artifacts and no-live activations.
+
+    When ``unit_transaction`` is provided (e.g. by the background maintenance
+    worker), each evaluation batch, ready-system batch, and passing cross
+    candidate commits in its own short atomic transaction with optional
+    ``yield_after_unit`` pauses between commits, preventing 50-120 s write-lock
+    starvation of the live production cycle while preserving per-candidate
+    atomicity.
+    """
 
     _validate_native_ensemble_oos_report(conn, report)
     if valid_days < 1 or valid_days > 90:
@@ -7612,350 +7782,515 @@ def persist_native_ensemble_oos(
         "activations": 0,
     }
     receipts = []
-    conn.execute("SAVEPOINT native_ensemble_oos_persist")
-    try:
-        counts["oos_evaluations"] = int(
-            persist_native_ensemble_oos_evaluations(
-                conn,
-                report,
-                evaluated_at_utc=activated_at_utc,
-                _manage_savepoint=False,
-            )["oos_evaluations"]
+
+    def _persist_ready(ready: Mapping[str, Any]) -> None:
+        ready_identity = _system_artifact_identity(
+            system_id=str(ready["ensemble_system_id"]),
+            system_run_cycle=str(ready["run_cycle"]),
+            scope={
+                "station_id": report["station_id"],
+                "season_bin": ready["season_bin"],
+                "lead_bucket": ready["lead_bucket"],
+                "settlement_definition": ready[
+                    "settlement_definition"
+                ],
+                "threshold_profile": report["threshold_profile"],
+                "min_train_days": report["min_train_days"],
+                "min_holdout_days": report["min_holdout_days"],
+                "formal_promotion_min_train_days": report[
+                    "formal_promotion_min_train_days"
+                ],
+                "formal_promotion_min_holdout_days": report[
+                    "formal_promotion_min_holdout_days"
+                ],
+            },
+            evaluation=ready["evaluation"],
+            activated_at_utc=activated_at_utc,
+            valid_until=valid_until,
         )
-        # Every system that reached OOS_READY gets its calibration stored,
-        # not only the ones a candidate seated.  Written before the
-        # candidates so a system that is both ready and seated ends up with
-        # the candidate's row: identical inputs give an identical sha, so
-        # the second write is a no-op rather than a duplicate.
-        for ready in report.get("ready_system_evaluations") or []:
-            ready_identity = _system_artifact_identity(
-                system_id=str(ready["ensemble_system_id"]),
-                system_run_cycle=str(ready["run_cycle"]),
-                scope={
-                    "station_id": report["station_id"],
-                    "season_bin": ready["season_bin"],
-                    "lead_bucket": ready["lead_bucket"],
-                    "settlement_definition": ready[
-                        "settlement_definition"
-                    ],
-                    "threshold_profile": report["threshold_profile"],
-                    "min_train_days": report["min_train_days"],
-                    "min_holdout_days": report["min_holdout_days"],
-                    "formal_promotion_min_train_days": report[
-                        "formal_promotion_min_train_days"
-                    ],
-                    "formal_promotion_min_holdout_days": report[
-                        "formal_promotion_min_holdout_days"
-                    ],
+        ready_sha = content_sha256(ready_identity)
+        reused_ready_id = _reusable_system_artifact_id(
+            conn, ready_identity, activated_at_utc=activated_at_utc,
+        )
+        if reused_ready_id is not None:
+            ready_artifact_id = reused_ready_id
+        else:
+            ready_artifact_id = "native-system-artifact-" + ready_sha[:24]
+            counts["system_artifacts"] += _insert_content_row(
+                conn,
+                table="calibration_native_ensemble_system_artifact",
+                primary_key="system_artifact_id",
+                row={
+                    "system_artifact_id": ready_artifact_id,
+                    **ready_identity,
+                    "content_sha256": ready_sha,
                 },
-                evaluation=ready["evaluation"],
+            )
+        counts["activations"] += _activate_system_artifact(
+            conn,
+            artifact_id=ready_artifact_id,
+            station_id=str(report["station_id"]),
+            system_id=str(ready["ensemble_system_id"]),
+            season_bin=str(ready["season_bin"]),
+            lead_bucket=str(ready["lead_bucket"]),
+            system_run_cycle=str(ready["run_cycle"]),
+            settlement_definition=str(
+                ready["settlement_definition"]
+            ),
+            activated_at_utc=activated_at_utc,
+            valid_until=valid_until,
+        )[1]
+
+    def _try_reuse_candidate(
+        candidate: Mapping[str, Any],
+        *,
+        cycle_by_system: Mapping[str, Any],
+        cycle_mapping_json: str,
+        cycle_mapping_sha: str,
+        candidate_run_cycle: str,
+        candidate_selection_sha: str,
+    ) -> dict[str, Any] | None:
+        reusable = conn.execute(
+            "SELECT a.activation_id,a.artifact_id,"
+            "c.selection_evidence_sha256,a.valid_until_utc "
+            "FROM calibration_native_ensemble_activation a "
+            "JOIN calibration_cross_native_ensemble_artifact c "
+            "ON c.cross_ensemble_artifact_id=a.artifact_id "
+            "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "AND a.station_id=? AND a.season_bin=? "
+            "AND a.lead_bucket=? AND a.run_cycle=? "
+            "AND a.available_system_set_hash_or_star=? "
+            "AND a.run_cycle_by_system_json=? "
+            "AND a.run_cycle_by_system_sha256=? "
+            "AND c.run_cycle_by_system_json=? "
+            "AND c.run_cycle_by_system_sha256=? "
+            "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
+            "ORDER BY a.generation DESC LIMIT 1",
+            (
+                candidate["station_id"],
+                candidate["season_bin"],
+                candidate["lead_bucket"],
+                candidate_run_cycle,
+                candidate["available_system_set_hash"],
+                cycle_mapping_json,
+                cycle_mapping_sha,
+                cycle_mapping_json,
+                cycle_mapping_sha,
+            ),
+        ).fetchone()
+        if (
+            reusable is not None
+            and str(reusable[2]) == candidate_selection_sha
+            and datetime.fromisoformat(
+                str(reusable[3]).replace("Z", "+00:00")
+            )
+            > activated
+        ):
+            selection_row = conn.execute(
+                "SELECT selection_evidence_id FROM "
+                "calibration_cross_native_ensemble_selection_evidence "
+                "WHERE content_sha256=?",
+                (candidate_selection_sha,),
+            ).fetchone()
+            if selection_row is None:
+                raise ContractError(
+                    "native_ensemble_oos_reusable_selection_missing"
+                )
+            return {
+                "station_id": candidate["station_id"],
+                "season_bin": candidate["season_bin"],
+                "lead_bucket": candidate["lead_bucket"],
+                "run_cycle": candidate_run_cycle,
+                "run_cycle_by_system": cycle_by_system,
+                "run_cycle_by_system_sha256": cycle_mapping_sha,
+                "system_artifact_ids": {},
+                "system_activation_ids": {},
+                "selection_evidence_id": str(selection_row[0]),
+                "cross_ensemble_artifact_id": str(reusable[1]),
+                "activation_id": str(reusable[0]),
+                "reused_existing": True,
+            }
+        return None
+
+    def _persist_one_candidate(
+        candidate: Mapping[str, Any],
+        *,
+        cycle_by_system: Mapping[str, Any],
+        cycle_mapping_json: str,
+        cycle_mapping_sha: str,
+        candidate_run_cycle: str,
+        candidate_selection_identity: Mapping[str, Any],
+        candidate_selection_sha: str,
+    ) -> dict[str, Any]:
+        reused = _try_reuse_candidate(
+            candidate,
+            cycle_by_system=cycle_by_system,
+            cycle_mapping_json=cycle_mapping_json,
+            cycle_mapping_sha=cycle_mapping_sha,
+            candidate_run_cycle=candidate_run_cycle,
+            candidate_selection_sha=candidate_selection_sha,
+        )
+        if reused is not None:
+            return reused
+        system_artifact_ids: dict[str, str] = {}
+        system_activation_ids: dict[str, str] = {}
+        for system_id, evaluation in sorted(
+            candidate["system_evaluations"].items()
+        ):
+            system_run_cycle = cycle_by_system.get(system_id)
+            system_identity = _system_artifact_identity(
+                system_id=system_id,
+                system_run_cycle=system_run_cycle,
+                scope=candidate,
+                evaluation=evaluation,
                 activated_at_utc=activated_at_utc,
                 valid_until=valid_until,
             )
-            ready_sha = content_sha256(ready_identity)
-            reused_ready_id = _reusable_system_artifact_id(
-                conn, ready_identity, activated_at_utc=activated_at_utc,
+            system_sha = content_sha256(system_identity)
+            reused_system_id = _reusable_system_artifact_id(
+                conn, system_identity, activated_at_utc=activated_at_utc,
             )
-            if reused_ready_id is not None:
-                ready_artifact_id = reused_ready_id
-            else:
-                ready_artifact_id = "native-system-artifact-" + ready_sha[:24]
+            system_row = {
+                "system_artifact_id": (
+                    reused_system_id
+                    if reused_system_id is not None
+                    else "native-system-artifact-" + system_sha[:24]
+                ),
+                **system_identity,
+                "content_sha256": system_sha,
+            }
+            if reused_system_id is None:
                 counts["system_artifacts"] += _insert_content_row(
                     conn,
                     table="calibration_native_ensemble_system_artifact",
                     primary_key="system_artifact_id",
-                    row={
-                        "system_artifact_id": ready_artifact_id,
-                        **ready_identity,
-                        "content_sha256": ready_sha,
-                    },
+                    row=system_row,
                 )
-            counts["activations"] += _activate_system_artifact(
-                conn,
-                artifact_id=ready_artifact_id,
-                station_id=str(report["station_id"]),
-                system_id=str(ready["ensemble_system_id"]),
-                season_bin=str(ready["season_bin"]),
-                lead_bucket=str(ready["lead_bucket"]),
-                system_run_cycle=str(ready["run_cycle"]),
-                settlement_definition=str(
-                    ready["settlement_definition"]
-                ),
-                activated_at_utc=activated_at_utc,
-                valid_until=valid_until,
-            )[1]
-        for candidate in report.get("cross_candidates") or []:
-            cycle_by_system, cycle_mapping_sha, candidate_run_cycle, (
-                _candidate_run_cycle_scope
-            ) = _candidate_cycle_mapping(candidate)
-            cycle_mapping_json = _json(cycle_by_system)
-            candidate_selection_identity = _selection_identity(candidate)
-            candidate_selection_sha = content_sha256(
-                candidate_selection_identity
+            system_artifact_ids[system_id] = str(
+                system_row["system_artifact_id"]
             )
-            if candidate.get("state") != "PRODUCTION_NO_LIVE_OOS_PASS":
-                continue
-            reusable = conn.execute(
-                "SELECT a.activation_id,a.artifact_id,"
-                "c.selection_evidence_sha256,a.valid_until_utc "
-                "FROM calibration_native_ensemble_activation a "
-                "JOIN calibration_cross_native_ensemble_artifact c "
-                "ON c.cross_ensemble_artifact_id=a.artifact_id "
-                "WHERE a.artifact_kind='CROSS_NATIVE_ENSEMBLE' "
-                "AND a.station_id=? AND a.season_bin=? "
-                "AND a.lead_bucket=? AND a.run_cycle=? "
-                "AND a.available_system_set_hash_or_star=? "
-                "AND a.run_cycle_by_system_json=? "
-                "AND a.run_cycle_by_system_sha256=? "
-                "AND c.run_cycle_by_system_json=? "
-                "AND c.run_cycle_by_system_sha256=? "
-                "AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY' "
-                "ORDER BY a.generation DESC LIMIT 1",
+            existing_system_activation = conn.execute(
+                "SELECT activation_id,artifact_id "
+                "FROM calibration_native_ensemble_activation "
+                "WHERE artifact_kind="
+                "'NATIVE_ENSEMBLE_SYSTEM_CALIBRATION' "
+                "AND station_id=? AND ensemble_system_id_or_star=? "
+                "AND season_bin=? AND lead_bucket=? AND run_cycle=? "
+                "AND available_system_set_hash_or_star='*' "
+                "AND run_cycle_by_system_json=? "
+                "AND run_cycle_by_system_sha256=? "
+                "ORDER BY generation DESC LIMIT 1",
                 (
                     candidate["station_id"],
+                    system_id,
                     candidate["season_bin"],
                     candidate["lead_bucket"],
-                    candidate_run_cycle,
-                    candidate["available_system_set_hash"],
-                    cycle_mapping_json,
-                    cycle_mapping_sha,
-                    cycle_mapping_json,
-                    cycle_mapping_sha,
+                    system_run_cycle,
+                    _json({system_id: system_run_cycle}),
+                    content_sha256({system_id: system_run_cycle}),
                 ),
             ).fetchone()
             if (
-                reusable is not None
-                and str(reusable[2]) == candidate_selection_sha
-                and datetime.fromisoformat(
-                    str(reusable[3]).replace("Z", "+00:00")
-                )
-                > activated
+                existing_system_activation is not None
+                and str(existing_system_activation[1])
+                == str(system_row["system_artifact_id"])
             ):
-                selection_row = conn.execute(
-                    "SELECT selection_evidence_id FROM "
-                    "calibration_cross_native_ensemble_selection_evidence "
-                    "WHERE content_sha256=?",
-                    (candidate_selection_sha,),
-                ).fetchone()
-                if selection_row is None:
-                    raise ContractError(
-                        "native_ensemble_oos_reusable_selection_missing"
-                    )
-                receipts.append({
-                    "station_id": candidate["station_id"],
-                    "season_bin": candidate["season_bin"],
-                    "lead_bucket": candidate["lead_bucket"],
-                    "run_cycle": candidate_run_cycle,
-                    "run_cycle_by_system": cycle_by_system,
-                    "run_cycle_by_system_sha256": cycle_mapping_sha,
-                    "system_artifact_ids": {},
-                    "system_activation_ids": {},
-                    "selection_evidence_id": str(selection_row[0]),
-                    "cross_ensemble_artifact_id": str(reusable[1]),
-                    "activation_id": str(reusable[0]),
-                    "reused_existing": True,
-                })
-                continue
-            system_artifact_ids: dict[str, str] = {}
-            system_activation_ids: dict[str, str] = {}
-            for system_id, evaluation in sorted(
-                candidate["system_evaluations"].items()
-            ):
-                system_run_cycle = cycle_by_system.get(system_id)
-                system_identity = _system_artifact_identity(
-                    system_id=system_id,
-                    system_run_cycle=system_run_cycle,
-                    scope=candidate,
-                    evaluation=evaluation,
-                    activated_at_utc=activated_at_utc,
-                    valid_until=valid_until,
+                system_activation_ids[system_id] = str(
+                    existing_system_activation[0]
                 )
-                system_sha = content_sha256(system_identity)
-                reused_system_id = _reusable_system_artifact_id(
-                    conn, system_identity, activated_at_utc=activated_at_utc,
-                )
-                system_row = {
-                    "system_artifact_id": (
-                        reused_system_id
-                        if reused_system_id is not None
-                        else "native-system-artifact-" + system_sha[:24]
-                    ),
-                    **system_identity,
-                    "content_sha256": system_sha,
-                }
-                if reused_system_id is None:
-                    counts["system_artifacts"] += _insert_content_row(
-                        conn,
-                        table="calibration_native_ensemble_system_artifact",
-                        primary_key="system_artifact_id",
-                        row=system_row,
-                    )
-                system_artifact_ids[system_id] = str(
-                    system_row["system_artifact_id"]
-                )
-                existing_system_activation = conn.execute(
-                    "SELECT activation_id,artifact_id "
+            else:
+                system_generation = 1 + int(conn.execute(
+                    "SELECT COALESCE(MAX(generation),0) "
                     "FROM calibration_native_ensemble_activation "
                     "WHERE artifact_kind="
                     "'NATIVE_ENSEMBLE_SYSTEM_CALIBRATION' "
-                    "AND station_id=? AND ensemble_system_id_or_star=? "
-                    "AND season_bin=? AND lead_bucket=? AND run_cycle=? "
-                    "AND available_system_set_hash_or_star='*' "
-                    "AND run_cycle_by_system_json=? "
-                    "AND run_cycle_by_system_sha256=? "
-                    "ORDER BY generation DESC LIMIT 1",
+                    "AND station_id=? "
+                    "AND ensemble_system_id_or_star=? "
+                    "AND season_bin=? AND lead_bucket=? "
+                    "AND run_cycle=? "
+                    "AND available_system_set_hash_or_star='*'",
                     (
                         candidate["station_id"],
                         system_id,
                         candidate["season_bin"],
                         candidate["lead_bucket"],
                         system_run_cycle,
-                        _json({system_id: system_run_cycle}),
-                        content_sha256({system_id: system_run_cycle}),
                     ),
-                ).fetchone()
-                if (
-                    existing_system_activation is not None
-                    and str(existing_system_activation[1])
-                    == str(system_row["system_artifact_id"])
-                ):
-                    system_activation_ids[system_id] = str(
-                        existing_system_activation[0]
-                    )
-                else:
-                    system_generation = 1 + int(conn.execute(
-                        "SELECT COALESCE(MAX(generation),0) "
-                        "FROM calibration_native_ensemble_activation "
-                        "WHERE artifact_kind="
-                        "'NATIVE_ENSEMBLE_SYSTEM_CALIBRATION' "
-                        "AND station_id=? "
-                        "AND ensemble_system_id_or_star=? "
-                        "AND season_bin=? AND lead_bucket=? "
-                        "AND run_cycle=? "
-                        "AND available_system_set_hash_or_star='*'",
-                        (
-                            candidate["station_id"],
-                            system_id,
-                            candidate["season_bin"],
-                            candidate["lead_bucket"],
-                            system_run_cycle,
-                        ),
-                    ).fetchone()[0])
-                    system_activation_identity = {
-                        "artifact_kind": (
-                            "NATIVE_ENSEMBLE_SYSTEM_CALIBRATION"
-                        ),
-                        "artifact_id": system_row[
-                            "system_artifact_id"
-                        ],
-                        "station_id": candidate["station_id"],
-                        "ensemble_system_id_or_star": system_id,
-                        "season_bin": candidate["season_bin"],
-                        "lead_bucket": candidate["lead_bucket"],
-                        "run_cycle": system_run_cycle,
-                        "run_cycle_by_system_json": _json({
-                            system_id: system_run_cycle,
-                        }),
-                        "run_cycle_by_system_sha256": content_sha256({
-                            system_id: system_run_cycle,
-                        }),
-                        "settlement_definition": candidate[
-                            "settlement_definition"
-                        ],
-                        "available_system_set_hash_or_star": "*",
-                        "generation": system_generation,
-                        "valid_from_utc": activated_at_utc,
-                        "valid_until_utc": valid_until,
-                        "activated_at_utc": activated_at_utc,
-                        "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
-                    }
-                    system_activation_sha = content_sha256(
-                        system_activation_identity
-                    )
-                    system_activation_row = {
-                        "activation_id": (
-                            "native-activation-"
-                            + system_activation_sha[:24]
-                        ),
-                        **system_activation_identity,
-                        "content_sha256": system_activation_sha,
-                    }
-                    counts["activations"] += _insert_content_row(
-                        conn,
-                        table=(
-                            "calibration_native_ensemble_activation"
-                        ),
-                        primary_key="activation_id",
-                        row=system_activation_row,
-                    )
-                    system_activation_ids[system_id] = str(
-                        system_activation_row["activation_id"]
-                    )
-            selection_identity = candidate_selection_identity
-            selection_sha = content_sha256(selection_identity)
-            selection_row = {
-                "selection_evidence_id": (
-                    "native-selection-" + selection_sha[:24]
-                ),
-                **selection_identity,
-                "content_sha256": selection_sha,
-            }
-            counts["selection_evidence"] += _insert_content_row(
-                conn,
-                table=(
-                    "calibration_cross_native_ensemble_selection_evidence"
-                ),
-                primary_key="selection_evidence_id",
-                row=selection_row,
+                ).fetchone()[0])
+                system_activation_identity = {
+                    "artifact_kind": (
+                        "NATIVE_ENSEMBLE_SYSTEM_CALIBRATION"
+                    ),
+                    "artifact_id": system_row[
+                        "system_artifact_id"
+                    ],
+                    "station_id": candidate["station_id"],
+                    "ensemble_system_id_or_star": system_id,
+                    "season_bin": candidate["season_bin"],
+                    "lead_bucket": candidate["lead_bucket"],
+                    "run_cycle": system_run_cycle,
+                    "run_cycle_by_system_json": _json({
+                        system_id: system_run_cycle,
+                    }),
+                    "run_cycle_by_system_sha256": content_sha256({
+                        system_id: system_run_cycle,
+                    }),
+                    "settlement_definition": candidate[
+                        "settlement_definition"
+                    ],
+                    "available_system_set_hash_or_star": "*",
+                    "generation": system_generation,
+                    "valid_from_utc": activated_at_utc,
+                    "valid_until_utc": valid_until,
+                    "activated_at_utc": activated_at_utc,
+                    "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
+                }
+                system_activation_sha = content_sha256(
+                    system_activation_identity
+                )
+                system_activation_row = {
+                    "activation_id": (
+                        "native-activation-"
+                        + system_activation_sha[:24]
+                    ),
+                    **system_activation_identity,
+                    "content_sha256": system_activation_sha,
+                }
+                counts["activations"] += _insert_content_row(
+                    conn,
+                    table=(
+                        "calibration_native_ensemble_activation"
+                    ),
+                    primary_key="activation_id",
+                    row=system_activation_row,
+                )
+                system_activation_ids[system_id] = str(
+                    system_activation_row["activation_id"]
+                )
+        selection_identity = candidate_selection_identity
+        selection_sha = content_sha256(selection_identity)
+        selection_row = {
+            "selection_evidence_id": (
+                "native-selection-" + selection_sha[:24]
+            ),
+            **selection_identity,
+            "content_sha256": selection_sha,
+        }
+        counts["selection_evidence"] += _insert_content_row(
+            conn,
+            table=(
+                "calibration_cross_native_ensemble_selection_evidence"
+            ),
+            primary_key="selection_evidence_id",
+            row=selection_row,
+        )
+        # Which rule divided this winner's weight (minimum variance, or
+        # the inverse-RMSE fallback when the shared train window was too
+        # short for a covariance).  The selection identity bytes cannot
+        # carry this -- touching them would unbind every active pointer
+        # -- and the artifact's combination_method keeps its legacy tag
+        # for hash compatibility, so until now the rule lived only in an
+        # in-memory receipt and no served scope could say which rule
+        # weighted it.  Append-only sidecar, keyed by the selection sha.
+        subset_receipt = candidate.get("subset_selection") or {}
+        seat_weight_rule = str(subset_receipt.get("weight_rule") or "")
+        if seat_weight_rule:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS "
+                "calibration_seat_weight_rule_journal ("
+                " selection_content_sha256 TEXT PRIMARY KEY"
+                "  CHECK(length(selection_content_sha256)=64),"
+                " station_id TEXT NOT NULL,"
+                " season_bin TEXT NOT NULL,"
+                " lead_bucket TEXT NOT NULL,"
+                " run_cycle TEXT NOT NULL,"
+                " weight_rule TEXT NOT NULL,"
+                " evaluated_subset_count INTEGER NOT NULL,"
+                " decided_at_utc TEXT NOT NULL"
+                ")"
             )
-            # Which rule divided this winner's weight (minimum variance, or
-            # the inverse-RMSE fallback when the shared train window was too
-            # short for a covariance).  The selection identity bytes cannot
-            # carry this -- touching them would unbind every active pointer
-            # -- and the artifact's combination_method keeps its legacy tag
-            # for hash compatibility, so until now the rule lived only in an
-            # in-memory receipt and no served scope could say which rule
-            # weighted it.  Append-only sidecar, keyed by the selection sha.
-            subset_receipt = candidate.get("subset_selection") or {}
-            seat_weight_rule = str(subset_receipt.get("weight_rule") or "")
-            if seat_weight_rule:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS "
-                    "calibration_seat_weight_rule_journal ("
-                    " selection_content_sha256 TEXT PRIMARY KEY"
-                    "  CHECK(length(selection_content_sha256)=64),"
-                    " station_id TEXT NOT NULL,"
-                    " season_bin TEXT NOT NULL,"
-                    " lead_bucket TEXT NOT NULL,"
-                    " run_cycle TEXT NOT NULL,"
-                    " weight_rule TEXT NOT NULL,"
-                    " evaluated_subset_count INTEGER NOT NULL,"
-                    " decided_at_utc TEXT NOT NULL"
-                    ")"
-                )
-                conn.execute(
-                    "INSERT OR IGNORE INTO "
-                    "calibration_seat_weight_rule_journal("
-                    "selection_content_sha256,station_id,season_bin,"
-                    "lead_bucket,run_cycle,weight_rule,"
-                    "evaluated_subset_count,decided_at_utc"
-                    ") VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        selection_sha,
-                        str(candidate["station_id"]),
-                        str(candidate["season_bin"]),
-                        str(candidate["lead_bucket"]),
-                        str(candidate_run_cycle),
-                        seat_weight_rule,
-                        int(
-                            subset_receipt.get("evaluated_subset_count")
-                            or 0
-                        ),
-                        activated_at_utc,
+            conn.execute(
+                "INSERT OR IGNORE INTO "
+                "calibration_seat_weight_rule_journal("
+                "selection_content_sha256,station_id,season_bin,"
+                "lead_bucket,run_cycle,weight_rule,"
+                "evaluated_subset_count,decided_at_utc"
+                ") VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    selection_sha,
+                    str(candidate["station_id"]),
+                    str(candidate["season_bin"]),
+                    str(candidate["lead_bucket"]),
+                    str(candidate_run_cycle),
+                    seat_weight_rule,
+                    int(
+                        subset_receipt.get("evaluated_subset_count")
+                        or 0
                     ),
+                    activated_at_utc,
+                ),
+            )
+        cross_identity = {
+            "station_id": candidate["station_id"],
+            "season_bin": candidate["season_bin"],
+            "lead_bucket": candidate["lead_bucket"],
+            "run_cycle": candidate_run_cycle,
+            "run_cycle_by_system_json": cycle_mapping_json,
+            "run_cycle_by_system_sha256": cycle_mapping_sha,
+            "settlement_definition": candidate[
+                "settlement_definition"
+            ],
+            "ensemble_system_ids_json": _json(
+                candidate["selected_system_ids"]
+            ),
+            "ensemble_system_count": candidate[
+                "selected_system_count"
+            ],
+            "independent_family_count": candidate[
+                "independent_family_count"
+            ],
+            "supported_exact_masks_json": _json([
+                candidate["selected_system_ids"]
+            ]),
+            "selection_evidence_sha256": selection_sha,
+            "combination_method": (
+                # The prefix names the rule that actually divided this
+                # winner's weight.  It carried the legacy literal
+                # "train_rmse_inverse_family_capped_v1" long after
+                # e1c05256 promoted the covariance seat, and since the
+                # tag string is the only human-readable statement of the
+                # serving rule on the artifact itself, the stale name
+                # kept getting read as the live rule (removed by user
+                # order, 2026-08-21).  Old artifacts keep their bytes --
+                # rewriting them would unbind every active pointer --
+                # and serving keys only on contained tags, never on this
+                # prefix, so the truthful name rolls out with normal
+                # artifact regeneration.
+                    str(
+                        (candidate.get("subset_selection") or {}).get(
+                            "weight_rule"
+                        )
+                        or "seat_weight_rule_unrecorded"
+                    ).lower()
+                # Charter 134: a pool seat names its shrinkage, so the
+                # compile can tell a pool artifact from a contest one and
+                # a later kappa never reads as this one.
+                + (
+                    "::stable_pool_kappa="
+                    + f"{float((candidate.get('subset_selection') or {}).get('stable_pool_kappa')):g}"
+                    if (candidate.get("subset_selection") or {}).get(
+                        "stable_pool_kappa"
+                    ) is not None
+                    else ""
                 )
-            cross_identity = {
+                + "::"
+                + candidate["threshold_profile"]
+                + "::cycle_scope="
+                + str(candidate["run_cycle_scope"])
+                + "::run_cycle_by_system_sha256="
+                + str(candidate["run_cycle_by_system_sha256"])
+                # The holdout above scored the bridged blend, so the
+                # artifact says so; P0 keys its own bridging on this tag,
+                # which is what keeps the served math identical to the
+                # gated math while pre-bridge artifacts roll off.
+                + "::" + CONSENSUS_BRIDGE_METHOD_TAG
+                # Same admission pattern as the bridge: the holdout
+                # above scored the conditionally skewed blend with this
+                # day's own signals, so the artifact says so and P0 keys
+                # the serving transform on this tag.
+                # Charter 147: empty while the tilt is retired, so the
+                # certificate says what the holdout actually scored.
+                + neighbour_direction_method_tag_suffix()
+                + "::" + SYNOPTIC_COOLING_METHOD_TAG
+                # Pin the coefficients the holdout above was scored under
+                # -- since charter 222 one per side.  Absent on artifacts
+                # built before this existed, which are served the legacy
+                # value and so keep their own math.
+                + "::radiation_shift_sigma_warm="
+                + f"{float(candidate['radiation_shift_sigmas'][0]):g}"
+                + "::radiation_shift_sigma_cold="
+                + f"{float(candidate['radiation_shift_sigmas'][1]):g}"
+                + "::" + RADIATION_TWO_SIDED_METHOD_TAG
+                # Charter 160: the holdout scored the clearness form, so
+                # serving may read this artifact's own pin back.
+                + "::" + RADIATION_CLEARNESS_METHOD_TAG
+                # 2026-09-21: the holdout read each day's radiation as
+                # known at its cutoff and scaled it by the served spread.
+                + "::" + RADIATION_ASOF_METHOD_TAG
+                # No band tag since charter 232: the band layer retired,
+                # and a tag names only a layer the holdout scored.
+                # Absent while the layer has fitted nothing, so artifacts
+                # built before it stay byte-identical and keep serving
+                # exactly the math they were gated on.
+                + (
+                    "::" + CENTER_WIDTH_METHOD_TAG
+                    + "::center_width_sha256="
+                    + str(candidate["center_width_sha256"])
+                    # Charter 253: the holdout above capped the top
+                    # bucket of every day past 36 h, on the table layer
+                    # -- so the tag follows the layer's own, and is
+                    # absent where no layer was scored or the rule is
+                    # off.
+                    + far_peak_ceiling_method_tag_suffix()
+                    # Charter 261: likewise the F-station far tail mix.
+                    + f_far_tail_method_tag_suffix()
+                    if candidate.get("center_width_sha256")
+                    else ""
+                )
+                # Absent while no station scale differs from one, so
+                # artifacts built before the layer fitted anything stay
+                # byte-identical and keep the math they were gated on.
+                + (
+                    "::" + STATION_WIDTH_METHOD_TAG
+                    + "::station_width_sha256="
+                    + str(candidate["station_width_sha256"])
+                    if candidate.get("station_width_sha256")
+                    else ""
+                )
+                # Charter 273: the holdout pooled each system narrowed
+                # by its horizon's c and scored no table layer.
+                + (
+                    slp_method_tag_suffix()
+                    if candidate.get("spread_adjusted_pool")
+                    else ""
+                )
+            ),
+            "family_weight_caps_json": _json(
+                candidate["family_weight_caps"]
+            ),
+            "probability_pathway": P0_PROBABILITY_PATHWAY,
+            "valid_from_utc": activated_at_utc,
+            "valid_until_utc": valid_until,
+        }
+        cross_sha = content_sha256(cross_identity)
+        cross_row = {
+            "cross_ensemble_artifact_id": (
+                "native-cross-artifact-" + cross_sha[:24]
+            ),
+            **cross_identity,
+            "content_sha256": cross_sha,
+        }
+        counts["cross_artifacts"] += _insert_content_row(
+            conn,
+            table="calibration_cross_native_ensemble_artifact",
+            primary_key="cross_ensemble_artifact_id",
+            row=cross_row,
+        )
+        for prediction in candidate["predictions"]:
+            probabilities = {
+                str(key): float(value)
+                for key, value in prediction["probability"].items()
+            }
+            prediction_identity = {
+                "cross_ensemble_artifact_id": cross_row[
+                    "cross_ensemble_artifact_id"
+                ],
+                "selection_evidence_sha256": selection_sha,
                 "station_id": candidate["station_id"],
+                "event_date": prediction["event_date"],
+                "settlement_timezone": candidate[
+                    "settlement_timezone"
+                ],
                 "season_bin": candidate["season_bin"],
                 "lead_bucket": candidate["lead_bucket"],
                 "run_cycle": candidate_run_cycle,
@@ -7964,319 +8299,269 @@ def persist_native_ensemble_oos(
                 "settlement_definition": candidate[
                     "settlement_definition"
                 ],
+                "trained_through_event_date": prediction[
+                    "trained_through_event_date"
+                ],
+                "decision_at_utc": prediction["decision_at_utc"],
                 "ensemble_system_ids_json": _json(
                     candidate["selected_system_ids"]
                 ),
-                "ensemble_system_count": candidate[
-                    "selected_system_count"
-                ],
-                "independent_family_count": candidate[
-                    "independent_family_count"
-                ],
-                "supported_exact_masks_json": _json([
-                    candidate["selected_system_ids"]
-                ]),
-                "selection_evidence_sha256": selection_sha,
-                "combination_method": (
-                    # The prefix names the rule that actually divided this
-                    # winner's weight.  It carried the legacy literal
-                    # "train_rmse_inverse_family_capped_v1" long after
-                    # e1c05256 promoted the covariance seat, and since the
-                    # tag string is the only human-readable statement of the
-                    # serving rule on the artifact itself, the stale name
-                    # kept getting read as the live rule (removed by user
-                    # order, 2026-08-21).  Old artifacts keep their bytes --
-                    # rewriting them would unbind every active pointer --
-                    # and serving keys only on contained tags, never on this
-                    # prefix, so the truthful name rolls out with normal
-                    # artifact regeneration.
-                    str(
-                        (candidate.get("subset_selection") or {}).get(
-                            "weight_rule"
-                        )
-                        or "seat_weight_rule_unrecorded"
-                    ).lower()
-                    # Charter 134: a pool seat names its shrinkage, so the
-                    # compile can tell a pool artifact from a contest one and
-                    # a later kappa never reads as this one.
-                    + (
-                        "::stable_pool_kappa="
-                        + f"{float((candidate.get('subset_selection') or {}).get('stable_pool_kappa')):g}"
-                        if (candidate.get("subset_selection") or {}).get(
-                            "stable_pool_kappa"
-                        ) is not None
-                        else ""
-                    )
-                    + "::"
-                    + candidate["threshold_profile"]
-                    + "::cycle_scope="
-                    + str(candidate["run_cycle_scope"])
-                    + "::run_cycle_by_system_sha256="
-                    + str(candidate["run_cycle_by_system_sha256"])
-                    # The holdout above scored the bridged blend, so the
-                    # artifact says so; P0 keys its own bridging on this tag,
-                    # which is what keeps the served math identical to the
-                    # gated math while pre-bridge artifacts roll off.
-                    + "::" + CONSENSUS_BRIDGE_METHOD_TAG
-                    # Same admission pattern as the bridge: the holdout
-                    # above scored the conditionally skewed blend with this
-                    # day's own signals, so the artifact says so and P0 keys
-                    # the serving transform on this tag.
-                    # Charter 147: empty while the tilt is retired, so the
-                    # certificate says what the holdout actually scored.
-                    + neighbour_direction_method_tag_suffix()
-                    + "::" + SYNOPTIC_COOLING_METHOD_TAG
-                    # Pin the coefficients the holdout above was scored under
-                    # -- since charter 222 one per side.  Absent on artifacts
-                    # built before this existed, which are served the legacy
-                    # value and so keep their own math.
-                    + "::radiation_shift_sigma_warm="
-                    + f"{float(candidate['radiation_shift_sigmas'][0]):g}"
-                    + "::radiation_shift_sigma_cold="
-                    + f"{float(candidate['radiation_shift_sigmas'][1]):g}"
-                    + "::" + RADIATION_TWO_SIDED_METHOD_TAG
-                    # Charter 160: the holdout scored the clearness form, so
-                    # serving may read this artifact's own pin back.
-                    + "::" + RADIATION_CLEARNESS_METHOD_TAG
-                    # 2026-09-21: the holdout read each day's radiation as
-                    # known at its cutoff and scaled it by the served spread.
-                    + "::" + RADIATION_ASOF_METHOD_TAG
-                    # No band tag since charter 232: the band layer retired,
-                    # and a tag names only a layer the holdout scored.
-                    # Absent while the layer has fitted nothing, so artifacts
-                    # built before it stay byte-identical and keep serving
-                    # exactly the math they were gated on.
-                    + (
-                        "::" + CENTER_WIDTH_METHOD_TAG
-                        + "::center_width_sha256="
-                        + str(candidate["center_width_sha256"])
-                        # Charter 253: the holdout above capped the top
-                        # bucket of every day past 36 h, on the table layer
-                        # -- so the tag follows the layer's own, and is
-                        # absent where no layer was scored or the rule is
-                        # off.
-                        + far_peak_ceiling_method_tag_suffix()
-                        # Charter 261: likewise the F-station far tail mix.
-                        + f_far_tail_method_tag_suffix()
-                        if candidate.get("center_width_sha256")
-                        else ""
-                    )
-                    # Absent while no station scale differs from one, so
-                    # artifacts built before the layer fitted anything stay
-                    # byte-identical and keep the math they were gated on.
-                    + (
-                        "::" + STATION_WIDTH_METHOD_TAG
-                        + "::station_width_sha256="
-                        + str(candidate["station_width_sha256"])
-                        if candidate.get("station_width_sha256")
-                        else ""
-                    )
-                    # Charter 273: the holdout pooled each system narrowed
-                    # by its horizon's c and scored no table layer.
-                    + (
-                        slp_method_tag_suffix()
-                        if candidate.get("spread_adjusted_pool")
-                        else ""
-                    )
+                "independence_family_ids_json": _json(
+                    candidate["independence_family_ids"]
+                ),
+                "system_family_ids_json": _json(
+                    candidate["system_family_ids"]
+                ),
+                "system_weights_json": _json(
+                    candidate["system_weights"]
                 ),
                 "family_weight_caps_json": _json(
                     candidate["family_weight_caps"]
                 ),
-                "probability_pathway": P0_PROBABILITY_PATHWAY,
-                "valid_from_utc": activated_at_utc,
-                "valid_until_utc": valid_until,
-            }
-            cross_sha = content_sha256(cross_identity)
-            cross_row = {
-                "cross_ensemble_artifact_id": (
-                    "native-cross-artifact-" + cross_sha[:24]
+                "system_member_set_shas_json": _json(
+                    prediction["system_member_set_shas"]
                 ),
-                **cross_identity,
-                "content_sha256": cross_sha,
+                "probabilities_json": _json(probabilities),
+                # Charter 213: a ladder day's keys are rung labels, and
+                # its centres are the served axis's, not the label.
+                "bucket_centers_c_json": _json(
+                    prediction.get("bucket_centers_c")
+                    or {key: float(key) for key in probabilities}
+                ),
+                "prediction_oos": 1,
+                "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
             }
-            counts["cross_artifacts"] += _insert_content_row(
+            prediction_sha = content_sha256(prediction_identity)
+            prediction_row = {
+                "prediction_id": (
+                    "native-oos-prediction-"
+                    + prediction_sha[:24]
+                ),
+                **prediction_identity,
+                "content_sha256": prediction_sha,
+            }
+            counts["oos_predictions"] += _insert_content_row(
                 conn,
-                table="calibration_cross_native_ensemble_artifact",
-                primary_key="cross_ensemble_artifact_id",
-                row=cross_row,
+                table=(
+                    "calibration_cross_native_ensemble_oos_prediction"
+                ),
+                primary_key="prediction_id",
+                row=prediction_row,
             )
-            for prediction in candidate["predictions"]:
-                probabilities = {
-                    str(key): float(value)
-                    for key, value in prediction["probability"].items()
-                }
-                prediction_identity = {
-                    "cross_ensemble_artifact_id": cross_row[
-                        "cross_ensemble_artifact_id"
-                    ],
-                    "selection_evidence_sha256": selection_sha,
-                    "station_id": candidate["station_id"],
-                    "event_date": prediction["event_date"],
-                    "settlement_timezone": candidate[
-                        "settlement_timezone"
-                    ],
-                    "season_bin": candidate["season_bin"],
-                    "lead_bucket": candidate["lead_bucket"],
-                    "run_cycle": candidate_run_cycle,
-                    "run_cycle_by_system_json": cycle_mapping_json,
-                    "run_cycle_by_system_sha256": cycle_mapping_sha,
-                    "settlement_definition": candidate[
-                        "settlement_definition"
-                    ],
-                    "trained_through_event_date": prediction[
-                        "trained_through_event_date"
-                    ],
-                    "decision_at_utc": prediction["decision_at_utc"],
-                    "ensemble_system_ids_json": _json(
-                        candidate["selected_system_ids"]
-                    ),
-                    "independence_family_ids_json": _json(
-                        candidate["independence_family_ids"]
-                    ),
-                    "system_family_ids_json": _json(
-                        candidate["system_family_ids"]
-                    ),
-                    "system_weights_json": _json(
-                        candidate["system_weights"]
-                    ),
-                    "family_weight_caps_json": _json(
-                        candidate["family_weight_caps"]
-                    ),
-                    "system_member_set_shas_json": _json(
-                        prediction["system_member_set_shas"]
-                    ),
-                    "probabilities_json": _json(probabilities),
-                    # Charter 213: a ladder day's keys are rung labels, and
-                    # its centres are the served axis's, not the label.
-                    "bucket_centers_c_json": _json(
-                        prediction.get("bucket_centers_c")
-                        or {key: float(key) for key in probabilities}
-                    ),
-                    "prediction_oos": 1,
-                    "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
-                }
-                prediction_sha = content_sha256(prediction_identity)
-                prediction_row = {
-                    "prediction_id": (
-                        "native-oos-prediction-"
-                        + prediction_sha[:24]
-                    ),
-                    **prediction_identity,
-                    "content_sha256": prediction_sha,
-                }
-                counts["oos_predictions"] += _insert_content_row(
-                    conn,
-                    table=(
-                        "calibration_cross_native_ensemble_oos_prediction"
-                    ),
-                    primary_key="prediction_id",
-                    row=prediction_row,
-                )
-            activation_scope = (
-                candidate["station_id"],
-                candidate["season_bin"],
-                candidate["lead_bucket"],
-                candidate_run_cycle,
-                candidate["available_system_set_hash"],
-            )
-            existing_activation = conn.execute(
-                "SELECT activation_id,artifact_id,content_sha256 "
+        activation_scope = (
+            candidate["station_id"],
+            candidate["season_bin"],
+            candidate["lead_bucket"],
+            candidate_run_cycle,
+            candidate["available_system_set_hash"],
+        )
+        existing_activation = conn.execute(
+            "SELECT activation_id,artifact_id,content_sha256 "
+            "FROM calibration_native_ensemble_activation "
+            "WHERE artifact_kind='CROSS_NATIVE_ENSEMBLE' "
+            "AND station_id=? AND season_bin=? AND lead_bucket=? "
+            "AND run_cycle=? "
+            "AND available_system_set_hash_or_star=? "
+            "AND run_cycle_by_system_json=? "
+            "AND run_cycle_by_system_sha256=? "
+            "ORDER BY generation DESC LIMIT 1",
+            (
+                *activation_scope,
+                cycle_mapping_json,
+                cycle_mapping_sha,
+            ),
+        ).fetchone()
+        if (
+            existing_activation is not None
+            and str(existing_activation[1])
+            == str(cross_row["cross_ensemble_artifact_id"])
+        ):
+            activation_id = str(existing_activation[0])
+        else:
+            generation = 1 + int(conn.execute(
+                "SELECT COALESCE(MAX(generation),0) "
                 "FROM calibration_native_ensemble_activation "
                 "WHERE artifact_kind='CROSS_NATIVE_ENSEMBLE' "
-                "AND station_id=? AND season_bin=? AND lead_bucket=? "
-                "AND run_cycle=? "
-                "AND available_system_set_hash_or_star=? "
-                "AND run_cycle_by_system_json=? "
-                "AND run_cycle_by_system_sha256=? "
-                "ORDER BY generation DESC LIMIT 1",
-                (
-                    *activation_scope,
-                    cycle_mapping_json,
-                    cycle_mapping_sha,
-                ),
-            ).fetchone()
-            if (
-                existing_activation is not None
-                and str(existing_activation[1])
-                == str(cross_row["cross_ensemble_artifact_id"])
-            ):
-                activation_id = str(existing_activation[0])
-            else:
-                generation = 1 + int(conn.execute(
-                    "SELECT COALESCE(MAX(generation),0) "
-                    "FROM calibration_native_ensemble_activation "
-                    "WHERE artifact_kind='CROSS_NATIVE_ENSEMBLE' "
-                    "AND station_id=? AND season_bin=? "
-                    "AND lead_bucket=? AND run_cycle=? "
-                    "AND available_system_set_hash_or_star=?",
-                    activation_scope,
-                ).fetchone()[0])
-                activation_identity = {
-                    "artifact_kind": "CROSS_NATIVE_ENSEMBLE",
-                    "artifact_id": cross_row[
-                        "cross_ensemble_artifact_id"
-                    ],
-                    "station_id": candidate["station_id"],
-                    "ensemble_system_id_or_star": "*",
-                    "season_bin": candidate["season_bin"],
-                    "lead_bucket": candidate["lead_bucket"],
-                    "run_cycle": candidate_run_cycle,
-                    "run_cycle_by_system_json": cycle_mapping_json,
-                    "run_cycle_by_system_sha256": cycle_mapping_sha,
-                    "settlement_definition": candidate[
-                        "settlement_definition"
-                    ],
-                    "available_system_set_hash_or_star": candidate[
-                        "available_system_set_hash"
-                    ],
-                    "generation": generation,
-                    "valid_from_utc": activated_at_utc,
-                    "valid_until_utc": valid_until,
-                    "activated_at_utc": activated_at_utc,
-                    "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
-                }
-                activation_sha = content_sha256(activation_identity)
-                activation_row = {
-                    "activation_id": (
-                        "native-activation-" + activation_sha[:24]
-                    ),
-                    **activation_identity,
-                    "content_sha256": activation_sha,
-                }
-                counts["activations"] += _insert_content_row(
-                    conn,
-                    table="calibration_native_ensemble_activation",
-                    primary_key="activation_id",
-                    row=activation_row,
-                )
-                activation_id = str(activation_row["activation_id"])
-            receipts.append({
+                "AND station_id=? AND season_bin=? "
+                "AND lead_bucket=? AND run_cycle=? "
+                "AND available_system_set_hash_or_star=?",
+                activation_scope,
+            ).fetchone()[0])
+            activation_identity = {
+                "artifact_kind": "CROSS_NATIVE_ENSEMBLE",
+                "artifact_id": cross_row[
+                    "cross_ensemble_artifact_id"
+                ],
                 "station_id": candidate["station_id"],
+                "ensemble_system_id_or_star": "*",
                 "season_bin": candidate["season_bin"],
                 "lead_bucket": candidate["lead_bucket"],
                 "run_cycle": candidate_run_cycle,
-                "run_cycle_by_system": cycle_by_system,
+                "run_cycle_by_system_json": cycle_mapping_json,
                 "run_cycle_by_system_sha256": cycle_mapping_sha,
-                "system_artifact_ids": system_artifact_ids,
-                "system_activation_ids": system_activation_ids,
-                "selection_evidence_id": selection_row[
-                    "selection_evidence_id"
+                "settlement_definition": candidate[
+                    "settlement_definition"
                 ],
-                "cross_ensemble_artifact_id": cross_row[
-                    "cross_ensemble_artifact_id"
+                "available_system_set_hash_or_star": candidate[
+                    "available_system_set_hash"
                 ],
-                "activation_id": activation_id,
-            })
-    except Exception:
-        # SQLITE_FULL (the max_page_count guard at the SSOT ceiling) rolls
-        # the whole transaction back and the savepoint with it; ROLLBACK TO
-        # then raised "no such savepoint" and hid the real reason
-        # (2026-11-15: 24 maintenance runs reported only the savepoint).
-        if conn.in_transaction:
-            conn.execute("ROLLBACK TO native_ensemble_oos_persist")
-            conn.execute("RELEASE native_ensemble_oos_persist")
-        raise
-    conn.execute("RELEASE native_ensemble_oos_persist")
+                "generation": generation,
+                "valid_from_utc": activated_at_utc,
+                "valid_until_utc": valid_until,
+                "activated_at_utc": activated_at_utc,
+                "authority_scope": "PRODUCTION_NO_LIVE_ONLY",
+            }
+            activation_sha = content_sha256(activation_identity)
+            activation_row = {
+                "activation_id": (
+                    "native-activation-" + activation_sha[:24]
+                ),
+                **activation_identity,
+                "content_sha256": activation_sha,
+            }
+            counts["activations"] += _insert_content_row(
+                conn,
+                table="calibration_native_ensemble_activation",
+                primary_key="activation_id",
+                row=activation_row,
+            )
+            activation_id = str(activation_row["activation_id"])
+        return {
+            "station_id": candidate["station_id"],
+            "season_bin": candidate["season_bin"],
+            "lead_bucket": candidate["lead_bucket"],
+            "run_cycle": candidate_run_cycle,
+            "run_cycle_by_system": cycle_by_system,
+            "run_cycle_by_system_sha256": cycle_mapping_sha,
+            "system_artifact_ids": system_artifact_ids,
+            "system_activation_ids": system_activation_ids,
+            "selection_evidence_id": selection_row[
+                "selection_evidence_id"
+            ],
+            "cross_ensemble_artifact_id": cross_row[
+                "cross_ensemble_artifact_id"
+            ],
+            "activation_id": activation_id,
+        }
+
+    ready_list = list(report.get("ready_system_evaluations") or [])
+    passing_candidates = []
+    for candidate in report.get("cross_candidates") or []:
+        if candidate.get("state") != "PRODUCTION_NO_LIVE_OOS_PASS":
+            continue
+        cycle_by_system, cycle_mapping_sha, candidate_run_cycle, (
+            _candidate_run_cycle_scope
+        ) = _candidate_cycle_mapping(candidate)
+        cycle_mapping_json = _json(cycle_by_system)
+        candidate_selection_identity = _selection_identity(candidate)
+        candidate_selection_sha = content_sha256(candidate_selection_identity)
+        passing_candidates.append((
+            candidate,
+            cycle_by_system,
+            cycle_mapping_json,
+            cycle_mapping_sha,
+            candidate_run_cycle,
+            candidate_selection_identity,
+            candidate_selection_sha,
+        ))
+
+    if unit_transaction is not None:
+        counts["oos_evaluations"] = int(
+            persist_native_ensemble_oos_evaluations(
+                conn,
+                report,
+                evaluated_at_utc=activated_at_utc,
+                _manage_savepoint=False,
+                unit_transaction=unit_transaction,
+                yield_after_unit=yield_after_unit,
+            )["oos_evaluations"]
+        )
+        for batch_start in range(0, len(ready_list), 4):
+            batch = ready_list[batch_start:batch_start + 4]
+            with unit_transaction("native_ensemble_oos_ready_systems"):
+                for ready in batch:
+                    _persist_ready(ready)
+            if yield_after_unit is not None:
+                yield_after_unit()
+        for (
+            candidate,
+            cycle_by_system,
+            cycle_mapping_json,
+            cycle_mapping_sha,
+            candidate_run_cycle,
+            candidate_selection_identity,
+            candidate_selection_sha,
+        ) in passing_candidates:
+            # Read-only fast path: skip write lock altogether when an identical
+            # active generation already covers this candidate.
+            reused = _try_reuse_candidate(
+                candidate,
+                cycle_by_system=cycle_by_system,
+                cycle_mapping_json=cycle_mapping_json,
+                cycle_mapping_sha=cycle_mapping_sha,
+                candidate_run_cycle=candidate_run_cycle,
+                candidate_selection_sha=candidate_selection_sha,
+            )
+            if reused is not None:
+                receipts.append(reused)
+                continue
+            with unit_transaction("native_ensemble_oos_candidate"):
+                receipts.append(
+                    _persist_one_candidate(
+                        candidate,
+                        cycle_by_system=cycle_by_system,
+                        cycle_mapping_json=cycle_mapping_json,
+                        cycle_mapping_sha=cycle_mapping_sha,
+                        candidate_run_cycle=candidate_run_cycle,
+                        candidate_selection_identity=candidate_selection_identity,
+                        candidate_selection_sha=candidate_selection_sha,
+                    )
+                )
+            if yield_after_unit is not None:
+                yield_after_unit()
+    else:
+        conn.execute("SAVEPOINT native_ensemble_oos_persist")
+        try:
+            counts["oos_evaluations"] = int(
+                persist_native_ensemble_oos_evaluations(
+                    conn,
+                    report,
+                    evaluated_at_utc=activated_at_utc,
+                    _manage_savepoint=False,
+                )["oos_evaluations"]
+            )
+            for ready in ready_list:
+                _persist_ready(ready)
+            for (
+                candidate,
+                cycle_by_system,
+                cycle_mapping_json,
+                cycle_mapping_sha,
+                candidate_run_cycle,
+                candidate_selection_identity,
+                candidate_selection_sha,
+            ) in passing_candidates:
+                receipts.append(
+                    _persist_one_candidate(
+                        candidate,
+                        cycle_by_system=cycle_by_system,
+                        cycle_mapping_json=cycle_mapping_json,
+                        cycle_mapping_sha=cycle_mapping_sha,
+                        candidate_run_cycle=candidate_run_cycle,
+                        candidate_selection_identity=candidate_selection_identity,
+                        candidate_selection_sha=candidate_selection_sha,
+                    )
+                )
+        except Exception:
+            # SQLITE_FULL (the max_page_count guard at the SSOT ceiling) rolls
+            # the whole transaction back and the savepoint with it; ROLLBACK TO
+            # then raised "no such savepoint" and hid the real reason
+            # (2026-11-15: 24 maintenance runs reported only the savepoint).
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO native_ensemble_oos_persist")
+                conn.execute("RELEASE native_ensemble_oos_persist")
+            raise
+        conn.execute("RELEASE native_ensemble_oos_persist")
     return {
         "schema": "native_ensemble_oos_persist_v1",
         "state": (
