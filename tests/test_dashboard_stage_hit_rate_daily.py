@@ -192,70 +192,44 @@ def test_collect_stage_hit_rate_daily_computes_fleet_clusters_stations_and_memo(
     assert slot50_rev["summary"]["p1_hit"] == 0.5
 
 
-def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_charter255_edition(
+def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_day_windows_3_7_15(
     tmp_path, monkeypatch
 ) -> None:
-    """Verify Fix 1 (Charter 255 current-gen vs all-history isolation) & Fix 2 (exact seb_bayes_p1.tau <= target_tau)."""
+    """Verify exact seb_bayes_p1.tau <= target_tau selection and d3 / d7 / d15 (default d3) day windows."""
     monkeypatch.setattr(C, "SECTION_CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(C, "_now", lambda: datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc))
-    monkeypatch.setattr(
-        C, "_resolve_active_seb_generation", lambda: ("p0_seb_bayes_v36_1_sbv2_nextgen", "v36_1_sbv2")
-    )
 
     conn = _make_conn()
+    # Insert 5 settled days for ZSQD so d3 keeps the latest 3 days while d7 / d15 keep all 5 days
+    settled_days = [
+        ("2026-12-15", "4°C"),
+        ("2026-12-18", "5°C"),
+        ("2026-12-20", "6°C"),
+        ("2026-12-21", "7°C"),
+        ("2026-12-23", "8°C"),
+    ]
     conn.executemany(
         "INSERT INTO basket_station_day_settlement_label VALUES (?,?,?,?)",
-        [
-            ("ZSQD", "2026-12-18", 1, "5°C"),   # old v27 (4th oldest -> excluded by recent3!)
-            ("ZSQD", "2026-12-20", 1, "6°C"),   # v31 (3rd most recent -> included in recent3)
-            ("ZSQD", "2026-12-21", 1, "7°C"),   # v34 (2nd most recent -> included in recent3)
-            ("ZSQD", "2026-12-23", 1, "8°C"),   # v36.1_sbv2 (1st most recent -> included in recent3 & current)
-        ],
+        [("ZSQD", d, 1, b) for d, b in settled_days],
     )
+    for idx_d, (d, b) in enumerate(settled_days[:-1]):
+        _insert_pair(
+            conn,
+            env_id=f"e-zsqd-{idx_d}",
+            p0_ckpt=f"ck-z{idx_d}",
+            station="ZSQD",
+            day=d,
+            dec_utc=f"{d}T04:20:00Z",
+            p0_probs={"3°C": 0.7, b: 0.3},
+            pseb_probs={"3°C": 0.2, b: 0.8},
+            p1_probs={"3°C": 0.2, b: 0.8},
+            tau=0.48,
+        )
     # On 2026-12-23 at ZSQD:
     # - Astronomical solar noon (~03:47Z) only reached SEB thermal tau = 0.36 (where P_seb/P1 still guessed 7°C)
     # - True thermal tau = 0.49 arrived at 04:35Z (where P_seb/P1 updated to 8°C!)
     # - Afternoon tau = 0.63 arrived at 05:35Z
     solar_noon_zsqd = C._solar_utc_for_tau(36.266, 120.374, "2026-12-23", 0.50)
-    _insert_pair(
-        conn,
-        env_id="e-zsqd-old-v27",
-        p0_ckpt="ck-z0",
-        station="ZSQD",
-        day="2026-12-18",
-        dec_utc="2026-12-18T04:20:00Z",
-        p0_probs={"4°C": 0.2, "5°C": 0.8},
-        pseb_probs={"4°C": 0.8, "5°C": 0.2},
-        p1_probs={"4°C": 0.8, "5°C": 0.2},
-        tau=0.47,
-        seb_version="p0_seb_bayes_v27",
-    )
-    _insert_pair(
-        conn,
-        env_id="e-zsqd-v31",
-        p0_ckpt="ck-zl",
-        station="ZSQD",
-        day="2026-12-20",
-        dec_utc="2026-12-20T04:20:00Z",
-        p0_probs={"5°C": 0.2, "6°C": 0.8},
-        pseb_probs={"5°C": 0.3, "6°C": 0.7},
-        p1_probs={"5°C": 0.25, "6°C": 0.75},
-        tau=0.48,
-        seb_version="p0_seb_bayes_v31",
-    )
-    _insert_pair(
-        conn,
-        env_id="e-zsqd-v34",
-        p0_ckpt="ck-z34",
-        station="ZSQD",
-        day="2026-12-21",
-        dec_utc="2026-12-21T04:25:00Z",
-        p0_probs={"6°C": 0.6, "7°C": 0.4},
-        pseb_probs={"6°C": 0.2, "7°C": 0.8},
-        p1_probs={"6°C": 0.2, "7°C": 0.8},
-        tau=0.48,
-        seb_version="p0_seb_bayes_v34",
-    )
     _insert_pair(
         conn,
         env_id="e-zsqd-early-solar-noon",
@@ -267,7 +241,6 @@ def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_charter255_edi
         pseb_probs={"7°C": 0.7, "8°C": 0.3},
         p1_probs={"7°C": 0.65, "8°C": 0.35},
         tau=0.36,
-        seb_version="p0_seb_bayes_v36_1_sbv2_nextgen",
     )
     _insert_pair(
         conn,
@@ -280,7 +253,6 @@ def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_charter255_edi
         pseb_probs={"7°C": 0.2, "8°C": 0.8},
         p1_probs={"7°C": 0.25, "8°C": 0.75},
         tau=0.49,
-        seb_version="p0_seb_bayes_v36_1_sbv2_nextgen",
     )
     _insert_pair(
         conn,
@@ -293,55 +265,27 @@ def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_charter255_edi
         pseb_probs={"7°C": 0.1, "8°C": 0.9},
         p1_probs={"7°C": 0.1, "8°C": 0.9},
         tau=0.63,
-        seb_version="p0_seb_bayes_v36_1_sbv2_nextgen",
     )
 
     out = C.collect_stage_hit_rate_daily(conn, days=15)
     assert out["available"] is True
-    assert out["default_edition"] == "recent3"
-    assert out["recent_versions"] == [
-        "p0_seb_bayes_v31",
-        "p0_seb_bayes_v34",
-        "p0_seb_bayes_v36_1_sbv2_nextgen",
-    ]
-    assert out["active_seb_version"] == "p0_seb_bayes_v36_1_sbv2_nextgen"
+    assert out["default_edition"] == "d3"
+    assert out["window_order"] == ["d3", "d7", "d15"]
+    assert set(out["editions"]) == {"d3", "d7", "d15"}
 
-    # Default top-level slots & editions['recent3'] contain the 3 most recent settled versions (v31, v34, v36.1),
-    # automatically dropping the 4th-oldest version (v27 on 2026-12-18)!
-    rec3_ed = out["editions"]["recent3"]
-    assert rec3_ed["station_days"] == 3
-    s50_top = next(s for s in out["slots"] if s["key"] == "tau_050")
-    assert s50_top["summary"]["station_days"] == 3
-    assert s50_top["summary"]["pseb_hit"] == 1.0
-    assert s50_top["summary"]["p1_hit"] == 1.0
+    # Default d3 keeps ZSQD's newest 3 settled days (12-20, 12-21, 12-23) and picks true thermal tau=0.49 on 12-23
+    d3_ed = out["editions"]["d3"]
+    assert d3_ed["station_days"] == 3
+    s50_d3 = next(s for s in out["slots"] if s["key"] == "tau_050")
+    assert s50_d3["dates"] == ["2026-12-20", "2026-12-21", "2026-12-23"]
+    assert s50_d3["summary"]["station_days"] == 3
+    assert s50_d3["summary"]["p0_hit"] == 0.0
+    assert s50_d3["summary"]["pseb_hit"] == 1.0
+    assert s50_d3["summary"]["p1_hit"] == 1.0
 
-    # editions['current'] ONLY contains 2026-12-23 (1 station-day),
-    # AND picked the true thermal tau=0.49 frame (P_seb & P1 HIT 8°C!) instead of solar-noon tau=0.36!
-    cur_ed = out["editions"]["current"]
-    assert cur_ed["station_days"] == 1
-    assert cur_ed["legacy_versions_count"] == 0
-    s50_cur = next(s for s in cur_ed["slots"] if s["key"] == "tau_050")
-    assert s50_cur["summary"]["station_days"] == 1
-    assert s50_cur["summary"]["median_tau"] == 0.49
-    assert s50_cur["summary"]["p0_hit"] == 0.0
-    assert s50_cur["summary"]["pseb_hit"] == 1.0
-    assert s50_cur["summary"]["p1_hit"] == 1.0
-
-    # tau_040 in current picked the tau=0.36 frame (since 0.49 > 0.40)
-    s40_cur = next(s for s in cur_ed["slots"] if s["key"] == "tau_040")
-    assert s40_cur["summary"]["median_tau"] == 0.36
-    assert s40_cur["summary"]["p1_hit"] == 0.0
-
-    # editions['all'] includes all 4 versions (v27, v31, v34, v36.1) with legacy count = 3
-    all_ed = out["editions"]["all"]
-    assert all_ed["station_days"] == 4
-    assert all_ed["legacy_versions_count"] == 3
-    assert set(all_ed["versions_seen"]) == {
-        "p0_seb_bayes_v27",
-        "p0_seb_bayes_v31",
-        "p0_seb_bayes_v34",
-        "p0_seb_bayes_v36_1_sbv2_nextgen",
-    }
+    # d7 and d15 include all 5 settled days
+    assert out["editions"]["d7"]["station_days"] == 5
+    assert out["editions"]["d15"]["station_days"] == 5
 
 
 def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
@@ -350,7 +294,7 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     assert "D.stage_hit_rate_daily" in html
     assert "stage_hit_rate_daily:" in html or '"stage_hit_rate_daily"' in html
     assert "data-shr-slot" in html
-    assert "data-shr-edition" in html
+    assert "data-shr-set-edition" in html
     assert "data-lc-shr-edition" in html
     assert "data-shr-scope" in html
     assert "data-shr-metric" in html
@@ -480,41 +424,35 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     const outPr = stageHitRateRenderInner(D.stage_hit_rate_daily);
     if (!outPr.includes("真值桶赋予概率")) throw new Error("prob mode missing title");
 
-    // Test editions: default recent3 populated + Day-0 empty current-gen banner + switching to all-history legacy notice
+    // Test d3 / d7 / d15 day windows (default d3)
     const edPayload = Object.assign({{}}, D.stage_hit_rate_daily, {{
-      default_edition: "recent3",
-      active_seb_version: "p0_seb_bayes_v36_1_sbv2_nextgen",
+      default_edition: "d3",
+      window_order: ["d3", "d7", "d15"],
       editions: {{
-        recent3: {{
-          key: "recent3",
-          label: "最近3版（v32_1 / v34 / v35）",
-          seb_version: "",
-          versions_seen: ["p0_seb_bayes_v32_1", "p0_seb_bayes_v34", "p0_seb_bayes_v35"],
-          legacy_versions_count: 3,
+        d3: {{
+          key: "d3",
+          label: "3天",
+          window_days: 3,
           station_days: 96,
           event_days: 2,
           slots: D.stage_hit_rate_daily.slots,
           clusters: D.stage_hit_rate_daily.clusters,
           station_labels: D.stage_hit_rate_daily.station_labels
         }},
-        current: {{
-          key: "current",
-          label: "仅现行版（v36_1_sbv2）",
-          seb_version: "p0_seb_bayes_v36_1_sbv2_nextgen",
-          versions_seen: [],
-          legacy_versions_count: 0,
-          station_days: 0,
-          event_days: 0,
-          slots: [{{key: "tau_050", label: "正午 τ=0.50", short: "τ=0.50", tau: 0.50, desc: "SEB 热力升温进度 τ≤0.50", dates: [], summary: {{station_days: 0, event_days: 0}}, daily: [], cluster_daily: {{}}, stations: [], station_daily: {{}}}}],
-          clusters: [],
-          station_labels: {{}}
+        d7: {{
+          key: "d7",
+          label: "7天",
+          window_days: 7,
+          station_days: 96,
+          event_days: 2,
+          slots: D.stage_hit_rate_daily.slots,
+          clusters: D.stage_hit_rate_daily.clusters,
+          station_labels: D.stage_hit_rate_daily.station_labels
         }},
-        all: {{
-          key: "all",
-          label: "全部历史（含旧版 2 版）",
-          seb_version: "",
-          versions_seen: ["p0_seb_bayes_v31", "p0_seb_bayes_v34"],
-          legacy_versions_count: 2,
+        d15: {{
+          key: "d15",
+          label: "15天",
+          window_days: 15,
           station_days: 96,
           event_days: 2,
           slots: D.stage_hit_rate_daily.slots,
@@ -526,19 +464,14 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     SHR_STATE.scope = "ALL";
     SHR_STATE.metric = "hit";
     SHR_STATE.edition = null;
-    const outRec3 = stageHitRateRenderInner(edPayload);
-    if (!outRec3.includes("最近3版") || !outRec3.includes("<svg")) {{
-      throw new Error("default recent3 render missing svg");
+    const outD3 = stageHitRateRenderInner(edPayload);
+    if (!outD3.includes("近 3天") || !outD3.includes("近 7天") || !outD3.includes("近 15天") || !outD3.includes("<svg")) {{
+      throw new Error("default d3/d7/d15 render missing buttons or svg");
     }}
-    SHR_STATE.edition = "current";
-    const outCur0 = stageHitRateRenderInner(edPayload);
-    if (!outCur0.includes("宪章 255 代际隔离") || !outCur0.includes("data-shr-set-edition")) {{
-      throw new Error("empty current edition banner missing");
-    }}
-    SHR_STATE.edition = "all";
-    const outAllEd = stageHitRateRenderInner(edPayload);
-    if (!outAllEd.includes("宪章 255 历史回溯提示") || !outAllEd.includes("<svg")) {{
-      throw new Error("all-history legacy notice or svg missing");
+    SHR_STATE.edition = "d15";
+    const outD15 = stageHitRateRenderInner(edPayload);
+    if (!outD15.includes('data-shr-set-edition="d15" data-active="1"') || !outD15.includes("<svg")) {{
+      throw new Error("d15 active state or svg missing");
     }}
     console.log("OK");
     """

@@ -1133,17 +1133,18 @@ try{
   if(savedScope) SHR_STATE.scope = savedScope;
   const savedMetric = localStorage.getItem("shr-metric");
   if(savedMetric === "hit" || savedMetric === "prob") SHR_STATE.metric = savedMetric;
-  const savedEdition = localStorage.getItem("shr-edition-v2");
-  if(savedEdition === "recent3" || savedEdition === "current" || savedEdition === "all") SHR_STATE.edition = savedEdition;
+  const savedEdition = localStorage.getItem("shr-window-days");
+  if(savedEdition === "d3" || savedEdition === "d7" || savedEdition === "d15") SHR_STATE.edition = savedEdition;
 }catch(e){}
 
 function stageHitRateRenderInner(H){
   const editions = (H && typeof H.editions === "object" && H.editions) ? H.editions : null;
+  const winOrder = Array.isArray(H && H.window_order) && H.window_order.length ? H.window_order : ["d3", "d7", "d15"];
   const defEdKey = (H && H.default_edition && editions && editions[H.default_edition])
-    ? H.default_edition : (editions && editions.recent3 ? "recent3" : "current");
+    ? H.default_edition : (editions && editions.d3 ? "d3" : winOrder[0]);
   const editionKey = editions
     ? ((SHR_STATE.edition && editions[SHR_STATE.edition]) ? SHR_STATE.edition : defEdKey)
-    : "recent3";
+    : "d3";
   SHR_STATE.edition = editionKey;
   const activeEd = editions ? editions[editionKey] : null;
   const slots = Array.isArray(activeEd ? activeEd.slots : H.slots) ? (activeEd ? activeEd.slots : H.slots) : [];
@@ -1330,12 +1331,11 @@ function stageHitRateRenderInner(H){
     fmt: v => (100 * v).toFixed(1) + "%",
   }) : "";
 
-  // Top controls: version-window selector (recent3 / current / all) + tau freeze tabs + scope selector + metric toggle.
-  const editionSel = editions ? `<select class="shr-sel" data-shr-edition aria-label="三线版本范围" title="默认统计最近 3 个已结算 P1 版本（淘汰早期旧版噪声），也可切看仅现行版或全部历史">${["recent3", "current", "all"].filter(k => editions[k]).map(k => {
+  // Top controls: 3天/7天/15天 day-window tabs + tau freeze tabs + scope selector + metric toggle.
+  const editionBtns = editions ? `<nav class="daytabs shr-tabs" aria-label="统计窗口">${winOrder.filter(k => editions[k]).map(k => {
     const ed = editions[k];
-    const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
-    return `<option value="${attr(k)}"${k === editionKey ? " selected" : ""}>${h((ed.label || k) + sdTxt)}</option>`;
-  }).join("")}</select>` : "";
+    return `<button type="button" data-shr-set-edition="${attr(k)}" data-active="${k === editionKey ? "1" : ""}" title="查看各站最近 ${attr(ed.label || k)} 已结算数据（共 ${ed.station_days || 0} 站日）">近 ${h(ed.label || k)}</button>`;
+  }).join("")}</nav>` : "";
   const tauBtns = slots.map(s => `<button type="button" data-shr-slot="${attr(s.key)}" data-active="${s.key === activeSlot.key ? "1" : ""}" title="${attr(s.desc || s.label)}">${h(s.label)}</button>`).join("");
   const metricBtns = [
     ["hit", isStation ? "累计命中率" : "众数命中率"],
@@ -1385,27 +1385,18 @@ function stageHitRateRenderInner(H){
     </tr>`;
   }).join("");
 
-  const legacyNotice = (editionKey === "all" && activeEd && Number(activeEd.legacy_versions_count || 0) > 0)
-    ? `<div class="note" style="margin-top:8px;padding:6px 10px;font-size:12px;border-left:3px solid #d29922"><b>宪章 255 历史回溯提示</b>：当前「全部历史」视图包含 <b>${activeEd.legacy_versions_count}</b> 个已退役历史 P1 版本（<span class="mono">${h((activeEd.versions_seen || []).slice(0, 3).join(", "))}${(activeEd.versions_seen || []).length > 3 ? ` … ${h(activeEd.versions_seen[activeEd.versions_seen.length - 1])}` : ""}</span>），仅作演进回溯；日常评估建议用「最近3版」或「仅现行版」。</div>`
-    : "";
-  const emptyCurrentNotice = (!rawRows.length && editionKey === "current")
-    ? `<div class="note" style="margin-top:10px;padding:10px 12px;font-size:12.5px"><b>宪章 255 代际隔离</b>：现行生产代际 <span class="mono">${h(H.active_seb_version || "当前版")}</span> 当前已结算 <b>0</b> 站日（新切流首日待次日真值落盘后自动生成同源曲线）。${editions && editions.recent3 && editions.recent3.station_days > 0 ? ` <button type="button" class="lc-bulk" data-shr-set-edition="recent3" style="margin-left:6px">切回最近3版（${editions.recent3.event_days} 天 / ${editions.recent3.station_days} 站日）</button>` : ""}</div>`
-    : "";
-
   return `<div class="shr-head">
     <div class="shr-title-row">
       <b>P0 · P_seb · P1 每日真值命中率</b>
-      <span class="muted" style="font-size:12px">按信封实测 SEB 热力进度 τ≤目标值 定格 · 宪章 255 代际分段（逐站明细已并入上方「站点闸门」表）</span>
+      <span class="muted" style="font-size:12px">按信封实测 SEB 热力进度 τ≤目标值 定格 · 支持 3天 / 7天 / 15天 切换（与上方「站点闸门」表联动）</span>
     </div>
     <div class="shr-controls">
-      ${editionSel}
+      ${editionBtns}
       <nav class="daytabs shr-tabs" aria-label="定格时间">${tauBtns}</nav>
       ${scopeSel}
       <nav class="daytabs shr-tabs" aria-label="指标切换">${metricBtns}</nav>
     </div>
   </div>
-  ${legacyNotice}
-  ${emptyCurrentNotice}
   ${kpiStrip}
   ${chartHtml ? `<div class="shr-chart-wrap">${chartHtml}</div>` : ""}
   ${dropNote}
@@ -1422,7 +1413,7 @@ function stageHitRatePanel(){
   const H = D.stage_hit_rate_daily || {};
   const hasAny = H.available && (
     (Array.isArray(H.slots) && H.slots.length)
-    || (H.editions && H.editions.all && Array.isArray(H.editions.all.slots) && H.editions.all.slots.length)
+    || (H.editions && H.editions.d15 && Array.isArray(H.editions.d15.slots) && H.editions.d15.slots.length)
   );
   if(!hasAny){
     return `<div class="card shr-box" id="stage-hit-rate-card"><div class="shr-title-row"><b>P0 · P_seb · P1 每日真值命中率</b></div><div class="muted" style="margin-top:6px;font-size:12.5px">三阶段同帧命中率数据等待后台计算（下一轮渲染自动生成）。</div></div>`;
@@ -1467,8 +1458,8 @@ function stageHitRatePanel(){
   document.addEventListener("click", ev => {
     const edBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-set-edition]") : null;
     if(edBtn){
-      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "recent3";
-      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "d3";
+      try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();
       return;
@@ -1492,16 +1483,16 @@ function stageHitRatePanel(){
   document.addEventListener("change", ev => {
     const lcEdSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-edition]") ? ev.target : null;
     if(lcEdSel){
-      SHR_STATE.edition = lcEdSel.value || "recent3";
-      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = lcEdSel.value || "d3";
+      try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerenderGateSection();
       rerender();
       return;
     }
     const edSel = ev.target && ev.target.matches && ev.target.matches("[data-shr-edition]") ? ev.target : null;
     if(edSel){
-      SHR_STATE.edition = edSel.value || "recent3";
-      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = edSel.value || "d3";
+      try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();
       return;

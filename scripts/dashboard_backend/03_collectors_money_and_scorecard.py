@@ -3418,8 +3418,12 @@ RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
 STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v2"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
-STAGE_HIT_RATE_DEFAULT_EDITION = "recent3"
-STAGE_HIT_RATE_RECENT_VERSION_COUNT = 3
+STAGE_HIT_RATE_DEFAULT_EDITION = "d3"
+STAGE_HIT_RATE_DAY_WINDOWS: tuple[tuple[str, str, int], ...] = (
+    ("d3", "3天", 3),
+    ("d7", "7天", 7),
+    ("d15", "15天", 15),
+)
 STAGE_HIT_RATE_MIN_POSITIVE_TAU = 0.05
 STAGE_HIT_RATE_MAX_TAU_LAG = 0.30
 STAGE_HIT_RATE_FREEZE_SLOTS: tuple[dict[str, Any], ...] = (
@@ -3926,23 +3930,7 @@ def collect_stage_hit_rate_daily(
 
     active_seb_ver, active_seb_short = _resolve_active_seb_generation()
 
-    # Collect every settled P1 version across all slots and pick the N most recent versions.
-    ver_latest_day: dict[str, str] = {}
-    for ev_d, sk_map in day_records.items():
-        for _sk, st_map in (sk_map or {}).items():
-            for _st, rec in (st_map or {}).items():
-                if len(rec) >= 8 and rec[7]:
-                    v_str = str(rec[7]).strip()
-                    if v_str and ev_d > ver_latest_day.get(v_str, ""):
-                        ver_latest_day[v_str] = ev_d
-    ordered_settled_versions = sorted(
-        ver_latest_day,
-        key=lambda v: _seb_version_sort_key(v, ver_latest_day[v]),
-    )
-    recent_n_versions = ordered_settled_versions[-STAGE_HIT_RATE_RECENT_VERSION_COUNT:]
-    recent_n_set = set(recent_n_versions)
-
-    def _compile_edition(ed_key: str, base_label: str, accept_fn: Any) -> dict[str, Any]:
+    def _compile_day_window(win_key: str, win_label: str, max_days_per_station: int) -> dict[str, Any]:
         ed_stations_seen: set[str] = set()
         ed_versions_seen: set[str] = set()
         ed_slots_out: list[dict[str, Any]] = []
@@ -3951,10 +3939,27 @@ def collect_stage_hit_rate_daily(
 
         for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
             sk = str(slot["key"])
+            # Per-station most recent `max_days_per_station` settled event days so every station
+            # has an equal, non-truncated N-day window regardless of timezone settlement lag.
+            st_dates_map: dict[str, list[str]] = defaultdict(list)
+            for ev_d in sorted(day_records):
+                raw_st_map = day_records[ev_d].get(sk) or {}
+                for st in raw_st_map:
+                    st_dates_map[st].append(ev_d)
+            allowed_pairs: set[tuple[str, str]] = {
+                (st, ev_d)
+                for st, d_list in st_dates_map.items()
+                for ev_d in d_list[-max_days_per_station:]
+            }
+
             filtered_by_day: dict[str, dict[str, list[Any]]] = {}
             for ev_d in sorted(day_records):
                 raw_st_map = day_records[ev_d].get(sk) or {}
-                kept_st = {st: rec for st, rec in raw_st_map.items() if accept_fn(rec)}
+                kept_st = {
+                    st: rec
+                    for st, rec in raw_st_map.items()
+                    if (st, ev_d) in allowed_pairs
+                }
                 if kept_st:
                     filtered_by_day[ev_d] = kept_st
 
@@ -4057,11 +4062,6 @@ def collect_stage_hit_rate_daily(
             v for v in versions_sorted
             if active_seb_ver and v != active_seb_ver
         ]
-        label = (
-            f"{base_label}（含旧版 {len(legacy_versions)} 版）"
-            if ed_key == "all" and legacy_versions
-            else base_label
-        )
         clusters_meta = [
             {
                 "key": ckey,
@@ -4073,9 +4073,9 @@ def collect_stage_hit_rate_daily(
         ]
         station_labels = {st: STATION_LABELS.get(st, "") for st in sorted(ed_stations_seen)}
         return {
-            "key": ed_key,
-            "label": label,
-            "seb_version": active_seb_ver if ed_key == "current" else "",
+            "key": win_key,
+            "label": win_label,
+            "window_days": int(max_days_per_station),
             "versions_seen": versions_sorted,
             "legacy_versions_count": len(legacy_versions),
             "station_days": max_sd,
@@ -4085,31 +4085,13 @@ def collect_stage_hit_rate_daily(
             "station_labels": station_labels,
         }
 
-    def _is_recent_n_generations(rec: list[Any]) -> bool:
-        sb_ver = str(rec[7]).strip() if len(rec) >= 8 and rec[7] is not None else ""
-        if not sb_ver or not recent_n_set:
-            return True
-        return sb_ver in recent_n_set
+    editions_map: dict[str, dict[str, Any]] = {
+        w_key: _compile_day_window(w_key, w_lbl, w_days)
+        for w_key, w_lbl, w_days in STAGE_HIT_RATE_DAY_WINDOWS
+    }
+    ed_default = editions_map[STAGE_HIT_RATE_DEFAULT_EDITION]
 
-    def _is_current_generation(rec: list[Any]) -> bool:
-        sb_ver = str(rec[7]).strip() if len(rec) >= 8 and rec[7] is not None else ""
-        if not sb_ver or not active_seb_ver:
-            return True
-        return sb_ver == active_seb_ver
-
-    recent_label_vers = " / ".join(_short_seb_generation_label(v) for v in recent_n_versions)
-    recent_title = (
-        f"最近{STAGE_HIT_RATE_RECENT_VERSION_COUNT}版（{recent_label_vers}）"
-        if recent_label_vers
-        else f"最近{STAGE_HIT_RATE_RECENT_VERSION_COUNT}版"
-    )
-    ed_recent3 = _compile_edition("recent3", recent_title, _is_recent_n_generations)
-    ed_current = _compile_edition(
-        "current", f"仅现行版（{active_seb_short}）", _is_current_generation
-    )
-    ed_all = _compile_edition("all", "全部历史", lambda _rec: True)
-
-    if ed_all["station_days"] == 0 and ed_recent3["station_days"] == 0:
+    if all(ed["station_days"] == 0 for ed in editions_map.values()):
         return {"available": False, "reason": "no_paired_pseb_days"}
 
     return {
@@ -4117,17 +4099,13 @@ def collect_stage_hit_rate_daily(
         "days": int(days),
         "default_slot": STAGE_HIT_RATE_DEFAULT_SLOT,
         "default_edition": STAGE_HIT_RATE_DEFAULT_EDITION,
+        "window_order": [w_key for w_key, _lbl, _d in STAGE_HIT_RATE_DAY_WINDOWS],
         "active_seb_version": active_seb_ver,
         "active_seb_short": active_seb_short,
-        "recent_versions": recent_n_versions,
-        "editions": {
-            "recent3": ed_recent3,
-            "current": ed_current,
-            "all": ed_all,
-        },
-        "slots": ed_recent3["slots"],
-        "clusters": ed_recent3["clusters"] or ed_all["clusters"],
-        "station_labels": ed_recent3["station_labels"] or ed_all["station_labels"],
+        "editions": editions_map,
+        "slots": ed_default["slots"],
+        "clusters": ed_default["clusters"] or editions_map["d15"]["clusters"],
+        "station_labels": editions_map["d15"]["station_labels"] or ed_default["station_labels"],
         "version_marks": _version_marks(),
     }
 

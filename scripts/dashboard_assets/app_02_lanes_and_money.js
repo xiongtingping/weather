@@ -905,18 +905,19 @@ function liveReadiness(){
   const p1CalBySt = Object.fromEntries((p1CalTbl.rows || []).map(r => [r.station, r]));
   const calWindowLabel = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length && TREND.days)
     ? `近 ${TREND.days} 天` : "本版";
-  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at SEB thermal tau<=target_tau, segmented by recent-3 / current / all editions).
+  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at SEB thermal tau<=target_tau, windowed over d3 / d7 / d15).
   const SHR = D.stage_hit_rate_daily || {};
   const shrEditions = (SHR && typeof SHR.editions === "object" && SHR.editions) ? SHR.editions : null;
+  const shrWinOrder = Array.isArray(SHR.window_order) && SHR.window_order.length ? SHR.window_order : ["d3", "d7", "d15"];
   let shrSavedEdition = null;
-  try{ shrSavedEdition = localStorage.getItem("shr-edition-v2"); }catch(e){}
+  try{ shrSavedEdition = localStorage.getItem("shr-window-days"); }catch(e){}
   const shrDefaultEdKey = (SHR.default_edition && shrEditions && shrEditions[SHR.default_edition])
-    ? SHR.default_edition : (shrEditions && shrEditions.recent3 ? "recent3" : "current");
+    ? SHR.default_edition : (shrEditions && shrEditions.d3 ? "d3" : shrWinOrder[0]);
   const shrEditionKey = shrEditions
     ? ((shrSavedEdition && shrEditions[shrSavedEdition]) ? shrSavedEdition : shrDefaultEdKey)
-    : "recent3";
+    : "d3";
   const shrActiveEd = (shrEditions && shrEditions[shrEditionKey]) ? shrEditions[shrEditionKey] : null;
-  const shrIsLegacyMix = shrEditionKey === "all" && Boolean(shrActiveEd && Number(shrActiveEd.legacy_versions_count || 0) > 0);
+  const shrWinShort = shrActiveEd && shrActiveEd.label ? shrActiveEd.label : "";
   const shrSlots = Array.isArray(shrActiveEd ? shrActiveEd.slots : SHR.slots) ? (shrActiveEd ? shrActiveEd.slots : SHR.slots) : [];
   let shrSavedSlot = null;
   try{ shrSavedSlot = localStorage.getItem("shr-slot"); }catch(e){}
@@ -1356,15 +1357,15 @@ function liveReadiness(){
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
-    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}）${shrEditions ? (shrIsLegacyMix ? `<span class="lc-grp-pill" style="background:color-mix(in srgb,#d29922 20%,transparent);color:#d29922" title="宪章 255 提示：当前合并含 ${shrActiveEd.legacy_versions_count} 个已退役旧版记录">含旧版</span>` : (shrEditionKey === "recent3" ? `<span class="lc-grp-pill" title="默认仅统计最近 3 个已结算 P1 版本：${h(((shrActiveEd && shrActiveEd.versions_seen) || []).join(", "))}">最近3版</span>` : `<span class="lc-grp-pill" title="宪章 255：仅统计现行生产代际 ${h(SHR.active_seb_version || "")}${shrActiveEd && !shrActiveEd.station_days ? "（刚切流待首日结算）" : ""}">仅现行版</span>`)) : `<span class="lc-grp-pill">命中</span>`}`, [
-      {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
+    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill">命中</span>`, [
+      {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}${shrWinShort ? " · 近" + shrWinShort : ""}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
       {th:[`title="【命中率】P_seb 物理层众数桶命中率；≥8日且较 P0 跌 >15 点标红"`, "P_seb"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false)},
       {th:[`title="【命中率】P1 融合众数桶命中率；≥8日且较 P_seb 跌 >15 点标红；点击跳看单站曲线"`, "P1"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
     ]]] : []),
-    ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}）<span class="lc-grp-pill var">概率校准</span>`, [
+    ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill var">概率校准</span>`, [
       {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；综合考核中心＋方差＋尾部）"`, "P0_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0")},
       {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
@@ -1454,7 +1455,7 @@ function liveReadiness(){
     let orderIssue = false;
     let hasBias = false;
     let lsTailFlag = false;
-    const ls = !shrIsLegacyMix ? shrLsBySt[sid] : null;
+    const ls = shrLsBySt[sid];
     if(ls && ls.n >= 3){
       const dS = ls.pseb_ls - ls.p0_ls;
       const d1 = ls.p1_ls - ls.pseb_ls;
@@ -1473,7 +1474,7 @@ function liveReadiness(){
         probs.push(`P1_LS尾高 ${ls.p1_ls.toFixed(2)}`);
       }
     }
-    const shrR = !shrIsLegacyMix ? shrBySt[sid] : null;
+    const shrR = shrBySt[sid];
     if(shrR && Number(shrR.n || 0) >= ANOM.hitMinN){
       if(shrR.pseb_hit != null && shrR.p0_hit != null && Number(shrR.pseb_hit) < Number(shrR.p0_hit) - ANOM.hitDrop){
         const dp = 100 * (Number(shrR.p0_hit) - Number(shrR.pseb_hit));
@@ -1688,11 +1689,10 @@ function liveReadiness(){
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
   const shrEditionSelect = shrEditions
-    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="版本分段过滤：默认展示最近 3 个已结算版本（兼顾样本量与淘汰远古旧版），也可切换仅现行版或全部历史">三线版本
-        <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${["recent3", "current", "all"].filter(k => shrEditions[k]).map(k => {
+    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="切换三线真值命中率与三线分布 LS 的统计窗口（3天 / 7天 / 15天，按各站最近已结算日统计；默认 3天）">三线窗口
+        <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${shrWinOrder.filter(k => shrEditions[k]).map(k => {
           const ed = shrEditions[k];
-          const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
-          return `<option value="${h(k)}"${k === shrEditionKey ? " selected" : ""}>${h(ed.label || k)}${h(sdTxt)}</option>`;
+          return `<option value="${h(k)}"${k === shrEditionKey ? " selected" : ""}>近 ${h(ed.label || k)}</option>`;
         }).join("")}</select></label>` : "";
   const shrSlotSelect = shrSlots.length > 1
     ? `<label class="muted" style="margin-left:${shrEditionSelect ? "6px" : "auto"};font-size:12px;display:inline-flex;align-items:center;gap:5px">三线命中定格
