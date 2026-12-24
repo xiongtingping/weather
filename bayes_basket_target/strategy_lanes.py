@@ -113,6 +113,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "block_positive_zones_at_hours_a": [],
     "afternoon_max_pair_cost": 0.86,
     "max_pair_spread_sum_b": 0.24,
+    "max_leg_spread_b": 0.10,
     "afternoon_min_leg_ask": 0.15,
     "afternoon_min_leg_depth_usdc": 2.0,
     "afternoon_max_leg_notional_usdc": 4.5,

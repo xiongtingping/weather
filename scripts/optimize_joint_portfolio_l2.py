@@ -260,6 +260,8 @@ def select_entangled_pair_b(
     max_pair_cost = float(entangled_cfg.get("max_pair_cost_b", cfg_obs.get("afternoon_max_pair_cost", 0.86)))
     max_pair_sp_raw = entangled_cfg.get("max_pair_spread_sum_b", cfg_obs.get("max_pair_spread_sum_b"))
     max_pair_sp = float(max_pair_sp_raw) if max_pair_sp_raw is not None else None
+    max_leg_sp_raw = entangled_cfg.get("max_leg_spread_b", cfg_obs.get("max_leg_spread_b"))
+    max_leg_sp = float(max_leg_sp_raw) if max_leg_sp_raw is not None else None
 
     cand_pairs: list[tuple[int, int]] = []
     if scan_all_adj:
@@ -289,8 +291,13 @@ def select_entangled_pair_b(
         bb1_b, bb2_b = q1_b.get("bid"), q2_b.get("bid")
         if bb1_b is None or bb2_b is None:
             continue
+        sp1_b = float(a1) - float(bb1_b)
+        sp2_b = float(a2) - float(bb2_b)
         if max_pair_sp is not None and max_pair_sp > 0.0:
-            if ((float(a1) - float(bb1_b)) + (float(a2) - float(bb2_b))) > max_pair_sp + 1e-9:
+            if (sp1_b + sp2_b) > max_pair_sp + 1e-9:
+                continue
+        if max_leg_sp is not None and max_leg_sp > 0.0:
+            if max(sp1_b, sp2_b) > max_leg_sp + 1e-9:
                 continue
         lo_a, hi_a = min(float(a1), float(a2)), max(float(a1), float(a2))
         if lo_a < min_leg_ask - 1e-9:

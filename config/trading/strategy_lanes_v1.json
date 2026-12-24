@@ -106,6 +106,7 @@
       "block_positive_zones_at_hours_a": [],
       "afternoon_max_pair_cost": 0.86,
       "max_pair_spread_sum_b": 0.24,
+      "max_leg_spread_b": 0.1,
       "afternoon_min_leg_ask": 0.15,
       "afternoon_min_leg_depth_usdc": 2.0,
       "afternoon_max_leg_notional_usdc": 4.5,
@@ -120,7 +121,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "偏移/辅助线 v19（2026-12-23 早盘A 删2常数极简化 P1_LINSP_NOLEAD_T35）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注。同轮顺序 早盘偏移A -> P1主线 -> 午后辅助B：早盘偏移A（37 °C 站，纯 P_seb 驱动，最先入场）：tau∈[0.35, 0.50)，取消硬领先门槛（min_seb_shift_lead_a=0），1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.05, 0.76]，max_spread_a=0.10，关闭重复扣减的辐射反向硬门（require_sky_agreement_a=false），保留风场方向确认（require_wind_agreement_a=true），与 P1主线完全解耦。午后辅助B（49 站午后纠缠双桶，P1主线的纯 P1 辅助补位，use_pure_p1_b=true 零 P_seb 耦合）：tau>=0.45，1-DOF 凯利 0.25*(1-合价) + 纯 P1 股数加权 EV ROI>=+4%，max_pair_spread_sum_b=0.24，dedup_mode=decouple_a_yield_b 遇活跃 P1主线持仓自动让行且保留早盘存活 A 互斥。",
+      "note": "偏移/辅助线 v19（2026-12-23 早盘A 删2常数极简化 P1_LINSP_NOLEAD_T35）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注。同轮顺序 早盘偏移A -> P1主线 -> 午后辅助B：早盘偏移A（37 °C 站，纯 P_seb 驱动，最先入场）：tau∈[0.35, 0.50)，取消硬领先门槛（min_seb_shift_lead_a=0），1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.05, 0.76]，max_spread_a=0.10，关闭重复扣减的辐射反向硬门（require_sky_agreement_a=false），保留风场方向确认（require_wind_agreement_a=true），与 P1主线完全解耦。午后辅助B（49 站午后纠缠双桶，P1主线的纯 P1 辅助补位，use_pure_p1_b=true 零 P_seb 耦合）：tau>=0.45，1-DOF 凯利 0.25*(1-合价) + 纯 P1 股数加权 EV ROI>=+4%，单腿点差 max_leg_spread_b=0.10（与单桶统一）且总点差 max_pair_spread_sum_b=0.24，max_bypassed_b0_mass_b=0.22，dedup_mode=decouple_a_yield_b 遇活跃 P1主线持仓自动让行且保留早盘存活 A 互斥。",
       "fok_retry_seconds": 5.0
     },
     "seb_edge_stop": {

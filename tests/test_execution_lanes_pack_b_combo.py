@@ -419,3 +419,100 @@ def test_b5_headroom_floor_55_and_intra_cycle_consumed_ask_depth_overlay() -> No
         conn, station_id="EGLC", event_date="2026-12-24", buckets=raw_bkts, observed_at="2026-12-24T10:00:08Z"
     )
     assert fresh[0]["ask_price"] == pytest.approx(0.50)
+
+
+def test_b6_obs_b_max_leg_spread_010_isomorphic_guard_and_judge_parity() -> None:
+    """Verify 0-DOF max_leg_spread_b=0.10 blocks UUWW-style (0.18, 0.01) wide legs
+    while passing balanced (0.09, 0.09) pairs in both production kernel and L2 judge."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import optimize_joint_portfolio_l2 as ojp  # noqa: PLC0415
+
+    lanes = strategy_lanes.load_strategy_lanes()["lanes"]
+    cfg_obs = lanes["obs_vs_fc_shift"]
+    assert cfg_obs["max_leg_spread_b"] == pytest.approx(0.10)
+    assert strategy_lanes.OBS_VS_FC_SHIFT_DEFAULT_SETTINGS["max_leg_spread_b"] == pytest.approx(0.10)
+
+    ordered = ["11°C", "12°C", "13°C", "14°C"]
+    probs = {"11°C": 0.02, "12°C": 0.56, "13°C": 0.40, "14°C": 0.02}
+    p1_vec = [probs[b] for b in ordered]
+
+    def _mk_row(bkt: str, ask: float, bid: float) -> dict[str, Any]:
+        return {
+            "bucket": bkt,
+            "ask_available": True,
+            "ask_levels": [{"price": ask, "shares": 50.0}],
+            "bid_levels": [{"price": bid, "shares": 50.0}],
+            "price_tick_size": 0.01,
+        }
+
+    # 1) UUWW-style sp=(0.18, 0.01) -> sum=0.19 <= 0.24, MUST be refused by max_leg_spread_b=0.10!
+    rows_asym = {
+        "11°C": _mk_row("11°C", 0.05, 0.03),
+        "12°C": _mk_row("12°C", 0.48, 0.30),  # sp=0.18 > 0.10
+        "13°C": _mk_row("13°C", 0.28, 0.27),  # sp=0.01 <= 0.10 -> sum=0.19 <= 0.24
+        "14°C": _mk_row("14°C", 0.05, 0.03),
+    }
+    sel_prod = obs_lane.select_entangled_pair_b(
+        ordered=ordered,
+        rows_by_bucket=rows_asym,
+        registry_rows={},
+        p1_probs=probs,
+        seb_probs=probs,
+        hard_excluded_buckets=("11°C",),
+        min_live_idx=1,
+        stake_b=4.0,
+        cfg=cfg_obs,
+    )
+    assert sel_prod["selected"] is False
+    assert str(sel_prod["refusal"]).startswith("pair_leg_spread_too_wide:0.180>0.100")
+
+    sel_judge = ojp.select_entangled_pair_b(
+        ordered=ordered,
+        book_rows=[rows_asym[b] for b in ordered],
+        asks=[0.05, 0.48, 0.28, 0.05],
+        p1_vec=p1_vec,
+        pseb_vec=p1_vec,
+        ex_set={0},
+        min_live_idx=1,
+        mkt_mode_idx=1,
+        cfg_obs=cfg_obs,
+        entangled_cfg={"use_pure_p1_b": True},
+    )
+    assert sel_judge is None
+
+    # 2) Balanced sp=(0.09, 0.09) -> sum=0.18 <= 0.24 and max leg=0.09 <= 0.10 -> passes both!
+    rows_bal = {
+        "11°C": _mk_row("11°C", 0.05, 0.03),
+        "12°C": _mk_row("12°C", 0.48, 0.39),  # sp=0.09 <= 0.10
+        "13°C": _mk_row("13°C", 0.28, 0.19),  # sp=0.09 <= 0.10
+        "14°C": _mk_row("14°C", 0.05, 0.03),
+    }
+    sel_prod_ok = obs_lane.select_entangled_pair_b(
+        ordered=ordered,
+        rows_by_bucket=rows_bal,
+        registry_rows={},
+        p1_probs=probs,
+        seb_probs=probs,
+        hard_excluded_buckets=("11°C",),
+        min_live_idx=1,
+        stake_b=4.0,
+        cfg=cfg_obs,
+    )
+    assert sel_prod_ok["selected"] is True
+    assert (sel_prod_ok["b1_name"], sel_prod_ok["b2_name"]) == ("12°C", "13°C")
+
+    sel_judge_ok = ojp.select_entangled_pair_b(
+        ordered=ordered,
+        book_rows=[rows_bal[b] for b in ordered],
+        asks=[0.05, 0.48, 0.28, 0.05],
+        p1_vec=p1_vec,
+        pseb_vec=p1_vec,
+        ex_set={0},
+        min_live_idx=1,
+        mkt_mode_idx=1,
+        cfg_obs=cfg_obs,
+        entangled_cfg={"use_pure_p1_b": True},
+    )
+    assert sel_judge_ok is not None
+    assert (sel_judge_ok[0], sel_judge_ok[1]) == (1, 2)
+

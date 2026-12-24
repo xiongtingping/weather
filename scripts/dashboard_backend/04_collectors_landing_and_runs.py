@@ -4709,6 +4709,8 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "account_equity_stale": "账户权益读数过期",
     # obs_vs_fc_shift Sub-lane B
     "pair_cost_above_cap": "双桶总成本超上限",
+    "pair_spread_too_wide": "双桶总点差过宽",
+    "pair_leg_spread_too_wide": "双桶单腿点差过大",
     "pair_leg_ask_low": "双桶单腿卖一过低",
     "pair_no_ask": "双桶缺卖盘",
     "pair_leg_no_ask": "双桶单腿缺卖盘",
@@ -4984,7 +4986,7 @@ _OBS_LANE_SETTING_KEYS: tuple[str, ...] = (
     "min_tau_b", "near_peak_tau_b", "near_peak_h2p_b",
     "use_entangled_pair_b", "use_pure_p1_b", "min_entangle_ratio_b", "min_leg_prob_b",
     "max_bypassed_b0_mass_b", "max_upper_tail_prob_b",
-    "forbid_cold_underdog_b", "allow_b_after_dead_a", "max_pair_spread_sum_b",
+    "forbid_cold_underdog_b", "allow_b_after_dead_a", "max_pair_spread_sum_b", "max_leg_spread_b",
     "allowed_units_a", "live_zones_a", "live_zones_b",
     "require_lower_bound_locked_b", "require_current_evidence_hour",
     "max_evidence_lag_hours",
