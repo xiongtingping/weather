@@ -1775,6 +1775,78 @@ function ngrFWeight(theta, hours){
   const L = (Math.floor(hours) - 36) / 24;
   return Number((theta || {}).w0) + Number((theta || {}).w1) * L;
 }
+function ngrInputGuardsSection(){
+  const G = D.p0_ngr || {};
+  if(!G.available) return "";
+  const F = G.fleet || {}, T = G.theta || {};
+  const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const softCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
+  const v16TC = G.v16_transform_counts || {};
+  const gLive = F.v16_guard_live || {};
+  const ruleCnts = F.rule_counts || {};
+  const famCnt = (G.families || []).length || 6;
+  const globCnt = (G.det_products || []).length || 9;
+  const regCnt = (G.regional_products || []).length || 4;
+  const sfluxCnt = (G.sflux_stations || []).length;
+  const dedCnt = Object.keys(G.station_dedicated || {}).length;
+  const copMeta = G.copula_meta || {};
+  const iconOff = G.icon_eps_cycle_offsets_c || {};
+  const iconOffN = Object.keys(iconOff).length;
+  const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  const fmtInt = v => v == null ? "—" : Number(v).toLocaleString();
+  const fmtRuleMix = Object.entries(ruleCnts).filter(([k, n]) => k && n > 0).map(([k, n]) => `${k} ${n}`).join(" · ") || "—";
+  const repSd = Number(gLive.replaced_station_days || 0);
+  const filSd = Number(gLive.filtered_station_days || 0);
+  const repSys = Object.entries(gLive.replaced_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
+  const filSys = Object.entries(gLive.filtered_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
+  const repEvents = (gLive.recent_events || []).slice(0, 5).map(ev => {
+    const rKeys = Object.keys(ev.replaced || {});
+    const fKeys = ev.filtered || [];
+    const rTxt = rKeys.length ? `替 ${rKeys.length} 家` : "";
+    const fTxt = fKeys.length ? `剔 ${fKeys.join("/")}` : "";
+    return `${ev.station_id}(${String(ev.event_date || "").slice(5)}) ${[rTxt, fTxt].filter(Boolean).join("/")}`;
+  }).join(" · ");
+  const pipe = `<div class="p0-pipe">
+    <div class="p0-pipe-s is-ens">
+      <div class="p0-pipe-h"><span>① 全天集合轨</span><span class="pill ${isV16 ? "green" : "muted"}">${famCnt} 家族</span></div>
+      <div class="p0-pipe-b">${isV16 ? `<b>init ≤ 当地 00:00</b>（含 <code>h48_plus</code>）<br>软封顶 <code>${(softCap ?? 0.40).toFixed(2)}·tanh(s/${(softCap ?? 0.40).toFixed(2)})</code>` : "原生集合校准输出"}<br>全提前量 <code>1/RMSE²</code> 技能锐化${iconOffN ? ` · ICON相位 ${iconOffN} 档` : ""}</div>
+    </div>
+    <div class="p0-pipe-s is-det">
+      <div class="p0-pipe-h"><span>② 原生确定性轨</span><span class="pill muted">${globCnt} 全球＋${regCnt} 区域</span></div>
+      <div class="p0-pipe-b"><b>L1 地形 ＋ L2 双窗(120d+6.5d)</b><br>逆 MAE² × 账龄 × 近端区域提权<br>输出加权 <b>F</b> 与离散 <b>SD<sub>w</sub></b>（SFLUX ${sfluxCnt} 站）</div>
+    </div>
+    <div class="p0-pipe-s is-fuse">
+      <div class="p0-pipe-h"><span>③ 融合与物理先验</span><span class="pill muted">${G.theta_dim || 31} 维</span></div>
+      <div class="p0-pipe-b"><b>μ = μ<sub>E</sub> + w<sub>F</sub>(F−μ<sub>E</sub>) + 辐射 + 物理项</b><br><code>α_rad=${T.alpha_rad == null ? "—" : Number(T.alpha_rad).toFixed(3)}</code> · <code>β_lapse=${T.beta_lapse_rad == null ? "—" : Number(T.beta_lapse_rad).toFixed(3)}</code><br><code>μ_cld=${T.mu_cld_lat == null ? "—" : Number(T.mu_cld_lat).toFixed(3)}</code> · 盆地专属 ${dedCnt} 站</div>
+    </div>
+    <div class="p0-pipe-s is-post">
+      <div class="p0-pipe-h"><span>④ 偏斜后验与校准</span><span class="pill ${isV16 ? "green" : "muted"}">df ${G.df == null ? "—" : Number(G.df).toFixed(1)}</span></div>
+      <div class="p0-pipe-b">Fernandez-Steel 偏斜 Student-t<br><b>${h(copMeta.calibrator || "Copula")}</b>${copMeta.half_life_days ? ` (hl=${copMeta.half_life_days}d)` : ""}<br>普通站启用 · 专属站跳过 · 零回退</div>
+    </div>
+    <div class="p0-pipe-s is-curve">
+      <div class="p0-pipe-h"><span>⑤ Arm-04 24h 闭环</span><span class="pill ${G.arm04_curve_rule ? "green" : "muted"}">${G.arm04_curve_rule ? "在服" : "—"}</span></div>
+      <div class="p0-pipe-b"><code>WN3_0P05 1h</code> ＋ 45d 因果技能<br>UKMO 中点回退 ＋ 守卫三次样条<br><b>max(curve<sub>24</sub>) ≡ E[T<sub>max</sub>|P0]</b></div>
+    </div>
+  </div>`;
+  const auditTbl = isV16 ? `<div class="card" style="border-left:3px solid #0f766e">
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
+      <b>S3b 手术式变换与全天集合守卫实盘账本</b>
+      <span class="pill green">零午夜截断冷崖</span>
+      ${softCap != null ? `<span class="pill green">半桶软封顶 ±${softCap.toFixed(2)}°C</span>` : ""}
+      <span class="pill muted">拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z</span>
+    </div>
+    <div class="scroll"><table style="width:auto"><tbody>
+      <tr><td>拟合期全天 S3b 应用数</td><td class="mono"><b>${fmtInt(v16TC.s3b_fullday_entries_applied)}</b></td><td>原生全天软封顶条目</td><td class="mono">${fmtInt(v16TC.s3b_native_fullday_softcapped)}</td><td>触发 |ll_shift| &gt; 软封顶</td><td class="mono"><b>${fmtInt(v16TC.ll_shift_gt_soft_cap_count)}</b></td></tr>
+      <tr><td>午夜冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td><td>拟合期 S3b 回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>近 ${F.hours ?? 3}h 实盘规则分布</td><td class="mono">${h(fmtRuleMix)}</td></tr>
+      <tr><td>近 ${F.hours ?? 3}h 实盘守卫站日</td><td class="mono"><b>${fmtInt(gLive.full_day_guard_n)}</b></td><td>全天替换站日 / 系统</td><td class="mono">${repSd}${repSys ? ` <span class="muted">(${h(repSys)})</span>` : ""}</td><td>午夜截断剔除站日</td><td class="mono">${filSd}${filSys ? ` <span class="muted">(${h(filSys)})</span>` : ""}</td></tr>
+    </tbody></table></div>
+    ${repEvents ? `<div class="muted" style="font-size:11.5px;margin-top:5px">近期守卫事件：<span class="mono">${h(repEvents)}</span></div>` : ""}
+  </div>` : "";
+  return `<h2>P0 运行时架构与输入守卫（${h(p0Rule)}${isV16 ? " · 全天集合契约" : ""}）</h2>
+  <p class="sub">按真实生产计算链展示：双通道输入（全天集合轨 ＋ 原生确定性轨）→ 精度融合与 31 维物理先验 → 偏斜 Student-t ＋ SmoothUnitCopula → Arm-04 24h 闭环曲线头。</p>
+  ${pipe}
+  ${auditTbl}`;
+}
 const NGR_BAND = {lt12: "距结算 <12 h", near: "12–36 h", far: ">36 h"};
 function ngrWeightsSection(){
   const G = D.p0_ngr || {};
@@ -2200,10 +2272,11 @@ function ngrCoreSection(){
   const ctSpec = [
     ["f_pull_c", "确定性拉动 w_F(F−μ_E)"],
     ["radiation_c", "辐射总项"],
-    ["rad_prior_c", "└ 站点辐射先验"],
+    ["rad_prior_c", "└ 站点辐射先验 α·δ_r"],
+    ["cloud_lat_c", "云量×纬度先验 μ_cld·lat"],
+    ["peak_off_noon_c", "峰偏正午先验 μ_peak"],
+    ["lapse_rad_c", "阴天高程递减率×辐射 β_lapse"],
     ["constant_c", "常数截距 a+a_F"],
-    ["cloud_lat_c", "云量×纬度先验"],
-    ["peak_off_noon_c", "峰偏正午先验"],
   ];
   const ctLiveRows = ctSpec.filter(([k]) => ctAbs[k]).map(([k, lbl]) => {
     const x = ctAbs[k];
@@ -2282,6 +2355,7 @@ function ngrCoreSection(){
       <tr title="预报晴空标准分 radZ 每变化 1σ，P0 中心额外升降温多少 °C"><td>全队辐射斜率 r<sub>warm</sub> / r<sub>cold</sub>（°C/σ）</td><td class="mono">${n3(T.r_warm)} / ${n3(T.r_cold)}</td></tr>
       <tr title="2 年纯原生确定性残差 EB 站点辐射斜率偏离先验权重"><td>站点辐射先验权重 α<sub>rad</sub>（${G.station_rad_prior_count || 49} 站）</td><td class="mono"><b>${n3(T.alpha_rad)}</b></td></tr>
       <tr><td>云量×纬度先验 μ<sub>cld·lat</sub> / 峰偏正午 μ<sub>peak</sub></td><td class="mono">${n3(T.mu_cld_lat)} / ${n3(T.mu_peak_off_noon)}</td></tr>
+      <tr title="阴天高程递减率差与有效辐射交互斜率（0 增参地形先验）"><td>高程递减率×辐射先验 β<sub>lapse·rad</sub></td><td class="mono"><b>${n3(T.beta_lapse_rad)}</b></td></tr>
     </tbody></table></div>
   <div class="card"><div class="muted">宽度、偏斜与重尾参数（Fernandez-Steel Student-t）</div>
     <table style="margin-top:6px;width:auto"><tbody>
@@ -2292,11 +2366,20 @@ function ngrCoreSection(){
       <tr><td>Student-t 自由度 df / 站级尺度乘子（${sdm.count || 0} 站）</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b>${sdm.count ? ` · [${sdm.min}×, ${sdm.max}×] 中位 ${sdm.median}×` : ""}</td></tr>
     </tbody></table></div></div>
   <div class="grid g2" style="margin-top:8px">
-    ${copRows ? `<div class="card"><div class="muted">${h(copLabel)}（<code>α + e^β·z + γ·z/√(1+.25z²) + δ·log(1+.25z²)</code>）</div>
+    ${copRows ? `<div class="card"><div class="muted">${h(copLabel)}（<code>α + e^β·z + γ·z/√(1+.25z²) + δ·log(1+.25z²)</code> · 普通站启用，盆地专属站跳过）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>单位组</th><th>平移 α</th><th>尺度 log β (e<sup>β</sup>)</th><th>肩部 γ</th><th>偏斜 δ</th></tr></thead><tbody>${copRows}</tbody></table></div>` : ""}
     ${ctLiveRows ? `<div class="card"><div class="muted">近 ${F.hours ?? 3}h 实盘中心项真实幅度 |Δμ|（诊断谁在真实挪动中心）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>中心项</th><th>中位</th><th>P90</th><th>最大</th><th>活跃度</th></tr></thead><tbody>${ctLiveRows}</tbody></table></div>` : (bands ? `<div class="card"><div class="muted">三分段前推 LogScore 差</div><table style="margin-top:6px;width:auto"><thead><tr><th>分段</th><th>LogScore 差</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : "")}
   </div>
+  ${G.arm04_curve_rule ? `<div class="card" style="margin-top:8px;border-left:3px solid #059669">
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <b>Arm-04 24h 闭环基准曲线头（供给 Stage-A P<sub>seb</sub>）</b>
+      <span class="pill green">${h(G.arm04_curve_rule)}</span>
+      <span class="pill muted">WN3_0P05 1h ＋ 45d 因果动态技能</span>
+      <span class="pill muted">UKMO 中点回退 ＋ 守卫三次样条</span>
+      <span class="pill green">零闭环误差 max(curve<sub>24</sub>) ≡ E[T<sub>max</sub>|P0]</span>
+    </div>
+  </div>` : ""}
   ${v16AuditCard}
   ${dedBlock}
   <details class="note" style="margin-top:6px">

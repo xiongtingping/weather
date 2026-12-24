@@ -847,8 +847,24 @@ def _ngr_brief(L: Mapping[str, Any], axis, *, station: str = "") -> dict[str, An
         "rule": receipt.get("rule"), "df": _float(receipt.get("df")),
         "fit_fitted_at_utc": receipt.get("fit_fitted_at_utc"), "fit_verdict": receipt.get("fit_verdict"),
         "f_c": _float(receipt.get("f_c")), "z": _float(receipt.get("z")), "L": _float(receipt.get("L")),
+        "sd_det_c": _float(receipt.get("sd_det_c")),
         "mu_c": _float(receipt.get("mu_c")), "sd_c": _float(receipt.get("sd_c")),
         "radiation_standardised": _float(receipt.get("radiation_standardised")),
+        "cloud_lat_feature": _float(receipt.get("cloud_lat_feature")),
+        "peak_off_noon_feature": _float(receipt.get("peak_off_noon_feature")),
+        "lapse_rad_feature": _float(receipt.get("lapse_rad_feature")),
+        "midnight_peak_rad_mult": _float(receipt.get("midnight_peak_rad_mult")),
+        "icon_eps_cycle": receipt.get("icon_eps_cycle"),
+        "copula_calibrated": (
+            bool(receipt.get("copula_calibrated"))
+            if receipt.get("copula_calibrated") is not None
+            else None
+        ),
+        "wn3_family_seated": (
+            bool(receipt.get("wn3_family_seated"))
+            if receipt.get("wn3_family_seated") is not None
+            else None
+        ),
         "family_moments": receipt.get("family_moments") or {},
         "centre_terms": receipt.get("centre_terms") or None,
         "deterministic": {str(k): _float((v or {}).get("day_max_c")) for k, v in (receipt.get("deterministic") or {}).items()},

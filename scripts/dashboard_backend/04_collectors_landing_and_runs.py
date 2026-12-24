@@ -1839,6 +1839,7 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
         "v16_transform_counts": raw.get("v16_transform_counts") or {},
         "ens_fleet_mae": raw.get("ens_fleet_mae") or {},
         "copula_meta": copula_meta,
+        "icon_eps_cycle_offsets_c": raw.get("icon_eps_cycle_offsets_c") or {},
         "df": raw.get("df"),
         "fitted_at_utc": raw.get("fitted_at_utc"),
         "age_days": round((_now() - mtime).total_seconds() / 86400.0, 2),
@@ -3566,7 +3567,7 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
     # Distribution layer live (sd_c, theoretical variance, centre_terms magnitudes)
     p0_sds: list[float] = []
     p0_theo_vars: list[float] = []
-    ct_abs: dict[str, list[float]] = {k: [] for k in ("f_pull_c", "radiation_c", "rad_prior_c", "cloud_lat_c", "peak_off_noon_c", "constant_c")}
+    ct_abs: dict[str, list[float]] = {k: [] for k in ("f_pull_c", "radiation_c", "rad_prior_c", "cloud_lat_c", "peak_off_noon_c", "lapse_rad_c", "constant_c")}
     for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val, rule_val, sc_val, fdg_val, pmf_raw, fdr_raw) in rows.items():
         key = str(state or "NO_RECEIPT") + ("" if not reason else f":{reason}")
         states[key] = states.get(key, 0) + 1

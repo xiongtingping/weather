@@ -270,7 +270,7 @@ function sdChain(day){
   const modelsInner = modelsHtml
     ? `<div class="sd-models-inner" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"><div class="sd-box-h" style="margin-bottom:6px">模型明细 <small>确定性预报明细 · 集合模型 run 与权重</small></div>${modelsHtml}</div>`
     : "";
-  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>上游输入：确定性预报 · P0 分布回归（供给下方 P1 · ${mosWord}）</small></div>
+  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>双通道输入（原生确定性 F ＋ 全天集合）→ ${sdEsc(ngrRuleLabel)}（${mosWord}）</small></div>
     <div class="sd-chain sd-upstream-row${det ? "" : " sd-chain-1"}">${det || ""}${p.P0 || ""}</div>
     ${modelsInner}</section>
     ${reports ? `<div class="sd-four sd-reports">${reports}</div>` : ""}`;
@@ -411,27 +411,35 @@ function sdDeterministic(day, chain){
     : (T.systems || []);
   if(!rows.length && !F) return "";
   const run = t => t ? String(t).slice(11, 13) + "Z" : "—";
-  // The one or two products at the middle set F (median of the debiased values).
-  const setters = new Set();
-  if(basis.ngr && !ded) {
-    const xs = rows.filter(r => r.tmax_c != null).map(r => [r.product, r.tmax_c + (basis.bias[r.product] || 0)]).sort((a, b) => a[1] - b[1]);
-    if(xs.length) (xs.length % 2 ? [xs[(xs.length - 1) / 2]] : [xs[xs.length / 2 - 1], xs[xs.length / 2]]).forEach(x => setters.add(x[0]));
-  }
+  // In P0 NGR mode F is an inverse-MAE^2 precision-weighted mean (never a median).
+  const ngrWeights = (basis.ngr && ngr.det_weights) || {};
+  const ngrWMeta = (basis.ngr && ngr.det_weight_meta) || {};
+  const hasNgrWeights = basis.ngr && Object.keys(ngrWeights).length > 0;
   const dedWeights = (ded && ded.weights) || {};
   const dedBiases = (ded && ded.biases_l2) || {};
-  const chips = rows.map(r => {
+  const displayRows = hasNgrWeights
+    ? rows.slice().sort((a, b) => Number(ngrWeights[b.product] ?? -1) - Number(ngrWeights[a.product] ?? -1))
+    : rows;
+  const chips = displayRows.map(r => {
     const d = r.prev_tmax_c == null ? null : r.tmax_c - r.prev_tmax_c;
     const wKey = r.product === "GFS" ? "NOAA_GFS_025_NATIVE_POINT" : r.system_id;
+    const nw = hasNgrWeights && ngrWeights[r.product] != null && isFinite(Number(ngrWeights[r.product])) ? Number(ngrWeights[r.product]) : null;
+    const wm = ngrWMeta[r.product] || {};
     const wVal = ded ? dedWeights[wKey] : null;
-    const tag = ded
-      ? (wVal != null ? `权重 ${Math.round(wVal * 100)}%` : "进 P0")
-      : (basis.ngr ? (setters.has(r.product) ? "定 F" : "进 P0") : r.in_f ? "进 F" : r.relay ? "转发" : "只采集");
+    const tag = nw != null
+      ? `<span class="sd-det-wt">${(100 * nw).toFixed(0)}%</span>`
+      : (ded
+        ? (wVal != null ? `<span class="sd-det-wt">${Math.round(wVal * 100)}%</span>` : "进 P0")
+        : (basis.ngr ? "进 P0" : r.in_f ? "进 F" : r.relay ? "转发" : "只采集"));
     const b = ded && dedBiases[wKey] != null ? Number(dedBiases[wKey]) : basis.bias[r.product];
+    const wmTip = nw != null
+      ? `；权重 ${(100 * nw).toFixed(1)}%${wm.age_hours != null ? `（账龄 ${sdN(wm.age_hours, 1)}h ×${sdN(wm.age_mult, 2)}）` : ""}${wm.reg_mult != null && Number(wm.reg_mult) > 1.001 ? `（区域提权 ×${sdN(wm.reg_mult, 2)}）` : ""}${wm.lsm_w != null && Number(wm.lsm_w) < 0.999 ? `（lsm门控 ${sdN(100 * Number(wm.lsm_w), 0)}%）` : ""}`
+      : "";
     const debiasNote = ded && dedBiases[wKey] != null
-      ? `\n无收缩联合去辐射偏置 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${wVal != null ? `；单站逆 MAE² 权重 ${(wVal * 100).toFixed(1)}%` : ""}`
+      ? `\n无收缩联合去辐射偏置 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${wVal != null ? `；单站逆 MAE² 权重 ${(wVal * 100).toFixed(1)}%` : wmTip}`
       : basis.hasStationOffsets
-      ? `\nL1 地形 ${sdTempSg(basis.l1[r.product] || 0, 2, day)} · L2 逐站偏置 ${sdTempSg(basis.l2[r.product] || 0, 2, day)}（合计 ${sdTempSg(b, 2, day)}）→ 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : (wVal != null ? `；单站专属权重 ${(wVal * 100).toFixed(1)}%` : "")}`
-      : `\n全队偏差 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${!ded && setters.has(r.product) ? "；排在中间，此刻定 F" : ""}`;
+      ? `\nL1 地形 ${sdTempSg(basis.l1[r.product] || 0, 2, day)} · L2 逐站偏置 ${sdTempSg(basis.l2[r.product] || 0, 2, day)}（合计 ${sdTempSg(b, 2, day)}）→ 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${wmTip}`
+      : `\n全队偏差 ${sdTempSg(b, 2, day)} → 去偏后 ${sdTemp(r.tmax_c + (b || 0), 2, day)}${wmTip}`;
     const labelKey = r.displayProduct || r.product;
     const aiMeta = (typeof SD_DET_META !== "undefined" && SD_DET_META[labelKey]) || null;
     const tip = `${r.system_id}${aiMeta ? ` · ${aiMeta.desc}` : ""}\n起报 ${String(r.run_init_utc).slice(5, 16).replace("T", " ")}Z，到货 ${sdLocal(r.knowable_at_utc, true)}（当地）`
@@ -439,7 +447,8 @@ function sdDeterministic(day, chain){
       + (basis.ngr ? debiasNote
         : r.in_f ? "\n挂牌前 F 读这一家" : r.relay ? "\n经 Open-Meteo 转发，不进 F" : "\n采集了，不进 F");
     const chipAiCls = aiMeta ? ` ${aiMeta.chipCls}` : "";
-    return `<div class="sd-det${chipAiCls}${basis.ngr ? (!ded && setters.has(r.product) ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
+    const isTopW = nw != null && nw >= 0.15;
+    return `<div class="sd-det${chipAiCls}${basis.ngr ? (isTopW ? " sd-det-set" : "") : r.in_f ? "" : " sd-det-off"}" title="${sdEsc(tip)}"><div class="sd-det-h"><span>${sdEsc(SD_DET_LABEL[labelKey] || labelKey)}</span><span>${run(r.run_init_utc)}</span></div>`
       + `<b>${sdTempV(r.tmax_c, 1, day)}</b><div class="sd-det-f"><span class="${d == null ? "flat" : d > 0.05 ? "up" : d < -0.05 ? "down" : "flat"}">${d == null ? "首轮" : (d > 0 ? "↑" : d < 0 ? "↓" : "") + sdTempDiffV(d, 1, day)}</span><span>${tag}</span></div></div>`;
   }).join("");
   const title = "确定性预报";
@@ -503,12 +512,13 @@ function sdDeterministic(day, chain){
     const scopeNote = basis.v3
       ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
-    return sdChainCard({title, tag: "F v2 · 全队链", color: SD_COL.DET, trend, body2,
+    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 占差 w<sub>F</sub> ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
+    return sdChainCard({title, tag: `${ngr.rule || "P0"} · 确定性轨`, color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
-      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，P0 分布回归的输入（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；本站挂牌前 F 维持全队基线链（F v2 · 零回退保底）`,
+      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，P0 分布回归的确定性输入（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；按真实归一化逆 MAE² 权重降序排列`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 回归中心 μ"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按逆 MAE²×账龄×近端区域提权加权平均`)}">${rows.length} 家逆 MAE² 加权均值${ngr.sd_det_c != null ? ` · SD<sub>w</sub> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}</span> · <span title="挂牌前 F（宪章 267 · F v2 全队链）：执行层数字，不进 P0">挂牌前 F ${sdTemp(F.f_c, 2, day)}</span>`,
-      body, foot: "P0 这一期读到的各家当日最高温（原值）；箭头＝比该家上一轮；描边＝排在中间、此刻定 F"});
+      sub: `<span title="${sdEsc(`${scopeNote}后按逆 MAE²×账龄×近端区域提权加权平均`)}">${rows.length} 家逆 MAE² 加权${ngr.sd_det_c != null ? ` · SD<sub>w</sub> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（宪章 267 · F v2 全队链）：执行层数字，不进 P0">挂牌前 F ${sdTemp(F.f_c, 2, day)}</span>`,
+      body, foot: "按进入 P0 的归一化权重降序；角标＝真实权重 %（高亮≥15%），箭头＝较上一轮原值变化"});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
     value: `F ${sdTemp(F.f_c, 2, day)}`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,
