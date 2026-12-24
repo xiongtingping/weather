@@ -905,14 +905,16 @@ function liveReadiness(){
   const p1CalBySt = Object.fromEntries((p1CalTbl.rows || []).map(r => [r.station, r]));
   const calWindowLabel = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length && TREND.days)
     ? `近 ${TREND.days} 天` : "本版";
-  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at SEB thermal tau<=target_tau, segmented by Charter 255 edition).
+  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at SEB thermal tau<=target_tau, segmented by recent-3 / current / all editions).
   const SHR = D.stage_hit_rate_daily || {};
   const shrEditions = (SHR && typeof SHR.editions === "object" && SHR.editions) ? SHR.editions : null;
   let shrSavedEdition = null;
-  try{ shrSavedEdition = localStorage.getItem("shr-edition"); }catch(e){}
+  try{ shrSavedEdition = localStorage.getItem("shr-edition-v2"); }catch(e){}
+  const shrDefaultEdKey = (SHR.default_edition && shrEditions && shrEditions[SHR.default_edition])
+    ? SHR.default_edition : (shrEditions && shrEditions.recent3 ? "recent3" : "current");
   const shrEditionKey = shrEditions
-    ? ((shrSavedEdition && shrEditions[shrSavedEdition]) ? shrSavedEdition : ((SHR.default_edition && shrEditions[SHR.default_edition]) ? SHR.default_edition : "current"))
-    : "current";
+    ? ((shrSavedEdition && shrEditions[shrSavedEdition]) ? shrSavedEdition : shrDefaultEdKey)
+    : "recent3";
   const shrActiveEd = (shrEditions && shrEditions[shrEditionKey]) ? shrEditions[shrEditionKey] : null;
   const shrIsLegacyMix = shrEditionKey === "all" && Boolean(shrActiveEd && Number(shrActiveEd.legacy_versions_count || 0) > 0);
   const shrSlots = Array.isArray(shrActiveEd ? shrActiveEd.slots : SHR.slots) ? (shrActiveEd ? shrActiveEd.slots : SHR.slots) : [];
@@ -1354,7 +1356,7 @@ function liveReadiness(){
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
-    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}）${shrEditions ? (shrIsLegacyMix ? `<span class="lc-grp-pill" style="background:color-mix(in srgb,#d29922 20%,transparent);color:#d29922" title="宪章 255 提示：当前合并含 ${shrActiveEd.legacy_versions_count} 个已退役旧版记录">含旧版</span>` : `<span class="lc-grp-pill" title="宪章 255：仅统计现行生产代际 ${h(SHR.active_seb_version || "")}${shrActiveEd && !shrActiveEd.station_days ? "（刚切流待首日结算）" : ""}">现行代际</span>`) : `<span class="lc-grp-pill">命中</span>`}`, [
+    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}）${shrEditions ? (shrIsLegacyMix ? `<span class="lc-grp-pill" style="background:color-mix(in srgb,#d29922 20%,transparent);color:#d29922" title="宪章 255 提示：当前合并含 ${shrActiveEd.legacy_versions_count} 个已退役旧版记录">含旧版</span>` : (shrEditionKey === "recent3" ? `<span class="lc-grp-pill" title="默认仅统计最近 3 个已结算 P1 版本：${h(((shrActiveEd && shrActiveEd.versions_seen) || []).join(", "))}">最近3版</span>` : `<span class="lc-grp-pill" title="宪章 255：仅统计现行生产代际 ${h(SHR.active_seb_version || "")}${shrActiveEd && !shrActiveEd.station_days ? "（刚切流待首日结算）" : ""}">仅现行版</span>`)) : `<span class="lc-grp-pill">命中</span>`}`, [
       {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
       {th:[`title="【命中率】P_seb 物理层众数桶命中率；≥8日且较 P0 跌 >15 点标红"`, "P_seb"],
@@ -1686,8 +1688,8 @@ function liveReadiness(){
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
   const shrEditionSelect = shrEditions
-    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="宪章 255 版本代际分段：默认仅统计现行生产代际（避免已退役旧版污染现行观察），可切换回溯全部历史">三线代际
-        <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${["current", "all"].filter(k => shrEditions[k]).map(k => {
+    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="版本分段过滤：默认展示最近 3 个已结算版本（兼顾样本量与淘汰远古旧版），也可切换仅现行版或全部历史">三线版本
+        <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${["recent3", "current", "all"].filter(k => shrEditions[k]).map(k => {
           const ed = shrEditions[k];
           const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
           return `<option value="${h(k)}"${k === shrEditionKey ? " selected" : ""}>${h(ed.label || k)}${h(sdTxt)}</option>`;

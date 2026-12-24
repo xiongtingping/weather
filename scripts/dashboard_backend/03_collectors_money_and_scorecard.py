@@ -3418,7 +3418,8 @@ RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
 STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v2"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
-STAGE_HIT_RATE_DEFAULT_EDITION = "current"
+STAGE_HIT_RATE_DEFAULT_EDITION = "recent3"
+STAGE_HIT_RATE_RECENT_VERSION_COUNT = 3
 STAGE_HIT_RATE_MIN_POSITIVE_TAU = 0.05
 STAGE_HIT_RATE_MAX_TAU_LAG = 0.30
 STAGE_HIT_RATE_FREEZE_SLOTS: tuple[dict[str, Any], ...] = (
@@ -3575,6 +3576,13 @@ def _short_seb_generation_label(version: str) -> str:
     if v.endswith("_nextgen"):
         v = v[:-len("_nextgen")]
     return v or str(version)
+
+
+def _seb_version_sort_key(version: str, latest_day: str = "") -> tuple[tuple[int, ...], str, str]:
+    v = str(version or "").strip()
+    tail = v.split("_v", 1)[1] if "_v" in v else v
+    nums = tuple(int(part) for part in re.findall(r"\d+", tail))
+    return (nums, str(latest_day or ""), v)
 
 
 def _resolve_active_seb_generation() -> tuple[str, str]:
@@ -3918,6 +3926,22 @@ def collect_stage_hit_rate_daily(
 
     active_seb_ver, active_seb_short = _resolve_active_seb_generation()
 
+    # Collect every settled P1 version across all slots and pick the N most recent versions.
+    ver_latest_day: dict[str, str] = {}
+    for ev_d, sk_map in day_records.items():
+        for _sk, st_map in (sk_map or {}).items():
+            for _st, rec in (st_map or {}).items():
+                if len(rec) >= 8 and rec[7]:
+                    v_str = str(rec[7]).strip()
+                    if v_str and ev_d > ver_latest_day.get(v_str, ""):
+                        ver_latest_day[v_str] = ev_d
+    ordered_settled_versions = sorted(
+        ver_latest_day,
+        key=lambda v: _seb_version_sort_key(v, ver_latest_day[v]),
+    )
+    recent_n_versions = ordered_settled_versions[-STAGE_HIT_RATE_RECENT_VERSION_COUNT:]
+    recent_n_set = set(recent_n_versions)
+
     def _compile_edition(ed_key: str, base_label: str, accept_fn: Any) -> dict[str, Any]:
         ed_stations_seen: set[str] = set()
         ed_versions_seen: set[str] = set()
@@ -4061,18 +4085,31 @@ def collect_stage_hit_rate_daily(
             "station_labels": station_labels,
         }
 
+    def _is_recent_n_generations(rec: list[Any]) -> bool:
+        sb_ver = str(rec[7]).strip() if len(rec) >= 8 and rec[7] is not None else ""
+        if not sb_ver or not recent_n_set:
+            return True
+        return sb_ver in recent_n_set
+
     def _is_current_generation(rec: list[Any]) -> bool:
         sb_ver = str(rec[7]).strip() if len(rec) >= 8 and rec[7] is not None else ""
         if not sb_ver or not active_seb_ver:
             return True
         return sb_ver == active_seb_ver
 
+    recent_label_vers = " / ".join(_short_seb_generation_label(v) for v in recent_n_versions)
+    recent_title = (
+        f"最近{STAGE_HIT_RATE_RECENT_VERSION_COUNT}版（{recent_label_vers}）"
+        if recent_label_vers
+        else f"最近{STAGE_HIT_RATE_RECENT_VERSION_COUNT}版"
+    )
+    ed_recent3 = _compile_edition("recent3", recent_title, _is_recent_n_generations)
     ed_current = _compile_edition(
-        "current", f"现行代际（{active_seb_short}）", _is_current_generation
+        "current", f"仅现行版（{active_seb_short}）", _is_current_generation
     )
     ed_all = _compile_edition("all", "全部历史", lambda _rec: True)
 
-    if ed_all["station_days"] == 0 and ed_current["station_days"] == 0:
+    if ed_all["station_days"] == 0 and ed_recent3["station_days"] == 0:
         return {"available": False, "reason": "no_paired_pseb_days"}
 
     return {
@@ -4082,13 +4119,15 @@ def collect_stage_hit_rate_daily(
         "default_edition": STAGE_HIT_RATE_DEFAULT_EDITION,
         "active_seb_version": active_seb_ver,
         "active_seb_short": active_seb_short,
+        "recent_versions": recent_n_versions,
         "editions": {
+            "recent3": ed_recent3,
             "current": ed_current,
             "all": ed_all,
         },
-        "slots": ed_current["slots"],
-        "clusters": ed_current["clusters"] or ed_all["clusters"],
-        "station_labels": ed_all["station_labels"] or ed_current["station_labels"],
+        "slots": ed_recent3["slots"],
+        "clusters": ed_recent3["clusters"] or ed_all["clusters"],
+        "station_labels": ed_recent3["station_labels"] or ed_all["station_labels"],
         "version_marks": _version_marks(),
     }
 

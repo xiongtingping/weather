@@ -1133,15 +1133,17 @@ try{
   if(savedScope) SHR_STATE.scope = savedScope;
   const savedMetric = localStorage.getItem("shr-metric");
   if(savedMetric === "hit" || savedMetric === "prob") SHR_STATE.metric = savedMetric;
-  const savedEdition = localStorage.getItem("shr-edition");
-  if(savedEdition === "current" || savedEdition === "all") SHR_STATE.edition = savedEdition;
+  const savedEdition = localStorage.getItem("shr-edition-v2");
+  if(savedEdition === "recent3" || savedEdition === "current" || savedEdition === "all") SHR_STATE.edition = savedEdition;
 }catch(e){}
 
 function stageHitRateRenderInner(H){
   const editions = (H && typeof H.editions === "object" && H.editions) ? H.editions : null;
+  const defEdKey = (H && H.default_edition && editions && editions[H.default_edition])
+    ? H.default_edition : (editions && editions.recent3 ? "recent3" : "current");
   const editionKey = editions
-    ? ((SHR_STATE.edition && editions[SHR_STATE.edition]) ? SHR_STATE.edition : ((H.default_edition && editions[H.default_edition]) ? H.default_edition : "current"))
-    : "current";
+    ? ((SHR_STATE.edition && editions[SHR_STATE.edition]) ? SHR_STATE.edition : defEdKey)
+    : "recent3";
   SHR_STATE.edition = editionKey;
   const activeEd = editions ? editions[editionKey] : null;
   const slots = Array.isArray(activeEd ? activeEd.slots : H.slots) ? (activeEd ? activeEd.slots : H.slots) : [];
@@ -1328,8 +1330,8 @@ function stageHitRateRenderInner(H){
     fmt: v => (100 * v).toFixed(1) + "%",
   }) : "";
 
-  // Top controls: Charter-255 edition selector + tau freeze tabs + scope selector + metric toggle.
-  const editionSel = editions ? `<select class="shr-sel" data-shr-edition aria-label="宪章 255 代际过滤" title="宪章 255 版本代际分段：默认仅展示现行生产代际，避免已退役旧版污染观察">${["current", "all"].filter(k => editions[k]).map(k => {
+  // Top controls: version-window selector (recent3 / current / all) + tau freeze tabs + scope selector + metric toggle.
+  const editionSel = editions ? `<select class="shr-sel" data-shr-edition aria-label="三线版本范围" title="默认统计最近 3 个已结算 P1 版本（淘汰早期旧版噪声），也可切看仅现行版或全部历史">${["recent3", "current", "all"].filter(k => editions[k]).map(k => {
     const ed = editions[k];
     const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
     return `<option value="${attr(k)}"${k === editionKey ? " selected" : ""}>${h((ed.label || k) + sdTxt)}</option>`;
@@ -1384,10 +1386,10 @@ function stageHitRateRenderInner(H){
   }).join("");
 
   const legacyNotice = (editionKey === "all" && activeEd && Number(activeEd.legacy_versions_count || 0) > 0)
-    ? `<div class="note" style="margin-top:8px;padding:6px 10px;font-size:12px;border-left:3px solid #d29922"><b>宪章 255 历史回溯提示</b>：当前「全部历史」视图包含 <b>${activeEd.legacy_versions_count}</b> 个已退役历史 P1 版本（<span class="mono">${h((activeEd.versions_seen || []).slice(0, 3).join(", "))}${(activeEd.versions_seen || []).length > 3 ? ` … ${h(activeEd.versions_seen[activeEd.versions_seen.length - 1])}` : ""}</span>），仅作演进回溯；评估现行线上系统请切回「现行代际」。</div>`
+    ? `<div class="note" style="margin-top:8px;padding:6px 10px;font-size:12px;border-left:3px solid #d29922"><b>宪章 255 历史回溯提示</b>：当前「全部历史」视图包含 <b>${activeEd.legacy_versions_count}</b> 个已退役历史 P1 版本（<span class="mono">${h((activeEd.versions_seen || []).slice(0, 3).join(", "))}${(activeEd.versions_seen || []).length > 3 ? ` … ${h(activeEd.versions_seen[activeEd.versions_seen.length - 1])}` : ""}</span>），仅作演进回溯；日常评估建议用「最近3版」或「仅现行版」。</div>`
     : "";
   const emptyCurrentNotice = (!rawRows.length && editionKey === "current")
-    ? `<div class="note" style="margin-top:10px;padding:10px 12px;font-size:12.5px"><b>宪章 255 代际隔离</b>：现行生产代际 <span class="mono">${h(H.active_seb_version || "当前版")}</span> 当前已结算 <b>0</b> 站日（新切流首日待次日真值落盘后自动生成同源曲线，避免旧版 <span class="mono">v11..v35</span> 历史残影混入）。${editions && editions.all && editions.all.station_days > 0 ? ` <button type="button" class="lc-bulk" data-shr-set-edition="all" style="margin-left:6px">切看全部历史（含旧版 ${editions.all.event_days} 天 / ${editions.all.station_days} 站日）</button>` : ""}</div>`
+    ? `<div class="note" style="margin-top:10px;padding:10px 12px;font-size:12.5px"><b>宪章 255 代际隔离</b>：现行生产代际 <span class="mono">${h(H.active_seb_version || "当前版")}</span> 当前已结算 <b>0</b> 站日（新切流首日待次日真值落盘后自动生成同源曲线）。${editions && editions.recent3 && editions.recent3.station_days > 0 ? ` <button type="button" class="lc-bulk" data-shr-set-edition="recent3" style="margin-left:6px">切回最近3版（${editions.recent3.event_days} 天 / ${editions.recent3.station_days} 站日）</button>` : ""}</div>`
     : "";
 
   return `<div class="shr-head">
@@ -1465,8 +1467,8 @@ function stageHitRatePanel(){
   document.addEventListener("click", ev => {
     const edBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-set-edition]") : null;
     if(edBtn){
-      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "current";
-      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "recent3";
+      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();
       return;
@@ -1490,16 +1492,16 @@ function stageHitRatePanel(){
   document.addEventListener("change", ev => {
     const lcEdSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-edition]") ? ev.target : null;
     if(lcEdSel){
-      SHR_STATE.edition = lcEdSel.value || "current";
-      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = lcEdSel.value || "recent3";
+      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
       rerenderGateSection();
       rerender();
       return;
     }
     const edSel = ev.target && ev.target.matches && ev.target.matches("[data-shr-edition]") ? ev.target : null;
     if(edSel){
-      SHR_STATE.edition = edSel.value || "current";
-      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      SHR_STATE.edition = edSel.value || "recent3";
+      try{ localStorage.setItem("shr-edition-v2", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();
       return;
