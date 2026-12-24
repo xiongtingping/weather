@@ -1526,12 +1526,18 @@ lcInit();
 // Hot update (user ruling, 2026-09-16: 前端改为热更新).  Every save of the
 // template redraws the page file in a second (``reinflate``) and writes its
 // version beside it as a script, because a page opened from file:// may not
-// fetch but may still load a script.  The open page asks every ten seconds;
-// a newer version reloads it where the reader was.  Not while a control
-// request is in flight -- a reload would drop the answer the switch is
-// waiting for -- and not on a copy served from anywhere but this machine.
+// fetch but may still load a script.  The open page polls the tiny version
+// script every ten seconds.
+// - User 2026-10-05「不要整页刷新渲染，丢失视角和输入」
+// - User 2026-12-07「页面刷新不要全白刷新，只刷新相关数据」
+// - User 2026-12-24「优化自动刷新，不弹窗」
+// Never pop up a floating reload button and never force a white full-page
+// reload while the tab is visible: refresh live data & payload fields in
+// place, and silently swap the full template only while the tab stays hidden
+// and idle (with scroll anchor + 单站日 inputs restored).
 (function(){
   const KEY = "board-hot-scroll";
+  const RELOAD_KEY = "board-hot-reloaded";
   // Where the reader was, by the section on screen and how far into it --
   // not a bare pixel offset, which the 单站日 panel (drawn a moment after
   // load, from the control server) would push off by its own height.
@@ -1565,34 +1571,115 @@ lcInit();
   }catch(e){}
   const local = location.protocol === "file:"
     || location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const isHttp = location.protocol === "http:" || location.protocol === "https:";
   // The station board site names its own version script (user 2026-11-06 「加上自动重载」).
   const siteVersion = window.__BOARD_VERSION_URL__;
   if(!siteVersion && (!local || !/\.html?$/.test(location.pathname))) return;
-  const file = siteVersion || location.pathname.split("/").pop().replace(/\.html?$/, "_version.js");
-  let asking = false, waiting = false;
-  // User 2026-10-05「不要整页刷新渲染，丢失视角和输入」: a newer page never
-  // reloads under the reader.  While the tab is in view it only offers a
-  // button; it reloads by itself while the tab is in the background, and the
-  // position and the 单站日 inputs come back with it.
-  const reload = () => {
-    if(typeof lcBusy !== "undefined" && lcBusy > 0) return;
-    try{ sessionStorage.setItem(KEY, JSON.stringify(anchorNow())); }catch(e){}
+  const pageName = location.pathname.split("/").pop();
+  const file = siteVersion || pageName.replace(/\.html?$/, "_version.js");
+  const payloadFile = (!siteVersion && local && isHttp && /\.html?$/i.test(pageName))
+    ? pageName.replace(/\.html?$/i, "_payload.json") : null;
+  let asking = false, waiting = false, payloadFetching = false, bgTimer = null;
+  let lastSeenVer = Number(PAGE_STAMP) || 0;
+  let lastPayloadStamp = (typeof PAYLOAD_STAMP !== "undefined" && Number(PAYLOAD_STAMP)) || 0;
+  const busyNow = () => (typeof lcBusy !== "undefined" && lcBusy > 0)
+    || (typeof SD !== "undefined" && SD && SD.busy);
+  const canAutoReload = (ver) => {
+    try{
+      const prev = JSON.parse(sessionStorage.getItem(RELOAD_KEY) || "null");
+      if(prev && Math.abs(Number(prev.ver) - ver) < 0.0005) return false;
+      if(prev && Date.now() - Number(prev.at || 0) < 30000) return false;
+      return true;
+    }catch(e){
+      // Avoid a reload loop if sessionStorage is unavailable.
+      return false;
+    }
+  };
+  const reloadSilent = () => {
+    if(!waiting || !document.hidden || busyNow()) return;
+    if(!canAutoReload(lastSeenVer)) return;
+    try{
+      sessionStorage.setItem(KEY, JSON.stringify(anchorNow()));
+      sessionStorage.setItem(RELOAD_KEY, JSON.stringify({ver: lastSeenVer, at: Date.now()}));
+    }catch(e){ return; }
     if(typeof sdSave === "function") sdSave();
     location.reload();
   };
-  // User 2026-12-07 「页面刷新不要全白刷新，只刷新相关数据」: never trigger automatic
-  // full-page location.reload() (which flashes white). When a newer bundle lands,
-  // refresh station-day data in place and show a manual button for full reload.
-  let lastSeenVer = Number(PAGE_STAMP) || 0;
-  const offer = () => {
-    if(document.getElementById("hot-offer")) return;
-    const b = document.createElement("button");
-    b.id = "hot-offer"; b.type = "button";
-    b.textContent = "看板有新版本（点此手动刷新页面）";
-    b.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:60;padding:7px 12px;border-radius:8px;"
-      + "border:1px solid var(--accent);background:var(--card);color:var(--text);cursor:pointer;font:inherit;box-shadow:0 2px 8px rgba(0,0,0,.25)";
-    b.addEventListener("click", reload);
-    document.body.appendChild(b);
+  const scheduleBackgroundReload = () => {
+    if(!waiting || !document.hidden){
+      if(bgTimer){ clearTimeout(bgTimer); bgTimer = null; }
+      return;
+    }
+    if(bgTimer) return;
+    bgTimer = setTimeout(() => {
+      bgTimer = null;
+      reloadSilent();
+    }, 2000);
+  };
+  document.addEventListener("visibilitychange", scheduleBackgroundReload);
+  const refreshLiveApis = () => {
+    if(typeof sdFetch === "function") sdFetch(false);
+    if(typeof sdFetchSkyFast === "function") sdFetchSkyFast(false);
+    if(typeof pnlCalendarRefresh === "function") pnlCalendarRefresh(false);
+    if(typeof lcApi === "function" && typeof lcRender === "function"
+      && typeof lcSeq !== "undefined" && typeof lcBusy !== "undefined"
+      && !lcBusy && !lcRetry && document.getElementById("lc-status")){
+      const at = lcSeq;
+      lcApi("/api/state").then(s => { if(lcSeq === at && !lcBusy) lcRender(s); },
+        e => { if(lcSeq === at && e && e.lcDown && typeof lcDown === "function") lcDown(); });
+    }
+  };
+  const applyPayloadUpdate = (next, buildStarted) => {
+    if(!next || typeof next !== "object") return;
+    if(!(buildStarted > lastPayloadStamp + 0.0005)) return;
+    lastPayloadStamp = buildStarted;
+    Object.keys(next).forEach(k => { D[k] = next[k]; });
+    const hEl = document.getElementById("sec-health");
+    if(hEl && typeof head === "function" && typeof safe === "function"){
+      hEl.innerHTML = safe(head, "页头");
+      const slot = document.getElementById("health-stale-top");
+      if(slot && typeof topStaleCacheNote === "function") slot.outerHTML = topStaleCacheNote();
+    }
+    const lrEl = document.getElementById("sec-live-readiness");
+    if(lrEl && typeof liveReadiness === "function" && typeof sec === "function"){
+      const openStates = [...lrEl.querySelectorAll("details")].map(el => el.open);
+      const tmp = document.createElement("div");
+      tmp.innerHTML = sec(liveReadiness, "站点闸门", "sec-live-readiness");
+      const nextSec = tmp.firstElementChild;
+      if(nextSec){
+        lrEl.className = nextSec.className;
+        if(nextSec.dataset.lane) lrEl.dataset.lane = nextSec.dataset.lane;
+        else delete lrEl.dataset.lane;
+        lrEl.innerHTML = nextSec.innerHTML;
+        if(typeof foldProseIn === "function") foldProseIn(lrEl);
+        lrEl.querySelectorAll("details").forEach((el, i) => { if(openStates[i] != null) el.open = openStates[i]; });
+        if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
+      }
+    }
+    const ft = document.querySelector("footer");
+    if(ft && ft.firstChild && ft.firstChild.nodeType === 3 && D.generated_at_utc){
+      ft.firstChild.nodeValue = `数据生成于 ${h(D.generated_at_utc)} · 只读页面，不写任何数据 · `;
+    }
+  };
+  const syncPayloadInPlace = () => {
+    if(!payloadFile){
+      refreshLiveApis();
+      return;
+    }
+    if(payloadFetching) return;
+    payloadFetching = true;
+    fetch(payloadFile + "?t=" + Date.now(), {cache: "no-store"})
+      .then(r => r.ok ? r.json() : null)
+      .then(blob => {
+        if(blob && blob.payload){
+          applyPayloadUpdate(blob.payload, Number(blob.build_started_at) || 0);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        payloadFetching = false;
+        refreshLiveApis();
+      });
   };
   const ask = () => {
     if(asking) return;
@@ -1603,11 +1690,14 @@ lcInit();
     probe.onload = () => {
       done();
       const seen = Number(window.__BOARD_VERSION__);
-      if(!(seen > lastSeenVer + 0.0005)) return;
+      if(!(seen > lastSeenVer + 0.0005)){
+        if(waiting && document.hidden) scheduleBackgroundReload();
+        return;
+      }
       lastSeenVer = seen;
       waiting = true;
-      if(typeof sdFetch === "function") sdFetch(false);
-      offer();
+      syncPayloadInPlace();
+      scheduleBackgroundReload();
     };
     probe.src = file + "?t=" + Date.now();
     document.head.appendChild(probe);
