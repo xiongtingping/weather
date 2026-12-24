@@ -320,8 +320,17 @@ def resolve_active_seb_artifact(mos_prod_path: Path = MOS_PROD_PATH) -> dict[str
     art_path = (ROOT / rel_path).resolve()
     version = str(mp["posterior_version"])
     expected_sha = str(mp["seb_artifact_content_sha256"])
+    art_version = version
+    if art_path.is_file():
+        try:
+            art_doc = json.loads(art_path.read_text(encoding="utf-8"))
+            if isinstance(art_doc, dict) and art_doc.get("posterior_version"):
+                art_version = str(art_doc["posterior_version"])
+        except (OSError, ValueError):
+            pass
     return {
         "posterior_version": version,
+        "artifact_posterior_version": art_version,
         "artifact_path": art_path,
         "expected_sha256": expected_sha,
     }
@@ -1063,7 +1072,10 @@ def _check_sync_state(
         reasons.append("panel_file_missing")
     if cur.get("artifact_sha256") != active_seb["expected_sha256"]:
         reasons.append("seb_sha256_mismatch")
-    if cur.get("posterior_version") != active_seb["posterior_version"]:
+    allowed_seb_vers = {active_seb["posterior_version"]}
+    if active_seb.get("artifact_posterior_version"):
+        allowed_seb_vers.add(active_seb["artifact_posterior_version"])
+    if cur.get("posterior_version") not in allowed_seb_vers:
         reasons.append("seb_version_mismatch")
     cur_cstats = cur.get("a2_a3_contract_stats")
     if isinstance(cur_cstats, dict) and not bool(cur_cstats.get("mp_books_charter276_quant_safe", False)):

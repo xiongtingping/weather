@@ -2784,12 +2784,20 @@ def collect_l2_eval_panel(
     archiver = _collect_l2_archiver_summary(archive_dir)
     live_lanes_sha = _compute_strategy_lanes_sha256(lanes_cfg_path)
     live_ver = ""
+    live_art_ver = ""
     live_sha = ""
     try:
         prod_doc = json.loads(prod_cfg_path.read_text(encoding="utf-8"))
         if isinstance(prod_doc, dict):
             live_ver = str(prod_doc.get("posterior_version") or "").strip()
             live_sha = str(prod_doc.get("seb_artifact_content_sha256") or "").strip()
+            art_rel = str(prod_doc.get("seb_artifact_path") or "").strip()
+            if art_rel:
+                art_p = (ROOT / art_rel).resolve()
+                if art_p.is_file():
+                    art_doc = json.loads(art_p.read_text(encoding="utf-8"))
+                    if isinstance(art_doc, dict):
+                        live_art_ver = str(art_doc.get("posterior_version") or "").strip()
     except (OSError, ValueError):
         pass
 
@@ -2843,7 +2851,8 @@ def collect_l2_eval_panel(
     mismatches: list[str] = []
     if not panel_exists:
         mismatches.append("panel_file_missing")
-    if live_ver and panel_ver != live_ver:
+    allowed_vers = {v for v in (live_ver, live_art_ver) if v}
+    if allowed_vers and panel_ver not in allowed_vers:
         mismatches.append("posterior_version_mismatch")
     if live_sha and panel_sha != live_sha:
         mismatches.append("sha256_mismatch")
