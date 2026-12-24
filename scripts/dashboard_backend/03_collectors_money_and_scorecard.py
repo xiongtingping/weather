@@ -791,18 +791,113 @@ def collect_live_readiness(
     climate_jump = (difficulty or {}).get("climate_jump") or {}
     shape_gap = (difficulty or {}).get("shape_gap") or {}
     shape_spread_by_st: dict[str, dict[str, Any]] = {}
+
+    def _board_bucket_centers_c(bkts: list[Any]) -> list[float | None]:
+        import re as _re
+
+        parsed: list[tuple[float | None, float, bool, str]] = []
+        for b in bkts:
+            s = str(b or "").strip()
+            m = _re.match(r"^(-?\d+(?:\.\d+)?)°C$", s)
+            if m:
+                parsed.append((float(m.group(1)), 1.0, True, ""))
+                continue
+            m = _re.match(r"^(-?\d+(?:\.\d+)?)\s*(?:°F)?\s*(?:-|–|to)\s*(-?\d+(?:\.\d+)?)\s*°F$", s, _re.I)
+            if m:
+                lo, hi = float(m.group(1)), float(m.group(2))
+                parsed.append(((0.5 * (lo + hi) - 32.0) * 5.0 / 9.0, (hi - lo + 1.0) * 5.0 / 9.0, True, ""))
+                continue
+            m = _re.match(r"^(?:<=|≤)?\s*(-?\d+(?:\.\d+)?)°C(?:\s+or\s+below)?$", s, _re.I)
+            if m:
+                parsed.append((float(m.group(1)), 1.0, False, "lo"))
+                continue
+            m = _re.match(r"^(?:>=|≥)?\s*(-?\d+(?:\.\d+)?)°C(?:\s+or\s+higher)?$", s, _re.I)
+            if m:
+                parsed.append((float(m.group(1)), 1.0, False, "hi"))
+                continue
+            m = _re.match(r"^(?:<=|≤)?\s*(-?\d+(?:\.\d+)?)°F(?:\s+or\s+below)?$", s, _re.I)
+            if m:
+                parsed.append(((float(m.group(1)) - 0.5 - 32.0) * 5.0 / 9.0, 10.0 / 9.0, False, "lo"))
+                continue
+            m = _re.match(r"^(?:>=|≥)?\s*(-?\d+(?:\.\d+)?)°F(?:\s+or\s+higher)?$", s, _re.I)
+            if m:
+                parsed.append(((float(m.group(1)) + 0.5 - 32.0) * 5.0 / 9.0, 10.0 / 9.0, False, "hi"))
+                continue
+            parsed.append((None, 1.0, False, ""))
+        fw = next((w for _c, w, fin, _t in parsed if fin and w > 0.0), 1.0)
+        centers: list[float | None] = []
+        for idx, (c, _w, fin, tail) in enumerate(parsed):
+            if fin:
+                centers.append(c)
+            elif tail == "lo" and idx + 1 < len(parsed) and parsed[idx + 1][2] and parsed[idx + 1][0] is not None:
+                centers.append(float(parsed[idx + 1][0]) - fw)
+            elif tail == "hi" and idx - 1 >= 0 and parsed[idx - 1][2] and parsed[idx - 1][0] is not None:
+                centers.append(float(parsed[idx - 1][0]) + fw)
+            else:
+                centers.append(c)
+        return centers
+
     try:
         board_path = ROOT / "tmp" / "seb_bsm_board.json"
         if board_path.is_file():
             board_doc = json.loads(board_path.read_text(encoding="utf-8"))
             for st_k, st_v in (board_doc.get("stations") or {}).items():
-                sab = (st_v or {}).get("stage_a_bsm") if isinstance(st_v, dict) else None
-                sp_raw = sab.get("shape_spread_c") if isinstance(sab, dict) else None
+                if not isinstance(st_v, dict):
+                    continue
+                sab = st_v.get("stage_a_bsm")
+                if not isinstance(sab, dict):
+                    continue
+                info_st: dict[str, Any] = {"day": str(st_v.get("day") or "")}
+                sp_raw = sab.get("shape_spread_c")
                 if isinstance(sp_raw, (int, float)) and math.isfinite(float(sp_raw)):
-                    shape_spread_by_st[str(st_k).upper()] = {
-                        "shape_spread_c": round(float(sp_raw), 4),
-                        "day": str(st_v.get("day") or ""),
-                    }
+                    info_st["shape_spread_c"] = round(float(sp_raw), 4)
+                sf_raw = sab.get("sigma_fut_c")
+                if isinstance(sf_raw, (int, float)) and math.isfinite(float(sf_raw)):
+                    info_st["sigma_fut_c"] = round(float(sf_raw), 4)
+                mix_d = sab.get("mixture") if isinstance(sab.get("mixture"), dict) else {}
+                se_raw = mix_d.get("sigma_eff_c")
+                if isinstance(se_raw, (int, float)) and math.isfinite(float(se_raw)):
+                    info_st["sigma_eff_c"] = round(float(se_raw), 4)
+                elif "sigma_fut_c" in info_st:
+                    info_st["sigma_eff_c"] = info_st["sigma_fut_c"]
+                tau_raw = sab.get("tau")
+                if isinstance(tau_raw, (int, float)) and math.isfinite(float(tau_raw)):
+                    info_st["seb_tau"] = round(float(tau_raw), 4)
+                pl_raw = sab.get("p_peak_locked")
+                if isinstance(pl_raw, (int, float)) and math.isfinite(float(pl_raw)):
+                    info_st["p_peak_locked"] = round(float(pl_raw), 4)
+                bkts_raw = st_v.get("buckets")
+                s3_d = sab.get("s3_pooling") if isinstance(sab.get("s3_pooling"), dict) else {}
+                p0_vec = s3_d.get("prior_p0")
+                p1_vec = st_v.get("probabilities")
+                if (
+                    isinstance(bkts_raw, list)
+                    and isinstance(p0_vec, list)
+                    and len(bkts_raw) == len(p0_vec)
+                    and len(bkts_raw) > 1
+                ):
+                    centers = _board_bucket_centers_c(bkts_raw)
+                    live_flags = (
+                        [float(p1_vec[i] or 0.0) > 0.0 for i in range(len(bkts_raw))]
+                        if isinstance(p1_vec, list) and len(p1_vec) == len(bkts_raw)
+                        else [True] * len(bkts_raw)
+                    )
+                    pts = [
+                        (float(c), max(0.0, float(p0_vec[i] or 0.0)))
+                        for i, c in enumerate(centers)
+                        if c is not None and math.isfinite(float(c)) and live_flags[i]
+                    ]
+                    w_sum = sum(p for _c, p in pts)
+                    if len(pts) >= 2 and w_sum > 1e-9:
+                        mu0 = sum(c * p for c, p in pts) / w_sum
+                        var0 = max(0.0, sum(p * ((c - mu0) ** 2) for c, p in pts) / w_sum)
+                        sp0 = math.sqrt(var0)
+                        if sp0 > 1e-6:
+                            info_st["sigma_p0_c"] = round(sp0, 4)
+                            if "sigma_fut_c" in info_st:
+                                info_st["sigma_fut_p0_ratio"] = round(float(info_st["sigma_fut_c"]) / sp0, 3)
+                if len(info_st) > 1:
+                    shape_spread_by_st[str(st_k).upper()] = info_st
     except Exception:
         pass
     try:
@@ -850,6 +945,12 @@ def collect_live_readiness(
             "shape_spread_c": (shape_spread_by_st.get(sid) or {}).get("shape_spread_c"),
             "shape_spread_sc4": (shape_spread_by_st.get(sid) or {}).get("shape_spread_sc4"),
             "shape_spread_mult": (shape_spread_by_st.get(sid) or {}).get("shape_spread_mult"),
+            "sigma_fut_c": (shape_spread_by_st.get(sid) or {}).get("sigma_fut_c"),
+            "sigma_eff_c": (shape_spread_by_st.get(sid) or {}).get("sigma_eff_c"),
+            "sigma_p0_c": (shape_spread_by_st.get(sid) or {}).get("sigma_p0_c"),
+            "sigma_fut_p0_ratio": (shape_spread_by_st.get(sid) or {}).get("sigma_fut_p0_ratio"),
+            "seb_tau": (shape_spread_by_st.get(sid) or {}).get("seb_tau"),
+            "p_peak_locked": (shape_spread_by_st.get(sid) or {}).get("p_peak_locked"),
         }
         for sid in all_station_ids
     ]

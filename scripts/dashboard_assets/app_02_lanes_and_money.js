@@ -953,6 +953,9 @@ function liveReadiness(){
     ordMinN: 5,        // require >= 5 settled legs before flagging order-offset metrics
     spreadWarnC: 0.90, // amber cue: elevated multi-model spread
     spreadC: 1.50,     // red cue: extreme multi-model spread (informational, not counted as model bug)
+    sigFutMinC: 1.35,  // minimum absolute sigma_fut_c (°C) before flagging entropy/width inversion
+    sigFutRatioWarn: 1.10, // amber cue: unlocked Stage-A sigma_fut exceeds conditional P0 SD by >= 10%
+    sigFutRatioBad: 1.35,  // red flag: unlocked Stage-A sigma_fut >= 1.35°C & >= 1.35x P0 SD (entropy inversion)
   };
   let anomOnlyOn = false;
   try{ anomOnlyOn = localStorage.getItem("lc-anom-only") === "1"; }catch(e){}
@@ -1352,7 +1355,7 @@ function liveReadiness(){
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
     ]]] : []),
     ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}）<span class="lc-grp-pill var">概率校准</span>`, [
-      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准）"`, "P0_LS"],
+      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；综合考核中心＋方差＋尾部）"`, "P0_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0")},
       {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb")},
@@ -1395,6 +1398,36 @@ function liveReadiness(){
           const tip = `${r.station_label||r.station} · shape_spread_c ${sp.toFixed(3)}°C${sc4!=null?` · sc4=${sc4.toFixed(3)}`:""}${mult!=null?` · 动态尺度 ×${mult.toFixed(3)}`:""}${isBad ? ` · 极端分歧 ≥ ${ANOM.spreadC.toFixed(2)}°C` : (isWarn ? ` · 分歧偏大 ≥ ${ANOM.spreadWarnC.toFixed(2)}°C` : "")}`;
           return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${sp.toFixed(4)}" title="${h(tip)}"`,
             `<span class="${isWarn ? "down" : ""}">${sp.toFixed(2)}°</span>${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
+        }},
+      {th:['title="【方差/宽度类】Stage-A 盘中物理对剩余时段最高温的条件尺度参数 σ_fut（°C，越小越收敛锐利）；下排为相对同帧条件盘前 P0 标准差倍数 ×P0（已锁顶时显示锁顶率；未锁顶且 σ_fut≥1.35° 且 ≥1.35×P0 标红提示信息反常增熵）"', "σ_fut"],
+        td:r=>{
+          const sf = r.sigma_fut_c != null ? Number(r.sigma_fut_c) : null;
+          if(sf == null || !Number.isFinite(sf)) return ['class="mono muted" data-sort="-999"', "—"];
+          const se = r.sigma_eff_c != null && Number.isFinite(Number(r.sigma_eff_c)) ? Number(r.sigma_eff_c) : null;
+          const sp0 = r.sigma_p0_c != null && Number.isFinite(Number(r.sigma_p0_c)) ? Number(r.sigma_p0_c) : null;
+          const ratio = r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))
+            ? Number(r.sigma_fut_p0_ratio)
+            : (sp0 != null && sp0 > 1e-6 ? sf / sp0 : null);
+          const pLock = r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked)) ? Number(r.p_peak_locked) : null;
+          const tau = r.seb_tau != null && Number.isFinite(Number(r.seb_tau)) ? Number(r.seb_tau) : null;
+          const locked = pLock != null && pLock >= 0.85;
+          const isBad = !locked && sf >= ANOM.sigFutMinC && (ratio != null ? ratio >= ANOM.sigFutRatioBad : sf >= 2.20);
+          const isWarn = !isBad && !locked && sf >= 1.10 && ratio != null && ratio >= ANOM.sigFutRatioWarn;
+          const isTight = !locked && sf <= 0.75 && (ratio == null || ratio <= 0.90);
+          const sub = locked
+            ? `锁${Math.round(100 * pLock)}%`
+            : (ratio != null ? `${ratio.toFixed(2)}×P0` : (se != null ? `eff ${se.toFixed(2)}°` : ""));
+          const tip = [
+            `${r.station_label||r.station} · σ_fut=${sf.toFixed(3)}°C`,
+            se != null ? `σ_eff(NIS后)=${se.toFixed(3)}°C` : "",
+            sp0 != null ? `同帧 σ_P0=${sp0.toFixed(3)}°C${ratio!=null?`（${ratio.toFixed(2)}×P0）`:""}` : "",
+            tau != null ? `τ=${(100 * tau).toFixed(0)}%` : "",
+            pLock != null ? `封顶率=${(100 * pLock).toFixed(1)}%` : "",
+            isBad ? "⚠ 信息反常增熵（未锁顶盘中物理显著宽于盘前 P0，分布被拉扁）" : "",
+          ].filter(Boolean).join(" · ");
+          const valCls = isWarn ? "down" : (isTight ? "up" : "");
+          return [`class="mono${isBad ? " lc-bad" : ""}" data-sort="${sf.toFixed(4)}" title="${h(tip)}"`,
+            `<span${valCls ? ` class="${valCls}"` : ""}>${sf.toFixed(2)}°</span>${sub?`<br><span class="muted" style="font-size:10px">${sub}</span>`:""}`];
         }},
     ]],
   ];
@@ -1476,6 +1509,16 @@ function liveReadiness(){
         probs.push(`下单飘 σ²=${ov.toFixed(2)}`);
       }
     }
+    if(r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c))){
+      const sfv = Number(r.sigma_fut_c);
+      const pLk = r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked)) ? Number(r.p_peak_locked) : 0;
+      const rat = r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio)) ? Number(r.sigma_fut_p0_ratio) : null;
+      if(pLk < 0.85 && sfv >= ANOM.sigFutMinC && (rat != null ? rat >= ANOM.sigFutRatioBad : sfv >= 2.20)){
+        modelIssue = true; score += 2.5 + (rat != null ? rat : sfv);
+        probs.push(`盘中增熵宽 ${sfv.toFixed(2)}°${rat != null ? `(${rat.toFixed(2)}×P0)` : ""}`);
+        checks.add("查Stage-A尺度放宽因子/sc4");
+      }
+    }
     if(orderIssue){
       checks.add(modelIssue ? "复核入场时机与偏置传导" : "模型本身正常，优先查盘口/时机/止损");
     }
@@ -1513,12 +1556,12 @@ function liveReadiness(){
         </ul>
       </div>
       <div class="lc-legend-box var">
-        <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧°）</b>
+        <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧° · σ_fut）</b>
         <ul>
-          <li><b>P0_LS / P_seb_LS / P1_LS</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角 τ 下拉框联动。</li>
-          <li>标红：下游比上游劣化 <code>&gt;+0.05</code>（如 P1 拖累 P_seb），或 P1_LS 高于全队中位 <code>&gt;+0.35</code>。</li>
-          <li><b>偏方差</b>：已结算订单偏移方差 σ²（下排标准差 σ）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
-          <li><b>分歧°</b>：当前多模日变化分歧度 <code>shape_spread_c</code>（下排 ×m 为动态放宽倍数）；≥0.90° 黄、<code>≥1.50°</code> 红（属天气状态，不计入异常站筛选）。</li>
+          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角 τ 下拉框联动。标红：下游劣化 <code>&gt;+0.05</code> 或 P1_LS 高出全队中位 <code>&gt;+0.35</code>。</li>
+          <li><b>偏方差（纯方差，单位 °C²）</b>：已结算订单偏移方差 σ²（下排标准差 σ）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
+          <li><b>分歧°（输入端分歧，单位 °C）</b>：当前多模日变化分歧度 <code>shape_spread_c</code>（下排 ×m 为动态放宽倍数）；≥0.90° 黄、<code>≥1.50°</code> 红（属天气状态，不计入异常站筛选）。</li>
+          <li><b>σ_fut（条件尺度，单位 °C）</b>：Stage-A 盘中物理对剩余最高温的条件尺度参数（越小越锐利；下排 <code>×P0</code> 为相对同帧盘前标准差倍数，已过峰显示锁顶率）；未锁顶且 <code>≥1.35° &amp; ≥1.35×P0</code> 标红（信息反常增熵）。</li>
         </ul>
       </div>
       <div class="lc-legend-box mean">
@@ -1554,10 +1597,20 @@ function liveReadiness(){
     hyb_entries:0, hyb_set:0, hyb_pend:0, hyb_wins:0, hyb_cost:0, hyb_pnl:0,
     ot_n:0, ot_min:null, ot_max:null, ot_diff_sum:0, ot_sq_sum:0,
     sp_n:0, sp_sum:0, sp_mult_n:0, sp_mult_sum:0,
+    sf_n:0, sf_sum:0, sf_rat_n:0, sf_rat_sum:0,
   };
   stationRows.forEach(r => {
     if(r.shape_spread_c != null && Number.isFinite(Number(r.shape_spread_c))){ tot.sp_n += 1; tot.sp_sum += Number(r.shape_spread_c); }
     if(r.shape_spread_mult != null && Number.isFinite(Number(r.shape_spread_mult))){ tot.sp_mult_n += 1; tot.sp_mult_sum += Number(r.shape_spread_mult); }
+    if(r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c))){
+      tot.sf_n += 1;
+      tot.sf_sum += Number(r.sigma_fut_c);
+      const pLk = r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked)) ? Number(r.p_peak_locked) : 0;
+      if(pLk < 0.85 && r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))){
+        tot.sf_rat_n += 1;
+        tot.sf_rat_sum += Number(r.sigma_fut_p0_ratio);
+      }
+    }
     const x = obsOf(r.station), y = hybOf(r.station);
     tot.obs_entries += Number(x.entries||0); tot.obs_set += Number(x.settled_entries||0); tot.obs_pend += Number(x.pending_entries||0);
     tot.obs_wins += Number(x.wins||0); tot.obs_cost += Number(x.cost_usdc||0); tot.obs_pnl += Number(x.pnl_usdc||0);
@@ -1614,6 +1667,10 @@ function liveReadiness(){
       ? [`class="mono" title="全队 ${tot.sp_n} 站当前 shape_spread_c 均值"`,
          `${(tot.sp_sum/tot.sp_n).toFixed(2)}°<br><span class="muted" style="font-size:10px">${tot.sp_mult_n>0?`×${(tot.sp_mult_sum/tot.sp_mult_n).toFixed(2)}`:`${tot.sp_n}站`}</span>`]
       : ['class="mono muted"', "—"],
+    tot.sf_n > 0
+      ? [`class="mono" title="全队 ${tot.sf_n} 站当前 Stage-A σ_fut 均值${tot.sf_rat_n>0?` · 未锁顶 ${tot.sf_rat_n} 站平均 ${(tot.sf_rat_sum/tot.sf_rat_n).toFixed(2)}×P0`:""}"`,
+         `${(tot.sf_sum/tot.sf_n).toFixed(2)}°<br><span class="muted" style="font-size:10px">${tot.sf_rat_n>0?`${(tot.sf_rat_sum/tot.sf_rat_n).toFixed(2)}×P0`:`${tot.sf_n}站`}</span>`]
+      : ['class="mono muted"', "—"],
   ];
   const groupEdges = new Set();
   { let _colOff = 0; COLUMN_GROUPS.forEach(([_, cols], gi) => { if(gi > 0) groupEdges.add(_colOff); _colOff += cols.length; }); }
@@ -1626,7 +1683,7 @@ function liveReadiness(){
           `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
         ).join("")}</select></label>` : "";
   return `<h2>站点闸门与各站实盘明细（早盘偏移A / 午后辅助B ＋ P1主线）</h2>
-  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧°）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
   <div class="card" style="margin-top:12px">
     <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
       <button type="button" class="lc-bulk" data-bulk="waive_all" disabled
