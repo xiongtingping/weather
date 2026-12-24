@@ -2760,27 +2760,48 @@ function mosBayesBoard(){
   const fmtD3Vec = arr => (Array.isArray(arr) && arr.length === 3) ? `[${arr.map(x => Number(x).toFixed(4)).join(", ")}]` : "—";
   const g04b = (v32Arch && v32Arch.gates_04b_plus) || {};
   const g04a = (v32Arch && v32Arch.gates_04a_no_d3) || {};
-  const v32D3Bar = isV32Serial ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
-      <span class="pill ${d3On ? "green" : "amber"}">${d3On ? `D3 自校准开 · ${h((v32Arch && v32Arch.active_profile) || "04B_PLUS_COMBO085")}` : `D3 关 · ${h((v32Arch && v32Arch.active_profile) || "04A")}`}</span>
-      <span class="pill" style="border-color:rgba(167,139,250,.45)">纯 NumPy PCHIP 零 CDF 回调</span>
-      <span class="pill ${(bModeLive === "p1_entropy_brake" || bModeLive === "lcb_var_brake") ? "green" : ""}">执行刹车：${bShortName}</span>
-      ${d3On && g04b.pass_28_vs_v28 != null ? `<span class="pill green" title="04B_PLUS 上游纯概率门禁与 5 簇对齐">vs v28 ${g04b.pass_28_vs_v28}/28 · 5簇 vs v31 ${h(g04b.official_5clusters_vs_v31 || "20/20")}</span>` : ""}
-      ${!d3On && g04a.pass_28_vs_v31 != null ? `<span class="pill green">vs v28 ${g04a.pass_28_vs_v28}/28 · vs v31 ${g04a.pass_28_vs_v31}/28</span>` : ""}
-      ${v32Arch && (v32Arch.d3_temp_full_sat || []).length === 3 ? `<span class="muted mono" style="font-size:11px">D3 3参(83d): FULL_SAT ${h(fmtD3Vec(v32Arch.d3_temp_full_sat))} · MO ${h(fmtD3Vec(v32Arch.d3_temp_metar_only))} · c<sub>nar</sub>=${v32Arch.d3_c_nar ?? 0.85}</span>` : ""}
-    </div>` : "";
   const v321Arch = (v32Arch && v32Arch.v32_1_architecture) || null;
   const stageALabel = v321Arch ? "v32.1 物理核（H1冷破暖 + A2b佩克莱 + 1,940 维基座）" : "冻结 v31 三态物理混合（1,940 维）";
   const profileLabel = v321Arch ? (d3On ? "enable_d3=true · v32.1 洁净重拟" : "enable_d3=false · v32.1") : (d3On ? "enable_d3=true · 04B_PLUS" : "enable_d3=false · 04A");
+  const brakeShortPlain = bModeLive === "p1_entropy_brake"
+    ? `分布越分散（熵越高）下单越保守（系数 <b>${bEntLive}</b>，仅读 P<sub>1</sub>）`
+    : (bModeLive === "lcb_var_brake"
+      ? `按分歧与方差收紧下单概率（${bShortName}）`
+      : `按 P<sub>1</sub> 与 P<sub>seb</sub> 分歧折扣（k=${bDisKLive.toFixed(2)}）`);
   const stageBFormula = isV32Serial
     ? `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
-        <div style="font-weight:700;margin-bottom:4px">新代 Bayes 全链路白盒方程（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code> · 形态 3 串行正交解耦 · 零单站特权）</div>
-        <div class="mono" style="font-size:12px">
-          <div><b>① Stage-A 物理核 + D3 细网格自校准（${profileLabel}）</b>：${stageALabel}导出扩展细网格（G=169, pad=±6, step=0.125w）累计分布纯数组 F<sub>u</sub>，${d3On ? `经 3 参温控 T<sub>d3</sub>(τ, rem, log σ) + 0-DOF 窄分布护栏（c<sub>nar</sub>=${(v32Arch && v32Arch.d3_c_nar) ?? 0.85}）校准输出权威 P<sub>seb,cal</sub>` : "直接导出未温校 P<sub>seb</sub>"}（Stage-B 100% 零 scipy/Student-t/Boxcar 回调）</div>
-          <div><b>② 纯数组 PCHIP 保单调刚性平移</b>：以活条件差 Δμ = μ<sub>seb,u</sub> − μ<sub>0|L</sub> 算 shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·Δμ，对 F<sub>u</sub> 做 Fritsch–Carlson 1D PCHIP 保单调插值平移 F(x − shift<sub>c</sub>)，再按 k=b<sub>0</sub> 左折叠、k&gt;b<sub>0</sub> 差分得活桶 P<sub>seb,shift|L</sub></div>
-          <div><b>③ Condition-First 外置总温控串行更新</b>：P<sub>0</sub> 严格条件截断 P<sub>0|L</sub> = P<sub>0</sub>(k | k ≥ b<sub>0</sub>)（死桶归零绝不折入 b<sub>0</sub>），执行串行对数更新 log q<sub>1</sub> = γ<sup>−1</sup>·[log P<sub>0,new|L</sub> + w·(log P<sub>seb,shift|L</sub> − log P<sub>0,ref|L</sub>)]（盘中 P<sub>0</sub> 异步换根零旧锚残留），叠加 λ<sub>lin</sub>（FULL_SAT=${FS.lam_lin ?? "—"} / MO=${MO.lam_lin ?? "—"}）防黑天鹅保底输出 P<sub>1</sub></div>
-          <div>${brakeDescHtml}</div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:5px">
+          <b>P<sub>seb</sub> → P<sub>1</sub> 核心链路</b>
+          <span class="pill ${d3On ? "green" : "amber"}">${d3On ? "D3 自校准开" : "D3 关"}</span>
+          <span class="pill ${(bModeLive === "p1_entropy_brake" || bModeLive === "lcb_var_brake") ? "green" : ""}">${bModeLive === "p1_entropy_brake" ? `熵刹车 cH=${bEntLive}` : h(bShortName)}</span>
+          ${FS.lam_lin != null ? `<span class="pill muted">保底 λ=${Number(FS.lam_lin).toFixed(3)}</span>` : ""}
         </div>
-        ${v32D3Bar}
+        <div style="display:grid;gap:2px;font-size:12.5px">
+          <div><b>① 物理修正</b>：用实时观测（气温 / 日照 / 风 / 云）计算当日最高温修正分布${d3On ? "，再做温度校准" : ""}</div>
+          <div><b>② 对齐平移</b>：按活桶温差整体平移分布，修正中心偏移</div>
+          <div><b>③ 截断融合</b>：剔除已不可能的低温死桶后，与盘前 P<sub>0</sub> 融合输出 <b>P<sub>1</sub></b></div>
+          <div><b>④ 执行刹车</b>：${brakeShortPlain}</div>
+        </div>
+        <details style="margin-top:6px">
+          <summary class="muted" style="cursor:pointer;font-size:11px">技术细节与白盒方程（${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}）</summary>
+          <div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)">
+            <div style="font-weight:700;margin-bottom:4px">新代 Bayes 全链路白盒方程（<code>${h(SB.stage_b_pooling_mode || "S3_SERIAL_PCHIP_D3_V32")}</code> · 形态 3 串行正交解耦 · 零单站特权）</div>
+            <div class="mono" style="font-size:11.5px;line-height:1.55">
+              <div><b>① Stage-A 物理核 + D3 细网格自校准（${profileLabel}）</b>：${stageALabel}导出扩展细网格（G=169, pad=±6, step=0.125w）累计分布纯数组 F<sub>u</sub>，${d3On ? `经 3 参温控 T<sub>d3</sub>(τ, rem, log σ) + 0-DOF 窄分布护栏（c<sub>nar</sub>=${(v32Arch && v32Arch.d3_c_nar) ?? 0.85}）校准输出权威 P<sub>seb,cal</sub>` : "直接导出未温校 P<sub>seb</sub>"}（Stage-B 100% 零 scipy/Student-t/Boxcar 回调）</div>
+              <div><b>② 纯数组 PCHIP 保单调刚性平移</b>：以活条件差 Δμ = μ<sub>seb,u</sub> − μ<sub>0|L</sub> 算 shift<sub>c</sub> = c<sub>deshrink</sub>·(1−w<sub>raw</sub>)·Δμ，对 F<sub>u</sub> 做 Fritsch–Carlson 1D PCHIP 保单调插值平移 F(x − shift<sub>c</sub>)，再按 k=b<sub>0</sub> 左折叠、k&gt;b<sub>0</sub> 差分得活桶 P<sub>seb,shift|L</sub></div>
+              <div><b>③ Condition-First 外置总温控串行更新</b>：P<sub>0</sub> 严格条件截断 P<sub>0|L</sub> = P<sub>0</sub>(k | k ≥ b<sub>0</sub>)（死桶归零绝不折入 b<sub>0</sub>），执行串行对数更新 log q<sub>1</sub> = γ<sup>−1</sup>·[log P<sub>0,new|L</sub> + w·(log P<sub>seb,shift|L</sub> − log P<sub>0,ref|L</sub>)]（盘中 P<sub>0</sub> 异步换根零旧锚残留），叠加 λ<sub>lin</sub>（FULL_SAT=${FS.lam_lin ?? "—"} / MO=${MO.lam_lin ?? "—"}）防黑天鹅保底输出 P<sub>1</sub></div>
+              <div>${brakeDescHtml}</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
+              <span class="pill ${d3On ? "green" : "amber"}">${d3On ? `D3 自校准开 · ${h((v32Arch && v32Arch.active_profile) || "04B_PLUS_COMBO085")}` : `D3 关 · ${h((v32Arch && v32Arch.active_profile) || "04A")}`}</span>
+              <span class="pill" style="border-color:rgba(167,139,250,.45)">纯 NumPy PCHIP 零 CDF 回调</span>
+              <span class="pill ${(bModeLive === "p1_entropy_brake" || bModeLive === "lcb_var_brake") ? "green" : ""}">执行刹车：${bShortName}</span>
+              ${d3On && g04b.pass_28_vs_v28 != null ? `<span class="pill green" title="04B_PLUS 上游纯概率门禁与 5 簇对齐">vs v28 ${g04b.pass_28_vs_v28}/28 · 5簇 vs v31 ${h(g04b.official_5clusters_vs_v31 || "20/20")}</span>` : ""}
+              ${!d3On && g04a.pass_28_vs_v31 != null ? `<span class="pill green">vs v28 ${g04a.pass_28_vs_v28}/28 · vs v31 ${g04a.pass_28_vs_v31}/28</span>` : ""}
+              ${v32Arch && (v32Arch.d3_temp_full_sat || []).length === 3 ? `<span class="muted mono" style="font-size:11px">D3 3参(83d): FULL_SAT ${h(fmtD3Vec(v32Arch.d3_temp_full_sat))} · MO ${h(fmtD3Vec(v32Arch.d3_temp_metar_only))} · c<sub>nar</sub>=${v32Arch.d3_c_nar ?? 0.85}</span>` : ""}
+            </div>
+          </div>
+        </details>
       </div>`
     : `<div id="p1-pool" class="card" style="margin-top:8px;border-left:3px solid #a78bfa;font-size:12.5px;line-height:1.65">
         <div style="font-weight:700;margin-bottom:4px">Stage-B 全局信息池化白盒方程（<code>S3_COND_M1_PRESERVE_P0_11</code> · 零单站特权）</div>
