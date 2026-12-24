@@ -972,11 +972,11 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-tri-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:var(--text)}
 .sd-tri-leg{display:inline-flex;flex-wrap:wrap;align-items:center;gap:9px;font-size:11px;font-weight:500;color:var(--muted)}
 .sd-tri-leg-i{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.sd-tri-sw{display:inline-block;width:10px;height:8px;border-radius:2px}
-.sd-tri-sw.p0{background:#64748b;opacity:.65}
-.sd-tri-sw.seb{background:#2563eb;opacity:.82}
-.sd-tri-sw.p1{background:var(--c)}
-.sd-tri-sw.mkt{background:#f778ba;opacity:.88}
+.sd-tri-sw{display:inline-block;width:14px;height:0;vertical-align:middle}
+.sd-tri-sw.p0{border-top:1.7px dashed #64748b}
+.sd-tri-sw.seb{border-top:2px solid #2563eb}
+.sd-tri-sw.p1{border-top:2.6px solid var(--c)}
+.sd-tri-sw.mkt{border-top:1.8px dashed #f778ba}
 .sd-tri-ctrl{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px}
 .sd-tri-btn{padding:2px 8px;border-radius:6px;border:1px solid var(--line);background:var(--card,#fff);color:var(--text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;line-height:1.4}
 .sd-tri-btn:hover{border-color:var(--c);color:var(--c)}
@@ -984,15 +984,16 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-tri-slider{width:118px;accent-color:var(--c);cursor:pointer;margin:0 2px}
 .sd-tri-idx{font-variant-numeric:tabular-nums;color:var(--muted);min-width:34px;text-align:center;font-weight:600}
 .sd-tri-svg-wrap{width:100%;overflow-x:auto}
-.sd-tri-svg{width:100%;height:auto;display:block;min-width:420px}
-.sd-tri-bar{transition:y .32s cubic-bezier(.22,.8,.32,1),height .32s cubic-bezier(.22,.8,.32,1),opacity .24s ease}
+.sd-tri-svg{width:100%;height:auto;display:block;min-width:420px;overflow:visible}
+.sd-tri-bar{transition:y .32s cubic-bezier(.22,.8,.32,1),height .32s cubic-bezier(.22,.8,.32,1),fill-opacity .24s ease}
+.sd-tri-line,.sd-tri-area{transition:opacity .24s ease}
 .sd-tri-dot{transition:cy .32s cubic-bezier(.22,.8,.32,1),opacity .24s ease}
 .sd-tri-hit{fill:transparent;cursor:pointer}
 .sd-tri-hit:hover{fill:color-mix(in srgb,var(--c) 7%,transparent)}
 .sd-tri-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 12px;margin-top:6px;padding-top:6px;border-top:1px dashed color-mix(in srgb,var(--line) 80%,transparent);font-size:11.5px;color:var(--muted);line-height:1.4}
 .sd-tri-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .sd-tri-meta b{color:var(--text)}
-.sd-tri-hover{font-variant-numeric:tabular-nums;color:var(--text);font-weight:500}
+.sd-tri-hover{font-variant-numeric:tabular-nums;color:var(--text);font-weight:500;min-height:16px}
 .sd-tri-live-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--c);margin-right:4px;vertical-align:middle}
 @media (max-width:860px){.sd-p1-hero-grid{grid-template-columns:minmax(0,1fr)}.sd-p1-col-phys{border-left:0;padding-left:0;border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent);padding-top:10px}}
 /* Softened upstream input row (Det / P0 aligned two-column cards) */

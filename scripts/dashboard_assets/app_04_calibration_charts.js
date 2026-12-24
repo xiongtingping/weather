@@ -2049,7 +2049,7 @@ function _sdTriBuildFrames(day, e){
 }
 function _sdTriComputeLayout(buckets, frames){
   const hasMkt = frames.some(f => f.mkt && Object.keys(f.mkt).length > 0);
-  let maxP = 0.35;
+  let maxP = 0.25;
   frames.forEach(f => {
     buckets.forEach(b => {
       maxP = Math.max(
@@ -2061,24 +2061,53 @@ function _sdTriComputeLayout(buckets, frames){
       );
     });
   });
-  const yMax = Math.min(1.0, Math.max(0.4, Math.ceil((maxP * 1.12) * 10) / 10));
-  const W = 760, H = 196, padL = 38, padR = 16, padT = 20, padB = 34;
+  const yMax = Math.min(1.0, Math.max(0.3, Math.ceil((maxP * 1.2) * 10) / 10));
+  const W = 760, H = 196, padL = 36, padR = 16, padT = 22, padB = 42;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const n = Math.max(1, buckets.length);
   const slotW = plotW / n;
-  const nSeries = hasMkt ? 4 : 3;
-  const gap = Math.max(1, Math.min(2, slotW * 0.02));
-  const maxGrpW = Math.max(nSeries * 4 + (nSeries - 1) * gap, slotW * (hasMkt ? 0.62 : 0.58));
-  const barW = Math.max(4, Math.min(hasMkt ? 13 : 16, (maxGrpW - gap * (nSeries - 1)) / nSeries));
-  const grpW = barW * nSeries + gap * (nSeries - 1);
+  const barW = Math.max(10, Math.min(36, slotW * 0.44));
   const xCenter = i => padL + slotW * (i + 0.5);
   const yOf = p => padT + plotH * (1 - Math.max(0, Math.min(yMax, Number(p) || 0)) / yMax);
-  return {W, H, padL, padR, padT, padB, plotW, plotH, slotW, barW, gap, grpW, yMax, hasMkt, xCenter, yOf};
+  // Fritsch-Carlson monotone cubic Hermite path (no overshoot / negative dips).
+  const monoPath = (pts, yMin, yMaxPx) => {
+    if(!pts || pts.length < 2) return "";
+    const clampY = y => Math.max(yMin, Math.min(yMaxPx, y));
+    if(pts.length === 2){
+      return `M ${pts[0][0].toFixed(1)} ${clampY(pts[0][1]).toFixed(1)} L ${pts[1][0].toFixed(1)} ${clampY(pts[1][1]).toFixed(1)}`;
+    }
+    const len = pts.length;
+    const dx = [], s = [];
+    for(let i = 0; i < len - 1; i++){
+      const dxi = Math.max(1e-6, pts[i + 1][0] - pts[i][0]);
+      dx.push(dxi);
+      s.push((pts[i + 1][1] - pts[i][1]) / dxi);
+    }
+    const m = new Array(len).fill(0);
+    m[0] = s[0];
+    m[len - 1] = s[len - 2];
+    for(let i = 1; i < len - 1; i++){
+      m[i] = s[i - 1] * s[i] <= 0 ? 0 : 0.5 * (s[i - 1] + s[i]);
+    }
+    for(let i = 0; i < len - 1; i++){
+      if(Math.abs(s[i]) < 1e-9){ m[i] = 0; m[i + 1] = 0; continue; }
+      const a = m[i] / s[i], b = m[i + 1] / s[i], h = Math.hypot(a, b);
+      if(h > 3){ const t = 3 / h; m[i] = t * a * s[i]; m[i + 1] = t * b * s[i]; }
+    }
+    let d = `M ${pts[0][0].toFixed(1)} ${clampY(pts[0][1]).toFixed(1)}`;
+    for(let i = 0; i < len - 1; i++){
+      const x0 = pts[i][0], y0 = pts[i][1], x1 = pts[i + 1][0], y1 = pts[i + 1][1], h3 = dx[i] / 3;
+      d += ` C ${(x0 + h3).toFixed(1)} ${clampY(y0 + m[i] * h3).toFixed(1)}, ${(x1 - h3).toFixed(1)} ${clampY(y1 - m[i + 1] * h3).toFixed(1)}, ${x1.toFixed(1)} ${clampY(y1).toFixed(1)}`;
+    }
+    return d;
+  };
+  return {W, H, padL, padR, padT, padB, plotW, plotH, slotW, barW, yMax, hasMkt, xCenter, yOf, monoPath};
 }
 function _sdTriRenderSvgInner(buckets, frame, lay, keyId, mktBook, isLatest){
-  const {W, H, padL, padR, padT, padB, plotH, slotW, barW, gap, grpW, yMax, hasMkt, xCenter, yOf} = lay;
+  const {W, H, padL, padR, padT, plotH, slotW, barW, yMax, hasMkt, xCenter, yOf, monoPath} = lay;
   const mktCol = _sdTriMktCol();
   const baseY = padT + plotH;
+  const gradId = `sdTriP1Grad_${keyId}`;
   const exSet = new Set(frame.excluded || []);
   const liveBkts = buckets.filter(b => !exSet.has(b) && ((Number((frame.p1 || {})[b]) || 0) >= 0.0005 || (Number((frame.seb || {})[b]) || 0) >= 0.0005));
   const b0 = frame.b0_bucket || (liveBkts.length ? liveBkts[0] : null);
@@ -2088,75 +2117,86 @@ function _sdTriRenderSvgInner(buckets, frame, lay, keyId, mktBook, isLatest){
     ? buckets.reduce((best, b) => ((Number((frame.mkt || {})[b]) || 0) > (Number((frame.mkt || {})[best]) || 0) ? b : best), buckets[0])
     : null;
   const parts = [];
-  // Horizontal grid lines (4 ticks)
-  for(let k = 0; k <= 4; k++){
-    const pv = yMax * (k / 4), yy = yOf(pv);
+  parts.push(`<defs><linearGradient id="${sdEsc(gradId)}" x1="0" y1="0" x2="0" y2="1">`
+    + `<stop offset="0%" stop-color="var(--c)" stop-opacity="0.25"/>`
+    + `<stop offset="100%" stop-color="var(--c)" stop-opacity="0.02"/>`
+    + `</linearGradient></defs>`);
+  // Horizontal grid lines (3 ticks above baseline)
+  for(let k = 0; k <= 3; k++){
+    const pv = yMax * (k / 3), yy = yOf(pv);
     parts.push(`<line x1="${padL}" x2="${W - padR}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" stroke="var(--line)" stroke-width="${k === 0 ? 1 : 0.7}"${k === 0 ? "" : ` stroke-dasharray="3 3"`}/>`);
-    parts.push(`<text x="${padL - 5}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--muted)">${Math.round(pv * 100)}%</text>`);
+    parts.push(`<text x="${padL - 5}" y="${(yy + 3.2).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--muted)">${Math.round(pv * 100)}%</text>`);
   }
   const pts0 = [], ptsS = [], pts1 = [], ptsM = [];
+  // Subtle P1 bar backing per bucket
   buckets.forEach((b, i) => {
     const p0 = Number((frame.p0 || {})[b]) || 0;
     const ps = Number((frame.seb || {})[b]) || 0;
     const p1 = Number((frame.p1 || {})[b]) || 0;
     const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
-    const cx = xCenter(i), x0 = cx - grpW / 2;
-    const xB0 = x0, xBS = x0 + barW + gap, xB1 = x0 + (barW + gap) * 2, xBM = x0 + (barW + gap) * 3;
-    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1), yM = yOf(pm);
-    const h0 = Math.max(0, baseY - y0), hS = Math.max(0, baseY - yS), h1 = Math.max(0, baseY - y1), hM = frameHasMkt ? Math.max(0, baseY - yM) : 0;
+    const cx = xCenter(i);
+    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1), yM = frameHasMkt ? yOf(pm) : baseY;
+    const h1 = Math.max(0, baseY - y1);
+    const isMode = b === modeBkt && p1 >= 0.005;
+    parts.push(`<rect class="sd-tri-bar${isMode ? " is-mode" : ""}" data-s="p1" data-i="${i}" x="${(cx - barW / 2).toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${h1.toFixed(1)}" rx="3" fill="var(--c)" fill-opacity="${isMode ? "0.22" : "0.09"}"/>`);
+    pts0.push([cx, y0]);
+    ptsS.push([cx, yS]);
+    pts1.push([cx, y1]);
+    if(hasMkt) ptsM.push([cx, yM]);
+  });
+  // Area fill + smooth monotone curves (back to front: P0 -> P_seb -> Market -> P1 hero)
+  const d0 = monoPath(pts0, padT, baseY);
+  const dS = monoPath(ptsS, padT, baseY);
+  const d1 = monoPath(pts1, padT, baseY);
+  const dM = hasMkt ? monoPath(ptsM, padT, baseY) : "";
+  const area1D = d1
+    ? `${d1} L ${pts1[pts1.length - 1][0].toFixed(1)} ${baseY.toFixed(1)} L ${pts1[0][0].toFixed(1)} ${baseY.toFixed(1)} Z`
+    : "";
+  if(area1D){
+    parts.push(`<path class="sd-tri-area" d="${area1D}" fill="url(#${sdEsc(gradId)})" style="pointer-events:none"/>`);
+  }
+  if(buckets.length >= 2){
+    parts.push(`<path class="sd-tri-line" data-s="p0" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.78" stroke-linecap="round" d="${d0}" style="pointer-events:none"/>`);
+    parts.push(`<path class="sd-tri-line" data-s="seb" fill="none" stroke="#2563eb" stroke-width="1.75" stroke-opacity="0.86" stroke-linecap="round" d="${dS}" style="pointer-events:none"/>`);
+    if(hasMkt){
+      parts.push(`<path class="sd-tri-line" data-s="mkt" fill="none" stroke="${mktCol}" stroke-width="1.7" stroke-dasharray="3 2.5" stroke-opacity="${frameHasMkt ? "0.92" : "0"}" stroke-linecap="round" d="${dM}" style="pointer-events:none"/>`);
+    }
+    parts.push(`<path class="sd-tri-line" data-s="p1" fill="none" stroke="var(--c)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="${d1}" style="pointer-events:none"/>`);
+  }
+  // Dots, bucket labels, exact P1 percentages, role badges, and hover hit zones
+  const bFont = buckets.length > 10 ? 8.8 : 10;
+  const pFont = buckets.length > 10 ? 8.4 : 9.3;
+  buckets.forEach((b, i) => {
+    const cx = xCenter(i);
+    const p0 = Number((frame.p0 || {})[b]) || 0;
+    const ps = Number((frame.seb || {})[b]) || 0;
+    const p1 = Number((frame.p1 || {})[b]) || 0;
+    const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
+    const y0 = yOf(p0), yS = yOf(ps), y1 = yOf(p1), yM = frameHasMkt ? yOf(pm) : baseY;
     const isDead = exSet.has(b) || (p1 < 0.0005 && ps < 0.0005 && b0 != null && sdBucketTempOrder(b) < sdBucketTempOrder(b0));
     const isMode = b === modeBkt && p1 >= 0.005;
-    const slotBoxX = (cx - slotW * 0.43).toFixed(1), slotBoxW = (slotW * 0.86).toFixed(1);
-    if(isMode){
-      parts.push(`<rect class="sd-tri-slot" x="${slotBoxX}" y="${padT}" width="${slotBoxW}" height="${plotH}" rx="5" fill="var(--c)" fill-opacity="0.09" stroke="var(--c)" stroke-opacity="0.34" stroke-width="1"/>`);
-    } else {
-      parts.push(`<rect class="sd-tri-slot" x="${slotBoxX}" y="${padT}" width="${slotBoxW}" height="${plotH}" rx="5" fill="var(--card,#fff)" fill-opacity="${i % 2 ? "0.52" : "0.28"}" stroke="var(--line)" stroke-opacity="0.58" stroke-width="0.8"/>`);
-    }
-    if(i > 0){
-      const sepX = (padL + slotW * i).toFixed(1);
-      parts.push(`<line class="sd-tri-sep" x1="${sepX}" x2="${sepX}" y1="${padT}" y2="${(baseY + 26).toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3 3" stroke-opacity="0.9"/>`);
-    }
-    parts.push(`<rect class="sd-tri-bar" data-s="p0" data-i="${i}" x="${xB0.toFixed(1)}" y="${y0.toFixed(1)}" width="${barW.toFixed(1)}" height="${h0.toFixed(1)}" rx="2" fill="#64748b" fill-opacity="0.52"/>`);
-    parts.push(`<rect class="sd-tri-bar" data-s="seb" data-i="${i}" x="${xBS.toFixed(1)}" y="${yS.toFixed(1)}" width="${barW.toFixed(1)}" height="${hS.toFixed(1)}" rx="2" fill="#2563eb" fill-opacity="0.78"/>`);
-    parts.push(`<rect class="sd-tri-bar" data-s="p1" data-i="${i}" x="${xB1.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${h1.toFixed(1)}" rx="2" fill="var(--c)" fill-opacity="${isMode ? "0.96" : "0.84"}"/>`);
+    parts.push(`<circle class="sd-tri-dot" data-s="p0" data-i="${i}" cx="${cx.toFixed(1)}" cy="${y0.toFixed(1)}" r="2.1" fill="#64748b" fill-opacity="0.82" style="pointer-events:none"/>`);
+    parts.push(`<circle class="sd-tri-dot" data-s="seb" data-i="${i}" cx="${cx.toFixed(1)}" cy="${yS.toFixed(1)}" r="2.3" fill="#2563eb" fill-opacity="0.9" stroke="var(--card,#fff)" stroke-width="0.9" style="pointer-events:none"/>`);
     if(hasMkt){
-      parts.push(`<rect class="sd-tri-bar" data-s="mkt" data-i="${i}" x="${xBM.toFixed(1)}" y="${(frameHasMkt ? yM : baseY).toFixed(1)}" width="${barW.toFixed(1)}" height="${hM.toFixed(1)}" rx="2" fill="${mktCol}" fill-opacity="${frameHasMkt ? (b === mktModeBkt ? "0.92" : "0.78") : "0"}"/>`);
+      parts.push(`<circle class="sd-tri-dot" data-s="mkt" data-i="${i}" cx="${cx.toFixed(1)}" cy="${yM.toFixed(1)}" r="${b === mktModeBkt ? "3.0" : "2.1"}" fill="${mktCol}" fill-opacity="${frameHasMkt ? "0.95" : "0"}" stroke="var(--card,#fff)" stroke-width="1" style="pointer-events:none"/>`);
     }
+    parts.push(`<circle class="sd-tri-dot" data-s="p1" data-i="${i}" cx="${cx.toFixed(1)}" cy="${y1.toFixed(1)}" r="${isMode ? "4.1" : "2.7"}" fill="var(--c)" stroke="var(--card,#fff)" stroke-width="${isMode ? "1.6" : "1.1"}" style="pointer-events:none"/>`);
     if(isMode && p1 >= 0.01){
-      parts.push(`<text class="sd-tri-lbl" data-i="${i}" x="${(xB1 + barW / 2).toFixed(1)}" y="${Math.max(padT + 9, y1 - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--c)">${(p1 * 100).toFixed(1)}%</text>`);
+      parts.push(`<text class="sd-tri-lbl" data-i="${i}" x="${cx.toFixed(1)}" y="${Math.max(padT - 5, y1 - 7).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--c)">${(p1 * 100).toFixed(1)}%</text>`);
     }
     const shortB = String(b).replace(/\s+or\s+below/i, "↓").replace(/\s+or\s+higher/i, "↑");
-    parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="${buckets.length > 10 ? 9 : 10}" font-weight="${isMode ? 800 : 600}" fill="${isDead ? "#b91c1c" : (isMode ? "var(--c)" : "var(--text)")}"${isDead ? ` text-decoration="line-through" opacity="0.65"` : ""}>${sdEsc(shortB)}</text>`);
+    const pTxt = p1 >= 0.0005 ? `${(p1 * 100).toFixed(1)}%` : "0%";
+    parts.push(`<text class="sd-tri-bkt" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="${bFont}" font-weight="${isMode ? 800 : 600}" fill="${isDead ? "#b91c1c" : (isMode ? "var(--c)" : "var(--text)")}"${isDead ? ` text-decoration="line-through" opacity="0.65"` : ""}>${sdEsc(shortB)}</text>`);
+    parts.push(`<text class="sd-tri-pval" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="${pFont}" font-weight="${isMode ? 700 : 500}" fill="${isDead ? "var(--muted)" : (isMode ? "var(--c)" : "var(--muted)")}"${isDead ? ` opacity="0.6"` : ""}>${pTxt}</text>`);
     if(b === b0 && !isDead){
-      parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1d4ed8">保底</text>`);
+      parts.push(`<text class="sd-tri-tag" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 36).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="700" fill="#1d4ed8">保底</text>`);
     } else if(isMode){
-      parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--c)">众数</text>`);
+      parts.push(`<text class="sd-tri-tag" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 36).toFixed(1)}" text-anchor="middle" font-size="8.2" font-weight="700" fill="var(--c)">众数</text>`);
+    } else if(isDead){
+      parts.push(`<text class="sd-tri-tag" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 36).toFixed(1)}" text-anchor="middle" font-size="8.0" font-weight="600" fill="#b91c1c" opacity="0.78">已排除</text>`);
     }
-    pts0.push(`${(xB0 + barW / 2).toFixed(1)},${y0.toFixed(1)}`);
-    ptsS.push(`${(xBS + barW / 2).toFixed(1)},${yS.toFixed(1)}`);
-    pts1.push(`${(xB1 + barW / 2).toFixed(1)},${y1.toFixed(1)}`);
-    if(hasMkt) ptsM.push(`${(xBM + barW / 2).toFixed(1)},${(frameHasMkt ? yM : baseY).toFixed(1)}`);
     const tip = _sdTriBucketTip(b, p0, ps, p1, pm, frameHasMkt, (mktBook || {})[b] || null, isLatest);
-    parts.push(`<rect class="sd-tri-hit" x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 28}" onmouseenter="sdTriHover('${sdEsc(keyId)}',${i})" onmouseleave="sdTriHover('${sdEsc(keyId)}',-1)"><title>${sdEsc(tip)}</title></rect>`);
-  });
-  if(buckets.length >= 2){
-    parts.push(`<polyline class="sd-tri-line" data-s="p0" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.85" points="${pts0.join(" ")}" style="pointer-events:none"/>`);
-    parts.push(`<polyline class="sd-tri-line" data-s="seb" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-opacity="0.85" points="${ptsS.join(" ")}" style="pointer-events:none"/>`);
-    parts.push(`<polyline class="sd-tri-line" data-s="p1" fill="none" stroke="var(--c)" stroke-width="2.2" points="${pts1.join(" ")}" style="pointer-events:none"/>`);
-    if(hasMkt){
-      parts.push(`<polyline class="sd-tri-line" data-s="mkt" fill="none" stroke="${mktCol}" stroke-width="1.8" stroke-dasharray="3 2" stroke-opacity="${frameHasMkt ? "0.92" : "0"}" points="${ptsM.join(" ")}" style="pointer-events:none"/>`);
-    }
-  }
-  buckets.forEach((b, i) => {
-    const cx = xCenter(i), x0 = cx - grpW / 2;
-    const p1 = Number((frame.p1 || {})[b]) || 0;
-    const y1 = yOf(p1);
-    parts.push(`<circle class="sd-tri-dot" data-s="p1" data-i="${i}" cx="${(x0 + (barW + gap) * 2 + barW / 2).toFixed(1)}" cy="${y1.toFixed(1)}" r="${b === modeBkt ? 3.5 : 2.3}" fill="var(--c)" stroke="var(--card,#fff)" stroke-width="1.2" style="pointer-events:none"/>`);
-    if(hasMkt){
-      const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
-      const yM = frameHasMkt ? yOf(pm) : baseY;
-      parts.push(`<circle class="sd-tri-dot" data-s="mkt" data-i="${i}" cx="${(x0 + (barW + gap) * 3 + barW / 2).toFixed(1)}" cy="${yM.toFixed(1)}" r="${b === mktModeBkt ? 3.1 : 2.1}" fill="${mktCol}" fill-opacity="${frameHasMkt ? "1" : "0"}" stroke="var(--card,#fff)" stroke-width="1.1" style="pointer-events:none"/>`);
-    }
+    parts.push(`<rect class="sd-tri-hit" x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 40}" onmouseenter="sdTriHover('${sdEsc(keyId)}',${i})" onmouseleave="sdTriHover('${sdEsc(keyId)}',-1)"><title>${sdEsc(tip)}</title></rect>`);
   });
   return parts.join("");
 }
@@ -2197,6 +2237,9 @@ function _sdTriApplyFrame(keyId, newIdx, fromUser){
   if(svg){
     const baseY = lay.padT + lay.plotH;
     const pts0 = [], ptsS = [], pts1 = [], ptsM = [];
+    const exSet = new Set(frame.excluded || []);
+    const liveBkts = buckets.filter(b => !exSet.has(b) && ((Number((frame.p1 || {})[b]) || 0) >= 0.0005 || (Number((frame.seb || {})[b]) || 0) >= 0.0005));
+    const b0 = frame.b0_bucket || (liveBkts.length ? liveBkts[0] : null);
     const modeBkt = frame.mode || buckets.reduce((best, b) => ((Number((frame.p1 || {})[b]) || 0) > (Number((frame.p1 || {})[best]) || 0) ? b : best), buckets[0]);
     const frameHasMkt = !!(lay.hasMkt && frame.mkt && Object.keys(frame.mkt).length > 0);
     const mktModeBkt = frameHasMkt
@@ -2207,58 +2250,108 @@ function _sdTriApplyFrame(keyId, newIdx, fromUser){
       const ps = Number((frame.seb || {})[b]) || 0;
       const p1 = Number((frame.p1 || {})[b]) || 0;
       const pm = frameHasMkt ? (Number((frame.mkt || {})[b]) || 0) : 0;
-      const cx = lay.xCenter(i), x0 = cx - lay.grpW / 2;
+      const cx = lay.xCenter(i);
       const y0 = lay.yOf(p0), yS = lay.yOf(ps), y1 = lay.yOf(p1), yM = frameHasMkt ? lay.yOf(pm) : baseY;
-      const r0 = svg.querySelector(`.sd-tri-bar[data-s="p0"][data-i="${i}"]`);
-      const rS = svg.querySelector(`.sd-tri-bar[data-s="seb"][data-i="${i}"]`);
+      const isDead = exSet.has(b) || (p1 < 0.0005 && ps < 0.0005 && b0 != null && sdBucketTempOrder(b) < sdBucketTempOrder(b0));
+      const isMode = b === modeBkt && p1 >= 0.005;
       const r1 = svg.querySelector(`.sd-tri-bar[data-s="p1"][data-i="${i}"]`);
-      const rM = svg.querySelector(`.sd-tri-bar[data-s="mkt"][data-i="${i}"]`);
-      if(r0){ r0.setAttribute("y", y0.toFixed(1)); r0.setAttribute("height", Math.max(0, baseY - y0).toFixed(1)); }
-      if(rS){ rS.setAttribute("y", yS.toFixed(1)); rS.setAttribute("height", Math.max(0, baseY - yS).toFixed(1)); }
-      if(r1){ r1.setAttribute("y", y1.toFixed(1)); r1.setAttribute("height", Math.max(0, baseY - y1).toFixed(1)); r1.setAttribute("fill-opacity", b === modeBkt ? "0.96" : "0.84"); }
-      if(rM){
-        rM.setAttribute("y", yM.toFixed(1));
-        rM.setAttribute("height", (frameHasMkt ? Math.max(0, baseY - yM) : 0).toFixed(1));
-        rM.setAttribute("fill-opacity", frameHasMkt ? (b === mktModeBkt ? "0.92" : "0.78") : "0");
+      if(r1){
+        r1.setAttribute("y", y1.toFixed(1));
+        r1.setAttribute("height", Math.max(0, baseY - y1).toFixed(1));
+        r1.setAttribute("fill-opacity", isMode ? "0.22" : "0.09");
       }
+      const d0 = svg.querySelector(`.sd-tri-dot[data-s="p0"][data-i="${i}"]`);
+      if(d0) d0.setAttribute("cy", y0.toFixed(1));
+      const dS = svg.querySelector(`.sd-tri-dot[data-s="seb"][data-i="${i}"]`);
+      if(dS) dS.setAttribute("cy", yS.toFixed(1));
       const d1 = svg.querySelector(`.sd-tri-dot[data-s="p1"][data-i="${i}"]`);
-      if(d1){ d1.setAttribute("cy", y1.toFixed(1)); d1.setAttribute("r", b === modeBkt ? "3.5" : "2.3"); }
+      if(d1){
+        d1.setAttribute("cy", y1.toFixed(1));
+        d1.setAttribute("r", isMode ? "4.1" : "2.7");
+        d1.setAttribute("stroke-width", isMode ? "1.6" : "1.1");
+      }
       const dM = svg.querySelector(`.sd-tri-dot[data-s="mkt"][data-i="${i}"]`);
       if(dM){
         dM.setAttribute("cy", yM.toFixed(1));
-        dM.setAttribute("r", b === mktModeBkt ? "3.1" : "2.1");
-        dM.setAttribute("fill-opacity", frameHasMkt ? "1" : "0");
+        dM.setAttribute("r", b === mktModeBkt ? "3.0" : "2.1");
+        dM.setAttribute("fill-opacity", frameHasMkt ? "0.95" : "0");
       }
-      pts0.push(`${(x0 + lay.barW / 2).toFixed(1)},${y0.toFixed(1)}`);
-      ptsS.push(`${(x0 + lay.barW + lay.gap + lay.barW / 2).toFixed(1)},${yS.toFixed(1)}`);
-      pts1.push(`${(x0 + (lay.barW + lay.gap) * 2 + lay.barW / 2).toFixed(1)},${y1.toFixed(1)}`);
-      if(lay.hasMkt) ptsM.push(`${(x0 + (lay.barW + lay.gap) * 3 + lay.barW / 2).toFixed(1)},${yM.toFixed(1)}`);
+      const pvEl = svg.querySelector(`.sd-tri-pval[data-i="${i}"]`);
+      if(pvEl){
+        pvEl.textContent = p1 >= 0.0005 ? `${(p1 * 100).toFixed(1)}%` : "0%";
+        pvEl.setAttribute("font-weight", isMode ? "700" : "500");
+        pvEl.setAttribute("fill", isDead ? "var(--muted)" : (isMode ? "var(--c)" : "var(--muted)"));
+        if(isDead) pvEl.setAttribute("opacity", "0.6"); else pvEl.removeAttribute("opacity");
+      }
+      const bkEl = svg.querySelector(`.sd-tri-bkt[data-i="${i}"]`);
+      if(bkEl){
+        bkEl.setAttribute("font-weight", isMode ? "800" : "600");
+        bkEl.setAttribute("fill", isDead ? "#b91c1c" : (isMode ? "var(--c)" : "var(--text)"));
+        if(isDead){ bkEl.setAttribute("text-decoration", "line-through"); bkEl.setAttribute("opacity", "0.65"); }
+        else { bkEl.removeAttribute("text-decoration"); bkEl.removeAttribute("opacity"); }
+      }
+      pts0.push([cx, y0]);
+      ptsS.push([cx, yS]);
+      pts1.push([cx, y1]);
+      if(lay.hasMkt) ptsM.push([cx, yM]);
       const hit = svg.querySelectorAll(".sd-tri-hit")[i];
       if(hit){
         const titleEl = hit.querySelector("title");
         if(titleEl) titleEl.textContent = _sdTriBucketTip(b, p0, ps, p1, pm, frameHasMkt, (mktBook || {})[b] || null, isLatest);
       }
     });
+    const pathD0 = lay.monoPath(pts0, lay.padT, baseY);
+    const pathDS = lay.monoPath(ptsS, lay.padT, baseY);
+    const pathD1 = lay.monoPath(pts1, lay.padT, baseY);
+    const pathDM = lay.hasMkt ? lay.monoPath(ptsM, lay.padT, baseY) : "";
+    const area1 = svg.querySelector(".sd-tri-area");
+    if(area1 && pathD1){
+      area1.setAttribute("d", `${pathD1} L ${pts1[pts1.length - 1][0].toFixed(1)} ${baseY.toFixed(1)} L ${pts1[0][0].toFixed(1)} ${baseY.toFixed(1)} Z`);
+    }
     const l0 = svg.querySelector('.sd-tri-line[data-s="p0"]');
     const lS = svg.querySelector('.sd-tri-line[data-s="seb"]');
     const l1 = svg.querySelector('.sd-tri-line[data-s="p1"]');
     const lM = svg.querySelector('.sd-tri-line[data-s="mkt"]');
-    if(l0) l0.setAttribute("points", pts0.join(" "));
-    if(lS) lS.setAttribute("points", ptsS.join(" "));
-    if(l1) l1.setAttribute("points", pts1.join(" "));
-    if(lM){ lM.setAttribute("points", ptsM.join(" ")); lM.setAttribute("stroke-opacity", frameHasMkt ? "0.92" : "0"); }
+    if(l0 && pathD0) l0.setAttribute("d", pathD0);
+    if(lS && pathDS) lS.setAttribute("d", pathDS);
+    if(l1 && pathD1) l1.setAttribute("d", pathD1);
+    if(lM && pathDM){ lM.setAttribute("d", pathDM); lM.setAttribute("stroke-opacity", frameHasMkt ? "0.92" : "0"); }
+    // Refresh role tags (保底 / 众数 / 已排除)
+    svg.querySelectorAll(".sd-tri-tag").forEach(el => el.remove());
+    const ns = "http://www.w3.org/2000/svg";
+    buckets.forEach((b, i) => {
+      const p1 = Number((frame.p1 || {})[b]) || 0;
+      const ps = Number((frame.seb || {})[b]) || 0;
+      const isDead = exSet.has(b) || (p1 < 0.0005 && ps < 0.0005 && b0 != null && sdBucketTempOrder(b) < sdBucketTempOrder(b0));
+      const isMode = b === modeBkt && p1 >= 0.005;
+      let txt = "", fill = "", fw = "700", op = null;
+      if(b === b0 && !isDead){ txt = "保底"; fill = "#1d4ed8"; }
+      else if(isMode){ txt = "众数"; fill = "var(--c)"; }
+      else if(isDead){ txt = "已排除"; fill = "#b91c1c"; fw = "600"; op = "0.78"; }
+      if(!txt) return;
+      const tg = document.createElementNS(ns, "text");
+      tg.setAttribute("class", "sd-tri-tag");
+      tg.setAttribute("data-i", String(i));
+      tg.setAttribute("x", lay.xCenter(i).toFixed(1));
+      tg.setAttribute("y", (baseY + 36).toFixed(1));
+      tg.setAttribute("text-anchor", "middle");
+      tg.setAttribute("font-size", isDead ? "8.0" : "8.2");
+      tg.setAttribute("font-weight", fw);
+      tg.setAttribute("fill", fill);
+      if(op) tg.setAttribute("opacity", op);
+      tg.textContent = txt;
+      svg.appendChild(tg);
+    });
     // Update single mode peak label
     svg.querySelectorAll(".sd-tri-lbl").forEach(el => el.remove());
     const mIdx = buckets.indexOf(modeBkt);
     if(mIdx >= 0){
       const p1m = Number((frame.p1 || {})[modeBkt]) || 0;
       if(p1m >= 0.01){
-        const ns = "http://www.w3.org/2000/svg";
         const tx = document.createElementNS(ns, "text");
-        const xM = lay.xCenter(mIdx) - lay.grpW / 2 + (lay.barW + lay.gap) * 2 + lay.barW / 2;
         tx.setAttribute("class", "sd-tri-lbl");
-        tx.setAttribute("x", xM.toFixed(1));
-        tx.setAttribute("y", Math.max(lay.padT + 9, lay.yOf(p1m) - 4).toFixed(1));
+        tx.setAttribute("x", lay.xCenter(mIdx).toFixed(1));
+        tx.setAttribute("y", Math.max(lay.padT - 5, lay.yOf(p1m) - 7).toFixed(1));
         tx.setAttribute("text-anchor", "middle");
         tx.setAttribute("font-size", "9.5");
         tx.setAttribute("font-weight", "800");
@@ -2418,7 +2511,7 @@ function sdP1TriDistChart(day, e){
       + `</div>`
     : `<div class="sd-tri-ctrl"><span class="sd-tri-idx"><span class="sd-tri-live-dot"></span>实时</span></div>`;
   const svgInner = _sdTriRenderSvgInner(buckets, frame, lay, keyId, mktBook, isLatest);
-  const mktLeg = `<span class="sd-tri-leg-i"><i class="sd-tri-sw mkt" style="background:${_sdTriMktCol()}"></i>市场盘口${lay.hasMkt ? "" : "（暂无）"}</span>`;
+  const mktLeg = `<span class="sd-tri-leg-i"><i class="sd-tri-sw mkt" style="border-top-color:${_sdTriMktCol()}"></i>市场盘口${lay.hasMkt ? "" : "（暂无）"}</span>`;
   return `<div class="sd-tri-box" data-tri-key="${sdEsc(keyId)}">`
     + `<div class="sd-tri-hd">`
     + `<div class="sd-tri-title"><span>P0 · P_seb · P1 · 市场盘口 分桶概率分布对比</span>`
