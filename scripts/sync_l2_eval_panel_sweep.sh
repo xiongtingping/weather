@@ -31,7 +31,19 @@ cd "$PROJECT_DIR"
 out=""
 if out="$(nice -n 15 "$PY" scripts/build_live_regime_l2_v29_panel.py --auto --non-blocking-lock --workers 3 2>&1)"; then
   echo "$out"
-  exit 0
+  # Automatically keep live_regime_l2_clob_backtest_summary.json synced with the active panel + lane config.
+  if echo "$out" | grep -q "sync_lock_busy"; then
+    exit 0
+  fi
+  bt_out=""
+  if bt_out="$(nice -n 15 "$PY" scripts/refresh_l2_backtest_summary.py --auto 2>&1)"; then
+    echo "$bt_out"
+    exit 0
+  else
+    bt_rc=$?
+    echo "$bt_out" >&2
+    exit "$bt_rc"
+  fi
 else
   rc=$?
   echo "$out" >&2

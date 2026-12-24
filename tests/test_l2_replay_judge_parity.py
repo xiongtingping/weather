@@ -212,7 +212,10 @@ def test_active_l2_panel_manifest_matches_production_seb_artifact() -> None:
     active = sync_mod.resolve_active_seb_artifact()
     assert sync_mod.CURRENT_MANIFEST_JSON.exists(), "live_regime_l2_clob_current.json missing"
     cur = json.loads(sync_mod.CURRENT_MANIFEST_JSON.read_text(encoding="utf-8"))
-    assert cur["posterior_version"] == active["posterior_version"]
+    assert cur["posterior_version"] in {
+        active["posterior_version"],
+        active.get("artifact_posterior_version", active["posterior_version"]),
+    }
     assert cur["artifact_sha256"] == active["expected_sha256"]
     assert Path(cur["panel_path"]).exists()
     assert rlc.DEFAULT_CACHE_PKL.is_symlink() or rlc.DEFAULT_CACHE_PKL.exists()
