@@ -1134,7 +1134,7 @@ function liveReadiness(){
       ${tdOf(pnlCell(a.h_pnl, a.h_cost, a.h_set, a.h_pend))}</tr>`;
   })).join("");
   const subHeadStyle = 'font-size:13.5px;font-weight:700;color:var(--text);padding:7px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-left:4px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);letter-spacing:0.2px;cursor:pointer';
-  const groupBlock = groupRows ? `<details class="note" open style="margin-top:14px">
+  const groupBlock = groupRows ? `<details class="note" style="margin-top:14px">
     <summary style="${subHeadStyle}">🌡️ 按气候带 × 海陆分组小计 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
       <th>气候带</th><th>海陆</th><th>站数</th><th>A/B订单</th><th>A/B命中</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线单</th><th>P1主线盈亏</th>
@@ -1186,7 +1186,7 @@ function liveReadiness(){
       ${tdOf(pnlCell(totPnl, totC, totS, totP, `${rk}总计`, true))}
       <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
   }).join("");
-  const regionBlock = regRows ? `<details class="note" open style="margin-top:12px">
+  const regionBlock = regRows ? `<details class="note" style="margin-top:12px">
     <summary style="${subHeadStyle}">🌍 按地理大区分组小计：北美、东亚、欧洲等 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
       <th>区域</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线</th><th>总盈亏</th><th>总投入</th>
@@ -1233,7 +1233,7 @@ function liveReadiness(){
       ${tdOf(pnlCell(totPnl, totC, totS, totP, `${lbl}总计`, true))}
       <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
   }).join("");
-  const archClusterBlock = archRows ? `<details class="note" open style="margin-top:12px">
+  const archClusterBlock = archRows ? `<details class="note" style="margin-top:12px">
     <summary style="${subHeadStyle}">🏔️ 按地形气候簇分组小计（A1–A7 原型） <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
       <th>地形气候簇</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线</th><th>总盈亏</th><th>总投入</th>
