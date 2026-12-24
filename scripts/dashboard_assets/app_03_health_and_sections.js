@@ -2009,15 +2009,24 @@ function ngrVarianceSection(){
     };
     const sumRows = S.summary || [];
     const sAmbers = [];
-    const severeOver = sumRows.filter(r => r.factor_median != null && Number(r.factor_median) >= 1.8);
-    if(severeOver.length) sAmbers.push(`严重过自信 (≥1.8×): ${severeOver.slice(0, 4).map(r => `${r.label} ${leadWord[r.lead] || r.lead}(${n2(r.factor_median)}×)`).join(" / ")}`);
+    const sInfos = [];
     const underCal = sumRows.filter(r => { const wr = widthRatioOf(r); return wr != null && (wr >= 1.25 || wr <= 0.80); });
     if(underCal.length) sAmbers.push(`宽度比偏离 [0.85,1.15]×: ${underCal.length}/${sumRows.length} 组`);
     const extremeTot = sumRows.reduce((a, r) => a + Number(r.extreme_factor_n || 0), 0);
-    if(extremeTot > 0) sAmbers.push(`触界件数 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot} 份`);
+    const totalFits = sumRows.reduce((a, r) => a + Number(r.fits || 0), 0);
+    if(extremeTot > 0){
+      const extPct = totalFits > 0 ? (extremeTot / totalFits * 100) : null;
+      const extTxt = extPct != null
+        ? `触界截断 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot}/${totalFits} 份 (${extPct.toFixed(1)}%)`
+        : `触界截断 (≤${capLo}× 或 ≥${capHi}×): ${extremeTot} 份`;
+      if(extPct != null && extPct >= 5.0) sAmbers.push(extTxt);
+      else sInfos.push(extTxt);
+    }
+    const severeOver = sumRows.filter(r => r.factor_median != null && Number(r.factor_median) >= 1.8);
+    if(severeOver.length) sInfos.push(`上游原成员抱团 (≥1.8×，已自动拉宽): ${severeOver.slice(0, 4).map(r => `${r.label} ${leadWord[r.lead] || r.lead}(${n2(r.factor_median)}×)`).join(" / ")}`);
     const triage = `<div class="card" style="margin:6px 0;padding:8px 12px;border-left:4px solid ${sAmbers.length ? "#f59e0b" : "#22c55e"}">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-        <b>单家体检：</b>${sAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${!sAmbers.length ? `<span class="pill green">各家偏置与宽度校准均衡</span>` : ""}
+        <b>单家体检：</b>${!underCal.length ? `<span class="pill green">校准后宽度全达标</span>` : ""}${sAmbers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${sInfos.map(x => `<span class="pill muted">${h(x)}</span>`).join("")}
       </div></div>`;
     const rows = sumRows.map(r => {
       const wn3 = isWn3Row(r), lbl = wn3 ? "WeatherNext 3 集合" : r.label;
@@ -2025,12 +2034,12 @@ function ngrVarianceSection(){
       const ratio = widthRatioOf(r);
       const ratioBadge = ratio == null ? "" : (ratio >= 1.30 ? _diagPill("bad", "过窄") : ratio >= 1.15 ? _diagPill("warn", "偏窄") : ratio <= 0.85 ? _diagPill("warn", "偏宽") : _diagPill("good", "准"));
       const fac = r.factor_median != null ? Number(r.factor_median) : null;
-      const facBadge = fac == null ? "" : (fac >= 1.8 ? _diagPill("bad", "过自信") : fac >= 1.4 ? _diagPill("warn", "偏紧") : fac <= 0.75 ? _diagPill("warn", "过散") : _diagPill("good", "良"));
-      const facTip = `P10–P90: [${n2(r.factor_p10)}, ${n2(r.factor_p90)}]× · 成员分歧 ${n2(r.member_spread_c)}°C`;
+      const facBadge = fac == null ? "" : (fac >= 1.8 ? _diagPill("muted", "原抱团") : fac >= 1.4 ? _diagPill("muted", "原偏紧") : fac <= 0.75 ? _diagPill("muted", "原过散") : _diagPill("good", "原均衡"));
+      const facTip = `上游原始成员分歧 ${n2(r.member_spread_c)}°C，自动乘以此倍数拉宽；P10–P90: [${n2(r.factor_p10)}, ${n2(r.factor_p90)}]×`;
       return `<tr class="${wn3 ? "det-row-wn3" : ""}">
         <td><b>${h(lbl)}</b>${badge}</td><td class="mono">${h(leadWord[r.lead] || r.lead)}</td>
         <td class="mono">${r.bias_median != null ? `${f2(r.bias_median)}°C` : "—"}</td>
-        <td class="mono" title="${h(facTip)}">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge}</td>
+        <td class="mono" title="${h(facTip)}">${bar(r.factor_median)} <b>${n2(r.factor_median)}×</b>${facBadge}<div class="muted sd-sub">原分歧 ${n2(r.member_spread_c)}°C</div></td>
         <td class="mono">${n2(r.residual_sigma_c)}°C</td>
         <td class="mono"><b>${ratio == null ? "—" : n2(ratio) + "×"}</b>${ratioBadge}<div class="muted sd-sub">原值RMSE ${n2(r.rmse_c)}°C</div></td></tr>`;
     }).join("");
@@ -2040,10 +2049,10 @@ function ngrVarianceSection(){
     };
     const detailSummary = `逐站集合偏置与宽度明细（${(S.rows || []).length} 份）`;
     const detailHtml = typeof lazyDetails === "function" ? lazyDetails(detailSummary, buildDetail, 'class="note"') : `<details class="note"><summary>${detailSummary}</summary>${buildDetail()}</details>`;
-    sswHtml = `${triage}<div class="scroll"><table><thead><tr><th>集合模型</th><th>提前量</th><th>平均偏置</th><th title="理想 0.8–1.4×；≥1.8× 说明成员太抱团过自信">放大倍数</th><th>校准宽度 σ</th><th title="实际误差 ÷ 拉宽后的范围，理想 ≈1.0×">去偏宽度比 · 原值RMSE</th></tr></thead><tbody>${rows}</tbody></table></div>${detailHtml}`;
+    sswHtml = `${triage}<div class="scroll"><table><thead><tr><th>集合模型</th><th>提前量</th><th>平均偏置</th><th title="上游原集合成员普遍偏抱团，系统自动乘以此倍数拉宽至真实误差；是否校准准确请看最右列「校准后宽度比」">自动拉宽倍数</th><th>校准宽度 σ</th><th title="实际去偏误差 ÷ 拉宽后的范围，理想 ≈1.0×（单家校准达标核心指标）">校准后宽度比 · 原值RMSE</th></tr></thead><tbody>${rows}</tbody></table></div>${detailHtml}`;
   }
   return `<h2>方差 · 多拿不准</h2>
-  <p class="sub">看各家集合散得够不够宽（倍数≈1×、宽度比≈1× 最准），以及总波动来自“自家拿不准”还是“各家在打架”。</p>
+  <p class="sub">上游原始集合短临成员普遍偏抱团，系统自动乘以「拉宽倍数」补偿；校准后是否准确看最右列「校准后宽度比 ≈1.0×」（而非拉宽倍数本身）。</p>
   ${kpi}
   ${sswHtml}`;
 }

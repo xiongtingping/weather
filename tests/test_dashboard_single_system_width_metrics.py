@@ -115,7 +115,7 @@ const sandbox = {
       spread_factor_bounds: [0.5, 5.0],
       summary: [
         {
-          label: "AIFS 集合", system_id: "ECMWF_AIFS_ENS_GLOBAL", lead: "h00_12", stations: 49,
+          label: "AIFS 集合", system_id: "ECMWF_AIFS_ENS_GLOBAL", lead: "h00_12", fits: 192, stations: 49,
           bias_median: 1.30, bias_sd: 0.70, member_spread_c: 0.50, factor_median: 1.95,
           factor_p10: 1.10, factor_p90: 3.40, extreme_factor_n: 2,
           residual_sigma_c: 1.00, rmse_c: 1.72, debiased_width_ratio: 1.00, raw_rmse_to_sigma: 1.72,
@@ -149,11 +149,19 @@ console.log(JSON.stringify({ htmlGood, htmlBad }));
     res = json.loads(done.stdout)
     good = res["htmlGood"]
     assert "1.00×" in good and "原值RMSE 1.72°C" in good
+    assert "原分歧 0.50°C" in good
+    assert "校准后宽度全达标" in good
+    assert "上游原成员抱团 (≥1.8×，已自动拉宽)" in good
+    assert "原抱团" in good
+    assert "触界截断 (≤0.5× 或 ≥5×): 2/192 份 (1.0%)" in good
+    assert "严重过自信" not in good
+    assert "过自信" not in good
     assert "宽度比偏离" not in good
     assert "≥3.0×" not in good
 
     bad = res["htmlBad"]
     assert "宽度比偏离 [0.85,1.15]×: 1/1 组" in bad
+    assert "校准后宽度全达标" not in bad
     assert "过窄" in bad
 
 
