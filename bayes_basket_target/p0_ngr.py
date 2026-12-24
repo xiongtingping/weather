@@ -120,6 +120,7 @@ from .station_archetypes import F_UNIT_STATIONS
 
 RULE_VERSION = "p0_ngr_v15"
 RULE_VERSION_V16 = "p0_ngr_v16"
+RULE_VERSION_V17 = "p0_ngr_v17"
 #: Half-bucket (<0.5 C) physical soft-cap on single-system ``logloss_shift_c``
 #: (`0.40 * tanh(shift / 0.40)`). Bounds OOS logloss-shift extrapolation to less
 #: than one half of a 1 C settlement bucket while staying near-linear for small
@@ -156,7 +157,8 @@ INVERSION_FOG_TABLE = "calibration_station_forecast_inversion_fog_version"
 FIT_SCHEMA_V1 = "bayes_basket_target_p0_ngr_fit_v1"
 FIT_SCHEMA = "bayes_basket_target_p0_ngr_fit_v15"
 FIT_SCHEMA_V16 = "bayes_basket_target_p0_ngr_fit_v16"
-SUPPORTED_FIT_SCHEMAS: frozenset[str] = frozenset({FIT_SCHEMA_V1, FIT_SCHEMA, FIT_SCHEMA_V16})
+FIT_SCHEMA_V17 = "bayes_basket_target_p0_ngr_fit_v17"
+SUPPORTED_FIT_SCHEMAS: frozenset[str] = frozenset({FIT_SCHEMA_V1, FIT_SCHEMA, FIT_SCHEMA_V16, FIT_SCHEMA_V17})
 ENSEMBLE_TERRAIN_SYSTEM_BY_FAMILY: Mapping[str, str] = {
     "ECMWF": "ECMWF_IFS_ENS_OPEN_PF50",
     "ECMWF_AIFS": "ECMWF_AIFS_ENS_GLOBAL",
@@ -170,6 +172,12 @@ ROOT = Path(__file__).resolve().parents[1]
 _RUNTIME_NWP_DIR = ROOT / "data" / "runtime" / "bayes_basket_target_nwp"
 _DEFAULT_FIT_ARTIFACT_PATH = _RUNTIME_NWP_DIR / "p0_ngr_fit.json"
 FIT_ARTIFACT_PATH_V16 = _RUNTIME_NWP_DIR / "p0_ngr_fit_v16.json"
+FIT_ARTIFACT_PATH_V17 = _RUNTIME_NWP_DIR / "p0_ngr_fit_v17.json"
+ANALOG_LEDGER_PATH_V17 = _RUNTIME_NWP_DIR / "p0_ngr_analog_ledger_v17.json"
+STATIC_BASE_PATH_V17 = ROOT / "config" / "artifacts" / "p0_v17_4_tier1_static_base_v1.json"
+_HOT_DATA_ROOT = Path("/Users/xiong/weather_hot")
+_DEFAULT_ARCHIVE_DB_PATH = _HOT_DATA_ROOT / "archive.db"
+_DEFAULT_REGIONAL_DB_PATH = _HOT_DATA_ROOT / "regional_point_runs.sqlite"
 ACTIVE_POINTER_PATH = _RUNTIME_NWP_DIR / "p0_ngr_active_pointer.json"
 FIT_ARTIFACT_PATH = Path(
     os.environ.get("PM_P0_NGR_FIT_PATH")
@@ -1880,6 +1888,55 @@ def validate_v16_fit_artifact(payload: Mapping[str, Any]) -> bool:
     return True
 
 
+def validate_v17_fit_artifact(payload: Mapping[str, Any]) -> bool:
+    """Fail-closed structural guard for ``bayes_basket_target_p0_ngr_fit_v17`` artifacts."""
+
+    if not _validate_fit_artifact_common(
+        payload,
+        expected_schema=FIT_SCHEMA_V17,
+        expected_rule=RULE_VERSION_V17,
+    ):
+        return False
+    cap = payload.get("half_bucket_llshift_soft_cap_c")
+    if cap is not None:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not (0.0 < float(cap) <= 1.0):
+            return False
+    guard = payload.get("full_day_ensemble_guard")
+    if guard is not None and not isinstance(guard, bool):
+        return False
+    v17_meta = payload.get("v17_analog_shift")
+    if v17_meta is not None and not isinstance(v17_meta, Mapping):
+        return False
+    return True
+
+
+_ANALOG_LEDGER_CACHE: dict[str, tuple[int, dict[str, Any]]] = {}
+
+
+def load_v17_analog_ledger(path: Path | str | None = None) -> dict[str, Any] | None:
+    """Load & SHA-256 verify daily P0 v17.4 analog ledger (cached on ``(path, mtime_ns)``, fail-closed ``None``)."""
+    from . import p0_analog_shift as _pas  # noqa: PLC0415
+
+    target = Path(path) if path else ANALOG_LEDGER_PATH_V17
+    try:
+        stamp = target.stat().st_mtime_ns
+    except OSError:
+        return None
+    ck = str(target)
+    cached = _ANALOG_LEDGER_CACHE.get(ck)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not _pas.verify_analog_ledger_artifact(payload):
+        return None
+    _ANALOG_LEDGER_CACHE.clear()
+    _ANALOG_LEDGER_CACHE[ck] = (stamp, payload)
+    return payload
+
+
 def load_fit_artifact(
     path: Path | None = None,
     *,
@@ -1906,6 +1963,8 @@ def load_fit_artifact(
     if schema == FIT_SCHEMA and not validate_v15_fit_artifact(payload):
         return None
     if schema == FIT_SCHEMA_V16 and not validate_v16_fit_artifact(payload):
+        return None
+    if schema == FIT_SCHEMA_V17 and not validate_v17_fit_artifact(payload):
         return None
     _FIT_CACHE.clear()
     _FIT_CACHE[cache_key] = (stamp, payload)
@@ -1970,6 +2029,13 @@ def serve(
     event_date: str | None = None,
     settlement_timezone: str | None = None,
     full_day_replaced_systems: Mapping[str, Any] | None = None,
+    decision_at_utc: str | None = None,
+    s3b_bias_by_system: Mapping[str, float] | None = None,
+    v17_analog_ledger: Mapping[str, Any] | None = None,
+    v17_dtr_fc_c: float | None = None,
+    v17_airmass_obs: Mapping[str, Any] | None = None,
+    archive_db_path: Path | str | None = None,
+    regional_db_path: Path | str | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """The vector P0 serves and its receipt.
 
@@ -1989,7 +2055,8 @@ def serve(
     if hours_to_settlement is None:
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_HOURS_TO_SETTLEMENT")
 
-    is_v16 = bool(fit.get("schema") == FIT_SCHEMA_V16 or fit.get("full_day_ensemble_guard"))
+    is_v17 = bool(fit.get("schema") == FIT_SCHEMA_V17)
+    is_v16 = bool(is_v17 or fit.get("schema") == FIT_SCHEMA_V16 or fit.get("full_day_ensemble_guard"))
     effective_sys_probs: Mapping[str, Mapping[str, float]] = system_probabilities
     post_midnight_filtered_systems: list[str] = []
     if is_v16 and run_init_utc_by_system and event_date and settlement_timezone:
@@ -2093,6 +2160,74 @@ def serve(
         if (station_id and terrain_table is None and (fit.get("terrain_loaded") or fit.get("station_bias") or has_ded_det or sflux_stations))
         else terrain_table
     )
+    v17_diag: dict[str, Any] | None = None
+    v17_shifts: dict[str, float] = {}
+    if is_v17:
+        from . import p0_analog_shift as _pas  # noqa: PLC0415
+
+        v17_meta = fit.get("v17_analog_shift") if isinstance(fit.get("v17_analog_shift"), Mapping) else {}
+        led_eff = v17_analog_ledger
+        if led_eff is None:
+            led_path_raw = (v17_meta or {}).get("analog_ledger_path") or fit.get("analog_ledger_path")
+            led_eff = load_v17_analog_ledger(led_path_raw)
+        if isinstance(led_eff, Mapping) and st_u and event_date:
+            dec_eff = str(decision_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            fc_pool = [float(v) for v in values.values() if math.isfinite(float(v))] + [
+                float(mv[0]) for mv in moments.values() if math.isfinite(float(mv[0]))
+            ]
+            fc_tmax_val = float(np.median(fc_pool)) if fc_pool else None
+            sig_fc_val = float(np.std(fc_pool)) if len(fc_pool) >= 3 else 0.8
+            dtr_val = v17_dtr_fc_c
+            dtr_src = "caller"
+            if dtr_val is None:
+                dtr_val = _pas.read_station_dtr_fc_ro(
+                    regional_db_path or _DEFAULT_REGIONAL_DB_PATH, st_u, str(event_date), dec_eff,
+                )
+                dtr_src = "regional_point_runs_ro" if dtr_val is not None else "ledger_station_median"
+            air_obs = v17_airmass_obs
+            if air_obs is None:
+                air_obs = _pas.read_latest_metar_airmass_ro(
+                    archive_db_path or _DEFAULT_ARCHIVE_DB_PATH, st_u, dec_eff,
+                )
+            sh_res = _pas.compute_station_coarse_shifts_v17_4(
+                ledger=led_eff,
+                station_id=st_u,
+                target_day=str(event_date),
+                decision_at_utc=dec_eff,
+                fc_tmax_c=fc_tmax_val,
+                dtr_fc_c=dtr_val,
+                sigma_ens_fc_c=sig_fc_val,
+                airmass_obs=air_obs,
+                ens_fams=tuple(moments.keys()),
+                det_prods=tuple(values.keys()),
+            )
+            v17_shifts = {str(k): float(v) for k, v in (sh_res.get("shifts") or {}).items() if math.isfinite(float(v))}
+            # Apply coarse global deterministic shifts directly BEFORE det_features (<=5km protected!)
+            for det_k, delta_c in v17_shifts.items():
+                if det_k in _pas.COARSE_GLOBAL_DET and det_k in values:
+                    values[det_k] = float(values[det_k]) + delta_c
+            v17_diag = {
+                "variant": "V17_4_DID_TARGET_4D",
+                "applied": bool(sh_res.get("applied")),
+                "reason": str(sh_res.get("reason") or ""),
+                "anc_did_c": float(sh_res.get("anc_did_c", 0.0)),
+                "n_models_shifted": len(v17_shifts),
+                "mean_coarse_shift_c": round(float(np.mean(list(v17_shifts.values()))), 4) if v17_shifts else 0.0,
+                "target4_vec": sh_res.get("target4_vec"),
+                "dtr_source": dtr_src,
+                "metar_hit": air_obs is not None,
+                "ledger_ref_day": str(led_eff.get("ref_day") or ""),
+            }
+        else:
+            v17_diag = {
+                "variant": "V17_4_DID_TARGET_4D",
+                "applied": False,
+                "reason": "fail_closed_v16_passthrough_missing_ledger_or_event_date",
+                "anc_did_c": 0.0,
+                "n_models_shifted": 0,
+                "mean_coarse_shift_c": 0.0,
+            }
+
     features = det_features(
         values,
         fit.get("bias") or {},
@@ -2124,6 +2259,29 @@ def serve(
         icon_eps_cycle=icon_eps_cycle,
         icon_eps_cycle_offsets_c=fit.get("icon_eps_cycle_offsets_c"),
     )
+    if is_v17 and v17_shifts:
+        from . import p0_analog_shift as _pas  # noqa: PLC0415
+
+        s3b_cap_c = float(fit.get("half_bucket_llshift_soft_cap_c") or HALF_BUCKET_LLSHIFT_SOFT_CAP_C)
+        s3b_by_fam: dict[str, list[float]] = {}
+        if isinstance(s3b_bias_by_system, Mapping):
+            for sys_id, sb_v in s3b_bias_by_system.items():
+                fam_k = fb_eff.get(sys_id)
+                if fam_k in _pas.CANONICAL_6_FAMS and isinstance(sb_v, (int, float)) and math.isfinite(float(sb_v)):
+                    s3b_by_fam.setdefault(fam_k, []).append(float(sb_v))
+        adj_moments = dict(adj_moments)
+        for fam_k, delta_c in v17_shifts.items():
+            if fam_k in _pas.CANONICAL_6_FAMS and fam_k in adj_moments:
+                orig_mu, orig_sd = float(adj_moments[fam_k][0]), float(adj_moments[fam_k][1])
+                s3b_f = float(np.mean(s3b_by_fam[fam_k])) if s3b_by_fam.get(fam_k) else 0.0
+                mu_shifted = _pas.apply_s3b_overlap_deduct(
+                    raw_mean=orig_mu - s3b_f,
+                    b_cal=0.0,
+                    delta_b=delta_c,
+                    orig_mu=orig_mu,
+                    soft_cap_c=s3b_cap_c,
+                )
+                adj_moments[fam_k] = (mu_shifted, orig_sd)
     L = lead_covariate(hours_to_settlement)
     rp_map = fit.get("station_rad_prior") or {}
     rp_val = float(rp_map.get(station_id, rp_map.get(st_u, 0.0))) if station_id else 0.0
@@ -2215,7 +2373,7 @@ def serve(
         else ("GFS" if "GFS" in values else None)
     )
     receipt: dict[str, Any] = {
-        "rule": RULE_VERSION_V16 if fit.get("schema") == FIT_SCHEMA_V16 else RULE_VERSION,
+        "rule": RULE_VERSION_V17 if is_v17 else (RULE_VERSION_V16 if fit.get("schema") == FIT_SCHEMA_V16 else RULE_VERSION),
         "mode": mode,
         "state": "SERVED",
         "fit_fitted_at_utc": fit.get("fitted_at_utc"),
@@ -2260,6 +2418,8 @@ def serve(
         receipt["post_midnight_filtered_systems"] = sorted(post_midnight_filtered_systems)
         if full_day_replaced_systems:
             receipt["full_day_replaced_systems"] = dict(full_day_replaced_systems)
+    if v17_diag is not None:
+        receipt["v17_analog_shift"] = v17_diag
     if isinstance(inversion_fog_readonly, Mapping):
         receipt["inversion_fog_readonly"] = dict(inversion_fog_readonly)
     return ngr, receipt

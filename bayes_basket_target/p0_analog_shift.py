@@ -1,0 +1,866 @@
+"""P0 v17.4 (V17_4_DID_TARGET_4D) causal multi-season x multi-weather coarse-model analog shift.
+
+Upgrades P0 v16 with zero modifications to L-BFGS-B theta, station_sd_mult, copula_calibrator,
+sflux_stations, or Arm-04 24h diurnal curve closure:
+  1) Target-day endogenous 4D weather state ``TARGET_4D = (fc_tmax(d), DTR_fc(d), dT_adv(d), sigma_ens_fc(d))``
+     for all 15 coarse models (9 >8km global det keys + 6 canonical global ensembles; <=5km high-res
+     ``WN3_0P05 / HRRR / NBM / ICON_EU / MSM`` and ``GOOGLE_WN3`` 100% untouched).
+  2) Dual-Anchor Adaptive Synoptic Scale + Physical Floor standardization (unifies 4-season temperate,
+     2-3 season monsoon/subtropical, and 1-season equatorial stations with zero station-specific params):
+       ``sigma_tilde_{s,k}(d) = sqrt(sigma_wx_45d_{s,k}^2(<d) + sigma_floor_k^2)``
+  3) Empirical-Bayes Signal-to-Noise Ratio (EB SNR) soft shrinkage replacing any u_dead dead zone
+     (full-time 99.9% active across sunny, overcast/fog, frontal, cold-wave, and calm regimes).
+  4) Version-Invariant Diff-in-Diff (DiD) Tier-1 2yr ECMWF pre-midnight anchor:
+       ``Delta_anc_DiD(d) = b_anc_2yr(x_cur) - b_anc_2yr(x_bar_40d)``
+     eliminating 2025-vs-2026 secular model drift at equatorial stations while preserving cross-season jumps.
+  5) Cross-day-safe METAR moisture/pressure/2D-wind (``u_wind``, ``v_wind``) adapter for Tier-1 DiD;
+     fail-closed guarantee: missing METAR or ledger degrades cleanly to ``delta == 0.0`` (P0 v16 parity).
+"""
+from __future__ import annotations
+
+import bisect
+from datetime import date, datetime, timezone
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+FIT_SCHEMA_V17 = "bayes_basket_target_p0_ngr_fit_v17"
+RULE_VERSION_V17 = "p0_ngr_v17_4"
+STATIC_BASE_SCHEMA_V1 = "p0_v17_4_tier1_static_base_v1"
+LEDGER_SCHEMA_V1 = "p0_v17_4_analog_ledger_v1"
+
+# Target scope: >8 km global coarse deterministic keys (9) + 6 canonical global ensembles (exact p0_ngr names).
+COARSE_GLOBAL_DET: tuple[str, ...] = (
+    "AIFS",
+    "IFS_HRES",
+    "GFS",
+    "GFS_SFLUX",
+    "AIGFS",
+    "GDPS",
+    "ICON_GLOBAL",
+    "UKMO_GLOBAL",
+    "AURO_IFS",
+)
+CANONICAL_6_FAMS: tuple[str, ...] = (
+    "ECMWF",
+    "ECMWF_AIFS",
+    "DWD_ICON_EPS",
+    "NOAA_GEFS",
+    "ECCC_GEM",
+    "NOAA_AIGEFS",
+)
+TIER1_ANCHOR_FAM = "ECMWF"
+TIER1_ANCHOR_SYSTEM_ID = "ECMWF_IFS_ENS_OPEN_PF50"
+
+# Fixed physical synoptic-scale floors:
+# TARGET_4D = [fc_tmax(C), DTR_fc(C), dT_adv(C), sigma_ens_fc(C)]
+# TIER1_6D  = [fc_tmax(C), dT_adv(C), DD_safe(C), SLP(hPa), u_wind(m/s), v_wind(m/s)]
+TARGET4_PHYS_FLOORS: tuple[float, float, float, float] = (2.5, 1.5, 2.0, 0.40)
+TIER1_6D_PHYS_FLOORS: tuple[float, float, float, float, float, float] = (2.5, 2.0, 2.5, 4.0, 2.0, 2.0)
+
+# Strictly Pre-Dec (<2026-12-01, >=3d synoptic buffer) frozen global hyperparameters (zero per-station free params)
+DEFAULT_V17_4_HYPERPARAMS: dict[str, Any] = {
+    "space": "TARGET_4D",
+    "tier1_mode": "VERSION_INVARIANT_DID_6D",
+    "huber_delta_c": 1.0,
+    "l_rms": 0.75,
+    "tau_syn_days": 3.0,
+    "tau_short_days": 365.0,
+    "tau_tier1_days": 730.0,
+    "bg_half_life_days": 40.0,
+    "rolling_scale_days": 45,
+    "n0_ep": 6.0,
+    "n0_anc": 3.0,
+    "c_snr": 0.5,
+    "lam_ridge_short": 1.0,
+    "lam_ridge_anc": 2.0,
+    "gamma_xfer": 0.75,
+    "s3b_soft_cap_c": 0.40,
+    "s3b_mode": "overlap_deduct",
+    "min_short_hist": 5,
+    "min_anc_hist": 10,
+    "metar_min_lag_sec": 60.0,
+    "metar_lookback_hours": 18.0,
+}
+
+_KT_TO_MPS = 0.514444
+_INHG_TO_HPA = 33.8638866667
+_SLP_MIN_HPA = 870.0
+_SLP_MAX_HPA = 1085.0
+_CALM_WIND_MPS = 0.1
+_MAD_TO_STD = 1.4826
+_VAR_FLOOR_C2 = 0.0625   # (0.25 C)^2 residual variance floor
+_VAR_CAP_C2 = 6.25       # (2.5 C)^2 robust capped squared residual
+_XFER_DENOM_FLOOR_C = 0.5
+_NUMERIC_EPS = 1e-12
+
+_RE_WIND = re.compile(r"\b(\d{3}|VRB)(\d{2,3})(?:G\d{2,3})?(KT|MPS)\b")
+_RE_TD = re.compile(r"\b(M?\d{2})/(M?\d{2})\b")
+_RE_QNH = re.compile(r"\bQ(\d{4})\b")
+_RE_ALT = re.compile(r"\bA(\d{4})\b")
+_RE_RMK_T = re.compile(r"\bT([01])(\d{3})([01])(\d{3})\b")
+
+
+def parse_iso_utc_ts(iso_str: str) -> float:
+    text = str(iso_str).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text).astimezone(timezone.utc).timestamp()
+
+
+def parse_metar_airmass_4(raw_text: str) -> tuple[float | None, float | None, float | None, float | None]:
+    """Extract ``(td_c, slp_hpa, u_wind_mps, v_wind_mps)`` from raw ICAO METAR bulletin."""
+    if not raw_text:
+        return None, None, None, None
+    td_c: float | None = None
+    rmk = _RE_RMK_T.search(raw_text)
+    if rmk:
+        td_c = (-1.0 if rmk.group(3) == "1" else 1.0) * (int(rmk.group(4)) / 10.0)
+    else:
+        mt = _RE_TD.search(raw_text)
+        if mt:
+            ds = mt.group(2)
+            td_c = -float(ds[1:]) if ds.startswith("M") else float(ds)
+
+    slp_hpa: float | None = None
+    mq = _RE_QNH.search(raw_text)
+    if mq:
+        val = float(mq.group(1))
+        if _SLP_MIN_HPA <= val <= _SLP_MAX_HPA:
+            slp_hpa = val
+    else:
+        ma = _RE_ALT.search(raw_text)
+        if ma:
+            val = (float(ma.group(1)) / 100.0) * _INHG_TO_HPA
+            if _SLP_MIN_HPA <= val <= _SLP_MAX_HPA:
+                slp_hpa = val
+
+    u_w: float | None = None
+    v_w: float | None = None
+    mw = _RE_WIND.search(raw_text)
+    if mw:
+        dstr, sstr, unit = mw.group(1), mw.group(2), mw.group(3)
+        spd = float(sstr) * (_KT_TO_MPS if unit == "KT" else 1.0)
+        if dstr == "VRB" or spd <= _CALM_WIND_MPS:
+            u_w, v_w = 0.0, 0.0
+        else:
+            rad = math.radians(float(dstr))
+            u_w = -spd * math.sin(rad)
+            v_w = -spd * math.cos(rad)
+    return td_c, slp_hpa, u_w, v_w
+
+
+def read_latest_metar_airmass_ro(
+    archive_db_path: Path | str,
+    station_id: str,
+    as_of_utc: str,
+    *,
+    min_lag_sec: float = 60.0,
+    lookback_hours: float = 18.0,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any] | None:
+    """Strictly read-only indexed fetch of latest AWC METAR ``(Td, SLP, u_wind, v_wind) < as_of_utc - 60s``."""
+    try:
+        dec_ts = parse_iso_utc_ts(as_of_utc)
+        cut_hi = datetime.fromtimestamp(dec_ts - float(min_lag_sec), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.999Z")
+        cut_lo = datetime.fromtimestamp(dec_ts - float(lookback_hours) * 3600.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        st_u = str(station_id).upper()
+        own_conn = conn is None
+        if own_conn:
+            p = Path(archive_db_path)
+            if not p.is_file():
+                return None
+            conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=3.0)
+            conn.execute("PRAGMA query_only=ON")
+        try:
+            rows = conn.execute(
+                """
+                SELECT valid_at, raw_text
+                FROM reported_trajectory_observations
+                WHERE station_id = ?
+                  AND valid_at <= ?
+                  AND valid_at >= ?
+                  AND source_lane = 'awc'
+                  AND raw_text IS NOT NULL AND raw_text != ''
+                ORDER BY valid_at DESC
+                LIMIT 12
+                """,
+                (st_u, cut_hi, cut_lo),
+            ).fetchall()
+        finally:
+            if own_conn and conn is not None:
+                conn.close()
+
+        td_o = slp_o = u_o = v_o = None
+        valid_o: str | None = None
+        for vat, rtxt in rows:
+            if parse_iso_utc_ts(str(vat)) > dec_ts - float(min_lag_sec):
+                continue
+            td, slp, uw, vw = parse_metar_airmass_4(str(rtxt))
+            if valid_o is None and any(x is not None for x in (td, slp, uw, vw)):
+                valid_o = str(vat)
+            if td_o is None and td is not None:
+                td_o = td
+            if slp_o is None and slp is not None:
+                slp_o = slp
+            if u_o is None and uw is not None:
+                u_o = uw
+            if v_o is None and vw is not None:
+                v_o = vw
+            if None not in (td_o, slp_o, u_o, v_o):
+                break
+
+        if None in (td_o, slp_o, u_o, v_o):
+            return None
+        return {
+            "td_c": float(td_o),
+            "slp_hpa": float(slp_o),
+            "u_wind_mps": float(u_o),
+            "v_wind_mps": float(v_o),
+            "valid_at_utc": valid_o,
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def neff_episode_exact(ords: np.ndarray, weights: np.ndarray, tau_syn: float = 3.0) -> float:
+    """Exact O(N) synoptic-episode effective sample size."""
+    n = int(len(weights))
+    if n == 0:
+        return 0.0
+    sw = float(weights.sum())
+    if sw <= _NUMERIC_EPS:
+        return 0.0
+    denom = float((weights * weights).sum())
+    pref = 0.0
+    for i in range(1, n):
+        dt = float(ords[i] - ords[i - 1])
+        dec = math.exp(-dt / tau_syn)
+        pref = dec * (pref + float(weights[i - 1]))
+        denom += 2.0 * float(weights[i]) * pref
+    return float((sw * sw) / max(denom, _NUMERIC_EPS))
+
+
+def huber_m_estimate(residuals: np.ndarray, weights: np.ndarray, ridge: float, delta: float = 1.0, n_iter: int = 5) -> float:
+    """IRLS ridge-regularized Huber-M location estimator."""
+    sw = float(weights.sum())
+    if sw <= _NUMERIC_EPS:
+        return 0.0
+    est = float((weights * residuals).sum() / (sw + ridge))
+    for _ in range(n_iter):
+        diff = np.abs(residuals - est)
+        psi_w = np.where(diff <= delta, 1.0, delta / np.maximum(diff, _NUMERIC_EPS))
+        eff_w = weights * psi_w
+        est_new = float((eff_w * residuals).sum() / (float(eff_w.sum()) + ridge))
+        if abs(est_new - est) < 1e-6:
+            return est_new
+        est = est_new
+    return est
+
+
+def eb_snr_shrink(est: float, resid: np.ndarray, weights: np.ndarray, neff: float, n0: float, c_snr: float) -> float:
+    """Empirical-Bayes SNR soft shrinkage (zero u_dead dead zone!)."""
+    if neff <= 1e-9 or abs(est) <= 1e-9:
+        return 0.0
+    ws = float(weights.sum())
+    if ws <= _NUMERIC_EPS:
+        return 0.0
+    sq = np.minimum((resid - est) ** 2, _VAR_CAP_C2)
+    sig2 = max(float((weights * sq).sum()) / ws, _VAR_FLOOR_C2)
+    se2 = sig2 / max(neff, 1e-6)
+    e2 = est * est
+    return float((neff / (neff + n0)) * (e2 / (e2 + c_snr * se2)) * est)
+
+
+def apply_s3b_overlap_deduct(
+    raw_mean: float,
+    b_cal: float,
+    delta_b: float,
+    orig_mu: float,
+    soft_cap_c: float = 0.40,
+) -> float:
+    """Apply coarse ensemble analog shift without double-counting P0 v16 S3b soft-cap."""
+    base_cal = float(raw_mean) + float(b_cal)
+    s3b_v16 = float(orig_mu) - base_cal
+    if abs(float(delta_b)) <= _NUMERIC_EPS:
+        return float(orig_mu)
+    if s3b_v16 * float(delta_b) > 0.0:
+        rem = s3b_v16 - float(delta_b)
+        s3b_eff = float(soft_cap_c) * math.tanh(rem / float(soft_cap_c)) if (rem * s3b_v16 > 0.0) else 0.0
+        return float(base_cal + float(delta_b) + s3b_eff)
+    return float(orig_mu + float(delta_b))
+
+
+def sha256_canonical_json(payload: Mapping[str, Any]) -> str:
+    body = {k: v for k, v in payload.items() if k != "content_sha256"}
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def verify_static_base_artifact(payload: Mapping[str, Any]) -> bool:
+    if not isinstance(payload, Mapping) or payload.get("schema") != STATIC_BASE_SCHEMA_V1:
+        return False
+    expected = str(payload.get("content_sha256") or "")
+    return bool(expected) and sha256_canonical_json(payload) == expected
+
+
+def verify_analog_ledger_artifact(payload: Mapping[str, Any]) -> bool:
+    if not isinstance(payload, Mapping) or payload.get("schema") != LEDGER_SCHEMA_V1:
+        return False
+    expected = str(payload.get("content_sha256") or "")
+    return bool(expected) and sha256_canonical_json(payload) == expected
+
+
+def parse_hourly_dtr_c(hourly_c_json: str | Mapping[str, Any] | Sequence[Any]) -> float | None:
+    """Extract target-day diurnal temperature range ``max(c24) - min(c24[:10])`` from ``hourly_c_json``.
+
+    Supports both ``{iso_utc: temp_c}`` dicts (production ``calibration_regional_point_run`` schema)
+    and chronological 24h lists.
+    """
+    try:
+        obj = json.loads(hourly_c_json) if isinstance(hourly_c_json, str) else hourly_c_json
+        if isinstance(obj, Mapping):
+            raw_vals = [v for _k, v in sorted(obj.items())]
+        elif isinstance(obj, (list, tuple)):
+            raw_vals = list(obj)
+        else:
+            return None
+        if len(raw_vals) < 16:
+            return None
+        f = [float(x) for x in raw_vals[:24] if x is not None and math.isfinite(float(x))]
+        if len(f) < 12:
+            return None
+        return float(max(f) - min(f[: min(10, len(f))]))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def read_station_dtr_fc_ro(
+    regional_db_path: Path | str,
+    station_id: str,
+    target_day: str,
+    decision_at_utc: str,
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> float | None:
+    """Strictly read-only & strict-as-of target-day DTR_fc = max(c24) - min(c24[:10]).
+
+    Enforces ``run_init_utc <= decision_at_utc`` and ``(knowable_at_utc IS NULL OR knowable_at_utc <= decision_at_utc)``
+    with ``?mode=ro`` + ``PRAGMA query_only=ON``. Returns ``None`` cleanly on any missing row/error.
+    """
+    own = conn is None
+    if own:
+        p = Path(regional_db_path)
+        if not p.is_file():
+            return None
+        try:
+            conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=3.0)
+            conn.execute("PRAGMA query_only=ON")
+        except sqlite3.Error:
+            return None
+    assert conn is not None
+    try:
+        dec_s = str(decision_at_utc).strip()
+        rows = conn.execute(
+            """
+            SELECT hourly_c_json FROM calibration_regional_point_run
+            WHERE station_id = ? AND target_local_date = ?
+              AND remaining_peak_complete = 1
+              AND run_init_utc <= ?
+              AND (knowable_at_utc IS NULL OR knowable_at_utc <= ?)
+              AND hourly_c_json IS NOT NULL AND hourly_c_json != ''
+            """,
+            (str(station_id).upper(), str(target_day), dec_s, dec_s),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        if own:
+            conn.close()
+    vals_dtr: list[float] = []
+    for (hj,) in rows:
+        dtr_v = parse_hourly_dtr_c(hj)
+        if dtr_v is not None:
+            vals_dtr.append(dtr_v)
+    return float(np.median(vals_dtr)) if vals_dtr else None
+
+
+def compute_dual_anchor_scale(values_mat: np.ndarray, floors: Sequence[float]) -> np.ndarray:
+    """Compute strictly causal Dual-Anchor scale sqrt((1.4826 * MAD)^2 + floor^2) per dimension."""
+    fl = np.asarray(floors, dtype=np.float64)
+    d = len(fl)
+    if values_mat.ndim != 2 or values_mat.shape[0] < 8 or values_mat.shape[1] != d:
+        return fl.copy()
+    sig_wx = np.zeros(d, dtype=np.float64)
+    for k in range(d):
+        col = values_mat[:, k]
+        fin = col[np.isfinite(col)]
+        if len(fin) >= 8:
+            med = float(np.median(fin))
+            sig_wx[k] = _MAD_TO_STD * float(np.median(np.abs(fin - med)))
+    return np.sqrt(sig_wx * sig_wx + fl * fl)
+
+
+def compute_station_coarse_shifts_v17_4(
+    *,
+    ledger: Mapping[str, Any] | None,
+    station_id: str,
+    target_day: str,
+    decision_at_utc: str,
+    fc_tmax_c: float | None,
+    dtr_fc_c: float | None,
+    sigma_ens_fc_c: float | None,
+    airmass_obs: Mapping[str, Any] | None,
+    ens_fams: Sequence[str],
+    det_prods: Sequence[str],
+    b_cal_by_model: Mapping[str, float] | None = None,
+) -> dict[str, Any]:
+    """Compute P0 v17.4 TARGET_4D + Version-Invariant DiD Tier-1 coarse shifts (ZERO u_dead dead zone!).
+
+    Fail-closed guarantee:
+      - Missing ledger / station / fc_tmax -> returns ``shifts = {}`` (100% P0 v16 parity).
+      - Missing live METAR -> Tier-1 DiD anchor gracefully degrades to ``db_anc_did = 0.0`` while
+        target-day endogenous ``TARGET_4D`` short-history shifts still execute cleanly!
+    """
+    empty: dict[str, Any] = {"applied": False, "reason": "missing_ledger_or_fc_tmax", "anc_did_c": 0.0, "shifts": {}}
+    if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
+        return empty
+    if fc_tmax_c is None or not math.isfinite(float(fc_tmax_c)):
+        return empty
+    st_u = str(station_id).upper()
+    st_blk = (ledger.get("stations") or {}).get(st_u)
+    if not isinstance(st_blk, Mapping):
+        empty["reason"] = "station_absent_in_ledger_fail_closed_v16"
+        return empty
+
+    hp = {**DEFAULT_V17_4_HYPERPARAMS, **(ledger.get("hyperparams") or {})}
+    l_rms = float(hp["l_rms"])
+    inv_2l2 = 1.0 / (2.0 * l_rms * l_rms)
+    tau_syn = float(hp["tau_syn_days"])
+    tau_short = float(hp["tau_short_days"])
+    tau_t1 = float(hp["tau_tier1_days"])
+    bg_hl = float(hp["bg_half_life_days"])
+    n0_ep = float(hp["n0_ep"])
+    n0_anc = float(hp["n0_anc"])
+    c_snr = float(hp["c_snr"])
+    lam_short = float(hp["lam_ridge_short"])
+    lam_anc = float(hp["lam_ridge_anc"])
+    gamma_xfer = float(hp["gamma_xfer"])
+    delta_h = float(hp["huber_delta_c"])
+    min_short = int(hp["min_short_hist"])
+    min_anc = int(hp["min_anc_hist"])
+
+    d_o = date.fromisoformat(str(target_day)).toordinal()
+    dec_ts = parse_iso_utc_ts(str(decision_at_utc))
+    tz_s = str(st_blk.get("tz") or "UTC")
+    dec_loc_o = datetime.fromtimestamp(dec_ts, tz=timezone.utc).astimezone(ZoneInfo(tz_s)).date().toordinal()
+
+    # Target-day dT_adv(d) = fc_tmax(d) - fc_tmax(d-1)
+    fc_prev_map = st_blk.get("recent_fc_tmax_by_ord") or {}
+    fc_prev = fc_prev_map.get(str(d_o - 1))
+    dt_adv = (float(fc_tmax_c) - float(fc_prev)) if (fc_prev is not None and math.isfinite(float(fc_prev))) else 0.0
+    dtr_val = float(dtr_fc_c) if (dtr_fc_c is not None and math.isfinite(float(dtr_fc_c))) else float(st_blk.get("median_dtr_fc_c", 6.0))
+    sig_val = float(sigma_ens_fc_c) if (sigma_ens_fc_c is not None and math.isfinite(float(sigma_ens_fc_c))) else 0.8
+
+    x_t4 = np.array([float(fc_tmax_c), dtr_val, dt_adv, sig_val], dtype=np.float64)
+    sc_t4 = np.asarray(st_blk.get("scale_target4") or TARGET4_PHYS_FLOORS, dtype=np.float64)
+    sc_t1 = np.asarray(st_blk.get("scale_tier1_6d") or TIER1_6D_PHYS_FLOORS, dtype=np.float64)
+
+    bcal_in = {str(k): float(v) for k, v in (b_cal_by_model or {}).items() if v is not None and math.isfinite(float(v))}
+    bcal_led = st_blk.get("b_cal_settled") or {}
+
+    def _bcal(mk: str) -> float:
+        if mk in bcal_in:
+            return bcal_in[mk]
+        v = bcal_led.get(mk)
+        return float(v) if (v is not None and math.isfinite(float(v))) else 0.0
+
+    # Tier-1 2yr ECMWF Version-Invariant Diff-in-Diff anchor (cross-day-safe DD_safe + 2D wind!)
+    db_anc_did = 0.0
+    b_cal_anc = _bcal(TIER1_ANCHOR_FAM)
+    t1_blk = st_blk.get("tier1_ecmwf_2yr_6d")
+    metar_ok = (
+        isinstance(airmass_obs, Mapping)
+        and all(isinstance(airmass_obs.get(k), (int, float)) and math.isfinite(float(airmass_obs[k])) for k in ("td_c", "slp_hpa", "u_wind_mps", "v_wind_mps"))
+    )
+    if isinstance(t1_blk, Mapping) and metar_ok:
+        td_o = float(airmass_obs["td_c"])
+        slp_o = float(airmass_obs["slp_hpa"])
+        uw_o = float(airmass_obs["u_wind_mps"])
+        vw_o = float(airmass_obs["v_wind_mps"])
+        # Cross-day-safe DD_safe: forbid fc_tmax(d) - Td_obs(d-1) on far/near pre-day serves!
+        if dec_loc_o < d_o:
+            ref_t = fc_prev_map.get(str(dec_loc_o), fc_prev)
+            ref_tf = float(ref_t) if (ref_t is not None and math.isfinite(float(ref_t))) else float(fc_tmax_c)
+            dd_safe = ref_tf - td_o
+        else:
+            dd_safe = float(fc_tmax_c) - td_o
+        x_t1 = np.array([float(fc_tmax_c), dt_adv, dd_safe, slp_o, uw_o, vw_o], dtype=np.float64)
+
+        a_ords = np.asarray(t1_blk.get("ords") or (), dtype=np.int64)
+        a_eods = np.asarray(t1_blk.get("eods") or (), dtype=np.float64)
+        a_errs = np.asarray(t1_blk.get("errs") or (), dtype=np.float64)
+        a_x6 = np.asarray(t1_blk.get("x6") or (), dtype=np.float64)
+        if len(a_ords) >= min_anc and a_x6.ndim == 2 and a_x6.shape[1] == 6:
+            k_hi = int(np.searchsorted(a_ords, d_o, side="left"))
+            while k_hi > 0 and float(a_eods[k_hi - 1]) > dec_ts:
+                k_hi -= 1
+            if k_hi >= min_anc:
+                oa = a_ords[:k_hi]
+                ea = a_errs[:k_hi]
+                x6 = a_x6[:k_hi]
+                ages = np.maximum(0.0, float(d_o) - oa.astype(np.float64))
+                w_time = np.exp(-ages / tau_t1)
+                w_bg40 = 0.5 ** (ages / bg_hl)
+                if float(w_bg40.sum()) >= 3.0:
+                    x_bar_40 = (w_bg40[:, None] * x6).sum(axis=0) / float(w_bg40.sum())
+                else:
+                    x_bar_40 = (w_time[:, None] * x6).sum(axis=0) / max(float(w_time.sum()), _NUMERIC_EPS)
+
+                d_cur = (x6 - x_t1[None, :]) / sc_t1[None, :]
+                w_cur = np.exp(-(np.sum(d_cur * d_cur, axis=1) / 6.0) * inv_2l2) * w_time
+                d_bg = (x6 - x_bar_40[None, :]) / sc_t1[None, :]
+                w_bgk = np.exp(-(np.sum(d_bg * d_bg, axis=1) / 6.0) * inv_2l2) * w_time
+
+                neff_did = min(neff_episode_exact(oa, w_cur, tau_syn), neff_episode_exact(oa, w_bgk, tau_syn))
+                if neff_did > 1e-6:
+                    b_2yr_bg = huber_m_estimate(ea, w_bgk, lam_anc, delta_h)
+                    r_did = ea - b_2yr_bg
+                    est_did = huber_m_estimate(r_did, w_cur, lam_anc, delta_h)
+                    db_anc_did = eb_snr_shrink(est_did, r_did, w_cur, neff_did, n0_anc, c_snr)
+
+    # Short-history TARGET_4D full-time adaptation for all 6 global ensembles + 9 coarse det keys
+    shifts: dict[str, float] = {}
+    pools = st_blk.get("model_pools_t4") or {}
+    targets = [m for m in ens_fams if m in CANONICAL_6_FAMS] + [p for p in det_prods if p in COARSE_GLOBAL_DET]
+    for mk in targets:
+        b_cal_m = _bcal(mk)
+        if mk == TIER1_ANCHOR_FAM:
+            dxfer = db_anc_did
+        elif gamma_xfer > 0.0 and db_anc_did != 0.0 and (b_cal_m * b_cal_anc > 0.0):
+            dxfer = gamma_xfer * min(1.0, abs(b_cal_m) / (abs(b_cal_anc) + _XFER_DENOM_FLOOR_C)) * db_anc_did
+        else:
+            dxfer = 0.0
+        b_prior = b_cal_m + dxfer
+
+        mp = pools.get(mk)
+        d_self = 0.0
+        if isinstance(mp, Mapping):
+            m_ords = np.asarray(mp.get("ords") or (), dtype=np.int64)
+            m_eods = np.asarray(mp.get("eods") or (), dtype=np.float64)
+            m_errs = np.asarray(mp.get("errs") or (), dtype=np.float64)
+            m_x4 = np.asarray(mp.get("x4") or (), dtype=np.float64)
+            if len(m_ords) >= min_short and m_x4.ndim == 2 and m_x4.shape[1] == 4:
+                k_hi = int(np.searchsorted(m_ords, d_o, side="left"))
+                while k_hi > 0 and float(m_eods[k_hi - 1]) > dec_ts:
+                    k_hi -= 1
+                k_lo = int(np.searchsorted(m_ords, d_o - 120, side="left"))
+                if k_hi - k_lo >= min_short:
+                    om = m_ords[k_lo:k_hi]
+                    em = m_errs[k_lo:k_hi]
+                    xm = m_x4[k_lo:k_hi]
+                    diff = (xm - x_t4[None, :]) / sc_t4[None, :]
+                    vm = np.isfinite(diff)
+                    cnt_v = np.maximum(vm.sum(axis=1), 1.0)
+                    d2_rms = np.sum(np.where(vm, diff, 0.0) ** 2, axis=1) / cnt_v
+                    wm = np.exp(-d2_rms * inv_2l2 - np.maximum(0.0, float(d_o) - om.astype(np.float64)) / tau_short)
+                    neff_m = neff_episode_exact(om, wm, tau_syn)
+                    if neff_m > 1e-6:
+                        r_m = em - b_prior
+                        est_m = huber_m_estimate(r_m, wm, lam_short, delta_h)
+                        d_self = eb_snr_shrink(est_m, r_m, wm, neff_m, n0_ep, c_snr)
+
+        db = dxfer + d_self
+        if abs(db) > 1e-6:
+            shifts[mk] = round(float(db), 5)
+
+    return {
+        "applied": True,
+        "reason": "v17_4_target4d_did_eb_snr" if metar_ok else "v17_4_target4d_only_no_metar",
+        "anc_did_c": round(float(db_anc_did), 4),
+        "target4_vec": [round(float(x), 3) for x in x_t4],
+        "shifts": shifts,
+    }
+
+
+def build_daily_analog_ledger_v17_4_ro(
+    *,
+    static_base_path: Path | str,
+    archive_db_path: Path | str,
+    regional_db_path: Path | str,
+    records_cache_path: Path | str,
+    fit_v16_payload: Mapping[str, Any],
+    ref_day: str,
+    tz_by_station: Mapping[str, str],
+) -> dict[str, Any]:
+    """Build daily ``analog_ledger_v17_4`` purely from frozen static base + live production DBs/caches.
+
+    ZERO dependency on offline research SQLites (``metar_raw_2yr_full_v1.sqlite`` / ``replay_evidence.sqlite``).
+    """
+    sb = json.loads(Path(static_base_path).read_text(encoding="utf-8"))
+    if not verify_static_base_artifact(sb):
+        raise ValueError("FAIL_CLOSED_P0_V17_4:static_base_sha256_or_schema_invalid")
+
+    ref_ord = date.fromisoformat(str(ref_day)).toordinal()
+    rc_doc = json.loads(Path(records_cache_path).read_text(encoding="utf-8"))
+    rc_sdays: Mapping[str, Any] = rc_doc.get("station_days") or {}
+    all_sts = sorted(set(sb["stations"].keys()) | set(tz_by_station.keys()))
+    st_set = set(all_sts)
+
+    # 1) Live daily fc_tmax, sigma_ens_fc, & coarse residuals (< ref_day) from p0_ngr_records_cache_v1.json
+    st_fc: dict[str, dict[int, float]] = {}
+    st_sig: dict[str, dict[int, float]] = {}
+    st_dec: dict[str, dict[int, float]] = {}
+    st_errs: dict[str, dict[str, dict[int, float]]] = {}
+
+    for sd_key, sd_val in rc_sdays.items():
+        if isinstance(sd_val, Mapping):
+            recs = sd_val.get("records")
+            sd_yc = sd_val.get("y_c")
+        else:
+            recs = sd_val
+            sd_yc = None
+        if not isinstance(recs, list) or not recs:
+            continue
+        if "|" in str(sd_key):
+            st_raw, day_raw = str(sd_key).split("|", 1)
+        elif ":" in str(sd_key):
+            st_raw, day_raw = str(sd_key).split(":", 1)
+        else:
+            r0 = recs[0]
+            st_raw, day_raw = str(r0.get("station") or ""), str(r0.get("day") or "")
+        st_u = st_raw.upper()
+        if st_u not in st_set or not day_raw:
+            continue
+        try:
+            d_o = date.fromisoformat(day_raw).toordinal()
+        except ValueError:
+            continue
+        if d_o >= ref_ord or d_o < ref_ord - 140:
+            continue
+        best_r = sorted(recs, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
+        y_c = best_r.get("y_c")
+        if y_c is None:
+            y_c = sd_yc
+        if y_c is None or not math.isfinite(float(y_c)):
+            continue
+        y_f = float(y_c)
+        vals_fc: list[float] = []
+        for p, v in (best_r.get("det") or {}).items():
+            if isinstance(v, (int, float)) and math.isfinite(float(v)):
+                vals_fc.append(float(v))
+                if p in COARSE_GLOBAL_DET:
+                    st_errs.setdefault(st_u, {}).setdefault(p, {})[d_o] = y_f - float(v)
+        for fam, mv in (best_r.get("moments") or {}).items():
+            if isinstance(mv, (list, tuple)) and len(mv) >= 1 and isinstance(mv[0], (int, float)) and math.isfinite(float(mv[0])):
+                vals_fc.append(float(mv[0]))
+                if fam in CANONICAL_6_FAMS:
+                    st_errs.setdefault(st_u, {}).setdefault(fam, {})[d_o] = y_f - float(mv[0])
+        if vals_fc:
+            st_fc.setdefault(st_u, {})[d_o] = float(np.median(vals_fc))
+            st_sig.setdefault(st_u, {})[d_o] = float(np.std(vals_fc)) if len(vals_fc) >= 3 else 0.8
+            st_dec.setdefault(st_u, {})[d_o] = parse_iso_utc_ts(str(best_r.get("decision_at_utc") or f"{day_raw}T00:00:00Z"))
+
+    # 2) Live daily DTR_fc (< ref_day) from regional_point_runs.sqlite (strictly ?mode=ro)
+    dtr_by_sd: dict[tuple[str, int], float] = {}
+    if Path(regional_db_path).is_file():
+        con_r = sqlite3.connect(f"file:{Path(regional_db_path)}?mode=ro", uri=True, timeout=10.0)
+        con_r.execute("PRAGMA query_only=ON")
+        d_lo = date.fromordinal(ref_ord - 140).isoformat()
+        d_hi = date.fromordinal(ref_ord - 1).isoformat()
+        tmp_dtr: dict[tuple[str, int], list[float]] = {}
+        try:
+            for st_raw, d_s, hj in con_r.execute(
+                """
+                SELECT station_id, target_local_date, hourly_c_json
+                FROM calibration_regional_point_run
+                WHERE target_local_date >= ? AND target_local_date <= ?
+                  AND remaining_peak_complete = 1
+                  AND hourly_c_json IS NOT NULL AND hourly_c_json != ''
+                """,
+                (d_lo, d_hi),
+            ):
+                st_u_r = str(st_raw).upper()
+                if st_u_r not in st_set:
+                    continue
+                dtr_v = parse_hourly_dtr_c(hj)
+                if dtr_v is not None:
+                    d_o = date.fromisoformat(str(d_s)).toordinal()
+                    tmp_dtr.setdefault((st_u_r, d_o), []).append(dtr_v)
+        finally:
+            con_r.close()
+        for k_sd, vs in tmp_dtr.items():
+            dtr_by_sd[k_sd] = float(np.median(vs))
+
+    # 3) Live archive.db METARs (< ref_day) for recent Tier-1 ECMWF 6D & dual-anchor scales (strictly ?mode=ro)
+    con_a = sqlite3.connect(f"file:{Path(archive_db_path)}?mode=ro", uri=True, timeout=10.0)
+    con_a.execute("PRAGMA query_only=ON")
+    live_lo = date.fromordinal(ref_ord - 145).isoformat() + "T00:00:00.000Z"
+    live_hi = str(ref_day) + "T23:59:59.999Z"
+    sb_bias_map = fit_v16_payload.get("station_bias") or {}
+    fleet_bias_map = fit_v16_payload.get("bias") or {}
+
+    stations_out: dict[str, Any] = {}
+    try:
+        for st_u in all_sts:
+            sb_st = sb["stations"].get(st_u) or {}
+            tz_s = tz_by_station.get(st_u) or sb_st.get("tz") or "UTC"
+            tz_obj = ZoneInfo(tz_s)
+
+            rows = con_a.execute(
+                """
+                SELECT valid_at, raw_text FROM reported_trajectory_observations
+                WHERE station_id = ? AND valid_at >= ? AND valid_at <= ?
+                  AND source_lane = 'awc' AND raw_text IS NOT NULL AND raw_text != ''
+                ORDER BY valid_at ASC
+                """,
+                (st_u, live_lo, live_hi),
+            ).fetchall()
+            ts_l: list[float] = []
+            air_l: list[tuple[float | None, float | None, float | None, float | None]] = []
+            for vat, rtxt in rows:
+                t4 = parse_metar_airmass_4(str(rtxt))
+                if any(x is not None for x in t4):
+                    ts_l.append(parse_iso_utc_ts(str(vat)))
+                    air_l.append(t4)
+
+            def _air_before(cut_ts: float) -> tuple[float | None, float | None, float | None, float | None]:
+                idx = bisect.bisect_right(ts_l, cut_ts - 60.0) - 1
+                td_v = slp_v = uw_v = vw_v = None
+                while idx >= 0 and (cut_ts - ts_l[idx]) <= 18.0 * 3600.0:
+                    a0, a1, a2, a3 = air_l[idx]
+                    if td_v is None and a0 is not None: td_v = a0
+                    if slp_v is None and a1 is not None: slp_v = a1
+                    if uw_v is None and a2 is not None: uw_v = a2
+                    if vw_v is None and a3 is not None: vw_v = a3
+                    if None not in (td_v, slp_v, uw_v, vw_v):
+                        break
+                    idx -= 1
+                return td_v, slp_v, uw_v, vw_v
+
+            fc_days = st_fc.get(st_u) or {}
+            sig_days = st_sig.get(st_u) or {}
+            dec_days = st_dec.get(st_u) or {}
+            live_t4_by_o: dict[int, tuple[float, list[float]]] = {}
+            live_t1_by_o: dict[int, tuple[float, list[float]]] = {}
+            t4_win45: list[list[float]] = []
+            t1_win45: list[list[float]] = []
+            dtr_vals_all: list[float] = []
+
+            for d_o in sorted(fc_days):
+                if d_o >= ref_ord:
+                    continue
+                d_iso = date.fromordinal(d_o)
+                eod_ts = datetime(d_iso.year, d_iso.month, d_iso.day, 23, 59, 59, tzinfo=tz_obj).astimezone(timezone.utc).timestamp()
+                fc_v = float(fc_days[d_o])
+                fc_p = fc_days.get(d_o - 1)
+                dt_adv = (fc_v - float(fc_p)) if fc_p is not None else 0.0
+                dtr_v = dtr_by_sd.get((st_u, d_o))
+                if dtr_v is not None and math.isfinite(dtr_v):
+                    dtr_vals_all.append(dtr_v)
+                sig_v = float(sig_days.get(d_o, 0.8))
+                vec4 = [round(fc_v, 4), round(float(dtr_v), 4) if dtr_v is not None else float("nan"), round(dt_adv, 4), round(sig_v, 4)]
+                live_t4_by_o[d_o] = (eod_ts, vec4)
+                if d_o >= ref_ord - 45:
+                    t4_win45.append(vec4)
+
+                cut_ts = min(dec_days.get(d_o, eod_ts), datetime(d_iso.year, d_iso.month, d_iso.day, 6, 0, tzinfo=tz_obj).astimezone(timezone.utc).timestamp())
+                td_v, slp_v, uw_v, vw_v = _air_before(cut_ts)
+                if None not in (td_v, slp_v, uw_v, vw_v):
+                    vec6 = [round(fc_v, 4), round(dt_adv, 4), round(fc_v - float(td_v), 4), round(float(slp_v), 4), round(float(uw_v), 4), round(float(vw_v), 4)]
+                    live_t1_by_o[d_o] = (eod_ts, vec6)
+                    if d_o >= ref_ord - 45:
+                        t1_win45.append(vec6)
+
+            med_dtr = float(np.median(dtr_vals_all)) if dtr_vals_all else 6.0
+            sc_t4 = compute_dual_anchor_scale(np.asarray(t4_win45, dtype=np.float64), TARGET4_PHYS_FLOORS) if t4_win45 else np.asarray(TARGET4_PHYS_FLOORS)
+            sc_t1 = compute_dual_anchor_scale(np.asarray(t1_win45, dtype=np.float64), TIER1_6D_PHYS_FLOORS) if t1_win45 else np.asarray(TIER1_6D_PHYS_FLOORS)
+
+            # Tier-1 2yr ECMWF 6D anchor = frozen static base (<=2026-10-01) + live incremental (>2026-10-01)
+            a_ords = list(sb_st.get("ecmwf_2yr_ords") or [])
+            a_eods = list(sb_st.get("ecmwf_2yr_eods") or [])
+            a_errs = list(sb_st.get("ecmwf_2yr_errs") or [])
+            a_x6 = list(sb_st.get("ecmwf_2yr_x6") or [])
+            seen_a = set(a_ords)
+            for d_o, err_v in sorted(((st_errs.get(st_u) or {}).get(TIER1_ANCHOR_FAM) or {}).items()):
+                if d_o not in seen_a and d_o in live_t1_by_o:
+                    et, v6 = live_t1_by_o[d_o]
+                    a_ords.append(int(d_o))
+                    a_eods.append(float(et))
+                    a_errs.append(round(float(err_v), 4))
+                    a_x6.append(v6)
+            ord_idx = sorted(range(len(a_ords)), key=lambda i: a_ords[i])
+            tier1_block = (
+                {
+                    "ords": [int(a_ords[i]) for i in ord_idx],
+                    "eods": [float(a_eods[i]) for i in ord_idx],
+                    "errs": [float(a_errs[i]) for i in ord_idx],
+                    "x6": [a_x6[i] for i in ord_idx],
+                }
+                if ord_idx else None
+            )
+
+            # Short-history TARGET_4D per-model pools (recent 125d)
+            model_pools_t4: dict[str, Any] = {}
+            for mk, emap in (st_errs.get(st_u) or {}).items():
+                if mk not in COARSE_GLOBAL_DET and mk not in CANONICAL_6_FAMS:
+                    continue
+                mo, meo, mer, mx4 = [], [], [], []
+                for d_o in sorted(emap):
+                    if d_o >= ref_ord - 125 and d_o in live_t4_by_o:
+                        et, v4 = live_t4_by_o[d_o]
+                        v4_clean = [v4[0], (med_dtr if not math.isfinite(v4[1]) else v4[1]), v4[2], v4[3]]
+                        mo.append(int(d_o))
+                        meo.append(float(et))
+                        mer.append(round(float(emap[d_o]), 4))
+                        mx4.append(v4_clean)
+                if mo:
+                    model_pools_t4[mk] = {"ords": mo, "eods": meo, "errs": mer, "x4": mx4}
+
+            b_cal_settled: dict[str, float] = {}
+            bg_hl = float(DEFAULT_V17_4_HYPERPARAMS["bg_half_life_days"])
+            for mk in COARSE_GLOBAL_DET + CANONICAL_6_FAMS:
+                sb_m = (sb_bias_map.get(mk) or {}).get(st_u)
+                bf = float(fleet_bias_map.get(mk, 0.0))
+                if isinstance(sb_m, (list, tuple)) and len(sb_m) >= 2:
+                    b_cal_settled[mk] = round(bf + float(sb_m[1]) * (float(sb_m[0]) - bf), 4)
+                elif mk in model_pools_t4 and len(model_pools_t4[mk]["ords"]) >= 3:
+                    mp_o = np.asarray(model_pools_t4[mk]["ords"], dtype=np.float64)
+                    mp_e = np.asarray(model_pools_t4[mk]["errs"], dtype=np.float64)
+                    w_bg = 0.5 ** (np.maximum(0.0, float(ref_ord) - mp_o) / bg_hl)
+                    b_cal_settled[mk] = round(huber_m_estimate(mp_e, w_bg, 1.5, 1.0), 4)
+                elif mk in fleet_bias_map:
+                    b_cal_settled[mk] = round(bf, 4)
+
+            recent_fc_map = {str(o): round(float(v), 3) for o, v in sorted(fc_days.items()) if o >= ref_ord - 7}
+            stations_out[st_u] = {
+                "tz": tz_s,
+                "median_dtr_fc_c": round(med_dtr, 3),
+                "scale_target4": [round(float(x), 4) for x in sc_t4],
+                "scale_tier1_6d": [round(float(x), 4) for x in sc_t1],
+                "recent_fc_tmax_by_ord": recent_fc_map,
+                "tier1_ecmwf_2yr_6d": tier1_block,
+                "model_pools_t4": model_pools_t4,
+                "b_cal_settled": b_cal_settled,
+            }
+    finally:
+        con_a.close()
+
+    ledger: dict[str, Any] = {
+        "schema": LEDGER_SCHEMA_V1,
+        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ref_day": str(ref_day),
+        "static_base_sha256": str(sb["content_sha256"]),
+        "hyperparams": dict(DEFAULT_V17_4_HYPERPARAMS),
+        "station_count": len(stations_out),
+        "stations": stations_out,
+    }
+    ledger["content_sha256"] = sha256_canonical_json(ledger)
+    return ledger

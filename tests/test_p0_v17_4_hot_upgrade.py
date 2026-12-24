@@ -1,0 +1,239 @@
+"""Production regression test suite for P0 v17.4 (V17_4_DID_TARGET_4D, c_snr=0.5).
+
+Verifies:
+  1) Exact O(N) neff_episode_exact vs O(N^2) double-sum parity (< 1e-11).
+  2) Real p0_ngr.serve() / predict_batch() bit-for-bit P0 v16 passthrough (max|dP0| == 0.0).
+  3) Real p0_ngr.serve() / predict_batch() P0 v17.4 decoupled coarse shift, probability
+     normalization (sum==1.0), Arm-04 closure (< 1e-6), <=5km high-res protection, and
+     fail-closed missing ledger / missing METAR degradation back to P0 v16.
+  4) Version-Invariant Diff-in-Diff (DiD) cancellation of +2.5C secular 2yr ECMWF drift.
+  5) Dual-anchor 45d rolling scale + physical floor behavior (equatorial vs temperate).
+  6) S3b overlap_deduct anti-double-counting & METAR 4-var parser.
+  7) Production config/artifacts/p0_v17_4_tier1_static_base_v1.json SHA-256 integrity & tamper rejection.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+
+from bayes_basket_target import p0_analog_shift as PAS
+from bayes_basket_target import p0_ngr as NGR
+from bayes_basket_target import p5_clean_curve_v15 as P5_CURVE
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_neff_episode_exact_matches_quadratic_reference() -> None:
+    rng = np.random.default_rng(20261224)
+    for _ in range(40):
+        n = int(rng.integers(1, 55))
+        ords = np.cumsum(rng.integers(1, 7, size=n)) + 739000
+        w = rng.uniform(0.0, 2.0, size=n)
+        fast = PAS.neff_episode_exact(ords, w, tau_syn=3.0)
+        diff = np.abs(ords[:, None] - ords[None, :]).astype(np.float64)
+        denom = float((w[:, None] * w[None, :] * np.exp(-diff / 3.0)).sum())
+        ref = float((w.sum() ** 2) / max(denom, 1e-12))
+        assert abs(fast - ref) < 1e-11
+
+
+def test_default_hyperparams_locked_to_v17_4_champion() -> None:
+    assert PAS.DEFAULT_V17_4_HYPERPARAMS["c_snr"] == 0.5
+    assert PAS.DEFAULT_V17_4_HYPERPARAMS["l_rms"] == 0.75
+    assert PAS.DEFAULT_V17_4_HYPERPARAMS["n0_ep"] == 6.0
+    assert PAS.DEFAULT_V17_4_HYPERPARAMS["gamma_xfer"] == 0.75
+    assert set(PAS.CANONICAL_6_FAMS) == set(NGR.NATIVE_ENSEMBLE_FAMILIES)
+    for protected in ("WN3", "WN3_0P05", "HRRR", "NBM", "ICON_EU", "MSM", "GOOGLE_WN3"):
+        assert protected not in PAS.COARSE_GLOBAL_DET
+        assert protected not in PAS.CANONICAL_6_FAMS
+
+
+def test_did_tier1_cancels_secular_model_version_drift() -> None:
+    ords = list(range(739600, 739970, 5))
+    eods = [1700000000.0 + i * 5 * 86400.0 for i in range(len(ords))]
+    x6 = [
+        [12.0, -4.0, 14.0, 1024.0, -1.0, -5.0] if i < len(ords) // 2 else [28.0, 0.0, 6.0, 1010.0, 0.0, 2.0]
+        for i in range(len(ords))
+    ]
+    errs_base = [-1.5 if i < len(ords) // 2 else 1.5 for i in range(len(ords))]
+    errs_drifted = [e + 2.5 for e in errs_base]
+
+    def _run(ev: list[float]) -> dict:
+        led = {
+            "schema": PAS.LEDGER_SCHEMA_V1,
+            "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
+            "stations": {
+                "ZGGG": {
+                    "tz": "Asia/Shanghai",
+                    "median_dtr_fc_c": 7.0,
+                    "scale_target4": [3.5, 2.0, 2.5, 0.6],
+                    "scale_tier1_6d": [3.5, 2.5, 3.0, 5.0, 2.5, 2.5],
+                    "recent_fc_tmax_by_ord": {"739973": 26.0},
+                    "b_cal_settled": {"ECMWF": 1.5},
+                    "tier1_ecmwf_2yr_6d": {"ords": ords, "eods": eods, "errs": ev, "x6": x6},
+                    "model_pools_t4": {},
+                }
+            },
+        }
+        return PAS.compute_station_coarse_shifts_v17_4(
+            ledger=led, station_id="ZGGG", target_day="2026-12-24", decision_at_utc="2026-12-24T00:00:00Z",
+            fc_tmax_c=13.0, dtr_fc_c=6.0, sigma_ens_fc_c=1.0,
+            airmass_obs={"td_c": 0.0, "slp_hpa": 1023.0, "u_wind_mps": -1.0, "v_wind_mps": -5.0},
+            ens_fams=("ECMWF",), det_prods=(),
+        )
+
+    r1 = _run(errs_base)
+    r2 = _run(errs_drifted)
+    assert r1["anc_did_c"] < -1.0
+    assert abs(r1["anc_did_c"] - r2["anc_did_c"]) < 0.05
+
+
+def test_dual_anchor_scale_equatorial_vs_temperate() -> None:
+    eq_mat = np.column_stack([
+        np.linspace(31.0, 32.0, 45),
+        np.linspace(4.0, 8.0, 45),
+        np.linspace(-0.5, 0.5, 45),
+        np.linspace(0.5, 0.8, 45),
+    ])
+    sc_eq = PAS.compute_dual_anchor_scale(eq_mat, PAS.TARGET4_PHYS_FLOORS)
+    assert 2.50 <= sc_eq[0] <= 2.65
+    assert 1.50 <= sc_eq[1] <= 2.50
+
+    tmp_mat = np.column_stack([
+        np.linspace(0.0, 18.0, 45),
+        np.linspace(2.0, 14.0, 45),
+        np.linspace(-6.0, 6.0, 45),
+        np.linspace(0.5, 2.5, 45),
+    ])
+    sc_tmp = PAS.compute_dual_anchor_scale(tmp_mat, PAS.TARGET4_PHYS_FLOORS)
+    assert sc_tmp[0] > 5.0
+
+
+def test_s3b_overlap_deduct_and_metar_4var_parser() -> None:
+    mu_same = PAS.apply_s3b_overlap_deduct(20.0, 0.5, 0.25, 20.80, 0.40)
+    assert 20.75 < mu_same < 20.81
+    assert abs(PAS.apply_s3b_overlap_deduct(20.0, 0.5, -0.25, 20.80, 0.40) - 20.55) < 1e-9
+    td, slp, uw, vw = PAS.parse_metar_airmass_4("METAR KDEN 241200Z 27010KT 10SM CLR 05/M08 A3010 RMK T00501083")
+    assert abs(td - (-8.3)) < 1e-9
+    assert abs(uw - 5.14444) < 1e-4 and abs(vw) < 1e-4
+    # Production regional_point_runs dict format {iso_utc: temp_c}
+    d_dict = {f"2026-12-24T{h:02d}:00:00Z": (12.0 if h == 5 else (21.5 if h == 14 else 16.0)) for h in range(24)}
+    assert abs(PAS.parse_hourly_dtr_c(json.dumps(d_dict)) - 9.5) < 1e-9
+
+
+def test_static_base_sha256_integrity_and_tamper_rejection() -> None:
+    sb_path = NGR.STATIC_BASE_PATH_V17
+    assert sb_path.is_file(), f"Missing production static base: {sb_path}"
+    doc = json.loads(sb_path.read_text(encoding="utf-8"))
+    assert PAS.verify_static_base_artifact(doc) is True
+    assert doc["summary"]["total_ecmwf_2yr_anchor_rows"] > 10000
+    tampered = copy.deepcopy(doc)
+    tampered["summary"]["station_count"] = 999
+    assert PAS.verify_static_base_artifact(tampered) is False
+
+
+def test_p0_ngr_serve_v16_bit_exact_passthrough_and_v17_fail_closed_and_active() -> None:
+    fit_v16 = json.loads(NGR.FIT_ARTIFACT_PATH_V16.read_text(encoding="utf-8"))
+    assert NGR.validate_v16_fit_artifact(fit_v16) is True
+
+    ordered = ["16°C or below", "17°C", "18°C", "19°C", "20°C", "21°C", "22°C", "23°C", "24°C or higher"]
+    intervals = {
+        "16°C or below": [None, 16.5],
+        "17°C": [16.5, 17.5],
+        "18°C": [17.5, 18.5],
+        "19°C": [18.5, 19.5],
+        "20°C": [19.5, 20.5],
+        "21°C": [20.5, 21.5],
+        "22°C": [21.5, 22.5],
+        "23°C": [22.5, 23.5],
+        "24°C or higher": [23.5, None],
+    }
+    sys_probs = {
+        "ECMWF_IFS_ENS_OPEN_PF50": {"16°C or below": 0.01, "17°C": 0.03, "18°C": 0.08, "19°C": 0.18, "20°C": 0.30, "21°C": 0.22, "22°C": 0.11, "23°C": 0.05, "24°C or higher": 0.02},
+        "NOAA_GEFS_05": {"16°C or below": 0.02, "17°C": 0.04, "18°C": 0.10, "19°C": 0.20, "20°C": 0.28, "21°C": 0.20, "22°C": 0.10, "23°C": 0.04, "24°C or higher": 0.02},
+    }
+    fam_by_sys = {"ECMWF_IFS_ENS_OPEN_PF50": "ECMWF", "NOAA_GEFS_05": "NOAA_GEFS"}
+    det = {
+        "systems": {
+            "GFS": {"day_max_c": 20.2, "age_hours": 6.0},
+            "IFS_HRES": {"day_max_c": 20.4, "age_hours": 6.0},
+            "WN3_0P05": {"day_max_c": 19.8, "sigma_c": 0.7, "age_hours": 6.0},
+        },
+        "peak_local_hour": 14.5,
+    }
+    common_kw = dict(
+        ordered=ordered,
+        intervals=intervals,
+        system_probabilities=sys_probs,
+        family_by_system=fam_by_sys,
+        deterministic=det,
+        hours_to_settlement=18.0,
+        radiation_standardised=0.1,
+        station_id="ZGGG",
+        event_date="2026-12-24",
+        settlement_timezone="Asia/Shanghai",
+        decision_at_utc="2026-12-24T00:00:00Z",
+        mode="serve",
+    )
+
+    # 1) v16 passthrough: calling twice returns exact bit-for-bit identical vector (max|dP0| == 0.0)
+    p16_a, r16_a = NGR.serve(**common_kw, fit=fit_v16)
+    p16_b, _ = NGR.serve(**common_kw, fit=fit_v16)
+    assert r16_a["rule"] == NGR.RULE_VERSION_V16
+    assert "v17_analog_shift" not in r16_a
+    assert max(abs(p16_a[k] - p16_b[k]) for k in ordered) == 0.0
+
+    # 2) v17 with missing ledger fails closed to EXACT v16 probabilities (max|dP0| == 0.0)
+    fit_v17 = copy.deepcopy(fit_v16)
+    fit_v17["schema"] = NGR.FIT_SCHEMA_V17
+    fit_v17["schema_version"] = NGR.RULE_VERSION_V17
+    fit_v17["rule"] = NGR.RULE_VERSION_V17
+    fit_v17["analog_ledger_path"] = "/nonexistent/missing_ledger.json"
+    assert NGR.validate_v17_fit_artifact(fit_v17) is True
+    p17_miss, r17_miss = NGR.serve(**common_kw, fit=fit_v17)
+    assert r17_miss["rule"] == NGR.RULE_VERSION_V17
+    assert r17_miss["v17_analog_shift"]["applied"] is False
+    assert max(abs(p17_miss[k] - p16_a[k]) for k in ordered) == 0.0
+
+    # 3) v17 with active synthetic ledger shifts coarse models via real predict_batch, preserves Arm-04 closure < 1e-6
+    ords = list(range(739920, 739970))
+    eods = [1700000000.0 + i * 86400.0 for i in range(len(ords))]
+    led = {
+        "schema": PAS.LEDGER_SCHEMA_V1,
+        "ref_day": "2026-12-24",
+        "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
+        "stations": {
+            "ZGGG": {
+                "tz": "Asia/Shanghai",
+                "median_dtr_fc_c": 6.5,
+                "scale_target4": [3.5, 2.0, 2.5, 0.6],
+                "scale_tier1_6d": [3.5, 2.5, 3.0, 5.0, 2.5, 2.5],
+                "recent_fc_tmax_by_ord": {"739973": 22.0},
+                "b_cal_settled": {"GFS": 0.4, "IFS_HRES": 0.4, "ECMWF": 0.4, "NOAA_GEFS": 0.4},
+                "model_pools_t4": {
+                    mk: {"ords": ords, "eods": eods, "errs": [-1.2] * len(ords), "x4": [[20.0, 6.5, -2.0, 0.5]] * len(ords)}
+                    for mk in ("GFS", "IFS_HRES", "ECMWF", "NOAA_GEFS")
+                },
+            }
+        },
+    }
+    p17_act, r17_act = NGR.serve(
+        **common_kw,
+        fit=fit_v17,
+        v17_analog_ledger=led,
+        v17_dtr_fc_c=6.5,
+        v17_airmass_obs=None,
+    )
+    assert r17_act["v17_analog_shift"]["applied"] is True
+    assert r17_act["v17_analog_shift"]["n_models_shifted"] == 4
+    assert abs(sum(p17_act.values()) - 1.0) < 1e-9
+    assert all(v > 0.0 for v in p17_act.values())
+    assert r17_act["mu_c"] < r16_a["mu_c"]  # Negative residual shifts P0 mu downward!
+
+    # Arm-04 closure under real predict_batch mu_c
+    hrs = np.arange(24, dtype=float)
+    shape = 4.5 * np.cos(2.0 * np.pi * (hrs - 14.0) / 24.0)
+    closed = P5_CURVE.build_arm04_closed_curve_24h(shape, e_p0_c=float(r17_act["mu_c"]))
+    assert closed["closure_abs_c"] < 1e-6

@@ -5001,7 +5001,7 @@ def compile_native_ensemble_p0(
     active_p0_ngr_fit = p0_ngr.load_fit_artifact()
     v16_active = bool(
         isinstance(active_p0_ngr_fit, Mapping)
-        and active_p0_ngr_fit.get("schema") == p0_ngr.FIT_SCHEMA_V16
+        and active_p0_ngr_fit.get("schema") in (p0_ngr.FIT_SCHEMA_V16, p0_ngr.FIT_SCHEMA_V17)
     )
     v16_llshift_soft_cap_c: float | None = (
         float(
@@ -5714,6 +5714,8 @@ def compile_native_ensemble_p0(
         full_day_replaced_systems=(
             full_day_replaced_systems if (v16_active and full_day_replaced_systems) else None
         ),
+        decision_at_utc=decision_at_utc,
+        s3b_bias_by_system=(system_bias_c if v16_active else None),
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])
     model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)

@@ -2593,7 +2593,9 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
     }
 
 
-def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: bool = False) -> dict:
+def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: bool = False, v17: bool = False) -> dict:
+    if v17:
+        v16 = True
     from bayes_basket_target import listing_forecast_f as LF  # noqa: PLC0415
     from bayes_basket_target.deterministic_forecast_family import global_roster  # noqa: PLC0415
     from bayes_basket_target.regional_point_store import HOT_REGIONAL_POINT_DB, attach_regional_point_store  # noqa: PLC0415
@@ -2776,9 +2778,9 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             ens_fleet_mae[NGR.WN3_FAMILY] = round(float(fleet_mae[NGR.WN3_PRODUCT]), 4)
 
     payload_out: dict[str, Any] = {
-        "schema": NGR.FIT_SCHEMA_V16 if v16 else NGR.FIT_SCHEMA,
-        "schema_version": NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION,
-        "rule": NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION,
+        "schema": NGR.FIT_SCHEMA_V17 if v17 else (NGR.FIT_SCHEMA_V16 if v16 else NGR.FIT_SCHEMA),
+        "schema_version": NGR.RULE_VERSION_V17 if v17 else (NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION),
+        "rule": NGR.RULE_VERSION_V17 if v17 else (NGR.RULE_VERSION_V16 if v16 else NGR.RULE_VERSION),
         "fitted_at_utc": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "window": [start, end], "families": list(NGR.FAMILIES),
         "det_products": list(NGR.DET_PRODUCTS), "regional_products": list(NGR.REGIONAL_PRODUCTS),
@@ -2813,6 +2815,32 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
         payload_out["full_day_ensemble_guard"] = True
         payload_out["arm04_curve_rule"] = P5_CURVE.ARM04_CURVE_RULE
         payload_out["v16_transform_counts"] = v16_transform_counts or {}
+    if v17:
+        from bayes_basket_target import p0_analog_shift as PAS  # noqa: PLC0415
+
+        t_led = time.time()
+        ledger = PAS.build_daily_analog_ledger_v17_4_ro(
+            static_base_path=NGR.STATIC_BASE_PATH_V17,
+            archive_db_path=NGR._DEFAULT_ARCHIVE_DB_PATH,
+            regional_db_path=HOT_REGIONAL_POINT_DB,
+            records_cache_path=RECORDS_CACHE_PATH,
+            fit_v16_payload=payload_out,
+            ref_day=today.isoformat(),
+            tz_by_station=zones,
+        )
+        _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
+        payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)
+        payload_out["v17_analog_shift"] = {
+            "variant": "V17_4_DID_TARGET_4D",
+            "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
+            "static_base_path": str(NGR.STATIC_BASE_PATH_V17),
+            "static_base_sha256": str(ledger["static_base_sha256"]),
+            "analog_ledger_path": str(NGR.ANALOG_LEDGER_PATH_V17),
+            "analog_ledger_sha256": str(ledger["content_sha256"]),
+            "analog_ledger_ref_day": str(ledger["ref_day"]),
+            "analog_ledger_station_count": int(ledger["station_count"]),
+            "ledger_build_seconds": round(time.time() - t_led, 2),
+        }
     return payload_out
 
 
@@ -2861,22 +2889,30 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--stations", default="")
     parser.add_argument("--days", type=int, default=WINDOW_DAYS)
+    parser.add_argument("--v17", action="store_true", help="Fit P0 v17.4 (V17_4_DID_TARGET_4D decoupled coarse analog-shift on locked v16 NGR) and emit co-existing p0_ngr_fit_v17.json")
     parser.add_argument("--v16", action="store_true", help="Fit P0 v16 (surgical S3b 0.40 C soft-cap + full-day guard) and emit co-existing p0_ngr_fit_v16.json")
-    parser.add_argument("--v15", action="store_true", help="Force legacy P0 v15 fit even when p0_ngr_active_pointer.json points to p0_ngr_v16")
+    parser.add_argument("--v15", action="store_true", help="Force legacy P0 v15 fit even when p0_ngr_active_pointer.json points to p0_ngr_v16 or p0_ngr_v17")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-panel-sync", action="store_true", help="Skip detached auto L2 panel sync after production write")
     args = parser.parse_args()
-    use_v16 = bool(args.v16)
-    if not use_v16 and not args.v15 and NGR.ACTIVE_POINTER_PATH.is_file():
+    use_v17 = bool(args.v17)
+    use_v16 = bool(args.v16) or use_v17
+    if not use_v17 and not args.v16 and not args.v15 and NGR.ACTIVE_POINTER_PATH.is_file():
         try:
             _ptr = json.loads(NGR.ACTIVE_POINTER_PATH.read_text(encoding="utf-8"))
-            if str(_ptr.get("active_namespace") or "").strip() == NGR.RULE_VERSION_V16:
+            _ns = str(_ptr.get("active_namespace") or "").strip()
+            if _ns in (NGR.RULE_VERSION_V17, "p0_ngr_v17_4"):
+                use_v17 = True
+                use_v16 = True
+            elif _ns == NGR.RULE_VERSION_V16:
                 use_v16 = True
         except Exception:
             pass
-    out_path: Path = args.out or (NGR.FIT_ARTIFACT_PATH_V16 if use_v16 else NGR.FIT_ARTIFACT_PATH)
+    out_path: Path = args.out or (
+        NGR.FIT_ARTIFACT_PATH_V17 if use_v17 else (NGR.FIT_ARTIFACT_PATH_V16 if use_v16 else NGR.FIT_ARTIFACT_PATH)
+    )
     stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()] or None
-    payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days, v16=use_v16)
+    payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days, v16=use_v16, v17=use_v17)
     wf = payload["walk_forward"]
     print(json.dumps({"schema": payload["schema"], "n_records": payload["n_records"], "n_days": payload["n_days"],
                       "df": payload["df"], "theta": dict(zip(NGR.THETA_NAMES, payload["theta"])),
@@ -2887,7 +2923,11 @@ def main() -> int:
         print(f"wrote {out_path}")
         try:
             resolved_out = out_path.resolve()
-            is_prod_out = resolved_out in (NGR.FIT_ARTIFACT_PATH.resolve(), NGR.FIT_ARTIFACT_PATH_V16.resolve())
+            is_prod_out = resolved_out in (
+                NGR.FIT_ARTIFACT_PATH.resolve(),
+                NGR.FIT_ARTIFACT_PATH_V16.resolve(),
+                NGR.FIT_ARTIFACT_PATH_V17.resolve(),
+            )
         except OSError:
             is_prod_out = False
         if is_prod_out and not args.no_panel_sync:

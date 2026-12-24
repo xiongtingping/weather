@@ -24,6 +24,8 @@ def _active_p0_rule() -> str:
             rule = str(fit.get("rule") or "").strip()
             if rule:
                 return rule
+            if fit.get("schema") == _p0_ngr.FIT_SCHEMA_V17:
+                return _p0_ngr.RULE_VERSION_V17
             if fit.get("schema") == _p0_ngr.FIT_SCHEMA_V16:
                 return _p0_ngr.RULE_VERSION_V16
     except Exception:  # noqa: BLE001 -- fail back to module default rule
@@ -34,6 +36,7 @@ def _active_p0_rule() -> str:
 _SEGMENT_BOUNDS: dict[tuple[str, str], tuple[str, str]] = {
     ("p0_ngr_v15", "p0_seb_bayes_v36"): ("2026-12-23", "2026-12-23T00:00:00.000000Z"),
     ("p0_ngr_v16", "p0_seb_bayes_v36"): ("2026-12-24", "2026-12-24T09:30:15.000000Z"),
+    ("p0_ngr_v17", "p0_seb_bayes_v36"): ("2026-12-24", "2026-12-24T15:00:00.000000Z"),
 }
 
 
