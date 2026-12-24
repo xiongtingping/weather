@@ -1488,7 +1488,7 @@ function liveReadiness(){
   const top5Issues = stDiagList.slice(0, 5);
   const top5RowsHtml = top5Issues.map((it, idx) => `<div class="lc-issue-row">
     <span class="lc-issue-rank">#${idx + 1}</span>
-    <button type="button" class="lc-issue-st lc-issue-row-st" onclick="sdJumpToStation('${h(it.sid)}')" title="点击跳转 ${h(it.sid)} 站点看板">${h(it.sid)}${it.lbl ? ` ${h(it.lbl)}` : ""}\</button>
+    <button type="button" class="lc-issue-st lc-issue-row-st" onclick="sdJumpToStation('${h(it.sid)}')" title="点击跳转 ${h(it.sid)} 站点看板">${h(it.sid)}${it.lbl ? ` ${h(it.lbl)}` : ""}</button>
     <span class="lc-issue-probs">${it.probs.map(p => h(p)).join(" · ")}</span>
     <span class="lc-issue-hint">→ 排查：${it.checks.map(c => h(c)).join("；")}</span>
   </div>`).join("");
