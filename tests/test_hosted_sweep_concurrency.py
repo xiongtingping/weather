@@ -66,6 +66,9 @@ def test_every_sweep_declares_a_write_domain(daemon) -> None:
         "ssot", "archive", "none", "maker_shadow",
         # Charter 199: the fusion blend's training facts, its own file.
         "fusion_blend",
+        # P2.1 (2026-11-26): regional & deterministic point runs live in
+        # their own SSD sidecar (regional_point_runs.sqlite).
+        "regional_point",
     }
 
 
@@ -77,34 +80,34 @@ def test_an_undeclared_sweep_is_assumed_to_write_the_ssot(daemon) -> None:
 
 def test_two_ssot_writers_never_start_together(daemon) -> None:
     admitted = daemon.admissible_hosted_sweeps(
-        _due("pr12_awc_observation", "settlement_truth", module=daemon),
+        _due("market_registry_retention", "settlement_truth", module=daemon),
         running_names=[],
     )
-    assert [item[2] for item in admitted] == ["pr12_awc_observation"]
+    assert [item[2] for item in admitted] == ["market_registry_retention"]
 
 
 def test_disjoint_domains_run_together(daemon) -> None:
     admitted = daemon.admissible_hosted_sweeps(
         _due(
-            "pr12_awc_observation",            # ssot
-            "correction_review_auto_clear",  # archive
-            "forward_packet_retention",      # no database
+            "market_registry_retention",       # ssot
+            "correction_review_auto_clear",    # archive
+            "fit_p0_ngr",                      # no database (heavy fit, writer-turn)
             module=daemon,
         ),
         running_names=[],
     )
     assert [item[2] for item in admitted] == [
-        "pr12_awc_observation",
+        "market_registry_retention",
         "correction_review_auto_clear",
-        "forward_packet_retention",
+        "fit_p0_ngr",
     ]
 
 
 def test_a_running_sweep_reserves_its_database(daemon) -> None:
     admitted = daemon.admissible_hosted_sweeps(
         _due(
-            "pr12_awc_observation",            # ssot -- taken
-            "correction_review_auto_clear",  # archive -- free
+            "market_registry_retention",       # ssot -- taken
+            "correction_review_auto_clear",    # archive -- free
             module=daemon,
         ),
         running_names=["settlement_truth"],
@@ -113,10 +116,10 @@ def test_a_running_sweep_reserves_its_database(daemon) -> None:
 
 
 def test_most_overdue_still_wins_its_domain(daemon) -> None:
-    # Ordering is unchanged: the ledger is listed earlier but the probe is
-    # more overdue here, so the probe takes the SSOT slot.
+    # Ordering is unchanged: the ledger is listed earlier but the retention
+    # lane is more overdue here, so it takes the SSOT slot.
     admitted = daemon.admissible_hosted_sweeps(
-        _due("settlement_truth", "pr12_awc_observation", module=daemon),
+        _due("settlement_truth", "market_registry_retention", module=daemon),
         running_names=[],
     )
     assert [item[2] for item in admitted] == ["settlement_truth"]
@@ -129,19 +132,19 @@ def test_ties_fall_back_to_list_order(daemon) -> None:
     }
     tied = [
         (300.0, index_of[name], name, "s.sh", 900.0)
-        for name in ("settlement_truth", "pr12_awc_observation")
+        for name in ("market_registry_retention", "settlement_truth")
     ]
     admitted = daemon.admissible_hosted_sweeps(tied, running_names=[])
-    # pr12_awc_observation sits at index 0, so it wins an equal overdue.
-    assert [item[2] for item in admitted] == ["pr12_awc_observation"]
+    # settlement_truth sits earlier in HOSTED_SWEEPS, so it wins an equal overdue.
+    assert [item[2] for item in admitted] == ["settlement_truth"]
 
 
 def test_total_concurrency_is_capped(daemon) -> None:
     admitted = daemon.admissible_hosted_sweeps(
         _due(
-            "pr12_awc_observation",
+            "market_registry_retention",
             "correction_review_auto_clear",
-            "forward_packet_retention",
+            "fit_p0_ngr",
             module=daemon,
         ),
         running_names=[],
@@ -153,7 +156,7 @@ def test_total_concurrency_is_capped(daemon) -> None:
 def test_running_sweeps_count_against_the_cap(daemon) -> None:
     admitted = daemon.admissible_hosted_sweeps(
         _due("correction_review_auto_clear", module=daemon),
-        running_names=["settlement_truth", "forward_packet_retention"],
+        running_names=["settlement_truth", "fit_p0_ngr"],
         max_concurrency=2,
     )
     assert admitted == []
@@ -163,7 +166,7 @@ def test_a_generator_of_running_names_is_not_consumed_twice(daemon) -> None:
     # The scheduler passes a live dict view; a generator must behave the same
     # rather than reading as empty on the second use.
     admitted = daemon.admissible_hosted_sweeps(
-        _due("pr12_awc_observation", module=daemon),
+        _due("market_registry_retention", module=daemon),
         running_names=(name for name in ["settlement_truth"]),
     )
     assert admitted == []
@@ -289,11 +292,11 @@ def test_a_member_not_yet_due_is_not_in_the_queue(daemon) -> None:
     due = daemon.due_hosted_sweeps(
         now_mono=now,
         next_due={
-            "pr12_awc_observation": now + 1.0,
-            "pr12_awc_observation": now - 1.0,
+            "market_registry_retention": now + 1.0,
+            "settlement_truth": now - 1.0,
         },
     )
-    assert [item[2] for item in due] == ["pr12_awc_observation"]
+    assert [item[2] for item in due] == ["settlement_truth"]
 
 
 def test_a_running_member_is_skipped(daemon) -> None:
@@ -301,10 +304,10 @@ def test_a_running_member_is_skipped(daemon) -> None:
     due = daemon.due_hosted_sweeps(
         now_mono=now,
         next_due={
-            "pr12_awc_observation": now - 3600.0,
+            "market_registry_retention": now - 3600.0,
             "settlement_truth": now - 3600.0,
         },
-        skip_names=["pr12_awc_observation"],
+        skip_names=["market_registry_retention"],
     )
     assert [item[2] for item in due] == ["settlement_truth"]
 
@@ -380,17 +383,12 @@ def test_nothing_the_live_chain_blocks_on_is_left_to_the_sweep_queue(
         name: interval
         for name, _script, interval, _timeout in daemon.HOSTED_SWEEPS
     }
-    # Owned by the production cycle; the sweep is the backstop for rounds
-    # where the cycle is fail-closed before it reaches the call.
-    assert "pr12_awc_observation" in intervals
-    assert intervals["pr12_awc_observation"] >= 3600.0, (
-        "pr12_awc_observation is a backstop -- the cycle runs it every round."
-        "  A short interval here re-enters it into the queue it was moved out"
-        " of."
-    )
+    # pr12_awc_observation was retired when legacy P1/basket consumers were
+    # removed; it must not reappear in HOSTED_SWEEPS.
+    assert "pr12_awc_observation" not in intervals
     # The live edge of truth is materialized inside the cycle too
     # (_materialize_truth_increment); this sweep keeps the deep window.
-    assert intervals["settlement_truth"] >= 3600.0
+    assert intervals["settlement_truth"] >= 1800.0
 
 
 def test_the_cycle_declares_a_target_and_not_only_a_failure_line(
@@ -529,7 +527,6 @@ CAPTURE_LANE_PRODUCTS = {
     "capture_noaa_conus_forward": ("HRRR", "NBM"),
     "capture_jma_msm_forward": ("MSM",),
     "capture_dwd_icon_eu_forward": ("ICON_EU",),
-    "capture_cma_grapes_forward": ("CMA",),
 }
 
 

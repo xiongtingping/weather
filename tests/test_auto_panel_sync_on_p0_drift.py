@@ -348,6 +348,8 @@ def test_unified_75d_p0_timelines_cache_hit_and_fail_closed_leak_guard(
         pickle.dump({
             "timelines": sample_tl,
             "p0_full_75d_unified": True,
+            "p0_continuous_mu_v1": True,
+            "p0_morn0730_included": True,
             "p0_timeline_days": 75,
             "n_unified_snaps": 9999,
             "p0_corpus_fingerprint": fake_fp,

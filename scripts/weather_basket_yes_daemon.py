@@ -495,14 +495,14 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
     # The CONUS pair from the same 46-pair sweep that widened the MSM lane:
     # HRRR and the NBM cleared the three admission gates at more roster
     # stations than every other regional source combined (NBM at ten of
-    # eleven US stations).  Hourly for the MSM lane's reason -- only the
-    # 00Z/12Z cycles are captured and the peak-coverage pre-filter prunes
-    # arithmetically, so most passes exit on indexed reads.  The timeout
-    # covers six runs of ranged S3 reads at 30-50 MB each.
+    # eleven US stations).  Tightened from hourly to 3-hourly cycles on
+    # 2026-12-06; 5400s (half the 3h cadence) allows one spare attempt per
+    # cycle while keeping indexed-read overhead bounded.  The timeout covers
+    # six runs of ranged S3 reads at 30-50 MB each.
     (
         "capture_noaa_conus_forward",
         "scripts/capture_noaa_conus_forward_sweep.sh",
-        3600.0,
+        5400.0,
         1800.0,
     ),
     # New markets are listed days before anyone notices them, and the join
@@ -631,7 +631,6 @@ HOSTED_SWEEP_WRITE_DOMAIN: dict[str, str] = {
     # rows.  Writing them made the probe an SSOT writer and cost production
     # an exclusive turn every three hours for a book nothing downstream
     # waits on.
-    "pr12_awc_observation": "ssot",
     "settlement_truth": "ssot",
     "calibration_refit": "ssot",
     "renew_native_certificates": "ssot",
@@ -658,7 +657,6 @@ HOSTED_SWEEP_WRITE_DOMAIN: dict[str, str] = {
     # Writes station_registry.py and the two SSOT identity rows.
     "station_onboarding": "ssot",
     "market_registry_retention": "ssot",
-    "preselection_retention_apply": "ssot",
 }
 # Domains that name a database hold one sweep at a time; "none" writes nothing
 # and is bounded only by the total cap below.
@@ -1502,9 +1500,7 @@ WRITER_LEASE_SEC = 240.0
 HOSTED_SWEEP_LEASE_CONTRACT: dict[str, tuple[str, float]] = {
     "settlement_truth": ("sliced", WRITER_LEASE_SEC),
     "settled_day_cycle_close": ("sliced", WRITER_LEASE_SEC),
-    "pr12_awc_observation": ("one_shot", 120.0),
     "market_registry_retention": ("one_shot", 120.0),
-    "preselection_retention_apply": ("one_shot", 120.0),
     "correction_review_auto_clear": ("one_shot", 60.0),
     "renew_native_certificates": ("one_shot", 60.0),
     "station_onboarding": ("one_shot", 300.0),
@@ -7711,11 +7707,6 @@ def main() -> int:
                                 interval_sec,
                             )
                         )
-                if done_name == "preselection_retention_apply":
-                    if sweep_result.get("state") == "ok" and sweep_result.get("continue"):
-                        hosted_priority_intervals[done_name] = 600.0
-                    else:
-                        hosted_priority_intervals.pop(done_name, None)
                 # Only a completed attempt advances the COMPLETION stamp: a
                 # member whose run was killed or failed has not succeeded,
                 # and the record must keep saying so.  But every attempt --
