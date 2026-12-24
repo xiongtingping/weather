@@ -1351,12 +1351,12 @@ function liveReadiness(){
       {th:[`title="【命中率】P1 融合众数桶命中率；≥8日且较 P_seb 跌 >15 点标红；点击跳看单站曲线"`, "P1"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
     ]]] : []),
-    ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}）<span class="lc-grp-pill var">方差/分布</span>`, [
-      {th:[`title="【分布/方差类】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准）"`, "P0_LS"],
+    ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}）<span class="lc-grp-pill var">概率校准</span>`, [
+      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准）"`, "P0_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0")},
-      {th:[`title="【分布/方差类】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
+      {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb")},
-      {th:[`title="【分布/方差类】P1 融合层 LogScore（同帧严格可比）；较 P_seb 劣化 > +0.05 或高出全队中位 > +0.35 标红"`, "P1_LS"],
+      {th:[`title="【概率校准】P1 融合层 LogScore（同帧严格可比）；较 P_seb 劣化 > +0.05 或高出全队中位 > +0.35 标红"`, "P1_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p1", "P1")},
     ]]] : []),
     [`均值偏差（${calWindowLabel}）<span class="lc-grp-pill mean">均值</span>`, [
@@ -1374,7 +1374,7 @@ function liveReadiness(){
           return orderTruthRangeCell(lo, hi, ds, n, `${r.station_label||r.station}`);
         }},
     ]],
-    [`方差与分歧<span class="lc-grp-pill var">方差/离散</span>`, [
+    [`方差与分歧<span class="lc-grp-pill var">方差/分歧</span>`, [
       {th:['title="【方差类】已结算订单偏移方差 σ²（°C²，越小越稳；下排为标准差 σ；≥5腿且 σ²≥1.80 标红）"', "偏方差"],
         td:r=>{
           const x=obsOf(r.station), y=hybOf(r.station);
@@ -1459,7 +1459,7 @@ function liveReadiness(){
     ${anomStations.size ? `<button type="button" class="lc-anom-btn${anomOnlyOn ? " on" : ""}" onclick="lcToggleAnomOnly(this)" title="只显示命中任意红标异常（不含瞬时天气分歧）的站点">只看异常站 (${anomStations.size})</button>` : ""}
   </div>`;
   const legendBlock = `<details class="lc-legend">
-    <summary>指标分类说明与标红规则（均值类 / 方差与分布类 / 命中率）</summary>
+    <summary>指标分类说明与标红规则（命中率 / 概率校准 / 均值 / 方差与分歧）</summary>
     <div class="lc-legend-grid">
       <div class="lc-legend-box hit">
         <b>🎯 命中率类（同帧 ${h(shrShortLabel)}，看猜得准不准）</b>
@@ -1469,9 +1469,9 @@ function liveReadiness(){
         </ul>
       </div>
       <div class="lc-legend-box var">
-        <b>📐 方差 / 分布类（严格同帧 LS，看概率校准与离散）</b>
+        <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧°）</b>
         <ul>
-          <li><b>P0_LS / P_seb_LS / P1_LS</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准（含锐度与尾部）；三列严格同根可比，随右上角 τ 下拉框联动。</li>
+          <li><b>P0_LS / P_seb_LS / P1_LS</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角 τ 下拉框联动。</li>
           <li>标红：下游比上游劣化 <code>&gt;+0.05</code>（如 P1 拖累 P_seb），或 P1_LS 高于全队中位 <code>&gt;+0.35</code>。</li>
           <li><b>偏方差</b>：已结算订单偏移方差 σ²（下排标准差 σ）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
           <li><b>分歧°</b>：当前多模日变化分歧度 <code>shape_spread_c</code>（下排 ×m 为动态放宽倍数）；≥0.90° 黄、<code>≥1.50°</code> 红（属天气状态，不计入异常站筛选）。</li>
