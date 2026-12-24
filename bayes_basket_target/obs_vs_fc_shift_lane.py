@@ -727,6 +727,42 @@ def _walked_ask_depth(
     return top_shares, top_usdc
 
 
+_MIN_ASK_DEPTH_SHARES_FOR_VENUE_FLOOR = 5.5
+_ZOMBIE_UNLOCK_P1_MAX = 0.005
+_ZOMBIE_UNLOCK_MIN_BID = 0.02
+
+
+def _usable_ask_depth_shares(d_shares: float | None, min_shares: float) -> float:
+    """Apply top-of-book headroom cushion while unblocking 5.5~6.24 share asks for 5.0-share floors."""
+    if d_shares is None:
+        return float("inf")
+    d = float(d_shares)
+    base = max(min(d * DEPTH_HEADROOM_FRACTION, d - 1.0), 0.0)
+    floor_req = max(float(min_shares) + 0.5, _MIN_ASK_DEPTH_SHARES_FOR_VENUE_FLOOR)
+    if d >= floor_req - 1e-9:
+        return max(base, float(min_shares))
+    return base
+
+
+def _is_bucket_economically_dead(
+    bucket: str,
+    *,
+    rows_by_bucket: Mapping[str, Mapping[str, Any]],
+    p1_probs: Mapping[str, Any] | None,
+    stop_min_bid: float = _ZOMBIE_UNLOCK_MIN_BID,
+    max_p1: float = _ZOMBIE_UNLOCK_P1_MAX,
+) -> bool:
+    """Whether an un-excluded upper-tail bucket is economically dead (bid < 0.02 and P1 < 0.5%)."""
+    if not isinstance(p1_probs, Mapping) or bucket not in p1_probs:
+        return False
+    p1_v = _finite_float(p1_probs.get(bucket))
+    if p1_v is None or p1_v >= float(max_p1) - 1e-12:
+        return False
+    q = yes_quote(rows_by_bucket.get(bucket))
+    bb = _finite_float(q.get("bid"))
+    return bb is None or bb < float(stop_min_bid) - 1e-9
+
+
 def small_stake_taker_take(
     book_row: Mapping[str, Any] | None,
     stake_usdc: float,
@@ -788,8 +824,8 @@ def small_stake_taker_take(
         desired_sh = min(max(min_venue_sh, target_notional / cand_price), hard_cap / cand_price)
         afford_sh = desired_sh
         if d_shares is not None:
-            usable = min(float(d_shares) * DEPTH_HEADROOM_FRACTION, float(d_shares) - 1.0)
-            afford_sh = min(desired_sh, max(usable, 0.0))
+            usable = _usable_ask_depth_shares(d_shares, min_shares)
+            afford_sh = min(desired_sh, usable)
         sh = _sendable_shares(cand_price, afford_sh)
         if sh is None or sh < float(min_shares):
             return (
@@ -985,9 +1021,7 @@ def dual_bucket_equal_payout_take(
         if d_usd is None or float(d_usd) < float(min_leg_depth_usdc) - 1e-9:
             return False
         min_q = max(float(min_shares), float(math.ceil(MIN_MARKETABLE_NOTIONAL_USDC / price - 1e-12)))
-        usable_limit = float("inf")
-        if d_sh is not None:
-            usable_limit = max(min(float(d_sh) * DEPTH_HEADROOM_FRACTION, float(d_sh) - 1.0), 0.0)
+        usable_limit = _usable_ask_depth_shares(d_sh, min_shares)
         cap_q = min(usable_limit, leg_cap / price)
         q = _sendable_shares(price, cap_q)
         if (q is None or q < min_q - 1e-9) and min_q + 1.0 <= cap_q + 1e-9:
@@ -1064,11 +1098,9 @@ def dual_bucket_equal_payout_take(
     des_q2 = max(min_q2, des_c2 / p2)
 
     def _size_leg(
-        price: float, desired: float, min_q: float, d_sh: float | None
+        price: float, desired: float, min_q: float, d_sh: float | None, min_sh: float,
     ) -> tuple[float | None, str | None]:
-        usable_limit = float("inf")
-        if d_sh is not None:
-            usable_limit = max(min(float(d_sh) * DEPTH_HEADROOM_FRACTION, float(d_sh) - 1.0), 0.0)
+        usable_limit = _usable_ask_depth_shares(d_sh, min_sh)
         cap_q = min(desired, usable_limit, leg_cap / price)
         q = _sendable_shares(price, cap_q)
         if (q is None or q < min_q - 1e-9) and min_q + 1.0 <= min(usable_limit, leg_cap / price) + 1e-9:
@@ -1079,11 +1111,11 @@ def dual_bucket_equal_payout_take(
             return None, f"pair_thin_depth_for_min_q:{0.0 if q is None else q:.0f}<{min_q:.0f}"
         return float(q), None
 
-    q1, err1 = _size_leg(p1, des_q1, min_q1, d1_sh)
+    q1, err1 = _size_leg(p1, des_q1, min_q1, d1_sh, float(min_shares_1))
     if err1 or q1 is None:
         out["refusal"] = err1 or "pair_grid_illegal"
         return out
-    q2, err2 = _size_leg(p2, des_q2, min_q2, d2_sh)
+    q2, err2 = _size_leg(p2, des_q2, min_q2, d2_sh, float(min_shares_2))
     if err2 or q2 is None:
         out["refusal"] = err2 or "pair_grid_illegal"
         return out
@@ -1975,12 +2007,24 @@ def _history(conn: sqlite3.Connection, station_id: str, event_date: str) -> dict
                     fl["shares"] += sh_v
                     fl["cost_usdc"] += c_v
     out["completed_pair_b"] = any(len(pg["filled_legs"]) >= 2 for pg in pair_groups_b.values())
+    stopped_orphan_bkts: set[str] = set()
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seb_edge_stop_lane_evaluation'"
+    ).fetchone() is not None:
+        for (sbkt,) in conn.execute(
+            "SELECT DISTINCT bucket FROM seb_edge_stop_lane_evaluation"
+            " WHERE lane=? AND action IN ('SELL_STOP','SELL_TP') AND station_id=? AND event_date=?"
+            "   AND COALESCE(filled_shares, 0.0) > 0.0",
+            (LANE_SEB_EDGE_STOP, station_id, event_date),
+        ).fetchall():
+            if sbkt:
+                stopped_orphan_bkts.add(str(sbkt))
     if not out["completed_pair_b"] and out["filled_by_sub"].get(SUB_LANE_C, 0.0) <= 0.0:
         for p_gid_k, pg in pair_groups_b.items():
             if len(pg["filled_legs"]) == 1:
                 b_f, info_f = next(iter(pg["filled_legs"].items()))
                 b_m = pg["partner_by_bucket"].get(b_f)
-                if b_m and b_m != b_f and b_m not in pg["filled_legs"]:
+                if b_m and b_m != b_f and b_m not in pg["filled_legs"] and str(b_f) not in stopped_orphan_bkts:
                     sh_f = float(info_f["shares"])
                     cost_f = float(info_f["cost_usdc"])
                     out["incomplete_pair_b"] = {
@@ -2043,7 +2087,11 @@ def _cross_lane_seb_overlap(
             elif act_s in {"SELL_STOP", "SELL_TP"} and sh > 0.0 and b_s:
                 sold[b_s] = sold.get(b_s, 0.0) + sh
         for b_s, b_sh in bought.items():
-            if b_sh - sold.get(b_s, 0.0) >= DEFAULT_MIN_ORDER_SHARES - 1e-6:
+            s_sh = sold.get(b_s, 0.0)
+            net_sh = b_sh - s_sh
+            # Unsold short-filled buys (e.g. 4.99 shares) remain active; post-exit dust (<5) is closed.
+            min_active = 0.01 - 1e-9 if s_sh <= 1e-9 else (DEFAULT_MIN_ORDER_SHARES - 1e-6)
+            if net_sh >= min_active:
                 active_buckets.add(b_s)
     if mode == "strict_station_day" and had_any_buy:
         return {"blocked_station_day": True, "active_buckets": active_buckets}
@@ -2492,7 +2540,12 @@ def select_entangled_pair_b(
     min_ratio = float(_finite_float(cfg.get("min_entangle_ratio_b")) or 0.0)
     min_leg_prob = float(_finite_float(cfg.get("min_leg_prob_b")) or 0.0)
     max_b0_bypass_raw = _finite_float(cfg.get("max_bypassed_b0_mass_b"))
-    max_b0_bypass = float(max_b0_bypass_raw) if max_b0_bypass_raw is not None else 1.0
+    if max_b0_bypass_raw is not None:
+        max_b0_bypass = float(max_b0_bypass_raw)
+    elif bool(cfg.get("require_lower_bound_locked_b", True)):
+        max_b0_bypass = 0.22
+    else:
+        max_b0_bypass = 1.0
     max_upper_prob = _finite_float(cfg.get("max_upper_tail_prob_b"))
     forbid_cold_underdog = bool(cfg.get("forbid_cold_underdog_b", False))
     min_edge_b = float(cfg.get("min_seb_pair_edge_b", 0.04) or 0.0)
@@ -2949,6 +3002,8 @@ def plan_obs_vs_fc_shift(
             continue
 
         hard_ex_set_obs = {str(b) for b in (inputs.get("hard_excluded_buckets") or ())}
+        p1_probs_obs = inputs.get("p1_probabilities")
+        pending_zombie_a_bkts: set[str] = set()
         if completing_pair_b is not None and (
             str(completing_pair_b["filled_bucket"]) in hard_ex_set_obs
             or str(completing_pair_b["missing_bucket"]) in hard_ex_set_obs
@@ -2957,8 +3012,19 @@ def plan_obs_vs_fc_shift(
             skip("held")
             continue
         if pending_dead_a_check and not past["filled_buckets_a"].issubset(hard_ex_set_obs):
-            skip("held")
-            continue
+            rem_a = past["filled_buckets_a"] - hard_ex_set_obs
+            if (
+                isinstance(p1_probs_obs, Mapping)
+                and rem_a
+                and all(
+                    (_finite_float(p1_probs_obs.get(b)) is not None and float(_finite_float(p1_probs_obs.get(b))) < _ZOMBIE_UNLOCK_P1_MAX - 1e-12)
+                    for b in rem_a
+                )
+            ):
+                pending_zombie_a_bkts = set(rem_a)
+            else:
+                skip("held")
+                continue
         live_seb_active_buckets = {
             str(b) for b in cross_seb["active_buckets"] if str(b) not in hard_ex_set_obs
         }
@@ -3060,6 +3126,18 @@ def plan_obs_vs_fc_shift(
             continue
 
         rows_by_bucket = {str(r.get("bucket")): r for r in book["buckets"]}
+        if pending_zombie_a_bkts:
+            if not all(
+                _is_bucket_economically_dead(b, rows_by_bucket=rows_by_bucket, p1_probs=p1_probs_obs)
+                for b in pending_zombie_a_bkts
+            ):
+                skip("held")
+                continue
+        if live_seb_active_buckets:
+            live_seb_active_buckets = {
+                b for b in live_seb_active_buckets
+                if not _is_bucket_economically_dead(b, rows_by_bucket=rows_by_bucket, p1_probs=p1_probs_obs)
+            }
         mkt_target_bucket = str(reading["mkt_target_bucket"])
         mkt_target_quote = yes_quote(rows_by_bucket.get(mkt_target_bucket))
         seb_probs = inputs.get("seb_probabilities")
@@ -3447,8 +3525,16 @@ def plan_obs_vs_fc_shift(
                     if wind_raw is not None:
                         wind_c = float(wind_raw)
                         wind_tol = float(cfg.get("wind_oppose_tolerance_c", 0.0))
-                        if (z > 0 and wind_c < -wind_tol - 1e-12) or (z < 0 and wind_c > wind_tol + 1e-12):
-                            refuse_a(f"wind_forcing_opposes:{wind_c:+.2f}_vs_z{z:+d}")
+                        # Align wind direction to bet direction relative to market mode (0-DOF):
+                        # if buying colder than market mode, cold wind supports the cap and warm wind opposes it.
+                        ord_w = [str(x) for x in reading["ordered"]]
+                        mkt_b_w = str(reading.get("mkt_mode_bucket") or "")
+                        if bucket in ord_w and mkt_b_w in ord_w and bucket != mkt_b_w:
+                            wind_dir = 1 if ord_w.index(bucket) > ord_w.index(mkt_b_w) else -1
+                        else:
+                            wind_dir = 1 if z > 0 else (-1 if z < 0 else 0)
+                        if (wind_dir > 0 and wind_c < -wind_tol - 1e-12) or (wind_dir < 0 and wind_c > wind_tol + 1e-12):
+                            refuse_a(f"wind_forcing_opposes:{wind_c:+.2f}_vs_dir{wind_dir:+d}")
                             break
                 if bool(cfg.get("enable_persistence_gate_a", False)):
                     first_h_for_pers = int(resolved_h_start_a) if (enable_tau_a and resolved_h_start_a is not None) else base_min_h_a

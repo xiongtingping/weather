@@ -77,12 +77,13 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["use_pure_p1_b"] is True
     assert cfg_obs["dedup_mode"] == "decouple_a_yield_b"
     assert cfg_obs["max_upper_tail_prob_b"] == pytest.approx(0.15)
+    assert cfg_obs["max_bypassed_b0_mass_b"] == pytest.approx(0.22)
     assert cfg_obs["forbid_cold_underdog_b"] is True
     assert cfg_obs["kelly_sizing_enabled"] is False
     for retired_obs_key in (
         "max_h2p_pos_a", "max_h2p_neg_a", "tau_edge_k_a", "tau_mature_a",
         "min_seb_edge_10h_a", "near_peak_tau_b", "near_peak_h2p_b",
-        "min_entangle_ratio_b", "min_leg_prob_b", "max_bypassed_b0_mass_b",
+        "min_entangle_ratio_b", "min_leg_prob_b",
     ):
         assert retired_obs_key not in cfg_obs
 

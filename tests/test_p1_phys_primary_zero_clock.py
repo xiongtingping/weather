@@ -126,8 +126,8 @@ def test_sublane_b_near_peak_phase_and_entangled_pair_selector() -> None:
     assert sel["selected"] is True
     assert (sel["b1_name"], sel["b2_name"]) == ("20°C", "21°C")
 
-    # Under FINAL_ALL3 live cfg (min_kelly_f_b=0.25, max_bypassed_b0_mass_b retired),
-    # when lower bucket "19°C" steals 0.30 probability mass, (20°C, 21°C) pair has negative edge (-0.090 < 0.065) -> refused by pair_kelly_edge_low!
+    # Under Pack-B live cfg (min_kelly_f_b=0.25, max_bypassed_b0_mass_b=0.22 restored),
+    # when lower bucket "19°C" holds 0.30 > 0.22 probability mass, bypassing it is refused immediately!
     p1_heavy_b0 = {**p1, "19°C": 0.30, "20°C": 0.33, "21°C": 0.32}
     sel_blk = O.select_entangled_pair_b(
         ordered=ORDERED_C,
@@ -142,7 +142,7 @@ def test_sublane_b_near_peak_phase_and_entangled_pair_selector() -> None:
     )
     assert sel_blk["selected"] is False
     assert (sel_blk["b1_name"], sel_blk["b2_name"]) == ("20°C", "21°C")
-    assert str(sel_blk["refusal"]).startswith("pair_kelly_edge_low:")
+    assert sel_blk["refusal"] == "pair_lower_bound_unlocked:20°C_gt_19°C"
     # Explicit legacy max_bypassed_b0_mass_b=0.22 still refuses pair_lower_bound_unlocked cleanly
     sel_blk_leg = O.select_entangled_pair_b(
         ordered=ORDERED_C,

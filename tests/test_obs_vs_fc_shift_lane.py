@@ -662,6 +662,7 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     assert lane_cfg["allow_b_after_dead_a"] is True
     assert lane_cfg["entry_local_hours_c"] == []
     assert lane_cfg["require_lower_bound_locked_b"] is True
+    assert lane_cfg["max_bypassed_b0_mass_b"] == pytest.approx(0.22)
     assert lane_cfg["min_seb_pair_edge_b"] == 0.04
     assert lane_cfg["dedup_mode"] == "decouple_a_yield_b"
     assert lane_cfg["kelly_sizing_enabled"] is False
@@ -676,7 +677,7 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     for retired_k in (
         "max_h2p_pos_a", "max_h2p_neg_a", "tau_edge_k_a", "tau_mature_a", "min_seb_edge_10h_a",
         "near_peak_tau_b", "near_peak_h2p_b", "min_entangle_ratio_b", "min_leg_prob_b",
-        "max_bypassed_b0_mass_b", "kelly_bankroll_usdc", "kelly_fraction",
+        "kelly_bankroll_usdc", "kelly_fraction",
         "kelly_min_stake_usdc", "kelly_max_leg_notional_usdc",
         "postpeak_min_cooling_c", "postpeak_enable_maker_c",
     ):
@@ -1687,7 +1688,7 @@ def test_v8_wind_forcing_agreement_zero_fee_and_b_16h_window(tmp_path, monkeypat
         admission=lambda st, c: {"admitted": True}, pause_flag_path=tmp_path / "no_pause",
     )
     assert r_opp["planned"] == 0
-    assert any(ref.startswith("wind_forcing_opposes:-0.08_vs_z+1") for ref in r_opp["refusals"])
+    assert any(ref.startswith("wind_forcing_opposes:-0.08_vs_dir+1") for ref in r_opp["refusals"])
     # Second poll in hour 11 must be locked (hour_already_evaluated)
     r_opp_locked = L.execute_obs_vs_fc_shift(
         c_oppose, None, transport=_fill_transport([]), now_utc="2026-12-01T03:05:20Z",

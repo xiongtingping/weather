@@ -2939,10 +2939,100 @@ def _cancel_invalidated_maker_orders(
 # Open own positions & Dual-Model Active Stop-Loss pass (Step A).
 
 
+_ZOMBIE_UNLOCK_P1_MAX = 0.005
+
+
+def _walked_bid_depth(
+    book_row: Mapping[str, Any] | None,
+    *,
+    best_bid: float,
+    sell_price: float,
+) -> float:
+    """Cumulative real L2 bid depth (shares) available at or above ``sell_price``."""
+    if not isinstance(book_row, Mapping):
+        return 0.0
+    lvls = book_row.get("bid_levels")
+    if isinstance(lvls, Sequence) and lvls:
+        total = 0.0
+        for lv in lvls:
+            if not isinstance(lv, Mapping):
+                continue
+            px = _finite_float(lv.get("price"))
+            sh = _finite_float(lv.get("shares"))
+            if px is None or sh is None or sh <= 0.0:
+                continue
+            if px >= float(sell_price) - 1e-9:
+                total += float(sh)
+        return round(total, 6)
+    quote = yes_quote(book_row)
+    bs = _finite_float(quote.get("bid_size")) or 0.0
+    return float(bs) if float(best_bid) >= float(sell_price) - 1e-9 else 0.0
+
+
+def _is_bucket_physically_dead_from_canonical(
+    canonical_conn: sqlite3.Connection | None,
+    target_conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    bucket: str,
+) -> bool:
+    """Direct canonical-bounds physical dead-bucket check independent of P0/P1 envelope availability
+    or civil stop_local_hours, enabling 24h immediate hard stop-loss on nocturnal warm advection."""
+    if canonical_conn is None:
+        return False
+    try:
+        has_tbl = canonical_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table'"
+            " AND name='reported_trajectory_canonical_station_day_bounds'"
+        ).fetchone()
+        if has_tbl is None:
+            return False
+        row = canonical_conn.execute(
+            "SELECT observed_max_c FROM reported_trajectory_canonical_station_day_bounds"
+            " WHERE station_id=? AND event_date=? LIMIT 1",
+            (str(station_id), str(event_date)),
+        ).fetchone()
+        obs_max = _finite_float(row[0]) if row else None
+        if obs_max is None:
+            return False
+        mkt = _registry_rows(
+            target_conn, canonical_conn, station_id=station_id, event_date=event_date, outcome=bucket
+        ).get(bucket) or {}
+        reg_raw = mkt.get("registry_json")
+        if not reg_raw:
+            return False
+        reg = json.loads(str(reg_raw)) if isinstance(reg_raw, str) else reg_raw
+        if not isinstance(reg, Mapping):
+            return False
+        hi = _finite_float(reg.get("upper_c"))
+        if hi is None:
+            hi_raw = _finite_float(reg.get("upper"))
+            if hi_raw is not None:
+                unit = str(reg.get("unit") or "").strip().upper()
+                if unit == "F":
+                    hi = (hi_raw - 32.0) * 5.0 / 9.0
+                else:
+                    hi = hi_raw
+        if hi is None:
+            return False
+        from .metar_trajectory import hard_bound_excluded_buckets  # noqa: PLC0415
+
+        return str(bucket) in set(hard_bound_excluded_buckets([str(bucket)], {str(bucket): float(hi)}, float(obs_max)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _open_own_positions(
-    conn: sqlite3.Connection, *, now_utc: str, lookback_days: int
+    conn: sqlite3.Connection,
+    *,
+    now_utc: str,
+    lookback_days: int,
+    include_obs_b_orphans: bool = False,
+    include_unsellable_short_fills: bool = False,
 ) -> list[dict[str, Any]]:
-    """Return all settled/filled single-leg YES positions opened by ``seb_edge_stop`` alone."""
+    """Return all settled/filled single-leg YES positions opened by ``seb_edge_stop``
+    (and optionally unhedged single-leg ``OBS_B`` orphan fills for stop-loss custody)."""
     oldest_day = (_utc(now_utc).date() - timedelta(days=max(1, int(lookback_days) + 1))).isoformat()
     has_intents = _table_exists(conn, "basket_target_order_intents")
     has_rec = _table_exists(conn, "basket_target_order_reconciliations")
@@ -3003,6 +3093,7 @@ def _open_own_positions(
             "bought_notional": 0.0,
             "entry_evidence_hour": None,
             "buy_intent_ids": [],
+            "source_lane": LANE,
         })
         slot["bought_shares"] += filled
         slot["bought_notional"] += notional
@@ -3013,6 +3104,63 @@ def _open_own_positions(
             if slot["entry_evidence_hour"] is None or eh_i > slot["entry_evidence_hour"]:
                 slot["entry_evidence_hour"] = eh_i
         slot["buy_intent_ids"].append(str(intent_id))
+
+    if include_obs_b_orphans and _table_exists(conn, "obs_vs_fc_shift_lane_evaluation"):
+        obs_rows = conn.execute(
+            f"SELECT e.station_id, e.event_date, e.settlement_timezone, e.bucket,"
+            f" e.evidence_hour, e.price, e.filled_shares, e.order_intent_id, e.pair_group_id,"
+            f" i.token_id, i.limit_price, i.state, {rec_sz}, {rec_not}"
+            f" FROM obs_vs_fc_shift_lane_evaluation e"
+            f" JOIN basket_target_order_intents i ON i.order_intent_id = e.order_intent_id"
+            f"{rec_join}"
+            f" WHERE e.lane=? AND e.sub_lane='B_afternoon_2b' AND e.shadow_control=0"
+            f"   AND e.sent=1 AND e.pair_group_id IS NOT NULL AND e.pair_group_id<>''"
+            f"   AND e.event_date>=?"
+            f" ORDER BY e.evaluated_at_utc ASC",
+            (LANE_OBS_VS_FC_SHIFT, oldest_day),
+        ).fetchall()
+        obs_filled_by_pair: dict[str, set[str]] = {}
+        for _st, _day, _tz, bkt, _ev_h, _e_px, e_filled, _iid, pgid, _tok, _lpx, ist, rsz, _rnot in obs_rows:
+            if not pgid or str(ist) in {"prepared", "submitting", "submitted", "reconcile_required"}:
+                continue
+            fchk = float(rsz or 0.0) if float(rsz or 0.0) > 0.0 else float(e_filled or 0.0)
+            if fchk > 1e-9 and bkt:
+                obs_filled_by_pair.setdefault(str(pgid), set()).add(str(bkt))
+        for st, day, tz, bkt, ev_h, e_px, e_filled, intent_id, pgid, token_id, lim_px, i_state, r_sz, r_not in obs_rows:
+            # Only take custody of unhedged single-leg OBS_B orphans (exactly 1 filled leg in pair_group)
+            if not pgid or len(obs_filled_by_pair.get(str(pgid), ())) != 1:
+                continue
+            if str(i_state) in {"prepared", "submitting", "submitted", "reconcile_required"}:
+                continue
+            filled = float(r_sz or 0.0) if float(r_sz or 0.0) > 0.0 else float(e_filled or 0.0)
+            if filled <= 1e-9:
+                continue
+            notional = float(r_not or 0.0)
+            if notional <= 0.0:
+                px_ref = _finite_float(e_px) or _finite_float(lim_px) or 0.0
+                notional = filled * px_ref
+            key = (str(st), str(day), str(bkt))
+            slot = by_leg.setdefault(key, {
+                "station_id": str(st),
+                "event_date": str(day),
+                "settlement_timezone": str(tz or ""),
+                "bucket": str(bkt),
+                "token_id": str(token_id or ""),
+                "bought_shares": 0.0,
+                "bought_notional": 0.0,
+                "entry_evidence_hour": None,
+                "buy_intent_ids": [],
+                "source_lane": "obs_vs_fc_shift_orphan_b",
+            })
+            slot["bought_shares"] += filled
+            slot["bought_notional"] += notional
+            if token_id:
+                slot["token_id"] = str(token_id)
+            if ev_h is not None:
+                eh_i = int(ev_h)
+                if slot["entry_evidence_hour"] is None or eh_i > slot["entry_evidence_hour"]:
+                    slot["entry_evidence_hour"] = eh_i
+            slot["buy_intent_ids"].append(str(intent_id))
 
     positions: list[dict[str, Any]] = []
     for slot in by_leg.values():
@@ -3032,8 +3180,15 @@ def _open_own_positions(
             ).fetchone()
             sold, open_sell = float(row_s[0] or 0.0), False
         rem = _floor_cents(max(0.0, slot["bought_shares"] - sold))
-        # Treat unsellable sub-minimum residual dust (< 5 shares left after a previous exit) as closed.
-        if rem < DEFAULT_MIN_ORDER_SHARES - 1e-6:
+        # When include_unsellable_short_fills=True (used by entry dedup/overlap), preserve
+        # unsold short-filled buys (e.g. 4.99 shares) so they never go invisible; for stop-loss
+        # & daemon wakeups, require >= DEFAULT_MIN_ORDER_SHARES since <5 shares cannot be sold.
+        min_active = (
+            0.01 - 1e-9
+            if (include_unsellable_short_fills and sold <= 1e-9)
+            else (DEFAULT_MIN_ORDER_SHARES - 1e-6)
+        )
+        if rem < min_active:
             continue
         entry_px = round(slot["bought_notional"] / max(slot["bought_shares"], 1e-9), 6)
         positions.append({
@@ -3091,7 +3246,10 @@ def _run_stop_loss_pass(
     tp_max_bid = float(cfg.get("tp_max_bid", 0.96))
 
     positions = _open_own_positions(
-        target_conn, now_utc=now_utc, lookback_days=int(cfg.get("lookback_days", 1))
+        target_conn,
+        now_utc=now_utc,
+        lookback_days=int(cfg.get("lookback_days", 1)),
+        include_obs_b_orphans=True,
     )
     if only_scopes is not None:
         positions = [p for p in positions if (p["station_id"], p["event_date"]) in only_scopes]
@@ -3116,6 +3274,9 @@ def _run_stop_loss_pass(
         if pos["open_sell"]:
             skip("stop_open_sell_exists")
             continue
+        if remaining < DEFAULT_MIN_ORDER_SHARES - 1e-6:
+            skip("stop_below_min_venue_shares")
+            continue
         if not tz_name or not token_id:
             skip("stop_position_metadata_missing")
             continue
@@ -3137,7 +3298,18 @@ def _run_stop_loss_pass(
             skip("stop_not_event_day")
             continue
         local_hour = int(local_dt.hour)
-        if local_hour not in stop_hours:
+
+        # Physical dead-bucket pre-check from canonical station-day bounds so confirmed
+        # dead buckets bypass civil stop_local_hours (23:00-06:59 nocturnal warm advection),
+        # P0 root-switch read_inputs outages, and model clock lag gates.
+        canonical_dead = _is_bucket_physically_dead_from_canonical(
+            canonical_conn,
+            target_conn,
+            station_id=station_id,
+            event_date=event_date,
+            bucket=bucket,
+        )
+        if local_hour not in stop_hours and not canonical_dead:
             skip("stop_outside_hours")
             continue
 
@@ -3152,25 +3324,34 @@ def _run_stop_loss_pass(
 
         inputs, err = read_inputs(target_conn, station_id, event_date, now_utc)
         if inputs is None:
-            skip(f"stop_{err or 'inputs_unavailable'}")
-            continue
+            if not canonical_dead:
+                skip(f"stop_{err or 'inputs_unavailable'}")
+                continue
+            inputs = {
+                "evidence_hour": local_hour,
+                "hard_excluded_buckets": [bucket],
+                "p_seb": {bucket: 0.0},
+                "p1": {bucket: 0.0},
+                "p_exec": {bucket: 0.0},
+                "evidence_mode": "CANONICAL_DEAD_FALLBACK",
+            }
 
         ev_hour = int(inputs["evidence_hour"])
-        stop_clock_cfg = {
-            **cfg,
-            "max_evidence_lag_hours": int(cfg.get("stop_max_evidence_lag_hours", 1)),
-        }
-        ev_err = _evidence_clock_refusal(
-            local_hour=local_hour,
-            ev_hour=ev_hour,
-            model_age_seconds=inputs.get("model_age_seconds"),
-            cfg=stop_clock_cfg,
-        )
-        if ev_err:
-            skip(f"stop_{ev_err}")
-            continue
-        is_dead = bucket in {str(x) for x in (inputs.get("hard_excluded_buckets") or ())}
+        is_dead = canonical_dead or (bucket in {str(x) for x in (inputs.get("hard_excluded_buckets") or ())})
         if not is_dead:
+            stop_clock_cfg = {
+                **cfg,
+                "max_evidence_lag_hours": int(cfg.get("stop_max_evidence_lag_hours", 1)),
+            }
+            ev_err = _evidence_clock_refusal(
+                local_hour=local_hour,
+                ev_hour=ev_hour,
+                model_age_seconds=inputs.get("model_age_seconds"),
+                cfg=stop_clock_cfg,
+            )
+            if ev_err:
+                skip(f"stop_{ev_err}")
+                continue
             # P1-1: Enforce canonical observation freshness + transit guard before p1_mid soft stop-loss
             # (confirmed physical dead buckets remain 100% exempt so hard stops execute immediately).
             obs_fresh_err = canonical_observation_freshness_refusal(
@@ -3417,7 +3598,24 @@ def _run_stop_loss_pass(
         if exit_action == ACTION_SELL_TP and sell_price < entry_px + tp_min_net_gain - 1e-9:
             refuse_stop("tp_gain_below_min_after_tick")
             continue
-        send_shares = _sendable_sell_shares(sell_price, capped_shares)
+
+        # Anti-<5-share dust guard on real multi-level L2 bid depth:
+        # if FAK against bid_levels >= sell_price would leave an unsellable (0, min_shares) tail,
+        # trim to (capped_shares - min_shares) when >= min_shares so the remainder stays sellable,
+        # otherwise defer until bid depth clears the whole leg cleanly.
+        target_sell_shares = capped_shares
+        if exit_action == ACTION_SELL_STOP and exit_order_type == "FAK" and best_bid is not None:
+            l2_bid_sh = _walked_bid_depth(book_row, best_bid=float(best_bid), sell_price=sell_price)
+            rem_after_fak = max(0.0, capped_shares - l2_bid_sh)
+            if 1e-6 < rem_after_fak < float(min_shares) - 1e-6:
+                trimmed = _floor_cents(capped_shares - float(min_shares))
+                if trimmed + 1e-9 >= float(min_shares):
+                    target_sell_shares = trimmed
+                else:
+                    refuse_stop(f"stop_would_leave_unsellable_dust:{rem_after_fak:.2f}<{float(min_shares):.0f}")
+                    continue
+
+        send_shares = _sendable_sell_shares(sell_price, target_sell_shares)
         if send_shares is None or send_shares + 1e-9 < float(min_shares):
             refuse_stop(f"stop_below_min_size:{0.0 if send_shares is None else send_shares:.2f}<{float(min_shares):.2f}")
             continue
@@ -3732,7 +3930,10 @@ def plan_seb_edge_stop(
     open_1b_buckets_by_scope: dict[tuple[str, str], set[str]] = {}
     open_sell_scopes: set[tuple[str, str]] = set()
     for p in _open_own_positions(
-        target_conn, now_utc=now_utc, lookback_days=int(cfg.get("lookback_days", 1))
+        target_conn,
+        now_utc=now_utc,
+        lookback_days=int(cfg.get("lookback_days", 1)),
+        include_unsellable_short_fills=True,
     ):
         sc_key = (p["station_id"], p["event_date"])
         open_1b_buckets_by_scope.setdefault(sc_key, set()).add(str(p["bucket"]))
@@ -3816,6 +4017,35 @@ def plan_seb_edge_stop(
         scope_open_bkts = open_1b_buckets_by_scope.get((station_id, event_date), set())
         live_open_1b_bkts = scope_open_bkts - hard_ex_set
         dead_open_1b_bkts = scope_open_bkts & hard_ex_set
+        prefetched_book: dict[str, Any] | None = None
+        if live_open_1b_bkts and not is_legacy_v1:
+            p1_map_z = inputs.get("p1")
+            if isinstance(p1_map_z, Mapping) and all(
+                (_finite_float(p1_map_z.get(b)) is not None and float(_finite_float(p1_map_z.get(b))) < _ZOMBIE_UNLOCK_P1_MAX - 1e-12)
+                for b in live_open_1b_bkts
+            ):
+                prefetched_book, _pb_err = _book(
+                    target_conn, manifest_root(),
+                    station_id=station_id, event_date=event_date,
+                    now_utc=now_utc,
+                    fresh_seconds=float(cfg.get("send_book_fresh_seconds", 60.0)),
+                    live=cfg.get("live_ws_book", True) is True,
+                )
+                if prefetched_book is not None:
+                    pb_by_bkt = {
+                        str(r.get("bucket")): r
+                        for r in (prefetched_book.get("buckets") or ())
+                        if isinstance(r, Mapping) and r.get("bucket") is not None
+                    }
+                    stop_min_bid_z = float(cfg.get("stop_min_bid", 0.02))
+                    zombie_dead = {
+                        b for b in live_open_1b_bkts
+                        if (_finite_float(yes_quote(pb_by_bkt.get(b)).get("bid")) is None)
+                        or float(_finite_float(yes_quote(pb_by_bkt.get(b)).get("bid")) or 0.0) < stop_min_bid_z - 1e-9
+                    }
+                    if zombie_dead:
+                        live_open_1b_bkts = live_open_1b_bkts - zombie_dead
+                        dead_open_1b_bkts = dead_open_1b_bkts | zombie_dead
         completing_2b = bool(
             completing_2b_candidate
             and inc_2b is not None
@@ -3949,13 +4179,16 @@ def plan_seb_edge_stop(
             skip("sat_mode_degraded_dropout")
             continue
 
-        book, book_err = _book(
-            target_conn, manifest_root(),
-            station_id=station_id, event_date=event_date,
-            now_utc=now_utc,
-            fresh_seconds=float(cfg.get("send_book_fresh_seconds", 60.0)),
-            live=cfg.get("live_ws_book", True) is True,
-        )
+        if prefetched_book is not None:
+            book, book_err = prefetched_book, None
+        else:
+            book, book_err = _book(
+                target_conn, manifest_root(),
+                station_id=station_id, event_date=event_date,
+                now_utc=now_utc,
+                fresh_seconds=float(cfg.get("send_book_fresh_seconds", 60.0)),
+                live=cfg.get("live_ws_book", True) is True,
+            )
         if book is None:
             skip(book_err or "book_unavailable")
             continue

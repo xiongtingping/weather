@@ -1,0 +1,421 @@
+"""Regression unit tests for approved Pack-B COMBO_SAFE_FL55 execution/microstructure fixes."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bayes_basket_target import (  # noqa: E402
+    exit_orders,
+    lane_common,
+    lane_orders,
+    obs_vs_fc_shift_lane as obs_lane,
+    seb_edge_stop_lane as seb_lane,
+    strategy_lanes,
+)
+from bayes_basket_target.atomic_ledger import apply_target_ledger_schema  # noqa: E402
+
+
+def _new_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    apply_target_ledger_schema(conn)
+    obs_lane.ensure_lane_schema(conn)
+    seb_lane.ensure_lane_schema(conn)
+    return conn
+
+
+def test_b2_active_window_keeps_stop_24h_and_canonical_dead_bypasses_hours_and_read_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1) active_window_tags_for_scope keeps STOP active at 23:00 and 03:00 local for open positions
+    tags_23 = lane_common.active_window_tags_for_scope(
+        station_id="EGLC",
+        event_date="2026-12-24",
+        tz_name="Europe/London",
+        unit="C",
+        now_utc_dt=datetime(2026, 12, 24, 23, 30, tzinfo=timezone.utc),
+        cfg_seb={"enabled": True, "entry_local_hours": [7, 8, 9, 10], "stop_local_hours": [7, 8, 9, 10]},
+        has_open_seb_position=True,
+    )
+    assert "STOP" in tags_23
+
+    # 2) Canonical physical dead bucket executes SELL_STOP at 23:30 local even when read_inputs returns None!
+    conn = _new_db()
+    canonical = sqlite3.connect(":memory:")
+    canonical.execute(
+        "CREATE TABLE reported_trajectory_canonical_station_day_bounds"
+        " (station_id TEXT, event_date TEXT, observed_max_c REAL)"
+    )
+    canonical.execute(
+        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES ('EGLC','2026-12-24',12.0)"
+    )
+    conn.execute(
+        "CREATE TABLE basket_target_market_registry ("
+        " station_id TEXT, event_date TEXT, outcome TEXT, yes_token TEXT, market_accepting_orders INTEGER,"
+        " tick_size REAL, min_size REAL, registry_json TEXT, refreshed_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('EGLC','2026-12-24','10°C','tok_10',1,0.01,5.0,?,'2026-12-24T23:00:00Z')",
+        (json.dumps({"upper_c": 10.5, "unit": "C", "accepting_orders": True}),),
+    )
+    # Seed filled SEB_1B buy of 10 shares
+    conn.execute(
+        "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,settlement_timezone,"
+        "strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
+        " VALUES('c1','p1','EGLC','2026-12-24','Europe/London','basket',?,4.0,'settled','2026-12-24T10:00:00Z','2026-12-24T10:00:00Z')",
+        ("a" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('sebedge_b1','d1','c1','10°C','tok_10','YES','BUY',0.40,10.0,4.0,'filled',1,'sebedge_b1','{}',?,'2026-12-24T10:00:00Z')",
+        ("b" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations(order_intent_id,exchange_order_id,state,filled_size,"
+        "filled_notional_usdc,updated_at) VALUES('sebedge_b1','0xb1','resolved_filled',10.0,4.0,'2026-12-24T10:00:01Z')"
+    )
+    seb_lane._record(
+        conn,
+        {
+            "action": seb_lane.ACTION_BUY,
+            "rule_version": seb_lane.RULE_VERSION,
+            "station_id": "EGLC",
+            "event_date": "2026-12-24",
+            "settlement_timezone": "Europe/London",
+            "bucket": "10°C",
+            "evidence_hour": 10,
+            "evaluated_at_utc": "2026-12-24T10:00:00Z",
+            "price": 0.40,
+            "shares": 10.0,
+            "cost_usdc": 4.0,
+            "sent": 1,
+            "filled_shares": 10.0,
+            "order_intent_id": "sebedge_b1",
+        },
+    )
+
+    monkeypatch.setattr(exit_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(exit_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(
+        seb_lane,
+        "_book",
+        lambda *_a, **_kw: (
+            {
+                "snapshot_id": "snap1",
+                "book_source": "ws",
+                "observed_at": "2026-12-24T23:30:00Z",
+                "age_seconds": 1.0,
+                "buckets": [
+                    {
+                        "bucket": "10°C",
+                        "bid_price": 0.15,
+                        "ask_price": 0.18,
+                        "bid_size": 20.0,
+                        "price_tick_size": 0.01,
+                        "bid_levels": [{"price": 0.15, "shares": 20.0}],
+                    }
+                ],
+            },
+            None,
+        ),
+    )
+
+    sent_payloads: list[dict[str, Any]] = []
+
+    def _ok_sell(_path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent_payloads.append(payload)
+        return {"ok": True, "orderID": "0xs1", "status": "matched", "shares_matched": payload["size"], "size_matched": payload["size"]}
+
+    res = seb_lane._run_stop_loss_pass(
+        conn,
+        canonical,
+        now_utc="2026-12-24T23:30:00Z",
+        cfg={**seb_lane.SEB_EDGE_STOP_DEFAULT_SETTINGS, "stop_local_hours": [7, 8, 9, 10, 22]},
+        manifest_root=lambda: None,
+        transport=_ok_sell,
+        live_submit_authorized=True,
+        read_inputs=lambda *_a: (None, "p0_root_switching"),
+        position_reader=lambda _t: {"ok": True, "shares": 10.0},
+    )
+    assert res["triggered"] == 1
+    assert res["filled"] == 1
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["size"] == pytest.approx(10.0)
+
+
+def test_b3_short_fill_499_visibility_and_l2_stop_anti_dust_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _new_db()
+    # 1) Unsold 4.99-share short-filled buy MUST remain visible in _open_own_positions & _cross_lane_seb_overlap
+    conn.execute(
+        "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,settlement_timezone,"
+        "strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
+        " VALUES('c499','p499','WSSS','2026-12-24','Asia/Singapore','basket',?,2.0,'settled','2026-12-24T04:00:00Z','2026-12-24T04:00:00Z')",
+        ("1" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('sebedge_499','d499','c499','31°C','tok_31','YES','BUY',0.40,5.0,2.0,'filled',1,'sebedge_499','{}',?,'2026-12-24T04:00:00Z')",
+        ("2" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations(order_intent_id,exchange_order_id,state,filled_size,"
+        "filled_notional_usdc,updated_at) VALUES('sebedge_499','0x499','resolved_filled',4.99,1.996,'2026-12-24T04:00:01Z')"
+    )
+    seb_lane._record(
+        conn,
+        {
+            "action": seb_lane.ACTION_BUY,
+            "rule_version": seb_lane.RULE_VERSION,
+            "station_id": "WSSS",
+            "event_date": "2026-12-24",
+            "settlement_timezone": "Asia/Singapore",
+            "bucket": "31°C",
+            "evidence_hour": 12,
+            "evaluated_at_utc": "2026-12-24T04:00:00Z",
+            "price": 0.40,
+            "shares": 5.0,
+            "cost_usdc": 2.0,
+            "sent": 1,
+            "filled_shares": 4.99,
+            "order_intent_id": "sebedge_499",
+        },
+    )
+    own_pos = seb_lane._open_own_positions(
+        conn, now_utc="2026-12-24T05:00:00Z", lookback_days=1, include_unsellable_short_fills=True
+    )
+    assert len(own_pos) == 1 and own_pos[0]["remaining_shares"] == pytest.approx(4.99)
+    # Default stop-loss/daemon view ignores unsellable <5-share legs to avoid 24h spin-wakeups
+    assert seb_lane._open_own_positions(conn, now_utc="2026-12-24T05:00:00Z", lookback_days=1) == []
+    ov = obs_lane._cross_lane_seb_overlap(
+        conn, station_id="WSSS", event_date="2026-12-24", dedup_mode="decouple_a_yield_b", station_open_orders=[]
+    )
+    assert "31°C" in ov["active_buckets"]
+
+    # 2) _walked_bid_depth sums multi-level L2 bids >= sell_price accurately
+    row = {
+        "bid_levels": [
+            {"price": 0.30, "shares": 4.0},
+            {"price": 0.29, "shares": 8.0},
+            {"price": 0.28, "shares": 50.0},
+        ]
+    }
+    assert seb_lane._walked_bid_depth(row, best_bid=0.30, sell_price=0.29) == pytest.approx(12.0)
+
+    # 3) Anti-<5-share dust guard: 15.2 shares with 11.57 bid depth trims to 10.20 (leaving 5.00 sellable)
+    conn2 = _new_db()
+    conn2.execute(
+        "CREATE TABLE basket_target_market_registry ("
+        " station_id TEXT, event_date TEXT, outcome TEXT, yes_token TEXT, market_accepting_orders INTEGER,"
+        " tick_size REAL, min_size REAL, registry_json TEXT, refreshed_at TEXT)"
+    )
+    conn2.execute(
+        "INSERT INTO basket_target_market_registry VALUES ('WSSS','2026-12-24','31°C','tok_31',1,0.01,5.0,'{}','2026-12-24T05:00:00Z')"
+    )
+    conn2.execute(
+        "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,settlement_timezone,"
+        "strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
+        " VALUES('c15','p15','WSSS','2026-12-24','Asia/Singapore','basket',?,6.0,'settled','2026-12-24T04:00:00Z','2026-12-24T04:00:00Z')",
+        ("3" * 64,),
+    )
+    conn2.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('sebedge_15','d15','c15','31°C','tok_31','YES','BUY',0.40,15.2,6.08,'filled',1,'sebedge_15','{}',?,'2026-12-24T04:00:00Z')",
+        ("4" * 64,),
+    )
+    conn2.execute(
+        "INSERT INTO basket_target_order_reconciliations(order_intent_id,exchange_order_id,state,filled_size,"
+        "filled_notional_usdc,updated_at) VALUES('sebedge_15','0x15','resolved_filled',15.2,6.08,'2026-12-24T04:00:01Z')"
+    )
+    seb_lane._record(
+        conn2,
+        {
+            "action": seb_lane.ACTION_BUY,
+            "rule_version": seb_lane.RULE_VERSION,
+            "station_id": "WSSS",
+            "event_date": "2026-12-24",
+            "settlement_timezone": "Asia/Singapore",
+            "bucket": "31°C",
+            "evidence_hour": 12,
+            "evaluated_at_utc": "2026-12-24T04:00:00Z",
+            "price": 0.40,
+            "shares": 15.2,
+            "cost_usdc": 6.08,
+            "sent": 1,
+            "filled_shares": 15.2,
+            "order_intent_id": "sebedge_15",
+        },
+    )
+    monkeypatch.setattr(exit_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(exit_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(
+        seb_lane,
+        "_book",
+        lambda *_a, **_kw: (
+            {
+                "snapshot_id": "snap_wsss",
+                "book_source": "ws",
+                "observed_at": "2026-12-24T05:30:00Z",
+                "age_seconds": 1.0,
+                "buckets": [
+                    {
+                        "bucket": "31°C",
+                        "bid_price": 0.30,
+                        "ask_price": 0.32,
+                        "bid_size": 11.57,
+                        "price_tick_size": 0.01,
+                        "bid_levels": [{"price": 0.30, "shares": 11.57}],
+                    }
+                ],
+            },
+            None,
+        ),
+    )
+    sent_sz: list[float] = []
+    seb_lane._run_stop_loss_pass(
+        conn2,
+        None,
+        now_utc="2026-12-24T05:30:00Z",
+        cfg={**seb_lane.SEB_EDGE_STOP_DEFAULT_SETTINGS, "stop_local_hours": [13]},
+        manifest_root=lambda: None,
+        transport=lambda _p, pl: sent_sz.append(pl["size"]) or {"ok": True, "orderID": "0xs2", "status": "matched", "shares_matched": pl["size"], "size_matched": pl["size"]},
+        live_submit_authorized=True,
+        read_inputs=lambda *_a: ({"evidence_hour": 13, "p_seb": {"31°C": 0.05}, "p1": {"31°C": 0.05}, "p_exec": {"31°C": 0.05}, "hard_excluded_buckets": []}, None),
+        position_reader=lambda _t: {"ok": True, "shares": 15.2},
+    )
+    assert len(sent_sz) == 1
+    assert sent_sz[0] == pytest.approx(10.20)  # leaves 5.00 sellable instead of 3.63 dead dust!
+
+
+def test_b4_obs_b_lower_bound_lock_022_and_orphan_stop_custody() -> None:
+    # 1) Live config & defaults carry max_bypassed_b0_mass_b == 0.22
+    lanes = strategy_lanes.load_strategy_lanes()["lanes"]
+    assert lanes["obs_vs_fc_shift"]["max_bypassed_b0_mass_b"] == pytest.approx(0.22)
+
+    # 2) select_entangled_pair_b rejects bypassing a 48% alive b0 even if max_bypassed_b0_mass_b omitted when lock=True
+    sel = obs_lane.select_entangled_pair_b(
+        ordered=["20°C", "21°C", "22°C"],
+        rows_by_bucket={
+            "20°C": {"best_ask": 0.45, "best_bid": 0.43, "ask_levels": [{"price": 0.45, "shares": 50}]},
+            "21°C": {"best_ask": 0.30, "best_bid": 0.28, "ask_levels": [{"price": 0.30, "shares": 50}]},
+            "22°C": {"best_ask": 0.20, "best_bid": 0.18, "ask_levels": [{"price": 0.20, "shares": 50}]},
+        },
+        registry_rows={
+            "20°C": {"tick_size": 0.01, "min_size": 5.0},
+            "21°C": {"tick_size": 0.01, "min_size": 5.0},
+            "22°C": {"tick_size": 0.01, "min_size": 5.0},
+        },
+        p1_probs={"20°C": 0.48, "21°C": 0.30, "22°C": 0.22},
+        seb_probs={"20°C": 0.48, "21°C": 0.30, "22°C": 0.22},
+        hard_excluded_buckets=[],
+        min_live_idx=0,
+        stake_b=3.0,
+        cfg={"require_lower_bound_locked_b": True, "use_pure_p1_b": True, "afternoon_min_leg_ask": 0.15, "min_seb_pair_edge_b": 0.04},
+    )
+    # Must NOT pick ("21°C", "22°C") bypassing 48% mass on "20°C"!
+    assert sel.get("buckets") != ("21°C", "22°C")
+
+    # 3) OBS_B single-leg orphan is picked up by seb_lane._open_own_positions(include_obs_b_orphans=True)
+    conn = _new_db()
+    conn.execute(
+        "INSERT INTO basket_target_execution_cycles(cycle_id,plan_id,station_id,event_date,settlement_timezone,"
+        "strategy_lane,plan_sha256,requested_reserve_usdc,state,created_at,updated_at)"
+        " VALUES('c_ob','p_ob','ZGSZ','2026-12-24','Asia/Shanghai','basket',?,1.1,'settled','2026-12-24T06:00:00Z','2026-12-24T06:00:00Z')",
+        ("5" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_intents(order_intent_id,decision_id,cycle_id,bucket,token_id,side,order_action,"
+        "limit_price,requested_size,requested_notional_usdc,state,live_submit_authorized,idempotency_key,intent_json,"
+        "intent_sha256,created_at)"
+        " VALUES('obsshift_leg1','d_ob','c_ob','21°C','tok_zgsz_21','YES','BUY',0.15,7.33,1.10,'filled',1,'obsshift_leg1','{}',?,'2026-12-24T06:00:00Z')",
+        ("6" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO basket_target_order_reconciliations(order_intent_id,exchange_order_id,state,filled_size,"
+        "filled_notional_usdc,updated_at) VALUES('obsshift_leg1','0xob1','resolved_filled',7.33,1.10,'2026-12-24T06:00:01Z')"
+    )
+    obs_lane._record(
+        conn,
+        {
+            "sub_lane": obs_lane.SUB_LANE_B,
+            "pair_group_id": "obsshift_pair_test1",
+            "pair_leg_index": 1,
+            "pair_other_bucket": "22°C",
+            "station_id": "ZGSZ",
+            "event_date": "2026-12-24",
+            "settlement_timezone": "Asia/Shanghai",
+            "bucket": "21°C",
+            "evidence_hour": 14,
+            "zone": 0,
+            "evaluated_at_utc": "2026-12-24T06:00:00Z",
+            "rule_version": obs_lane.RULE_VERSION,
+            "price": 0.15,
+            "shares": 7.33,
+            "cost_usdc": 1.10,
+            "sent": 1,
+            "filled_shares": 7.33,
+            "order_intent_id": "obsshift_leg1",
+        },
+    )
+    # Own positions without orphans = 0; with orphans = 1 (7.33 shares)
+    assert seb_lane._open_own_positions(conn, now_utc="2026-12-24T07:00:00Z", lookback_days=1, include_obs_b_orphans=False) == []
+    orphans = seb_lane._open_own_positions(conn, now_utc="2026-12-24T07:00:00Z", lookback_days=1, include_obs_b_orphans=True)
+    assert len(orphans) == 1
+    assert orphans[0]["source_lane"] == "obs_vs_fc_shift_orphan_b"
+    assert orphans[0]["remaining_shares"] == pytest.approx(7.33)
+
+
+def test_b5_headroom_floor_55_and_intra_cycle_consumed_ask_depth_overlay() -> None:
+    # 1) 5.5~6.2 shares at 0.50 ask now pass for 5.0-share venue floor, while 5.0 exact stays refused (0.5 cushion)
+    bk_50 = {"best_ask": 0.50, "best_bid": 0.48, "ask_levels": [{"price": 0.50, "shares": 5.0}]}
+    bk_55 = {"best_ask": 0.50, "best_bid": 0.48, "ask_levels": [{"price": 0.50, "shares": 5.5}]}
+    r50 = obs_lane.small_stake_taker_take(bk_50, 3.0, tick_size=0.01, min_shares=5.0, min_ask_depth_usdc=2.0)
+    r55 = obs_lane.small_stake_taker_take(bk_55, 3.0, tick_size=0.01, min_shares=5.0, min_ask_depth_usdc=2.0)
+    assert r50["refusal"] is not None
+    assert r55["refusal"] is None and r55["shares"] == pytest.approx(5.0)
+
+    # 2) Intra-cycle consumed ask-depth overlay deducts top level until WS observed_at advances past fill
+    conn = _new_db()
+    lane_common.record_consumed_ask_depth(
+        conn,
+        station_id="EGLC",
+        event_date="2026-12-24",
+        bucket="10°C",
+        observed_at_utc="2026-12-24T10:00:05Z",
+        consumed_usdc=2.50,
+    )
+    raw_bkts = [
+        {
+            "bucket": "10°C",
+            "ask_price": 0.50,
+            "best_ask": 0.50,
+            "ask_size": 5.0,
+            "ask_levels": [{"price": 0.50, "shares": 5.0}, {"price": 0.52, "shares": 10.0}],
+        }
+    ]
+    # Pre-fill snapshot (10:00:02Z <= 10:00:05Z): top 0.50 level fully consumed -> moves to 0.52!
+    deducted = lane_common._apply_consumed_ask_depth_overlay(
+        conn, station_id="EGLC", event_date="2026-12-24", buckets=raw_bkts, observed_at="2026-12-24T10:00:02Z"
+    )
+    assert deducted[0]["ask_price"] == pytest.approx(0.52)
+    assert deducted[0]["ask_levels"][0]["shares"] == pytest.approx(10.0)
+    # Post-fill snapshot (10:00:08Z > 10:00:05Z): overlay auto-expires!
+    fresh = lane_common._apply_consumed_ask_depth_overlay(
+        conn, station_id="EGLC", event_date="2026-12-24", buckets=raw_bkts, observed_at="2026-12-24T10:00:08Z"
+    )
+    assert fresh[0]["ask_price"] == pytest.approx(0.50)

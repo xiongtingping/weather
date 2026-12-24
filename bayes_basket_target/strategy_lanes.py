@@ -80,6 +80,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "allowed_units_a": ["C"],
     "live_zones_a": [-2, -1, 1, 2],
     "require_lower_bound_locked_b": True,
+    "max_bypassed_b0_mass_b": 0.22,
     "require_current_evidence_hour": True,
     "record_zone_zero_control": True,
     "baseline_a": "p0_mu_bucket",

@@ -596,6 +596,13 @@ def live_ws_snapshot(
         observed_at=observed_at,
         shard_dir=shard_dir,
     )
+    enriched_buckets = _apply_consumed_ask_depth_overlay(
+        target_conn,
+        station_id=station_id,
+        event_date=event_date,
+        buckets=enriched_buckets,
+        observed_at=observed_at,
+    )
     return {
         "snapshot_id": snap_id,
         "buckets": enriched_buckets,
@@ -720,6 +727,7 @@ def account_equity_table_present(conn: sqlite3.Connection) -> bool:
 
 
 _RECENT_CASH_SPEND: dict[str, list[tuple[str, float]]] = {}
+_RECENT_ASK_DEPTH_SPEND: dict[str, dict[tuple[str, str, str], list[tuple[str, float]]]] = {}
 
 
 def _cash_scope_key(conn: sqlite3.Connection) -> str:
@@ -732,6 +740,96 @@ def _cash_scope_key(conn: sqlite3.Connection) -> str:
     except sqlite3.Error:
         pass
     return f"mem:{id(conn)}"
+
+
+def record_consumed_ask_depth(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    bucket: str,
+    observed_at_utc: str,
+    consumed_usdc: float,
+) -> None:
+    """Record live top-of-book ask notional just consumed by a fill so a same-cycle
+    downstream lane (e.g. OBS_A -> SEB -> OBS_B) reading the same pre-fill WS snapshot
+    sees the reduced L2 depth immediately, auto-expiring once a newer WS snapshot arrives."""
+    amt = float(consumed_usdc or 0.0)
+    ts = str(observed_at_utc or "").strip()
+    st, day, bkt = str(station_id or "").strip(), str(event_date or "").strip(), str(bucket or "").strip()
+    if amt <= 1e-9 or not ts or not st or not day or not bkt:
+        return
+    scope_map = _RECENT_ASK_DEPTH_SPEND.setdefault(_cash_scope_key(conn), {})
+    entries = scope_map.setdefault((st, day, bkt), [])
+    entries.append((ts, amt))
+    if len(entries) > 32:
+        del entries[:-32]
+
+
+def _apply_consumed_ask_depth_overlay(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    buckets: Sequence[Mapping[str, Any]],
+    observed_at: str,
+) -> list[dict[str, Any]]:
+    """Deduct intra-cycle consumed ask USDC from any bucket whose WS snapshot ``observed_at``
+    is older than or equal to the fill timestamp; auto-prunes once WS advances past the fill."""
+    scope_map = _RECENT_ASK_DEPTH_SPEND.get(_cash_scope_key(conn))
+    if not scope_map:
+        return [dict(b) for b in buckets]
+    obs_ts = str(observed_at or "").strip()
+    out: list[dict[str, Any]] = []
+    for row in buckets:
+        bkt = str(row.get("bucket") or "").strip()
+        key = (str(station_id), str(event_date), bkt)
+        entries = scope_map.get(key)
+        if not entries:
+            out.append(dict(row))
+            continue
+        if obs_ts:
+            entries[:] = [(ts, amt) for ts, amt in entries if ts >= obs_ts]
+        if not entries:
+            scope_map.pop(key, None)
+            out.append(dict(row))
+            continue
+        rem_u = sum(amt for _ts, amt in entries)
+        if rem_u <= 1e-9:
+            out.append(dict(row))
+            continue
+        r2 = dict(row)
+        lvls = r2.get("ask_levels")
+        if isinstance(lvls, Sequence) and lvls:
+            new_lvls: list[dict[str, Any]] = []
+            for lv in lvls:
+                if not isinstance(lv, Mapping):
+                    continue
+                px = float(lv.get("price") or 0.0)
+                sh = float(lv.get("shares") or 0.0)
+                if px <= 0.0 or sh <= 0.0:
+                    continue
+                lv_usd = px * sh
+                if rem_u >= lv_usd - 1e-9:
+                    rem_u -= lv_usd
+                    continue
+                if rem_u > 0.0:
+                    sh = max(0.0, (lv_usd - rem_u) / px)
+                    rem_u = 0.0
+                if sh > 1e-6:
+                    new_lvls.append({**dict(lv), "price": px, "shares": round(sh, 4)})
+            r2["ask_levels"] = new_lvls
+            r2["ask_available"] = bool(new_lvls)
+            if new_lvls:
+                r2["ask_price"] = float(new_lvls[0]["price"])
+                r2["best_ask"] = float(new_lvls[0]["price"])
+                r2["ask_size"] = float(new_lvls[0]["shares"])
+            else:
+                r2["ask_price"] = None
+                r2["best_ask"] = None
+                r2["ask_size"] = 0.0
+        out.append(r2)
+    return out
 
 
 def record_cash_spend(conn: sqlite3.Connection, *, observed_at_utc: str, spent_usdc: float) -> None:
@@ -896,9 +994,9 @@ def active_window_tags_for_scope(
         if h in hrs_rb:
             tags.append("RB")
         if has_open_seb_position:
-            hrs_stop = {int(x) for x in (cfg_seb.get("stop_local_hours") or (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21))}
-            if h in hrs_stop or bool(cfg_seb.get("enable_maker_wide", False)):
-                tags.append("STOP")
+            # Always keep STOP active on event day for open positions so confirmed
+            # physical dead buckets can exit 24h (including nocturnal 23:00-06:59 warm advection).
+            tags.append("STOP")
     if isinstance(cfg_no, Mapping) and bool(cfg_no.get("enabled")):
         hrs_no = {int(x) for x in (cfg_no.get("entry_local_hours") or (10, 11, 12, 13, 14, 15, 16, 17))}
         if h in hrs_no:

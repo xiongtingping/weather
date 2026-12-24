@@ -285,9 +285,18 @@ def send_lane_buy(
         else (notional if receipt.get("state") in {"submitted", "reconcile_required"} else 0.0)
     )
     if spent_live > 0.0:
-        from .lane_common import record_cash_spend  # noqa: PLC0415
+        from .lane_common import record_cash_spend, record_consumed_ask_depth  # noqa: PLC0415
 
         record_cash_spend(conn, observed_at_utc=observed, spent_usdc=spent_live)
+        if matched_notional > 0.0 and not bool(body.get("post_only")):
+            record_consumed_ask_depth(
+                conn,
+                station_id=station_id,
+                event_date=event_date,
+                bucket=bucket,
+                observed_at_utc=observed,
+                consumed_usdc=float(matched_notional),
+            )
     _close_cycle(conn, cycle_id, decision_id)
     return entry
 

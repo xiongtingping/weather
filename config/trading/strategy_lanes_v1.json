@@ -71,6 +71,7 @@
         2
       ],
       "require_lower_bound_locked_b": true,
+      "max_bypassed_b0_mass_b": 0.22,
       "require_current_evidence_hour": true,
       "max_evidence_lag_hours": 0,
       "max_model_age_seconds": 600.0,

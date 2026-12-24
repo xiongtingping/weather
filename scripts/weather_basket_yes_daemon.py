@@ -4305,7 +4305,9 @@ def _filter_active_window_scopes(
                 if _seb_mod._table_exists(conn, _seb_mod.EVALUATION_TABLE):
                     open_seb_scopes = {
                         (str(p["station_id"]), str(p["event_date"]))
-                        for p in _seb_mod._open_own_positions(conn, now_utc=at_utc, lookback_days=2)
+                        for p in _seb_mod._open_own_positions(
+                            conn, now_utc=at_utc, lookback_days=2, include_obs_b_orphans=True,
+                        )
                     } | _seb_mod._open_resting_maker_scopes(conn)
                     _DAEMON_CYCLE_CACHE["open_seb_scopes"] = (now_m, frozenset(open_seb_scopes))
             except Exception:  # noqa: BLE001
@@ -4464,6 +4466,8 @@ def run_fast_react_lanes(
             )
         except Exception as exc:  # noqa: BLE001
             obs_b_fast = {"ok": False, "error": f"{type(exc).__name__}:{exc}"[:180]}
+        if isinstance(obs_b_fast, Mapping) and obs_b_fast.get("filled"):
+            _DAEMON_CYCLE_CACHE.pop("open_seb_scopes", None)
         out["obs_vs_fc_shift"] = _merge_obs_shift_receipts(obs_a_fast, obs_b_fast)
     if no_scopes and lane_enabled(LANE_TAIL_OVERPRICED_NO):
         try:
@@ -4643,6 +4647,8 @@ def run_target_production_cycle(
                 )
             except Exception as exc:
                 obs_b_cycle = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
+            if isinstance(obs_b_cycle, Mapping) and obs_b_cycle.get("filled"):
+                _DAEMON_CYCLE_CACHE.pop("open_seb_scopes", None)
             obs_vs_fc_shift_receipt = _merge_obs_shift_receipts(obs_a_cycle, obs_b_cycle)
 
         try:
