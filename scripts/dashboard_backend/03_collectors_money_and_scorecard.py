@@ -3415,37 +3415,40 @@ def collect_model_accuracy_trend(
 
 #: Closed-day memo for P0 / P_seb / P1 daily truth hit-rate curves.
 RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
-STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v1"
+STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v2"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
+STAGE_HIT_RATE_DEFAULT_EDITION = "current"
+STAGE_HIT_RATE_MIN_POSITIVE_TAU = 0.05
+STAGE_HIT_RATE_MAX_TAU_LAG = 0.30
 STAGE_HIT_RATE_FREEZE_SLOTS: tuple[dict[str, Any], ...] = (
     {
         "key": "tau_040",
         "label": "早盘 τ=0.40",
         "short": "τ=0.40",
         "tau": 0.40,
-        "desc": "上午升温段（贴合实盘买入中位 τ=0.40）",
+        "desc": "SEB 热力升温进度 τ≤0.40（贴合实盘早盘买入中位 τ=0.40）",
     },
     {
         "key": "tau_050",
         "label": "正午 τ=0.50",
         "short": "τ=0.50",
         "tau": 0.50,
-        "desc": "当地真太阳正午（白天过半，已吃足上午升温且未到锁顶）",
+        "desc": "SEB 热力升温进度 τ≤0.50（信封实测升温过半，已吃足上午升温且未到锁顶）",
     },
     {
         "key": "tau_060",
         "label": "午后 τ=0.60",
         "short": "τ=0.60",
         "tau": 0.60,
-        "desc": "午后升温末段（峰值前关键验证点）",
+        "desc": "SEB 热力升温进度 τ≤0.60（午后升温末段，峰值前关键验证点）",
     },
     {
         "key": "tau_070",
         "label": "临峰 τ=0.70",
         "short": "τ=0.70",
         "tau": 0.70,
-        "desc": "峰值前后（观察后期收敛）",
+        "desc": "SEB 热力升温进度 τ≤0.70（临近最高温锁顶前后，观察后期收敛）",
     },
 )
 STAGE_HIT_RATE_CLUSTERS_5: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -3561,19 +3564,70 @@ def _argmax_prob_bucket(
     return best_k
 
 
+def _short_seb_generation_label(version: str) -> str:
+    v = str(version or "").strip()
+    if not v:
+        return "现行版"
+    if v.startswith("p0_seb_bayes_"):
+        v = v[len("p0_seb_bayes_"):]
+    elif v.startswith("p0_mos_bayes_"):
+        v = "mos_" + v[len("p0_mos_bayes_"):]
+    if v.endswith("_nextgen"):
+        v = v[:-len("_nextgen")]
+    return v or str(version)
+
+
+def _resolve_active_seb_generation() -> tuple[str, str]:
+    """Return ``(active_seb_posterior_version, short_label)`` from live production config."""
+
+    seb_rel = ""
+    outer_ver = ""
+    mos_cfg = ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
+    if mos_cfg.is_file():
+        try:
+            doc = json.loads(mos_cfg.read_text(encoding="utf-8"))
+            seb_rel = str(doc.get("seb_artifact_path") or "").strip()
+            outer_ver = str(doc.get("posterior_version") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+    if not seb_rel:
+        seb_cfg = ROOT / "config" / "trading" / "seb_bayes_p1_v1.json"
+        if seb_cfg.is_file():
+            try:
+                doc = json.loads(seb_cfg.read_text(encoding="utf-8"))
+                seb_rel = str(doc.get("artifact_path") or "").strip()
+                outer_ver = outer_ver or str(doc.get("posterior_version") or "").strip()
+            except Exception:  # noqa: BLE001
+                pass
+    active_ver = ""
+    if seb_rel:
+        art_path = ROOT / seb_rel
+        if art_path.is_file():
+            try:
+                art_doc = json.loads(art_path.read_text(encoding="utf-8"))
+                active_ver = str(
+                    art_doc.get("version") or art_doc.get("posterior_version") or ""
+                ).strip()
+            except Exception:  # noqa: BLE001
+                pass
+    active_ver = active_ver or outer_ver
+    return active_ver, _short_seb_generation_label(active_ver)
+
+
 def collect_stage_hit_rate_daily(
     conn: sqlite3.Connection,
     *,
     days: int = STAGE_HIT_RATE_DAYS,
 ) -> dict[str, Any]:
     """Daily Top-1 truth bucket hit-rate curves for P0, P_seb and P1 frozen at
-    dimensionless solar progress ``tau`` checkpoints (0.40 / 0.50 / 0.60 / 0.70).
+    dimensionless SEB thermal heating progress ``seb_bayes_p1.tau <= target_tau``
+    checkpoints (0.40 / 0.50 / 0.60 / 0.70), segmented by Charter 255 model
+    generation (defaulting to the active production generation while retaining
+    a full-history toggle with legacy version disclosure).
 
-    Uses covering-index seeks on ``basket_probability_envelope`` plus per-day
-    closed-day memoization so warm renders touch only newly settled days.
-    Each station-day compares the exact P1 frame at/before ``tau``, its
-    embedded ``canonical_pseb_bucket_probabilities``, and its own bound prior
-    root ``p0_root_checkpoint_id`` against the latest official settled bucket.
+    Uses covering-index seeks on ``basket_probability_envelope``, batched
+    monotonic binary search over ``seb_bayes_p1.tau``, and per-day closed-day
+    memoization so warm renders touch only newly settled days.
     """
 
     if not (
@@ -3618,7 +3672,7 @@ def collect_stage_hit_rate_daily(
     )
 
     slot_keys = tuple(s["key"] for s in STAGE_HIT_RATE_FREEZE_SLOTS)
-    day_records: dict[str, dict[str, dict[str, list[float]]]] = {}
+    day_records: dict[str, dict[str, dict[str, list[Any]]]] = {}
     todo_days: list[str] = []
     for ev_d in sorted(truth_by_day):
         held = kept_days.get(ev_d)
@@ -3633,8 +3687,15 @@ def collect_stage_hit_rate_daily(
             todo_days.append(ev_d)
 
     if todo_days:
+        env_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(basket_probability_envelope)")
+        }
+        has_post_ver = "posterior_version" in env_cols
+        post_ver_expr = "posterior_version" if has_post_ver else "''"
+
         placeholders = ",".join("?" for _ in todo_days)
-        p1_idx: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        p1_raw_idx: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
         for ev_d, st, dec_utc, stage, env_id in conn.execute(
             "SELECT event_date, station_id, decision_at_utc, stage, envelope_id"
             " FROM basket_probability_envelope"
@@ -3642,99 +3703,181 @@ def collect_stage_hit_rate_daily(
             todo_days,
         ):
             if stage == "P1" and st in truth_by_day.get(str(ev_d), {}):
-                p1_idx[(str(st), str(ev_d))].append((str(dec_utc), str(env_id)))
+                p1_raw_idx[(str(st), str(ev_d))].append((str(dec_utc), str(env_id)))
 
-        p1_ts: dict[tuple[str, str], list[str]] = {}
-        for k, rows in p1_idx.items():
+        # Sort ascending by decision_at_utc and reject stale previous-day frames (>18h before local solar noon).
+        p1_idx: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for (st, ev_d), rows in p1_raw_idx.items():
             rows.sort()
-            p1_ts[k] = [r[0] for r in rows]
-
-        picks: dict[tuple[str, str, str], str] = {}
-        needed_envs: set[str] = set()
-        for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
-            sk = str(slot["key"])
-            tau_val = float(slot["tau"])
-            for (st, ev_d), ts_list in p1_ts.items():
-                geo = geo_map.get(st)
-                if not geo:
-                    continue
-                cut_utc = _solar_utc_for_tau(geo[0], geo[1], ev_d, tau_val)
-                pos = bisect_right(ts_list, cut_utc) - 1
-                if pos < 0:
-                    continue
-                # Reject stale previous-day frames (>18h before freeze target).
-                chosen_ts, chosen_eid = p1_idx[(st, ev_d)][pos]
+            geo = geo_map.get(st)
+            if geo:
+                noon_utc = _solar_utc_for_tau(geo[0], geo[1], ev_d, 0.50)
                 try:
-                    dt_cut = datetime.fromisoformat(cut_utc.replace("Z", "+00:00"))
-                    dt_ch = datetime.fromisoformat(chosen_ts.replace("Z", "+00:00"))
-                    if (dt_cut - dt_ch).total_seconds() > 18 * 3600:
-                        continue
+                    dt_noon = datetime.fromisoformat(noon_utc.replace("Z", "+00:00"))
+                    filtered: list[tuple[str, str]] = []
+                    for ts_s, eid_s in rows:
+                        try:
+                            dt_ch = datetime.fromisoformat(ts_s.replace("Z", "+00:00"))
+                            if (dt_noon - dt_ch).total_seconds() > 18 * 3600:
+                                continue
+                        except ValueError:
+                            pass
+                        filtered.append((ts_s, eid_s))
+                    rows = filtered
                 except ValueError:
                     pass
-                picks[(sk, st, ev_d)] = chosen_eid
-                needed_envs.add(chosen_eid)
+            if rows:
+                p1_idx[(st, ev_d)] = rows
 
-        p1_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float | None]] = {}
+        p1_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float, str]] = {}
+        tau_by_eid: dict[str, float | None] = {}
         p0_ckpts: set[str] = set()
-        env_list = sorted(needed_envs)
-        for i in range(0, len(env_list), 200):
-            chunk = env_list[i:i + 200]
-            ph = ",".join("?" for _ in chunk)
-            for eid, pr_raw, ord_raw, p0_ck, upd_raw in conn.execute(
-                "SELECT envelope_id, probabilities_json, bucket_ordinals_json,"
-                " json_extract(lineage_json, '$.p0_root_checkpoint_id'),"
-                " json_extract(lineage_json, '$.mos_bayes_update_json')"
-                f" FROM basket_probability_envelope WHERE envelope_id IN ({ph})",
-                chunk,
-            ):
-                if not upd_raw or not p0_ck:
-                    continue
-                try:
-                    upd = json.loads(upd_raw)
-                    sb = upd.get("seb_bayes_p1") if isinstance(upd, Mapping) else None
-                    if not isinstance(sb, Mapping):
-                        continue
-                    pseb = sb.get("canonical_pseb_bucket_probabilities")
-                    if not isinstance(pseb, Mapping) or not pseb:
-                        continue
-                    p1_probs = json.loads(pr_raw or "{}")
-                    ords = json.loads(ord_raw or "{}")
-                    tau_actual = sb.get("tau")
-                    tau_f = float(tau_actual) if tau_actual is not None and math.isfinite(float(tau_actual)) else None
-                    p1_payloads[str(eid)] = (p1_probs, ords, dict(pseb), str(p0_ck), tau_f)
-                    p0_ckpts.add(str(p0_ck))
-                except Exception:  # noqa: BLE001
-                    continue
 
-        p0_payloads: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        def _fetch_p1_eids(eids: set[str] | list[str]) -> None:
+            missing = sorted(e for e in set(eids) if e not in tau_by_eid)
+            for i in range(0, len(missing), 200):
+                chunk = missing[i:i + 200]
+                ph = ",".join("?" for _ in chunk)
+                for eid, pr_raw, ord_raw, pos_ver, p0_ck, upd_raw in conn.execute(
+                    f"SELECT envelope_id, probabilities_json, bucket_ordinals_json, {post_ver_expr},"
+                    " json_extract(lineage_json, '$.p0_root_checkpoint_id'),"
+                    " json_extract(lineage_json, '$.mos_bayes_update_json')"
+                    f" FROM basket_probability_envelope WHERE envelope_id IN ({ph})",
+                    chunk,
+                ):
+                    eid_s = str(eid)
+                    tau_parsed: float | None = None
+                    if upd_raw and p0_ck:
+                        try:
+                            upd = json.loads(upd_raw)
+                            sb = upd.get("seb_bayes_p1") if isinstance(upd, Mapping) else None
+                            if isinstance(sb, Mapping):
+                                pseb = sb.get("canonical_pseb_bucket_probabilities")
+                                tau_actual = sb.get("tau")
+                                if (
+                                    isinstance(pseb, Mapping)
+                                    and pseb
+                                    and tau_actual is not None
+                                    and math.isfinite(float(tau_actual))
+                                ):
+                                    tau_parsed = float(tau_actual)
+                                    p1_probs = json.loads(pr_raw or "{}")
+                                    ords = json.loads(ord_raw or "{}")
+                                    sb_ver = str(
+                                        sb.get("posterior_version") or pos_ver or ""
+                                    ).strip()
+                                    p1_payloads[eid_s] = (
+                                        p1_probs, ords, dict(pseb), str(p0_ck), tau_parsed, sb_ver,
+                                    )
+                        except Exception:  # noqa: BLE001
+                            tau_parsed = None
+                    tau_by_eid[eid_s] = tau_parsed
+
+        # Probe final frame of each station-day once so pre-SEB days short-circuit immediately.
+        _fetch_p1_eids([rows[-1][1] for rows in p1_idx.values()])
+
+        # Batched upper-bound binary search for latest frame with seb_bayes_p1.tau <= slot["tau"].
+        searches: dict[tuple[str, str, str], list[int]] = {}
+        slot_tau_map = {str(s["key"]): float(s["tau"]) for s in STAGE_HIT_RATE_FREEZE_SLOTS}
+        for (st, ev_d), rows in p1_idx.items():
+            for sk in slot_keys:
+                searches[(sk, st, ev_d)] = [0, len(rows) - 1, -1]
+
+        for _depth in range(12):
+            probe_eids: list[str] = []
+            for (_sk, st, ev_d), box in searches.items():
+                if box[0] <= box[1]:
+                    mid = (box[0] + box[1]) // 2
+                    probe_eids.append(p1_idx[(st, ev_d)][mid][1])
+            if not probe_eids:
+                break
+            _fetch_p1_eids(probe_eids)
+            for (sk, st, ev_d), box in searches.items():
+                lo, hi, _best = box
+                if lo > hi:
+                    continue
+                rows = p1_idx[(st, ev_d)]
+                mid = (lo + hi) // 2
+                tv = tau_by_eid.get(rows[mid][1])
+                tau_target = slot_tau_map[sk]
+                if tv is None:
+                    if tau_by_eid.get(rows[hi][1]) is None:
+                        box[0] = hi + 1
+                    else:
+                        box[0] = mid + 1
+                elif tv <= tau_target + 1e-9:
+                    box[2] = mid
+                    box[0] = mid + 1
+                else:
+                    box[1] = mid - 1
+
+        # One-step right-neighbor polish against rare 1-frame P0-refresh tau wobble.
+        neighbor_eids = [
+            p1_idx[(st, ev_d)][box[2] + 1][1]
+            for (_sk, st, ev_d), box in searches.items()
+            if box[2] >= 0 and (box[2] + 1) < len(p1_idx[(st, ev_d)])
+        ]
+        if neighbor_eids:
+            _fetch_p1_eids(neighbor_eids)
+
+        picks: dict[tuple[str, str, str], str] = {}
+        for (sk, st, ev_d), box in searches.items():
+            best_idx = box[2]
+            if best_idx < 0:
+                continue
+            rows = p1_idx[(st, ev_d)]
+            tau_target = slot_tau_map[sk]
+            while (best_idx + 1) < len(rows):
+                nxt_eid = rows[best_idx + 1][1]
+                nxt_tv = tau_by_eid.get(nxt_eid)
+                if nxt_tv is not None and nxt_tv <= tau_target + 1e-9:
+                    best_idx += 1
+                else:
+                    break
+            chosen_eid = rows[best_idx][1]
+            payload = p1_payloads.get(chosen_eid)
+            if not payload:
+                continue
+            tau_f = payload[4]
+            min_tau = max(STAGE_HIT_RATE_MIN_POSITIVE_TAU, tau_target - STAGE_HIT_RATE_MAX_TAU_LAG)
+            if tau_f < min_tau - 1e-9 or tau_f > tau_target + 1e-9:
+                continue
+            picks[(sk, st, ev_d)] = chosen_eid
+            p0_ckpts.add(payload[3])
+
+        p0_payloads: dict[str, tuple[dict[str, Any], dict[str, Any], str]] = {}
         ck_list = sorted(p0_ckpts)
         for i in range(0, len(ck_list), 200):
             chunk = ck_list[i:i + 200]
             ph = ",".join("?" for _ in chunk)
-            for ck, pr_raw, ord_raw in conn.execute(
-                "SELECT checkpoint_id, probabilities_json, bucket_ordinals_json"
+            for ck, pr_raw, ord_raw, p0_ver in conn.execute(
+                f"SELECT checkpoint_id, probabilities_json, bucket_ordinals_json, {post_ver_expr}"
                 f" FROM basket_probability_envelope WHERE checkpoint_id IN ({ph}) AND stage='P0'",
                 chunk,
             ):
                 try:
-                    p0_payloads[str(ck)] = (json.loads(pr_raw or "{}"), json.loads(ord_raw or "{}"))
+                    p0_payloads[str(ck)] = (
+                        json.loads(pr_raw or "{}"),
+                        json.loads(ord_raw or "{}"),
+                        str(p0_ver or "").strip(),
+                    )
                 except Exception:  # noqa: BLE001
                     continue
 
         memo_dirty = False
         for ev_d in todo_days:
-            slots_day: dict[str, dict[str, list[float]]] = {sk: {} for sk in slot_keys}
+            slots_day: dict[str, dict[str, list[Any]]] = {sk: {} for sk in slot_keys}
             st_truth = truth_by_day[ev_d]
             for sk in slot_keys:
                 for st, tb in sorted(st_truth.items()):
                     eid = picks.get((sk, st, ev_d))
                     if not eid or eid not in p1_payloads:
                         continue
-                    p1_probs, ords, pseb_probs, p0_ck, tau_f = p1_payloads[eid]
-                    p0_pair = p0_payloads.get(p0_ck)
-                    if not p0_pair:
+                    p1_probs, ords, pseb_probs, p0_ck, tau_f, sb_ver = p1_payloads[eid]
+                    p0_triple = p0_payloads.get(p0_ck)
+                    if not p0_triple:
                         continue
-                    p0_probs, p0_ords = p0_pair
+                    p0_probs, p0_ords, p0_ver = p0_triple
                     h0 = 1 if _argmax_prob_bucket(p0_probs, p0_ords) == tb else 0
                     hs = 1 if _argmax_prob_bucket(pseb_probs, ords) == tb else 0
                     h1 = 1 if _argmax_prob_bucket(p1_probs, ords) == tb else 0
@@ -3742,7 +3885,7 @@ def collect_stage_hit_rate_daily(
                     ps_t = round(float(pseb_probs.get(tb, 0.0) or 0.0), 4)
                     p1_t = round(float(p1_probs.get(tb, 0.0) or 0.0), 4)
                     tau_r = round(tau_f, 3) if tau_f is not None else -1.0
-                    slots_day[sk][st] = [h0, hs, h1, p0_t, ps_t, p1_t, tau_r]
+                    slots_day[sk][st] = [h0, hs, h1, p0_t, ps_t, p1_t, tau_r, sb_ver, p0_ver]
             day_records[ev_d] = slots_day
             if ev_d <= close_cutoff_day:
                 kept_days[ev_d] = {
@@ -3760,138 +3903,192 @@ def collect_stage_hit_rate_daily(
                 {"schema": STAGE_HIT_RATE_MEMO_SCHEMA, "days": pruned},
             )
 
-    def _agg_daily(rows_list: list[list[float]], ev_d: str) -> dict[str, Any]:
+    def _agg_daily(rows_list: list[list[Any]], ev_d: str) -> dict[str, Any]:
         n = len(rows_list)
         return {
             "event_date": ev_d,
             "n": n,
-            "p0_hit": round(sum(r[0] for r in rows_list) / n, 4),
-            "pseb_hit": round(sum(r[1] for r in rows_list) / n, 4),
-            "p1_hit": round(sum(r[2] for r in rows_list) / n, 4),
-            "p0_prob": round(sum(r[3] for r in rows_list) / n, 4),
-            "pseb_prob": round(sum(r[4] for r in rows_list) / n, 4),
-            "p1_prob": round(sum(r[5] for r in rows_list) / n, 4),
+            "p0_hit": round(sum(float(r[0]) for r in rows_list) / n, 4),
+            "pseb_hit": round(sum(float(r[1]) for r in rows_list) / n, 4),
+            "p1_hit": round(sum(float(r[2]) for r in rows_list) / n, 4),
+            "p0_prob": round(sum(float(r[3]) for r in rows_list) / n, 4),
+            "pseb_prob": round(sum(float(r[4]) for r in rows_list) / n, 4),
+            "p1_prob": round(sum(float(r[5]) for r in rows_list) / n, 4),
         }
 
-    all_stations_seen: set[str] = set()
-    slots_out: list[dict[str, Any]] = []
-    for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
-        sk = str(slot["key"])
-        active_dates = [
-            ev_d for ev_d in sorted(day_records)
-            if day_records[ev_d].get(sk)
-        ]
-        date_to_idx = {ev_d: i for i, ev_d in enumerate(active_dates)}
-        daily_rows: list[dict[str, Any]] = []
-        cluster_daily: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        st_accum: dict[str, list[float]] = {}
-        station_daily: dict[str, list[list[Any]]] = defaultdict(list)
-        tot_n = tot_h0 = tot_hs = tot_h1 = 0
-        tot_p0 = tot_ps = tot_p1 = 0.0
-        taus_actual: list[float] = []
+    active_seb_ver, active_seb_short = _resolve_active_seb_generation()
 
-        for ev_d in active_dates:
-            st_rows = day_records[ev_d].get(sk) or {}
-            if not st_rows:
-                continue
-            vals = list(st_rows.values())
-            daily_rows.append(_agg_daily(vals, ev_d))
-            by_cluster_day: dict[str, list[list[float]]] = defaultdict(list)
-            d_idx = date_to_idx[ev_d]
-            for st, rec in sorted(st_rows.items()):
-                all_stations_seen.add(st)
-                ckey = _STAGE_HIT_STATION_TO_CLUSTER5.get(st)
-                if ckey:
-                    by_cluster_day[ckey].append(rec)
-                tot_n += 1
-                tot_h0 += int(rec[0])
-                tot_hs += int(rec[1])
-                tot_h1 += int(rec[2])
-                tot_p0 += float(rec[3])
-                tot_ps += float(rec[4])
-                tot_p1 += float(rec[5])
-                if len(rec) >= 7 and rec[6] is not None and float(rec[6]) >= 0.0:
-                    taus_actual.append(float(rec[6]))
-                acc = st_accum.get(st)
-                if acc is None:
-                    acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                    st_accum[st] = acc
-                acc[0] += 1.0
-                acc[1] += float(rec[0])
-                acc[2] += float(rec[1])
-                acc[3] += float(rec[2])
-                acc[4] += float(rec[3])
-                acc[5] += float(rec[4])
-                acc[6] += float(rec[5])
-                station_daily[st].append([
-                    d_idx, int(rec[0]), int(rec[1]), int(rec[2]),
-                    round(float(rec[3]), 4), round(float(rec[4]), 4), round(float(rec[5]), 4),
-                ])
-            for ckey, cvals in by_cluster_day.items():
-                cluster_daily[ckey].append(_agg_daily(cvals, ev_d))
+    def _compile_edition(ed_key: str, base_label: str, accept_fn: Any) -> dict[str, Any]:
+        ed_stations_seen: set[str] = set()
+        ed_versions_seen: set[str] = set()
+        ed_slots_out: list[dict[str, Any]] = []
+        max_sd = 0
+        max_ed = 0
 
-        station_summary = []
-        for st in sorted(st_accum):
-            cnt, h0s, hss, h1s, p0s, pss, p1s = st_accum[st]
-            n_i = int(cnt)
-            station_summary.append({
-                "station": st,
-                "label": STATION_LABELS.get(st, ""),
-                "cluster": _STAGE_HIT_STATION_TO_CLUSTER5.get(st, ""),
-                "n": n_i,
-                "p0_hits": int(h0s),
-                "pseb_hits": int(hss),
-                "p1_hits": int(h1s),
-                "p0_hit": round(h0s / n_i, 4) if n_i else None,
-                "pseb_hit": round(hss / n_i, 4) if n_i else None,
-                "p1_hit": round(h1s / n_i, 4) if n_i else None,
-                "p0_prob": round(p0s / n_i, 4) if n_i else None,
-                "pseb_prob": round(pss / n_i, 4) if n_i else None,
-                "p1_prob": round(p1s / n_i, 4) if n_i else None,
+        for slot in STAGE_HIT_RATE_FREEZE_SLOTS:
+            sk = str(slot["key"])
+            filtered_by_day: dict[str, dict[str, list[Any]]] = {}
+            for ev_d in sorted(day_records):
+                raw_st_map = day_records[ev_d].get(sk) or {}
+                kept_st = {st: rec for st, rec in raw_st_map.items() if accept_fn(rec)}
+                if kept_st:
+                    filtered_by_day[ev_d] = kept_st
+
+            active_dates = sorted(filtered_by_day)
+            date_to_idx = {ev_d: i for i, ev_d in enumerate(active_dates)}
+            daily_rows: list[dict[str, Any]] = []
+            cluster_daily: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            st_accum: dict[str, list[float]] = {}
+            station_daily: dict[str, list[list[Any]]] = defaultdict(list)
+            tot_n = tot_h0 = tot_hs = tot_h1 = 0
+            tot_p0 = tot_ps = tot_p1 = 0.0
+            taus_actual: list[float] = []
+
+            for ev_d in active_dates:
+                st_rows = filtered_by_day[ev_d]
+                vals = list(st_rows.values())
+                daily_rows.append(_agg_daily(vals, ev_d))
+                by_cluster_day: dict[str, list[list[Any]]] = defaultdict(list)
+                d_idx = date_to_idx[ev_d]
+                for st, rec in sorted(st_rows.items()):
+                    ed_stations_seen.add(st)
+                    if len(rec) >= 8 and rec[7]:
+                        ed_versions_seen.add(str(rec[7]))
+                    ckey = _STAGE_HIT_STATION_TO_CLUSTER5.get(st)
+                    if ckey:
+                        by_cluster_day[ckey].append(rec)
+                    tot_n += 1
+                    tot_h0 += int(rec[0])
+                    tot_hs += int(rec[1])
+                    tot_h1 += int(rec[2])
+                    tot_p0 += float(rec[3])
+                    tot_ps += float(rec[4])
+                    tot_p1 += float(rec[5])
+                    if len(rec) >= 7 and rec[6] is not None and float(rec[6]) >= 0.0:
+                        taus_actual.append(float(rec[6]))
+                    acc = st_accum.get(st)
+                    if acc is None:
+                        acc = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        st_accum[st] = acc
+                    acc[0] += 1.0
+                    acc[1] += float(rec[0])
+                    acc[2] += float(rec[1])
+                    acc[3] += float(rec[2])
+                    acc[4] += float(rec[3])
+                    acc[5] += float(rec[4])
+                    acc[6] += float(rec[5])
+                    station_daily[st].append([
+                        d_idx, int(rec[0]), int(rec[1]), int(rec[2]),
+                        round(float(rec[3]), 4), round(float(rec[4]), 4), round(float(rec[5]), 4),
+                    ])
+                for ckey, cvals in by_cluster_day.items():
+                    cluster_daily[ckey].append(_agg_daily(cvals, ev_d))
+
+            station_summary = []
+            for st in sorted(st_accum):
+                cnt, h0s, hss, h1s, p0s, pss, p1s = st_accum[st]
+                n_i = int(cnt)
+                station_summary.append({
+                    "station": st,
+                    "label": STATION_LABELS.get(st, ""),
+                    "cluster": _STAGE_HIT_STATION_TO_CLUSTER5.get(st, ""),
+                    "n": n_i,
+                    "p0_hits": int(h0s),
+                    "pseb_hits": int(hss),
+                    "p1_hits": int(h1s),
+                    "p0_hit": round(h0s / n_i, 4) if n_i else None,
+                    "pseb_hit": round(hss / n_i, 4) if n_i else None,
+                    "p1_hit": round(h1s / n_i, 4) if n_i else None,
+                    "p0_prob": round(p0s / n_i, 4) if n_i else None,
+                    "pseb_prob": round(pss / n_i, 4) if n_i else None,
+                    "p1_prob": round(p1s / n_i, 4) if n_i else None,
+                })
+
+            taus_actual.sort()
+            med_tau = round(taus_actual[len(taus_actual) // 2], 2) if taus_actual else None
+            max_sd = max(max_sd, tot_n)
+            max_ed = max(max_ed, len(daily_rows))
+            ed_slots_out.append({
+                **slot,
+                "dates": active_dates,
+                "summary": {
+                    "station_days": tot_n,
+                    "event_days": len(daily_rows),
+                    "median_tau": med_tau,
+                    "p0_hit": round(tot_h0 / tot_n, 4) if tot_n else None,
+                    "pseb_hit": round(tot_hs / tot_n, 4) if tot_n else None,
+                    "p1_hit": round(tot_h1 / tot_n, 4) if tot_n else None,
+                    "p0_prob": round(tot_p0 / tot_n, 4) if tot_n else None,
+                    "pseb_prob": round(tot_ps / tot_n, 4) if tot_n else None,
+                    "p1_prob": round(tot_p1 / tot_n, 4) if tot_n else None,
+                },
+                "daily": daily_rows,
+                "cluster_daily": dict(cluster_daily),
+                "stations": station_summary,
+                "station_daily": dict(station_daily),
             })
 
-        taus_actual.sort()
-        med_tau = round(taus_actual[len(taus_actual) // 2], 2) if taus_actual else None
-        slots_out.append({
-            **slot,
-            "dates": active_dates,
-            "summary": {
-                "station_days": tot_n,
-                "event_days": len(daily_rows),
-                "median_tau": med_tau,
-                "p0_hit": round(tot_h0 / tot_n, 4) if tot_n else None,
-                "pseb_hit": round(tot_hs / tot_n, 4) if tot_n else None,
-                "p1_hit": round(tot_h1 / tot_n, 4) if tot_n else None,
-                "p0_prob": round(tot_p0 / tot_n, 4) if tot_n else None,
-                "pseb_prob": round(tot_ps / tot_n, 4) if tot_n else None,
-                "p1_prob": round(tot_p1 / tot_n, 4) if tot_n else None,
-            },
-            "daily": daily_rows,
-            "cluster_daily": dict(cluster_daily),
-            "stations": station_summary,
-            "station_daily": dict(station_daily),
-        })
+        versions_sorted = sorted(ed_versions_seen)
+        legacy_versions = [
+            v for v in versions_sorted
+            if active_seb_ver and v != active_seb_ver
+        ]
+        label = (
+            f"{base_label}（含旧版 {len(legacy_versions)} 版）"
+            if ed_key == "all" and legacy_versions
+            else base_label
+        )
+        clusters_meta = [
+            {
+                "key": ckey,
+                "label": clbl,
+                "stations": [st for st in sts if st in ed_stations_seen],
+            }
+            for ckey, clbl, sts in STAGE_HIT_RATE_CLUSTERS_5
+            if any(st in ed_stations_seen for st in sts)
+        ]
+        station_labels = {st: STATION_LABELS.get(st, "") for st in sorted(ed_stations_seen)}
+        return {
+            "key": ed_key,
+            "label": label,
+            "seb_version": active_seb_ver if ed_key == "current" else "",
+            "versions_seen": versions_sorted,
+            "legacy_versions_count": len(legacy_versions),
+            "station_days": max_sd,
+            "event_days": max_ed,
+            "slots": ed_slots_out,
+            "clusters": clusters_meta,
+            "station_labels": station_labels,
+        }
 
-    if not any(s["daily"] for s in slots_out):
+    def _is_current_generation(rec: list[Any]) -> bool:
+        sb_ver = str(rec[7]).strip() if len(rec) >= 8 and rec[7] is not None else ""
+        if not sb_ver or not active_seb_ver:
+            return True
+        return sb_ver == active_seb_ver
+
+    ed_current = _compile_edition(
+        "current", f"现行代际（{active_seb_short}）", _is_current_generation
+    )
+    ed_all = _compile_edition("all", "全部历史", lambda _rec: True)
+
+    if ed_all["station_days"] == 0 and ed_current["station_days"] == 0:
         return {"available": False, "reason": "no_paired_pseb_days"}
 
-    clusters_meta = [
-        {
-            "key": ckey,
-            "label": clbl,
-            "stations": [st for st in sts if st in all_stations_seen],
-        }
-        for ckey, clbl, sts in STAGE_HIT_RATE_CLUSTERS_5
-        if any(st in all_stations_seen for st in sts)
-    ]
-    station_labels = {st: STATION_LABELS.get(st, "") for st in sorted(all_stations_seen)}
     return {
         "available": True,
         "days": int(days),
         "default_slot": STAGE_HIT_RATE_DEFAULT_SLOT,
-        "slots": slots_out,
-        "clusters": clusters_meta,
-        "station_labels": station_labels,
+        "default_edition": STAGE_HIT_RATE_DEFAULT_EDITION,
+        "active_seb_version": active_seb_ver,
+        "active_seb_short": active_seb_short,
+        "editions": {
+            "current": ed_current,
+            "all": ed_all,
+        },
+        "slots": ed_current["slots"],
+        "clusters": ed_current["clusters"] or ed_all["clusters"],
+        "station_labels": ed_all["station_labels"] or ed_current["station_labels"],
         "version_marks": _version_marks(),
     }
 

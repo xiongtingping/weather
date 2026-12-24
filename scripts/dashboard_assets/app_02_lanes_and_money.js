@@ -905,9 +905,17 @@ function liveReadiness(){
   const p1CalBySt = Object.fromEntries((p1CalTbl.rows || []).map(r => [r.station, r]));
   const calWindowLabel = (TLS.P0 && Array.isArray(TLS.P0.rows) && TLS.P0.rows.length && TREND.days)
     ? `近 ${TREND.days} 天` : "本版";
-  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at solar tau freeze).
+  // Stage hit-rate + strictly paired same-frame LogScore (P0 / P_seb / P1 at SEB thermal tau<=target_tau, segmented by Charter 255 edition).
   const SHR = D.stage_hit_rate_daily || {};
-  const shrSlots = Array.isArray(SHR.slots) ? SHR.slots : [];
+  const shrEditions = (SHR && typeof SHR.editions === "object" && SHR.editions) ? SHR.editions : null;
+  let shrSavedEdition = null;
+  try{ shrSavedEdition = localStorage.getItem("shr-edition"); }catch(e){}
+  const shrEditionKey = shrEditions
+    ? ((shrSavedEdition && shrEditions[shrSavedEdition]) ? shrSavedEdition : ((SHR.default_edition && shrEditions[SHR.default_edition]) ? SHR.default_edition : "current"))
+    : "current";
+  const shrActiveEd = (shrEditions && shrEditions[shrEditionKey]) ? shrEditions[shrEditionKey] : null;
+  const shrIsLegacyMix = shrEditionKey === "all" && Boolean(shrActiveEd && Number(shrActiveEd.legacy_versions_count || 0) > 0);
+  const shrSlots = Array.isArray(shrActiveEd ? shrActiveEd.slots : SHR.slots) ? (shrActiveEd ? shrActiveEd.slots : SHR.slots) : [];
   let shrSavedSlot = null;
   try{ shrSavedSlot = localStorage.getItem("shr-slot"); }catch(e){}
   const shrSlot = shrSlots.find(s => s.key === shrSavedSlot)
@@ -1346,8 +1354,8 @@ function liveReadiness(){
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
-    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}）<span class="lc-grp-pill">命中</span>`, [
-      {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 ${shrSlotLabel}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
+    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}）${shrEditions ? (shrIsLegacyMix ? `<span class="lc-grp-pill" style="background:color-mix(in srgb,#d29922 20%,transparent);color:#d29922" title="宪章 255 提示：当前合并含 ${shrActiveEd.legacy_versions_count} 个已退役旧版记录">含旧版</span>` : `<span class="lc-grp-pill" title="宪章 255：仅统计现行生产代际 ${h(SHR.active_seb_version || "")}${shrActiveEd && !shrActiveEd.station_days ? "（刚切流待首日结算）" : ""}">现行代际</span>`) : `<span class="lc-grp-pill">命中</span>`}`, [
+      {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
       {th:[`title="【命中率】P_seb 物理层众数桶命中率；≥8日且较 P0 跌 >15 点标红"`, "P_seb"],
         td:r=>shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false)},
@@ -1444,7 +1452,7 @@ function liveReadiness(){
     let orderIssue = false;
     let hasBias = false;
     let lsTailFlag = false;
-    const ls = shrLsBySt[sid];
+    const ls = !shrIsLegacyMix ? shrLsBySt[sid] : null;
     if(ls && ls.n >= 3){
       const dS = ls.pseb_ls - ls.p0_ls;
       const d1 = ls.p1_ls - ls.pseb_ls;
@@ -1463,7 +1471,7 @@ function liveReadiness(){
         probs.push(`P1_LS尾高 ${ls.p1_ls.toFixed(2)}`);
       }
     }
-    const shrR = shrBySt[sid];
+    const shrR = !shrIsLegacyMix ? shrBySt[sid] : null;
     if(shrR && Number(shrR.n || 0) >= ANOM.hitMinN){
       if(shrR.pseb_hit != null && shrR.p0_hit != null && Number(shrR.pseb_hit) < Number(shrR.p0_hit) - ANOM.hitDrop){
         const dp = 100 * (Number(shrR.p0_hit) - Number(shrR.pseb_hit));
@@ -1677,13 +1685,20 @@ function liveReadiness(){
   const footRow = `<tr>${footCells.map((c, idx) => cell("td", c, groupEdges.has(idx))).join("")}</tr>`;
   const CT = L.contracts || {};
   const authorised = CT.live_submit_authorized === true;
+  const shrEditionSelect = shrEditions
+    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px" title="宪章 255 版本代际分段：默认仅统计现行生产代际（避免已退役旧版污染现行观察），可切换回溯全部历史">三线代际
+        <select class="shr-sel" data-lc-shr-edition style="padding:2px 6px;font-size:12px">${["current", "all"].filter(k => shrEditions[k]).map(k => {
+          const ed = shrEditions[k];
+          const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
+          return `<option value="${h(k)}"${k === shrEditionKey ? " selected" : ""}>${h(ed.label || k)}${h(sdTxt)}</option>`;
+        }).join("")}</select></label>` : "";
   const shrSlotSelect = shrSlots.length > 1
-    ? `<label class="muted" style="margin-left:auto;font-size:12px;display:inline-flex;align-items:center;gap:5px">三线命中定格
-        <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率与三线分布 LS 列，以及下方每日曲线图的太阳进度定格时刻">${shrSlots.map(s =>
+    ? `<label class="muted" style="margin-left:${shrEditionSelect ? "6px" : "auto"};font-size:12px;display:inline-flex;align-items:center;gap:5px">三线命中定格
+        <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率与三线分布 LS 列，以及下方每日曲线图的 SEB 热力升温进度 τ≤目标值 定格时刻">${shrSlots.map(s =>
           `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
         ).join("")}</select></label>` : "";
   return `<h2>站点闸门与各站实盘明细（早盘偏移A / 午后辅助B ＋ P1主线）</h2>
-  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1 · ${shrActiveEd ? h(shrActiveEd.label) : "现行代际"}）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
   <div class="card" style="margin-top:12px">
     <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
       <button type="button" class="lc-bulk" data-bulk="waive_all" disabled
@@ -1691,7 +1706,7 @@ function liveReadiness(){
         title="点击＝全部站一起开：放出所有禁入站、撤掉所有待观察、给全部站写豁免。一次写盘、一条审计。">✅ 一键全部开（豁免）</button>
       <button type="button" class="lc-bulk" data-bulk="bar_all" disabled
         onclick="lcBulk(this)"
-        title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button>${shrSlotSelect}</div>
+        title="点击＝全部站一起禁入：每个站写一条操作者禁入裁定，同时撤掉所有豁免与待观察。一次写盘、一条审计。">⛔ 一键全部禁入</button>${shrEditionSelect}${shrSlotSelect}</div>
     ${archClusterBlock}
     ${regionBlock}
     ${groupBlock}

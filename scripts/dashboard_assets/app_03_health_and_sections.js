@@ -1125,7 +1125,7 @@ function modelAccuracyBoard(){
 // instant client-side switching across 4 solar tau freeze points.
 // ---------------------------------------------------------------------------
 const SHR_COLORS = {P0: "#58a6ff", P_seb: "#f0883e", P1: "#3fb950"};
-const SHR_STATE = {slot: null, scope: "ALL", metric: "hit"};
+const SHR_STATE = {slot: null, scope: "ALL", metric: "hit", edition: null};
 try{
   const savedSlot = localStorage.getItem("shr-slot");
   if(savedSlot) SHR_STATE.slot = savedSlot;
@@ -1133,18 +1133,28 @@ try{
   if(savedScope) SHR_STATE.scope = savedScope;
   const savedMetric = localStorage.getItem("shr-metric");
   if(savedMetric === "hit" || savedMetric === "prob") SHR_STATE.metric = savedMetric;
+  const savedEdition = localStorage.getItem("shr-edition");
+  if(savedEdition === "current" || savedEdition === "all") SHR_STATE.edition = savedEdition;
 }catch(e){}
 
 function stageHitRateRenderInner(H){
-  const slots = Array.isArray(H.slots) ? H.slots : [];
+  const editions = (H && typeof H.editions === "object" && H.editions) ? H.editions : null;
+  const editionKey = editions
+    ? ((SHR_STATE.edition && editions[SHR_STATE.edition]) ? SHR_STATE.edition : ((H.default_edition && editions[H.default_edition]) ? H.default_edition : "current"))
+    : "current";
+  SHR_STATE.edition = editionKey;
+  const activeEd = editions ? editions[editionKey] : null;
+  const slots = Array.isArray(activeEd ? activeEd.slots : H.slots) ? (activeEd ? activeEd.slots : H.slots) : [];
   if(!slots.length) return `<div class="muted">暂无可配对的三阶段已结算数据。</div>`;
   const activeSlot = slots.find(s => s.key === SHR_STATE.slot)
     || slots.find(s => s.key === (H.default_slot || "tau_050"))
     || slots[0];
   SHR_STATE.slot = activeSlot.key;
 
-  const clusters = Array.isArray(H.clusters) ? H.clusters : [];
-  const stationLabels = H.station_labels || {};
+  const clusters = Array.isArray(activeEd && activeEd.clusters && activeEd.clusters.length ? activeEd.clusters : H.clusters)
+    ? (activeEd && activeEd.clusters && activeEd.clusters.length ? activeEd.clusters : H.clusters) : [];
+  const stationLabels = (activeEd && activeEd.station_labels && Object.keys(activeEd.station_labels).length)
+    ? activeEd.station_labels : (H.station_labels || {});
   const stationsSummary = Array.isArray(activeSlot.stations) ? activeSlot.stations : [];
   // Live station gate status (same authority as liveReadiness / lcPaintGates).
   const liveGateSrc = (typeof window !== "undefined" && window.__lcState && window.__lcState.live)
@@ -1302,9 +1312,9 @@ function stageHitRateRenderInner(H){
   const chartTitle = isStation
     ? `${scopeLabel} · ${metric === "prob" ? "每日真值桶赋予概率" : "截至当日累计命中率"}（${activeSlot.label}）`
     : `${scopeLabel} · ${metric === "prob" ? "每日真值桶平均概率" : "每日 Top-1 众数桶命中率"}（${activeSlot.label}）`;
-  const chartSub = `${activeSlot.desc || ""} · 同帧取到达 ${activeSlot.short} 前最新 P1、同帧 P_seb 及其绑定 P0 根，三线样本 100% 同源配对${isStation && metric === "hit" ? "；单站折线为累计命中率，悬停看当日是否命中" : ""}`;
+  const chartSub = `${activeSlot.desc || ""} · 同帧按信封内真实热力升温进度 seb_bayes_p1.tau ≤ ${Number(activeSlot.tau || 0.5).toFixed(2)} 取最新 P1、同帧 P_seb 及其绑定 P0 根，三线 100% 同源配对${isStation && metric === "hit" ? "；单站折线为累计命中率，悬停看当日是否命中" : ""}`;
 
-  const chartHtml = trendChart({
+  const chartHtml = rawRows.length ? trendChart({
     width: 1000, right: 112,
     ymin: 0, ymax: 1,
     title: chartTitle,
@@ -1316,9 +1326,14 @@ function stageHitRateRenderInner(H){
       {name: "P1", color: SHR_COLORS.P1, values: plotRows.map(r => r[k1]), notes: plotRows.map(r => noteFor(r, "p1"))},
     ],
     fmt: v => (100 * v).toFixed(1) + "%",
-  });
+  }) : "";
 
-  // Top controls: tau freeze tabs + scope selector (fleet / 5 clusters / station) + metric toggle.
+  // Top controls: Charter-255 edition selector + tau freeze tabs + scope selector + metric toggle.
+  const editionSel = editions ? `<select class="shr-sel" data-shr-edition aria-label="宪章 255 代际过滤" title="宪章 255 版本代际分段：默认仅展示现行生产代际，避免已退役旧版污染观察">${["current", "all"].filter(k => editions[k]).map(k => {
+    const ed = editions[k];
+    const sdTxt = ed.station_days != null ? ` · ${ed.event_days || 0}天/${ed.station_days}站日` : "";
+    return `<option value="${attr(k)}"${k === editionKey ? " selected" : ""}>${h((ed.label || k) + sdTxt)}</option>`;
+  }).join("")}</select>` : "";
   const tauBtns = slots.map(s => `<button type="button" data-shr-slot="${attr(s.key)}" data-active="${s.key === activeSlot.key ? "1" : ""}" title="${attr(s.desc || s.label)}">${h(s.label)}</button>`).join("");
   const metricBtns = [
     ["hit", isStation ? "累计命中率" : "众数命中率"],
@@ -1368,32 +1383,46 @@ function stageHitRateRenderInner(H){
     </tr>`;
   }).join("");
 
+  const legacyNotice = (editionKey === "all" && activeEd && Number(activeEd.legacy_versions_count || 0) > 0)
+    ? `<div class="note" style="margin-top:8px;padding:6px 10px;font-size:12px;border-left:3px solid #d29922"><b>宪章 255 历史回溯提示</b>：当前「全部历史」视图包含 <b>${activeEd.legacy_versions_count}</b> 个已退役历史 P1 版本（<span class="mono">${h((activeEd.versions_seen || []).slice(0, 3).join(", "))}${(activeEd.versions_seen || []).length > 3 ? ` … ${h(activeEd.versions_seen[activeEd.versions_seen.length - 1])}` : ""}</span>），仅作演进回溯；评估现行线上系统请切回「现行代际」。</div>`
+    : "";
+  const emptyCurrentNotice = (!rawRows.length && editionKey === "current")
+    ? `<div class="note" style="margin-top:10px;padding:10px 12px;font-size:12.5px"><b>宪章 255 代际隔离</b>：现行生产代际 <span class="mono">${h(H.active_seb_version || "当前版")}</span> 当前已结算 <b>0</b> 站日（新切流首日待次日真值落盘后自动生成同源曲线，避免旧版 <span class="mono">v11..v35</span> 历史残影混入）。${editions && editions.all && editions.all.station_days > 0 ? ` <button type="button" class="lc-bulk" data-shr-set-edition="all" style="margin-left:6px">切看全部历史（含旧版 ${editions.all.event_days} 天 / ${editions.all.station_days} 站日）</button>` : ""}</div>`
+    : "";
+
   return `<div class="shr-head">
     <div class="shr-title-row">
       <b>P0 · P_seb · P1 每日真值命中率</b>
-      <span class="muted" style="font-size:12px">按无量纲太阳进度 τ 定格 · 支持全队 / 5 大地形簇 / 单站切换（逐站明细已并入上方「站点闸门」表）</span>
+      <span class="muted" style="font-size:12px">按信封实测 SEB 热力进度 τ≤目标值 定格 · 宪章 255 代际分段（逐站明细已并入上方「站点闸门」表）</span>
     </div>
     <div class="shr-controls">
+      ${editionSel}
       <nav class="daytabs shr-tabs" aria-label="定格时间">${tauBtns}</nav>
       ${scopeSel}
       <nav class="daytabs shr-tabs" aria-label="指标切换">${metricBtns}</nav>
     </div>
   </div>
+  ${legacyNotice}
+  ${emptyCurrentNotice}
   ${kpiStrip}
-  <div class="shr-chart-wrap">${chartHtml}</div>
+  ${chartHtml ? `<div class="shr-chart-wrap">${chartHtml}</div>` : ""}
   ${dropNote}
-  <div class="shr-folds">
+  ${rawRows.length ? `<div class="shr-folds">
     <details><summary class="muted">逐日明细（${h(scopeLabel)} · ${rawRows.length} 天）</summary>
       <div class="scroll" style="max-height:320px;margin-top:6px"><table><thead><tr>
         <th>事件日</th><th>站日</th><th>P0 命中（均概）</th><th>P_seb 命中（均概）</th><th>P1 命中（均概）</th><th>P1 − P0</th>
       </tr></thead><tbody>${dailyTableRows}</tbody></table></div>
     </details>
-  </div>`;
+  </div>` : ""}`;
 }
 
 function stageHitRatePanel(){
   const H = D.stage_hit_rate_daily || {};
-  if(!H.available || !(H.slots || []).length){
+  const hasAny = H.available && (
+    (Array.isArray(H.slots) && H.slots.length)
+    || (H.editions && H.editions.all && Array.isArray(H.editions.all.slots) && H.editions.all.slots.length)
+  );
+  if(!hasAny){
     return `<div class="card shr-box" id="stage-hit-rate-card"><div class="shr-title-row"><b>P0 · P_seb · P1 每日真值命中率</b></div><div class="muted" style="margin-top:6px;font-size:12.5px">三阶段同帧命中率数据等待后台计算（下一轮渲染自动生成）。</div></div>`;
   }
   return `<div class="card shr-box" id="stage-hit-rate-card">${stageHitRateRenderInner(H)}</div>`;
@@ -1434,6 +1463,14 @@ function stageHitRatePanel(){
     }
   };
   document.addEventListener("click", ev => {
+    const edBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-set-edition]") : null;
+    if(edBtn){
+      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "current";
+      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      rerender();
+      rerenderGateSection();
+      return;
+    }
     const slotBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-slot]") : null;
     if(slotBtn){
       SHR_STATE.slot = slotBtn.dataset.shrSlot;
@@ -1451,6 +1488,22 @@ function stageHitRatePanel(){
     }
   });
   document.addEventListener("change", ev => {
+    const lcEdSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-edition]") ? ev.target : null;
+    if(lcEdSel){
+      SHR_STATE.edition = lcEdSel.value || "current";
+      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      rerenderGateSection();
+      rerender();
+      return;
+    }
+    const edSel = ev.target && ev.target.matches && ev.target.matches("[data-shr-edition]") ? ev.target : null;
+    if(edSel){
+      SHR_STATE.edition = edSel.value || "current";
+      try{ localStorage.setItem("shr-edition", SHR_STATE.edition); }catch(e){}
+      rerender();
+      rerenderGateSection();
+      return;
+    }
     const lcSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-slot]") ? ev.target : null;
     if(lcSel){
       SHR_STATE.slot = lcSel.value || "tau_050";
