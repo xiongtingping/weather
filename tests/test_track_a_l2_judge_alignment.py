@@ -202,3 +202,31 @@ def test_p0_7_recycle_friction_tick_aware_and_stop_min_shares_and_utc_order() ->
     res_thin = rlc.simulate_seb_regime(panel_st, [day], mode="live_multipoint")
     assert len(res_thin["trades"]) == 1
     assert res_thin["trades"][0]["exit_type"] == "HOLD"  # Thin 3-share stop refused!
+
+
+def test_seb_bsm_board_runtime_annotations_resolve() -> None:
+    import ast
+    import builtins
+    import scripts.seb_bsm_board as board
+
+    src = (ROOT / "scripts/seb_bsm_board.py").read_text(encoding="utf-8")
+    tree = ast.parse(src, filename="scripts/seb_bsm_board.py")
+    ns = set(dir(builtins)) | set(vars(board).keys())
+    missing: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            anns = [node.returns] + [
+                a.annotation
+                for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            ]
+            if node.args.vararg:
+                anns.append(node.args.vararg.annotation)
+            if node.args.kwarg:
+                anns.append(node.args.kwarg.annotation)
+            for ann in anns:
+                if ann is None:
+                    continue
+                for sub in ast.walk(ann):
+                    if isinstance(sub, ast.Name) and sub.id not in ns:
+                        missing.append((node.lineno, node.name, sub.id))
+    assert missing == []
