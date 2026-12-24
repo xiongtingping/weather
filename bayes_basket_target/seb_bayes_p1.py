@@ -3053,7 +3053,27 @@ def infer(
     cool_flag = is_cool_season(event_date, st) if is_v9_plus else is_cool_season(event_date)
     season_key = "cool" if cool_flag else "warm"
     phys_map = mode_doc["physics_by_station_season"]
-    params_raw = phys_map.get(f"{st}:{season_key}") or phys_map.get(f"{st}:all") or mode_doc.get("physics_fleet")
+    soft_season_w_warm: float | None = None
+    ss_cfg = artifact.get("stage_a_soft_season")
+    if isinstance(ss_cfg, Mapping) and ss_cfg.get("enabled") is True:
+        from . import stage_a_v36_2_soft_season as _soft_season
+        _pw_ss = phys_map.get(f"{st}:warm")
+        _pc_ss = phys_map.get(f"{st}:cool")
+        if _pw_ss is not None and _pc_ss is not None and len(_pw_ss) == req_phys_dim and len(_pc_ss) == req_phys_dim:
+            _p0_mu_ss = float(p0_mu_c) if (p0_mu_c is not None and math.isfinite(float(p0_mu_c))) else float(mu_p0_full)
+            soft_season_w_warm = _soft_season.compute_soft_warm_weight(
+                st,
+                event_date,
+                _p0_mu_ss,
+                ss_cfg.get("station_climatology_c") or {},
+                decl_k=float(ss_cfg.get("decl_k", _soft_season.DEFAULT_DECL_K)),
+                therm_k=float(ss_cfg.get("therm_k", _soft_season.DEFAULT_THERM_K)),
+            )
+            params_raw = _soft_season.interpolate_stage_a_params(_pw_ss, _pc_ss, soft_season_w_warm)
+        else:
+            params_raw = phys_map.get(f"{st}:{season_key}") or phys_map.get(f"{st}:all") or mode_doc.get("physics_fleet")
+    else:
+        params_raw = phys_map.get(f"{st}:{season_key}") or phys_map.get(f"{st}:all") or mode_doc.get("physics_fleet")
     if params_raw is None or len(params_raw) != req_phys_dim:
         raise ContractError(f"seb_p1_station_params_missing:{st}:{season_key}")
     params = np.asarray(params_raw, dtype=float)
@@ -3744,6 +3764,8 @@ def infer(
                 receipt_v11["kalman_state"] = kalman_diag
         if sbv2_diag is not None:
             receipt_v11["stage_b_v2_diagnostics"] = sbv2_diag
+        if soft_season_w_warm is not None:
+            receipt_v11["soft_season_w_warm"] = round(soft_season_w_warm, 5)
         return _seal(receipt_v11)
 
     raw_expected_tmax = censored_student_t_expectation(mu_fut, sigma_fut, nu, rm)

@@ -1,14 +1,13 @@
 {
   "artifact_content_sha256": "a6dcdc4528c79cacdb8414815bc8d786397b84aab21a2159cdaf295d4edfb608",
   "artifact_path": "config/artifacts/p0_mos_bayes_v10.json",
-  "content_sha256": "506aa8f62869b6c897a15f6c3129b7f353040e6caa78ba03aaa31d4034008dbf",
   "enabled": true,
   "metar_only_model_pair_key": "47bc827719cbd189ce62b19e6511e6da98b338a8c4297e2f1d5f32d41a12ff1c",
   "model_pair_key": "db978002034762b6313fc37cc4b00f6dff0caa5f4b68f951c7a08c1fa2eee4fd",
   "posterior_version": "p0_seb_bayes_v36",
   "schema": "mos_bayes_production_config_v1",
-  "seb_artifact_content_sha256": "5650f7196c13e2803f1e2cfe6234f85ae1e5a7a73e52b177dd5d9c5a71ecb221",
-  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v36_1_sbv2_nextgen.json",
+  "seb_artifact_content_sha256": "d2f68af8a2ce674c3952705dee4d81cd5c49ac9454f865d1553628079970c3a3",
+  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v36_2_softseason_sbv2.json",
   "source_audit_path": "config/artifacts/p0_mos_bayes_v10.source_audit.json",
   "source_interval_seconds": 900,
   "source_workers": 2,
@@ -417,5 +416,6 @@
       },
       "settlement_timezone": "Asia/Shanghai"
     }
-  }
+  },
+  "content_sha256": "af41b0783177e7af8f63c5778161eff5d3a72ebb80694e41ebc9184f68c61cd9"
 }
