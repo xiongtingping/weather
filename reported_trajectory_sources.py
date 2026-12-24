@@ -13,6 +13,7 @@ import math
 import os
 import pwd
 import re
+import ssl
 import subprocess
 import time
 import urllib.parse
@@ -689,6 +690,26 @@ def fetch_awc_temperature_reports(
         _FETCH_DEADLINE.reset(token)
 
 
+def _build_direct_https_opener() -> urllib.request.OpenerDirector:
+    """Build a direct (no-proxy) opener with certifi CA bundle when installed.
+
+    Avoids wasting ~500ms on a doomed Python SSL verification failure and
+    spawning a curl subprocess on every AWC fast-lane poll on macOS.
+    """
+    handlers: list[Any] = [urllib.request.ProxyHandler({})]
+    try:
+        import certifi  # noqa: PLC0415
+
+        handlers.append(
+            urllib.request.HTTPSHandler(
+                context=ssl.create_default_context(cafile=certifi.where())
+            )
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    return urllib.request.build_opener(*handlers)
+
+
 def _fetch_awc_temperature_reports(
     station_ids: Sequence[str], *, hours: float, timeout: float, batch_size: int, max_workers: int,
     date_anchor: str | None,
@@ -721,7 +742,7 @@ def _fetch_awc_temperature_reports(
         # this public official endpoint.  AWC is reachable directly, so the
         # production hot path explicitly bypasses proxy discovery.  Fallbacks
         # below remain official AWC transports and are used only on failure.
-        direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        direct_opener = _build_direct_https_opener()
         try:
             with direct_opener.open(
                 request,
@@ -783,7 +804,7 @@ def _fetch_awc_temperature_reports(
         # Keep the official cache fallback on the same direct transport as
         # the primary AWC endpoint.  Proxy CONNECT/TLS failures were causing
         # the fallback to return old/partial batches during a live poll.
-        direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        direct_opener = _build_direct_https_opener()
         try:
             with direct_opener.open(
                 request,

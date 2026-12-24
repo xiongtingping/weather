@@ -1027,7 +1027,7 @@ _STRUCTURAL_WAIT_TOKENS = (
 PRIORITY_STATIONS: tuple[str, ...] = ('ZUUU',)
 # Active local daytime hours prioritized ahead of overnight off-hours stations
 # while capping off-hours wait at 30 minutes so no station is ever starved.
-ACTIVE_DAYTIME_LOCAL_HOURS: frozenset[int] = frozenset(range(8, 18))
+ACTIVE_DAYTIME_LOCAL_HOURS: frozenset[int] = frozenset(range(7, 18))
 OFF_HOURS_MAX_STARVE_SECONDS: float = 1800.0
 RESIDENT_MOS_WORKERS: int = 2
 ACTIVE_DAYTIME_REFRESH_SECONDS: float = 60.0

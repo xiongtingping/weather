@@ -233,6 +233,16 @@ EVALUATION_DAY_INDEX_DDL = (
     f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_day_idx"
     f" ON {EVALUATION_TABLE}(event_date, evaluated_at_utc)"
 )
+EVALUATION_SENT_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_sent_idx"
+    f" ON {EVALUATION_TABLE}(lane, action, event_date, order_intent_id)"
+    f" WHERE sent = 1"
+)
+EVALUATION_INTENT_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_intent_idx"
+    f" ON {EVALUATION_TABLE}(order_intent_id)"
+    f" WHERE order_intent_id IS NOT NULL"
+)
 
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("execution_mode", "TEXT"),
@@ -257,6 +267,9 @@ def ensure_lane_schema(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {EVALUATION_TABLE} ADD COLUMN {col_name} {col_type}")
     conn.execute(EVALUATION_SCOPE_INDEX_DDL)
     conn.execute(EVALUATION_DAY_INDEX_DDL)
+    if "order_intent_id" in existing:
+        conn.execute(EVALUATION_SENT_INDEX_DDL)
+        conn.execute(EVALUATION_INTENT_INDEX_DDL)
 
 
 def _utc(value: str) -> datetime:

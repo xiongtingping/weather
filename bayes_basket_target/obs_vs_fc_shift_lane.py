@@ -237,12 +237,28 @@ EVALUATION_DAY_INDEX_DDL = (
     f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_day_idx"
     f" ON {EVALUATION_TABLE}(event_date, evaluated_at_utc)"
 )
+EVALUATION_SENT_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_sent_idx"
+    f" ON {EVALUATION_TABLE}(lane, event_date, order_intent_id)"
+    f" WHERE sent = 1"
+)
+EVALUATION_INTENT_INDEX_DDL = (
+    f"CREATE INDEX IF NOT EXISTS {EVALUATION_TABLE}_intent_idx"
+    f" ON {EVALUATION_TABLE}(order_intent_id)"
+    f" WHERE order_intent_id IS NOT NULL"
+)
 
 
 def ensure_lane_schema(conn: sqlite3.Connection) -> None:
     conn.execute(EVALUATION_DDL)
     conn.execute(EVALUATION_INDEX_DDL)
     conn.execute(EVALUATION_DAY_INDEX_DDL)
+    existing = {
+        str(r[1]) for r in conn.execute(f"PRAGMA table_info({EVALUATION_TABLE})").fetchall()
+    }
+    if "order_intent_id" in existing:
+        conn.execute(EVALUATION_SENT_INDEX_DDL)
+        conn.execute(EVALUATION_INTENT_INDEX_DDL)
 
 
 def _utc(value: str) -> datetime:
@@ -1729,6 +1745,14 @@ def _resolve_sublane_a_dynamic_schedule_as_of(
     for h in range(base_min_h, base_max_h + 1):
         if h in z0_hrs or h in lk_hrs:
             eligible_hours.add(h)
+    if (
+        current_ev_hour is not None
+        and current_is_eligible is True
+        and int(current_ev_hour) == base_min_h
+    ):
+        eligible_hours.add(base_min_h)
+    if base_min_h in eligible_hours:
+        return base_min_h, set(hours_a)
 
     try:
         env_rows = conn.execute(
@@ -1771,6 +1795,8 @@ def _resolve_sublane_a_dynamic_schedule_as_of(
                 snow_melt_pin=_finite_float(seb_rec.get("snow_melt_pin")) or 0.0,
                 max_morning_hour=hard_cap_h,
             )
+            if ev_h == base_min_h and ref is None:
+                return base_min_h, set(hours_a)
             by_hour_elig.setdefault(ev_h, []).append(ref is None)
         except Exception:  # noqa: BLE001
             continue
