@@ -442,6 +442,242 @@ def test_feature_at_reads_the_newest_complete_run_knowable_at_the_clock():
                           settlement_timezone=zone, rows=rows, systems=["NCEP_NBM_POINT"]) == {}
 
 
+def test_day_maximum_interpolates_midnight_for_coarse_non_3h_timezone():
+    """Fix B (user 2026-12-07): for 3h/6h products on UTC+8 (local 00:00 = 16:00Z),
+    linearly interpolate 16:00Z between 15:00Z (prev_curve) and 18:00Z (curve)."""
+
+    day = date(2026, 12, 7)
+    prev_curve = {"2026-12-06T15:00:00Z": 19.0}  # 23:00 CST
+    curr_curve = {
+        "2026-12-06T18:00:00Z": 16.0,  # 02:00 CST
+        "2026-12-06T21:00:00Z": 14.0,  # 05:00 CST
+        "2026-12-07T00:00:00Z": 13.0,  # 08:00 CST
+        "2026-12-07T03:00:00Z": 14.0,  # 11:00 CST
+        "2026-12-07T06:00:00Z": 15.0,  # 14:00 CST
+        "2026-12-07T09:00:00Z": 14.5,  # 17:00 CST
+    }
+    # Without prev_curve: maximum is 16.0 at 02:00 CST
+    assert FAM.day_maximum(curr_curve, event_date=day, settlement_timezone="Asia/Shanghai", step_hours=3) == (
+        pytest.approx(16.0), True,
+    )
+    # With prev_curve: 16:00Z interpolates to 19.0 + (1/3)*(16.0 - 19.0) = 18.0
+    assert FAM.day_maximum(
+        curr_curve, event_date=day, settlement_timezone="Asia/Shanghai", step_hours=3, prev_curve=prev_curve,
+    ) == (pytest.approx(18.0), True)
+
+
+def test_feature_at_splices_truncated_early_morning_from_prior_run():
+    """Fix A (user 2026-12-07): a run initialized after local 00:00 (e.g. ZUUU 18:00Z
+    = 02:00 CST whose first step is 05:00 CST) must not drop the early-morning peak
+    from the newest prior run initialized <= local 00:00."""
+
+    zone = "Asia/Shanghai"
+    sid = "NOAA_GFS_025_NATIVE_POINT"
+    prior_12z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-12-06T12:00:00Z",
+        "knowable_at_utc": "2026-12-06T17:00:00Z",
+        "lead_hours_to_local_day_start": 4.0,
+        "hourly_c": {
+            "2026-12-06T18:00:00Z": 18.6,  # 02:00 CST (truncated by 18Z!)
+            "2026-12-06T21:00:00Z": 16.8,  # 05:00 CST
+            "2026-12-07T03:00:00Z": 14.0,  # 11:00 CST
+            "2026-12-07T06:00:00Z": 15.0,  # 14:00 CST
+            "2026-12-07T09:00:00Z": 14.5,  # 17:00 CST
+        },
+    }
+    late_18z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-12-06T18:00:00Z",
+        "knowable_at_utc": "2026-12-06T23:00:00Z",
+        "lead_hours_to_local_day_start": -2.0,
+        "hourly_c": {
+            "2026-12-06T21:00:00Z": 16.7,  # 05:00 CST (first valid step)
+            "2026-12-07T03:00:00Z": 14.1,  # 11:00 CST
+            "2026-12-07T06:00:00Z": 15.2,  # 14:00 CST
+            "2026-12-07T09:00:00Z": 14.6,  # 17:00 CST
+        },
+    }
+    got = FAM.feature_at(
+        None, station_id="ZUUU", event_date="2026-12-07", as_of_utc="2026-12-07T00:09:00Z",
+        settlement_timezone=zone, systems=[sid], rows=[prior_12z, late_18z], prev_rows=[],
+    )[sid]
+    assert got["run_init_utc"] == "2026-12-06T18:00:00Z"
+    assert got["day_max_c"] == pytest.approx(18.6)
+
+
+def test_feature_at_combines_truncation_splice_and_midnight_interpolation():
+    """Fixes A + B together: prior 12Z run straddles 00:00 CST (15Z=21C, 18Z=15C ->
+    00:00=19C) while newer 18Z run starts at 05:00 CST (15C)."""
+
+    zone = "Asia/Shanghai"
+    sid = "NOAA_GFS_025_NATIVE_POINT"
+    prior_12z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-12-06T12:00:00Z",
+        "knowable_at_utc": "2026-12-06T17:00:00Z",
+        "lead_hours_to_local_day_start": 4.0,
+        "hourly_c": {
+            "2026-12-06T18:00:00Z": 15.0,  # 02:00 CST
+            "2026-12-06T21:00:00Z": 14.0,
+            "2026-12-07T03:00:00Z": 14.0,
+            "2026-12-07T06:00:00Z": 14.5,
+            "2026-12-07T09:00:00Z": 14.0,
+        },
+    }
+    prior_12z_prev_day = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-12-06T12:00:00Z",
+        "knowable_at_utc": "2026-12-06T17:00:00Z",
+        "hourly_c": {"2026-12-06T15:00:00Z": 21.0},  # 23:00 CST -> 16:00Z interp = 19.0C
+    }
+    late_18z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-12-06T18:00:00Z",
+        "knowable_at_utc": "2026-12-06T23:00:00Z",
+        "lead_hours_to_local_day_start": -2.0,
+        "hourly_c": {
+            "2026-12-06T21:00:00Z": 15.0,
+            "2026-12-07T03:00:00Z": 14.0,
+            "2026-12-07T06:00:00Z": 14.5,
+            "2026-12-07T09:00:00Z": 14.0,
+        },
+    }
+    got = FAM.feature_at(
+        None, station_id="ZUUU", event_date="2026-12-07", as_of_utc="2026-12-07T00:09:00Z",
+        settlement_timezone=zone, systems=[sid], rows=[prior_12z, late_18z], prev_rows=[prior_12z_prev_day],
+    )[sid]
+    assert got["day_max_c"] == pytest.approx(19.0)
+
+
+def test_gfs_sflux_excludes_previous_evening_6h_period_max_cross_day_bleed():
+    """GFS_SFLUX TMAX resets at 6 h UTC boundaries (00/06/12/18Z), so 06:00Z spans
+    [00:00Z, 06:00Z] = 19:00-01:00 CDT at KDAL (UTC-5) and 18:00Z spans [12:00Z, 18:00Z]
+    = 20:00-02:00 CST at ZHHH (UTC+8).  Both have >50% of their window in the previous
+    local day and must NOT bleed previous-evening heat into the next day's maximum
+    (neither in direct day_maximum nor in Fix A post-midnight splice)."""
+
+    sid = "NOAA_GFS_SFLUX_13KM_NATIVE_POINT"
+    # 1) KDAL 2026-10-16 (UTC-5 CDT, start_utc=05:00Z): 06:00Z=29.87C is Oct 15 evening!
+    kdal_prior_00z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-10-16T00:00:00Z",
+        "knowable_at_utc": "2026-10-16T04:30:00Z",
+        "lead_hours_to_local_day_start": 5.0,
+        "hourly_c": {
+            "2026-10-16T06:00:00Z": 29.87,  # [00Z,06Z] = 19:00-01:00 CDT (5h prev day!)
+            "2026-10-16T09:00:00Z": 18.84,  # [06Z,09Z] = 01:00-04:00 CDT (clean)
+            "2026-10-16T12:00:00Z": 18.84,  # [06Z,12Z] = 01:00-07:00 CDT (clean)
+            "2026-10-16T15:00:00Z": 17.09,
+            "2026-10-16T18:00:00Z": 17.75,
+            "2026-10-16T21:00:00Z": 18.65,
+            "2026-10-17T00:00:00Z": 18.65,
+        },
+    }
+    kdal_late_12z = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-10-16T12:00:00Z",
+        "knowable_at_utc": "2026-10-16T16:30:00Z",
+        "lead_hours_to_local_day_start": -7.0,
+        "hourly_c": {
+            "2026-10-16T15:00:00Z": 17.13,
+            "2026-10-16T18:00:00Z": 17.13,
+            "2026-10-16T21:00:00Z": 18.25,
+            "2026-10-17T00:00:00Z": 18.25,
+        },
+    }
+    # Pre-midnight: excludes 06:00Z (29.87) -> 18.84
+    pre = FAM.feature_at(
+        None, station_id="KDAL", event_date="2026-10-16", as_of_utc="2026-10-16T06:00:00Z",
+        settlement_timezone="America/Chicago", systems=[sid], rows=[kdal_prior_00z], prev_rows=[],
+    )[sid]
+    assert pre["day_max_c"] == pytest.approx(18.84)
+
+    # Post-midnight splice at 17:00Z: recovers clean 09:00Z/12:00Z (18.84 > 18.25) WITHOUT bleeding 06:00Z (29.87)
+    post = FAM.feature_at(
+        None, station_id="KDAL", event_date="2026-10-16", as_of_utc="2026-10-16T17:00:00Z",
+        settlement_timezone="America/Chicago", systems=[sid], rows=[kdal_prior_00z, kdal_late_12z], prev_rows=[],
+    )[sid]
+    assert post["run_init_utc"] == "2026-10-16T12:00:00Z"
+    assert post["day_max_c"] == pytest.approx(18.84)
+
+    # 2) ZHHH 2026-10-18 (UTC+8, start_utc=16:00Z): 18:00Z=[12Z,18Z]=20:00-02:00 CST excluded, skips midnight interp
+    zhhh_row = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-10-17T12:00:00Z",
+        "knowable_at_utc": "2026-10-17T16:30:00Z",
+        "lead_hours_to_local_day_start": 4.0,
+        "hourly_c": {
+            "2026-10-17T18:00:00Z": 25.74,  # 4h prev evening -> excluded
+            "2026-10-17T21:00:00Z": 17.25,  # [18Z,21Z] = 02:00-05:00 CST -> clean
+            "2026-10-18T00:00:00Z": 17.25,
+            "2026-10-18T03:00:00Z": 16.55,
+            "2026-10-18T06:00:00Z": 17.75,
+            "2026-10-18T09:00:00Z": 17.45,
+        },
+    }
+    zhhh_prev = {
+        "ensemble_system_id": sid,
+        "run_init_utc": "2026-10-17T12:00:00Z",
+        "knowable_at_utc": "2026-10-17T16:30:00Z",
+        "hourly_c": {"2026-10-17T15:00:00Z": 26.0},
+    }
+    got_zh = FAM.feature_at(
+        None, station_id="ZHHH", event_date="2026-10-18", as_of_utc="2026-10-18T00:00:00Z",
+        settlement_timezone="Asia/Shanghai", systems=[sid], rows=[zhhh_row], prev_rows=[zhhh_prev],
+    )[sid]
+    assert got_zh["day_max_c"] == pytest.approx(17.75)
+
+    # 3) UTC+0 (EGLC): 00:00Z is [18:00Z prev, 00:00Z] = 100% previous day -> excluded; 24:00Z=[18Z,24Z] -> included
+    eglc_curve = {
+        "2026-12-10T00:00:00Z": 19.5,  # 100% Dec 9 18:00-24:00 -> excluded
+        "2026-12-10T03:00:00Z": 10.0,
+        "2026-12-10T12:00:00Z": 11.2,
+        "2026-12-10T15:00:00Z": 12.1,
+        "2026-12-10T18:00:00Z": 12.1,
+        "2026-12-11T00:00:00Z": 12.4,  # 100% Dec 10 18:00-24:00 -> included
+    }
+    val_eglc, comp_eglc = FAM.day_maximum(
+        eglc_curve, event_date=date(2026, 12, 10), settlement_timezone="Europe/London",
+        step_hours=3, period_reset_hours=6,
+    )
+    assert comp_eglc is True and val_eglc == pytest.approx(12.4)
+    # Timezone-aware non-UTC datetime passed to period_point_in_local_day gives identical result
+    assert FAM.period_point_in_local_day(
+        datetime(2026, 10, 16, 1, 0, tzinfo=timezone(timedelta(hours=-5))),
+        datetime(2026, 10, 16, 5, 0, tzinfo=timezone.utc),
+        datetime(2026, 10, 17, 5, 0, tzinfo=timezone.utc),
+        period_reset_hours=6,
+    ) is False
+
+
+def test_write_run_gfs_sflux_stores_in_day_tmax_excluding_prev_evening_bleed():
+    """Stored forecast_tmax_c for GFS_SFLUX must exclude 6 h period-max windows
+    whose midpoint falls in the previous local day (e.g. 06:00Z = 19:00-01:00 CDT at KDAL)."""
+    conn = sqlite3.connect(":memory:")
+    L.ensure_schema(conn)
+    run_init = datetime(2026, 10, 16, 0, 0, tzinfo=timezone.utc)
+    inserted = L.write_run(
+        conn,
+        product="GFS_SFLUX",
+        station_id="KDAL",
+        event_date=date(2026, 10, 16),
+        settlement_timezone="America/Chicago",
+        run_init=run_init,
+        hourly_c={6: 29.87, 9: 18.84, 12: 18.84, 15: 17.09, 18: 17.75, 21: 18.65, 24: 18.65},
+        hours_wanted=7,
+        archive_query_at=datetime(2026, 10, 16, 4, 35, tzinfo=timezone.utc),
+        source_url="s3://noaa-gfs-bdp-pds",
+    )
+    assert inserted is True
+    row = conn.execute(
+        f"SELECT forecast_tmax_c, remaining_peak_complete FROM {L.TABLE} WHERE station_id='KDAL'"
+    ).fetchone()
+    assert row is not None
+    assert row[0] == pytest.approx(18.84)
+    assert row[1] == 1
+
+
 def test_the_global_roster_leaves_out_a_station_it_cannot_place():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE calibration_station_market_timezone_binding(station_id TEXT, settlement_timezone TEXT)")

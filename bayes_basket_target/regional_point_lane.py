@@ -750,6 +750,22 @@ def write_run(
         event_date=event_date.isoformat(), run_init=_iso(run_init),
         extraction_version=EXTRACTION_VERSIONS[product],
     )
+    stored_tmax = float(max(valid_map.values()))
+    if product == "GFS_SFLUX":
+        from .deterministic_forecast_family import period_point_in_local_day  # noqa: PLC0415
+
+        zone = ZoneInfo(settlement_timezone)
+        start_utc = datetime.combine(event_date, datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
+        end_utc = (datetime.combine(event_date, datetime.min.time(), tzinfo=zone) + timedelta(days=1)).astimezone(timezone.utc)
+        in_day_vals = [
+            float(val) for stamp, val in valid_map.items()
+            if period_point_in_local_day(
+                datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(timezone.utc),
+                start_utc, end_utc, period_reset_hours=6,
+            )
+        ]
+        if in_day_vals:
+            stored_tmax = float(max(in_day_vals))
     with sqlite_busy.blocked_when_busy():
         cursor = conn.execute(
             f"INSERT OR IGNORE INTO {TABLE}("
@@ -764,7 +780,7 @@ def write_run(
                 event_date.isoformat(), settlement_timezone, _iso(run_init),
                 int(run_init.astimezone(timezone.utc).hour),
                 round(lead_hours_to_local_day_start(run_init, event_date, settlement_timezone), 3),
-                float(max(valid_map.values())),
+                stored_tmax,
                 int(remaining_peak_complete(
                     run_init, event_date, settlement_timezone, hourly_c,
                     step_hours=STEP_HOURS.get(product, 1),
