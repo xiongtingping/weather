@@ -1398,33 +1398,68 @@ function liveReadiness(){
         }},
     ]],
   ];
-  // Problem scanner: summarize real model/order anomalies across stations so issues jump out immediately.
+  // Problem scanner: aggregate per-station issues, rank severity, and surface Top 5 with concrete diagnosis & next checks.
   const anomStations = new Set();
-  const issues = { psebReg: [], p1Reg: [], lsTail: [], meanBad: [], ordBiasBad: [], varBad: [] };
+  const stDiagList = [];
   stationRows.forEach(r => {
     const sid = r.station;
+    const lbl = r.station_label || "";
+    const probs = [];
+    const checks = new Set();
+    let score = 0;
+    let modelIssue = false;
+    let orderIssue = false;
+    let hasBias = false;
+    let lsTailFlag = false;
     const ls = shrLsBySt[sid];
     if(ls && ls.n >= 3){
       const dS = ls.pseb_ls - ls.p0_ls;
       const d1 = ls.p1_ls - ls.pseb_ls;
-      if(dS > ANOM.lsRegress){ anomStations.add(sid); issues.psebReg.push([sid, dS, `+${dS.toFixed(2)}`]); }
-      if(d1 > ANOM.lsRegress){ anomStations.add(sid); issues.p1Reg.push([sid, d1, `+${d1.toFixed(2)}`]); }
+      if(dS > ANOM.lsRegress){
+        modelIssue = true; score += 3 + dS * 10;
+        probs.push(`P_seb比P0劣化 +${dS.toFixed(2)}`);
+        checks.add("查Stage-A物理算子/门控");
+      }
+      if(d1 > ANOM.lsRegress){
+        modelIssue = true; score += 3 + d1 * 10;
+        probs.push(`P1比P_seb劣化 +${d1.toFixed(2)}`);
+        checks.add("查Stage-B融合权重");
+      }
       if(p1LsMedian != null && ls.p1_ls - p1LsMedian > ANOM.lsTailGap){
-        anomStations.add(sid); issues.lsTail.push([sid, ls.p1_ls - p1LsMedian, ls.p1_ls.toFixed(2)]);
+        modelIssue = true; lsTailFlag = true; score += 2 + (ls.p1_ls - p1LsMedian) * 5;
+        probs.push(`P1_LS尾高 ${ls.p1_ls.toFixed(2)}`);
       }
     }
     const shrR = shrBySt[sid];
     if(shrR && Number(shrR.n || 0) >= ANOM.hitMinN){
-      if(shrR.pseb_hit != null && shrR.p0_hit != null && Number(shrR.pseb_hit) < Number(shrR.p0_hit) - ANOM.hitDrop) anomStations.add(sid);
-      if(shrR.p1_hit != null && shrR.pseb_hit != null && Number(shrR.p1_hit) < Number(shrR.pseb_hit) - ANOM.hitDrop) anomStations.add(sid);
+      if(shrR.pseb_hit != null && shrR.p0_hit != null && Number(shrR.pseb_hit) < Number(shrR.p0_hit) - ANOM.hitDrop){
+        const dp = 100 * (Number(shrR.p0_hit) - Number(shrR.pseb_hit));
+        modelIssue = true; score += 1.2 + dp / 20;
+        probs.push(`P_seb命中跌${dp.toFixed(0)}点`);
+        checks.add("查Stage-A物理算子/门控");
+      }
+      if(shrR.p1_hit != null && shrR.pseb_hit != null && Number(shrR.p1_hit) < Number(shrR.pseb_hit) - ANOM.hitDrop){
+        const dp = 100 * (Number(shrR.pseb_hit) - Number(shrR.p1_hit));
+        modelIssue = true; score += 1.2 + dp / 20;
+        probs.push(`P1命中跌${dp.toFixed(0)}点`);
+        checks.add("查Stage-B融合权重");
+      }
     }
     const p1c = p1CalBySt[sid];
     if(p1c && p1c.bias_c != null && Math.abs(Number(p1c.bias_c)) >= ANOM.biasAbsC){
-      anomStations.add(sid);
       const bv = Number(p1c.bias_c);
-      issues.meanBad.push([sid, Math.abs(bv), `${bv>=0?"+":""}${bv.toFixed(2)}°`]);
+      modelIssue = true; hasBias = true; score += 2 + Math.abs(bv) * 3;
+      probs.push(`系统${bv >= 0 ? "偏冷" : "偏暖"} ${bv >= 0 ? "+" : ""}${bv.toFixed(2)}°`);
+      checks.add("查局地冷暖偏置/先验锚点");
     }
-    if(p1c && p1c.mae_c != null && Number(p1c.mae_c) >= ANOM.maeC) anomStations.add(sid);
+    if(p1c && p1c.mae_c != null && Number(p1c.mae_c) >= ANOM.maeC){
+      const mv = Number(p1c.mae_c);
+      modelIssue = true; score += 1 + mv;
+      probs.push(`MAE偏大 ${mv.toFixed(2)}°`);
+      checks.add("查P0先验精度与天气型");
+    }
+    if(lsTailFlag && !hasBias) checks.add("中心无明显偏，查尾部/方差校准");
+    else if(lsTailFlag) checks.add("查先验与尾部校准");
     const x = obsOf(sid), y = hybOf(sid);
     const on = Number(x.order_truth_n||0) + Number(y.order_truth_n||0);
     if(on >= ANOM.ordMinN){
@@ -1433,30 +1468,39 @@ function liveReadiness(){
       const om = ods / on;
       const ov = Math.max(0, osq / on - om * om);
       if(Math.abs(om) >= ANOM.ordMeanC){
-        anomStations.add(sid);
-        issues.ordBiasBad.push([sid, Math.abs(om), `${om>=0?"+":""}${om.toFixed(1)}°`]);
+        orderIssue = true; score += 1.5 + Math.abs(om);
+        probs.push(`实盘${om >= 0 ? "买高" : "买低"} ${om >= 0 ? "+" : ""}${om.toFixed(1)}°`);
       }
-      if(ov >= ANOM.ordVarC2){ anomStations.add(sid); issues.varBad.push([sid, ov, ov.toFixed(2)]); }
+      if(ov >= ANOM.ordVarC2){
+        orderIssue = true; score += 1.5 + (ov - ANOM.ordVarC2) * 1.5;
+        probs.push(`下单飘 σ²=${ov.toFixed(2)}`);
+      }
+    }
+    if(orderIssue){
+      checks.add(modelIssue ? "复核入场时机与偏置传导" : "模型本身正常，优先查盘口/时机/止损");
+    }
+    if(probs.length){
+      anomStations.add(sid);
+      stDiagList.push({sid, lbl, score, probs, checks: [...checks].slice(0, 2)});
     }
   });
-  const issueChip = (label, list, tip) => {
-    if(!list.length) return "";
-    const top = list.slice().sort((a, b) => b[1] - a[1]).slice(0, 3)
-      .map(([sid, , txt]) => `<button type="button" class="lc-issue-st" onclick="sdJumpToStation('${h(sid)}')" title="点击跳转 ${h(sid)}">${h(sid)}(${h(txt)})</button>`).join(" ");
-    return `<span class="lc-issue-chip" title="${h(tip)}"><b>${h(label)} ${list.length}</b> ${top}</span>`;
-  };
-  const issueChips = [
-    issueChip("P_seb退化", issues.psebReg, "同帧 P_seb_LS 比 P0_LS 劣化超过 +0.05 nats（物理核不如盘前）"),
-    issueChip("P1退化", issues.p1Reg, "同帧 P1_LS 比 P_seb_LS 劣化超过 +0.05 nats（融合层拖累物理核）"),
-    issueChip("LS尾高", issues.lsTail, "同帧 P1_LS 高于全队中位超过 +0.35 nats（概率严重失准）"),
-    issueChip("均值偏", issues.meanBad, "|真值 − P1均值| ≥ 0.25°C（系统性冷/暖偏置）"),
-    issueChip("单偏大", issues.ordBiasBad, "已结算 ≥5 腿且平均订单偏移 |均值| ≥ 1.00°C"),
-    issueChip("下单飘", issues.varBad, "已结算 ≥5 腿且订单偏移方差 σ² ≥ 1.80°C²"),
-  ].filter(Boolean).join("");
+  stDiagList.sort((a, b) => b.score - a.score);
+  const top5Issues = stDiagList.slice(0, 5);
+  const top5RowsHtml = top5Issues.map((it, idx) => `<div class="lc-issue-row">
+    <span class="lc-issue-rank">#${idx + 1}</span>
+    <button type="button" class="lc-issue-st lc-issue-row-st" onclick="sdJumpToStation('${h(it.sid)}')" title="点击跳转 ${h(it.sid)} 站点看板">${h(it.sid)}${it.lbl ? ` ${h(it.lbl)}` : ""}\</button>
+    <span class="lc-issue-probs">${it.probs.map(p => h(p)).join(" · ")}</span>
+    <span class="lc-issue-hint">→ 排查：${it.checks.map(c => h(c)).join("；")}</span>
+  </div>`).join("");
   const issueBar = `<div class="lc-issue-bar${anomStations.size ? " has-bad" : ""}">
-    <b style="font-size:12px">${anomStations.size ? "问题速览" : "状态"}</b>
-    ${issueChips || `<span class="lc-issue-chip ok">当前无超阈值红标站</span>`}
-    ${anomStations.size ? `<button type="button" class="lc-anom-btn${anomOnlyOn ? " on" : ""}" onclick="lcToggleAnomOnly(this)" title="只显示命中任意红标异常（不含瞬时天气分歧）的站点">只看异常站 (${anomStations.size})</button>` : ""}
+    <div class="lc-issue-hd">
+      <b style="font-size:12px">${anomStations.size ? "问题速览 · Top 5" : "状态"}</b>
+      ${anomStations.size
+        ? `<span class="muted" style="font-size:11px">共 ${anomStations.size} 站命中异常（按严重度排序，仅列前 ${top5Issues.length}）</span>
+           <button type="button" class="lc-anom-btn${anomOnlyOn ? " on" : ""}" onclick="lcToggleAnomOnly(this)" title="表格仅显示命中任意红标异常（不含瞬时天气分歧）的站点">只看异常站 (${anomStations.size})</button>`
+        : `<span class="lc-issue-chip ok">当前无超阈值红标站</span>`}
+    </div>
+    ${top5RowsHtml ? `<div class="lc-issue-list">${top5RowsHtml}</div>` : ""}
   </div>`;
   const legendBlock = `<details class="lc-legend">
     <summary>指标分类说明与标红规则（命中率 / 概率校准 / 均值 / 方差与分歧）</summary>
