@@ -452,13 +452,19 @@ function sdDeterministic(day, chain){
       ded.rad_shift_c != null ? `<span title="2 年纯原生双侧因果辐射订正（γ=${ded.gamma ?? "—"}）">辐射 ${sdTempSg(ded.rad_shift_c, 2, day)}</span>` : "",
       ngr.f_c != null ? `<span title="进入 P0 分布回归的无辐射确定性输入；不加辐射是为了避免与 P0 中心单计的因果辐射项重复计入">P0 无辐射输入 ${sdTemp(ngr.f_c, 2, day)}${p0RadC != null ? `（P0 中心另计辐射 ${sdTempSg(p0RadC, 2, day)}）` : ""}</span>` : "",
     ].filter(Boolean).join(" · ");
+    const dedTagClean = ded && ded.station ? `${ded.station} 专属` : "专属站";
+    const dedSubClean = [
+      `<b>均值</b> ${ded.n_systems || 7} 家加权`,
+      ded.rad_shift_c != null ? `日照 ${sdTempSg(ded.rad_shift_c, 2, day)}` : "",
+      ngr.sd_det_c != null ? `<b>方差(分歧)</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : "",
+    ].filter(Boolean).join(" · ");
     if(chain) {
-      return sdChainCard({title, tag: dedTag, color: SD_COL.DET, trend, body2,
+      return sdChainCard({title: "确定性预报", tag: dedTagClean, color: SD_COL.DET, trend, body2,
         fresh: fresh + sdTrendBadge(mv, "确定性预报最近一次到货的变化"),
         value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
-        cmp: [["比 P0", p0Ref == null ? null : F.f_c - p0Ref, "确定性最高温预报减 P0 中心"], ["比市场", mk == null ? null : F.f_c - mk, "确定性最高温预报减市场均值"]],
-        sub: subParts,
-        body, foot: "各家最新一轮当日最高温（原值，悬停看单站地形与偏置订正）；角标＝单站历史精度权重"});
+        cmp: [["比 P0", p0Ref == null ? null : F.f_c - p0Ref, "确定性预报减 P0 最终中心"], ["比市场", mk == null ? null : F.f_c - mk, "确定性预报减市场均值"]],
+        sub: `<span title="${sdEsc(dedTip)}">${dedSubClean}</span>`,
+        body, foot: "按权重从高到低排；角标＝占比 %，箭头＝比上一轮变化"});
     }
     return sdModelCard({title, tag: dedTag, color: SD_COL.DET, fresh, trend, body2,
       value: sdTemp(F.f_c, 2, day), valueTip: dedTip,
@@ -475,12 +481,12 @@ function sdDeterministic(day, chain){
     const scopeNote = basis.v3
       ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
-    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 拉动权重 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
-    return sdChainCard({title: "单一预报（F）", tag: `${ngr.rule || "P0"} · 均值/分歧`, color: SD_COL.DET, trend, body2,
+    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 占比 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
+    return sdChainCard({title: "确定性预报", tag: "单一预报", color: SD_COL.DET, trend, body2,
       fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
-      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率（${ngr.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0")}）；按真实权重降序排列`,
+      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率；挂牌前对照 ${sdTemp(F.f_c, 2, day)}`,
       cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 最终中心"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span> · <span title="挂牌前 F（执行层对照，不进盘前概率）">挂牌前 ${sdTemp(F.f_c, 2, day)}</span>`,
+      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权；挂牌前对照 ${sdTemp(F.f_c, 2, day)}`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>方差(分歧)</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
       body, foot: "按权重从高到低排；角标＝占比 %（高亮≥15%），箭头＝比上一轮变化"});
   }
   return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
