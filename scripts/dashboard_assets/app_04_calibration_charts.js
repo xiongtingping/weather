@@ -1982,11 +1982,18 @@ function _sdTriBuildFrames(day, e){
     keys.forEach(k => { mx = Math.max(mx, Math.abs((Number(a[k]) || 0) - (Number(b[k]) || 0))); });
     return mx;
   };
+  const sameRootOverlap = (a, b) => {
+    const ks = Object.keys(a || {});
+    if(!ks.length || !b || !Object.keys(b).length) return false;
+    return ks.every(k => b[k] == null || Math.abs((Number(a[k]) || 0) - (Number(b[k]) || 0)) < 0.005);
+  };
   rawP1.forEach((t, idx) => {
     const isLast = idx === rawP1.length - 1;
     const p1v = t.vector || {};
     const sebv = t.seb_vector || (isLast && Object.keys(latestSeb).length ? latestSeb : null);
-    const p0v = t.p0_vector || (isLast && Object.keys(latestP0).length ? latestP0 : p0Cur);
+    const p0v = t.p0_vector || (isLast && Object.keys(latestP0).length
+      ? (sameRootOverlap(latestP0, p0Cur) ? {...p0Cur, ...latestP0} : latestP0)
+      : p0Cur);
     if(!sebv || !Object.keys(sebv).length) return;
     const causes = Array.isArray(t.cause) ? t.cause : [];
     const prev = frames.length ? frames[frames.length - 1] : null;
@@ -2012,15 +2019,29 @@ function _sdTriBuildFrames(day, e){
       mean_c: (t.stats || {}).mean_c != null ? Number(t.stats.mean_c) : null,
     });
   });
-  // Ensure latest committed head frame is always present and exact
+  // Ensure latest committed head frame is always present and exact, preserving full
+  // vectors rather than letting stage_move.buckets (top-5) zero out tail buckets.
   if(Object.keys(latestP1).length && Object.keys(latestSeb).length){
     const seb = (e && e.seb) || {};
+    const last = frames.length ? frames[frames.length - 1] : null;
+    const sameHead = !!(last && String(last.at_utc || "").slice(0, 19) === String(e.decided_at_utc || "").slice(0, 19));
+    const p0Full = Object.keys(latestP0).length
+      ? (sameHead && last.p0 && Object.keys(last.p0).length
+          ? {...last.p0, ...latestP0}
+          : (sameRootOverlap(latestP0, p0Cur) ? {...p0Cur, ...latestP0} : latestP0))
+      : p0Cur;
+    const sebFull = sameHead && last.seb && Object.keys(last.seb).length
+      ? {...last.seb, ...latestSeb}
+      : latestSeb;
+    const p1Full = (e && e.vector && Object.keys(e.vector).length)
+      ? {...e.vector, ...latestP1}
+      : (sameHead && last.p1 && Object.keys(last.p1).length ? {...last.p1, ...latestP1} : latestP1);
     const headFrame = {
       at_utc: e.decided_at_utc,
       evidence_mode: e.evidence_mode || "",
-      p0: Object.keys(latestP0).length ? latestP0 : p0Cur,
-      seb: latestSeb,
-      p1: latestP1,
+      p0: p0Full,
+      seb: sebFull,
+      p1: p1Full,
       mkt: null,
       w_seb: seb.w_seb != null ? Number(seb.w_seb) : null,
       mu_fut_c: seb.mixture_mu_lock_c != null ? Number(seb.mixture_mu_lock_c) : (seb.mu_fut_c != null ? Number(seb.mu_fut_c) : null),
@@ -2033,8 +2054,7 @@ function _sdTriBuildFrames(day, e){
       excluded: Array.isArray(e.excluded) ? e.excluded : [],
       b0_bucket: seb.b0_bucket || null,
     };
-    const last = frames.length ? frames[frames.length - 1] : null;
-    if(last && String(last.at_utc || "").slice(0, 19) === String(headFrame.at_utc || "").slice(0, 19)){
+    if(sameHead){
       frames[frames.length - 1] = {...last, ...headFrame, cause: last.cause && last.cause.length ? last.cause : headFrame.cause};
     } else if(!last || vecDiff(last.p1, headFrame.p1) >= 0.0005 || vecDiff(last.seb, headFrame.seb) >= 0.0005){
       frames.push(headFrame);
