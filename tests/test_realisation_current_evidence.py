@@ -89,6 +89,7 @@ def test_population_uses_only_closed_current_version_evidence(evidence, monkeypa
     monkeypatch.setattr(realisation_store, "_save_population_cache", lambda *args: None)
     monkeypatch.setattr(current_model_scope, "segment_start_utc", lambda: "2026-11-28T00:00:00Z")
     monkeypatch.setattr(current_model_scope, "event_floor", lambda: "2026-11-28")
+    monkeypatch.setattr(current_model_scope, "_active_p0_rule", lambda: "p0_ngr_v15")
     evidence.executescript("""
       ALTER TABLE basket_probability_envelope ADD COLUMN decision_at_utc TEXT;
       ALTER TABLE basket_probability_envelope ADD COLUMN fresh_until_utc TEXT;

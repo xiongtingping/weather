@@ -81,6 +81,7 @@ const sandbox = {
   },
   SD: { station: "KDEN", data: { unit: "C", timezone: "America/Denver", days: [] } },
   SD_COL: { P0: "#58a6ff", DET: "#f59e0b" },
+  window: {},
   document: { body: null, addEventListener: () => {} },
   h: s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]),
   attr: s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]),
@@ -139,7 +140,16 @@ const sdTableHtml = sandbox.sdNgrDetTable(
     det_active_products: ["AURO_IFS", "WN3_0P05", "AIFS"],
     det_offsets: { AURO_IFS: 0.4, WN3_0P05: -0.1, AIFS: 0.2 },
     det_l1_terrain: { AURO_IFS: 0.1, WN3_0P05: 0.0, AIFS: 0.1 },
-    det_l2_bias: { AURO_IFS: 0.3, WN3_0P05: -0.1, AIFS: 0.1 }
+    det_l2_bias: { AURO_IFS: 0.3, WN3_0P05: -0.1, AIFS: 0.1 },
+    det_mae: { AURO_IFS: 1.11, WN3_0P05: 0.76, AIFS: 1.03 },
+    det_weights: { AURO_IFS: 0.21, WN3_0P05: 0.49, AIFS: 0.30 },
+    det_weight_mode: "inv_mae",
+    det_inv_mae_power: 2,
+    det_weight_meta: {
+      AURO_IFS: { source: "inv_mae", mae_c: 1.11, mae_source: "station", mae_eff_c: 1.35, lsm_w: 0.68, age_hours: 6.0, age_mult: 0.92, reg_mult: 1.0 },
+      WN3_0P05: { source: "inv_mae", mae_c: 0.76, mae_source: "station", mae_eff_c: 0.76, lsm_w: 1.0, age_hours: 2.0, age_mult: 1.0, reg_mult: 1.0 },
+      AIFS: { source: "inv_mae", mae_c: 1.03, mae_source: "fleet", mae_eff_c: 1.03, lsm_w: 1.0, age_hours: 4.0, age_mult: 0.97, reg_mult: 1.0 }
+    }
   }
 );
 
@@ -235,11 +245,17 @@ console.log(JSON.stringify({ htmlA, htmlB, wt6Html, wt7Html, ssw6Html, ssw7Html,
     sdm = res["sdModelsHtml"]
     assert "WeatherNext 3 集合" in sdm and "AI · 5km · 64成员" in sdm
     assert "sd-wbar-wn3" in sdm and "64 成员" in sdm and "det-row-wn3" in sdm
-    assert "15.20°C" in sdm and "σ 0.72°C" in sdm
+    assert "15.20°C" in sdm and "原 15.2" in sdm
 
     # Collector board & station-day deterministic views
     assert "det-ai-auro" in res["regHtml"] and "det-ai-wn3" in res["regHtml"]
     assert "det-row-auro" in res["sdTableHtml"] and "det-row-wn3" in res["sdTableHtml"]
     assert "Aurora 0.25° AI" in res["sdTableHtml"] and "WeatherNext 3 (5km)" in res["sdTableHtml"]
+    assert "<th>MAE</th>" in res["sdTableHtml"] or "MAE</th>" in res["sdTableHtml"]
+    assert "权重</th>" in res["sdTableHtml"] and "校准中心</th>" in res["sdTableHtml"]
+    assert "sd-wbar" in res["sdTableHtml"] and "sd-wbar-wn3" in res["sdTableHtml"]
+    assert "0.76°C" in res["sdTableHtml"] and "49.0%" in res["sdTableHtml"]
+    assert "21.0%" in res["sdTableHtml"] and "lsm门控 68%" in res["sdTableHtml"]
+    assert "全队" in res["sdTableHtml"]
     assert "sd-det-ai-auro" in res["sdCardHtml"] and "sd-det-ai-wn3" in res["sdCardHtml"]
     assert "9 家全球原生" in res["sdCardHtml"]

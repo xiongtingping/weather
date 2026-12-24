@@ -13,23 +13,49 @@ from zoneinfo import ZoneInfo
 
 from .canonical_contract import FORMAL_TRUTH_LANES_SQL
 from .contracts import P0_MOS_POSTERIOR_VERSION
-from .p0_ngr import RULE_VERSION
+from . import p0_ngr as _p0_ngr
+
+
+def _active_p0_rule() -> str:
+    """Resolve the active P0 NGR rule via the pointer-backed fit artifact."""
+    try:
+        fit = _p0_ngr.load_fit_artifact()
+        if isinstance(fit, Mapping):
+            rule = str(fit.get("rule") or "").strip()
+            if rule:
+                return rule
+            if fit.get("schema") == _p0_ngr.FIT_SCHEMA_V16:
+                return _p0_ngr.RULE_VERSION_V16
+    except Exception:  # noqa: BLE001 -- fail back to module default rule
+        pass
+    return _p0_ngr.RULE_VERSION
+
+
+_SEGMENT_BOUNDS: dict[tuple[str, str], tuple[str, str]] = {
+    ("p0_ngr_v15", "p0_seb_bayes_v36"): ("2026-12-23", "2026-12-23T00:00:00.000000Z"),
+    ("p0_ngr_v16", "p0_seb_bayes_v36"): ("2026-12-24", "2026-12-24T09:30:15.000000Z"),
+}
 
 
 def version_scope() -> dict[str, str]:
-    return {"p0_ngr_rule": RULE_VERSION, "p1_posterior_version": P0_MOS_POSTERIOR_VERSION}
+    return {"p0_ngr_rule": _active_p0_rule(), "p1_posterior_version": P0_MOS_POSTERIOR_VERSION}
 
 
 def event_floor() -> str:
     """A conservative event-day bound for this explicitly verified segment."""
-    if version_scope() != {"p0_ngr_rule": "p0_ngr_v15", "p1_posterior_version": "p0_seb_bayes_v36"}:
+    scope = version_scope()
+    bound = _SEGMENT_BOUNDS.get((scope["p0_ngr_rule"], scope["p1_posterior_version"]))
+    if bound is None:
         raise ValueError("current_model_segment_floor_unbound")
-    return "2026-12-23"
+    return bound[0]
 
 
 def segment_start_utc() -> str:
-    event_floor()  # Fail closed if a later version has not bound its segment.
-    return "2026-12-23T00:00:00.000000Z"
+    scope = version_scope()
+    bound = _SEGMENT_BOUNDS.get((scope["p0_ngr_rule"], scope["p1_posterior_version"]))
+    if bound is None:
+        raise ValueError("current_model_segment_floor_unbound")
+    return bound[1]
 
 
 def scope_matches(value: Any) -> bool:
@@ -53,7 +79,7 @@ def _time(value: Any) -> datetime:
 
 def _p0_is_current(lineage: Mapping[str, Any]) -> bool:
     doc = _document(lineage.get("p0_ngr_json"))
-    return bool(doc and doc.get("rule") == RULE_VERSION and doc.get("state") == "SERVED")
+    return bool(doc and doc.get("rule") == _active_p0_rule() and doc.get("state") == "SERVED")
 
 
 def label_is_formal_closed(conn: sqlite3.Connection, station: str, event_day: str,

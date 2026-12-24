@@ -37,6 +37,7 @@ def sample(tmp_path, monkeypatch):
     monkeypatch.setattr(obs, "segment_start_utc", lambda: "2026-11-28T00:00:00Z")
     monkeypatch.setattr(current_model_scope, "segment_start_utc", lambda: "2026-11-28T00:00:00Z")
     monkeypatch.setattr(current_model_scope, "event_floor", lambda: "2026-11-28")
+    monkeypatch.setattr(current_model_scope, "_active_p0_rule", lambda: "p0_ngr_v15")
     quote = {"token_id": "token", "side": "YES", "slug": "market", "event_date": "2026-12-01",
              "outcome": "20°C", "bids": [{"price": .4, "size": 10}],
              "asks": [{"price": .42, "size": 10}], "book_observed_at": "2026-11-30T12:00:01Z",

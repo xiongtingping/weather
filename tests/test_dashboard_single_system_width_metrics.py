@@ -125,6 +125,7 @@ const sandbox = {
       rows: [],
     },
   },
+  window: {},
   document: { body: null, addEventListener: () => {} },
   h: s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]),
   pctS: v => v == null ? "—" : (Number(v) * 100).toFixed(0) + "%",

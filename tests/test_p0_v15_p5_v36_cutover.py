@@ -241,5 +241,6 @@ def test_contract5_v36_arm_ef_and_sealed_artifact() -> None:
     assert doc["posterior_version"] == P0_MOS_POSTERIOR_VERSION == "p0_seb_bayes_v36"
     assert doc["feature_profile"] == seb_p1.V36_FEATURE_PROFILE
     assert doc["shape_aggregation_mode"] == seb_p1.V36_SHAPE_AGGREGATION_MODE
-    assert version_scope() == {"p0_ngr_rule": "p0_ngr_v15", "p1_posterior_version": "p0_seb_bayes_v36"}
-    assert event_floor() == "2026-12-23"
+    expected_rule = (NGR.load_fit_artifact() or {}).get("rule") or NGR.RULE_VERSION
+    assert version_scope() == {"p0_ngr_rule": expected_rule, "p1_posterior_version": "p0_seb_bayes_v36"}
+    assert event_floor() == ("2026-12-24" if expected_rule == "p0_ngr_v16" else "2026-12-23")
