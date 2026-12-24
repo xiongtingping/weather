@@ -358,39 +358,52 @@ def _own_sells(
             cutoff_dt = _utc(sold_since_utc) - timedelta(seconds=ACCOUNT_POSITIONS_FILL_LAG_SECONDS)
         except (TypeError, ValueError):
             cutoff_dt = None
-    for intent_id, intent_state, requested, reconciliation_state, filled, rec_updated_at, refusal in conn.execute(
-        "SELECT i.order_intent_id, i.state, i.requested_size, COALESCE(r.state, ''), COALESCE(r.filled_size, 0),"
-        " COALESCE(r.updated_at, ''),"
+    own_decision_id = f"{INTENT_PREFIX}_decision_{station_id}_{event_date}"
+    egress_ok = f" AND NOT {egress_held_sql('i')}"
+    cols_sql = (
+        "i.order_intent_id, i.decision_id, i.state, i.requested_size, COALESCE(r.state, ''),"
+        " COALESCE(r.filled_size, 0), COALESCE(r.updated_at, ''),"
         " (SELECT e.event_json FROM basket_target_order_events e WHERE e.order_intent_id=i.order_intent_id"
         "   AND e.event_type='SUBMIT_REFUSED' ORDER BY e.rowid DESC LIMIT 1)"
+    )
+    for (
+        intent_id, dec_id, intent_state, requested, reconciliation_state, filled, rec_updated_at, refusal,
+    ) in conn.execute(
+        f"SELECT {cols_sql}"
         " FROM basket_target_order_intents i"
         " LEFT JOIN basket_target_order_reconciliations r ON r.order_intent_id=i.order_intent_id"
-        " WHERE i.order_action='SELL' AND i.side=? AND i.bucket=? AND i.decision_id=?"
-        # Charter 197 amendment: a sell the egress hold kept in never left --
-        # neither a send nor a failure against the leg's caps.
-        f" AND NOT {egress_held_sql('i')}",
-        (side, bucket, f"{INTENT_PREFIX}_decision_{station_id}_{event_date}"),
+        f" WHERE i.decision_id=? AND i.order_action='SELL' AND i.side=? AND i.bucket=?{egress_ok}"
+        " UNION ALL "
+        f"SELECT {cols_sql}"
+        " FROM basket_target_execution_cycles c"
+        " JOIN basket_target_order_intents i ON i.cycle_id=c.cycle_id"
+        " LEFT JOIN basket_target_order_reconciliations r ON r.order_intent_id=i.order_intent_id"
+        " WHERE c.station_id=? AND c.event_date=? AND COALESCE(i.decision_id,'')<>?"
+        f"   AND i.order_action='SELL' AND i.side=? AND i.bucket=?{egress_ok}",
+        (own_decision_id, side, bucket, station_id, event_date, own_decision_id, side, bucket),
     ):
-        sends += 1
-        if refusal and BALANCE_REFUSAL_MARK in str(refusal):
-            no_balance = True
+        is_own = str(dec_id or "") == own_decision_id
         filled = float(filled or 0.0)
+        if is_own:
+            sends += 1
+            if refusal and BALANCE_REFUSAL_MARK in str(refusal):
+                no_balance = True
+            if str(intent_state) == "failed":
+                failed += 1
+            # The inventory already nets every sale it has seen (SELL fills count
+            # negative); only this lane's fills missing from its lineage are
+            # taken off again.  Taking every sale off twice left a partly sold
+            # leg reading zero once the inventory caught up.
+            if str(intent_id) not in counted and (
+                side == "YES" or str(reconciliation_state) not in {"resolved_filled", "resolved_partial"}
+            ):
+                sold_unseen += filled
         if str(intent_state) in {"prepared", "submitting", "submitted", "reconcile_required"} and not str(
             reconciliation_state
         ).startswith("resolved_"):
-            # Still at the venue, or not known not to be: all of it that has
-            # not filled is offered.
+            # Still at the venue, or not known not to be (including cross-lane SELL_STOP):
+            # all of it that has not filled is already offered/locked.
             offered += max(0.0, float(requested or 0.0) - filled)
-        if str(intent_state) == "failed":
-            failed += 1
-        # The inventory already nets every sale it has seen (SELL fills count
-        # negative); only this lane's fills missing from its lineage are
-        # taken off again.  Taking every sale off twice left a partly sold
-        # leg reading zero once the inventory caught up.
-        if str(intent_id) not in counted and (
-            side == "YES" or str(reconciliation_state) not in {"resolved_filled", "resolved_partial"}
-        ):
-            sold_unseen += filled
         if (
             cutoff_dt is not None
             and filled > 0.0
@@ -485,7 +498,7 @@ def retire_old_price_orders(
     rows = conn.execute(
         "SELECT i.order_intent_id,i.requested_size,i.limit_price,"
         " r.exchange_order_id,COALESCE(r.filled_size,0),"
-        " COALESCE(r.filled_notional_usdc,0)"
+        " COALESCE(r.filled_notional_usdc,0),i.token_id"
         " FROM basket_target_order_intents i"
         " LEFT JOIN basket_target_order_reconciliations r"
         " ON r.order_intent_id=i.order_intent_id"
@@ -516,7 +529,7 @@ def retire_dead_leg_offers(
     rows = conn.execute(
         "SELECT i.order_intent_id,i.requested_size,i.limit_price,"
         " r.exchange_order_id,COALESCE(r.filled_size,0),"
-        " COALESCE(r.filled_notional_usdc,0),i.decision_id,i.bucket,i.side"
+        " COALESCE(r.filled_notional_usdc,0),i.decision_id,i.bucket,i.side,i.token_id"
         " FROM basket_target_order_intents i"
         " LEFT JOIN basket_target_order_reconciliations r"
         " ON r.order_intent_id=i.order_intent_id"
@@ -539,7 +552,7 @@ def retire_dead_leg_offers(
                                       now_utc=now_utc, ws_root=ws_root)
         leg = books[key]["legs"].get(str(row[7])) or {}
         if leg.get("tick_size") is not None and _dead_leg(leg, str(row[8] or "YES")):
-            dead.append(tuple(row[:6]))
+            dead.append((*tuple(row[:6]), row[9]))
     if not dead:
         return {"attempted": 0, "closed": 0, "pending": []}
     return _cancel_offers(conn, dead, now_utc=now_utc, client=client, cancel_key="dead_leg")
@@ -557,7 +570,7 @@ def retire_token_offers_for_stop(
     rows = conn.execute(
         "SELECT i.order_intent_id,i.requested_size,i.limit_price,"
         " r.exchange_order_id,COALESCE(r.filled_size,0),"
-        " COALESCE(r.filled_notional_usdc,0)"
+        " COALESCE(r.filled_notional_usdc,0),i.token_id"
         " FROM basket_target_order_intents i"
         " LEFT JOIN basket_target_order_reconciliations r"
         " ON r.order_intent_id=i.order_intent_id"
@@ -582,9 +595,16 @@ def _cancel_offers(
     """Cancel each offer and close it only on the exchange's terminal view."""
 
     result: dict[str, Any] = {"attempted": 0, "closed": 0, "pending": []}
-    from .resting_ladder_lifecycle import _exchange_view, sync_resting_intent
+    from .resting_ladder_lifecycle import (
+        _exchange_view,
+        reconcile_departed_intent,
+        sync_resting_intent,
+    )
 
-    for intent_id, requested, price, order_id, filled, filled_notional in rows:
+    attributed: dict[str, float] = {}
+    for raw_row in rows:
+        intent_id, requested, price, order_id, filled, filled_notional = raw_row[:6]
+        tok_id = str(raw_row[6] or "").strip() if len(raw_row) > 6 else ""
         entry: dict[str, Any] = {"order_intent_id": str(intent_id)}
         result["attempted"] += 1
         if not order_id:
@@ -601,8 +621,43 @@ def _cancel_offers(
                 result["pending"].append(entry)
                 continue
             view = _exchange_view(client.lookup_exchange_order({"order_id": str(order_id)}))
-            if view.get("status_inferred_from_not_found"):
-                entry["reason"] = "lookup_not_found_after_cancel"
+            if view.get("status_inferred_from_not_found") or (
+                not view["ok"] and view.get("error") == "clob_order_lookup_empty_response"
+            ):
+                # Polymarket CLOB often returns 404 / empty body immediately after DELETE /order.
+                # When the client supports Charter-110 dual facts (complete open-order enumeration +
+                # token balance), resolve the departed order immediately instead of blocking SELL_STOP
+                # for up to 300s; otherwise refuse inference from silence alone.
+                if (
+                    tok_id
+                    and hasattr(client, "lookup_open_orders")
+                    and hasattr(client, "lookup_position")
+                ):
+                    departed = reconcile_departed_intent(
+                        conn,
+                        intent={
+                            "order_intent_id": str(intent_id),
+                            "token_id": tok_id,
+                            "order_action": "SELL",
+                            "requested_size": float(requested),
+                            "limit_price": float(price),
+                            "exchange_order_id": str(order_id),
+                            "filled_size": float(filled),
+                            "filled_notional_usdc": float(filled_notional),
+                        },
+                        client=client,
+                        as_of_utc=now_utc,
+                        write=nullcontext,
+                        attributed=attributed,
+                    )
+                    if departed.get("state") in {"departed_unfilled", "departed_partial", "departed_filled"}:
+                        result["closed"] += 1
+                        continue
+                entry["reason"] = (
+                    "lookup_not_found_after_cancel"
+                    if view.get("status_inferred_from_not_found")
+                    else (view.get("error") or "lookup_not_ok")
+                )
                 result["pending"].append(entry)
                 continue
             synced = sync_resting_intent(
@@ -635,8 +690,25 @@ def _read_account_positions() -> Mapping[str, Any]:
     return _data_api_positions(user, timeout=ACCOUNT_POSITIONS_TIMEOUT_SECONDS)
 
 
+def note_account_position_sold(token_id: str, shares: float) -> None:
+    """Immediately deduct newly sold/locked shares from the 300s Data-API cache."""
+    tok = str(token_id or "").strip()
+    delta = float(shares or 0.0)
+    cached = _ACCOUNT_POSITIONS.get("positions")
+    if not tok or delta <= 1e-9 or not isinstance(cached, dict):
+        return
+    prev = float(cached.get(tok) or 0.0)
+    rem = prev - delta
+    if rem <= 1e-6:
+        cached.pop(tok, None)
+    else:
+        cached[tok] = rem
+
+
 def _account_positions(
     reader: Callable[[], Mapping[str, Any]] | None = None,
+    *,
+    force_refresh: bool = False,
 ) -> dict[str, float] | None:
     """token -> shares the account holds, read at most every few minutes.
 
@@ -644,7 +716,11 @@ def _account_positions(
     nothing is inferred from a missing answer."""
 
     now = time.monotonic()
-    if reader is None and now - _ACCOUNT_POSITIONS["at"] < ACCOUNT_POSITIONS_TTL_SECONDS:
+    if (
+        reader is None
+        and not force_refresh
+        and now - _ACCOUNT_POSITIONS["at"] < ACCOUNT_POSITIONS_TTL_SECONDS
+    ):
         return _ACCOUNT_POSITIONS["positions"]
     fetched_at_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     try:

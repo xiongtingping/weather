@@ -4645,6 +4645,10 @@ def run_target_production_cycle(
                 obs_b_cycle = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
             obs_vs_fc_shift_receipt = _merge_obs_shift_receipts(obs_a_cycle, obs_b_cycle)
 
+        try:
+            intent_max_rowid = int(connection.execute("SELECT COALESCE(MAX(rowid),0) FROM basket_target_order_intents").fetchone()[0] or 0)
+        except sqlite3.Error:
+            pass
         # 0.999 winner recycle lane: runs immediately on new intent fills or every 120s
         if not lane_enabled(LANE_CERTAIN_WIN_RECYCLE):
             recycle_receipt = {"state": "lane_paused", "lane": LANE_CERTAIN_WIN_RECYCLE}

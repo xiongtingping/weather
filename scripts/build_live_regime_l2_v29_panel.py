@@ -25,6 +25,7 @@ import fcntl
 import gc
 import hashlib
 import json
+import math
 import os
 import pickle
 import subprocess
@@ -32,7 +33,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping, Sequence
 
 for _ek in ("OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_ek, "1")
@@ -229,18 +230,72 @@ ZERO_LEAK_V2_PROFILES = frozenset({
     "v36_wn3_t4_abc_ef_s1b_k1",
 })
 
-BRAIN_V29 = Path("/Users/xiong/.gemini/antigravity/brain/3bb634bf-685e-4eb6-87da-a16711e24c5e")
-ABL_DIR = BRAIN_V29 / "scratch" / "v28_ablation"
-V29_DIR = BRAIN_V29 / "scratch" / "v29_clean"
-V30_DIR = BRAIN_V29 / "scratch" / "v30_core"
-V31_T2B_DIR = BRAIN_V29 / "scratch" / "v31_audit" / "task2b"
-
-
 def _ensure_builder_paths() -> None:
-    for _p in (ROOT, ROOT / "scripts", ABL_DIR, V29_DIR, V30_DIR, V31_T2B_DIR):
+    for _p in (ROOT, ROOT / "scripts"):
         sp = str(_p)
         if sp not in sys.path:
             sys.path.insert(0, sp)
+
+
+def assert_clob_replay_frame_synced(
+    frame: Mapping[str, Any],
+    *,
+    ordered_buckets: Sequence[str],
+    tol: float = 1e-9,
+) -> None:
+    """Fail closed if ``p1_map``/``pseb_map`` diverge from ``p1_vec``/``pseb_vec`` beyond ``tol``."""
+    ordered = [str(b) for b in ordered_buckets]
+    for vec_k, map_k in (("p1_vec", "p1_map"), ("pseb_vec", "pseb_map")):
+        vec = frame.get(vec_k)
+        mp = frame.get(map_k)
+        if vec is None or not isinstance(mp, Mapping):
+            raise ValueError(f"clob_replay_frame_missing:{vec_k}/{map_k}")
+        if len(vec) != len(ordered):
+            raise ValueError(f"clob_replay_frame_len_mismatch:{vec_k}={len(vec)} vs buckets={len(ordered)}")
+        for i, b in enumerate(ordered):
+            if b not in mp:
+                raise ValueError(f"clob_replay_frame_missing_bucket:{map_k}[{b!r}]")
+            diff = abs(float(mp[b]) - float(vec[i]))
+            if (not math.isfinite(diff)) or diff > tol:
+                raise ValueError(
+                    f"clob_replay_frame_desync:{map_k}[{b!r}]={mp[b]} vs {vec_k}[{i}]={vec[i]} (diff={diff:.3e})"
+                )
+
+
+def sync_clob_replay_frame(
+    orig_frame: Mapping[str, Any],
+    *,
+    ordered_buckets: Sequence[str],
+    p1_vec: Sequence[float],
+    pseb_vec: Sequence[float],
+    extra_fields: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a copied CLOB replay frame with all four probability views atomically synced."""
+    ordered = [str(b) for b in ordered_buckets]
+    p1_list = [float(v) for v in p1_vec]
+    ps_list = [float(v) for v in pseb_vec]
+    if not ordered or len(p1_list) != len(ordered) or len(ps_list) != len(ordered):
+        raise ValueError(
+            f"clob_replay_frame_sync_dim_mismatch: buckets={len(ordered)} p1={len(p1_list)} pseb={len(ps_list)}"
+        )
+    for label, vec in (("p1_vec", p1_list), ("pseb_vec", ps_list)):
+        if any((not math.isfinite(v)) or v < -1e-12 for v in vec):
+            raise ValueError(f"clob_replay_frame_sync_nonfinite_or_neg:{label}")
+        s = sum(vec)
+        if abs(s - 1.0) > 1e-4:
+            raise ValueError(f"clob_replay_frame_sync_sum_invalid:{label}={s:.6f}")
+    out = dict(orig_frame)
+    out["p1_vec"] = p1_list
+    out["pseb_vec"] = ps_list
+    out["p1_map"] = {b: p1_list[i] for i, b in enumerate(ordered)}
+    out["pseb_map"] = {b: ps_list[i] for i, b in enumerate(ordered)}
+    if extra_fields:
+        for k, v in extra_fields.items():
+            if k in {"p1_vec", "pseb_vec", "p1_map", "pseb_map"}:
+                raise ValueError(f"clob_replay_frame_sync_forbidden_override:{k}")
+            out[k] = v
+    assert_clob_replay_frame_synced(out, ordered_buckets=ordered)
+    return out
 
 
 def resolve_active_seb_artifact(mos_prod_path: Path = MOS_PROD_PATH) -> dict[str, Any]:
@@ -316,8 +371,6 @@ def build_l2_panel_for_artifact(
     _ensure_builder_paths()
     from bayes_basket_target import seb_bayes_p1 as seb_p1
     from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
-    import v28_eval_harness as eh
-    import wave1_transforms as w1t
 
     t0 = time.time()
     raw_art = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -528,7 +581,7 @@ def build_l2_panel_for_artifact(
                     if s_feat.get("post_pk_adv_true") is not None
                     else s_feat.get("post_pk_adv", 0.0)
                 )
-                sf = eh.sync_clob_replay_frame(
+                sf = sync_clob_replay_frame(
                     orig_fr,
                     ordered_buckets=ord_b,
                     p1_vec=list(res["probabilities_vec"]),
@@ -564,7 +617,7 @@ def build_l2_panel_for_artifact(
                         "infer_kw_base": infer_kw_base,
                     },
                 )
-                eh.assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
+                assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
                 out_f[k] = sf
                 n_ok += 1
             return out_f, n_ok, n_sk, mx_err
@@ -662,7 +715,27 @@ def build_l2_panel_for_artifact(
         )
         return meta
 
-    # Legacy fallback path (when zero_leakage_panel_v2.pkl is unavailable or older feature_profile):
+    # Legacy fallback path (retired pre-v31 feature_profile without zero_leakage_panel_v2.pkl):
+    legacy_scratch_env = str(os.environ.get("LEGACY_V29_SCRATCH_ROOT") or "").strip()
+    if not legacy_scratch_env:
+        raise RuntimeError(
+            f"zero_leakage_panel_v2_required_for_l2_panel_builder:"
+            f"profile={feat_prof!r},missing_panel={zero_leak_path}"
+        )
+    legacy_root = Path(legacy_scratch_env)
+    V30_DIR = legacy_root / "v30_core"
+    for _lp in (
+        legacy_root / "v28_ablation",
+        legacy_root / "v29_clean",
+        V30_DIR,
+        legacy_root / "v31_audit" / "task2b",
+        legacy_root / "v32_panel_bugfix_audit",
+    ):
+        if _lp.is_dir() and str(_lp) not in sys.path:
+            sys.path.insert(0, str(_lp))
+    import v28_eval_harness as eh
+    import wave1_transforms as w1t
+
     clean_panel_path = (
         CACHE_DIR / "v32_clean_panel_f1_f6.pkl"
         if (CACHE_DIR / "v32_clean_panel_f1_f6.pkl").is_file()
@@ -688,9 +761,6 @@ def build_l2_panel_for_artifact(
     )
     tf_active = ctx_idx.make_transform(w1bcd)
     if using_clean_f1_f6:
-        _bugfix_dir = Path("/Users/xiong/.gemini/antigravity/brain/8575f9f9-43f0-4ac3-bd93-c169eee57c6f/scratch/v32_panel_bugfix_audit")
-        if _bugfix_dir.is_dir() and str(_bugfix_dir) not in sys.path:
-            sys.path.insert(0, str(_bugfix_dir))
         import eval_bugfix_orthogonal_28gate as eb28
         tf_active = eb28.make_f4_phi5_fix_transform(tf_active, ctx_idx=ctx_idx)
     if feat_prof in {"v30_p3d_pure_no_gpm", "v31_gfs_lowcloud_s1b_k1"}:

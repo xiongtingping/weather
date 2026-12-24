@@ -342,7 +342,7 @@ def live_book_loader(
     is read once per pass.
     """
 
-    from .p1_tail_lane import _ws_manifest_root, live_ws_snapshot  # noqa: PLC0415
+    from .lane_common import _ws_manifest_root, live_ws_snapshot  # noqa: PLC0415
 
     cache: dict[str, Any] = {}
 
@@ -596,10 +596,19 @@ def sync_resting_intent(
     requested = float(intent["requested_size"])
     prior = float(intent["filled_size"])
     # A later order lookup can omit or reset size_matched after cancellation;
-    # the ledger's already confirmed fill remains a lower bound.
-    cumulative = max(prior, min(float(view["size_matched"]), requested))
+    # the ledger's already confirmed fill remains a lower bound.  Preserve
+    # price-improved per-order size_matched (> requested) from the authoritative
+    # single-order lookup while bounding synthetic USDC notional to requested * price.
+    cumulative = max(prior, float(view["size_matched"]))
     increment = max(0.0, cumulative - prior)
     price = float(intent["limit_price"])
+    prior_notional = float(intent.get("filled_notional_usdc") or (prior * price))
+    target_notional = (
+        min(cumulative, requested) * price
+        if cumulative > requested + EPS
+        else prior_notional + increment * price
+    )
+    inc_notional = max(0.0, target_notional - prior_notional)
     status = str(view["status"])
     if not view["ok"]:
         return {"state": "unknown", "reason": view["error"] or "lookup_not_ok"}
@@ -614,7 +623,7 @@ def sync_resting_intent(
                 "exchange_order_id": intent["exchange_order_id"],
                 "observed_at": as_of_utc,
                 "matched_size": increment,
-                "matched_notional_usdc": increment * price,
+                "matched_notional_usdc": inc_notional,
                 "event_payload": {
                     "recovered_by": "resting_ladder_lifecycle",
                     "cumulative_size_matched": cumulative,
@@ -659,7 +668,7 @@ def sync_resting_intent(
                 "exchange_order_id": intent["exchange_order_id"],
                 "observed_at": as_of_utc,
                 "matched_size": increment,
-                "matched_notional_usdc": increment * price,
+                "matched_notional_usdc": inc_notional,
                 "event_payload": {
                     "recovered_by": "resting_ladder_lifecycle",
                     "cumulative_size_matched": cumulative,
@@ -672,8 +681,7 @@ def sync_resting_intent(
                     order_intent_id=intent_id,
                     filled_size=cumulative,
                     filled_notional_usdc=(
-                        float(intent["filled_notional_usdc"])
-                        + increment * price
+                        prior_notional + inc_notional
                     ),
                     resolved_at_utc=as_of_utc,
                 )
@@ -687,7 +695,7 @@ def sync_resting_intent(
                 "exchange_order_id": intent["exchange_order_id"],
                 "observed_at": as_of_utc,
                 "matched_size": increment,
-                "matched_notional_usdc": increment * price,
+                "matched_notional_usdc": inc_notional,
                 "event_payload": {
                     "recovered_by": "resting_ladder_lifecycle",
                     "cumulative_size_matched": cumulative,
@@ -699,7 +707,7 @@ def sync_resting_intent(
                     conn,
                     order_intent_id=intent_id,
                     filled_size=cumulative,
-                    filled_notional_usdc=float(intent["filled_notional_usdc"]) + increment * price,
+                    filled_notional_usdc=prior_notional + inc_notional,
                     resolved_at_utc=as_of_utc,
                 )
         return {"state": "cancelled", "increment": increment, "cumulative": cumulative}
@@ -711,7 +719,7 @@ def sync_resting_intent(
                     "exchange_order_id": intent["exchange_order_id"],
                     "observed_at": as_of_utc,
                     "matched_size": increment,
-                    "matched_notional_usdc": increment * price,
+                    "matched_notional_usdc": inc_notional,
                     "event_payload": {
                         "recovered_by": "resting_ladder_lifecycle",
                         "cumulative_size_matched": cumulative,
@@ -740,11 +748,7 @@ def recorded_fills_for_token(conn: sqlite3.Connection, token_id: str) -> float:
         " WHERE i.token_id = ?",
         (str(token_id),),
     ).fetchone()
-    # Charter 269 amendment three: shares the pair maker merged back into pUSD
-    # left the account without a sell; the booked position drops with them.
-    from .pair_maker_lane import merged_shares_for_token  # noqa: PLC0415
-
-    return float((row[0] if row else 0.0) or 0.0) - merged_shares_for_token(conn, token_id)
+    return float((row[0] if row else 0.0) or 0.0)
 
 
 def reconcile_departed_intent(

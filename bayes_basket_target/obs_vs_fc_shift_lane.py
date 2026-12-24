@@ -115,6 +115,31 @@ RULE_VERSION = "obs_vs_fc_shift_ab_v14"
 SUB_LANE_A = "A_morning_1b"
 SUB_LANE_B = "B_afternoon_2b"
 SUB_LANE_C = "C_postpeak_0_1b"
+_SUB_LANE_ALIASES: dict[str, str] = {
+    "A": SUB_LANE_A,
+    SUB_LANE_A.upper(): SUB_LANE_A,
+    "B": SUB_LANE_B,
+    SUB_LANE_B.upper(): SUB_LANE_B,
+    "C": SUB_LANE_C,
+    SUB_LANE_C.upper(): SUB_LANE_C,
+}
+
+
+def _normalize_sub_lanes(sub_lanes: Sequence[str] | None) -> set[str] | None:
+    """Resolve caller sub-lane selectors (e.g. ``('A',)``, ``('B',)``, or full names)
+    into canonical ``SUB_LANE_*`` constants; fail closed on unknown labels."""
+    if sub_lanes is None:
+        return None
+    resolved: set[str] = set()
+    for raw in sub_lanes:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        mapped = _SUB_LANE_ALIASES.get(token.upper())
+        if mapped is None:
+            raise ValueError(f"obs_vs_fc_shift_sub_lane_unknown:{raw!r}")
+        resolved.add(mapped)
+    return resolved
 _CALIBRATED_SEB_PROB_KINDS = frozenset({
     "seb_subint_student_t",
     "seb_canonical_mixture_v11",
@@ -1765,7 +1790,11 @@ def lane_cost_today(
         f"       WHEN COALESCE(cost_usdc, 0.0) > 0.0 THEN MIN(filled_shares * price, cost_usdc)"
         f"       ELSE filled_shares * price"
         f"     END) + COALESCE(fee_usdc_est, 0)"
-        f"  WHEN json_extract(send_json, '$.event_type') IN ('EXPIRED','CANCELLED','REJECTED','FAILED') THEN 0"
+        f"  WHEN json_extract(send_json, '$.event_type') IN ("
+        f"    'EXPIRED','CANCELLED','CANCEL_ACK','NEVER_REACHED_EXCHANGE','SUBMIT_REFUSED','REJECTED','FAILED'"
+        f"  ) THEN 0"
+        f"  WHEN COALESCE(json_extract(send_json, '$.state'), '') IN ('cancelled','failed') THEN 0"
+        f"  WHEN refusal IN ('maker_expired_or_cancelled','maker_failed','reconciled:cancelled','reconciled:failed') THEN 0"
         f"  ELSE COALESCE(cost_usdc, 0) + COALESCE(fee_usdc_est, 0) END), 0)"
         f" FROM {EVALUATION_TABLE} WHERE lane=? AND sent=1 AND event_date=?",
         (LANE, day),
@@ -2061,7 +2090,7 @@ def _sync_resting_evaluations(conn: sqlite3.Connection, *, now_utc: str) -> int:
         " LEFT JOIN basket_target_order_reconciliations r ON r.order_intent_id = e.order_intent_id"
         if has_rec else ""
     )
-    rec_sel = "COALESCE(r.filled_size, 0.0)" if has_rec else "0.0"
+    rec_sel = "COALESCE(r.filled_size, 0.0), COALESCE(r.state, '')" if has_rec else "0.0, ''"
     rows = conn.execute(
         f"SELECT e.order_intent_id, e.shares, e.filled_shares, e.refusal, i.state, {rec_sel}"
         f" FROM {EVALUATION_TABLE} e"
@@ -2071,10 +2100,11 @@ def _sync_resting_evaluations(conn: sqlite3.Connection, *, now_utc: str) -> int:
         (LANE,),
     ).fetchall()
     updated = 0
-    for intent_id, req_shares, prev_filled_raw, cur_refusal, i_state, rec_filled in rows:
+    for intent_id, req_shares, prev_filled_raw, cur_refusal, i_state, rec_filled, rec_state in rows:
         prev_filled = float(prev_filled_raw or 0.0)
         f_sz = float(rec_filled or 0.0)
         st = str(i_state or "")
+        r_st = str(rec_state or "")
         target_filled = f_sz if f_sz > 0.0 else (float(req_shares or 0.0) if st == "filled" else 0.0)
         if target_filled > 0.0:
             is_terminal = st in {"filled", "cancelled", "failed"}
@@ -2110,6 +2140,26 @@ def _sync_resting_evaluations(conn: sqlite3.Connection, *, now_utc: str) -> int:
                 (new_ref, json.dumps(send, ensure_ascii=False, sort_keys=True), str(intent_id)),
             )
             updated += 1
+        elif st in {"cancelled", "failed"} and (
+            "UNKNOWN_POST" in str(cur_refusal or "") or cur_refusal is None
+        ):
+            never_placed = r_st == "resolved_not_placed"
+            ev_type = "NEVER_REACHED_EXCHANGE" if never_placed else ("CANCEL_ACK" if st == "cancelled" else "FAILED")
+            new_ref = f"reconciled:{st}"
+            new_sent = 0 if never_placed else 1
+            send = {
+                "state": st,
+                "event_type": ev_type,
+                "reason": new_ref,
+                "matched_size": 0.0,
+                "exchange_post_started": not never_placed,
+                "at": now_utc,
+            }
+            conn.execute(
+                f"UPDATE {EVALUATION_TABLE} SET sent=?, refusal=?, send_json=? WHERE order_intent_id=?",
+                (new_sent, new_ref, json.dumps(send, ensure_ascii=False, sort_keys=True), str(intent_id)),
+            )
+            updated += 1
     return updated
 
 
@@ -2128,7 +2178,7 @@ def _cancel_invalidated_maker_orders(
         return []
     open_rows = conn.execute(
         "SELECT i.order_intent_id, d.station_id, d.event_date, i.bucket, i.requested_size,"
-        "       i.limit_price, r.exchange_order_id, r.filled_size, r.filled_notional_usdc"
+        "       i.limit_price, r.exchange_order_id, r.filled_size, r.filled_notional_usdc, i.token_id"
         " FROM basket_target_order_intents i"
         " JOIN auto_trade_decisions d ON d.decision_id = i.decision_id"
         " JOIN basket_target_order_reconciliations r ON r.order_intent_id = i.order_intent_id"
@@ -2146,8 +2196,9 @@ def _cancel_invalidated_maker_orders(
     reader = read_inputs or _latest_v10_physical_inputs
     min_keep_cool = float(cfg.get("postpeak_cancel_cooling_below_c", 0.2))
     cancelled: list[dict[str, Any]] = []
+    attributed: dict[str, float] = {}
     client = cancel_client
-    for intent_id, st, dt, bkt, req_sz, lpx, ex_oid, f_sz, f_not in open_rows:
+    for intent_id, st, dt, bkt, req_sz, lpx, ex_oid, f_sz, f_not, tok_id in open_rows:
         inputs, err = reader(conn, str(st), str(dt), now_utc)
         cancel_reason = None
         if inputs is None:
@@ -2166,7 +2217,11 @@ def _cancel_invalidated_maker_orders(
             continue
         try:
             from contextlib import nullcontext  # noqa: PLC0415
-            from .resting_ladder_lifecycle import _exchange_view, sync_resting_intent  # noqa: PLC0415
+            from .resting_ladder_lifecycle import (  # noqa: PLC0415
+                _exchange_view,
+                reconcile_departed_intent,
+                sync_resting_intent,
+            )
 
             if client is None:
                 import sys as _sys  # noqa: PLC0415
@@ -2184,7 +2239,40 @@ def _cancel_invalidated_maker_orders(
             if resp.get("ok") is not True:
                 continue
             view = _exchange_view(client.lookup_exchange_order({"order_id": str(ex_oid)}))
-            if view.get("status_inferred_from_not_found"):
+            if view.get("status_inferred_from_not_found") or (
+                not view["ok"] and view.get("error") == "clob_order_lookup_empty_response"
+            ):
+                if (
+                    tok_id
+                    and hasattr(client, "lookup_open_orders")
+                    and hasattr(client, "lookup_position")
+                ):
+                    dep = reconcile_departed_intent(
+                        conn,
+                        intent={
+                            "order_intent_id": str(intent_id),
+                            "token_id": str(tok_id),
+                            "order_action": "BUY",
+                            "requested_size": float(req_sz),
+                            "limit_price": float(lpx),
+                            "exchange_order_id": str(ex_oid),
+                            "filled_size": float(f_sz or 0.0),
+                            "filled_notional_usdc": float(f_not or 0.0),
+                        },
+                        client=client,
+                        as_of_utc=now_utc,
+                        write=nullcontext,
+                        attributed=attributed,
+                    )
+                    if dep.get("state") in {"departed_unfilled", "departed_partial", "departed_filled"}:
+                        cancelled.append({
+                            "order_intent_id": str(intent_id),
+                            "station_id": str(st),
+                            "event_date": str(dt),
+                            "bucket": str(bkt),
+                            "reason": cancel_reason,
+                            "state": dep.get("state"),
+                        })
                 continue
             synced = sync_resting_intent(
                 conn,
@@ -2656,11 +2744,7 @@ def plan_obs_vs_fc_shift(
         for u in (cfg.get("allowed_units_a") or ())
         if str(u).strip()
     }
-    allowed_sub_lanes: set[str] | None = (
-        {str(x).strip().upper() for x in sub_lanes if str(x).strip()}
-        if sub_lanes is not None
-        else None
-    )
+    allowed_sub_lanes = _normalize_sub_lanes(sub_lanes)
     enable_a = bool(cfg.get("enable_sub_lane_a", True)) and (allowed_sub_lanes is None or SUB_LANE_A in allowed_sub_lanes)
     enable_b = bool(cfg.get("enable_sub_lane_b", True)) and (allowed_sub_lanes is None or SUB_LANE_B in allowed_sub_lanes)
     enable_c = bool(cfg.get("enable_sub_lane_c", False)) and (allowed_sub_lanes is None or SUB_LANE_C in allowed_sub_lanes)
@@ -2675,6 +2759,7 @@ def plan_obs_vs_fc_shift(
     fee_rate = float(cfg.get("taker_fee_rate", 0.0))
     daily_cap = float(cfg["max_daily_cost_usdc"])
     budget_left_by_day: dict[str, float] = {}
+    cash_reserved_usdc = 0.0
 
     def _budget_left(ev_day: str) -> float:
         if ev_day not in budget_left_by_day:
@@ -3517,7 +3602,9 @@ def plan_obs_vs_fc_shift(
                 if cost + fee > day_budget_left + 1e-9:
                     refuse_a(f"daily_budget:{max(day_budget_left, 0.0):.2f}")
                     break
-                cash_refusal = _cash_refusal(target_conn, now_utc=now_utc, needed=cost + fee)
+                cash_refusal = _cash_refusal(
+                    target_conn, now_utc=now_utc, needed=cost + fee, reserved_usdc=cash_reserved_usdc,
+                )
                 if cash_refusal:
                     refuse_a(cash_refusal)
                     break
@@ -3553,6 +3640,7 @@ def plan_obs_vs_fc_shift(
                     "order_intent_id": plan["order_intent_id"],
                 }))
                 budget_left_by_day[day] = day_budget_left - (cost + fee)
+                cash_reserved_usdc += (cost + fee)
                 plans.append(plan)
                 a_planned = True
 
@@ -3844,7 +3932,9 @@ def plan_obs_vs_fc_shift(
                                             continue
                                         fee_m = taker_fee_usdc(px_m, sh_m, fee_rate)
                                         need_m = round(cost_m + fee_m, 6)
-                                        cash_ref_m = _cash_refusal(target_conn, now_utc=now_utc, needed=need_m)
+                                        cash_ref_m = _cash_refusal(
+                                            target_conn, now_utc=now_utc, needed=need_m, reserved_usdc=cash_reserved_usdc,
+                                        )
                                         day_budget_left = _budget_left(day)
                                         if need_m > day_budget_left + 1e-9:
                                             refuse_b_comp(f"daily_budget:{max(day_budget_left, 0.0):.2f}")
@@ -3889,6 +3979,7 @@ def plan_obs_vs_fc_shift(
                                             }))
                                             plans.append(plan_m)
                                             budget_left_by_day[day] = day_budget_left - need_m
+                                            cash_reserved_usdc += need_m
                                             b_planned = True
                 continue
             elif bool(cfg.get("require_zone_zero_b", False)) and z not in live_zones_b:
@@ -4196,7 +4287,9 @@ def plan_obs_vs_fc_shift(
                                     fee1 = taker_fee_usdc(float(leg1["limit_price"]), float(leg1["shares"]), fee_rate)
                                     fee2 = taker_fee_usdc(float(leg2["limit_price"]), float(leg2["shares"]), fee_rate)
                                     total_need = round(float(pair_take["total_cost_usdc"]) + fee1 + fee2, 6)
-                                    cash_refusal = _cash_refusal(target_conn, now_utc=now_utc, needed=total_need)
+                                    cash_refusal = _cash_refusal(
+                                        target_conn, now_utc=now_utc, needed=total_need, reserved_usdc=cash_reserved_usdc,
+                                    )
                                     day_budget_left = _budget_left(day)
                                     if total_need > day_budget_left + 1e-9:
                                         refuse_b(f"daily_budget:{max(day_budget_left, 0.0):.2f}")
@@ -4256,6 +4349,7 @@ def plan_obs_vs_fc_shift(
                                             }))
                                             plans.append(plan)
                                         budget_left_by_day[day] = day_budget_left - total_need
+                                        cash_reserved_usdc += total_need
                                         b_planned = True
 
         if b_planned or not (in_c and ev_hour in hours_c):
@@ -4438,7 +4532,9 @@ def plan_obs_vs_fc_shift(
         if cost_c + fee_c > day_budget_left + 1e-9:
             refuse_c(f"daily_budget:{max(day_budget_left, 0.0):.2f}")
             continue
-        cash_ref_c = _cash_refusal(target_conn, now_utc=now_utc, needed=cost_c + fee_c)
+        cash_ref_c = _cash_refusal(
+            target_conn, now_utc=now_utc, needed=cost_c + fee_c, reserved_usdc=cash_reserved_usdc,
+        )
         if cash_ref_c:
             refuse_c(cash_ref_c)
             continue
@@ -4478,6 +4574,7 @@ def plan_obs_vs_fc_shift(
             "order_intent_id": plan_c["order_intent_id"],
         }))
         budget_left_by_day[day] = day_budget_left - (cost_c + fee_c)
+        cash_reserved_usdc += (cost_c + fee_c)
         plans.append(plan_c)
 
     return {

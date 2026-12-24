@@ -9730,7 +9730,8 @@ class TargetProductionWorker:
         try:
             rows = self.commit_conn.execute(
                 "SELECT i.order_intent_id, i.bucket, cy.station_id,"
-                "       cy.event_date, v.quote_expires_at"
+                "       cy.event_date, v.quote_expires_at, v.order_intent_id,"
+                "       cy.settlement_timezone"
                 " FROM basket_target_order_intents i"
                 " JOIN basket_target_execution_cycles cy"
                 "   ON cy.cycle_id = i.cycle_id"
@@ -9750,13 +9751,32 @@ class TargetProductionWorker:
             return receipt
         receipt["examined"] = len(rows)
         stranded: list[tuple[str, str, str, str]] = []
-        for intent_id, bucket, station, day, expires_at in rows:
-            expiry = str(expires_at or "")
-            # No recorded expiry is not a licence to retire: an intent whose
-            # freshness cannot be read is left for a reader that can.
-            if not expiry or expiry > as_of_utc:
+        for intent_id, bucket, station, day, expires_at, vec_intent_id, tz_name in rows:
+            if vec_intent_id is not None:
+                expiry = str(expires_at or "")
+                # No recorded expiry is not a licence to retire: an intent whose
+                # freshness cannot be read is left for a reader that can.
+                if not expiry or expiry > as_of_utc:
+                    continue
+                stranded.append((str(intent_id), str(bucket), str(station), str(day)))
                 continue
-            stranded.append((str(intent_id), str(bucket), str(station), str(day)))
+            # Direct-lane intents (seb_edge_stop / obs_vs_fc_shift / recycle998)
+            # write no version_vector row.  While their event day is still open
+            # (or within 24h after close), _reconcile_unresolved_intents settles
+            # them against /reconcile-order + venue book facts; once settled >=24h
+            # ago (gateway idem TTL expired and shares potentially redeemed),
+            # retire the inert prepared orphan cleanly without inferring fake fills.
+            tz_s = str(tz_name or "").strip()
+            day_s = str(day or "").strip()
+            if not tz_s or not day_s:
+                continue
+            try:
+                from .settlement_time import hours_to_settlement  # noqa: PLC0415
+
+                if hours_to_settlement(day_s, as_of_utc=as_of_utc, settlement_timezone=tz_s) <= -24.0:
+                    stranded.append((str(intent_id), str(bucket), str(station), day_s))
+            except Exception:  # noqa: BLE001
+                continue
         if not stranded:
             receipt["state"] = "all_within_quote_lease"
             return receipt
@@ -10336,7 +10356,7 @@ class TargetProductionWorker:
         try:
             rival = int(commit_conn.execute(
                 "SELECT COUNT(*) FROM basket_target_order_intents"
-                " WHERE token_id=? AND state='reconcile_required'"
+                " WHERE token_id=? AND state IN ('reconcile_required','prepared')"
                 "   AND order_intent_id<>?",
                 (token_id, intent_id),
             ).fetchone()[0] or 0)
@@ -10437,12 +10457,13 @@ class TargetProductionWorker:
         # already been credited with.  If the ledger never credited it at
         # all, the order never reached the exchange.
         try:
-            prior = float(commit_conn.execute(
+            prior_row = commit_conn.execute(
                 "SELECT COALESCE(filled_size,0)"
                 " FROM basket_target_order_reconciliations"
                 " WHERE order_intent_id=?",
                 (intent_id,),
-            ).fetchone()[0] or 0.0)
+            ).fetchone()
+            prior = float((prior_row[0] if prior_row else 0.0) or 0.0)
         except sqlite3.Error as exc:
             return {"failure": f"{type(exc).__name__}:{exc}"}
         if prior > VENUE_SHARE_QUANTUM:
@@ -10514,14 +10535,38 @@ class TargetProductionWorker:
             receipt["state"] = "not_attempted"
             return receipt
         try:
-            rows = self.commit_conn.execute(
-                "SELECT order_intent_id, idempotency_key,"
-                " order_action, limit_price, token_id, requested_size"
-                " FROM basket_target_order_intents"
-                " WHERE state='reconcile_required'"
-                " ORDER BY created_at LIMIT ?",
-                (int(limit),),
+            prepared_cutoff_utc = (
+                datetime.fromisoformat(as_of_utc.replace("Z", "+00:00")).astimezone(timezone.utc)
+                - timedelta(seconds=120)
+            ).isoformat().replace("+00:00", "Z")
+            raw_rows = self.commit_conn.execute(
+                "SELECT i.order_intent_id, i.idempotency_key,"
+                " i.order_action, i.limit_price, i.token_id, i.requested_size,"
+                " i.state, cy.event_date, cy.settlement_timezone"
+                " FROM basket_target_order_intents i"
+                " LEFT JOIN basket_target_execution_cycles cy ON cy.cycle_id = i.cycle_id"
+                " LEFT JOIN basket_target_execution_version_vectors v ON v.order_intent_id = i.order_intent_id"
+                " WHERE i.state='reconcile_required'"
+                "    OR (i.state='prepared' AND v.order_intent_id IS NULL AND i.created_at<=?)"
+                " ORDER BY i.created_at LIMIT ?",
+                (prepared_cutoff_utc, int(limit)),
             ).fetchall()
+            rows = []
+            for r in raw_rows:
+                if str(r[6] or "") == "prepared":
+                    ev_d = str(r[7] or "").strip()
+                    tz_n = str(r[8] or "").strip()
+                    if ev_d and tz_n:
+                        try:
+                            from .settlement_time import hours_to_settlement  # noqa: PLC0415
+
+                            if hours_to_settlement(ev_d, as_of_utc=as_of_utc, settlement_timezone=tz_n) <= -24.0:
+                                # Settled >=24h ago: retired by _retire_stranded_prepared_intents
+                                # without post-redemption share-delta confusion.
+                                continue
+                        except Exception:  # noqa: BLE001
+                            pass
+                rows.append(r[:6])
         except sqlite3.Error as exc:
             receipt["state"] = "blocked_fail_closed"
             receipt["reason"] = f"{type(exc).__name__}:{exc}"

@@ -95,10 +95,25 @@ def default_position_reader(token_id: str) -> Mapping[str, Any]:
 
     # Polymarket V2 CLOB /balance-allowance frequently reports 0 for newly bought
     # conditional tokens on proxy wallets; cross-check the official Data API.
+    # However: (1) if the gateway positively reported 0 shares, refresh a stale (>5s)
+    # Data-API cache so just-sold positions never resurrect as ghost shares; and
+    # (2) if the gateway errored/timed out (ok!=True) and Data-API does not hold >0,
+    # NEVER fabricate {"ok": True, "shares": 0.0} -- preserve the failure response.
     try:
-        from .certain_win_recycle import _account_positions  # noqa: PLC0415
+        import time as _time  # noqa: PLC0415
+        from .certain_win_recycle import _ACCOUNT_POSITIONS, _account_positions  # noqa: PLC0415
 
+        gw_ok = isinstance(resp, Mapping) and resp.get("ok") is True
         positions = _account_positions()
+        if (
+            gw_ok
+            and isinstance(positions, Mapping)
+            and float(positions.get(tok) or 0.0) > 1e-9
+            and (_time.monotonic() - float(_ACCOUNT_POSITIONS.get("at") or 0.0)) > 5.0
+        ):
+            refreshed = _account_positions(force_refresh=True)
+            if isinstance(refreshed, Mapping):
+                positions = refreshed
         if isinstance(positions, Mapping):
             api_shares = float(positions.get(tok) or 0.0)
             if api_shares > 1e-9:
@@ -111,16 +126,8 @@ def default_position_reader(token_id: str) -> Mapping[str, Any]:
                     "source": "polymarket_data_api_fallback",
                     "gateway_shares": gw_shares,
                 }
-            if isinstance(resp, Mapping) and resp.get("ok") is True:
+            if gw_ok:
                 return resp
-            return {
-                "ok": True,
-                "token_id": tok,
-                "status": "ok",
-                "shares": 0.0,
-                "zero": True,
-                "source": "polymarket_data_api_fallback",
-            }
     except Exception:  # noqa: BLE001
         pass
     return resp
@@ -237,7 +244,14 @@ def send_exit_sell(
         entry.update({"state": receipt.get("state"), "reason": reason, "exchange_post_started": False})
         _close_cycle(conn, cycle_id)
         return entry
-    response = transport(PLACE_ORDER_PATH, payload)
+    try:
+        response = transport(PLACE_ORDER_PATH, payload)
+    except Exception as exc:  # noqa: BLE001 -- never leave prepared SELL stranded
+        response = {
+            "ok": False,
+            "error": f"gateway_transport:{type(exc).__name__}",
+            "transport_ambiguous": True,
+        }
     outcome = classify_submission_response(response, order_type=order_type)
     observed = wall_clock_utc()
     if not outcome["submitted"]:
@@ -279,6 +293,18 @@ def send_exit_sell(
     entry.update({"state": receipt.get("state"), "event_type": outcome["event_type"],
                   "matched_size": matched_size, "matched_notional_usdc": matched_notional,
                   "exchange_post_started": True, **({"fok_short_fill": fok_short} if fok_short else {})})
+    sold_delta = (
+        float(matched_size)
+        if matched_size > 0.0
+        else (float(shares) if receipt.get("state") in {"submitted", "reconcile_required"} else 0.0)
+    )
+    if sold_delta > 0.0:
+        try:
+            from .certain_win_recycle import note_account_position_sold  # noqa: PLC0415
+
+            note_account_position_sold(token_id, sold_delta)
+        except Exception:  # noqa: BLE001
+            pass
     _close_cycle(conn, cycle_id)
     return entry
 

@@ -719,7 +719,40 @@ def account_equity_table_present(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
-def _cash_refusal(conn: sqlite3.Connection, *, now_utc: str, needed: float) -> str | None:
+_RECENT_CASH_SPEND: dict[str, list[tuple[str, float]]] = {}
+
+
+def _cash_scope_key(conn: sqlite3.Connection) -> str:
+    try:
+        for row in conn.execute("PRAGMA database_list"):
+            if str(row[1]) == "main":
+                db_path = str(row[2] or "").strip()
+                if db_path:
+                    return db_path
+    except sqlite3.Error:
+        pass
+    return f"mem:{id(conn)}"
+
+
+def record_cash_spend(conn: sqlite3.Connection, *, observed_at_utc: str, spent_usdc: float) -> None:
+    """Record live USDC committed after the last cached account-equity snapshot."""
+    amt = float(spent_usdc or 0.0)
+    ts = str(observed_at_utc or "").strip()
+    if amt <= 1e-9 or not ts:
+        return
+    bucket = _RECENT_CASH_SPEND.setdefault(_cash_scope_key(conn), [])
+    bucket.append((ts, amt))
+    if len(bucket) > 256:
+        del bucket[:-256]
+
+
+def _cash_refusal(
+    conn: sqlite3.Connection,
+    *,
+    now_utc: str,
+    needed: float,
+    reserved_usdc: float = 0.0,
+) -> str | None:
     """Charter 141's reading: a store with the account table but no fresh read refuses."""
 
     if not account_equity_table_present(conn):
@@ -736,8 +769,16 @@ def _cash_refusal(conn: sqlite3.Connection, *, now_utc: str, needed: float) -> s
         row = load_account_equity(conn, as_of_utc=now_utc)
     if row is None:
         return "account_equity_stale"
-    cash = float(row.get("cash_usdc") or 0.0)
-    if cash < float(needed):
+    snap_at = str(row.get("observed_at_utc") or row.get("observed_at") or "").strip()
+    recent_spent = 0.0
+    scope_key = _cash_scope_key(conn)
+    entries = _RECENT_CASH_SPEND.get(scope_key)
+    if entries:
+        if snap_at:
+            entries[:] = [(ts, amt) for ts, amt in entries if ts > snap_at]
+        recent_spent = sum(amt for _ts, amt in entries)
+    cash = max(0.0, float(row.get("cash_usdc") or 0.0) - recent_spent - max(0.0, float(reserved_usdc)))
+    if cash + 1e-9 < float(needed):
         return f"insufficient_cash:{cash:.2f}<{float(needed):.2f}"
     return None
 

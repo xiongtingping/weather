@@ -2375,8 +2375,11 @@ def lane_cost_today(
         f"       WHEN COALESCE(cost_usdc, 0.0) > 0.0 THEN MIN(filled_shares * price, cost_usdc)"
         f"       ELSE filled_shares * price"
         f"     END) + COALESCE(fee_usdc_est, 0)"
-        f"  WHEN json_extract(send_json, '$.event_type') IN ('EXPIRED','CANCELLED','REJECTED','FAILED') THEN 0"
-        f"  WHEN refusal IN ('maker_expired_or_cancelled','maker_failed') THEN 0"
+        f"  WHEN json_extract(send_json, '$.event_type') IN ("
+        f"    'EXPIRED','CANCELLED','CANCEL_ACK','NEVER_REACHED_EXCHANGE','SUBMIT_REFUSED','REJECTED','FAILED'"
+        f"  ) THEN 0"
+        f"  WHEN COALESCE(json_extract(send_json, '$.state'), '') IN ('cancelled','failed') THEN 0"
+        f"  WHEN refusal IN ('maker_expired_or_cancelled','maker_failed','reconciled:cancelled','reconciled:failed') THEN 0"
         f"  ELSE COALESCE(cost_usdc, 0) + COALESCE(fee_usdc_est, 0) END), 0)"
         f" FROM {EVALUATION_TABLE} WHERE lane=? AND action=? AND sent=1 AND event_date=?",
         (LANE, ACTION_BUY, day),
@@ -2572,9 +2575,12 @@ def _history(conn: sqlite3.Connection, station_id: str, event_date: str) -> dict
                             out["unsent_at_by_bucket"][b] = str(at)
         elif act in (ACTION_SELL_STOP, ACTION_SELL_TP):
             if intent:
-                out["stop_total_sends_by_bucket"][b] = out["stop_total_sends_by_bucket"].get(b, 0) + 1
+                sent_flag = int(sent or 0)
+                if sent_flag > 0:
+                    out["stop_total_sends_by_bucket"][b] = out["stop_total_sends_by_bucket"].get(b, 0) + sent_flag
                 if f_sh <= 0.0:
-                    out["stop_sends_by_bucket"][b] = out["stop_sends_by_bucket"].get(b, 0) + 1
+                    if sent_flag > 0:
+                        out["stop_sends_by_bucket"][b] = out["stop_sends_by_bucket"].get(b, 0) + sent_flag
                     prev_sf = out["stop_failed_at_by_bucket"].get(b) or ""
                     if str(at) >= prev_sf:
                         out["stop_failed_at_by_bucket"][b] = str(at)
@@ -2695,24 +2701,26 @@ def _sync_resting_evaluations(conn: sqlite3.Connection, *, now_utc: str) -> int:
         " LEFT JOIN basket_target_order_reconciliations r ON r.order_intent_id = e.order_intent_id"
         if has_rec else ""
     )
-    rec_sel = "COALESCE(r.filled_size, 0.0)" if has_rec else "0.0"
+    rec_sel = "COALESCE(r.filled_size, 0.0), COALESCE(r.state, '')" if has_rec else "0.0, ''"
     rows = conn.execute(
-        f"SELECT e.order_intent_id, e.shares, e.filled_shares, e.refusal, i.state, {rec_sel}"
+        f"SELECT e.action, e.order_intent_id, e.shares, e.filled_shares, e.refusal, i.state, {rec_sel}"
         f" FROM {EVALUATION_TABLE} e"
         f" JOIN basket_target_order_intents i ON i.order_intent_id = e.order_intent_id"
         f"{rec_join}"
-        f" WHERE e.lane=? AND e.action=? AND e.sent=1 AND e.order_intent_id IS NOT NULL",
-        (LANE, ACTION_BUY),
+        f" WHERE e.lane=? AND e.sent=1 AND e.order_intent_id IS NOT NULL",
+        (LANE,),
     ).fetchall()
     updated = 0
-    for intent_id, req_shares, prev_filled_raw, cur_refusal, i_state, rec_filled in rows:
+    for act_raw, intent_id, req_shares, prev_filled_raw, cur_refusal, i_state, rec_filled, rec_state in rows:
+        act = str(act_raw or ACTION_BUY)
         prev_filled = float(prev_filled_raw or 0.0)
         f_sz = float(rec_filled or 0.0)
         st = str(i_state or "")
+        r_st = str(rec_state or "")
         target_filled = f_sz if f_sz > 0.0 else (float(req_shares or 0.0) if st == "filled" else 0.0)
         if target_filled > 0.0:
             is_terminal = st in {"filled", "cancelled", "failed"}
-            desired_ref = None if is_terminal else "resting:PARTIAL_FILL"
+            desired_ref = None if is_terminal else ("resting:PARTIAL_FILL" if act == ACTION_BUY else None)
             if abs(prev_filled - target_filled) > 1e-6 or cur_refusal != desired_ref:
                 send = {
                     "state": "filled" if st == "filled" else ("partial_filled" if is_terminal else "resting_partial"),
@@ -2742,6 +2750,26 @@ def _sync_resting_evaluations(conn: sqlite3.Connection, *, now_utc: str) -> int:
             conn.execute(
                 f"UPDATE {EVALUATION_TABLE} SET refusal=?, send_json=? WHERE order_intent_id=?",
                 (new_ref, json.dumps(send, ensure_ascii=False, sort_keys=True), str(intent_id)),
+            )
+            updated += 1
+        elif st in {"cancelled", "failed"} and (
+            "UNKNOWN_POST" in str(cur_refusal or "") or cur_refusal is None
+        ):
+            never_placed = r_st == "resolved_not_placed"
+            ev_type = "NEVER_REACHED_EXCHANGE" if never_placed else ("CANCEL_ACK" if st == "cancelled" else "FAILED")
+            new_ref = f"reconciled:{st}"
+            new_sent = 0 if never_placed else 1
+            send = {
+                "state": st,
+                "event_type": ev_type,
+                "reason": new_ref,
+                "matched_size": 0.0,
+                "exchange_post_started": not never_placed,
+                "at": now_utc,
+            }
+            conn.execute(
+                f"UPDATE {EVALUATION_TABLE} SET sent=?, refusal=?, send_json=? WHERE order_intent_id=?",
+                (new_sent, new_ref, json.dumps(send, ensure_ascii=False, sort_keys=True), str(intent_id)),
             )
             updated += 1
     return updated
@@ -2779,7 +2807,7 @@ def _cancel_invalidated_maker_orders(
         return []
     open_rows = conn.execute(
         "SELECT i.order_intent_id, d.station_id, d.event_date, i.bucket, i.requested_size,"
-        "       i.limit_price, r.exchange_order_id, r.filled_size, r.filled_notional_usdc"
+        "       i.limit_price, r.exchange_order_id, r.filled_size, r.filled_notional_usdc, i.token_id"
         " FROM basket_target_order_intents i"
         " JOIN auto_trade_decisions d ON d.decision_id = i.decision_id"
         " JOIN basket_target_order_reconciliations r ON r.order_intent_id = i.order_intent_id"
@@ -2797,8 +2825,9 @@ def _cancel_invalidated_maker_orders(
     reader = _reader_for_cfg(cfg, read_inputs)
     min_keep_edge = float(cfg.get("maker_cancel_min_edge", 0.10))
     cancelled: list[dict[str, Any]] = []
+    attributed: dict[str, float] = {}
     client = cancel_client
-    for intent_id, st, dt, bkt, req_sz, lpx, ex_oid, f_sz, f_not in open_rows:
+    for intent_id, st, dt, bkt, req_sz, lpx, ex_oid, f_sz, f_not, tok_id in open_rows:
         if only_scopes is not None and (str(st), str(dt)) not in only_scopes:
             continue
         inputs, err = reader(conn, str(st), str(dt), now_utc)
@@ -2820,7 +2849,11 @@ def _cancel_invalidated_maker_orders(
         if not cancel_reason:
             continue
         try:
-            from .resting_ladder_lifecycle import _exchange_view, sync_resting_intent  # noqa: PLC0415
+            from .resting_ladder_lifecycle import (  # noqa: PLC0415
+                _exchange_view,
+                reconcile_departed_intent,
+                sync_resting_intent,
+            )
 
             if client is None:
                 import sys as _sys  # noqa: PLC0415
@@ -2838,7 +2871,40 @@ def _cancel_invalidated_maker_orders(
             if resp.get("ok") is not True:
                 continue
             view = _exchange_view(client.lookup_exchange_order({"order_id": str(ex_oid)}))
-            if view.get("status_inferred_from_not_found"):
+            if view.get("status_inferred_from_not_found") or (
+                not view["ok"] and view.get("error") == "clob_order_lookup_empty_response"
+            ):
+                if (
+                    tok_id
+                    and hasattr(client, "lookup_open_orders")
+                    and hasattr(client, "lookup_position")
+                ):
+                    dep = reconcile_departed_intent(
+                        conn,
+                        intent={
+                            "order_intent_id": str(intent_id),
+                            "token_id": str(tok_id),
+                            "order_action": "BUY",
+                            "requested_size": float(req_sz),
+                            "limit_price": float(lpx),
+                            "exchange_order_id": str(ex_oid),
+                            "filled_size": float(f_sz or 0.0),
+                            "filled_notional_usdc": float(f_not or 0.0),
+                        },
+                        client=client,
+                        as_of_utc=now_utc,
+                        write=nullcontext,
+                        attributed=attributed,
+                    )
+                    if dep.get("state") in {"departed_unfilled", "departed_partial", "departed_filled"}:
+                        cancelled.append({
+                            "order_intent_id": str(intent_id),
+                            "station_id": str(st),
+                            "event_date": str(dt),
+                            "bucket": str(bkt),
+                            "reason": cancel_reason,
+                            "state": dep.get("state"),
+                        })
                 continue
             synced = sync_resting_intent(
                 conn,
@@ -3054,8 +3120,12 @@ def _run_stop_loss_pass(
             skip("stop_position_metadata_missing")
             continue
 
-        day_state = settlement_day_state(event_date, as_of_utc=now_utc, settlement_timezone=tz_name)
-        if day_state.get("closed"):
+        try:
+            day_state = settlement_day_state(event_date, as_of_utc=now_utc, settlement_timezone=tz_name)
+        except Exception:  # noqa: BLE001
+            skip("stop_timezone_invalid")
+            continue
+        if day_state.get("state") == "closed":
             skip("stop_day_closed")
             continue
         try:
@@ -3108,6 +3178,7 @@ def _run_stop_loss_pass(
                 station_id=station_id,
                 event_date=event_date,
                 now_utc=now_utc,
+                envelope_observation_id=inputs.get("canonical_observation_event_id"),
                 envelope_decision_at_utc=inputs.get("model_decision_at_utc"),
                 max_observation_age_seconds=_finite_float(cfg.get("max_observation_age_seconds")),
             )
@@ -3310,7 +3381,7 @@ def _run_stop_loss_pass(
             refuse_stop("stop_market_closed")
             continue
 
-        if exit_action == ACTION_SELL_STOP:
+        if exit_action in (ACTION_SELL_STOP, ACTION_SELL_TP):
             from .certain_win_recycle import retire_token_offers_for_stop  # noqa: PLC0415
 
             rec_cancel = retire_token_offers_for_stop(
@@ -3671,6 +3742,7 @@ def plan_seb_edge_stop(
     plans: list[dict[str, Any]] = []
     evaluations: list[dict[str, Any]] = []
     skipped: dict[str, int] = {}
+    cash_reserved_usdc = 0.0
 
     def skip(reason: str) -> None:
         skipped[reason] = skipped.get(reason, 0) + 1
@@ -3686,8 +3758,12 @@ def plan_seb_edge_stop(
         if gate(station_id, target_conn).get("admitted") is not True:
             skip("station_not_admitted")
             continue
-        day_state = settlement_day_state(event_date, as_of_utc=now_utc, settlement_timezone=tz_name)
-        if day_state.get("closed"):
+        try:
+            day_state = settlement_day_state(event_date, as_of_utc=now_utc, settlement_timezone=tz_name)
+        except Exception:  # noqa: BLE001
+            skip("timezone_invalid")
+            continue
+        if day_state.get("state") == "closed":
             skip("day_closed")
             continue
         try:
@@ -4193,7 +4269,9 @@ def plan_seb_edge_stop(
             if cost_m + fee_m > day_budget_left + 1e-9:
                 refuse_2b_comp(f"daily_budget_exhausted:{day_budget_left:.2f}<{cost_m + fee_m:.2f}")
                 continue
-            cash_err_c = _cash_refusal(target_conn, now_utc=now_utc, needed=cost_m + fee_m)
+            cash_err_c = _cash_refusal(
+                target_conn, now_utc=now_utc, needed=cost_m + fee_m, reserved_usdc=cash_reserved_usdc,
+            )
             if cash_err_c:
                 refuse_2b_comp(cash_err_c)
                 continue
@@ -4262,6 +4340,7 @@ def plan_seb_edge_stop(
             }))
             plans.append(plan_leg_c)
             budget_left_by_day[event_date] = day_budget_left - (cost_m + fee_m)
+            cash_reserved_usdc += (cost_m + fee_m)
             continue
 
         if is_legacy_v1:
@@ -4485,6 +4564,31 @@ def plan_seb_edge_stop(
             if max(history["sends_by_bucket"].get(b1_name, 0), history["sends_by_bucket"].get(b2_name, 0)) >= int(cfg.get("max_attempts_per_bucket", 3)):
                 refuse_2b("attempt_cap_reached")
                 continue
+            if max(history["orders_by_bucket"].get(b1_name, 0), history["orders_by_bucket"].get(b2_name, 0)) >= int(cfg.get("max_orders_per_bucket", 8)):
+                refuse_2b("order_cap_reached")
+                continue
+            last_unsent_2b = max(
+                history["unsent_at_by_bucket"].get(b1_name) or "",
+                history["unsent_at_by_bucket"].get(b2_name) or "",
+            )
+            if last_unsent_2b:
+                try:
+                    if (now - _utc(last_unsent_2b)).total_seconds() < float(cfg.get("unsent_retry_seconds", 180.0)):
+                        refuse_2b("unsent_retry_cooldown")
+                        continue
+                except ValueError:
+                    pass
+            last_fok_2b = max(
+                history["fok_unfilled_at_by_bucket"].get(b1_name) or "",
+                history["fok_unfilled_at_by_bucket"].get(b2_name) or "",
+            )
+            if last_fok_2b:
+                try:
+                    if (now - _utc(last_fok_2b)).total_seconds() < fok_retry_sec:
+                        skip("fok_retry_cooldown")
+                        continue
+                except ValueError:
+                    pass
 
             min_s1 = _finite_float(m1.get("min_size")) or DEFAULT_MIN_ORDER_SHARES
             min_s2 = _finite_float(m2.get("min_size")) or DEFAULT_MIN_ORDER_SHARES
@@ -4572,7 +4676,9 @@ def plan_seb_edge_stop(
             if total_cost + total_fee > day_budget_left + 1e-9:
                 refuse_2b(f"daily_budget_exhausted:{day_budget_left:.2f}<{total_cost + total_fee:.2f}")
                 continue
-            cash_err = _cash_refusal(target_conn, now_utc=now_utc, needed=total_cost + total_fee)
+            cash_err = _cash_refusal(
+                target_conn, now_utc=now_utc, needed=total_cost + total_fee, reserved_usdc=cash_reserved_usdc,
+            )
             if cash_err:
                 refuse_2b(cash_err)
                 continue
@@ -4661,6 +4767,7 @@ def plan_seb_edge_stop(
                 }))
                 plans.append(plan_leg)
             budget_left_by_day[event_date] = day_budget_left - (total_cost + total_fee)
+            cash_reserved_usdc += (total_cost + total_fee)
             continue
 
         # --- Branch 2: Single-Bucket TAKER_1B or Dominant-Mode MAKER_1B ---
@@ -4848,7 +4955,9 @@ def plan_seb_edge_stop(
         if cost + fee > day_budget_left + 1e-9:
             refuse_1b(f"daily_budget_exhausted:{day_budget_left:.2f}<{cost + fee:.2f}", size_extra)
             continue
-        cash_err = _cash_refusal(target_conn, now_utc=now_utc, needed=cost + fee)
+        cash_err = _cash_refusal(
+            target_conn, now_utc=now_utc, needed=cost + fee, reserved_usdc=cash_reserved_usdc,
+        )
         if cash_err:
             refuse_1b(cash_err, size_extra)
             continue
@@ -4910,6 +5019,7 @@ def plan_seb_edge_stop(
             "order_intent_id": plan["order_intent_id"],
         }))
         budget_left_by_day[event_date] = day_budget_left - (cost + fee)
+        cash_reserved_usdc += (cost + fee)
         plans.append(plan)
 
     return {

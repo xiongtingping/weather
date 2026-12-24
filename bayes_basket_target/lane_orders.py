@@ -222,7 +222,14 @@ def send_lane_buy(
                       "payload_sha256": content_sha256(payload)})
         _close_cycle(conn, cycle_id, decision_id)
         return entry
-    response = transport(PLACE_ORDER_PATH, payload)
+    try:
+        response = transport(PLACE_ORDER_PATH, payload)
+    except Exception as exc:  # noqa: BLE001 -- never leave prepared intent stranded
+        response = {
+            "ok": False,
+            "error": f"gateway_transport:{type(exc).__name__}",
+            "transport_ambiguous": True,
+        }
     order_type = str(payload.get("order_type") or "")
     outcome = classify_submission_response(response, order_type=order_type)
     observed = wall_clock_utc()
@@ -272,6 +279,15 @@ def send_lane_buy(
     entry.update({"state": receipt.get("state"), "event_type": outcome["event_type"],
                   "matched_size": matched_size, "matched_notional_usdc": matched_notional,
                   "exchange_post_started": True, **({"fok_short_fill": fok_short} if fok_short else {})})
+    spent_live = (
+        float(matched_notional)
+        if matched_notional > 0.0
+        else (notional if receipt.get("state") in {"submitted", "reconcile_required"} else 0.0)
+    )
+    if spent_live > 0.0:
+        from .lane_common import record_cash_spend  # noqa: PLC0415
+
+        record_cash_spend(conn, observed_at_utc=observed, spent_usdc=spent_live)
     _close_cycle(conn, cycle_id, decision_id)
     return entry
 
