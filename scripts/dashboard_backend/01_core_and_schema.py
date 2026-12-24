@@ -2793,7 +2793,15 @@ def collect_l2_eval_panel(
     except (OSError, ValueError):
         pass
 
-    eff_p0_path = p0_fit_path if p0_fit_path is not None else (ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json")
+    if p0_fit_path is not None:
+        eff_p0_path = p0_fit_path
+    else:
+        try:
+            from bayes_basket_target import p0_ngr as _p0_ngr_mod  # noqa: PLC0415
+
+            eff_p0_path = _p0_ngr_mod.resolve_active_fit_artifact_path()
+        except Exception:  # noqa: BLE001
+            eff_p0_path = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json"
     live_p0_sha = ""
     try:
         if eff_p0_path.is_file():

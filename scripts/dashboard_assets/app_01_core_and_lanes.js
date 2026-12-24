@@ -17,8 +17,8 @@ const h = (s) => String(s == null ? "" : s);
 function curP0Rule(){
   if(typeof D === "undefined" || !D) return "P0";
   return String(
-    (D.model_version_scope && D.model_version_scope.p0_ngr_rule)
-    || (D.p0_ngr && D.p0_ngr.rule)
+    (D.p0_ngr && D.p0_ngr.rule)
+    || (D.model_version_scope && D.model_version_scope.p0_ngr_rule)
     || "P0"
   );
 }

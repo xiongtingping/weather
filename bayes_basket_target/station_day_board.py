@@ -857,6 +857,20 @@ def _ngr_brief(L: Mapping[str, Any], axis, *, station: str = "") -> dict[str, An
         **_ngr_det_details(station, receipt),
         "move": move,
         "buckets": buckets,
+        "half_bucket_llshift_soft_cap_c": _float(receipt.get("half_bucket_llshift_soft_cap_c")),
+        "full_day_ensemble_guard": (
+            bool(receipt.get("full_day_ensemble_guard"))
+            if receipt.get("full_day_ensemble_guard") is not None
+            else None
+        ),
+        "post_midnight_filtered_systems": [
+            str(x) for x in (receipt.get("post_midnight_filtered_systems") or ()) if x
+        ],
+        "full_day_replaced_systems": (
+            dict(receipt.get("full_day_replaced_systems"))
+            if isinstance(receipt.get("full_day_replaced_systems"), Mapping)
+            else {}
+        ),
     }
 
 

@@ -2851,7 +2851,32 @@ function sdNgrBlock(g){
     : (T.r_warm != null || T.r_cold != null)
       ? ` · 辐射斜率 r_warm ${sdTempDiffV(T.r_warm, 3)} / r_cold ${sdTempDiffV(T.r_cold, 3)}${priorSlope != null ? ` ＋ 先验 ${sdTempDiffV(priorSlope, 3)}` : ""} ${sdTempU()}/σ`
       : "";
-  const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：P0＝一次分布回归——各家集合校准后的均值与离散度、纯原生确定性预报（7 家全球＋≤36h 区域高分，经 L1 地形与 L2 逐站去偏）、辐射标准分 radZ（普通站按全队 r_warm/r_cold＋站点先验 α·δ_r，盆地专属站按 c0＋bw/bc），中心与宽度一起按 LogScore 每日前推拟合，过 240 门才服务。\n`
+  const isV16Card = Boolean(g.full_day_ensemble_guard || g.half_bucket_llshift_soft_cap_c != null || /^p0_ngr_v(1[6-9]|[2-9]\d)$/.test(String(g.rule || "")));
+  const softCapCard = g.half_bucket_llshift_soft_cap_c != null ? Number(g.half_bucket_llshift_soft_cap_c) : null;
+  const pmFiltered = Array.isArray(g.post_midnight_filtered_systems) ? g.post_midnight_filtered_systems.filter(Boolean) : [];
+  const fdReplaced = (g.full_day_replaced_systems && typeof g.full_day_replaced_systems === "object") ? g.full_day_replaced_systems : {};
+  const fdRepKeys = Object.keys(fdReplaced);
+  const v16BadgeHtml = isV16Card
+    ? ` <span class="pill green" style="font-size:10px;padding:0 5px;vertical-align:middle" title="全天集合契约（native_run_init_utc ≤ 当地 00:00）${softCapCard != null ? ` ＋ 半桶软封顶 ${softCapCard.toFixed(2)}·tanh(ll_shift/${softCapCard.toFixed(2)})` : ""}">全天集合${softCapCard != null ? ` · 软封顶 ${softCapCard.toFixed(2)}°C` : ""}</span>`
+    : "";
+  const v16GuardHtml = (pmFiltered.length || fdRepKeys.length)
+    ? `<div class="muted sd-sub" style="margin-top:3px;color:var(--pill-amber-fg)">${fdRepKeys.length ? (() => {
+        const fmtInitShort = t => t ? `${String(t).slice(8, 10)}日${String(t).slice(11, 13)}Z` : "?";
+        const shown = fdRepKeys.slice(0, 3).map(k => {
+          const info = fdReplaced[k] || {};
+          const oldI = fmtInitShort(info.from_init_utc || info.old_init_utc);
+          const newI = fmtInitShort(info.to_init_utc || info.full_day_init_utc);
+          return `${sdEsc(k)}(${sdEsc(oldI)}→${sdEsc(newI)})`;
+        }).join("、");
+        const more = fdRepKeys.length > 3 ? ` 等 ${fdRepKeys.length} 家` : "";
+        const fullTip = fdRepKeys.map(k => {
+          const info = fdReplaced[k] || {};
+          return `${k}: ${info.from_init_utc || info.old_init_utc || "?"} → ${info.to_init_utc || info.full_day_init_utc || "?"}`;
+        }).join("\n");
+        return `<span title="${sdEsc(fullTip)}">全天轮次替换：${shown}${more}</span>`;
+      })() : ""}${fdRepKeys.length && pmFiltered.length ? " · " : ""}${pmFiltered.length ? `午夜截断剔除：${sdEsc(pmFiltered.join("、"))}` : ""}</div>`
+    : "";
+  const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：P0＝一次分布回归——各家集合校准后的均值与离散度${isV16Card ? `（全天契约 init ≤ 当地 00:00，单系统 ll_shift 半桶软封顶 ${softCapCard != null ? softCapCard.toFixed(2) : "0.40"}°C）` : ""}、纯原生确定性预报（全球＋≤36h 区域高分，经 L1 地形与 L2 逐站去偏）、辐射标准分 radZ（普通站按全队 r_warm/r_cold＋站点先验 α·δ_r，盆地专属站按 c0＋bw/bc），中心与宽度一起按 LogScore 每日前推拟合，过 240 门才服务${isV16Card ? "（SmoothUnitCopula 校准）" : ""}。\n`
     + `中心 μ ${sdTemp(g.mu_c, 2)} · 宽度 σ ${sdTempDiff(g.sd_c, 2)}${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 距结算项 L ${sdN(g.L, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
     + Object.entries(g.family_moments || {}).map(([f, v]) => `${f} ${sdTempV(v[0], 2)}±${sdTempDiff(v[1], 2)}`).join("\n")
     + (names.length ? "\n" + names.map(k => `${k} ${sdTemp(det[k], 1)}`).join(" · ") : "");
@@ -2876,7 +2901,7 @@ function sdNgrBlock(g){
     `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
   ).join("");
   const bTable = bChips ? `<div class="sd-ngr-buckets" title="P0 分布回归各桶概率">${bChips}</div>` : "";
-  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r sd-ngr-cons-r"><span>分布回归（${sdEsc(g.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0"))}）</span><span class="sd-cons-v">μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)}</span></div><div class="sd-cons-p">${math}</div>${bTable}</div>`;
+  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r sd-ngr-cons-r"><span>分布回归（${sdEsc(g.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0"))}）${v16BadgeHtml}</span><span class="sd-cons-v">μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)}</span></div><div class="sd-cons-p">${math}</div>${v16GuardHtml}${bTable}</div>`;
 }
 // User 2026-10-25 「…应该体现…挪动效果」: P1 shows its own update -- the root it
 // multiplied against what it serves (station_day_board._stage_move).  P0-M

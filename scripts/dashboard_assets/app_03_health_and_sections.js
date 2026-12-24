@@ -911,10 +911,24 @@ function modelChainSummary(){
     : "";
   const ensFamCnt = (G.families && G.families.length) || (typeof FAM_N !== "undefined" && FAM_N) || 6;
   const wn3InEns = (G.families || []).includes("GOOGLE_WN3") || ("beta_GOOGLE_WN3" in (G.theta || {}));
+  const isP0V16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const p0SoftCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
+  const p0GuardLive = F.v16_guard_live || {};
+  const p0RuleCnts = F.rule_counts || {};
+  const p0RuleMixEntries = Object.entries(p0RuleCnts).filter(([k, n]) => k && k !== "NO_RULE" && n > 0);
+  const p0MixSub = p0RuleMixEntries.length > 1
+    ? ` · 近${F.hours ?? 3}h ${p0RuleMixEntries.map(([k, n]) => `${String(k).replace(/^p0_ngr_/, "")}:${n}`).join("/")}`
+    : "";
+  const p0GuardSub = (p0GuardLive.filtered_station_days || p0GuardLive.replaced_station_days)
+    ? ` · 守卫 替${p0GuardLive.replaced_station_days || 0}/拦${p0GuardLive.filtered_station_days || 0}`
+    : "";
+  const p0V16Meta = isP0V16
+    ? ` · 全天集合${p0SoftCap != null ? ` · 软封顶±${p0SoftCap.toFixed(2)}°C` : ""}${G.arm04_curve_rule ? " · Arm-04闭环" : ""}`
+    : "";
   return `<h2>现行模型全链状态（F v2 → ${h(p0RuleNow)} → ${isV32M && d3OnM ? "P_seb_cal(D3)" : "P_seb"} → ${h(p1VerNow)}${isV32M ? ` [串行PCHIP]` : ""}${bModeM === "p1_entropy_brake" ? ` → P_exec [P1_ENT cH=${bEntM}]` : (bModeM === "lcb_var_brake" ? " → P_exec [LCB_VAR06]" : "")}）</h2>
   <div class="sd-pnl-g" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(195px,1fr))">
     <div class="sd-pnl-c up"><span>① 确定性预报（F v2）</span><b>${lfDedCnt || 37} / 49 站专属</b><i>${(G.det_products||[]).length||8} 全球＋${(G.regional_products||[]).length||4} 区域 · ${sfluxCnt || 29} 站 SFLUX${h(newAiTag)}</i></div>
-    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${ensFamCnt} 套原生集合${wn3InEns ? "(含WN3)" : ""} · ${G.theta_dim || 29} 维＋Copula · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日</i></div>
+    <div class="sd-pnl-c ${fw.verdict === "PASS" ? "up" : "down"}"><span>②③ P0 分布回归（${h(p0RuleNow)}）${isP0V16 ? _diagPill("good", "全天契约") : ""}</span><b>${h(fw.verdict || "—")} · ΔLS ${n3(ls.delta)}</b><i>${ensFamCnt} 套原生集合${wn3InEns ? "(含WN3)" : ""} · ${G.theta_dim || 29} 维＋${isP0V16 ? "SmoothCopula" : "Copula"}${h(p0V16Meta)} · 在服 ${F.served ?? "—"} / ${F.station_days ?? "—"} 站日${h(p0MixSub)}${h(p0GuardSub)}</i></div>
     <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>④ P_seb 物理层（Stage-A${isV32M && d3OnM ? " + D3" : ""}）</span><b>${SB.available ? `${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 尺度` : "49 参物理"}</b><i>${h(SB.stage_a_summary_short || "双模式原生单调闭环")} · 符号违例 ${signViol} · A2Floor</i></div>
     <div class="sd-pnl-c ${L.served_stations && fgOk ? "up" : "down"}"><span>⑤ P1·SEB 融合（${h(p1VerNow)}）</span><b>${L.served_stations ?? 0} / ${L.total_stations ?? 48} 站</b><i>${isV32M ? h(v32GateSub) : `Stage-B ${SB.active_pool_count ?? 10} 活跃全局参 · 四门 ${fgOk ? "ALL PASS" : "FAIL"}${fsWin ? ` · 盲测 ${h(fsWin)}` : ""}${clobRoi != null ? ` · CLOB ROI ${Number(clobRoi).toFixed(1)}%` : ""}`}</i></div>
     <div class="sd-pnl-c ${satTot && satFull / satTot >= 0.8 ? "up" : "down"}"><span>日内卫星覆盖（FULL_SAT）</span><b>${satPct}</b><i>FULL_SAT ${satFull} · 纯报文降级 ${satNo}（近 ${L.hours ?? 18}h）</i></div>
@@ -1769,7 +1783,12 @@ function ngrWeightsSection(){
   const wmax = Math.max(...Object.values(W).map(v => v || 0), 0.01);
   const EBO = G.ens_band_offset || {}, F = G.fleet || {};
   const EWB = G.ens_whitebox || {}, ESK = EWB.ens_skill_by_family || {};
+  const EFM = G.ens_fleet_mae || {};
   const EL = F.ens_live || {}, ELF = EL.by_family || {}, DL = F.det_live || {};
+  const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const softCapC = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
+  const gLive = F.v16_guard_live || {};
+  const hasEnsMae = Object.keys(EFM).length > 0;
   const fmtOff = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2) + "°C";
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const famKeys = Object.keys(W);
@@ -1783,11 +1802,15 @@ function ngrWeightsSection(){
     const badge = fm ? ` <span class="pill ${fm.badgeCls}" title="${h(fm.desc)}">${h(fm.badge)}</span>` : "";
     const bVal = T["beta_" + f];
     const skTxt = sk.med != null ? `${Number(sk.med).toFixed(2)}× <span class="muted">[${Number(sk.min).toFixed(2)}, ${Number(sk.max).toFixed(2)}]</span>` : "—";
+    const maeTd = hasEnsMae
+      ? `<td class="mono">${EFM[f] != null ? `<b>${Number(EFM[f]).toFixed(2)}°C</b>` : "—"}</td>`
+      : "";
     return `<tr class="${fm ? fm.rowCls : ""}"${fm ? ` title="${h(fm.desc)}"` : ""}>
       <td><b>${h(NGR_FAM_LABEL[f] || f)}</b> <span class="muted">${h(f)}</span>${badge}</td>
       <td style="min-width:130px"><div class="sd-wbar${fm ? " " + fm.barCls : ""}"><i style="width:${(100 * w / wmax).toFixed(1)}%"></i></div> <span class="mono"><b>${(100 * w).toFixed(1)}%</b></span></td>
       <td class="mono">${lf.prior_pct_med != null ? `<b>${Number(lf.prior_pct_med).toFixed(1)}%</b>` : "—"}</td>
       <td class="mono muted">β ${bVal == null ? "—" : Number(bVal).toFixed(3)}</td>
+      ${maeTd}
       <td class="mono">${skTxt}</td>
       <td class="mono muted">${lf.sigma_med != null ? `${n2(lf.sigma_med)}°C` : "—"}</td>
       <td class="mono muted">${fmtOff(bo.near)} / ${fmtOff(bo.far)}</td>
@@ -1837,16 +1860,26 @@ function ngrWeightsSection(){
     ? `<div class="muted" style="font-size:11.5px;margin-top:6px"><code>GOOGLE_WN3</code> <span class="pill det-ai-wn3">AI · 5km · 64成员</span> 待 Phase 2 首轮重拟入座。</div>`
     : `<div class="muted" style="font-size:11.5px;margin-top:6px"><span class="pill det-ai-wn3">第 7 集合家族在服</span> <code>GOOGLE_WN3</code>（5km · 64成员）已参与集合均值与方差。</div>`;
 
-  return `<h2>在服务的权重 · 多系统融合（${h(p0R)}）</h2>
-  <p class="sub">${famKeys.length} 套原生集合家族权重 <code>π_f ∝ w_st · g_st(1/RMSE²) · e^β_f</code> · <code>w_F = clip(w0 + w1·L + w_prec·log(S_E/S_det))</code> · 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z</p>
+  const guardNote = isV16
+    ? (() => {
+        const repSd = Number(gLive.replaced_station_days || 0);
+        const filSd = Number(gLive.filtered_station_days || 0);
+        const repSys = Object.entries(gLive.replaced_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
+        const filSys = Object.entries(gLive.filtered_system_counts || {}).map(([k, n]) => `${k}×${n}`).join("、");
+        return `<div class="muted" style="font-size:11.5px;margin-top:6px"><span class="pill green">全天集合守卫</span> <code>init ≤ 当地00:00</code>（含 <code>h48_plus</code>）${softCapC != null ? ` · <span class="pill green">半桶软封顶</span> <code>${softCapC.toFixed(2)}·tanh(ll_shift/${softCapC.toFixed(2)})</code>` : ""} · 近 ${F.hours ?? 3}h 覆盖 ${gLive.full_day_guard_n ?? 0} 站日${repSd ? ` · <b>全天替换 ${repSd}</b>（${h(repSys)}）` : ""}${filSd ? ` · <b>午夜截断剔除 ${filSd}</b>（${h(filSys)}）` : (!repSd ? " · 零午夜后截断冲突" : "")}</div>`;
+      })()
+    : "";
+
+  return `<h2>在服务的权重 · 多系统融合（${h(p0R)}${isV16 ? " · 全天集合契约" : ""}）</h2>
+  <p class="sub">${famKeys.length} 套原生集合家族权重 <code>π_f ∝ w_st · g_st(1/RMSE²) · e^β_f</code> · <code>w_F = clip(w0 + w1·L + w_prec·log(S_E/S_det))</code>${isV16 ? ` · <code>全天集合 init ≤ 当地00:00</code>` : ""} · 拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z</p>
   ${kpiStrip}
   <div class="grid g2">
     <div class="card">
-      <div class="muted">集合家族权重（全局 e<sup>β</sup> vs 实盘先验）、站级技能乘子 g<sub>st</sub>、实盘族宽 s<sub>f</sub> 与段漂移</div>
+      <div class="muted">集合家族权重（全局 e<sup>β</sup> vs 实盘先验）${hasEnsMae ? "、诊断全队 MAE" : ""}、站级技能乘子 g<sub>st</sub>、实盘族宽 s<sub>f</sub> 与段漂移</div>
       <div class="scroll"><table style="margin-top:6px;width:auto">
-        <thead><tr><th>集合家族</th><th>全局 e<sup>β</sup></th><th title="近 3h 全队实盘 family_priors 中位占比（含 w_st·g_st）">实盘先验</th><th>β</th><th title="48 站 1/RMSE² 技能锐化乘子中位及 [min, max]">站级 g<sub>st</sub></th><th title="近 3h 实盘单家族校准后标准差 s_f 中位">实盘 s<sub>f</sub></th><th>近/远漂移</th></tr></thead>
+        <thead><tr><th>集合家族</th><th>全局 e<sup>β</sup></th><th title="近 3h 全队实盘 family_priors 中位占比（含 w_st·g_st）">实盘先验</th><th>β</th>${hasEnsMae ? `<th title="只读诊断用全队收缩 MAE（与确定性 MAE 口径一致，不改变融合权重）">全队 MAE</th>` : ""}<th title="48 站 1/RMSE² 技能锐化乘子中位及 [min, max]">站级 g<sub>st</sub></th><th title="近 3h 实盘单家族校准后标准差 s_f 中位">实盘 s<sub>f</sub></th><th>近/远漂移</th></tr></thead>
         <tbody>${famRows}</tbody>
-      </table></div>${wn3EnsFoot}
+      </table></div>${wn3EnsFoot}${guardNote}
     </div>
     <div class="card">
       <div class="muted">确定性 F 基准份量 w<sub>0</sub> + w<sub>1</sub>·L（另叠加精度感知 w<sub>prec</sub>·log(S<sub>E</sub>/S<sub>det</sub>)）</div>
@@ -2121,6 +2154,15 @@ function ngrCoreSection(){
   const bands = Object.entries(fw.by_band || {}).map(([k, v]) => `<tr><td>${h(NGR_BAND[k] || k)}</td><td class="mono">${n3(v.delta_logscore)}</td><td class="mono">${v.n}</td></tr>`).join("");
   const skewVal = T.log_skew0 != null ? Math.exp(Number(T.log_skew0)) : null;
   const cop = G.copula_calibrator || {};
+  const copMeta = G.copula_meta || {};
+  const isV16Core = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const softCapCore = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
+  const v16TC = G.v16_transform_counts || {};
+  const gLiveCore = F.v16_guard_live || {};
+  const ruleCntsCore = F.rule_counts || {};
+  const copLabel = copMeta.calibrator === "SmoothUnitCopulaCalibrator"
+    ? `SmoothUnitCopulaCalibrator（hl=${copMeta.half_life_days ?? 40}d, rw=${copMeta.rel_weight ?? 6}）`
+    : "单调 Copula CDF 校准器";
   const copRows = Object.entries(cop).map(([unit, coeffs]) => {
     const arr = Array.isArray(coeffs) ? coeffs : [];
     const expB = arr[1] != null ? ` (${Math.exp(Number(arr[1])).toFixed(3)}×)` : "";
@@ -2128,7 +2170,30 @@ function ngrCoreSection(){
       <td class="mono">${n4(arr[0])}</td><td class="mono">${n4(arr[1])}${expB}</td><td class="mono">${n4(arr[2])}</td><td class="mono">${n4(arr[3])}</td></tr>`;
   }).join("");
   const sdm = G.station_sd_mult_summary || {};
-  const dfNote = G.df != null ? `Fernandez-Steel 偏斜 Student-t（df=${Number(G.df).toFixed(2)}${skewVal != null ? `, γ₀=${skewVal.toFixed(3)}` : ""}）＋ 单调 Copula CDF 校准` : "正态分布";
+  const dfNote = G.df != null ? `Fernandez-Steel 偏斜 Student-t（df=${Number(G.df).toFixed(2)}${skewVal != null ? `, γ₀=${skewVal.toFixed(3)}` : ""}）＋ ${isV16Core ? "SmoothUnitCopula 校准" : "单调 Copula CDF 校准"}` : "正态分布";
+  const v16AuditCard = isV16Core ? (() => {
+    const fmtInt = v => v == null ? "—" : Number(v).toLocaleString();
+    const ruleSummary = Object.entries(ruleCntsCore).filter(([k, n]) => k && n > 0).map(([k, n]) => `${k} ${n}`).join(" · ") || "—";
+    const repEv = (gLiveCore.recent_events || []).slice(0, 4).map(ev => {
+      const fTxt = (ev.filtered || []).length ? `剔:${ev.filtered.join("/")}` : "";
+      const rTxt = Object.keys(ev.replaced || {}).length ? `替:${Object.keys(ev.replaced).join("/")}` : "";
+      return `${ev.station_id}(${String(ev.event_date || "").slice(5)}) ${[rTxt, fTxt].filter(Boolean).join(" ")}`;
+    }).join(" · ");
+    return `<div class="card" style="margin-top:8px;border-left:3px solid #0f766e">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
+        <b>S3b 手术式变换与全天集合守卫审计（${h(G.rule || "v16")}）</b>
+        <span class="pill green">全天契约 init ≤ 当地00:00</span>
+        ${softCapCore != null ? `<span class="pill green">软封顶 ±${softCapCore.toFixed(2)}°C</span>` : ""}
+        ${G.arm04_curve_rule ? `<span class="pill muted">${h(G.arm04_curve_rule)}</span>` : ""}
+      </div>
+      <div class="scroll"><table style="width:auto"><tbody>
+        <tr><td>拟合期全天 S3b 应用数</td><td class="mono"><b>${fmtInt(v16TC.s3b_fullday_entries_applied)}</b></td><td>原生全天软封顶条目</td><td class="mono">${fmtInt(v16TC.s3b_native_fullday_softcapped)}</td></tr>
+        <tr><td>触发 |ll_shift| &gt; 软封顶计数</td><td class="mono"><b>${fmtInt(v16TC.ll_shift_gt_soft_cap_count)}</b></td><td>午夜后冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td></tr>
+        <tr><td>拟合期 S3b 回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>近 ${F.hours ?? 3}h 实盘规则分布</td><td class="mono">${h(ruleSummary)}</td></tr>
+        <tr><td>近 ${F.hours ?? 3}h 实盘守卫站日</td><td class="mono">${fmtInt(gLiveCore.full_day_guard_n)}（替 ${gLiveCore.replaced_station_days || 0} / 拦 ${gLiveCore.filtered_station_days || 0}）</td><td>近期守卫事件</td><td class="mono muted">${h(repEv || "无")}</td></tr>
+      </tbody></table></div>
+    </div>`;
+  })() : "";
 
   // Live centre term contribution breakdown (realized |Δμ| magnitudes over last 3h)
   const ctAbs = DistL.centre_terms_abs || {};
@@ -2190,6 +2255,7 @@ function ngrCoreSection(){
       ${p0Reds.map(x => `<span class="pill red">红灯 · ${h(x)}</span>`).join("")}
       ${p0Ambers.map(x => `<span class="pill amber">关注 · ${h(x)}</span>`).join("")}
       ${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部健康（宪章 240 PASS · 三分段全负 · 在服满编）</span>` : ""}
+      ${isV16Core ? `<span class="pill green">全天集合契约</span>${softCapCore != null ? `<span class="pill green">软封顶 0.40·tanh(s/${softCapCore.toFixed(2)})</span>` : ""}<span class="pill muted">SmoothCopula hl=${copMeta.half_life_days ?? 40}d</span>` : ""}
     </div>
   </div>`;
   const p0SdV = DistL.sd_med != null ? Number(DistL.sd_med) : null;
@@ -2226,11 +2292,12 @@ function ngrCoreSection(){
       <tr><td>Student-t 自由度 df / 站级尺度乘子（${sdm.count || 0} 站）</td><td class="mono"><b>${G.df == null ? "—" : Number(G.df).toFixed(2)}</b>${sdm.count ? ` · [${sdm.min}×, ${sdm.max}×] 中位 ${sdm.median}×` : ""}</td></tr>
     </tbody></table></div></div>
   <div class="grid g2" style="margin-top:8px">
-    ${copRows ? `<div class="card"><div class="muted">单调 Copula CDF 校准器（<code>α + e^β·z + γ·z/√(1+.25z²) + δ·log(1+.25z²)</code>）</div>
+    ${copRows ? `<div class="card"><div class="muted">${h(copLabel)}（<code>α + e^β·z + γ·z/√(1+.25z²) + δ·log(1+.25z²)</code>）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>单位组</th><th>平移 α</th><th>尺度 log β (e<sup>β</sup>)</th><th>肩部 γ</th><th>偏斜 δ</th></tr></thead><tbody>${copRows}</tbody></table></div>` : ""}
     ${ctLiveRows ? `<div class="card"><div class="muted">近 ${F.hours ?? 3}h 实盘中心项真实幅度 |Δμ|（诊断谁在真实挪动中心）</div>
       <table style="margin-top:6px;width:auto"><thead><tr><th>中心项</th><th>中位</th><th>P90</th><th>最大</th><th>活跃度</th></tr></thead><tbody>${ctLiveRows}</tbody></table></div>` : (bands ? `<div class="card"><div class="muted">三分段前推 LogScore 差</div><table style="margin-top:6px;width:auto"><thead><tr><th>分段</th><th>LogScore 差</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : "")}
   </div>
+  ${v16AuditCard}
   ${dedBlock}
   <details class="note" style="margin-top:6px">
     <summary>站级极值与分段前推明细（拟合 ${h(String(G.fitted_at_utc || "—").slice(0, 16).replace("T", " "))}Z · ${G.n_days ?? "—"} 天 ${G.n_records ?? "—"} 条）</summary>

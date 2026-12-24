@@ -701,13 +701,18 @@ function sdModels(day){
     const tipAt = `下一轮（${String(N.next_init_utc).slice(11, 13)}Z）：预计被 P0 用上的当地时间。${tip}`;
     return `<div class="muted sd-sub sd-next" title="${sdEsc(tipAt)}">${N.next_due_utc ? sdLocal(N.next_due_utc, true) : sdLocal(N.next_init_utc, true)}${late != null && late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>`;
   };
+  const fdRepMap = (G.full_day_replaced_systems && typeof G.full_day_replaced_systems === "object") ? G.full_day_replaced_systems : {};
+  const pmFiltSet = new Set(Array.isArray(G.post_midnight_filtered_systems) ? G.post_midnight_filtered_systems : []);
   const rows = allModels.slice().sort((a, b) => (shownW(b) || 0) - (shownW(a) || 0)).map(m => {
     const st = m.stats || {}, pv = m.prev, raw = m.raw;
     const isWn3 = m.family === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN";
     const newRun = pv && pv.run_init_utc && m.run_init_utc && pv.run_init_utc !== m.run_init_utc;
-    const tag = m.dropped ? ' <span class="pill red">本期掉座</span>'
+    const fdRep = fdRepMap[m.system_id] || null;
+    const fdRepPill = fdRep ? ` <span class="pill amber" title="${sdEsc(`午夜后截断轮次 ${fdRep.from_init_utc || fdRep.old_init_utc || "?"} 已回退为全天轮次 ${fdRep.to_init_utc || fdRep.full_day_init_utc || "?"}`)}">全天替</span>` : "";
+    const pmFiltPill = pmFiltSet.has(m.system_id) ? ` <span class="pill red" title="违反全天集合契约（native_run_init_utc > 当地 00:00），已剔除出本期 P0">午夜截断剔除</span>` : "";
+    const tag = (m.dropped ? ' <span class="pill red">本期掉座</span>'
       : !pv && p0.previous_decided_at_utc && !isWn3 ? ' <span class="pill">新入座</span>'
-      : pv && !pv.seated && m.seated ? ' <span class="pill">重新入座</span>' : "";
+      : pv && !pv.seated && m.seated ? ' <span class="pill">重新入座</span>' : "") + fdRepPill + pmFiltPill;
     const wn3Pill = isWn3 ? ' <span class="pill det-ai-wn3">AI · 5km · 64成员</span>' : "";
     return `<tr class="${isWn3 ? "det-row-wn3" : ""}"${m.dropped ? ' style="opacity:.6"' : ""}><td><b>${sdEsc(isWn3 ? "WeatherNext 3 集合" : m.system_id)}</b>${wn3Pill}${tag}<div class="muted sd-sub">${sdEsc(m.family || "")}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮（${m.run_cycle || "—"}）：起报的当地时间${newRun ? `；上期 ${sdLocal(pv.run_init_utc, true)}` : ""}`)}">${m.run_init_utc ? sdLocal(m.run_init_utc, true) : "—"}${newRun ? ' <span class="pill">新 run</span>' : ""}</div>${nextRun(m.system_id)}</td>

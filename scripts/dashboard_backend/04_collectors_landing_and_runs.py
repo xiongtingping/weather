@@ -1766,7 +1766,7 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
 
     from bayes_basket_target import p0_ngr as NGR  # noqa: PLC0415
 
-    path = NGR.FIT_ARTIFACT_PATH
+    path = NGR.resolve_active_fit_artifact_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
@@ -1813,8 +1813,32 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
             }
     except Exception:  # noqa: BLE001
         listing_summary = {"available": False}
+    is_v16 = bool(
+        raw.get("schema") == NGR.FIT_SCHEMA_V16
+        or raw.get("rule") == NGR.RULE_VERSION_V16
+        or raw.get("full_day_ensemble_guard")
+    )
+    copula_meta = (
+        {"calibrator": "SmoothUnitCopulaCalibrator", "half_life_days": 40.0, "rel_weight": 6.0}
+        if is_v16
+        else {"calibrator": "UnitCopulaCalibrator"}
+    )
     return {
-        "available": True, "rule": raw.get("rule") or NGR.RULE_VERSION,
+        "available": True,
+        "schema": raw.get("schema"),
+        "rule": raw.get("rule") or (NGR.RULE_VERSION_V16 if is_v16 else NGR.RULE_VERSION),
+        "is_v16": is_v16,
+        "artifact_path": str(path),
+        "half_bucket_llshift_soft_cap_c": (
+            raw.get("half_bucket_llshift_soft_cap_c")
+            if raw.get("half_bucket_llshift_soft_cap_c") is not None
+            else (NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C if is_v16 else None)
+        ),
+        "full_day_ensemble_guard": bool(raw.get("full_day_ensemble_guard") or is_v16),
+        "arm04_curve_rule": raw.get("arm04_curve_rule"),
+        "v16_transform_counts": raw.get("v16_transform_counts") or {},
+        "ens_fleet_mae": raw.get("ens_fleet_mae") or {},
+        "copula_meta": copula_meta,
         "df": raw.get("df"),
         "fitted_at_utc": raw.get("fitted_at_utc"),
         "age_days": round((_now() - mtime).total_seconds() / 86400.0, 2),
@@ -3509,11 +3533,23 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
             f" {receipt.format('sd_det_c')}, {receipt.format('z')},"
             f" {receipt.format('centre_terms.ensemble_c')}, {receipt.format('det_gfs_source')},"
             f" {receipt.format('family_moments')}, {receipt.format('family_priors')},"
-            f" {receipt.format('centre_terms')}, {receipt.format('df')}"
+            f" {receipt.format('centre_terms')}, {receipt.format('df')},"
+            f" {receipt.format('rule')}, {receipt.format('half_bucket_llshift_soft_cap_c')},"
+            f" {receipt.format('full_day_ensemble_guard')},"
+            f" {receipt.format('post_midnight_filtered_systems')},"
+            f" {receipt.format('full_day_replaced_systems')}"
             " FROM basket_probability_envelope WHERE station_id=? AND stage='P0' AND state='COMMITTED'"
             " AND decision_at_utc>=? ORDER BY decision_at_utc DESC", (station, since)):
             rows.setdefault((station, str(row[0])), row[1:])
     states: dict[str, int] = {}
+    rule_counts: dict[str, int] = {}
+    full_day_guard_n = 0
+    filtered_sd_n = 0
+    replaced_sd_n = 0
+    filtered_sys_counts: dict[str, int] = {}
+    replaced_sys_counts: dict[str, int] = {}
+    soft_caps: list[float] = []
+    recent_guard_events: list[dict[str, Any]] = []
     pulls: list[float] = []
     sd_dets: list[float] = []
     zs: list[float] = []
@@ -3531,10 +3567,51 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
     p0_sds: list[float] = []
     p0_theo_vars: list[float] = []
     ct_abs: dict[str, list[float]] = {k: [] for k in ("f_pull_c", "radiation_c", "rad_prior_c", "cloud_lat_c", "peak_off_noon_c", "constant_c")}
-    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val) in rows.items():
+    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val, rule_val, sc_val, fdg_val, pmf_raw, fdr_raw) in rows.items():
         key = str(state or "NO_RECEIPT") + ("" if not reason else f":{reason}")
         states[key] = states.get(key, 0) + 1
+        r_key = str(rule_val or "NO_RULE")
+        rule_counts[r_key] = rule_counts.get(r_key, 0) + 1
         if state == "SERVED":
+            if fdg_val:
+                full_day_guard_n += 1
+            if sc_val is not None:
+                try:
+                    soft_caps.append(float(sc_val))
+                except (TypeError, ValueError):
+                    pass
+            pmf_list: list[str] = []
+            if pmf_raw:
+                try:
+                    parsed_pmf = json.loads(pmf_raw) if isinstance(pmf_raw, str) else pmf_raw
+                    if isinstance(parsed_pmf, list):
+                        pmf_list = [str(x) for x in parsed_pmf if x]
+                except (TypeError, ValueError):
+                    pmf_list = []
+            fdr_map: dict[str, Any] = {}
+            if fdr_raw:
+                try:
+                    parsed_fdr = json.loads(fdr_raw) if isinstance(fdr_raw, str) else fdr_raw
+                    if isinstance(parsed_fdr, Mapping):
+                        fdr_map = {str(k): v for k, v in parsed_fdr.items() if k}
+                except (TypeError, ValueError):
+                    fdr_map = {}
+            if pmf_list:
+                filtered_sd_n += 1
+                for sid in pmf_list:
+                    filtered_sys_counts[sid] = filtered_sys_counts.get(sid, 0) + 1
+            if fdr_map:
+                replaced_sd_n += 1
+                for sid in fdr_map:
+                    replaced_sys_counts[sid] = replaced_sys_counts.get(sid, 0) + 1
+            if pmf_list or fdr_map:
+                recent_guard_events.append({
+                    "station_id": st,
+                    "event_date": day,
+                    "decided_at_utc": _at,
+                    "filtered": pmf_list,
+                    "replaced": fdr_map,
+                })
             if pull is not None:
                 pulls.append(abs(float(pull)))
             if sd_det is not None:
@@ -3677,9 +3754,21 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
             for ck, vals in ct_abs.items() if vals
         },
     }
+    recent_guard_events.sort(key=lambda r: str(r.get("decided_at_utc") or ""), reverse=True)
+    v16_guard_live = {
+        "full_day_guard_n": full_day_guard_n,
+        "soft_cap_c": round(statistics.median(soft_caps), 3) if soft_caps else None,
+        "filtered_station_days": filtered_sd_n,
+        "replaced_station_days": replaced_sd_n,
+        "filtered_system_counts": dict(sorted(filtered_sys_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "replaced_system_counts": dict(sorted(replaced_sys_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "recent_events": recent_guard_events[:8],
+    }
     return {
         "hours": P0_NGR_FLEET_HOURS, "station_days": len(rows), "states": states,
         "served": sum(n for k, n in states.items() if k == "SERVED"),
+        "rule_counts": dict(sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "v16_guard_live": v16_guard_live,
         "f_pull_abs_median_c": statistics.median(pulls) if pulls else None,
         "f_pull_abs_max_c": max(pulls) if pulls else None,
         "det_live": det_live,
@@ -3687,7 +3776,8 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
         "dist_live": dist_live,
         "rows": [{"station_id": st, "event_date": day, "decided_at_utc": v[0], "state": v[1], "reason": v[2],
                   "f_pull_c": v[3], "f_weight": v[4], "f_c": v[5], "mu_c": v[6], "sd_c": v[7],
-                  "sd_det_c": v[8], "z": v[9], "ensemble_c": v[10], "det_gfs_source": v[11]}
+                  "sd_det_c": v[8], "z": v[9], "ensemble_c": v[10], "det_gfs_source": v[11],
+                  "rule": v[16], "full_day_ensemble_guard": bool(v[18]) if v[18] is not None else None}
                  for (st, day), v in sorted(rows.items())],
     }
 

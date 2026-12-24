@@ -21,7 +21,14 @@ import calibration_dashboard as C  # noqa: E402
 def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
     assert p0["available"] is True
-    assert p0["rule"] == "p0_ngr_v15"
+    assert p0["rule"] == "p0_ngr_v16"
+    assert p0["is_v16"] is True
+    assert p0["full_day_ensemble_guard"] is True
+    assert p0["half_bucket_llshift_soft_cap_c"] == pytest.approx(0.4)
+    assert p0["arm04_curve_rule"] == "arm04_19m_wn3_causal_skill_closed"
+    assert isinstance(p0["v16_transform_counts"], dict) and p0["v16_transform_counts"].get("s3b_fullday_entries_applied", 0) > 0
+    assert isinstance(p0["ens_fleet_mae"], dict) and "ECMWF" in p0["ens_fleet_mae"]
+    assert p0["copula_meta"]["calibrator"] == "SmoothUnitCopulaCalibrator"
     assert p0["theta_dim"] == 31
     assert isinstance(p0["copula_calibrator"], dict)
     assert "C" in p0["copula_calibrator"] and "F" in p0["copula_calibrator"]
@@ -212,7 +219,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "p0_ngr": p0,
         "mos_bayes": mb,
         "seb_edge_stop_lane": {"settings": {"brake_mode": "lcb_var_brake", "brake_lcb_lambda": 0.75, "brake_var_c0": 0.06, "brake_center_c1": 0.02, "disagree_penalty_k": 0.25}},
-        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v15", "p1_posterior_version": "p0_seb_bayes_v36"},
+        "model_version_scope": {"p0_ngr_rule": "p0_ngr_v16", "p1_posterior_version": "p0_seb_bayes_v36"},
     }
     script = (
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
@@ -236,7 +243,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "const s4 = psebPhysicsBoard();\n"
         "const s5 = mosBayesBoard();\n"
         "const all = s1 + s1d + s2 + s3 + s4 + s5;\n"
-        "for (const needle of ['内部离散 SD', '跨阵营均值差', '站间偏置 SD [min, max]', '权重占比（中位 · 逐站区间）', '盆地专属确定性', '门控与高分歧诊断明细', '集合总离散 S', '集合方差来源（族内 / 族间）', '站级 g', '实盘 P0 尺度 σ · 理论方差', '平移 α', '盆地/逆温专属双侧辐射与尺度门', '实盘融合权重 w', 'P_seb 物理层（Stage-A', '31 维白盒', '单调 Copula CDF 校准器', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
+        "for (const needle of ['内部离散 SD', '跨阵营均值差', '站间偏置 SD [min, max]', '权重占比（中位 · 逐站区间）', '盆地专属确定性', '门控与高分歧诊断明细', '集合总离散 S', '集合方差来源（族内 / 族间）', '站级 g', '实盘 P0 尺度 σ · 理论方差', '平移 α', '盆地/逆温专属双侧辐射与尺度门', '实盘融合权重 w', 'P_seb 物理层（Stage-A', '31 维白盒', 'SmoothUnitCopulaCalibrator', '全天集合契约', '全队 MAE', 'S3b 手术式变换与全天集合守卫审计', '软封顶 ±0.40°C', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
         "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
         "}\n"
         "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"
@@ -268,4 +275,69 @@ def test_frontend_assets_have_zero_hardcoded_active_model_versions() -> None:
             if m:
                 offenders.append(f"{fpath.name}:{lineno}:{m.group(0)}")
     assert offenders == [], f"Hardcoded active model versions found in frontend: {offenders}"
+
+
+def test_p0_v16_card_and_models_render_guard_badges_in_node() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required")
+
+    src_03 = (C.DASHBOARD_ASSETS_DIR / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+    src_04 = (C.DASHBOARD_ASSETS_DIR / "app_04_calibration_charts.js").read_text(encoding="utf-8")
+    src_05 = (C.DASHBOARD_ASSETS_DIR / "app_05_station_day_core.js").read_text(encoding="utf-8")
+    ngr_block = src_04[src_04.index("function sdNgrBlock(g){"):src_04.index("function sdStageMove(")]
+    models_block = src_05[src_05.index("function sdModels(day){"):src_05.index("// Evidence: radiation shift")]
+    fam_block = src_03[src_03.index("const NGR_FAM_BASE6 ="):src_03.index("function ngrFWeight(")]
+
+    script = (
+        "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+        "const sdEsc = h, sdN = (v, d=2) => v == null ? '—' : Number(v).toFixed(d);\n"
+        "const sdSg = (v, d=2) => v == null ? '—' : (Number(v)>=0?'+':'') + Number(v).toFixed(d);\n"
+        "const sdPc = (v, d=1) => v == null ? '—' : (Number(v)*100).toFixed(d) + '%';\n"
+        "const sdTemp = (v, d=2) => v == null ? '—' : Number(v).toFixed(d) + '°C';\n"
+        "const sdTempV = (v, d=2) => v == null ? '—' : Number(v).toFixed(d);\n"
+        "const sdTempDiff = (v, d=2) => v == null ? '—' : Number(v).toFixed(d) + '°C';\n"
+        "const sdTempDiffV = (v, d=2) => v == null ? '—' : (Number(v)>=0?'+':'') + Number(v).toFixed(d);\n"
+        "const sdTempSg = (v, d=2) => v == null ? '—' : (Number(v)>=0?'+':'') + Number(v).toFixed(d) + '°C';\n"
+        "const sdTempU = () => '°C', sdIsF = () => false;\n"
+        "const sdLocal = t => String(t || '').slice(11, 16);\n"
+        "const sdNgrDetTable = () => '', sdNgrFoot = () => '', curP0Rule = () => 'p0_ngr_v16';\n"
+        "const SD_NGR_REASON = {};\n"
+        "const D = { p0_ngr: { rule: 'p0_ngr_v16', theta: { r_warm: 0.1, r_cold: -0.1, beta_ECMWF: 0.2 }, families: ['ECMWF'] } };\n"
+        "const SD = { station: 'EGLC' };\n"
+        + fam_block + "\n" + ngr_block + "\n" + models_block + "\n"
+        + """
+const g = {
+  rule: 'p0_ngr_v16', state: 'SERVED', f_c: 10.2, mu_c: 10.3, sd_c: 0.85, df: 10, L: -0.5,
+  radiation_standardised: 0.2, half_bucket_llshift_soft_cap_c: 0.4, full_day_ensemble_guard: true,
+  post_midnight_filtered_systems: ['NOAA_GEFS_05'],
+  full_day_replaced_systems: { ECMWF_IFS_ENS_OPEN_PF50: { from_init_utc: '2026-12-24T00:00:00Z', to_init_utc: '2026-12-23T18:00:00Z' } },
+  centre_terms: { ensemble_c: 10.0, f_pull_c: 0.2, f_weight: 0.6, radiation_c: 0.05, constant_c: 0.05 },
+  family_moments: { ECMWF: [10.0, 0.8] },
+  buckets: [{ bucket: '10°C', post: 0.42 }]
+};
+const cardHtml = sdNgrBlock(g);
+const modHtml = sdModels({
+  stages: {
+    P0: {
+      decided_at_utc: '2026-12-24T09:00:00Z', version: 'v40', lead_bucket: 'h00_12', season_bin: 'TROUGH',
+      ngr: g,
+      models: [
+        { system_id: 'ECMWF_IFS_ENS_OPEN_PF50', family: 'ECMWF', seated: true, run_init_utc: '2026-12-24T00:00:00Z', calibrated_centre_c: 10.0, weight: 0.5 },
+        { system_id: 'NOAA_GEFS_05', family: 'NOAA_GEFS', seated: false, run_init_utc: '2026-12-24T06:00:00Z', calibrated_centre_c: 9.7, weight: 0.0 }
+      ]
+    }
+  }
+});
+for (const tok of ['全天集合', '软封顶 0.40°C', '全天轮次替换：ECMWF_IFS_ENS_OPEN_PF50(24日00Z→23日18Z)', '午夜截断剔除：NOAA_GEFS_05']) {
+  if (!cardHtml.includes(tok)) { console.error('CARD MISSING:', tok); process.exit(2); }
+}
+for (const tok of ['>全天替<', '2026-12-24T00:00:00Z 已回退为全天轮次 2026-12-23T18:00:00Z', '>午夜截断剔除<']) {
+  if (!modHtml.includes(tok)) { console.error('MODELS MISSING:', tok); process.exit(3); }
+}
+console.log('OK_V16_CARD_AND_MODELS');
+"""
+    )
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
 
