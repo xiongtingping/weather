@@ -2628,20 +2628,26 @@ function sdProbabilityCards(day, split){
     const modeC = sdContinuousModeC(e);
     const headlineVal = modeC != null ? sdTemperature(modeC, day) : (st.mode ? sdEsc(st.mode) : sdTemperature(st.mean_c, day));
     const modeHeadlineTip = `连续众数（Mode，严格落在众数桶 ${st.mode || "—"} 内，保留 2 位小数）${st.mode && st.mode_p != null ? ` · ${sdPc(st.mode_p, 1)}` : ""}；${centerLabel}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}；决策于 ${sdLocal(e.decided_at_utc, true)}`;
-    return (split ? sdChainCard : sdModelCard)({title, tag, color: SD_COL[stage], cls: cardCls, corner,
-      fresh: sdAgeSpan(e.decided_at_utc, "sd-age sd-bare")
-        + (split ? sdTrendBadge(pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值比同阶段上一次决策") : ""),
-      value: headlineVal, valueTip: modeHeadlineTip,
-      mode: st.mode, modeP: st.mode_p, modePDec: 1,
-      modeLabel: "众数",
-      cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
-            ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "分布均值减市场均值"]],
-      sub: [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
-            st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
-            stage !== "P0" ? `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>` : "",
-            mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
-            mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? sdNgrBlock(e.ngr) + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+    const p0CtxPrev = (typeof _sdCurP0Ctx !== "undefined") ? _sdCurP0Ctx : null;
+    if(stage === "P0") _sdCurP0Ctx = {day, stage: e};
+    try{
+      return (split ? sdChainCard : sdModelCard)({title, tag, color: SD_COL[stage], cls: cardCls, corner,
+        fresh: sdAgeSpan(e.decided_at_utc, "sd-age sd-bare")
+          + (split ? sdTrendBadge(pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值比同阶段上一次决策") : ""),
+        value: headlineVal, valueTip: modeHeadlineTip,
+        mode: st.mode, modeP: st.mode_p, modePDec: 1,
+        modeLabel: "众数",
+        cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
+              ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "分布均值减市场均值"]],
+        sub: [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
+              st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
+              stage !== "P0" ? `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>` : "",
+              mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
+              mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
+        trend: sdStageTrend(day, stage), body: stage === "P0" ? sdNgrBlock(e.ngr) + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+    } finally {
+      _sdCurP0Ctx = p0CtxPrev;
+    }
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -2718,8 +2724,370 @@ function sdDetHistory30dBlock(){
 }
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
                        NO_HOURS_TO_SETTLEMENT: "距结算未知", GATE_NOT_PASSED: "每日前推未过 240 门", MODE_SHADOW: "影子模式", ERROR: "出错"};
+let _sdCurP0Ctx = null;
+function _sdMonotonePath(pts, yMin, yMax){
+  if(!pts || pts.length < 2) return "";
+  const clampY = y => Math.max(yMin, Math.min(yMax, y));
+  if(pts.length === 2){
+    return `M ${pts[0][0].toFixed(1)} ${clampY(pts[0][1]).toFixed(1)} L ${pts[1][0].toFixed(1)} ${clampY(pts[1][1]).toFixed(1)}`;
+  }
+  const n = pts.length;
+  const dx = [], dy = [], s = [];
+  for(let i = 0; i < n - 1; i++){
+    const dxi = Math.max(1e-6, pts[i + 1][0] - pts[i][0]);
+    const dyi = pts[i + 1][1] - pts[i][1];
+    dx.push(dxi); dy.push(dyi); s.push(dyi / dxi);
+  }
+  const m = new Array(n).fill(0);
+  m[0] = s[0];
+  m[n - 1] = s[n - 2];
+  for(let i = 1; i < n - 1; i++){
+    if(s[i - 1] * s[i] <= 0) m[i] = 0;
+    else m[i] = 0.5 * (s[i - 1] + s[i]);
+  }
+  // Fritsch-Carlson monotonicity limiter (prevents overshoot / negative probability dips)
+  for(let i = 0; i < n - 1; i++){
+    if(Math.abs(s[i]) < 1e-9){ m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i] / s[i], b = m[i + 1] / s[i];
+    const h = Math.hypot(a, b);
+    if(h > 3){
+      const t = 3 / h;
+      m[i] = t * a * s[i];
+      m[i + 1] = t * b * s[i];
+    }
+  }
+  let d = `M ${pts[0][0].toFixed(1)} ${clampY(pts[0][1]).toFixed(1)}`;
+  for(let i = 0; i < n - 1; i++){
+    const x0 = pts[i][0], y0 = pts[i][1];
+    const x1 = pts[i + 1][0], y1 = pts[i + 1][1];
+    const h3 = dx[i] / 3;
+    const cx1 = x0 + h3, cy1 = clampY(y0 + m[i] * h3);
+    const cx2 = x1 - h3, cy2 = clampY(y1 - m[i + 1] * h3);
+    d += ` C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x1.toFixed(1)} ${clampY(y1).toFixed(1)}`;
+  }
+  return d;
+}
+function _sdP0BucketCentreC(label, axisMap, isF){
+  if(axisMap && axisMap[label] != null && isFinite(axisMap[label])) return Number(axisMap[label]);
+  const s = String(label || "");
+  const rangeM = s.match(/(-?\d+(?:\.\d+)?)\s*[-–]\s*(-?\d+(?:\.\d+)?)/);
+  if(rangeM){
+    const mid = 0.5 * (Number(rangeM[1]) + Number(rangeM[2]));
+    return isF ? (mid - 32) * 5 / 9 : mid;
+  }
+  const singleM = s.match(/-?\d+(?:\.\d+)?/);
+  if(!singleM) return null;
+  let v = Number(singleM[0]);
+  if(/or\s*below|≤|<=|以下/i.test(s)) v -= (isF ? 1 : 0.5);
+  else if(/or\s*higher|≥|>=|以上/i.test(s)) v += (isF ? 1 : 0.5);
+  return isF ? (v - 32) * 5 / 9 : v;
+}
+function _sdP0CurveTip(b, post, pre, mkt, hasPre, hasMkt, mkRow){
+  const parts = [`${b}：P0 ${(post * 100).toFixed(1)}%`];
+  if(hasPre && pre != null && isFinite(pre)){
+    const d = (post - pre) * 100;
+    parts.push(`集合基准 ${(pre * 100).toFixed(1)}%（${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%）`);
+  }
+  if(hasMkt && mkt != null && isFinite(mkt)){
+    const dm = (post - mkt) * 100;
+    const rawAsk = mkRow ? (mkRow.best_ask ?? mkRow.yes_ask) : null;
+    const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+    parts.push(`市场 ${(mkt * 100).toFixed(1)}%（P0−市场 ${dm >= 0 ? "+" : "−"}${Math.abs(dm).toFixed(1)}%${ask != null ? ` · 卖一 ${ask.toFixed(3)}` : ""}）`);
+  }
+  return parts.join("\n");
+}
+function _sdP0CurveHoverHtml(b, post, pre, mkt, hasPre, hasMkt, mkRow, mktCol){
+  const parts = [`<b>${sdEsc(b)}</b>：P0 <b style="color:var(--c)">${(post * 100).toFixed(1)}%</b>`];
+  if(hasPre && pre != null && isFinite(pre)){
+    const d = (post - pre) * 100;
+    parts.push(`集合 ${(pre * 100).toFixed(1)}%（${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%）`);
+  }
+  if(hasMkt && mkt != null && isFinite(mkt)){
+    const dm = (post - mkt) * 100;
+    const rawAsk = mkRow ? (mkRow.best_ask ?? mkRow.yes_ask) : null;
+    const ask = rawAsk != null && rawAsk !== "" && isFinite(Number(rawAsk)) ? Number(rawAsk) : null;
+    parts.push(`市场 <b style="color:${mktCol}">${(mkt * 100).toFixed(1)}%</b>（${dm >= 0 ? "+" : "−"}${Math.abs(dm).toFixed(1)}%${ask != null ? ` · 卖一 ${ask.toFixed(3)}` : ""}）`);
+  }
+  return parts.join(" · ");
+}
+function sdP0DistCurve(g, e, day){
+  if(!g || g.state !== "SERVED") return "";
+  const postMap = {};
+  if(e && e.vector && typeof e.vector === "object"){
+    Object.entries(e.vector).forEach(([k, v]) => {
+      if(v != null && isFinite(Number(v))) postMap[k] = Math.max(0, Number(v));
+    });
+  }
+  if(!Object.keys(postMap).length){
+    ((g.buckets || []).concat((g.move && g.move.buckets) || [])).forEach(row => {
+      if(row && row.bucket != null && row.post != null && isFinite(Number(row.post)) && postMap[row.bucket] == null){
+        postMap[row.bucket] = Math.max(0, Number(row.post));
+      }
+    });
+  }
+  const preMap = {};
+  if(g.move && Array.isArray(g.move.buckets)){
+    g.move.buckets.forEach(row => {
+      if(row && row.bucket != null && row.pre != null && isFinite(Number(row.pre))){
+        preMap[row.bucket] = Math.max(0, Number(row.pre));
+      }
+    });
+  }
+  const mktVec = (day && day.market && day.market.vector && typeof day.market.vector === "object") ? day.market.vector : {};
+  const hasMkt = Object.values(mktVec).some(v => v != null && isFinite(Number(v)) && Number(v) > 0);
+  const mktBook = _sdTriBuildMktBook(day);
+  const axisMap = {};
+  const axisOrd = {};
+  if(day && Array.isArray(day.axis)){
+    day.axis.forEach((item, idx) => {
+      if(!item || !item.bucket) return;
+      axisOrd[item.bucket] = idx;
+      if(item.centre_c != null && isFinite(Number(item.centre_c))) axisMap[item.bucket] = Number(item.centre_c);
+    });
+  }
+  const allSet = new Set([...Object.keys(postMap), ...(hasMkt ? Object.keys(mktVec) : [])]);
+  const ordered = Array.from(allSet).sort((a, b) => {
+    const oa = axisOrd[a], ob = axisOrd[b];
+    if(oa != null && ob != null && oa !== ob) return oa - ob;
+    return sdBucketTempOrder(a) - sdBucketTempOrder(b);
+  });
+  if(!ordered.length) return "";
+  // Keep a contiguous temperature slice covering meaningful probability mass.
+  let lo = -1, hi = -1;
+  ordered.forEach((b, i) => {
+    const pv = postMap[b] || 0;
+    const mv = hasMkt ? (Number(mktVec[b]) || 0) : 0;
+    if(pv >= 0.004 || mv >= 0.02){
+      if(lo < 0) lo = i;
+      hi = i;
+    }
+  });
+  if(lo < 0){ lo = 0; hi = ordered.length - 1; }
+  // Include up to 1 neighbouring low-prob bucket on each side so tails taper nicely.
+  if(lo > 0 && ((postMap[ordered[lo - 1]] || 0) >= 0.0008 || (preMap[ordered[lo - 1]] || 0) >= 0.004)) lo -= 1;
+  if(hi < ordered.length - 1 && ((postMap[ordered[hi + 1]] || 0) >= 0.0008 || (preMap[ordered[hi + 1]] || 0) >= 0.004)) hi += 1;
+  let buckets = ordered.slice(lo, hi + 1);
+  if(buckets.length > 11){
+    const modeIdx = buckets.reduce((best, b, idx) => ((postMap[b] || 0) > (postMap[buckets[best]] || 0) ? idx : best), 0);
+    const sIdx = Math.max(0, Math.min(buckets.length - 11, modeIdx - 5));
+    buckets = buckets.slice(sIdx, sIdx + 11);
+  }
+  if(!buckets.length) return "";
+  const preCount = buckets.filter(b => preMap[b] != null).length;
+  const showPreLine = preCount >= 3;
+  const hasAnyPre = preCount > 0;
+  const modeBkt = buckets.reduce((best, b) => ((postMap[b] || 0) > (postMap[best] || 0) ? b : best), buckets[0]);
+  const modeP = postMap[modeBkt] || 0;
+  const mktCol = _sdTriMktCol();
+  const isF = sdIsF(day);
+  let maxP = 0.25;
+  buckets.forEach(b => {
+    maxP = Math.max(
+      maxP,
+      postMap[b] || 0,
+      showPreLine && preMap[b] != null ? preMap[b] : 0,
+      hasMkt ? (Number(mktVec[b]) || 0) : 0
+    );
+  });
+  const yMax = Math.min(1.0, Math.max(0.3, Math.ceil((maxP * 1.22) * 10) / 10));
+  const W = 560, H = 152, padL = 32, padR = 14, padT = 22, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const baseY = padT + plotH;
+  const n = buckets.length;
+  const slotW = plotW / n;
+  const barW = Math.max(8, Math.min(34, slotW * 0.48));
+  const xCenter = i => padL + slotW * (i + 0.5);
+  const yOf = p => padT + plotH * (1 - Math.max(0, Math.min(yMax, Number(p) || 0)) / yMax);
+  const stIdForKey = (typeof SD !== "undefined" && SD) ? ((SD.data && SD.data.station_id) || SD.station || "") : "";
+  const stPrefix = stIdForKey ? String(stIdForKey) + "_" : "";
+  const dayKey = (day && day.event_date) ? String(day.event_date) : "p0";
+  const keyId = String(stPrefix + dayKey + "_p0_curve").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const gradId = `sdP0Grad_${keyId}`;
+
+  // Build coordinate arrays
+  const postPts = buckets.map((b, i) => [xCenter(i), yOf(postMap[b] || 0)]);
+  const postLineD = _sdMonotonePath(postPts, padT, baseY);
+  const postAreaD = postLineD
+    ? `${postLineD} L ${postPts[postPts.length - 1][0].toFixed(1)} ${baseY.toFixed(1)} L ${postPts[0][0].toFixed(1)} ${baseY.toFixed(1)} Z`
+    : "";
+
+  // Market curve (complete vector)
+  const mktPts = hasMkt ? buckets.map((b, i) => [xCenter(i), yOf(Number(mktVec[b]) || 0)]) : [];
+  const mktLineD = hasMkt ? _sdMonotonePath(mktPts, padT, baseY) : "";
+
+  // Pure ensemble pool baseline curve: break cleanly where real pre value is absent (never fabricate 0).
+  const preSegPaths = [];
+  if(showPreLine){
+    let seg = [];
+    buckets.forEach((b, i) => {
+      if(preMap[b] != null){
+        seg.push([xCenter(i), yOf(preMap[b])]);
+      } else if(seg.length){
+        if(seg.length >= 2) preSegPaths.push(_sdMonotonePath(seg, padT, baseY));
+        seg = [];
+      }
+    });
+    if(seg.length >= 2) preSegPaths.push(_sdMonotonePath(seg, padT, baseY));
+  }
+
+  // Continuous regression center mu marker mapped strictly from bucket centres.
+  let muLineSvg = "";
+  if(g.mu_c != null && isFinite(Number(g.mu_c)) && n >= 2){
+    const centres = buckets.map(b => _sdP0BucketCentreC(b, axisMap, isF));
+    const allOk = centres.every(c => c != null && isFinite(c));
+    if(allOk){
+      let mono = true;
+      for(let i = 1; i < centres.length; i++){ if(centres[i] <= centres[i - 1]) { mono = false; break; } }
+      if(mono){
+        const muC = Number(g.mu_c);
+        const stepL = centres[1] - centres[0], stepR = centres[n - 1] - centres[n - 2];
+        if(muC >= centres[0] - 0.5 * stepL && muC <= centres[n - 1] + 0.5 * stepR){
+          let xMu = null;
+          if(muC <= centres[0]){
+            xMu = xCenter(0) + (muC - centres[0]) / stepL * slotW;
+          } else if(muC >= centres[n - 1]){
+            xMu = xCenter(n - 1) + (muC - centres[n - 1]) / stepR * slotW;
+          } else {
+            for(let i = 0; i < n - 1; i++){
+              if(muC >= centres[i] && muC <= centres[i + 1]){
+                const frac = (muC - centres[i]) / (centres[i + 1] - centres[i]);
+                xMu = xCenter(i) + frac * (xCenter(i + 1) - xCenter(i));
+                break;
+              }
+            }
+          }
+          if(xMu != null){
+            xMu = Math.max(padL + 2, Math.min(W - padR - 2, xMu));
+            const muLabel = `μ ${sdTemp(muC, 2, day)}`;
+            const pillW = Math.max(54, muLabel.length * 5.8 + 10);
+            const pillX = Math.max(padL, Math.min(W - padR - pillW, xMu - pillW / 2));
+            muLineSvg = `<g class="sd-ngr-mu-mark" style="pointer-events:none">`
+              + `<line x1="${xMu.toFixed(1)}" x2="${xMu.toFixed(1)}" y1="${padT}" y2="${baseY}" stroke="var(--c)" stroke-width="1.15" stroke-dasharray="3 2.5" stroke-opacity="0.72"/>`
+              + `<rect x="${pillX.toFixed(1)}" y="${(padT - 16).toFixed(1)}" width="${pillW.toFixed(1)}" height="14" rx="4" fill="var(--card,#fff)" stroke="var(--c)" stroke-opacity="0.55" stroke-width="0.9"/>`
+              + `<text x="${(pillX + pillW / 2).toFixed(1)}" y="${(padT - 6).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--c)">${sdEsc(muLabel)}</text>`
+              + `</g>`;
+          }
+        }
+      }
+    }
+  }
+
+  const parts = [];
+  parts.push(`<defs><linearGradient id="${sdEsc(gradId)}" x1="0" y1="0" x2="0" y2="1">`
+    + `<stop offset="0%" stop-color="var(--c)" stop-opacity="0.26"/>`
+    + `<stop offset="100%" stop-color="var(--c)" stop-opacity="0.02"/>`
+    + `</linearGradient></defs>`);
+  // Horizontal grid lines (3 ticks above baseline)
+  for(let k = 0; k <= 3; k++){
+    const pv = yMax * (k / 3), yy = yOf(pv);
+    parts.push(`<line x1="${padL}" x2="${W - padR}" y1="${yy.toFixed(1)}" y2="${yy.toFixed(1)}" stroke="var(--line)" stroke-width="${k === 0 ? 1 : 0.7}"${k === 0 ? "" : ` stroke-dasharray="3 3"`}/>`);
+    parts.push(`<text x="${padL - 5}" y="${(yy + 3.2).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--muted)">${Math.round(pv * 100)}%</text>`);
+  }
+  // Soft probability bar backing per bucket
+  buckets.forEach((b, i) => {
+    const pv = postMap[b] || 0;
+    const cx = xCenter(i), yy = yOf(pv), bh = Math.max(0, baseY - yy);
+    const isMode = b === modeBkt && pv > 0;
+    parts.push(`<rect class="sd-ngr-bar${isMode ? " is-mode" : ""}" data-i="${i}" x="${(cx - barW / 2).toFixed(1)}" y="${yy.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="var(--c)" fill-opacity="${isMode ? "0.22" : "0.10"}"/>`);
+  });
+  // Area fill + curves
+  if(postAreaD){
+    parts.push(`<path class="sd-ngr-area" d="${postAreaD}" fill="url(#${sdEsc(gradId)})" style="pointer-events:none"/>`);
+  }
+  preSegPaths.forEach(dStr => {
+    if(dStr) parts.push(`<path class="sd-ngr-line-pre" d="${dStr}" fill="none" stroke="#64748b" stroke-width="1.35" stroke-dasharray="4 3" stroke-opacity="0.78" style="pointer-events:none"/>`);
+  });
+  if(mktLineD){
+    parts.push(`<path class="sd-ngr-line-mkt" d="${mktLineD}" fill="none" stroke="${mktCol}" stroke-width="1.6" stroke-dasharray="3 2.5" stroke-opacity="0.9" style="pointer-events:none"/>`);
+  }
+  if(postLineD){
+    parts.push(`<path class="sd-ngr-line" d="${postLineD}" fill="none" stroke="var(--c)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none"/>`);
+  }
+  if(muLineSvg) parts.push(muLineSvg);
+  // Points, bucket labels, exact probabilities, and hover hit zones
+  const bFont = n > 8 ? 8.8 : 10;
+  const pFont = n > 8 ? 8.5 : 9.4;
+  buckets.forEach((b, i) => {
+    const pv = postMap[b] || 0;
+    const preV = preMap[b] != null ? preMap[b] : null;
+    const mktV = hasMkt ? (Number(mktVec[b]) || 0) : null;
+    const cx = xCenter(i), yP = yOf(pv);
+    const isMode = b === modeBkt && pv > 0;
+    if(showPreLine && preV != null){
+      parts.push(`<circle class="sd-ngr-dot-pre" data-i="${i}" cx="${cx.toFixed(1)}" cy="${yOf(preV).toFixed(1)}" r="2" fill="#64748b" fill-opacity="0.82" style="pointer-events:none"/>`);
+    }
+    if(hasMkt){
+      parts.push(`<circle class="sd-ngr-dot-mkt" data-i="${i}" cx="${cx.toFixed(1)}" cy="${yOf(mktV).toFixed(1)}" r="2.1" fill="${mktCol}" fill-opacity="0.92" style="pointer-events:none"/>`);
+    }
+    parts.push(`<circle class="sd-ngr-dot${isMode ? " is-mode" : ""}" data-i="${i}" cx="${cx.toFixed(1)}" cy="${yP.toFixed(1)}" r="${isMode ? "4" : "2.7"}" fill="var(--c)" stroke="var(--card,#fff)" stroke-width="${isMode ? "1.6" : "1.1"}" style="pointer-events:none"/>`);
+    const shortB = String(b).replace(/\s+or\s+below/i, "↓").replace(/\s+or\s+higher/i, "↑");
+    const pTxt = pv >= 0.0005 ? `${(pv * 100).toFixed(1)}%` : "0%";
+    parts.push(`<text x="${cx.toFixed(1)}" y="${(baseY + 13).toFixed(1)}" text-anchor="middle" font-size="${bFont}" font-weight="${isMode ? 800 : 600}" fill="${isMode ? "var(--c)" : "var(--text)"}">${sdEsc(shortB)}</text>`);
+    parts.push(`<text class="sd-ngr-pval" data-i="${i}" x="${cx.toFixed(1)}" y="${(baseY + 25).toFixed(1)}" text-anchor="middle" font-size="${pFont}" font-weight="${isMode ? 700 : 500}" fill="${isMode ? "var(--c)" : "var(--muted)"}">${pTxt}</text>`);
+    const tip = _sdP0CurveTip(b, pv, preV, mktV, hasAnyPre, hasMkt, mktBook[b] || null);
+    parts.push(`<rect class="sd-ngr-hit" x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 32}" onmouseenter="sdNgrCurveHover('${sdEsc(keyId)}',${i})" onmouseleave="sdNgrCurveHover('${sdEsc(keyId)}',-1)"><title>${sdEsc(tip)}</title></rect>`);
+  });
+
+  const defaultHover = `众数 <b>${sdEsc(modeBkt)}</b> ${(modeP * 100).toFixed(1)}%${hasMkt || hasAnyPre ? " · 悬停桶看对比" : ""}`;
+  if(typeof window !== "undefined"){
+    window.__SD_P0_CURVE_STORE = window.__SD_P0_CURVE_STORE || {};
+    window.__SD_P0_CURVE_STORE[keyId] = {
+      buckets, postMap, preMap, mktVec, hasAnyPre, hasMkt, mktBook, mktCol, defaultHover, day, g, e
+    };
+  }
+  const legItems = [
+    `<span class="sd-ngr-leg-i"><i class="sd-ngr-sw p0"></i>P0 分布</span>`,
+    showPreLine ? `<span class="sd-ngr-leg-i"><i class="sd-ngr-sw pre"></i>集合基准</span>` : "",
+    hasMkt ? `<span class="sd-ngr-leg-i"><i class="sd-ngr-sw mkt" style="border-color:${mktCol}"></i>市场盘口</span>` : "",
+  ].filter(Boolean).join("");
+  return `<div class="sd-ngr-curve-box" data-p0-curve-key="${sdEsc(keyId)}">`
+    + `<div class="sd-ngr-curve-hd">`
+    + `<span class="sd-ngr-curve-title">分桶概率曲线</span>`
+    + `<span class="sd-ngr-leg">${legItems}</span>`
+    + `</div>`
+    + `<svg class="sd-ngr-curve-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="P0 分桶概率曲线图">${parts.join("")}</svg>`
+    + `<div class="sd-ngr-curve-foot"><span class="sd-ngr-curve-hover">${defaultHover}</span></div>`
+    + `</div>`;
+}
+if(typeof window !== "undefined"){
+  window.__SD_P0_CURVE_STORE = window.__SD_P0_CURVE_STORE || {};
+  window.sdNgrCurveHover = function(keyId, idx){
+    const st = (window.__SD_P0_CURVE_STORE || {})[keyId];
+    if(!st || typeof document === "undefined") return;
+    const box = document.querySelector(`.sd-ngr-curve-box[data-p0-curve-key="${keyId}"]`);
+    if(!box) return;
+    const el = box.querySelector(".sd-ngr-curve-hover");
+    if(!el) return;
+    if(idx < 0 || idx >= st.buckets.length){
+      el.innerHTML = st.defaultHover;
+      return;
+    }
+    const b = st.buckets[idx];
+    const pv = st.postMap[b] || 0;
+    const preV = st.preMap[b] != null ? st.preMap[b] : null;
+    const mktV = st.hasMkt ? (Number(st.mktVec[b]) || 0) : null;
+    el.innerHTML = _sdP0CurveHoverHtml(b, pv, preV, mktV, st.hasAnyPre, st.hasMkt, st.mktBook[b] || null, st.mktCol);
+  };
+  window.sdRefreshP0Market = function(day){
+    if(!day || typeof document === "undefined") return;
+    const stIdForKey = (typeof SD !== "undefined" && SD) ? ((SD.data && SD.data.station_id) || SD.station || "") : "";
+    const stPrefix = stIdForKey ? String(stIdForKey) + "_" : "";
+    const keyId = String(stPrefix + (day.event_date || "p0") + "_p0_curve").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const box = document.querySelector(`.sd-ngr-curve-box[data-p0-curve-key="${keyId}"]`);
+    const st = (window.__SD_P0_CURVE_STORE || {})[keyId];
+    if(!box || !st || !st.g) return;
+    const html = sdP0DistCurve(st.g, st.e, day);
+    if(!html) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    if(tmp.firstElementChild) box.replaceWith(tmp.firstElementChild);
+  };
+}
 function sdNgrBlock(g){
   if(!g) return `<div class="sd-cons-sh">分布回归 · 本次编译早于上线，等下一次编译</div>`;
+  const ctx = (typeof _sdCurP0Ctx !== "undefined" && _sdCurP0Ctx) ? _sdCurP0Ctx : null;
+  const curDay = ctx ? ctx.day : null;
+  const curStage = ctx ? ctx.stage : null;
   const det = g.deterministic || {};
   const names = (g.det_active_products && g.det_active_products.length) ? g.det_active_products : Object.keys(det);
   const T = (typeof D !== "undefined" && D.p0_ngr && D.p0_ngr.theta) || {};
@@ -2757,13 +3125,16 @@ function sdNgrBlock(g){
   const math = ct
     ? `<span class="sd-ngr-terms"><span title="各入座集合家族的加权中心">集合 ${sdTempV(ct.ensemble_c, 2)}</span><b title="${detSummary}（${names.length} 家确定性去偏合成）与集合中心之差的 ${sdN(100 * ct.f_weight, 0)}%">＋ ${pullWord} ${sdTempDiffV(ct.f_pull_c, 2)}</b><span title="${sdEsc(radTip)}">＋ 辐射 ${sdTempDiffV(ct.radiation_c, 2)}</span><span>＋ 常数 ${sdTempDiffV(ct.constant_c, 2)}</span><b>＝ μ ${sdTemp(g.mu_c, 2)}</b></span><span class="muted"> · ${detSummary} 占差的 ${sdN(100 * ct.f_weight, 0)}% · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText} · σ ${sdTempDiff(g.sd_c, 2)}</span>`
     : `${detSummary}（${names.length} 家，去偏后）· μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)} · radZ ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}`;
-  const bList = ((g.move && g.move.buckets) || g.buckets || []).filter(b => b.post != null && b.post >= 0.005);
-  const bMax = bList.reduce((m, b) => Math.max(m, b.post || 0), 0);
-  const bChips = bList.map(b =>
-    `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
-  ).join("");
-  const bTable = bChips ? `<div class="sd-ngr-buckets" title="P0 分布回归各桶概率">${bChips}</div>` : "";
-  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r"><span>分布回归（${sdEsc(g.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0"))}）</span><span class="sd-cons-v">μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)}</span></div><div class="sd-cons-p">${math}</div>${bTable}</div>`;
+  const curveHtml = sdP0DistCurve(g, curStage, curDay);
+  const bTable = curveHtml || (() => {
+    const bList = ((g.move && g.move.buckets) || g.buckets || []).filter(b => b.post != null && b.post >= 0.005);
+    const bMax = bList.reduce((m, b) => Math.max(m, b.post || 0), 0);
+    const bChips = bList.map(b =>
+      `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
+    ).join("");
+    return bChips ? `<div class="sd-ngr-buckets" title="P0 分布回归各桶概率">${bChips}</div>` : "";
+  })();
+  return `<div class="sd-cons" title="${sdEsc(tip)}"><div class="sd-cons-r sd-ngr-cons-r"><span>分布回归（${sdEsc(g.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0"))}）</span><span class="sd-cons-v">μ ${sdTemp(g.mu_c, 2)} · σ ${sdTempDiff(g.sd_c, 2)}</span></div><div class="sd-cons-p">${math}</div>${bTable}</div>`;
 }
 // User 2026-10-25 「…应该体现…挪动效果」: P1 shows its own update -- the root it
 // multiplied against what it serves (station_day_board._stage_move).  P0-M

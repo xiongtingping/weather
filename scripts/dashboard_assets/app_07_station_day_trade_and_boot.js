@@ -138,6 +138,9 @@ function sdApplyLiveMarket(key, live){
   if(typeof window !== "undefined" && typeof window.sdRefreshTriMarket === "function"){
     window.sdRefreshTriMarket(day);
   }
+  if(typeof window !== "undefined" && typeof window.sdRefreshP0Market === "function"){
+    window.sdRefreshP0Market(day);
+  }
   const card = document.querySelector(`.sd-day[data-day="${key}"]`);
   if(card){
     const bookByBkt = {};
