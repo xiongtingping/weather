@@ -234,44 +234,69 @@ function sdCurrentExecLanesSummary(){
   const day = sdCurrentDayObj();
   if(!day) return null;
   const O = day.obs_vs_fc_shift || {};
-  const S = O.settings || {};
+  const liveObsS = (typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || {};
+  const S = {...(O.settings || {}), ...liveObsS};
   const R = O.reading || {};
   const p1 = day.stages ? day.stages.P1 : null;
+  const seb = (p1 && p1.seb) || {};
   const HS = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
   const evH = R.evidence_hour != null ? Number(R.evidence_hour)
     : (p1 && p1.evidence_hour != null ? Number(p1.evidence_hour) : null);
   if(evH == null || !isFinite(evH)) return null;
-  const baseA = (S.entry_local_hours_a || [8, 9, 10, 11, 12, 13, 14, 15]).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-  const hrsB = new Set((S.entry_local_hours_b || [12, 13, 14, 15, 16, 17, 18]).map(Number));
-  const hrsM = new Set((HS.entry_local_hours || [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]).map(Number));
-  const hrsA = (() => {
-    if(!baseA.length) return new Set();
-    const skyRows = (day.hourly_sky && Array.isArray(day.hourly_sky.rows)) ? day.hourly_sky.rows : [];
-    const tauByH = new Map();
-    for(const sr of skyRows){
-      if(sr && sr.hour != null && sr.solar_tau != null && isFinite(Number(sr.solar_tau))){
-        tauByH.set(Number(sr.hour), Number(sr.solar_tau));
-      }
+  const baseA = new Set((S.entry_local_hours_a || [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]).map(Number).filter(Number.isFinite));
+  const hrsB = new Set((S.entry_local_hours_b || [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]).map(Number).filter(Number.isFinite));
+  const hrsM = new Set((HS.entry_local_hours || [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]).map(Number).filter(Number.isFinite));
+  const skyRows = (day.hourly_sky && Array.isArray(day.hourly_sky.rows)) ? day.hourly_sky.rows : [];
+  const tauByH = new Map();
+  for(const sr of skyRows){
+    if(sr && sr.hour != null && sr.solar_tau != null && isFinite(Number(sr.solar_tau))){
+      tauByH.set(Number(sr.hour), Number(sr.solar_tau));
     }
-    const baseMin = baseA[0], baseMax = baseA[baseA.length - 1];
-    if(S.enable_morning_solar_tau_gate_a === false || !tauByH.has(baseMin)) return new Set(baseA);
-    let hStart = null;
-    const minTauGateA = S.min_tau_pos_a != null && isFinite(Number(S.min_tau_pos_a)) ? Number(S.min_tau_pos_a) : 0.138;
-    for(let h = baseMin; h <= baseMax; h++){
-      const tv = tauByH.get(h);
-      if(tv != null && tv >= minTauGateA - 1e-9){ hStart = h; break; }
-    }
-    if(hStart == null) return new Set();
-    const laterMin = hrsB.size ? Math.min(...hrsB) : (baseMax + 2);
-    const endH = Math.min(hStart + baseA.length - 1, Math.min(baseMax + 1, laterMin - 1));
-    const s = new Set();
-    for(let h = hStart; h <= endH; h++) s.add(h);
-    return s;
-  })();
-  const isCUnit = String(((day.axis || []).find(a => a && a.bucket) || {}).bucket || "").includes("°C");
-  const actA = S.enabled !== false && S.enable_sub_lane_a !== false && (isCUnit || !day.axis || !day.axis.length) && hrsA.has(evH);
-  const actB = S.enabled !== false && S.enable_sub_lane_b !== false && hrsB.has(evH);
-  const actM = HS.enabled !== false && hrsM.has(evH);
+  }
+  const curTau = seb.tau != null && isFinite(Number(seb.tau)) ? Number(seb.tau)
+    : (R.tau != null && isFinite(Number(R.tau)) ? Number(R.tau)
+      : (tauByH.has(evH) ? tauByH.get(evH) : null));
+  const curH2p = seb.hours_to_peak != null && isFinite(Number(seb.hours_to_peak)) ? Number(seb.hours_to_peak) : null;
+  const coolC = seb.cooling_from_peak_c != null ? Number(seb.cooling_from_peak_c) : (R.cooling_from_peak_c != null ? Number(R.cooling_from_peak_c) : null);
+  const rmaxC = seb.rmax_c != null ? Number(seb.rmax_c) : (R.hard_bound_c != null ? Number(R.hard_bound_c) : null);
+  const p0MuC = R.p0_mu_c != null ? Number(R.p0_mu_c) : null;
+  const ovLockedA = coolC != null && rmaxC != null && p0MuC != null
+    && isFinite(coolC) && isFinite(rmaxC) && isFinite(p0MuC)
+    && coolC >= 0.80 - 1e-9 && (p0MuC - rmaxC) <= 0.80 + 1e-9;
+  const minTauPosA = S.min_tau_pos_a != null && isFinite(Number(S.min_tau_pos_a)) ? Number(S.min_tau_pos_a) : 0.35;
+  const minTauNegA = S.min_tau_neg_a != null && isFinite(Number(S.min_tau_neg_a)) ? Number(S.min_tau_neg_a) : minTauPosA;
+  const minTauOpenA = Math.min(minTauPosA, minTauNegA);
+  const maxTauA = S.max_tau_a != null && isFinite(Number(S.max_tau_a)) && Number(S.max_tau_a) > 0 ? Number(S.max_tau_a) : 0.50;
+  const maxH2pPosA = (S.max_h2p_pos_a != null && isFinite(Number(S.max_h2p_pos_a)) && Number(S.max_h2p_pos_a) > 0) ? Number(S.max_h2p_pos_a) : null;
+  const maxH2pNegA = (S.max_h2p_neg_a != null && isFinite(Number(S.max_h2p_neg_a)) && Number(S.max_h2p_neg_a) > 0) ? Number(S.max_h2p_neg_a) : null;
+  const maxH2pOpenA = (maxH2pPosA != null && maxH2pNegA != null) ? Math.max(maxH2pPosA, maxH2pNegA) : (maxH2pPosA ?? maxH2pNegA);
+  const tauOkA = curTau != null
+    ? ((ovLockedA || S.enable_morning_solar_tau_gate_a === false || curTau >= minTauOpenA - 1e-9) && curTau < maxTauA - 1e-9)
+    : (S.enable_morning_solar_tau_gate_a === false || (evH >= 10 && evH <= 12));
+  const h2pOkA = maxH2pOpenA == null || ovLockedA || curH2p == null || curH2p <= maxH2pOpenA + 1e-9;
+  const firstBucket = String(((day.axis || []).find(a => a && a.bucket) || {}).bucket || "");
+  const dayUnitA = (typeof sdIsF === "function" && sdIsF(day))
+    ? "F"
+    : ((day && String(day.unit || "").toUpperCase() === "F") || firstBucket.includes("°F") ? "F" : "C");
+  const unitOkA = !Array.isArray(S.allowed_units_a) || !S.allowed_units_a.length
+    || S.allowed_units_a.some(u => String(u).trim().toUpperCase() === dayUnitA);
+  const actA = S.enabled !== false && S.enable_sub_lane_a !== false && unitOkA && baseA.has(evH) && tauOkA && h2pOkA;
+
+  const minTauB = S.min_tau_b != null && isFinite(Number(S.min_tau_b)) ? Number(S.min_tau_b) : 0.45;
+  const nearOkB = S.near_peak_tau_b != null && S.near_peak_h2p_b != null && curTau != null && curH2p != null
+    && curTau >= Number(S.near_peak_tau_b) - 1e-9 && curH2p <= Number(S.near_peak_h2p_b) + 1e-9;
+  const tauOkB = curTau != null ? (curTau >= minTauB - 1e-9 || nearOkB) : (evH >= 14 && evH <= 16);
+  const actB = S.enabled !== false && S.enable_sub_lane_b !== false && hrsB.has(evH) && tauOkB;
+
+  const isNoctAdv = String(seb.peak_regime || "").toUpperCase() === "NOCTURNAL_WARM_ADV"
+    || (seb.post_pk_adv != null && Number(seb.post_pk_adv) > 0.15);
+  const frontalExemptM = !isNoctAdv && seb.p_peak_locked != null && Number(seb.p_peak_locked) >= 0.65 - 1e-9;
+  const minTauM = HS.min_entry_tau != null && isFinite(Number(HS.min_entry_tau)) ? Number(HS.min_entry_tau) : 0.30;
+  const maxH2pM = (HS.max_entry_hours_to_peak != null && isFinite(Number(HS.max_entry_hours_to_peak)) && Number(HS.max_entry_hours_to_peak) > 0)
+    ? Number(HS.max_entry_hours_to_peak) : null;
+  const tauOkM = frontalExemptM || curTau == null || curTau >= minTauM - 1e-9;
+  const h2pOkM = frontalExemptM || maxH2pM == null || curH2p == null || curH2p <= maxH2pM + 1e-9;
+  const actM = HS.enabled !== false && hrsM.has(evH) && tauOkM && h2pOkM;
   const shortNames = [], fullNames = [];
   if(actA){ shortNames.push("早盘A"); fullNames.push("早盘偏移A"); }
   if(actM){ shortNames.push("P1主线"); fullNames.push("P1主线"); }

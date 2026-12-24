@@ -37,6 +37,102 @@ for(const enabled of [true,false,true,false,true]){
     assert(!/NaN|undefined/.test(html));
   }
 }
+
+// Regression: wide outer frames entry_local_hours_a=[7..17] & entry_local_hours_b=[9..20]
+// must derive OBS_A window from solar_tau (& optional max_h2p_*_a), never collapsing to empty -> fake "10–12h".
+const skyRows = [
+  {hour: 7, solar_tau: 0.00},
+  {hour: 8, solar_tau: 0.03},
+  {hour: 9, solar_tau: 0.12},
+  {hour: 10, solar_tau: 0.26},
+  {hour: 11, solar_tau: 0.44},
+  {hour: 12, solar_tau: 0.62},
+  {hour: 13, solar_tau: 0.78},
+  {hour: 14, solar_tau: 0.90},
+  {hour: 15, solar_tau: 0.98},
+];
+const wideSettings = {
+  enabled: true,
+  enable_sub_lane_a: true,
+  enable_sub_lane_b: true,
+  allowed_units_a: ["C"],
+  entry_local_hours_a: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+  entry_local_hours_b: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+  min_tau_pos_a: 0.35,
+  min_tau_neg_a: 0.35,
+  max_tau_a: 0.50,
+  min_tau_b: 0.45,
+  min_seb_pair_edge_b: 0.04,
+  use_pure_p1_b: true,
+  dedup_mode: "decouple_a_yield_b",
+};
+// tau crosses 0.35 at 10 + (0.35-0.26)/(0.44-0.26) = 10.50 (10:30),
+// and crosses 0.50 at 11 + (0.50-0.44)/(0.62-0.44) = 11.333 (11:20).
+const htmlMorningC = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: wideSettings,
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 1},
+  },
+});
+assert(htmlMorningC.includes("10:30–11:20"), "expected dynamic solar_tau window 10:30–11:20");
+assert(!htmlMorningC.includes("10–12h"), "must not fall back to fake hardcoded 10–12h");
+assert(/sd-os-brow lane-a active[^>]*>[\\s\\S]*?<b>早盘偏移A<\\/b><i class="sd-os-act">生效中<\\/i>/.test(htmlMorningC));
+
+// Optional h2p cap on OBS_A: tPeakEst = 11 + 3.5 = 14.5, max_h2p_pos_a = 3.5 -> tH2pStart = 11:00 > 10:30 -> 11:00–11:20
+const htmlMorningH2p = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: {...wideSettings, max_h2p_pos_a: 3.5, max_h2p_neg_a: 3.5},
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 1},
+  },
+});
+assert(htmlMorningH2p.includes("11:00–11:20"), "expected tau x h2p joint window 11:00–11:20");
+
+// US °F station must not mark OBS_A active even during morning tau window
+const htmlMorningF = sdObsShiftPanel({
+  axis: [{bucket: "54°F"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "54°F"}, seb: {p_peak_locked: 0.2, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: wideSettings,
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "52°F", seb_mode_bucket: "54°F", zone_a: 1},
+  },
+});
+assert(htmlMorningF.includes("°F 站不启用"), "°F station badge should explicitly state °F 站不启用");
+assert(!/sd-os-brow lane-a active/.test(htmlMorningF), "°F station must not light up OBS_A active");
+
+// Verify top nav summary in app_04_calibration_charts.js stays consistent with wide hrsB=[9..20]
+const src4 = fs.readFileSync("scripts/dashboard_assets/app_04_calibration_charts.js", "utf8");
+let curDayRef = null;
+const sdCurrentDayObj = () => curDayRef;
+eval(src4.slice(src4.indexOf("function sdCurrentExecLanesSummary"), src4.indexOf("function sdNavStation")));
+hs.enabled = true;
+curDayRef = {
+  event_date: "2026-12-24",
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {evidence_hour: 11, seb: {tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 11}},
+};
+assert.equal(sdCurrentExecLanesSummary().text, "早盘A·P1主线");
+curDayRef = {
+  ...curDayRef,
+  stages: {P1: {evidence_hour: 12, seb: {tau: 0.62, hours_to_peak: 2.5}}},
+  obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 12}},
+};
+assert.equal(sdCurrentExecLanesSummary().text, "P1主线·辅助B");
+curDayRef = {
+  ...curDayRef,
+  axis: [{bucket: "54°F"}],
+  stages: {P1: {evidence_hour: 11, seb: {tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 11}},
+};
+assert.equal(sdCurrentExecLanesSummary().text, "P1主线");
 """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                    check=True, timeout=10)

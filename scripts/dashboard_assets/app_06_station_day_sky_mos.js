@@ -1633,9 +1633,9 @@ function sdObsShiftPanel(day){
 
   const targetBSet = new Set(Array.isArray(R.target_b_buckets) ? R.target_b_buckets.map(String) : []);
   const evH = R.evidence_hour != null ? Number(R.evidence_hour) : (hybP1 && hybP1.evidence_hour != null ? Number(hybP1.evidence_hour) : null);
-  const baseHrsAList = (S.entry_local_hours_a || [10, 11, 12]).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-  const hrsB = new Set((S.entry_local_hours_b || [14, 15, 16]).map(Number));
-  const hrsC = new Set((S.entry_local_hours_c || [14, 15, 16, 17]).map(Number));
+  const baseHrsAList = (S.entry_local_hours_a || [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  const hrsB = new Set((S.entry_local_hours_b || [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]).map(Number));
+  const hrsC = new Set((S.entry_local_hours_c || []).map(Number));
   const hrsM = new Set(hybHrs.map(Number));
   const skyRows = (day.hourly_sky && Array.isArray(day.hourly_sky.rows)) ? day.hourly_sky.rows : [];
   const tauByH = new Map();
@@ -1673,29 +1673,97 @@ function sdObsShiftPanel(day){
     }
     return null;
   };
+  const firstAxisBucket = String((((day.axis || []).find(a => a && a.bucket) || {}).bucket || ""));
+  const dayUnitA = (typeof sdIsF === "function" && sdIsF(day))
+    ? "F"
+    : ((day && String(day.unit || "").toUpperCase() === "F") || firstAxisBucket.includes("°F") ? "F" : "C");
+  const unitOkA = !Array.isArray(S.allowed_units_a) || !S.allowed_units_a.length
+    || S.allowed_units_a.some(u => String(u).trim().toUpperCase() === dayUnitA);
   const dynSchedA = (() => {
-    if(!baseHrsAList.length) return {list: [], label: "—", hStart: null, shifted: false};
+    const minTauPosA = S.min_tau_pos_a != null && isFinite(Number(S.min_tau_pos_a)) ? Number(S.min_tau_pos_a) : 0.35;
+    const minTauNegA = S.min_tau_neg_a != null && isFinite(Number(S.min_tau_neg_a)) ? Number(S.min_tau_neg_a) : minTauPosA;
+    const minTauOpen = Math.min(minTauPosA, minTauNegA);
+    const maxTauA = S.max_tau_a != null && isFinite(Number(S.max_tau_a)) && Number(S.max_tau_a) > 0 ? Number(S.max_tau_a) : 0.50;
+    const maxH2pPosA = (S.max_h2p_pos_a != null && isFinite(Number(S.max_h2p_pos_a)) && Number(S.max_h2p_pos_a) > 0) ? Number(S.max_h2p_pos_a) : null;
+    const maxH2pNegA = (S.max_h2p_neg_a != null && isFinite(Number(S.max_h2p_neg_a)) && Number(S.max_h2p_neg_a) > 0) ? Number(S.max_h2p_neg_a) : null;
+    const maxH2pOpen = (maxH2pPosA != null && maxH2pNegA != null) ? Math.max(maxH2pPosA, maxH2pNegA) : (maxH2pPosA ?? maxH2pNegA);
+    const rmaxCA = hybSeb.rmax_c != null ? Number(hybSeb.rmax_c) : (R.hard_bound_c != null ? Number(R.hard_bound_c) : null);
+    const p0MuCA = R.p0_mu_c != null ? Number(R.p0_mu_c) : null;
+    const ovLocked = regCool != null && rmaxCA != null && p0MuCA != null
+      && isFinite(regCool) && isFinite(rmaxCA) && isFinite(p0MuCA)
+      && regCool >= 0.80 - 1e-9 && (p0MuCA - rmaxCA) <= 0.80 + 1e-9;
+    const pctShort = v => `${Number((Number(v) * 100).toFixed(1))}%`;
+    const meta = {minTauOpen, maxTauA, maxH2pOpen, ovLocked};
+    if(!unitOkA){
+      const allowedTxt = `°${S.allowed_units_a.map(u => String(u).trim().toUpperCase()).join("/°")}`;
+      return {...meta, list: [], label: `°${dayUnitA} 站不启用`, tip: `早盘偏移A仅在 ${allowedTxt} 站启用，当前 °${dayUnitA} 站自动跳过`, hStart: null, shifted: false};
+    }
+    if(!baseHrsAList.length) return {...meta, list: [], label: "—", tip: "", hStart: null, shifted: false};
     const baseMin = baseHrsAList[0], baseMax = baseHrsAList[baseHrsAList.length - 1];
-    const span = baseHrsAList.length;
-    const laterArr = [...hrsB, ...hrsC].filter(Number.isFinite);
-    const laterMin = laterArr.length ? Math.min(...laterArr) : (baseMax + 2);
-    const hardCap = Math.min(baseMax + 1, laterMin - 1);
-    if(S.enable_morning_solar_tau_gate_a === false || !tauByH.has(baseMin)){
-      return {list: baseHrsAList, label: fmtHrs(baseHrsAList, [10, 11, 12]), hStart: baseMin, shifted: false};
+    const outerEnd = baseMax + 59 / 60;
+    const outerTxt = fmtHrs(baseHrsAList, []);
+    if(!tauByH.size){
+      if(S.enable_morning_solar_tau_gate_a === false){
+        return {...meta, list: baseHrsAList, label: outerTxt, tip: `安全外框 ${outerTxt}`, hStart: baseMin, shifted: false};
+      }
+      const fallbackList = regTv != null
+        ? baseHrsAList.filter(h => evH != null && h === evH
+            && (ovLocked || regTv >= minTauOpen - 1e-9)
+            && regTv < maxTauA - 1e-9
+            && (maxH2pOpen == null || ovLocked || h2pVal == null || h2pVal <= maxH2pOpen + 1e-9))
+        : baseHrsAList.filter(h => h >= 10 && h <= 12);
+      const h2pWaitTxt = maxH2pOpen != null ? ` & h2p≤${maxH2pOpen}h` : "";
+      return {
+        ...meta,
+        list: fallbackList,
+        label: `τ∈[${pctShort(minTauOpen)},${pctShort(maxTauA)})`,
+        tip: `按 τ∈[${fmtPct(minTauOpen)},${fmtPct(maxTauA)})${h2pWaitTxt} 准入（安全外框 ${outerTxt}，等待当日逐时 τ 曲线反推当地时刻）`,
+        hStart: fallbackList.length ? fallbackList[0] : null,
+        shifted: false,
+      };
     }
-    const minTauPosA = S.min_tau_pos_a != null ? Number(S.min_tau_pos_a) : 0.138;
-    let hStart = null;
-    for(let h = baseMin; h <= baseMax; h++){
-      const tv = tauByH.get(h);
-      if(tv != null && tv >= minTauPosA - 1e-9){ hStart = h; break; }
+    const tTauStart = (S.enable_morning_solar_tau_gate_a === false || ovLocked)
+      ? baseMin
+      : tauCrossHour(minTauOpen, baseMin, outerEnd);
+    const tTauEnd = tauCrossHour(maxTauA, baseMin, outerEnd);
+    const endF = tTauEnd != null ? Math.min(outerEnd, tTauEnd) : outerEnd;
+    if(tTauStart == null){
+      return {
+        ...meta,
+        list: [],
+        label: "今日无窗口",
+        tip: `按 τ≥${fmtPct(minTauOpen)} 推算，今日日照进度未达早盘准入窗口`,
+        hStart: null,
+        shifted: true,
+      };
     }
-    if(hStart == null){
-      return {list: [], label: `无早盘窗(τ<${(minTauPosA * 100).toFixed(1)}%)`, hStart: null, shifted: true};
+    const tH2pStart = (maxH2pOpen != null && !ovLocked && tPeakEst != null)
+      ? Math.max(baseMin, tPeakEst - maxH2pOpen)
+      : null;
+    const startF = tH2pStart != null ? Math.max(tTauStart, tH2pStart) : tTauStart;
+    if(startF >= endF - 1e-6 || startF > outerEnd + 1e-6){
+      const h2pFail = maxH2pOpen != null ? ` & 距峰≤${maxH2pOpen}h` : "";
+      return {
+        ...meta,
+        list: [],
+        label: "今日无窗口",
+        tip: `按 τ∈[${fmtPct(minTauOpen)},${fmtPct(maxTauA)})${h2pFail} 推算，今日无有效重叠早盘窗口`,
+        hStart: null,
+        shifted: true,
+      };
     }
-    const endH = Math.min(hStart + span - 1, hardCap);
-    const list = [];
-    for(let h = hStart; h <= endH; h++) list.push(h);
-    return {list, label: fmtHrs(list, [10, 11, 12]), hStart, shifted: hStart > baseMin};
+    const effList = baseHrsAList.filter(h => (h + 1) > startF + 1e-6 && h < endF - 1e-6);
+    const lbl = ovLocked ? `锁峰豁免 · ${fmtHM(startF)}–${fmtHM(endF)}` : `${fmtHM(startF)}–${fmtHM(endF)}`;
+    const asymTip = Math.abs(minTauPosA - minTauNegA) > 1e-6
+      ? `（热τ≥${fmtPct(minTauPosA)} / 冷τ≥${fmtPct(minTauNegA)}）`
+      : "";
+    const h2pTip = tH2pStart != null
+      ? ` 与 距峰≤${maxH2pOpen}h→${fmtHM(tH2pStart)}${tPeakEst != null ? `（预计峰 ${fmtHM(tPeakEst)}）` : ""} 取较晚起点`
+      : "";
+    const tip = ovLocked
+      ? `夜锋锁峰豁免早盘 τ 下界，截止于 τ<${fmtPct(maxTauA)}→${fmtHM(endF)}（安全外框 ${outerTxt}）`
+      : `今日实际可入场时段（由 τ∈[${fmtPct(minTauOpen)},${fmtPct(maxTauA)})${asymTip}→${fmtHM(tTauStart)}–${fmtHM(endF)}${h2pTip} 推算；安全外框 ${outerTxt}）`;
+    return {...meta, list: effList, label: lbl, tip, hStart: effList.length ? effList[0] : null, shifted: startF > baseMin + 1e-6};
   })();
   const dynSchedM = (() => {
     const hList = hybHrs.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
@@ -1760,7 +1828,9 @@ function sdObsShiftPanel(day){
   const effHrsB = new Set(dynSchedB.list);
   const effHrsM = new Set(dynSchedM.list);
   const effHrs2B = new Set(dynSched2B.list);
-  const activeA = S.enable_sub_lane_a !== false && evH != null && hrsA.has(evH);
+  const activeA = S.enable_sub_lane_a !== false && unitOkA && evH != null && hrsA.has(evH)
+    && (regTv == null || ((dynSchedA.ovLocked || S.enable_morning_solar_tau_gate_a === false || regTv >= dynSchedA.minTauOpen - 1e-9) && regTv < dynSchedA.maxTauA - 1e-9))
+    && (dynSchedA.maxH2pOpen == null || dynSchedA.ovLocked || h2pVal == null || h2pVal <= dynSchedA.maxH2pOpen + 1e-9);
   const activeB = S.enable_sub_lane_b !== false && evH != null && effHrsB.has(evH);
   const activeC = enableC && evH != null && hrsC.has(evH);
   const activeM = HS.enabled !== false && evH != null && effHrsM.has(evH);
@@ -1936,8 +2006,8 @@ function sdObsShiftPanel(day){
       ? `${fmtSPct(hybLiveEdge)}/${fmtPct(hybEdgeGate)} · ${hybVerdictTxt}`
       : hybVerdictTxt;
 
-    const minTauPosATip = S.min_tau_pos_a != null ? Number(S.min_tau_pos_a) : 0.138;
-    const minTauNegATip = S.min_tau_neg_a != null ? Number(S.min_tau_neg_a) : 0.30;
+    const minTauPosATip = S.min_tau_pos_a != null ? Number(S.min_tau_pos_a) : 0.35;
+    const minTauNegATip = S.min_tau_neg_a != null ? Number(S.min_tau_neg_a) : minTauPosATip;
     const maxTauATip = S.max_tau_a != null ? Number(S.max_tau_a) : 0.50;
     const maxH2pPosATip = S.max_h2p_pos_a != null ? Number(S.max_h2p_pos_a) : 5.4;
     const maxH2pNegATip = S.max_h2p_neg_a != null ? Number(S.max_h2p_neg_a) : 4.2;
@@ -2328,6 +2398,7 @@ function sdObsShiftPanel(day){
       title: "早盘偏移A",
       scope: scopeA,
       hours: dynSchedA.label,
+      hoursTip: dynSchedA.tip,
       pills: [
         ...tauPillA,
         pill("卖一", `${fmtAsk(S.min_ask_a)}–${fmtAsk(S.max_ask_a)}`),
