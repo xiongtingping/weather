@@ -40,7 +40,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     lanes = load_strategy_lanes()["lanes"]
     cfg = lanes["seb_edge_stop"]
     assert cfg["brake_mode"] == "p1_entropy_brake"
-    assert cfg["brake_entropy_c"] == pytest.approx(0.055)
+    assert cfg["brake_entropy_c"] == pytest.approx(0.062)
     assert cfg["disagree_penalty_k"] == pytest.approx(0.0)
     assert cfg["stop_policy"] == "p1_bid_net"
     assert cfg["require_bayes_product_dominance_1b"] is True
@@ -173,7 +173,7 @@ def test_materialize_book_rows_and_joint_helpers_shared_with_zero_double_count()
     assert rows_rlc[1]["ask_drop_60m"] == pytest.approx(-0.15)
     assert jpl2.resolve_live_disagree_penalty_k() == rlc.resolve_live_disagree_penalty_k() == pytest.approx(0.0)
     assert jpl2.resolve_live_brake_config()["brake_mode"] == rlc.resolve_live_brake_config()["brake_mode"] == "p1_entropy_brake"
-    assert jpl2.resolve_live_brake_config()["brake_entropy_c"] == rlc.resolve_live_brake_config()["brake_entropy_c"] == pytest.approx(0.055)
+    assert jpl2.resolve_live_brake_config()["brake_entropy_c"] == rlc.resolve_live_brake_config()["brake_entropy_c"] == pytest.approx(0.062)
     assert jpl2.resolve_live_max_evidence_lag_hours() == rlc.resolve_live_max_evidence_lag_hours() == 0
 
     # Verify native falling-knife penalty fires ONCE inside select_seb_bsm_p1_action
@@ -195,6 +195,7 @@ def test_materialize_book_rows_and_joint_helpers_shared_with_zero_double_count()
         **load_strategy_lanes()["lanes"]["seb_edge_stop"],
         "enable_2b_cover": False,
         "steady_min_kelly_f": 0.0,
+        "mode_inversion_1b_veto_to_2b": False,
     }
     res = seb_lane.select_seb_bsm_p1_action(
         ordered_buckets=ordered, belief=j, book_buckets=rows_rlc, local_hour=13, cfg=cfg
@@ -311,19 +312,19 @@ def test_replay_judges_honor_max_entries_per_station_day(monkeypatch) -> None:
     st, day = "ZSPD", "2026-10-20"
     bk11 = {
         "ticks": (0.01, 0.01, 0.01, 0.01),
-        "asks": (0.05, 0.30, 0.45, 0.20), "bids": (0.03, 0.28, 0.43, 0.18),
-        "ask_lvls": (((0.05, 50.0),), ((0.30, 50.0),), ((0.45, 50.0),), ((0.20, 50.0),)),
-        "bid_lvls": (((0.03, 50.0),), ((0.28, 50.0),), ((0.43, 50.0),), ((0.18, 50.0),)),
-        "ask_depth_usd": (2.5, 15.0, 22.5, 10.0), "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+        "asks": (0.05, 0.45, 0.30, 0.20), "bids": (0.03, 0.43, 0.28, 0.18),
+        "ask_lvls": (((0.05, 50.0),), ((0.45, 50.0),), ((0.30, 50.0),), ((0.20, 50.0),)),
+        "bid_lvls": (((0.03, 50.0),), ((0.43, 50.0),), ((0.28, 50.0),), ((0.18, 50.0),)),
+        "ask_depth_usd": (2.5, 22.5, 15.0, 10.0), "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
         "ask_drop_60m": (0.0, 0.0, 0.0, 0.0), "causal_ex_idx": (), "local_minute": 3,
     }
     # At H=12 bucket 1 ("19°C") becomes physically dead -> H2c unlocks Round 2 onto bucket 2 ("20°C") when max=2
     bk12 = {
         **bk11,
-        "asks": (0.0, 0.0, 0.35, 0.65), "bids": (0.0, 0.0, 0.33, 0.63),
-        "ask_lvls": ((), (), ((0.35, 50.0),), ((0.65, 50.0),)),
-        "bid_lvls": ((), (), ((0.33, 50.0),), ((0.63, 50.0),)),
-        "ask_depth_usd": (0.0, 0.0, 17.5, 32.5), "causal_ex_idx": (0, 1),
+        "asks": (0.0, 0.0, 0.50, 0.35), "bids": (0.0, 0.0, 0.48, 0.33),
+        "ask_lvls": ((), (), ((0.50, 50.0),), ((0.35, 50.0),)),
+        "bid_lvls": ((), (), ((0.48, 50.0),), ((0.33, 50.0),)),
+        "ask_depth_usd": (0.0, 0.0, 25.0, 17.5), "causal_ex_idx": (0, 1),
     }
     fr11 = {
         "tau": 0.45, "hours_to_peak": 2.5, "p_peak_locked": 0.20, "peak_regime": "NORMAL_SOLAR",

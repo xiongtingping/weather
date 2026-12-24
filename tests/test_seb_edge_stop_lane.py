@@ -1039,7 +1039,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["max_observation_age_seconds"] == 2100.0
     assert cfg["disagree_penalty_k"] == 0.0
     assert cfg["brake_mode"] == "p1_entropy_brake"
-    assert cfg["brake_entropy_c"] == pytest.approx(0.055)
+    assert cfg["brake_entropy_c"] == pytest.approx(0.062)
     assert cfg["comode_max_gap"] == 0.0
     assert "open_peak_edge_floor" not in cfg
     assert cfg["steady_min_kelly_f"] == 0.28
