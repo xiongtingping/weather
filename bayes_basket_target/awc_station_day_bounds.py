@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -9,6 +13,7 @@ from typing import Any
 
 from .dirty_metar_guard import (
     ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT,
+    ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT,
     evaluate_station_day_dirty_metar_guard,
 )
 from .metar_precision import (
@@ -23,6 +28,33 @@ from .source_policy import source_policy_reason
 _BODY_TEMP_TOKEN_RE = re.compile(r"^(?P<temp>M?\d{2}|//)/(?P<dew>M?\d{2}|//)$")
 _BODY_STOP_TOKENS = frozenset({"RMK", "TREND", "BECMG", "TEMPO", "NOSIG", "PROB30", "PROB40"})
 _CLEARING_DECISIONS = frozenset({"CLEAR_REFERENCE_ONLY", "CLEAR_WITH_REPLACEMENT"})
+_STATION_ATLAS_PATH = Path(__file__).resolve().parents[1] / "config" / "stations" / "station_climate_terrain_atlas_v1.json"
+
+
+@lru_cache(maxsize=1)
+def _load_station_atlas_coords() -> dict[str, tuple[float, float]]:
+    try:
+        doc = json.loads(_STATION_ATLAS_PATH.read_text(encoding="utf-8"))
+        stations = doc.get("stations") or {}
+    except (OSError, ValueError, TypeError):
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    for code, entry in stations.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            lat = float(entry["latitude"])
+            lon = float(entry["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if math.isfinite(lat) and math.isfinite(lon):
+            out[str(code).strip().upper()] = (lat, lon)
+    return out
+
+
+def station_atlas_coords(station_id: str) -> tuple[float | None, float | None]:
+    """Return objective ``(latitude, longitude)`` from the static station atlas, or ``(None, None)``."""
+    return _load_station_atlas_coords().get(str(station_id or "").strip().upper(), (None, None))
 
 
 def _parse_utc(value: Any) -> datetime:
@@ -212,6 +244,7 @@ def evaluate_awc_station_day_guard(
     event_date: str,
     settlement_timezone: str,
     as_of_utc: str | None = None,
+    enable_nocturnal_unforced_soft_bound: bool = ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT,
     enable_midnight_speci_soft_bound: bool = ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT,
 ) -> dict[str, Any] | None:
     """Strictly read-only evaluation of the Hybrid A+B dirty METAR/SPECI guard."""
@@ -237,9 +270,13 @@ def evaluate_awc_station_day_guard(
     )
     if not admitted:
         return None
+    lat, lon = station_atlas_coords(station)
     guard = evaluate_station_day_dirty_metar_guard(
         admitted,
         settlement_timezone=zone_name,
+        latitude=lat,
+        longitude=lon,
+        enable_nocturnal_unforced_soft_bound=enable_nocturnal_unforced_soft_bound,
         enable_midnight_speci_soft_bound=enable_midnight_speci_soft_bound,
     )
     return _serialize_guard_summary(guard)
@@ -254,6 +291,7 @@ def recompute_awc_station_day_bound(
     now_utc: str | None = None,
     commit_tables: bool = True,
     as_of_utc: str | None = None,
+    enable_nocturnal_unforced_soft_bound: bool = ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT,
     enable_midnight_speci_soft_bound: bool = ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT,
 ) -> dict[str, Any] | None:
     """Recompute the canonical AWC station-day bound from surviving slot winners.
@@ -299,9 +337,13 @@ def recompute_awc_station_day_bound(
     if not admitted:
         return None
 
+    lat, lon = station_atlas_coords(station)
     guard = evaluate_station_day_dirty_metar_guard(
         admitted,
         settlement_timezone=zone_name,
+        latitude=lat,
+        longitude=lon,
+        enable_nocturnal_unforced_soft_bound=enable_nocturnal_unforced_soft_bound,
         enable_midnight_speci_soft_bound=enable_midnight_speci_soft_bound,
     )
     best_entry = guard["best_entry"]
@@ -414,4 +456,4 @@ def recompute_awc_station_day_bound(
     }
 
 
-__all__ = ["evaluate_awc_station_day_guard", "recompute_awc_station_day_bound"]
+__all__ = ["evaluate_awc_station_day_guard", "recompute_awc_station_day_bound", "station_atlas_coords"]

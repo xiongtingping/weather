@@ -79,14 +79,26 @@ MIDNIGHT_SPECI_LOCAL_HOUR: int = 0
 MIDNIGHT_SPECI_MIN_EXCESS_C: float = 1.0
 ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT: bool = True
 
+# Mechanism B2: Post-sunset unforced whole-degree routine METAR needle-spike soft-bound (0 added DOF).
+NOCTURNAL_UNFORCED_SPIKE_MIN_JUMP_C: float = 3.0
+NOCTURNAL_UNFORCED_SPIKE_MIN_DROP_C: float = 3.0
+NOCTURNAL_UNFORCED_MAX_WIND_KT: float = 8.0
+NOCTURNAL_UNFORCED_SIN_ALT_MAX: float = 0.0
+NOCTURNAL_UNFORCED_MAX_DEW_JUMP_C: float = 3.0
+ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT: bool = True
+
 # Structured reason / rationale markers.
 COR_UPWARD_MAX_DIVERGENCE_MARKER = "COR_UPWARD_MAX_DIVERGENCE_SOFT_BOUND"
 MIDNIGHT_SPECI_SOFT_BOUND_MARKER = "MIDNIGHT_ISOLATED_SPECI_SOFT_BOUND"
+NOCTURNAL_UNFORCED_SPIKE_MARKER = "NOCTURNAL_UNFORCED_SPIKE_SOFT_BOUND"
 PENDING_SPIKE_LOCK_CAP_MARKER = "PENDING_SPIKE_CONFIRMATION_HOLD"
 
 _RMK_6HR_MAX_RE = re.compile(r"\b1(?P<sign>[01])(?P<tenths>\d{3})\b")
 _BODY_TEMP_TOKEN_RE = re.compile(r"^(?P<temp>M?\d{2}|//)/(?P<dew>M?\d{2}|//)$")
 _BODY_STOP_TOKENS = frozenset({"RMK", "TREND", "BECMG", "TEMPO", "NOSIG", "PROB30", "PROB40"})
+_WIND_TOKEN_RE = re.compile(r"\b(?:(?P<dir>\d{3}|VRB)(?P<spd>\d{2,3})(?:G(?P<gst>\d{2,3}))?(?P<unit>KT|MPS))\b")
+_CONV_WX_TOKEN_RE = re.compile(r"(?:\b|\+|-)(?:TS|SHRA|SHSN|SHGR|SHGS|SQ|FC|DS|SS)\b|(?:CB|TCU)\b")
+_MPS_TO_KT: float = 1.943844
 
 
 def _parse_utc(value: Any) -> datetime | None:
@@ -164,6 +176,66 @@ def extract_rmk_6hr_max_c(raw_text: str) -> float | None:
     return None
 
 
+def solar_sin_altitude(lat_deg: float, lon_deg: float, dt_utc: datetime) -> float:
+    """Deterministic astronomical solar elevation sine ``sin(alpha_sun)`` (Spencer 1971)."""
+    u = dt_utc.astimezone(timezone.utc)
+    doy = u.timetuple().tm_yday
+    frac_hr = u.hour + u.minute / 60.0 + u.second / 3600.0
+    gamma = 2.0 * math.pi / 365.0 * (doy - 1 + (frac_hr - 12.0) / 24.0)
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.001480 * math.sin(3.0 * gamma)
+    )
+    eqtime = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    tst = (frac_hr * 60.0 + eqtime + 4.0 * float(lon_deg)) % 1440.0
+    ha = math.radians(tst / 4.0 - 180.0)
+    lat_r = math.radians(float(lat_deg))
+    return math.sin(lat_r) * math.sin(decl) + math.cos(lat_r) * math.cos(decl) * math.cos(ha)
+
+
+def parse_metar_forcing_features(raw_text: str) -> dict[str, Any]:
+    """Extract sustained wind (kt), gust flag, dewpoint (C), and convective tokens from METAR body."""
+    txt = " ".join(str(raw_text or "").upper().replace("\r", " ").replace("\n", " ").split()).rstrip("=")
+    body = txt.split(" RMK ", 1)[0]
+    wind_kt: float | None = None
+    has_gust = False
+    m_w = _WIND_TOKEN_RE.search(body)
+    if m_w is not None:
+        spd = float(m_w.group("spd"))
+        wind_kt = spd * _MPS_TO_KT if m_w.group("unit") == "MPS" else spd
+        has_gust = m_w.group("gst") is not None
+    dew_c: float | None = None
+    for tok in body.split():
+        if tok in _BODY_STOP_TOKENS:
+            break
+        m_d = _BODY_TEMP_TOKEN_RE.match(tok)
+        if m_d is not None:
+            dtok = m_d.group("dew")
+            if dtok != "//":
+                if dtok.startswith("M") and dtok[1:].isdigit():
+                    dew_c = -float(dtok[1:])
+                elif dtok.isdigit():
+                    dew_c = float(dtok)
+            break
+    return {
+        "wind_kt": wind_kt,
+        "has_gust": has_gust,
+        "dew_c": dew_c,
+        "has_conv": bool(_CONV_WX_TOKEN_RE.search(body)),
+    }
+
+
 def _entry_rank_key(item: Mapping[str, Any]) -> tuple[float, float, int]:
     precise_c = float(item["precise_c"])
     whole_c = int(item["whole_c"])
@@ -225,6 +297,9 @@ def evaluate_station_day_dirty_metar_guard(
     observations: Sequence[Mapping[str, Any]],
     *,
     settlement_timezone: str,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    enable_nocturnal_unforced_soft_bound: bool = ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT,
     enable_midnight_speci_soft_bound: bool = ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT,
     soft_bound_eps: float = SOFT_BOUND_DEFAULT_EPS,
 ) -> dict[str, Any]:
@@ -234,6 +309,14 @@ def evaluate_station_day_dirty_metar_guard(
     (``report_settles`` / ``source_policy_reason`` / unreviewed-COR filtering).
     Evaluation is strictly causal over the supplied prefix.
     """
+    has_coords = (
+        latitude is not None
+        and longitude is not None
+        and math.isfinite(float(latitude))
+        and math.isfinite(float(longitude))
+    )
+    use_nocturnal_guard = bool(enable_nocturnal_unforced_soft_bound) and has_coords
+
     normalized: list[dict[str, Any]] = []
     for idx, row in enumerate(observations):
         item = _normalize_observation(row, idx)
@@ -311,10 +394,11 @@ def evaluate_station_day_dirty_metar_guard(
     # Sort slot winners chronologically for causal Mechanism A evaluation.
     slot_records.sort(key=lambda r: (r["valid_dt"].timestamp(), 0 if r["report_type"] == "METAR" else 1, r["observation_id"]))
 
-    # Step 2: Mechanism A — Two-stage causal needle-spike hard quarantine.
+    # Step 2: Mechanism A (hard needle-spike quarantine) + Mechanism B2 (nocturnal unforced soft-bound).
     pending_obs_ids: list[str] = []
     quarantined_obs_ids: list[str] = []
     confirmed_surge_obs_ids: list[str] = []
+    nocturnal_soft_slot_keys: set[tuple[str, str]] = set()
     spike_events: list[dict[str, Any]] = []
     excluded_indices: set[int] = set()
     confirmed_max_c: float | None = None
@@ -344,74 +428,126 @@ def evaluate_station_day_dirty_metar_guard(
         if raises_rm and prev_rec is not None:
             dt_prev_min = (ts_i - prev_rec["valid_dt"].timestamp()) / 60.0
             jump_prev = t_i - float(prev_rec["precise_c"])
-            if jump_prev >= jump_thr - 1e-9 and 0.0 < dt_prev_min <= SPIKE_MAX_PREV_GAP_MINUTES + 1e-9:
-                next_routine: dict[str, Any] | None = None
-                for j in range(idx + 1, len(slot_records)):
-                    cand = slot_records[j]
-                    if cand["report_type"] == "METAR" and cand["valid_dt"].timestamp() > ts_i + SPIKE_MIN_TIME_SEPARATION_SECONDS:
-                        next_routine = cand
-                        break
+            if 0.0 < dt_prev_min <= SPIKE_MAX_PREV_GAP_MINUTES + 1e-9:
+                is_hard_cand = jump_prev >= jump_thr - 1e-9
+                is_noct_soft_cand = False
+                if (
+                    use_nocturnal_guard
+                    and (not is_hard_cand)
+                    and (not is_speci)
+                    and (not is_subdegree)
+                    and jump_prev >= NOCTURNAL_UNFORCED_SPIKE_MIN_JUMP_C - 1e-9
+                ):
+                    assert latitude is not None and longitude is not None
+                    sin_alt = solar_sin_altitude(float(latitude), float(longitude), cur["valid_dt"])
+                    if sin_alt <= NOCTURNAL_UNFORCED_SIN_ALT_MAX + 1e-9:
+                        ff_cur = parse_metar_forcing_features(cur["raw_text"])
+                        ff_prev = parse_metar_forcing_features(prev_rec["raw_text"])
+                        w_ok = (
+                            ff_cur["wind_kt"] is None
+                            or float(ff_cur["wind_kt"]) <= NOCTURNAL_UNFORCED_MAX_WIND_KT + 1e-9
+                        ) and (not ff_cur["has_gust"])
+                        conv_ok = (not ff_cur["has_conv"]) and (not ff_prev["has_conv"])
+                        dew_ok = True
+                        if ff_cur["dew_c"] is not None and ff_prev["dew_c"] is not None:
+                            dew_ok = (
+                                abs(float(ff_cur["dew_c"]) - float(ff_prev["dew_c"]))
+                                <= NOCTURNAL_UNFORCED_MAX_DEW_JUMP_C + 1e-9
+                            )
+                        if w_ok and conv_ok and dew_ok:
+                            is_noct_soft_cand = True
 
-                if next_routine is None:
-                    excluded_indices.add(idx)
-                    pending_obs_ids.append(cur["observation_id"])
+                if is_hard_cand or is_noct_soft_cand:
+                    eff_thr = jump_thr if is_hard_cand else NOCTURNAL_UNFORCED_SPIKE_MIN_JUMP_C
+                    next_routine: dict[str, Any] | None = None
+                    for j in range(idx + 1, len(slot_records)):
+                        cand = slot_records[j]
+                        if cand["report_type"] == "METAR" and cand["valid_dt"].timestamp() > ts_i + SPIKE_MIN_TIME_SEPARATION_SECONDS:
+                            next_routine = cand
+                            break
+
+                    if next_routine is None:
+                        excluded_indices.add(idx)
+                        pending_obs_ids.append(cur["observation_id"])
+                        spike_events.append(
+                            {
+                                "observation_id": cur["observation_id"],
+                                "report_type": cur["report_type"],
+                                "valid_ms": cur["valid_ms"],
+                                "state": "PENDING_CONFIRMATION",
+                                "t_prev_c": round(float(prev_rec["precise_c"]), 3),
+                                "t_spike_c": round(t_i, 3),
+                                "jump_prev_c": round(jump_prev, 3),
+                                "dt_prev_min": round(dt_prev_min, 2),
+                                "jump_threshold_c": eff_thr,
+                            }
+                        )
+                        continue
+
+                    drop_next = t_i - float(next_routine["precise_c"])
+                    rmk_6h_max = extract_rmk_6hr_max_c(str(next_routine.get("raw_text") or ""))
+                    confirmed_by_6h_rmk = rmk_6h_max is not None and rmk_6h_max >= t_i - 0.5 - 1e-9
+
+                    if is_hard_cand:
+                        drop_thr = max(SPIKE_CONFIRM_MIN_DROP_C, SPIKE_CONFIRM_DROP_FRACTION * jump_prev)
+                        if (not confirmed_by_6h_rmk) and drop_next >= drop_thr - 1e-9:
+                            excluded_indices.add(idx)
+                            quarantined_obs_ids.append(cur["observation_id"])
+                            spike_events.append(
+                                {
+                                    "observation_id": cur["observation_id"],
+                                    "report_type": cur["report_type"],
+                                    "valid_ms": cur["valid_ms"],
+                                    "state": "QUARANTINED_SPIKE",
+                                    "t_prev_c": round(float(prev_rec["precise_c"]), 3),
+                                    "t_spike_c": round(t_i, 3),
+                                    "t_next_routine_c": round(float(next_routine["precise_c"]), 3),
+                                    "jump_prev_c": round(jump_prev, 3),
+                                    "drop_next_c": round(drop_next, 3),
+                                    "dt_prev_min": round(dt_prev_min, 2),
+                                    "jump_threshold_c": jump_thr,
+                                    "drop_threshold_c": round(drop_thr, 3),
+                                }
+                            )
+                            continue
+                    else:
+                        noct_drop_thr = max(NOCTURNAL_UNFORCED_SPIKE_MIN_DROP_C, jump_prev)
+                        if (not confirmed_by_6h_rmk) and drop_next >= noct_drop_thr - 1e-9:
+                            nocturnal_soft_slot_keys.add(cur["slot_key"])
+                            spike_events.append(
+                                {
+                                    "observation_id": cur["observation_id"],
+                                    "report_type": cur["report_type"],
+                                    "valid_ms": cur["valid_ms"],
+                                    "state": NOCTURNAL_UNFORCED_SPIKE_MARKER,
+                                    "t_prev_c": round(float(prev_rec["precise_c"]), 3),
+                                    "t_spike_c": round(t_i, 3),
+                                    "t_next_routine_c": round(float(next_routine["precise_c"]), 3),
+                                    "jump_prev_c": round(jump_prev, 3),
+                                    "drop_next_c": round(drop_next, 3),
+                                    "dt_prev_min": round(dt_prev_min, 2),
+                                    "jump_threshold_c": eff_thr,
+                                    "drop_threshold_c": round(noct_drop_thr, 3),
+                                }
+                            )
+                            continue
+
+                    confirmed_surge_obs_ids.append(cur["observation_id"])
                     spike_events.append(
                         {
                             "observation_id": cur["observation_id"],
                             "report_type": cur["report_type"],
                             "valid_ms": cur["valid_ms"],
-                            "state": "PENDING_CONFIRMATION",
-                            "t_prev_c": round(float(prev_rec["precise_c"]), 3),
-                            "t_spike_c": round(t_i, 3),
-                            "jump_prev_c": round(jump_prev, 3),
-                            "dt_prev_min": round(dt_prev_min, 2),
-                            "jump_threshold_c": jump_thr,
-                        }
-                    )
-                    continue
-
-                drop_next = t_i - float(next_routine["precise_c"])
-                drop_thr = max(SPIKE_CONFIRM_MIN_DROP_C, SPIKE_CONFIRM_DROP_FRACTION * jump_prev)
-                rmk_6h_max = extract_rmk_6hr_max_c(str(next_routine.get("raw_text") or ""))
-                confirmed_by_6h_rmk = rmk_6h_max is not None and rmk_6h_max >= t_i - 0.5 - 1e-9
-
-                if (not confirmed_by_6h_rmk) and drop_next >= drop_thr - 1e-9:
-                    excluded_indices.add(idx)
-                    quarantined_obs_ids.append(cur["observation_id"])
-                    spike_events.append(
-                        {
-                            "observation_id": cur["observation_id"],
-                            "report_type": cur["report_type"],
-                            "valid_ms": cur["valid_ms"],
-                            "state": "QUARANTINED_SPIKE",
+                            "state": "CONFIRMED_SURGE",
                             "t_prev_c": round(float(prev_rec["precise_c"]), 3),
                             "t_spike_c": round(t_i, 3),
                             "t_next_routine_c": round(float(next_routine["precise_c"]), 3),
                             "jump_prev_c": round(jump_prev, 3),
                             "drop_next_c": round(drop_next, 3),
                             "dt_prev_min": round(dt_prev_min, 2),
-                            "jump_threshold_c": jump_thr,
-                            "drop_threshold_c": round(drop_thr, 3),
+                            "confirmed_by_6h_rmk": confirmed_by_6h_rmk,
                         }
                     )
-                    continue
-
-                confirmed_surge_obs_ids.append(cur["observation_id"])
-                spike_events.append(
-                    {
-                        "observation_id": cur["observation_id"],
-                        "report_type": cur["report_type"],
-                        "valid_ms": cur["valid_ms"],
-                        "state": "CONFIRMED_SURGE",
-                        "t_prev_c": round(float(prev_rec["precise_c"]), 3),
-                        "t_spike_c": round(t_i, 3),
-                        "t_next_routine_c": round(float(next_routine["precise_c"]), 3),
-                        "jump_prev_c": round(jump_prev, 3),
-                        "drop_next_c": round(drop_next, 3),
-                        "dt_prev_min": round(dt_prev_min, 2),
-                        "confirmed_by_6h_rmk": confirmed_by_6h_rmk,
-                    }
-                )
 
         if confirmed_max_c is None or t_i > confirmed_max_c:
             confirmed_max_c = t_i
@@ -483,6 +619,7 @@ def evaluate_station_day_dirty_metar_guard(
             if item["slot_key"] in contested_slot_keys
             else float(item["precise_c"])
             for item in surviving
+            if item["slot_key"] not in nocturnal_soft_slot_keys
         ]
         alt_max_c = max(alt_candidates) if alt_candidates else primary_bound_c
         if primary_bound_c > alt_max_c + SPIKE_RAISES_MAX_EPS_C:
@@ -491,6 +628,31 @@ def evaluate_station_day_dirty_metar_guard(
             soft_floor_alt_c = alt_max_c
             eff_eps = float(soft_bound_eps)
             suspend_lock_cap = True
+
+    if nocturnal_soft_slot_keys:
+        uncontested_clean = [
+            float(item["first_in_slot"]["precise_c"])
+            if item["slot_key"] in contested_slot_keys
+            else float(item["precise_c"])
+            for item in surviving
+            if item["slot_key"] not in nocturnal_soft_slot_keys
+        ]
+        if uncontested_clean:
+            noct_alt_max = max(uncontested_clean)
+            if primary_bound_c > noct_alt_max + SPIKE_RAISES_MAX_EPS_C:
+                soft_bound_active = True
+                soft_bound_reason = (
+                    soft_bound_reason
+                    if soft_bound_reason is not None
+                    else NOCTURNAL_UNFORCED_SPIKE_MARKER
+                )
+                soft_floor_alt_c = (
+                    min(soft_floor_alt_c, noct_alt_max)
+                    if soft_floor_alt_c is not None
+                    else noct_alt_max
+                )
+                eff_eps = float(soft_bound_eps)
+                suspend_lock_cap = True
 
     # Step 4: Optional configurable midnight (00:00..00:59 local) isolated SPECI sub-guard.
     if enable_midnight_speci_soft_bound and best_entry["report_type"] == "SPECI":
@@ -667,10 +829,17 @@ __all__ = [
     "COR_UPWARD_MIN_LAG_MINUTES",
     "COR_UPWARD_MIN_NEIGHBOR_JUMP_C",
     "ENABLE_MIDNIGHT_SPECI_SOFT_BOUND_DEFAULT",
+    "ENABLE_NOCTURNAL_UNFORCED_SOFT_BOUND_DEFAULT",
     "GUARD_SCHEMA",
     "MIDNIGHT_SPECI_LOCAL_HOUR",
     "MIDNIGHT_SPECI_MIN_EXCESS_C",
     "MIDNIGHT_SPECI_SOFT_BOUND_MARKER",
+    "NOCTURNAL_UNFORCED_MAX_DEW_JUMP_C",
+    "NOCTURNAL_UNFORCED_MAX_WIND_KT",
+    "NOCTURNAL_UNFORCED_SIN_ALT_MAX",
+    "NOCTURNAL_UNFORCED_SPIKE_MARKER",
+    "NOCTURNAL_UNFORCED_SPIKE_MIN_DROP_C",
+    "NOCTURNAL_UNFORCED_SPIKE_MIN_JUMP_C",
     "PENDING_SPIKE_LOCK_CAP_MARKER",
     "ROUTINE_METAR_SPIKE_MIN_JUMP_C",
     "SOFT_BOUND_DEFAULT_EPS",
@@ -683,4 +852,6 @@ __all__ = [
     "detect_same_slot_upward_max_divergence",
     "evaluate_station_day_dirty_metar_guard",
     "extract_rmk_6hr_max_c",
+    "parse_metar_forcing_features",
+    "solar_sin_altitude",
 ]

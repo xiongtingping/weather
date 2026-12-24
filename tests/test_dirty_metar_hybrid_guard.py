@@ -52,6 +52,7 @@ from bayes_basket_target.correction_review import (
 from bayes_basket_target.dirty_metar_guard import (
     COR_UPWARD_MAX_DIVERGENCE_MARKER,
     MIDNIGHT_SPECI_SOFT_BOUND_MARKER,
+    NOCTURNAL_UNFORCED_SPIKE_MARKER,
     SOFT_BOUND_DEFAULT_EPS,
     blend_soft_floor_probability_vectors,
     evaluate_station_day_dirty_metar_guard,
@@ -1220,3 +1221,206 @@ def test_8_ast_zero_station_hardcoding_scan() -> None:
                 violations.append((bounds_path.name, getattr(node, "lineno", 0), val))
 
     assert violations == [], f"Forbidden station hardcoding detected: {violations}"
+
+
+# ---------------------------------------------------------------------------
+# Golden Test 9: OPKC 2026-12-24 post-sunset unforced +3 C / -6 C needle spike
+# ---------------------------------------------------------------------------
+def test_9_opkc_2026_12_24_nocturnal_unforced_spike_soft_bound_e2e(tmp_path: Path) -> None:
+    conn = _make_archive_conn(
+        station_id="OPKC",
+        event_date="2026-12-24",
+        settlement_timezone="Asia/Karachi",
+        city_slug="karachi",
+    )
+    try:
+        ingress = ReportedTrajectoryAwcIngress(conn, config=load_config())
+
+        def _poll(raw_text: str, report_utc: str, poll_utc: str) -> dict:
+            return ingress.process_source_poll(
+                {
+                    "source_lane": "awc",
+                    "station_ids": ["OPKC"],
+                    "status": 200,
+                    "response_started_at": poll_utc,
+                    "station_errors": [],
+                    "taf_requested": False,
+                    "reports": [{
+                        "station_id": "OPKC",
+                        "raw_text": raw_text,
+                        "source_report_time": report_utc,
+                    }],
+                },
+                request_started_at=poll_utc,
+                response_completed_at=poll_utc,
+            )
+
+        # 10:00Z (15:00 PKT) afternoon real solar peak 25 C -> advances bound to 25 C
+        r1 = _poll("METAR OPKC 241000Z VRB04KT 6000 NSC 25/M04 Q1016 NOSIG", "2026-12-24T10:00:00Z", "2026-12-24T10:01:26Z")
+        assert r1["station_day_fact_updates"][0]["reported_max_c"] == 25
+
+        # 12:30Z (17:30 PKT) evening cooling 24 C -> bound stays 25 C
+        r2 = _poll("METAR OPKC 241230Z 04004KT 6000 NSC 24/M06 Q1016 NOSIG", "2026-12-24T12:30:00Z", "2026-12-24T12:30:14Z")
+        assert r2["station_day_fact_updates"][0]["reported_max_c"] == 25
+
+        # 13:00Z (18:00 PKT, 11m after sunset) unforced +3 C spike 27/M05 under 3kt calm NSC
+        # -> Stage-1 PENDING_CONFIRMATION: bound HELD at 25 C (+2 C above 25 C running max caught!)
+        r3 = _poll("METAR OPKC 241300Z 06003KT 6000 NSC 27/M05 Q1016 NOSIG", "2026-12-24T13:00:00Z", "2026-12-24T13:00:08Z")
+        assert r3["station_day_fact_updates"][0]["state"] == "running_max_pending_spike_confirmation"
+        assert r3["station_day_fact_updates"][0]["reported_max_c"] == 25
+        g_stage1 = evaluate_awc_station_day_guard(
+            conn, station_id="OPKC", event_date="2026-12-24", settlement_timezone="Asia/Karachi",
+        )
+        assert g_stage1 is not None
+        assert len(g_stage1["pending_spike_obs_ids"]) == 1
+        assert g_stage1["suspend_lock_cap"] is True
+
+        # 13:30Z (18:30 PKT) next routine METAR collapses -6 C to 21/M05
+        # -> Stage-2 NOCTURNAL_UNFORCED_SPIKE_SOFT_BOUND: primary=27 C, soft_floor_alt=25 C, eps=0.25, suspend_lock_cap=True!
+        r4 = _poll("METAR OPKC 241330Z 06002KT 6000 NSC 21/M05 Q1016 NOSIG", "2026-12-24T13:30:00Z", "2026-12-24T13:30:03Z")
+        assert r4["station_day_fact_updates"][0]["reported_max_c"] == 27
+        g_stage2 = evaluate_awc_station_day_guard(
+            conn, station_id="OPKC", event_date="2026-12-24", settlement_timezone="Asia/Karachi",
+        )
+        assert g_stage2 is not None
+        assert g_stage2["pending_spike_obs_ids"] == []
+        assert g_stage2["soft_bound_active"] is True
+        assert g_stage2["soft_bound_reason"] == NOCTURNAL_UNFORCED_SPIKE_MARKER
+        assert g_stage2["primary_bound_c"] == pytest.approx(27.0)
+        assert g_stage2["soft_floor_alt_c"] == pytest.approx(25.0)
+        assert g_stage2["soft_floor_eps"] == pytest.approx(SOFT_BOUND_DEFAULT_EPS)
+        assert g_stage2["suspend_lock_cap"] is True
+
+        # End-to-end mos_bayes_runtime.read_soft_bound_guard -> build_result -> seb_edge_stop_lane rejection
+        conn.commit()
+        arc_file = tmp_path / "opkc_20261224.db"
+        d_conn = sqlite3.connect(arc_file)
+        try:
+            conn.backup(d_conn)
+            d_conn.commit()
+        finally:
+            d_conn.close()
+
+        buckets = ("23°C", "24°C", "25°C", "26°C", "27°C", "28°C")
+        ivs = {
+            "23°C": [None, 23.5],
+            "24°C": [23.5, 24.5],
+            "25°C": [24.5, 25.5],
+            "26°C": [25.5, 26.5],
+            "27°C": [26.5, 27.5],
+            "28°C": [27.5, None],
+        }
+        fx = _build_v29_materializer_fixture(
+            station_id="OPKC",
+            event_date="2026-12-24",
+            settlement_timezone="Asia/Karachi",
+            buckets=buckets,
+            intervals=ivs,
+            prior_probs={"23°C": 0.05, "24°C": 0.30, "25°C": 0.45, "26°C": 0.15, "27°C": 0.04, "28°C": 0.01},
+            p0_mu_c=24.7,
+            running_max_c=27.0,
+            hard_bound_c=25.0,
+        )
+        rt_guard = R.read_soft_bound_guard(
+            arc_file,
+            station_id="OPKC",
+            event_date="2026-12-24",
+            settlement_timezone="Asia/Karachi",
+            as_of_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            intervals=fx["intervals"],
+        )
+        assert rt_guard is not None
+        assert rt_guard["active"] is True
+        assert rt_guard["reason"] == NOCTURNAL_UNFORCED_SPIKE_MARKER
+        assert rt_guard["primary_bound_c"] == pytest.approx(27.0)
+        assert rt_guard["soft_floor_alt_c"] == pytest.approx(25.0)
+        assert rt_guard["suspend_lock_cap"] is True
+
+        source_doc = sealed({
+            "schema": "mos_production_source_scope_v1",
+            "state": "READY_CANDIDATE",
+            "prefix": fx["prefix"],
+            "writes_ssot": False,
+            "serving_eligible": False,
+            "formal_oos_eligible": False,
+        })
+        rt_facts = dict(fx["facts"])
+        rt_facts["metar_trajectory_hard_bound_c"] = "27"
+        rt_res = R.build_result(
+            fx["root"], fx["committed"], rt_facts, fx["bounds_row"], source_doc,
+            fx["mos_artifact"], decision_at_utc=fx["decision_utc"],
+            seb_artifact=fx["seb_artifact"], soft_bound_guard=rt_guard,
+        )
+        rt_env = ProbabilityEnvelope.from_mapping(rt_res["envelope"])
+        M.assert_mos_execution_evidence(rt_env.lineage, envelope=rt_env, p0_root=fx["root"])
+        assert rt_env.probabilities["24°C"] == 0.0
+        assert rt_env.probabilities["25°C"] > 0.15
+        assert rt_env.probabilities["27°C"] < 0.80
+        assert rt_env.lineage["mos_bayes_soft_bound_guard"] == NOCTURNAL_UNFORCED_SPIKE_MARKER
+        assert rt_env.lineage["mos_bayes_suspend_lock_cap"] == "true"
+
+        upd = json.loads(rt_env.lineage["mos_bayes_update_json"])
+        seb_rec = upd["seb_bayes_p1"]
+        p_seb_map = {fx["ordered"][i]: float(seb_rec["canonical_pseb_vec"][i]) for i in range(len(fx["ordered"]))}
+        joint = LANE.compute_seb_bsm_p1_joint_belief(
+            ordered_buckets=fx["ordered"],
+            geometry=upd["geometry"],
+            p1_probabilities=rt_env.probabilities,
+            p_seb=p_seb_map,
+            mu_fut_c=float(seb_rec["mu_fut_c"]),
+            tau=0.95,
+            cooling_from_peak_c=6.0,
+            p_peak_locked=0.95,
+            hard_excluded_buckets=["23°C", "24°C"],
+            suspend_lock_cap=True,
+        )
+        assert joint is not None
+        assert joint["seb_regime"] == LANE.REGIME_STEADY
+        book_1348 = [
+            {
+                "bucket": b,
+                "outcome": b,
+                "price_tick_size": 0.001,
+                "ask_available": True,
+                "ask_levels": [{"price": 0.753 if b == "27°C" else (0.240 if b == "25°C" else 0.99), "shares": 50.0}],
+                "bid_levels": [{"price": 0.680 if b == "27°C" else (0.180 if b == "25°C" else 0.001), "shares": 50.0}],
+            }
+            for b in fx["ordered"]
+        ]
+        act = LANE.select_seb_bsm_p1_action(
+            ordered_buckets=fx["ordered"],
+            belief=joint,
+            book_buckets=book_1348,
+            hard_excluded_buckets=["23°C", "24°C"],
+            local_hour=18,
+            settlement_unit="C",
+            hours_to_peak=-3.0,
+        )
+        assert act["selected"] is None
+
+        # Verify sustained calm nocturnal warming (24 -> 27 -> 27 C) promotes cleanly to CONFIRMED_SURGE (soft_bound_active=False)
+        sustained = [
+            {"observation_id": "s1", "report_type": "METAR", "valid_at": "2026-12-24T12:30:00Z", "precise_c": 24.0, "raw_text": "METAR OPKC 241230Z 04004KT 6000 NSC 24/M06 Q1016 NOSIG"},
+            {"observation_id": "s2", "report_type": "METAR", "valid_at": "2026-12-24T13:00:00Z", "precise_c": 27.0, "raw_text": "METAR OPKC 241300Z 06003KT 6000 NSC 27/M05 Q1016 NOSIG"},
+            {"observation_id": "s3", "report_type": "METAR", "valid_at": "2026-12-24T13:30:00Z", "precise_c": 27.0, "raw_text": "METAR OPKC 241330Z 06003KT 6000 NSC 27/M05 Q1016 NOSIG"},
+        ]
+        g_sus = evaluate_station_day_dirty_metar_guard(
+            sustained, settlement_timezone="Asia/Karachi", latitude=24.9065, longitude=67.1608,
+        )
+        assert g_sus["soft_bound_active"] is False
+        assert g_sus["suspend_lock_cap"] is False
+        assert g_sus["confirmed_surge_obs_ids"] == ["s2"]
+
+        # Verify windy nocturnal Foehn surge (18kt wind: 06018KT) is NOT even held in Stage-1 pending!
+        windy = [
+            {"observation_id": "w1", "report_type": "METAR", "valid_at": "2026-12-24T12:30:00Z", "precise_c": 24.0, "raw_text": "METAR OPKC 241230Z 04004KT 6000 NSC 24/M06 Q1016 NOSIG"},
+            {"observation_id": "w2", "report_type": "METAR", "valid_at": "2026-12-24T13:00:00Z", "precise_c": 27.0, "raw_text": "METAR OPKC 241300Z 06018KT 6000 NSC 27/M05 Q1016 NOSIG"},
+        ]
+        g_win = evaluate_station_day_dirty_metar_guard(
+            windy, settlement_timezone="Asia/Karachi", latitude=24.9065, longitude=67.1608,
+        )
+        assert g_win["pending_spike_obs_ids"] == []
+        assert g_win["soft_bound_active"] is False
+        assert g_win["suspend_lock_cap"] is False
+    finally:
+        conn.close()

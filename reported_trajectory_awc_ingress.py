@@ -457,7 +457,7 @@ class ReportedTrajectoryAwcIngress:
             temperature_c = int(observation["whole_degree_temperature_c"])
             precise_c = float(observation["reported_temperature_c"])
             if existing is not None:
-                is_potential_spike = precise_c - float(existing[0]) >= (SPECI_SPIKE_MIN_JUMP_C - 0.5)
+                is_potential_spike = precise_c > float(existing[0]) + 1e-9
                 has_pending_higher = False
                 if not is_potential_spike and str(observation.get("report_type") or "").strip().upper() == "METAR":
                     day_win = settlement_day_window(event_date, settlement_timezone)
@@ -645,6 +645,7 @@ class ReportedTrajectoryAwcIngress:
             return {
                 **base,
                 "new_observation_count": 0,
+                "new_observation_station_ids": [],
                 "station_day_fact_updates": [],
                 "duplicate_poll_zero_write": True,
             }
@@ -705,6 +706,11 @@ class ReportedTrajectoryAwcIngress:
         return {
             **base,
             "new_observation_count": len(new_observations),
+            "new_observation_station_ids": sorted({
+                str(obs["station_id"]).strip().upper()
+                for obs in new_observations
+                if obs.get("station_id")
+            }),
             "station_day_fact_updates": fact_updates,
         }
 

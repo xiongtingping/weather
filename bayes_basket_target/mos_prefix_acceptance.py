@@ -39,6 +39,7 @@ from .awc_meteorology import (
 from .awc_observation_contract import official_origin_lineage_ok, RAW_OBJECT_KIND
 from .mos_satellite_reference_capture import SOURCE_IDS as SATELLITE_SOURCE_IDS, DECODER_VERSION as SATELLITE_DECODER, ENDPOINT as SATELLITE_ENDPOINT
 from .settlement_basis import report_settles
+from .awc_station_day_bounds import station_atlas_coords
 from .dirty_metar_guard import evaluate_station_day_dirty_metar_guard
 
 SCHEMA = 'mos_complete_prefix_acceptance_v3'
@@ -238,9 +239,12 @@ def awc_prefix(evidence, *, station, event_date, zone, cutoff, computed_at):
         })
     spike_excluded_ids: set[str] = set()
     if len(guard_rows) >= 2:
+        st_lat, st_lon = station_atlas_coords(station)
         guard_res = evaluate_station_day_dirty_metar_guard(
             guard_rows,
             settlement_timezone=zone,
+            latitude=st_lat,
+            longitude=st_lon,
         )
         spike_excluded_ids = set(guard_res.get('excluded_spike_obs_ids') or ())
         if spike_excluded_ids:
