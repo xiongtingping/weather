@@ -159,10 +159,12 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     for token in (
         'nav:"总览"',
         'nav:"P0"',
-        '["sec-model-1-0","总览与输入"]',
-        '["sec-model-1-3","权重对比"]',
-        '["sec-model-1-4","准不准与详情"]',
-        '[ngrInputGuardsSection,"总览与输入"]',
+        '["sec-model-1-0","P0 总览"]',
+        '["sec-model-1-1","单一预报"]',
+        '["sec-model-1-2","集合偏置与宽度"]',
+        '["sec-model-1-3","集合融合权重"]',
+        '["sec-model-1-4","校准验收"]',
+        '[ngrInputGuardsSection,"P0 总览"]',
         'nav:"P_seb"',
         '["pseb-mv","均值与方差"]',
         '["pseb-ops","通道与算子"]',
@@ -218,6 +220,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     })
     payload = {
         "p0_ngr": p0,
+        "single_system_width": {"available": True, "summary": [], "rows": []},
         "mos_bayes": mb,
         "seb_edge_stop_lane": {"settings": {"brake_mode": "lcb_var_brake", "brake_lcb_lambda": 0.75, "brake_var_c0": 0.06, "brake_center_c1": 0.02, "disagree_penalty_k": 0.25}},
         "model_version_scope": {"p0_ngr_rule": "p0_ngr_v16", "p1_posterior_version": "p0_seb_bayes_v36"},
@@ -225,6 +228,7 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
     script = (
         "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
         "const attr = h;\n"
+        "const pctS = v => v == null ? '—' : (Number(v)*100).toFixed(0) + '%';\n"
         "const whenZ = s => String(s || '—');\n"
         "const hours = v => v == null ? '—' : `${Number(v).toFixed(1)}h前`;\n"
         "const SD_DET_LABEL = {AIFS:'AIFS',IFS_HRES:'IFS HRES',GFS:'GFS',AIGFS:'AIGFS',GDPS:'GDPS',ICON_GLOBAL:'ICON 全球',UKMO_GLOBAL:'UKMO',AURO_IFS:'Aurora 0.25° AI',WN3_0P05:'WeatherNext 3 (5km)',HRRR:'HRRR',NBM:'NBM',ICON_EU:'ICON-EU',MSM:'JMA MSM'};\n"
@@ -233,6 +237,8 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         f"const D = {json.dumps(payload, ensure_ascii=False)};\n"
         + src_03[src_03.index("function modelChainSummary(){"):src_03.index("function modelAccuracyBoard(){")]
         + "\n"
+        + src_03[src_03.index("function singleSystemWidth(){"):src_03.index("const NGR_FAM_LABEL =")]
+        + "\n"
         + src_03[src_03.index("const NGR_FAM_LABEL ="):src_03.index("function consensusBridgeSection(){")]
         + "\n"
         + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
@@ -240,12 +246,13 @@ def test_model_sidebar_and_whitebox_boards_render_in_node() -> None:
         "const s1 = modelChainSummary();\n"
         "const s1p = ngrInputGuardsSection();\n"
         "const s1d = ngrDeterministicSection();\n"
+        "const s1w = singleSystemWidth();\n"
         "const s2 = ngrWeightsSection();\n"
         "const s3 = ngrCoreSection();\n"
         "const s4 = psebPhysicsBoard();\n"
         "const s5 = mosBayesBoard();\n"
-        "const all = s1 + s1p + s1d + s2 + s3 + s4 + s5;\n"
-        "for (const needle of ['P0 盘前概率总览', '准不准（对比单用集合）', '异常轮次防护', '全天升温曲线', '正常运行', 'β<sub>lapse·rad</sub>', '普通站启用，盆地专属站跳过', '内部离散 SD', '跨阵营均值差', '盆地专属确定性', '门控与高分歧诊断明细', '集合总离散 S', '集合方差来源（族内 / 族间）', '实盘宽度 σ', '平移 α', '盆地/逆温专属双侧辐射与尺度门', '实盘融合权重 w', 'P_seb 物理层（Stage-A', '31 维白盒', 'SmoothUnitCopulaCalibrator', '全队 MAE', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
+        "const all = s1 + s1p + s1d + s1w + s2 + s3 + s4 + s5;\n"
+        "for (const needle of ['P0 总览', '单一预报 · 误差与权重', '集合偏置与宽度', '集合融合权重', '校准验收', '准不准（对比单用集合）', '异常轮次防护', '全天升温曲线', '正常运行', 'β<sub>lapse·rad</sub>', '普通站启用，盆地专属站跳过', '内部离散 SD', '跨阵营均值差', '盆地专属确定性', '门控与高分歧诊断明细', '集合总离散 S', '集合方差来源（族内 / 族间）', '实盘宽度 σ', '平移 α', '盆地/逆温专属双侧辐射与尺度门', '实盘融合权重 w', 'P_seb 物理层（Stage-A', '31 维白盒', 'SmoothUnitCopulaCalibrator', '全队 MAE', '白盒前向方程', '模块 ① · 单站 × 季节 49 维参数透视', '全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表', '模块 ② · 全队动力学与 M4 阻尼变速箱', 'Stage-A 三层收缩正则与参数体检', 'Fleet → 7 Archetypes → Station×Season', 'reg_st=5e-3', '单模式名义活跃 DOF', '活跃均值平均卡零率', '卡零率', '|Z|&gt;3.5', '6 大正交物理通道总览', '实盘全队 P_seb 均值 · 尺度 σ · 方差 σ²', 'Student-t 理论总方差', '均值通量算子全表：φ[0..28]', '方差 / 异方差尺度算子全表：x_scale[0..14]', '全队逐站实盘 P_seb 通道 · 均值 · 方差账本', 'pseb-det-ZUUU', '原子算子瀑布与守恒校验', '新代 Bayes 全链路白盒方程', 'S3_SERIAL_PCHIP_D3_V32', 'D3 自校准开', '纯 NumPy PCHIP 零 CDF 回调', 'Brake_LCB_VAR06', 'Stage-B 全局融合参数全表：pooling_s3_global[0..10]', '截距/logit', '曲率', '无硬锁(同向)', '≥ 0', '=0 退役', 'ALL PASS']) {\n"
         "  if (!all.includes(needle)) { console.error('MISSING:', needle); process.exit(2); }\n"
         "}\n"
         "if (s5.includes('>free<')) { console.error('UNEXPECTED free pill in mosBayesBoard'); process.exit(3); }\n"

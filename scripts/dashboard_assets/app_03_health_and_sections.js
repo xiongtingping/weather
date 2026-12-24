@@ -1709,7 +1709,7 @@ function singleSystemWidth(){
     : `<details class="note"><summary>${detailSummary}</summary>${buildDetail()}</details>`;
   const Gngr = D.p0_ngr || {};
   const wn3EnsOn = (Gngr.families || []).includes("GOOGLE_WN3") || ("beta_GOOGLE_WN3" in (Gngr.theta || {}));
-  return `<h2>单系统集合 · 偏置与宽度</h2>
+  return `<h2>集合偏置与宽度</h2>
   <p class="sub">看各家集合平时偏几度、散得够不够宽（倍数≈1×、宽度比≈1× 为准；${wn3EnsOn ? "WeatherNext 3 已作第 7 族在服" : "WeatherNext 3 待入座"}）。</p>
   ${triage}
   <div class="scroll"><table><thead><tr><th>模型</th><th>提前量</th>
@@ -1834,7 +1834,7 @@ function ngrInputGuardsSection(){
       <tr><td>午夜冷崖全天替换</td><td class="mono"><b>${fmtInt(v16TC.s3b_postmid_cliff_replaced)}</b></td><td>回退条目</td><td class="mono muted">${fmtInt(v16TC.s3b_fallback_entries)}</td><td>近 ${F.hours ?? 3}h 规则分布</td><td class="mono">${h(fmtRuleMix)}</td></tr>
     </tbody></table></div>
   </details>` : "";
-  return `<h2>P0 盘前概率总览（${h(p0Rule)}）</h2>
+  return `<h2>P0 总览（${h(p0Rule)}）</h2>
   <p class="sub">用 7 套全天集合与 ${globCnt + regCnt} 家确定性预报生成盘前最高温概率，已做偏置订正与防截断保护。</p>
   ${kpi}
   ${engDetails}`;
@@ -1937,7 +1937,7 @@ function ngrWeightsSection(){
       })()
     : "";
 
-  return `<h2>在服务的权重 · 集合融合（${h(p0R)}）</h2>
+  return `<h2>集合融合权重（${h(p0R)}）</h2>
   <p class="sub">比较 ${famKeys.length} 套原生集合家族权重与误差（越低越准），以及确定性 F 在不同提前量所占份量。</p>
   ${kpiStrip}
   <div class="grid g2">
@@ -2198,7 +2198,7 @@ function ngrDeterministicSection(){
     </div>
   </details>`;
 
-  return `<h2>确定性预报 · 精度与权重（${h(p0Rule)}）</h2>
+  return `<h2>单一预报 · 误差与权重（${h(p0Rule)}）</h2>
   <p class="sub">${globals.length || 9} 家全球＋${regionals.length || 4} 家区域，已做地形与偏置订正，按误差反比加权合成中心 F。</p>
   ${triageBar}
   ${kpiStrip}
@@ -2338,7 +2338,7 @@ function ngrCoreSection(){
   const sdmSt = sdmMaxV == null ? ["muted", "—"] : (sdmMaxV >= 1.35 || (sdmMinV != null && sdmMinV <= 0.75) ? ["bad", "离散过大"] : (sdmMaxV <= 1.20 && (sdmMinV == null || sdmMinV >= 0.85) ? ["good", "收敛"] : ["warn", "局部放大"]));
   const lsSt = fw.verdict === "PASS" && ls.delta != null && Number(ls.delta) <= -0.02 ? ["good", "优胜"] : (fw.verdict === "PASS" ? ["warn", "微优"] : ["bad", "未过"]);
   const srvSt = F.station_days && F.served != null ? (F.served >= F.station_days ? ["good", "满编"] : ["bad", "缺口"]) : ["muted", "—"];
-  return `<h2>P0 分布回归 · 校准验收（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</h2>
+  return `<h2>校准验收（${h(G.rule || (typeof curP0Rule === "function" ? curP0Rule() : ((D.model_version_scope && D.model_version_scope.p0_ngr_rule) || "P0")))}）</h2>
   <p class="sub">把集合中心、确定性 F 与天气修正合成为最终温度概率分布；下面先看是否比纯集合基准更准，公式与参数收在折叠明细里。</p>
   ${p0TriageBox}
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">

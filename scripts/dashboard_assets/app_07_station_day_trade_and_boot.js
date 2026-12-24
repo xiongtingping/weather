@@ -720,10 +720,21 @@ const GROUPS = [
      {box:`① P0 盘前概率（${_CUR_P0_RULE}）`, nav:"P0", kind:"live",
       note:_P0_V16_META_NOW.isV16
         ? `用 7 套覆盖全天的集合预报 + ${_DET_TOTAL_NOW} 家单一预报合成盘前最高温概率，已做偏置订正与防缺数据保护。`
-        : `单系统（${_DET_TOTAL_NOW} 家确定性 + ${_ENS_FAM_TOTAL_NOW} 套集合）→ 权重融合 → 最终概率`,
-      subnav:[["sec-model-1-0","总览与输入"],["sec-model-1-3","权重对比"],["sec-model-1-4","准不准与详情"]],
-      sections:[[ngrInputGuardsSection,"总览与输入"],[ngrDeterministicSection,"确定性预报去偏"],[singleSystemWidth,"单系统宽度校准"],
-        [ngrWeightsSection,"在服务的权重"],[ngrCoreSection,"分布回归"]]},
+        : `确定性预报 + 集合预报 → 权重融合 → 最终概率`,
+      subnav:[
+        ["sec-model-1-0","P0 总览"],
+        ["sec-model-1-1","单一预报"],
+        ["sec-model-1-2","集合偏置与宽度"],
+        ["sec-model-1-3","集合融合权重"],
+        ["sec-model-1-4","校准验收"],
+      ],
+      sections:[
+        [ngrInputGuardsSection,"P0 总览"],
+        [ngrDeterministicSection,"单一预报"],
+        [singleSystemWidth,"集合偏置与宽度"],
+        [ngrWeightsSection,"集合融合权重"],
+        [ngrCoreSection,"校准验收"],
+      ]},
      {box:`② P_seb 物理层（Stage-A 白盒 · ${_CUR_P1_VER}）`, nav:"P_seb", kind:"live",
       note:`纯物理地表能量收支状态空间（双模式原生单调闭环）：49 维参数（29 均值算子 ＋ 15 方差尺度算子 ＋ 4 动力学 ＋ ν）＋ 6 大正交通道 ＋ 三态混合与 A2Floor，0 符号违例`,
       subnav:[["pseb-mv","均值与方差"],["pseb-ops","通道与算子"],["pseb-ledger","逐站账本"]],
@@ -824,9 +835,17 @@ const LANES = {
   "OOS 打分": {layer:"概率层 · 读数", status:"audit",
     role:"样本外 CRPS / Brier / NLL 够不够格"},
   // Charter 281: what P0 serves (dynamic current P0 rule).
-  "总览与输入": {layer:`P0 · 盘前概率`, status:"live",
+  "P0 总览": {layer:"P0 · 盘前概率", status:"live",
     role:"一眼看清当前准不准、用了哪些预报、有没有缺数据异常、全天升温曲线是否正常"},
-  "分布回归": {layer:`P0 · 准不准与详情`, status:"live",
+  "单一预报": {layer:"P0 · 单一预报", status:"live",
+    role:`${_DET_TOTAL_NOW} 家单一预报的偏置、误差与加权占比，已做地形与历史偏置订正`},
+  "集合偏置与宽度": {layer:"P0 · 集合检查", status:"live",
+    role:"各家集合平时偏几度、散得够不够宽（倍数≈1×、宽度比≈1× 为准）"},
+  "集合融合权重": {layer:"P0 · 权重融合", status:"live",
+    role:"各套集合家族的实盘权重、误差对比，以及单一预报在不同提前量占多少份量"},
+  "校准验收": {layer:"P0 · 准不准", status:"live",
+    role:"对比单用集合是否更准（总体＋按提前量分段），技术参数与细节默认折叠"},
+  "分布回归": {layer:`P0 · 校准验收`, status:"live",
     role:_P0_V16_META_NOW.isV16
       ? `Fernandez-Steel 偏斜 Student-t ＋ ${_P0_V16_META_NOW.copTxt}：全天集合契约＋半桶软封顶 ±${_P0_V16_META_NOW.cap}°C＋S3b 手术式变换审计＋49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验；零回退解耦旧链`
       : "Fernandez-Steel 偏斜 Student-t ＋ 单调 Copula CDF 校准：全 49 站长短双窗去偏＋2 年 EB 辐射先验＋云量/峰值/风速物理先验→中心与宽度；零回退解耦旧链"},
