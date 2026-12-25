@@ -2340,7 +2340,7 @@ function psebPhysicsBoard(){
   const meanRows = (SB.mean_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
     <td><span class="pill">${h(r.channel)}</span></td>
-    <td class="mono">${h(r.code)}</td>
+    <td class="mono">${h(r.code)}${r.overreach_alert ? ' <span class="pill red" style="font-size:10px" title="越位警报：同槽同时命中卡零率 >30% 与局部 |Z_rob|>3.5">越位</span>' : ""}</td>
     <td>${h(r.label)}</td>
     <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
@@ -2352,7 +2352,7 @@ function psebPhysicsBoard(){
 
   const scaleRows = (SB.scale_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
-    <td class="mono">${h(r.code)}</td>
+    <td class="mono">${h(r.code)}${r.overreach_alert ? ' <span class="pill red" style="font-size:10px" title="越位警报：同槽同时命中卡零率 >30% 与局部 |Z_rob|>3.5">越位</span>' : ""}</td>
     <td>${h(r.label)}</td>
     <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
@@ -2361,6 +2361,24 @@ function psebPhysicsBoard(){
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
     <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired, r.eligible_ss_count)}</td>
     <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
+
+  // Overreach alert summary (`zero_pct > 30%` AND `|Z_rob| > 3.5` on the same active slot)
+  const ovAlerts = Array.isArray(SB.overreach_alerts) ? SB.overreach_alerts : [];
+  const ovCnt = SB.overreach_alert_count != null ? Number(SB.overreach_alert_count) : ovAlerts.length;
+  const ovSlots = Array.isArray(SB.overreach_alert_slots)
+    ? SB.overreach_alert_slots
+    : ovAlerts.map(a => `${a.slot_label || a.idx} ${a.code || ""}`.trim());
+  const ovPillHtml = ovCnt > 0
+    ? `<span class="pill red" style="font-size:11px" title="算子越位警报：同槽同时命中「卡零率 >30% + 局部 |Z_rob|>3.5」，优先排查局部气候簇越位兼职">越位警报 ${ovCnt} 槽（${h(ovSlots.join(" / "))}）</span>`
+    : `<span class="pill green" style="font-size:11px" title="全 49 维无任何活跃槽同时命中「卡零率 >30% + 局部 |Z_rob|>3.5」">全 49 维零越位警报 (0)</span>`;
+  const ovBannerHtml = ovCnt > 0
+    ? `<div style="margin:6px 0;padding:7px 10px;border-radius:6px;border-left:3px solid #ef4444;background:rgba(239,68,68,.08);font-size:12px;line-height:1.6">
+        <b style="color:#dc2626">越位警报（alerts = ${ovCnt} · 同槽同时卡零 &gt;30% 且 |Z<sub>rob</sub>| &gt; 3.5）：</b>
+        ${ovAlerts.map(a => `<div class="mono" style="margin-top:2px">• <b>${h(a.slot_label)} ${h(a.code)}</b>：卡零 <b>${Number(a.zero_pct).toFixed(1)}%</b>（${a.zero_count}/${a.total}） + |Z<sub>rob</sub>|&gt;3.5 共 <b>${a.outlier_gt35_count}</b> 处（最大 ${Number(a.max_abs_z_rob).toFixed(2)} · 样例 ${h((a.top_outliers || []).join(", "))}）</div>`).join("")}
+      </div>`
+    : `<div style="margin:6px 0;padding:6px 10px;border-radius:6px;border-left:3px solid #16a34a;background:rgba(22,163,74,.08);font-size:12px;color:#15803d">
+        <b>全 49 维零越位警报（alerts = 0 []）</b>：全部活跃均值与尺度槽位均未同时命中「卡零率 &gt;30% + 局部 |Z<sub>rob</sub>| &gt; 3.5」。
+      </div>`;
 
   // Explicit Stage-A hierarchical regularization & shrinkage diagnostic card (zero hot-path I/O)
   const REG = SB.regularization_profile || {};
@@ -2378,10 +2396,10 @@ function psebPhysicsBoard(){
   const edfTxt = REG.edf_total != null
     ? `EDF ${Number(REG.edf_total).toFixed(1)} (${REG.edf_ratio_pct ?? "—"}%)`
     : `单模 ${REG.station_season_count ?? "—"}×${REG.station_season_active_dims ?? "—"} + ${REG.global_extra_dof ?? "—"} 全局`;
-  const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid #f59e0b">
+  const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid ${ovCnt > 0 ? "#ef4444" : "#16a34a"}">
     <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <span>Stage-A 参数与正则体检</span>
-      <span>${regSrcTag}</span>
+      <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">${ovPillHtml}${regSrcTag}</span>
     </div>
     <div class="sd-pnl-g sd-kpi4" style="margin-top:6px">
       <div class="sd-pnl-c ${REG.nominal_active_dof > 2500 ? "down" : "up"}"><span>单模式名义活跃 DOF</span><b>${Number(REG.nominal_active_dof).toLocaleString()} 参</b><i>${h(edfTxt)}</i></div>
@@ -2430,8 +2448,9 @@ function psebPhysicsBoard(){
     <td class="mono">${p.zero_count} / ${p.total}</td>
     <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
-  const radarBox = (outRows || pzRows) ? `<details class="note" style="margin-top:8px">
-    <summary>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</summary>
+  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note" style="margin-top:8px"${ovCnt > 0 ? "" : ""}>
+    <summary style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
+    ${ovBannerHtml}
     <div class="grid g2" style="margin-top:6px;gap:8px">
       <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th>类</th><th>槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
       <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>类</th><th>槽位</th><th>物理机制</th><th>卡零站季</th><th>样例站点</th></tr></thead><tbody>${pzRows || '<tr><td colspan="5" class="muted">无卡零活跃槽</td></tr>'}</tbody></table></div>
@@ -2541,7 +2560,7 @@ function psebPhysicsBoard(){
   return `<h2>P_seb 物理层 · Stage-A 通道 / 算子 / 均值 / 方差白盒（${h(p1VerS)}）</h2>
   <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；输出纯物理先验分布 <code>P_seb</code>，严格与 Stage-B 信息融合解耦。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c ${signViol === 0 ? "up" : "down"}"><span>49 维槽位与单调符号检验</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · 退役槽原地归零</i></div>
+    <div class="sd-pnl-c ${(signViol === 0 && ovCnt === 0) ? "up" : "down"}"><span>49 维槽位与单调/越位体检</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · ${ovCnt > 0 ? `<span class="pill red" style="font-size:10px">越位警报 ${ovCnt} 槽</span>` : `<span class="pill green" style="font-size:10px">全 49 维零越位 (0)</span>`}</i></div>
     <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${GMT_FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
     <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(GMT_FS.mixture_params)}] · 平流 [${fmtArr(GMT_FS.adv_mixture_params)}]</i></div>
     <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>

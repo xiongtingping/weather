@@ -2677,6 +2677,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     n_ss_total = len(parsed_ss)
     out35_by_slot: dict[tuple[str, int], int] = {}
+    out35_samples_by_slot: dict[tuple[str, int], list[dict[str, Any]]] = {}
     out35_counts = {"dyn": 0, "mean": 0, "scale": 0}
     for oc in outlier_candidates:
         if abs(float(oc.get("z_rob") or 0.0)) > 3.5:
@@ -2686,32 +2687,51 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             if kd in ("mean", "scale"):
                 sl_i = int(oc["slot"])
                 out35_by_slot[(kd, sl_i)] = out35_by_slot.get((kd, sl_i), 0) + 1
+                out35_samples_by_slot.setdefault((kd, sl_i), []).append(oc)
 
-    for row in mean_slots:
-        if row["retired"]:
-            row["zero_count"] = None
-            row["zero_pct"] = None
-            row["outlier_gt35_count"] = 0
-        else:
-            pz_e = pinned_zero_acc.get(("mean", int(row["idx"])), {})
-            zc = int(pz_e.get("zero_count", 0))
-            den = int(pz_e.get("total", n_ss_total))
-            row["zero_count"] = zc
-            row["zero_pct"] = round(100.0 * zc / den, 1) if den > 0 else None
-            row["outlier_gt35_count"] = int(out35_by_slot.get(("mean", int(row["idx"])), 0))
-
-    for row in scale_slots:
-        if row["retired"]:
-            row["zero_count"] = None
-            row["zero_pct"] = None
-            row["outlier_gt35_count"] = 0
-        else:
-            pz_e = pinned_zero_acc.get(("scale", int(row["idx"])), {})
-            zc = int(pz_e.get("zero_count", 0))
-            den = int(pz_e.get("total", n_ss_total))
-            row["zero_count"] = zc
-            row["zero_pct"] = round(100.0 * zc / den, 1) if den > 0 else None
-            row["outlier_gt35_count"] = int(out35_by_slot.get(("scale", int(row["idx"])), 0))
+    overreach_alerts: list[dict[str, Any]] = []
+    for kind_nm, slot_rows, prefix in (("mean", mean_slots, "φ"), ("scale", scale_slots, "x_scale")):
+        for row in slot_rows:
+            if row["retired"]:
+                row["zero_count"] = None
+                row["zero_pct"] = None
+                row["outlier_gt35_count"] = 0
+                row["overreach_alert"] = False
+            else:
+                sl_i = int(row["idx"])
+                pz_e = pinned_zero_acc.get((kind_nm, sl_i), {})
+                zc = int(pz_e.get("zero_count", 0))
+                den = int(pz_e.get("total", n_ss_total))
+                zp = round(100.0 * zc / den, 1) if den > 0 else None
+                oc_cnt = int(out35_by_slot.get((kind_nm, sl_i), 0))
+                is_ov = bool((zp or 0.0) > 30.0 and oc_cnt > 0)
+                row["zero_count"] = zc
+                row["zero_pct"] = zp
+                row["outlier_gt35_count"] = oc_cnt
+                row["overreach_alert"] = is_ov
+                if is_ov:
+                    tops = sorted(
+                        out35_samples_by_slot.get((kind_nm, sl_i), []),
+                        key=lambda x: -abs(float(x.get("z_rob") or 0.0)),
+                    )
+                    max_z = round(max(abs(float(x.get("z_rob") or 0.0)) for x in tops), 2) if tops else 0.0
+                    overreach_alerts.append({
+                        "kind": kind_nm,
+                        "idx": sl_i,
+                        "slot_label": f"{prefix}[{sl_i}]",
+                        "code": str(row["code"]),
+                        "label": str(row["label"]),
+                        "zero_pct": zp,
+                        "zero_count": zc,
+                        "total": den,
+                        "outlier_gt35_count": oc_cnt,
+                        "max_abs_z_rob": max_z,
+                        "top_outliers": [
+                            f"{x['station_id']}:{x['season']} ({float(x['z_rob']):+.2f})"
+                            for x in tops[:3]
+                        ],
+                    })
+    overreach_alert_slots = [f"{a['slot_label']} {a['code']}" for a in overreach_alerts]
 
     art_reg = doc.get("stage_a_regularization") if isinstance(doc.get("stage_a_regularization"), Mapping) else {}
     active_mean_rows = [r for r in mean_slots if not r["retired"]]
@@ -2760,6 +2780,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "mean_high_zero_codes": [str(r["code"]) for r in mean_high_zero_slots[:8]],
         "outlier_gt35_total": int(out35_counts["dyn"] + out35_counts["mean"] + out35_counts["scale"]),
         "outlier_gt35_by_kind": out35_counts,
+        "overreach_alert_count": len(overreach_alerts),
+        "overreach_alert_slots": overreach_alert_slots,
         "b0_min": b0_min,
         "b0_max": b0_max,
         "b0_span": b0_span,
@@ -3151,6 +3173,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "station_season_profiles": station_season_profiles,
         "outlier_radar": outlier_radar,
         "pinned_zero_radar": pinned_zero_radar,
+        "overreach_alerts": overreach_alerts,
+        "overreach_alert_count": len(overreach_alerts),
+        "overreach_alert_slots": overreach_alert_slots,
         "regularization_profile": regularization_profile,
         "station_atlas": station_atlas,
         "channels": channels_summary,

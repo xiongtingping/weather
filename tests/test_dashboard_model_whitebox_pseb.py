@@ -376,6 +376,41 @@ def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None
     assert slots[14]["retired"] is False and slots[14]["code"] == "phi_convective_rebound" and slots[14]["bound"] == ">=0"
     assert slots[21]["retired"] is False and slots[21]["code"] == "ua_cold_adv_obs" and slots[21]["bound"] == "<=0"
     assert slots[20]["verified_dichotomous"] is True and "二分体制已验真" in slots[20]["label"]
+    # Overreach alert (`zero_pct > 30%` AND `outlier_gt35_count > 0`) backend + frontend rendering check
+    assert sb["overreach_alert_count"] == 1
+    assert sb["overreach_alert_slots"] == ["φ[20] ua_adv"]
+    assert slots[20]["overreach_alert"] is True
+    assert sb["regularization_profile"]["overreach_alert_count"] == 1
+    assert len(sb["overreach_alerts"]) == 1 and sb["overreach_alerts"][0]["max_abs_z_rob"] > 3.5
+
+    node = shutil.which("node")
+    if node:
+        src_03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+        sb_zero = dict(sb)
+        sb_zero["overreach_alert_count"] = 0
+        sb_zero["overreach_alert_slots"] = []
+        sb_zero["overreach_alerts"] = []
+        sb_zero["mean_slots"] = [dict(r, overreach_alert=False) for r in sb["mean_slots"]]
+        script = (
+            "globalThis.window = globalThis;\n"
+            "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+            "const attr = h;\n"
+            f"let D = {{ model_version_scope: {{ p1_posterior_version: 'p0_seb_bayes_v36' }}, mos_bayes: {{ available: true, live: {{ hours: 18, pseb_live: {{ stations: [], summary: {{}} }} }}, seb: {json.dumps(sb, ensure_ascii=False)} }} }};\n"
+            + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
+            + "\nconst htmlAlert = psebPhysicsBoard();\n"
+            + "for (const tok of ['越位警报 1 槽', 'φ[20] ua_adv', '49 维槽位与单调/越位体检', '>越位</span>']) {\n"
+            + "  if (!htmlAlert.includes(tok)) { console.error('ALERT MISSING:', tok); process.exit(2); }\n"
+            + "}\n"
+            + f"D.mos_bayes.seb = {json.dumps(sb_zero, ensure_ascii=False)};\n"
+            + "const htmlZero = psebPhysicsBoard();\n"
+            + "for (const tok of ['全 49 维零越位警报 (0)', '全 49 维零越位 (0)', 'alerts = 0 []']) {\n"
+            + "  if (!htmlZero.includes(tok)) { console.error('ZERO MISSING:', tok); process.exit(3); }\n"
+            + "}\n"
+            + "console.log('OK_OVERREACH_UI_BOTH_STATES');\n"
+        )
+        proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
 
 
 
