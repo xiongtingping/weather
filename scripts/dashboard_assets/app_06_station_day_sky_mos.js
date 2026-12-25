@@ -2185,7 +2185,7 @@ function sdObsShiftPanel(day){
   };
   const orderSnapBlock = snaps.length ? (() => {
     const rowsHtml = snaps.map(sp => {
-      const lName = sp.sub_lane === "C_postpeak_0_1b" ? "子车道 C" : sp.sub_lane === "B_afternoon_2b" ? "子车道 B" : "子车道 A";
+      const lName = sp.sub_lane === "C_postpeak_0_1b" ? "过峰C" : sp.sub_lane === "B_afternoon_2b" ? "双桶兜底车道" : "早盘偏移A";
       const tm = fmtSnapLocal(sp);
       const tgt = sp.bucket || "—";
       const chips = [];
@@ -2236,7 +2236,7 @@ function sdObsShiftPanel(day){
       if(seen.has(key)) return;
       seen.add(key);
       const sub = String(r.sub_lane || "A_morning_1b");
-      const laneLabel = sub === "B_afternoon_2b" ? "双桶兜底" : (sub === "C_postpeak_0_1b" ? "偏移 C" : "偏移 A");
+      const laneLabel = sub === "B_afternoon_2b" ? "双桶兜底车道" : (sub === "C_postpeak_0_1b" ? "过峰C" : "早盘偏移A");
       const execMode = sub === "B_afternoon_2b" ? "TAKER_2B" : "TAKER_1B";
       const zNum = r.zone != null ? Number(r.zone) : null;
       const regLab = zNum != null && isFinite(zNum)
@@ -2296,11 +2296,17 @@ function sdObsShiftPanel(day){
       const cost = r.realised_cost_usdc != null ? Number(r.realised_cost_usdc)
         : (r.cost_usdc != null ? Number(r.cost_usdc) : null);
       const cap = Number(HS.stake_usdc ?? HS.kelly_max_leg_notional_usdc ?? 3);
+      const modeUpper = String(r.execution_mode || "").toUpperCase();
+      const sebLaneLabel = modeUpper.includes("2B")
+        ? "众数桶车道 · 2B"
+        : modeUpper.includes("1B")
+          ? "众数桶车道 · 1B"
+          : "众数桶车道";
       return {
         evaluated_at_utc: String(r.evaluated_at_utc || ""),
         local_time: r.local_time || null,
         settlement_timezone: r.settlement_timezone || null,
-        lane_label: "众数桶",
+        lane_label: sebLaneLabel,
         action: r.action || "BUY",
         execution_mode: r.execution_mode || "—",
         regime_label: r.seb_regime || "—",
@@ -2398,7 +2404,7 @@ function sdObsShiftPanel(day){
             : r.round2_reentry_reason === "tp"
               ? ` <span class="pill" title="首笔止盈后，下一实况小时独立复入第 2 轮">止盈复入</span>`
               : "";
-        return `<tr><td class="mono"${tmCell.tip ? ` title="${sdEsc(tmCell.tip)}"` : ""}>${sdEsc(tmCell.text)}</td><td>${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}${r2Tag}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
+        return `<tr><td class="mono"${tmCell.tip ? ` title="${sdEsc(tmCell.tip)}"` : ""}>${sdEsc(tmCell.text)}</td><td style="white-space:nowrap">${sdEsc(r.lane_label)}</td><td>${sdEsc(hybActLab(r.action))}${r2Tag}</td><td class="mono">${sdEsc(r.execution_mode || "—")}</td><td class="mono">${sdEsc(r.regime_label || "—")}</td><td><b>${sdEsc(r.bucket || "—")}</b>${r.pair_other_bucket ? `+${sdEsc(r.pair_other_bucket)}` : ""}</td><td class="mono">${fmtPct(r.prob)}</td><td class="mono">${fmtAsk(r.price)} / ${fmtSPct(r.edge)}</td>${qkCell}<td>${st}</td><td class="mono">${pnl}</td></tr>`;
       }).join("")
     }</tbody></table></div></div>`;
   })() : "";

@@ -163,7 +163,8 @@ const htmlLemdExec = sdObsShiftPanel({
 assert(htmlLemdExec.includes(">当地</th>"), "execution table header should label local time");
 assert(htmlLemdExec.includes(">12-24 12:50</td>"), "LEMD 11:50Z must display as 12-24 12:50 local");
 assert(htmlLemdExec.includes("UTC: 2026-12-24T11:50:21.624Z"), "UTC timestamp must remain in tooltip");
-assert(htmlLemdExec.includes("子车道 A</b> <span class=\\"mono muted\\">12:50</span>"), "snapshot fold must render HH:MM local_time verbatim");
+assert(htmlLemdExec.includes("早盘偏移A</b> <span class=\\"mono muted\\">12:50</span>"), "snapshot fold must render HH:MM local_time verbatim");
+assert(htmlLemdExec.includes(">早盘偏移A</td>"), "execution detail table must show full lane name 早盘偏移A");
 
 // Regression: v2 Plan B flags (0.062 entropy brake, mode inversion veto, min5 post-rounding net EV)
 const prevHsEnt = hs.brake_entropy_c;

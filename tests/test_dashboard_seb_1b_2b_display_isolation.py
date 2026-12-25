@@ -197,6 +197,8 @@ def test_ksfo_taker_2b_fill_does_not_pollute_p1_1b_row() -> None:
     # Group badge must show 1/2 bought (only 2B bought, NOT 2/2!)
     assert "已买 1/2" in html
     assert "已买 2/2" not in html
+    # Execution detail table must show full lane label 众数桶车道 · 2B
+    assert ">众数桶车道 · 2B</td>" in html
 
 
 def test_taker_1b_fill_stays_on_1b_row_without_marking_2b_bought() -> None:
@@ -229,3 +231,4 @@ def test_taker_1b_fill_stays_on_1b_row_without_marking_2b_bought() -> None:
     assert "买入成 7.8股" in row_1b
     assert "已买入" not in row_2b
     assert "已买 1/2" in html
+    assert ">众数桶车道 · 1B</td>" in html
