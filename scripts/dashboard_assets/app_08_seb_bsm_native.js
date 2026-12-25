@@ -164,7 +164,7 @@ const ARCH_META={
   G5_EURASIA_MIDLAT_INLAND:{code:'A5',zh:'欧亚中纬内陆'},G6_ARID_MONSOON_SUBTROP:{code:'A6',zh:'干旱/季风站'},
   G7_HIGHLAND_SH_SUBTROP:{code:'A7',zh:'高原/南半球亚热带'}
 };
-const REASONS={no_committed_p1:'当天尚无已提交签发',receipt_not_located:'未定位回执',terrain_metadata_after_cut:'地形资料晚于截止'};
+const REASONS={no_committed_p1:'当天尚无已提交签发',receipt_not_located:'未定位回执',terrain_metadata_after_cut:'地形资料晚于截止',p0_version:'P0 版本待适配'};
 const CH_ORDER=[
   {key:'traj_base_c',tl:'ch_traj',name:'热力初值与轨迹',short:'初值走势'},
   {key:'sw_rad_c',tl:'ch_sw',name:'辐射与云光学',short:'日照云光'},

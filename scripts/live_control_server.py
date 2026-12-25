@@ -2409,6 +2409,7 @@ def _seb_bsm_watcher_loop(stop_event: threading.Event, poll_sec: float = 15.0) -
 _CODE_WATCH_CORE_RELPATHS: tuple[str, ...] = (
     "scripts/live_control_server.py",
     "scripts/seb_bsm_board.py",
+    "scripts/replay_seb_bsm.py",
     "bayes_basket_target/contracts.py",
     "bayes_basket_target/station_day_board.py",
     "bayes_basket_target/stage_authority.py",

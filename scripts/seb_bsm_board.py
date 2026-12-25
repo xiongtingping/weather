@@ -48,22 +48,55 @@ OUT = model.ROOT / "tmp/seb_bsm_board.json"
 YESTERDAY_OUT = model.ROOT / "tmp/seb_bsm_yesterday.json"
 EVIDENCE = model.ROOT / "data/mos_bayes_production/evidence"
 SEB_CONFIG_PATH = model.ROOT / "config/trading/seb_bayes_p1_v1.json"
+MOS_PROD_CONFIG_PATH = model.ROOT / "config/trading/mos_bayes_production_v1.json"
 
 
-def _active_seb_config() -> tuple[Path, str]:
+def _active_seb_config() -> tuple[Path, str, str]:
+    """Resolve the active live SEB artifact path, posterior version, and SHA-256.
+
+    Prefers the live runtime config (`mos_bayes_production_v1.json`, referenced by
+    `live_runtime_config_path`) so co-existing hot-upgrades (e.g. v36 -> v36.1 -> v36.2)
+    stay 100% aligned with production P1 without waiting on shadow config updates.
+    """
+    seb_cfg: dict[str, Any] = {}
     try:
-        cfg = model.bounded_json(SEB_CONFIG_PATH)
-        rel = str(cfg.get("artifact_path") or "").strip()
-        ver = str(cfg.get("posterior_version") or "").strip()
-        if rel and ver:
-            p = Path(rel)
-            return (p if p.is_absolute() else (model.ROOT / p)), ver
+        seb_cfg = model.bounded_json(SEB_CONFIG_PATH)
+    except Exception:
+        seb_cfg = {}
+
+    live_rel = str(seb_cfg.get("live_runtime_config_path") or "").strip()
+    live_cfg_path = (
+        (Path(live_rel) if Path(live_rel).is_absolute() else (model.ROOT / live_rel))
+        if live_rel
+        else MOS_PROD_CONFIG_PATH
+    )
+    try:
+        if live_cfg_path.is_file():
+            live_cfg = model.bounded_json(live_cfg_path)
+            rel = str(live_cfg.get("seb_artifact_path") or "").strip()
+            ver = str(live_cfg.get("posterior_version") or seb_cfg.get("posterior_version") or "").strip()
+            sha = str(live_cfg.get("seb_artifact_content_sha256") or "").strip()
+            if rel and ver:
+                p = Path(rel)
+                resolved = p if p.is_absolute() else (model.ROOT / p)
+                if resolved.is_file():
+                    return resolved, ver, sha
     except Exception:
         pass
-    return model.ROOT / "config/artifacts/p0_seb_bayes_v9.json", "p0_seb_bayes_v9"
+
+    try:
+        rel = str(seb_cfg.get("artifact_path") or "").strip()
+        ver = str(seb_cfg.get("posterior_version") or "").strip()
+        sha = str(seb_cfg.get("artifact_content_sha256") or "").strip()
+        if rel and ver:
+            p = Path(rel)
+            return (p if p.is_absolute() else (model.ROOT / p)), ver, sha
+    except Exception:
+        pass
+    return model.ROOT / "config/artifacts/p0_seb_bayes_v9.json", "p0_seb_bayes_v9", ""
 
 
-SEB_V9_ARTIFACT, ENGINE_VERSION = _active_seb_config()
+SEB_V9_ARTIFACT, ENGINE_VERSION, ENGINE_ARTIFACT_SHA256 = _active_seb_config()
 SCHEMA = "seb_bsm_board_v2"
 _BOARD_VERSIONS_SQL = ", ".join(
     f"'{v}'" for v in (*reversed(seb_p1.SUPPORTED_POSTERIOR_VERSIONS), "p0_mos_bayes_v10")
@@ -313,7 +346,7 @@ def _compute_stage_a_bsm_fusion(
     art = _seb_v3_artifact()
     caps = seb_p1.resolve_schema_capabilities(art)
     art_schema = caps.schema
-    _, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
+    req_phys_dim, req_phi_dim, _, _ = seb_p1._artifact_dims(art_schema)
     is_v9_art = caps.version_num == 9
     is_v24_art = caps.is_v24_plus
     is_v23_art = caps.is_v23_plus
@@ -342,7 +375,25 @@ def _compute_stage_a_bsm_fusion(
     season_key = "cool" if (seb_p1.is_cool_season(day, station) if (is_v9_art or is_v11_art) else seb_p1.is_cool_season(day)) else "warm"
     phys_map = mode_doc["physics_by_station_season"]
     st_up = str(station).strip().upper()
-    params_raw = phys_map.get(f"{st_up}:{season_key}") or phys_map.get(f"{st_up}:all") or mode_doc.get("physics_fleet")
+    ss_cfg = art.get("stage_a_soft_season")
+    if isinstance(ss_cfg, dict) and ss_cfg.get("enabled") is True:
+        from bayes_basket_target import stage_a_v36_2_soft_season as _soft_season
+        _pw_ss = phys_map.get(f"{st_up}:warm")
+        _pc_ss = phys_map.get(f"{st_up}:cool")
+        if _pw_ss is not None and _pc_ss is not None and len(_pw_ss) == req_phys_dim and len(_pc_ss) == req_phys_dim:
+            _w_warm_ss = _soft_season.compute_soft_warm_weight(
+                st_up,
+                day,
+                float(p0_mu_c),
+                ss_cfg.get("station_climatology_c") or {},
+                decl_k=float(ss_cfg.get("decl_k", _soft_season.DEFAULT_DECL_K)),
+                therm_k=float(ss_cfg.get("therm_k", _soft_season.DEFAULT_THERM_K)),
+            )
+            params_raw = _soft_season.interpolate_stage_a_params(_pw_ss, _pc_ss, _w_warm_ss)
+        else:
+            params_raw = phys_map.get(f"{st_up}:{season_key}") or phys_map.get(f"{st_up}:all") or mode_doc.get("physics_fleet")
+    else:
+        params_raw = phys_map.get(f"{st_up}:{season_key}") or phys_map.get(f"{st_up}:all") or mode_doc.get("physics_fleet")
     a0, a1, a2 = float(params_raw[0]), float(params_raw[1]), float(params_raw[2])
     th_params = [float(v) for v in params_raw[4 : 4 + req_phi_dim]]
 
@@ -1556,7 +1607,7 @@ def project(path, issued, station, day, meta, heights, archetypes, conn, archive
     seb_med_c = round(_posterior_quantile_c(seb_basis, geom, 0.50), 3)
     seb_p10_c = round(_posterior_quantile_c(seb_basis, geom, 0.10), 3)
     seb_p90_c = round(_posterior_quantile_c(seb_basis, geom, 0.90), 3)
-    return dict(status="ready", engine_version=ENGINE_VERSION, cutoff=effective_cut, p1_cutoff=cut,
+    return dict(status="ready", engine_version=ENGINE_VERSION, engine_artifact_sha256=ENGINE_ARTIFACT_SHA256, cutoff=effective_cut, p1_cutoff=cut,
                 receipt=path.stem, observation=inputs[4][-1]["valid_at"].isoformat(),
                 p1_observation=receipt_obs_iso, live_obs_extended=bool(live_extended),
                 fresh_until=env["fresh_until_utc"], report_hour=audit["last_report_hour"],
@@ -1607,6 +1658,8 @@ def check_updates(*, station: str | None = None) -> dict:
     board_checkpoint: str | None = None
     board_issued: str | None = None
     board_obs_sig: str | None = None
+    board_status: str | None = None
+    board_art_sha: str | None = None
     if OUT.is_file():
         try:
             old = model.bounded_json(OUT)
@@ -1617,6 +1670,8 @@ def check_updates(*, station: str | None = None) -> dict:
                     board_checkpoint = rec.get("checkpoint")
                     board_issued = rec.get("issued")
                     board_obs_sig = rec.get("obs_sig")
+                    board_status = rec.get("status")
+                    board_art_sha = rec.get("engine_artifact_sha256")
         except (model.ContractError, OSError, ValueError):
             pass
 
@@ -1638,7 +1693,12 @@ def check_updates(*, station: str | None = None) -> dict:
                 if row is not None:
                     latest_checkpoint = str(row["checkpoint_id"])
                     latest_issued = str(row["decision_at_utc"])
-                    if latest_checkpoint != board_checkpoint or latest_obs_sig != board_obs_sig:
+                    if (
+                        latest_checkpoint != board_checkpoint
+                        or latest_obs_sig != board_obs_sig
+                        or board_status != "ready"
+                        or (ENGINE_ARTIFACT_SHA256 and board_art_sha != ENGINE_ARTIFACT_SHA256)
+                    ):
                         needs_rebuild = True
     return {
         "ok": True,
@@ -1691,7 +1751,10 @@ def sync_updated_stations(*, l2_join_timeout_seconds: float = 0.0) -> list[str]:
             obs_sig = _archive_metar_sig(archive, station, day, zone)
             prev = cached.get(station) or {}
             if (
-                prev.get("day") != day
+                prev.get("status") != "ready"
+                or prev.get("engine_version") != ENGINE_VERSION
+                or (ENGINE_ARTIFACT_SHA256 and prev.get("engine_artifact_sha256") != ENGINE_ARTIFACT_SHA256)
+                or prev.get("day") != day
                 or prev.get("checkpoint") != row["checkpoint_id"]
                 or prev.get("digest") != row["content_sha256"]
                 or prev.get("obs_sig") != obs_sig
@@ -1903,6 +1966,7 @@ def _build_unlocked(
             )
             if (not force
                     and prev.get("status") == "ready" and prev.get("engine_version") == ENGINE_VERSION
+                    and (not ENGINE_ARTIFACT_SHA256 or prev.get("engine_artifact_sha256") == ENGINE_ARTIFACT_SHA256)
                     and isinstance(prev.get("stage_a_bsm"), dict)
                     and "alpha_mem" not in prev["stage_a_bsm"]
                     and isinstance(prev["stage_a_bsm"].get("t8_channels"), dict)

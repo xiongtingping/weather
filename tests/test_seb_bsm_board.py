@@ -887,3 +887,170 @@ def test_stage_a_bsm_fusion_uses_canonical_infer_kwargs_v34_parity_and_closure(m
         sub_sum = sum(float(it["val"]) for it in items)
         assert abs(sub_sum - float(ch[ch_key])) < 2e-3, f"subitem mismatch on {ch_key}: {sub_sum} vs {ch[ch_key]}"
 
+
+def test_p0_ngr_rule_guard_accepts_v10_through_v17_plus_and_fails_closed_on_invalid():
+    from scripts import replay_seb_bsm as replay
+
+    for ok_rule in ("p0_ngr_v10", "p0_ngr_v15", "p0_ngr_v16", "p0_ngr_v17", "p0_ngr_v17_4", "p0_ngr_v18", "p0_ngr_v25"):
+        assert replay.is_supported_p0_ngr_rule(ok_rule) is True, ok_rule
+    for bad_rule in (None, "", "p0_ngr_v9", "p0_ngr_v1", "legacy_p0", "p0_ngr_v17_bad", 17):
+        assert replay.is_supported_p0_ngr_rule(bad_rule) is False, bad_rule
+
+
+def test_active_seb_config_tracks_mos_prod_and_v36_2_softseason_waterfall_closes(monkeypatch):
+    from bayes_basket_target import seb_bayes_p1 as seb_p1
+    from bayes_basket_target.mos_increment_likelihood import finite_geometry
+
+    root = Path(__file__).resolve().parents[1]
+    mos_cfg = json.loads((root / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    art_path, ver, sha = board._active_seb_config()
+    assert ver == mos_cfg["posterior_version"]
+    assert art_path.resolve() == (root / mos_cfg["seb_artifact_path"]).resolve()
+    assert sha == mos_cfg["seb_artifact_content_sha256"]
+
+    v362_art = seb_p1.validate_artifact(json.loads(art_path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(board, "_seb_v3_artifact", lambda: v362_art)
+    monkeypatch.setattr(board, "resolve_upper_air_hourly_as_of", lambda *_a, **_k: (None, {"state": "UNAVAILABLE"}))
+
+    buckets = ["21°C or below", "22°C", "23°C", "24°C", "25°C or higher"]
+    geom = finite_geometry(
+        buckets,
+        {
+            "21°C or below": [None, 21.5],
+            "22°C": [21.5, 22.5],
+            "23°C": [22.5, 23.5],
+            "24°C": [23.5, 24.5],
+            "25°C or higher": [24.5, None],
+        },
+    )
+    prior_p0 = [0.05, 0.15, 0.35, 0.30, 0.15]
+    env = {
+        "posterior_version": ver,
+        "probabilities": {b: p for b, p in zip(buckets, prior_p0)},
+        "lineage": {
+            "mos_bayes_evidence_mode": "FULL_SAT_MOS",
+            "mos_bayes_update_json": json.dumps({
+                "forecast_tmax_c": 23.2,
+                "math_receipt": {"masked_prior": prior_p0},
+            }),
+        },
+    }
+    shape = {
+        "shape_c_24": [-8.0 + 0.6 * min(h, 28 - h) for h in range(24)],
+        "shape_spread_c_24": [0.5] * 24,
+    }
+    fc = [{"sw": 500.0, "cloud_pct": 15.0, "rh_pct": 42.0, "dew_c": 8.0} for _ in range(24)]
+    rep = {
+        "valid_at": datetime(2026, 12, 24, 23, 45, tzinfo=timezone.utc),
+        "source_available_at": datetime(2026, 12, 24, 23, 48, tzinfo=timezone.utc),
+        "observation_id": "mmmx_1745",
+        "raw_text": "METAR MMMX 242345Z 05008KT 8SM FEW030 18/06 A3025",
+        "values": {
+            "temp_c": 18.0,
+            "dew_c": 6.0,
+            "rh_pct": 45.0,
+            "wind_mps": 4.1,
+            "wind_direction_deg": 50.0,
+            "visibility_m": 10000.0,
+            "mos_low_cloud_proxy": 0.1,
+            "mos_eff_cloud_proxy": 0.1,
+        },
+        "weather_tokens": [],
+    }
+    inputs = (
+        env,
+        23.2,
+        shape,
+        fc,
+        [rep],
+        {"mmmx_1745": rep["raw_text"]},
+        {},
+        {"hard_bound_c": 24.0, "excluded_buckets": ["21°C or below", "22°C", "23°C"]},
+    )
+
+    class DummyConn:
+        def execute(self, *_a, **_k):
+            class _Cur:
+                def fetchone(self):
+                    return None
+                def fetchall(self):
+                    return []
+            return _Cur()
+
+    _, _, stage_a_bsm = board._compute_stage_a_bsm_fusion(
+        doc={"source": {"prefix": {"swr_evidence": {}, "seb_physical_state": {"yday_err_c": 0.0}}}},
+        inputs=inputs,
+        geom=geom,
+        conn=DummyConn(),
+        station="MMMX",
+        day="2026-12-24",
+        zone="America/Mexico_City",
+        effective_cut="2026-12-24T23:50:00Z",
+        live_extended=True,
+        ua_doc=None,
+        timeline=[{}],
+    )
+    ch = stage_a_bsm["t8_channels"]
+    mix = stage_a_bsm["mixture"]
+    closure_err = abs(stage_a_bsm["c_fut_max_c"] + sum(ch.values()) - mix["mu_lock_c"])
+    assert closure_err < 1e-4, f"v36.2 soft-season waterfall closure_err={closure_err}"
+
+
+def test_sync_and_check_updates_auto_heal_non_ready_status(tmp_path, monkeypatch):
+    out_file = tmp_path / "seb_bsm_board.json"
+    day_now = datetime.now(timezone.utc).astimezone(board.ZoneInfo("America/Mexico_City")).date().isoformat()
+    out_file.write_text(json.dumps({
+        "schema": board.SCHEMA,
+        "updated": "2026-12-24T23:56:00.000Z",
+        "stations": {
+            "MMMX": {
+                "day": day_now,
+                "zone": "America/Mexico_City",
+                "status": "p0_version",
+                "checkpoint": "p1_mos_same",
+                "digest": "same_digest",
+                "obs_sig": "22|same|same",
+            }
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(board, "OUT", out_file)
+
+    class FakeConn:
+        def close(self):
+            pass
+        def execute(self, sql, params=()):
+            class _Cur:
+                def __init__(self, row, rows):
+                    self._row = row
+                    self._rows = rows
+                def fetchone(self):
+                    return self._row
+                def __iter__(self):
+                    return iter(self._rows)
+            if "FROM calibration_station_market_timezone_binding" in sql and "WHERE" in sql:
+                return _Cur(("America/Mexico_City",), [])
+            if "FROM calibration_station_market_timezone_binding" in sql:
+                return _Cur(None, [("MMMX", "America/Mexico_City")])
+            row = {
+                "checkpoint_id": "p1_mos_same",
+                "content_sha256": "same_digest",
+                "decision_at_utc": "2026-12-24T23:55:00.000Z",
+                "created_at": "2026-12-24T23:55:01.000Z",
+                "settlement_timezone": "America/Mexico_City",
+                "posterior_version": board.ENGINE_VERSION,
+            }
+            return _Cur(row, [])
+
+    monkeypatch.setattr(board.model, "readonly", lambda _name: FakeConn())
+    monkeypatch.setattr(board, "_archive_metar_sig", lambda *_a, **_k: "22|same|same")
+    monkeypatch.setattr(board.model, "bounded_json", lambda p: json.loads(out_file.read_text(encoding="utf-8")) if p == out_file else {"stations": {"MMMX": {"settlement_timezone": "America/Mexico_City"}}})
+
+    chk = board.check_updates(station="MMMX")
+    assert chk["needs_rebuild"] is True
+
+    rebuilt = []
+    monkeypatch.setattr(board, "build", lambda **kw: rebuilt.append(kw) or {})
+    changed = board.sync_updated_stations(l2_join_timeout_seconds=0.0)
+    assert changed == ["MMMX"]
+    assert len(rebuilt) == 1
+

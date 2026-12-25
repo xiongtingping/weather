@@ -52,6 +52,15 @@ ARCTYPES = ROOT / 'config/stations/station_archetypes_and_regimes_v1.json'
 PROFILES_V2_2 = ROOT / 'config/stations/seb_bsm_station_profiles_v2_2.json'
 HEIGHTS = ROOT / 'data/runtime/listing_forecast_f_terrain_v1.json'
 CHECKPOINT = re.compile(rb'"checkpoint_id":"(p1_mos_[0-9a-f]+)"')
+P0_NGR_RULE_RE = re.compile(r'^p0_ngr_v(\d+)(?:_\d+)*$')
+
+
+def is_supported_p0_ngr_rule(rule) -> bool:
+    """Accept p0_ngr_v10+ (including v17, v17_4, v18...) while failing closed on legacy/invalid rules."""
+    if not isinstance(rule, str):
+        return False
+    match = P0_NGR_RULE_RE.match(rule.strip())
+    return match is not None and int(match.group(1)) >= 10
 
 
 def require(condition, reason):
@@ -403,7 +412,7 @@ def predict(inputs, conn, archive, meta, elevation, *, diagnose=False, upper_air
     station, day, zone = env['station_id'], env['event_date'], env['settlement_timezone']
     axis = hourly_axis(day, zone)
     ngr = json.loads(env['lineage']['p0_ngr_json'])
-    require(ngr.get('rule') in ('p0_ngr_v10', 'p0_ngr_v11', 'p0_ngr_v12', 'p0_ngr_v13', 'p0_ngr_v14', 'p0_ngr_v15', 'p0_ngr_v16'), 'p0_version')
+    require(is_supported_p0_ngr_rule(ngr.get('rule')), 'p0_version')
     decision_cut = instant(env['decision_at_utc'])
     terrain = preset(station, meta, elevation, cut=decision_cut)
     rain, rain_sha = previous_day_rain(conn, station, day, zone)
