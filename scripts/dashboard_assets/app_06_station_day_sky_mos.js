@@ -1299,12 +1299,22 @@ function sdObsShiftPanel(day){
     }
     return [...byKey.values()].sort((a, b) => String(b.evaluated_at_utc || "").localeCompare(String(a.evaluated_at_utc || "")));
   })();
+  const isHyb2BRec = r => Boolean(r) && (
+    String(r.execution_mode || "").toUpperCase() === "TAKER_2B"
+    || Boolean(r.pair_other_bucket)
+    || String(r.bucket || "").includes("+")
+  );
   const hybLatest = hybStationRecs.length ? hybStationRecs[0] : null;
+  const hybLatest1B = hybStationRecs.find(r => !isHyb2BRec(r)) || null;
+  const hybLatest2B = hybStationRecs.find(r => isHyb2BRec(r)) || null;
+  const hybFilled2BRecs = hybStationRecs.filter(
+    r => String(r.action || "BUY").toUpperCase() === "BUY" && isHyb2BRec(r) && Number(r.filled_shares || 0) > 0
+  );
   const hybActLab = a => a === "SELL_STOP" ? "止损" : (a === "SELL_TP" ? "止盈" : "买入");
   const hybRegLab = r => r === "LOCK_CAP" ? "LOCK_CAP 锁顶" : r === "SURGE_SWING" ? "SURGE_SWING 催化" : r === "STEADY" ? "STEADY 稳态" : (r || "STEADY");
 
-  const hybTargetBucket = (hybLatest && hybLatest.bucket) || hybP1St.mode || R.seb_mode_bucket || (hybCxTop && hybCxTop.bucket) || null;
-  const hybPairBucket = (hybLatest && hybLatest.pair_other_bucket) || null;
+  const hybTargetBucket = (hybLatest1B && hybLatest1B.bucket) || hybP1St.mode || R.seb_mode_bucket || (hybCxTop && hybCxTop.bucket) || null;
+  const hybPairBucket = (hybLatest2B && hybLatest2B.pair_other_bucket) || null;
   const hybLadder = ((day || {}).market || {}).ladder || [];
   const hybBookRows = ((day || {}).market || {}).book || [];
   const hybMRow = hybTargetBucket
@@ -1312,7 +1322,7 @@ function sdObsShiftPanel(day){
     : null;
   const hybAskRaw = hybMRow ? (hybMRow.yes_ask ?? hybMRow.best_ask) : null;
   const hybBidRaw = hybMRow ? (hybMRow.yes_bid ?? hybMRow.best_bid) : null;
-  const hybLiveAsk = hybLatest && hybLatest.price != null ? Number(hybLatest.price) : (hybAskRaw != null ? Number(hybAskRaw) : null);
+  const hybLiveAsk = hybLatest1B && hybLatest1B.price != null ? Number(hybLatest1B.price) : (hybAskRaw != null ? Number(hybAskRaw) : null);
   const hybLiveBid = hybBidRaw != null ? Number(hybBidRaw) : null;
   const hybLiveSpread = hybLiveAsk != null && hybLiveBid != null ? Math.max(0, hybLiveAsk - hybLiveBid) : null;
   const disK = Number(HS.disagree_penalty_k ?? 0.0);
@@ -1340,7 +1350,7 @@ function sdObsShiftPanel(day){
     }
     return Math.max(0, Math.min(1, ent / Math.log(vals.length)));
   })();
-  const hybPExec = hybLatest && hybLatest.p_exec != null ? Number(hybLatest.p_exec)
+  const hybPExec = hybLatest1B && hybLatest1B.p_exec != null ? Number(hybLatest1B.p_exec)
     : (bModeH === "p1_entropy_brake" && hybP1St.mode_p != null
       ? Math.max(0, Number(hybP1St.mode_p) - bEntH * (hybP1EntropyNorm != null ? hybP1EntropyNorm : 0))
       : (hybP1St.mode_p != null && R.seb_mode_prob != null && hybP1St.mode === R.seb_mode_bucket
@@ -1348,8 +1358,8 @@ function sdObsShiftPanel(day){
           ? Math.max(0, Math.min(Number(hybP1St.mode_p), (1 - bLamH) * Number(hybP1St.mode_p) + bLamH * Number(R.seb_mode_prob)) - bC0H * Number(hybP1St.mode_p) * (1 - Number(hybP1St.mode_p)))
           : Math.max(0, Number(hybP1St.mode_p) - disK * Math.abs(Number(hybP1St.mode_p) - Number(R.seb_mode_prob))))
         : (hybP1St.mode_p != null ? Number(hybP1St.mode_p) : null)));
-  const hybLiveEdge = hybLatest && (hybLatest.adj_edge != null || hybLatest.edge != null)
-    ? Number(hybLatest.adj_edge != null ? hybLatest.adj_edge : hybLatest.edge)
+  const hybLiveEdge = hybLatest1B && (hybLatest1B.adj_edge != null || hybLatest1B.edge != null)
+    ? Number(hybLatest1B.adj_edge != null ? hybLatest1B.adj_edge : hybLatest1B.edge)
     : (hybPExec != null && hybLiveAsk != null ? hybPExec - hybLiveAsk : null);
   const regTv = hybSeb.tau != null ? Number(hybSeb.tau) : (R.tau != null ? Number(R.tau) : null);
   const regCool = hybSeb.cooling_from_peak_c != null ? Number(hybSeb.cooling_from_peak_c)
@@ -1533,17 +1543,20 @@ function sdObsShiftPanel(day){
   }
   let hybVerdictTxt = hybLiveReason;
   let hybVerdictCls = (hybEdgePass && hybAskOk && hybAligned) ? "up" : "";
-  if(hybLatest){
-    if(Number(hybLatest.filled_shares) > 0){
-      hybVerdictTxt = `${hybActLab(hybLatest.action)}成 ${Number(hybLatest.filled_shares).toFixed(1)}股`;
+  if(hybLatest1B){
+    if(Number(hybLatest1B.filled_shares) > 0){
+      hybVerdictTxt = `${hybActLab(hybLatest1B.action)}成 ${Number(hybLatest1B.filled_shares).toFixed(1)}股`;
       hybVerdictCls = "up";
-    } else if(hybLatest.sent){
-      hybVerdictTxt = `已发单 · ${hybLatest.execution_mode || "TAKER_1B"}`;
+    } else if(hybLatest1B.sent){
+      hybVerdictTxt = `已发单 · ${hybLatest1B.execution_mode || "TAKER_1B"}`;
       hybVerdictCls = "up";
     } else {
-      hybVerdictTxt = hybLatest.refusal ? sdRefusalZh(hybLatest.refusal) : "跳过";
+      hybVerdictTxt = hybLatest1B.refusal ? sdRefusalZh(hybLatest1B.refusal) : "跳过";
       hybVerdictCls = "";
     }
+  } else if(hybFilled2BRecs.length > 0){
+    hybVerdictTxt = "未触发 · 已降级由 2B 成交";
+    hybVerdictCls = "";
   }
   const hybStatePill = HS.enabled === true
     ? `<span class="pill up" title="P1主线实盘开启">P1主线 实盘</span>`
@@ -1872,17 +1885,28 @@ function sdObsShiftPanel(day){
       addBoughtObs(r);
     }
   }
+  const bought1BBuckets = new Set();
+  const bought2BBuckets = new Set();
   for(const r of hybStationRecs){
     if(!r) continue;
     if(String(r.action || "BUY").toUpperCase() !== "BUY") continue;
     const isBought = Number(r.filled_shares || 0) > 0 || Boolean(r.sent);
     if(!isBought) continue;
-    if(r.bucket) boughtMBuckets.add(String(r.bucket));
-    if(r.pair_other_bucket) boughtMBuckets.add(String(r.pair_other_bucket));
+    const modeSet = isHyb2BRec(r) ? bought2BBuckets : bought1BBuckets;
+    if(r.bucket){
+      boughtMBuckets.add(String(r.bucket));
+      modeSet.add(String(r.bucket));
+    }
+    if(r.pair_other_bucket){
+      boughtMBuckets.add(String(r.pair_other_bucket));
+      modeSet.add(String(r.pair_other_bucket));
+    }
   }
   const boughtA = boughtABuckets.size > 0;
   const boughtB = boughtBBuckets.size > 0;
-  const boughtM = boughtMBuckets.size > 0;
+  const boughtM1B = bought1BBuckets.size > 0;
+  const boughtM2B = bought2BBuckets.size > 0;
+  const boughtM = boughtM1B;
 
   // 统一温度桶矩阵：基准 5 档 + 超出 ±2 档的活跃/目标温度桶全量展示
   const unifiedBucketGrid = hasReading && zoneBucketList.length ? (() => {
@@ -1929,7 +1953,10 @@ function sdObsShiftPanel(day){
 
       if(showA) stratTags.push(`<i class="sd-os-tbadge seb is-live" title="早盘偏移A 目标：P_seb 概率众数（已买入）">早盘A</i>`);
       if(showB) stratTags.push(`<i class="sd-os-tbadge lane-b is-live" title="午后辅助B 目标：纯P1纠缠双桶（已买入）">辅助B</i>`);
-      if(showM) stratTags.push(`<i class="sd-os-tbadge hyb is-live" title="P1主线目标单桶${hybPExec != null ? `（P_exec ${fmtPct(hybPExec)}）` : ""}（已买入）">P1主线</i>`);
+      if(showM){
+        const is2BCard = Boolean(zb.bucket && bought2BBuckets.has(String(zb.bucket)) && !bought1BBuckets.has(String(zb.bucket)));
+        stratTags.push(`<i class="sd-os-tbadge hyb is-live" title="${is2BCard ? "P1主线 · 2B 降级双桶（已买入）" : `P1主线 · 1B 目标单桶${hybPExec != null ? `（P_exec ${fmtPct(hybPExec)}）` : ""}（已买入）`}">${is2BCard ? "P1主线·2B" : "P1主线"}</i>`);
+      }
 
       const pVal = zb.p_seb != null ? Number(zb.p_seb) : null;
       const edgeVal = zb.p_seb_edge != null ? Number(zb.p_seb_edge) : null;
@@ -2066,32 +2093,36 @@ function sdObsShiftPanel(day){
         stTxt: (boughtB && !activeB) ? `已买入 ${[...boughtBBuckets].join("+")}` : stB.txt,
       },
       {
-        cls: "lane-m", active: activeM, bought: boughtM, tip: tipM,
+        cls: "lane-m", active: activeM, bought: boughtM1B, tip: tipM,
         name: "P1主线 · 1B", hrs: dynSchedM.label,
         target: hybTargetBucket
-          ? `<b>${sdEsc(hybTargetBucket)}${hybPairBucket ? `+${sdEsc(hybPairBucket)}` : ""}</b> · P_exec ${fmtPct(hybPExec)} · 卖一 ${fmtAsk(hybLiveAsk)}`
+          ? `<b>${sdEsc(hybTargetBucket)}</b> · P_exec ${fmtPct(hybPExec)} · 卖一 ${fmtAsk(hybLiveAsk)}`
           : `<span class="muted">P_exec 众数单桶</span>`,
         metric: `Edge <b class="${hybEdgePass ? "up" : ""}">${fmtSPct(hybLiveEdge)}</b> / 门 ${fmtPct(hybEdgeGate)} (${sdEsc(hybCurRegime)}) ${hybMiniGauge}${hybQkStr} · 止损 <b>${HS.enable_stop_loss === false ? "关" : "开"}</b>`,
         stCls: stMCls, stTxt: stMTxt,
         subHtml: hybRegimeCard,
       },
       ...(HS.enable_2b_cover === true ? [(() => {
-        const rec2b = hybStationRecs.find(r => r.action === "BUY" && r.execution_mode === "TAKER_2B" && Number(r.filled_shares || 0) > 0);
-        const st2bCls = rec2b ? "up" : (active2B ? "" : "muted");
+        const rec2b = hybFilled2BRecs.length ? hybFilled2BRecs[0] : null;
+        const tot2bShares = hybFilled2BRecs.reduce((acc, r) => acc + Number(r.filled_shares || 0), 0);
+        const st2bCls = (rec2b || boughtM2B) ? "up" : (active2B ? "" : "muted");
         const st2bTxt = rec2b
-          ? `已成 2B @ ${fmtAsk(rec2b.price)}`
+          ? (rec2b.pair_cost_sum != null ? `已成 2B 合价 ${fmtAsk(rec2b.pair_cost_sum)}` : `已成 2B @ ${fmtAsk(rec2b.price)}`)
           : !active2B
             ? `等待窗口 (${dynSched2B.label})`
             : (hybEdgePass && hybAskOk && hybAligned)
               ? "1B 达标优先"
               : "待命 · 1B 未触发时评估";
+        const pairLabel2B = bought2BBuckets.size >= 2
+          ? [...bought2BBuckets].join("+")
+          : (rec2b ? `${rec2b.bucket || "—"}${rec2b.pair_other_bucket ? `+${rec2b.pair_other_bucket}` : ""}` : "");
         const tgt2b = rec2b
-          ? `<b>${sdEsc(rec2b.bucket || "—")}${rec2b.pair_other_bucket ? `+${sdEsc(rec2b.pair_other_bucket)}` : ""}</b> · 成交 ${sdN(rec2b.filled_shares, 1)} 股`
-          : (hybTargetBucket && hybPairBucket)
-            ? `<b>${sdEsc(hybTargetBucket)}+${sdEsc(hybPairBucket)}</b> · P_exec ${fmtPct(hybPExec)}`
+          ? `<b>${sdEsc(pairLabel2B)}</b> · 成交 ${sdN(tot2bShares, 1)} 股`
+          : (hybLatest2B && hybLatest2B.bucket)
+            ? `<b>${sdEsc(hybLatest2B.bucket)}${hybPairBucket && !String(hybLatest2B.bucket).includes("+") ? `+${sdEsc(hybPairBucket)}` : ""}</b>${hybLatest2B.p_exec != null ? ` · P_exec ${fmtPct(hybLatest2B.p_exec)}` : ""}`
             : `<span class="muted">相邻互补双桶（1B 降级承接）</span>`;
         return {
-          cls: "lane-2b", active: active2B, bought: Boolean(rec2b), tip: dynSched2B.tip || "P1主线 · 2B 双桶（1B 未触发或弱把握被拒时原生降级评估）",
+          cls: "lane-2b", active: active2B, bought: Boolean(rec2b || boughtM2B), tip: dynSched2B.tip || "P1主线 · 2B 双桶（1B 未触发或弱把握被拒时原生降级评估）",
           name: "P1主线 · 2B", hrs: dynSched2B.label,
           target: tgt2b,
           metric: `纯 τ≥<b>${fmtPct(HS.min_tau_2b)}</b> · 双腿 ≥<b>${fmtPct(HS.min_leg_p_exec_2b)}</b> / 合 ≥<b>${fmtPct(HS.min_pair_p_exec)}</b> · 合价 <b>${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}</b> · EV ≥<b>${fmtPct(HS.min_pair_share_ev_roi_2b)}</b>`,
