@@ -1434,6 +1434,14 @@ a.mkt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pseb-ch-live{margin-top:auto;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent);display:flex;flex-direction:column;gap:4px}
 .pseb-ch-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
 .pseb-ch-ret{margin-top:10px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--text) 3%,var(--card));border:1px dashed var(--line);font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pseb-dyn-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.pseb-dyn-item{background:color-mix(in srgb,var(--text) 2.5%,var(--card));border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:7px;padding:8px 10px}
+.pseb-dyn-item.off{opacity:.65;border-style:dashed}
+.pseb-dyn-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.pseb-dyn-top b{font-size:12.5px;color:var(--text)}
+.pseb-dyn-val{font-size:13px;font-weight:700;color:var(--text);margin-top:3px}
+.pseb-dyn-sub{font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.45}
+.pseb-dyn-raw{font-size:10.5px;color:var(--muted);margin-top:3px}
 .os-tab{width:100%;border-collapse:collapse;font-size:12px}
 .os-tab th{font-size:11px;color:var(--muted);font-weight:600;padding:3px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .os-tab th:first-child,.os-tab td:first-child{text-align:left}

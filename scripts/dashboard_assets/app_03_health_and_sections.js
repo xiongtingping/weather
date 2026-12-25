@@ -2601,6 +2601,26 @@ function psebPhysicsBoard(){
     </details>
   </div>`;
 
+  const _sigm = z => 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, Number(z)))));
+  const _rhoPct = (m, t) => (m && m.a0 != null && m.a1 != null && m.a2 != null)
+    ? `${(100 * _sigm(Number(m.a0) + Number(m.a1) * t + Number(m.a2) * t * t)).toFixed(0)}%`
+    : "—";
+  const _scalX = (arr, t) => {
+    if (!Array.isArray(arr) || arr.length < 3) return "—";
+    const rem = 1 - t;
+    return `${Math.exp(Number(arr[0]) + Number(arr[1]) * rem + Number(arr[2]) * t * rem).toFixed(2)}×`;
+  };
+  const _nuMult = nu => (nu != null && Number(nu) > 2) ? `${(Number(nu) / (Number(nu) - 2)).toFixed(2)}×` : "—";
+  const mixFs = GMT_FS.mixture_params || [];
+  const mixRetired = mixFs.length >= 4 && Number(mixFs[0]) <= -19 && Number(mixFs[1]) === 0 && Number(mixFs[2]) === 0 && Number(mixFs[3]) === 0;
+  const advFs = GMT_FS.adv_mixture_params || [];
+  const advMo = GMT_MO.adv_mixture_params || [];
+  const advPFs = advFs.length >= 1 ? `${(100 * _sigm(advFs[0])).toFixed(1)}%` : "—";
+  const advPMo = advMo.length >= 1 ? `${(100 * _sigm(advMo[0])).toFixed(1)}%` : "—";
+  const advKFs = advFs.length >= 3 ? `${(100 * Number(advFs[2])).toFixed(0)}%` : "—";
+  const advKMo = advMo.length >= 3 ? `${(100 * Number(advMo[2])).toFixed(0)}%` : "—";
+  const kapPct = GMT_FS.m4_rho_damp_kappa != null ? `${(100 * Number(GMT_FS.m4_rho_damp_kappa)).toFixed(0)}%` : "—";
+
   const p1VerS = SB.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
   return `<h2>P_seb 物理层 · Stage-A 通道 / 算子 / 均值 / 方差白盒（${h(p1VerS)}）</h2>
   <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；输出纯物理先验分布 <code>P_seb</code>，严格与 Stage-B 信息融合解耦。</p>
@@ -2622,20 +2642,69 @@ function psebPhysicsBoard(){
   <details class="note pseb-fold pseb-fold-deep" open>
     <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
     <div class="grid g2" style="margin-top:8px">
-      <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
-        <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
-          <tr><td class="mono">a0 / a1 / a2</td><td class="mono">${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)}</td><td class="mono">${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</td><td class="muted">实况偏离传导率 ρ(τ)</td></tr>
-          <tr><td class="mono">b0_rem</td><td class="mono">${f4(FS.b0_rem)}</td><td class="mono">${f4(MO.b0_rem)}</td><td class="muted">剩余日照基准项 b₀·rem</td></tr>
-          <tr><td class="mono">m4_kappa / ν</td><td class="mono">${GMT_FS.m4_rho_damp_kappa ?? "—"} / <b>${FS.nu ?? "—"}</b></td><td class="mono">${GMT_MO.m4_rho_damp_kappa ?? "—"} / <b>${MO.nu ?? "—"}</b></td><td class="muted">收敛阻尼 κ / Student-t 自由度</td></tr>
-          <tr><td class="mono">s_cal_oof_3</td><td class="mono">${fmtArr(GMT_FS.s_cal_oof_3)}</td><td class="mono">${fmtArr(GMT_MO.s_cal_oof_3)}</td><td class="muted">OOF 尺度标定 [s0, s1, s2]</td></tr>
-        </tbody></table>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <b>模块 ② · 全队动力学与 M4 阻尼变速箱</b>
+          <span class="pill" style="font-size:10.5px">含卫星 vs 纯报文对比</span>
+        </div>
+        <div class="pseb-dyn-list">
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top"><b>实况温差传导率 ρ(τ)</b><span class="pill" style="font-size:10px">早 → 午 → 晚</span></div>
+            <div class="pseb-dyn-val mono">早盘 ${_rhoPct(FS, 0.1)} → 午间 ${_rhoPct(FS, 0.5)} → 临近峰值 ${_rhoPct(FS, 0.9)}</div>
+            <div class="pseb-dyn-sub">白天越往后，当前实况偏离盘前曲线的温差，传导到今日最高温的比例越高（纯报文：${_rhoPct(MO, 0.1)} → ${_rhoPct(MO, 0.5)} → ${_rhoPct(MO, 0.9)}）。</div>
+            <div class="pseb-dyn-raw mono">底层系数 [a0, a1, a2]：卫星 ${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)} ｜ 纯报文 ${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</div>
+          </div>
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top"><b>早盘剩余日照基准偏置 b₀·rem</b></div>
+            <div class="pseb-dyn-val mono">开盘基准 ${f3(FS.b0_rem)}°C <span class="muted" style="font-weight:400;font-size:11.5px">（纯报文 ${f3(MO.b0_rem)}°C）</span></div>
+            <div class="pseb-dyn-sub">早盘留出微小基准修正，随白天进度线性衰减，过峰后严格归 0°C。</div>
+          </div>
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top"><b>M4 趋同刹车 κ &amp; 重尾缓冲 ν</b></div>
+            <div class="pseb-dyn-val mono">最高降传导 ${kapPct} ｜ 重尾自由度 ν=${FS.nu ?? "—"} <span class="muted" style="font-weight:400;font-size:11.5px">（尾部方差 ${_nuMult(FS.nu)} · 纯报文 ν=${MO.nu ?? "—"}）</span></div>
+            <div class="pseb-dyn-sub">盘中实况与预报趋同时自动给传导率踩刹车（防追高洗盘）；Student-t 重尾防止单日极端天气导致过度自信。</div>
+          </div>
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top"><b>全天预测宽度校准倍率 s_cal</b></div>
+            <div class="pseb-dyn-val mono">早盘 ${_scalX(GMT_FS.s_cal_oof_3, 0.1)} → 午间 ${_scalX(GMT_FS.s_cal_oof_3, 0.5)} → 过峰 ${_scalX(GMT_FS.s_cal_oof_3, 0.9)}</div>
+            <div class="pseb-dyn-sub">对原始标准差 σ<sub>fut</sub> 按时段做样本外微缩放（&lt;1× 表示略微收紧；纯报文：${_scalX(GMT_MO.s_cal_oof_3, 0.1)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.5)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.9)}）。</div>
+            <div class="pseb-dyn-raw mono">底层 [s0, s1, s2]：卫星 [${fmtArr(GMT_FS.s_cal_oof_3)}] ｜ 纯报文 [${fmtArr(GMT_MO.s_cal_oof_3)}]</div>
+          </div>
+        </div>
       </div>
-      <div class="card"><div class="muted">模块 ② · 三态突破混合分支（辐射破雾 + 冷垫平流 + A2Floor 重尾垫层）</div>
-        <table style="margin-top:6px;width:auto"><thead><tr><th>分支</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理机制</th></tr></thead><tbody>
-          <tr><td><b>辐射破雾</b> [a0,a1,a2,k]</td><td class="mono">${fmtArr(GMT_FS.mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.mixture_params)}</td><td class="muted">低云/雾抬升时概率跃迁至暖态 μ_bk</td></tr>
-          <tr><td><b>平流突破</b> [b0,b2,k1]</td><td class="mono">${fmtArr(GMT_FS.adv_mixture_params)}</td><td class="mono">${fmtArr(GMT_MO.adv_mixture_params)}</td><td class="muted">峰后/锋面暖平流击穿冷垫 μ_adv</td></tr>
-          <tr><td><b>A2Floor</b> [ε,σ,ν]</td><td class="mono" colspan="2">${A2.eps_tail ?? "—"} / ${A2.sigma_tail_c ?? "—"}°C / ${A2.nu_tail ?? "—"}（0-DOF 固定）</td><td class="muted">早中盘极端突变重尾垫层，23h 归零</td></tr>
-        </tbody></table>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <b>模块 ② · 三态突破混合分支</b>
+          <span class="pill" style="font-size:10.5px">常态锁态之外的防突变分支</span>
+        </div>
+        <div class="pseb-dyn-list">
+          <div class="pseb-dyn-item${mixRetired ? " off" : ""}">
+            <div class="pseb-dyn-top">
+              <b>① 辐射破雾跃迁分支</b>
+              ${mixRetired ? '<span class="pill" style="font-size:10px">已退役归零</span>' : '<span class="pill green" style="font-size:10px">活跃</span>'}
+            </div>
+            <div class="pseb-dyn-val">${mixRetired ? "权重恒为 0%（v29 起原地退役）" : `参数 [${fmtArr(mixFs)}]`}</div>
+            <div class="pseb-dyn-sub">${mixRetired ? "旧版二元破雾跃迁已退役，低云/雾抬升破盖现由 φ[24] 连续算子平滑处理。" : "低云/雾抬升时概率跃迁至暖态 μ_bk。"}</div>
+            <div class="pseb-dyn-raw mono">底层 [a0, a1, a2, k]：卫星 [${fmtArr(GMT_FS.mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.mixture_params)}]</div>
+          </div>
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top">
+              <b>② 冷垫暖平流突破分支</b>
+              <span class="pill green" style="font-size:10px">活跃运行</span>
+            </div>
+            <div class="pseb-dyn-val mono">基准跃迁概率 ${advPFs} ｜ 向暖补拉冷垫缺口的 ${advKFs}</div>
+            <div class="pseb-dyn-sub">当锋面或峰后强暖平流冲破冷垫时，分出暖态分支防止低估突破（纯报文：概率 ${advPMo} · 补拉 ${advKMo}）。</div>
+            <div class="pseb-dyn-raw mono">底层 [b0, b2, k1]：卫星 [${fmtArr(GMT_FS.adv_mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.adv_mixture_params)}]</div>
+          </div>
+          <div class="pseb-dyn-item">
+            <div class="pseb-dyn-top">
+              <b>③ A2Floor 极端突变重尾安全垫</b>
+              <span class="pill" style="font-size:10px">0-DOF 固定护栏</span>
+            </div>
+            <div class="pseb-dyn-val mono">早盘保底 ${A2.eps_tail != null ? (100 * Number(A2.eps_tail)).toFixed(1) + "%" : "0.8%"} 权重 · 宽度 ±${A2.sigma_tail_c ?? "1.25"}°C · ν=${A2.nu_tail ?? "5"}</div>
+            <div class="pseb-dyn-sub">早中盘保留极小比例的宽重尾兜底，防止突发极端变天引发零概率爆仓；23h 自动归零。</div>
+          </div>
+        </div>
       </div>
     </div>
     ${regBox}
