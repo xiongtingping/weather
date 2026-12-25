@@ -2313,15 +2313,25 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     ortho_v36_4 = doc.get("stage_a_ortho_v36_4") if isinstance(doc.get("stage_a_ortho_v36_4"), Mapping) else {}
     ortho_enabled = bool(ortho_v36_4.get("enabled"))
     warm_adv_mode = str(ortho_v36_4.get("warm_adv_mode") or "legacy") if ortho_enabled else "legacy"
+    foehn_mode = str(ortho_v36_4.get("foehn_mode") or "legacy") if ortho_enabled else "legacy"
+    rain_mode = str(ortho_v36_4.get("rain_mode") or "legacy") if ortho_enabled else "legacy"
+    scale_dev_mode = str(ortho_v36_4.get("scale_dev_mode") or "legacy") if ortho_enabled else "legacy"
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
+    react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
+    if scale_dev_mode in ("cold_dev", "abs_dev"):
+        react_scale.add(5)
     ret_mean_base = set(int(i) for i in (doc.get("retired_mean_slots") or []))
     ret_mean_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_mean_slots") or []))
     ret_mean = (ret_mean_base | ret_mean_fs) - react_mean
     if warm_adv_mode == "retire":
         ret_mean.add(20)
+    if foehn_mode == "retire":
+        ret_mean.add(6)
+    if rain_mode == "retire":
+        ret_mean.add(4)
     ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
     ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
-    ret_scale = ret_scale_base | ret_scale_fs
+    ret_scale = (ret_scale_base | ret_scale_fs) - react_scale
     ret_pool = set(int(i) for i in (doc.get("retired_pool_slots") or []))
 
     eff_mean_slot_specs: list[tuple[int, str, str, str, str]] = []
@@ -2335,10 +2345,25 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "ua_warm_adv_obs", ch, "实况确认高空暖平流镜像 (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 20 and warm_adv_mode == "retire":
             eff_mean_slot_specs.append((idx, code, "退役冻结", "旧盘前高空平流（v36.6 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 4 and rain_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "日间降水分数（v36.7 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 6 and foehn_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "焚风/离岸风（v36.7 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 6 and foehn_mode == "obs_gate":
+            eff_mean_slot_specs.append((idx, "foehn_warm_obs", ch, "实况确认焚风/离岸暖平流 (TIER_A)", ">=0"))
         elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
             eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
         else:
             eff_mean_slot_specs.append((idx, code, ch, lbl, bnd))
+
+    eff_scale_slot_specs: list[tuple[int, str, str, str]] = []
+    for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS:
+        if ortho_enabled and idx == 5 and scale_dev_mode == "abs_dev":
+            eff_scale_slot_specs.append((idx, "abs_tdev_bifurc", "盘中双向偏离分叉尺度 tanh(|t_dev|/2.5)·rem (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 5 and scale_dev_mode == "cold_dev":
+            eff_scale_slot_specs.append((idx, "cold_tdev_bifurc", "盘中冷偏离分叉尺度 tanh(max(0,-t_dev)/2.0)·rem (TIER_A)", ">=0"))
+        else:
+            eff_scale_slot_specs.append((idx, code, lbl, bnd))
 
     foehn_configured_stations: set[str] | None = None
     try:
@@ -2450,7 +2475,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         })
 
     scale_slots = []
-    for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS:
+    for idx, code, lbl, bnd in eff_scale_slot_specs:
         elig_vals = [float(v[33 + idx]) for k, v in ss_items if _is_slot_eligible("scale", idx, _ss_station_code(k))]
         st_dist = _dist_stats(elig_vals, d=4)
         scale_slots.append({
@@ -2541,7 +2566,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         return med, mad
 
     active_mean_specs = [(idx, code, lbl, bnd) for idx, code, _ch, lbl, bnd in eff_mean_slot_specs if idx not in ret_mean]
-    active_scale_specs = [(idx, code, lbl, bnd) for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS if idx not in ret_scale]
+    active_scale_specs = [(idx, code, lbl, bnd) for idx, code, lbl, bnd in eff_scale_slot_specs if idx not in ret_scale]
 
     dyn_vals: dict[str, list[float]] = {"b0": [], "rho05": [], "nu": [], "s0": [], "c_tau": []}
     mean_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_mean_specs}

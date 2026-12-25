@@ -2566,6 +2566,9 @@ def validate_artifact(
             from . import stage_a_v36_4_ortho_operators as _v36_4_ortho
             _v36_4_cfg_val = _v36_4_ortho.get_v36_4_ortho_cfg(doc)
             _v36_4_react_set = set(_v36_4_ortho.v36_4_reactivated_mean_bounds(_v36_4_cfg_val).keys())
+            _v36_7_react_scale_set = set(
+                getattr(_v36_4_ortho, "v36_7_reactivated_scale_bounds", lambda _c: {})(_v36_4_cfg_val).keys()
+            )
             if caps.is_v22_plus:
                 if list(doc.get("retired_scale_slots") or []) != list(caps.retired_scale_slots):
                     raise ContractError("seb_p1_artifact_v22_retired_scale_slots_invalid")
@@ -2606,7 +2609,7 @@ def validate_artifact(
                     if resolve_mode_stage_a_physics_schema(doc, mode_name) == STAGE_A_PHYSICS_SCHEMA_V34:
                         if any(float(vec[4 + j]) != 0.0 for j in V34_FULL_SAT_RETIRED_MEAN_SLOTS if j not in _v36_4_react_set):
                             raise ContractError(f"seb_p1_artifact_v34_frozen_mean_slot_nonzero:{mode_name}:{key}")
-                        if any(float(vec[33 + k]) != 0.0 for k in V34_FULL_SAT_RETIRED_SCALE_SLOTS):
+                        if any(float(vec[33 + k]) != 0.0 for k in V34_FULL_SAT_RETIRED_SCALE_SLOTS if k not in _v36_7_react_scale_set):
                             raise ContractError(f"seb_p1_artifact_v34_frozen_scale_slot_nonzero:{mode_name}:{key}")
         if eff_strict_dual and _v36_4_cfg_val is None:
             dual_bad = stage_a_dual_mode_sign_violations(doc)

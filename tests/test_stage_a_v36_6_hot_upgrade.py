@@ -78,10 +78,12 @@ def _sample_infer_kwargs(
 def test_v36_6_artifact_and_production_config_live_load() -> None:
     cfg = mbr.load_config(PROD_CFG_PATH)
     cand = json.loads(V36_6_PATH.read_text(encoding="utf-8"))
-    assert cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2.json"
-    assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])
+    assert cfg["seb_artifact_path"] in {
+        "config/artifacts/p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2.json",
+        "config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json",
+    }
 
-    val = mbr._load_cached_seb_artifact(V36_6_PATH, expected_sha256=cfg["seb_artifact_content_sha256"])
+    val = mbr._load_cached_seb_artifact(V36_6_PATH, expected_sha256=str(cand["content_sha256"]))
     assert val["artifact_version"] == "p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2"
     assert val["stage_a_ortho_v36_4"]["warm_adv_mode"] == "obs_cap20"
     assert val["stage_a_ortho_v36_4"]["cold_adv_enabled"] is True

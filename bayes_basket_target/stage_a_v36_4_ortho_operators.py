@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Pure-function Stage-A v36.6 Orthogonal Operators (Rebound + Basin Cap-Lock + Obs-Confirmed Cold/Warm Advection).
+"""Pure-function Stage-A v36.7 Orthogonal Operators & Physics-Kernel Scale Upgrade.
 
-Strictly isolated sandbox module under `/Users/xiong/weather_ssd/scratch/v36_6_phi20_obs_mirror_arena/`.
-Supports `warm_adv_mode`:
-  - "legacy"    (default, bit-exact `0.0` drift vs live `v36.5` / `v36.4b`)
-  - "retire"    (`phi[20] = 0.0`, removes legacy pre-market P0 double-counting)
-  - "obs_cap20" (`phi[20] = max(0, phi_leg[20]) * clip(t_dev_eff / 1.5, 0, 1) >= 0`, pure intraday mirror with cap_20)
-  - "obs_nocap" (`phi[20] = max(0, ua_adv_raw) * clip(t_dev_eff / 1.5, 0, 1) * act_c >= 0`, pure intraday mirror no cap)
+Strictly isolated sandbox module under `/Users/xiong/weather_ssd/scratch/v36_7_full_spectrum_xray/`.
+Strictly backward-compatible superset of live `v36.6` (`stage_a_v36_4_ortho_operators.py`):
+  - `scale_dev_mode`:
+      - "legacy"   (default, bit-exact `0.0` drift vs live `v36.6`: `xsc[:, 5] == 0.0`)
+      - "cold_dev" (`xsc[:, 5] = tanh(max(0, -t_dev_eff) / 2.0) * rem`, >=0 monotonic cold-pool bifurcation scale)
+      - "abs_dev"  (`xsc[:, 5] = tanh(|t_dev_eff| / 2.5) * rem`, >=0 monotonic symmetric disagreement scale)
+  - `foehn_mode`:
+      - "legacy"   (default, bit-exact parity vs live `v36.6`)
+      - "retire"   (`phi[:, 6] = 0.0`, removes pre-market static wind double-counting)
+      - "obs_gate" (`phi[:, 6] = max(0, phi[:, 6]) * clip(t_dev_eff / 1.5, 0, 1)`, pure intraday confirmation)
+  - `rain_mode`:
+      - "legacy"   (default, bit-exact parity vs live `v36.6`)
+      - "retire"   (`phi[:, 4] = 0.0` AFTER `phi[:, 14]` convective rebound reads `rain_unit`)
+      - "obs_gate" (`phi[:, 4] = phi[:, 4] * clip(-t_dev_eff / 1.5, 0, 1)` AFTER `phi[:, 14]`)
 """
 from __future__ import annotations
 
@@ -18,10 +26,14 @@ import numpy as np
 ORTHO_V36_4_SCHEMA = "stage_a_v36_4_ortho_operators_v1"
 ORTHO_V36_5_SCHEMA = "stage_a_v36_5_ortho_operators_v1"
 ORTHO_V36_6_SCHEMA = "stage_a_v36_6_ortho_operators_v1"
+ORTHO_V36_7_SCHEMA = "stage_a_v36_7_ortho_operators_v1"
 SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
 VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
 TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
 VALID_WARM_ADV_MODES: tuple[str, ...] = ("legacy", "retire", "obs_cap20", "obs_nocap")
+VALID_SCALE_DEV_MODES: tuple[str, ...] = ("legacy", "cold_dev", "abs_dev")
+VALID_FOEHN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
+VALID_RAIN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
 
 ACT_BASE: float = 0.15
 ACT_SPAN: float = 0.85
@@ -36,6 +48,10 @@ XSC6_REB_GAIN: float = 0.50
 XSC7_REB_GAIN: float = 0.35
 COLD_ADV_OBS_SCALE_C: float = 1.50
 WARM_ADV_OBS_SCALE_C: float = 1.50
+FOEHN_OBS_SCALE_C: float = 1.50
+RAIN_OBS_SCALE_C: float = 1.50
+SCALE_COLD_DEV_C: float = 2.00
+SCALE_ABS_DEV_C: float = 2.50
 ACT_EPS: float = 1e-4
 
 
@@ -66,6 +82,15 @@ def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tu
     return out
 
 
+def v36_7_reactivated_scale_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tuple[float, float]]:
+    if not isinstance(cfg, Mapping) or not bool(cfg.get("enabled")):
+        return {}
+    sm = str(cfg.get("scale_dev_mode", "legacy"))
+    if sm in ("cold_dev", "abs_dev"):
+        return {5: (0.0, 2.0)}
+    return {}
+
+
 def apply_v36_4_ortho_vec(
     phi_in: np.ndarray,
     xsc_in: np.ndarray,
@@ -80,9 +105,18 @@ def apply_v36_4_ortho_vec(
     cold_adv_enabled: bool = False,
     ua_adv_raw: np.ndarray | None = None,
     warm_adv_mode: str = "legacy",
+    scale_dev_mode: str = "legacy",
+    foehn_mode: str = "legacy",
+    rain_mode: str = "legacy",
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
+    if scale_dev_mode not in VALID_SCALE_DEV_MODES:
+        raise ValueError(f"Unknown scale_dev_mode: {scale_dev_mode!r}")
+    if foehn_mode not in VALID_FOEHN_MODES:
+        raise ValueError(f"Unknown foehn_mode: {foehn_mode!r}")
+    if rain_mode not in VALID_RAIN_MODES:
+        raise ValueError(f"Unknown rain_mode: {rain_mode!r}")
 
     phi = np.asarray(phi_in, dtype=np.float64).copy()
     xsc = np.asarray(xsc_in, dtype=np.float64).copy()
@@ -112,6 +146,28 @@ def apply_v36_4_ortho_vec(
         phi[:, 14] = np.tanh(DIP_COOL_COEF * cool_day + DIP_RAIN_COEF * rain_unit) * g_reb * act_c
         xsc[:, 6] = xsc[:, 6] * (1.0 + XSC6_REB_GAIN * g_reb)
         xsc[:, 7] = xsc[:, 7] * (1.0 + XSC7_REB_GAIN * g_reb)
+
+    # v36.7 rain_mode (applied AFTER phi[:, 14] convective rebound has already consumed rain_unit)
+    if rain_mode == "retire":
+        phi[:, 4] = 0.0
+    elif rain_mode == "obs_gate":
+        if tdev is None:
+            raise ValueError("rain_mode='obs_gate' requires finite tdev")
+        td_r = np.asarray(tdev, dtype=np.float64)
+        if not np.all(np.isfinite(td_r)):
+            raise ValueError("rain_mode='obs_gate' received non-finite tdev")
+        phi[:, 4] = 0.0 if metar_only else (np.maximum(0.0, phi[:, 4]) * np.clip(-td_r / RAIN_OBS_SCALE_C, 0.0, 1.0))
+
+    # v36.7 foehn_mode (eliminates bare wind-sector double-counting atop live 19M P0 v17.4)
+    if foehn_mode == "retire":
+        phi[:, 6] = 0.0
+    elif foehn_mode == "obs_gate":
+        if tdev is None:
+            raise ValueError("foehn_mode='obs_gate' requires finite tdev")
+        td_f = np.asarray(tdev, dtype=np.float64)
+        if not np.all(np.isfinite(td_f)):
+            raise ValueError("foehn_mode='obs_gate' received non-finite tdev")
+        phi[:, 6] = np.maximum(0.0, phi[:, 6]) * np.clip(td_f / FOEHN_OBS_SCALE_C, 0.0, 1.0)
 
     if cap_lock_enabled:
         phi, xsc = _apply_cap_lock_vec(
@@ -155,6 +211,18 @@ def apply_v36_4_ortho_vec(
             cold_mag = np.maximum(0.0, -ua_a)
             g_cold_obs = np.clip(-td_a / COLD_ADV_OBS_SCALE_C, 0.0, 1.0)
             phi[:, 21] = cold_mag * g_cold_obs * act_c
+
+    # v36.7 Physics-Kernel Scale Upgrade: intraday forecast-observation bifurcation uncertainty in xsc[:, 5]
+    if scale_dev_mode != "legacy":
+        if tdev is None:
+            raise ValueError(f"scale_dev_mode={scale_dev_mode!r} requires finite tdev")
+        td_s = np.asarray(tdev, dtype=np.float64)
+        if not np.all(np.isfinite(td_s)):
+            raise ValueError(f"scale_dev_mode={scale_dev_mode!r} received non-finite tdev")
+        if scale_dev_mode == "cold_dev":
+            xsc[:, 5] = np.tanh(np.maximum(0.0, -td_s) / SCALE_COLD_DEV_C) * rem_c
+        elif scale_dev_mode == "abs_dev":
+            xsc[:, 5] = np.tanh(np.abs(td_s) / SCALE_ABS_DEV_C) * rem_c
 
     return phi, xsc
 
@@ -241,6 +309,9 @@ def apply_v36_4_ortho_scalar(
         cold_adv_enabled=bool(cfg.get("cold_adv_enabled", False)),
         ua_adv_raw=ua_arr,
         warm_adv_mode=str(cfg.get("warm_adv_mode", "legacy")),
+        scale_dev_mode=str(cfg.get("scale_dev_mode", "legacy")),
+        foehn_mode=str(cfg.get("foehn_mode", "legacy")),
+        rain_mode=str(cfg.get("rain_mode", "legacy")),
     )
     return p2[0], x2[0]
 
@@ -256,10 +327,16 @@ def validate_v36_4_sign_hygiene(
     cfg = get_v36_4_ortho_cfg(doc)
     react = v36_4_reactivated_mean_bounds(cfg)
     warm_mode = str((cfg or {}).get("warm_adv_mode", "legacy"))
+    foehn_mode = str((cfg or {}).get("foehn_mode", "legacy"))
+    rain_mode = str((cfg or {}).get("rain_mode", "legacy"))
 
     mean_bounds = dict(seb_p1_mod.V22_THETA_SIGN_BOUNDS)
     if warm_mode == "retire":
         mean_bounds[20] = (0.0, 0.0)
+    if foehn_mode == "retire":
+        mean_bounds[6] = (0.0, 0.0)
+    if rain_mode == "retire":
+        mean_bounds[4] = (0.0, 0.0)
     for sl, (lo_b, hi_b) in react.items():
         mean_bounds[int(sl)] = (
             0.0 if lo_b >= 0.0 else None,
@@ -310,6 +387,9 @@ def attach_v36_4_ortho_config_to_artifact(
     cap_lock_mode: str = "lid_lo_cold_noadv",
     cold_adv_enabled: bool = True,
     warm_adv_mode: str = "obs_cap20",
+    scale_dev_mode: str = "legacy",
+    foehn_mode: str = "legacy",
+    rain_mode: str = "legacy",
     dof_full_sat: int | None = None,
     dof_no_sat: int | None = None,
     seb_p1_mod: Any = None,
@@ -347,8 +427,10 @@ def attach_v36_4_ortho_config_to_artifact(
         + ([10] if cap_lock_enabled else [])
         + ([21] if cold_adv_enabled else [])
     )
+    react_scale_slots = [5] if scale_dev_mode in ("cold_dev", "abs_dev") else []
+    is_v36_7 = (scale_dev_mode != "legacy" or foehn_mode != "legacy" or rain_mode != "legacy")
     out["stage_a_ortho_v36_4"] = {
-        "schema": ORTHO_V36_6_SCHEMA if warm_adv_mode != "legacy" else ORTHO_V36_5_SCHEMA,
+        "schema": ORTHO_V36_7_SCHEMA if is_v36_7 else (ORTHO_V36_6_SCHEMA if warm_adv_mode != "legacy" else ORTHO_V36_5_SCHEMA),
         "enabled": True,
         "rebound_enabled": bool(rebound_enabled),
         "cap_lock_enabled": bool(cap_lock_enabled),
@@ -357,7 +439,14 @@ def attach_v36_4_ortho_config_to_artifact(
         "cold_adv_obs_scale_c": float(COLD_ADV_OBS_SCALE_C) if cold_adv_enabled else None,
         "warm_adv_mode": str(warm_adv_mode),
         "warm_adv_obs_scale_c": float(WARM_ADV_OBS_SCALE_C) if warm_adv_mode in ("obs_cap20", "obs_nocap") else None,
+        "scale_dev_mode": str(scale_dev_mode),
+        "scale_dev_scale_c": (float(SCALE_COLD_DEV_C) if scale_dev_mode == "cold_dev" else (float(SCALE_ABS_DEV_C) if scale_dev_mode == "abs_dev" else None)),
+        "foehn_mode": str(foehn_mode),
+        "foehn_obs_scale_c": float(FOEHN_OBS_SCALE_C) if foehn_mode == "obs_gate" else None,
+        "rain_mode": str(rain_mode),
+        "rain_obs_scale_c": float(RAIN_OBS_SCALE_C) if rain_mode == "obs_gate" else None,
         "reactivated_mean_slots": react_slots,
+        "reactivated_scale_slots": react_scale_slots,
         "sat_zero_slots_metar_only": list(SAT_ZERO_SLOTS),
         "dof_full_sat_96ss": dof_full_sat,
         "dof_metar_only_96ss": dof_no_sat,
