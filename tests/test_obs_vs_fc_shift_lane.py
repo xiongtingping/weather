@@ -647,7 +647,7 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     assert lane_cfg["walk_ticks_b"] == 1
     assert (
         lane_cfg["enable_sub_lane_a"] is True
-        and lane_cfg["enable_sub_lane_b"] is True
+        and lane_cfg["enable_sub_lane_b"] is False
         and lane_cfg["enable_sub_lane_c"] is False
     )
     assert lane_cfg["entry_local_hours_b"] == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]

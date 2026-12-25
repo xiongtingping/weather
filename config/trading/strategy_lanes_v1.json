@@ -1,6 +1,6 @@
 {
   "schema": "basket_strategy_lanes_v1",
-  "updated_at_utc": "2026-12-23T16:45:00Z",
+  "updated_at_utc": "2026-12-25T03:55:00Z",
   "rationale": "Active lanes (2026-12-23 Plan A: 0-DOF Bayes-Product Dominance 1B Gate + p1_bid_net Net-EV Stop): (1) Execution order OBS_A (morning pure P_seb shift, min_tau_pos_a=min_tau_neg_a=0.35) -> P1主线 (pure-P1 primary, dedup_mode=none, zero OBS_B interference) -> OBS_B (pure-P1 auxiliary 2B, use_pure_p1_b=true, dedup_mode=decouple_a_yield_b yields to active SEB while keeping a_blocks_b). (2) OBS_A: linear spread penalty spread_penalty_frac_a=0.50 & spread_penalty_free_a=0.0, min_seb_shift_lead_a=0.0, require_sky_agreement_a=false, wind agreement=true. (3) seb_edge_stop: pure-P1 normalized Shannon entropy brake P_exec = max(0, P1 - 0.055*H_norm(P1)) + pure Kelly 0.28*(1-ask) + falling-knife 0.35*drop*(1-ask) + 0-DOF TAKER_1B Bayes-product dominance gate (require_bayes_product_dominance_1b=true, natural fallback to TAKER_2B) + 0-DOF realizable net-bid EV stop-loss (stop_policy=p1_bid_net).",
   "lanes": {
     "basket": {
@@ -21,7 +21,7 @@
       "stake_usdc_a": 1.0,
       "stake_usdc_b": 3.0,
       "enable_sub_lane_a": true,
-      "enable_sub_lane_b": true,
+      "enable_sub_lane_b": false,
       "enable_sub_lane_c": false,
       "entry_local_hours_a": [
         7,

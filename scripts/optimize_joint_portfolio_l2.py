@@ -418,8 +418,9 @@ def simulate_joint_portfolio(
     near_peak_tau_b = float(p.get("near_peak_tau_b", cfg_obs.get("near_peak_tau_b", 9.0) if cfg_obs.get("near_peak_tau_b") is not None else 9.0))
     near_peak_h2p_b = float(p.get("near_peak_h2p_b", cfg_obs.get("near_peak_h2p_b") if cfg_obs.get("near_peak_h2p_b") is not None else -99.0))
     req_zone0_b = bool(p.get("require_zone_zero_b", cfg_obs.get("require_zone_zero_b", False)))
+    enable_b = bool(p.get("enable_sub_lane_b", cfg_obs.get("enable_sub_lane_b", True)))
     min_h_b = int(p.get("min_hour_b", min(cfg_obs["entry_local_hours_b"])))
-    hours_b = {int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= min_h_b}
+    hours_b = ({int(h) for h in cfg_obs["entry_local_hours_b"] if int(h) >= min_h_b} if enable_b else set())
     allow_b_after_a = bool(p.get("allow_b_after_dead_a", cfg_obs.get("allow_b_after_dead_a", True)))
 
     # --- 4. Hybrid lane (SEB) physical timing, non-double-stacked tau/h2p, and falling-knife knobs ---
