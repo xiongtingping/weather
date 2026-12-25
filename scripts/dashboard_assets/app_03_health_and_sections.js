@@ -2421,7 +2421,7 @@ function psebPhysicsBoard(){
   const profKeys = Object.keys(SB.station_season_profiles || {}).sort();
   const pausedList = PST.filter(r => r.is_paused).map(r => r.station_id);
   const defSt = profKeys.includes("KLAX") ? "KLAX" : (pausedList.find(s => profKeys.includes(s)) || profKeys[0] || "");
-  const stInspectorBox = profKeys.length ? `<div id="pseb-st-inspector" class="os-box" style="margin-top:10px">
+  const stInspectorBox = profKeys.length ? `<div id="pseb-st-inspector" class="os-box pseb-sec-indigo" style="margin-top:14px">
     <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <span>模块 ① · 单站 × 季节 49 维参数透视（warm vs cool vs 全网中位 · 地理 Atlas 胶囊）</span>
       <label style="font-size:12px;font-weight:400">选择站点：
@@ -2448,7 +2448,7 @@ function psebPhysicsBoard(){
     <td class="mono">${p.zero_count} / ${p.total}</td>
     <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
-  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold" style="margin-top:10px">
+  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}">
     <summary><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
     <div class="grid g2" style="margin-top:6px;gap:8px">
@@ -2570,14 +2570,14 @@ function psebPhysicsBoard(){
   ${formulaBox}
   ${stInspectorBox}
   ${radarBox}
-  ${chRows ? `<div id="pseb-ops" class="os-box" style="margin-top:10px">
+  ${chRows ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
     <div class="os-box-t">6 大正交物理通道总览（通道 → 所含算子 → 单调方向 → 最近 ${L.hours ?? 18}h 全站实盘贡献均值 ± SD）</div>
     <div class="scroll"><table class="os-tab">
       <thead><tr><th>物理通道</th><th>算子数</th><th>包含槽位与算子</th><th>方向约束</th><th>实盘通道贡献（均值 ± SD · 范围 · 触发站数）</th></tr></thead>
       <tbody>${chRows}</tbody>
     </table></div>
   </div>` : ""}
-  <details class="note pseb-fold" style="margin-top:10px">
+  <details class="note pseb-fold pseb-fold-deep">
     <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
     <div class="grid g2" style="margin-top:8px">
       <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
@@ -2612,8 +2612,8 @@ function psebPhysicsBoard(){
       </table></div>
     </div>
   </details>
-  ${stLedgerRows ? `<details id="pseb-ledger" class="note pseb-fold" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
-    <details class="note" style="margin:6px 0">
+  ${stLedgerRows ? `<details id="pseb-ledger" class="note pseb-fold pseb-fold-live" open><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
+    <details class="note" style="margin:8px 0">
       <summary>📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
       <div class="scroll" style="margin-top:6px"><table class="os-tab" style="font-size:11.5px">
         <thead><tr><th>列</th><th>大白话含义</th><th>怎么看 / 留意什么</th></tr></thead>
@@ -2646,7 +2646,7 @@ function psebPhysicsBoard(){
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
-  ${seasRows ? `<details class="note pseb-fold" style="margin-top:10px"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
+  ${seasRows ? `<details class="note pseb-fold"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
     <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
   </details>` : ""}
   <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;
