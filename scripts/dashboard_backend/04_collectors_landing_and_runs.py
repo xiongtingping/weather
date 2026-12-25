@@ -5241,6 +5241,7 @@ _OBS_LANE_SETTING_KEYS: tuple[str, ...] = (
     "heavy_pos_threshold_a", "heavy_neg_threshold", "mod_neg_threshold",
     "mod_pos_threshold", "heavy_pos_threshold", "min_ask_a", "max_ask_a",
     "min_ask_depth_usdc_a", "max_leg_notional_usdc_a",
+    "taker_require_min_order_shares_a",
     "enable_p0_variance_precision_ratio_a", "logit_market_prior_lambda_a",
     "min_prev_aligned_s_10h_a", "min_prev_aligned_s_a",
     "afternoon_max_pair_cost", "afternoon_min_leg_ask",

@@ -99,6 +99,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "spread_penalty_free_a": 0.0,
     "min_ask_depth_usdc_a": 2.0,
     "max_leg_notional_usdc_a": 2.75,
+    "taker_require_min_order_shares_a": False,
     "min_abs_obs_vs_p0_b_a": 0.0,
     "forbid_mkt_mode_a": False,
     "require_non_negative_seb_edge_a": True,
@@ -514,18 +515,24 @@ def shrink_prob_logit_market_prior(
     return round(out, 6)
 
 
-def _venue_min_leg_notional_usdc(price: float, *, walk_ticks: int = 0) -> float:
-    """Minimum Polymarket-legal single-leg notional (5-share & $1.00 marketable floor),
+def _venue_min_leg_notional_usdc(
+    price: float,
+    *,
+    walk_ticks: int = 0,
+    min_shares: float = 5.0,
+) -> float:
+    """Minimum Polymarket-legal single-leg notional (share floor & $1.00 marketable floor),
     evaluated at both ``price`` and ``min(0.99, price + 0.01 * walk_ticks)`` so FOK
     1-tick walk headroom never trips ``above_leg_notional_cap``."""
     p0 = min(0.99, max(0.01, float(price)))
     wt = max(0, int(walk_ticks))
+    m_sh = max(0.0, float(min_shares))
     cands = [p0]
     if wt > 0:
         cands.append(min(0.99, round(p0 + 0.01 * wt, 6)))
     worst = 0.0
     for px in cands:
-        min_sh = max(5.0, float(math.ceil(1.0 / px - 1e-12)))
+        min_sh = max(m_sh, float(math.ceil(1.0 / px - 1e-12)))
         worst = max(worst, min_sh * px)
     return round(math.ceil(worst * 100.0 - 1e-9) / 100.0, 2)
 
@@ -537,6 +544,7 @@ def resolve_kelly_leg_sizing(
     cfg: Mapping[str, Any],
     fallback_stake: float,
     fallback_max_leg_notional: float,
+    min_shares: float = 5.0,
 ) -> tuple[float, float]:
     """Compute ``(target_stake_usdc, hard_max_leg_notional_usdc)`` using fractional Kelly when enabled.
 
@@ -582,7 +590,11 @@ def resolve_kelly_leg_sizing(
 
     hard_cap = dial_cap
     if p_val is not None:
-        venue_floor = _venue_min_leg_notional_usdc(p_val, walk_ticks=walk_ticks)
+        venue_floor = _venue_min_leg_notional_usdc(
+            p_val,
+            walk_ticks=walk_ticks,
+            min_shares=min_shares,
+        )
         if venue_floor > dial_cap:
             hard_cap = min(scope_ceiling, venue_floor)
 

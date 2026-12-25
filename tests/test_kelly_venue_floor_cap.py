@@ -169,3 +169,57 @@ def test_low_kelly_edge_mid_price_never_upsizes_beyond_kelly_target() -> None:
         min_ask_depth_usdc=1.50, max_leg_notional_usdc=hc, max_price_cap=0.76, walk_only_when_needed=False,
     )
     assert sz["refusal"] is None and sz["cost_usdc"] <= 3.08 + 1e-6
+
+
+def test_obs_a_option_b_fok_no_min5_and_1p5u_flat_stake() -> None:
+    """Option B: Sub-lane A FOK taker orders omit resting 5-share floor (`min_shares=0.0`),
+    honoring `$1.00` marketable notional floor + `stake_usdc_a=1.50` + `max_leg_notional_usdc_a=2.75`."""
+    active = strategy_lanes.load_strategy_lanes()["lanes"]["obs_vs_fc_shift"]
+    assert active["taker_require_min_order_shares_a"] is False
+    assert active["stake_usdc_a"] == pytest.approx(1.5)
+    assert active["max_leg_notional_usdc_a"] == pytest.approx(2.75)
+
+    # EPWA 5°C @ 0.60 (formerly blocked by 5*0.61=$3.05 > $2.75) -> 2.0 sh = $1.20
+    sz_epwa = obs_lane.small_stake_taker_take(
+        _book_row(0.60, depth_shares=23.08),
+        1.5,
+        tick_size=0.01,
+        min_shares=0.0,
+        walk_ticks=1,
+        min_ask_depth_usdc=2.0,
+        max_leg_notional_usdc=2.75,
+        max_price_cap=0.76,
+    )
+    assert sz_epwa["refusal"] is None
+    assert sz_epwa["shares"] == pytest.approx(2.0)
+    assert sz_epwa["cost_usdc"] == pytest.approx(1.20)
+
+    # EHAM 12°C @ 0.75 (upper ask band) -> 2.0 sh = $1.50 <= $2.75
+    sz_eham = obs_lane.small_stake_taker_take(
+        _book_row(0.75, depth_shares=25.0),
+        1.5,
+        tick_size=0.01,
+        min_shares=0.0,
+        walk_ticks=1,
+        min_ask_depth_usdc=2.0,
+        max_leg_notional_usdc=2.75,
+        max_price_cap=0.76,
+    )
+    assert sz_eham["refusal"] is None
+    assert sz_eham["shares"] == pytest.approx(2.0)
+    assert sz_eham["cost_usdc"] == pytest.approx(1.50)
+
+    # Mid-price ask=0.45 -> true 1.50U flat stake (3.0 sh = $1.35) instead of forced 5.0 sh ($2.25)
+    sz_mid = obs_lane.small_stake_taker_take(
+        _book_row(0.45, depth_shares=20.0),
+        1.5,
+        tick_size=0.01,
+        min_shares=0.0,
+        walk_ticks=1,
+        min_ask_depth_usdc=2.0,
+        max_leg_notional_usdc=2.75,
+        max_price_cap=0.76,
+    )
+    assert sz_mid["refusal"] is None
+    assert sz_mid["shares"] == pytest.approx(3.0)
+    assert sz_mid["cost_usdc"] == pytest.approx(1.35)

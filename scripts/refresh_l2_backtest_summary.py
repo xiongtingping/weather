@@ -149,6 +149,9 @@ def _build_rule_label() -> str:
         parts.append("p1_bid_net止损")
     if obs.get("enable_p0_variance_precision_ratio_a"):
         parts.append("早盘偏移A零参方差精度比(I-1a)")
+    if obs.get("taker_require_min_order_shares_a") is False:
+        st_a = obs.get("stake_usdc_a") if obs.get("stake_usdc_a") is not None else obs.get("stake_usdc", 1.5)
+        parts.append(f"早盘A吃单免5股({st_a:g}U平注)")
     if obs.get("enable_sub_lane_b") is False:
         parts.append("双桶兜底关")
     elif obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":

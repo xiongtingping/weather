@@ -3698,12 +3698,18 @@ def plan_obs_vs_fc_shift(
                     if (cal_seb_a and seb_target_prob is not None and quote["ask"] is not None)
                     else None
                 )
+                min_shares_a = (
+                    float(market_row.get("min_size") or DEFAULT_MIN_ORDER_SHARES)
+                    if bool(cfg.get("taker_require_min_order_shares_a", False))
+                    else 0.0
+                )
                 target_stake_a, effective_max_leg_a = resolve_kelly_leg_sizing(
                     eff_edge=est_edge_a,
                     price=quote["ask"],
                     cfg=cfg,
                     fallback_stake=stake_a,
                     fallback_max_leg_notional=fallback_max_leg_a,
+                    min_shares=min_shares_a,
                 )
                 if is_resonance_a or bool(cfg.get("kelly_sizing_enabled", False)):
                     features_payload_a["cross_lane_resonance"] = bool(is_resonance_a)
@@ -3716,7 +3722,7 @@ def plan_obs_vs_fc_shift(
                     rows_by_bucket.get(bucket),
                     target_stake_a,
                     tick_size=market_row.get("tick_size"),
-                    min_shares=float(market_row.get("min_size") or DEFAULT_MIN_ORDER_SHARES),
+                    min_shares=min_shares_a,
                     walk_ticks=int(cfg.get("walk_ticks", 1)),
                     min_ask_depth_usdc=float(cfg.get("min_ask_depth_usdc_a", 2.0)),
                     max_leg_notional_usdc=effective_max_leg_a,

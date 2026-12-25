@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-24T08:56:41Z",
+  "updated_at_utc": "2026-12-25T23:30:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -18,7 +18,7 @@
       "enabled": true,
       "rule": "obs_vs_fc_v10_ab_complementary_yes_taker_v1",
       "stake_usdc": 2.0,
-      "stake_usdc_a": 1.0,
+      "stake_usdc_a": 1.5,
       "stake_usdc_b": 3.0,
       "enable_sub_lane_a": true,
       "enable_sub_lane_b": false,
@@ -84,6 +84,7 @@
       "spread_penalty_free_a": 0.0,
       "min_ask_depth_usdc_a": 2.0,
       "max_leg_notional_usdc_a": 2.75,
+      "taker_require_min_order_shares_a": false,
       "min_abs_obs_vs_p0_b_a": 0.0,
       "forbid_mkt_mode_a": false,
       "require_non_negative_seb_edge_a": true,

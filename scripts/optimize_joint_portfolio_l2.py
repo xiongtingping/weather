@@ -757,16 +757,27 @@ def simulate_joint_portfolio(
                             ):
                                 fk_pen_a = fk60_a_k * max(0.0, -float(drop60[mode_i]))
                                 est_edge_a = target_p - float(ak) - sp_pen_a - fk_pen_a
+                                min_sh_a = (
+                                    5.0
+                                    if bool(
+                                        p.get(
+                                            "taker_require_min_order_shares_a",
+                                            cfg_obs.get("taker_require_min_order_shares_a", False),
+                                        )
+                                    )
+                                    else 0.0
+                                )
                                 t_stake_a, max_leg_a = resolve_kelly_leg_sizing(
                                     eff_edge=est_edge_a, price=float(ak), cfg=cfg_obs,
-                                    fallback_stake=float(cfg_obs.get("stake_usdc_a", 1.0)),
+                                    fallback_stake=float(cfg_obs.get("stake_usdc_a", 1.5)),
                                     fallback_max_leg_notional=float(cfg_obs.get("max_leg_notional_usdc_a", 2.75)),
+                                    min_shares=min_sh_a,
                                 )
                                 tick_a = book_rows_a[mode_i].get("price_tick_size") or (ticks_arr[mode_i] if mode_i < len(ticks_arr) else 0.01)
                                 take_a = obs_lane.small_stake_taker_take(
                                     book_rows_a[mode_i], t_stake_a,
                                     tick_size=tick_a,
-                                    min_shares=5.0, walk_ticks=int(cfg_obs.get("walk_ticks", 1)),
+                                    min_shares=min_sh_a, walk_ticks=int(cfg_obs.get("walk_ticks", 1)),
                                     min_ask_depth_usdc=float(cfg_obs.get("min_ask_depth_usdc_a", 2.0)),
                                     max_leg_notional_usdc=max_leg_a, max_price_cap=max_ask_a,
                                 )
