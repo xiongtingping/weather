@@ -3233,6 +3233,7 @@ def infer(
             metar_only=(evidence_mode != "FULL_SAT"),
             cfg=_v36_4_cfg_inf,
             t_dev_eff=t_dev_eff,
+            ua_adv_raw=ua_adv_raw,
         )
 
     u_bsm = 0.0
