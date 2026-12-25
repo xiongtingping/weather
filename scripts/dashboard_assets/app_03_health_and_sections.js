@@ -2448,8 +2448,8 @@ function psebPhysicsBoard(){
     <td class="mono">${p.zero_count} / ${p.total}</td>
     <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
-  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note" style="margin-top:8px"${ovCnt > 0 ? "" : ""}>
-    <summary style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
+  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold" style="margin-top:10px">
+    <summary><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
     <div class="grid g2" style="margin-top:6px;gap:8px">
       <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th>类</th><th>槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
@@ -2577,8 +2577,8 @@ function psebPhysicsBoard(){
       <tbody>${chRows}</tbody>
     </table></div>
   </div>` : ""}
-  <details class="note" style="margin-top:10px">
-    <summary style="cursor:pointer;font-size:12px;font-weight:600">底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
+  <details class="note pseb-fold" style="margin-top:10px">
+    <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
     <div class="grid g2" style="margin-top:8px">
       <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
         <table style="margin-top:6px;width:auto"><thead><tr><th>参数</th><th>FULL_SAT</th><th>METAR_ONLY</th><th>物理角色</th></tr></thead><tbody>
@@ -2612,9 +2612,9 @@ function psebPhysicsBoard(){
       </table></div>
     </div>
   </details>
-  ${stLedgerRows ? `<details id="pseb-ledger" class="note" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
+  ${stLedgerRows ? `<details id="pseb-ledger" class="note pseb-fold" open style="margin-top:10px"><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
     <details class="note" style="margin:6px 0">
-      <summary style="font-size:12px;cursor:pointer">📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
+      <summary>📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
       <div class="scroll" style="margin-top:6px"><table class="os-tab" style="font-size:11.5px">
         <thead><tr><th>列</th><th>大白话含义</th><th>怎么看 / 留意什么</th></tr></thead>
         <tbody>
@@ -2646,7 +2646,7 @@ function psebPhysicsBoard(){
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
-  ${seasRows ? `<details class="note" style="margin-top:10px"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
+  ${seasRows ? `<details class="note pseb-fold" style="margin-top:10px"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
     <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
   </details>` : ""}
   <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;
