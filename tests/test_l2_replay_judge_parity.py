@@ -49,6 +49,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert "falling_knife_low_px_anchor" not in cfg
     assert cfg["min_entry_tau"] == pytest.approx(0.30)
     assert cfg["max_entry_hours_to_peak"] == pytest.approx(0.0)
+    assert cfg["min_ask"] == pytest.approx(0.01)
+    assert cfg["min_model_confirm_edge"] == pytest.approx(0.0)
     assert cfg["max_ask"] == pytest.approx(0.76)
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["max_evidence_lag_hours"] == 0

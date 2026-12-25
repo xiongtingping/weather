@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "eab86d4d16bad1df1141a6aafe01eb26ee9e0e93d102e7044c434f593fec1b8f"
+EXPECTED_LANES_V2_SHA256 = "9272885ad70107acfab47f25e40b60a1b1cadda8ce92e228a3b967fd8b668e30"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -45,6 +45,8 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     seb_v1 = v1["lanes"]["seb_edge_stop"]
     assert seb_v1["mode_inversion_1b_veto_to_2b"] is False
     assert seb_v1["min5_post_rounding_net_ev_filter"] is False
+    assert seb_v1["min_ask"] == pytest.approx(0.01)
+    assert seb_v1["min_model_confirm_edge"] == pytest.approx(0.0)
 
     v2 = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)
     assert v2["source"] == "file"
@@ -52,6 +54,8 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     obs_v2 = v2["lanes"]["obs_vs_fc_shift"]
     assert seb_v2["brake_mode"] == "p1_entropy_brake"
     assert seb_v2["brake_entropy_c"] == pytest.approx(0.062)
+    assert seb_v2["min_ask"] == pytest.approx(0.01)
+    assert seb_v2["min_model_confirm_edge"] == pytest.approx(0.0)
     assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
     assert seb_v2["min5_post_rounding_net_ev_filter"] is True
     assert seb_v2["pair_min_leg_ask"] == pytest.approx(0.01)
@@ -396,3 +400,97 @@ def test_plan_seb_edge_stop_min5_net_ev_filter_flag_controls_1b_refusal(
     )
     assert len(res_on["plans"]) == 0
     assert any(str(e.get("refusal") or "").startswith("min5_1b_net_ev_fail:") for e in res_on["evaluations"])
+
+
+def test_zero_magic_1b_mode_inversion_and_low_ask_unlock() -> None:
+    """Verify Option-1 (Z1b) eliminates all 3 1B magic thresholds cleanly."""
+    ordered = ["<=17°C", "18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {
+            "<=17°C": [None, 17.5],
+            "18°C": [17.5, 18.5],
+            "19°C": [18.5, 19.5],
+            "20°C": [19.5, 20.5],
+            ">=21°C": [20.5, None],
+        },
+    )
+    def _mk_bkt(b: str, bid: float, ask: float) -> dict[str, Any]:
+        return {
+            "bucket": b,
+            "best_bid": bid,
+            "best_ask": ask,
+            "bid_levels": [{"price": bid, "shares": 50.0}],
+            "ask_levels": [{"price": ask, "shares": 50.0}],
+        }
+
+    # 1. Blind spot of retired 0.72/0.18 cutoffs: P1(19°C)=0.42, P1(20°C)=0.14 (sum=0.56 < 0.72 and 0.14 < 0.18),
+    # yet market consensus still favors 20°C (mid=0.35 > mid(19°C)=0.13) -> 0-magic gate MUST veto solo 1B!
+    p1_scattered = {"<=17°C": 0.04, "18°C": 0.25, "19°C": 0.42, "20°C": 0.14, ">=21°C": 0.15}
+    by_bkt_scattered = {
+        "<=17°C": _mk_bkt("<=17°C", 0.01, 0.03),
+        "18°C": _mk_bkt("18°C", 0.18, 0.20),
+        "19°C": _mk_bkt("19°C", 0.12, 0.14),
+        "20°C": _mk_bkt("20°C", 0.34, 0.36),
+        ">=21°C": _mk_bkt(">=21°C", 0.10, 0.12),
+    }
+    inv_hit, mkt_bkt = seb_lane.detect_mode_inversion_1b(
+        ordered_buckets=ordered,
+        selected_bucket="19°C",
+        p1_map=p1_scattered,
+        by_bucket=by_bkt_scattered,
+        min_live_idx=0,
+    )
+    assert inv_hit is True and mkt_bkt == "20°C"
+
+    # 2. Stale high quote on physically exceeded dead floor bucket (< min_live_idx) MUST be ignored
+    by_bkt_dead_floor = {
+        "<=17°C": _mk_bkt("<=17°C", 0.60, 0.64),  # dead exceeded floor with stale quote
+        "18°C": _mk_bkt("18°C", 0.05, 0.07),
+        "19°C": _mk_bkt("19°C", 0.11, 0.13),
+        "20°C": _mk_bkt("20°C", 0.06, 0.08),
+        ">=21°C": _mk_bkt(">=21°C", 0.02, 0.04),
+    }
+    inv_dead, mkt_live = seb_lane.detect_mode_inversion_1b(
+        ordered_buckets=ordered,
+        selected_bucket="19°C",
+        p1_map=p1_scattered,
+        by_bucket=by_bkt_dead_floor,
+        min_live_idx=1,
+    )
+    assert inv_dead is False and mkt_live == "19°C"
+
+    # 3. Low-ask (< 0.18) 1B unlock when leading the live book and passing Kelly edge
+    p1_low_ask = {"<=17°C": 0.0, "18°C": 0.16, "19°C": 0.52, "20°C": 0.16, ">=21°C": 0.16}
+    belief_low = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities=p1_low_ask,
+        p_seb=p1_low_ask,
+        mu_fut_c=19.0,
+        tau=0.55,
+        hard_excluded_buckets=["<=17°C"],
+        brake_mode="p1_entropy_brake",
+        brake_entropy_c=0.062,
+    )
+    assert belief_low is not None
+    books_low = [
+        _mk_bkt("<=17°C", 0.01, 0.02),
+        _mk_bkt("18°C", 0.07, 0.09),
+        _mk_bkt("19°C", 0.10, 0.12),
+        _mk_bkt("20°C", 0.07, 0.09),
+        _mk_bkt(">=21°C", 0.07, 0.09),
+    ]
+    active_seb_cfg = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)["lanes"]["seb_edge_stop"]
+    sel_low = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief_low,
+        book_buckets=books_low,
+        hard_excluded_buckets=["<=17°C"],
+        local_hour=14,
+        cfg=active_seb_cfg,
+    )
+    assert sel_low["selected"] is not None
+    assert sel_low["selected"]["execution_mode"] == seb_lane.MODE_TAKER_1B
+    assert sel_low["selected"]["bucket"] == "19°C"
+    assert sel_low["selected"]["best_ask"] == pytest.approx(0.12)

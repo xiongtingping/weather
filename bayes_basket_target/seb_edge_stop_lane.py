@@ -1145,17 +1145,17 @@ def detect_mode_inversion_1b(
     selected_bucket: str,
     p1_map: Mapping[str, float],
     by_bucket: Mapping[str, Mapping[str, Any]],
+    min_live_idx: int = 0,
     hard_excluded_buckets: Sequence[str] | set[str] | frozenset[str] = (),
-    min_pair_p_exec: float = 0.72,
-    min_leg_p_exec_2b: float = 0.18,
 ) -> tuple[bool, str | None]:
-    """Detect orderbook mode-inversion on a ``TAKER_1B`` candidate (L2 v2 Plan B Arm-04).
+    """0-DOF orderbook mode-inversion consensus check on a ``TAKER_1B`` candidate (Z1b).
 
-    Returns ``(True, market_mode_bucket)`` when a live non-excluded rival bucket
-    strictly leads the selected bucket in two-sided orderbook mid price AND is
-    entangled with the selected bucket under ``P1`` (``P1(sel) + P1(mkt) >= min_pair_p_exec``
-    or ``P1(mkt) >= min_leg_p_exec_2b``). When triggered, ``TAKER_1B`` is vetoed so
-    execution cleanly falls through to ``TAKER_2B``.
+    Returns ``(True, market_mode_bucket)`` whenever a live non-excluded rival bucket
+    (``idx >= min_live_idx`` and ``P1(mkt) > 0``) strictly leads ``selected_bucket`` in
+    two-sided orderbook midpoint (``mid(mkt) > mid(sel)``). Eliminates the borrowed
+    ``0.72 / 0.18`` magic thresholds so ``TAKER_1B`` never fires prematurely against a
+    higher-consensus live rival bucket, either deferring early entry or falling through
+    cleanly to ``TAKER_2B``.
     """
     hard_set = (
         hard_excluded_buckets
@@ -1164,9 +1164,12 @@ def detect_mode_inversion_1b(
     )
     sel_bkt = str(selected_bucket or "")
     mids: dict[str, float] = {}
-    for b in ordered_buckets:
-        b_str = str(b)
+    start_idx = max(0, int(min_live_idx))
+    for idx in range(start_idx, len(ordered_buckets)):
+        b_str = str(ordered_buckets[idx])
         if b_str in hard_set:
+            continue
+        if float(p1_map.get(b_str, 0.0)) <= 0.0 and b_str != sel_bkt:
             continue
         f = book_features(by_bucket.get(b_str))
         bb = _finite_float(f.get("best_bid"))
@@ -1178,13 +1181,7 @@ def detect_mode_inversion_1b(
     mkt_mode_bkt = max(mids.keys(), key=lambda b: mids[b])
     if mkt_mode_bkt == sel_bkt or mids[mkt_mode_bkt] <= mids[sel_bkt] + 1e-6:
         return False, mkt_mode_bkt
-    p1_sel = float(p1_map.get(sel_bkt, 0.0))
-    p1_mkt = float(p1_map.get(mkt_mode_bkt, 0.0))
-    entangled = (
-        (p1_sel + p1_mkt >= float(min_pair_p_exec) - 1e-9)
-        or (p1_mkt >= float(min_leg_p_exec_2b) - 1e-9)
-    )
-    return (bool(entangled), mkt_mode_bkt)
+    return True, mkt_mode_bkt
 
 
 def min5_post_rounding_net_ev_1b_refusal(
@@ -1626,9 +1623,8 @@ def select_seb_bsm_p1_action(
             selected_bucket=str(best_1b["bucket"]),
             p1_map=p1_map,
             by_bucket=by_bucket,
+            min_live_idx=min_live_idx,
             hard_excluded_buckets=hard_set,
-            min_pair_p_exec=float(c.get("min_pair_p_exec", 0.72)),
-            min_leg_p_exec_2b=float(c.get("min_leg_p_exec_2b", 0.18)),
         )
         if inv_hit and mkt_mode_bkt is not None:
             best_raw["mode_inversion_1b_vetoed"] = True

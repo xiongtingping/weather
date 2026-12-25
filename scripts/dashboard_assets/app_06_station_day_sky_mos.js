@@ -2547,7 +2547,7 @@ function sdObsShiftPanel(day){
       riskPartsM.push(`0参贝叶斯乘积占优门 <b class="mono">P1·q_mid 须居首（否→降级2B）</b>`);
     }
     if(HS.mode_inversion_1b_veto_to_2b === true){
-      riskPartsM.push(`众数倒挂否决 <b class="mono">（否决1B→转2B）</b>`);
+      riskPartsM.push(`0参众数倒挂否决 <b class="mono">（mid落后盘口头号活桶→否决1B转2B）</b>`);
     }
     if(HS.min5_post_rounding_net_ev_filter === true){
       riskPartsM.push(`5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>`);
