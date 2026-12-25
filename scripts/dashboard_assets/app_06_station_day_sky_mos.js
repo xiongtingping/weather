@@ -1860,8 +1860,8 @@ function sdObsShiftPanel(day){
     return isAct ? `<i class="sd-os-act">生效中</i>` : "";
   };
 
-  // 与「下单快照与实盘执行明细」同源：统计本站日已真实买入的车道与桶
-  const snaps = Array.isArray(O.order_snapshots) ? O.order_snapshots : [];
+  // 与「下单快照与实盘执行明细」同源：仅统计本站日已真实成交买入的车道与桶
+  const snaps = (Array.isArray(O.order_snapshots) ? O.order_snapshots : []).filter(sp => sp && Number(sp.filled_shares || 0) > 0);
   const obsLaneAllPre = (typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane) || {};
   const obsRecentAllPre = Array.isArray(obsLaneAllPre.recent) ? obsLaneAllPre.recent : [];
   const boughtABuckets = new Set();
@@ -1869,7 +1869,7 @@ function sdObsShiftPanel(day){
   const boughtMBuckets = new Set();
   const addBoughtObs = (r) => {
     if(!r || r.shadow_control) return;
-    const isBought = Number(r.filled_shares || 0) > 0 || Boolean(r.sent);
+    const isBought = Number(r.filled_shares || 0) > 0;
     if(!isBought) return;
     const sub = String(r.sub_lane || "A_morning_1b");
     const targetSet = sub === "B_afternoon_2b" ? boughtBBuckets : (sub === "A_morning_1b" ? boughtABuckets : null);
@@ -1890,7 +1890,7 @@ function sdObsShiftPanel(day){
   for(const r of hybStationRecs){
     if(!r) continue;
     if(String(r.action || "BUY").toUpperCase() !== "BUY") continue;
-    const isBought = Number(r.filled_shares || 0) > 0 || Boolean(r.sent);
+    const isBought = Number(r.filled_shares || 0) > 0;
     if(!isBought) continue;
     const modeSet = isHyb2BRec(r) ? bought2BBuckets : bought1BBuckets;
     if(r.bucket){
@@ -2230,7 +2230,7 @@ function sdObsShiftPanel(day){
     const merged = [];
     const seen = new Set();
     const pushObs = (r) => {
-      if(!r) return;
+      if(!r || !(Number(r.filled_shares || 0) > 0)) return;
       const ts = String(r.evaluated_at_utc || "");
       const key = `${ts}|${r.sub_lane || ""}|${r.bucket || ""}|${r.pair_leg_index ?? ""}`;
       if(seen.has(key)) return;
@@ -2279,8 +2279,7 @@ function sdObsShiftPanel(day){
         if(r.station_id !== hybStation) continue;
         if(hybEvDate && r.event_date !== hybEvDate) continue;
         if(r.shadow_control) continue;
-        const hasExec = Number(r.filled_shares || 0) > 0 || Boolean(r.sent) || String(r.refusal || "").startsWith("send:");
-        if(!hasExec) continue;
+        if(!(Number(r.filled_shares || 0) > 0)) continue;
         pushObs(r);
       }
     }
@@ -2291,7 +2290,7 @@ function sdObsShiftPanel(day){
   })();
 
   const allLaneRecs = (() => {
-    const hybNorm = hybStationRecs.map(r => {
+    const hybNorm = hybStationRecs.filter(r => r && Number(r.filled_shares || 0) > 0).map(r => {
       const filled = Number(r.filled_shares || 0);
       const cost = r.realised_cost_usdc != null ? Number(r.realised_cost_usdc)
         : (r.cost_usdc != null ? Number(r.cost_usdc) : null);
@@ -2634,10 +2633,10 @@ function sdObsShiftPanel(day){
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
       <span class="sd-os-regcard-hl">
         <b style="font-size:12px">实盘执行明细</b>
-        ${allLaneRecs.length ? `<span class="sd-sg-chip">记录 ${allLaneRecs.length} 条</span>` : ""}
+        ${allLaneRecs.length ? `<span class="sd-sg-chip">成交 ${allLaneRecs.length} 条</span>` : ""}
         ${snaps.length ? `<span class="sd-sg-chip ok">快照 ${snaps.length} 笔</span>` : ""}
       </span>
-      <span class="muted" style="font-size:11px">合并全车道成单与拒单 · 已去重</span>
+      <span class="muted" style="font-size:11px">仅显示全车道实盘成交记录 · 已去重</span>
     </div>
     ${hybRecBlock}
     ${orderSnapBlock}
@@ -2648,7 +2647,7 @@ function sdObsShiftPanel(day){
       <span class="sd-os-regcard-hl">
         <b>实时车道决策与执行明细</b>
         <span class="sd-sg-chip${laneDecisionRows.topChipOk ? " ok" : " muted"}">${laneDecisionRows.topChipTxt}</span>
-        ${allLaneRecs.length ? `<span class="sd-sg-chip">执行 ${allLaneRecs.length} 条</span>` : ""}
+        ${allLaneRecs.length ? `<span class="sd-sg-chip">成交 ${allLaneRecs.length} 条</span>` : ""}
       </span>
       <span class="muted" style="font-size:11px">${laneDecisionRows.rightHint}</span>
     </div>

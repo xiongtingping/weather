@@ -232,3 +232,83 @@ def test_taker_1b_fill_stays_on_1b_row_without_marking_2b_bought() -> None:
     assert "已买入" not in row_2b
     assert "已买 1/2" in html
     assert ">众数桶车道 · 1B</td>" in html
+
+
+def test_execution_detail_table_hides_unfilled_and_refused_rows() -> None:
+    rec_filled_leg2 = {
+        "station_id": "KSFO",
+        "event_date": "2026-12-24",
+        "evaluated_at_utc": "2026-12-24T21:09:15.004Z",
+        "action": "BUY",
+        "execution_mode": "TAKER_2B",
+        "seb_regime": "STEADY",
+        "bucket": "54°F to 55°F",
+        "pair_other_bucket": "52°F to 53°F",
+        "pair_leg_index": 2,
+        "pair_cost_sum": 0.473,
+        "price": 0.388,
+        "filled_shares": 10.051814,
+        "sent": 1,
+        "p_exec": 0.44207,
+        "adj_edge": 0.257436,
+    }
+    rec_filled_leg1 = {
+        "station_id": "KSFO",
+        "event_date": "2026-12-24",
+        "evaluated_at_utc": "2026-12-24T21:08:29.960Z",
+        "action": "BUY",
+        "execution_mode": "TAKER_2B",
+        "seb_regime": "STEADY",
+        "bucket": "52°F to 53°F",
+        "pair_other_bucket": "54°F to 55°F",
+        "pair_leg_index": 1,
+        "pair_cost_sum": 0.469,
+        "price": 0.085,
+        "filled_shares": 14.0,
+        "sent": 1,
+        "p_exec": 0.299566,
+        "adj_edge": 0.269836,
+    }
+    rec_unfilled_fok = {
+        "station_id": "KSFO",
+        "event_date": "2026-12-24",
+        "evaluated_at_utc": "2026-12-24T21:08:29.960Z",
+        "action": "BUY",
+        "execution_mode": "TAKER_2B",
+        "seb_regime": "STEADY",
+        "bucket": "54°F to 55°F",
+        "pair_other_bucket": "52°F to 53°F",
+        "pair_leg_index": 2,
+        "price": 0.384,
+        "filled_shares": 0.0,
+        "sent": 1,
+        "refusal": "send:order couldn't be fully filled. FOK orders are fully filled or killed.",
+    }
+    rec_refused_depth = {
+        "station_id": "KSFO",
+        "event_date": "2026-12-24",
+        "evaluated_at_utc": "2026-12-24T21:02:30.955Z",
+        "action": "BUY",
+        "execution_mode": "TAKER_2B",
+        "seb_regime": "STEADY",
+        "bucket": "52°F to 53°F+54°F to 55°F",
+        "filled_shares": 0.0,
+        "sent": 0,
+        "refusal": "pair_thin_depth_for_min_q:0<5",
+    }
+    day, d_global, sd_global = _ksfo_base_day(
+        [rec_filled_leg2, rec_filled_leg1, rec_unfilled_fok, rec_refused_depth]
+    )
+    html = _run_sd_sky_html(day, d_global, sd_global)
+
+    rec_tbl_start = html.index('class="sd-tab sd-seb-rec-tab"')
+    rec_tbl = html[rec_tbl_start : html.index("</table>", rec_tbl_start)]
+
+    assert "成交 2 条" in html
+    assert "仅显示全车道实盘成交记录 · 已去重" in html
+    assert "FOK吃单未满成" not in rec_tbl
+    assert "pair_thin_depth_for_min_q" not in rec_tbl
+    assert "0.384" not in rec_tbl
+    assert rec_tbl.count("<tr>") == 3  # 1 header row + 2 filled rows
+    assert "成 10.1" in rec_tbl
+    assert "成 14.0" in rec_tbl
