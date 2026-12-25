@@ -2622,107 +2622,86 @@ function psebPhysicsBoard(){
   const kapPct = GMT_FS.m4_rho_damp_kappa != null ? `${(100 * Number(GMT_FS.m4_rho_damp_kappa)).toFixed(0)}%` : "—";
 
   const p1VerS = SB.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
+  const tierBar = (num, title, sub) => `<div class="pseb-tier"><span class="pseb-tier-num">${num}</span><span class="pseb-tier-t">${title}</span><span class="pseb-tier-sub">${sub}</span></div>`;
+  const fleetDynGrid = `<div class="grid g2" style="margin-top:12px">
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <b>模块 ② · 全队动力学与 M4 阻尼变速箱</b>
+        <span class="pill" style="font-size:10.5px">含卫星 vs 纯报文对比</span>
+      </div>
+      <div class="pseb-dyn-list">
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top"><b>实况温差传导率 ρ(τ)</b><span class="pill" style="font-size:10px">早 → 午 → 晚</span></div>
+          <div class="pseb-dyn-val mono">早盘 ${_rhoPct(FS, 0.1)} → 午间 ${_rhoPct(FS, 0.5)} → 临近峰值 ${_rhoPct(FS, 0.9)}</div>
+          <div class="pseb-dyn-sub">白天越往后，当前实况偏离盘前曲线的温差，传导到今日最高温的比例越高（纯报文：${_rhoPct(MO, 0.1)} → ${_rhoPct(MO, 0.5)} → ${_rhoPct(MO, 0.9)}）。</div>
+          <div class="pseb-dyn-raw mono">底层系数 [a0, a1, a2]：卫星 ${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)} ｜ 纯报文 ${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</div>
+        </div>
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top"><b>早盘剩余日照基准偏置 b₀·rem</b></div>
+          <div class="pseb-dyn-val mono">开盘基准 ${f3(FS.b0_rem)}°C <span class="muted" style="font-weight:400;font-size:11.5px">（纯报文 ${f3(MO.b0_rem)}°C）</span></div>
+          <div class="pseb-dyn-sub">早盘留出微小基准修正，随白天进度线性衰减，过峰后严格归 0°C。</div>
+        </div>
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top"><b>M4 趋同刹车 κ &amp; 重尾缓冲 ν</b></div>
+          <div class="pseb-dyn-val mono">最高降传导 ${kapPct} ｜ 重尾自由度 ν=${FS.nu ?? "—"} <span class="muted" style="font-weight:400;font-size:11.5px">（尾部方差 ${_nuMult(FS.nu)} · 纯报文 ν=${MO.nu ?? "—"}）</span></div>
+          <div class="pseb-dyn-sub">盘中实况与预报趋同时自动给传导率踩刹车（防追高洗盘）；Student-t 重尾防止单日极端天气导致过度自信。</div>
+        </div>
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top"><b>全天预测宽度校准倍率 s_cal</b></div>
+          <div class="pseb-dyn-val mono">早盘 ${_scalX(GMT_FS.s_cal_oof_3, 0.1)} → 午间 ${_scalX(GMT_FS.s_cal_oof_3, 0.5)} → 过峰 ${_scalX(GMT_FS.s_cal_oof_3, 0.9)}</div>
+          <div class="pseb-dyn-sub">对原始标准差 σ<sub>fut</sub> 按时段做样本外微缩放（&lt;1× 表示略微收紧；纯报文：${_scalX(GMT_MO.s_cal_oof_3, 0.1)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.5)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.9)}）。</div>
+          <div class="pseb-dyn-raw mono">底层 [s0, s1, s2]：卫星 [${fmtArr(GMT_FS.s_cal_oof_3)}] ｜ 纯报文 [${fmtArr(GMT_MO.s_cal_oof_3)}]</div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <b>模块 ② · 三态突破混合分支</b>
+        <span class="pill" style="font-size:10.5px">常态锁态之外的防突变分支</span>
+      </div>
+      <div class="pseb-dyn-list">
+        <div class="pseb-dyn-item${mixRetired ? " off" : ""}">
+          <div class="pseb-dyn-top">
+            <b>① 辐射破雾跃迁分支</b>
+            ${mixRetired ? '<span class="pill" style="font-size:10px">已退役归零</span>' : '<span class="pill green" style="font-size:10px">活跃</span>'}
+          </div>
+          <div class="pseb-dyn-val">${mixRetired ? "权重恒为 0%（v29 起原地退役）" : `参数 [${fmtArr(mixFs)}]`}</div>
+          <div class="pseb-dyn-sub">${mixRetired ? "旧版二元破雾跃迁已退役，低云/雾抬升破盖现由 φ[24] 连续算子平滑处理。" : "低云/雾抬升时概率跃迁至暖态 μ_bk。"}</div>
+          <div class="pseb-dyn-raw mono">底层 [a0, a1, a2, k]：卫星 [${fmtArr(GMT_FS.mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.mixture_params)}]</div>
+        </div>
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top">
+            <b>② 冷垫暖平流突破分支</b>
+            <span class="pill green" style="font-size:10px">活跃运行</span>
+          </div>
+          <div class="pseb-dyn-val mono">基准跃迁概率 ${advPFs} ｜ 向暖补拉冷垫缺口的 ${advKFs}</div>
+          <div class="pseb-dyn-sub">当锋面或峰后强暖平流冲破冷垫时，分出暖态分支防止低估突破（纯报文：概率 ${advPMo} · 补拉 ${advKMo}）。</div>
+          <div class="pseb-dyn-raw mono">底层 [b0, b2, k1]：卫星 [${fmtArr(GMT_FS.adv_mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.adv_mixture_params)}]</div>
+        </div>
+        <div class="pseb-dyn-item">
+          <div class="pseb-dyn-top">
+            <b>③ A2Floor 极端突变重尾安全垫</b>
+            <span class="pill" style="font-size:10px">0-DOF 固定护栏</span>
+          </div>
+          <div class="pseb-dyn-val mono">早盘保底 ${A2.eps_tail != null ? (100 * Number(A2.eps_tail)).toFixed(1) + "%" : "0.8%"} 权重 · 宽度 ±${A2.sigma_tail_c ?? "1.25"}°C · ν=${A2.nu_tail ?? "5"}</div>
+          <div class="pseb-dyn-sub">早中盘保留极小比例的宽重尾兜底，防止突发极端变天引发零概率爆仓；23h 自动归零。</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
   return `<h2>P_seb 物理层 · Stage-A 通道 / 算子 / 均值 / 方差白盒（${h(p1VerS)}）</h2>
-  <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；输出纯物理先验分布 <code>P_seb</code>，严格与 Stage-B 信息融合解耦。</p>
+  <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；按 <b>① 今日实盘 → ② 全队机制 → ③ 异常与单站画像 → ④ 底层 49 维全表</b> 自上而下组织。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
     <div class="sd-pnl-c ${(signViol === 0 && ovCnt === 0) ? "up" : "down"}"><span>49 维槽位与单调/越位体检</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · ${ovCnt > 0 ? `<span class="pill red" style="font-size:10px">越位警报 ${ovCnt} 槽</span>` : `<span class="pill green" style="font-size:10px">全 49 维零越位 (0)</span>`}</i></div>
     <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${GMT_FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
     <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(GMT_FS.mixture_params)}] · 平流 [${fmtArr(GMT_FS.adv_mixture_params)}]</i></div>
     <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>
   </div>
+
+  ${tierBar("01", "今日实盘运行与健康", "先看异常红黄灯 → 全队 18h 汇总 → 逐站实盘账本（总 → 分）")}
   ${triageBox}
   ${liveMvBox}
-  ${formulaBox}
-  ${stInspectorBox}
-  ${radarBox}
-  ${chCardsHtml ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
-    <div class="os-box-t">6 大正交物理通道总览（5 组活跃物理因子 + 1 组冻结退役 · 最近 ${L.hours ?? 18}h 全站实盘影响）</div>
-    ${chCardsHtml}
-  </div>` : ""}
-  <details class="note pseb-fold pseb-fold-deep" open>
-    <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
-    <div class="grid g2" style="margin-top:8px">
-      <div class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <b>模块 ② · 全队动力学与 M4 阻尼变速箱</b>
-          <span class="pill" style="font-size:10.5px">含卫星 vs 纯报文对比</span>
-        </div>
-        <div class="pseb-dyn-list">
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top"><b>实况温差传导率 ρ(τ)</b><span class="pill" style="font-size:10px">早 → 午 → 晚</span></div>
-            <div class="pseb-dyn-val mono">早盘 ${_rhoPct(FS, 0.1)} → 午间 ${_rhoPct(FS, 0.5)} → 临近峰值 ${_rhoPct(FS, 0.9)}</div>
-            <div class="pseb-dyn-sub">白天越往后，当前实况偏离盘前曲线的温差，传导到今日最高温的比例越高（纯报文：${_rhoPct(MO, 0.1)} → ${_rhoPct(MO, 0.5)} → ${_rhoPct(MO, 0.9)}）。</div>
-            <div class="pseb-dyn-raw mono">底层系数 [a0, a1, a2]：卫星 ${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)} ｜ 纯报文 ${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</div>
-          </div>
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top"><b>早盘剩余日照基准偏置 b₀·rem</b></div>
-            <div class="pseb-dyn-val mono">开盘基准 ${f3(FS.b0_rem)}°C <span class="muted" style="font-weight:400;font-size:11.5px">（纯报文 ${f3(MO.b0_rem)}°C）</span></div>
-            <div class="pseb-dyn-sub">早盘留出微小基准修正，随白天进度线性衰减，过峰后严格归 0°C。</div>
-          </div>
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top"><b>M4 趋同刹车 κ &amp; 重尾缓冲 ν</b></div>
-            <div class="pseb-dyn-val mono">最高降传导 ${kapPct} ｜ 重尾自由度 ν=${FS.nu ?? "—"} <span class="muted" style="font-weight:400;font-size:11.5px">（尾部方差 ${_nuMult(FS.nu)} · 纯报文 ν=${MO.nu ?? "—"}）</span></div>
-            <div class="pseb-dyn-sub">盘中实况与预报趋同时自动给传导率踩刹车（防追高洗盘）；Student-t 重尾防止单日极端天气导致过度自信。</div>
-          </div>
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top"><b>全天预测宽度校准倍率 s_cal</b></div>
-            <div class="pseb-dyn-val mono">早盘 ${_scalX(GMT_FS.s_cal_oof_3, 0.1)} → 午间 ${_scalX(GMT_FS.s_cal_oof_3, 0.5)} → 过峰 ${_scalX(GMT_FS.s_cal_oof_3, 0.9)}</div>
-            <div class="pseb-dyn-sub">对原始标准差 σ<sub>fut</sub> 按时段做样本外微缩放（&lt;1× 表示略微收紧；纯报文：${_scalX(GMT_MO.s_cal_oof_3, 0.1)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.5)} → ${_scalX(GMT_MO.s_cal_oof_3, 0.9)}）。</div>
-            <div class="pseb-dyn-raw mono">底层 [s0, s1, s2]：卫星 [${fmtArr(GMT_FS.s_cal_oof_3)}] ｜ 纯报文 [${fmtArr(GMT_MO.s_cal_oof_3)}]</div>
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <b>模块 ② · 三态突破混合分支</b>
-          <span class="pill" style="font-size:10.5px">常态锁态之外的防突变分支</span>
-        </div>
-        <div class="pseb-dyn-list">
-          <div class="pseb-dyn-item${mixRetired ? " off" : ""}">
-            <div class="pseb-dyn-top">
-              <b>① 辐射破雾跃迁分支</b>
-              ${mixRetired ? '<span class="pill" style="font-size:10px">已退役归零</span>' : '<span class="pill green" style="font-size:10px">活跃</span>'}
-            </div>
-            <div class="pseb-dyn-val">${mixRetired ? "权重恒为 0%（v29 起原地退役）" : `参数 [${fmtArr(mixFs)}]`}</div>
-            <div class="pseb-dyn-sub">${mixRetired ? "旧版二元破雾跃迁已退役，低云/雾抬升破盖现由 φ[24] 连续算子平滑处理。" : "低云/雾抬升时概率跃迁至暖态 μ_bk。"}</div>
-            <div class="pseb-dyn-raw mono">底层 [a0, a1, a2, k]：卫星 [${fmtArr(GMT_FS.mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.mixture_params)}]</div>
-          </div>
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top">
-              <b>② 冷垫暖平流突破分支</b>
-              <span class="pill green" style="font-size:10px">活跃运行</span>
-            </div>
-            <div class="pseb-dyn-val mono">基准跃迁概率 ${advPFs} ｜ 向暖补拉冷垫缺口的 ${advKFs}</div>
-            <div class="pseb-dyn-sub">当锋面或峰后强暖平流冲破冷垫时，分出暖态分支防止低估突破（纯报文：概率 ${advPMo} · 补拉 ${advKMo}）。</div>
-            <div class="pseb-dyn-raw mono">底层 [b0, b2, k1]：卫星 [${fmtArr(GMT_FS.adv_mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.adv_mixture_params)}]</div>
-          </div>
-          <div class="pseb-dyn-item">
-            <div class="pseb-dyn-top">
-              <b>③ A2Floor 极端突变重尾安全垫</b>
-              <span class="pill" style="font-size:10px">0-DOF 固定护栏</span>
-            </div>
-            <div class="pseb-dyn-val mono">早盘保底 ${A2.eps_tail != null ? (100 * Number(A2.eps_tail)).toFixed(1) + "%" : "0.8%"} 权重 · 宽度 ±${A2.sigma_tail_c ?? "1.25"}°C · ν=${A2.nu_tail ?? "5"}</div>
-            <div class="pseb-dyn-sub">早中盘保留极小比例的宽重尾兜底，防止突发极端变天引发零概率爆仓；23h 自动归零。</div>
-          </div>
-        </div>
-      </div>
-    </div>
-    ${regBox}
-    <div class="os-box" style="margin-top:10px">
-      <div class="os-box-t">均值通量算子全表：φ[0..28]（${SB.active_mean_count ?? 19} 活跃单调 + ${SB.retired_mean_count ?? 10} 原地冻结退役 · 含 ${ssTot} 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
-      <div class="scroll" style="max-height:420px"><table class="os-tab">
-        <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
-        <tbody>${meanRows}</tbody>
-      </table></div>
-    </div>
-    <div class="os-box" style="margin-top:10px">
-      <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（${SB.active_scale_count ?? 10} 活跃 + ${SB.retired_scale_count ?? 5} 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
-      <div class="scroll" style="max-height:360px"><table class="os-tab">
-        <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
-        <tbody>${scaleRows}</tbody>
-      </table></div>
-    </div>
-  </details>
   ${stLedgerRows ? `<details id="pseb-ledger" class="note pseb-fold pseb-fold-live" open><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
     <details class="note" style="margin:8px 0" open>
       <summary>📖 各列指标大白话说明（点击收起 / 默认展开）</summary>
@@ -2757,18 +2736,55 @@ function psebPhysicsBoard(){
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
-  ${seasRows ? `<details class="note pseb-fold" open><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
-    <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
-  </details>` : ""}
+
+  ${tierBar("02", "模型机制：全队怎么算", "3 步计算逻辑 → 5 大天气物理通道 → 全队动力学与突破分支")}
+  ${formulaBox}
+  ${chCardsHtml ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
+    <div class="os-box-t">6 大正交物理通道总览（5 组活跃物理因子 + 1 组冻结退役 · 最近 ${L.hours ?? 18}h 全站实盘影响）</div>
+    ${chCardsHtml}
+  </div>` : ""}
+  ${fleetDynGrid}
+
+  ${tierBar("03", "参数体检与单站画像", "全网正则与越位体检 → 98 组极值/卡零雷达 → 单站性格与相对全网差异")}
+  ${regBox}
+  ${radarBox}
+  ${stInspectorBox}
+
+  ${tierBar("04", "底层 49 维全网算子参考全表", "全网 29 维均值槽 + 15 维宽度槽字典查表（与上方单站差异卡互不重复）")}
+  <details class="note pseb-fold pseb-fold-deep" open>
+    <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 站季摘要）</summary>
+    <div class="os-box" style="margin-top:10px">
+      <div class="os-box-t">均值通量算子全表：φ[0..28]（${SB.active_mean_count ?? 19} 活跃单调 + ${SB.retired_mean_count ?? 10} 原地冻结退役 · 含 ${ssTot} 站季组中位 ± SD、卡零率与 |Z|&gt;3.5）</div>
+      <div class="scroll" style="max-height:420px"><table class="os-tab">
+        <thead><tr><th>槽位</th><th>通道</th><th>算子名</th><th>物理机制</th><th>单调约束</th><th>FULL_SAT 全队θ</th><th>METAR_ONLY 全队θ</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
+        <tbody>${meanRows}</tbody>
+      </table></div>
+    </div>
+    <div class="os-box" style="margin-top:10px">
+      <div class="os-box-t">方差 / 异方差尺度算子全表：x_scale[0..14]（${SB.active_scale_count ?? 10} 活跃 + ${SB.retired_scale_count ?? 5} 原地冻结退役 · 决定 log σ<sub>fut</sub> 与方差 σ<sub>e</sub>²）</div>
+      <div class="scroll" style="max-height:360px"><table class="os-tab">
+        <thead><tr><th>槽位</th><th>算子名</th><th>物理含义</th><th>单调约束</th><th>FULL_SAT 全队 s</th><th>METAR_ONLY 全队 s</th><th>站季中位 ± SD</th><th>站季 [P10, P90]</th><th>卡零率</th><th>|Z|&gt;3.5</th></tr></thead>
+        <tbody>${scaleRows}</tbody>
+      </table></div>
+    </div>
+    ${seasRows ? `<div class="os-box" style="margin-top:10px">
+      <div class="os-box-t">分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</div>
+      <div class="scroll"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
+    </div>` : ""}
+  </details>
   <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;
 }
 
-// Helper: render single-station x season 49-dim profile body (zero network requests)
+// Helper: render single-station x season 49-dim profile body (plain-Chinese dynamics + top distinctive diffs vs fleet)
 function _psebStationProfileHTML(sid){
   const M = D.mos_bayes || {}, SB = M.seb || {};
   const profs = SB.station_season_profiles || {}, atlas = SB.station_atlas || {};
   const p = profs[sid] || {}, w = p.warm || {}, c = p.cool || {}, at = atlas[sid] || {};
-  const f4 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(4);
+  const f3 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(3);
+  const f2 = v => v == null ? "—" : (Number(v) > 0 ? "+" : "") + Number(v).toFixed(2);
+  const pct1 = v => v == null ? "—" : `${(100 * Number(v)).toFixed(1)}%`;
+  const expDeg = v => v == null ? "—" : `±${Math.exp(Number(v)).toFixed(2)}°C`;
+  const expMul = v => v == null ? "—" : `${Math.exp(Number(v)).toFixed(2)}×`;
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const zMap = obj => {
     const m = {};
@@ -2776,62 +2792,153 @@ function _psebStationProfileHTML(sid){
     return m;
   };
   const zw = zMap(w), zc = zMap(c);
-  const zPill = z => z == null ? "" : ` <span class="pill ${Math.abs(z) >= 4 ? "red" : "amber"}" title="相对全网中位数稳健离群 Z_rob">Z=${z > 0 ? "+" : ""}${Number(z).toFixed(1)}</span>`;
+  const zPill = z => z == null ? "" : ` <span class="pill ${Math.abs(z) >= 4 ? "red" : "amber"}" style="font-size:10px" title="相对全网中位数稳健离群 Z_rob">Z=${z > 0 ? "+" : ""}${Number(z).toFixed(1)}</span>`;
+
+  const tagZh = {
+    COASTAL_MARINE: "海岸海洋", COASTAL_OCEAN: "临海开阔", COASTAL_BAY: "海湾沿岸",
+    PIEDMONT_LEE_FOEHN: "山麓背风焚风", INLAND_BASIN: "内陆盆地", BASIN_VALLEY: "盆地谷地",
+    HIGHLAND_PLATEAU: "高原山地", CONTINENTAL_PLAIN: "大陆平原", SUBTROPICAL_MONSOON: "副热带季风",
+    TROPICAL_HUMID: "热带湿润", ARID_DESERT: "干旱荒漠", HIGH_LATITUDE: "高纬锋面",
+    LAKE_EFFECT: "湖泊效应", RIVER_VALLEY: "河谷地形", ISLAND_MARITIME: "岛屿海洋",
+  };
+  const rawTags = [];
+  if(at.terrain) rawTags.push(String(at.terrain));
+  (at.tags || []).forEach(t => { if(t) rawTags.push(String(t)); });
+  const uniqTags = [];
+  const seenTag = new Set();
+  rawTags.forEach(t => {
+    const k = t.trim().toUpperCase();
+    if(!k || seenTag.has(k)) return;
+    seenTag.add(k);
+    uniqTags.push(tagZh[k] || t);
+  });
 
   const cov = at.coverage || {};
-  const atlasBar = at.terrain || at.climate ? `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:12px">
-    <span class="pill">${h(at.climate_zh || at.climate || "—")} (${h(at.koppen || "—")})</span>
-    <span class="pill">${h(at.terrain || "—")}</span>
-    ${(at.tags || []).map(t => `<span class="pill" style="opacity:.8">${h(t)}</span>`).join("")}
+  const nuVal = w.nu ?? c.nu ?? ((SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.nu : null);
+  const atlasBar = (at.terrain || at.climate || nuVal != null) ? `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 4px;font-size:12px">
+    ${(at.climate_zh || at.climate) ? `<span class="pill">${h(at.climate_zh || at.climate)} (${h(at.koppen || "—")})</span>` : ""}
+    ${uniqTags.map(t => `<span class="pill" style="opacity:.88">${h(t)}</span>`).join("")}
+    ${nuVal != null ? `<span class="pill" style="opacity:.8" title="全网统一池化的 Student-t 重尾自由度（所有站相同）">重尾 ν=${n2(nuVal)}（全网统一）</span>` : ""}
     <span class="muted">海拔 ${at.elevation_m != null ? Math.round(at.elevation_m) + "m" : "—"} · ${at.hemisphere === "S" ? "南半球" : "北半球"} · 历史 ${cov.hourly_yrs ?? "—"}y / 卫星 ${cov.sat_obs ?? "—"} / 高空 ${cov.ua_days ?? "—"}d</span>
   </div>` : "";
 
-  const dynRows = [
-    ["b0", "剩余日照基准 b₀", w.b0, c.b0, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.b0_rem : null],
-    ["rho05", "中盘传导 ρ(τ=0.5)", w.rho05, c.rho05, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.rho_at_tau05 : null],
-    ["nu", "Student-t 自由度 ν", w.nu, c.nu, (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.nu : null],
-    ["s0", "基础对数尺度 s₀", w.s0, c.s0, (SB.scale_slots && SB.scale_slots[0]) ? SB.scale_slots[0].ss_median : null],
-    ["c_tau", "进度尺度斜率 c_τ", w.c_tau, c.c_tau, (SB.scale_slots && SB.scale_slots[1]) ? SB.scale_slots[1].ss_median : null],
-  ].map(([k, lbl, vw, vc, vf]) => `<tr>
-    <td class="mono"><b>${h(k)}</b></td><td>${h(lbl)}</td>
-    <td class="mono">${k === "nu" ? n2(vw) : f4(vw)}${zPill(zw[k])}</td>
-    <td class="mono">${k === "nu" ? n2(vc) : f4(vc)}${zPill(zc[k])}</td>
-    <td class="mono muted">${k === "nu" ? n2(vf) : f4(vf)}</td>
-  </tr>`).join("");
+  const fleetB0 = (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.b0_rem : null;
+  const fleetRho = (SB.dynamics && SB.dynamics.FULL_SAT) ? SB.dynamics.FULL_SAT.rho_at_tau05 : null;
+  const fleetS0 = (SB.scale_slots && SB.scale_slots[0]) ? SB.scale_slots[0].ss_median : null;
+  const fleetCtau = (SB.scale_slots && SB.scale_slots[1]) ? SB.scale_slots[1].ss_median : null;
 
+  const dynCards = [
+    {
+      title: "① 早盘基准修正（b₀）",
+      warm: `${f2(w.b0)}°C${zPill(zw.b0)}`,
+      cool: `${f2(c.b0)}°C${zPill(zc.b0)}`,
+      fleet: `${f2(fleetB0)}°C`,
+      sub: "偏正表示该站盘前预报常偏冷、早盘习惯往上补温；随白天推进线性归 0°C。",
+    },
+    {
+      title: "② 午间实况话语权（ρ(0.5)）",
+      warm: `${pct1(w.rho05)}${zPill(zw.rho05)}`,
+      cool: `${pct1(c.rho05)}${zPill(zc.rho05)}`,
+      fleet: pct1(fleetRho),
+      sub: "白天过半时，当前实测温差传导到最终最高温的比例；越高越听实况。",
+    },
+    {
+      title: "③ 基础不确定性宽度（exp(s₀)）",
+      warm: `${expDeg(w.s0)}${zPill(zw.s0)}`,
+      cool: `${expDeg(c.s0)}${zPill(zc.s0)}`,
+      fleet: expDeg(fleetS0),
+      sub: `站级基础波动底盘，数值越大说明该站越难猜（底层对数 s₀：暖 ${f2(w.s0)} / 冷 ${f2(c.s0)}）。`,
+    },
+    {
+      title: "④ 早盘宽度放大倍率（exp(c_τ)）",
+      warm: `${expMul(w.c_tau)}${zPill(zw.c_tau)}`,
+      cool: `${expMul(c.c_tau)}${zPill(zc.c_tau)}`,
+      fleet: expMul(fleetCtau),
+      sub: `刚开盘相对临近峰值时，预测宽度拉大多少倍；1.00× 表示早晚差不多（底层 c_τ：暖 ${f2(w.c_tau)} / 冷 ${f2(c.c_tau)}）。`,
+    },
+  ].map(d => `<div class="pseb-st-dcard">
+    <div class="pseb-st-dtop"><b>${d.title}</b><span class="muted">全网中位 ${d.fleet}</span></div>
+    <div class="pseb-st-dvals mono"><span>暖季 <b>${d.warm}</b></span><span>冷季 <b>${d.cool}</b></span></div>
+    <div class="pseb-st-dsub">${d.sub}</div>
+  </div>`).join("");
+
+  const meanZh = {
+    0: "短波累积偏强", 1: "瞬时短波异常", 3: "雾霾/低能见度", 4: "日间累计降水",
+    5: "海/湖风冷涌", 6: "下坡焚风暖风", 7: "2h 升温加快", 8: "昨日误差延续",
+    9: "干爽显热增强", 10: "盆地冷池封盖", 11: "低云快速消散", 12: "过峰持续降温",
+    13: "晚段残余收敛", 14: "雨后放晴反弹", 16: "低云覆盖压温", 18: "高空浅逆温锁顶",
+    19: "高空深层混合", 20: "高空暖平流", 21: "实况高空冷平流", 22: "融雪相变钉死",
+    24: "云底抬升破盖", 26: "对流雷暴下击", 27: "峰后暖平流补升", 28: "峰后热力耗竭",
+  };
+  const scaleZh = {
+    2: "剩余时间二次展宽", 4: "多模曲线分歧宽度", 5: "关键转折强度宽度",
+    6: "过峰回落宽度收敛", 7: "过峰后时长收敛", 8: "浅边界层不确定性",
+    9: "逆温破盖不确定性", 11: "8 年气候波动底盘", 12: "8 年气候极值尾宽",
+    13: "峰后平流宽度展宽", 14: "热力耗竭宽度收敛",
+  };
+
+  const diffItems = [];
   const activeMean = (SB.mean_slots || []).filter(s => !s.retired);
-  const mRows = activeMean.map(s => {
+  activeMean.forEach(s => {
     const vw = w.mean ? w.mean[String(s.idx)] : null;
     const vc = c.mean ? c.mean[String(s.idx)] : null;
+    const med = s.ss_median != null ? Number(s.ss_median) : 0;
     const mk = "m" + s.idx;
-    const hi = (zw[mk] != null || zc[mk] != null);
-    return `<tr${hi ? ' style="background:rgba(245,158,11,.08)"' : ""}>
-      <td class="mono">[${s.idx}] ${h(s.code)}</td>
-      <td class="mono">${f4(vw)}${zPill(zw[mk])}</td>
-      <td class="mono">${f4(vc)}${zPill(zc[mk])}</td>
-      <td class="mono muted">${f4(s.ss_median)}</td>
-    </tr>`;
-  }).join("");
-
-  const activeScale = (SB.scale_slots || []).filter(s => !s.retired);
-  const sRows = activeScale.map(s => {
+    const isOut = zw[mk] != null || zc[mk] != null;
+    const dMax = Math.max(vw == null ? 0 : Math.abs(Number(vw) - med), vc == null ? 0 : Math.abs(Number(vc) - med));
+    if(isOut || dMax >= 0.025){
+      const isUp = s.bound === ">=0";
+      diffItems.push({
+        isOut, dMax,
+        badge: isUp ? '<span class="pseb-ch-tag up" style="font-size:10.5px;padding:1px 6px">↑ 均值</span>' : '<span class="pseb-ch-tag dn" style="font-size:10.5px;padding:1px 6px">↓ 均值</span>',
+        zh: meanZh[Number(s.idx)] || s.label || s.code,
+        tip: `[φ${s.idx}] ${s.code}：${s.label || ""}`,
+        vw, vc, med, zw: zw[mk], zc: zc[mk],
+      });
+    }
+  });
+  const activeScale = (SB.scale_slots || []).filter(s => !s.retired && Number(s.idx) !== 0 && Number(s.idx) !== 1);
+  activeScale.forEach(s => {
     const vw = w.scale ? w.scale[String(s.idx)] : null;
     const vc = c.scale ? c.scale[String(s.idx)] : null;
+    const med = s.ss_median != null ? Number(s.ss_median) : 0;
     const sk = "s" + s.idx;
-    const hi = (zw[sk] != null || zc[sk] != null);
-    return `<tr${hi ? ' style="background:rgba(245,158,11,.08)"' : ""}>
-      <td class="mono">[${s.idx}] ${h(s.code)}</td>
-      <td class="mono">${f4(vw)}${zPill(zw[sk])}</td>
-      <td class="mono">${f4(vc)}${zPill(zc[sk])}</td>
-      <td class="mono muted">${f4(s.ss_median)}</td>
-    </tr>`;
-  }).join("");
+    const isOut = zw[sk] != null || zc[sk] != null;
+    const dMax = Math.max(vw == null ? 0 : Math.abs(Number(vw) - med), vc == null ? 0 : Math.abs(Number(vc) - med));
+    if(isOut || dMax >= 0.03){
+      diffItems.push({
+        isOut, dMax,
+        badge: '<span class="pill" style="font-size:10.5px;padding:1px 6px">↔ 宽度</span>',
+        zh: scaleZh[Number(s.idx)] || s.label || s.code,
+        tip: `[x_scale${s.idx}] ${s.code}：${s.label || ""}`,
+        vw, vc, med, zw: zw[sk], zc: zc[sk],
+      });
+    }
+  });
+  diffItems.sort((a, b) => (Number(b.isOut) - Number(a.isOut)) || (b.dMax - a.dMax));
+  const shownDiffs = diffItems.slice(0, 10);
+  const totalChecked = activeMean.length + activeScale.length;
+  const diffRows = shownDiffs.map(it => `<tr${it.isOut ? ' style="background:rgba(245,158,11,.09)"' : ""}>
+    <td>${it.badge}</td>
+    <td style="text-align:left;white-space:normal" title="${attr(it.tip)}"><b>${h(it.zh)}</b></td>
+    <td class="mono">${f3(it.vw)}${zPill(it.zw)}</td>
+    <td class="mono">${f3(it.vc)}${zPill(it.zc)}</td>
+    <td class="mono muted">${f3(it.med)}</td>
+  </tr>`).join("");
 
   return `${atlasBar}
-  <div class="grid g3" style="margin-top:6px;gap:8px">
-    <div class="scroll"><table class="os-tab"><thead><tr><th>动力学</th><th>含义</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${dynRows}</tbody></table></div>
-    <div class="scroll" style="max-height:260px"><table class="os-tab"><thead><tr><th>活跃均值槽 (21)</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${mRows}</tbody></table></div>
-    <div class="scroll" style="max-height:260px"><table class="os-tab"><thead><tr><th>活跃尺度槽 (13)</th><th>warm</th><th>cool</th><th>全网中位</th></tr></thead><tbody>${sRows}</tbody></table></div>
+  <div class="pseb-st-grid">
+    <div class="pseb-st-panel">
+      <div class="pseb-st-ph"><b>该站核心性格（暖季 vs 冷季）</b><span>已换算成 °C / % / 倍率</span></div>
+      <div class="pseb-st-dyn">${dynCards}</div>
+    </div>
+    <div class="pseb-st-panel">
+      <div class="pseb-st-ph"><b>该站相对全网最突出的差异因子</b><span>仅列显著偏离全网的前 ${shownDiffs.length} / ${totalChecked} 项 · 其余接近全网中位（全表见第 04 层）</span></div>
+      <div class="scroll" style="max-height:340px"><table class="os-tab">
+        <thead><tr><th>类型</th><th style="text-align:left">物理因子（悬停看槽位）</th><th>暖季</th><th>冷季</th><th>全网中位</th></tr></thead>
+        <tbody>${diffRows || '<tr><td colspan="5" class="muted" style="text-align:center;padding:12px">该站全部活跃因子均紧贴全网中位，无显著特化偏离</td></tr>'}</tbody>
+      </table></div>
+    </div>
   </div>`;
 }
 

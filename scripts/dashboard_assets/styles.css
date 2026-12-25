@@ -1442,6 +1442,22 @@ a.mkt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pseb-dyn-val{font-size:13px;font-weight:700;color:var(--text);margin-top:3px}
 .pseb-dyn-sub{font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.45}
 .pseb-dyn-raw{font-size:10.5px;color:var(--muted);margin-top:3px}
+.pseb-tier{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:20px 0 8px;padding:7px 12px;border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--card));border:1px solid color-mix(in srgb,var(--accent) 22%,var(--line));border-left:4px solid var(--accent)}
+.pseb-tier-num{display:inline-flex;align-items:center;justify-content:center;font-family:var(--mono,ui-monospace,monospace);font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;background:var(--accent);color:#fff;letter-spacing:.3px}
+.pseb-tier-t{font-size:13.5px;font-weight:800;color:var(--text)}
+.pseb-tier-sub{font-size:11.5px;color:var(--muted)}
+.pseb-st-grid{display:grid;grid-template-columns:minmax(290px,1fr) minmax(360px,1.45fr);gap:12px;margin-top:8px;align-items:start}
+@media (max-width:960px){.pseb-st-grid{grid-template-columns:minmax(0,1fr)}}
+.pseb-st-panel{background:var(--card);border:1px solid color-mix(in srgb,var(--line) 85%,var(--text) 15%);border-radius:8px;padding:10px 12px;min-width:0}
+.pseb-st-ph{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:6px;margin-bottom:8px;border-bottom:1px dashed var(--line)}
+.pseb-st-ph b{font-size:13px;color:var(--text)}
+.pseb-st-ph span{font-size:11px;color:var(--muted)}
+.pseb-st-dyn{display:flex;flex-direction:column;gap:7px}
+.pseb-st-dcard{background:color-mix(in srgb,var(--text) 2.5%,var(--card));border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:7px;padding:7px 9px}
+.pseb-st-dtop{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px}
+.pseb-st-dvals{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:3px;font-size:12.5px}
+.pseb-st-dvals b{color:var(--text)}
+.pseb-st-dsub{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.4}
 .os-tab{width:100%;border-collapse:collapse;font-size:12px}
 .os-tab th{font-size:11px;color:var(--muted);font-weight:600;padding:3px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .os-tab th:first-child,.os-tab td:first-child{text-align:left}

@@ -733,7 +733,7 @@ const GROUPS = [
       ]},
      {box:`② P_seb 物理层（Stage-A 白盒 · ${_CUR_P1_VER}）`, nav:"P_seb", kind:"live",
       note:`纯物理地表能量收支状态空间（双模式原生单调闭环）：49 维参数（29 均值算子 ＋ 15 方差尺度算子 ＋ 4 动力学 ＋ ν）＋ 6 大正交通道 ＋ 三态混合与 A2Floor，0 符号违例`,
-      subnav:[["pseb-mv","均值与方差"],["pseb-ops","通道与算子"],["pseb-ledger","逐站账本"]],
+      subnav:[["pseb-mv","均值与方差"],["pseb-ledger","逐站账本"],["pseb-ops","通道与算子"]],
       sections:[[psebPhysicsBoard,"P_seb 物理层"]]},
      {box:`③ P1·SEB 融合层（Stage-B · ${_CUR_P1_VER}）`, nav:"P1·SEB", kind:"live",
       note:`现行唯一日内生产概率 ${_CUR_P1_VER}：P0 先验 × P_seb 物理后验经 S3_COND_M1_PRESERVE_P0_11（10 活跃全局标量，零单站特权）条件融合 ＋ 双模四门验收`,
