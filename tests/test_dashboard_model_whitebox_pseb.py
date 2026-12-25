@@ -86,18 +86,21 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2"
+    assert sb["posterior_version"] == "p0_seb_bayes_v36_8_f4_joint_3chan_ta_probmix_sbv2"
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)
     assert sb["v32_architecture"]["active_profile"] == "V36_P0V15_P5_ARM_EF_FULL_CHAIN"
     assert len(sb["mean_slots"]) == 29
-    assert sb["active_mean_count"] == 20 and sb["retired_mean_count"] == 9
+    assert sb["active_mean_count"] == 23 and sb["retired_mean_count"] == 6
     assert sb["mean_slots"][1]["retired"] is True and sb["mean_slots"][1]["retired_full_sat_only"] is True
     assert sb["mean_slots"][26]["retired"] is True and sb["mean_slots"][26]["retired_full_sat_only"] is True
     assert sb["mean_slots"][26]["zero_pct"] is None
     assert sb["mean_slots"][6]["retired"] is True and sb["mean_slots"][6]["zero_pct"] is None
     assert sb["mean_slots"][4]["retired"] is True and sb["mean_slots"][4]["zero_pct"] is None
+    assert sb["mean_slots"][15]["retired"] is False and sb["mean_slots"][15]["zero_pct"] == 0.0
+    assert sb["mean_slots"][25]["retired"] is False and sb["mean_slots"][25]["zero_pct"] == 0.0
+    assert sb["mean_slots"][23]["retired"] is False and sb["mean_slots"][23]["zero_pct"] == 0.0
     assert sb["scale_slots"][5]["retired"] is False and sb["scale_slots"][5]["zero_pct"] == 0.0
     assert len(sb["scale_slots"]) == 15
     assert sb["active_scale_count"] == 11 and sb["retired_scale_count"] == 4
@@ -140,7 +143,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert reg["reg_st_base"] == pytest.approx(5e-3)
     assert reg["reg_st_scale"] == pytest.approx(1e-2)
     assert reg["reg_st_upper_air"] == pytest.approx(1.2e-2)
-    assert reg["nominal_active_dof"] == 98 * (4 + 20 + 11) + 11
+    assert reg["nominal_active_dof"] == 98 * (4 + 23 + 11) + 11
     assert reg["mean_pinned_zero_pct"] is not None and 0.0 <= reg["mean_pinned_zero_pct"] < 15.0
     assert reg["b0_span"] is not None and reg["b0_span"] > 0.5
     assert sb["mean_slots"][0]["zero_pct"] is not None and sb["mean_slots"][0]["outlier_gt35_count"] >= 0
@@ -368,20 +371,28 @@ def test_upper_air_regime_isolated_z_rob_no_false_us_alarm() -> None:
 
 
 def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None:
-    """Live Stage-A v36.7 C3 must report 20 active + 9 retired mean slots & active x_scale[5], while v36.6 keeps 22 active + 0 alerts."""
+    """Live Stage-A v36.8 F4 must report 23 active + 6 retired mean slots & active x_scale[5], while v36.7 keeps 20/9 and v36.6 keeps 22/7."""
     cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
     sb_live = C._collect_seb_bayes_whitebox(cfg_live)
     assert sb_live["available"] is True
-    assert sb_live["active_mean_count"] == 20 and sb_live["retired_mean_count"] == 9
+    assert sb_live["active_mean_count"] == 23 and sb_live["retired_mean_count"] == 6
     assert sb_live["active_scale_count"] == 11 and sb_live["retired_scale_count"] == 4
     slots_live = {int(r["idx"]): r for r in sb_live["mean_slots"]}
     sc_live = {int(r["idx"]): r for r in sb_live["scale_slots"]}
-    assert slots_live[4]["retired"] is True and slots_live[6]["retired"] is True
+    assert slots_live[4]["retired"] is True and slots_live[6]["retired"] is True and slots_live[17]["retired"] is True
     assert slots_live[10]["retired"] is False and slots_live[10]["code"] == "phi_cap_lock" and slots_live[10]["bound"] == "<=0"
     assert slots_live[14]["retired"] is False and slots_live[14]["code"] == "phi_convective_rebound" and slots_live[14]["bound"] == ">=0"
+    assert slots_live[15]["retired"] is False and slots_live[15]["bound"] == "<=0"
+    assert slots_live[25]["retired"] is False and slots_live[25]["bound"] == "<=0"
+    assert slots_live[23]["retired"] is False and slots_live[23]["bound"] == ">=0"
     assert slots_live[20]["retired"] is False and slots_live[20]["code"] == "ua_warm_adv_obs" and slots_live[20]["bound"] == ">=0"
     assert slots_live[21]["retired"] is False and slots_live[21]["code"] == "ua_cold_adv_obs" and slots_live[21]["bound"] == "<=0"
     assert sc_live[5]["retired"] is False and sc_live[5]["code"] == "abs_tdev_bifurc" and sc_live[5]["bound"] == ">=0"
+
+    # Coexisting v36.7 C3 backward check (20 active + 9 retired)
+    cfg_v36_7 = dict(cfg_live, seb_artifact_path="config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json")
+    sb_7 = C._collect_seb_bayes_whitebox(cfg_v36_7)
+    assert sb_7["active_mean_count"] == 20 and sb_7["retired_mean_count"] == 9
 
     # Coexisting v36.6 backward check (22 active + 7 retired, 0 overreach alerts)
     cfg_v36_6 = dict(cfg_live, seb_artifact_path="config/artifacts/p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2.json")

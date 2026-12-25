@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Pure-function Stage-A v36.7 Orthogonal Operators & Physics-Kernel Scale Upgrade.
+"""Pure-function Stage-A v36.8 Orthogonal Operators & New Raw Meteorological Channels.
 
-Strictly isolated sandbox module under `/Users/xiong/weather_ssd/scratch/v36_7_full_spectrum_xray/`.
-Strictly backward-compatible superset of live `v36.6` (`stage_a_v36_4_ortho_operators.py`):
-  - `scale_dev_mode`:
-      - "legacy"   (default, bit-exact `0.0` drift vs live `v36.6`: `xsc[:, 5] == 0.0`)
-      - "cold_dev" (`xsc[:, 5] = tanh(max(0, -t_dev_eff) / 2.0) * rem`, >=0 monotonic cold-pool bifurcation scale)
-      - "abs_dev"  (`xsc[:, 5] = tanh(|t_dev_eff| / 2.5) * rem`, >=0 monotonic symmetric disagreement scale)
-  - `foehn_mode`:
-      - "legacy"   (default, bit-exact parity vs live `v36.6`)
-      - "retire"   (`phi[:, 6] = 0.0`, removes pre-market static wind double-counting)
-      - "obs_gate" (`phi[:, 6] = max(0, phi[:, 6]) * clip(t_dev_eff / 1.5, 0, 1)`, pure intraday confirmation)
-  - `rain_mode`:
-      - "legacy"   (default, bit-exact parity vs live `v36.6`)
-      - "retire"   (`phi[:, 4] = 0.0` AFTER `phi[:, 14]` convective rebound reads `rain_unit`)
-      - "obs_gate" (`phi[:, 4] = phi[:, 4] * clip(-t_dev_eff / 1.5, 0, 1)` AFTER `phi[:, 14]`)
+Pure-function production Stage-A orthogonal operator module (zero mutable global state).
+Strict backward-compatible superset of LIVE `Stage-A v36.7 C3` (`HEAD 002d0c418`):
+  - `wspd_anom_mode`:
+      - "legacy" (default, 0.0 drift vs live v36.7 C3)
+      - "signed" (`phi[:, 15] = clip((wspd_obs - fc_wspd) / 5.0, -1.5, 1.5) * rem`, bound `<= 0`)
+      - "split"  (`phi[:, 15] = clip(max(0, fc - obs) / 5.0, 0, 1.5) * rem` `>= 0`;
+                  `phi[:, 17] = clip(max(0, obs - fc) / 5.0, 0, 1.5) * rem` `<= 0`)
+  - `dp_syn_mode`:
+      - "legacy" (default, 0.0 drift vs live v36.7 C3)
+      - "signed" (`phi[:, 25] = clip(dP_syn_dt / 1.5, -1.5, 1.5) * rem`, bound `<= 0`, atomic 3h pressure tendency)
+  - `dtd_rise_mode`:
+      - "legacy"  (default, 0.0 drift vs live v36.7 C3)
+      - "pos_act" (`phi[:, 23] = clip(max(0, dTd_dt) / 2.0, 0, 1.5) * act`, bound `>= 0`, 2h warm-moist surge)
 """
 from __future__ import annotations
 
@@ -27,6 +26,7 @@ ORTHO_V36_4_SCHEMA = "stage_a_v36_4_ortho_operators_v1"
 ORTHO_V36_5_SCHEMA = "stage_a_v36_5_ortho_operators_v1"
 ORTHO_V36_6_SCHEMA = "stage_a_v36_6_ortho_operators_v1"
 ORTHO_V36_7_SCHEMA = "stage_a_v36_7_ortho_operators_v1"
+ORTHO_V36_8_SCHEMA = "stage_a_v36_8_ortho_operators_v1"
 SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
 VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
 TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
@@ -34,6 +34,9 @@ VALID_WARM_ADV_MODES: tuple[str, ...] = ("legacy", "retire", "obs_cap20", "obs_n
 VALID_SCALE_DEV_MODES: tuple[str, ...] = ("legacy", "cold_dev", "abs_dev")
 VALID_FOEHN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
 VALID_RAIN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
+VALID_WSPD_ANOM_MODES: tuple[str, ...] = ("legacy", "signed", "split")
+VALID_DP_SYN_MODES: tuple[str, ...] = ("legacy", "signed")
+VALID_DTD_RISE_MODES: tuple[str, ...] = ("legacy", "pos_act")
 
 ACT_BASE: float = 0.15
 ACT_SPAN: float = 0.85
@@ -52,8 +55,11 @@ FOEHN_OBS_SCALE_C: float = 1.50
 RAIN_OBS_SCALE_C: float = 1.50
 SCALE_COLD_DEV_C: float = 2.00
 SCALE_ABS_DEV_C: float = 2.50
+WSPD_ANOM_SCALE_MS: float = 5.00
+DP_SYN_SCALE_HPA_H: float = 1.50
+DTD_RISE_SCALE_C_H: float = 2.00
+NEW_CHAN_CLIP: float = 1.50
 ACT_EPS: float = 1e-4
-
 
 def compute_act_orig_vec(tau_orig: np.ndarray) -> np.ndarray:
     tv0 = np.clip(np.asarray(tau_orig, dtype=np.float64), 0.0, 1.0)
@@ -79,6 +85,16 @@ def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tu
         out[10] = (-6.0, 0.0)
     if bool(cfg.get("cold_adv_enabled", False)):
         out[21] = (-6.0, 0.0)
+    w_mode = str(cfg.get("wspd_anom_mode", "legacy"))
+    if w_mode == "signed":
+        out[15] = (-6.0, 0.0)
+    elif w_mode == "split":
+        out[15] = (0.0, 6.0)
+        out[17] = (-6.0, 0.0)
+    if str(cfg.get("dp_syn_mode", "legacy")) == "signed":
+        out[25] = (-6.0, 0.0)
+    if str(cfg.get("dtd_rise_mode", "legacy")) == "pos_act":
+        out[23] = (0.0, 6.0)
     return out
 
 
@@ -108,6 +124,12 @@ def apply_v36_4_ortho_vec(
     scale_dev_mode: str = "legacy",
     foehn_mode: str = "legacy",
     rain_mode: str = "legacy",
+    wspd_anom_mode: str = "legacy",
+    wspd_anom_ms: np.ndarray | None = None,
+    dp_syn_mode: str = "legacy",
+    dp_syn_dt: np.ndarray | None = None,
+    dtd_rise_mode: str = "legacy",
+    dtd_dt: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
@@ -117,6 +139,12 @@ def apply_v36_4_ortho_vec(
         raise ValueError(f"Unknown foehn_mode: {foehn_mode!r}")
     if rain_mode not in VALID_RAIN_MODES:
         raise ValueError(f"Unknown rain_mode: {rain_mode!r}")
+    if wspd_anom_mode not in VALID_WSPD_ANOM_MODES:
+        raise ValueError(f"Unknown wspd_anom_mode: {wspd_anom_mode!r}")
+    if dp_syn_mode not in VALID_DP_SYN_MODES:
+        raise ValueError(f"Unknown dp_syn_mode: {dp_syn_mode!r}")
+    if dtd_rise_mode not in VALID_DTD_RISE_MODES:
+        raise ValueError(f"Unknown dtd_rise_mode: {dtd_rise_mode!r}")
 
     phi = np.asarray(phi_in, dtype=np.float64).copy()
     xsc = np.asarray(xsc_in, dtype=np.float64).copy()
@@ -147,7 +175,6 @@ def apply_v36_4_ortho_vec(
         xsc[:, 6] = xsc[:, 6] * (1.0 + XSC6_REB_GAIN * g_reb)
         xsc[:, 7] = xsc[:, 7] * (1.0 + XSC7_REB_GAIN * g_reb)
 
-    # v36.7 rain_mode (applied AFTER phi[:, 14] convective rebound has already consumed rain_unit)
     if rain_mode == "retire":
         phi[:, 4] = 0.0
     elif rain_mode == "obs_gate":
@@ -158,7 +185,6 @@ def apply_v36_4_ortho_vec(
             raise ValueError("rain_mode='obs_gate' received non-finite tdev")
         phi[:, 4] = 0.0 if metar_only else (np.maximum(0.0, phi[:, 4]) * np.clip(-td_r / RAIN_OBS_SCALE_C, 0.0, 1.0))
 
-    # v36.7 foehn_mode (eliminates bare wind-sector double-counting atop live 19M P0 v17.4)
     if foehn_mode == "retire":
         phi[:, 6] = 0.0
     elif foehn_mode == "obs_gate":
@@ -212,7 +238,7 @@ def apply_v36_4_ortho_vec(
             g_cold_obs = np.clip(-td_a / COLD_ADV_OBS_SCALE_C, 0.0, 1.0)
             phi[:, 21] = cold_mag * g_cold_obs * act_c
 
-    # v36.7 Physics-Kernel Scale Upgrade: intraday forecast-observation bifurcation uncertainty in xsc[:, 5]
+    # v36.7 Physics-Kernel Scale Upgrade: xsc[:, 5]
     if scale_dev_mode != "legacy":
         if tdev is None:
             raise ValueError(f"scale_dev_mode={scale_dev_mode!r} requires finite tdev")
@@ -223,6 +249,37 @@ def apply_v36_4_ortho_vec(
             xsc[:, 5] = np.tanh(np.maximum(0.0, -td_s) / SCALE_COLD_DEV_C) * rem_c
         elif scale_dev_mode == "abs_dev":
             xsc[:, 5] = np.tanh(np.abs(td_s) / SCALE_ABS_DEV_C) * rem_c
+
+    # v36.8 Shot #2 New Raw Meteorological Channels (100% METAR-native, dual-mode identical, missing -> 0.0)
+    if wspd_anom_mode != "legacy":
+        if wspd_anom_ms is None:
+            phi[:, 15] = 0.0
+            if wspd_anom_mode == "split":
+                phi[:, 17] = 0.0
+        else:
+            wa = np.asarray(wspd_anom_ms, dtype=np.float64)
+            wa_ok = np.where(np.isfinite(wa), wa, 0.0)
+            if wspd_anom_mode == "signed":
+                phi[:, 15] = np.clip(wa_ok / WSPD_ANOM_SCALE_MS, -NEW_CHAN_CLIP, NEW_CHAN_CLIP) * rem_c
+            else:
+                phi[:, 15] = np.clip(np.maximum(0.0, -wa_ok) / WSPD_ANOM_SCALE_MS, 0.0, NEW_CHAN_CLIP) * rem_c
+                phi[:, 17] = np.clip(np.maximum(0.0, wa_ok) / WSPD_ANOM_SCALE_MS, 0.0, NEW_CHAN_CLIP) * rem_c
+
+    if dp_syn_mode == "signed":
+        if dp_syn_dt is None:
+            phi[:, 25] = 0.0
+        else:
+            dp = np.asarray(dp_syn_dt, dtype=np.float64)
+            dp_ok = np.where(np.isfinite(dp), dp, 0.0)
+            phi[:, 25] = np.clip(dp_ok / DP_SYN_SCALE_HPA_H, -NEW_CHAN_CLIP, NEW_CHAN_CLIP) * rem_c
+
+    if dtd_rise_mode == "pos_act":
+        if dtd_dt is None:
+            phi[:, 23] = 0.0
+        else:
+            dt = np.asarray(dtd_dt, dtype=np.float64)
+            dt_ok = np.where(np.isfinite(dt), dt, 0.0)
+            phi[:, 23] = np.clip(np.maximum(0.0, dt_ok) / DTD_RISE_SCALE_C_H, 0.0, NEW_CHAN_CLIP) * act_c
 
     return phi, xsc
 
@@ -283,6 +340,9 @@ def apply_v36_4_ortho_scalar(
     cfg: Mapping[str, Any],
     t_dev_eff: float | None = None,
     ua_adv_raw: float | None = None,
+    wspd_anom_ms: float | None = None,
+    dp_syn_dt: float | None = None,
+    dtd_dt: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     tdev_arr = (
         np.array([float(t_dev_eff)], dtype=np.float64)
@@ -296,6 +356,11 @@ def apply_v36_4_ortho_scalar(
         ua_arr: np.ndarray | None = np.array([u_f], dtype=np.float64)
     else:
         ua_arr = None
+
+    wa_arr = np.array([float(wspd_anom_ms)], dtype=np.float64) if wspd_anom_ms is not None else None
+    dp_arr = np.array([float(dp_syn_dt)], dtype=np.float64) if dp_syn_dt is not None else None
+    dt_arr = np.array([float(dtd_dt)], dtype=np.float64) if dtd_dt is not None else None
+
     p2, x2 = apply_v36_4_ortho_vec(
         np.asarray(phi_1d, dtype=np.float64)[None, :],
         np.asarray(xsc_1d, dtype=np.float64)[None, :],
@@ -312,6 +377,12 @@ def apply_v36_4_ortho_scalar(
         scale_dev_mode=str(cfg.get("scale_dev_mode", "legacy")),
         foehn_mode=str(cfg.get("foehn_mode", "legacy")),
         rain_mode=str(cfg.get("rain_mode", "legacy")),
+        wspd_anom_mode=str(cfg.get("wspd_anom_mode", "legacy")),
+        wspd_anom_ms=wa_arr,
+        dp_syn_mode=str(cfg.get("dp_syn_mode", "legacy")),
+        dp_syn_dt=dp_arr,
+        dtd_rise_mode=str(cfg.get("dtd_rise_mode", "legacy")),
+        dtd_dt=dt_arr,
     )
     return p2[0], x2[0]
 
@@ -387,9 +458,12 @@ def attach_v36_4_ortho_config_to_artifact(
     cap_lock_mode: str = "lid_lo_cold_noadv",
     cold_adv_enabled: bool = True,
     warm_adv_mode: str = "obs_cap20",
-    scale_dev_mode: str = "legacy",
-    foehn_mode: str = "legacy",
-    rain_mode: str = "legacy",
+    scale_dev_mode: str = "abs_dev",
+    foehn_mode: str = "retire",
+    rain_mode: str = "retire",
+    wspd_anom_mode: str = "legacy",
+    dp_syn_mode: str = "legacy",
+    dtd_rise_mode: str = "legacy",
     dof_full_sat: int | None = None,
     dof_no_sat: int | None = None,
     seb_p1_mod: Any = None,
@@ -426,11 +500,15 @@ def attach_v36_4_ortho_config_to_artifact(
         ([14] if rebound_enabled else [])
         + ([10] if cap_lock_enabled else [])
         + ([21] if cold_adv_enabled else [])
+        + ([15] if wspd_anom_mode == "signed" else ([15, 17] if wspd_anom_mode == "split" else []))
+        + ([25] if dp_syn_mode == "signed" else [])
+        + ([23] if dtd_rise_mode == "pos_act" else [])
     )
     react_scale_slots = [5] if scale_dev_mode in ("cold_dev", "abs_dev") else []
+    is_v36_8 = (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy")
     is_v36_7 = (scale_dev_mode != "legacy" or foehn_mode != "legacy" or rain_mode != "legacy")
     out["stage_a_ortho_v36_4"] = {
-        "schema": ORTHO_V36_7_SCHEMA if is_v36_7 else (ORTHO_V36_6_SCHEMA if warm_adv_mode != "legacy" else ORTHO_V36_5_SCHEMA),
+        "schema": ORTHO_V36_8_SCHEMA if is_v36_8 else (ORTHO_V36_7_SCHEMA if is_v36_7 else ORTHO_V36_6_SCHEMA),
         "enabled": True,
         "rebound_enabled": bool(rebound_enabled),
         "cap_lock_enabled": bool(cap_lock_enabled),
@@ -445,6 +523,9 @@ def attach_v36_4_ortho_config_to_artifact(
         "foehn_obs_scale_c": float(FOEHN_OBS_SCALE_C) if foehn_mode == "obs_gate" else None,
         "rain_mode": str(rain_mode),
         "rain_obs_scale_c": float(RAIN_OBS_SCALE_C) if rain_mode == "obs_gate" else None,
+        "wspd_anom_mode": str(wspd_anom_mode),
+        "dp_syn_mode": str(dp_syn_mode),
+        "dtd_rise_mode": str(dtd_rise_mode),
         "reactivated_mean_slots": react_slots,
         "reactivated_scale_slots": react_scale_slots,
         "sat_zero_slots_metar_only": list(SAT_ZERO_SLOTS),

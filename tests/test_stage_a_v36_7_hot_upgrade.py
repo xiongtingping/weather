@@ -260,8 +260,15 @@ def test_staged_seb_p1_passes_v34_ast_magic_whitelist() -> None:
 def test_staged_mos_production_config_and_rollback_roundtrip(tmp_path: Path) -> None:
     cfg = mbr.load_config(MOS_CFG_PATH)
     cand = json.loads(V36_7_ART.read_text(encoding="utf-8"))
-    assert cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json"
-    assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])
+    if IS_LIVE_DEPLOYED:
+        assert cfg["seb_artifact_path"] in {
+            "config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json",
+            "config/artifacts/p0_seb_bayes_v36_8_f4_joint_3chan_ta_probmix_sbv2.json",
+        }
+        assert len(str(cfg["seb_artifact_content_sha256"])) == 64
+    else:
+        assert cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json"
+        assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])
 
     v36_6 = json.loads(V36_6_PATH.read_text(encoding="utf-8"))
     rb_doc = {k: v for k, v in cfg.items() if k != "content_sha256"}

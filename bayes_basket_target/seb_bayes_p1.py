@@ -2989,6 +2989,9 @@ def infer(
     gfs_g_deep: float | None = None,
     dt_airmass_24h_c: float | None = None,
     wspd_obs_ms: float | None = None,
+    wspd_anom_ms: float | None = None,
+    dp_syn_dt: float | None = None,
+    dtd_dt: float | None = None,
     intraday_obs_series: Sequence[Mapping[str, Any]] | None = None,
     kalman_b_hat: float | None = None,
     kalman_v_hat: float | None = None,
@@ -3237,6 +3240,9 @@ def infer(
             cfg=_v36_4_cfg_inf,
             t_dev_eff=t_dev_eff,
             ua_adv_raw=ua_adv_raw,
+            wspd_anom_ms=wspd_anom_ms,
+            dp_syn_dt=dp_syn_dt,
+            dtd_dt=dtd_dt,
         )
 
     u_bsm = 0.0
@@ -3691,6 +3697,7 @@ def infer(
             + shallow_inv_forcing + phi[22] * th[22] + entrain_forcing + phi[26] * th[26]
         )
         wind_forcing = float(phi[5] * th[5] + phi[6] * th[6])
+        wspd_anom_forcing = float(phi[15] * th[15] + phi[17] * th[17])
         upper_air_forcing = float(
             shallow_inv_forcing + phi[19] * th[19] + phi[20] * th[20] + phi[21] * th[21] + phi[23] * th[23]
         )
@@ -3728,6 +3735,7 @@ def infer(
             "sky_forcing_c": round(rad_forcing, 5),
             "rad_forcing_c": round(rad_forcing, 5),
             "wind_forcing_c": round(wind_forcing, 5),
+            "wspd_anom_forcing_c": round(wspd_anom_forcing, 5),
             "upper_air_forcing_c": round(upper_air_forcing, 5),
             "shallow_inv_forcing_c": round(shallow_inv_forcing, 5),
             "entrain_forcing_c": round(entrain_forcing, 5),
@@ -3808,6 +3816,7 @@ def infer(
         + (phi[22] * th[22] if is_v3_plus else 0.0)
     )
     wind_forcing = float(phi[5] * th[5] + phi[6] * th[6])
+    wspd_anom_forcing = float(phi[15] * th[15] + phi[17] * th[17]) if len(phi) > 17 else 0.0
     upper_air_forcing = (
         float(
             shallow_inv_forcing + phi[19] * th[19] + phi[20] * th[20] + phi[21] * th[21]
@@ -3934,6 +3943,7 @@ def infer(
         "sky_forcing_c": round(rad_forcing, 5),
         "rad_forcing_c": round(rad_forcing, 5),
         "wind_forcing_c": round(wind_forcing, 5),
+        "wspd_anom_forcing_c": round(wspd_anom_forcing, 5),
         "upper_air_forcing_c": round(upper_air_forcing, 5),
         "shallow_inv_forcing_c": round(shallow_inv_forcing, 5),
         "mu_fut_c": round(mu_fut, 5),
@@ -5899,6 +5909,23 @@ def build_live_seb_state(
             4,
         ),
     }
+    _fc_w_v36_8_raw = _fc_hour(h_clamped).get("wind_mps")
+    _fc_w_v36_8 = (
+        round(float(_fc_w_v36_8_raw), 4)
+        if (_fc_w_v36_8_raw is not None and math.isfinite(float(_fc_w_v36_8_raw)))
+        else None
+    )
+    _w_obs_v36_8 = (
+        float(_w_obs_v32_1)
+        if (_w_obs_v32_1 is not None and math.isfinite(float(_w_obs_v32_1)))
+        else None
+    )
+    out_state["fc_wspd_ms"] = _fc_w_v36_8
+    out_state["wspd_anom_ms"] = (
+        round(_w_obs_v36_8 - float(_fc_w_v36_8_raw), 4)
+        if (_w_obs_v36_8 is not None and _fc_w_v36_8 is not None)
+        else None
+    )
     if is_v31_s1b_k1:
         out_state["gfs_upper_air_state"] = v31_gfs_ua_state
         out_state["gfs_g_deep"] = (
@@ -6332,6 +6359,16 @@ def build_canonical_infer_kwargs(
             kwargs_out["kalman_n_obs"] = seb_state["kalman_n_obs"]
         if seb_state.get("kalman_last_obs_ts") is not None:
             kwargs_out["kalman_last_obs_ts"] = seb_state["kalman_last_obs_ts"]
+        _wa_v36_8 = seb_state.get("wspd_anom_ms")
+        if _wa_v36_8 is not None:
+            kwargs_out["wspd_anom_ms"] = _wa_v36_8
+        _m16_v36_8 = seb_state.get("metar_16cat_channels") if isinstance(seb_state.get("metar_16cat_channels"), Mapping) else {}
+        _dp_v36_8 = _m16_v36_8.get("dP_syn_dt") if _m16_v36_8.get("dP_syn_dt") is not None else seb_state.get("dp_syn_dt")
+        if _dp_v36_8 is not None:
+            kwargs_out["dp_syn_dt"] = _dp_v36_8
+        _dt_v36_8 = _m16_v36_8.get("dTd_dt") if _m16_v36_8.get("dTd_dt") is not None else seb_state.get("dtd_dt")
+        if _dt_v36_8 is not None:
+            kwargs_out["dtd_dt"] = _dt_v36_8
     return kwargs_out
 
 

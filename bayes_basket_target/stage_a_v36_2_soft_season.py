@@ -239,6 +239,7 @@ def blend_receipts_exact_probmix(
         ("sky_forcing_c", 5),
         ("rad_forcing_c", 5),
         ("wind_forcing_c", 5),
+        ("wspd_anom_forcing_c", 5),
         ("upper_air_forcing_c", 5),
         ("shallow_inv_forcing_c", 5),
         ("entrain_forcing_c", 5),

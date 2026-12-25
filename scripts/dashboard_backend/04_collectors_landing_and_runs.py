@@ -2316,6 +2316,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     foehn_mode = str(ortho_v36_4.get("foehn_mode") or "legacy") if ortho_enabled else "legacy"
     rain_mode = str(ortho_v36_4.get("rain_mode") or "legacy") if ortho_enabled else "legacy"
     scale_dev_mode = str(ortho_v36_4.get("scale_dev_mode") or "legacy") if ortho_enabled else "legacy"
+    wspd_anom_mode = str(ortho_v36_4.get("wspd_anom_mode") or "legacy") if ortho_enabled else "legacy"
+    dp_syn_mode = str(ortho_v36_4.get("dp_syn_mode") or "legacy") if ortho_enabled else "legacy"
+    dtd_rise_mode = str(ortho_v36_4.get("dtd_rise_mode") or "legacy") if ortho_enabled else "legacy"
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
     if scale_dev_mode in ("cold_dev", "abs_dev"):
@@ -2351,6 +2354,16 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, code, "退役冻结", "焚风/离岸风（v36.7 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 6 and foehn_mode == "obs_gate":
             eff_mean_slot_specs.append((idx, "foehn_warm_obs", ch, "实况确认焚风/离岸暖平流 (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 15 and wspd_anom_mode == "signed":
+            eff_mean_slot_specs.append((idx, "wspd_anom_signed", "风场·平流", "实况-预报风速异常 (wspd_obs-fc_wspd)·rem (TIER_A)", "<=0"))
+        elif ortho_enabled and idx == 15 and wspd_anom_mode == "split":
+            eff_mean_slot_specs.append((idx, "wspd_anom_lull", "风场·平流", "实况偏静风抑通风增温 max(0,fc-obs)·rem (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 17 and wspd_anom_mode == "split":
+            eff_mean_slot_specs.append((idx, "wspd_anom_excess", "风场·平流", "实况偏大风强混合抑峰 max(0,obs-fc)·rem (TIER_A)", "<=0"))
+        elif ortho_enabled and idx == 23 and dtd_rise_mode == "pos_act":
+            eff_mean_slot_specs.append((idx, "dtd_rise_2h", "湿热·降水", "2h 正露点飙升暖湿平流 max(0,dTd/dt)·act (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 25 and dp_syn_mode == "signed":
+            eff_mean_slot_specs.append((idx, "dp_syn_3h", "风场·平流", "原子化 3h 潮汐修正变压 dP_syn/dt·rem (TIER_A)", "<=0"))
         elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
             eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
         else:
@@ -3148,7 +3161,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                "Stage-A v36.6 (实况确认高空暖/冷平流镜像 φ[20,21] + 盆地封盖 φ[10] + 午后反弹 φ[14] · 22 活跃单调槽 · 0 越位警报)"
+                f"Stage-A v36.8 (新气象原生槽 φ[{','.join(str(i) for i in sorted(react_mean & {15, 17, 23, 25}))}] + 双向偏离尺度 xsc[5] + 退 φ[4,6] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (ortho_enabled and (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy"))
+                else "Stage-A v36.7 (双向偏离分叉尺度 xsc[5] + 退 φ[4,6] 去重 · 20 活跃单调槽 + 11 尺度槽)"
+                if (ortho_enabled and scale_dev_mode in ("abs_dev", "cold_dev"))
+                else "Stage-A v36.6 (实况确认高空暖/冷平流镜像 φ[20,21] + 盆地封盖 φ[10] + 午后反弹 φ[14] · 22 活跃单调槽 · 0 越位警报)"
                 if (ortho_enabled and warm_adv_mode in ("obs_cap20", "obs_nocap") and 21 in react_mean)
                 else "Stage-A v36.5 (正交盆地封盖 φ[10] + 午后反弹 φ[14] + 实况冷平流 φ[21] · 22 活跃单调槽)"
                 if (ortho_enabled and 21 in react_mean)

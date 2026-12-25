@@ -81,6 +81,7 @@ def test_v36_6_artifact_and_production_config_live_load() -> None:
     assert cfg["seb_artifact_path"] in {
         "config/artifacts/p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2.json",
         "config/artifacts/p0_seb_bayes_v36_7_c3_joint_xsc5a_ret4_ret6_probmix_sbv2.json",
+        "config/artifacts/p0_seb_bayes_v36_8_f4_joint_3chan_ta_probmix_sbv2.json",
     }
 
     val = mbr._load_cached_seb_artifact(V36_6_PATH, expected_sha256=str(cand["content_sha256"]))
