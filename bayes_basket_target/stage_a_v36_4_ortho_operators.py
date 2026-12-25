@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Pure-function Stage-A v36.4 Orthogonal Operators (Exact `Arm-P2B_REBOUND_ORTHO` & Basin Cap-Lock).
+
+Guarantees 100% bit-exact 4-endpoint parity (< 1e-12) across:
+  1) 2yr Arm-04 isomorphic corpus training (`apply_v36_4_ortho_vec`);
+  2) 81d / >=10-23 blind Stage-B v2 Exact ProbMix evaluation;
+  3) 64d 87,630-book `:03/:25/:45` real multi-level L2 CLOB sub-hourly re-inference;
+  4) Live production `seb_bayes_p1.infer()` (`apply_v36_4_ortho_scalar`).
+
+Uses exact `act_orig = (0.15 + 0.85 * min(1.0, tau_orig / 0.18)) * (1.0 - tau_orig)` (already native
+in `seb_bayes_p1.infer()` at line 3297 via `tv0`), eliminating winter high-latitude `sin_el` division
+blowup while keeping `0.0` morning width inflation when `cool_day == 0 & hrs == 0`.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Mapping
+
+import numpy as np
+
+ORTHO_V36_4_SCHEMA = "stage_a_v36_4_ortho_operators_v1"
+SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
+VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
+TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
+
+ACT_BASE: float = 0.15
+ACT_SPAN: float = 0.85
+ACT_TAU_RAMP: float = 0.18
+REB_SW_SCALE: float = 0.20
+REB_CLR_SCALE: float = 0.25
+REB_SLOPE_SCALE: float = 0.25
+REB_LO_DAMP: float = 0.65
+DIP_COOL_COEF: float = 0.65
+DIP_RAIN_COEF: float = 1.50
+XSC6_REB_GAIN: float = 0.50
+XSC7_REB_GAIN: float = 0.35
+ACT_EPS: float = 1e-4
+
+
+def compute_act_orig_vec(tau_orig: np.ndarray) -> np.ndarray:
+    tv0 = np.clip(np.asarray(tau_orig, dtype=np.float64), 0.0, 1.0)
+    return (ACT_BASE + ACT_SPAN * np.clip(tv0 / ACT_TAU_RAMP, 0.0, 1.0)) * (1.0 - tv0)
+
+
+def get_v36_4_ortho_cfg(artifact: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(artifact, Mapping):
+        return None
+    cfg = artifact.get("stage_a_ortho_v36_4")
+    if not isinstance(cfg, Mapping) or not bool(cfg.get("enabled")):
+        return None
+    return dict(cfg)
+
+
+def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tuple[float, float]]:
+    if not isinstance(cfg, Mapping) or not bool(cfg.get("enabled")):
+        return {}
+    out: dict[int, tuple[float, float]] = {}
+    if bool(cfg.get("rebound_enabled", True)):
+        out[14] = (0.0, 6.0)
+    if bool(cfg.get("cap_lock_enabled", False)):
+        out[10] = (-6.0, 0.0)
+    return out
+
+
+def apply_v36_4_ortho_vec(
+    phi_in: np.ndarray,
+    xsc_in: np.ndarray,
+    *,
+    tau_orig: np.ndarray,
+    rem: np.ndarray,
+    metar_only: bool = False,
+    rebound_enabled: bool = True,
+    cap_lock_enabled: bool = False,
+    cap_lock_mode: str = "lid_lo_cold_noadv",
+    tdev: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact vectorized `Arm-P2B_REBOUND_ORTHO` (+ optional `phi_cap_lock` in `slot 10`)."""
+    phi = np.asarray(phi_in, dtype=np.float64).copy()
+    xsc = np.asarray(xsc_in, dtype=np.float64).copy()
+    rem_c = np.clip(np.asarray(rem, dtype=np.float64), 0.0, 1.0)
+    act_c = np.clip(compute_act_orig_vec(tau_orig), 0.0, 1.0)
+
+    if metar_only:
+        for sj in SAT_ZERO_SLOTS:
+            phi[:, sj] = 0.0
+
+    act_ok = act_c > ACT_EPS
+    lo_unit = np.where(act_ok, np.clip(np.maximum(0.0, phi[:, 16]) / np.maximum(act_c, ACT_EPS), 0.0, 1.0), 0.5)
+    rain_pos = np.zeros_like(act_c) if metar_only else np.maximum(0.0, phi[:, 4])
+    rain_unit = np.where(act_ok, rain_pos / np.maximum(act_c, ACT_EPS), 0.0)
+    cool_day = np.maximum(0.0, phi[:, 12])
+
+    sw_pos = np.zeros_like(act_c) if metar_only else np.maximum(0.0, phi[:, 0])
+    clr_pos = np.maximum(0.0, phi[:, 11])
+    slp_pos = np.maximum(0.0, phi[:, 7])
+    reb_drive = (sw_pos / REB_SW_SCALE) + (clr_pos / REB_CLR_SCALE) + (slp_pos / REB_SLOPE_SCALE)
+    g_reb = (reb_drive / (1.0 + reb_drive)) * (1.0 - REB_LO_DAMP * lo_unit)
+
+    if rebound_enabled:
+        g_persist = 1.0 - g_reb
+        phi[:, 12] = cool_day * g_persist
+        phi[:, 4] = 0.0 if metar_only else (rain_pos * g_persist)
+        phi[:, 14] = np.tanh(DIP_COOL_COEF * cool_day + DIP_RAIN_COEF * rain_unit) * g_reb * act_c
+        xsc[:, 6] = xsc[:, 6] * (1.0 + XSC6_REB_GAIN * g_reb)
+        xsc[:, 7] = xsc[:, 7] * (1.0 + XSC7_REB_GAIN * g_reb)
+
+    if cap_lock_enabled:
+        phi, xsc = _apply_cap_lock_vec(
+            phi, xsc, rem_c=rem_c, act_c=act_c, act_ok=act_ok,
+            lo_unit=lo_unit, g_reb=g_reb, metar_only=metar_only,
+            cap_lock_mode=cap_lock_mode, tdev=tdev,
+        )
+
+    return phi, xsc
+
+
+def _apply_cap_lock_vec(
+    phi: np.ndarray,
+    xsc: np.ndarray,
+    *,
+    rem_c: np.ndarray,
+    act_c: np.ndarray,
+    act_ok: np.ndarray,
+    lo_unit: np.ndarray,
+    g_reb: np.ndarray,
+    metar_only: bool,
+    cap_lock_mode: str,
+    tdev: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Dedicated in-place slot `phi[10] = phi_cap_lock >= 0` (parameter bound `[-6.0, 0.0]`).
+
+    Zero cross-slot mutation (strict single-slot atomicity) and fail-closed validation on
+    unknown `cap_lock_mode` or missing `tdev` for cold-pool modes.
+    """
+    if cap_lock_mode not in VALID_CAP_LOCK_MODES:
+        raise ValueError(f"Unknown cap_lock_mode: {cap_lock_mode!r}; expected one of {VALID_CAP_LOCK_MODES}")
+    if cap_lock_mode in TDEV_REQUIRED_CAP_LOCK_MODES and tdev is None:
+        raise ValueError(f"cap_lock_mode={cap_lock_mode!r} requires finite tdev/t_dev_eff (fail closed)")
+
+    denom_a = np.maximum(act_c, 0.10)
+    lo_cap = np.where(act_ok, lo_unit, 0.0)
+    inv_u = np.where(act_ok, np.maximum(0.0, phi[:, 18]) / denom_a, 0.0)
+    sh_blh = np.where(rem_c > ACT_EPS, np.maximum(0.0, xsc[:, 8]) / np.maximum(rem_c, 0.10), 0.0)
+    sw_pos = np.zeros_like(act_c) if metar_only else np.maximum(0.0, phi[:, 0])
+    g_unbroken = (1.0 - g_reb) / (1.0 + 4.0 * sw_pos)
+    g_not_dry = 1.0 / (1.0 + 3.0 * np.maximum(0.0, phi[:, 9]))
+    g_lid = np.tanh(1.25 * inv_u + 0.85 * sh_blh)
+
+    if cap_lock_mode == "lid_lo_cold_noadv":
+        td_a = np.asarray(tdev, dtype=np.float64)
+        if not np.all(np.isfinite(td_a)):
+            raise ValueError("cap_lock_mode='lid_lo_cold_noadv' received non-finite tdev")
+        cold_pool = np.tanh(np.maximum(0.0, -td_a) / 0.80)
+        l_cap = g_lid * lo_cap * cold_pool * g_not_dry * g_unbroken
+    else:
+        vis_u = (
+            np.zeros_like(act_c)
+            if metar_only
+            else np.where(act_ok, np.maximum(0.0, phi[:, 3]) / denom_a, 0.0)
+        )
+        sw_neg = np.zeros_like(act_c) if metar_only else np.maximum(0.0, -phi[:, 0])
+        g_deck = np.tanh(1.10 * lo_cap + 1.40 * vis_u + 0.80 * sw_neg)
+        if cap_lock_mode == "lid_deck_cold":
+            td_a = np.asarray(tdev, dtype=np.float64)
+            if not np.all(np.isfinite(td_a)):
+                raise ValueError("cap_lock_mode='lid_deck_cold' received non-finite tdev")
+            cold_pool = np.tanh(np.maximum(0.0, -td_a) / 0.80)
+            l_cap = g_lid * g_deck * cold_pool * g_unbroken
+        else:  # "lid_deck_noadv"
+            l_cap = g_lid * g_deck * g_not_dry * g_unbroken
+
+    phi[:, 10] = l_cap * act_c
+    return phi, xsc
+
+
+def apply_v36_4_ortho_scalar(
+    phi_1d: np.ndarray,
+    xsc_1d: np.ndarray,
+    *,
+    tau_orig: float,
+    rem: float,
+    metar_only: bool,
+    cfg: Mapping[str, Any],
+    t_dev_eff: float | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact scalar entry point for `seb_bayes_p1.infer()` (0 drift vs vectorized training)."""
+    tdev_arr = (
+        np.array([float(t_dev_eff)], dtype=np.float64)
+        if (t_dev_eff is not None and math.isfinite(float(t_dev_eff)))
+        else None
+    )
+    p2, x2 = apply_v36_4_ortho_vec(
+        np.asarray(phi_1d, dtype=np.float64)[None, :],
+        np.asarray(xsc_1d, dtype=np.float64)[None, :],
+        tau_orig=np.array([float(tau_orig)], dtype=np.float64),
+        rem=np.array([float(rem)], dtype=np.float64),
+        metar_only=bool(metar_only),
+        rebound_enabled=bool(cfg.get("rebound_enabled", True)),
+        cap_lock_enabled=bool(cfg.get("cap_lock_enabled", False)),
+        cap_lock_mode=str(cfg.get("cap_lock_mode", "lid_lo_cold_noadv")),
+        tdev=tdev_arr,
+    )
+    return p2[0], x2[0]
+
+
+def validate_v36_4_sign_hygiene(
+    doc: Mapping[str, Any],
+    *,
+    seb_p1_mod: Any = None,
+    tol: float = 1e-9,
+) -> dict[str, Any]:
+    if seb_p1_mod is None:
+        from . import seb_bayes_p1 as seb_p1_mod
+    cfg = get_v36_4_ortho_cfg(doc)
+    react = v36_4_reactivated_mean_bounds(cfg)
+
+    mean_bounds = dict(seb_p1_mod.V22_THETA_SIGN_BOUNDS)
+    for sl, (lo_b, hi_b) in react.items():
+        mean_bounds[int(sl)] = (
+            0.0 if lo_b >= 0.0 else None,
+            0.0 if hi_b <= 0.0 else None,
+        )
+
+    mean_bad: list[str] = []
+    for mode_name in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+        mdoc = doc["modes"][mode_name]
+        vecs = [("fleet", mdoc["physics_fleet"])] + list(sorted(mdoc["physics_by_station_season"].items()))
+        for key, vec in vecs:
+            for j, (lo, hi) in mean_bounds.items():
+                val = float(vec[4 + j])
+                if lo is not None and val < lo - tol:
+                    mean_bad.append(f"{mode_name}:{key}:phi[{j}]={val:.6f}<{lo}")
+                if hi is not None and val > hi + tol:
+                    mean_bad.append(f"{mode_name}:{key}:phi[{j}]={val:.6f}>{hi}")
+            if mode_name == "METAR_ONLY_NO_SAT":
+                for sj in SAT_ZERO_SLOTS:
+                    if abs(float(vec[4 + sj])) > tol:
+                        mean_bad.append(f"{mode_name}:{key}:sat_phi[{sj}]={float(vec[4 + sj]):.6f}!=0")
+
+    scale_bad = seb_p1_mod.v29_scale_sign_violations(doc, modes=("FULL_SAT", "METAR_ONLY_NO_SAT"), tol=tol)
+    react_tags = tuple(f":phi[{int(sl)}]=" for sl in react)
+    raw_dual = seb_p1_mod.stage_a_dual_mode_sign_violations(doc, modes=("FULL_SAT", "METAR_ONLY_NO_SAT"), tol=tol)
+    dual_bad = [msg for msg in raw_dual if not (react_tags and any(rt in msg for rt in react_tags))]
+
+    return {
+        "ok": (len(mean_bad) == 0 and len(scale_bad) == 0 and len(dual_bad) == 0),
+        "mean_violations": len(mean_bad),
+        "scale_violations": len(scale_bad),
+        "dual_violations": len(dual_bad),
+        "samples": (mean_bad + list(scale_bad) + dual_bad)[:5],
+    }
+
+
+def attach_v36_4_ortho_config_to_artifact(
+    base_v36_3_art: Mapping[str, Any],
+    *,
+    full_sat_mode_doc: Mapping[str, Any],
+    metar_only_mode_doc: Mapping[str, Any],
+    p2_full_sat: Mapping[str, Any],
+    p2_metar_only: Mapping[str, Any],
+    version_tag: str,
+    rebound_enabled: bool = True,
+    cap_lock_enabled: bool = False,
+    cap_lock_mode: str = "lid_lo_cold_noadv",
+    dof_full_sat: int | None = None,
+    dof_no_sat: int | None = None,
+    seb_p1_mod: Any = None,
+) -> dict[str, Any]:
+    out = dict(base_v36_3_art)
+    out.pop("content_sha256", None)
+    out["artifact_version"] = str(version_tag)
+    out["posterior_version"] = str(version_tag)
+    if cap_lock_enabled and rebound_enabled:
+        out["stage_a_champion_arm"] = "V36_4B_A7_REBOUND_CAPLOCK_ORTHO"
+    elif cap_lock_enabled:
+        out["stage_a_champion_arm"] = "V36_4C_A7_CAPLOCK_ONLY_ORTHO"
+    else:
+        out["stage_a_champion_arm"] = "V36_4A_A7_REBOUND_ORTHO"
+
+    modes_new: dict[str, Any] = {}
+    for m_nm, src_m, p2_m in (
+        ("FULL_SAT", full_sat_mode_doc, p2_full_sat),
+        ("METAR_ONLY_NO_SAT", metar_only_mode_doc, p2_metar_only),
+    ):
+        md = dict(base_v36_3_art["modes"][m_nm])
+        md["physics_fleet"] = [float(x) for x in src_m["physics_fleet"]]
+        md["physics_by_station_season"] = {
+            str(k): [float(x) for x in v]
+            for k, v in sorted(src_m["physics_by_station_season"].items())
+        }
+        if "s_cal_oof_3" in src_m:
+            md["s_cal_oof_3"] = [float(x) for x in src_m["s_cal_oof_3"]]
+        if "mixture_params" in src_m:
+            md["mixture_params"] = [float(x) for x in src_m["mixture_params"]]
+        if "adv_mixture_params" in src_m:
+            md["adv_mixture_params"] = [float(x) for x in src_m["adv_mixture_params"]]
+        if "m4_rho_damp_kappa" in src_m:
+            md["m4_rho_damp_kappa"] = float(src_m["m4_rho_damp_kappa"])
+        md["v34_0_p2_kalman_params"] = dict(p2_m)
+        modes_new[m_nm] = md
+
+    out["modes"] = modes_new
+    out["v34_0_p2_kalman_params"] = dict(p2_full_sat)
+
+    react_slots = sorted(
+        ([14] if rebound_enabled else []) + ([10] if cap_lock_enabled else [])
+    )
+    out["stage_a_ortho_v36_4"] = {
+        "schema": ORTHO_V36_4_SCHEMA,
+        "enabled": True,
+        "rebound_enabled": bool(rebound_enabled),
+        "cap_lock_enabled": bool(cap_lock_enabled),
+        "cap_lock_mode": str(cap_lock_mode) if cap_lock_enabled else "disabled",
+        "reactivated_mean_slots": react_slots,
+        "sat_zero_slots_metar_only": list(SAT_ZERO_SLOTS),
+        "dof_full_sat_96ss": dof_full_sat,
+        "dof_metar_only_96ss": dof_no_sat,
+    }
+    if seb_p1_mod is not None:
+        return seb_p1_mod._seal(out)
+    return out

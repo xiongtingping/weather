@@ -2563,14 +2563,22 @@ def validate_artifact(
             )
             if list(doc.get("retired_mean_slots") or []) != expected_retired:
                 raise ContractError("seb_p1_artifact_v15_retired_slots_invalid")
+            from . import stage_a_v36_4_ortho_operators as _v36_4_ortho
+            _v36_4_cfg_val = _v36_4_ortho.get_v36_4_ortho_cfg(doc)
+            _v36_4_react_set = set(_v36_4_ortho.v36_4_reactivated_mean_bounds(_v36_4_cfg_val).keys())
             if caps.is_v22_plus:
                 if list(doc.get("retired_scale_slots") or []) != list(caps.retired_scale_slots):
                     raise ContractError("seb_p1_artifact_v22_retired_scale_slots_invalid")
                 if caps.is_v23_plus and list(doc.get("retired_pool_slots") or []) != list(caps.retired_pool_slots):
                     raise ContractError("seb_p1_artifact_v23_retired_pool_slots_invalid")
-                sign_bad = v22_mean_sign_violations(doc, dual_mode_v22=eff_strict_dual)
-                if sign_bad:
-                    raise ContractError(f"seb_p1_artifact_v22_mean_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
+                if _v36_4_cfg_val is not None:
+                    _sv_rep = _v36_4_ortho.validate_v36_4_sign_hygiene(doc)
+                    if not _sv_rep["ok"]:
+                        raise ContractError(f"seb_p1_artifact_v36_4_sign_violation:{_sv_rep['samples']}")
+                else:
+                    sign_bad = v22_mean_sign_violations(doc, dual_mode_v22=eff_strict_dual)
+                    if sign_bad:
+                        raise ContractError(f"seb_p1_artifact_v22_mean_sign_violation:{len(sign_bad)}:{sign_bad[0]}")
                 scale_bad = v22_scale_sign_violations(doc, modes=(EVIDENCE_MODES if eff_strict_dual else None))
                 if scale_bad:
                     raise ContractError(f"seb_p1_artifact_v22_scale_sign_violation:{len(scale_bad)}:{scale_bad[0]}")
@@ -2591,16 +2599,16 @@ def validate_artifact(
                         raise ContractError(f"seb_p1_artifact_phys_dim:{mode_name}:{key}")
                     if caps.is_v22_plus and float(vec[1]) < -1e-9:
                         raise ContractError(f"seb_p1_artifact_a1_sign_invalid:{mode_name}:{key}")
-                    if any(float(vec[4 + j]) != 0.0 for j in frozen):
+                    if any(float(vec[4 + j]) != 0.0 for j in frozen if j not in _v36_4_react_set):
                         raise ContractError(f"seb_p1_artifact_v15_frozen_slot_nonzero:{mode_name}:{key}")
                     if caps.is_v22_plus and (mode_name == "FULL_SAT" or eff_strict_dual) and any(float(vec[33 + k]) != 0.0 for k in caps.retired_scale_slots):
                         raise ContractError(f"seb_p1_artifact_v22_frozen_scale_slot_nonzero:{mode_name}:{key}")
                     if resolve_mode_stage_a_physics_schema(doc, mode_name) == STAGE_A_PHYSICS_SCHEMA_V34:
-                        if any(float(vec[4 + j]) != 0.0 for j in V34_FULL_SAT_RETIRED_MEAN_SLOTS):
+                        if any(float(vec[4 + j]) != 0.0 for j in V34_FULL_SAT_RETIRED_MEAN_SLOTS if j not in _v36_4_react_set):
                             raise ContractError(f"seb_p1_artifact_v34_frozen_mean_slot_nonzero:{mode_name}:{key}")
                         if any(float(vec[33 + k]) != 0.0 for k in V34_FULL_SAT_RETIRED_SCALE_SLOTS):
                             raise ContractError(f"seb_p1_artifact_v34_frozen_scale_slot_nonzero:{mode_name}:{key}")
-        if eff_strict_dual:
+        if eff_strict_dual and _v36_4_cfg_val is None:
             dual_bad = stage_a_dual_mode_sign_violations(doc)
             if dual_bad:
                 raise ContractError(f"seb_p1_artifact_dual_mode_stage_a_violation:{len(dual_bad)}:{dual_bad[0]}")
@@ -3213,6 +3221,19 @@ def infer(
         x_scale = np.array(base_scale + ua_sc, dtype=float)
     else:
         x_scale = np.array(base_scale, dtype=float)
+
+    _v36_4_cfg_inf = artifact.get("stage_a_ortho_v36_4") if isinstance(artifact, Mapping) else None
+    if isinstance(_v36_4_cfg_inf, Mapping) and _v36_4_cfg_inf.get("enabled") is True:
+        from . import stage_a_v36_4_ortho_operators as _v36_4_ortho
+        phi, x_scale = _v36_4_ortho.apply_v36_4_ortho_scalar(
+            phi,
+            x_scale,
+            tau_orig=tv0,
+            rem=rem,
+            metar_only=(evidence_mode != "FULL_SAT"),
+            cfg=_v36_4_cfg_inf,
+            t_dev_eff=t_dev_eff,
+        )
 
     u_bsm = 0.0
     if is_v8_art:
