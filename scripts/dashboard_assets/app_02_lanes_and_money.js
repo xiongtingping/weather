@@ -977,15 +977,21 @@ function liveReadiness(){
   const shrLsFleet = _curLsPack.fleet;
   const _p1LsVals = Object.values(shrLsBySt).filter(x => x.n >= 3).map(x => x.p1_ls).sort((a, b) => a - b);
   const p1LsMedian = _p1LsVals.length ? _p1LsVals[Math.floor(_p1LsVals.length / 2)] : null;
-  // Anomaly thresholds (calibrated against live 48-station distribution so red flags spotlight real outliers, not noise).
+  const _p1MaeVals = Object.values(shrBySt)
+    .filter(r => r && r.p1_mae_c != null && Number(r.n || 0) >= 3 && Number.isFinite(Number(r.p1_mae_c)))
+    .map(r => Number(r.p1_mae_c))
+    .sort((a, b) => a - b);
+  const p1MaeMedian = _p1MaeVals.length ? _p1MaeVals[Math.floor(_p1MaeVals.length / 2)] : null;
+  // Anomaly thresholds (calibrated against 15d ~12-day baseline; scaled by sample-size SE on shorter 3d/7d windows
+  // so small-n sampling noise doesn't flood the board while genuine multi-day or severe single-day outliers still pop).
   const ANOM = {
     hitDrop: 0.15,     // downstream mode hit rate drops > 15pp vs upstream (n >= 8; avoids 1-day flip noise)
     hitMinN: 8,
     hitR3Drop: 0.25,   // recent 3d hit rate drops >= 25pp vs window avg
-    lsRegress: 0.05,   // downstream NLL worsens > +0.05 nats vs upstream (n >= 3)
-    lsTailGap: 0.35,   // P1 NLL exceeds fleet median by > +0.35 nats (n >= 3)
-    biasAbsC: 0.25,    // |truth - P1 mean| >= 0.25°C
-    maeC: 0.60,        // P1 MAE >= 0.60°C
+    lsRegress: 0.05,   // 15d baseline: downstream NLL worsens > +0.05 nats vs upstream (scaled up on smaller n)
+    lsTailGap: 0.35,   // 15d baseline: P1 NLL exceeds fleet median by > +0.35 nats (scaled up on smaller n)
+    biasAbsC: 0.30,    // 15d baseline: |truth - P1 mean| >= 0.30°C (scaled by sqrt(12/n), capped 0.65°C)
+    maeC: 0.80,        // floor for P1 MAE anomaly (adapts to same-tau fleet median + 0.30 * sqrt(12/n), capped 1.05°C)
     ordMeanC: 1.00,    // |mean(order - truth)| >= 1.00°C (>= 5 legs)
     ordVarC2: 1.80,    // var(order - truth) >= 1.80°C² (>= 5 legs; fleet avg ~1.22)
     ordMinN: 5,        // require >= 5 settled legs before flagging order-offset metrics
@@ -995,6 +1001,20 @@ function liveReadiness(){
     sigFutRatioWarn: 1.10, // amber cue: unlocked Stage-A sigma_fut exceeds conditional P0 SD by >= 10%
     sigFutRatioBad: 1.35,  // red flag: unlocked Stage-A sigma_fut >= 1.35°C & >= 1.35x P0 SD (entropy inversion)
   };
+  const anomLsRegress = n => Math.min(0.25, Math.max(ANOM.lsRegress, ANOM.lsRegress * Math.pow(12 / Math.max(Number(n) || 1, 1), 1.15)));
+  const anomLsTailGap = n => Math.min(0.60, Math.max(ANOM.lsTailGap, ANOM.lsTailGap * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
+  const anomBiasAbsC = n => Math.min(0.65, Math.max(ANOM.biasAbsC, ANOM.biasAbsC * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
+  const anomMaeC = n => Math.min(1.05, Math.max(ANOM.maeC, (p1MaeMedian != null ? p1MaeMedian : 0.55) + 0.30 * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
+  const isP1RegressBad = (lsRow, regTh) => {
+    const d1 = lsRow.p1_ls - lsRow.pseb_ls;
+    if(!(d1 > regTh)) return false;
+    return p1LsMedian == null || lsRow.p1_ls > p1LsMedian || lsRow.p1_ls > lsRow.p0_ls || d1 > 2 * regTh;
+  };
+  const _winRefN = shrEditionKey === "d3" ? 3 : (shrEditionKey === "d7" ? 7 : 12);
+  const _winLsReg = anomLsRegress(_winRefN);
+  const _winLsTail = anomLsTailGap(_winRefN);
+  const _winBiasTh = anomBiasAbsC(_winRefN);
+  const _winMaeTh = anomMaeC(_winRefN);
   let anomOnlyOn = false;
   try{ anomOnlyOn = localStorage.getItem("lc-anom-only") === "1"; }catch(e){}
   const shrPct1 = v => v == null || !Number.isFinite(Number(v)) ? "—" : (100 * Number(v)).toFixed(1) + "%";
@@ -1114,8 +1134,12 @@ function liveReadiness(){
     const n = Number(lsRow.n || 0);
     const prevKey = stageKey === "pseb" ? "p0" : (stageKey === "p1" ? "pseb" : null);
     const prevV = (prevKey && lsRow[prevKey + "_ls"] != null) ? Number(lsRow[prevKey + "_ls"]) : null;
-    const reg = (!isFleet && prevV != null && n >= 3 && v - prevV > ANOM.lsRegress) ? (v - prevV) : null;
-    const tailGap = (!isFleet && stageKey === "p1" && n >= 3 && p1LsMedian != null && v - p1LsMedian > ANOM.lsTailGap) ? (v - p1LsMedian) : null;
+    const regTh = anomLsRegress(n);
+    const tailTh = anomLsTailGap(n);
+    const reg = (!isFleet && prevV != null && n >= 3 && (
+      stageKey === "p1" ? isP1RegressBad(lsRow, regTh) : (v - prevV > regTh)
+    )) ? (v - prevV) : null;
+    const tailGap = (!isFleet && stageKey === "p1" && n >= 3 && p1LsMedian != null && v - p1LsMedian > tailTh) ? (v - p1LsMedian) : null;
     const isBad = reg != null || tailGap != null;
     const d3Row = isFleet ? _d3LsPack.fleet : _d3LsPack.bySt[stId];
     const refLsRow = shrEditionKey === "d3" ? (isFleet ? _baseLsPack.fleet : _baseLsPack.bySt[stId]) : lsRow;
@@ -1276,14 +1300,18 @@ function liveReadiness(){
     if(!p1 || (p1.bias_c == null && p1.mae_c == null)) return ['class="mono muted" data-sort=""', "—"];
     const b = p1.bias_c != null ? Number(p1.bias_c) : null;
     const m = p1.mae_c != null ? Number(p1.mae_c) : null;
-    const badB = !isFleet && b != null && Math.abs(b) >= ANOM.biasAbsC;
-    const badM = !isFleet && m != null && m >= ANOM.maeC;
+    const nDays = Number(p1.station_days || 0);
+    const minDiagDays = shrEditionKey === "d3" ? 3 : 5;
+    const biasTh = anomBiasAbsC(nDays || _winRefN);
+    const maeTh = anomMaeC(nDays || _winRefN);
+    const badB = !isFleet && nDays >= minDiagDays && b != null && Math.abs(b) >= biasTh;
+    const badM = !isFleet && nDays >= minDiagDays && m != null && m >= maeTh;
     const isBad = badB || badM;
     const bTxt = b != null ? `${b >= 0 ? "+" : ""}${b.toFixed(2)}°` : "—";
     const mTxt = m != null ? `MAE ${m.toFixed(2)}°` : "";
     const bArrow = p1.biasCmp ? metricDeltaBadge(p1.biasCmp.delta, {
       minAbs: 0.04, digits: 2,
-      badIf: d => Math.abs(p1.biasCmp.v3) >= ANOM.biasAbsC && (Math.abs(p1.biasCmp.v3) - Math.abs(p1.biasCmp.vRef)) >= 0.15,
+      badIf: d => Math.abs(p1.biasCmp.v3) >= anomBiasAbsC(3) && (Math.abs(p1.biasCmp.v3) - Math.abs(p1.biasCmp.vRef)) >= 0.15,
     }) : "";
     const mArrow = p1.maeCmp ? metricDeltaBadge(p1.maeCmp.delta, {
       minAbs: 0.04, digits: 2, badIf: d => d >= 0.20,
@@ -1545,13 +1573,13 @@ function liveReadiness(){
     ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill var">概率校准</span>`, [
       {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；右标为近3天趋势变化）"`, "P0_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0", false, r.station)},
-      {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；较 P0 劣化 > +0.05 标红"`, "P_seb_LS"],
+      {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；当前窗较 P0 劣化 > +${_winLsReg.toFixed(2)} 标红（按样本量缩放）"`, "P_seb_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb", false, r.station)},
-      {th:[`title="【概率校准】P1 融合层 LogScore（同帧严格可比）；较 P_seb 劣化 > +0.05 或高出全队中位 > +0.35 标红"`, "P1_LS"],
+      {th:[`title="【概率校准】P1 融合层 LogScore（同帧严格可比）；当前窗较 P_seb 显著劣化 > +${_winLsReg.toFixed(2)} 或高出全队中位 > +${_winLsTail.toFixed(2)} 标红（按样本量缩放）"`, "P1_LS"],
         td:r=>shrLsCell(shrLsBySt[r.station], "p1", "P1", false, r.station)},
     ]]] : []),
     [`均值偏差（${shrWinShort ? h(shrWinShort) : calWindowLabel}）<span class="lc-grp-pill mean">均值</span>`, [
-      {th:[`title="【均值类】上排：P1 偏差 = 真值 − P1 均值（正＝偏冷，负＝偏暖；|偏|≥0.25°标红）＋近3天趋势箭头；下排：P1 MAE（≥0.60°标红）＋近3天趋势箭头；随 3天/7天/15天 与定格 τ 同步切换"`, "P1偏/MAE"],
+      {th:[`title="【均值类】上排：P1 偏差 = 真值 − P1 分布均值（正＝偏冷，负＝偏暖；当前窗 |偏|≥${_winBiasTh.toFixed(2)}° 标红，按样本量标准误缩放）＋近3天趋势箭头；下排：P1 MAE（当前窗 ≥${_winMaeTh.toFixed(2)}° 标红，随同帧 τ 中位与样本量自适应）＋近3天趋势箭头"`, "P1偏/MAE"],
         td:r=>p1BiasMaeCell(p1BiasMaeOf(r.station, false))},
       {th:['title="【均值类】当前窗口内已结算订单桶中点 − 真值桶中点（正＝买高/偏暖，负＝买低/偏冷）＋近3天趋势箭头；下排为腿数与均值（≥5腿且|均值|≥1.00°标红）"', "单偏°"],
         td:r=>{
@@ -1645,17 +1673,19 @@ function liveReadiness(){
     if(ls && ls.n >= 3){
       const dS = ls.pseb_ls - ls.p0_ls;
       const d1 = ls.p1_ls - ls.pseb_ls;
-      if(dS > ANOM.lsRegress){
+      const regTh = anomLsRegress(ls.n);
+      const tailTh = anomLsTailGap(ls.n);
+      if(dS > regTh){
         modelIssue = true; score += 3 + dS * 10;
         probs.push(`P_seb比P0劣化 +${dS.toFixed(2)}`);
         checks.add("查Stage-A物理算子/门控");
       }
-      if(d1 > ANOM.lsRegress){
+      if(isP1RegressBad(ls, regTh)){
         modelIssue = true; score += 3 + d1 * 10;
         probs.push(`P1比P_seb劣化 +${d1.toFixed(2)}`);
         checks.add("查Stage-B融合权重");
       }
-      if(p1LsMedian != null && ls.p1_ls - p1LsMedian > ANOM.lsTailGap){
+      if(p1LsMedian != null && ls.p1_ls - p1LsMedian > tailTh){
         modelIssue = true; lsTailFlag = true; score += 2 + (ls.p1_ls - p1LsMedian) * 5;
         probs.push(`P1_LS尾高 ${ls.p1_ls.toFixed(2)}`);
       }
@@ -1677,13 +1707,16 @@ function liveReadiness(){
     }
     const p1c = p1BiasMaeOf(sid, false);
     const minDiagDays = shrEditionKey === "d3" ? 3 : 5;
-    if(p1c && p1c.bias_c != null && Number(p1c.station_days || 0) >= minDiagDays && Math.abs(Number(p1c.bias_c)) >= ANOM.biasAbsC){
+    const p1cDays = Number((p1c && p1c.station_days) || 0);
+    const biasTh = anomBiasAbsC(p1cDays || _winRefN);
+    const maeTh = anomMaeC(p1cDays || _winRefN);
+    if(p1c && p1c.bias_c != null && p1cDays >= minDiagDays && Math.abs(Number(p1c.bias_c)) >= biasTh){
       const bv = Number(p1c.bias_c);
       modelIssue = true; hasBias = true; score += 2 + Math.abs(bv) * 3;
       probs.push(`系统${bv >= 0 ? "偏冷" : "偏暖"} ${bv >= 0 ? "+" : ""}${bv.toFixed(2)}°`);
       checks.add("查局地冷暖偏置/先验锚点");
     }
-    if(p1c && p1c.mae_c != null && Number(p1c.station_days || 0) >= minDiagDays && Number(p1c.mae_c) >= ANOM.maeC){
+    if(p1c && p1c.mae_c != null && p1cDays >= minDiagDays && Number(p1c.mae_c) >= maeTh){
       const mv = Number(p1c.mae_c);
       modelIssue = true; score += 1 + mv;
       probs.push(`MAE偏大 ${mv.toFixed(2)}°`);
@@ -1757,7 +1790,7 @@ function liveReadiness(){
       <div class="lc-legend-box var">
         <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧° · σ_fut，随 3/7/15天 联动＋近3天箭头）</b>
         <ul>
-          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角统计窗口与 τ 下拉框联动。标红：下游劣化 <code>&gt;+0.05</code> 或 P1_LS 高出全队中位 <code>&gt;+0.35</code>。</li>
+          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角统计窗口与 τ 下拉框联动。标红按样本量标准误自适应（当前窗：下游劣化 <code>&gt;+${_winLsReg.toFixed(2)}</code>，或 P1_LS 高出全队中位 <code>&gt;+${_winLsTail.toFixed(2)}</code>；15 天基线为 <code>+0.05 / +0.35</code>）。</li>
           <li><b>偏方差（纯方差，单位 °C²）</b>：窗口内已结算订单偏移方差 σ²（下排标准差 σ，右标近 3 天变化）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
           <li><b>分歧°（输入端分歧，单位 °C）</b>：窗口内多模温度分歧度均值（下排 ×m 为动态放宽倍数，右标近 3 天变化，悬停看今日实时 <code>shape_spread_c</code>）；≥0.90° 黄、<code>≥1.50°</code> 红。</li>
           <li><b>σ_fut（条件尺度，单位 °C）</b>：同帧定格 τ 下 Stage-A 盘中物理条件尺度窗口均值（越小越锐利；下排 <code>×P0</code> 为相对同帧盘前标准差倍数，右标近 3 天变化）；<code>≥1.35° &amp; ≥1.35×P0</code> 标红（信息反常增熵）。</li>
@@ -1766,7 +1799,7 @@ function liveReadiness(){
       <div class="lc-legend-box mean">
         <b>⚖️ 均值类（${h(shrWinShort ? "近" + shrWinShort : calWindowLabel)}，看中心有没有单边偏＋近3天箭头）</b>
         <ul>
-          <li><b>P1偏/MAE</b>：上排 <code>真值 − P1均值</code>（<b>正＝模型偏冷，负＝偏暖</b>）＋近 3 天趋势箭头；下排平均绝对误差 MAE＋近 3 天趋势箭头。标红：<code>|偏|≥0.25°</code> 或 <code>MAE≥0.60°</code>。</li>
+          <li><b>P1偏/MAE</b>：上排 <code>真值 − P1分布均值</code>（<b>正＝模型偏冷，负＝偏暖</b>）＋近 3 天趋势箭头；下排平均绝对误差 MAE＋近 3 天趋势箭头。标红按样本量与同帧 τ 中位自适应（当前窗：<code>|偏|≥${_winBiasTh.toFixed(2)}°</code> 或 <code>MAE≥${_winMaeTh.toFixed(2)}°</code>；15 天基线 <code>0.30° / 0.80°</code>）。</li>
           <li><b>单偏°</b>：窗口内 <code>订单桶 − 真值桶</code>（<b>符号与 P1偏 相反！正＝买高，负＝买低</b>）＋近 3 天趋势箭头；下排为腿数与均值。≥5 腿且 <code>|均值|≥1.00°</code> 标红。</li>
           <li><b>诊断口诀</b>：P1_LS 差但 P1偏 小 → 尾部/方差失准；P1偏 大且单偏反号 → 系统性冷暖偏；仅偏方差大 → 执行/时机问题。</li>
         </ul>

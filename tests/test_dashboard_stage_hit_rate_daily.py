@@ -61,6 +61,7 @@ def _insert_pair(
     p1_probs: dict[str, float],
     tau: float,
     seb_version: str = "",
+    lineage_model_center_c: float | None = None,
 ) -> None:
     ords = {k: i for i, k in enumerate(sorted(p1_probs))}
     conn.execute(
@@ -85,10 +86,12 @@ def _insert_pair(
     if seb_version:
         sb_payload["posterior_version"] = seb_version
     upd = {"seb_bayes_p1": sb_payload}
-    lineage = {
+    lineage: dict[str, object] = {
         "p0_root_checkpoint_id": p0_ckpt,
         "mos_bayes_update_json": json.dumps(upd),
     }
+    if lineage_model_center_c is not None:
+        lineage["model_center_c"] = f"{lineage_model_center_c:.6g}"
     conn.execute(
         "INSERT INTO basket_probability_envelope VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
@@ -143,6 +146,9 @@ def test_collect_stage_hit_rate_daily_computes_fleet_clusters_stations_and_memo(
         pseb_probs={"11°C": 0.30, "12°C": 0.70},
         p1_probs={"11°C": 0.35, "12°C": 0.65},
         tau=0.49,
+        # Inherited P0 center deliberately differs from P1 mean (11.65°C) to guard against
+        # regressing into reading lineage.model_center_c for P1 bias/MAE.
+        lineage_model_center_c=10.2,
     )
     _insert_pair(
         conn,
@@ -174,6 +180,11 @@ def test_collect_stage_hit_rate_daily_computes_fleet_clusters_stations_and_memo(
     assert slot50["cluster_daily"]["C2_BASIN"][0]["p1_hit"] == 1.0
     assert set(slot50["station_daily"]) == {"ZUUU", "RJTT"}
     assert len(slot50["stations"]) == 2
+    # Regression guard: P1 bias/MAE must reflect P1 bucket expectation (12.0 - 11.65 = +0.35),
+    # NOT inherited P0 lineage.model_center_c (12.0 - 10.2 = +1.80).
+    zuuu_st = next(r for r in slot50["stations"] if r["station"] == "ZUUU")
+    assert abs(zuuu_st["p1_bias_c"] - 0.35) < 1e-3
+    assert abs(zuuu_st["p1_mae_c"] - 0.35) < 1e-3
 
     # Closed-day memo persisted and reused
     memo_file = tmp_path / "cache" / C.RENDER_CLOSED_STAGE_HIT_RATE_DAYS

@@ -3415,7 +3415,7 @@ def collect_model_accuracy_trend(
 
 #: Closed-day memo for P0 / P_seb / P1 daily truth hit-rate curves.
 RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
-STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v3"
+STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v4"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
 STAGE_HIT_RATE_DEFAULT_EDITION = "d3"
@@ -3743,7 +3743,7 @@ def collect_stage_hit_rate_daily(
 
         p1_payloads: dict[
             str,
-            tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float, str, float | None, float | None],
+            tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, float, str, float | None],
         ] = {}
         tau_by_eid: dict[str, float | None] = {}
         p0_ckpts: set[str] = set()
@@ -3806,10 +3806,9 @@ def collect_stage_hit_rate_daily(
             for i in range(0, len(missing), 200):
                 chunk = missing[i:i + 200]
                 ph = ",".join("?" for _ in chunk)
-                for eid, pr_raw, ord_raw, pos_ver, p0_ck, m_ctr_raw, upd_raw in conn.execute(
+                for eid, pr_raw, ord_raw, pos_ver, p0_ck, upd_raw in conn.execute(
                     f"SELECT envelope_id, probabilities_json, bucket_ordinals_json, {post_ver_expr},"
                     " json_extract(lineage_json, '$.p0_root_checkpoint_id'),"
-                    " json_extract(lineage_json, '$.model_center_c'),"
                     " json_extract(lineage_json, '$.mos_bayes_update_json')"
                     f" FROM basket_probability_envelope WHERE envelope_id IN ({ph})",
                     chunk,
@@ -3835,14 +3834,6 @@ def collect_stage_hit_rate_daily(
                                     sb_ver = str(
                                         sb.get("posterior_version") or pos_ver or ""
                                     ).strip()
-                                    m_ctr_f: float | None = None
-                                    if m_ctr_raw is not None:
-                                        try:
-                                            mc_v = float(m_ctr_raw)
-                                            if math.isfinite(mc_v):
-                                                m_ctr_f = mc_v
-                                        except (TypeError, ValueError):
-                                            pass
                                     sf_f: float | None = None
                                     sf_raw = sb.get("sigma_fut_c")
                                     if sf_raw is not None:
@@ -3853,7 +3844,7 @@ def collect_stage_hit_rate_daily(
                                         except (TypeError, ValueError):
                                             pass
                                     p1_payloads[eid_s] = (
-                                        p1_probs, ords, dict(pseb), str(p0_ck), tau_parsed, sb_ver, m_ctr_f, sf_f,
+                                        p1_probs, ords, dict(pseb), str(p0_ck), tau_parsed, sb_ver, sf_f,
                                     )
                         except Exception:  # noqa: BLE001
                             tau_parsed = None
@@ -3992,7 +3983,7 @@ def collect_stage_hit_rate_daily(
                     eid = picks.get((sk, st, ev_d))
                     if not eid or eid not in p1_payloads:
                         continue
-                    p1_probs, ords, pseb_probs, p0_ck, tau_f, sb_ver, m_ctr_f, sf_f = p1_payloads[eid]
+                    p1_probs, ords, pseb_probs, p0_ck, tau_f, sb_ver, sf_f = p1_payloads[eid]
                     p0_quad = p0_payloads.get(p0_ck)
                     if not p0_quad:
                         continue
@@ -4005,10 +3996,13 @@ def collect_stage_hit_rate_daily(
                     p1_t = round(float(p1_probs.get(tb, 0.0) or 0.0), 4)
                     tau_r = round(tau_f, 3) if tau_f is not None else -1.0
 
+                    # Compute P1 posterior mean directly from P1 bucket probabilities on the same
+                    # bucket-center grid as truth_c (never read lineage.model_center_c, which is
+                    # inherited from the pre-market P0 root envelope).
                     centers_map = _parse_bucket_centers_c(p1_probs, ords)
                     truth_c = centers_map.get(tb)
-                    p1_mu_c = m_ctr_f
-                    if p1_mu_c is None and centers_map:
+                    p1_mu_c: float | None = None
+                    if centers_map:
                         w_p1 = 0.0
                         s_p1 = 0.0
                         for bk, pv_raw in p1_probs.items():
