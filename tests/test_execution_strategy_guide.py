@@ -27,7 +27,7 @@ for(const enabled of [true,false,true,false,true]){
     });
     for(const word of ["车道策略与买卖条件","4.3%","28.0%","锁胜回收","0.999",
                        "早盘偏移A","双桶兜底车道","众数桶车道 · 1B","纯P1熵刹车","单一 τ≥30.0%","0参贝叶斯乘积占优门",
-                       p >= .72 ? "预览：LOCK_CAP" : "预览：STEADY"])
+                       "零魔数连续凯利与结构护栏"])
       assert(html.includes(word),word);
     assert.equal(html.includes("众数桶车道 · 2B"),enabled);
     assert.equal(html.includes("6.1%"),enabled);
@@ -188,12 +188,16 @@ const htmlV2ZeroMagic2B = sdObsShiftPanel({
   axis: [{bucket: "12°C"}],
   stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.6}}},
   obs_vs_fc_shift: {
-    settings: wideSettings,
+    settings: {...wideSettings, enable_sub_lane_b: false, enable_p0_variance_precision_ratio_a: true},
     reading: {available: true, evidence_hour: 15, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 0},
   },
 });
 assert(htmlV2ZeroMagic2B.includes("V型均衡"), "expected 0-magic 2B V-bracket pill");
 assert(htmlV2ZeroMagic2B.includes("0参贝叶斯并集后验"), "expected 0-magic 2B Bayes union posterior text");
+assert(htmlV2ZeroMagic2B.includes("0参方差精度比门"), "expected I-1a P0 variance precision ratio gate");
+assert(htmlV2ZeroMagic2B.includes("双桶兜底已关停"), "expected closed OBS_B chip");
+assert(!htmlV2ZeroMagic2B.includes("三态 Edge 门槛"), "must not render retired 3-state Edge card in zero-magic mode");
+assert(!htmlV2ZeroMagic2B.includes("双桶兜底车道"), "must hide active OBS_B card and row when enable_sub_lane_b=false");
 assert(!/NaN|undefined/.test(htmlV2ZeroMagic2B));
 hs.brake_entropy_c = prevHsEnt;
 delete hs.mode_inversion_1b_veto_to_2b;

@@ -818,8 +818,12 @@ function sdEvidence(day){
     ? `<section class="sd-box sd-box-p1" style="margin-top:10px">${p1HeroHtml}</section>`
     : "";
   const obsHtml = typeof sdObsShiftPanel === "function" ? sdObsShiftPanel(day) : "";
+  const execEnableB = (((typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || ((day.obs_vs_fc_shift || {}).settings) || {}).enable_sub_lane_b !== false);
+  const execSubHdr = execEnableB
+    ? "早盘偏移A（P_seb单桶）→ 众数桶车道（纯P1 1B/2B+止损）→ 双桶兜底车道（纯P1双桶让行）"
+    : "早盘偏移A（0参方差精度比 I-1a · P_seb单桶）+ 众数桶车道（纯P1 · 0魔数 1B倒挂/乘积占优 + 2B V型括号 B5a + 止损）";
   const execSection = obsHtml
-    ? `<section class="sd-box sd-box-exec" style="margin-top:10px"><div class="sd-box-h">执行层 <small>早盘偏移A（P_seb单桶）→ 众数桶车道（纯P1 1B/2B+止损）→ 双桶兜底车道（纯P1双桶让行）</small></div>${obsHtml}</section>`
+    ? `<section class="sd-box sd-box-exec" style="margin-top:10px"><div class="sd-box-h">执行层 <small>${execSubHdr}</small></div>${obsHtml}</section>`
     : "";
   const tropicalHtml = typeof sdTropicalRules === "function" ? sdTropicalRules(day) : "";
   const priorsHtml = typeof sdPremarketPriorsPanel === "function" ? sdPremarketPriorsPanel(day) : "";
@@ -1188,13 +1192,15 @@ function sdObsShiftPanel(day){
   const zoneTone = z => z <= -2 ? "cold2" : z === -1 ? "cold1" : z === 0 ? "neutral" : z === 1 ? "warm1" : "warm2";
   const zTag = z => z > 0 ? `+${z}` : String(z);
 
-  const minAskA = S.min_ask_a != null ? Number(S.min_ask_a) : 0.05;
-  const maxAskA = S.max_ask_a != null ? Number(S.max_ask_a) : 0.55;
-  const minLeadA = S.min_seb_shift_lead_a != null ? Number(S.min_seb_shift_lead_a) : 0.05;
-  const minEdge10A = S.min_net_edge_10h_a != null ? Number(S.min_net_edge_10h_a) : 0.11;
-  const minEdgeA = S.min_net_edge_a != null ? Number(S.min_net_edge_a) : 0.09;
+  const minAskA = S.min_ask_a != null ? Number(S.min_ask_a) : 0.01;
+  const maxAskA = S.max_ask_a != null ? Number(S.max_ask_a) : 0.76;
+  const minLeadA = S.min_seb_shift_lead_a != null ? Number(S.min_seb_shift_lead_a) : 0.0;
+  const minEdge10A = S.min_net_edge_10h_a != null ? Number(S.min_net_edge_10h_a) : 0.0;
+  const minEdgeA = S.min_net_edge_a != null ? Number(S.min_net_edge_a) : 0.0;
   const maxSpreadA = S.max_spread_a != null ? Number(S.max_spread_a) : 0.10;
   const maxPairB = S.afternoon_max_pair_cost != null ? Number(S.afternoon_max_pair_cost) : 0.86;
+  const enableB = S.enable_sub_lane_b !== false;
+  const hasVarGateA = S.enable_p0_variance_precision_ratio_a === true;
   const enableC = S.enable_sub_lane_c === true;
   const maxSC = S.postpeak_max_signal_s_c != null ? Number(S.postpeak_max_signal_s_c) : 0.35;
   const minCoolC = S.postpeak_min_cooling_c != null ? Number(S.postpeak_min_cooling_c) : 0.4;
@@ -1395,6 +1401,7 @@ function sdObsShiftPanel(day){
     if(anySurgeHit) return "SURGE_SWING";
     return "STEADY";
   })();
+  const usePureZeroMagic1B = HS.edge_steady == null && HS.edge_catalyst == null && HS.edge_surge == null;
   const hybGateLockLate = HS.edge_late_lock ?? 0.07;
   const hybGateLockEarly = HS.edge_catalyst ?? 0.085;
   const hybEvHourNum = R.evidence_hour != null ? Number(R.evidence_hour)
@@ -1404,25 +1411,31 @@ function sdObsShiftPanel(day){
   const hybGateLock = lockConfirmed && hybIsLateLock ? hybGateLockLate : hybGateLockEarly;
   const hybGateSurge = HS.edge_surge ?? 0.115;
   const hybGateSteady = HS.edge_steady ?? 0.135;
-  const hybEdgeGate = hybCurRegime === "LOCK_CAP" ? hybGateLock
-    : hybCurRegime === "SURGE_SWING" ? hybGateSurge
-    : hybGateSteady;
   const steadyMinKellyF = Number(HS.steady_min_kelly_f ?? 0.28);
-  const steadyWallK = Number(HS.steady_ask_depth_wall_k ?? 0.08);
-  const prepeakK = Number(HS.prepeak_horizon_penalty_k ?? 0.025);
-  const tauPreK = Number(HS.tau_prepeak_penalty_k ?? 0.18);
+  const steadyWallK = Number(HS.steady_ask_depth_wall_k ?? 0.0);
+  const prepeakK = Number(HS.prepeak_horizon_penalty_k ?? 0.0);
+  const tauPreK = Number(HS.tau_prepeak_penalty_k ?? 0.0);
   const tauPreAnc = Number(HS.tau_prepeak_anchor ?? 0.30);
   const fkLowK = Number(HS.falling_knife_low_px_k ?? 0.35);
-  const knifeK = Number(HS.knife_edge_penalty_k ?? 0.045);
-  const uncensoredK = Number(HS.uncensored_sigma_penalty_k ?? 0.06);
+  const knifeK = Number(HS.knife_edge_penalty_k ?? 0.0);
+  const uncensoredK = Number(HS.uncensored_sigma_penalty_k ?? 0.0);
   const spFree = Number(HS.spread_free_allowance ?? 0.04);
   const spK = Number(HS.spread_penalty_k ?? 0.35);
+  const spPenLive = (hybLiveSpread != null && hybLiveSpread > spFree && spK > 0) ? spK * (hybLiveSpread - spFree) : 0;
+  const steadyKellyFloor = (hybLiveAsk != null && hybLiveAsk > 0 && hybLiveAsk < 1 && steadyMinKellyF > 0)
+    ? steadyMinKellyF * (1 - hybLiveAsk) : null;
+  const contZeroMagicGate = steadyKellyFloor != null
+    ? (steadyKellyFloor + spPenLive)
+    : (steadyMinKellyF * 0.5 + spPenLive);
+  const hybEdgeGate = usePureZeroMagic1B
+    ? contZeroMagicGate
+    : (hybCurRegime === "LOCK_CAP" ? hybGateLock
+      : hybCurRegime === "SURGE_SWING" ? hybGateSurge
+      : hybGateSteady);
   const h2pVal = hybSeb.hours_to_peak != null && isFinite(Number(hybSeb.hours_to_peak)) ? Number(hybSeb.hours_to_peak) : null;
   const prepeakAdd = (h2pVal != null && h2pVal > 3.0 && prepeakK > 0) ? prepeakK * (h2pVal - 3.0) : 0;
   const tauPreAdd = (regTv != null && regTv < tauPreAnc && tauPreK > 0 && !lockConfirmed) ? tauPreK * (tauPreAnc - regTv) : 0;
   const unifiedPreAdd = Math.max(prepeakAdd, tauPreAdd);
-  const steadyKellyFloor = (hybLiveAsk != null && hybLiveAsk > 0 && hybLiveAsk < 1 && steadyMinKellyF > 0)
-    ? steadyMinKellyF * (1 - hybLiveAsk) : null;
   const curBaseGate = hybCurRegime === "LOCK_CAP" ? hybGateLock : hybCurRegime === "SURGE_SWING" ? hybGateSurge : hybGateSteady;
   const steadyEffGate = (steadyKellyFloor != null && steadyKellyFloor > hybGateSteady)
     ? steadyKellyFloor : hybGateSteady;
@@ -1432,94 +1445,131 @@ function sdObsShiftPanel(day){
   const steadyWallAdd = (askDepthU != null && askDepthU > steadyStakeRef && steadyWallK > 0)
     ? steadyWallK * Math.log(askDepthU / steadyStakeRef) : 0;
   const fmtF2 = v => v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}°`;
-  const lockConds = [
-    {hit: regPLock != null && anyLockHit, label: "保底桶且无夜间暖平流（锁峰概率 ≥72%，post_pk_adv ≤0.05）", val: fmtPct(regPLock)},
-    {hit: regPLock == null && anyLockHit, label: `缺锁峰概率时看回落（τ≥0.72 且 ≥0.4°C，或 τ≥${coolMidTau} 且 ≥${coolMidMin}°C）`, val: fmtF2(regCool)},
-    {hit: hybIsLateLock && anyLockHit, label: `确认锁顶后 τ≥${fmtPct(lateLockMinTau)}（常规 ${fmtPct(hybGateLockEarly)}，晚期 ${fmtPct(hybGateLockLate)}）`, val: ""},
-  ];
-  const surgeConds = [
-    {hit: warmHit, label: "暖推高桶（高于下界且不低于 P0 基准，净 ≥0.15，辐射/风/高空/净任一 ≥0.25/0.20/0.25/0.30°C）", val: fmtF2(regNetF)},
-    {hit: coldHit, label: "冷压保底桶（无夜间暖平流，净 ≤−0.15，辐射/风/高空/净任一 ≤−0.25/−0.18/−0.20/−0.30°C）", val: fmtF2(regNetF)},
-    {hit: anySurgeHit && unifiedPreAdd > 1e-6, label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`, val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : (unifiedPreAdd > 1e-6 ? `+${fmtPct(unifiedPreAdd)}` : "—")},
-  ];
-  const steadyConds = [
-    {hit: hybCurRegime === "STEADY" && !anyLockHit, label: "未触发锁顶（LOCK_CAP 0 条命中）", val: anyLockHit ? "已锁顶" : "✓ 未锁顶"},
-    {hit: hybCurRegime === "STEADY" && !anySurgeHit, label: "无同向催化（SURGE_SWING 0 条命中）", val: anySurgeHit ? "有催化" : "✓ 无催化"},
-    {hit: steadyKellyFloor != null && steadyKellyFloor > curBaseGate + 1e-9,
-      label: `全三态全凯利底线 ≥${fmtPct(steadyMinKellyF)}（adj_edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一)）`,
-      val: steadyKellyFloor != null ? (steadyKellyFloor > hybGateSteady + 1e-9 ? `抬至 ${fmtPct(steadyKellyFloor)}` : `${fmtPct(steadyKellyFloor)}`) : "待盘口"},
-    {hit: hybCurRegime === "STEADY" && steadyWallAdd > 1e-6,
-      label: `卖盘厚墙弹性（仅 STEADY：深度 > ${fmtUsd(steadyStakeRef)} 按 k=${steadyWallK.toFixed(2)} 抬门）`,
-      val: askDepthU != null ? (steadyWallAdd > 1e-6 ? `${fmtUsd(askDepthU)} · +${fmtPct(steadyWallAdd)}` : `${fmtUsd(askDepthU)} · +0.0%`) : "—"},
-    {hit: hybCurRegime === "STEADY" && unifiedPreAdd > 1e-6,
-      label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`,
-      val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : "—"},
-  ];
-
-  const hybRegimeSpecs = [
-    {code: "LOCK_CAP", cls: "reg-lock", name: "LOCK_CAP 锁顶", ruleHint: "保底桶且无夜间暖平流", gate: hybGateLock, conds: lockConds},
-    {code: "SURGE_SWING", cls: "reg-surge", name: "SURGE_SWING 催化", ruleHint: "未锁顶且满足任一", gate: hybGateSurge, conds: surgeConds},
-    {code: "STEADY", cls: "reg-steady", name: "STEADY 稳态", ruleHint: steadyEffGate > hybGateSteady + 1e-9 ? `基础 ${fmtPct(hybGateSteady)} · 全凯利抬至 ${fmtPct(steadyEffGate)}` : "默认兜底高门槛", gate: hybGateSteady, conds: steadyConds},
-  ];
-  const curSpec = hybRegimeSpecs.find(x => x.code === hybCurRegime) || hybRegimeSpecs[2];
-  const curHits = curSpec.conds.filter(c => c.hit).map(c => c.label.split("（")[0]);
-  const curHitSummary = curHits.length
-    ? `触发：${curHits.join(" + ")}`
-    : (hybLatest && hybLatest.seb_regime ? `实盘评估判定：${curSpec.name}` : "常规兜底判定");
-  const curEdgePass = hybLiveEdge != null && hybLiveEdge >= curSpec.gate - 1e-9;
-  const curEdgeSt = hybLiveEdge == null
-    ? "待盘口"
-    : (curEdgePass ? "✓ 达标" : `差 ${fmtPct(curSpec.gate - hybLiveEdge)}`);
-  const curEdgeStCls = hybLiveEdge == null ? "" : (curEdgePass ? "up" : "down");
   const _regPill = (k, v) => `<span class="sd-sg-pill"><span>${sdEsc(k)}</span><b class="mono">${sdEsc(v)}</b></span>`;
-  const hybAddonFoot = `<div class="sd-os-regsub-foot">
-    ${_regPill("信念", hybPExecDesc)}
-    ${_regPill("点差", `超 ${fmtAsk(spFree)} ×${spK.toFixed(2)}`)}
-    ${_regPill("刀锋 / 宽分布", `k=${knifeK.toFixed(3)} / k=${uncensoredK.toFixed(2)}`)}
-    ${_regPill("峰前", `h2p:+${(prepeakK * 100).toFixed(1)}%/h · τ<${tauPreAnc.toFixed(2)}:${tauPreK.toFixed(2)}`)}
-    ${_regPill("仅 STEADY 卖盘厚墙", `k=${steadyWallK.toFixed(2)}`)}
-    ${_regPill("全凯利底线", `≥${fmtPct(steadyMinKellyF)}`)}
-    ${_regPill("60m 跌刀", `k=${fkLowK.toFixed(2)}·(1−ask)`)}
-  </div>`;
-  const hybRegimeCard = `<details class="sd-os-regsub">
-    <summary class="sd-os-regsub-sum">
-      <span class="sd-os-regcard-hl">
-        <span class="muted">↳</span><b>三态 Edge 门槛</b>
-        <span class="sd-os-reg-chip">${hybLatest?.seb_regime ? "最近评估" : "预览"}：${sdEsc(curSpec.name)} · 基础门 ≥${fmtPct(curSpec.gate)}</span>
-        <span class="sd-os-reg-st ${curEdgeStCls}">${sdEsc(curEdgeSt)}</span>
-        <span class="muted">${sdEsc(curHitSummary)}</span>
-      </span>
-      <span class="sd-os-regcard-hr"><span class="sd-os-regcard-btn"><span class="sd-lbl-open">展开 3 态条件</span><span class="sd-lbl-close">收起 3 态条件</span> <i class="sd-os-regcard-chev">▾</i></span></span>
-    </summary>
-    <div class="sd-os-regimes">${hybRegimeSpecs.map(rg => {
-      const isCur = hybCurRegime === rg.code;
-      const pass = hybLiveEdge != null && hybLiveEdge >= rg.gate - 1e-9;
-      const stCls = hybLiveEdge == null ? "" : (pass ? "up" : "down");
-      const stTxt = hybLiveEdge == null
-        ? (isCur ? "待盘口" : "待机")
-        : (pass ? "✓ 达标" : (isCur ? `差 ${fmtPct(rg.gate - hybLiveEdge)}` : "未达标"));
-      const suppressedNote = (!isCur && rg.code === "SURGE_SWING" && anySurgeHit && hybCurRegime === "LOCK_CAP")
-        ? "被锁顶覆盖"
-        : "未激活";
-      const condHtml = rg.conds.map(c => {
-        const showHit = c.hit && (isCur || rg.code !== "STEADY");
-        return `<div class="sd-os-cond${showHit ? " hit" : ""}">
-          <span class="sd-os-cond-l"><i class="sd-os-cond-dot">${showHit ? "●" : "○"}</i><span>${sdEsc(c.label)}</span></span>
-          <span class="sd-os-cond-v mono">${sdEsc(c.val)}</span>
+  const hybRegimeCard = usePureZeroMagic1B ? (() => {
+    const curEdgePassZ = hybLiveEdge != null && hybLiveEdge >= hybEdgeGate - 1e-9;
+    const curEdgeStZ = hybLiveEdge == null
+      ? "待盘口"
+      : (curEdgePassZ ? "✓ 连续凯利达标" : `差 ${fmtPct(hybEdgeGate - hybLiveEdge)}`);
+    const curEdgeStClsZ = hybLiveEdge == null ? "" : (curEdgePassZ ? "up" : "down");
+    const mktModeBkt = R.mkt_mode_bucket || null;
+    const invTriggered = Boolean(HS.mode_inversion_1b_veto_to_2b && mktModeBkt && hybTargetBucket && mktModeBkt !== hybTargetBucket);
+    const zmRows = [
+      {hit: curEdgePassZ, label: `唯一连续凯利方程：Edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一) + ${fkLowK.toFixed(2)}×60m跌刀×(1−卖一) + 点差扣减`, val: steadyKellyFloor != null ? `门槛 ${fmtPct(hybEdgeGate)}` : "待卖一"},
+      ...(HS.require_bayes_product_dominance_1b ? [{hit: Boolean(hybTargetBucket), label: "0参贝叶斯乘积占优门：P1(B*)·q_mid(B*) 居全活桶首位（未过自然降级 2B）", val: hybTargetBucket || "—"}] : []),
+      ...(HS.mode_inversion_1b_veto_to_2b ? [{hit: !invTriggered && Boolean(hybTargetBucket), label: "0魔数盘口众数倒挂门：目标桶中价不落后于盘口头号活桶（倒挂否决 1B 转 2B）", val: mktModeBkt ? (invTriggered ? `盘口众数 ${mktModeBkt}（检查倒挂）` : `一致 (${mktModeBkt})`) : "待盘口"}] : []),
+      ...(HS.min5_post_rounding_net_ev_filter ? [{hit: true, label: "5股凑整真净 EV 守恒门：凑满交易所 5 股并计入 0.999 回收摩擦后 EV_net > 0", val: "已启用"}] : []),
+    ];
+    return `<details class="sd-os-regsub">
+      <summary class="sd-os-regsub-sum">
+        <span class="sd-os-regcard-hl">
+          <span class="muted">↳</span><b>零魔数连续凯利与结构护栏</b>
+          <span class="sd-os-reg-chip">连续门 ≥${fmtPct(hybEdgeGate)}${spPenLive > 1e-6 ? ` (含点差 +${fmtPct(spPenLive)})` : ""}</span>
+          <span class="sd-os-reg-st ${curEdgeStClsZ}">${sdEsc(curEdgeStZ)}</span>
+          <span class="muted">纯P1熵刹车 · 零三态/厚墙魔数</span>
+        </span>
+        <span class="sd-os-regcard-hr"><span class="sd-os-regcard-btn"><span class="sd-lbl-open">展开护栏明细</span><span class="sd-lbl-close">收起护栏明细</span> <i class="sd-os-regcard-chev">▾</i></span></span>
+      </summary>
+      <div class="sd-os-reg-conds" style="padding:6px 10px">${zmRows.map(c => `<div class="sd-os-cond${c.hit ? " hit" : ""}">
+        <span class="sd-os-cond-l"><i class="sd-os-cond-dot">${c.hit ? "●" : "○"}</i><span>${sdEsc(c.label)}</span></span>
+        <span class="sd-os-cond-v mono">${sdEsc(c.val)}</span>
+      </div>`).join("")}</div>
+      <div class="sd-os-regsub-foot">
+        ${_regPill("信念", hybPExecDesc)}
+        ${_regPill("全凯利底线", `≥${fmtPct(steadyMinKellyF)}`)}
+        ${_regPill("60m 跌刀", `k=${fkLowK.toFixed(2)}·(1−ask)`)}
+        ${_regPill("点差", `超 ${fmtAsk(spFree)} ×${spK.toFixed(2)}`)}
+      </div>
+    </details>`;
+  })() : (() => {
+    const lockConds = [
+      {hit: regPLock != null && anyLockHit, label: "保底桶且无夜间暖平流（锁峰概率 ≥72%，post_pk_adv ≤0.05）", val: fmtPct(regPLock)},
+      {hit: regPLock == null && anyLockHit, label: `缺锁峰概率时看回落（τ≥0.72 且 ≥0.4°C，或 τ≥${coolMidTau} 且 ≥${coolMidMin}°C）`, val: fmtF2(regCool)},
+      {hit: hybIsLateLock && anyLockHit, label: `确认锁顶后 τ≥${fmtPct(lateLockMinTau)}（常规 ${fmtPct(hybGateLockEarly)}，晚期 ${fmtPct(hybGateLockLate)}）`, val: ""},
+    ];
+    const surgeConds = [
+      {hit: warmHit, label: "暖推高桶（高于下界且不低于 P0 基准，净 ≥0.15，辐射/风/高空/净任一 ≥0.25/0.20/0.25/0.30°C）", val: fmtF2(regNetF)},
+      {hit: coldHit, label: "冷压保底桶（无夜间暖平流，净 ≤−0.15，辐射/风/高空/净任一 ≤−0.25/−0.18/−0.20/−0.30°C）", val: fmtF2(regNetF)},
+      {hit: anySurgeHit && unifiedPreAdd > 1e-6, label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`, val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : (unifiedPreAdd > 1e-6 ? `+${fmtPct(unifiedPreAdd)}` : "—")},
+    ];
+    const steadyConds = [
+      {hit: hybCurRegime === "STEADY" && !anyLockHit, label: "未触发锁顶（LOCK_CAP 0 条命中）", val: anyLockHit ? "已锁顶" : "✓ 未锁顶"},
+      {hit: hybCurRegime === "STEADY" && !anySurgeHit, label: "无同向催化（SURGE_SWING 0 条命中）", val: anySurgeHit ? "有催化" : "✓ 无催化"},
+      {hit: steadyKellyFloor != null && steadyKellyFloor > curBaseGate + 1e-9,
+        label: `全三态全凯利底线 ≥${fmtPct(steadyMinKellyF)}（adj_edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一)）`,
+        val: steadyKellyFloor != null ? (steadyKellyFloor > hybGateSteady + 1e-9 ? `抬至 ${fmtPct(steadyKellyFloor)}` : `${fmtPct(steadyKellyFloor)}`) : "待盘口"},
+      {hit: hybCurRegime === "STEADY" && steadyWallAdd > 1e-6,
+        label: `卖盘厚墙弹性（仅 STEADY：深度 > ${fmtUsd(steadyStakeRef)} 按 k=${steadyWallK.toFixed(2)} 抬门）`,
+        val: askDepthU != null ? (steadyWallAdd > 1e-6 ? `${fmtUsd(askDepthU)} · +${fmtPct(steadyWallAdd)}` : `${fmtUsd(askDepthU)} · +0.0%`) : "—"},
+      {hit: hybCurRegime === "STEADY" && unifiedPreAdd > 1e-6,
+        label: `峰前不确定性底线（max(h2p>3h k=${prepeakK.toFixed(3)}, τ<${tauPreAnc.toFixed(2)} k=${tauPreK.toFixed(2)})）`,
+        val: h2pVal != null ? `距峰 ${h2pVal.toFixed(1)}h · +${fmtPct(unifiedPreAdd)}` : "—"},
+    ];
+    const hybRegimeSpecs = [
+      {code: "LOCK_CAP", cls: "reg-lock", name: "LOCK_CAP 锁顶", ruleHint: "保底桶且无夜间暖平流", gate: hybGateLock, conds: lockConds},
+      {code: "SURGE_SWING", cls: "reg-surge", name: "SURGE_SWING 催化", ruleHint: "未锁顶且满足任一", gate: hybGateSurge, conds: surgeConds},
+      {code: "STEADY", cls: "reg-steady", name: "STEADY 稳态", ruleHint: steadyEffGate > hybGateSteady + 1e-9 ? `基础 ${fmtPct(hybGateSteady)} · 全凯利抬至 ${fmtPct(steadyEffGate)}` : "默认兜底高门槛", gate: hybGateSteady, conds: steadyConds},
+    ];
+    const curSpec = hybRegimeSpecs.find(x => x.code === hybCurRegime) || hybRegimeSpecs[2];
+    const curHits = curSpec.conds.filter(c => c.hit).map(c => c.label.split("（")[0]);
+    const curHitSummary = curHits.length
+      ? `触发：${curHits.join(" + ")}`
+      : (hybLatest && hybLatest.seb_regime ? `实盘评估判定：${curSpec.name}` : "常规兜底判定");
+    const curEdgePass = hybLiveEdge != null && hybLiveEdge >= curSpec.gate - 1e-9;
+    const curEdgeSt = hybLiveEdge == null
+      ? "待盘口"
+      : (curEdgePass ? "✓ 达标" : `差 ${fmtPct(curSpec.gate - hybLiveEdge)}`);
+    const curEdgeStCls = hybLiveEdge == null ? "" : (curEdgePass ? "up" : "down");
+    const hybAddonFoot = `<div class="sd-os-regsub-foot">
+      ${_regPill("信念", hybPExecDesc)}
+      ${_regPill("点差", `超 ${fmtAsk(spFree)} ×${spK.toFixed(2)}`)}
+      ${_regPill("刀锋 / 宽分布", `k=${knifeK.toFixed(3)} / k=${uncensoredK.toFixed(2)}`)}
+      ${_regPill("峰前", `h2p:+${(prepeakK * 100).toFixed(1)}%/h · τ<${tauPreAnc.toFixed(2)}:${tauPreK.toFixed(2)}`)}
+      ${_regPill("仅 STEADY 卖盘厚墙", `k=${steadyWallK.toFixed(2)}`)}
+      ${_regPill("全凯利底线", `≥${fmtPct(steadyMinKellyF)}`)}
+      ${_regPill("60m 跌刀", `k=${fkLowK.toFixed(2)}·(1−ask)`)}
+    </div>`;
+    return `<details class="sd-os-regsub">
+      <summary class="sd-os-regsub-sum">
+        <span class="sd-os-regcard-hl">
+          <span class="muted">↳</span><b>三态 Edge 门槛</b>
+          <span class="sd-os-reg-chip">${hybLatest?.seb_regime ? "最近评估" : "预览"}：${sdEsc(curSpec.name)} · 基础门 ≥${fmtPct(curSpec.gate)}</span>
+          <span class="sd-os-reg-st ${curEdgeStCls}">${sdEsc(curEdgeSt)}</span>
+          <span class="muted">${sdEsc(curHitSummary)}</span>
+        </span>
+        <span class="sd-os-regcard-hr"><span class="sd-os-regcard-btn"><span class="sd-lbl-open">展开 3 态条件</span><span class="sd-lbl-close">收起 3 态条件</span> <i class="sd-os-regcard-chev">▾</i></span></span>
+      </summary>
+      <div class="sd-os-regimes">${hybRegimeSpecs.map(rg => {
+        const isCur = hybCurRegime === rg.code;
+        const pass = hybLiveEdge != null && hybLiveEdge >= rg.gate - 1e-9;
+        const stCls = hybLiveEdge == null ? "" : (pass ? "up" : "down");
+        const stTxt = hybLiveEdge == null
+          ? (isCur ? "待盘口" : "待机")
+          : (pass ? "✓ 达标" : (isCur ? `差 ${fmtPct(rg.gate - hybLiveEdge)}` : "未达标"));
+        const suppressedNote = (!isCur && rg.code === "SURGE_SWING" && anySurgeHit && hybCurRegime === "LOCK_CAP")
+          ? "被锁顶覆盖"
+          : "未激活";
+        const condHtml = rg.conds.map(c => {
+          const showHit = c.hit && (isCur || rg.code !== "STEADY");
+          return `<div class="sd-os-cond${showHit ? " hit" : ""}">
+            <span class="sd-os-cond-l"><i class="sd-os-cond-dot">${showHit ? "●" : "○"}</i><span>${sdEsc(c.label)}</span></span>
+            <span class="sd-os-cond-v mono">${sdEsc(c.val)}</span>
+          </div>`;
+        }).join("");
+        return `<div class="sd-os-reg ${rg.cls}${isCur ? " is-cur" : ""}">
+          <div class="sd-os-reg-h"><span>${sdEsc(rg.name)}</span>${isCur ? `<i class="sd-os-reg-now">当前生效</i>` : `<i class="sd-os-reg-idle">${sdEsc(suppressedNote)}</i>`}</div>
+          <div class="sd-os-reg-b mono"><span>门 ≥${fmtPct(rg.gate)} · ${sdEsc(rg.ruleHint)}</span><span class="sd-os-reg-st ${stCls}">${sdEsc(stTxt)}</span></div>
+          <div class="sd-os-reg-conds">${condHtml}</div>
         </div>`;
-      }).join("");
-      return `<div class="sd-os-reg ${rg.cls}${isCur ? " is-cur" : ""}">
-        <div class="sd-os-reg-h"><span>${sdEsc(rg.name)}</span>${isCur ? `<i class="sd-os-reg-now">当前生效</i>` : `<i class="sd-os-reg-idle">${sdEsc(suppressedNote)}</i>`}</div>
-        <div class="sd-os-reg-b mono"><span>门 ≥${fmtPct(rg.gate)} · ${sdEsc(rg.ruleHint)}</span><span class="sd-os-reg-st ${stCls}">${sdEsc(stTxt)}</span></div>
-        <div class="sd-os-reg-conds">${condHtml}</div>
-      </div>`;
-    }).join("")}</div>${hybAddonFoot}
-  </details>`;
+      }).join("")}</div>${hybAddonFoot}
+    </details>`;
+  })();
   const hybEdgePass = hybLiveEdge != null && hybLiveEdge >= hybEdgeGate - 1e-9;
   const hybP1Mode = hybP1St.mode || null;
   const hybSebMode = R.seb_mode_bucket || (hybCxTop ? hybCxTop.bucket : null);
-  const hybAligned = Boolean(hybP1Mode && hybSebMode && hybP1Mode === hybSebMode);
-  const hybMinAsk = HS.min_ask ?? 0.18, baseMaxAsk = HS.max_ask ?? 0.76;
+  const reqDualConfirm = Number(HS.min_model_confirm_edge ?? 0) > 0;
+  const hybAligned = !reqDualConfirm || Boolean(hybP1Mode && hybSebMode && hybP1Mode === hybSebMode);
+  const hybMinAsk = HS.min_ask ?? 0.01, baseMaxAsk = HS.max_ask ?? 0.76;
   const hybMaxAsk = String(hybTargetBucket).includes("°F") && HS.f_afternoon_start_hour != null
     && hybEvHourNum >= HS.f_afternoon_start_hour && HS.f_afternoon_max_ask > baseMaxAsk
     ? Number(HS.f_afternoon_max_ask) : baseMaxAsk;
@@ -1562,16 +1612,17 @@ function sdObsShiftPanel(day){
     ? `<span class="pill up" title="众数桶车道实盘开启">众数桶 实盘</span>`
     : HS.enabled === false ? `<span class="pill" title="众数桶车道已关闭">众数桶 已关</span>` : "";
   const hybPausePill = HRT.live_pause_present ? `<span class="pill amber">急停</span>` : "";
-  const hybConsensusBadge = (hybP1Mode || hybSebMode)
+  const hybConsensusBadge = reqDualConfirm && (hybP1Mode || hybSebMode)
     ? (hybAligned
         ? `<span class="sd-os-badge sd-os-warm1" style="--os-c:var(--green,#1f883d);background:rgba(46,160,67,.12);border-color:rgba(46,160,67,.38)">双模同桶 <b class="mono">${sdEsc(hybP1Mode)}</b></span>`
         : `<span class="sd-os-badge sd-os-neutral">双模 P1 <b class="mono">${sdEsc(hybP1Mode || "—")}</b> / P_seb <b class="mono">${sdEsc(hybSebMode || "—")}</b></span>`)
     : "";
   const hybEdgeBarPct = hybLiveEdge == null ? 0 : Math.max(0, Math.min(100, (hybLiveEdge / 0.25) * 100));
   const hybGateBarPct = Math.max(4, Math.min(96, (hybEdgeGate / 0.25) * 100));
-  const hybMiniGauge = `<span class="sd-os-mgauge" title="${sdEsc(`P_exec ${fmtPct(hybPExec)} − 卖一 ${fmtAsk(hybLiveAsk)} = Edge ${fmtSPct(hybLiveEdge)}（当前 ${hybRegLab(hybCurRegime)} 门槛 ${fmtPct(hybEdgeGate)}）`)}"><span class="sd-os-mgauge-fill${hybEdgePass ? " pass" : ""}" style="display:block;width:${hybEdgeBarPct.toFixed(1)}%"></span><span class="sd-os-mgauge-gate" style="left:${hybGateBarPct.toFixed(1)}%"></span></span>`;
+  const hybGateTagShort = usePureZeroMagic1B ? "连续凯利" : hybCurRegime;
+  const hybMiniGauge = `<span class="sd-os-mgauge" title="${sdEsc(`P_exec ${fmtPct(hybPExec)} − 卖一 ${fmtAsk(hybLiveAsk)} = Edge ${fmtSPct(hybLiveEdge)}（当前${usePureZeroMagic1B ? "连续凯利" : hybRegLab(hybCurRegime)}门槛 ${fmtPct(hybEdgeGate)}）`)}"><span class="sd-os-mgauge-fill${hybEdgePass ? " pass" : ""}" style="display:block;width:${hybEdgeBarPct.toFixed(1)}%"></span><span class="sd-os-mgauge-gate" style="left:${hybGateBarPct.toFixed(1)}%"></span></span>`;
   const hybChipVerdict = hybVerdictTxt.startsWith("Edge ") ? "Edge 不足" : hybVerdictTxt;
-  const chipM = `<span class="sd-os-fchip lane-m"><span class="sd-os-ftag">众数桶</span>P_exec(<b>${sdEsc(hybTargetBucket || "—")}</b>) <b>${fmtPct(hybPExec)}</b> · 卖一 <b>${fmtAsk(hybLiveAsk)}</b><span class="sd-os-fsep">|</span><span>Edge <b class="${hybEdgePass ? "up" : ""}">${fmtSPct(hybLiveEdge)}</b> / 门 ${fmtPct(hybEdgeGate)} (${sdEsc(hybCurRegime)}) ${hybMiniGauge}</span><span class="sd-os-fsep">|</span><span class="sd-os-fsub">止损 <b>${HS.enable_stop_loss === false ? "关" : "开"}</b> · <b>${sdEsc(hybChipVerdict)}</b></span></span>`;
+  const chipM = `<span class="sd-os-fchip lane-m"><span class="sd-os-ftag">众数桶</span>P_exec(<b>${sdEsc(hybTargetBucket || "—")}</b>) <b>${fmtPct(hybPExec)}</b> · 卖一 <b>${fmtAsk(hybLiveAsk)}</b><span class="sd-os-fsep">|</span><span>Edge <b class="${hybEdgePass ? "up" : ""}">${fmtSPct(hybLiveEdge)}</b> / 门 ${fmtPct(hybEdgeGate)} (${sdEsc(hybGateTagShort)}) ${hybMiniGauge}</span><span class="sd-os-fsep">|</span><span class="sd-os-fsub">止损 <b>${HS.enable_stop_loss === false ? "关" : "开"}</b> · <b>${sdEsc(hybChipVerdict)}</b></span></span>`;
 
   const zones = [
     {z: -2, label: "深冷偏移", desc: `P_seb 众数 ≤ ${baseLabelShort} − 2 档`},
@@ -1601,7 +1652,7 @@ function sdObsShiftPanel(day){
     const zb = byZ.get(item.z) || {};
     const active = curZoneA === item.z;
     const roleA = liveZonesA.has(item.z) ? "A 概率实盘" : (item.z === 0 && S.record_zone_zero_control !== false ? "A 0桶对照" : "A 停");
-    const roleB = liveZonesB.has(item.z) ? "B 双桶" : "B 停";
+    const roleB = enableB ? (liveZonesB.has(item.z) ? " · B 双桶" : " · B 停") : "";
     const pVal = zb.p_seb != null ? Number(zb.p_seb) : null;
     const edgeVal = zb.p_seb_edge != null ? Number(zb.p_seb_edge) : null;
     let meter = "";
@@ -1614,10 +1665,10 @@ function sdObsShiftPanel(day){
       : (pVal != null
         ? `P_seb ${fmtPct(pVal)}${edgeVal != null ? ` · 边际 ${fmtSPct(edgeVal)}` : ""}`
         : item.desc);
-    return `<div class="sd-os-zone sd-os-${zoneTone(item.z)}${active ? " on" : ""}" title="${sdEsc(`${zTag(item.z)} ${item.label}：${item.desc}；${roleA} / ${roleB}`)}">
+    return `<div class="sd-os-zone sd-os-${zoneTone(item.z)}${active ? " on" : ""}" title="${sdEsc(`${zTag(item.z)} ${item.label}：${item.desc}；${roleA}${roleB}`)}">
       <div class="sd-os-zh"><b class="mono">${zTag(item.z)}</b><span>${sdEsc(item.label)}</span>${active ? `<i class="sd-os-now">当前</i>` : ""}</div>
       ${probLine ? `<div class="sd-os-zr mono">${sdEsc(probLine)}</div>` : ""}
-      <div class="sd-os-zm muted">${sdEsc(roleA)} · ${sdEsc(roleB)}</div>${meter}
+      <div class="sd-os-zm muted">${sdEsc(roleA + roleB)}</div>${meter}
     </div>`;
   }).join("");
 
@@ -1643,9 +1694,13 @@ function sdObsShiftPanel(day){
               : (curZoneA === 0 ? ` <span class="sd-os-badge sd-os-neutral">0 桶对照 · 未偏离 ${sdEsc(baseLabelShort)}</span>` : ""))
         : `<span class="sd-os-badge sd-os-${zoneTone(curZoneA)}">${zTag(curZoneA)} ${sdEsc(R.zone_label_a || "")}</span>`)
     : `<span class="sd-os-badge sd-os-neutral muted">${sdEsc(waitReasonMap[R.reason] || "等待 P_seb 读数")}</span>`;
-  const laneStatePill = S.enabled === true
-    ? `<span class="pill up" title="早盘偏移A / 双桶兜底车道 实盘开启">早盘A/双桶兜底 实盘</span>`
-    : S.enabled === false ? `<span class="pill" title="早盘偏移A / 双桶兜底车道 已关闭">早盘A/双桶兜底 已关</span>` : "";
+  const laneStatePill = enableB
+    ? (S.enabled === true
+      ? `<span class="pill up" title="早盘偏移A / 双桶兜底车道 实盘开启">早盘A/双桶兜底 实盘</span>`
+      : S.enabled === false ? `<span class="pill" title="早盘偏移A / 双桶兜底车道 已关闭">早盘A/双桶兜底 已关</span>` : "")
+    : (S.enabled === true
+      ? `<span class="pill up" title="早盘偏移A 实盘开启（双桶兜底已关停）">早盘偏移A 实盘</span>`
+      : S.enabled === false ? `<span class="pill" title="早盘偏移A 已关闭">早盘偏移A 已关</span>` : "");
 
   const targetBSet = new Set(Array.isArray(R.target_b_buckets) ? R.target_b_buckets.map(String) : []);
   const evH = R.evidence_hour != null ? Number(R.evidence_hour) : (hybP1 && hybP1.evidence_hour != null ? Number(hybP1.evidence_hour) : null);
@@ -2044,9 +2099,9 @@ function sdObsShiftPanel(day){
     const s4TipB = (S.max_upper_tail_prob_b != null || S.forbid_cold_underdog_b)
       ? ` · S4上尾锁${S.max_upper_tail_prob_b != null ? `≤${(Number(S.max_upper_tail_prob_b) * 100).toFixed(0)}%` : ""}${S.forbid_cold_underdog_b ? "+禁冷倒挂" : ""}`
       : "";
-    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · τ∈[${minTauPosATip},${maxTauATip}) · 仅 37 °C 站）：P_seb 概率众数偏移 · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
+    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · τ∈[${minTauPosATip},${maxTauATip}) · 仅 37 °C 站）：P_seb 概率众数偏移${hasVarGateA ? " · 0参方差精度比门(σ²_P0≤Med_s)·λ_A=0" : ""} · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
     const tipB = `双桶兜底车道（当地 ${fmtHrs(S.entry_local_hours_b, [9, 20])} · τ≥${S.min_tau_b ?? 0.45} · 49 站 · ${S.use_pure_p1_b !== false ? "纯P1补位让行" : "双桶"}）：纠缠活桶双腿 · ask≥${fmtAsk(S.afternoon_min_leg_ask ?? 0.15)} · 合计 ≤ ${maxPairB.toFixed(2)}${s4TipB} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
-    const tipM = `众数桶车道（单一 τ≥${HS.min_entry_tau ?? 0.30} · 49 站 · dedup=${HS.dedup_mode || "none"}）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (平注 ${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK} · 止损 ${HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_mid"})`}`;
+    const tipM = `众数桶车道（单一 τ≥${HS.min_entry_tau ?? 0.30} · 49 站 · dedup=${HS.dedup_mode || "none"}）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (平注 ${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK}${HS.mode_inversion_1b_veto_to_2b ? " · 0魔数众数倒挂门" : ""}${HS.require_bayes_product_dominance_1b ? " · 0参乘积占优门" : ""} · 止损 ${HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`}`;
 
     const hybLiveQk = (() => {
       const pv = Number(hybPExec), cv = Number(hybLiveAsk);
@@ -2073,14 +2128,14 @@ function sdObsShiftPanel(day){
             ? `<b>${sdEsc(R.target_a_bucket)}</b> · P_seb ${fmtPct(sebTargetP)} · 卖一 ${fmtAsk(askA)}`
             : `<span class="muted">P_seb 概率偏移单桶</span>`),
         metric: hasReading
-          ? `ΔP <b>${fmtSPct(sebLead)}</b> (≥+${(minLeadA * 100).toFixed(0)}%)${netEdgeA != null ? ` · 净边际 <b>${fmtSPct(netEdgeA)}</b> / ≥${fmtPct(reqEdgeA)}` : ""}`
-          : `ΔP≥+${(minLeadA * 100).toFixed(0)}% · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)}`,
+          ? `ΔP <b>${fmtSPct(sebLead)}</b>${hasVarGateA ? " · <b>0参方差精度比(I-1a)</b>" : ""}${netEdgeA != null ? ` · 净边际 <b>${fmtSPct(netEdgeA)}</b> / ≥${fmtPct(reqEdgeA)}` : ""}`
+          : `${hasVarGateA ? "0参方差精度比(I-1a) · " : ""}凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}% · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)}`,
         stCls: (boughtA && !activeA) ? "up" : stA.cls,
         stTxt: (boughtA && !activeA) ? `已买入 ${[...boughtABuckets].join("/")}` : stA.txt,
       },
-      {
+      ...((enableB || boughtB) ? [{
         cls: "lane-b", active: activeB, bought: boughtB, tip: tipB,
-        name: "双桶兜底车道", hrs: dynSchedB.label,
+        name: enableB ? "双桶兜底车道" : "双桶兜底（已关停）", hrs: enableB ? dynSchedB.label : "历史已买",
         target: boughtB
           ? `<b>${sdEsc([...boughtBBuckets].join(" + "))}</b>`
           : (hasReading && bList.length
@@ -2091,14 +2146,14 @@ function sdObsShiftPanel(day){
           : `合计卖一 ≤ ${maxPairB.toFixed(2)} · 上限 ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`,
         stCls: (boughtB && !activeB) ? "up" : stB.cls,
         stTxt: (boughtB && !activeB) ? `已买入 ${[...boughtBBuckets].join("+")}` : stB.txt,
-      },
+      }] : []),
       {
         cls: "lane-m", active: activeM, bought: boughtM1B, tip: tipM,
         name: "众数桶车道 · 1B", hrs: dynSchedM.label,
         target: hybTargetBucket
           ? `<b>${sdEsc(hybTargetBucket)}</b> · P_exec ${fmtPct(hybPExec)} · 卖一 ${fmtAsk(hybLiveAsk)}`
           : `<span class="muted">P_exec 众数单桶</span>`,
-        metric: `Edge <b class="${hybEdgePass ? "up" : ""}">${fmtSPct(hybLiveEdge)}</b> / 门 ${fmtPct(hybEdgeGate)} (${sdEsc(hybCurRegime)}) ${hybMiniGauge}${hybQkStr} · 止损 <b>${HS.enable_stop_loss === false ? "关" : "开"}</b>`,
+        metric: `Edge <b class="${hybEdgePass ? "up" : ""}">${fmtSPct(hybLiveEdge)}</b> / 门 ${fmtPct(hybEdgeGate)} (${sdEsc(hybGateTagShort)}) ${hybMiniGauge}${hybQkStr} · 止损 <b>${HS.enable_stop_loss === false ? "关" : "开"}</b>`,
         stCls: stMCls, stTxt: stMTxt,
         subHtml: hybRegimeCard,
       },
@@ -2162,10 +2217,14 @@ function sdObsShiftPanel(day){
       </div>`;
     };
     const headHtml = `<div class="sd-os-bhead"><span>车道与物理时段</span><span>目标桶与盘口</span><span>核心指标与门槛</span><span>当前裁决</span></div>`;
+    const obsGroupTitle = enableB ? "偏移/辅助线" : "早盘偏移线";
+    const obsGroupSub = enableB
+      ? "早盘偏移A（P_seb单桶） · 双桶兜底车道（纯P1双桶让行）"
+      : `${hasVarGateA ? "早盘偏移A（0参方差精度比 I-1a · P_seb单桶）" : "早盘偏移A（P_seb单桶）"}${boughtB ? " · 双桶兜底（历史已买）" : ""}`;
     const boardHtml = `<div class="sd-os-board">
       ${headHtml}
-      ${renderGroup("众数桶车道（纯P1 · 核心）", "众数桶·1B 单桶 · 众数桶·2B 降级双桶", sebRows)}
-      ${renderGroup("偏移/辅助线", "早盘偏移A（P_seb单桶） · 双桶兜底车道（纯P1双桶让行）", obsRows)}
+      ${renderGroup("众数桶车道（纯P1 · 核心）", `众数桶·1B（0魔数单桶）${HS.enable_2b_cover === true ? ` · 众数桶·2B（${HS.enable_zero_magic_2b_v_bracket ? "0魔数V型括号 B5a" : "降级双桶"}）` : ""}`, sebRows)}
+      ${renderGroup(obsGroupTitle, obsGroupSub, obsRows)}
     </div>`;
     const topChipTxt = boughtCnt > 0 ? `已买入 ${boughtCnt} / ${rows.length}` : `生效中 ${actCnt} / ${rows.length}`;
     const topChipOk = boughtCnt > 0 || actCnt > 0;
@@ -2443,13 +2502,15 @@ function sdObsShiftPanel(day){
     </section>`;
 
     const holdFoot = `<span class="sd-sg-badge hold">持有结算</span><span>无独立止损/止盈 · 锁胜后自动 0.999 回收</span>`;
-    const dedupChips = S.dedup_mode === "decouple_a_yield_b"
-      ? [chip("顺序：早盘A → 众数桶 → 双桶兜底", "ok"), chip("众数桶零OBS拦截", "ok"), chip("双桶兜底遇活跃众数桶让行 · A死桶解锁")]
-      : S.dedup_mode === "decouple_a_resonance_b"
-        ? [chip("A ↔ 众数桶完全解耦", "ok"), chip("A 死桶自动解锁双桶兜底", "ok"), chip("双桶兜底 ↔ 众数桶同桶共振 / 异桶互斥")]
-        : S.dedup_mode
-          ? [chip(`跨线编排：${S.dedup_mode}`)]
-          : [chip("顺序：早盘A → 众数桶 → 双桶兜底", "ok")];
+    const dedupChips = !enableB
+      ? [chip("双线独立并行：早盘偏移A + 众数桶车道", "ok"), chip("众数桶零OBS拦截", "ok"), chip("双桶兜底已关停", "muted")]
+      : (S.dedup_mode === "decouple_a_yield_b"
+        ? [chip("顺序：早盘A → 众数桶 → 双桶兜底", "ok"), chip("众数桶零OBS拦截", "ok"), chip("双桶兜底遇活跃众数桶让行 · A死桶解锁")]
+        : S.dedup_mode === "decouple_a_resonance_b"
+          ? [chip("A ↔ 众数桶完全解耦", "ok"), chip("A 死桶自动解锁双桶兜底", "ok"), chip("双桶兜底 ↔ 众数桶同桶共振 / 异桶互斥")]
+          : S.dedup_mode
+            ? [chip(`跨线编排：${S.dedup_mode}`)]
+            : [chip("顺序：早盘A → 众数桶 → 双桶兜底", "ok")]);
 
     // Card A: 100% driven by S (obs_vs_fc_shift settings)
     const scopeA = (Array.isArray(S.allowed_units_a) && S.allowed_units_a.length)
@@ -2481,12 +2542,13 @@ function sdObsShiftPanel(day){
       hoursTip: dynSchedA.tip,
       pills: [
         ...tauPillA,
+        ...(hasVarGateA ? [pill("精度门", "0参 σ²_P0≤Med_s (I-1a)")] : []),
         pill("卖一", `${fmtAsk(S.min_ask_a)}–${fmtAsk(S.max_ask_a)}`),
         pill("平注", fmtUsd(S.stake_usdc_a)),
       ],
       rows: [
         row("信号", `<b>P_seb</b> 众数偏离 ${sdEsc(baseLabelShort)} <b class="mono">${sdEsc(zonesA)}</b> 档（领先 <b class="mono">≥${sdEsc(fmtPct(S.min_seb_shift_lead_a))}</b>${S.record_zone_zero_control ? "，0 档仅对照" : ""}）；${sdEsc(agreeItemsA.join("、"))}不得反向`),
-        row("风控", `点差 <b class="mono">≤${sdEsc(fmtAsk(S.max_spread_a))}</b> · 深度 <b class="mono">≥${sdEsc(fmtUsd(S.min_ask_depth_usdc_a))}</b> · 门槛 <b class="mono">${sdEsc(edgeFormulaA)}</b>`),
+        row("风控", `${hasVarGateA ? `0参方差精度比门 <b class="mono">σ²_P0 ≤ 站点中位方差（λ_A=0 零盘口收缩）</b> · ` : ""}点差 <b class="mono">≤${sdEsc(fmtAsk(S.max_spread_a))}</b> · 深度 <b class="mono">≥${sdEsc(fmtUsd(S.min_ask_depth_usdc_a))}</b> · 门槛 <b class="mono">${sdEsc(edgeFormulaA)}</b>`),
       ],
       foot: holdFoot,
     });
@@ -2606,12 +2668,14 @@ function sdObsShiftPanel(day){
       foot: holdFoot,
     }) : "";
 
-    const gridCls = HS.enable_2b_cover === true ? "sd-sg-grid" : "sd-sg-grid is-3";
+    const cardBHtml = enableB ? cardB : "";
+    const nGuideCards = 2 + (HS.enable_2b_cover === true ? 1 : 0) + (enableB ? 1 : 0);
+    const gridCls = nGuideCards >= 4 ? "sd-sg-grid" : "sd-sg-grid is-3";
     const sumPills = [
       `<span class="sd-sg-mini lane-a">早盘偏移A</span>`,
       `<span class="sd-sg-mini lane-m">众数桶·1B</span>`,
       ...(HS.enable_2b_cover === true ? [`<span class="sd-sg-mini lane-2b">众数桶·2B</span>`] : []),
-      `<span class="sd-sg-mini lane-b">双桶兜底</span>`,
+      ...(enableB ? [`<span class="sd-sg-mini lane-b">双桶兜底</span>`] : []),
     ].join("");
     return `<details class="sd-os-regcard is-guide" open>
       <summary class="sd-os-regcard-sum">
@@ -2627,7 +2691,7 @@ function sdObsShiftPanel(day){
           ${dedupChips.join("")}
           <span class="muted" style="margin-left:auto;font-size:10.5px">— 表示配置待更新</span>
         </div>
-        <div class="${gridCls}">${cardA}${cardMixed}${card2B}${cardB}</div>
+        <div class="${gridCls}">${cardA}${cardMixed}${card2B}${cardBHtml}</div>
         <div class="sd-sg-bar">
           <span class="sd-sg-bar-lbl">锁胜回收</span>
           ${chip("只卖不买", "ok")}
@@ -2663,9 +2727,12 @@ function sdObsShiftPanel(day){
     <div class="sd-os-logbox-body">${laneDecisionRows.boardHtml}${execInnerBlock}</div>
   </section>`;
 
+  const execTitleStr = enableB
+    ? "早盘偏移A · 众数桶车道 · 双桶兜底车道"
+    : "早盘偏移A · 众数桶车道（1B + 2B）";
   return `<div class="sd-obs-shift">
     <div class="sd-os-top">
-      <div class="sd-os-title"><b>早盘偏移A · 众数桶车道 · 双桶兜底车道</b>${laneStatePill}${hybStatePill}${hybPausePill}${hybConsensusBadge}</div>
+      <div class="sd-os-title"><b>${execTitleStr}</b>${laneStatePill}${hybStatePill}${hybPausePill}${hybConsensusBadge}</div>
     </div>
     ${strategyGuide}
     ${unifiedBucketGrid}

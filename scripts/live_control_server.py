@@ -110,7 +110,8 @@ CAPITAL_LAYER_PATH = ROOT / "config/trading/capital_layer_v1.json"
 # (user ruling 2026-09-18: 前端增加可自行调整每笔预算).  Read and written
 # through ``bayes_basket_target.strategy_lanes`` so the board, the daemon and
 # the submitter cannot hold different opinions about the file.
-STRATEGY_LANES_PATH = ROOT / "config/trading/strategy_lanes_v1.json"
+_DEFAULT_STRATEGY_LANES_PATH = ROOT / "config/trading/strategy_lanes_v1.json"
+STRATEGY_LANES_PATH = _DEFAULT_STRATEGY_LANES_PATH
 # The gateway's admission gate.  clob_order_service.mjs checks this file at
 # every place-order, before any idempotency write, signing or exchange POST,
 # and it stops every lane without exception.  The switch below owns it; the
@@ -404,8 +405,14 @@ def _lanes_module():
     return strategy_lanes
 
 
+def _effective_strategy_lanes_path() -> Path:
+    if STRATEGY_LANES_PATH != _DEFAULT_STRATEGY_LANES_PATH:
+        return STRATEGY_LANES_PATH
+    return _lanes_module().config_path()
+
+
 def _read_strategy_lanes() -> dict:
-    return _lanes_module().load_strategy_lanes(STRATEGY_LANES_PATH)
+    return _lanes_module().load_strategy_lanes(_effective_strategy_lanes_path())
 
 
 def _strategy_lanes_state() -> dict:
@@ -528,8 +535,9 @@ def _write_strategy_lanes(mutate) -> None:
     current = _read_strategy_lanes()
     if current.get("source") == "unreadable":
         raise ValueError(f"strategy_lanes_unreadable:{current.get('reason')}")
+    target_lanes_path = _effective_strategy_lanes_path()
     try:
-        document = _read(STRATEGY_LANES_PATH)
+        document = _read(target_lanes_path)
     except Exception:  # noqa: BLE001 -- no file yet: start from the defaults
         document = {}
     if not isinstance(document.get("lanes"), dict):
@@ -541,7 +549,7 @@ def _write_strategy_lanes(mutate) -> None:
     document.setdefault("schema", lanes.SCHEMA)
     mutate(document)
     document["updated_at_utc"] = _now()
-    _write_atomic(STRATEGY_LANES_PATH, document)
+    _write_atomic(target_lanes_path, document)
 
 
 def set_lane_stake(lane: str, value: float) -> dict:
