@@ -2490,14 +2490,24 @@ def _is_d2_or_later_scope(
 
 
 def _p0_ngr_artifact_signature(nwp_runtime_root: Path) -> str:
-    """Cheap stat signature of active P0 NGR fit artifact (v16 pointer or legacy v15) so daily refits re-trigger D2."""
+    """Cheap stat signature of active P0 NGR fit artifact (pointer or legacy fit) so daily refits re-trigger D2."""
 
     try:
         from . import p0_ngr as _p0_ngr_mod
 
-        active_path = _p0_ngr_mod.resolve_active_fit_artifact_path()
-        if not active_path.is_file():
-            active_path = Path(nwp_runtime_root) / "p0_ngr_fit.json"
+        root_p = Path(nwp_runtime_root)
+        default_root = _p0_ngr_mod.ACTIVE_POINTER_PATH.parent
+        if root_p.resolve() == default_root.resolve():
+            active_path = _p0_ngr_mod.resolve_active_fit_artifact_path()
+            if not active_path.is_file():
+                active_path = root_p / "p0_ngr_fit.json"
+        else:
+            ptr = root_p / _p0_ngr_mod.ACTIVE_POINTER_PATH.name
+            active_path = (
+                _p0_ngr_mod.resolve_active_fit_artifact_path(pointer_path=ptr)
+                if ptr.is_file()
+                else (root_p / "p0_ngr_fit.json")
+            )
         st = active_path.stat()
         return f"{active_path.name}:{st.st_mtime_ns}:{st.st_size}"
     except OSError:
@@ -2515,6 +2525,161 @@ def _regional_point_db_signature(db_path: Path | None = None) -> str:
         except OSError:
             parts.append("0:0")
     return "|".join(parts)
+
+
+def _regional_point_scope_signatures(
+    scopes: Collection[tuple[str, str]],
+    *,
+    db_path: Path | None = None,
+) -> dict[tuple[str, str], str] | None:
+    """Covering-index per-``(station_id, event_date)`` regional/WN3 watermark.
+
+    ``_regional_point_db_signature`` detects that *some* scope wrote to the
+    shared ``regional_point_runs.sqlite`` WAL, while this helper isolates which
+    exact ``(station_id, event_date)`` scopes actually changed so a single-station
+    HRRR/ICON-EU/WN3 commit does not force all ~138 active scopes to recompile
+    every few minutes.  Returns ``None`` on any missing/unreadable DB so callers
+    fail closed back to the global ``reg_sig``.
+    """
+    if not scopes:
+        return {}
+    target = Path(db_path) if db_path is not None else (Path.home() / "weather_hot" / "regional_point_runs.sqlite")
+    if not target.is_file():
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=2.0)
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("PRAGMA busy_timeout = 2000")
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            if r and r[0]
+        }
+        if "calibration_regional_point_run" not in tables:
+            return None
+        quantile_systems: list[str] = []
+        if "calibration_regional_point_run_quantiles" in tables:
+            quantile_systems = [
+                str(r[0])
+                for r in conn.execute(
+                    "WITH RECURSIVE q(sys_id) AS ("
+                    " SELECT (SELECT MIN(ensemble_system_id)"
+                    " FROM calibration_regional_point_run_quantiles)"
+                    " UNION ALL SELECT (SELECT MIN(ensemble_system_id)"
+                    " FROM calibration_regional_point_run_quantiles"
+                    " WHERE ensemble_system_id > q.sys_id)"
+                    " FROM q WHERE q.sys_id IS NOT NULL)"
+                    " SELECT sys_id FROM q WHERE sys_id IS NOT NULL ORDER BY 1"
+                )
+                if r and r[0]
+            ]
+        out: dict[tuple[str, str], str] = {}
+        for raw_station, raw_date in sorted(set(scopes)):
+            st_id = str(raw_station or "").strip().upper()
+            ev_dt = str(raw_date or "").strip()
+            if not st_id or not ev_dt:
+                continue
+            r1 = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(archive_query_at_utc),'') "
+                "FROM calibration_regional_point_run "
+                "WHERE station_id=? AND target_local_date=?",
+                (st_id, ev_dt),
+            ).fetchone()
+            r2 = conn.execute(
+                "SELECT COALESCE(MAX(knowable_at_utc),'') "
+                "FROM calibration_regional_point_run "
+                "WHERE station_id=? AND target_local_date=?",
+                (st_id, ev_dt),
+            ).fetchone()
+            c_cnt = int(r1[0] or 0) if r1 else 0
+            max_aq = str(r1[1] or "") if r1 else ""
+            max_kn = str(r2[0] or "") if r2 else ""
+            q_parts: list[str] = []
+            for qsys in quantile_systems:
+                rq = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(run_init_utc),'') "
+                    "FROM calibration_regional_point_run_quantiles "
+                    "WHERE ensemble_system_id=? AND station_id=? AND target_local_date=?",
+                    (qsys, st_id, ev_dt),
+                ).fetchone()
+                q_cnt = int(rq[0] or 0) if rq else 0
+                q_init = str(rq[1] or "") if rq else ""
+                if q_cnt > 0 or q_init:
+                    q_parts.append(f"{qsys}:{q_cnt}:{q_init}")
+            out[(st_id, ev_dt)] = f"r={c_cnt}:{max_aq}:{max_kn}|q={','.join(q_parts)}"
+        return out
+    except (OSError, sqlite3.Error):
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
+_P0_SEMANTIC_PROB_TOL = 1e-5
+
+
+def _p0_inbox_semantically_unchanged(
+    incumbent: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+) -> bool:
+    """True when a recompiled P0 row carries identical seated freshness & probabilities.
+
+    Recompiling the exact same seated NWP + regional evidence a few minutes later
+    stamps a newer ``decision_at_utc`` with ~1e-8 floating-point noise while
+    ``fresh_until_utc`` stays identical to the microsecond.  Keeping the incumbent
+    avoids minting a no-op ``checkpoint_id`` that needlessly supersedes active P1
+    roots (``mos_p0_root_superseded_fail_closed``).
+    """
+    inc_pkt = incumbent.get("packet")
+    cand_pkt = candidate.get("packet")
+    if not isinstance(inc_pkt, Mapping) or not isinstance(cand_pkt, Mapping):
+        return False
+    if str(inc_pkt.get("stage") or "P0") != "P0" or str(cand_pkt.get("stage") or "P0") != "P0":
+        return False
+    inc_env = inc_pkt.get("native_probability_envelope")
+    cand_env = cand_pkt.get("native_probability_envelope")
+    if not isinstance(inc_env, Mapping) or not isinstance(cand_env, Mapping):
+        return False
+    if (
+        str(inc_env.get("stage") or "") != "P0"
+        or str(cand_env.get("stage") or "") != "P0"
+        or str(inc_env.get("station_id") or "") != str(cand_env.get("station_id") or "")
+        or str(inc_env.get("event_date") or "") != str(cand_env.get("event_date") or "")
+        or str(inc_env.get("settlement_timezone") or "") != str(cand_env.get("settlement_timezone") or "")
+        or str(inc_env.get("posterior_version") or "") != str(cand_env.get("posterior_version") or "")
+    ):
+        return False
+    inc_fresh = str(inc_env.get("fresh_until_utc") or "")
+    cand_fresh = str(cand_env.get("fresh_until_utc") or "")
+    if not inc_fresh or inc_fresh != cand_fresh:
+        return False
+    if inc_env.get("bucket_ordinals") != cand_env.get("bucket_ordinals"):
+        return False
+    inc_lin = inc_env.get("lineage")
+    cand_lin = cand_env.get("lineage")
+    if isinstance(inc_lin, Mapping) and isinstance(cand_lin, Mapping):
+        if inc_lin.get("seated_systems_json") != cand_lin.get("seated_systems_json"):
+            return False
+    inc_probs = inc_env.get("probabilities")
+    cand_probs = cand_env.get("probabilities")
+    if (
+        not isinstance(inc_probs, Mapping)
+        or not isinstance(cand_probs, Mapping)
+        or not inc_probs
+        or set(inc_probs) != set(cand_probs)
+    ):
+        return False
+    try:
+        return all(
+            abs(float(inc_probs[b]) - float(cand_probs[b])) <= _P0_SEMANTIC_PROB_TOL
+            for b in inc_probs
+        )
+    except (TypeError, ValueError):
+        return False
 
 
 def _d2_p0_input_fingerprint(
@@ -2620,6 +2785,8 @@ def _upsert_native_p0_inbox_unlocked(
         return fresh_until > generated_at
 
     existing_rows: list[dict[str, Any]] = []
+    existing_raw_packets: list[Any] | None = None
+    existing_generated_at_utc = ""
     if path.is_file():
         existing = load_bounded_json(path)
         identity = {
@@ -2635,6 +2802,8 @@ def _upsert_native_p0_inbox_unlocked(
             != content_sha256(identity)
         ):
             raise ContractError("native_p0_inbox_invalid")
+        existing_raw_packets = list(existing["packets"])
+        existing_generated_at_utc = str(existing.get("generated_at_utc") or "")
         existing_rows = [
             dict(item)
             for item in existing["packets"]
@@ -2738,9 +2907,12 @@ def _upsert_native_p0_inbox_unlocked(
                 # all the previous keep-the-incumbent tie rule was protecting
                 # -- but that rule also discarded genuinely newer compiles,
                 # so a P0-M confirm could never supersede the P0 it confirms.
+                # Suppress only pure clock-drift re-stamps where seated
+                # freshness, lineage and probabilities are unchanged.
                 source_priority(candidate_row)
                 == source_priority(current)
                 and _decided_at(candidate_row) > _decided_at(current)
+                and not _p0_inbox_semantically_unchanged(current, candidate_row)
             )
         ):
             merged_by_scope[scope] = candidate_row
@@ -2752,9 +2924,16 @@ def _upsert_native_p0_inbox_unlocked(
             key=lambda item: (item[1], item[0]),
         )
     ][-256:]
+    effective_generated_at = (
+        existing_generated_at_utc
+        if existing_raw_packets is not None
+        and existing_generated_at_utc
+        and rows == existing_raw_packets
+        else generated_at_utc
+    )
     inbox_identity = {
         "schema": "bayes_basket_target_p0_inbox_v1",
-        "generated_at_utc": generated_at_utc,
+        "generated_at_utc": effective_generated_at,
         "packets": rows,
     }
     wrote = write_bounded_json_if_changed(path, {
@@ -12437,6 +12616,29 @@ class TargetProductionWorker:
                             pass
                     self._d2_p0_compiled_fingerprints = d2_fingerprints
                     self._all_p0_compiled_fingerprints = all_p0_fingerprints
+                    _active_replay_scopes = frozenset(
+                        (
+                            str(p.get("station_id") or "").strip().upper(),
+                            str(p.get("event_date") or ""),
+                        )
+                        for p in active_replay_packets
+                    )
+                    _scope_reg_cache = getattr(self, "_regional_point_scope_sigs_cache", None)
+                    if (
+                        isinstance(_scope_reg_cache, tuple)
+                        and len(_scope_reg_cache) == 3
+                        and _scope_reg_cache[0] == reg_sig
+                        and _scope_reg_cache[1] == _active_replay_scopes
+                    ):
+                        _scope_reg_sigs: dict[tuple[str, str], str] | None = _scope_reg_cache[2]
+                    else:
+                        _scope_reg_sigs = _regional_point_scope_signatures(_active_replay_scopes)
+                        if _scope_reg_sigs is not None:
+                            self._regional_point_scope_sigs_cache = (
+                                reg_sig,
+                                _active_replay_scopes,
+                                _scope_reg_sigs,
+                            )
                     for replay_packet in active_replay_packets:
                         self._drain_mos_bayes_handoff_if_due()
                         replay_scope = (
@@ -12448,7 +12650,16 @@ class TargetProductionWorker:
                             str(replay_packet.get("settlement_timezone") or ""),
                             now,
                         )
-                        base_fp = _d2_p0_input_fingerprint(replay_packet, ngr_sig=ngr_sig, reg_sig=reg_sig)
+                        _scope_reg_sig = (
+                            _scope_reg_sigs.get(replay_scope, reg_sig)
+                            if _scope_reg_sigs is not None
+                            else reg_sig
+                        )
+                        base_fp = _d2_p0_input_fingerprint(
+                            replay_packet,
+                            ngr_sig=ngr_sig,
+                            reg_sig=_scope_reg_sig,
+                        )
                         if is_d2_scope and base_fp and d2_fingerprints.get(replay_scope) == base_fp:
                             d2_unchanged_skipped += 1
                             all_unchanged_skipped += 1

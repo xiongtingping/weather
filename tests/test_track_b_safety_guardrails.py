@@ -208,3 +208,119 @@ def test_p1_7_watchdog_uses_restart_resident_sh() -> None:
     assert '"kickstart"' not in wd_src
     assert "restart_resident.sh" in wd_src
     assert '"--who", "watchdog"' in wd_src
+
+
+def test_regional_point_scope_signatures_isolate_unrelated_scopes(tmp_path: Path) -> None:
+    bad_db = tmp_path / "not_sqlite.sqlite"
+    bad_db.write_bytes(b"db1")
+    assert pw._regional_point_scope_signatures({("EGLC", "2026-12-25")}, db_path=bad_db) is None
+
+    db = tmp_path / "regional_point_runs.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE calibration_regional_point_run ("
+        " station_id TEXT NOT NULL, target_local_date TEXT NOT NULL,"
+        " archive_query_at_utc TEXT NOT NULL, knowable_at_utc TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE INDEX calibration_regional_point_run_scope_idx "
+        "ON calibration_regional_point_run(station_id, target_local_date, archive_query_at_utc)"
+    )
+    conn.execute(
+        "CREATE INDEX calibration_regional_point_run_knowable_idx "
+        "ON calibration_regional_point_run(station_id, target_local_date, knowable_at_utc)"
+    )
+    conn.execute(
+        "CREATE TABLE calibration_regional_point_run_quantiles ("
+        " ensemble_system_id TEXT NOT NULL, station_id TEXT NOT NULL,"
+        " target_local_date TEXT NOT NULL, run_init_utc TEXT NOT NULL,"
+        " PRIMARY KEY (ensemble_system_id, station_id, target_local_date, run_init_utc))"
+    )
+    conn.execute(
+        "INSERT INTO calibration_regional_point_run VALUES ('EGLC','2026-12-25','2026-12-25T10:00:00Z','2026-12-25T10:00:00Z')"
+    )
+    conn.commit()
+
+    scopes = {("EGLC", "2026-12-25"), ("KATL", "2026-12-26")}
+    s1 = pw._regional_point_scope_signatures(scopes, db_path=db)
+    assert s1 is not None
+
+    # Writing KATL must change only KATL's signature; EGLC stays untouched.
+    conn.execute(
+        "INSERT INTO calibration_regional_point_run VALUES ('KATL','2026-12-26','2026-12-25T10:05:00Z','2026-12-25T10:05:00Z')"
+    )
+    conn.commit()
+    s2 = pw._regional_point_scope_signatures(scopes, db_path=db)
+    assert s2 is not None
+    assert s2[("EGLC", "2026-12-25")] == s1[("EGLC", "2026-12-25")]
+    assert s2[("KATL", "2026-12-26")] != s1[("KATL", "2026-12-26")]
+
+    # Writing a WN3 quantile row for EGLC updates only EGLC.
+    conn.execute(
+        "INSERT INTO calibration_regional_point_run_quantiles VALUES ('GOOGLE_WN3_0P05_STAT_MEAN','EGLC','2026-12-25','2026-12-25T06:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+    s3 = pw._regional_point_scope_signatures(scopes, db_path=db)
+    assert s3 is not None
+    assert s3[("EGLC", "2026-12-25")] != s2[("EGLC", "2026-12-25")]
+    assert s3[("KATL", "2026-12-26")] == s2[("KATL", "2026-12-26")]
+
+
+def test_p0_inbox_upsert_suppresses_clock_drift_restamp_but_admits_real_updates(tmp_path: Path) -> None:
+    from bayes_basket_target.contracts import content_sha256
+
+    inbox_path = tmp_path / "p0_inbox.json"
+
+    def _mk_compiled(dec_utc: str, p14: float, fresh_utc: str = "2099-12-25T19:47:56Z") -> dict:
+        env = {
+            "stage": "P0",
+            "checkpoint_id": f"p0-native-{dec_utc[-6:-1]}",
+            "station_id": "EGLC",
+            "event_date": "2099-12-25",
+            "settlement_timezone": "Europe/London",
+            "decision_at_utc": dec_utc,
+            "fresh_until_utc": fresh_utc,
+            "bucket_ordinals": {"13°C": 0, "14°C": 1},
+            "probabilities": {"13°C": round(1.0 - p14, 12), "14°C": p14},
+            "posterior_version": "calibrated_native_cross_ensemble_p0_v40",
+            "lineage": {
+                "native_transport_provider": "OFFICIAL_NATIVE_MIXED_CYCLE_SNAPSHOT",
+                "seated_systems_json": '["ECMWF_IFS_ENS_OPEN_PF50"]',
+            },
+        }
+        pkt = {
+            "stage": "P0",
+            "station_id": "EGLC",
+            "event_date": "2099-12-25",
+            "native_probability_envelope": env,
+        }
+        return {
+            "schema": "calibrated_native_cross_ensemble_p0_packet_v1",
+            "source_class": "calibrated_native_cross_ensemble",
+            "packet_content_sha256": content_sha256(pkt),
+            "packet": pkt,
+        }
+
+    c1 = _mk_compiled("2099-12-25T14:09:29Z", 0.720000000)
+    r1 = pw._upsert_native_p0_inbox(inbox_path, compiled_packets=[c1], generated_at_utc="2099-12-25T14:09:30Z")
+    assert r1["wrote"] is True
+
+    # 4e-8 float drift with identical fresh_until_utc & lineage -> no-op, must not rewrite inbox or supersede P0 root
+    c2_drift = _mk_compiled("2099-12-25T14:11:29Z", 0.720000040)
+    r2 = pw._upsert_native_p0_inbox(inbox_path, compiled_packets=[c2_drift], generated_at_utc="2099-12-25T14:11:30Z")
+    assert r2["wrote"] is False
+    saved = json.loads(inbox_path.read_text(encoding="utf-8"))
+    assert saved["packets"][0]["packet"]["native_probability_envelope"]["decision_at_utc"] == "2099-12-25T14:09:29Z"
+
+    # Real probability shift (+0.005) -> immediately supersedes incumbent
+    c3_real = _mk_compiled("2099-12-25T14:15:00Z", 0.725000000)
+    r3 = pw._upsert_native_p0_inbox(inbox_path, compiled_packets=[c3_real], generated_at_utc="2099-12-25T14:15:01Z")
+    assert r3["wrote"] is True
+    saved3 = json.loads(inbox_path.read_text(encoding="utf-8"))
+    assert saved3["packets"][0]["packet"]["native_probability_envelope"]["decision_at_utc"] == "2099-12-25T14:15:00Z"
+
+    # Freshness window extension -> immediately supersedes incumbent even if probs match
+    c4_fresh = _mk_compiled("2099-12-25T14:20:00Z", 0.725000000, fresh_utc="2099-12-25T23:00:00Z")
+    r4 = pw._upsert_native_p0_inbox(inbox_path, compiled_packets=[c4_fresh], generated_at_utc="2099-12-25T14:20:01Z")
+    assert r4["wrote"] is True
