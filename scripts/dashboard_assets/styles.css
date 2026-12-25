@@ -1421,6 +1421,19 @@ a.mkt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .os-box.pseb-sec-teal>.os-box-t{background:color-mix(in srgb,#0d9488 10%,var(--card));border-bottom-color:color-mix(in srgb,#0d9488 22%,var(--line))}
 .os-box.pseb-sec-indigo{background:color-mix(in srgb,#4f46e5 4%,var(--card));border-color:color-mix(in srgb,#4f46e5 26%,var(--line))}
 .os-box.pseb-sec-indigo>.os-box-t{background:color-mix(in srgb,#4f46e5 10%,var(--card));border-bottom-color:color-mix(in srgb,#4f46e5 22%,var(--line))}
+.pseb-ch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px}
+.pseb-ch-card{background:var(--card);border:1px solid color-mix(in srgb,var(--line) 85%,var(--text) 15%);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.pseb-ch-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);padding-bottom:6px}
+.pseb-ch-h b{font-size:13.5px;color:var(--text)}
+.pseb-ch-desc{font-size:11.5px;color:var(--muted);line-height:1.4;margin-top:-2px}
+.pseb-ch-tags{display:flex;flex-wrap:wrap;gap:5px}
+.pseb-ch-tag{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:color-mix(in srgb,var(--text) 3%,var(--card));color:var(--text)}
+.pseb-ch-tag.up{background:rgba(234,88,12,.09);border-color:rgba(234,88,12,.28);color:#c2410c}
+.pseb-ch-tag.dn{background:rgba(2,132,199,.09);border-color:rgba(2,132,199,.28);color:#0369a1}
+.pseb-ch-tag.ov{box-shadow:0 0 0 1.5px #ef4444}
+.pseb-ch-live{margin-top:auto;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--line) 70%,transparent);display:flex;flex-direction:column;gap:4px}
+.pseb-ch-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
+.pseb-ch-ret{margin-top:10px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--text) 3%,var(--card));border:1px dashed var(--line);font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .os-tab{width:100%;border-collapse:collapse;font-size:12px}
 .os-tab th{font-size:11px;color:var(--muted);font-weight:600;padding:3px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .os-tab th:first-child,.os-tab td:first-child{text-align:left}

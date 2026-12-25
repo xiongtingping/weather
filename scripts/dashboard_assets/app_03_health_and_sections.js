@@ -2293,30 +2293,75 @@ function psebPhysicsBoard(){
 
   // 2) Six orthogonal physical channels overview table (Channel -> Operators -> Live 18h Mean/SD/Range)
   const liveKeyLabel = {
-    sky_c: "辐射+云总强迫", rad_c: "太阳辐射", entrain_c: "夹卷破盖",
-    snow_pin: "融雪钉死", wind_c: "海风/焚风", post_pk_adv: "峰后暖平流",
-    upper_air_c: "高空强迫", shallow_inv_c: "浅层逆温", p_peak_locked: "锁顶概率",
+    sky_c: "辐射+云总影响", rad_c: "太阳辐射", entrain_c: "破雾破盖",
+    snow_pin: "融雪压温", wind_c: "海风 / 焚风", post_pk_adv: "峰后暖平流",
+    upper_air_c: "高空平流/混合", shallow_inv_c: "浅层逆温", p_peak_locked: "已过峰锁顶概率",
   };
-  const chRows = (SB.channels || []).map(ch => {
-    const retiredCh = ch.active_count === 0;
-    const opsTxt = (ch.slot_indices || []).map((idx, i) => `[${idx}]${(ch.codes || [])[i] || ""}`).join(" · ");
-    const liveItems = (ch.live_keys || []).map(lk => {
+  const chMeta = {
+    "辐射·云量": { icon: "☀️", desc: "管阳光强弱、低云雾霾遮挡、盆地冷池封盖与破雾抬升" },
+    "湿热·降水": { icon: "💧", desc: "管降水降温、空气干爽显热增强与 0°C 融雪封顶" },
+    "风场·平流": { icon: "💨", desc: "管海风冷涌、下坡焚风、实况冷平流与峰后暖平流" },
+    "升温·高空": { icon: "🌡️", desc: "管实况升温斜率、昨日余温延续与高空逆温/深层混合" },
+    "过峰·锁底": { icon: "⏱️", desc: "管过峰后回落、午后放晴二次反弹与日落热力耗竭" },
+  };
+  const slotShortZh = {
+    0: "短波累积偏强", 1: "瞬时短波异常", 3: "雾霾/低能见度", 4: "日间累计降水",
+    5: "海/湖风冷涌", 6: "下坡焚风暖风", 7: "2h 升温加快", 8: "昨日误差延续",
+    9: "干爽显热增强", 10: "盆地冷池封盖", 11: "低云快速消散", 12: "过峰持续降温",
+    13: "晚段残余收敛", 14: "雨后放晴反弹", 16: "低云覆盖压温", 18: "高空浅逆温锁顶",
+    19: "高空深层混合", 20: "高空暖平流", 21: "实况高空冷平流", 22: "融雪相变钉死",
+    24: "云底抬升破盖", 26: "对流雷暴下击", 27: "峰后暖平流补升", 28: "峰后热力耗竭",
+  };
+  const meanByIdx = Object.fromEntries((SB.mean_slots || []).map(r => [Number(r.idx), r]));
+  const activeChCards = (SB.channels || []).filter(ch => ch.active_count > 0).map(ch => {
+    const meta = chMeta[ch.channel] || { icon: "🔹", desc: "" };
+    const activeSlots = (ch.slot_indices || []).map(idx => meanByIdx[Number(idx)]).filter(r => r && !r.retired);
+    const warmSlots = activeSlots.filter(r => r.bound === ">=0");
+    const coolSlots = activeSlots.filter(r => r.bound === "<=0");
+    const mkTag = r => {
+      const isUp = r.bound === ">=0";
+      const zh = slotShortZh[Number(r.idx)] || r.label || r.code;
+      const tip = `[φ${r.idx}] ${r.code}：${r.label}（约束 ${r.bound}${r.overreach_alert ? " · 触发越位警报" : ""}）`;
+      return `<span class="pseb-ch-tag ${isUp ? "up" : "dn"}${r.overreach_alert ? " ov" : ""}" title="${attr(tip)}">${isUp ? "↑" : "↓"} ${h(zh)}${r.overreach_alert ? ' <b style="color:#dc2626">!</b>' : ""}</span>`;
+    };
+    const tagsHtml = [...warmSlots, ...coolSlots].map(mkTag).join("");
+    const liveHtml = (ch.live_keys || []).map(lk => {
       const st = sStat(lk);
-      if(!st.n) return null;
+      if (!st.n) return null;
       const isProb = lk === "p_peak_locked";
-      const unit = isProb ? "" : "°C";
-      const meanTxt = isProb ? n3(st.mean) : f3(st.mean);
-      const rngTxt = isProb ? `${n2(st.min)}~${n2(st.max)}` : `${f3(st.min)}~${f3(st.max)}`;
-      return `<div><b>${h(liveKeyLabel[lk] || lk)}</b>：均 <span class="mono">${meanTxt}${unit}</span> ± <span class="mono">${n3(st.sd)}</span> · 范围 <span class="mono">[${rngTxt}]</span> <span class="muted">(${st.nonzero}/${st.n} 站触发)</span></div>`;
+      const valTxt = isProb ? `${(100 * Number(st.mean)).toFixed(1)}%` : `${f3(st.mean)}°C`;
+      const f2c = v => (v == null || !isFinite(Number(v))) ? "—" : `${Number(v) >= 0 ? "+" : ""}${Number(v).toFixed(2)}`;
+      const rngTxt = isProb ? `${(100 * Number(st.min)).toFixed(0)}%–${(100 * Number(st.max)).toFixed(0)}%` : `${f2c(st.min)}~${f2c(st.max)}°`;
+      const valCls = isProb ? "" : (Number(st.mean) > 0.002 ? "up" : (Number(st.mean) < -0.002 ? "down" : "muted"));
+      return `<div class="pseb-ch-row">
+        <span class="muted">${h(liveKeyLabel[lk] || lk)}</span>
+        <span class="mono"><b class="${valCls}">${valTxt}</b> <span class="muted" style="font-size:10.5px">(${rngTxt})</span></span>
+        <span class="pill" style="font-size:10.5px">${st.nonzero}/${st.n} 站</span>
+      </div>`;
     }).filter(Boolean).join("");
-    return `<tr${retiredCh ? ' class="muted" style="opacity:.65"' : ""}>
-      <td><b>${h(ch.channel)}</b></td>
-      <td class="mono">${ch.active_count} 活 / ${ch.retired_count} 退</td>
-      <td class="mono" style="white-space:normal;min-width:220px;text-align:left;font-size:11px">${h(opsTxt)}</td>
-      <td class="mono">${h(ch.bounds || "—")}</td>
-      <td style="white-space:normal;text-align:left;font-size:11.5px">${retiredCh ? '<span class="muted">全部原地归零，不参与计算</span>' : (liveItems || '<span class="muted">通道内算子由 φ·θ 直接叠加</span>')}</td>
-    </tr>`;
+    return `<div class="pseb-ch-card">
+      <div class="pseb-ch-h">
+        <b>${meta.icon} ${h(ch.channel)}</b>
+        <span class="pill" style="font-size:10.5px">${activeSlots.length} 个活跃因子</span>
+      </div>
+      ${meta.desc ? `<div class="pseb-ch-desc">${h(meta.desc)}</div>` : ""}
+      <div class="pseb-ch-tags">${tagsHtml || '<span class="muted">无活跃因子</span>'}</div>
+      <div class="pseb-ch-live">${liveHtml || '<span class="muted" style="font-size:11px">由上方因子直接叠加进物理中心</span>'}</div>
+    </div>`;
   }).join("");
+  const allRetiredMean = (SB.mean_slots || []).filter(r => r.retired);
+  const retiredBarHtml = allRetiredMean.length
+    ? `<div class="pseb-ch-ret"><b>已冻结退役（${allRetiredMean.length} 槽原地归零，不参与计算）：</b><span class="mono">${allRetiredMean.map(r => `φ[${r.idx}] ${h(r.code)}`).join(" · ")}</span></div>`
+    : "";
+  const chCardsHtml = activeChCards
+    ? `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px;color:var(--muted)">
+        <span>图例：</span>
+        <span class="pseb-ch-tag up">↑ 推高预期最高温</span>
+        <span class="pseb-ch-tag dn">↓ 压低预期最高温</span>
+        <span>悬停标签看底层槽位编号与全称</span>
+      </div>
+      <div class="pseb-ch-grid">${activeChCards}</div>${retiredBarHtml}`
+    : "";
 
   // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD, [P10, P90], zero%, |Z|>3.5)
   const ssTot = Number(FS.station_season_count || 98);
@@ -2570,12 +2615,9 @@ function psebPhysicsBoard(){
   ${formulaBox}
   ${stInspectorBox}
   ${radarBox}
-  ${chRows ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
-    <div class="os-box-t">6 大正交物理通道总览（通道 → 所含算子 → 单调方向 → 最近 ${L.hours ?? 18}h 全站实盘贡献均值 ± SD）</div>
-    <div class="scroll"><table class="os-tab">
-      <thead><tr><th>物理通道</th><th>算子数</th><th>包含槽位与算子</th><th>方向约束</th><th>实盘通道贡献（均值 ± SD · 范围 · 触发站数）</th></tr></thead>
-      <tbody>${chRows}</tbody>
-    </table></div>
+  ${chCardsHtml ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
+    <div class="os-box-t">6 大正交物理通道总览（5 组活跃物理因子 + 1 组冻结退役 · 最近 ${L.hours ?? 18}h 全站实盘影响）</div>
+    ${chCardsHtml}
   </div>` : ""}
   <details class="note pseb-fold pseb-fold-deep" open>
     <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
