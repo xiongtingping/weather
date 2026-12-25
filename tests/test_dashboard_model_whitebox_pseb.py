@@ -86,7 +86,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v36_5_coldadv_rebound_caplock_probmix_sbv2"
+    assert sb["posterior_version"] == "p0_seb_bayes_v36_6_obs_mirror20_cold21_probmix_sbv2"
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)
@@ -366,17 +366,25 @@ def test_upper_air_regime_isolated_z_rob_no_false_us_alarm() -> None:
 
 
 def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None:
-    """Live Stage-A v36.5 whitebox must report 22 active + 7 retired mean slots with phi[10,14,21] unretired."""
-    cfg = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
-    sb = C._collect_seb_bayes_whitebox(cfg)
-    assert sb["available"] is True
-    assert sb["active_mean_count"] == 22 and sb["retired_mean_count"] == 7
+    """Live Stage-A v36.6 must report 22 active + 7 retired mean slots with ZERO overreach alerts (and v36.5 backward check)."""
+    cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    sb_live = C._collect_seb_bayes_whitebox(cfg_live)
+    assert sb_live["available"] is True
+    assert sb_live["active_mean_count"] == 22 and sb_live["retired_mean_count"] == 7
+    slots_live = {int(r["idx"]): r for r in sb_live["mean_slots"]}
+    assert slots_live[10]["retired"] is False and slots_live[10]["code"] == "phi_cap_lock" and slots_live[10]["bound"] == "<=0"
+    assert slots_live[14]["retired"] is False and slots_live[14]["code"] == "phi_convective_rebound" and slots_live[14]["bound"] == ">=0"
+    assert slots_live[20]["retired"] is False and slots_live[20]["code"] == "ua_warm_adv_obs" and slots_live[20]["bound"] == ">=0"
+    assert slots_live[21]["retired"] is False and slots_live[21]["code"] == "ua_cold_adv_obs" and slots_live[21]["bound"] == "<=0"
+    assert sb_live["overreach_alert_count"] == 0
+    assert sb_live["overreach_alert_slots"] == []
+    assert sb_live["regularization_profile"]["overreach_alert_count"] == 0
+
+    # Also verify coexisting v36.5 overreach alert rendering (`zero_pct > 30%` AND `outlier_gt35_count > 0`)
+    cfg_v36_5 = dict(cfg_live, seb_artifact_path="config/artifacts/p0_seb_bayes_v36_5_coldadv_rebound_caplock_probmix_sbv2.json")
+    sb = C._collect_seb_bayes_whitebox(cfg_v36_5)
     slots = {int(r["idx"]): r for r in sb["mean_slots"]}
-    assert slots[10]["retired"] is False and slots[10]["code"] == "phi_cap_lock" and slots[10]["bound"] == "<=0"
-    assert slots[14]["retired"] is False and slots[14]["code"] == "phi_convective_rebound" and slots[14]["bound"] == ">=0"
-    assert slots[21]["retired"] is False and slots[21]["code"] == "ua_cold_adv_obs" and slots[21]["bound"] == "<=0"
     assert slots[20]["verified_dichotomous"] is True and "二分体制已验真" in slots[20]["label"]
-    # Overreach alert (`zero_pct > 30%` AND `outlier_gt35_count > 0`) backend + frontend rendering check
     assert sb["overreach_alert_count"] == 1
     assert sb["overreach_alert_slots"] == ["φ[20] ua_adv"]
     assert slots[20]["overreach_alert"] is True

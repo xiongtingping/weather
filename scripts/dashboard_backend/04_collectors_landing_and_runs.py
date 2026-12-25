@@ -2312,10 +2312,13 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     pf_mo = list(mo.get("physics_fleet") or [])
     ortho_v36_4 = doc.get("stage_a_ortho_v36_4") if isinstance(doc.get("stage_a_ortho_v36_4"), Mapping) else {}
     ortho_enabled = bool(ortho_v36_4.get("enabled"))
+    warm_adv_mode = str(ortho_v36_4.get("warm_adv_mode") or "legacy") if ortho_enabled else "legacy"
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     ret_mean_base = set(int(i) for i in (doc.get("retired_mean_slots") or []))
     ret_mean_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_mean_slots") or []))
     ret_mean = (ret_mean_base | ret_mean_fs) - react_mean
+    if warm_adv_mode == "retire":
+        ret_mean.add(20)
     ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
     ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
     ret_scale = ret_scale_base | ret_scale_fs
@@ -2326,6 +2329,12 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         if idx in react_mean and idx in _SEB_ORTHO_REACTIVATED_SLOT_SPECS:
             o_code, o_ch, o_lbl, o_bnd = _SEB_ORTHO_REACTIVATED_SLOT_SPECS[idx]
             eff_mean_slot_specs.append((idx, o_code, o_ch, o_lbl, o_bnd))
+        elif ortho_enabled and idx == 20 and warm_adv_mode == "obs_cap20":
+            eff_mean_slot_specs.append((idx, "ua_warm_adv_obs", ch, "实况确认高空暖平流镜像 (×cap20 · TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 20 and warm_adv_mode == "obs_nocap":
+            eff_mean_slot_specs.append((idx, "ua_warm_adv_obs", ch, "实况确认高空暖平流镜像 (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 20 and warm_adv_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "旧盘前高空平流（v36.6 原地冻结退役）", "=0"))
         elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
             eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
         else:
@@ -2430,7 +2439,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "idx": idx, "code": code, "channel": ch, "label": lbl, "bound": bnd,
             "retired": idx in ret_mean,
             "retired_full_sat_only": (idx in ret_mean_fs) and (idx not in ret_mean_base) and (idx not in react_mean),
-            "verified_dichotomous": bool(ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS),
+            "verified_dichotomous": bool(ortho_enabled and warm_adv_mode == "legacy" and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS),
             "eligible_ss_count": len(elig_vals),
             "w_full_sat": _safe_idx(pf_fs, 4 + idx),
             "w_metar_only": _safe_idx(pf_mo, 4 + idx),
@@ -3114,7 +3123,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                "Stage-A v36.5 (正交盆地封盖 φ[10] + 午后反弹 φ[14] + 实况冷平流 φ[21] · 22 活跃单调槽)"
+                "Stage-A v36.6 (实况确认高空暖/冷平流镜像 φ[20,21] + 盆地封盖 φ[10] + 午后反弹 φ[14] · 22 活跃单调槽 · 0 越位警报)"
+                if (ortho_enabled and warm_adv_mode in ("obs_cap20", "obs_nocap") and 21 in react_mean)
+                else "Stage-A v36.5 (正交盆地封盖 φ[10] + 午后反弹 φ[14] + 实况冷平流 φ[21] · 22 活跃单调槽)"
                 if (ortho_enabled and 21 in react_mean)
                 else "Stage-A v36.4 (正交盆地封盖 φ[10] + 午后反弹 φ[14] · 21 活跃单调槽)"
                 if (ortho_enabled and 10 in react_mean)

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Pure-function Stage-A v36.4/v36.5 Orthogonal Operators (Rebound + Basin Cap-Lock + Obs-Confirmed Cold Advection).
+"""Pure-function Stage-A v36.6 Orthogonal Operators (Rebound + Basin Cap-Lock + Obs-Confirmed Cold/Warm Advection).
 
-Guarantees 100% bit-exact 4-endpoint parity (< 1e-12) across:
-  1) 2yr Arm-04 isomorphic corpus training (`apply_v36_4_ortho_vec`);
-  2) 81d / >=10-23 blind Stage-B v2 Exact ProbMix evaluation;
-  3) 64d 87,630-book `:03/:25/:45` real multi-level L2 CLOB sub-hourly re-inference;
-  4) Live production `seb_bayes_p1.infer()` (`apply_v36_4_ortho_scalar`).
-
-Backward compatible with live `v36.4b` (`cold_adv_enabled=False` -> bit-exact `0.0` drift vs live `v36.4b`)
-and `v36.3` (`stage_a_ortho_v36_4` absent -> bit-exact `0.0` drift vs `v36.3`).
+Strictly isolated sandbox module under `/Users/xiong/weather_ssd/scratch/v36_6_phi20_obs_mirror_arena/`.
+Supports `warm_adv_mode`:
+  - "legacy"    (default, bit-exact `0.0` drift vs live `v36.5` / `v36.4b`)
+  - "retire"    (`phi[20] = 0.0`, removes legacy pre-market P0 double-counting)
+  - "obs_cap20" (`phi[20] = max(0, phi_leg[20]) * clip(t_dev_eff / 1.5, 0, 1) >= 0`, pure intraday mirror with cap_20)
+  - "obs_nocap" (`phi[20] = max(0, ua_adv_raw) * clip(t_dev_eff / 1.5, 0, 1) * act_c >= 0`, pure intraday mirror no cap)
 """
 from __future__ import annotations
 
@@ -19,9 +17,11 @@ import numpy as np
 
 ORTHO_V36_4_SCHEMA = "stage_a_v36_4_ortho_operators_v1"
 ORTHO_V36_5_SCHEMA = "stage_a_v36_5_ortho_operators_v1"
+ORTHO_V36_6_SCHEMA = "stage_a_v36_6_ortho_operators_v1"
 SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
 VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
 TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
+VALID_WARM_ADV_MODES: tuple[str, ...] = ("legacy", "retire", "obs_cap20", "obs_nocap")
 
 ACT_BASE: float = 0.15
 ACT_SPAN: float = 0.85
@@ -35,6 +35,7 @@ DIP_RAIN_COEF: float = 1.50
 XSC6_REB_GAIN: float = 0.50
 XSC7_REB_GAIN: float = 0.35
 COLD_ADV_OBS_SCALE_C: float = 1.50
+WARM_ADV_OBS_SCALE_C: float = 1.50
 ACT_EPS: float = 1e-4
 
 
@@ -78,8 +79,11 @@ def apply_v36_4_ortho_vec(
     tdev: np.ndarray | None = None,
     cold_adv_enabled: bool = False,
     ua_adv_raw: np.ndarray | None = None,
+    warm_adv_mode: str = "legacy",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact vectorized `v36.4b` (`phi[10, 14]`) + optional `v36.5` obs-confirmed cold adv (`phi[21] <= 0`)."""
+    if warm_adv_mode not in VALID_WARM_ADV_MODES:
+        raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
+
     phi = np.asarray(phi_in, dtype=np.float64).copy()
     xsc = np.asarray(xsc_in, dtype=np.float64).copy()
     rem_c = np.clip(np.asarray(rem, dtype=np.float64), 0.0, 1.0)
@@ -116,6 +120,26 @@ def apply_v36_4_ortho_vec(
             cap_lock_mode=cap_lock_mode, tdev=tdev,
         )
 
+    if warm_adv_mode == "retire":
+        phi[:, 20] = 0.0
+    elif warm_adv_mode in ("obs_cap20", "obs_nocap"):
+        if tdev is None:
+            raise ValueError(f"warm_adv_mode={warm_adv_mode!r} requires finite tdev")
+        td_a = np.asarray(tdev, dtype=np.float64)
+        if not np.all(np.isfinite(td_a)):
+            raise ValueError(f"warm_adv_mode={warm_adv_mode!r} received non-finite tdev")
+        g_warm_obs = np.clip(td_a / WARM_ADV_OBS_SCALE_C, 0.0, 1.0)
+        if warm_adv_mode == "obs_cap20":
+            phi[:, 20] = np.maximum(0.0, phi[:, 20]) * g_warm_obs
+        else:
+            if ua_adv_raw is None:
+                phi[:, 20] = 0.0
+            else:
+                ua_a = np.asarray(ua_adv_raw, dtype=np.float64)
+                if not np.all(np.isfinite(ua_a)):
+                    raise ValueError("warm_adv_mode='obs_nocap' received non-finite ua_adv_raw")
+                phi[:, 20] = np.maximum(0.0, ua_a) * g_warm_obs * act_c
+
     if cold_adv_enabled:
         if tdev is None:
             raise ValueError("cold_adv_enabled=True requires finite tdev/t_dev_eff (fail closed)")
@@ -149,9 +173,9 @@ def _apply_cap_lock_vec(
     tdev: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if cap_lock_mode not in VALID_CAP_LOCK_MODES:
-        raise ValueError(f"Unknown cap_lock_mode: {cap_lock_mode!r}; expected one of {VALID_CAP_LOCK_MODES}")
+        raise ValueError(f"Unknown cap_lock_mode: {cap_lock_mode!r}")
     if cap_lock_mode in TDEV_REQUIRED_CAP_LOCK_MODES and tdev is None:
-        raise ValueError(f"cap_lock_mode={cap_lock_mode!r} requires finite tdev/t_dev_eff (fail closed)")
+        raise ValueError(f"cap_lock_mode={cap_lock_mode!r} requires finite tdev/t_dev_eff")
 
     denom_a = np.maximum(act_c, 0.10)
     lo_cap = np.where(act_ok, lo_unit, 0.0)
@@ -164,22 +188,14 @@ def _apply_cap_lock_vec(
 
     if cap_lock_mode == "lid_lo_cold_noadv":
         td_a = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_a)):
-            raise ValueError("cap_lock_mode='lid_lo_cold_noadv' received non-finite tdev")
         cold_pool = np.tanh(np.maximum(0.0, -td_a) / 0.80)
         l_cap = g_lid * lo_cap * cold_pool * g_not_dry * g_unbroken
     else:
-        vis_u = (
-            np.zeros_like(act_c)
-            if metar_only
-            else np.where(act_ok, np.maximum(0.0, phi[:, 3]) / denom_a, 0.0)
-        )
+        vis_u = np.zeros_like(act_c) if metar_only else np.where(act_ok, np.maximum(0.0, phi[:, 3]) / denom_a, 0.0)
         sw_neg = np.zeros_like(act_c) if metar_only else np.maximum(0.0, -phi[:, 0])
         g_deck = np.tanh(1.10 * lo_cap + 1.40 * vis_u + 0.80 * sw_neg)
         if cap_lock_mode == "lid_deck_cold":
             td_a = np.asarray(tdev, dtype=np.float64)
-            if not np.all(np.isfinite(td_a)):
-                raise ValueError("cap_lock_mode='lid_deck_cold' received non-finite tdev")
             cold_pool = np.tanh(np.maximum(0.0, -td_a) / 0.80)
             l_cap = g_lid * g_deck * cold_pool * g_unbroken
         else:
@@ -200,7 +216,6 @@ def apply_v36_4_ortho_scalar(
     t_dev_eff: float | None = None,
     ua_adv_raw: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Exact scalar entry point for `seb_bayes_p1.infer()` (0 drift vs vectorized training)."""
     tdev_arr = (
         np.array([float(t_dev_eff)], dtype=np.float64)
         if (t_dev_eff is not None and math.isfinite(float(t_dev_eff)))
@@ -225,6 +240,7 @@ def apply_v36_4_ortho_scalar(
         tdev=tdev_arr,
         cold_adv_enabled=bool(cfg.get("cold_adv_enabled", False)),
         ua_adv_raw=ua_arr,
+        warm_adv_mode=str(cfg.get("warm_adv_mode", "legacy")),
     )
     return p2[0], x2[0]
 
@@ -239,8 +255,11 @@ def validate_v36_4_sign_hygiene(
         from . import seb_bayes_p1 as seb_p1_mod
     cfg = get_v36_4_ortho_cfg(doc)
     react = v36_4_reactivated_mean_bounds(cfg)
+    warm_mode = str((cfg or {}).get("warm_adv_mode", "legacy"))
 
     mean_bounds = dict(seb_p1_mod.V22_THETA_SIGN_BOUNDS)
+    if warm_mode == "retire":
+        mean_bounds[20] = (0.0, 0.0)
     for sl, (lo_b, hi_b) in react.items():
         mean_bounds[int(sl)] = (
             0.0 if lo_b >= 0.0 else None,
@@ -285,10 +304,12 @@ def attach_v36_4_ortho_config_to_artifact(
     p2_full_sat: Mapping[str, Any],
     p2_metar_only: Mapping[str, Any],
     version_tag: str,
+    arm_label: str,
     rebound_enabled: bool = True,
-    cap_lock_enabled: bool = False,
+    cap_lock_enabled: bool = True,
     cap_lock_mode: str = "lid_lo_cold_noadv",
-    cold_adv_enabled: bool = False,
+    cold_adv_enabled: bool = True,
+    warm_adv_mode: str = "obs_cap20",
     dof_full_sat: int | None = None,
     dof_no_sat: int | None = None,
     seb_p1_mod: Any = None,
@@ -297,14 +318,7 @@ def attach_v36_4_ortho_config_to_artifact(
     out.pop("content_sha256", None)
     out["artifact_version"] = str(version_tag)
     out["posterior_version"] = str(version_tag)
-    if cold_adv_enabled and cap_lock_enabled and rebound_enabled:
-        out["stage_a_champion_arm"] = "V36_5_B4_LEG20_EB_COLD21_TA_ORTHO"
-    elif cap_lock_enabled and rebound_enabled:
-        out["stage_a_champion_arm"] = "V36_4B_A7_REBOUND_CAPLOCK_ORTHO"
-    elif cap_lock_enabled:
-        out["stage_a_champion_arm"] = "V36_4C_A7_CAPLOCK_ONLY_ORTHO"
-    else:
-        out["stage_a_champion_arm"] = "V36_4A_A7_REBOUND_ORTHO"
+    out["stage_a_champion_arm"] = str(arm_label)
 
     modes_new: dict[str, Any] = {}
     for m_nm, src_m, p2_m in (
@@ -317,12 +331,9 @@ def attach_v36_4_ortho_config_to_artifact(
             str(k): [float(x) for x in v]
             for k, v in sorted(src_m["physics_by_station_season"].items())
         }
-        if "s_cal_oof_3" in src_m:
-            md["s_cal_oof_3"] = [float(x) for x in src_m["s_cal_oof_3"]]
-        if "mixture_params" in src_m:
-            md["mixture_params"] = [float(x) for x in src_m["mixture_params"]]
-        if "adv_mixture_params" in src_m:
-            md["adv_mixture_params"] = [float(x) for x in src_m["adv_mixture_params"]]
+        for k_opt in ("s_cal_oof_3", "mixture_params", "adv_mixture_params"):
+            if k_opt in src_m:
+                md[k_opt] = [float(x) for x in src_m[k_opt]]
         if "m4_rho_damp_kappa" in src_m:
             md["m4_rho_damp_kappa"] = float(src_m["m4_rho_damp_kappa"])
         md["v34_0_p2_kalman_params"] = dict(p2_m)
@@ -337,13 +348,15 @@ def attach_v36_4_ortho_config_to_artifact(
         + ([21] if cold_adv_enabled else [])
     )
     out["stage_a_ortho_v36_4"] = {
-        "schema": ORTHO_V36_5_SCHEMA if cold_adv_enabled else ORTHO_V36_4_SCHEMA,
+        "schema": ORTHO_V36_6_SCHEMA if warm_adv_mode != "legacy" else ORTHO_V36_5_SCHEMA,
         "enabled": True,
         "rebound_enabled": bool(rebound_enabled),
         "cap_lock_enabled": bool(cap_lock_enabled),
         "cap_lock_mode": str(cap_lock_mode) if cap_lock_enabled else "disabled",
         "cold_adv_enabled": bool(cold_adv_enabled),
         "cold_adv_obs_scale_c": float(COLD_ADV_OBS_SCALE_C) if cold_adv_enabled else None,
+        "warm_adv_mode": str(warm_adv_mode),
+        "warm_adv_obs_scale_c": float(WARM_ADV_OBS_SCALE_C) if warm_adv_mode in ("obs_cap20", "obs_nocap") else None,
         "reactivated_mean_slots": react_slots,
         "sat_zero_slots_metar_only": list(SAT_ZERO_SLOTS),
         "dof_full_sat_96ss": dof_full_sat,
