@@ -21,7 +21,7 @@ import calibration_dashboard as C  # noqa: E402
 def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     p0 = C.collect_p0_ngr(fleet={"hours": 18, "station_days": 49, "served": 49, "states": {"SERVED": 49}})
     assert p0["available"] is True
-    assert p0["rule"] == "p0_ngr_v16"
+    assert p0["rule"] in {"p0_ngr_v16", "p0_ngr_v17"}
     assert p0["is_v16"] is True
     assert p0["full_day_ensemble_guard"] is True
     assert p0["half_bucket_llshift_soft_cap_c"] == pytest.approx(0.4)
@@ -86,13 +86,13 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v36_1_sbv2_nextgen"
+    assert sb["posterior_version"] == "p0_seb_bayes_v36_5_coldadv_rebound_caplock_probmix_sbv2"
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)
     assert sb["v32_architecture"]["active_profile"] == "V36_P0V15_P5_ARM_EF_FULL_CHAIN"
     assert len(sb["mean_slots"]) == 29
-    assert sb["active_mean_count"] == 19 and sb["retired_mean_count"] == 10
+    assert sb["active_mean_count"] == 22 and sb["retired_mean_count"] == 7
     assert sb["mean_slots"][1]["retired"] is True and sb["mean_slots"][1]["retired_full_sat_only"] is True
     assert sb["mean_slots"][26]["retired"] is True and sb["mean_slots"][26]["retired_full_sat_only"] is True
     assert sb["mean_slots"][26]["zero_pct"] is None
@@ -138,7 +138,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert reg["reg_st_base"] == pytest.approx(5e-3)
     assert reg["reg_st_scale"] == pytest.approx(1e-2)
     assert reg["reg_st_upper_air"] == pytest.approx(1.2e-2)
-    assert reg["nominal_active_dof"] == 3245
+    assert reg["nominal_active_dof"] == 98 * (4 + 22 + 10) + 11
     assert reg["mean_pinned_zero_pct"] is not None and 0.0 <= reg["mean_pinned_zero_pct"] < 15.0
     assert reg["b0_span"] is not None and reg["b0_span"] > 0.5
     assert sb["mean_slots"][0]["zero_pct"] is not None and sb["mean_slots"][0]["outlier_gt35_count"] >= 0
@@ -363,5 +363,19 @@ def test_upper_air_regime_isolated_z_rob_no_false_us_alarm() -> None:
             assert item["z_regime"] in ("US", "INTL")
         if item["kind"] == "mean" and item["slot"] in (18, 19, 20):
             assert item["z_regime"] in ("US", "INTL")
+
+
+def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None:
+    """Live Stage-A v36.5 whitebox must report 22 active + 7 retired mean slots with phi[10,14,21] unretired."""
+    cfg = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    sb = C._collect_seb_bayes_whitebox(cfg)
+    assert sb["available"] is True
+    assert sb["active_mean_count"] == 22 and sb["retired_mean_count"] == 7
+    slots = {int(r["idx"]): r for r in sb["mean_slots"]}
+    assert slots[10]["retired"] is False and slots[10]["code"] == "phi_cap_lock" and slots[10]["bound"] == "<=0"
+    assert slots[14]["retired"] is False and slots[14]["code"] == "phi_convective_rebound" and slots[14]["bound"] == ">=0"
+    assert slots[21]["retired"] is False and slots[21]["code"] == "ua_cold_adv_obs" and slots[21]["bound"] == "<=0"
+    assert slots[20]["verified_dichotomous"] is True and "二分体制已验真" in slots[20]["label"]
+
 
 

@@ -2249,9 +2249,20 @@ _SEB_SCALE_SLOT_SPECS: tuple[tuple[int, str, str, str], ...] = (
     (14, "thermal_exh_sc", "过峰热力耗竭尺度收敛", "free"),
 )
 
+# Stage-A v36.4/v36.5 reactivated orthogonal slots metadata (only applied when `stage_a_ortho_v36_4.enabled` activates the slot)
+_SEB_ORTHO_REACTIVATED_SLOT_SPECS: dict[int, tuple[str, str, str, str]] = {
+    10: ("phi_cap_lock", "辐射·云量", "盆地浅逆温低云冷池封盖 (TIER_A)", "<=0"),
+    14: ("phi_convective_rebound", "过峰·锁底", "阵雨/降温后放晴二次回暖反弹 (TIER_A)", ">=0"),
+    21: ("ua_cold_adv_obs", "风场·平流", "实况确认高空冷平流下传压温 (TIER_A)", "<=0"),
+}
+
 # G1-Forcing: upper-air/BLH slots whose NWP profile resolution differs between CONUS (3km HRRR/NBM) and INTL (25km GFS).
 _SEB_UPPER_AIR_REGIME_MEAN_SLOTS: frozenset[int] = frozenset({18, 19, 20})
 _SEB_UPPER_AIR_REGIME_SCALE_SLOTS: frozenset[int] = frozenset({8, 9})
+# Verified spatial dichotomous regime slot (`phi[20] ua_adv`): ~half of stations (HRRR/NBM US + plateau/coast)
+# naturally sit at 0.0 while inland/basin/monsoon stations (ZUCK/ZUUU/VILK/ZGGG/SBGR/KSEA) carry +30..+207 bps
+# verified 2yr OOS skill (10-arm v36.5 ablation proved retiring/clamping causes +0.001106 CV collapse).
+_SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS: frozenset[int] = frozenset({20})
 
 
 def _seb_forcing_regime(station_id: str) -> str:
@@ -2299,13 +2310,26 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     mo = modes.get("METAR_ONLY_NO_SAT") or {}
     pf_fs = list(fs.get("physics_fleet") or [])
     pf_mo = list(mo.get("physics_fleet") or [])
+    ortho_v36_4 = doc.get("stage_a_ortho_v36_4") if isinstance(doc.get("stage_a_ortho_v36_4"), Mapping) else {}
+    ortho_enabled = bool(ortho_v36_4.get("enabled"))
+    react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     ret_mean_base = set(int(i) for i in (doc.get("retired_mean_slots") or []))
     ret_mean_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_mean_slots") or []))
-    ret_mean = ret_mean_base | ret_mean_fs
+    ret_mean = (ret_mean_base | ret_mean_fs) - react_mean
     ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
     ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
     ret_scale = ret_scale_base | ret_scale_fs
     ret_pool = set(int(i) for i in (doc.get("retired_pool_slots") or []))
+
+    eff_mean_slot_specs: list[tuple[int, str, str, str, str]] = []
+    for idx, code, ch, lbl, bnd in _SEB_MEAN_SLOT_SPECS:
+        if idx in react_mean and idx in _SEB_ORTHO_REACTIVATED_SLOT_SPECS:
+            o_code, o_ch, o_lbl, o_bnd = _SEB_ORTHO_REACTIVATED_SLOT_SPECS[idx]
+            eff_mean_slot_specs.append((idx, o_code, o_ch, o_lbl, o_bnd))
+        elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
+            eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
+        else:
+            eff_mean_slot_specs.append((idx, code, ch, lbl, bnd))
 
     foehn_configured_stations: set[str] | None = None
     try:
@@ -2399,13 +2423,14 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         }
 
     mean_slots = []
-    for idx, code, ch, lbl, bnd in _SEB_MEAN_SLOT_SPECS:
+    for idx, code, ch, lbl, bnd in eff_mean_slot_specs:
         elig_vals = [float(v[4 + idx]) for k, v in ss_items if _is_slot_eligible("mean", idx, _ss_station_code(k))]
         st_dist = _dist_stats(elig_vals, d=4)
         mean_slots.append({
             "idx": idx, "code": code, "channel": ch, "label": lbl, "bound": bnd,
             "retired": idx in ret_mean,
-            "retired_full_sat_only": (idx in ret_mean_fs) and (idx not in ret_mean_base),
+            "retired_full_sat_only": (idx in ret_mean_fs) and (idx not in ret_mean_base) and (idx not in react_mean),
+            "verified_dichotomous": bool(ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS),
             "eligible_ss_count": len(elig_vals),
             "w_full_sat": _safe_idx(pf_fs, 4 + idx),
             "w_metar_only": _safe_idx(pf_mo, 4 + idx),
@@ -2506,7 +2531,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         mad = devs[m] if len(devs) % 2 == 1 else 0.5 * (devs[m - 1] + devs[m])
         return med, mad
 
-    active_mean_specs = [(idx, code, lbl, bnd) for idx, code, _ch, lbl, bnd in _SEB_MEAN_SLOT_SPECS if idx not in ret_mean]
+    active_mean_specs = [(idx, code, lbl, bnd) for idx, code, _ch, lbl, bnd in eff_mean_slot_specs if idx not in ret_mean]
     active_scale_specs = [(idx, code, lbl, bnd) for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS if idx not in ret_scale]
 
     dyn_vals: dict[str, list[float]] = {"b0": [], "rho05": [], "nu": [], "s0": [], "c_tau": []}
@@ -3067,7 +3092,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                "Stage-A v34 (v33洁净物理SSOT + 2D OU+NIS日内卡尔曼 + H1/A2b + D3自校准)"
+                "Stage-A v36.5 (正交盆地封盖 φ[10] + 午后反弹 φ[14] + 实况冷平流 φ[21] · 22 活跃单调槽)"
+                if (ortho_enabled and 21 in react_mean)
+                else "Stage-A v36.4 (正交盆地封盖 φ[10] + 午后反弹 φ[14] · 21 活跃单调槽)"
+                if (ortho_enabled and 10 in react_mean)
+                else "Stage-A v34 (v33洁净物理SSOT + 2D OU+NIS日内卡尔曼 + H1/A2b + D3自校准)"
                 if _is_v34
                 else "Stage-A v32.1 (H1冷破暖 + A2b佩克莱 + 洁净83d D3自校准)"
                 if _is_v32_1
