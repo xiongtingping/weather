@@ -650,7 +650,7 @@ def compute(
     conn: sqlite3.Connection, *, now: datetime | None = None,
     roster: Sequence[tuple[str, float, float, str]] | None = None,
 ) -> dict[str, Any]:
-    """F for every roster station x event day today..D+2 (UTC calendar)."""
+    """F for every roster station x event day min(local_today, today)..D+2."""
 
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     as_of = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -760,7 +760,12 @@ def compute(
                         "station": station, "day": past, "truth": truth,
                         "settled": settled, "listing": _listing_dt(past), "xst": xst_d,
                     })
-            target_days = [today + timedelta(days=off) for off in (0, 1, 2)]
+            local_today = now.astimezone(ZoneInfo(zone)).date()
+            start_day = min(local_today, today)
+            target_days = [
+                start_day + timedelta(days=off)
+                for off in range((today + timedelta(days=2) - start_day).days + 1)
+            ]
             if float(st_cfg.get("gamma_preday", 0.0)) > 0.0 or float(st_cfg.get("gamma_d0", 0.0)) > 0.0:
                 rad_z_map = mos.station_rad_z_by_day(
                     conn, station=station, days=ded_days + target_days, latitude_deg=latitudes.get(station),
@@ -842,9 +847,13 @@ def compute(
             (mos.DEDICATED_FETCH_WITH_REGIONAL if use_reg else mos.DEDICATED_FETCH_SYSTEMS)
             if is_dedicated else sorted(F_V3_SYSTEM_IDS)
         )
-        local_today = now.astimezone(ZoneInfo(zone)).date() if is_dedicated else today
-        for offset in (0, 1, 2):
-            event_date = today + timedelta(days=offset)
+        local_today = now.astimezone(ZoneInfo(zone)).date()
+        start_day = min(local_today, today)
+        station_target_days = [
+            start_day + timedelta(days=off)
+            for off in range((today + timedelta(days=2) - start_day).days + 1)
+        ]
+        for event_date in station_target_days:
             maxima_all = system_maxima(
                 conn, station_id=station, event_date=event_date, as_of_utc=as_of, settlement_timezone=zone,
                 systems=fetch_systems,
