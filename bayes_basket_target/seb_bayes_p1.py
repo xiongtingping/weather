@@ -2987,6 +2987,12 @@ def infer(
     floor: float = PROBABILITY_FLOOR,
 ) -> dict[str, Any]:
     """Single-step closed-form SEB-Bayes P1 inference (v26/v25..v11 default + read-only v9..v1 compatible)."""
+    _ss_top = artifact.get("stage_a_soft_season") if isinstance(artifact, Mapping) else None
+    if isinstance(_ss_top, Mapping) and _ss_top.get("enabled") is True and _ss_top.get("mode") == "exact_probmix":
+        from . import stage_a_v36_2_soft_season as _soft_season
+        _pm_out = _soft_season.maybe_infer_exact_probmix(infer, dict(locals()))
+        if _pm_out is not None:
+            return _pm_out
     st = str(station_id).strip().upper()
     if evidence_mode not in EVIDENCE_MODES:
         raise ContractError("seb_p1_evidence_mode_invalid")

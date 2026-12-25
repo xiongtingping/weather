@@ -27,8 +27,11 @@ import numpy as np
 from bayes_basket_target import seb_bayes_p1 as seb_p1
 
 SOFT_SEASON_SCHEMA_V1 = "stage_a_v36_2_soft_season_v1"
+EXACT_PROBMIX_MODE = "exact_probmix"
+BOUNDARY_EPS = 1e-6
 DEFAULT_DECL_K = 3.5
 DEFAULT_THERM_K = 0.75
+DEFAULT_V36_3_THERM_K = 0.35
 DEFAULT_DECL_EQUINOX_DOY = 80.0
 DEFAULT_THERM_SD_FLOOR_C = 3.0
 
@@ -104,6 +107,7 @@ def attach_soft_season_config_to_artifact(
     """Create a co-existing v36.2 artifact dict without mutating v36.1."""
     out = dict(base_art)
     out["artifact_version"] = version_tag
+    out["posterior_version"] = version_tag
     out["stage_a_soft_season"] = {
         "schema": SOFT_SEASON_SCHEMA_V1,
         "enabled": True,
@@ -114,6 +118,221 @@ def attach_soft_season_config_to_artifact(
         "station_climatology_c": {str(k).upper(): [float(v[0]), float(v[1])] for k, v in sorted(station_clim.items())},
     }
     return out
+
+
+def attach_exact_probmix_config_to_artifact(
+    base_art: Mapping[str, Any],
+    station_clim: Mapping[str, Sequence[float]],
+    *,
+    version_tag: str = "p0_seb_bayes_v36_3_probmix_sbv2",
+    decl_k: float = DEFAULT_DECL_K,
+    therm_k: float = DEFAULT_V36_3_THERM_K,
+) -> dict[str, Any]:
+    """Create a co-existing v36.3 Exact ProbMix artifact dict without mutating v36.1/v36.2."""
+    out = attach_soft_season_config_to_artifact(
+        base_art,
+        station_clim if float(therm_k) > 0.0 else {},
+        version_tag=version_tag,
+        decl_k=decl_k,
+        therm_k=therm_k,
+    )
+    out["stage_a_soft_season"]["mode"] = EXACT_PROBMIX_MODE
+    return out
+
+
+def strip_soft_and_force_season(
+    artifact: Mapping[str, Any],
+    station_id: str,
+    event_date: str,
+    evidence_mode: str,
+    target_season: str,
+) -> dict[str, Any]:
+    """Zero-deepcopy shallow artifact view forcing ``{station_id}:{target_season}`` with soft-season stripped."""
+    modes = artifact["modes"]
+    m_doc = modes[evidence_mode]
+    phys_map = m_doc["physics_by_station_season"]
+    st_u = str(station_id).strip().upper()
+    hard_key = f"{st_u}:{'cool' if seb_p1.is_cool_season(event_date, st_u) else 'warm'}"
+    src_key = f"{st_u}:{target_season}"
+    new_phys = dict(phys_map)
+    new_phys[hard_key] = phys_map[src_key]
+    new_m = dict(m_doc)
+    new_m["physics_by_station_season"] = new_phys
+    new_modes = dict(modes)
+    new_modes[evidence_mode] = new_m
+    new_art = dict(artifact)
+    new_art["modes"] = new_modes
+    new_art.pop("stage_a_soft_season", None)
+    return new_art
+
+
+def blend_receipts_exact_probmix(
+    res_w: Mapping[str, Any],
+    res_c: Mapping[str, Any],
+    *,
+    w_warm: float,
+    ordered_buckets: Sequence[str],
+    bucket_intervals_c: Mapping[str, Any],
+    p0_mu_c: float,
+    artifact_sha256: str,
+) -> dict[str, Any]:
+    """Exact two-head probability mixture + Law of Total Variance sigma_fut + Axiom-5 SSOT expectation."""
+    ww = max(0.0, min(1.0, float(w_warm)))
+    wc = 1.0 - ww
+    ord_b = list(ordered_buckets)
+
+    p1_w = np.asarray(res_w["probabilities_vec"], dtype=np.float64)
+    p1_c = np.asarray(res_c["probabilities_vec"], dtype=np.float64)
+    p1_m = np.clip(ww * p1_w + wc * p1_c, 0.0, 1.0)
+    p1_sum = float(p1_m.sum())
+    if p1_sum > 0.0:
+        p1_m /= p1_sum
+
+    ps_w = np.asarray(res_w.get("canonical_pseb_vec") or res_w["probabilities_vec"], dtype=np.float64)
+    ps_c = np.asarray(res_c.get("canonical_pseb_vec") or res_c["probabilities_vec"], dtype=np.float64)
+    ps_m = np.clip(ww * ps_w + wc * ps_c, 0.0, 1.0)
+    ps_sum = float(ps_m.sum())
+    if ps_sum > 0.0:
+        ps_m /= ps_sum
+
+    mu_w, mu_c = float(res_w["mu_fut_c"]), float(res_c["mu_fut_c"])
+    mu_m = ww * mu_w + wc * mu_c
+
+    def _ltv_sigma(key: str) -> float:
+        sw, sc = float(res_w[key]), float(res_c[key])
+        return math.sqrt(max(1e-12, ww * sw * sw + wc * sc * sc + ww * wc * (mu_w - mu_c) ** 2))
+
+    sig_raw_m = _ltv_sigma("sigma_fut_c")
+    sig_eff_m = _ltv_sigma("sigma_fut_eff_c")
+    sig_half_m = _ltv_sigma("sigma_fut_half_eff_c")
+
+    t_imp_ssot = seb_p1.compute_discrete_bucket_expectation_c(
+        ordered_buckets=ord_b,
+        bucket_intervals_c=bucket_intervals_c,
+        probabilities_vec=ps_m,
+    )
+    delta_total = float(t_imp_ssot - float(p0_mu_c))
+
+    out = dict(res_c if ww < 0.5 else res_w)
+    out.pop("content_sha256", None)
+    out["probabilities"] = {ord_b[i]: float(p1_m[i]) for i in range(len(ord_b))}
+    out["probabilities_vec"] = [float(v) for v in p1_m]
+    out["canonical_pseb_bucket_probabilities"] = {ord_b[i]: float(ps_m[i]) for i in range(len(ord_b))}
+    out["canonical_pseb_vec"] = [float(v) for v in ps_m]
+    out["raw_expected_tmax_c"] = float(t_imp_ssot)
+    out["expected_tmax_eff_c"] = float(t_imp_ssot)
+    out["implied_tmax_c"] = float(t_imp_ssot)
+    out["delta_total_c"] = float(delta_total)
+    out["mu_fut_c"] = round(mu_m, 10)
+    out["mu_fut_eff_c"] = round(mu_m, 10)
+    out["mixture_mu_lock_c"] = round(mu_m, 10)
+    out["sigma_fut_c"] = round(sig_raw_m, 6)
+    out["sigma_fut_eff_c"] = round(sig_eff_m, 10)
+    out["sigma_fut_half_eff_c"] = round(sig_half_m, 10)
+
+    b0 = int(out.get("b0_index", 0))
+    if 0 <= b0 < len(ps_m):
+        out["p_peak_locked"] = round(float(ps_m[b0]), 5)
+
+    for k, nd in (
+        ("continuous_censored_tmax_c", 5),
+        ("sky_forcing_c", 5),
+        ("rad_forcing_c", 5),
+        ("wind_forcing_c", 5),
+        ("upper_air_forcing_c", 5),
+        ("shallow_inv_forcing_c", 5),
+        ("entrain_forcing_c", 5),
+        ("pressure_forcing_c", 5),
+        ("w_seb", 5),
+        ("lam_lin", 5),
+        ("rho_effective", 5),
+    ):
+        if k in res_w and k in res_c and res_w[k] is not None and res_c[k] is not None:
+            out[k] = round(ww * float(res_w[k]) + wc * float(res_c[k]), nd)
+
+    out["artifact_content_sha256"] = str(artifact_sha256 or "")
+    out["soft_season_w_warm"] = round(ww, 5)
+    out["soft_season_mode"] = EXACT_PROBMIX_MODE
+    return seb_p1._seal(out)
+
+
+_INFER_PARAM_NAMES: frozenset[str] | None = None
+
+
+def maybe_infer_exact_probmix(infer_fn: Any, raw_locals: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Native Exact ProbMix dispatch invoked by ``seb_bayes_p1.infer()``; returns None to fail-closed passthrough."""
+    global _INFER_PARAM_NAMES
+    if _INFER_PARAM_NAMES is None:
+        import inspect
+        _INFER_PARAM_NAMES = frozenset(inspect.signature(infer_fn).parameters.keys())
+
+    art = raw_locals.get("artifact")
+    ss_cfg = art.get("stage_a_soft_season") if isinstance(art, Mapping) else None
+    if not isinstance(ss_cfg, Mapping) or ss_cfg.get("enabled") is not True or ss_cfg.get("mode") != EXACT_PROBMIX_MODE:
+        return None
+    st_u = str(raw_locals.get("station_id") or "").strip().upper()
+    ev_date = str(raw_locals.get("event_date") or "")
+    ev_mode = str(raw_locals.get("evidence_mode") or "")
+    p0_mu = raw_locals.get("p0_mu_c")
+    if not st_u or not ev_date or ev_mode not in seb_p1.EVIDENCE_MODES or p0_mu is None or not math.isfinite(float(p0_mu)):
+        return None
+    modes = art.get("modes") or {}
+    m_doc = modes.get(ev_mode)
+    if not isinstance(m_doc, Mapping):
+        return None
+    phys_map = m_doc.get("physics_by_station_season") or {}
+    pw = phys_map.get(f"{st_u}:warm")
+    pc = phys_map.get(f"{st_u}:cool")
+    if pw is None or pc is None or len(pw) != len(pc):
+        return None
+
+    w_warm = compute_soft_warm_weight(
+        st_u,
+        ev_date,
+        float(p0_mu),
+        ss_cfg.get("station_climatology_c") or {},
+        decl_k=float(ss_cfg.get("decl_k", DEFAULT_DECL_K)),
+        therm_k=float(ss_cfg.get("therm_k", DEFAULT_V36_3_THERM_K)),
+    )
+    art_sha = str(art.get("content_sha256") or "")
+    base_kw = {k: raw_locals[k] for k in _INFER_PARAM_NAMES if k in raw_locals}
+
+    if w_warm <= BOUNDARY_EPS:
+        kw_c = dict(base_kw)
+        kw_c["artifact"] = strip_soft_and_force_season(art, st_u, ev_date, ev_mode, "cool")
+        res = dict(infer_fn(**kw_c))
+        res.pop("content_sha256", None)
+        res["artifact_content_sha256"] = art_sha
+        res["soft_season_w_warm"] = round(w_warm, 5)
+        res["soft_season_mode"] = EXACT_PROBMIX_MODE
+        return seb_p1._seal(res)
+    if w_warm >= 1.0 - BOUNDARY_EPS:
+        kw_w = dict(base_kw)
+        kw_w["artifact"] = strip_soft_and_force_season(art, st_u, ev_date, ev_mode, "warm")
+        res = dict(infer_fn(**kw_w))
+        res.pop("content_sha256", None)
+        res["artifact_content_sha256"] = art_sha
+        res["soft_season_w_warm"] = round(w_warm, 5)
+        res["soft_season_mode"] = EXACT_PROBMIX_MODE
+        return seb_p1._seal(res)
+
+    kw_w = dict(base_kw)
+    kw_w["artifact"] = strip_soft_and_force_season(art, st_u, ev_date, ev_mode, "warm")
+    res_w = infer_fn(**kw_w)
+
+    kw_c = dict(base_kw)
+    kw_c["artifact"] = strip_soft_and_force_season(art, st_u, ev_date, ev_mode, "cool")
+    res_c = infer_fn(**kw_c)
+
+    return blend_receipts_exact_probmix(
+        res_w,
+        res_c,
+        w_warm=w_warm,
+        ordered_buckets=list(base_kw["ordered_buckets"]),
+        bucket_intervals_c=base_kw["bucket_intervals_c"],
+        p0_mu_c=float(p0_mu),
+        artifact_sha256=art_sha,
+    )
 
 
 def check_interpolated_vec_sign_violations(
