@@ -97,7 +97,7 @@ function reliabilityChart(cfg){
 // The lanes' names on the two charter-259 sections, in a fixed order; a lane
 // the board has no name for prints its key and sorts last.
 const TC_LANE_NAMES={proper_bet:"Proper",tail_short:"远尾做空",tiebreak:"秤砣线",basket:"篮子",copy_follow:"跟单线",pair_maker:"配对挂单",
-  fade_p0m:"反向A",fade_p0:"反向B",consensus_noon:"共识线",p1_consensus:"同心线",p1_tail:"P1 尾段",mos_v3_maker:"MOS 直连挂单",obs_vs_fc_shift:"偏移/辅助线",seb_edge_stop:"P1主线",tail_overpriced_no:"双模证伪NO线"};
+  fade_p0m:"反向A",fade_p0:"反向B",consensus_noon:"共识线",p1_consensus:"同心线",p1_tail:"P1 尾段",mos_v3_maker:"MOS 直连挂单",obs_vs_fc_shift:"偏移/辅助线",seb_edge_stop:"众数桶车道",tail_overpriced_no:"双模证伪NO线"};
 const TC_LANE_ORDER=["obs_vs_fc_shift","seb_edge_stop","tail_overpriced_no","proper_bet","tail_short","fade_p0m","fade_p0","consensus_noon","tiebreak","basket","copy_follow","pair_maker","p1_consensus","p1_tail"];
 const tcLaneSort=(a,b)=>{const i=TC_LANE_ORDER.indexOf(a),j=TC_LANE_ORDER.indexOf(b);
   return (i<0?99:i)-(j<0?99:j)||String(a).localeCompare(String(b));};
@@ -647,7 +647,7 @@ function moneyBoard(){
   const sUsd = v => v == null ? "" : ((+v)>=0 ? "+" : "-") + "$" + Math.abs(+v).toFixed(2);
   const tabBtns = allPanes.map(([key, label]) => {
     const m = metaFor(key);
-    const shortName = key === "obsvsfcshift" ? "在役执行策略（早盘偏移A → P1主线 → 午后辅助B）" : label;
+    const shortName = key === "obsvsfcshift" ? "在役执行策略（早盘偏移A → 众数桶车道 → 双桶兜底车道）" : label;
     const pnlCls = m.pnl > 0 ? "up" : (m.pnl < 0 ? "down" : "muted");
     const badge = m.entries ? `<span class="mb-tab-meta mono">${m.entries}笔${m.pnl!=null?` · <span class="${pnlCls}">${sUsd(m.pnl)}</span>`:""}</span>` : `<span class="mb-tab-meta muted">待触发</span>`;
     return `<button type="button" role="tab" class="mb-tab${key===active?" on":""}" data-mb-tab="${h(key)}" aria-selected="${key===active?"true":"false"}" onclick="mbSwitchTab('${h(key)}')">
@@ -716,10 +716,10 @@ const LC_KNOBS = {
       return Number.isInteger(r) ? String(r) : r.toFixed(2);}},
   // Active lane per-trade stake & daily budget ceiling knobs.
   obs_vs_fc_shift_a: lcStakeKnob("obs_vs_fc_shift_a", "lc-obs-vs-fc-shift-a", "早盘偏移A单笔"),
-  obs_vs_fc_shift_b: lcStakeKnob("obs_vs_fc_shift_b", "lc-obs-vs-fc-shift-b", "午后辅助B单笔"),
+  obs_vs_fc_shift_b: lcStakeKnob("obs_vs_fc_shift_b", "lc-obs-vs-fc-shift-b", "双桶兜底单笔"),
   obs_vs_fc_shift_daily: lcDailyCostKnob("obs_vs_fc_shift", "lc-obs-vs-fc-shift-daily", "A/B日上限"),
-  seb_edge_stop: lcStakeKnob("seb_edge_stop", "lc-seb-edge-stop", "P1主线单笔"),
-  seb_edge_stop_daily: lcDailyCostKnob("seb_edge_stop", "lc-seb-edge-stop-daily", "P1主线日上限"),
+  seb_edge_stop: lcStakeKnob("seb_edge_stop", "lc-seb-edge-stop", "众数桶单笔"),
+  seb_edge_stop_daily: lcDailyCostKnob("seb_edge_stop", "lc-seb-edge-stop-daily", "众数桶日上限"),
   tail_overpriced_no: lcStakeKnob("tail_overpriced_no", "lc-tail-overpriced-no", "证伪NO单笔"),
   tail_overpriced_no_daily: lcDailyCostKnob("tail_overpriced_no", "lc-tail-overpriced-no-daily", "证伪NO日上限"),
 };
@@ -786,7 +786,7 @@ function liveControlStrip(){
       title="控制服务未连接——launchd 常驻 com.weather.live_control；重启请走：bash scripts/restart_resident.sh &quot;理由&quot; --who <会话名>"
       ><i></i><span id="lc-status-t">控制服务未连接</span></span>
     ${liveSwitch()}
-    ${group("偏移/辅助线 · P1主线", "", laneSwitch("obs_vs_fc_shift") + obsStakeKnob("obs_vs_fc_shift_a", "早盘偏移A（P_seb 单桶）平注金额上限（下限锁死 1 USDC；点击数字可直接输入）", "早盘A") + obsStakeKnob("obs_vs_fc_shift_b", "午后辅助B（纯P1双桶补位）单笔金额上限（下限锁死 2 USDC，硬封顶 ≥ 4.5/5.5 USDC 且随单笔放大；点击数字可直接输入）", "辅助B") + dailyCostKnob("obs_vs_fc_shift", "obs_vs_fc_shift_daily", "偏移/辅助线（早盘A+午后B）日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）") + `<span class="navctl-l lc-l-min" style="margin-left:4px;padding-left:6px;border-left:1px solid var(--line,rgba(148,163,184,.3));font-weight:600">P1主线</span>` + laneSwitch("seb_edge_stop") + obsStakeKnob("seb_edge_stop", "P1主线（纯P1单/双桶+止损）平注单笔金额（下限锁死 3 USDC，统一卖一 0.18–0.76；点击数字可直接输入）") + dailyCostKnob("seb_edge_stop", "seb_edge_stop_daily", "P1主线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
+    ${group("偏移/辅助线 · 众数桶车道", "", laneSwitch("obs_vs_fc_shift") + obsStakeKnob("obs_vs_fc_shift_a", "早盘偏移A（P_seb 单桶）平注金额上限（下限锁死 1 USDC；点击数字可直接输入）", "早盘A") + obsStakeKnob("obs_vs_fc_shift_b", "双桶兜底车道（纯P1双桶补位）单笔金额上限（下限锁死 2 USDC，硬封顶 ≥ 4.5/5.5 USDC 且随单笔放大；点击数字可直接输入）", "双桶兜底") + dailyCostKnob("obs_vs_fc_shift", "obs_vs_fc_shift_daily", "偏移/辅助线（早盘A+双桶兜底）日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）") + `<span class="navctl-l lc-l-min" style="margin-left:4px;padding-left:6px;border-left:1px solid var(--line,rgba(148,163,184,.3));font-weight:600">众数桶</span>` + laneSwitch("seb_edge_stop") + obsStakeKnob("seb_edge_stop", "众数桶车道（纯P1单/双桶+止损）平注单笔金额（下限锁死 3 USDC，统一卖一 0.18–0.76；点击数字可直接输入）") + dailyCostKnob("seb_edge_stop", "seb_edge_stop_daily", "众数桶车道日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
     ${group("双模证伪 NO", "", laneSwitch("tail_overpriced_no") + obsStakeKnob("tail_overpriced_no", "双模证伪 NO 线单腿上限预算（1/4 凯利 bankroll=100U，下限 2.5U，单腿硬顶由此按钮控制，默认 6U；点击数字可直接输入）") + dailyCostKnob("tail_overpriced_no", "tail_overpriced_no_daily", "双模证伪 NO 线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
     ${group("0.999 回收", "", laneSwitch("certain_win_recycle"))}
   </div>`;
@@ -797,11 +797,11 @@ function liveControlStrip(){
 // -- the stages it opens on -- is painted from the control server's answer
 // (``opening_stages``, read where each rule lives), never written here.
 const LC_LANES = {
-  obs_vs_fc_shift: {name:"偏移/辅助线（早盘A / 午后B）",
-    on:"实盘举旗时，同轮顺序 早盘偏移A → P1主线 → 午后辅助B：早盘偏移A（37 °C 站 P_seb 单桶偏移）最先入场；午后辅助B（49 站纯 P1 纠缠双桶）遇活跃 P1主线自动让行",
+  obs_vs_fc_shift: {name:"偏移/辅助线（早盘A / 双桶兜底）",
+    on:"实盘举旗时，同轮顺序 早盘偏移A → 众数桶车道 → 双桶兜底车道：早盘偏移A（37 °C 站 P_seb 单桶偏移）最先入场；双桶兜底车道（49 站纯 P1 纠缠双桶）遇活跃众数桶车道自动让行",
     off:"整条车道跳过：不评估、不发新单；已买到的腿照常持有到结算"},
-  seb_edge_stop: {name:"P1主线（纯P1单/双桶+止损）",
-    on:"实盘举旗时，纯 P1 归一化香农熵刹车 P_exec = max(0, P1 − cH·H̃(P1))，1B 0参贝叶斯乘积占优门（未过自然降级2B），dedup_mode=none 零 OBS 拦截，执行 P1主线·1B / 2B 与 p1_bid_net 现值止损",
+  seb_edge_stop: {name:"众数桶车道（纯P1单/双桶+止损）",
+    on:"实盘举旗时，纯 P1 归一化香农熵刹车 P_exec = max(0, P1 − cH·H̃(P1))，1B 0参贝叶斯乘积占优门（未过自然降级2B），dedup_mode=none 零 OBS 拦截，执行众数桶·1B / 2B 与 p1_bid_net 现值止损",
     off:"整条车道跳过：不评估、不发新单"},
   tail_overpriced_no: {name:"双模证伪 NO 线",
     on:"实盘举旗时，全 49 站当地 10–17h 对双模同时判低（max(P1,P_seb)≤0.10）而盘口买一虚高（YES_bid∈[0.18,0.85]、点差≤0.12、不与己方 YES 同桶对冲）的桶 FOK 买入 NO（1/4 凯利，单腿硬顶由单笔按钮控，默认 6U），锁胜后由 0.999 回收",
@@ -820,8 +820,8 @@ function _lcLaneLiveOnText(key){
       const bProbTxt = S.use_pure_p1_b ? "纯P1" : "P_seb";
       const kATxt = S.min_kelly_f_a != null ? `凯利≥${(Number(S.min_kelly_f_a) * 100).toFixed(0)}%` : `边际≥${((S.min_net_edge_a ?? 0.09) * 100).toFixed(0)}%+`;
       const kBTxt = S.min_kelly_f_b != null ? `凯利≥${(Number(S.min_kelly_f_b) * 100).toFixed(0)}%+` : "";
-      const dedupTxt = S.dedup_mode === "decouple_a_yield_b" ? "早盘A→P1主线→午后B让行" : (S.dedup_mode || "—");
-      return `实盘举旗时，诚实平注：早盘偏移A（37°C站 P_seb）τ∈[${S.min_tau_pos_a ?? 0.30},${S.max_tau_a ?? 0.50}) ΔP≥+${((S.min_seb_shift_lead_a ?? 0.05) * 100).toFixed(0)}%、${kATxt}、卖一 ${S.min_ask_a ?? 0.05}–${S.max_ask_a ?? 0.76}；午后辅助B（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}；编排：${dedupTxt}`;
+      const dedupTxt = S.dedup_mode === "decouple_a_yield_b" ? "早盘A→众数桶→双桶兜底让行" : (S.dedup_mode || "—");
+      return `实盘举旗时，诚实平注：早盘偏移A（37°C站 P_seb）τ∈[${S.min_tau_pos_a ?? 0.30},${S.max_tau_a ?? 0.50}) ΔP≥+${((S.min_seb_shift_lead_a ?? 0.05) * 100).toFixed(0)}%、${kATxt}、卖一 ${S.min_ask_a ?? 0.05}–${S.max_ask_a ?? 0.76}；双桶兜底车道（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}；编排：${dedupTxt}`;
     }
   }
   if(key === "seb_edge_stop"){
@@ -839,7 +839,7 @@ function _lcLaneLiveOnText(key){
         : "（无时钟硬限）";
       const stopTxt = HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`;
       const bayesDomTxt = HS.require_bayes_product_dominance_1b ? " + 1B乘积占优门" : "";
-      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行 P1主线·1B${HS.enable_2b_cover ? "+2B" : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行众数桶·1B${HS.enable_2b_cover ? "+2B" : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
     }
   }
   return (LC_LANES[key] && LC_LANES[key].on) || "";
@@ -1163,7 +1163,7 @@ function liveReadiness(){
     if(!(settled || pending)) return ['class="mono muted" data-sort="-1"', "—"];
     if(!settled) return [`class="mono muted" data-sort="-1" title="待结算 ${pending} 笔"`, `${pending}待`];
     const hr = wins / settled;
-    const tip = `总命中 ${wins}/${settled} (${(100*hr).toFixed(1)}%) · 早盘A/辅助B ${x.wins}/${x.settled_entries} · P1主线 ${y.wins}/${y.settled_entries}${pending ? ` · 待结 ${pending} 笔` : ""}`;
+    const tip = `总命中 ${wins}/${settled} (${(100*hr).toFixed(1)}%) · 早盘A/双桶兜底 ${x.wins}/${x.settled_entries} · 众数桶 ${y.wins}/${y.settled_entries}${pending ? ` · 待结 ${pending} 笔` : ""}`;
     return [`class="mono ${hr>=0.5?"up":"down"}" data-sort="${hr.toFixed(4)}" title="${tip}"`,
       `<div class="lc-cell2"><span>${(100*hr).toFixed(1)}%</span><span class="lc-cell2-sub">${wins}/${settled}</span></div>`];
   };
@@ -1378,11 +1378,11 @@ function liveReadiness(){
   })).join("");
   const subHeadStyle = 'font-size:13.5px;font-weight:700;color:var(--text);padding:7px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));border-left:4px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);letter-spacing:0.2px;cursor:pointer';
   const groupBlock = groupRows ? `<details class="note" style="margin-top:14px">
-    <summary style="${subHeadStyle}">🌡️ 按气候带 × 海陆分组小计 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
+    <summary style="${subHeadStyle}">🌡️ 按气候带 × 海陆分组小计 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 双桶兜底车道 ＋ 众数桶车道 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
-      <th>气候带</th><th>海陆</th><th>站数</th><th>A/B订单</th><th>A/B命中</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线单</th><th>P1主线盈亏</th>
+      <th>气候带</th><th>海陆</th><th>站数</th><th>A/B订单</th><th>A/B命中</th><th>早盘A</th><th>双桶兜底</th><th>A+B合计</th><th>众数桶单</th><th>众数桶盈亏</th>
       </tr></thead><tbody>${groupRows}</tbody></table></div>
-    <div class="muted" style="margin-top:6px">统计偏移/辅助线（obs_vs_fc_shift：早盘偏移A + 午后辅助B）与 P1主线（seb_edge_stop），每格：已结算盈亏(U) 与 ROI；点击表头可排序。</div>
+    <div class="muted" style="margin-top:6px">统计偏移/辅助线（obs_vs_fc_shift：早盘偏移A + 双桶兜底车道）与众数桶车道（seb_edge_stop），每格：已结算盈亏(U) 与 ROI；点击表头可排序。</div>
     </details>` : "";
   // Group subtotals by geographic region (北美/东亚/欧洲等): obs_vs_fc_shift + seb_edge_stop.
   const REGION_DEF = [
@@ -1430,11 +1430,11 @@ function liveReadiness(){
       <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
   }).join("");
   const regionBlock = regRows ? `<details class="note" style="margin-top:12px">
-    <summary style="${subHeadStyle}">🌍 按地理大区分组小计：北美、东亚、欧洲等 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
+    <summary style="${subHeadStyle}">🌍 按地理大区分组小计：北美、东亚、欧洲等 <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 双桶兜底车道 ＋ 众数桶车道 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
-      <th>区域</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线</th><th>总盈亏</th><th>总投入</th>
+      <th>区域</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>双桶兜底</th><th>A+B合计</th><th>众数桶</th><th>总盈亏</th><th>总投入</th>
       </tr></thead><tbody>${regRows}</tbody></table></div>
-    <div class="muted" style="margin-top:6px">按地理大区汇总偏移/辅助线（obs_vs_fc_shift：早盘A+午后B）与 P1主线（seb_edge_stop）已结算盈亏(U) 与 ROI；点击表头可排序。</div>
+    <div class="muted" style="margin-top:6px">按地理大区汇总偏移/辅助线（obs_vs_fc_shift：早盘A+双桶兜底）与众数桶车道（seb_edge_stop）已结算盈亏(U) 与 ROI；点击表头可排序。</div>
     </details>` : "";
   // Group subtotals by SEB Stage-A terrain-climate archetype cluster (A1–A7): obs_vs_fc_shift + seb_edge_stop.
   const archMap = new Map();
@@ -1477,11 +1477,11 @@ function liveReadiness(){
       <td class="mono" data-sort="${totC.toFixed(2)}">${totC > 0 ? "$"+totC.toFixed(2) : "—"}</td></tr>`;
   }).join("");
   const archClusterBlock = archRows ? `<details class="note" style="margin-top:12px">
-    <summary style="${subHeadStyle}">🏔️ 按地形气候簇分组小计（A1–A7 原型） <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 午后辅助B ＋ P1主线 · 点击表头排序</span></summary>
+    <summary style="${subHeadStyle}">🏔️ 按地形气候簇分组小计（A1–A7 原型） <span class="muted" style="font-weight:500;font-size:11.5px;margin-left:6px">早盘偏移A / 双桶兜底车道 ＋ 众数桶车道 · 点击表头排序</span></summary>
     <div class="scroll"><table><thead><tr>
-      <th>地形气候簇</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>辅助B</th><th>A+B合计</th><th>P1主线</th><th>总盈亏</th><th>总投入</th>
+      <th>地形气候簇</th><th>站数</th><th>入场(结/待)</th><th>总命中率</th><th>早盘A</th><th>双桶兜底</th><th>A+B合计</th><th>众数桶</th><th>总盈亏</th><th>总投入</th>
       </tr></thead><tbody>${archRows}</tbody></table></div>
-    <div class="muted" style="margin-top:6px">按 SEB Stage-A 地形气候原型（A1–A7）汇总偏移/辅助线（obs_vs_fc_shift）与 P1主线（seb_edge_stop）已结算盈亏(U) 与 ROI；悬停簇名查看包含站点，点击表头可排序。</div>
+    <div class="muted" style="margin-top:6px">按 SEB Stage-A 地形气候原型（A1–A7）汇总偏移/辅助线（obs_vs_fc_shift）与众数桶车道（seb_edge_stop）已结算盈亏(U) 与 ROI；悬停簇名查看包含站点，点击表头可排序。</div>
     </details>` : "";
   const MISS = ['class="mono muted"', "—"];
   const COLUMN_GROUPS = [
@@ -1506,31 +1506,31 @@ function liveReadiness(){
           waived.has(r.station), heldSet.has(r.station), autoBar.has(r.station))]},
     ]],
     ["实盘盈亏（上：U · 下：ROI）", [
-      {th:['title="该站全部在役车道（早盘偏移A / 午后辅助B ＋ P1主线）合并命中率（上：命中率 · 下：胜/已结）"', "命中率"],
+      {th:['title="该站全部在役车道（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道）合并命中率（上：命中率 · 下：胜/已结）"', "命中率"],
         td:r=>totHitCell(obsOf(r.station), hybOf(r.station))},
       {th:['title="早盘偏移A（37°C站 τ∈[0.30,0.50) P_seb 单桶）已结算盈亏与 ROI"', "早盘A"],
         td:r=>{ const x=obsOf(r.station); return pnlCell(x.a_pnl_usdc, x.a_cost_usdc, x.a_settled_entries, x.a_pending_entries, `早盘偏移A ${x.a_entries} 笔`); }},
-      {th:['title="午后辅助B（49站 τ≥0.45 纯P1纠缠双桶 ≤0.86，遇活跃P1主线让行）已结算盈亏与 ROI"', "辅助B"],
-        td:r=>{ const x=obsOf(r.station); return pnlCell(x.b_pnl_usdc, x.b_cost_usdc, x.b_settled_entries, x.b_pending_entries, `午后辅助B ${x.b_entries} 笔`); }},
-      {th:['title="偏移/辅助线（早盘A＋午后B）合计盈亏与 ROI（悬停看 A/B 笔数、命中与 0 桶对照）"', "A+B合"],
+      {th:['title="双桶兜底车道（49站 τ≥0.45 纯P1纠缠双桶 ≤0.86，遇活跃众数桶车道让行）已结算盈亏与 ROI"', "双桶兜底"],
+        td:r=>{ const x=obsOf(r.station); return pnlCell(x.b_pnl_usdc, x.b_cost_usdc, x.b_settled_entries, x.b_pending_entries, `双桶兜底车道 ${x.b_entries} 笔`); }},
+      {th:['title="偏移/辅助线（早盘A＋双桶兜底）合计盈亏与 ROI（悬停看 A/B 笔数、命中与 0 桶对照）"', "A+B合"],
         td:r=>{
           const x=obsOf(r.station);
-          const extra = `偏移/辅助线 ${x.wins}/${x.settled_entries} · 早盘A ${x.a_entries}/辅助B ${x.b_entries}${x.zone0_controls ? ` · 0桶对照 ${x.zone0_controls}${x.zone0_roi!=null?" ("+lpct(x.zone0_roi)+")":""}` : ""}`;
+          const extra = `偏移/辅助线 ${x.wins}/${x.settled_entries} · 早盘A ${x.a_entries}/双桶兜底 ${x.b_entries}${x.zone0_controls ? ` · 0桶对照 ${x.zone0_controls}${x.zone0_roi!=null?" ("+lpct(x.zone0_roi)+")":""}` : ""}`;
           return pnlCell(x.pnl_usdc, x.cost_usdc, x.settled_entries, x.pending_entries, extra);
         }},
-      {th:['title="P1主线（seb_edge_stop：纯P1单/双桶+止损）已结算盈亏与 ROI（悬停看笔数与命中）"', "P1主线"],
+      {th:['title="众数桶车道（seb_edge_stop：纯P1单/双桶+止损）已结算盈亏与 ROI（悬停看笔数与命中）"', "众数桶"],
         td:r=>{
           const y=hybOf(r.station);
-          return pnlCell(y.pnl_usdc, y.cost_usdc, y.settled_entries, y.pending_entries, `P1主线 ${y.wins}/${y.settled_entries} · ${y.entries} 笔`);
+          return pnlCell(y.pnl_usdc, y.cost_usdc, y.settled_entries, y.pending_entries, `众数桶车道 ${y.wins}/${y.settled_entries} · ${y.entries} 笔`);
         }},
-      {th:['title="该站总盈亏与总 ROI（早盘偏移A / 午后辅助B ＋ P1主线合并）"', "总盈亏"],
+      {th:['title="该站总盈亏与总 ROI（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道合并）"', "总盈亏"],
         td:r=>{
           const x=obsOf(r.station), y=hybOf(r.station);
           const pnl = Number(x.pnl_usdc||0) + Number(y.pnl_usdc||0);
           const cost = Number(x.cost_usdc||0) + Number(y.cost_usdc||0);
           const settled = Number(x.settled_entries||0) + Number(y.settled_entries||0);
           const pending = Number(x.pending_entries||0) + Number(y.pending_entries||0);
-          const extra = `总计（A/B ${(x.pnl_usdc>=0?"+":"")}${Number(x.pnl_usdc||0).toFixed(2)} + P1主线 ${(y.pnl_usdc>=0?"+":"")}${Number(y.pnl_usdc||0).toFixed(2)}）`;
+          const extra = `总计（A/B ${(x.pnl_usdc>=0?"+":"")}${Number(x.pnl_usdc||0).toFixed(2)} + 众数桶 ${(y.pnl_usdc>=0?"+":"")}${Number(y.pnl_usdc||0).toFixed(2)}）`;
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
@@ -1856,10 +1856,10 @@ function liveReadiness(){
     ['class="muted"', "—"],
     totHitCell({settled_entries:tot.obs_set, pending_entries:tot.obs_pend, wins:tot.obs_wins}, {settled_entries:tot.hyb_set, pending_entries:tot.hyb_pend, wins:tot.hyb_wins}),
     pnlCell(tot.a_pnl, tot.a_cost, tot.a_set, tot.a_pend, "全队早盘偏移A"),
-    pnlCell(tot.b_pnl, tot.b_cost, tot.b_set, tot.b_pend, "全队午后辅助B"),
+    pnlCell(tot.b_pnl, tot.b_cost, tot.b_set, tot.b_pend, "全队双桶兜底车道"),
     pnlCell(tot.obs_pnl, tot.obs_cost, tot.obs_set, tot.obs_pend, "全队偏移/辅助线合计"),
-    pnlCell(tot.hyb_pnl, tot.hyb_cost, tot.hyb_set, tot.hyb_pend, "全队P1主线合计"),
-    pnlCell(allPnl, allCost, allSettled, allPending, "站点闸门总计（A/B＋P1主线）", true),
+    pnlCell(tot.hyb_pnl, tot.hyb_cost, tot.hyb_set, tot.hyb_pend, "全队众数桶车道合计"),
+    pnlCell(allPnl, allCost, allSettled, allPending, "站点闸门总计（A/B＋众数桶车道）", true),
     ...(shrSlot ? (() => {
       const sm = shrSlot.summary || {};
       const fRow = {
@@ -1904,8 +1904,8 @@ function liveReadiness(){
         <select class="shr-sel" data-lc-shr-slot style="padding:2px 6px;font-size:12px" title="切换本表三线真值命中率、三线分布 LS、P1偏/MAE、分歧° 与 σ_fut 列，以及下方每日曲线图的 SEB 热力升温进度 τ≤目标值 定格时刻">${shrSlots.map(s =>
           `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
         ).join("")}</select></label>` : "";
-  return `<h2>站点闸门与各站实盘明细（早盘偏移A / 午后辅助B ＋ P1主线）</h2>
-  <p class="sub">统计 <b>早盘偏移A / 午后辅助B（obs_vs_fc_shift）</b> 与 <b>P1主线（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1 · ${shrActiveEd ? h(shrActiveEd.label) : "现行代际"}）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  return `<h2>站点闸门与各站实盘明细（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道）</h2>
+  <p class="sub">统计 <b>早盘偏移A / 双桶兜底车道（obs_vs_fc_shift）</b> 与 <b>众数桶车道（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1 · ${shrActiveEd ? h(shrActiveEd.label) : "现行代际"}）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
   <div class="card" style="margin-top:12px">
     <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
       <button type="button" class="lc-bulk" data-bulk="waive_all" disabled

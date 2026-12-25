@@ -26,10 +26,10 @@ for(const enabled of [true,false,true,false,true]){
         reading:{available:true,evidence_hour:15,min_live_bucket:"a",seb_mode_bucket:"a",zone_a:0}}
     });
     for(const word of ["车道策略与买卖条件","4.3%","28.0%","锁胜回收","0.999",
-                       "早盘偏移A","午后辅助B","P1主线 · 1B","纯P1熵刹车","单一 τ≥30.0%","0参贝叶斯乘积占优门",
+                       "早盘偏移A","双桶兜底车道","众数桶车道 · 1B","纯P1熵刹车","单一 τ≥30.0%","0参贝叶斯乘积占优门",
                        p >= .72 ? "预览：LOCK_CAP" : "预览：STEADY"])
       assert(html.includes(word),word);
-    assert.equal(html.includes("P1主线 · 2B"),enabled);
+    assert.equal(html.includes("众数桶车道 · 2B"),enabled);
     assert.equal(html.includes("6.1%"),enabled);
     assert.equal(html.includes("FAK 止损"),enabled);
     assert.equal(html.includes("P1 < 实得卖价（0参现值止损）"),enabled);
@@ -119,20 +119,20 @@ curDayRef = {
   stages: {P1: {evidence_hour: 11, seb: {tau: 0.44, hours_to_peak: 3.5}}},
   obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 11}},
 };
-assert.equal(sdCurrentExecLanesSummary().text, "早盘A·P1主线");
+assert.equal(sdCurrentExecLanesSummary().text, "早盘A·众数桶");
 curDayRef = {
   ...curDayRef,
   stages: {P1: {evidence_hour: 12, seb: {tau: 0.62, hours_to_peak: 2.5}}},
   obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 12}},
 };
-assert.equal(sdCurrentExecLanesSummary().text, "P1主线·辅助B");
+assert.equal(sdCurrentExecLanesSummary().text, "众数桶·双桶兜底");
 curDayRef = {
   ...curDayRef,
   axis: [{bucket: "54°F"}],
   stages: {P1: {evidence_hour: 11, seb: {tau: 0.44, hours_to_peak: 3.5}}},
   obs_vs_fc_shift: {settings: wideSettings, reading: {evidence_hour: 11}},
 };
-assert.equal(sdCurrentExecLanesSummary().text, "P1主线");
+assert.equal(sdCurrentExecLanesSummary().text, "众数桶");
 
 // Regression: execution detail table and snapshot fold must show station local time (with UTC in title)
 const htmlLemdExec = sdObsShiftPanel({

@@ -299,8 +299,8 @@ function sdCurrentExecLanesSummary(){
   const actM = HS.enabled !== false && hrsM.has(evH) && tauOkM && h2pOkM;
   const shortNames = [], fullNames = [];
   if(actA){ shortNames.push("早盘A"); fullNames.push("早盘偏移A"); }
-  if(actM){ shortNames.push("P1主线"); fullNames.push("P1主线"); }
-  if(actB){ shortNames.push("辅助B"); fullNames.push("午后辅助B"); }
+  if(actM){ shortNames.push("众数桶"); fullNames.push("众数桶车道"); }
+  if(actB){ shortNames.push("双桶兜底"); fullNames.push("双桶兜底车道"); }
   const hh = `${String(evH).padStart(2, "0")}:00`;
   if(!shortNames.length){
     return {text: "待窗", tip: `${day.event_date || "当日"} ${hh} · 当前无生效中车道`};

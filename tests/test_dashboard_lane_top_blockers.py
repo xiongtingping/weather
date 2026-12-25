@@ -198,7 +198,7 @@ def test_collect_top_blockers_windows_exclusions_and_js_render(tmp_path, monkeyp
             f"const D = {json.dumps({'obs_vs_fc_shift_lane': obs, 'seb_edge_stop_lane': seb}, ensure_ascii=False)};\n"
             + src_01[s_obs:e_obs]
             + "\nconst html = obsVsFcShiftLane();\n"
-            "for (const needle of ['各车道阻断下单 Top 5', '早盘偏移A（P_seb 单桶）', '午后辅助B（纯P1 双桶）', 'P1主线（纯P1 1B/2B）', '卖一价超区间', '双桶总成本超上限', 'FOK吃单未满成', '近 12 小时', '实况小时落后', '调整Edge低于门槛']) {\n"
+            "for (const needle of ['各车道阻断下单 Top 5', '早盘偏移A（P_seb 单桶）', '双桶兜底车道（纯P1 双桶）', '众数桶车道（纯P1 1B/2B）', '卖一价超区间', '双桶总成本超上限', 'FOK吃单未满成', '近 12 小时', '实况小时落后', '调整Edge低于门槛']) {\n"
             "  if (!html.includes(needle)) { console.error('MISSING', needle); process.exit(2); }\n"
             "}\n"
             "for (const forbidden of ['近 24 小时', '今日 ET', '近 7 天', 'setOsBlockerWin(\\'all\\')', 'setOsBlockerWin(\\'d7\\')', '挂单过期或撤销']) {\n"

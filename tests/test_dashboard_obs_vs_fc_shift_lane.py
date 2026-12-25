@@ -26,7 +26,7 @@ def test_obs_vs_fc_shift_registered_in_cache_and_js() -> None:
     assert C.LANE_STATE_TABLES["obs_vs_fc_shift_lane"] == {"obs_vs_fc_shift_lane_evaluation": None}
     src = read_dashboard_source()
     assert 'obs_vs_fc_shift:"偏移/辅助线"' in src
-    assert 'seb_edge_stop:"P1主线"' in src
+    assert 'seb_edge_stop:"众数桶车道"' in src
     assert "function obsVsFcShiftLane()" in src
     # Top strip switch + stake dials
     strip = src[src.index("function liveControlStrip(){"):]

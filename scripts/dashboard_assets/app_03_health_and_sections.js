@@ -3041,7 +3041,7 @@ function l2EvalPanel(){
   };
   const l2Pair = (jTxt, sTxt, jCls, sCls, jSub, sSub) => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
     <div style="min-width:0"><div class="muted" style="font-size:10.5px">全线联合 (A+P1+B)</div><b class="${jCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${jTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${jSub || ""}</div></div>
-    <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">P1主线独跑</div><b class="${sCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${sTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${sSub || ""}</div></div>
+    <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">众数桶独跑</div><b class="${sCls || ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${sTxt}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${sSub || ""}</div></div>
   </div>`;
   const actTag = L2BT.n_active_stations != null ? `Act-${L2BT.n_active_stations}` : "在役站";
   const l2VerBadge = l2HasPrev
@@ -3185,13 +3185,13 @@ function l2EvalPanel(){
     const bNote = (lc.OBS_B && Number(lc.OBS_B.n) < 30) ? `注：样本量 n=${lc.OBS_B.n} 偏小，须前向盲测观察真实反杀率` : "";
     const body = [
       laneCard("早盘偏移A（P_seb 单桶）", lc.OBS_A, lp.OBS_A, aExtra, osCfg.min_net_edge_a ?? osCfg.min_seb_edge_a ?? 0.09, ""),
-      laneCard("午后辅助B（纯P1 双桶）", lc.OBS_B, lp.OBS_B, bExtra, osCfg.min_seb_pair_edge_b ?? 0.04, bNote),
-      laneCard("P1主线（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip),
+      laneCard("双桶兜底车道（纯P1 双桶）", lc.OBS_B, lp.OBS_B, bExtra, osCfg.min_seb_pair_edge_b ?? 0.04, bNote),
+      laneCard("众数桶车道（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip),
     ].filter(Boolean).join("");
     return body ? `<div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px">${body}</div>` : "";
   })() : "";
   const l2BtDetails = L2BT.available ? (() => {
-    const subRows = [["OBS_A", "早盘偏移A（P_seb单桶）"], ["OBS_B", "午后辅助B（纯P1双桶）"], ["SEB_1B", "P1主线 · 1B 单桶"], ["SEB_2B", "P1主线 · 2B 覆盖"]].map(([k, lbl]) => {
+    const subRows = [["OBS_A", "早盘偏移A（P_seb单桶）"], ["OBS_B", "双桶兜底车道（纯P1双桶）"], ["SEB_1B", "众数桶车道 · 1B 单桶"], ["SEB_2B", "众数桶车道 · 2B 覆盖"]].map(([k, lbl]) => {
       const p = (L2BP.j4_lanes_act45_oos45 || {})[k] || {}, c = (L2BC.j4_lanes_act45_oos45 || {})[k] || {};
       if(p.pnl == null && c.pnl == null) return "";
       return `<tr><td>${h(lbl)}</td><td class="mono">${p.n ?? "—"} · ${sUsd2(p.pnl)} (${p.roi != null ? Number(p.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${c.n ?? "—"} · <b>${sUsd2(c.pnl)}</b> (${c.roi != null ? Number(c.roi).toFixed(1) + "%" : "—"})</td><td class="mono">${dUsd2(c.pnl, p.pnl)}</td></tr>`;
@@ -3204,11 +3204,11 @@ function l2EvalPanel(){
     }).filter(Boolean).join("");
     return `<div class="muted" style="font-size:11.5px;margin-bottom:6px">${h(L2BT.protocol || "")} · ${h(L2BT.rule_label || "")} · P_seb_LL ${L2BP.oos45_pseb_ll != null ? Number(L2BP.oos45_pseb_ll).toFixed(5) : "—"} → ${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"} (${dNum(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, 5, true)})</div>
       <div class="scroll"><table class="os-tab"><thead><tr><th>口径</th><th>上一版（${h(l2VerLbl(L2BP.posterior_version))}）</th><th>现行版（${h(l2VerLbl(L2BC.posterior_version))}）</th><th>Δ 净利 / Δ ROI</th><th>Sharpe</th><th>MaxDD</th><th>止损</th></tr></thead><tbody>
-        ${l2CoreRow(`P1主线独跑 · OOS45 (${actTag})`, L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
-        ${l2CoreRow(`P1主线独跑 · ALL60 (${actTag})`, L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
-        ${l2CoreRow("P1主线独跑 · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
-        ${l2CoreRow("P1主线独跑 · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
-        ${l2CoreRow("P1主线独跑 · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
+        ${l2CoreRow(`众数桶车道独跑 · OOS45 (${actTag})`, L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
+        ${l2CoreRow(`众数桶车道独跑 · ALL60 (${actTag})`, L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
+        ${l2CoreRow("众数桶车道独跑 · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
+        ${l2CoreRow("众数桶车道独跑 · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
+        ${l2CoreRow("众数桶车道独跑 · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
         ${l2CoreRow(`全线联合 · OOS45 (${actTag})`, L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
         ${l2CoreRow(`全线联合 · ALL60 (${actTag})`, L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
         ${l2CoreRow("全线联合 · AUT34", L2BP.j4_act45_aut34, L2BC.j4_act45_aut34, {})}
@@ -3217,7 +3217,7 @@ function l2EvalPanel(){
       </tbody></table></div>
       ${(subRows || clusRows) ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;margin-top:8px">
         ${subRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>子车道 (${h(actTag)} OOS45)</th><th>上一版</th><th>现行版</th><th>Δ 净利</th></tr></thead><tbody>${subRows}</tbody></table></div>` : ""}
-        ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>P1主线独跑</th><th>全线联合</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
+        ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>众数桶独跑</th><th>全线联合</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
       </div>` : ""}`;
   })() : "";
   const l2MetaDetails = `<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;line-height:1.6;margin-bottom:6px">

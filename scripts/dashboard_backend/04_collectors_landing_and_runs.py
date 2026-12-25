@@ -4800,8 +4800,8 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "seb_net_edge_low": "净边际Edge不足",
     "above_leg_notional_cap": "单腿名义超上限",
     "spread_too_wide": "买卖价差过宽",
-    "cross_lane_seb_conflict_bucket": "与P1主线异桶冲突",
-    "cross_lane_seb_active_yield": "P1主线已持仓让行",
+    "cross_lane_seb_conflict_bucket": "与众数桶车道异桶冲突",
+    "cross_lane_seb_active_yield": "众数桶车道已持仓让行",
     "thin_ask_depth": "卖一深度不足",
     "thin_ask": "卖盘可买份数不足",
     "no_ask": "盘口无卖一",
@@ -4892,7 +4892,7 @@ _LANE_BLOCKER_LABELS: dict[str, str] = {
     "fok_retry_wait": "FOK重试等待",
     "unsent_retry_wait": "未发单重试等待",
     "own_order_inflight": "已有在途订单",
-    "cross_lane_seb_held": "P1主线已持仓互斥",
+    "cross_lane_seb_held": "众数桶车道已持仓互斥",
     "residual_station_day_held": "跨车道同站日互斥",
     "book_unavailable": "盘口不可用",
     "model_envelope_stale": "模型信封过期",
@@ -5190,7 +5190,7 @@ def _overlay_live_lane_settings(
 
 
 def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
-    """早盘偏移A / 午后辅助B (``obs_vs_fc_shift``) + Zone 0 control board (read-only)."""
+    """早盘偏移A / 双桶兜底车道 (``obs_vs_fc_shift``) + Zone 0 control board (read-only)."""
     lanes = _load_strategy_lanes()
     cfg = (lanes.get("lanes") or {}).get("obs_vs_fc_shift") or {}
     settings = _extract_obs_lane_settings(cfg)
@@ -5869,7 +5869,7 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
-    """P1主线 (``seb_edge_stop``, pure-P1 1B/2B + p1_mid stop) data board (read-only)."""
+    """众数桶车道 (``seb_edge_stop``, pure-P1 1B/2B + p1_mid stop) data board (read-only)."""
     lanes = _load_strategy_lanes()
     cfg = (lanes.get("lanes") or {}).get("seb_edge_stop") or {}
     settings = _extract_seb_lane_settings(cfg)

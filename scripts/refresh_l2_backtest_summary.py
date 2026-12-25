@@ -121,7 +121,7 @@ def _build_rule_label() -> str:
     b_mode = str(seb.get("brake_mode") or "p1_entropy_brake").strip().lower()
     if b_mode == "p1_entropy_brake":
         c_h = seb.get("brake_entropy_c", 0.055)
-        parts = [f"P1主线 P1_ENT(cH={c_h})"]
+        parts = [f"众数桶车道 P1_ENT(cH={c_h})"]
     elif b_mode == "lcb_var_brake":
         lam = seb.get("brake_lcb_lambda", 0.75)
         c0 = seb.get("brake_var_c0", 0.06)
@@ -133,16 +133,16 @@ def _build_rule_label() -> str:
     if seb.get("min_entry_tau") is not None:
         h2p = seb.get("max_entry_hours_to_peak")
         if h2p is not None and float(h2p) > 0:
-            parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}/h2p≤{h2p}h")
+            parts.append(f"众数桶车道 τ≥{float(seb['min_entry_tau']):.2f}/h2p≤{h2p}h")
         else:
-            parts.append(f"P1主线 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
+            parts.append(f"众数桶车道 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
     if seb.get("require_bayes_product_dominance_1b"):
         parts.append("1B乘积占优门")
     sp_pol = str(seb.get("stop_policy") or "").strip().lower()
     if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
         parts.append("p1_bid_net止损")
     if obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
-        parts.append("早盘偏移A→P1主线→午后辅助B(纯P1让行)")
+        parts.append("早盘偏移A→众数桶车道→双桶兜底车道(纯P1让行)")
     if obs.get("require_sky_agreement_a") is False:
         parts.append("A关辐射门")
     if obs.get("max_upper_tail_prob_b") is not None:

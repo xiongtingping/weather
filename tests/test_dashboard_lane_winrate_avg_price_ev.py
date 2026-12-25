@@ -183,7 +183,7 @@ def test_collectors_compute_winrate_entry_avg_price_and_ev(tmp_path, monkeypatch
             + src_01[s_pcal:e_pcal] + "\n"
             + src_01[s_obs:e_obs] + "\n"
             "const html = pnlCalendar();\n"
-            "for (const needle of ['各车道胜率 · 均价 · 每笔 EV · 总盈亏', '偏移/辅助线', 'P1主线', '早盘偏移A', '午后辅助B', '在役实盘合计', '累计投入', '总盈亏 (ROI)', '按买入价段拆解', '&lt;0.30 低价高赔', '0.30–0.55 中价', '≥0.55 高价低赔', '0.800', '0.375', '每笔 EV']) {\n"
+            "for (const needle of ['各车道胜率 · 均价 · 每笔 EV · 总盈亏', '偏移/辅助线', '众数桶车道', '早盘偏移A', '双桶兜底车道', '在役实盘合计', '累计投入', '总盈亏 (ROI)', '按买入价段拆解', '&lt;0.30 低价高赔', '0.30–0.55 中价', '≥0.55 高价低赔', '0.800', '0.375', '每笔 EV']) {\n"
             "  if (!html.includes(needle)) { console.error('MISSING', needle); process.exit(2); }\n"
             "}\n"
             "console.log('OK');\n"

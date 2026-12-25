@@ -1,4 +1,4 @@
-"""Regression test: P1主线 · 1B row must NEVER be cross-contaminated by TAKER_2B pair fills."""
+"""Regression test: 众数桶车道 · 1B row must NEVER be cross-contaminated by TAKER_2B pair fills."""
 
 from __future__ import annotations
 
@@ -181,14 +181,14 @@ def test_ksfo_taker_2b_fill_does_not_pollute_p1_1b_row() -> None:
     row_2b = html[idx_2b : idx_2b + 700]
 
     # 1B row must display ONLY single bucket '54°F to 55°F' — NEVER '+52°F to 53°F' and NEVER '已买入'
-    assert "P1主线 · 1B" in row_1b
+    assert "众数桶车道 · 1B" in row_1b
     assert "<b>54°F to 55°F</b>" in row_1b
     assert "54°F to 55°F+52°F to 53°F" not in row_1b
     assert "已买入" not in row_1b
     assert "已降级由 2B 成交" in row_1b
 
     # 2B row must show bought status, pair buckets, combined 24.1 shares, and pair sum 0.473
-    assert "P1主线 · 2B" in row_2b
+    assert "众数桶车道 · 2B" in row_2b
     assert "已买入" in row_2b
     assert "54°F to 55°F+52°F to 53°F" in row_2b
     assert "24.1 股" in row_2b
