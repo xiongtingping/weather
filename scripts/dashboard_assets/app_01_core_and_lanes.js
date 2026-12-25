@@ -247,7 +247,7 @@ function renderStamp(){
 
 function vercelPublishBadge(){
   const V = D.vercel_publish_health;
-  if(!V) return "";
+  if(!V || V.status === "disabled") return "";
   const hc = V.health || "amber";
   let label = V.reading || "—";
   if(V.finished_at_utc){
@@ -683,9 +683,9 @@ function healthLamps(){
   if(RH) L.push(lamp(RH.health, "看板渲染", RH.reading,
     (RH.note || "整页计算按时、无区块沿用、研究线无超期、系统健康快刷按时")
     + (RH.compute_build_sec != null ? ` · 上一轮整页计算 ${Math.round(RH.compute_build_sec)} 秒` : "")));
-  // Automated Vercel deployment status receipt.
+  // Automated Vercel deployment status receipt (omitted when intentionally disabled).
   const VP = D.vercel_publish_health;
-  if(VP) L.push(lamp(VP.health, "线上发布", VP.reading,
+  if(VP && VP.status !== "disabled") L.push(lamp(VP.health, "线上发布", VP.reading,
     [VP.note || "", VP.deploy_url ? `部署 ${VP.deploy_url}` : "", VP.prod_url ? `线上 ${VP.prod_url}` : ""]
       .filter(Boolean).join(" · ")));
   const C = D.certificate_authority || {};

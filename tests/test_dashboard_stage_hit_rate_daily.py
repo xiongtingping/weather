@@ -601,7 +601,47 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     if (!h15.includes("均值偏差（15天）") || !h15.includes("方差与分歧（15天）") || !h15.includes("+0.28°")) {{
       throw new Error("d15 window switch did not update headers or P1 bias value");
     }}
+    // Placeholder regression: when stage_hit_rate_daily is unavailable/recomputing,
+    // keep 三线真值命中 & 三线分布 LS columns visible with aligned thead/tbody/tfoot column counts.
+    ctx.__setD({{ stage_hit_rate_daily: {{ available: false }} }});
+    const hPending = ctx.__live();
+    if (!hPending.includes("三线真值命中（重算中…）") || !hPending.includes("三线分布 LS（重算中…）")) {{
+      throw new Error("missing placeholder group headers when stage_hit_rate_daily is unavailable");
+    }}
+    for (const col of [">P0<", ">P_seb<", ">P1<", ">P0_LS<", ">P_seb_LS<", ">P1_LS<"]) {{
+      if (!hPending.includes(col)) throw new Error("missing placeholder column " + col);
+    }}
+    const gateTbl = hPending.slice(hPending.indexOf('<table class="lc-gate-tbl'));
+    const colHeadRow = gateTbl.match(/<thead><tr>.*?<\\/tr><tr>(.*?)<\\/tr><\\/thead>/s);
+    const bodyRow = gateTbl.match(/<tbody><tr[^>]*>(.*?)<\\/tr><\\/tbody>/s);
+    const footRow = gateTbl.match(/<tfoot><tr>(.*?)<\\/tr><\\/tfoot>/s);
+    const thCount = (colHeadRow[1].match(/<th\\b/g) || []).length;
+    const tdCount = (bodyRow[1].match(/<td\\b/g) || []).length;
+    const tfCount = (footRow[1].match(/<td\\b/g) || []).length;
+    if (thCount !== tdCount || thCount !== tfCount) {{
+      throw new Error(`placeholder column mismatch: th=${{thCount}} td=${{tdCount}} tf=${{tfCount}}`);
+    }}
+    // Disabled Vercel publish must omit badge & health alerts
+    ctx.__setD({{ vercel_publish_health: {{ available: true, health: "disabled", status: "disabled", reading: "已关闭" }} }});
+    if (ctx.vercelPublishBadge && ctx.vercelPublishBadge() !== "") {{
+      throw new Error("disabled vercel_publish_health should suppress top badge");
+    }}
     console.log("LR_OK");
     """
     proc3 = subprocess.run(["node", "-e", lr_runner], text=True, capture_output=True, check=False)
     assert proc3.returncode == 0 and "LR_OK" in proc3.stdout, proc3.stderr
+
+
+def test_vercel_publish_disabled_status_is_silent(monkeypatch, tmp_path) -> None:
+    """When Vercel publish is explicitly disabled, backend health must report disabled with zero alerts."""
+    status_file = tmp_path / "vercel_dashboard_publish_status.json"
+    status_file.write_text(
+        json.dumps({"status": "disabled", "note": "Vercel 线上看板发布已关闭"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "VERCEL_PUBLISH_STATUS_FILE", status_file)
+    health = C._vercel_publish_health()
+    assert health["status"] == "disabled"
+    assert health["health"] == "disabled"
+    assert health["reading"] == "已关闭"
+    assert C._vercel_publish_health_alerts(health) == []

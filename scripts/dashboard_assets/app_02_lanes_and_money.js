@@ -1512,6 +1512,8 @@ function liveReadiness(){
     <div class="muted" style="margin-top:6px">按 SEB Stage-A 地形气候原型（A1–A7）汇总偏移/辅助线（obs_vs_fc_shift）与众数桶车道（seb_edge_stop）已结算盈亏(U) 与 ROI；悬停簇名查看包含站点，点击表头可排序。</div>
     </details>` : "";
   const MISS = ['class="mono muted"', "—"];
+  const shrPendingCell = ['class="mono muted" data-sort="" title="三线同帧命中率与分布 LogScore 正在后台重算（缓存刷新中），完成后自动显示"', "…"];
+  const shrPendingFootCell = ['class="mono muted" title="三线同帧数据正在后台重算，完成后自动显示"', '<span style="font-size:10px">重算中…</span>'];
   const COLUMN_GROUPS = [
     ["站点与开关", [
       {th:['title="点击城市/站点代码可直接跳转到下方站点看板；悬停查看气候带、海陆、跳变/日与形状gap"', "站"], td:r=>{
@@ -1562,22 +1564,38 @@ function liveReadiness(){
           return pnlCell(pnl, cost, settled, pending, extra, true);
         }},
     ]],
-    ...(shrSlot ? [[`三线真值命中（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill">命中</span>`, [
-      {th:[`title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}${shrWinShort ? " · 近" + shrWinShort : ""}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`, "P0"],
-        td:r=>shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false)},
-      {th:[`title="【命中率】P_seb 物理层众数桶命中率；≥8日且较 P0 跌 >15 点标红"`, "P_seb"],
-        td:r=>shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false)},
-      {th:[`title="【命中率】P1 融合众数桶命中率；≥8日且较 P_seb 跌 >15 点标红；点击跳看单站曲线"`, "P1"],
-        td:r=>shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true)},
-    ]]] : []),
-    ...(shrSlot ? [[`三线分布 LS（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill var">概率校准</span>`, [
-      {th:[`title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；右标为近3天趋势变化）"`, "P0_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "p0", "P0", false, r.station)},
-      {th:[`title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；当前窗较 P0 劣化 > +${_winLsReg.toFixed(2)} 标红（按样本量缩放）"`, "P_seb_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "pseb", "P_seb", false, r.station)},
-      {th:[`title="【概率校准】P1 融合层 LogScore（同帧严格可比）；当前窗较 P_seb 显著劣化 > +${_winLsReg.toFixed(2)} 或高出全队中位 > +${_winLsTail.toFixed(2)} 标红（按样本量缩放）"`, "P1_LS"],
-        td:r=>shrLsCell(shrLsBySt[r.station], "p1", "P1", false, r.station)},
-    ]]] : []),
+    [shrSlot
+      ? `三线真值命中（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill">命中</span>`
+      : `三线真值命中（重算中…）<span class="lc-grp-pill">命中</span>`, [
+      {th:[shrSlot
+        ? `title="【命中率】P0 盘前众数桶命中率（同帧 SEB 热力进度 ${shrSlotLabel}${shrWinShort ? " · 近" + shrWinShort : ""}）；下排 命中/站日，右标为近3天变化（骤降≥25点标红）"`
+        : 'title="【命中率】P0 盘前众数桶命中率（后台重算中，完成后自动显示）"', "P0"],
+        td:r=>shrSlot ? shrHitCell(shrBySt[r.station], r.station, "p0", "P0 命中率", false) : shrPendingCell},
+      {th:[shrSlot
+        ? 'title="【命中率】P_seb 物理层众数桶命中率；≥8日且较 P0 跌 >15 点标红"'
+        : 'title="【命中率】P_seb 物理层众数桶命中率（后台重算中，完成后自动显示）"', "P_seb"],
+        td:r=>shrSlot ? shrHitCell(shrBySt[r.station], r.station, "pseb", "P_seb 命中率", false) : shrPendingCell},
+      {th:[shrSlot
+        ? 'title="【命中率】P1 融合众数桶命中率；≥8日且较 P_seb 跌 >15 点标红；点击跳看单站曲线"'
+        : 'title="【命中率】P1 融合众数桶命中率（后台重算中，完成后自动显示）"', "P1"],
+        td:r=>shrSlot ? shrHitCell(shrBySt[r.station], r.station, "p1", "P1 命中率", true) : shrPendingCell},
+    ]],
+    [shrSlot
+      ? `三线分布 LS（${shrShortLabel}${shrWinShort ? " · " + h(shrWinShort) : ""}）<span class="lc-grp-pill var">概率校准</span>`
+      : `三线分布 LS（重算中…）<span class="lc-grp-pill var">概率校准</span>`, [
+      {th:[shrSlot
+        ? `title="【概率校准】P0 盘前整条概率分布 LogScore（NLL = -ln P0(真值)，同帧 ${shrSlotLabel}，越小越准；右标为近3天趋势变化）"`
+        : 'title="【概率校准】P0 分布 LogScore（后台重算中，完成后自动显示）"', "P0_LS"],
+        td:r=>shrSlot ? shrLsCell(shrLsBySt[r.station], "p0", "P0", false, r.station) : shrPendingCell},
+      {th:[shrSlot
+        ? `title="【概率校准】P_seb 物理层 LogScore（同帧严格可比）；当前窗较 P0 劣化 > +${_winLsReg.toFixed(2)} 标红（按样本量缩放）"`
+        : 'title="【概率校准】P_seb 分布 LogScore（后台重算中，完成后自动显示）"', "P_seb_LS"],
+        td:r=>shrSlot ? shrLsCell(shrLsBySt[r.station], "pseb", "P_seb", false, r.station) : shrPendingCell},
+      {th:[shrSlot
+        ? `title="【概率校准】P1 融合层 LogScore（同帧严格可比）；当前窗较 P_seb 显著劣化 > +${_winLsReg.toFixed(2)} 或高出全队中位 > +${_winLsTail.toFixed(2)} 标红（按样本量缩放）"`
+        : 'title="【概率校准】P1 分布 LogScore（后台重算中，完成后自动显示）"', "P1_LS"],
+        td:r=>shrSlot ? shrLsCell(shrLsBySt[r.station], "p1", "P1", false, r.station) : shrPendingCell},
+    ]],
     [`均值偏差（${shrWinShort ? h(shrWinShort) : calWindowLabel}）<span class="lc-grp-pill mean">均值</span>`, [
       {th:[`title="【均值类】上排：P1 偏差 = 真值 − P1 分布均值（正＝偏冷，负＝偏暖；当前窗 |偏|≥${_winBiasTh.toFixed(2)}° 标红，按样本量标准误缩放）＋近3天趋势箭头；下排：P1 MAE（当前窗 ≥${_winMaeTh.toFixed(2)}° 标红，随同帧 τ 中位与样本量自适应）＋近3天趋势箭头"`, "P1偏/MAE"],
         td:r=>p1BiasMaeCell(p1BiasMaeOf(r.station, false))},
@@ -1908,7 +1926,7 @@ function liveReadiness(){
         shrLsCell(shrLsFleet, "pseb", "全队 P_seb", true),
         shrLsCell(shrLsFleet, "p1", "全队 P1", true),
       ];
-    })() : []),
+    })() : [shrPendingFootCell, shrPendingCell, shrPendingCell, shrPendingFootCell, shrPendingCell, shrPendingCell]),
     p1BiasMaeCell(p1BiasMaeOf("", true), true),
     orderTruthRangeCell(fleetOw.cur.lo, fleetOw.cur.hi, fleetOw.cur.ds, fleetOw.cur.n, "全队", true, fleetOw.deltaMean, fleetOw.trendTip),
     orderTruthVarCell(fleetOw.cur.ds, fleetOw.cur.sq, fleetOw.cur.n, "全队", true, fleetOw.deltaVar, fleetOw.trendTip),
@@ -1938,7 +1956,7 @@ function liveReadiness(){
           `<option value="${h(s.key)}"${shrSlot && s.key === shrSlot.key ? " selected" : ""}>${h(s.label)}</option>`
         ).join("")}</select></label>` : "";
   return `<h2>站点闸门与各站实盘明细（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道）</h2>
-  <p class="sub">统计 <b>早盘偏移A / 双桶兜底车道（obs_vs_fc_shift）</b> 与 <b>众数桶车道（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1 · ${shrActiveEd ? h(shrActiveEd.label) : "现行代际"}）</b>，` : ""}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
+  <p class="sub">统计 <b>早盘偏移A / 双桶兜底车道（obs_vs_fc_shift）</b> 与 <b>众数桶车道（seb_edge_stop）</b> 实盘盈亏，${shrSlot ? `同帧 <b>${h(shrSlotLabel)} 三线真值命中与分布 LS（P0 / P_seb / P1 · ${shrActiveEd ? h(shrActiveEd.label) : "现行代际"}）</b>，` : `同帧 <b>三线真值命中与分布 LS（后台重算中…）</b>，`}以及 <b>均值偏差（P1偏/MAE · 单偏°）</b> 与 <b>方差/分歧（偏方差 · 分歧° · σ_fut）</b>。执行模式 <span class="mono">${h(L.execution_mode||"—")}</span>，合同 <span class="mono">live_submit_authorized=${authorised?"true":"false"}</span>；暂停旗当前 ${L.submission_paused ? `<b style="color:var(--red)">在位（未发单）</b>` : "不在位（可发单）"}。</p>
   <div class="card" style="margin-top:12px">
     <div class="muted" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">站点闸门（${stationRows.length} 站）
       <button type="button" class="lc-bulk" data-bulk="waive_all" disabled

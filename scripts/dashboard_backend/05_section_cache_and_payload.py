@@ -1217,6 +1217,10 @@ def _vercel_publish_health(now: datetime | None = None) -> dict[str, Any]:
             health = "red"
             reading = f"失败 · {age_txt}"
             note = f"线上发布失败（{err or 'unknown'}，连续 {fail_streak} 次，{age_txt}，模式 {mode_zh}）"
+    elif status == "disabled":
+        health = "disabled"
+        reading = "已关闭"
+        note = str(doc.get("note") or "Vercel 线上看板发布已关闭")
     elif status == "ok":
         if fresh_age_min is not None and fresh_age_min > VERCEL_PUBLISH_STALE_MIN:
             health = "amber"
@@ -1249,7 +1253,7 @@ def _vercel_publish_health(now: datetime | None = None) -> dict[str, Any]:
 
 
 def _vercel_publish_health_alerts(health: Mapping[str, Any]) -> list[dict[str, Any]]:
-    if health.get("health") in (None, "green"):
+    if health.get("health") in (None, "green", "disabled"):
         return []
     return [{"health": health["health"], "label": "线上发布", "note": health.get("note") or ""}]
 
