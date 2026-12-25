@@ -2162,6 +2162,8 @@ def serve(
     )
     v17_diag: dict[str, Any] | None = None
     v17_shifts: dict[str, float] = {}
+    b3a_det_shifts: dict[str, float] = {}
+    b3a_ens_shifts: dict[str, float] = {}
     if is_v17:
         from . import p0_analog_shift as _pas  # noqa: PLC0415
 
@@ -2206,8 +2208,31 @@ def serve(
             for det_k, delta_c in v17_shifts.items():
                 if det_k in _pas.COARSE_GLOBAL_DET and det_k in values:
                     values[det_k] = float(values[det_k]) + delta_c
+
+            # P0 v17.5 B3a truth-anchored station x lead-band (`far`/`near`) EB-SNR shifts
+            b3a_res = _pas.compute_station_band_resid_shifts_b3a(
+                ledger=led_eff,
+                station_id=st_u,
+                target_day=str(event_date),
+                decision_at_utc=dec_eff,
+                band=lead_band(hours_to_settlement),
+                ens_fams=tuple(moments.keys()),
+                det_prods=tuple(values.keys()),
+            )
+            b3a_det_shifts = {
+                str(k): float(v) for k, v in (b3a_res.get("det_shifts") or {}).items() if math.isfinite(float(v))
+            }
+            b3a_ens_shifts = {
+                str(k): float(v) for k, v in (b3a_res.get("ens_shifts") or {}).items() if math.isfinite(float(v))
+            }
+            for det_k, delta_c in b3a_det_shifts.items():
+                if det_k in _pas.B3A_DET_MODELS and det_k in values:
+                    values[det_k] = float(values[det_k]) + delta_c
+
+            has_b3a_pool = isinstance(led_eff.get("b3a_hyperparams"), Mapping) or bool(b3a_res.get("applied"))
+            all_b3a_vals = list(b3a_det_shifts.values()) + list(b3a_ens_shifts.values())
             v17_diag = {
-                "variant": "V17_4_DID_TARGET_4D",
+                "variant": _pas.VARIANT_V17_5 if has_b3a_pool else _pas.VARIANT_V17_4,
                 "applied": bool(sh_res.get("applied")),
                 "reason": str(sh_res.get("reason") or ""),
                 "anc_did_c": float(sh_res.get("anc_did_c", 0.0)),
@@ -2217,10 +2242,18 @@ def serve(
                 "dtr_source": dtr_src,
                 "metar_hit": air_obs is not None,
                 "ledger_ref_day": str(led_eff.get("ref_day") or ""),
+                "b3a_band_shift": {
+                    "applied": bool(b3a_res.get("applied")),
+                    "reason": str(b3a_res.get("reason") or ""),
+                    "band": str(b3a_res.get("band") or ""),
+                    "n_det_shifted": len(b3a_det_shifts),
+                    "n_ens_shifted": len(b3a_ens_shifts),
+                    "mean_b3a_shift_c": round(float(np.mean(all_b3a_vals)), 4) if all_b3a_vals else 0.0,
+                },
             }
         else:
             v17_diag = {
-                "variant": "V17_4_DID_TARGET_4D",
+                "variant": _pas.VARIANT_V17_5 if isinstance((v17_meta or {}).get("b3a_hyperparams"), Mapping) else _pas.VARIANT_V17_4,
                 "applied": False,
                 "reason": "fail_closed_v16_passthrough_missing_ledger_or_event_date",
                 "anc_did_c": 0.0,
@@ -2259,7 +2292,7 @@ def serve(
         icon_eps_cycle=icon_eps_cycle,
         icon_eps_cycle_offsets_c=fit.get("icon_eps_cycle_offsets_c"),
     )
-    if is_v17 and v17_shifts:
+    if is_v17 and (v17_shifts or b3a_ens_shifts):
         from . import p0_analog_shift as _pas  # noqa: PLC0415
 
         s3b_cap_c = float(fit.get("half_bucket_llshift_soft_cap_c") or HALF_BUCKET_LLSHIFT_SOFT_CAP_C)
@@ -2282,6 +2315,10 @@ def serve(
                     soft_cap_c=s3b_cap_c,
                 )
                 adj_moments[fam_k] = (mu_shifted, orig_sd)
+        for fam_k, delta_c in b3a_ens_shifts.items():
+            if fam_k in _pas.B3A_ENS_MODELS and fam_k in adj_moments:
+                orig_mu, orig_sd = float(adj_moments[fam_k][0]), float(adj_moments[fam_k][1])
+                adj_moments[fam_k] = (orig_mu + delta_c, orig_sd)
     L = lead_covariate(hours_to_settlement)
     rp_map = fit.get("station_rad_prior") or {}
     rp_val = float(rp_map.get(station_id, rp_map.get(st_u, 0.0))) if station_id else 0.0

@@ -2827,12 +2827,14 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             fit_v16_payload=payload_out,
             ref_day=today.isoformat(),
             tz_by_station=zones,
+            terrain_table=terrain_table,
         )
         _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
         payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)
         payload_out["v17_analog_shift"] = {
-            "variant": "V17_4_DID_TARGET_4D",
+            "variant": PAS.VARIANT_V17_5,
             "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
+            "b3a_hyperparams": dict(PAS.DEFAULT_V17_5_B3A_HYPERPARAMS),
             "static_base_path": str(NGR.STATIC_BASE_PATH_V17),
             "static_base_sha256": str(ledger["static_base_sha256"]),
             "analog_ledger_path": str(NGR.ANALOG_LEDGER_PATH_V17),

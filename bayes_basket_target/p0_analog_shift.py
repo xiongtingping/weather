@@ -33,6 +33,9 @@ import numpy as np
 
 FIT_SCHEMA_V17 = "bayes_basket_target_p0_ngr_fit_v17"
 RULE_VERSION_V17 = "p0_ngr_v17_4"
+RULE_VERSION_V17_5 = "p0_ngr_v17_5"
+VARIANT_V17_4 = "V17_4_DID_TARGET_4D"
+VARIANT_V17_5 = "V17_5_DID_TARGET_4D_B3A_FN"
 STATIC_BASE_SCHEMA_V1 = "p0_v17_4_tier1_static_base_v1"
 LEDGER_SCHEMA_V1 = "p0_v17_4_analog_ledger_v1"
 
@@ -56,6 +59,11 @@ CANONICAL_6_FAMS: tuple[str, ...] = (
     "ECCC_GEM",
     "NOAA_AIGEFS",
 )
+# P0 v17.5 B3a truth-anchored station x lead-band (`far`/`near` only, `lt12` untouched)
+# EB-SNR residual calibration model scopes (strictly excludes <=36h regionals HRRR/NBM/ICON_EU/MSM).
+B3A_BAND_RESID_ACTIVE_BANDS: tuple[str, ...] = ("far", "near")
+B3A_DET_MODELS: tuple[str, ...] = ("WN3_0P05",) + COARSE_GLOBAL_DET
+B3A_ENS_MODELS: tuple[str, ...] = CANONICAL_6_FAMS + ("GOOGLE_WN3",)
 TIER1_ANCHOR_FAM = "ECMWF"
 TIER1_ANCHOR_SYSTEM_ID = "ECMWF_IFS_ENS_OPEN_PF50"
 
@@ -88,6 +96,20 @@ DEFAULT_V17_4_HYPERPARAMS: dict[str, Any] = {
     "min_anc_hist": 10,
     "metar_min_lag_sec": 60.0,
     "metar_lookback_hours": 18.0,
+}
+
+# P0 v17.5 B3a truth-anchored far/near EB-SNR hyperparameters (flat plateau champion ALL_SEP_hl45_n18_c1:
+# 82d dLS=-0.00149 [ex-WMKK -0.00097], Dec OOS=-0.00261 [ex-WMKK -0.00136], maxC5=+0.00029 <= +0.0010, 30/48 wins).
+DEFAULT_V17_5_B3A_HYPERPARAMS: dict[str, Any] = {
+    "active_bands": ["far", "near"],
+    "hl_days": 45.0,
+    "n0": 18.0,
+    "c_snr": 1.0,
+    "tau_syn_days": 3.0,
+    "huber_delta_c": 1.0,
+    "lam_ridge": 1.0,
+    "min_hist": 4,
+    "history_days": 140,
 }
 
 _KT_TO_MPS = 0.514444
@@ -590,6 +612,113 @@ def compute_station_coarse_shifts_v17_4(
     }
 
 
+def compute_station_band_resid_shifts_b3a(
+    *,
+    ledger: Mapping[str, Any] | None,
+    station_id: str,
+    target_day: str,
+    decision_at_utc: str,
+    band: str | None,
+    ens_fams: Sequence[str],
+    det_prods: Sequence[str],
+) -> dict[str, Any]:
+    """Compute P0 v17.5 B3a truth-anchored station x lead-band (`far`/`near`) EB-SNR shifts.
+
+    Strictly causal (`eod_utc <= decision_at_utc`) and fail-closed:
+      - Inactive band (e.g. ``lt12`` or ``None``) -> returns empty shifts (zero interference with 6.5d ``station_bias``).
+      - Legacy v17.4 ledger lacking ``band_resid_fn`` -> returns empty shifts (100% bit-exact v17.4 parity).
+      - Separates ``GOOGLE_WN3`` (ensemble) and ``WN3_0P05`` (deterministic) residual tracks cleanly.
+    """
+    b_nm = str(band or "").strip()
+    empty: dict[str, Any] = {
+        "applied": False,
+        "reason": "missing_ledger",
+        "band": b_nm,
+        "det_shifts": {},
+        "ens_shifts": {},
+    }
+    if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
+        return empty
+    hp = {**DEFAULT_V17_5_B3A_HYPERPARAMS, **(ledger.get("b3a_hyperparams") or {})}
+    active_bands = tuple(str(x) for x in (hp.get("active_bands") or B3A_BAND_RESID_ACTIVE_BANDS))
+    if b_nm not in active_bands:
+        empty["reason"] = "band_inactive_b3a"
+        return empty
+
+    st_u = str(station_id).upper()
+    st_blk = (ledger.get("stations") or {}).get(st_u)
+    if not isinstance(st_blk, Mapping):
+        empty["reason"] = "station_absent_b3a"
+        return empty
+    br_blk = st_blk.get("band_resid_fn")
+    if not isinstance(br_blk, Mapping):
+        empty["reason"] = "legacy_v17_4_ledger_no_b3a_pool"
+        return empty
+
+    hl_days = float(hp["hl_days"])
+    n0 = float(hp["n0"])
+    c_snr = float(hp["c_snr"])
+    tau_syn = float(hp["tau_syn_days"])
+    delta_h = float(hp["huber_delta_c"])
+    lam_ridge = float(hp["lam_ridge"])
+    min_hist = int(hp["min_hist"])
+    hist_days = int(hp["history_days"])
+    decay_base = 0.5 ** (1.0 / hl_days)
+
+    d_o = date.fromisoformat(str(target_day)).toordinal()
+    dec_ts = parse_iso_utc_ts(str(decision_at_utc))
+
+    def _eval_pool(mp: Mapping[str, Any] | None) -> float:
+        if not isinstance(mp, Mapping):
+            return 0.0
+        ords = np.asarray(mp.get("ords") or (), dtype=np.int64)
+        eods = np.asarray(mp.get("eods") or (), dtype=np.float64)
+        resids = np.asarray(mp.get("resids") or (), dtype=np.float64)
+        if len(ords) < min_hist or len(eods) != len(ords) or len(resids) != len(ords):
+            return 0.0
+        i1 = int(np.searchsorted(ords, d_o, side="left"))
+        while i1 > 0 and float(eods[i1 - 1]) > dec_ts:
+            i1 -= 1
+        i0 = int(np.searchsorted(ords, d_o - hist_days, side="left"))
+        if i1 - i0 < min_hist:
+            return 0.0
+        o_sl = ords[i0:i1]
+        r_sl = resids[i0:i1]
+        ws = decay_base ** np.maximum(0.0, float(d_o) - o_sl.astype(np.float64))
+        if float(ws.sum()) <= _NUMERIC_EPS:
+            return 0.0
+        neff = neff_episode_exact(o_sl, ws, tau_syn)
+        if neff <= 1e-6:
+            return 0.0
+        est = huber_m_estimate(r_sl, ws, lam_ridge, delta_h)
+        return eb_snr_shrink(est, r_sl, ws, neff, n0, c_snr)
+
+    det_pools = ((br_blk.get("det") or {}).get(b_nm)) or {}
+    ens_pools = ((br_blk.get("ens") or {}).get(b_nm)) or {}
+
+    det_shifts: dict[str, float] = {}
+    for p in det_prods:
+        if p in B3A_DET_MODELS and p in det_pools:
+            dv = _eval_pool(det_pools.get(p))
+            if abs(dv) > 1e-6:
+                det_shifts[str(p)] = round(float(dv), 5)
+
+    ens_shifts: dict[str, float] = {}
+    for fam in ens_fams:
+        if fam in B3A_ENS_MODELS and fam in ens_pools:
+            dv = _eval_pool(ens_pools.get(fam))
+            if abs(dv) > 1e-6:
+                ens_shifts[str(fam)] = round(float(dv), 5)
+
+    return {
+        "applied": True,
+        "reason": "v17_5_b3a_truth_anchored_eb_snr",
+        "band": b_nm,
+        "det_shifts": det_shifts,
+        "ens_shifts": ens_shifts,
+    }
+
+
 def build_daily_analog_ledger_v17_4_ro(
     *,
     static_base_path: Path | str,
@@ -599,11 +728,15 @@ def build_daily_analog_ledger_v17_4_ro(
     fit_v16_payload: Mapping[str, Any],
     ref_day: str,
     tz_by_station: Mapping[str, str],
+    terrain_table: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build daily ``analog_ledger_v17_4`` purely from frozen static base + live production DBs/caches.
+    """Build daily ``analog_ledger_v17`` (v17.4 TARGET_4D + v17.5 B3a ``far/near`` truth-anchored residuals).
 
-    ZERO dependency on offline research SQLites (``metar_raw_2yr_full_v1.sqlite`` / ``replay_evidence.sqlite``).
+    Purely from frozen static base + live production DBs/caches (ZERO dependency on offline research SQLites).
     """
+    from . import p0_ngr as _ngr  # noqa: PLC0415
+    from . import listing_forecast_f_terrain as _terrain  # noqa: PLC0415
+
     sb = json.loads(Path(static_base_path).read_text(encoding="utf-8"))
     if not verify_static_base_artifact(sb):
         raise ValueError("FAIL_CLOSED_P0_V17_4:static_base_sha256_or_schema_invalid")
@@ -614,11 +747,22 @@ def build_daily_analog_ledger_v17_4_ro(
     all_sts = sorted(set(sb["stations"].keys()) | set(tz_by_station.keys()))
     st_set = set(all_sts)
 
-    # 1) Live daily fc_tmax, sigma_ens_fc, & coarse residuals (< ref_day) from p0_ngr_records_cache_v1.json
+    t_table = terrain_table if terrain_table is not None else _ngr.load_terrain_table()
+    sb_bias_map = fit_v16_payload.get("station_bias") or {}
+    fleet_bias_map = fit_v16_payload.get("bias") or {}
+    det_bo_map = fit_v16_payload.get("det_band_offset") or {}
+    ens_bo_map = fit_v16_payload.get("ens_band_offset") or {}
+    ded_map = fit_v16_payload.get("station_dedicated") or {}
+    icon_cyc_off = fit_v16_payload.get("icon_eps_cycle_offsets_c") or {}
+
+    # 1) Live daily fc_tmax, sigma_ens_fc, coarse residuals & B3a far/near calibrated residuals (< ref_day)
     st_fc: dict[str, dict[int, float]] = {}
     st_sig: dict[str, dict[int, float]] = {}
     st_dec: dict[str, dict[int, float]] = {}
     st_errs: dict[str, dict[str, dict[int, float]]] = {}
+    # B3a truth-anchored calibrated residuals: [st_u][band][model][d_ord] -> float
+    b3a_det_res: dict[str, dict[str, dict[str, dict[int, float]]]] = {}
+    b3a_ens_res: dict[str, dict[str, dict[str, dict[int, float]]]] = {}
 
     for sd_key, sd_val in rc_sdays.items():
         if isinstance(sd_val, Mapping):
@@ -645,6 +789,84 @@ def build_daily_analog_ledger_v17_4_ro(
             continue
         if d_o >= ref_ord or d_o < ref_ord - 140:
             continue
+
+        # 1a) B3a truth-anchored calibrated residuals across all active lead bands (`far`, `near`)
+        ded_cfg = ded_map.get(st_u)
+        ded_bias = (ded_cfg.get("det_bias") if isinstance(ded_cfg, Mapping) else None) or {}
+        ded_keep_bo = bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("preserve_band_offset"))
+        has_ded = bool(ded_bias and isinstance(ded_cfg, Mapping) and ded_cfg.get("det_weights"))
+        is_ded_ens = st_u in _ngr.DEDICATED_DET_STATIONS
+
+        for rec in recs:
+            if not isinstance(rec, Mapping):
+                continue
+            b_nm = str(rec.get("band") or "").strip()
+            if b_nm not in B3A_BAND_RESID_ACTIVE_BANDS:
+                continue
+            ry = rec.get("y_c")
+            if ry is None:
+                ry = sd_yc
+            if ry is None or not math.isfinite(float(ry)):
+                continue
+            ry_f = float(ry)
+
+            # Calibrated deterministic residuals (exact parity with p0_ngr.det_features)
+            rec_det = rec.get("det") or {}
+            for p in B3A_DET_MODELS:
+                raw_v = rec_det.get(p)
+                if not isinstance(raw_v, (int, float)) or isinstance(raw_v, bool) or not math.isfinite(float(raw_v)):
+                    continue
+                if _ngr._product_retired_for_station(p, st_u):
+                    continue
+                if _ngr.det_lsm_weight(p, st_u, t_table) <= 0.0:
+                    continue
+                val_l1 = float(raw_v)
+                if t_table is not None:
+                    sid_p = _ngr.SYSTEM_IDS.get(p)
+                    if sid_p:
+                        off_c = _terrain.offset_c(t_table, system_id=sid_p, station_id=st_u)
+                        if off_c is not None:
+                            val_l1 += float(off_c)
+                if has_ded and p in ded_bias:
+                    b_eff = float(ded_bias[p])
+                else:
+                    bf = float(fleet_bias_map.get(p, 0.0))
+                    sb_e = (sb_bias_map.get(p) or {}).get(st_u)
+                    b_eff = (bf + float(sb_e[1]) * (float(sb_e[0]) - bf)) if (isinstance(sb_e, (list, tuple)) and len(sb_e) >= 2) else bf
+                bo_p = float((det_bo_map.get(p) or {}).get(b_nm, 0.0)) if (not has_ded or ded_keep_bo) else 0.0
+                b3a_det_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(p, {})[d_o] = round(ry_f - (val_l1 + bo_p + b_eff), 4)
+
+                # Separate GOOGLE_WN3 ensemble-family track (exact parity with p0_ngr.wn3_calibrated_mean + ens_band_offset)
+                if p == _ngr.WN3_PRODUCT:
+                    bf_w = float(fleet_bias_map.get(p, 0.0))
+                    sb_w = (sb_bias_map.get(p) or {}).get(st_u)
+                    m_cal_w = _ngr.wn3_calibrated_mean(
+                        float(raw_v),
+                        band=b_nm,
+                        bias_fleet=bf_w,
+                        det_band_offset_wn3=det_bo_map.get(p),
+                        station_bias_entry=sb_w if (isinstance(sb_w, (list, tuple)) and len(sb_w) >= 2) else None,
+                    )
+                    eb_w = 0.0 if is_ded_ens else float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_nm, 0.0))
+                    b3a_ens_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(_ngr.WN3_FAMILY, {})[d_o] = round(ry_f - (m_cal_w + eb_w), 4)
+
+            # Calibrated canonical ensemble residuals (exact parity with p0_ngr.adjust_ensemble_inputs)
+            rec_mom = rec.get("moments") or {}
+            ic_flag = rec.get("icon_eps_is_6h_cycle")
+            for fam in CANONICAL_6_FAMS:
+                mv = rec_mom.get(fam)
+                if not (isinstance(mv, (list, tuple)) and len(mv) >= 1 and isinstance(mv[0], (int, float)) and math.isfinite(float(mv[0]))):
+                    continue
+                mu_f = float(mv[0])
+                if fam == "DWD_ICON_EPS" and isinstance(icon_cyc_off, Mapping):
+                    if ic_flag == 1:
+                        mu_f += float(icon_cyc_off.get("delta_6h_c", 0.0))
+                    elif ic_flag == 0:
+                        mu_f += float(icon_cyc_off.get("delta_3h_c", 0.0))
+                eb_f = 0.0 if is_ded_ens else float((ens_bo_map.get(fam) or {}).get(b_nm, 0.0))
+                b3a_ens_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(fam, {})[d_o] = round(ry_f - (mu_f + eb_f), 4)
+
+        # 1b) Daily v17.4 TARGET_4D & Tier-1 features from latest record of the station-day
         best_r = sorted(recs, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
         y_c = best_r.get("y_c")
         if y_c is None:
@@ -840,6 +1062,41 @@ def build_daily_analog_ledger_v17_4_ro(
                     b_cal_settled[mk] = round(bf, 4)
 
             recent_fc_map = {str(o): round(float(v), 3) for o, v in sorted(fc_days.items()) if o >= ref_ord - 7}
+
+            # B3a truth-anchored far/near calibrated residual pools (strictly settled EOD timestamps)
+            def _pack_band_pools(src_by_band: Mapping[str, Mapping[str, Mapping[int, float]]]) -> dict[str, Any]:
+                out_b: dict[str, Any] = {}
+                for b_nm in B3A_BAND_RESID_ACTIVE_BANDS:
+                    m_map = src_by_band.get(b_nm) or {}
+                    packed_m: dict[str, Any] = {}
+                    for mk, dmap in m_map.items():
+                        ords_m = sorted(dmap)
+                        if not ords_m:
+                            continue
+                        eods_m = [
+                            datetime(
+                                date.fromordinal(o).year,
+                                date.fromordinal(o).month,
+                                date.fromordinal(o).day,
+                                23, 59, 59,
+                                tzinfo=tz_obj,
+                            ).astimezone(timezone.utc).timestamp()
+                            for o in ords_m
+                        ]
+                        packed_m[mk] = {
+                            "ords": [int(o) for o in ords_m],
+                            "eods": [float(e) for e in eods_m],
+                            "resids": [float(dmap[o]) for o in ords_m],
+                        }
+                    if packed_m:
+                        out_b[b_nm] = packed_m
+                return out_b
+
+            band_resid_fn = {
+                "det": _pack_band_pools(b3a_det_res.get(st_u) or {}),
+                "ens": _pack_band_pools(b3a_ens_res.get(st_u) or {}),
+            }
+
             stations_out[st_u] = {
                 "tz": tz_s,
                 "median_dtr_fc_c": round(med_dtr, 3),
@@ -849,6 +1106,7 @@ def build_daily_analog_ledger_v17_4_ro(
                 "tier1_ecmwf_2yr_6d": tier1_block,
                 "model_pools_t4": model_pools_t4,
                 "b_cal_settled": b_cal_settled,
+                "band_resid_fn": band_resid_fn,
             }
     finally:
         con_a.close()
@@ -859,6 +1117,7 @@ def build_daily_analog_ledger_v17_4_ro(
         "ref_day": str(ref_day),
         "static_base_sha256": str(sb["content_sha256"]),
         "hyperparams": dict(DEFAULT_V17_4_HYPERPARAMS),
+        "b3a_hyperparams": dict(DEFAULT_V17_5_B3A_HYPERPARAMS),
         "station_count": len(stations_out),
         "stations": stations_out,
     }
