@@ -912,10 +912,10 @@ function liveReadiness(){
   let shrSavedEdition = null;
   try{ shrSavedEdition = localStorage.getItem("shr-window-days"); }catch(e){}
   const shrDefaultEdKey = (SHR.default_edition && shrEditions && shrEditions[SHR.default_edition])
-    ? SHR.default_edition : (shrEditions && shrEditions.d3 ? "d3" : shrWinOrder[0]);
+    ? SHR.default_edition : (shrEditions && shrEditions.d15 ? "d15" : shrWinOrder[shrWinOrder.length - 1]);
   const shrEditionKey = shrEditions
     ? ((shrSavedEdition && shrEditions[shrSavedEdition]) ? shrSavedEdition : shrDefaultEdKey)
-    : "d3";
+    : "d15";
   const shrActiveEd = (shrEditions && shrEditions[shrEditionKey]) ? shrEditions[shrEditionKey] : null;
   const shrWinShort = shrActiveEd && shrActiveEd.label ? shrActiveEd.label : "";
   const shrSlots = Array.isArray(shrActiveEd ? shrActiveEd.slots : SHR.slots) ? (shrActiveEd ? shrActiveEd.slots : SHR.slots) : [];
@@ -1005,10 +1005,18 @@ function liveReadiness(){
   const anomLsTailGap = n => Math.min(0.60, Math.max(ANOM.lsTailGap, ANOM.lsTailGap * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
   const anomBiasAbsC = n => Math.min(0.65, Math.max(ANOM.biasAbsC, ANOM.biasAbsC * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
   const anomMaeC = n => Math.min(1.05, Math.max(ANOM.maeC, (p1MaeMedian != null ? p1MaeMedian : 0.55) + 0.30 * Math.sqrt(12 / Math.max(Number(n) || 1, 1))));
-  const isP1RegressBad = (lsRow, regTh) => {
+  const isP1RegressBad = (lsRow, regTh, tailTh) => {
     const d1 = lsRow.p1_ls - lsRow.pseb_ls;
     if(!(d1 > regTh)) return false;
-    return p1LsMedian == null || lsRow.p1_ls > p1LsMedian || lsRow.p1_ls > lsRow.p0_ls || d1 > 2 * regTh;
+    // Benign star-station shrinkage: P1 still beats fleet median and isn't worse than P0.
+    if(p1LsMedian != null && lsRow.p1_ls <= p1LsMedian && lsRow.p1_ls <= lsRow.p0_ls) return false;
+    // Benign Stage-B rescue pullback (e.g. bad P0 rescued by P_seb, P1 blends):
+    // suppress when P1 still beats P0 by >= regTh, keeps >= 50% of P_seb's gain over P0, and isn't tail-high.
+    const gainPseb = lsRow.p0_ls - lsRow.pseb_ls;
+    const gainP1 = lsRow.p0_ls - lsRow.p1_ls;
+    const tailOk = p1LsMedian == null || tailTh == null || (lsRow.p1_ls - p1LsMedian <= tailTh);
+    if(gainPseb > 0 && gainP1 >= regTh && gainP1 >= 0.5 * gainPseb && tailOk) return false;
+    return true;
   };
   const _winRefN = shrEditionKey === "d3" ? 3 : (shrEditionKey === "d7" ? 7 : 12);
   const _winLsReg = anomLsRegress(_winRefN);
@@ -1137,7 +1145,7 @@ function liveReadiness(){
     const regTh = anomLsRegress(n);
     const tailTh = anomLsTailGap(n);
     const reg = (!isFleet && prevV != null && n >= 3 && (
-      stageKey === "p1" ? isP1RegressBad(lsRow, regTh) : (v - prevV > regTh)
+      stageKey === "p1" ? isP1RegressBad(lsRow, regTh, tailTh) : (v - prevV > regTh)
     )) ? (v - prevV) : null;
     const tailGap = (!isFleet && stageKey === "p1" && n >= 3 && p1LsMedian != null && v - p1LsMedian > tailTh) ? (v - p1LsMedian) : null;
     const isBad = reg != null || tailGap != null;
@@ -1592,7 +1600,7 @@ function liveReadiness(){
         : 'title="【概率校准】P_seb 分布 LogScore（后台重算中，完成后自动显示）"', "P_seb_LS"],
         td:r=>shrSlot ? shrLsCell(shrLsBySt[r.station], "pseb", "P_seb", false, r.station) : shrPendingCell},
       {th:[shrSlot
-        ? `title="【概率校准】P1 融合层 LogScore（同帧严格可比）；当前窗较 P_seb 显著劣化 > +${_winLsReg.toFixed(2)} 或高出全队中位 > +${_winLsTail.toFixed(2)} 标红（按样本量缩放）"`
+        ? `title="【概率校准】P1 融合层 LogScore（同帧严格可比）；当前窗较 P_seb 显著劣化 > +${_winLsReg.toFixed(2)}（已排除 P1 仍大幅优于 P0 的善意回拉）或高出全队中位 > +${_winLsTail.toFixed(2)} 标红（按样本量缩放）"`
         : 'title="【概率校准】P1 分布 LogScore（后台重算中，完成后自动显示）"', "P1_LS"],
         td:r=>shrSlot ? shrLsCell(shrLsBySt[r.station], "p1", "P1", false, r.station) : shrPendingCell},
     ]],
@@ -1698,7 +1706,7 @@ function liveReadiness(){
         probs.push(`P_seb比P0劣化 +${dS.toFixed(2)}`);
         checks.add("查Stage-A物理算子/门控");
       }
-      if(isP1RegressBad(ls, regTh)){
+      if(isP1RegressBad(ls, regTh, tailTh)){
         modelIssue = true; score += 3 + d1 * 10;
         probs.push(`P1比P_seb劣化 +${d1.toFixed(2)}`);
         checks.add("查Stage-B融合权重");
@@ -1808,7 +1816,7 @@ function liveReadiness(){
       <div class="lc-legend-box var">
         <b>📐 概率校准（LS）与方差/分歧（σ² · 分歧° · σ_fut，随 3/7/15天 联动＋近3天箭头）</b>
         <ul>
-          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；随右上角统计窗口与 τ 下拉框联动。标红按样本量标准误自适应（当前窗：下游劣化 <code>&gt;+${_winLsReg.toFixed(2)}</code>，或 P1_LS 高出全队中位 <code>&gt;+${_winLsTail.toFixed(2)}</code>；15 天基线为 <code>+0.05 / +0.35</code>）。</li>
+          <li><b>P0_LS / P_seb_LS / P1_LS（概率校准，单位 nats）</b>：同帧负对数似然 <code>-ln P(真值)</code>，越小越准——<b>不是纯方差</b>，而是中心＋方差＋尾部的总账；默认近 15 天（右标附带近 3 天变化箭头），随右上角统计窗口与 τ 下拉框联动。标红按样本量标准误自适应（当前窗：下游劣化 <code>&gt;+${_winLsReg.toFixed(2)}</code> 且排除 P1 仍保留 ≥50% 物理核改善的善意回拉，或 P1_LS 高出全队中位 <code>&gt;+${_winLsTail.toFixed(2)}</code>；15 天基线为 <code>+0.05 / +0.35</code>）。</li>
           <li><b>偏方差（纯方差，单位 °C²）</b>：窗口内已结算订单偏移方差 σ²（下排标准差 σ，右标近 3 天变化）；≥5 腿且 <code>σ²≥1.80</code> 标红（全队均值约 1.22）。</li>
           <li><b>分歧°（输入端分歧，单位 °C）</b>：窗口内多模温度分歧度均值（下排 ×m 为动态放宽倍数，右标近 3 天变化，悬停看今日实时 <code>shape_spread_c</code>）；≥0.90° 黄、<code>≥1.50°</code> 红。</li>
           <li><b>σ_fut（条件尺度，单位 °C）</b>：同帧定格 τ 下 Stage-A 盘中物理条件尺度窗口均值（越小越锐利；下排 <code>×P0</code> 为相对同帧盘前标准差倍数，右标近 3 天变化）；<code>≥1.35° &amp; ≥1.35×P0</code> 标红（信息反常增熵）。</li>

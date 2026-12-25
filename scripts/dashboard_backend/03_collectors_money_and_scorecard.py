@@ -3418,7 +3418,7 @@ RENDER_CLOSED_STAGE_HIT_RATE_DAYS = "_closed_stage_hit_rate_days.json"
 STAGE_HIT_RATE_MEMO_SCHEMA = "stage_hit_rate_daily_v4"
 STAGE_HIT_RATE_DAYS = 30
 STAGE_HIT_RATE_DEFAULT_SLOT = "tau_050"
-STAGE_HIT_RATE_DEFAULT_EDITION = "d3"
+STAGE_HIT_RATE_DEFAULT_EDITION = "d15"
 STAGE_HIT_RATE_DAY_WINDOWS: tuple[tuple[str, str, int], ...] = (
     ("d3", "3天", 3),
     ("d7", "7天", 7),

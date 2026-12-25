@@ -1141,10 +1141,10 @@ function stageHitRateRenderInner(H){
   const editions = (H && typeof H.editions === "object" && H.editions) ? H.editions : null;
   const winOrder = Array.isArray(H && H.window_order) && H.window_order.length ? H.window_order : ["d3", "d7", "d15"];
   const defEdKey = (H && H.default_edition && editions && editions[H.default_edition])
-    ? H.default_edition : (editions && editions.d3 ? "d3" : winOrder[0]);
+    ? H.default_edition : (editions && editions.d15 ? "d15" : winOrder[winOrder.length - 1]);
   const editionKey = editions
     ? ((SHR_STATE.edition && editions[SHR_STATE.edition]) ? SHR_STATE.edition : defEdKey)
-    : "d3";
+    : "d15";
   SHR_STATE.edition = editionKey;
   const activeEd = editions ? editions[editionKey] : null;
   const slots = Array.isArray(activeEd ? activeEd.slots : H.slots) ? (activeEd ? activeEd.slots : H.slots) : [];
@@ -1458,7 +1458,7 @@ function stageHitRatePanel(){
   document.addEventListener("click", ev => {
     const edBtn = ev.target && ev.target.closest ? ev.target.closest("[data-shr-set-edition]") : null;
     if(edBtn){
-      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "d3";
+      SHR_STATE.edition = edBtn.dataset.shrSetEdition || "d15";
       try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();
@@ -1483,7 +1483,7 @@ function stageHitRatePanel(){
   document.addEventListener("change", ev => {
     const lcEdSel = ev.target && ev.target.matches && ev.target.matches("[data-lc-shr-edition]") ? ev.target : null;
     if(lcEdSel){
-      SHR_STATE.edition = lcEdSel.value || "d3";
+      SHR_STATE.edition = lcEdSel.value || "d15";
       try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerenderGateSection();
       rerender();
@@ -1491,7 +1491,7 @@ function stageHitRatePanel(){
     }
     const edSel = ev.target && ev.target.matches && ev.target.matches("[data-shr-edition]") ? ev.target : null;
     if(edSel){
-      SHR_STATE.edition = edSel.value || "d3";
+      SHR_STATE.edition = edSel.value || "d15";
       try{ localStorage.setItem("shr-window-days", SHR_STATE.edition); }catch(e){}
       rerender();
       rerenderGateSection();

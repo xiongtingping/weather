@@ -206,7 +206,7 @@ def test_collect_stage_hit_rate_daily_computes_fleet_clusters_stations_and_memo(
 def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_day_windows_3_7_15(
     tmp_path, monkeypatch
 ) -> None:
-    """Verify exact seb_bayes_p1.tau <= target_tau selection and d3 / d7 / d15 (default d3) day windows."""
+    """Verify exact seb_bayes_p1.tau <= target_tau selection and d3 / d7 / d15 (default d15) day windows."""
     monkeypatch.setattr(C, "SECTION_CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(C, "_now", lambda: datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc))
 
@@ -280,21 +280,23 @@ def test_collect_stage_hit_rate_daily_selects_by_true_seb_tau_and_day_windows_3_
 
     out = C.collect_stage_hit_rate_daily(conn, days=15)
     assert out["available"] is True
-    assert out["default_edition"] == "d3"
+    assert out["default_edition"] == "d15"
     assert out["window_order"] == ["d3", "d7", "d15"]
     assert set(out["editions"]) == {"d3", "d7", "d15"}
 
-    # Default d3 keeps ZSQD's newest 3 settled days (12-20, 12-21, 12-23) and picks true thermal tau=0.49 on 12-23
+    # d3 keeps ZSQD's newest 3 settled days (12-20, 12-21, 12-23) and picks true thermal tau=0.49 on 12-23
     d3_ed = out["editions"]["d3"]
     assert d3_ed["station_days"] == 3
-    s50_d3 = next(s for s in out["slots"] if s["key"] == "tau_050")
+    s50_d3 = next(s for s in d3_ed["slots"] if s["key"] == "tau_050")
     assert s50_d3["dates"] == ["2026-12-20", "2026-12-21", "2026-12-23"]
     assert s50_d3["summary"]["station_days"] == 3
     assert s50_d3["summary"]["p0_hit"] == 0.0
     assert s50_d3["summary"]["pseb_hit"] == 1.0
     assert s50_d3["summary"]["p1_hit"] == 1.0
 
-    # d7 and d15 include all 5 settled days, with P1 bias / MAE populated on every window
+    # Default d15 (and d7) include all 5 settled days, with P1 bias / MAE populated on every window
+    s50_def = next(s for s in out["slots"] if s["key"] == "tau_050")
+    assert s50_def["summary"]["station_days"] == 5
     assert out["editions"]["d7"]["station_days"] == 5
     assert out["editions"]["d15"]["station_days"] == 5
     assert s50_d3["summary"]["p1_err_n"] == 3
@@ -450,9 +452,9 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     const outPr = stageHitRateRenderInner(D.stage_hit_rate_daily);
     if (!outPr.includes("真值桶赋予概率")) throw new Error("prob mode missing title");
 
-    // Test d3 / d7 / d15 day windows (default d3)
+    // Test d3 / d7 / d15 day windows (default d15)
     const edPayload = Object.assign({{}}, D.stage_hit_rate_daily, {{
-      default_edition: "d3",
+      default_edition: "d15",
       window_order: ["d3", "d7", "d15"],
       editions: {{
         d3: {{
@@ -490,14 +492,14 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     SHR_STATE.scope = "ALL";
     SHR_STATE.metric = "hit";
     SHR_STATE.edition = null;
-    const outD3 = stageHitRateRenderInner(edPayload);
-    if (!outD3.includes("近 3天") || !outD3.includes("近 7天") || !outD3.includes("近 15天") || !outD3.includes("<svg")) {{
-      throw new Error("default d3/d7/d15 render missing buttons or svg");
+    const outDef = stageHitRateRenderInner(edPayload);
+    if (!outDef.includes("近 3天") || !outDef.includes("近 7天") || !outDef.includes("近 15天") || !outDef.includes('data-shr-set-edition="d15" data-active="1"') || !outDef.includes("<svg")) {{
+      throw new Error("default d15 render missing buttons, active state, or svg");
     }}
-    SHR_STATE.edition = "d15";
-    const outD15 = stageHitRateRenderInner(edPayload);
-    if (!outD15.includes('data-shr-set-edition="d15" data-active="1"') || !outD15.includes("<svg")) {{
-      throw new Error("d15 active state or svg missing");
+    SHR_STATE.edition = "d3";
+    const outD3 = stageHitRateRenderInner(edPayload);
+    if (!outD3.includes('data-shr-set-edition="d3" data-active="1"') || !outD3.includes("<svg")) {{
+      throw new Error("d3 active state or svg missing");
     }}
     console.log("OK");
     """
@@ -579,7 +581,7 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
       }},
       seb_edge_stop_lane: {{ by_station: {{}} }},
       stage_hit_rate_daily: {{
-        available: true, default_slot: "tau_050", default_edition: "d3", window_order: ["d3","d7","d15"],
+        available: true, default_slot: "tau_050", default_edition: "d15", window_order: ["d3","d7","d15"],
         editions: {{
           d3: {{ key:"d3", label:"3天", window_days:3, station_days:3, event_days:3, slots:[mkSlot(d3Dates, -0.10, 0.42, 0.92, 0.78, 3, d15Tuples.slice(-3))] }},
           d7: {{ key:"d7", label:"7天", window_days:7, station_days:7, event_days:7, slots:[mkSlot(d7Dates, +0.18, 0.65, 0.74, 0.95, 7, d15Tuples.slice(-7))] }},
@@ -587,6 +589,11 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
         }}
       }}
     }});
+    // Unset localStorage must default to d15
+    const hDef = ctx.__live();
+    if (!hDef.includes("均值偏差（15天）") || !hDef.includes("方差与分歧（15天）") || !hDef.includes("+0.28°")) {{
+      throw new Error("default window without localStorage should be d15");
+    }}
     store["shr-window-days"] = "d3";
     const h3 = ctx.__live();
     if (!h3.includes("均值偏差（3天）") || !h3.includes("方差与分歧（3天）")) throw new Error("missing d3 group headers");
@@ -620,6 +627,53 @@ def test_frontend_stage_hit_rate_renders_and_parses(tmp_path) -> None:
     const tfCount = (footRow[1].match(/<td\\b/g) || []).length;
     if (thCount !== tdCount || thCount !== tfCount) {{
       throw new Error(`placeholder column mismatch: th=${{thCount}} td=${{tdCount}} tf=${{tfCount}}`);
+    }}
+    // Regression guard for benign Stage-B rescue pullback vs genuine Stage-B regression:
+    // - ZHHH: P0_LS=2.88 -> P_seb_LS=0.77 -> P1_LS=1.24 (keeps 78% of P_seb gain over P0, not tail-high) => suppressed
+    // - RJTT: P0_LS=0.90 -> P_seb_LS=0.80 -> P1_LS=1.35 (worse than both P0 and P_seb) => flagged as P1比P_seb劣化
+    const mkP = ls => Math.exp(-ls);
+    const benignTuples = [[0,0,1,1,mkP(2.88),mkP(0.77),mkP(1.24)],[1,0,1,1,mkP(2.88),mkP(0.77),mkP(1.24)],[2,0,1,1,mkP(2.88),mkP(0.77),mkP(1.24)]];
+    const badTuples = [[0,1,1,0,mkP(0.90),mkP(0.80),mkP(1.35)],[1,1,1,0,mkP(0.90),mkP(0.80),mkP(1.35)],[2,1,1,0,mkP(0.90),mkP(0.80),mkP(1.35)]];
+    const okTuples = [[0,1,1,1,mkP(0.85),mkP(0.80),mkP(0.80)],[1,1,1,1,mkP(0.85),mkP(0.80),mkP(0.80)],[2,1,1,1,mkP(0.85),mkP(0.80),mkP(0.80)]];
+    ctx.__setD({{
+      live_readiness: {{
+        available: true,
+        stations: [
+          {{station:"ZHHH", station_label:"武汉", archetype:"G1_BASIN_VALLEY_FOG"}},
+          {{station:"RJTT", station_label:"东京", archetype:"G2_MARINE_STRATUS_COAST"}},
+          {{station:"ZUUU", station_label:"成都", archetype:"G1_BASIN_VALLEY_FOG"}}
+        ],
+        station_allowlist: ["ZHHH","RJTT","ZUUU"], station_exclusions: [], station_probation: [],
+        station_probation_waivers: [], station_probation_holds: [], auto_barred: []
+      }},
+      stage_hit_rate_daily: {{
+        available: true, default_slot: "tau_050", default_edition: "d3", window_order: ["d3"],
+        editions: {{
+          d3: {{
+            key:"d3", label:"3天", window_days:3, station_days:9, event_days:3,
+            slots:[{{
+              key:"tau_050", label:"正午 τ≤0.50", short:"τ≤0.50", tau:0.50, dates:d3Dates,
+              summary:{{station_days:9, event_days:3, median_tau:0.48, p0_hit:0.5, pseb_hit:0.8, p1_hit:0.7, p0_prob:0.4, pseb_prob:0.6, p1_prob:0.55}},
+              daily:[], cluster_daily:{{}},
+              stations:[
+                {{station:"ZHHH", label:"武汉", cluster:"C2_BASIN", n:3, p1_err_n:3, p1_bias_c:0.05, p1_mae_c:0.40}},
+                {{station:"RJTT", label:"东京", cluster:"C1_COAST", n:3, p1_err_n:3, p1_bias_c:0.05, p1_mae_c:0.40}},
+                {{station:"ZUUU", label:"成都", cluster:"C2_BASIN", n:3, p1_err_n:3, p1_bias_c:0.05, p1_mae_c:0.40}}
+              ],
+              station_daily:{{ ZHHH: benignTuples, RJTT: badTuples, ZUUU: okTuples }}
+            }}]
+          }}
+        }}
+      }}
+    }});
+    store["shr-window-days"] = "d3";
+    const hPullback = ctx.__live();
+    const issueHtml = hPullback.split("lc-issue-list")[1].split("lc-legend")[0];
+    if (issueHtml.includes("ZHHH")) {{
+      throw new Error("benign Stage-B rescue pullback on ZHHH should not appear in Top-5 problem list");
+    }}
+    if (!issueHtml.includes("RJTT") || !hPullback.includes("P1比P_seb劣化 +0.55")) {{
+      throw new Error("genuine Stage-B regression on RJTT must still be flagged");
     }}
     // Disabled Vercel publish must omit badge & health alerts
     ctx.__setD({{ vercel_publish_health: {{ available: true, health: "disabled", status: "disabled", reading: "已关闭" }} }});
