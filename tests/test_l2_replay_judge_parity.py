@@ -64,13 +64,17 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
         assert retired_seb_key not in cfg
 
     cfg_obs = lanes["obs_vs_fc_shift"]
+    assert cfg_obs["enable_sub_lane_b"] is False
     assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.35)
     assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.35)
     assert cfg_obs["max_tau_a"] == pytest.approx(0.50)
     assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
     assert cfg_obs["min_seb_edge_a"] == pytest.approx(0.0)
-    assert cfg_obs["min_ask_a"] == pytest.approx(0.05)
+    assert cfg_obs["min_ask_a"] == pytest.approx(0.01)
+    assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.06)
     assert cfg_obs["max_ask_a"] == pytest.approx(0.76)
+    assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
+    assert cfg["logit_market_prior_lambda_2b"] == pytest.approx(0.06)
     assert cfg_obs["min_tau_b"] == pytest.approx(0.45)
     assert cfg_obs["min_kelly_f_b"] == pytest.approx(0.25)
     assert cfg_obs["require_zone_zero_b"] is False
@@ -540,5 +544,75 @@ def test_plan_a_replay_judges_pass_stop_walk_ticks_and_honor_p1_bid_net() -> Non
     assert ev_def == ev_exp
     assert ev_def["exec_sell_px"] == pytest.approx(0.22)
     assert ev_def["trigger"] is False
+
+
+def test_option_a_logit_market_prior_blocks_rkpk_and_ksfo_while_keeping_high_conviction() -> None:
+    """Option A (`λ = 0.06` log-odds market-prior guardrail, `0.01` venue tick floor):
+    1) Blocks razor-thin `RKPK 12-25 9°C @ 0.10` (`49.0% vs 46.9%` flips mode back to `8°C`);
+    2) Preserves genuine high-conviction `65.0% @ 0.10` (`-> 60.9%`) early shifts;
+    3) Blocks parasitic `KSFO 12-24 2B` (`52-53°F @ 0.085 + 54-55°F @ 0.388`, `30.0%+44.2%=74.2% -> 71.8% < 72%`).
+    """
+    from bayes_basket_target.strategy_lanes import shrink_prob_logit_market_prior
+
+    # 1) RKPK 2026-12-25 12:06 KST: P_seb(8°C)=0.4694 (bid=0.87, ask=0.93), P_seb(9°C)=0.4900 (bid=0.06, ask=0.10)
+    p8_eff = shrink_prob_logit_market_prior(0.4694, ask=0.93, bid=0.87, mkt_lambda=0.06)
+    p9_eff = shrink_prob_logit_market_prior(0.4900, ask=0.10, bid=0.06, mkt_lambda=0.06)
+    assert p8_eff > 0.50 > p9_eff  # Mode flips back to P0 base bucket 8°C (zone=0 -> blocked!)
+
+    # 2) High-conviction 10x shift (65% vs 25% at ask=0.10, bid=0.08) is preserved
+    p_strong = shrink_prob_logit_market_prior(0.6500, ask=0.10, bid=0.08, mkt_lambda=0.06)
+    assert p_strong > 0.60
+
+    # 3) KSFO 2026-12-24 13:08 PST TAKER_2B: pe=(0.300, 0.442), quotes=(0.078/0.085, 0.380/0.388)
+    ordered = ["50-51°F", "52-53°F", "54-55°F", "56-57°F"]
+    belief = {
+        "seb_regime": "STEADY",
+        "pure_p1_mode": True,
+        "tau": 0.55,
+        "min_live_idx": 1,
+        "mode_idx": 2,
+        "mode_bucket": "54-55°F",
+        "mode_p_exec": 0.442,
+        "p1": {"50-51°F": 0.0, "52-53°F": 0.320, "54-55°F": 0.462, "56-57°F": 0.218},
+        "p_seb": {"50-51°F": 0.0, "52-53°F": 0.320, "54-55°F": 0.462, "56-57°F": 0.218},
+        "p_exec": {"50-51°F": 0.0, "52-53°F": 0.300, "54-55°F": 0.442, "56-57°F": 0.198},
+    }
+    bk = {
+        "ticks": (0.001, 0.001, 0.001, 0.001),
+        "ask_lvls": (((0.002, 50.0),), ((0.085, 50.0),), ((0.388, 50.0),), ((0.510, 50.0),)),
+        "bid_lvls": (((0.001, 50.0),), ((0.078, 50.0),), ((0.380, 50.0),), ((0.490, 50.0),)),
+        "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+    }
+    books = rlc.materialize_book_rows(ordered, bk)
+    base_cfg = {
+        **load_strategy_lanes()["lanes"]["seb_edge_stop"],
+        "enable_maker_wide": False,
+        "pair_min_leg_ask": 0.01,
+    }
+    # Without λ=0.06 (legacy λ=0.0): KSFO 2B slips through (0.300 + 0.442 = 0.742 >= 0.72)
+    sel_legacy = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=books,
+        hard_excluded_buckets=["50-51°F"],
+        local_hour=13,
+        settlement_unit="F",
+        cfg={**base_cfg, "logit_market_prior_lambda_2b": 0.0},
+    )
+    assert sel_legacy["selected"] is not None
+    assert sel_legacy["selected"]["execution_mode"] == "TAKER_2B"
+
+    # With live λ=0.06: KSFO 2B is cleanly blocked (0.280 + 0.438 = 0.718 < 0.72)
+    sel_live = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=books,
+        hard_excluded_buckets=["50-51°F"],
+        local_hour=13,
+        settlement_unit="F",
+        cfg={**base_cfg, "logit_market_prior_lambda_2b": 0.06},
+    )
+    assert sel_live["selected"] is None
+
 
 

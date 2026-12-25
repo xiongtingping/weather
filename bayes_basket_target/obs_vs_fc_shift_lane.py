@@ -105,6 +105,7 @@ from .strategy_lanes import (
     OBS_VS_FC_SHIFT_DEFAULT_SETTINGS,
     lane_settings,
     resolve_kelly_leg_sizing,
+    shrink_prob_logit_market_prior,
 )
 
 LANE = LANE_OBS_VS_FC_SHIFT
@@ -3369,18 +3370,35 @@ def plan_obs_vs_fc_shift(
                     hard_set_a = set(inputs.get("hard_excluded_buckets") or ())
                     p0_base_b = str(reading["p0_base_bucket"])
                     p0_base_i = ord_list.index(p0_base_b) if p0_base_b in ord_list else ml_i
+                    lam_mkt_a = max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_a")) or 0.0))
+                    eff_seb_by_bkt: dict[str, float] = {}
                     seb_mode_i = ml_i
                     best_seb_p = -1.0
                     for idx_b, b_nm in enumerate(ord_list):
                         if idx_b < ml_i or b_nm in hard_set_a:
                             continue
-                        pv = float(seb_probs.get(b_nm, 0.0))
+                        pv_raw = float(seb_probs.get(b_nm, 0.0))
+                        if lam_mkt_a > 0.0:
+                            r_b = rows_by_bucket.get(b_nm)
+                            q_b = yes_quote(r_b)
+                            tk_b = _finite_float((r_b or {}).get("price_tick_size")) if isinstance(r_b, Mapping) else None
+                            pv = shrink_prob_logit_market_prior(
+                                pv_raw,
+                                ask=q_b["ask"],
+                                bid=q_b["bid"],
+                                tick_size=tk_b,
+                                mkt_lambda=lam_mkt_a,
+                            )
+                        else:
+                            pv = pv_raw
+                        eff_seb_by_bkt[b_nm] = pv
                         if pv > best_seb_p:
                             best_seb_p = pv
                             seb_mode_i = idx_b
                     bucket = ord_list[seb_mode_i]
-                    seb_target_prob = float(seb_probs.get(bucket, 0.0))
-                    seb_p0_prob = float(seb_probs.get(p0_base_b, 0.0))
+                    seb_target_prob_raw = float(seb_probs.get(bucket, 0.0))
+                    seb_target_prob = eff_seb_by_bkt.get(bucket, seb_target_prob_raw)
+                    seb_p0_prob = eff_seb_by_bkt.get(p0_base_b, float(seb_probs.get(p0_base_b, 0.0)))
                     target_clamped_a = False
                     if seb_mode_i == p0_base_i:
                         z = 0
@@ -3388,7 +3406,9 @@ def plan_obs_vs_fc_shift(
                         z = max(-2, min(2, seb_mode_i - p0_base_i))
                     features_payload_a["seb_mode_bucket"] = bucket
                     features_payload_a["seb_target_prob"] = round(seb_target_prob, 4)
+                    features_payload_a["seb_target_prob_raw"] = round(seb_target_prob_raw, 4)
                     features_payload_a["seb_p0_base_prob"] = round(seb_p0_prob, 4)
+                    features_payload_a["logit_market_prior_lambda_a"] = round(lam_mkt_a, 4)
                     features_payload_a["zone"] = int(z)
                     features_payload_a["zone_label"] = ZONE_LABELS[int(z)]
                     common_a["zone"] = int(z)

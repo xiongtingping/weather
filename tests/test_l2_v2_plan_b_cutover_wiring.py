@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "2bed544ef0d09b8468a6047cae79fa0f0848ad3b3d725a1342eb1c20b9de4e4d"
+EXPECTED_LANES_V2_SHA256 = "0552163bee4902416d568bde4c2143c56cedbd2d41c2027c3c95cc86a09a70b6"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -49,10 +49,16 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     v2 = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)
     assert v2["source"] == "file"
     seb_v2 = v2["lanes"]["seb_edge_stop"]
+    obs_v2 = v2["lanes"]["obs_vs_fc_shift"]
     assert seb_v2["brake_mode"] == "p1_entropy_brake"
     assert seb_v2["brake_entropy_c"] == pytest.approx(0.062)
     assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
     assert seb_v2["min5_post_rounding_net_ev_filter"] is True
+    assert seb_v2["pair_min_leg_ask"] == pytest.approx(0.01)
+    assert seb_v2["logit_market_prior_lambda_2b"] == pytest.approx(0.06)
+    assert obs_v2["enable_sub_lane_b"] is False
+    assert obs_v2["min_ask_a"] == pytest.approx(0.01)
+    assert obs_v2["logit_market_prior_lambda_a"] == pytest.approx(0.06)
 
 
 def test_strategy_lanes_pointer_resolution_precedence_and_30s_rollback(

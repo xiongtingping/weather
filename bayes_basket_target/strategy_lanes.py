@@ -91,6 +91,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "baseline_a": "p0_mu_bucket",
     "min_ask_a": 0.05,
     "max_ask_a": 0.76,
+    "logit_market_prior_lambda_a": 0.0,
     "max_spread_a": 0.10,
     "spread_penalty_frac_a": 0.50,
     "spread_penalty_free_a": 0.0,
@@ -176,6 +177,8 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "enable_2b_cover": True,
     "min_hour_2b": 0,
     "min_tau_2b": 0.45,
+    "pair_min_leg_ask": 0.04,
+    "logit_market_prior_lambda_2b": 0.0,
     "min_pair_p_exec": 0.72,
     "min_leg_p_exec_2b": 0.18,
     "max_pair_cost_2b": 0.85,
@@ -431,6 +434,60 @@ def validate_lane_daily_cost(lane: str, value: Any) -> float:
     return cap
 
 
+DEFAULT_VENUE_MIN_TICK_PRICE = 0.01
+
+
+def shrink_prob_logit_market_prior(
+    p_raw: float | None,
+    *,
+    ask: float | None,
+    bid: float | None,
+    tick_size: float | None = DEFAULT_VENUE_MIN_TICK_PRICE,
+    mkt_lambda: float | None = 0.0,
+) -> float:
+    """Continuous zero-anchor Bayesian log-odds shrinkage toward market midpoint:
+    ``logit(p_eff) = (1 - mkt_lambda) * logit(p_raw) + mkt_lambda * logit(mid)``.
+
+    Returns ``float(p_raw)`` unchanged when ``mkt_lambda <= 0`` or quotes are absent.
+    """
+    if p_raw is None:
+        return 0.0
+    p_f = float(p_raw)
+    if not math.isfinite(p_f) or p_f <= 0.0:
+        return 0.0
+    if mkt_lambda is None:
+        return p_f
+    lam = float(mkt_lambda)
+    if not math.isfinite(lam) or lam <= 0.0:
+        return p_f
+    if ask is None:
+        return p_f
+    a_f = float(ask)
+    if not (math.isfinite(a_f) and 0.0 < a_f < 1.0):
+        return p_f
+    lam = min(1.0, lam)
+    tk = (
+        float(tick_size)
+        if (tick_size is not None and math.isfinite(float(tick_size)) and float(tick_size) > 0.0)
+        else DEFAULT_VENUE_MIN_TICK_PRICE
+    )
+    b_floor = 0.5 * tk
+    a_v = max(1e-4, min(1.0 - 1e-4, a_f))
+    b_f = float(bid) if (bid is not None and math.isfinite(float(bid)) and float(bid) > 0.0) else b_floor
+    b_v = max(b_floor, min(a_v, b_f))
+    mid_v = max(b_floor, min(1.0 - b_floor, 0.5 * (a_v + b_v)))
+
+    p_c = max(1e-6, min(1.0 - 1e-6, p_f))
+    lp = (1.0 - lam) * math.log(p_c / (1.0 - p_c)) + lam * math.log(mid_v / (1.0 - mid_v))
+    if lp >= 0.0:
+        z = math.exp(-min(lp, 60.0))
+        out = 1.0 / (1.0 + z)
+    else:
+        z = math.exp(max(lp, -60.0))
+        out = z / (1.0 + z)
+    return round(out, 6)
+
+
 def _venue_min_leg_notional_usdc(price: float, *, walk_ticks: int = 0) -> float:
     """Minimum Polymarket-legal single-leg notional (5-share & $1.00 marketable floor),
     evaluated at both ``price`` and ``min(0.99, price + 0.01 * walk_ticks)`` so FOK
@@ -523,6 +580,7 @@ __all__ = [
     "DAILY_COST_DIALS",
     "DEFAULT_LANES",
     "DEFAULT_PATH",
+    "DEFAULT_VENUE_MIN_TICK_PRICE",
     "ENV_VAR",
     "KNOWN_LANES",
     "KNOWN_STAGES",
@@ -544,6 +602,7 @@ __all__ = [
     "load_strategy_lanes",
     "opening_stages",
     "resolve_kelly_leg_sizing",
+    "shrink_prob_logit_market_prior",
     "validate_lane_daily_cost",
     "validate_lane_stake",
 ]

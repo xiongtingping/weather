@@ -621,7 +621,8 @@ def test_pause_flag_disarmed_config_and_daemon_wiring(tmp_path, monkeypatch) -> 
     assert lane_cfg["max_tau_a"] == 0.50
     assert lane_cfg["min_kelly_f_a"] == 0.15
     assert lane_cfg["min_seb_edge_a"] == 0.0
-    assert lane_cfg["min_ask_a"] == 0.05
+    assert lane_cfg["min_ask_a"] == 0.01
+    assert lane_cfg["logit_market_prior_lambda_a"] == 0.06
     assert lane_cfg["max_ask_a"] == 0.76
     assert lane_cfg["allowed_units_a"] == ["C"]
     assert lane_cfg["baseline_a"] == "p0_mu_bucket"

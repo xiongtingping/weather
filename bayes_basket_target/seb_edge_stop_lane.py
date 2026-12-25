@@ -107,6 +107,7 @@ from .strategy_lanes import (
     SEB_EDGE_STOP_DEFAULT_SETTINGS,
     lane_settings,
     resolve_kelly_leg_sizing,
+    shrink_prob_logit_market_prior,
 )
 
 LANE = LANE_SEB_EDGE_STOP
@@ -1651,6 +1652,8 @@ def select_seb_bsm_p1_action(
         min_csum = float(c.get("min_pair_cost_2b", 0.35))
         max_csum = float(c.get("max_pair_cost_2b", 0.85))
         max_sp_sum = float(c.get("max_pair_spread_sum_2b", 0.24))
+        min_leg_ask_2b = max(0.01, float(_finite_float(c.get("pair_min_leg_ask")) or 0.04))
+        lam_2b = max(0.0, float(_finite_float(c.get("logit_market_prior_lambda_2b")) or 0.0))
 
         for k in range(min_live_idx, len(ordered) - 1):
             b1_name, b2_name = ordered[k], ordered[k + 1]
@@ -1658,23 +1661,44 @@ def select_seb_bsm_p1_action(
                 continue
             if b1_name in blocked_set or b2_name in blocked_set:
                 continue
-            pe1, pe2 = float(p_exec.get(b1_name, 0.0)), float(p_exec.get(b2_name, 0.0))
-            if pe1 < min_leg_pe - 1e-9 or pe2 < min_leg_pe - 1e-9:
-                continue
-            pe_sum = round(pe1 + pe2, 6)
-            if pe_sum < min_pair_pe - 1e-9:
-                continue
             r1, r2 = by_bucket.get(b1_name), by_bucket.get(b2_name)
             f1, f2 = book_features(r1), book_features(r2)
             a1, a2 = _finite_float(f1.get("best_ask")), _finite_float(f2.get("best_ask"))
             bb1, bb2 = _finite_float(f1.get("best_bid")), _finite_float(f2.get("best_bid"))
             if a1 is None or a2 is None or bb1 is None or bb2 is None:
                 continue
+            if a1 < min_leg_ask_2b - 1e-9 or a2 < min_leg_ask_2b - 1e-9:
+                continue
             csum = round(a1 + a2, 6)
             if not (min_csum - 1e-9 <= csum <= max_csum + 1e-9):
                 continue
-            p1_sum = float(p1_map.get(b1_name, 0.0)) + float(p1_map.get(b2_name, 0.0))
-            ps_sum = float(ps_map.get(b1_name, 0.0)) + float(ps_map.get(b2_name, 0.0))
+            tk1 = _finite_float((r1 or {}).get("price_tick_size")) if isinstance(r1, Mapping) else None
+            tk2 = _finite_float((r2 or {}).get("price_tick_size")) if isinstance(r2, Mapping) else None
+            pe1 = shrink_prob_logit_market_prior(
+                float(p_exec.get(b1_name, 0.0)), ask=a1, bid=bb1, tick_size=tk1, mkt_lambda=lam_2b,
+            )
+            pe2 = shrink_prob_logit_market_prior(
+                float(p_exec.get(b2_name, 0.0)), ask=a2, bid=bb2, tick_size=tk2, mkt_lambda=lam_2b,
+            )
+            if pe1 < min_leg_pe - 1e-9 or pe2 < min_leg_pe - 1e-9:
+                continue
+            pe_sum = round(pe1 + pe2, 6)
+            if pe_sum < min_pair_pe - 1e-9:
+                continue
+            p1_1 = shrink_prob_logit_market_prior(
+                float(p1_map.get(b1_name, 0.0)), ask=a1, bid=bb1, tick_size=tk1, mkt_lambda=lam_2b,
+            )
+            p1_2 = shrink_prob_logit_market_prior(
+                float(p1_map.get(b2_name, 0.0)), ask=a2, bid=bb2, tick_size=tk2, mkt_lambda=lam_2b,
+            )
+            ps_1 = shrink_prob_logit_market_prior(
+                float(ps_map.get(b1_name, 0.0)), ask=a1, bid=bb1, tick_size=tk1, mkt_lambda=lam_2b,
+            )
+            ps_2 = shrink_prob_logit_market_prior(
+                float(ps_map.get(b2_name, 0.0)), ask=a2, bid=bb2, tick_size=tk2, mkt_lambda=lam_2b,
+            )
+            p1_sum = round(p1_1 + p1_2, 6)
+            ps_sum = round(ps_1 + ps_2, 6)
             if p1_sum < csum + min_confirm - 1e-9 or ((not pure_p1) and ps_sum < csum + min_confirm - 1e-9):
                 continue
             sp1 = _finite_float(f1.get("spread"))
@@ -1709,8 +1733,8 @@ def select_seb_bsm_p1_action(
                     "req_edge": round(req_2b, 6),
                     "leg_rows": (r1, r2),
                     "leg_probs": (
-                        {"p1": float(p1_map.get(b1_name, 0.0)), "p_seb": float(ps_map.get(b1_name, 0.0)), "p_exec": pe1, "bid": bb1, "ask": a1, "spread": sp1},
-                        {"p1": float(p1_map.get(b2_name, 0.0)), "p_seb": float(ps_map.get(b2_name, 0.0)), "p_exec": pe2, "bid": bb2, "ask": a2, "spread": sp2},
+                        {"p1": p1_1, "p_seb": ps_1, "p_exec": pe1, "bid": bb1, "ask": a1, "spread": sp1},
+                        {"p1": p1_2, "p_seb": ps_2, "p_exec": pe2, "bid": bb2, "ask": a2, "spread": sp2},
                     ),
                 }
                 if best_2b is None or sc2 > best_2b["score"]:
@@ -4401,17 +4425,35 @@ def plan_seb_edge_stop(
             cost_f = float(inc_2b["filled_cost_usdc"])
             pair_gid_comp = str(inc_2b["pair_group_id"])
             by_bkt_comp = {str(r.get("bucket")): r for r in book["buckets"] if isinstance(r, Mapping)}
+            row_f = by_bkt_comp.get(b_f)
+            feat_f = book_features(row_f)
+            bb_f = _finite_float(feat_f.get("best_bid"))
             row_m = by_bkt_comp.get(b_m)
             feat_m = book_features(row_m)
             ba_m = _finite_float(feat_m.get("best_ask"))
             bb_m = _finite_float(feat_m.get("best_bid"))
             sp_m = _finite_float(feat_m.get("spread"))
-            pe_f = float(belief["p_exec"].get(b_f, 0.0))
-            pe_m = float(belief["p_exec"].get(b_m, 0.0))
-            p1_f = float(belief["p1"].get(b_f, 0.0))
-            p1_m = float(belief["p1"].get(b_m, 0.0))
-            ps_f = float(belief["p_seb"].get(b_f, 0.0))
-            ps_m = float(belief["p_seb"].get(b_m, 0.0))
+            lam_2b_comp = max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_2b")) or 0.0))
+            tk_f_c = _finite_float((row_f or {}).get("price_tick_size")) if isinstance(row_f, Mapping) else None
+            tk_m_c = _finite_float((row_m or {}).get("price_tick_size")) if isinstance(row_m, Mapping) else None
+            pe_f = shrink_prob_logit_market_prior(
+                float(belief["p_exec"].get(b_f, 0.0)), ask=px_f, bid=bb_f, tick_size=tk_f_c, mkt_lambda=lam_2b_comp,
+            )
+            pe_m = shrink_prob_logit_market_prior(
+                float(belief["p_exec"].get(b_m, 0.0)), ask=ba_m, bid=bb_m, tick_size=tk_m_c, mkt_lambda=lam_2b_comp,
+            )
+            p1_f = shrink_prob_logit_market_prior(
+                float(belief["p1"].get(b_f, 0.0)), ask=px_f, bid=bb_f, tick_size=tk_f_c, mkt_lambda=lam_2b_comp,
+            )
+            p1_m = shrink_prob_logit_market_prior(
+                float(belief["p1"].get(b_m, 0.0)), ask=ba_m, bid=bb_m, tick_size=tk_m_c, mkt_lambda=lam_2b_comp,
+            )
+            ps_f = shrink_prob_logit_market_prior(
+                float(belief["p_seb"].get(b_f, 0.0)), ask=px_f, bid=bb_f, tick_size=tk_f_c, mkt_lambda=lam_2b_comp,
+            )
+            ps_m = shrink_prob_logit_market_prior(
+                float(belief["p_seb"].get(b_m, 0.0)), ask=ba_m, bid=bb_m, tick_size=tk_m_c, mkt_lambda=lam_2b_comp,
+            )
             pair_pe_c = round(pe_f + pe_m, 6)
             pair_p1_c = round(p1_f + p1_m, 6)
             pair_ps_c = round(ps_f + ps_m, 6)
@@ -4563,13 +4605,14 @@ def plan_seb_edge_stop(
 
             max_pair_c_2b = float(cfg.get("max_pair_cost_2b", 0.85))
             rem_px_cap_2b = round(max_pair_c_2b - px_f, 6)
+            min_leg_ask_2b_comp = max(0.01, float(_finite_float(cfg.get("pair_min_leg_ask")) or 0.04))
             if ba_m is None or not (0.0 < ba_m < 1.0):
                 refuse_2b_comp("pair_no_ask")
                 continue
-            if ba_m < 0.04 - 1e-12:
-                refuse_2b_comp(f"pair_leg_ask_low:{ba_m:.3f}<0.040")
+            if ba_m < min_leg_ask_2b_comp - 1e-12:
+                refuse_2b_comp(f"pair_leg_ask_low:{ba_m:.3f}<{min_leg_ask_2b_comp:.3f}")
                 continue
-            if rem_px_cap_2b < 0.04 - 1e-12 or ba_m > rem_px_cap_2b + 1e-12:
+            if rem_px_cap_2b < min_leg_ask_2b_comp - 1e-12 or ba_m > rem_px_cap_2b + 1e-12:
                 refuse_2b_comp(
                     f"pair_cost_above_cap:{px_f + ba_m:.3f}>{max_pair_c_2b:.3f}",
                     {"pair_cost_sum": round(px_f + ba_m, 6)},
@@ -5008,6 +5051,7 @@ def plan_seb_edge_stop(
                 if bool(cfg.get("kelly_sizing_enabled", False))
                 else max_pair_notional
             )
+            min_leg_ask_2b_cfg = max(0.01, float(_finite_float(cfg.get("pair_min_leg_ask")) or 0.04))
             sized_pair = dual_bucket_equal_payout_take(
                 r1,
                 r2,
@@ -5018,7 +5062,7 @@ def plan_seb_edge_stop(
                 min_shares_2=min_s2,
                 walk_ticks=walk_ticks,
                 max_pair_cost=float(cfg.get("max_pair_cost_2b", 0.85)),
-                min_leg_ask=0.04,
+                min_leg_ask=min_leg_ask_2b_cfg,
                 min_leg_depth_usdc=min_depth,
                 max_leg_notional_usdc=eff_leg_cap_2b,
                 max_pair_notional_usdc=eff_pair_cap_2b,

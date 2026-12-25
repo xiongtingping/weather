@@ -47,7 +47,11 @@ if str(ROOT) not in sys.path:
 from bayes_basket_target import obs_vs_fc_shift_lane as obs_lane
 from bayes_basket_target import seb_edge_stop_lane as seb_lane
 from bayes_basket_target.lane_common import is_overnight_frontal_peak_locked, morning_solar_tau_refusal
-from bayes_basket_target.strategy_lanes import load_strategy_lanes, resolve_kelly_leg_sizing
+from bayes_basket_target.strategy_lanes import (
+    load_strategy_lanes,
+    resolve_kelly_leg_sizing,
+    shrink_prob_logit_market_prior,
+)
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -403,8 +407,9 @@ def simulate_joint_portfolio(
     max_h2p_neg_a = float(p.get("max_h2p_neg_a", cfg_obs.get("max_h2p_neg_a") or 99.0))
     tau_edge_k_a = float(p.get("tau_edge_k_a", cfg_obs.get("tau_edge_k_a", 0.0) or 0.0))
     tau_mature_a = float(p.get("tau_mature_a", cfg_obs.get("tau_mature_a", 0.25) or 0.25))
-    min_ask_a = float(p.get("min_ask_a", cfg_obs.get("min_ask_a", 0.05)))
+    min_ask_a = float(p.get("min_ask_a", cfg_obs.get("min_ask_a", 0.01)))
     max_ask_a = float(p.get("max_ask_a", cfg_obs.get("max_ask_a", 0.76)))
+    lam_mkt_a = max(0.0, float(p.get("logit_market_prior_lambda_a", cfg_obs.get("logit_market_prior_lambda_a", 0.0)) or 0.0))
     min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.0) or 0.0))
     min_edge_a_rest = float(p.get("min_seb_edge_a", cfg_obs.get("min_seb_edge_a", 0.0) or 0.0))
     min_kelly_f_a = float(p.get("min_kelly_f_a", cfg_obs.get("min_kelly_f_a", 0.0) or 0.0))
@@ -452,6 +457,8 @@ def simulate_joint_portfolio(
         cfg_seb["steady_min_kelly_f"] = max(float(cfg_seb.get("steady_min_kelly_f", 0.0) or 0.0), all_regime_kelly_f)
     if "pair_min_leg_ask_seb" in p:
         cfg_seb["pair_min_leg_ask"] = float(p["pair_min_leg_ask_seb"])
+    if "logit_market_prior_lambda_2b" in p:
+        cfg_seb["logit_market_prior_lambda_2b"] = float(p["logit_market_prior_lambda_2b"])
     enable_seb_2b = bool(p.get("enable_seb_2b", True))
 
     frames = panel["frames"]
@@ -668,7 +675,23 @@ def simulate_joint_portfolio(
                         p0_base_i = ordered.index(str(reading["p0_base_bucket"]))
                         live_ks = [i for i in range(ml_i, K) if i not in ex_set]
                         if live_ks:
-                            sel_vec = [float(joint["p_exec"].get(b, 0.0)) for b in ordered] if use_p_exec_a else pseb_vec
+                            if use_p_exec_a:
+                                sel_vec = [float(joint["p_exec"].get(b, 0.0)) for b in ordered]
+                            elif lam_mkt_a > 0.0:
+                                sel_vec = [
+                                    shrink_prob_logit_market_prior(
+                                        float(pseb_vec[i]),
+                                        ask=bk["asks"][i],
+                                        bid=bk["bids"][i],
+                                        tick_size=(ticks_arr[i] if i < len(ticks_arr) else 0.01),
+                                        mkt_lambda=lam_mkt_a,
+                                    )
+                                    if (i not in ex_set and bk["asks"][i] is not None)
+                                    else float(pseb_vec[i])
+                                    for i in range(K)
+                                ]
+                            else:
+                                sel_vec = pseb_vec
                             mode_i = max(live_ks, key=lambda idx: float(sel_vec[idx]))
                             bkt_a = ordered[mode_i]
                             target_p = float(sel_vec[mode_i])
@@ -1022,7 +1045,7 @@ def simulate_joint_portfolio(
                 elif enable_seb_2b and isinstance(selected, Mapping) and selected.get("execution_mode") == "TAKER_2B" and seb_rounds == 0:
                     b1_s, b2_s = selected["buckets"]
                     i1, i2 = ordered.index(str(b1_s)), ordered.index(str(b2_s))
-                    min_leg_2b = float(p.get("pair_min_leg_ask_seb", 0.04))
+                    min_leg_2b = max(0.01, float(p.get("pair_min_leg_ask_seb", cfg_seb.get("pair_min_leg_ask", 0.04))))
                     min_ratio_2b = float(p.get("pair_min_ratio_seb", 0.0))
                     a1_s, a2_s = bk["asks"][i1], bk["asks"][i2]
                     ratio_ok = True
@@ -1062,13 +1085,22 @@ def simulate_joint_portfolio(
                             max_pair_notional_usdc=eff_pair_cap_2b,
                         )
                         if not pt2.get("refusal"):
-                            # P0-7: Post-walk confirm & spread-adjusted Kelly edge re-check matching `seb_edge_stop_lane.py:4385-4405`
+                            # P0-7: Post-walk confirm & spread-adjusted Kelly edge re-check matching `seb_edge_stop_lane.py`
                             seb_pure_p1_2b = seb_lane.is_pure_p1_mode(belief=joint_seb, cfg=cfg_seb)
                             walked_csum_2b = float(pt2["pair_cost_sum"])
                             min_conf_2b = float(cfg_seb.get("min_model_confirm_edge", 0.04))
-                            p1_sum_2b = float(p1_vec[i1] + p1_vec[i2])
-                            ps_sum_2b = float(pseb_vec[i1] + pseb_vec[i2])
-                            pe_sum_2b = float(joint_seb["p_exec"][str(b1_s)]) + float(joint_seb["p_exec"][str(b2_s)])
+                            leg_probs_2b = selected.get("leg_probs")
+                            if isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2:
+                                lp1_2b, lp2_2b = leg_probs_2b[0], leg_probs_2b[1]
+                                p1_1_w, p1_2_w = float(lp1_2b["p1"]), float(lp2_2b["p1"])
+                                ps_1_w, ps_2_w = float(lp1_2b["p_seb"]), float(lp2_2b["p_seb"])
+                                pe_sum_2b = float(lp1_2b["p_exec"]) + float(lp2_2b["p_exec"])
+                            else:
+                                p1_1_w, p1_2_w = float(p1_vec[i1]), float(p1_vec[i2])
+                                ps_1_w, ps_2_w = float(pseb_vec[i1]), float(pseb_vec[i2])
+                                pe_sum_2b = float(joint_seb["p_exec"][str(b1_s)]) + float(joint_seb["p_exec"][str(b2_s)])
+                            p1_sum_2b = p1_1_w + p1_2_w
+                            ps_sum_2b = ps_1_w + ps_2_w
                             if p1_sum_2b < walked_csum_2b + min_conf_2b - 1e-9 or ((not seb_pure_p1_2b) and ps_sum_2b < walked_csum_2b + min_conf_2b - 1e-9):
                                 return
                             sp_pen_2b = float(cfg_seb.get("spread_penalty_k", 0.35))
@@ -1088,8 +1120,8 @@ def simulate_joint_portfolio(
                             q1, c1 = float(l1["shares"]), float(l1["cost_usdc"])
                             q2, c2 = float(l2["shares"]), float(l2["cost_usdc"])
                             tot_c = float(pt2["total_cost_usdc"])
-                            ev_p1_2b = q1 * float(p1_vec[i1]) + q2 * float(p1_vec[i2])
-                            ev_ps_2b = q1 * float(pseb_vec[i1]) + q2 * float(pseb_vec[i2])
+                            ev_p1_2b = q1 * p1_1_w + q2 * p1_2_w
+                            ev_ps_2b = q1 * ps_1_w + q2 * ps_2_w
                             ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)
                             min_ev_roi_2b = float(cfg_seb.get("min_pair_share_ev_roi_2b", 0.06))
                             if tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):

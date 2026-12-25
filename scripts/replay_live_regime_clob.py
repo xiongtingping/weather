@@ -1749,7 +1749,7 @@ def simulate_seb_regime(
                     if bool(cfg_sel.get("kelly_sizing_enabled", False))
                     else float(cfg_sel.get("max_pair_notional_usdc", 4.5))
                 )
-                min_leg_2b = float(abl.get("pair_min_leg_ask", 0.04))
+                min_leg_2b = max(0.01, float(abl.get("pair_min_leg_ask", cfg_sel.get("pair_min_leg_ask", 0.04))))
                 tick_2b_1 = book_rows_cur[i1].get("price_tick_size") or (ticks_arr[i1] if i1 < len(ticks_arr) else 0.01)
                 tick_2b_2 = book_rows_cur[i2].get("price_tick_size") or (ticks_arr[i2] if i2 < len(ticks_arr) else 0.01)
                 pt2 = seb_lane.dual_bucket_equal_payout_take(
@@ -1769,12 +1769,21 @@ def simulate_seb_regime(
                 )
                 if pt2.get("refusal"):
                     continue
-                # P0-7: Post-walk confirm & spread-adjusted Kelly edge re-check matching `seb_edge_stop_lane.py:4385-4405`
+                # P0-7: Post-walk confirm & spread-adjusted Kelly edge re-check matching `seb_edge_stop_lane.py`
                 walked_csum_2b = float(pt2["pair_cost_sum"])
                 min_conf_2b = float(cfg_sel.get("min_model_confirm_edge", 0.04))
-                p1_sum = float(p1_vec[i1] + p1_vec[i2])
-                ps_sum = float(pseb_vec[i1] + pseb_vec[i2])
-                pe_orig_2b = float(joint["p_exec"][b1_nm]) + float(joint["p_exec"][b2_nm])
+                leg_probs_2b = selected.get("leg_probs")
+                if isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2:
+                    lp1_2b, lp2_2b = leg_probs_2b[0], leg_probs_2b[1]
+                    p1_1_w, p1_2_w = float(lp1_2b["p1"]), float(lp2_2b["p1"])
+                    ps_1_w, ps_2_w = float(lp1_2b["p_seb"]), float(lp2_2b["p_seb"])
+                    pe_orig_2b = float(lp1_2b["p_exec"]) + float(lp2_2b["p_exec"])
+                else:
+                    p1_1_w, p1_2_w = float(p1_vec[i1]), float(p1_vec[i2])
+                    ps_1_w, ps_2_w = float(pseb_vec[i1]), float(pseb_vec[i2])
+                    pe_orig_2b = float(joint["p_exec"][b1_nm]) + float(joint["p_exec"][b2_nm])
+                p1_sum = p1_1_w + p1_2_w
+                ps_sum = ps_1_w + ps_2_w
                 if p1_sum < walked_csum_2b + min_conf_2b - 1e-9 or ((not pure_p1_cfg) and ps_sum < walked_csum_2b + min_conf_2b - 1e-9):
                     continue
                 sp_pen_2b = float(cfg_sel.get("spread_penalty_k", 0.35))
@@ -1794,8 +1803,8 @@ def simulate_seb_regime(
                 q2_s = float(pt2["legs"][1]["shares"])
                 tot_c_s = round(float(pt2["total_cost_usdc"]), 4)
                 min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))
-                ev_p1_2b = q1_s * float(p1_vec[i1]) + q2_s * float(p1_vec[i2])
-                ev_ps_2b = q1_s * float(pseb_vec[i1]) + q2_s * float(pseb_vec[i2])
+                ev_p1_2b = q1_s * p1_1_w + q2_s * p1_2_w
+                ev_ps_2b = q1_s * ps_1_w + q2_s * ps_2_w
                 ev_chk_2b = ev_p1_2b if pure_p1_cfg else min(ev_p1_2b, ev_ps_2b)
                 if tot_c_s <= 0.0 or ev_chk_2b < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
                     continue
