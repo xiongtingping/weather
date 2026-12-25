@@ -92,6 +92,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "min_ask_a": 0.05,
     "max_ask_a": 0.76,
     "logit_market_prior_lambda_a": 0.0,
+    "enable_p0_variance_precision_ratio_a": False,
     "max_spread_a": 0.10,
     "spread_penalty_frac_a": 0.50,
     "spread_penalty_free_a": 0.0,
@@ -437,6 +438,29 @@ def validate_lane_daily_cost(lane: str, value: Any) -> float:
 DEFAULT_VENUE_MIN_TICK_PRICE = 0.01
 
 
+def p0_intraday_variance_precision_ratio(
+    p0_var_c2: float | None,
+    sigma_fut_c: float | None,
+) -> float:
+    """0-DOF Gaussian Fisher-information precision ratio ``min(1.0, Var(P0) / sigma_fut^2)``.
+
+    Returns ``1.0`` (zero haircut) whenever intraday physical uncertainty ``sigma_fut_c``
+    is at least as sharp as pre-market ``P0`` (``sigma_fut^2 <= Var(P0)``) or when either
+    variance input is unavailable/degenerate. Scales down fat-tail variance-inflation
+    probabilities strictly by ``Var(P0) / sigma_fut^2`` when ``sigma_fut^2 > Var(P0)``.
+    """
+    if p0_var_c2 is None or sigma_fut_c is None:
+        return 1.0
+    v0 = float(p0_var_c2)
+    sf = float(sigma_fut_c)
+    if not (math.isfinite(v0) and math.isfinite(sf)) or v0 <= 1e-6 or sf <= 1e-6:
+        return 1.0
+    vf = sf * sf
+    if vf <= v0:
+        return 1.0
+    return round(min(1.0, v0 / vf), 6)
+
+
 def shrink_prob_logit_market_prior(
     p_raw: float | None,
     *,
@@ -601,6 +625,7 @@ __all__ = [
     "lane_settings",
     "load_strategy_lanes",
     "opening_stages",
+    "p0_intraday_variance_precision_ratio",
     "resolve_kelly_leg_sizing",
     "shrink_prob_logit_market_prior",
     "validate_lane_daily_cost",

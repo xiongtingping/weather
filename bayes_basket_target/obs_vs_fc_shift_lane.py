@@ -104,6 +104,7 @@ from .strategy_lanes import (
     LANE_SEB_EDGE_STOP,
     OBS_VS_FC_SHIFT_DEFAULT_SETTINGS,
     lane_settings,
+    p0_intraday_variance_precision_ratio,
     resolve_kelly_leg_sizing,
     shrink_prob_logit_market_prior,
 )
@@ -576,6 +577,9 @@ def obs_vs_fc_shift_reading(
     p0_mode_center_c = float(centers_c[p0_mode_idx])
     p0_mu_bucket_center_c = float(centers_c[p0_mu_idx])
     p0_base_center_c = float(centers_c[p0_base_idx])
+    p0_dist_mu_c = sum(p * float(c) for p, c in zip(p0_vec, centers_c))
+    p0_var_c2 = sum(p * ((float(c) - p0_dist_mu_c) ** 2) for p, c in zip(p0_vec, centers_c))
+    p0_prec_ratio = p0_intraday_variance_precision_ratio(p0_var_c2, _finite_float(sigma_fut_c))
     mkt_mode_center_c = float(centers_c[mkt_mode_idx])
     mkt_mu_c = sum(q * c for q, c in zip(q_vec, centers_c))
     implied_tmax_c = float(p0_mu_c) + float(delta_v10_c)
@@ -665,6 +669,8 @@ def obs_vs_fc_shift_reading(
         "threshold_mode_a": threshold_mode_a_eff,
         "sigma_fut_c": round(float(sigma_fut_c), 4) if _finite_float(sigma_fut_c) is not None else None,
         "sigma_tilde": sigma_tilde,
+        "p0_var_c2": round(p0_var_c2, 6),
+        "p0_variance_precision_ratio": p0_prec_ratio,
         "thresholds_a_effective": resolved_th_a,
         "p0_mode_idx": p0_mode_idx,
         "p0_mode_bucket": ordered[p0_mode_idx],
@@ -3371,6 +3377,11 @@ def plan_obs_vs_fc_shift(
                     p0_base_b = str(reading["p0_base_bucket"])
                     p0_base_i = ord_list.index(p0_base_b) if p0_base_b in ord_list else ml_i
                     lam_mkt_a = max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_a")) or 0.0))
+                    g_prec_a = (
+                        float(_finite_float(reading.get("p0_variance_precision_ratio")) or 1.0)
+                        if bool(cfg.get("enable_p0_variance_precision_ratio_a", False))
+                        else 1.0
+                    )
                     eff_seb_by_bkt: dict[str, float] = {}
                     seb_mode_i = ml_i
                     best_seb_p = -1.0
@@ -3391,6 +3402,7 @@ def plan_obs_vs_fc_shift(
                             )
                         else:
                             pv = pv_raw
+                        pv = round(pv * g_prec_a, 6)
                         eff_seb_by_bkt[b_nm] = pv
                         if pv > best_seb_p:
                             best_seb_p = pv
@@ -3409,6 +3421,7 @@ def plan_obs_vs_fc_shift(
                     features_payload_a["seb_target_prob_raw"] = round(seb_target_prob_raw, 4)
                     features_payload_a["seb_p0_base_prob"] = round(seb_p0_prob, 4)
                     features_payload_a["logit_market_prior_lambda_a"] = round(lam_mkt_a, 4)
+                    features_payload_a["p0_variance_precision_ratio_a"] = round(g_prec_a, 4)
                     features_payload_a["zone"] = int(z)
                     features_payload_a["zone_label"] = ZONE_LABELS[int(z)]
                     common_a["zone"] = int(z)

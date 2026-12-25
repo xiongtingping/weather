@@ -410,6 +410,9 @@ def simulate_joint_portfolio(
     min_ask_a = float(p.get("min_ask_a", cfg_obs.get("min_ask_a", 0.01)))
     max_ask_a = float(p.get("max_ask_a", cfg_obs.get("max_ask_a", 0.76)))
     lam_mkt_a = max(0.0, float(p.get("logit_market_prior_lambda_a", cfg_obs.get("logit_market_prior_lambda_a", 0.0)) or 0.0))
+    enable_p0_var_prec_a = bool(
+        p.get("enable_p0_variance_precision_ratio_a", cfg_obs.get("enable_p0_variance_precision_ratio_a", False))
+    )
     min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.0) or 0.0))
     min_edge_a_rest = float(p.get("min_seb_edge_a", cfg_obs.get("min_seb_edge_a", 0.0) or 0.0))
     min_kelly_f_a = float(p.get("min_kelly_f_a", cfg_obs.get("min_kelly_f_a", 0.0) or 0.0))
@@ -694,8 +697,13 @@ def simulate_joint_portfolio(
                                 sel_vec = pseb_vec
                             mode_i = max(live_ks, key=lambda idx: float(sel_vec[idx]))
                             bkt_a = ordered[mode_i]
-                            target_p = float(sel_vec[mode_i])
-                            p0_base_p = float(sel_vec[p0_base_i]) if p0_base_i not in ex_set else 0.0
+                            g_prec_a = (
+                                float(reading.get("p0_variance_precision_ratio", 1.0))
+                                if enable_p0_var_prec_a
+                                else 1.0
+                            )
+                            target_p = round(float(sel_vec[mode_i]) * g_prec_a, 6)
+                            p0_base_p = round(float(sel_vec[p0_base_i]) * g_prec_a, 6) if p0_base_i not in ex_set else 0.0
                             z_a = 0 if mode_i == p0_base_i else max(-2, min(2, mode_i - p0_base_i))
 
                             cold_ref = None

@@ -71,7 +71,8 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
     assert cfg_obs["min_seb_edge_a"] == pytest.approx(0.0)
     assert cfg_obs["min_ask_a"] == pytest.approx(0.01)
-    assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.06)
+    assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.0)
+    assert cfg_obs["enable_p0_variance_precision_ratio_a"] is True
     assert cfg_obs["max_ask_a"] == pytest.approx(0.76)
     assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
     assert cfg["logit_market_prior_lambda_2b"] == pytest.approx(0.06)
@@ -546,22 +547,53 @@ def test_plan_a_replay_judges_pass_stop_walk_ticks_and_honor_p1_bid_net() -> Non
     assert ev_def["trigger"] is False
 
 
-def test_option_a_logit_market_prior_blocks_rkpk_and_ksfo_while_keeping_high_conviction() -> None:
-    """Option A (`λ = 0.06` log-odds market-prior guardrail, `0.01` venue tick floor):
-    1) Blocks razor-thin `RKPK 12-25 9°C @ 0.10` (`49.0% vs 46.9%` flips mode back to `8°C`);
-    2) Preserves genuine high-conviction `65.0% @ 0.10` (`-> 60.9%`) early shifts;
-    3) Blocks parasitic `KSFO 12-24 2B` (`52-53°F @ 0.085 + 54-55°F @ 0.388`, `30.0%+44.2%=74.2% -> 71.8% < 72%`).
+def test_plan_i1a_obsa_variance_precision_ratio_keeps_rkpk_blocks_zggg_and_seb2b_blocks_ksfo() -> None:
+    """Plan I-1a (`λ_A = 0.0` zero market shrinkage + 0-DOF `min(1, Var(P0)/sigma_fut^2)` on `OBS_A`,
+    paired with `λ_2B = 0.06` on `TAKER_2B`):
+    1) Preserves `RKPK 12-25 9°C @ 0.10` 100% unshrunk (`sigma_fut=0.5339 < sigma_P0 -> g_prec=1.0`,
+       `P_eff(9°C)=0.4900 > P_eff(8°C)=0.4694`, capturing the 9x contrarian reversal!);
+    2) Blocks variance-inflated fat-tail `ZGGG 12-14 17°C @ 0.148` (`Var(P0)=0.81, sigma_fut=1.60 -> g_prec=0.3164`,
+       `P_eff=0.310 * 0.3164 = 0.0981 < ask 0.148`) with zero market-price dependency;
+    3) Keeps parasitic `KSFO 12-24 2B` (`52-53°F @ 0.085 + 54-55°F @ 0.388`) blocked via `λ_2B = 0.06`.
     """
-    from bayes_basket_target.strategy_lanes import shrink_prob_logit_market_prior
+    from bayes_basket_target import obs_vs_fc_shift_lane as obs_lane
+    from bayes_basket_target.strategy_lanes import p0_intraday_variance_precision_ratio
 
-    # 1) RKPK 2026-12-25 12:06 KST: P_seb(8°C)=0.4694 (bid=0.87, ask=0.93), P_seb(9°C)=0.4900 (bid=0.06, ask=0.10)
-    p8_eff = shrink_prob_logit_market_prior(0.4694, ask=0.93, bid=0.87, mkt_lambda=0.06)
-    p9_eff = shrink_prob_logit_market_prior(0.4900, ask=0.10, bid=0.06, mkt_lambda=0.06)
-    assert p8_eff > 0.50 > p9_eff  # Mode flips back to P0 base bucket 8°C (zone=0 -> blocked!)
+    # 1) RKPK 2026-12-25 12:06 KST: P0=[7°C:0.163, 8°C:0.556, 9°C:0.239, 10°C:0.042], sigma_fut=0.5339°C
+    ord_rk = ["<=7°C", "8°C", "9°C", ">=10°C"]
+    geom_rk = finite_geometry(
+        ord_rk,
+        {"<=7°C": [None, 7.5], "8°C": [7.5, 8.5], "9°C": [8.5, 9.5], ">=10°C": [9.5, None]},
+    )
+    bk_rk = rlc.materialize_book_rows(
+        ord_rk,
+        {
+            "ticks": (0.01, 0.01, 0.01, 0.01),
+            "ask_lvls": (((0.03, 50.0),), ((0.93, 50.0),), ((0.10, 50.0),), ((0.02, 50.0),)),
+            "bid_lvls": (((0.01, 50.0),), ((0.87, 50.0),), ((0.06, 50.0),), ((0.01, 50.0),)),
+        },
+    )
+    rd_rk = obs_lane.obs_vs_fc_shift_reading(
+        p0_probabilities={"<=7°C": 0.163, "8°C": 0.556, "9°C": 0.239, ">=10°C": 0.042},
+        geometry=geom_rk,
+        p0_mu_c=8.4788,
+        delta_v10_c=0.103,
+        sky_forcing_c=-0.0035,
+        book_buckets=bk_rk,
+        hard_excluded_buckets=["<=7°C"],
+        baseline_a="p0_mu_bucket",
+        sigma_fut_c=0.5339,
+        threshold_mode_a="sigma_fut_v1",
+    )
+    assert rd_rk["state"] == "complete"
+    assert rd_rk["p0_variance_precision_ratio"] == pytest.approx(1.0)
+    assert 0.4900 * rd_rk["p0_variance_precision_ratio"] == pytest.approx(0.4900)
 
-    # 2) High-conviction 10x shift (65% vs 25% at ask=0.10, bid=0.08) is preserved
-    p_strong = shrink_prob_logit_market_prior(0.6500, ask=0.10, bid=0.08, mkt_lambda=0.06)
-    assert p_strong > 0.60
+    # 2) ZGGG 2026-12-14 variance-inflated fat-tail shift: Var(P0)=0.81°C², sigma_fut=1.60°C
+    g_zggg = p0_intraday_variance_precision_ratio(0.81, 1.60)
+    assert g_zggg == pytest.approx(0.81 / 2.56, abs=1e-6)
+    p_eff_zggg = 0.310 * g_zggg
+    assert p_eff_zggg < 0.148  # Fat-tail 31% probability shrinks to 9.8% (< ask 0.148 -> blocked!)
 
     # 3) KSFO 2026-12-24 13:08 PST TAKER_2B: pe=(0.300, 0.442), quotes=(0.078/0.085, 0.380/0.388)
     ordered = ["50-51°F", "52-53°F", "54-55°F", "56-57°F"]
