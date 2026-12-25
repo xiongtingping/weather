@@ -2249,6 +2249,15 @@ _SEB_SCALE_SLOT_SPECS: tuple[tuple[int, str, str, str], ...] = (
     (14, "thermal_exh_sc", "过峰热力耗竭尺度收敛", "free"),
 )
 
+# G1-Forcing: upper-air/BLH slots whose NWP profile resolution differs between CONUS (3km HRRR/NBM) and INTL (25km GFS).
+_SEB_UPPER_AIR_REGIME_MEAN_SLOTS: frozenset[int] = frozenset({18, 19, 20})
+_SEB_UPPER_AIR_REGIME_SCALE_SLOTS: frozenset[int] = frozenset({8, 9})
+
+
+def _seb_forcing_regime(station_id: str) -> str:
+    """Classify station NWP upper-air forcing regime by ICAO CONUS prefix (K* -> US, else INTL)."""
+    return "US" if str(station_id or "").strip().upper().startswith("K") else "INTL"
+
 _SEB_POOL_SLOT_SPECS: tuple[tuple[int, str, str, str, str], ...] = (
     (0, "a0", "信息权重 w_raw", "太阳进度基线截距", "截距/logit"),
     (1, "a1", "信息权重 w_raw", "太阳进度一次项 (×τ)", "无硬锁(同向)"),
@@ -2503,6 +2512,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     dyn_vals: dict[str, list[float]] = {"b0": [], "rho05": [], "nu": [], "s0": [], "c_tau": []}
     mean_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_mean_specs}
     scale_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_scale_specs}
+    mean_regime_vals: dict[tuple[int, str], list[float]] = {}
+    scale_regime_vals: dict[tuple[int, str], list[float]] = {}
     for _st_code, _seas, vec in parsed_ss:
         a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
         z = max(-15.0, min(15.0, a0 + 0.5 * a1 + 0.25 * a2))
@@ -2511,16 +2522,25 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         dyn_vals["nu"].append(2.5 + math.exp(max(-2.0, min(3.0, float(vec[48])))))
         dyn_vals["s0"].append(float(vec[33]))
         dyn_vals["c_tau"].append(float(vec[34]))
+        _reg = _seb_forcing_regime(_st_code)
         for idx, *_ in active_mean_specs:
             if _is_slot_eligible("mean", idx, _st_code):
-                mean_vals_by_idx[idx].append(float(vec[4 + idx]))
+                _mv = float(vec[4 + idx])
+                mean_vals_by_idx[idx].append(_mv)
+                if idx in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS:
+                    mean_regime_vals.setdefault((idx, _reg), []).append(_mv)
         for idx, *_ in active_scale_specs:
             if _is_slot_eligible("scale", idx, _st_code):
-                scale_vals_by_idx[idx].append(float(vec[33 + idx]))
+                _sv = float(vec[33 + idx])
+                scale_vals_by_idx[idx].append(_sv)
+                if idx in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS:
+                    scale_regime_vals.setdefault((idx, _reg), []).append(_sv)
 
     dyn_med_mad = {k: _med_mad(vs) for k, vs in dyn_vals.items()}
     mean_med_mad = {idx: _med_mad(vs) for idx, vs in mean_vals_by_idx.items()}
     scale_med_mad = {idx: _med_mad(vs) for idx, vs in scale_vals_by_idx.items()}
+    mean_regime_med_mad = {k: _med_mad(vs) for k, vs in mean_regime_vals.items() if len(vs) >= 3}
+    scale_regime_med_mad = {k: _med_mad(vs) for k, vs in scale_regime_vals.items() if len(vs) >= 3}
 
     station_season_profiles: dict[str, dict[str, Any]] = {}
     outlier_candidates: list[dict[str, Any]] = []
@@ -2561,6 +2581,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                         "fleet_med": round(med, 4), "z_rob": zr,
                     })
 
+        st_regime = _seb_forcing_regime(st_code)
         m_weights: dict[str, float] = {}
         for idx, code, _lbl, _bnd in active_mean_specs:
             val = float(vec[4 + idx])
@@ -2572,7 +2593,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
                     pz["samples"].append(f"{st_code}:{seas}")
-            med, mad = mean_med_mad[idx]
+            use_reg = (idx in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS) and ((idx, st_regime) in mean_regime_med_mad)
+            med, mad = mean_regime_med_mad[(idx, st_regime)] if use_reg else mean_med_mad[idx]
             if mad > 1e-6:
                 zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
@@ -2583,6 +2605,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                         "station_id": st_code, "season": seas, "kind": "mean",
                         "slot": idx, "code": code, "val": round(val, 4),
                         "fleet_med": round(med, 4), "z_rob": zr,
+                        "z_regime": st_regime if use_reg else "ALL",
                     })
 
         s_weights: dict[str, float] = {}
@@ -2594,7 +2617,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
                     pz["samples"].append(f"{st_code}:{seas}")
-            med, mad = scale_med_mad[idx]
+            use_reg = (idx in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS) and ((idx, st_regime) in scale_regime_med_mad)
+            med, mad = scale_regime_med_mad[(idx, st_regime)] if use_reg else scale_med_mad[idx]
             if mad > 1e-6:
                 zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
@@ -2605,6 +2629,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                         "station_id": st_code, "season": seas, "kind": "scale",
                         "slot": idx, "code": code, "val": round(val, 4),
                         "fleet_med": round(med, 4), "z_rob": zr,
+                        "z_regime": st_regime if use_reg else "ALL",
                     })
 
         station_season_profiles.setdefault(st_code, {})[seas] = {

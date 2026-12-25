@@ -350,3 +350,18 @@ console.log('OK_V16_CARD_AND_MODELS');
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
+
+def test_upper_air_regime_isolated_z_rob_no_false_us_alarm() -> None:
+    """G1-Forcing upper-air/BLH slots must compute Z_rob within US vs INTL regime so US stations are not false-flagged."""
+    cfg = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    sb = C._collect_seb_bayes_whitebox(cfg)
+    assert sb["available"] is True
+    klax_warm = sb["station_season_profiles"]["KLAX"]["warm"]
+    assert "s9" not in {k for k, _ in klax_warm["z_outliers"]}
+    for item in sb["outlier_radar"]:
+        if item["kind"] == "scale" and item["slot"] in (8, 9):
+            assert item["z_regime"] in ("US", "INTL")
+        if item["kind"] == "mean" and item["slot"] in (18, 19, 20):
+            assert item["z_regime"] in ("US", "INTL")
+
+
