@@ -40,13 +40,15 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
+from bayes_basket_target import strategy_lanes as sl_mod  # noqa: E402
 import optimize_joint_portfolio_l2 as ojp  # noqa: E402
 import replay_live_regime_clob as rlc  # noqa: E402
 
 
-def compute_strategy_lanes_sha256(lanes_path: Path = LANES_PATH) -> str:
+def compute_strategy_lanes_sha256(lanes_path: Path | None = None) -> str:
     """Canonical SHA256 over the active `obs_vs_fc_shift` + `seb_edge_stop` lane dicts."""
-    doc = json.loads(lanes_path.read_text(encoding="utf-8"))
+    eff_path = sl_mod.config_path() if lanes_path is None else Path(lanes_path)
+    doc = json.loads(eff_path.read_text(encoding="utf-8"))
     lanes = doc.get("lanes") or {}
     payload = {
         "obs_vs_fc_shift": lanes.get("obs_vs_fc_shift") or {},
@@ -115,7 +117,7 @@ def _compute_panel_ll_and_nwa(panel: dict[str, Any], oos45_set: set[str], barred
 
 
 def _build_rule_label() -> str:
-    doc = json.loads(LANES_PATH.read_text(encoding="utf-8"))
+    doc = sl_mod.load_strategy_lanes()
     obs = (doc.get("lanes") or {}).get("obs_vs_fc_shift") or {}
     seb = (doc.get("lanes") or {}).get("seb_edge_stop") or {}
     b_mode = str(seb.get("brake_mode") or "p1_entropy_brake").strip().lower()
@@ -138,17 +140,19 @@ def _build_rule_label() -> str:
             parts.append(f"众数桶车道 τ≥{float(seb['min_entry_tau']):.2f}(无时钟)")
     if seb.get("require_bayes_product_dominance_1b"):
         parts.append("1B乘积占优门")
+    if seb.get("mode_inversion_1b_veto_to_2b"):
+        parts.append("1B零魔数倒挂门")
+    if seb.get("enable_zero_magic_2b_v_bracket"):
+        parts.append("2B零魔数V型括号(B5a)")
     sp_pol = str(seb.get("stop_policy") or "").strip().lower()
     if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
         parts.append("p1_bid_net止损")
-    if obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
+    if obs.get("enable_p0_variance_precision_ratio_a"):
+        parts.append("早盘偏移A零参方差精度比(I-1a)")
+    if obs.get("enable_sub_lane_b") is False:
+        parts.append("双桶兜底关")
+    elif obs.get("use_pure_p1_b") and str(obs.get("dedup_mode") or "") == "decouple_a_yield_b":
         parts.append("早盘偏移A→众数桶车道→双桶兜底车道(纯P1让行)")
-    if obs.get("require_sky_agreement_a") is False:
-        parts.append("A关辐射门")
-    if obs.get("max_upper_tail_prob_b") is not None:
-        parts.append(f"B上尾<={obs['max_upper_tail_prob_b']}")
-    if obs.get("forbid_cold_underdog_b"):
-        parts.append("禁冷腿倒挂")
     return " · ".join(parts)
 
 
