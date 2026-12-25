@@ -2771,7 +2771,7 @@ def collect_l2_eval_panel(
     prod_cfg_path: Path = MOS_BAYES_PROD_CFG_PATH,
     archive_dir: Path = L2_ARCHIVE_DIR,
     backtest_path: Path = L2_EVAL_BACKTEST_PATH,
-    lanes_cfg_path: Path = STRATEGY_LANES_CFG_PATH,
+    lanes_cfg_path: Path | None = None,
     p0_fit_path: Path | None = None,
 ) -> dict[str, Any]:
     """Read-only status of the SHA256-synced L2 evaluation panel and live archiver.
@@ -2782,7 +2782,16 @@ def collect_l2_eval_panel(
     import hashlib  # noqa: PLC0415
 
     archiver = _collect_l2_archiver_summary(archive_dir)
-    live_lanes_sha = _compute_strategy_lanes_sha256(lanes_cfg_path)
+    if lanes_cfg_path is not None:
+        eff_lanes_path = lanes_cfg_path
+    else:
+        try:
+            from bayes_basket_target import strategy_lanes as _lanes_mod  # noqa: PLC0415
+
+            eff_lanes_path = _lanes_mod.config_path()
+        except Exception:  # noqa: BLE001
+            eff_lanes_path = STRATEGY_LANES_CFG_PATH
+    live_lanes_sha = _compute_strategy_lanes_sha256(eff_lanes_path)
     live_ver = ""
     live_art_ver = ""
     live_sha = ""
