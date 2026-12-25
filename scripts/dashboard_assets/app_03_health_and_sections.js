@@ -2407,7 +2407,7 @@ function psebPhysicsBoard(){
       <div class="sd-pnl-c ${(REG.outlier_gt35_total || 0) > 0 ? "down" : "up"}"><span>离群异常 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
       <div class="sd-pnl-c ${(REG.b0_span || 0) >= 1.0 ? "down" : "up"}"><span>偏置 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
     </div>
-    <details style="margin-top:6px">
+    <details style="margin-top:6px" open>
       <summary class="muted" style="cursor:pointer;font-size:11px">正则超参与缩放公式（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）</summary>
       <div class="mono" style="font-size:11.5px;margin:5px 0 0;padding:6px 8px;border-radius:6px;background:rgba(148,163,184,.08);line-height:1.6">
         <b>Stage-A 三层收缩正则与参数体检（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）：</b>
@@ -2448,7 +2448,7 @@ function psebPhysicsBoard(){
     <td class="mono">${p.zero_count} / ${p.total}</td>
     <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
-  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}">
+  const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}" open>
     <summary><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
     <div class="grid g2" style="margin-top:6px;gap:8px">
@@ -2543,7 +2543,7 @@ function psebPhysicsBoard(){
       <div><b>② 尺度与方差</b>：按剩余时间与不确定性算标准差，叠加重尾缓冲防极端跳变</div>
       <div><b>③ 混合与硬下界</b>：综合常态 / 破雾 / 平流三种可能，剔除低于已出最高温的不可能低温</div>
     </div>
-    <details style="margin-top:6px">
+    <details style="margin-top:6px" open>
       <summary class="muted" style="cursor:pointer;font-size:11px">技术细节与白盒前向方程</summary>
       <div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)">
         <div style="font-weight:700;margin-bottom:4px">白盒前向方程（无黑箱 · 算术守恒 · 单次左删失）</div>
@@ -2577,7 +2577,7 @@ function psebPhysicsBoard(){
       <tbody>${chRows}</tbody>
     </table></div>
   </div>` : ""}
-  <details class="note pseb-fold pseb-fold-deep">
+  <details class="note pseb-fold pseb-fold-deep" open>
     <summary>底层算子与参数明细（φ[0..28] · x_scale[0..14] · 动力学 / 混合）</summary>
     <div class="grid g2" style="margin-top:8px">
       <div class="card"><div class="muted">模块 ② · 全队动力学与 M4 阻尼变速箱（FULL_SAT vs METAR_ONLY_NO_SAT）</div>
@@ -2613,8 +2613,8 @@ function psebPhysicsBoard(){
     </div>
   </details>
   ${stLedgerRows ? `<details id="pseb-ledger" class="note pseb-fold pseb-fold-live" open><summary>全队逐站实盘 P_seb 通道 · 均值 · 方差账本（最近 ${L.hours ?? 18}h · ${PST.length} 站 · 点击行展开原子瀑布）</summary>
-    <details class="note" style="margin:8px 0">
-      <summary>📖 各列指标大白话说明（点击展开 / 默认折叠）</summary>
+    <details class="note" style="margin:8px 0" open>
+      <summary>📖 各列指标大白话说明（点击收起 / 默认展开）</summary>
       <div class="scroll" style="margin-top:6px"><table class="os-tab" style="font-size:11.5px">
         <thead><tr><th>列</th><th>大白话含义</th><th>怎么看 / 留意什么</th></tr></thead>
         <tbody>
@@ -2646,7 +2646,7 @@ function psebPhysicsBoard(){
       <tbody>${stLedgerRows}</tbody>
     </table></div>
   </details>` : ""}
-  ${seasRows ? `<details class="note pseb-fold"><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
+  ${seasRows ? `<details class="note pseb-fold" open><summary>分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</summary>
     <div class="scroll" style="margin-top:6px"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
   </details>` : ""}
   <div class="muted" style="font-size:12px;margin-top:6px">工件 <code>${h(SB.artifact_path || "")}</code> · SHA256 <code>${h(SB.content_sha256 || "—")}</code> · ${h(SB.stage_a_note || "")}</div>`;

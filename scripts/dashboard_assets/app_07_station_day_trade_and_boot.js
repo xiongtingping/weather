@@ -917,7 +917,7 @@ const foldSection = (body, stale) => {
   if(!m) return body;
   let rest = body.slice(m[0].length);
   if(stale && rest.startsWith(stale)) rest = rest.slice(stale.length);
-  return `<details class="sec-fold"><summary>${m[1]}${stale || ""}</summary>${rest}</details>`;
+  return `<details class="sec-fold" open><summary>${m[1]}${stale || ""}</summary>${rest}</details>`;
 };
 // The strip rides INSIDE the section, above its <h2>, and only when the
 // section rendered something: an empty section is guarded out of the page
@@ -1146,12 +1146,23 @@ function foldProseIn(root){
     if(prev&&prev.classList.contains("note")){prev.appendChild(node);return;}
     const box=document.createElement("details");
     box.className="note";
+    box.open=true;
     box.innerHTML="<summary>说明</summary>";
     node.parentNode.insertBefore(box,node);
     box.appendChild(node);
   });
 }
+function openAllDetailsIn(root){
+  (root || document).querySelectorAll("details").forEach(det => {
+    if(det.dataset.defaultOpened === "1") return;
+    if(det.dataset.sdFold) return;
+    det.dataset.defaultOpened = "1";
+    det.open = true;
+    if(det.dataset.lazyId && typeof mountLazyNode === "function") mountLazyNode(det);
+  });
+}
 foldProseIn(document);
+openAllDetailsIn(document);
 
 // Which group is showing survives a reload, because the page is reloaded
 // far more often than the question being asked of it changes.  "全部" is
@@ -1467,6 +1478,7 @@ bindDayTabs(document);
     const wrap = document.createElement("div");
     wrap.innerHTML = html;
     foldProseIn(wrap);
+    openAllDetailsIn(wrap);
     bindDayTabs(wrap);
     host.replaceWith(...wrap.childNodes);
     if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
@@ -1673,6 +1685,7 @@ lcInit();
         else delete lrEl.dataset.lane;
         lrEl.innerHTML = nextSec.innerHTML;
         if(typeof foldProseIn === "function") foldProseIn(lrEl);
+        if(typeof openAllDetailsIn === "function") openAllDetailsIn(lrEl);
         lrEl.querySelectorAll("details").forEach((el, i) => { if(openStates[i] != null) el.open = openStates[i]; });
         if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
       }

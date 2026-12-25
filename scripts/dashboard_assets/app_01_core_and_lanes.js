@@ -65,6 +65,7 @@ function mountLazyNode(el){
     }
   }
   if(typeof foldProseIn === "function") foldProseIn(el);
+  if(typeof openAllDetailsIn === "function") openAllDetailsIn(el);
   return true;
 }
 // How many formal model families this render read (its member rows, built

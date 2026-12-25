@@ -1414,9 +1414,12 @@ function sdRender(){
       const k = sdFoldKey(el);
       if(Object.prototype.hasOwnProperty.call(SD.foldOpen, k)){
         el.open = Boolean(SD.foldOpen[k]);
-        if(el.open && el.dataset.lazyId && typeof mountLazyNode === "function") mountLazyNode(el);
+      } else {
+        el.open = true;
       }
+      if(el.open && el.dataset.lazyId && typeof mountLazyNode === "function") mountLazyNode(el);
     });
+    if(typeof openAllDetailsIn === "function") openAllDetailsIn(cardEl);
   };
   // Only render the active day tab synchronously; other days mount on first
   // tab click and then remain in the DOM so calculator inputs survive switches.
@@ -3334,7 +3337,7 @@ function sdFoldRecent(foldKey, label, html){
   if(typeof lazyDetails === "function"){
     return lazyDetails(sdEsc(label), () => html, `class="sd-fold-recent" data-sd-fold="${sdEsc(foldKey)}"`);
   }
-  return `<details class="sd-fold-recent" data-sd-fold="${sdEsc(foldKey)}"><summary>${sdEsc(label)}</summary>${html}</details>`;
+  return `<details class="sd-fold-recent" data-sd-fold="${sdEsc(foldKey)}" open><summary>${sdEsc(label)}</summary>${html}</details>`;
 }
 function sdRecentTable(key, heads, rows, extraCls){
   if(!rows.length) return "";
