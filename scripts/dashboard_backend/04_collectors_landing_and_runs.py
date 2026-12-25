@@ -5161,6 +5161,7 @@ _SEB_LANE_SETTING_KEYS: tuple[str, ...] = (
     "stop_min_bid_depth_shares", "stop_require_newer_evidence_hour",
     "min_ask", "max_ask", "max_spread", "require_bayes_product_dominance_1b",
     "mode_inversion_1b_veto_to_2b", "min5_post_rounding_net_ev_filter",
+    "enable_zero_magic_2b_v_bracket",
     "min_ask_depth_usdc",
     "max_leg_notional_usdc", "enable_2b_cover", "max_pair_cost_2b",
     "max_pair_notional_usdc", "enable_maker_wide", "min_maker_edge",

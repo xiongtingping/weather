@@ -1761,7 +1761,7 @@ def simulate_seb_regime(
                     min_shares_1=5.0,
                     min_shares_2=5.0,
                     walk_ticks=int(cfg_sel.get("walk_ticks", 1)),
-                    max_pair_cost=float(cfg_sel.get("max_pair_cost_2b", 0.85)),
+                    max_pair_cost=(0.99 if bool(cfg_sel.get("enable_zero_magic_2b_v_bracket", False)) else float(cfg_sel.get("max_pair_cost_2b", 0.85))),
                     min_leg_ask=min_leg_2b,
                     min_leg_depth_usdc=min_ask_depth,
                     max_leg_notional_usdc=eff_leg_cap_2b,
@@ -1802,6 +1802,31 @@ def simulate_seb_regime(
                 q1_s = float(pt2["legs"][0]["shares"])
                 q2_s = float(pt2["legs"][1]["shares"])
                 tot_c_s = round(float(pt2["total_cost_usdc"]), 4)
+                if bool(cfg_sel.get("enable_zero_magic_2b_v_bracket", False)):
+                    eff_max_ask_2b_r, _ = seb_lane.effective_1b_caps(
+                        cfg=cfg_sel,
+                        settlement_unit=st_unit,
+                        local_hour=H,
+                        stake_usdc=float(cfg_sel.get("stake_usdc", 3.0)),
+                        tau=float(fr["tau"]) if bool(cfg_sel.get("min_entry_tau")) else None,
+                    )
+                    if float(pt2["legs"][0]["limit_price"]) > eff_max_ask_2b_r + 1e-9 or float(pt2["legs"][1]["limit_price"]) > eff_max_ask_2b_r + 1e-9:
+                        continue
+                    pe1_r = float(lp1_2b["p_exec"]) if (isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2) else float(joint["p_exec"][b1_nm])
+                    pe2_r = float(lp2_2b["p_exec"]) if (isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2) else float(joint["p_exec"][b2_nm])
+                    if seb_lane.post_rounding_2b_conditional_kelly_refusal(
+                        shares_1=q1_s,
+                        shares_2=q2_s,
+                        pe_1=pe1_r,
+                        pe_2=pe2_r,
+                        total_cost_usdc=tot_c_s,
+                        spread_sum=sp_sum_2b,
+                        steady_min_kelly_f=steady_kf_2b,
+                        spread_penalty_k=sp_pen_2b,
+                        spread_free_allowance=sp_free_2b,
+                        extra_edge_req=extra_2b,
+                    ) is not None:
+                        continue
                 min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))
                 ev_p1_2b = q1_s * p1_1_w + q2_s * p1_2_w
                 ev_ps_2b = q1_s * ps_1_w + q2_s * ps_2_w

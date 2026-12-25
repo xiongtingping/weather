@@ -183,9 +183,22 @@ const htmlV2 = sdObsShiftPanel({
 assert(htmlV2.includes("0.062"), "expected active v2 brake_entropy_c 0.062");
 assert(htmlV2.includes("众数倒挂否决"), "expected mode_inversion_1b_veto_to_2b badge");
 assert(htmlV2.includes("5股取整净EV护栏"), "expected min5_post_rounding_net_ev_filter badge");
+hs.enable_zero_magic_2b_v_bracket = true;
+const htmlV2ZeroMagic2B = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.6}}},
+  obs_vs_fc_shift: {
+    settings: wideSettings,
+    reading: {available: true, evidence_hour: 15, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 0},
+  },
+});
+assert(htmlV2ZeroMagic2B.includes("V型均衡"), "expected 0-magic 2B V-bracket pill");
+assert(htmlV2ZeroMagic2B.includes("0参贝叶斯并集后验"), "expected 0-magic 2B Bayes union posterior text");
+assert(!/NaN|undefined/.test(htmlV2ZeroMagic2B));
 hs.brake_entropy_c = prevHsEnt;
 delete hs.mode_inversion_1b_veto_to_2b;
 delete hs.min5_post_rounding_net_ev_filter;
+delete hs.enable_zero_magic_2b_v_bracket;
 """
     subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                    check=True, timeout=10)

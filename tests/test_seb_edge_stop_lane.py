@@ -1058,9 +1058,13 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["enable_subint_quantization"] is True
     assert cfg["max_stop_spread"] == 0.05
     assert cfg["enable_2b_cover"] is True
+    assert cfg["enable_zero_magic_2b_v_bracket"] is True
     assert cfg["min_hour_2b"] == 0
     assert cfg["min_tau_2b"] == 0.45
-    assert cfg["min_pair_share_ev_roi_2b"] == 0.06
+    assert cfg["min_pair_share_ev_roi_2b"] == 0.0
+    assert cfg["logit_market_prior_lambda_2b"] == 0.0
+    assert cfg["min_pair_p_exec"] == 0.0
+    assert cfg["min_leg_p_exec_2b"] == 0.0
     assert cfg["enable_maker_wide"] is False
     assert cfg["dedup_mode"] == "none"
     assert cfg["kelly_sizing_enabled"] is False

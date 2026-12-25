@@ -77,7 +77,11 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["enable_p0_variance_precision_ratio_a"] is True
     assert cfg_obs["max_ask_a"] == pytest.approx(0.76)
     assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
-    assert cfg["logit_market_prior_lambda_2b"] == pytest.approx(0.06)
+    assert cfg["enable_zero_magic_2b_v_bracket"] is True
+    assert cfg["logit_market_prior_lambda_2b"] == pytest.approx(0.0)
+    assert cfg["min_pair_p_exec"] == pytest.approx(0.0)
+    assert cfg["min_leg_p_exec_2b"] == pytest.approx(0.0)
+    assert cfg["min_pair_share_ev_roi_2b"] == pytest.approx(0.0)
     assert cfg_obs["min_tau_b"] == pytest.approx(0.45)
     assert cfg_obs["min_kelly_f_b"] == pytest.approx(0.25)
     assert cfg_obs["require_zone_zero_b"] is False
@@ -623,7 +627,7 @@ def test_plan_i1a_obsa_variance_precision_ratio_keeps_rkpk_blocks_zggg_and_seb2b
         "enable_maker_wide": False,
         "pair_min_leg_ask": 0.01,
     }
-    # Without λ=0.06 (legacy λ=0.0): KSFO 2B slips through (0.300 + 0.442 = 0.742 >= 0.72)
+    # Without 0-magic V-bracket (legacy λ=0.0, 0.72/0.18): KSFO 2B slips through (0.300 + 0.442 = 0.742 >= 0.72)
     sel_legacy = seb_lane.select_seb_bsm_p1_action(
         ordered_buckets=ordered,
         belief=belief,
@@ -631,12 +635,21 @@ def test_plan_i1a_obsa_variance_precision_ratio_keeps_rkpk_blocks_zggg_and_seb2b
         hard_excluded_buckets=["50-51°F"],
         local_hour=13,
         settlement_unit="F",
-        cfg={**base_cfg, "logit_market_prior_lambda_2b": 0.0},
+        cfg={
+            **base_cfg,
+            "enable_zero_magic_2b_v_bracket": False,
+            "logit_market_prior_lambda_2b": 0.0,
+            "min_pair_p_exec": 0.72,
+            "min_leg_p_exec_2b": 0.18,
+            "min_pair_cost_2b": 0.35,
+            "max_pair_cost_2b": 0.85,
+        },
     )
     assert sel_legacy["selected"] is not None
     assert sel_legacy["selected"]["execution_mode"] == "TAKER_2B"
 
-    # With live λ=0.06: KSFO 2B is cleanly blocked (0.280 + 0.438 = 0.718 < 0.72)
+    # With live 0-magic V-bracket B5a (λ=0.0, zero 0.72/0.18/0.35/0.85/0.06 magic numbers):
+    # KSFO 2B is cleanly blocked by 0-DOF Bayesian union posterior dominance (pi_Bayes_pair = 0.651 < 1 - f_K = 0.72)!
     sel_live = seb_lane.select_seb_bsm_p1_action(
         ordered_buckets=ordered,
         belief=belief,
@@ -644,7 +657,7 @@ def test_plan_i1a_obsa_variance_precision_ratio_keeps_rkpk_blocks_zggg_and_seb2b
         hard_excluded_buckets=["50-51°F"],
         local_hour=13,
         settlement_unit="F",
-        cfg={**base_cfg, "logit_market_prior_lambda_2b": 0.06},
+        cfg=base_cfg,
     )
     assert sel_live["selected"] is None
 

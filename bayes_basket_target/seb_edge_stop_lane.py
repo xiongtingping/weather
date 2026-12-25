@@ -1245,6 +1245,124 @@ def min5_post_rounding_net_ev_2b_refusal(
     return None
 
 
+def compute_live_bayes_posterior_map(
+    *,
+    ordered_buckets: Sequence[str],
+    min_live_idx: int,
+    hard_excluded_buckets: Sequence[str] | set[str] | frozenset[str],
+    p1_map: Mapping[str, float],
+    by_bucket: Mapping[str, Mapping[str, Any]],
+    max_spread_cap: float = 0.10,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """0-DOF normalized Bayes posterior ``pi_Bayes(k) = P1(k)*q_mid_safe(k) / sum_m P1(m)*q_mid_safe(m)``."""
+    hard_set = (
+        hard_excluded_buckets
+        if isinstance(hard_excluded_buckets, (set, frozenset))
+        else {str(b) for b in (hard_excluded_buckets or ())}
+    )
+    sp_cap = max(0.01, float(max_spread_cap))
+    w_map: dict[str, float] = {}
+    for j in range(max(0, int(min_live_idx)), len(ordered_buckets)):
+        bj = str(ordered_buckets[j])
+        if bj in hard_set:
+            continue
+        fj = book_features(by_bucket.get(bj))
+        bb = _finite_float(fj.get("best_bid"))
+        ba = _finite_float(fj.get("best_ask"))
+        if bb is None or ba is None or bb <= 0.0 or ba <= 0.0 or bb > ba:
+            continue
+        eff_ask = min(ba, min(1.0, bb + sp_cap))
+        q_mid = max(1e-6, 0.5 * (bb + eff_ask))
+        p1_j = max(0.0, float(p1_map.get(bj, 0.0)))
+        if p1_j > 0.0:
+            w_map[bj] = p1_j * q_mid
+    sw = sum(w_map.values())
+    pi_map = {k: (v / sw) for k, v in w_map.items()} if sw > 1e-12 else {}
+    return pi_map, w_map
+
+
+def check_zero_magic_2b_v_bracket(
+    *,
+    pe1: float,
+    pe2: float,
+    ask1: float,
+    ask2: float,
+    max_leg_ask: float,
+    steady_min_kelly_f: float,
+    pi_bayes_pair: float | None = None,
+) -> bool:
+    """0-New-Parameter Bimodal V-Bracket Gate for ``TAKER_2B`` (Plan B5a).
+
+    Replaces all 6 legacy ``2B`` magic cutoffs (``0.72 / 0.18 / 0.35 / 0.85 / +6% / lambda=0.06``)
+    using only ``1B``'s existing ``steady_min_kelly_f`` (``f_K``) and ``max_ask``:
+      1. Single-leg ask ceiling parity: ``max(ask1, ask2) <= max_leg_ask``;
+      2. Dual-Kelly outside miss cap: ``pe1 + pe2 >= 1 - f_K``;
+      3. V-shaped bimodal balance envelope:
+         ``min(pe1, pe2) >= max(1 - (pe1 + pe2), f_K * max(pe1, pe2))``
+         (whose analytical vertex ``f_K / (1 + 2*f_K) = 0.28 / 1.56 = 0.1795`` derives ``0.18``);
+      4. 0-DOF Bayesian union posterior dominance: ``pi_Bayes(B1 u B2) >= 1 - f_K``.
+    """
+    if float(ask1) > float(max_leg_ask) + 1e-9 or float(ask2) > float(max_leg_ask) + 1e-9:
+        return False
+    fk = max(0.0, float(steady_min_kelly_f))
+    dual_floor = 1.0 - fk
+    pe_sum = float(pe1) + float(pe2)
+    if pe_sum < dual_floor - 1e-9:
+        return False
+    pe_weak = min(float(pe1), float(pe2))
+    pe_strong = max(float(pe1), float(pe2))
+    v_floor = max(1.0 - pe_sum, fk * pe_strong)
+    if pe_weak < v_floor - 1e-9:
+        return False
+    if pi_bayes_pair is not None and float(pi_bayes_pair) < dual_floor - 1e-9:
+        return False
+    return True
+
+
+def post_rounding_2b_conditional_kelly_refusal(
+    *,
+    shares_1: float,
+    shares_2: float,
+    pe_1: float,
+    pe_2: float,
+    total_cost_usdc: float,
+    spread_sum: float | None,
+    steady_min_kelly_f: float,
+    spread_penalty_k: float = 0.35,
+    spread_free_allowance: float = 0.04,
+    extra_edge_req: float = 0.0,
+    recycle_friction_per_share: float = CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE,
+) -> str | None:
+    """0-New-Parameter post-5-share-rounding conditional-payout Kelly conservation for ``TAKER_2B`` (Plan B5a)."""
+    q1 = _finite_float(shares_1)
+    q2 = _finite_float(shares_2)
+    tot_c = _finite_float(total_cost_usdc)
+    if q1 is None or q2 is None or tot_c is None or tot_c <= 0.0:
+        return None
+    fric = max(0.0, float(recycle_friction_per_share))
+    net_mult = max(0.0, 1.0 - fric)
+    if min(q1, q2) * net_mult <= tot_c + 1e-6:
+        return f"post_round_2b_min_leg_unprofitable:{min(q1, q2) * net_mult:.4f}<={tot_c:.4f}"
+    pe_s = float(pe_1) + float(pe_2)
+    gross_ev_net = (q1 * float(pe_1) + q2 * float(pe_2)) * net_mult
+    w_bar = (gross_ev_net / pe_s) if pe_s > 1e-9 else 0.0
+    if w_bar <= tot_c + 1e-6:
+        return f"post_round_2b_cond_payout_unprofitable:{w_bar:.4f}<={tot_c:.4f}"
+    ev_net = gross_ev_net - tot_c
+    q_eff = (w_bar / net_mult) if net_mult > 1e-9 else 0.5 * (q1 + q2)
+    sp_v = _finite_float(spread_sum)
+    sp_unit = (
+        float(spread_penalty_k) * max(0.0, sp_v - 2.0 * float(spread_free_allowance))
+        if sp_v is not None
+        else 0.0
+    )
+    sp_tot = q_eff * sp_unit
+    req_surplus = max(0.0, float(steady_min_kelly_f)) * (w_bar - tot_c) + q_eff * max(0.0, float(extra_edge_req))
+    if (ev_net - sp_tot) < req_surplus - 1e-9:
+        return f"post_round_2b_kelly_fail:{ev_net - sp_tot:.4f}<{req_surplus:.4f}"
+    return None
+
+
 def select_seb_bsm_p1_action(
     *,
     ordered_buckets: Sequence[str],
@@ -1643,13 +1761,24 @@ def select_seb_bsm_p1_action(
         and int(local_hour) >= int(c.get("min_hour_2b", 12))
         and tau >= float(c.get("min_tau_2b", 0.45)) - 1e-9
     ):
+        use_zero_magic_2b = bool(c.get("enable_zero_magic_2b_v_bracket", False))
         min_pair_pe = float(c.get("min_pair_p_exec", 0.72))
         min_leg_pe = float(c.get("min_leg_p_exec_2b", 0.18))
-        min_csum = float(c.get("min_pair_cost_2b", 0.35))
-        max_csum = float(c.get("max_pair_cost_2b", 0.85))
+        min_csum = 0.02 if use_zero_magic_2b else float(c.get("min_pair_cost_2b", 0.35))
+        max_csum = 0.99 if use_zero_magic_2b else float(c.get("max_pair_cost_2b", 0.85))
         max_sp_sum = float(c.get("max_pair_spread_sum_2b", 0.24))
         min_leg_ask_2b = max(0.01, float(_finite_float(c.get("pair_min_leg_ask")) or 0.04))
-        lam_2b = max(0.0, float(_finite_float(c.get("logit_market_prior_lambda_2b")) or 0.0))
+        lam_2b = 0.0 if use_zero_magic_2b else max(0.0, float(_finite_float(c.get("logit_market_prior_lambda_2b")) or 0.0))
+        pi_map_2b: dict[str, float] = {}
+        if use_zero_magic_2b:
+            pi_map_2b, _ = compute_live_bayes_posterior_map(
+                ordered_buckets=ordered,
+                min_live_idx=min_live_idx,
+                hard_excluded_buckets=hard_set,
+                p1_map=p1_map,
+                by_bucket=by_bucket,
+                max_spread_cap=max_spread,
+            )
 
         for k in range(min_live_idx, len(ordered) - 1):
             b1_name, b2_name = ordered[k], ordered[k + 1]
@@ -1666,7 +1795,10 @@ def select_seb_bsm_p1_action(
             if a1 < min_leg_ask_2b - 1e-9 or a2 < min_leg_ask_2b - 1e-9:
                 continue
             csum = round(a1 + a2, 6)
-            if not (min_csum - 1e-9 <= csum <= max_csum + 1e-9):
+            if use_zero_magic_2b:
+                if csum >= 0.99:
+                    continue
+            elif not (min_csum - 1e-9 <= csum <= max_csum + 1e-9):
                 continue
             tk1 = _finite_float((r1 or {}).get("price_tick_size")) if isinstance(r1, Mapping) else None
             tk2 = _finite_float((r2 or {}).get("price_tick_size")) if isinstance(r2, Mapping) else None
@@ -1676,11 +1808,28 @@ def select_seb_bsm_p1_action(
             pe2 = shrink_prob_logit_market_prior(
                 float(p_exec.get(b2_name, 0.0)), ask=a2, bid=bb2, tick_size=tk2, mkt_lambda=lam_2b,
             )
-            if pe1 < min_leg_pe - 1e-9 or pe2 < min_leg_pe - 1e-9:
-                continue
             pe_sum = round(pe1 + pe2, 6)
-            if pe_sum < min_pair_pe - 1e-9:
-                continue
+            if use_zero_magic_2b:
+                pi_pair_v = (
+                    float(pi_map_2b.get(b1_name, 0.0)) + float(pi_map_2b.get(b2_name, 0.0))
+                    if pi_map_2b
+                    else None
+                )
+                if not check_zero_magic_2b_v_bracket(
+                    pe1=pe1,
+                    pe2=pe2,
+                    ask1=a1,
+                    ask2=a2,
+                    max_leg_ask=max_ask,
+                    steady_min_kelly_f=steady_min_kelly_f,
+                    pi_bayes_pair=pi_pair_v,
+                ):
+                    continue
+            else:
+                if pe1 < min_leg_pe - 1e-9 or pe2 < min_leg_pe - 1e-9:
+                    continue
+                if pe_sum < min_pair_pe - 1e-9:
+                    continue
             p1_1 = shrink_prob_logit_market_prior(
                 float(p1_map.get(b1_name, 0.0)), ask=a1, bid=bb1, tick_size=tk1, mkt_lambda=lam_2b,
             )
@@ -4429,7 +4578,8 @@ def plan_seb_edge_stop(
             ba_m = _finite_float(feat_m.get("best_ask"))
             bb_m = _finite_float(feat_m.get("best_bid"))
             sp_m = _finite_float(feat_m.get("spread"))
-            lam_2b_comp = max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_2b")) or 0.0))
+            use_zm_comp = bool(cfg.get("enable_zero_magic_2b_v_bracket", False))
+            lam_2b_comp = 0.0 if use_zm_comp else max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_2b")) or 0.0))
             tk_f_c = _finite_float((row_f or {}).get("price_tick_size")) if isinstance(row_f, Mapping) else None
             tk_m_c = _finite_float((row_m or {}).get("price_tick_size")) if isinstance(row_m, Mapping) else None
             pe_f = shrink_prob_logit_market_prior(
@@ -4551,11 +4701,25 @@ def plan_seb_edge_stop(
             if b_m in held_bkts or b_m in history["exited_buckets"]:
                 refuse_2b_comp("parallel_same_bucket_held")
                 continue
-            min_leg_pe_c = float(cfg.get("min_leg_p_exec_2b", 0.18))
-            min_pair_pe_c = float(cfg.get("min_pair_p_exec", 0.72))
-            if pe_m < min_leg_pe_c - 1e-9 or pair_pe_c < min_pair_pe_c - 1e-9:
-                refuse_2b_comp(f"pair_belief_decayed:{pe_m:.3f}/{pair_pe_c:.3f}")
-                continue
+            if use_zm_comp:
+                steady_kf_comp = max(0.0, float(_finite_float(cfg.get("steady_min_kelly_f")) or 0.0))
+                if not check_zero_magic_2b_v_bracket(
+                    pe1=pe_f,
+                    pe2=pe_m,
+                    ask1=px_f,
+                    ask2=float(ba_m if ba_m is not None else 0.0),
+                    max_leg_ask=eff_max_ask,
+                    steady_min_kelly_f=steady_kf_comp,
+                    pi_bayes_pair=None,
+                ):
+                    refuse_2b_comp(f"pair_belief_decayed:{pe_m:.3f}/{pair_pe_c:.3f}")
+                    continue
+            else:
+                min_leg_pe_c = float(cfg.get("min_leg_p_exec_2b", 0.18))
+                min_pair_pe_c = float(cfg.get("min_pair_p_exec", 0.72))
+                if pe_m < min_leg_pe_c - 1e-9 or pair_pe_c < min_pair_pe_c - 1e-9:
+                    refuse_2b_comp(f"pair_belief_decayed:{pe_m:.3f}/{pair_pe_c:.3f}")
+                    continue
             market_m = _registry_rows(
                 target_conn, canonical_conn, station_id=station_id, event_date=event_date, outcome=b_m
             ).get(b_m) or {}
@@ -4599,8 +4763,8 @@ def plan_seb_edge_stop(
                 except ValueError:
                     pass
 
-            max_pair_c_2b = float(cfg.get("max_pair_cost_2b", 0.85))
-            rem_px_cap_2b = round(max_pair_c_2b - px_f, 6)
+            max_pair_c_2b = 0.99 if use_zm_comp else float(cfg.get("max_pair_cost_2b", 0.85))
+            rem_px_cap_2b = min(eff_max_ask, round(max_pair_c_2b - px_f, 6)) if use_zm_comp else round(max_pair_c_2b - px_f, 6)
             min_leg_ask_2b_comp = max(0.01, float(_finite_float(cfg.get("pair_min_leg_ask")) or 0.04))
             if ba_m is None or not (0.0 < ba_m < 1.0):
                 refuse_2b_comp("pair_no_ask")
@@ -4693,6 +4857,21 @@ def plan_seb_edge_stop(
                         f"pair_share_ev_low:{ev_min_c / tot_c_c - 1.0:+.3f}<{min_share_ev_roi_c:+.3f}",
                         {"pair_cost_sum": pair_sum_c},
                     )
+                    continue
+            if use_zm_comp:
+                zm_comp_err = post_rounding_2b_conditional_kelly_refusal(
+                    shares_1=sh_f,
+                    shares_2=sh_m,
+                    pe_1=pe_f,
+                    pe_2=pe_m,
+                    total_cost_usdc=tot_c_c,
+                    spread_sum=eff_sp_m,
+                    steady_min_kelly_f=steady_kf_c,
+                    spread_penalty_k=sp_pen_c,
+                    spread_free_allowance=sp_free_c,
+                )
+                if zm_comp_err:
+                    refuse_2b_comp(zm_comp_err, {"pair_cost_sum": pair_sum_c})
                     continue
             if bool(cfg.get("min5_post_rounding_net_ev_filter", False)):
                 min5_comp_err = min5_post_rounding_net_ev_2b_refusal(
@@ -5057,7 +5236,7 @@ def plan_seb_edge_stop(
                 min_shares_1=min_s1,
                 min_shares_2=min_s2,
                 walk_ticks=walk_ticks,
-                max_pair_cost=float(cfg.get("max_pair_cost_2b", 0.85)),
+                max_pair_cost=(0.99 if bool(cfg.get("enable_zero_magic_2b_v_bracket", False)) else float(cfg.get("max_pair_cost_2b", 0.85))),
                 min_leg_ask=min_leg_ask_2b_cfg,
                 min_leg_depth_usdc=min_depth,
                 max_leg_notional_usdc=eff_leg_cap_2b,
@@ -5104,6 +5283,26 @@ def plan_seb_edge_stop(
                 ev_min_2b = ev_p1_2b if pure_p1_2b else min(ev_p1_2b, ev_ps_2b)
                 if tot_c_s > 0.0 and ev_min_2b < tot_c_s * (1.0 + min_share_ev_roi) - 1e-9:
                     refuse_2b(f"pair_share_ev_low:{ev_min_2b / tot_c_s - 1.0:+.3f}<{min_share_ev_roi:+.3f}")
+                    continue
+            if bool(cfg.get("enable_zero_magic_2b_v_bracket", False)):
+                px1_w = float(sized_pair["legs"][0]["limit_price"])
+                px2_w = float(sized_pair["legs"][1]["limit_price"])
+                if px1_w > eff_max_ask + 1e-9 or px2_w > eff_max_ask + 1e-9:
+                    refuse_2b(f"pair_leg_above_max_ask_after_walk:{max(px1_w, px2_w):.3f}>{eff_max_ask:.3f}")
+                    continue
+                zm_2b_err = post_rounding_2b_conditional_kelly_refusal(
+                    shares_1=float(sized_pair["legs"][0]["shares"]),
+                    shares_2=float(sized_pair["legs"][1]["shares"]),
+                    pe_1=float(lp1["p_exec"]),
+                    pe_2=float(lp2["p_exec"]),
+                    total_cost_usdc=float(sized_pair["total_cost_usdc"]),
+                    spread_sum=sp_sum_2b,
+                    steady_min_kelly_f=steady_kf_2b,
+                    spread_penalty_k=sp_pen_2b,
+                    spread_free_allowance=sp_free_2b,
+                )
+                if zm_2b_err:
+                    refuse_2b(zm_2b_err)
                     continue
             if bool(cfg.get("min5_post_rounding_net_ev_filter", False)):
                 min5_2b_err = min5_post_rounding_net_ev_2b_refusal(
@@ -5874,7 +6073,9 @@ __all__ = [
     "STOP_POLICY_DUAL_MODEL_MID",
     "STOP_POLICY_P1_MID",
     "TITLE",
+    "check_zero_magic_2b_v_bracket",
     "classify_seb_bsm_regime",
+    "compute_live_bayes_posterior_map",
     "compute_pure_seb_probabilities",
     "compute_seb_bsm_p1_joint_belief",
     "detect_mode_inversion_1b",
@@ -5889,6 +6090,7 @@ __all__ = [
     "min5_post_rounding_net_ev_2b_refusal",
     "open_peak_edge_floor",
     "plan_seb_edge_stop",
+    "post_rounding_2b_conditional_kelly_refusal",
     "prepeak_horizon_penalty",
     "prepeak_solar_tau_penalty",
     "regime_required_edge",

@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "9272885ad70107acfab47f25e40b60a1b1cadda8ce92e228a3b967fd8b668e30"
+EXPECTED_LANES_V2_SHA256 = "790de989c8d9bdf0b3bbe0366fbc8c3d3026ab6284f97696ffa5ab979c2a2c66"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -58,8 +58,14 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert seb_v2["min_model_confirm_edge"] == pytest.approx(0.0)
     assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
     assert seb_v2["min5_post_rounding_net_ev_filter"] is True
+    assert seb_v2["enable_zero_magic_2b_v_bracket"] is True
     assert seb_v2["pair_min_leg_ask"] == pytest.approx(0.01)
-    assert seb_v2["logit_market_prior_lambda_2b"] == pytest.approx(0.06)
+    assert seb_v2["logit_market_prior_lambda_2b"] == pytest.approx(0.0)
+    assert seb_v2["min_pair_p_exec"] == pytest.approx(0.0)
+    assert seb_v2["min_leg_p_exec_2b"] == pytest.approx(0.0)
+    assert seb_v2["min_pair_cost_2b"] == pytest.approx(0.02)
+    assert seb_v2["max_pair_cost_2b"] == pytest.approx(0.99)
+    assert seb_v2["min_pair_share_ev_roi_2b"] == pytest.approx(0.0)
     assert obs_v2["enable_sub_lane_b"] is False
     assert obs_v2["min_ask_a"] == pytest.approx(0.01)
     assert obs_v2["logit_market_prior_lambda_a"] == pytest.approx(0.0)
@@ -494,3 +500,45 @@ def test_zero_magic_1b_mode_inversion_and_low_ask_unlock() -> None:
     assert sel_low["selected"]["execution_mode"] == seb_lane.MODE_TAKER_1B
     assert sel_low["selected"]["bucket"] == "19°C"
     assert sel_low["selected"]["best_ask"] == pytest.approx(0.12)
+
+
+def test_zero_magic_2b_b5a_v_bracket_and_conditional_kelly() -> None:
+    """Verify Plan B5a replaces all 6 2B magic numbers with 0-new-param V-bracket & conditional Kelly."""
+    # 1. RKPK 12-19 style single-leg ask > max_ask (0.79 > 0.76) rejected even if csum=0.84
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.503, pe2=0.425, ask1=0.05, ask2=0.79, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.95
+    ) is False
+
+    # 2. V-envelope rejects both high-sum unimodal parasite (0.84 + 0.09) and low-sum wide-tail (0.54 + 0.18)
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.84, pe2=0.09, ask1=0.68, ask2=0.04, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.93
+    ) is False
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.54, pe2=0.18, ask1=0.35, ask2=0.12, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.78
+    ) is False
+
+    # 3. Admits analytical vertex (~0.641 + 0.180) and OPKC 12-19 cross-boundary hedge (0.327 @ 0.12 + 0.487 @ 0.53)
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.641, pe2=0.180, ask1=0.48, ask2=0.12, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.85
+    ) is True
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.327, pe2=0.487, ask1=0.12, ask2=0.53, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.86
+    ) is True
+
+    # 4. Rejects when outside market leader drags pi_Bayes(pair) below 1 - f_K (0.65 < 0.72)
+    assert seb_lane.check_zero_magic_2b_v_bracket(
+        pe1=0.300, pe2=0.442, ask1=0.085, ask2=0.388, max_leg_ask=0.76, steady_min_kelly_f=0.28, pi_bayes_pair=0.651
+    ) is False
+
+    # 5. Post-5-share rounding conditional-payout Kelly conservation:
+    # Keeps asymmetric cheap-leg multi-share winner (q1=10 @ 0.08, q2=5 @ 0.50, tot_c=3.30)
+    assert seb_lane.post_rounding_2b_conditional_kelly_refusal(
+        shares_1=10.0, shares_2=5.0, pe_1=0.25, pe_2=0.55,
+        total_cost_usdc=3.30, spread_sum=0.06, steady_min_kelly_f=0.28,
+    ) is None
+    # Rejects thin post-rounding ticket where 5-share rounding eroded conditional Kelly fraction below 0.28
+    err_thin = seb_lane.post_rounding_2b_conditional_kelly_refusal(
+        shares_1=5.0, shares_2=5.0, pe_1=0.35, pe_2=0.48,
+        total_cost_usdc=4.05, spread_sum=0.08, steady_min_kelly_f=0.28,
+    )
+    assert err_thin is not None and err_thin.startswith("post_round_2b_kelly_fail:")

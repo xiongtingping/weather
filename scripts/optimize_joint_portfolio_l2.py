@@ -462,6 +462,8 @@ def simulate_joint_portfolio(
         cfg_seb["pair_min_leg_ask"] = float(p["pair_min_leg_ask_seb"])
     if "logit_market_prior_lambda_2b" in p:
         cfg_seb["logit_market_prior_lambda_2b"] = float(p["logit_market_prior_lambda_2b"])
+    if "enable_zero_magic_2b_v_bracket" in p:
+        cfg_seb["enable_zero_magic_2b_v_bracket"] = bool(p["enable_zero_magic_2b_v_bracket"])
     enable_seb_2b = bool(p.get("enable_seb_2b", True))
 
     frames = panel["frames"]
@@ -1086,7 +1088,7 @@ def simulate_joint_portfolio(
                             tick_size_2=tick_2b_2,
                             min_shares_1=5.0, min_shares_2=5.0,
                             walk_ticks=int(cfg_seb.get("walk_ticks", 1)),
-                            max_pair_cost=float(cfg_seb.get("max_pair_cost_2b", 0.85)),
+                            max_pair_cost=(0.99 if bool(cfg_seb.get("enable_zero_magic_2b_v_bracket", False)) else float(cfg_seb.get("max_pair_cost_2b", 0.85))),
                             min_leg_ask=min_leg_2b,
                             min_leg_depth_usdc=float(cfg_seb.get("min_ask_depth_usdc", 1.50)),
                             max_leg_notional_usdc=eff_leg_cap_2b,
@@ -1128,6 +1130,24 @@ def simulate_joint_portfolio(
                             q1, c1 = float(l1["shares"]), float(l1["cost_usdc"])
                             q2, c2 = float(l2["shares"]), float(l2["cost_usdc"])
                             tot_c = float(pt2["total_cost_usdc"])
+                            if bool(cfg_seb.get("enable_zero_magic_2b_v_bracket", False)):
+                                tau_for_caps_2b = tau_val if (cfg_seb.get("f_afternoon_min_tau") is not None or bool(cfg_seb.get("min_entry_tau"))) else None
+                                eff_max_ask_2b, _ = seb_lane.effective_1b_caps(
+                                    cfg=cfg_seb, settlement_unit=st_unit, local_hour=H,
+                                    stake_usdc=float(cfg_seb.get("stake_usdc", 3.0)), tau=tau_for_caps_2b,
+                                )
+                                if float(l1["limit_price"]) > eff_max_ask_2b + 1e-9 or float(l2["limit_price"]) > eff_max_ask_2b + 1e-9:
+                                    return
+                                pe1_w = float(lp1_2b["p_exec"]) if (isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2) else float(joint_seb["p_exec"][str(b1_s)])
+                                pe2_w = float(lp2_2b["p_exec"]) if (isinstance(leg_probs_2b, Sequence) and len(leg_probs_2b) == 2) else float(joint_seb["p_exec"][str(b2_s)])
+                                if seb_lane.post_rounding_2b_conditional_kelly_refusal(
+                                    shares_1=q1, shares_2=q2, pe_1=pe1_w, pe_2=pe2_w,
+                                    total_cost_usdc=tot_c, spread_sum=sp_sum_2b,
+                                    steady_min_kelly_f=steady_kf_2b,
+                                    spread_penalty_k=sp_pen_2b, spread_free_allowance=sp_free_2b,
+                                    extra_edge_req=fk_pen_2b,
+                                ) is not None:
+                                    return
                             ev_p1_2b = q1 * p1_1_w + q2 * p1_2_w
                             ev_ps_2b = q1 * ps_1_w + q2 * ps_2_w
                             ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)

@@ -2125,7 +2125,9 @@ function sdObsShiftPanel(day){
           cls: "lane-2b", active: active2B, bought: Boolean(rec2b || boughtM2B), tip: dynSched2B.tip || "众数桶车道 · 2B 双桶（1B 未触发或弱把握被拒时原生降级评估）",
           name: "众数桶车道 · 2B", hrs: dynSched2B.label,
           target: tgt2b,
-          metric: `纯 τ≥<b>${fmtPct(HS.min_tau_2b)}</b> · 双腿 ≥<b>${fmtPct(HS.min_leg_p_exec_2b)}</b> / 合 ≥<b>${fmtPct(HS.min_pair_p_exec)}</b> · 合价 <b>${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}</b> · EV ≥<b>${fmtPct(HS.min_pair_share_ev_roi_2b)}</b>`,
+          metric: HS.enable_zero_magic_2b_v_bracket === true
+            ? `纯 τ≥<b>${fmtPct(HS.min_tau_2b)}</b> · 0参V型均衡 <b>P_weak≥max(P_out, f_K·P_strong)</b> · 对偶覆盖 <b>≥${fmtPct(1 - (HS.steady_min_kelly_f ?? 0.28))}</b> · 贝叶斯并集 <b>π_pair≥1−f_K</b>`
+            : `纯 τ≥<b>${fmtPct(HS.min_tau_2b)}</b> · 双腿 ≥<b>${fmtPct(HS.min_leg_p_exec_2b)}</b> / 合 ≥<b>${fmtPct(HS.min_pair_p_exec)}</b> · 合价 <b>${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}</b> · EV ≥<b>${fmtPct(HS.min_pair_share_ev_roi_2b)}</b>`,
           stCls: st2bCls, stTxt: st2bTxt,
         };
       })()] : []),
@@ -2584,7 +2586,12 @@ function sdObsShiftPanel(day){
       scope: "全站 · 降级双桶覆盖",
       hours: dynSched2B.label,
       hoursTip: dynSched2B.tip,
-      pills: [
+      pills: HS.enable_zero_magic_2b_v_bracket === true ? [
+        pill("准入", `纯 τ≥${fmtPct(HS.min_tau_2b)}`),
+        pill("对偶覆盖", `≥1−f_K (${fmtPct(1 - (HS.steady_min_kelly_f ?? 0.28))})`),
+        pill("V型均衡", "P_weak≥max(P_out, f_K·P_strong)"),
+        pill("单腿顶价", `≤${fmtAsk(HS.max_ask)}`),
+      ] : [
         pill("准入", `纯 τ≥${fmtPct(HS.min_tau_2b)}`),
         pill("单腿/合计", `≥${fmtPct(HS.min_leg_p_exec_2b)} / ≥${fmtPct(HS.min_pair_p_exec)}`),
         pill("合价", `${fmtAsk(HS.min_pair_cost_2b)}–${fmtAsk(HS.max_pair_cost_2b)}`),
@@ -2592,7 +2599,9 @@ function sdObsShiftPanel(day){
       ],
       rows: [
         row("触发", "众数桶·1B 未触发或弱把握被凯利/门槛拒绝后，原生降级评估相邻双桶互补覆盖"),
-        row("风控", `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · ${isPureP1Brake ? "纯 P1" : "双模"}股数加权预期收益率 <b class="mono">≥${sdEsc(fmtPct(HS.min_pair_share_ev_roi_2b))}</b>${HS.min5_post_rounding_net_ev_filter === true ? ` · 5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>` : ""}`),
+        row("风控", HS.enable_zero_magic_2b_v_bracket === true
+          ? `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · 0参贝叶斯并集后验 <b class="mono">π_Bayes(B1∪B2)≥1−f_K</b> · 5股凑整条件赔付凯利守恒 <b class="mono">EV_net≥f_K·(W̄−C_tot)（含0.999摩擦）</b>`
+          : `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · ${isPureP1Brake ? "纯 P1" : "双模"}股数加权预期收益率 <b class="mono">≥${sdEsc(fmtPct(HS.min_pair_share_ev_roi_2b))}</b>${HS.min5_post_rounding_net_ev_filter === true ? ` · 5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>` : ""}`),
       ],
       foot: holdFoot,
     }) : "";

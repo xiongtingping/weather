@@ -29,6 +29,7 @@ ACTIVE_POINTER_PATH = Path(__file__).resolve().parents[1] / "config" / "trading"
 _SEB_V2_BOOL_FLAGS: tuple[str, ...] = (
     "mode_inversion_1b_veto_to_2b",
     "min5_post_rounding_net_ev_filter",
+    "enable_zero_magic_2b_v_bracket",
 )
 
 KNOWN_STAGES: tuple[str, ...] = ("P0", "P1")
@@ -173,6 +174,7 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "require_bayes_product_dominance_1b": True,
     "mode_inversion_1b_veto_to_2b": False,
     "min5_post_rounding_net_ev_filter": False,
+    "enable_zero_magic_2b_v_bracket": False,
     "min_ask_depth_usdc": 1.50,
     "max_leg_notional_usdc": 3.85,
     "enable_2b_cover": True,
