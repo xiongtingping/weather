@@ -2465,11 +2465,22 @@ function psebPhysicsBoard(){
   // Module 1: Single-station x season 49-dim inspector + Outlier/Pinned-zero Radar
   const profKeys = Object.keys(SB.station_season_profiles || {}).sort();
   const pausedList = PST.filter(r => r.is_paused).map(r => r.station_id);
-  const defSt = profKeys.includes("KLAX") ? "KLAX" : (pausedList.find(s => profKeys.includes(s)) || profKeys[0] || "");
+  const curSdSt = (() => {
+    try{
+      if(typeof SD !== "undefined" && SD && SD.station) return String(SD.station).trim().toUpperCase();
+      if(typeof localStorage !== "undefined") return String(localStorage.getItem("sd-station") || "").trim().toUpperCase();
+    }catch(e){}
+    return "";
+  })();
+  const defSt = (curSdSt && profKeys.includes(curSdSt))
+    ? curSdSt
+    : (profKeys.includes("KLAX") ? "KLAX" : (pausedList.find(s => profKeys.includes(s)) || profKeys[0] || ""));
   const stInspectorBox = profKeys.length ? `<div id="pseb-st-inspector" class="os-box pseb-sec-indigo" style="margin-top:14px">
     <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <span>模块 ① · 单站 × 季节 49 维参数透视（warm vs cool vs 全网中位 · 地理 Atlas 胶囊）</span>
-      <label style="font-size:12px;font-weight:400">选择站点：
+      <label style="font-size:12px;font-weight:400;display:inline-flex;align-items:center;gap:6px">
+        <span class="muted" style="font-size:11px">跟随上方站点看板</span>
+        <span>选择站点：</span>
         <select id="pseb-st-sel" onchange="window._psebSelectStation && window._psebSelectStation(this.value)" style="font-family:monospace;padding:2px 6px;border-radius:4px">
           ${profKeys.map(k => `<option value="${attr(k)}"${k === defSt ? " selected" : ""}>${h(k)}${pausedList.includes(k) ? " [暂停]" : ""}</option>`).join("")}
         </select>
@@ -2946,6 +2957,14 @@ if(typeof window !== "undefined"){
   window._psebSelectStation = function(sid){
     const el = document.getElementById("pseb-st-body");
     if(el) el.innerHTML = _psebStationProfileHTML(sid);
+  };
+  window._psebSyncFromStationBoard = function(sid){
+    const st = String(sid || "").trim().toUpperCase();
+    const profs = ((D && D.mos_bayes && D.mos_bayes.seb && D.mos_bayes.seb.station_season_profiles) || {});
+    if(!st || !profs[st]) return;
+    const sel = document.getElementById("pseb-st-sel");
+    if(sel && sel.value !== st) sel.value = st;
+    if(window._psebSelectStation) window._psebSelectStation(st);
   };
   window._psebInspectStation = function(sid){
     const sel = document.getElementById("pseb-st-sel");

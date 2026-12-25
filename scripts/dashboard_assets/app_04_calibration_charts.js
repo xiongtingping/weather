@@ -804,6 +804,9 @@ function sdSwitchStation(v){
   const h2 = input && input.closest(".sec") && input.closest(".sec").querySelector("h2");
   if(h2) h2.textContent = `站点看板：${v} 昨日 / 今日 / D+1 / D+2 的概率分布`;
   sdRender();
+  if(typeof window !== "undefined" && typeof window._psebSyncFromStationBoard === "function"){
+    window._psebSyncFromStationBoard(v);
+  }
   sdFetchSkyFast(false);
   sdFetch(false);
   return true;
