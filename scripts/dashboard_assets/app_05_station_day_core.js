@@ -554,7 +554,7 @@ function sdNgrDetTable(day, G){
     : Object.keys(det);
   if(!names.length) return "";
   const activeSet = new Set(names);
-  const excluded = Object.keys(det).filter(p => !activeSet.has(p));
+  const excluded = Object.keys(det).filter(p => !activeSet.has(p) && !(p === "GFS_SFLUX" && activeSet.has("GFS")));
   const board = Object.fromEntries(((day.deterministic || {}).systems || []).map(r => [r.product, r]));
   const hasW = names.some(p => Ws[p] != null && isFinite(Number(Ws[p])));
   const maxW = Math.max(0.01, ...names.map(p => Number(Ws[p] || 0)));
@@ -634,13 +634,18 @@ function sdNgrDetTable(day, G){
       ? `（radZ ${sdSg(G.radiation_standardised, 2)}σ，全队 ${sdTempDiffV(T.r_warm, 3, day)}/${sdTempDiffV(T.r_cold, 3, day)}${priorSlope != null ? ` ＋ 先验 ${sdTempDiffV(priorSlope, 3, day)}` : ""} ${sdTempU(day)}/σ）`
       : "";
   const isV3Plus = /^p0_ngr_v([3-9]|\d{2,})$/.test(String(G.rule || ""));
-  const exclNote = excluded.length ? ` · 另 ${excluded.length} 家区域高分（${sdEsc(excluded.map(p => SD_DET_LABEL[p] || p).join("、"))}）距结算 >36 h 暂未并入` : "";
+  const exclNote = excluded.length
+    ? ` · 另 ${excluded.length} 家（${sdEsc(excluded.map(p => SD_DET_LABEL[p] || p).join("、"))}）${G.det_regional_active === false ? "距结算 >36 h 暂未并入" : "未并入本站合成"}`
+    : "";
   const wHeadTip = wMode === "dedicated"
     ? "专属盆地站固定逆 MAE² 权重（不叠加账龄衰减和区域提权）；悬停单格看详情"
     : `当次合成 F 的归一化权重：(1/MAE)^${sdN(wPow, 0)} × 账龄衰减 × ≤24h 区域提权（AURO_IFS 另含 lsm 连续门控）；悬停单格看拆分`;
-  return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</div>
+  const fHeroPill = G.f_c != null
+    ? ` <span class="pill" style="background:rgba(245,158,11,.15);color:#d97706;border:1px solid rgba(245,158,11,.42);font-weight:800;font-size:12.5px;vertical-align:middle" title="确定性预报逆 MAE² 加权中心 F（本表最终输出）">确定性中心 F ${sdTemp(G.f_c, 2, day)}</span>`
+    : "";
+  return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}${fHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</span></div>
     <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th title="${sdEsc(wHeadTip)}">权重</th><th title="站点收缩 MAE（缺站级时用全队 MAE 兜底）；悬停单格看有效 MAE 与 GFS_SFLUX 切换">MAE</th><th title="${hasStationOffsets ? "粗体＝去偏后（实际进 P0 的值）；小字＝当日最高原值＋去偏订正（L1 地形＋L2 逐站收缩偏置）" : "粗体＝去偏后；小字＝原值＋全队偏差"}">校准中心</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">F（逆 MAE² 加权均值）<b>${sdTemp(G.f_c, 2, day)}</b> · 内部离散 SD<sub>w</sub> <b>${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}</b>（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} · F 取差的 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 <b>${sdTempSg(ct.f_pull_c, 2, day)}</b> · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ <b>${sdTemp(G.mu_c, 2, day)}</b>，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
+    <div class="muted sd-sub">确定性中心 F（逆 MAE² 加权均值）<b style="color:#d97706;font-size:13px">${sdTemp(G.f_c, 2, day)}</b> · 内部离散 SD<sub>w</sub> ${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 对集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} 取差 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 ${sdTempSg(ct.f_pull_c, 2, day)} · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ ${sdTemp(G.mu_c, 2, day)}，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -784,16 +789,20 @@ function sdModels(day){
   const seatedCnt = W.seated != null ? W.seated : allModels.filter(m => m.seated && !m.dropped).length;
   const h2sVal = W.hours_to_settlement != null ? W.hours_to_settlement : G.hours_to_settlement;
   const p0DistMean = p0.stats && p0.stats.mean_c != null && isFinite(Number(p0.stats.mean_c)) ? Number(p0.stats.mean_c) : null;
+  const ensHeroVal = served && CT.ensemble_c != null ? CT.ensemble_c : p0.model_center_c;
+  const ensHeroPill = ensHeroVal != null
+    ? ` <span class="pill" style="background:rgba(59,130,246,.14);color:#2563eb;border:1px solid rgba(59,130,246,.38);font-weight:800;font-size:12.5px;vertical-align:middle" title="${served && CT.ensemble_c != null ? `${seatedCnt} 套集合按本站实际生效权重加权中心 μ_E` : "P0 模型加权中心"}">${served && CT.ensemble_c != null ? `集合中心 μ<sub>E</sub>` : "加权中心"} ${sdTemp(ensHeroVal, 2, day)}</span>`
+    : "";
   const centreSummary = served && CT.ensemble_c != null
-    ? `${seatedCnt} 套集合加权中心 μ<sub>E</sub> <b>${sdTemp(CT.ensemble_c, 2, day)}</b> → 叠确定性 F 与物理修正得回归中心 μ <b>${sdTemp(p0.model_center_c, 2, day)}</b>${p0DistMean != null ? ` → 分桶分布均值 <b>${sdTemp(p0DistMean, 2, day)}</b>` : ""}`
-    : `P0 模型加权温度中心 ${sdTemp(p0.model_center_c, 2, day)}（各模型校准中心的加权值）`;
+    ? `${seatedCnt} 套集合加权中心 μ<sub>E</sub> <b style="color:#2563eb;font-size:13px">${sdTemp(CT.ensemble_c, 2, day)}</b> → 叠确定性 F 与物理修正得回归中心 μ ${sdTemp(p0.model_center_c, 2, day)}${p0DistMean != null ? ` → 分桶分布均值 ${sdTemp(p0DistMean, 2, day)}` : ""}`
+    : `P0 模型加权温度中心 <b style="color:#2563eb;font-size:13px">${sdTemp(p0.model_center_c, 2, day)}</b>（各模型校准中心的加权值）`;
   const widthSummary = W.lambda != null ? ` · 宽度 λ ${sdN(W.lambda, 2)}` : "";
   const changed = models.filter(m => m.dropped || !m.prev || (m.prev.run_init_utc !== m.run_init_utc)
     || Math.abs((m.weight || 0) - (m.prev.weight || 0)) >= 0.0005).length;
   const vsPrev = p0.previous_decided_at_utc
     ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 ${sdTempU(day)}；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重为本站先验 × 分布回归 exp(β) 的实际生效集合权重。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
   return `${sdNgrDetTable(day, G)}
-    <div class="sd-t">模型 run 与权重（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</div>
+    <div class="sd-t">模型 run 与权重${ensHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</span></div>
     ${vsPrev}
     <div class="scroll"><table class="sd-tab"><thead><tr><th>系统</th><th title="起报时次与当地时间；下一轮按本站日内节奏推算（起报与被 P0 用上的当地时间）">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th>校准提前量</th><th title="分布回归在服务时：本站先验 family_priors × 回归 exp(β) 归一化后的实际生效集合权重（严格对齐 μ_E）；回退时是站点混合（宪章 199/242）的权重">权重</th><th title="站级收缩家族 MAE（25d 半衰，缺站级时用全队 MAE 兜底）；未重拟出家族 MAE 前回退显示单系统激活 RMSE 并显式标注">MAE</th><th title="粗体＝校准中心（加宽核前）；小字＝原始成员均值＋校准偏移">校准中心</th><th title="每一轮的校准中心减这家上一轮的，新的在上（粗体＝最新一轮）">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="muted sd-sub">${centreSummary} · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))}${widthSummary} · 入座 ${sdEsc(seatedCnt == null ? "—" : seatedCnt)} 家 · 距结算 ${sdN(h2sVal, 1)} h${
