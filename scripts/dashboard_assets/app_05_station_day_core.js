@@ -17,8 +17,9 @@ function sdDetPick(P){
 // legacy receipts); elsewhere charter 267's listing-time F systems, raw.
 function sdDetBasis(day, chain){
   const ngr = ((day.stages || {})["P0"] || {}).ngr || {}, G = (typeof D !== "undefined" && D.p0_ngr) || {};
-  const ded = (((day.deterministic || {}).f) || {}).dedicated || null;
-  if(chain && ngr.f_c != null) {
+  const hasLiveNgrF = ngr.f_c != null && isFinite(Number(ngr.f_c));
+  const ded = hasLiveNgrF ? null : ((((day.deterministic || {}).f) || {}).dedicated || null);
+  if(hasLiveNgrF) {
     const regMax = G.regional_max_hours != null ? G.regional_max_hours : 36;
     const useReg = ngr.det_regional_active != null
       ? !!ngr.det_regional_active
@@ -39,7 +40,7 @@ function sdDetBasis(day, chain){
     return {
       ngr: true,
       v3: isV3Plus,
-      dedicated: !!ded,
+      dedicated: false,
       regionalActive: useReg,
       member: r => list.includes(r.product),
       bias: hasStationOffsets ? ngr.det_offsets : (G.bias || {}),
@@ -47,12 +48,14 @@ function sdDetBasis(day, chain){
       l2: ngr.det_l2_bias || {},
       hasStationOffsets,
       count: n,
-      label: ded ? `${ded.station || "单站"} 专属确定性` : (n ? `F（${n} 家逆 MAE² 加权）` : "F（逆 MAE² 加权）"),
+      label: n ? `F（${n} 家逆 MAE² 加权）` : "F（逆 MAE² 加权）",
     };
   }
   return {ngr: false, v3: false, dedicated: !!ded, regionalActive: false, member: r => !!r.in_f, bias: {}, l1: {}, l2: {}, hasStationOffsets: false, count: 0, label: ded ? "确定性中位" : "F 中位"};
 }
 function sdDetDedicatedEvents(day){
+  const ngr = ((day.stages || {})["P0"] || {}).ngr || {};
+  if(ngr.f_c != null && isFinite(Number(ngr.f_c))) return null;
   const T = day.deterministic || {}, F = T.f || {}, ded = F.dedicated || null;
   if(!ded || !ded.weights || !Object.keys(ded.weights).length) return null;
   const sys = T.systems || [];
@@ -352,10 +355,11 @@ function sdDetRecent(day, rows, basis){
 }
 function sdDeterministic(day, chain){
   const T = day.deterministic || {}, F = T.f;
-  const ded = (F && F.dedicated) || null;
   const basis = sdDetBasis(day, chain), ngr = ((day.stages || {})["P0"] || {}).ngr || {};
+  const liveNgrF = ngr.f_c != null && isFinite(Number(ngr.f_c)) ? Number(ngr.f_c) : null;
+  const ded = liveNgrF != null ? null : ((F && F.dedicated) || null);
   const sfluxRow = (T.systems || []).find(r => r.product === "GFS_SFLUX") || null;
-  const useSflux = !!(sfluxRow && (ded && String(ded.gfs_source || "").includes("SFLUX") || ngr.det_gfs_source === "GFS_SFLUX"));
+  const useSflux = !!(sfluxRow && (ngr.det_gfs_source === "GFS_SFLUX" || (ded && String(ded.gfs_source || "").includes("SFLUX"))));
   // In the chain, only the products P0 reads, at the run and value its receipt read.
   const rows = basis.ngr
     ? (T.systems || []).filter(basis.member).map(r => {
@@ -430,10 +434,33 @@ function sdDeterministic(day, chain){
   const body2 = chain ? sdFoldRecent("upstream-det-recent", "最近 10 次确定性变化", rawBody2) : rawBody2;
   const newest = rows.map(r => r.knowable_at_utc).filter(Boolean).sort().pop();
   const fresh = newest ? sdAgeSpan(newest, "sd-age sd-bare") : "";
-  const dedTag = ded ? (ded.station ? `F v2 · ${ded.station}专属` : "F v2 · 单站专属") : "F v2 · 全队链";
-  if(!F || F.f_c == null) return (chain ? sdChainCard : sdModelCard)({title, tag: dedTag, color: SD_COL.DET, fresh, value: ded ? "暂无" : "F 暂无", trend, body, body2});
+  const dedTag = liveNgrF != null ? "生产 P0 · 确定性 F" : (ded ? (ded.station ? `F v2 · ${ded.station}专属` : "F v2 · 单站专属") : "F v2 · 全队链");
+  if(liveNgrF == null && (!F || F.f_c == null)) return (chain ? sdChainCard : sdModelCard)({title, tag: dedTag, color: SD_COL.DET, fresh, value: "F 暂无", trend, body, body2});
   const bel = sdBeliefOf(day), mk = ((day.market || {}).stats || {}).mean_c;
   const p0 = ((day.stages || {})["P0"] || {}).model_center_c;
+  // Single source of truth (Plan A): when production p0_ngr serves F, headline & chips always reflect production ngr.f_c.
+  if(liveNgrF != null) {
+    const mv = med.length > 1 ? med[med.length - 1][1] - med[med.length - 2][1] : null;
+    const globCnt = (((typeof D !== "undefined" && D.p0_ngr && D.p0_ngr.det_products) || []).length) || 8;
+    const scopeNote = basis.v3
+      ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
+      : `${rows.length} 家确定性逐家去偏`;
+    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 入 P0 占比 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
+    const ngrTip = `${scopeNote}按逆 MAE² 精度加权得到的生产 F（实际进入 P0 分布回归）${others.length ? `\n未进本期：${others.join("、")}` : ""}`;
+    if(chain) {
+      return sdChainCard({title: "确定性预报", tag: "进 P0 · 单一预报", color: SD_COL.DET, trend, body2,
+        fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
+        value: `F ${sdTemp(liveNgrF, 2, day)}`, valueTip: ngrTip,
+        cmp: [["比 P0", ngr.mu_c == null ? null : liveNgrF - ngr.mu_c, "生产 F 减 P0 回归中心"], ["比市场", mk == null ? null : liveNgrF - mk, "生产 F 减市场均值"]],
+        sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
+        body});
+    }
+    return sdModelCard({title, tag: "进 P0 · 单一预报", color: SD_COL.DET, fresh, trend, body2,
+      value: `F ${sdTemp(liveNgrF, 2, day)}`, valueTip: ngrTip,
+      cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? liveNgrF - bel.mean : null, "生产 F 减当前服务信念均值"], ["比市场", mk == null ? null : liveNgrF - mk, "生产 F 减市场均值"]],
+      sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
+      body, foot: "各家最新一轮当日最高温（原值）；角标＝进 P0 逆 MAE² 权重"});
+  }
   if(ded) {
     const mv = med.length > 1 ? med[med.length - 1][1] - med[med.length - 2][1] : null;
     const p0Ref = ngr.mu_c != null ? ngr.mu_c : p0;
@@ -471,24 +498,7 @@ function sdDeterministic(day, chain){
       sub: subParts,
       body, foot: "各家最新一轮当日最高温（原值）；角标＝单站历史精度权重"});
   }
-  // In the chain the headline is what flows into P0: the regression's F (native
-  // global roster + <=36h regional models, L1 terrain + L2 station-shrunk bias);
-  // the listing-time F of charter 267 is an execution-layer number below it.
-  if(chain && ngr.f_c != null) {
-    const mv = med.length > 1 ? med[med.length - 1][1] - med[med.length - 2][1] : null;
-    const globCnt = (((typeof D !== "undefined" && D.p0_ngr && D.p0_ngr.det_products) || []).length) || 8;
-    const scopeNote = basis.v3
-      ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
-      : `${rows.length} 家确定性逐家去偏`;
-    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 占比 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
-    return sdChainCard({title: "确定性预报", tag: "单一预报", color: SD_COL.DET, trend, body2,
-      fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
-      value: `F ${sdTemp(ngr.f_c, 2, day)}`, valueTip: `${scopeNote}后的加权中心，供给盘前概率；挂牌前对照 ${sdTemp(F.f_c, 2, day)}`,
-      cmp: [["比 P0", ngr.mu_c == null ? null : ngr.f_c - ngr.mu_c, "F 减 P0 最终中心"], ["比市场", mk == null ? null : ngr.f_c - mk, "F 减市场均值"]],
-      sub: `<span title="${sdEsc(`${scopeNote}后按历史误差反比加权；挂牌前对照 ${sdTemp(F.f_c, 2, day)}${others.length ? `\n未进本期：${others.join("、")}` : ""}`)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>方差(分歧)</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
-      body});
-  }
-  return (chain ? sdChainCard : sdModelCard)({title, tag: "F v2 · 全队链", color: SD_COL.DET, fresh, trend, body2,
+  return (chain ? sdChainCard : sdModelCard)({title, tag: "历史挂牌 F", color: SD_COL.DET, fresh, trend, body2,
     value: `F ${sdTemp(F.f_c, 2, day)}`, valueTip: `挂牌前 F（宪章 267）：六家中位＋全队平移＋站修正＋按真值条件重校准；执行层数字，不进 P0/P0-M/P1。算于 ${sdLocal(F.computed_at_utc, true)}`,
     cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? F.f_c - bel.mean : null, "F 减当前服务信念均值"], ["比市场", mk == null ? null : F.f_c - mk, "F 减市场均值"]],
     sub: [`<span title="进 F 的 ${sdEsc(F.n_systems ?? "—")} 家原始最高温的中位">中位 ${sdTemp(F.raw_median_c, 2, day)}</span>`,

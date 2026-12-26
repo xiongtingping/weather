@@ -1830,15 +1830,12 @@ function sdSideTempStrip(day){
     items.push(`<div class="sd-p1-side-chip" style="--sc:${color || "var(--muted)"}"${tip ? ` title="${sdEsc(tip)}"` : ""}><span class="sd-p1-side-k">${sdEsc(label)}</span><b class="sd-p1-side-v">${val}</b></div>`);
   };
   const detF = (day.deterministic || {}).f;
-  const detDed = (detF && detF.dedicated) || null;
   const detNgr = ((day.stages || {})["P0"] || {}).ngr || {};
-  const detVal = (detDed && detF && detF.f_c != null)
-    ? detF.f_c
-    : (detNgr.f_c != null ? detNgr.f_c : (detF && detF.f_c != null ? detF.f_c : null));
+  const detVal = detNgr.f_c != null ? detNgr.f_c : (detF && detF.f_c != null ? detF.f_c : null);
   if(detVal != null){
-    const detTip = detDed
-      ? `确定性预报（${detDed.station ? `${detDed.station} 单站专属 F v2` : "单站专属 F v2"}）${detF && detF.computed_at_utc ? ` · 算于 ${sdLocal(detF.computed_at_utc, true)}` : ""}`
-      : (detNgr.f_c != null ? "确定性预报（全队链入 P0 回归基值 F）" : `确定性预报（挂牌前 F）${detF && detF.computed_at_utc ? ` · 算于 ${sdLocal(detF.computed_at_utc, true)}` : ""}`);
+    const detTip = detNgr.f_c != null
+      ? `生产 P0 确定性综合值 F（${(detNgr.det_active_products || []).length || ""} 家原生确定性逆 MAE² 加权，实际入 P0 回归）`
+      : `确定性预报（历史挂牌参考 F）${detF && detF.computed_at_utc ? ` · 算于 ${sdLocal(detF.computed_at_utc, true)}` : ""}`;
     add("确定性预报", sdTemp(detVal, 2, day), SD_COL.DET, detTip);
   }
   const tafCaps = (day.taf || {}).captures || [];
