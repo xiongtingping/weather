@@ -160,9 +160,14 @@ def test_compact_34byte_pack_and_sidecar_store_roundtrip_and_fail_soft(tmp_path:
     finally:
         con.close()
 
+    # Verify PYTEST_CURRENT_TEST guard prevents default live DB pollution when db_path & env are unset
+    monkeypatch.delenv(kts.ENV_DB_PATH_KEY, raising=False)
+    assert kts.resolve_kt_ring_db_path() is None
+    assert kts.record_kt_ring_batch_safe([{"station_id": "EDDM", "scan_utc": "2026-12-26T11:00Z", "source_id": "X", "kt_0": 0.5, "valid_mask_u16": 1, "packed_bytes": blob}]) == 0
+
     # Fail-soft guarantee: even if record_kt_ring_batch raises, safe wrapper returns 0 and never throws
     monkeypatch.setattr(kts, "record_kt_ring_batch", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("disk_boom")))
-    assert kts.record_kt_ring_batch_safe([{"station_id": "EDDM", "scan_utc": "2026-12-26T11:00Z", "source_id": "X", "kt_0": 0.5, "valid_mask_u16": 1, "packed_bytes": blob}]) == 0
+    assert kts.record_kt_ring_batch_safe([{"station_id": "EDDM", "scan_utc": "2026-12-26T11:00Z", "source_id": "X", "kt_0": 0.5, "valid_mask_u16": 1, "packed_bytes": blob}], db_path=db_p) == 0
 
 
 def test_passive_hooks_dwd_ea_and_lsa_iodc_write_sidecar_and_survive_store_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
