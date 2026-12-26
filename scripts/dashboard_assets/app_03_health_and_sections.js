@@ -1706,7 +1706,7 @@ const NGR_FAM_META = {
   },
 };
 const NGR_BAND = {lt12: "距结算 <12 h", near: "12–36 h", far: ">36 h"};
-function ngrFamilyWeights(theta, seated, families){
+function ngrFamilyWeights(theta, seated, families, priors){
   const T = theta || {};
   let base;
   if(Array.isArray(families) && families.length) {
@@ -1716,7 +1716,12 @@ function ngrFamilyWeights(theta, seated, families){
     base = fromTheta.length ? fromTheta : NGR_FAM_BASE6.slice();
   }
   const fams = base.filter(f => !seated || seated.includes(f));
-  const raw = Object.fromEntries(fams.map(f => [f, Math.exp(Math.max(-8, Math.min(8, Number(T["beta_" + f]) || 0)))]));
+  const hasPriors = Boolean(priors && typeof priors === "object" && Object.keys(priors).length);
+  const raw = Object.fromEntries(fams.map(f => {
+    const pr = hasPriors ? Number(priors[f]) : 1;
+    const pEff = hasPriors ? (isFinite(pr) && pr > 0 ? pr : 0) : 1;
+    return [f, pEff * Math.exp(Math.max(-8, Math.min(8, Number(T["beta_" + f]) || 0)))];
+  }));
   const tot = Object.values(raw).reduce((a, b) => a + b, 0);
   return Object.fromEntries(fams.map(f => [f, tot ? raw[f] / tot : null]));
 }

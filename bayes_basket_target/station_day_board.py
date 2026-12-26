@@ -772,22 +772,49 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
     sflux_stations = {str(s).upper() for s in (fit.get("sflux_stations") or ())}
     ded_cfg = ((fit.get("station_dedicated") or {}).get(station)) if station else None
     ded_bias = (ded_cfg.get("det_bias") if isinstance(ded_cfg, Mapping) else None) or None
+    ded_weights = (ded_cfg.get("det_weights") if isinstance(ded_cfg, Mapping) else None) or None
+    has_ded_weights = bool(is_v3 and ded_bias and ded_weights)
     rad_prior = _float(receipt.get("station_rad_prior"))
     if rad_prior is None and station:
         rad_prior = _float((fit.get("station_rad_prior") or {}).get(station))
     st_u = str(station).upper() if station else ""
     prefer_sflux = (
         bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("prefer_gfs_sflux"))
-        if ded_bias
+        if (ded_bias if not has_ded_weights else True) and ded_bias
         else bool(st_u and st_u in sflux_stations and "GFS_SFLUX" in fleet_bias)
     )
     use_sflux = bool(prefer_sflux and "GFS_SFLUX" in receipt_det)
-    t_table = NGR.load_terrain_table() if (is_v3 and station and (station_bias or ded_bias or sflux_stations)) else None
+    need_terrain = bool(
+        is_v3
+        and station
+        and (
+            station_bias
+            or ded_bias
+            or sflux_stations
+            or any(p in NGR.LSM_VALVE_PRODUCTS for p in scope_products)
+        )
+    )
+    t_table = NGR.load_terrain_table() if need_terrain else None
     band = NGR.lead_band(hours) if is_v3 else None
+
+    station_mae = fit.get("station_mae") or {}
+    fleet_mae = fit.get("fleet_mae") or {}
+    inv_mae_power = float(fit.get("inv_mae_power") or 1.0)
+    use_inv_mae = bool(station_mae or fleet_mae)
+    has_any_age = any(
+        isinstance((entry or {}).get("age_hours"), (int, float))
+        and not isinstance((entry or {}).get("age_hours"), bool)
+        for entry in receipt_det.values()
+        if isinstance(entry, Mapping)
+    )
+    weight_mode = "dedicated" if has_ded_weights else ("inv_mae" if use_inv_mae else "median")
 
     det_offsets: dict[str, float] = {}
     det_l1: dict[str, float] = {}
     det_l2: dict[str, float] = {}
+    det_mae: dict[str, float] = {}
+    det_weight_meta: dict[str, dict[str, Any]] = {}
+    raw_weights: dict[str, float] = {}
     for product in scope_products:
         src_prod = "GFS_SFLUX" if (use_sflux and product == "GFS") else product
         l1 = 0.0
@@ -812,6 +839,160 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
         det_l2[product] = round(l2, 3)
         det_offsets[product] = round(l1 + l2, 3)
 
+        mae_src_map = station_mae.get(src_prod) if isinstance(station_mae, Mapping) else None
+        raw_mae = None
+        mae_source = None
+        if isinstance(mae_src_map, Mapping):
+            raw_mae = _float(mae_src_map.get(station))
+            if raw_mae is None and st_u:
+                raw_mae = _float(mae_src_map.get(st_u))
+            if raw_mae is not None:
+                mae_source = "station"
+        if raw_mae is None and isinstance(fleet_mae, Mapping):
+            raw_mae = _float(fleet_mae.get(src_prod))
+            if raw_mae is not None:
+                mae_source = "fleet"
+        if raw_mae is not None:
+            det_mae[product] = round(raw_mae, 3)
+
+        if product not in active_products:
+            continue
+        retired = bool(is_v3 and NGR._product_retired_for_station(src_prod, station))
+        lsm_w = float(NGR.det_lsm_weight(src_prod, station, t_table)) if is_v3 else 1.0
+        meta: dict[str, Any] = {
+            "source": weight_mode,
+            "mae_c": None if raw_mae is None else round(raw_mae, 3),
+            "mae_source": mae_source,
+            "lsm_w": round(lsm_w, 4),
+            "gfs_source": "GFS_SFLUX" if (use_sflux and product == "GFS") else None,
+        }
+        if retired:
+            meta["excluded_reason"] = "retired"
+            raw_weights[product] = 0.0
+            det_weight_meta[product] = meta
+            continue
+        if lsm_w <= 0.0:
+            meta["excluded_reason"] = "lsm_gate"
+            raw_weights[product] = 0.0
+            det_weight_meta[product] = meta
+            continue
+        if has_ded_weights:
+            w_val = max(float(ded_weights.get(product, 1.0)), 1e-4)
+            meta["age_mult"] = 1.0
+            meta["reg_mult"] = 1.0
+            raw_weights[product] = w_val
+        elif use_inv_mae:
+            mae_eff = max(raw_mae if raw_mae is not None else 1.0, NGR.STATION_MAE_FLOOR_C)
+            if 0.0 < lsm_w < 1.0:
+                mae_eff = mae_eff / math.sqrt(lsm_w)
+            w_val = (1.0 / mae_eff) ** inv_mae_power
+            age_h = None
+            src_entry = receipt_det.get(src_prod) if isinstance(receipt_det, Mapping) else None
+            prod_entry = receipt_det.get(product) if isinstance(receipt_det, Mapping) else None
+            for cand in (src_entry, prod_entry):
+                if isinstance(cand, Mapping):
+                    a_raw = cand.get("age_hours")
+                    if isinstance(a_raw, (int, float)) and not isinstance(a_raw, bool):
+                        age_h = float(a_raw)
+                        break
+            age_mult = 1.0
+            if age_h is not None:
+                age_mult = math.exp(
+                    -min(max(age_h - NGR.DET_RUN_AGE_FREE_HOURS, 0.0), NGR.DET_RUN_AGE_CAP_HOURS)
+                    / NGR.DET_RUN_AGE_DECAY_HOURS
+                )
+                w_val *= age_mult
+            reg_mult = 1.0
+            if (
+                has_any_age
+                and product in NGR.REGIONAL_PRODUCTS
+                and hours is not None
+                and hours <= NGR.REGIONAL_PROXIMITY_HOURS
+            ):
+                reg_mult = 1.0 + NGR.REGIONAL_PROXIMITY_BOOST * max(
+                    0.0, (NGR.REGIONAL_PROXIMITY_HOURS - hours) / NGR.REGIONAL_PROXIMITY_HOURS
+                )
+                w_val *= reg_mult
+            meta["mae_eff_c"] = round(mae_eff, 3)
+            meta["age_hours"] = None if age_h is None else round(age_h, 2)
+            meta["age_mult"] = round(age_mult, 4)
+            meta["reg_mult"] = round(reg_mult, 4)
+            raw_weights[product] = w_val
+        det_weight_meta[product] = meta
+
+    w_total = sum(raw_weights.values())
+    det_weights = (
+        {p: round(w / w_total, 6) for p, w in raw_weights.items()}
+        if w_total > 0.0
+        else {}
+    )
+
+    # Diagnostic ensemble family MAE (station -> fleet; GOOGLE_WN3 falls back
+    # to its identically-calibrated WN3_0P05 station-head MAE) + skill multiplier.
+    ens_station_mae = fit.get("ens_station_mae") or {}
+    ens_fleet_mae = fit.get("ens_fleet_mae") or {}
+    ens_skill_mult = fit.get("ens_skill_mult") or {}
+    ens_mae: dict[str, float] = {}
+    ens_mae_source: dict[str, str] = {}
+    ens_skill_out: dict[str, float] = {}
+    for fam in tuple(fit.get("families") or NGR.FAMILIES):
+        fam_s = str(fam)
+        st_map = ens_station_mae.get(fam_s) if isinstance(ens_station_mae, Mapping) else None
+        mv = None
+        msrc = None
+        if isinstance(st_map, Mapping):
+            mv = _float(st_map.get(station))
+            if mv is None and st_u:
+                mv = _float(st_map.get(st_u))
+            if mv is not None:
+                msrc = "station"
+        if mv is None and isinstance(ens_fleet_mae, Mapping):
+            mv = _float(ens_fleet_mae.get(fam_s))
+            if mv is not None:
+                msrc = "fleet"
+        if mv is None and fam_s == NGR.WN3_FAMILY:
+            w_map = station_mae.get(NGR.WN3_PRODUCT) if isinstance(station_mae, Mapping) else None
+            if isinstance(w_map, Mapping):
+                mv = _float(w_map.get(station))
+                if mv is None and st_u:
+                    mv = _float(w_map.get(st_u))
+                if mv is not None:
+                    msrc = "wn3_det_station"
+            if mv is None and isinstance(fleet_mae, Mapping):
+                mv = _float(fleet_mae.get(NGR.WN3_PRODUCT))
+                if mv is not None:
+                    msrc = "wn3_det_fleet"
+        if mv is not None and msrc is not None:
+            ens_mae[fam_s] = round(mv, 3)
+            ens_mae_source[fam_s] = msrc
+        sk_map = ens_skill_mult.get(fam_s) if isinstance(ens_skill_mult, Mapping) else None
+        if isinstance(sk_map, Mapping):
+            sk_v = _float(sk_map.get(station))
+            if sk_v is None and st_u:
+                sk_v = _float(sk_map.get(st_u))
+            if sk_v is not None:
+                ens_skill_out[fam_s] = round(sk_v, 4)
+
+    ens_weights: dict[str, float] = {}
+    receipt_moments = receipt.get("family_moments") if isinstance(receipt.get("family_moments"), Mapping) else {}
+    receipt_priors = receipt.get("family_priors") if isinstance(receipt.get("family_priors"), Mapping) else {}
+    fit_theta = fit.get("theta")
+    fit_fams = fit.get("families") or list(NGR.FAMILIES)
+    if receipt_moments and isinstance(fit_theta, (list, tuple)) and len(fit_theta) >= len(fit_fams):
+        beta_map = {str(fit_fams[i]): float(fit_theta[i]) for i in range(len(fit_fams))}
+        raw_ew: dict[str, float] = {}
+        for fam_k in receipt_moments:
+            fam_s = str(fam_k)
+            if fam_s not in beta_map:
+                continue
+            pr_v = _float(receipt_priors.get(fam_s)) if receipt_priors else None
+            prior_v = float(pr_v) if (pr_v is not None and pr_v > 0.0) else (1.0 if not receipt_priors else 0.0)
+            if prior_v > 0.0:
+                raw_ew[fam_s] = prior_v * math.exp(max(-8.0, min(8.0, beta_map[fam_s])))
+        tot_ew = sum(raw_ew.values())
+        if tot_ew > 0.0:
+            ens_weights = {f: round(v / tot_ew, 6) for f, v in raw_ew.items()}
+
     return {
         "hours_to_settlement": hours,
         "det_regional_active": use_regional,
@@ -820,6 +1001,15 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
         "det_offsets": det_offsets,
         "det_l1_terrain": det_l1,
         "det_l2_bias": det_l2,
+        "det_mae": det_mae,
+        "det_weights": det_weights,
+        "det_weight_meta": det_weight_meta,
+        "det_weight_mode": weight_mode,
+        "det_inv_mae_power": inv_mae_power,
+        "ens_mae": ens_mae,
+        "ens_mae_source": ens_mae_source,
+        "ens_skill_mult": ens_skill_out,
+        "ens_weights": ens_weights,
         "det_gfs_source": "GFS_SFLUX" if use_sflux else ("GFS" if "GFS" in receipt_det else None),
         "station_rad_prior": rad_prior,
         "station_dedicated": dict(ded_cfg) if isinstance(ded_cfg, Mapping) else None,
@@ -866,6 +1056,7 @@ def _ngr_brief(L: Mapping[str, Any], axis, *, station: str = "") -> dict[str, An
             else None
         ),
         "family_moments": receipt.get("family_moments") or {},
+        "family_priors": receipt.get("family_priors") or {},
         "centre_terms": receipt.get("centre_terms") or None,
         "deterministic": {str(k): _float((v or {}).get("day_max_c")) for k, v in (receipt.get("deterministic") or {}).items()},
         # Each product's run as the regression read it (user 2026-11-02 「确定性模型是否进入了p0」).
@@ -918,6 +1109,44 @@ def _clone_p0_brief(doc: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _attach_model_rmse(conn, station: str, models: list[dict[str, Any]], as_of_utc: str) -> None:
+    """Attach each seated native ensemble system's active ``train_rmse_c`` (display only)."""
+
+    if conn is None or not station or not models:
+        return
+    try:
+        rows = conn.execute(
+            "SELECT a.ensemble_system_id_or_star, a.lead_bucket, a.run_cycle,"
+            " a.valid_from_utc, a.generation, json_extract(f.spread_parameters_json, '$.train_rmse_c')"
+            " FROM calibration_native_ensemble_activation a"
+            " JOIN calibration_native_ensemble_system_artifact f"
+            "   ON f.system_artifact_id=a.artifact_id"
+            "  AND f.ensemble_system_id=a.ensemble_system_id_or_star"
+            " WHERE a.station_id=? AND a.artifact_kind='NATIVE_ENSEMBLE_SYSTEM_CALIBRATION'"
+            " AND a.authority_scope='PRODUCTION_NO_LIVE_ONLY'"
+            " AND a.valid_from_utc<=? AND a.valid_until_utc>?",
+            (station, as_of_utc, as_of_utc),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    best: dict[tuple[str, str, str], tuple[tuple[str, int], float]] = {}
+    for sys_id, lead, cyc, vf, gen, rmse_raw in rows:
+        rv = _float(rmse_raw)
+        if rv is None:
+            continue
+        k = (str(sys_id), str(lead), str(cyc))
+        rk = (str(vf or ""), int(gen or 0))
+        if k not in best or rk > best[k][0]:
+            best[k] = (rk, rv)
+    for m in models:
+        sid = str(m.get("system_id") or "")
+        lead = str(m.get("lead_bucket") or "")
+        cyc = str(m.get("run_cycle") or "")
+        hit = best.get((sid, lead, cyc))
+        if hit is not None:
+            m["rmse_c"] = round(hit[1], 3)
+
+
 def _p0_brief(head: Mapping[str, Any], axis, previous: Mapping[str, Any] | None = None,
               *, station: str = "", day: str = "", conn=None) -> dict[str, Any]:
     cp = str(head.get("checkpoint_id") or "")
@@ -938,6 +1167,7 @@ def _p0_brief(head: Mapping[str, Any], axis, previous: Mapping[str, Any] | None 
     raw = _raw_by_system(station, day, L.get("native_forward_snapshot_sha256"), axis)
     for m in models:
         m["raw"] = raw.get(m["system_id"])
+    _attach_model_rmse(conn, station, models, str(head.get("decided_at_utc") or _iso(datetime.now(timezone.utc))))
     if previous is not None:
         models = _with_previous(models, _models(previous["lineage"], axis))
     out = {

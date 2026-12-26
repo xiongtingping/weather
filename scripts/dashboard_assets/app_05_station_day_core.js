@@ -536,6 +536,9 @@ function sdNgrDetTable(day, G){
   const hasStationOffsets = !!(G.det_offsets && Object.keys(G.det_offsets).length);
   const B = hasStationOffsets ? G.det_offsets : ((D.p0_ngr || {}).bias || {});
   const L1 = G.det_l1_terrain || {}, L2 = G.det_l2_bias || {};
+  const MAEs = G.det_mae || {}, Ws = G.det_weights || {}, WM = G.det_weight_meta || {};
+  const wMode = G.det_weight_mode || "";
+  const wPow = G.det_inv_mae_power != null ? Number(G.det_inv_mae_power) : 2;
   const names = (G.det_active_products && G.det_active_products.length)
     ? G.det_active_products.filter(p => p in det)
     : Object.keys(det);
@@ -543,7 +546,12 @@ function sdNgrDetTable(day, G){
   const activeSet = new Set(names);
   const excluded = Object.keys(det).filter(p => !activeSet.has(p));
   const board = Object.fromEntries(((day.deterministic || {}).systems || []).map(r => [r.product, r]));
-  const rows = names.slice().sort((a, b) => (det[b] ?? -99) - (det[a] ?? -99)).map(p => {
+  const hasW = names.some(p => Ws[p] != null && isFinite(Number(Ws[p])));
+  const maxW = Math.max(0.01, ...names.map(p => Number(Ws[p] || 0)));
+  const ordered = names.slice().sort((a, b) => hasW
+    ? (Number(Ws[b] ?? -1) - Number(Ws[a] ?? -1)) || ((det[b] ?? -99) - (det[a] ?? -99))
+    : ((det[b] ?? -99) - (det[a] ?? -99)));
+  const rows = ordered.map(p => {
     const v = det[p], b = B[p], R = ((board[p] || {}).runs || []).slice().sort((x, y) => String(x[2] || "").localeCompare(String(y[2] || "")));
     const init = runsOf[p];
     const at = R.findIndex(x => x[2] === init);
@@ -559,13 +567,43 @@ function sdNgrDetTable(day, G){
     const one = (x, i) => `<span class="${Math.abs(x[1]) < 0.05 ? "flat" : x[1] > 0 ? "up" : "down"}">${i ? "" : "<b>"}${String(x[0]).slice(11, 13)}Z ${sdTempDiffV(x[1], 1, day)}${i ? "" : "</b>"}</span>`;
     const aiMeta = (typeof SD_DET_META !== "undefined" && SD_DET_META[p]) || null;
     const aiBadge = typeof sdDetBadge === "function" ? sdDetBadge(p, true) : "";
-    const aiExtra = p === "AURO_IFS" ? " · 含 ifs_0p25 lsm 海岸连续门控" : (p === "WN3_0P05" ? " · 0.05° 5km 站点头逐小时（零海拔偏置）" : "");
+    const isWn3 = p === "WN3_0P05";
+    const aiExtra = p === "AURO_IFS" ? " · 含 ifs_0p25 lsm 海岸连续门控" : (isWn3 ? " · 0.05° 5km 站点头逐小时（零海拔偏置）" : "");
     const bTip = (hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 逐站收缩偏置 ${sdTempSg(L2[p] || 0, 2, day)}` : "全队偏差") + aiExtra;
+    const cTip = `原值 ${v == null ? "—" : sdTemp(v, 1, day)}（${prev ? `上一轮 ${sdTempV(prev[1], 1, day)}` : "无上一轮"}） · 去偏订正 ${b == null ? "—" : sdTempDiffV(b, 2, day)}（${bTip}）`;
+    const maeV = MAEs[p];
+    const wm = WM[p] || {};
+    const maeTipParts = [];
+    if(wm.mae_source === "station") maeTipParts.push("站级收缩 MAE");
+    else if(wm.mae_source === "fleet") maeTipParts.push("全队 MAE 兜底");
+    if(wm.gfs_source === "GFS_SFLUX") maeTipParts.push("源: GFS_SFLUX");
+    if(wm.mae_eff_c != null && maeV != null && Math.abs(Number(wm.mae_eff_c) - Number(maeV)) >= 0.005){
+      maeTipParts.push(`有效 MAE ${sdTempDiff(Number(wm.mae_eff_c), 2, day)}`);
+    }
+    const wVal = Ws[p];
+    const wPct = wVal != null && isFinite(Number(wVal)) ? 100 * Number(wVal) : null;
+    const wTipParts = [];
+    if(wm.excluded_reason === "lsm_gate") wTipParts.push("lsm≤0.50 已剔除");
+    else if(wm.excluded_reason === "retired") wTipParts.push("站点已停用");
+    else if(wm.source === "dedicated") wTipParts.push("专属盆地站固定权重");
+    else if(wm.source === "inv_mae"){
+      wTipParts.push(`(1/MAE)^${sdN(wPow, 0)}`);
+      if(wm.age_hours != null) wTipParts.push(`账龄 ${sdN(wm.age_hours, 1)}h ×${sdN(wm.age_mult, 2)}`);
+      if(wm.reg_mult != null && Number(wm.reg_mult) > 1.001) wTipParts.push(`区域提权 ×${sdN(wm.reg_mult, 2)}`);
+      if(wm.lsm_w != null && Number(wm.lsm_w) < 0.999) wTipParts.push(`lsm门控 ${sdN(100 * Number(wm.lsm_w), 0)}%`);
+    }
+    const wCell = wPct == null
+      ? `<td class="mono muted">—</td>`
+      : `<td title="${sdEsc(wTipParts.join(" · "))}"><div class="sd-wbar${isWn3 ? " sd-wbar-wn3" : ""}"><i style="width:${(100 * Number(wVal) / maxW).toFixed(1)}%"></i></div><span class="mono">${sdN(wPct, 1)}%</span></td>`;
+    const maeCell = maeV == null || !isFinite(Number(maeV))
+      ? `<td class="mono muted">—</td>`
+      : `<td class="mono" title="${sdEsc(maeTipParts.join(" · "))}">${sdTempDiff(Number(maeV), 2, day)}${wm.mae_source === "fleet" ? `<div class="muted sd-sub">全队</div>` : ""}</td>`;
+    const calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)}${b == null ? "" : ` <span class="${b > 0 ? "up" : b < 0 ? "down" : "flat"}">${sdTempDiffV(b, 2, day)}</span>`}`;
     return `<tr class="${aiMeta ? aiMeta.rowCls : ""}"${aiMeta ? ` title="${sdEsc(aiMeta.desc)}"` : ""}><td><b>${sdEsc(SD_DET_LABEL[p] || p)}</b>${aiBadge}<div class="muted sd-sub">${sdEsc(p)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮：起报当地 ${init ? sdLocal(init, true) : "—"}（${init ? `${String(init).slice(11, 13)}Z` : "—"}）`)}">${init ? sdLocal(init, true) : "—"}</div>${nextInit ? `<div class="muted sd-sub sd-next" title="${sdEsc(`下一轮（${nextInit.toISOString().slice(11, 13)}Z）：预计被 P0 用上的当地时间（按这家在本站的节奏推算）`)}">${sdLocal(due.toISOString(), true)}${late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>` : ""}</td>
-      <td class="mono">${sdTemp(v, 1, day)}${prev ? `<div class="muted sd-sub">上一轮 ${sdTempV(prev[1], 1, day)}</div>` : ""}</td>
-      <td class="mono ${b > 0 ? "up" : "down"}" title="${sdEsc(bTip)}">${b == null ? "—" : sdTempDiffV(b, 2, day)}</td>
-      <td class="mono"><b>${v == null ? "—" : sdTemp(v + (b || 0), 2, day)}</b></td>
+      ${wCell}
+      ${maeCell}
+      <td class="mono" title="${sdEsc(cTip)}"><b>${v == null ? "—" : sdTemp(v + (b || 0), 2, day)}</b><div class="muted sd-sub">${calSub}</div></td>
       <td class="mono">${steps.length ? `<div>${one(steps[0], 0)}</div>${steps.length > 1 ? `<div class="sd-last5">${steps.slice(1).map((x, i) => one(x, i + 1)).join(" ")}</div>` : ""}` : "—"}</td></tr>`;
   }).join("");
   const ct = G.centre_terms || {};
@@ -587,8 +625,11 @@ function sdNgrDetTable(day, G){
       : "";
   const isV3Plus = /^p0_ngr_v([3-9]|\d{2,})$/.test(String(G.rule || ""));
   const exclNote = excluded.length ? ` · 另 ${excluded.length} 家区域高分（${sdEsc(excluded.map(p => SD_DET_LABEL[p] || p).join("、"))}）距结算 >36 h 暂未并入` : "";
+  const wHeadTip = wMode === "dedicated"
+    ? "专属盆地站固定逆 MAE² 权重（不叠加账龄衰减和区域提权）；悬停单格看详情"
+    : `当次合成 F 的归一化权重：(1/MAE)^${sdN(wPow, 0)} × 账龄衰减 × ≤24h 区域提权（AURO_IFS 另含 lsm 连续门控）；悬停单格看拆分`;
   return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</div>
-    <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th>当日最高</th><th title="${hasStationOffsets ? "L1 地形海拔订正＋L2 25天衰减逐站收缩偏置；悬停单格看拆分" : "全队偏差，每日随分布回归拟合；正＝惯常报冷、往上抬"}">${hasStationOffsets ? "去偏订正" : "全队偏差"}</th><th>去偏后</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th title="${sdEsc(wHeadTip)}">权重</th><th title="站点收缩 MAE（缺站级时用全队 MAE 兜底）；悬停单格看有效 MAE 与 GFS_SFLUX 切换">MAE</th><th title="${hasStationOffsets ? "粗体＝去偏后（实际进 P0 的值）；小字＝当日最高原值＋去偏订正（L1 地形＋L2 逐站收缩偏置）" : "粗体＝去偏后；小字＝原值＋全队偏差"}">校准中心</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="muted sd-sub">F（逆 MAE² 加权均值）<b>${sdTemp(G.f_c, 2, day)}</b> · 内部离散 SD<sub>w</sub> <b>${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}</b>（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} · F 取差的 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 <b>${sdTempSg(ct.f_pull_c, 2, day)}</b> · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ <b>${sdTemp(G.mu_c, 2, day)}</b>，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
 }
 
@@ -603,13 +644,17 @@ function sdModels(day){
   // fallback (user 2026-11-02 「最新的p0，确定性模型是否进入了p0」).
   const G = p0.ngr || {}, served = G.state === "SERVED";
   const p0NgrRoot = (typeof D !== "undefined" && D && D.p0_ngr) || {};
-  const NW = ngrFamilyWeights(p0NgrRoot.theta, Object.keys(G.family_moments || {}), p0NgrRoot.families);
+  const hasSrvW = Boolean(G.ens_weights && typeof G.ens_weights === "object" && Object.keys(G.ens_weights).length);
+  const NW = hasSrvW
+    ? G.ens_weights
+    : ngrFamilyWeights(p0NgrRoot.theta, Object.keys(G.family_moments || {}), p0NgrRoot.families, G.family_priors);
   const allModels = models.slice();
   const wn3Mom = (G.family_moments || {}).GOOGLE_WN3;
   if(wn3Mom && !allModels.some(m => m.family === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN")) {
     const wn3Det = ((day.deterministic || {}).systems || []).find(r => r.product === "WN3_0P05" || r.system_id === "GOOGLE_WN3_0P05_STAT_MEAN") || null;
     const wn3Mu = Array.isArray(wn3Mom) ? wn3Mom[0] : (wn3Mom.mu != null ? wn3Mom.mu : wn3Mom.mean_c);
     const wn3Sd = Array.isArray(wn3Mom) ? wn3Mom[1] : wn3Mom.sd;
+    const wn3RawMean = (G.deterministic || {}).WN3_0P05;
     allModels.push({
       system_id: "GOOGLE_WN3_0P05_STAT_MEAN",
       family: "GOOGLE_WN3",
@@ -619,8 +664,11 @@ function sdModels(day){
       run_cycle: "hourly",
       lead_bucket: p0.lead_bucket || "—",
       calibrated_centre_c: wn3Mu != null && isFinite(Number(wn3Mu)) ? Number(wn3Mu) : null,
-      raw: wn3Sd != null && isFinite(Number(wn3Sd)) ? {members: 64, mode: `σ ${sdTempDiff(Number(wn3Sd), 2, day)}`, mode_p: null} : {members: 64, mode: "5km 站点头", mode_p: null},
-      stats: {mode: "p0_ngr 第 7 集合", mode_p: null},
+      raw: {
+        members: 64,
+        mean_c: wn3RawMean != null && isFinite(Number(wn3RawMean)) ? Number(wn3RawMean) : null,
+        sd_c: wn3Sd != null && isFinite(Number(wn3Sd)) ? Number(wn3Sd) : null,
+      },
       weight: NW.GOOGLE_WN3 || 0,
     });
   }
@@ -636,20 +684,6 @@ function sdModels(day){
     const x = (now - before) * (scale || 1);
     if(Math.abs(x) < Math.pow(10, -d) / 2) return "";
     return ` <span class="${x > 0 ? "up" : "down"} sd-sub">${x > 0 ? "↑+" : "↓−"}${Math.abs(x).toFixed(d)}${unit}</span>`;
-  };
-  // Each model's calibrated distribution over the last five P0 decisions,
-  // newest first, inside its own calibrated cells (user 2026-10-16「模型 run 与
-  // 权重也去掉σ。保留模型校准后5次的变化」「在模型 run 与权重即可，不用新建表」).
-  const MH = p0.model_history || [];
-  const last5 = sid => {
-    const H = MH.map(e => (e.systems || {})[sid]);
-    if(!H.some(c => c && c.mode_move_pt != null)) return "";
-    return `<div class="sd-last5" title="校准后众数桶概率对上一次 P0 的变化，最近 ${H.length} 次（新的在左）">${H.map(c => {
-      const x = c ? c.mode_move_pt : null;
-      if(x == null) return `<span class="muted">—</span>`;
-      return Math.abs(x) < 0.05 ? `<span class="flat">＝</span>`
-        : `<span class="${x > 0 ? "up" : "down"}" title="${sdEsc(c.mode)}">${x > 0 ? "↑+" : "↓−"}${Math.abs(x).toFixed(1)}点</span>`;
-    }).join(" ")}</div>`;
   };
   // Each run's change in the system's calibrated centre against its run before,
   // newest first, and when the next run should reach P0 (user 2026-11-02
@@ -679,10 +713,11 @@ function sdModels(day){
     const tipAt = `下一轮（${String(N.next_init_utc).slice(11, 13)}Z）：预计被 P0 用上的当地时间。${tip}`;
     return `<div class="muted sd-sub sd-next" title="${sdEsc(tipAt)}">${N.next_due_utc ? sdLocal(N.next_due_utc, true) : sdLocal(N.next_init_utc, true)}${late != null && late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>`;
   };
+  const ensMaeMap = G.ens_mae || {}, ensMaeSrcMap = G.ens_mae_source || {}, ensSkillMap = G.ens_skill_mult || {};
   const fdRepMap = (G.full_day_replaced_systems && typeof G.full_day_replaced_systems === "object") ? G.full_day_replaced_systems : {};
   const pmFiltSet = new Set(Array.isArray(G.post_midnight_filtered_systems) ? G.post_midnight_filtered_systems : []);
   const rows = allModels.slice().sort((a, b) => (shownW(b) || 0) - (shownW(a) || 0)).map(m => {
-    const st = m.stats || {}, pv = m.prev, raw = m.raw;
+    const pv = m.prev, raw = m.raw;
     const isWn3 = m.family === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN";
     const newRun = pv && pv.run_init_utc && m.run_init_utc && pv.run_init_utc !== m.run_init_utc;
     const fdRep = fdRepMap[m.system_id] || null;
@@ -692,27 +727,65 @@ function sdModels(day){
       : !pv && p0.previous_decided_at_utc && !isWn3 ? ' <span class="pill">新入座</span>'
       : pv && !pv.seated && m.seated ? ' <span class="pill">重新入座</span>' : "") + fdRepPill + pmFiltPill;
     const wn3Pill = isWn3 ? ' <span class="pill det-ai-wn3">AI · 5km · 64成员</span>' : "";
-    return `<tr class="${isWn3 ? "det-row-wn3" : ""}"${m.dropped ? ' style="opacity:.6"' : ""}><td><b>${sdEsc(isWn3 ? "WeatherNext 3 集合" : m.system_id)}</b>${wn3Pill}${tag}<div class="muted sd-sub">${sdEsc(m.family || "")}</div></td>
+    const fam = m.family || "";
+    const maeV = ensMaeMap[fam];
+    const maeSrc = ensMaeSrcMap[fam];
+    const skillM = ensSkillMap[fam];
+    let maeCell = `<td class="mono muted">—</td>`;
+    if(maeV != null && isFinite(Number(maeV))){
+      const tips = [
+        maeSrc === "station" ? "站级收缩 MAE（25d 半衰）"
+          : maeSrc === "fleet" ? "全队 MAE 兜底（25d 半衰）"
+          : maeSrc === "wn3_det_station" ? "同源 WN3_0P05 站级收缩 MAE"
+          : maeSrc === "wn3_det_fleet" ? "同源 WN3_0P05 全队 MAE"
+          : "家族 MAE",
+      ];
+      if(skillM != null && isFinite(Number(skillM))) tips.push(`技能乘子 g_st=${sdN(Number(skillM), 2)}×`);
+      if(m.rmse_c != null && isFinite(Number(m.rmse_c))) tips.push(`当档训练 RMSE ${sdTempDiff(Number(m.rmse_c), 2, day)}`);
+      const sub = (maeSrc === "fleet" || maeSrc === "wn3_det_fleet") ? `<div class="muted sd-sub">全队</div>` : "";
+      maeCell = `<td class="mono" title="${sdEsc(tips.join(" · "))}">${sdTempDiff(Number(maeV), 2, day)}${sub}</td>`;
+    } else if(m.rmse_c != null && isFinite(Number(m.rmse_c))){
+      const tips = ["当前激活单系统训练 RMSE（待次日重拟补充站级家族 MAE）"];
+      if(skillM != null && isFinite(Number(skillM))) tips.push(`技能乘子 g_st=${sdN(Number(skillM), 2)}×`);
+      maeCell = `<td class="mono" title="${sdEsc(tips.join(" · "))}">${sdTempDiff(Number(m.rmse_c), 2, day)}<div class="muted sd-sub">RMSE</div></td>`;
+    }
+    const rawMean = raw && raw.mean_c != null && isFinite(Number(raw.mean_c)) ? Number(raw.mean_c) : null;
+    const calOff = (m.calibrated_centre_c != null && rawMean != null) ? Number(m.calibrated_centre_c) - rawMean : null;
+    const calSub = rawMean != null
+      ? `<div class="muted sd-sub">原 ${sdTempV(rawMean, 1, day)}${calOff == null ? "" : ` <span class="${calOff > 0 ? "up" : calOff < 0 ? "down" : "flat"}">${sdTempDiffV(calOff, 2, day)}</span>`}</div>`
+      : (raw && raw.members != null ? `<div class="muted sd-sub">${raw.members} 成员</div>` : "");
+    const cTip = rawMean != null
+      ? `原值均值 ${sdTemp(rawMean, 1, day)}${raw && raw.members != null ? `（${raw.members} 成员）` : ""} · 校准偏移 ${sdTempDiffV(calOff, 2, day)}`
+      : (isWn3 ? "p0_ngr 第 7 集合家族校准中心（64 成员）" : "校准层给出的分布中心（加宽核前）");
+    return `<tr class="${isWn3 ? "det-row-wn3" : ""}"${m.dropped ? ' style="opacity:.6"' : ""}><td><b>${sdEsc(isWn3 ? "WeatherNext 3 集合" : m.system_id)}</b>${wn3Pill}${tag}<div class="muted sd-sub">${sdEsc(fam)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮（${m.run_cycle || "—"}）：起报的当地时间${newRun ? `；上期 ${sdLocal(pv.run_init_utc, true)}` : ""}`)}">${m.run_init_utc ? sdLocal(m.run_init_utc, true) : "—"}${newRun ? ' <span class="pill">新 run</span>' : ""}</div>${nextRun(m.system_id)}</td>
       <td class="mono">${sdEsc(m.lead_bucket || "—")}</td>
-      <td title="${sdEsc(served ? "分布回归的家族权重（宪章 281，每日拟合），在入座家族里归一" : weightWhy)}"><div class="sd-wbar${isWn3 ? " sd-wbar-wn3" : ""}"><i style="width:${(100 * (shownW(m) || 0) / wmax).toFixed(1)}%"></i></div><span class="mono">${sdPc(shownW(m))}</span>${served ? "" : pv ? dv(m.weight, pv.weight, 1, "点", 100) : ""}${m.seated || m.dropped ? "" : ' <span class="pill red">未入座</span>'}</td>
-      <td class="mono"><b>${sdTemp(m.calibrated_centre_c, 2, day)}</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "", sdIsF(day) ? 9 / 5 : 1) : ""}</td>
-      <td class="mono">${runSteps(m.system_id)}</td>
-      <td class="sd-raw-c sd-gl">${raw ? `${sdEsc(raw.mode || "—")}${raw.mode_p != null ? ` <span class="muted">${sdPc(raw.mode_p)}</span>` : ""}<div class="muted sd-sub">${raw.members} 成员</div>` : "—"}</td>
-      <td>${raw && raw.mode && st.mode && raw.mode !== st.mode && !isWn3 ? `<b title="校准把众数桶从 ${sdEsc(raw.mode)} 挪到了这里">${sdEsc(st.mode)}</b>` : sdEsc(st.mode || "—")}${st.mode_p != null ? ` <span class="muted">${sdPc(st.mode_p)}</span>` : ""}${pv && pv.mode && st.mode && pv.mode !== st.mode ? ` <span class="sd-sub" style="color:var(--amber)">原 ${sdEsc(pv.mode)}</span>` : ""}${last5(m.system_id)}</td>
-</tr>`;
+      <td title="${sdEsc(served ? (() => {
+        const pr = (G.family_priors || {})[fam];
+        return pr != null && isFinite(Number(pr))
+          ? `本站实际生效集合权重（先验 ${sdN(100 * Number(pr), 1)}% × 全局 exp(β) 归一化，严格对齐 p0_ngr 集合中心 μ_E）`
+          : "分布回归的家族权重（宪章 281，每日拟合），在入座家族里归一";
+      })() : weightWhy)}"><div class="sd-wbar${isWn3 ? " sd-wbar-wn3" : ""}"><i style="width:${(100 * (shownW(m) || 0) / wmax).toFixed(1)}%"></i></div><span class="mono">${sdPc(shownW(m))}</span>${served ? "" : pv ? dv(m.weight, pv.weight, 1, "点", 100) : ""}${m.seated || m.dropped ? "" : ' <span class="pill red">未入座</span>'}</td>
+      ${maeCell}
+      <td class="mono" title="${sdEsc(cTip)}"><b>${sdTemp(m.calibrated_centre_c, 2, day)}</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "", sdIsF(day) ? 9 / 5 : 1) : ""}${calSub}</td>
+      <td class="mono">${runSteps(m.system_id)}</td></tr>`;
   }).join("");
-  const W = p0.width || {}, Bg = p0.bridge || {};
+  const W = p0.width || {}, Bg = p0.bridge || {}, CT = G.centre_terms || {};
+  const seatedCnt = W.seated != null ? W.seated : allModels.filter(m => m.seated && !m.dropped).length;
+  const h2sVal = W.hours_to_settlement != null ? W.hours_to_settlement : G.hours_to_settlement;
+  const centreSummary = served && CT.ensemble_c != null
+    ? `${seatedCnt} 套集合加权中心 μ<sub>E</sub> <b>${sdTemp(CT.ensemble_c, 2, day)}</b> → 叠确定性 F 与物理修正得最终 P0 中心 <b>${sdTemp(p0.model_center_c, 2, day)}</b>`
+    : `P0 模型加权温度中心 ${sdTemp(p0.model_center_c, 2, day)}（各模型校准中心的加权值）`;
+  const widthSummary = W.lambda != null ? ` · 宽度 λ ${sdN(W.lambda, 2)}` : "";
   const changed = models.filter(m => m.dropped || !m.prev || (m.prev.run_init_utc !== m.run_init_utc)
     || Math.abs((m.weight || 0) - (m.prev.weight || 0)) >= 0.0005).length;
   const vsPrev = p0.previous_decided_at_utc
-    ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 ${sdTempU(day)}；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重是分布回归的家族权重，每日拟合才变。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
+    ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 ${sdTempU(day)}；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重为本站先验 × 分布回归 exp(β) 的实际生效集合权重。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
   return `${sdNgrDetTable(day, G)}
     <div class="sd-t">模型 run 与权重（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</div>
     ${vsPrev}
-    <div class="scroll"><table class="sd-tab"><thead><tr><th rowspan="2">系统</th><th rowspan="2" title="起报时次与当地时间；下一轮按本站日内节奏推算（起报与被 P0 用上的当地时间）">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th rowspan="2">校准提前量</th><th rowspan="2" title="分布回归在服务时：它的家族权重（宪章 281）；回退时是站点混合（宪章 199/242）的权重">权重</th><th rowspan="2" title="校准层给出的分布中心（加宽核前）；P0 模型加权温度中心＝各家权重 × 校准中心之和">校准中心</th><th rowspan="2" title="每一轮的校准中心减这家上一轮的，新的在上（粗体＝最新一轮）">每轮增量</th><th colspan="2" class="sd-grp sd-gl">众数桶 · 概率</th></tr>
-      <tr><th class="sd-raw-c sd-gl" title="按当天的桶统计，原始成员占比最大的桶">校准前</th><th title="这家模型校准后分布概率最大的桶；加粗＝校准挪动了众数桶，「原」＝对上一期 P0">校准后</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">P0 模型加权温度中心 ${sdTemp(p0.model_center_c, 2, day)}（各模型校准中心的加权值） · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))} · 宽度 λ ${sdN(W.lambda, 2)}、入座 ${sdEsc(W.seated == null ? "—" : W.seated)} 家、距结算 ${sdN(W.hours_to_settlement, 1)} h${
+    <div class="scroll"><table class="sd-tab"><thead><tr><th>系统</th><th title="起报时次与当地时间；下一轮按本站日内节奏推算（起报与被 P0 用上的当地时间）">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th>校准提前量</th><th title="分布回归在服务时：本站先验 family_priors × 回归 exp(β) 归一化后的实际生效集合权重（严格对齐 μ_E）；回退时是站点混合（宪章 199/242）的权重">权重</th><th title="站级收缩家族 MAE（25d 半衰，缺站级时用全队 MAE 兜底）；未重拟出家族 MAE 前回退显示单系统激活 RMSE 并显式标注">MAE</th><th title="粗体＝校准中心（加宽核前）；小字＝原始成员均值＋校准偏移">校准中心</th><th title="每一轮的校准中心减这家上一轮的，新的在上（粗体＝最新一轮）">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="muted sd-sub">${centreSummary} · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))}${widthSummary} · 入座 ${sdEsc(seatedCnt == null ? "—" : seatedCnt)} 家 · 距结算 ${sdN(h2sVal, 1)} h${
       Bg.lambda != null ? ` · 共识桥 λ ${sdN(Bg.lambda, 2)}、共识中心 ${sdTemp(Bg.consensus_center_c, 2, day)}、中心差 ${sdTempDiff(Bg.center_gap_c, 2, day)}` : ""}</div>`;
 }
 
