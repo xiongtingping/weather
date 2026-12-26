@@ -1006,7 +1006,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
   const buildCorridorSvg=()=>{
     const pts=(rows.length?rows:tl).filter(x=>x&&typeof x.h==='number'&&isFinite(x.h));
     if(!pts.length)return null;
-    const W=920, H=304, padL=44, padR=24, upTop=18, upBot=192, loTop=214, loBot=278, plotW=W-padL-padR;
+    const W=920, H=330, padL=44, padR=40, upTop=18, upBot=218, loTop=240, loBot=304, plotW=W-padL-padR;
     const hMin=Math.min(...pts.map(x=>x.h)), hMax=Math.max(...pts.map(x=>x.h));
     const xOf=h=>pts.length<=1?(padL+plotW*0.5):(padL+plotW*(h-hMin)/Math.max(0.5,hMax-hMin));
 
@@ -1017,84 +1017,56 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
       const ml=typeof p.mu_fut==='number'&&isFinite(p.mu_fut)?p.mu_fut:null;
       const mb=typeof p.mu_brk==='number'&&isFinite(p.mu_brk)?p.mu_brk:(ml!=null?ml+(Number(p.dmu_brk)||0):null);
       const ma=typeof p.mu_adv==='number'&&isFinite(p.mu_adv)?p.mu_adv:(ml!=null?ml+(Number(p.dmu_adv)||0):null);
-      const pi=Math.max(0,Math.min(0.55,Number(p.pi_brk)||0));
-      const pa=Math.max(0,Math.min(0.55,Number(p.pi_adv)||0));
-      return {...p, rmaxRun:rmaxRun>-1e8?rmaxRun:null, ml, mb, ma, pi, pa};
+      return {...p, rmaxRun:rmaxRun>-1e8?rmaxRun:null, ml, mb, ma, pi:Math.max(0,Math.min(0.55,Number(p.pi_brk)||0)), pa:Math.max(0,Math.min(0.55,Number(p.pi_adv)||0))};
     });
-
-    const tVals=[];
-    if(p0Mu!=null)tVals.push(p0Mu);
-    enriched.forEach(p=>{
-      if(typeof p.t==='number'&&isFinite(p.t))tVals.push(p.t);
-      if(p.ml!=null)tVals.push(p.ml);
-      if(p.mb!=null)tVals.push(p.mb);
-      if(p.ma!=null)tVals.push(p.ma);
-      if(p.rmaxRun!=null)tVals.push(p.rmaxRun);
-    });
-    const tMinR=tVals.length?Math.min(...tVals):0, tMaxR=tVals.length?Math.max(...tVals):10;
-    const tSp=Math.max(2.0,tMaxR-tMinR);
-    const tMin=tMinR-tSp*0.14, tMax=tMaxR+tSp*0.16;
-    const yUp=v=>upTop+(upBot-upTop)*(1-(v-tMin)/(tMax-tMin));
-    const yLo=v=>loTop+(loBot-loTop)*(1-Math.max(0,Math.min(1,v)));
-
-    const nodes=[];
-    for(let k=0;k<=4;k++){
-      const v=tMin+(tMax-tMin)*(k/4), yy=yUp(v);
-      nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:'var(--bd)','stroke-width':k===0?1:0.7,'stroke-dasharray':k===0?null:'2 3'}));
-      nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3.5),'text-anchor':'end','font-size':10,fill:'var(--muted)'},fmtTV(v,1)));
+    const tVals=[]; if(p0Mu!=null)tVals.push(p0Mu);
+    enriched.forEach(p=>{[p.t,p.ml,p.mb,p.ma,p.rmaxRun].forEach(v=>{if(typeof v==='number'&&isFinite(v))tVals.push(v);});});
+    const tMinR=tVals.length?Math.min(...tVals):0, tMaxR=tVals.length?Math.max(...tVals):10, fromDispT=d=>isF?(d-32)*5/9:d;
+    const dMinR=toDispT(tMinR), dMaxR=toDispT(tMaxR), dPad=Math.max(0.5,(dMaxR-dMinR)*0.10);
+    let dMin=Math.floor((dMinR-dPad)*2)/2, dMax=Math.ceil((dMaxR+dPad)*2)/2;
+    if(dMax-dMin<2.0){dMin-=0.5;dMax+=0.5;}
+    const tMin=fromDispT(dMin), tMax=fromDispT(dMax), yUp=v=>upTop+(upBot-upTop)*(1-(v-tMin)/(tMax-tMin)), yLo=v=>loTop+(loBot-loTop)*(1-Math.max(0,Math.min(1,v)));
+    const nodes=[], gFin=bGeom.find(g=>g&&g.finite&&g.c!=null&&g.w>0);
+    const bwD=gFin?Math.max(0.5,Math.round(toDispD(gFin.w)*2)/2):(isF?2.0:1.0), edge0=gFin?Math.round(toDispT(gFin.c-0.5*gFin.w)*2)/2:0.5;
+    const isEdge=d=>Math.abs((((d-edge0)%bwD)+bwD)%bwD)<1e-6, pxBkt=(upBot-upTop)*bwD/Math.max(0.5,dMax-dMin), eStride=Math.max(1,Math.ceil(13/Math.max(1,pxBkt)));
+    for(let bLo=edge0+Math.floor((dMin-edge0)/bwD)*bwD;bLo<dMax-1e-6;bLo=Math.round((bLo+bwD)*2)/2){
+      const bHi=Math.round((bLo+bwD)*2)/2, cLo=Math.max(dMin,bLo), cHi=Math.min(dMax,bHi), yT=yUp(fromDispT(cHi)), yB=yUp(fromDispT(cLo)), bIdx=Math.round((bLo-edge0)/bwD);
+      if(((bIdx%2)+2)%2===1)nodes.push(svgEl('rect',{x:padL,y:nf(yT),width:plotW,height:nf(Math.max(0,yB-yT)),fill:'var(--teal)','fill-opacity':0.045}));
+      if((yB-yT)>=10.5 && (cHi-cLo)>=bwD*0.65 && (eStride===1||((bIdx%eStride)+eStride)%eStride===0)){
+        const iLo=Math.round(bLo+0.5), iHi=Math.round(bHi-0.5), bLbl=iLo===iHi?`${iLo}°`:`${iLo}-${iHi}°`;
+        nodes.push(svgEl('text',{x:W-padR+5,y:nf(0.5*(yT+yB)+3),'text-anchor':'start','font-size':9,fill:'var(--muted)'},[bLbl,svgEl('title',null,`结算桶 ${bLbl}${tU}（${bLo.toFixed(1)}°–${(bHi-0.1).toFixed(1)}°）`)]));
+      }
     }
-    [0,0.5,1].forEach((v,k)=>{
-      const yy=yLo(v);
-      nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:'var(--bd)','stroke-width':k===0?1:0.7,'stroke-dasharray':k===0?null:'2 3'}));
-      nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3.5),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`${Math.round(v*100)}%`));
-    });
-    const step=Math.max(1,Math.floor((enriched.length-1)/7));
-    const xTicks=[];
+    const tickStep=((dMax-dMin)*2>80)?1.0:0.5; let edgeCnt=0;
+    for(let d=dMin;d<=dMax+1e-6;d=Math.round((d+0.5)*2)/2){
+      const ed=isEdge(d); if(!ed && tickStep>0.5 && Math.abs((d*2)%2)>1e-6)continue;
+      const yy=yUp(fromDispT(d));
+      nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:ed?'var(--teal)':'var(--bd)','stroke-width':ed?1.05:0.55,'stroke-opacity':ed?0.48:0.6,'stroke-dasharray':ed?'4 2.5':'1.5 3'}));
+      if(ed){
+        nodes.push(svgEl('line',{x1:padL-3,x2:padL,y1:nf(yy),y2:nf(yy),stroke:'var(--teal)','stroke-width':1.4}));
+        if(edgeCnt%eStride===0)nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3.2),'text-anchor':'end','font-size':9.5,'font-weight':650,fill:'var(--teal)'},`${d.toFixed(1)}°`));
+        edgeCnt++;
+      }else if(pxBkt>=28){nodes.push(svgEl('text',{x:padL-6,y:nf(yy+3),'text-anchor':'end','font-size':8.5,fill:'var(--muted)'},`${d.toFixed(1)}°`));}
+    }
+    [0,0.5,1].forEach((v,k)=>{const yy=yLo(v); nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(yy),y2:nf(yy),stroke:'var(--bd)','stroke-width':k===0?1:0.7,'stroke-dasharray':k===0?null:'2 3'}),svgEl('text',{x:padL-6,y:nf(yy+3.5),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`${Math.round(v*100)}%`));});
+    const step=Math.max(1,Math.floor((enriched.length-1)/7)), xTicks=[];
     for(let i=0;i<enriched.length;i+=step)xTicks.push(enriched[i].h);
     if(xTicks[xTicks.length-1]!==enriched[enriched.length-1].h)xTicks.push(enriched[enriched.length-1].h);
     xTicks.forEach(h=>nodes.push(svgEl('text',{x:nf(xOf(h)),y:nf(H-6),'text-anchor':'middle','font-size':10,fill:'var(--muted)'},fmtH(h))));
-
-    enriched.filter(p=>p.speci).forEach(p=>{
-      const xx=xOf(p.h);
-      nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:upTop-2,y2:loBot,stroke:'var(--speci)','stroke-width':1.1,'stroke-dasharray':'3 2','stroke-opacity':0.75}));
-      nodes.push(svgEl('text',{x:nf(xx),y:11,'text-anchor':'middle','font-size':9,'font-weight':750,fill:'var(--speci)'},'突发报'));
-    });
-
-    if(p0Mu!=null){
-      const y0=yUp(p0Mu);
-      nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(y0),y2:nf(y0),stroke:'var(--muted)','stroke-width':1,'stroke-dasharray':'5 3','stroke-opacity':0.75}));
-      nodes.push(svgEl('text',{x:W-padR-2,y:nf(Math.max(upTop+10,y0-3)),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`盘前预报 ${fmtTV(p0Mu,1)}`));
-    }
-
+    enriched.filter(p=>p.speci).forEach(p=>{const xx=xOf(p.h); nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:upTop-2,y2:loBot,stroke:'var(--speci)','stroke-width':1.1,'stroke-dasharray':'3 2','stroke-opacity':0.75}),svgEl('text',{x:nf(xx),y:11,'text-anchor':'middle','font-size':9,'font-weight':750,fill:'var(--speci)'},'突发报'));});
+    if(p0Mu!=null){const y0=yUp(p0Mu); nodes.push(svgEl('line',{x1:padL,x2:W-padR,y1:nf(y0),y2:nf(y0),stroke:'var(--muted)','stroke-width':1,'stroke-dasharray':'5 3','stroke-opacity':0.75}),svgEl('text',{x:W-padR-2,y:nf(Math.max(upTop+10,y0-3)),'text-anchor':'end','font-size':9.5,fill:'var(--muted)'},`盘前预报 ${fmtTV(p0Mu,1)}`));}
     for(let i=0;i<enriched.length-1;i++){
       const a=enriched[i], b=enriched[i+1];
-      if(a.ml!=null&&a.mb!=null&&b.ml!=null&&b.mb!=null&&(a.mb-a.ml>0.005||b.mb-b.ml>0.005)){
-        const op=Math.min(0.55,0.08+0.48*Math.min(1,0.5*(a.pi+b.pi)/0.35));
-        const ptsStr=`${nf(xOf(a.h))},${nf(yUp(a.mb))} ${nf(xOf(b.h))},${nf(yUp(b.mb))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`;
-        nodes.push(svgEl('polygon',{points:ptsStr,fill:'var(--brk)','fill-opacity':nf(op,2)}));
-      }
-      if(a.ml!=null&&a.ma!=null&&b.ml!=null&&b.ma!=null&&(a.ma-a.ml>0.005||b.ma-b.ml>0.005)){
-        const opA=Math.min(0.45,0.07+0.38*Math.min(1,0.5*(a.pa+b.pa)/0.35));
-        const ptsStrA=`${nf(xOf(a.h))},${nf(yUp(a.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`;
-        nodes.push(svgEl('polygon',{points:ptsStrA,fill:'var(--adv)','fill-opacity':nf(opA,2)}));
-      }
+      if(a.ml!=null&&a.mb!=null&&b.ml!=null&&b.mb!=null&&(a.mb-a.ml>0.005||b.mb-b.ml>0.005))nodes.push(svgEl('polygon',{points:`${nf(xOf(a.h))},${nf(yUp(a.mb))} ${nf(xOf(b.h))},${nf(yUp(b.mb))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`,fill:'var(--brk)','fill-opacity':nf(Math.min(0.55,0.08+0.48*Math.min(1,0.5*(a.pi+b.pi)/0.35)),2)}));
+      if(a.ml!=null&&a.ma!=null&&b.ml!=null&&b.ma!=null&&(a.ma-a.ml>0.005||b.ma-b.ml>0.005))nodes.push(svgEl('polygon',{points:`${nf(xOf(a.h))},${nf(yUp(a.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ma))} ${nf(xOf(b.h))},${nf(yUp(b.ml))} ${nf(xOf(a.h))},${nf(yUp(a.ml))}`,fill:'var(--adv)','fill-opacity':nf(Math.min(0.45,0.07+0.38*Math.min(1,0.5*(a.pa+b.pa)/0.35)),2)}));
     }
     if(enriched.length===1 && enriched[0].ml!=null){
       const p=enriched[0], xx=xOf(p.h);
       if(p.mb!=null && p.mb>p.ml+0.005)nodes.push(svgEl('line',{x1:nf(xx),x2:nf(xx),y1:nf(yUp(p.mb)),y2:nf(yUp(p.ml)),stroke:'var(--brk)','stroke-width':8,'stroke-opacity':0.35,'stroke-linecap':'round'}));
       if(p.ma!=null && p.ma>p.ml+0.005)nodes.push(svgEl('line',{x1:nf(xx+5),x2:nf(xx+5),y1:nf(yUp(p.ma)),y2:nf(yUp(p.ml)),stroke:'var(--adv)','stroke-width':6,'stroke-opacity':0.35,'stroke-linecap':'round'}));
     }
-
     const rPts=enriched.filter(p=>p.rmaxRun!=null);
-    if(rPts.length>=2){
-      const stepD=[];
-      rPts.forEach((p,i)=>{
-        const xx=xOf(p.h), yy=yUp(p.rmaxRun);
-        if(i===0)stepD.push(`M${nf(xx)},${nf(yy)}`);
-        else stepD.push(`H${nf(xx)} V${nf(yy)}`);
-      });
-      nodes.push(svgEl('path',{d:stepD.join(' '),fill:'none',stroke:'var(--bad)','stroke-width':1.4,'stroke-opacity':0.75,'stroke-dasharray':'3 2'}));
-    }
+    if(rPts.length>=2){const stepD=[]; rPts.forEach((p,i)=>{const xx=xOf(p.h), yy=yUp(p.rmaxRun); stepD.push(i===0?`M${nf(xx)},${nf(yy)}`:`H${nf(xx)} V${nf(yy)}`);}); nodes.push(svgEl('path',{d:stepD.join(' '),fill:'none',stroke:'var(--bad)','stroke-width':1.4,'stroke-opacity':0.75,'stroke-dasharray':'3 2'}));}
 
     const mlPts=enriched.filter(p=>p.ml!=null);
     if(mlPts.length>=2)nodes.push(svgEl('polyline',{fill:'none',stroke:'var(--teal)','stroke-width':2.3,points:mlPts.map(p=>`${nf(xOf(p.h))},${nf(yUp(p.ml))}`).join(' ')}));
@@ -1141,6 +1113,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
       el('div',{class:'panel-hd'},[
         el('h2',null,'全天升温与三态突破走廊'),
         el('div',{class:'viz-leg'},[
+          el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--teal)'}),'结算界限(0.5°格)']),
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw',style:'background:var(--lock)'}),'实况气温 / 实况留存度']),
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw dash',style:'color:var(--bad)'}),'已出最高温（保底）']),
           el('span',{class:'leg-i'},[el('span',{class:'leg-sw',style:'background:var(--teal)'}),'综合物理中心']),
