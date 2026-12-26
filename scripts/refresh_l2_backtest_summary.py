@@ -249,11 +249,18 @@ def _build_rule_label() -> str:
     sp_pol = str(seb.get("stop_policy") or "").strip().lower()
     if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
         parts.append("p1_bid_net止损")
+    if seb.get("max_ask") is not None:
+        parts.append(f"卖一≤{float(seb['max_ask']):.2f}")
     tp_a = obs.get("min_tau_pos_a")
     tn_a = obs.get("min_tau_neg_a")
     tm_a = obs.get("max_tau_a")
-    if tp_a is not None and tn_a is not None and tm_a is not None and float(tp_a) != float(tn_a):
-        parts.append(f"早盘A非对称τ(热{float(tp_a):.2f}/冷{float(tn_a):.2f}..{float(tm_a):.2f})")
+    units_a = [str(u).strip().upper() for u in (obs.get("allowed_units_a") or ("C",)) if str(u).strip()]
+    scope_a = "全49站(C+F)" if ("C" in units_a and "F" in units_a) else (f"{'/'.join(units_a)}站" if units_a else "全49站")
+    if tp_a is not None and tn_a is not None and tm_a is not None:
+        if float(tp_a) != float(tn_a):
+            parts.append(f"早盘A({scope_a})非对称τ(热{float(tp_a):.2f}/冷{float(tn_a):.2f}..{float(tm_a):.2f})")
+        else:
+            parts.append(f"早盘A({scope_a}) τ[{float(tp_a):.2f}..{float(tm_a):.2f})")
     if obs.get("enable_p0_variance_precision_ratio_a"):
         parts.append("早盘偏移A零参方差精度比(I-1a)")
     if obs.get("taker_require_min_order_shares_a") is False:

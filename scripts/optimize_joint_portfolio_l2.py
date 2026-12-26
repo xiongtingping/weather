@@ -400,6 +400,8 @@ def simulate_joint_portfolio(
     min_h_neg_a = int(p.get("min_hour_neg_a", min_h_a))
     max_h_a = int(p.get("max_hour_a", max(cfg_obs["entry_local_hours_a"])))
     hours_a = {int(h) for h in cfg_obs["entry_local_hours_a"] if min_h_a <= int(h) <= max_h_a}
+    raw_units_a = p.get("allowed_units_a", cfg_obs.get("allowed_units_a"))
+    allowed_units_a = {str(u).strip().upper() for u in (raw_units_a or ("C",)) if str(u).strip()}
     min_tau_pos_a = float(p.get("min_tau_pos_a", cfg_obs.get("min_tau_pos_a", 0.35)))
     min_tau_neg_a = float(p.get("min_tau_neg_a", cfg_obs.get("min_tau_neg_a", 0.35)))
     max_tau_a = float(p.get("max_tau_a", cfg_obs.get("max_tau_a", 0.50)))
@@ -652,9 +654,11 @@ def simulate_joint_portfolio(
             frontal_locked = (not is_noct_adv) and overnight_locked
 
             # ----------------------------------------------------------
-            # STEP B1: Sub-lane A (`OBS_A`, 37 C-stations morning shift)
+            # STEP B1: Sub-lane A (`OBS_A`, morning shift; unit scope bound to `allowed_units_a`)
             # ----------------------------------------------------------
-            can_a = (not obs_a_entered) and (not obs_b_entered) and (H in hours_a) and is_int and (joint is not None)
+            unit_a = "C" if is_int else "F"
+            unit_ok_a = (not allowed_units_a) or (unit_a in allowed_units_a)
+            can_a = (not obs_a_entered) and (not obs_b_entered) and (H in hours_a) and unit_ok_a and (joint is not None)
             if can_a and not (skip_a_sub0_early and sub == 0 and H <= min_h_a):
                 if pure_phys:
                     tau_a_ok = (min_tau_pos_a - 1e-9 <= tau_val < max_tau_a - 1e-9) or (overnight_locked and tau_val < max_tau_a - 1e-9)

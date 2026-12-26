@@ -2556,9 +2556,10 @@ function sdObsShiftPanel(day){
             : [chip("顺序：早盘A → 众数桶 → 双桶兜底", "ok")]);
 
     // Card A: 100% driven by S (obs_vs_fc_shift settings)
-    const scopeA = (Array.isArray(S.allowed_units_a) && S.allowed_units_a.length)
-      ? `仅 °${S.allowed_units_a.join("/°")} 站 · P_seb 单桶`
-      : "全站 · P_seb 单桶";
+    const unitsNormA = Array.isArray(S.allowed_units_a) ? S.allowed_units_a.map(u => String(u).trim().toUpperCase()).filter(Boolean) : [];
+    const scopeA = (!unitsNormA.length || (unitsNormA.includes("C") && unitsNormA.includes("F")))
+      ? "全站 (°C+°F) · P_seb 单桶"
+      : `仅 °${unitsNormA.join("/°")} 站 · P_seb 单桶`;
     const zonesA = (Array.isArray(S.live_zones_a) && S.live_zones_a.length)
       ? S.live_zones_a.map(z => `${Number(z) > 0 ? "+" : ""}${Number(z)}`).join("/")
       : "—";

@@ -3490,10 +3490,12 @@ function l2EvalPanel(){
     const bNote = (lc.OBS_B && Number(lc.OBS_B.n) < 30) ? `注：样本量 n=${lc.OBS_B.n} 偏小，须前向盲测观察真实反杀率` : "";
     const showBL2 = enableBL2 || Number((lc.OBS_B || {}).n || 0) > 0;
     const tauPosL2 = osCfg.min_tau_pos_a ?? 0.35, tauNegL2 = osCfg.min_tau_neg_a ?? tauPosL2, tauMaxL2 = osCfg.max_tau_a ?? 0.50;
+    const unitsL2 = Array.isArray(osCfg.allowed_units_a) ? osCfg.allowed_units_a.map(u => String(u).trim().toUpperCase()) : ["C"];
+    const scopeL2 = (!unitsL2.length || (unitsL2.includes("C") && unitsL2.includes("F"))) ? "全49站·" : "";
     const tauTxtL2 = Number(tauPosL2) === Number(tauNegL2) ? `τ[${tauPosL2},${tauMaxL2})` : `热${tauPosL2}/冷${tauNegL2}..${tauMaxL2}`;
     const aTitleL2 = osCfg.enable_p0_variance_precision_ratio_a !== false
-      ? `早盘偏移A（${tauTxtL2} · I-1a${osCfg.taker_require_min_order_shares_a === false ? "·免5股" : ""}）`
-      : `早盘偏移A（${tauTxtL2} · P_seb单桶）`;
+      ? `早盘偏移A（${scopeL2}${tauTxtL2} · I-1a${osCfg.taker_require_min_order_shares_a === false ? "·免5股" : ""}）`
+      : `早盘偏移A（${scopeL2}${tauTxtL2} · P_seb单桶）`;
     const title1BL2 = hsCfg.mode_inversion_1b_veto_to_2b
       ? (hsCfg.mode_inversion_1b_bayes_kelly_bypass ? "众数桶车道 · 1B（0魔数倒挂·π_Bayes直通）" : "众数桶车道 · 1B（0魔数倒挂门·乘积占优）")
       : "众数桶车道 · 1B（单桶）";

@@ -786,7 +786,7 @@ function liveControlStrip(){
       title="控制服务未连接——launchd 常驻 com.weather.live_control；重启请走：bash scripts/restart_resident.sh &quot;理由&quot; --who <会话名>"
       ><i></i><span id="lc-status-t">控制服务未连接</span></span>
     ${liveSwitch()}
-    ${group("偏移/辅助线 · 众数桶车道", "", laneSwitch("obs_vs_fc_shift") + obsStakeKnob("obs_vs_fc_shift_a", "早盘偏移A（P_seb 单桶）平注金额上限（下限锁死 1 USDC；点击数字可直接输入）", "早盘A") + obsStakeKnob("obs_vs_fc_shift_b", "双桶兜底车道（纯P1双桶补位）单笔金额上限（下限锁死 2 USDC，硬封顶 ≥ 4.5/5.5 USDC 且随单笔放大；点击数字可直接输入）", "双桶兜底") + dailyCostKnob("obs_vs_fc_shift", "obs_vs_fc_shift_daily", "偏移/辅助线（早盘A+双桶兜底）日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）") + `<span class="navctl-l lc-l-min" style="margin-left:4px;padding-left:6px;border-left:1px solid var(--line,rgba(148,163,184,.3));font-weight:600">众数桶</span>` + laneSwitch("seb_edge_stop") + obsStakeKnob("seb_edge_stop", "众数桶车道（纯P1单/双桶+止损）平注单笔金额（下限锁死 3 USDC，统一卖一 0.18–0.76；点击数字可直接输入）") + dailyCostKnob("seb_edge_stop", "seb_edge_stop_daily", "众数桶车道日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
+    ${group("偏移/辅助线 · 众数桶车道", "", laneSwitch("obs_vs_fc_shift") + obsStakeKnob("obs_vs_fc_shift_a", "早盘偏移A（P_seb 单桶）平注金额上限（下限锁死 1 USDC；点击数字可直接输入）", "早盘A") + obsStakeKnob("obs_vs_fc_shift_b", "双桶兜底车道（纯P1双桶补位）单笔金额上限（下限锁死 2 USDC，硬封顶 ≥ 4.5/5.5 USDC 且随单笔放大；点击数字可直接输入）", "双桶兜底") + dailyCostKnob("obs_vs_fc_shift", "obs_vs_fc_shift_daily", "偏移/辅助线（早盘A+双桶兜底）日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）") + `<span class="navctl-l lc-l-min" style="margin-left:4px;padding-left:6px;border-left:1px solid var(--line,rgba(148,163,184,.3));font-weight:600">众数桶</span>` + laneSwitch("seb_edge_stop") + obsStakeKnob("seb_edge_stop", "众数桶车道（纯P1单/双桶+止损）平注单笔金额（下限锁死 3 USDC，卖一上限随策略配置同步；点击数字可直接输入）") + dailyCostKnob("seb_edge_stop", "seb_edge_stop_daily", "众数桶车道日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
     ${group("双模证伪 NO", "", laneSwitch("tail_overpriced_no") + obsStakeKnob("tail_overpriced_no", "双模证伪 NO 线单腿上限预算（1/4 凯利 bankroll=100U，下限 2.5U，单腿硬顶由此按钮控制，默认 6U；点击数字可直接输入）") + dailyCostKnob("tail_overpriced_no", "tail_overpriced_no_daily", "双模证伪 NO 线日预算上限（每次 ±10 USDC；点击数字可直接输入最高值）"))}
     ${group("0.999 回收", "", laneSwitch("certain_win_recycle"))}
   </div>`;
@@ -832,7 +832,9 @@ function _lcLaneLiveOnText(key){
       const subBTxt = S.enable_sub_lane_b === false
         ? "；双桶兜底车道已关停"
         : `；双桶兜底车道（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}`;
-      return `实盘举旗时，诚实平注：早盘偏移A（37°C站 P_seb）${tauSpanL}${varTxtA}${min5TxtA}、${kATxt}、卖一 ${S.min_ask_a ?? 0.01}–${S.max_ask_a ?? 0.76}${subBTxt}；编排：${dedupTxt}`;
+      const unitsAL = Array.isArray(S.allowed_units_a) ? S.allowed_units_a.map(u => String(u).trim().toUpperCase()) : ["C"];
+      const scopeAL = (!unitsAL.length || (unitsAL.includes("C") && unitsAL.includes("F"))) ? "全49站" : (unitsAL.length === 1 && unitsAL[0] === "C" ? "37°C站" : `°${unitsAL.join("/°")}站`);
+      return `实盘举旗时，诚实平注：早盘偏移A（${scopeAL} P_seb）${tauSpanL}${varTxtA}${min5TxtA}、${kATxt}、卖一 ${S.min_ask_a ?? 0.01}–${S.max_ask_a ?? 0.76}${subBTxt}；编排：${dedupTxt}`;
     }
   }
   if(key === "seb_edge_stop"){

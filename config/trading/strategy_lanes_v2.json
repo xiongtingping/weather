@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-26T02:32:00Z",
+  "updated_at_utc": "2026-12-26T04:18:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -19,7 +19,7 @@
       "rule": "obs_vs_fc_v10_ab_complementary_yes_taker_v1",
       "stake_usdc": 2.0,
       "stake_usdc_a": 1.5,
-      "stake_usdc_b": 3.0,
+      "stake_usdc_b": 4.0,
       "enable_sub_lane_a": true,
       "enable_sub_lane_b": false,
       "enable_sub_lane_c": false,
@@ -37,7 +37,7 @@
         17
       ],
       "min_tau_pos_a": 0.25,
-      "min_tau_neg_a": 0.35,
+      "min_tau_neg_a": 0.25,
       "max_tau_a": 0.55,
       "entry_local_hours_b": [
         9,
@@ -62,7 +62,8 @@
       "allow_b_after_dead_a": true,
       "entry_local_hours_c": [],
       "allowed_units_a": [
-        "C"
+        "C",
+        "F"
       ],
       "live_zones_a": [
         -2,
@@ -76,7 +77,7 @@
       "record_zone_zero_control": true,
       "baseline_a": "p0_mu_bucket",
       "min_ask_a": 0.01,
-      "max_ask_a": 0.76,
+      "max_ask_a": 0.85,
       "logit_market_prior_lambda_a": 0.0,
       "enable_p0_variance_precision_ratio_a": true,
       "max_spread_a": 0.1,
@@ -126,7 +127,7 @@
       "enabled_at_utc": "2026-12-01T13:20:00Z",
       "max_evidence_lag_hours": 0,
       "max_model_age_seconds": 600.0,
-      "note": "偏移/辅助线 v20（2026-12-26 C2 抗寒稳健版：早盘A物理非对称时相 + 吃单免5股 + 零参方差精度比I-1a）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：早盘偏移A（37 °C 站，纯 P_seb 驱动，0参方差精度比门 I-1a）：暖偏移 z>0 已破逆温盖 tau∈[0.25, 0.55)，冷偏移 z<0 防冬季清晨浅辐射逆温维持 tau∈[0.35, 0.55)，1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.76]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
+      "note": "偏移/辅助线 v21（2026-12-26 M5 方案1 完整扩容：早盘A放开全49站°C+°F、对称τ∈[0.25,0.55)、卖一上限0.85 + 吃单免5股 + 零参方差精度比I-1a）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：早盘偏移A（全49站 °C+°F，纯 P_seb 驱动，0参方差精度比门 I-1a）：对称时相 tau∈[0.25, 0.55)，1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.85]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
     },
     "seb_edge_stop": {
       "enabled": true,
@@ -149,7 +150,7 @@
         19,
         20
       ],
-      "min_entry_tau": 0.3,
+      "min_entry_tau": 0.25,
       "max_entry_hours_to_peak": 0.0,
       "enable_morning_solar_tau_gate": false,
       "stop_local_hours": [
@@ -187,11 +188,11 @@
       "spread_penalty_k": 0.35,
       "spread_free_allowance": 0.04,
       "min_ask": 0.01,
-      "max_ask": 0.76,
+      "max_ask": 0.85,
       "max_spread": 0.1,
       "require_bayes_product_dominance_1b": true,
       "min_ask_depth_usdc": 1.5,
-      "max_leg_notional_usdc": 3.85,
+      "max_leg_notional_usdc": 4.5,
       "enable_2b_cover": true,
       "enable_zero_magic_2b_v_bracket": true,
       "min_hour_2b": 0,
@@ -229,7 +230,7 @@
       "live_ws_book": true,
       "lookback_days": 1,
       "enabled_at_utc": "2026-12-06T09:25:00Z",
-      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-26 C2 抗寒稳健版）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.062*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门 + 0 参众数倒挂否决（当 π_Bayes(k*)>=1-f_K 且 60m 未跌时零魔数直通防 1B->2B 断头路），单一 tau>=0.30 准入，全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 0 增参 V 型括号门(B5a)；p1_bid_net 零参净卖价现值止损。",
+      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-26 M5 方案1 完整扩容：卖一上限0.85+单腿4.5U保5股止损，1B 对齐 τ>=0.25）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.062*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门 + 0 参众数倒挂否决（当 π_Bayes(k*)>=1-f_K 且 60m 未跌时零魔数直通防 1B->2B 断头路），单一 tau>=0.25 准入，全 49 站统一 max_ask=0.85（max_leg_notional_usdc=4.5 保5股止损）、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 0 增参 V 型括号门(B5a)；p1_bid_net 零参净卖价现值止损。",
       "us_f_int_dead_bucket_alignment": true,
       "mode_inversion_1b_veto_to_2b": true,
       "mode_inversion_1b_bayes_kelly_bypass": true,

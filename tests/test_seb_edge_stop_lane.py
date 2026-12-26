@@ -1027,12 +1027,13 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["enabled"] is True
     assert cfg["rule"] == L.RULE
     assert cfg["stake_usdc"] >= 3.0
-    assert cfg["max_leg_notional_usdc"] >= 3.8
+    assert cfg["max_leg_notional_usdc"] >= 4.5
     assert cfg["pair_stake_usdc"] == 3.0
     assert cfg["max_spread"] == 0.10
     assert cfg["spread_penalty_k"] == 0.35
     assert cfg["min_ask_depth_usdc"] == 1.5
-    assert cfg["max_ask"] == 0.76
+    assert cfg["max_ask"] == 0.85
+    assert cfg["min_entry_tau"] == pytest.approx(0.25)
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["stop_max_evidence_lag_hours"] == 1
     assert cfg["max_model_age_seconds"] == 1800.0
@@ -1074,7 +1075,7 @@ def test_live_config_carries_v2_hybrid_parameters() -> None:
     assert cfg["enable_overpriced_tp"] is False
     assert cfg["max_entries_per_station_day"] == 2
     assert cfg["entry_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
-    assert cfg["min_entry_tau"] == 0.30
+    assert cfg["min_entry_tau"] == 0.25
     assert cfg["max_entry_hours_to_peak"] == 0.0
     assert cfg["enable_morning_solar_tau_gate"] is False
     assert cfg["stop_local_hours"] == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]

@@ -47,11 +47,12 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
     assert cfg["falling_knife_low_px_k"] == pytest.approx(0.35)
     assert "falling_knife_low_px_anchor" not in cfg
-    assert cfg["min_entry_tau"] == pytest.approx(0.30)
+    assert cfg["min_entry_tau"] == pytest.approx(0.25)
     assert cfg["max_entry_hours_to_peak"] == pytest.approx(0.0)
     assert cfg["min_ask"] == pytest.approx(0.01)
     assert cfg["min_model_confirm_edge"] == pytest.approx(0.0)
-    assert cfg["max_ask"] == pytest.approx(0.76)
+    assert cfg["max_ask"] == pytest.approx(0.85)
+    assert cfg["max_leg_notional_usdc"] == pytest.approx(4.5)
     assert cfg["kelly_sizing_enabled"] is False
     assert cfg["max_evidence_lag_hours"] == 0
     assert cfg["dedup_mode"] == "none"
@@ -67,8 +68,9 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
 
     cfg_obs = lanes["obs_vs_fc_shift"]
     assert cfg_obs["enable_sub_lane_b"] is False
+    assert cfg_obs["allowed_units_a"] == ["C", "F"]
     assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.25)
-    assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.35)
+    assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.25)
     assert cfg_obs["max_tau_a"] == pytest.approx(0.55)
     assert cfg["mode_inversion_1b_bayes_kelly_bypass"] is True
     assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
@@ -76,7 +78,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["min_ask_a"] == pytest.approx(0.01)
     assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.0)
     assert cfg_obs["enable_p0_variance_precision_ratio_a"] is True
-    assert cfg_obs["max_ask_a"] == pytest.approx(0.76)
+    assert cfg_obs["max_ask_a"] == pytest.approx(0.85)
     assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
     assert cfg["enable_zero_magic_2b_v_bracket"] is True
     assert cfg["logit_market_prior_lambda_2b"] == pytest.approx(0.0)
