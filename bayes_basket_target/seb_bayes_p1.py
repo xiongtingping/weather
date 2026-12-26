@@ -215,6 +215,9 @@ STAGE_B_V2_CLOSS_FLOOR: float = 0.15
 STAGE_B_V2_GMIS_LOG_FLOOR: float = 0.05
 STAGE_B_V2_NEG_INF_LOGIT: float = -1e9
 STAGE_B_V2_EPS_PROB: float = 1e-12
+STAGE_B_V2_GAMMA_DEFAULT: float = 1.0
+STAGE_B_V2_GAMMA_LO: float = 0.5
+STAGE_B_V2_GAMMA_HI: float = 2.0
 M4_RHO_DAMP_KAPPA_MAX = 0.45
 # v15 (Exp-A1): 29 mean slots stay at fixed indices; retired slots are zeroed in place (never shifted).
 V15_RETIRED_MEAN_SLOTS: tuple[int, ...] = (15, 17, 23)
@@ -2716,6 +2719,14 @@ def extract_stage_b_v2_params(artifact: Mapping[str, Any]) -> dict[str, Any] | N
         raw.get("sigma_joint_floor_c", STAGE_B_V2_SIGMA_JOINT_FLOOR_C),
         "seb_p1_stage_b_v2_sigma_joint_floor_nonfinite",
     )
+    gamma_p0 = _finite_float(
+        raw.get("gamma_p0", STAGE_B_V2_GAMMA_DEFAULT),
+        "seb_p1_stage_b_v2_gamma_p0_nonfinite",
+    )
+    gamma_pseb = _finite_float(
+        raw.get("gamma_pseb", STAGE_B_V2_GAMMA_DEFAULT),
+        "seb_p1_stage_b_v2_gamma_pseb_nonfinite",
+    )
 
     if mismatch_source != STAGE_B_V2_REQUIRED_MISMATCH_SOURCE:
         raise ContractError(f"seb_p1_stage_b_v2_mismatch_source_invalid:{mismatch_source}")
@@ -2733,8 +2744,18 @@ def extract_stage_b_v2_params(artifact: Mapping[str, Any]) -> dict[str, Any] | N
         raise ContractError(f"seb_p1_stage_b_v2_ctemp_mis_range:{c_temp_mis}")
     if sigma_joint_floor_c <= 0.0:
         raise ContractError(f"seb_p1_stage_b_v2_sigma_joint_floor_range:{sigma_joint_floor_c}")
+    if not (STAGE_B_V2_GAMMA_LO <= gamma_p0 <= STAGE_B_V2_GAMMA_HI):
+        raise ContractError(f"seb_p1_stage_b_v2_gamma_p0_range:{gamma_p0}")
+    if not (STAGE_B_V2_GAMMA_LO <= gamma_pseb <= STAGE_B_V2_GAMMA_HI):
+        raise ContractError(f"seb_p1_stage_b_v2_gamma_pseb_range:{gamma_pseb}")
 
-    if kappa_prec == 0.0 and beta_prec == 0.0 and alpha_decay == 0.0:
+    if (
+        kappa_prec == 0.0
+        and beta_prec == 0.0
+        and alpha_decay == 0.0
+        and gamma_p0 == STAGE_B_V2_GAMMA_DEFAULT
+        and gamma_pseb == STAGE_B_V2_GAMMA_DEFAULT
+    ):
         return None
     return {
         "kappa_prec": kappa_prec,
@@ -2745,6 +2766,8 @@ def extract_stage_b_v2_params(artifact: Mapping[str, Any]) -> dict[str, Any] | N
         "c_temp_mis": c_temp_mis,
         "mismatch_source": mismatch_source,
         "sigma_joint_floor_c": sigma_joint_floor_c,
+        "gamma_p0": gamma_p0,
+        "gamma_pseb": gamma_pseb,
     }
 
 
@@ -2905,9 +2928,18 @@ def _infer_stage_b_v2_serial_pchip_frame(
     c_hi_p = sb_pchip.pchip_eval_batch_np(x0_a, dx_a, F_cal, shi_a - shift_c, slopes=slopes_cal)
     ps_L = sb_pchip.cdf_edges_to_live_probs(c_hi_p, kc_a, lm_a, b0_a, nl_a, floor=0.0)
 
+    gamma_p0 = float(stage_b_v2_params.get("gamma_p0", STAGE_B_V2_GAMMA_DEFAULT))
+    gamma_pseb = float(stage_b_v2_params.get("gamma_pseb", STAGE_B_V2_GAMMA_DEFAULT))
     log_p0 = np.where(lm_a, np.log(np.maximum(p0_a, STAGE_B_V2_EPS_PROB)), STAGE_B_V2_NEG_INF_LOGIT)
     log_ps = np.where(lm_a, np.log(np.maximum(ps_L, STAGE_B_V2_EPS_PROB)), STAGE_B_V2_NEG_INF_LOGIT)
-    lp = np.where(lm_a, inv_g * (log_p0 + w_eff * (log_ps - log_p0)), STAGE_B_V2_NEG_INF_LOGIT)
+    if gamma_p0 == STAGE_B_V2_GAMMA_DEFAULT and gamma_pseb == STAGE_B_V2_GAMMA_DEFAULT:
+        lp = np.where(lm_a, inv_g * (log_p0 + w_eff * (log_ps - log_p0)), STAGE_B_V2_NEG_INF_LOGIT)
+    else:
+        lp = np.where(
+            lm_a,
+            inv_g * (gamma_p0 * (1.0 - w_eff) * log_p0 + gamma_pseb * w_eff * log_ps),
+            STAGE_B_V2_NEG_INF_LOGIT,
+        )
     p_geo = np.where(lm_a, np.exp(lp - sb_pchip.logsumexp_np(lp, axis=1, keepdims=True)), 0.0)
     p1_raw = np.where(lm_a, (1.0 - lam_v) * p_geo + lam_v * ((1.0 - w_eff) * p0_a + w_eff * ps_L), 0.0)
     p1 = sb_pchip.apply_floor_live(p1_raw, lm_a, nl_a, floor=floor)
@@ -2939,6 +2971,8 @@ def _infer_stage_b_v2_serial_pchip_frame(
             "c_temp_mis": c_temp_mis,
             "p_tau": p_tau,
             "q_prec": q_prec,
+            "gamma_p0": gamma_p0,
+            "gamma_pseb": gamma_pseb,
         },
     }
 
