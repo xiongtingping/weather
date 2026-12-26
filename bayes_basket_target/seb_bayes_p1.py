@@ -3027,6 +3027,8 @@ def infer(
     dp_syn_dt: float | None = None,
     dtd_dt: float | None = None,
     rh_obs_pct: float | None = None,
+    lo_6h: float | None = None,
+    upwind_kt_40km_gsol: float | None = None,
     intraday_obs_series: Sequence[Mapping[str, Any]] | None = None,
     kalman_b_hat: float | None = None,
     kalman_v_hat: float | None = None,
@@ -3280,6 +3282,8 @@ def infer(
             dtd_dt=dtd_dt,
             is_integer_metar=bool(is_integer_metar),
             rh_obs_pct=rh_obs_pct,
+            lo_6h=lo_6h,
+            upwind_kt_40km_gsol=upwind_kt_40km_gsol,
         )
 
     u_bsm = 0.0
@@ -5959,6 +5963,12 @@ def build_live_seb_state(
     )
     out_state["fc_wspd_ms"] = _fc_w_v36_8
     out_state["rh_obs_pct"] = round(float(rh_obs_now), 2) if rh_obs_now is not None else None
+    _wdir_v37_1 = _val(h_clamped, "wind_direction_deg", "wind_dir_deg")
+    out_state["wdir_obs_deg"] = (
+        round(float(_wdir_v37_1) % 360.0, 2)
+        if (_wdir_v37_1 is not None and math.isfinite(float(_wdir_v37_1)))
+        else None
+    )
     out_state["wspd_anom_ms"] = (
         round(_w_obs_v36_8 - float(_fc_w_v36_8_raw), 4)
         if (_w_obs_v36_8 is not None and _fc_w_v36_8 is not None)
@@ -6410,6 +6420,12 @@ def build_canonical_infer_kwargs(
         _rh_v37_0 = seb_state.get("rh_obs_pct")
         if _rh_v37_0 is not None:
             kwargs_out["rh_obs_pct"] = _rh_v37_0
+        _lo6_v37_1 = seb_state.get("lo_6h")
+        if _lo6_v37_1 is not None:
+            kwargs_out["lo_6h"] = _lo6_v37_1
+        _upw_v37_1 = seb_state.get("upwind_kt_40km_gsol")
+        if _upw_v37_1 is not None:
+            kwargs_out["upwind_kt_40km_gsol"] = _upw_v37_1
     return kwargs_out
 
 

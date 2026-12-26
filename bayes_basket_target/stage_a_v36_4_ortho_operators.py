@@ -18,7 +18,7 @@ strictly pure-function, backward-compatible v37.0 switches (all defaults produce
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -28,6 +28,7 @@ ORTHO_V36_6_SCHEMA = "stage_a_v36_6_ortho_operators_v1"
 ORTHO_V36_7_SCHEMA = "stage_a_v36_7_ortho_operators_v1"
 ORTHO_V36_8_SCHEMA = "stage_a_v36_8_ortho_operators_v1"
 ORTHO_V37_0_SCHEMA = "stage_a_v37_0_ortho_operators_v1"
+ORTHO_V37_1_SCHEMA = "stage_a_v37_1_ortho_operators_v1"
 
 SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
 SAT_ZERO_SLOTS_RESCUE_PHI3: tuple[int, ...] = (0, 1, 2, 4)
@@ -45,6 +46,9 @@ VALID_PHI7_MODES: tuple[str, ...] = ("legacy", "retire", "subdeg_only")
 VALID_PHI18_MODES: tuple[str, ...] = ("legacy", "retire", "nobase", "ortho_cap10", "nobase_ortho")
 VALID_PHI13_MODES: tuple[str, ...] = ("legacy", "retire")
 VALID_COLDPOOL_MODES: tuple[str, ...] = ("legacy", "obs_gate")
+VALID_CLR_CP_MODES: tuple[str, ...] = ("legacy", "full", "ov_only", "sun_now_ctl")
+VALID_UPWIND_KT_MODES: tuple[str, ...] = ("legacy", "gsol_40km")
+CLR_CP_TDEV_SCALE_C: float = 2.0
 
 ACT_BASE: float = 0.15
 ACT_SPAN: float = 0.85
@@ -114,6 +118,14 @@ def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tu
         out[23] = (0.0, 6.0)
     if str(cfg.get("coldpool_phi26_mode", "legacy")) == "obs_gate":
         out[26] = (-6.0, 0.0)
+    if str(cfg.get("clr_cp_mode", "legacy")) != "legacy":
+        if w_mode == "split":
+            raise ValueError("clr_cp_mode conflicts with wspd_anom_mode='split' on phi[17]")
+        out[17] = (0.0, 6.0)
+    if str(cfg.get("upwind_kt_mode", "legacy")) == "gsol_40km":
+        if str(cfg.get("coldpool_phi26_mode", "legacy")) == "obs_gate":
+            raise ValueError("upwind_kt_mode conflicts with coldpool_phi26_mode='obs_gate' on phi[26]")
+        out[26] = (0.0, 6.0)
     return out
 
 
@@ -157,6 +169,10 @@ def apply_v36_4_ortho_vec(
     phi13_mode: str = "legacy",
     coldpool_phi26_mode: str = "legacy",
     phi26_raw: np.ndarray | None = None,
+    clr_cp_mode: str = "legacy",
+    lo_6h: np.ndarray | None = None,
+    upwind_kt_mode: str = "legacy",
+    upwind_kt_40km_gsol: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
@@ -180,6 +196,14 @@ def apply_v36_4_ortho_vec(
         raise ValueError(f"Unknown phi13_mode: {phi13_mode!r}")
     if coldpool_phi26_mode not in VALID_COLDPOOL_MODES:
         raise ValueError(f"Unknown coldpool_phi26_mode: {coldpool_phi26_mode!r}")
+    if clr_cp_mode not in VALID_CLR_CP_MODES:
+        raise ValueError(f"Unknown clr_cp_mode: {clr_cp_mode!r}")
+    if upwind_kt_mode not in VALID_UPWIND_KT_MODES:
+        raise ValueError(f"Unknown upwind_kt_mode: {upwind_kt_mode!r}")
+    if clr_cp_mode != "legacy" and wspd_anom_mode == "split":
+        raise ValueError("clr_cp_mode conflicts with wspd_anom_mode='split' on phi[17]")
+    if upwind_kt_mode != "legacy" and coldpool_phi26_mode == "obs_gate":
+        raise ValueError("upwind_kt_mode conflicts with coldpool_phi26_mode='obs_gate' on phi[26]")
 
     phi = np.asarray(phi_in, dtype=np.float64).copy()
     xsc = np.asarray(xsc_in, dtype=np.float64).copy()
@@ -348,6 +372,29 @@ def apply_v36_4_ortho_vec(
             )
             phi[:, 26] = p26_ok * g_obs_cold
 
+    if clr_cp_mode != "legacy":
+        if tdev is None:
+            raise ValueError(f"clr_cp_mode={clr_cp_mode!r} requires finite tdev")
+        lo_unit_cp = np.where(act_ok, lo_unit, 1.0)
+        g_sun_cp = np.where(act_ok, np.clip(1.0 - lo_unit_cp, 0.0, 1.0), 0.0)
+        td_cp_v = np.asarray(tdev, dtype=np.float64)
+        g_cold_cp = np.where(np.isfinite(td_cp_v), np.tanh(np.maximum(0.0, -td_cp_v) / CLR_CP_TDEV_SCALE_C), 0.0)
+        if clr_cp_mode == "sun_now_ctl":
+            phi[:, 17] = g_sun_cp * g_cold_cp * rem_c
+        elif lo_6h is None:
+            phi[:, 17] = 0.0
+        else:
+            lo6_a = np.asarray(lo_6h, dtype=np.float64)
+            ov_clr = np.where(np.isfinite(lo6_a), np.clip(1.0 - lo6_a, 0.0, 1.0), 0.0)
+            phi[:, 17] = (ov_clr * g_sun_cp * g_cold_cp * rem_c) if clr_cp_mode == "full" else (ov_clr * g_cold_cp * rem_c)
+
+    if upwind_kt_mode == "gsol_40km":
+        if upwind_kt_40km_gsol is None:
+            phi[:, 26] = 0.0
+        else:
+            uk_a = np.asarray(upwind_kt_40km_gsol, dtype=np.float64)
+            phi[:, 26] = np.where(np.isfinite(uk_a), uk_a, 0.0)
+
     return phi, xsc
 
 
@@ -413,6 +460,8 @@ def apply_v36_4_ortho_scalar(
     is_integer_metar: bool | None = None,
     rh_obs_pct: float | None = None,
     phi26_raw: float | None = None,
+    lo_6h: float | None = None,
+    upwind_kt_40km_gsol: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     phi7_mode = str(cfg.get("phi7_mode", "legacy"))
     if phi7_mode == "subdeg_only" and is_integer_metar is None:
@@ -437,6 +486,8 @@ def apply_v36_4_ortho_scalar(
     is_int_arr = np.array([bool(is_integer_metar)], dtype=bool) if is_integer_metar is not None else None
     rh_arr = np.array([float(rh_obs_pct)], dtype=np.float64) if (rh_obs_pct is not None and math.isfinite(float(rh_obs_pct))) else None
     p26_arr = np.array([float(phi26_raw)], dtype=np.float64) if (phi26_raw is not None and math.isfinite(float(phi26_raw))) else None
+    lo6_arr = np.array([float(lo_6h)], dtype=np.float64) if (lo_6h is not None and math.isfinite(float(lo_6h))) else None
+    uk_arr = np.array([float(upwind_kt_40km_gsol)], dtype=np.float64) if (upwind_kt_40km_gsol is not None and math.isfinite(float(upwind_kt_40km_gsol))) else None
 
     p2, x2 = apply_v36_4_ortho_vec(
         np.asarray(phi_1d, dtype=np.float64)[None, :],
@@ -468,6 +519,10 @@ def apply_v36_4_ortho_scalar(
         phi13_mode=str(cfg.get("phi13_mode", "legacy")),
         coldpool_phi26_mode=str(cfg.get("coldpool_phi26_mode", "legacy")),
         phi26_raw=p26_arr,
+        clr_cp_mode=str(cfg.get("clr_cp_mode", "legacy")),
+        lo_6h=lo6_arr,
+        upwind_kt_mode=str(cfg.get("upwind_kt_mode", "legacy")),
+        upwind_kt_40km_gsol=uk_arr,
     )
     return p2[0], x2[0]
 
@@ -621,3 +676,58 @@ def attach_v37_0_ortho_config_to_artifact(
     if seb_p1_mod is not None:
         return seb_p1_mod._seal(out)
     return out
+
+
+def attach_v37_1_ortho_config_to_artifact(
+    base_art: Mapping[str, Any],
+    *,
+    version_tag: str,
+    arm_label: str,
+    clr_cp_mode: str = "legacy",
+    clr_cp_tier: str | None = None,
+    upwind_kt_mode: str = "legacy",
+    upwind_kt_beta: float = 0.0,
+    upwind_kt_stations: Sequence[str] = (),
+    seb_p1_mod: Any = None,
+) -> dict[str, Any]:
+    """Attach v37.1 joint Wave 1A (`phi[26]`) + Wave 1B (`phi[17]`) ortho metadata & weights cleanly."""
+    import copy
+    out = copy.deepcopy(dict(base_art))
+    out.pop("content_sha256", None)
+    out["artifact_version"] = str(version_tag)
+    out["posterior_version"] = str(version_tag)
+    out["stage_a_champion_arm"] = str(arm_label)
+
+    if upwind_kt_mode == "gsol_40km":
+        st_set = {str(s).strip().upper() for s in upwind_kt_stations}
+        for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+            md = out["modes"][m_nm]
+            fl = list(md["physics_fleet"])
+            fl[4 + 26] = float(upwind_kt_beta)
+            md["physics_fleet"] = fl
+            ss_map = md["physics_by_station_season"]
+            for sk, vec in ss_map.items():
+                st_u = str(sk).split(":", 1)[0].split("|", 1)[0].upper()
+                nv = list(vec)
+                nv[4 + 26] = float(upwind_kt_beta) if (not st_set or st_u in st_set) else 0.0
+                ss_map[sk] = nv
+
+    oc = dict(out.get("stage_a_ortho_v36_4") or {})
+    oc["schema"] = ORTHO_V37_1_SCHEMA
+    oc["clr_cp_mode"] = str(clr_cp_mode)
+    if clr_cp_tier is not None:
+        oc["clr_cp_tier"] = str(clr_cp_tier)
+    oc["clr_cp_tdev_scale_c"] = float(CLR_CP_TDEV_SCALE_C)
+    oc["upwind_kt_mode"] = str(upwind_kt_mode)
+    oc["upwind_kt_beta_global"] = float(upwind_kt_beta) if upwind_kt_mode == "gsol_40km" else 0.0
+    react = set(oc.get("reactivated_mean_slots") or (10, 14, 15, 21, 23, 25))
+    if clr_cp_mode != "legacy":
+        react.add(17)
+    if upwind_kt_mode == "gsol_40km":
+        react.add(26)
+    oc["reactivated_mean_slots"] = sorted(react)
+    out["stage_a_ortho_v36_4"] = oc
+
+    if seb_p1_mod is None:
+        from bayes_basket_target import seb_bayes_p1 as seb_p1_mod
+    return seb_p1_mod._seal(out)

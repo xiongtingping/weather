@@ -987,7 +987,10 @@ def _load_panel_artifact(panel: Mapping[str, Any]) -> dict[str, Any] | None:
     raw = json.loads(p.read_text(encoding="utf-8"))
     art = seb_p1.validate_artifact(raw)
     if art_sha and str(art.get("content_sha256") or "") != art_sha:
-        return None
+        raise ValueError(
+            f"FAIL_CLOSED_PANEL_ARTIFACT_SHA_MISMATCH: panel artifact_sha256={art_sha} "
+            f"!= loaded {p.name} content_sha256={art.get('content_sha256')}"
+        )
     _PANEL_ARTIFACT_CACHE[ckey] = art
     return art
 

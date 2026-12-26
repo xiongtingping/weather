@@ -176,6 +176,10 @@ def resolve_t8_channel_catalog(artifact: Mapping[str, Any] | None) -> dict[int, 
 
     if bool(ortho_cfg.get("rebound_enabled", True)):
         catalog[14] = ("nowcast_trend_c", "阵雨/降温后放晴反弹")
+    if str(ortho_cfg.get("clr_cp_mode") or "legacy") != "legacy":
+        catalog[17] = ("sw_rad_c", "晴夜辐射冷池消散")
+    if str(ortho_cfg.get("upwind_kt_mode") or "legacy") == "gsol_40km":
+        catalog[26] = ("sw_rad_c", "上风向40km云墙平流")
 
     return catalog
 
@@ -273,6 +277,8 @@ def _prepare_phi_and_scalars(
             dtd_dt=infer_kwargs.get("dtd_dt"),
             is_integer_metar=bool(is_int),
             rh_obs_pct=infer_kwargs.get("rh_obs_pct"),
+            lo_6h=infer_kwargs.get("lo_6h"),
+            upwind_kt_40km_gsol=infer_kwargs.get("upwind_kt_40km_gsol"),
         )
 
     u_bsm = 0.0
