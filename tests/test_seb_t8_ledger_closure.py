@@ -102,18 +102,21 @@ def test_exact_mu_lock_closure_all_48_stations_both_modes() -> None:
     max_sub_err = 0.0
     for ev_date in ("2026-10-15", "2026-12-26"):
         for mode in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
-            for stn in stations:
-                kw = _sample_infer_kwargs(art, station_id=stn, event_date=ev_date, evidence_mode=mode)
-                res = seb_p1.infer(**kw)
-                dec = t8_ledger.decompose_exact_mu_lock(artifact=art, infer_kwargs=kw, infer_res=res)
-                assert dec["closure_err_c"] < 1e-6, f"{stn} {ev_date} {mode}: err={dec['closure_err_c']}"
-                max_err = max(max_err, dec["closure_err_c"])
-                reconstructed = float(kw["c_fut_max_c"]) + sum(dec["t8_channels"].values())
-                assert abs(reconstructed - float(res["mu_fut_c"])) < 5e-5
-                for ch_key, ch_val in dec["t8_channels"].items():
-                    sub_sum = sum(float(x["val"]) for x in dec["t8_subitems"][ch_key])
-                    # Subitems omit tiny terms < 0.0005°C, so tolerance matches display floor * max slots
-                    max_sub_err = max(max_sub_err, abs(sub_sum - ch_val))
+            for t_dev_test in (0.45, -1.65):
+                for stn in stations:
+                    kw = _sample_infer_kwargs(art, station_id=stn, event_date=ev_date, evidence_mode=mode)
+                    kw["t_dev_c"] = t_dev_test
+                    kw["t_dev_01_c"] = t_dev_test
+                    res = seb_p1.infer(**kw)
+                    dec = t8_ledger.decompose_exact_mu_lock(artifact=art, infer_kwargs=kw, infer_res=res)
+                    assert dec["closure_err_c"] < 1e-6, f"{stn} {ev_date} {mode} td={t_dev_test}: err={dec['closure_err_c']}"
+                    max_err = max(max_err, dec["closure_err_c"])
+                    reconstructed = float(kw["c_fut_max_c"]) + sum(dec["t8_channels"].values())
+                    assert abs(reconstructed - float(res["mu_fut_c"])) < 5e-5
+                    for ch_key, ch_val in dec["t8_channels"].items():
+                        sub_sum = sum(float(x["val"]) for x in dec["t8_subitems"][ch_key])
+                        # Subitems omit tiny terms < 0.0005°C, so tolerance matches display floor * max slots
+                        max_sub_err = max(max_sub_err, abs(sub_sum - ch_val))
     assert max_err < 1e-6
     assert max_sub_err < 0.004
 

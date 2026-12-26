@@ -206,6 +206,12 @@ def _prepare_phi_and_scalars(
     ortho_cfg = ortho_ops.get_v36_4_ortho_cfg(artifact)
     if ortho_cfg is not None:
         dummy_xsc = np.zeros(req_sc_dim, dtype=np.float64)
+        ua_sc_raw = infer_kwargs.get("x_scale_ua")
+        if ua_sc_raw is not None:
+            for k_u, v_u in enumerate(ua_sc_raw):
+                idx_sc = 8 + k_u
+                if idx_sc < req_sc_dim and v_u is not None and math.isfinite(float(v_u)):
+                    dummy_xsc[idx_sc] = float(v_u)
         phi, _ = ortho_ops.apply_v36_4_ortho_scalar(
             phi,
             dummy_xsc,
