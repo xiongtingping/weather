@@ -1069,9 +1069,13 @@ function modelAccuracyBoard(){
       marks, fmt: v => Number(v).toFixed(2)}),
     trendChart({title: "CRPS 比平分布好", sub: "越高越准", dates,
       series: [{name: "P0", values: col(F, dates, "crps_skill")}], marks, fmt: v => (100 * v).toFixed(0) + "%"}),
-    trendChart({title: "真值离服务均值（桶）", sub: "分阶段；负＝真值比服务均值冷", dates: landDates,
-      series: ["P0", "P1"].filter(s => (LD[s] || []).length)
-        .map(s => ({name: s, values: col(LD[s], landDates, "bias_rungs")})),
+    trendChart({title: "真值离服务均值（桶）", sub: "分阶段（P0 / P_seb / P1）；负＝真值比服务均值冷", dates: landDates, right: 84,
+      series: [
+        {name: "P0", color: "#2563eb", dash: false},
+        {name: "P_seb", color: "#6366f1", dash: true},
+        {name: "P1", color: "#16a34a", dash: false},
+      ].filter(s => (LD[s.name] || []).length)
+        .map(s => ({name: s.name, color: s.color, dash: s.dash, values: col(LD[s.name], landDates, "bias_rungs")})),
       ref: {y: 0, label: "0"}, marks, fmt: v => (v > 0 ? "+" : "") + Number(v).toFixed(2)}),
     trendChart({title: "席位窗覆盖（P0）", sub: "声称会盖住的概率 vs 实际盖住的比例", dates: landDates,
       series: [{name: "声称", values: col(LD.P0 || [], landDates, "seat_claim")},
@@ -1551,7 +1555,12 @@ function northStarBlock(LD, landDates, col){
   });
   const W = D.previous_version_windows || {};
   const MIN_DAYS = (D.scorecard || {}).min_event_days || 8;
-  const STAGES = ["P0", "P1"];
+  const STAGES = ["P0", "P_seb", "P1"];
+  const STAGE_STYLE = {
+    P0: {color: "#2563eb", dash: false},
+    P_seb: {color: "#6366f1", dash: true},
+    P1: {color: "#16a34a", dash: false},
+  };
   const coreOf = (land, s) => (((land.stages || []).find(x => x.stage === s)) || {}).core || null;
   const present = STAGES.filter(s => (recent[s] && recent[s].station_days) || (pooled[s] && pooled[s].station_days) || coreOf(cur, s));
   if(!present.length) return {empty: `<p class="sub">服务样本还没有算出桶概率指标（新字段要等下一轮整库渲染）。</p>`};
@@ -1576,21 +1585,23 @@ function northStarBlock(LD, landDates, col){
       const tag = b == null ? "" : b > 0 ? ` <span class="up">好于上版</span>` : b < 0 ? ` <span class="down">差于上版</span>` : ` <span class="flat">持平</span>`;
       const size = x => x ? `（${x.event_days} 天 · ${x.station_days ?? "?"} 站日）` : "";
       const thin = !judged(s);
-      const curLabel = s === "P1" && String((W[s] || {}).current_version || "").startsWith("p0_mos_bayes_")
-        ? h((W[s] || {}).current_version)
-        : vShort((W[s] || {}).current_version);
-      const tipDetail = `${hasRec ? `${rc.scope === "mos_live" ? "现行 MOS" : "近 " + rc.event_days + " 天"}${size(rc)} · ` : ""}本版 ${curLabel}${size(c)} · 上一版 ${vShort((W[s] || {}).version)}${size(pv)}${thin ? `（未满 ${MIN_DAYS} 天不比较）` : ""}`;
+      const wInfo = W[s] || (s === "P_seb" ? W["P1"] : null) || {};
+      const curLabel = (s === "P1" || s === "P_seb") && String(wInfo.current_version || "").startsWith("p0_mos_bayes_")
+        ? h(wInfo.current_version)
+        : vShort(wInfo.current_version);
+      const tipDetail = `${hasRec ? `${rc.scope === "mos_live" ? "现行 MOS" : "近 " + rc.event_days + " 天"}${size(rc)} · ` : ""}本版 ${curLabel}${size(c)} · 上一版 ${vShort(wInfo.version)}${size(pv)}${thin ? `（未满 ${MIN_DAYS} 天不比较）` : ""}`;
       const parts = [];
       if(hasRec && pl[m.key] != null) parts.push(`累计 ${h(m.fmt(pl[m.key]))}`);
       parts.push(`本版 ${cv == null ? "—" : h(m.fmt(cv))}`);
       parts.push(`上版 ${pvv == null ? "—" : h(m.fmt(pvv))}`);
       const ver = `<div class="ns-sub muted" title="${h(tipDetail)}">${parts.join(" · ")}${thin ? "" : tag}</div>`;
-      return `<div class="ns-col"><div class="ns-col-hd"><span class="ns-st">${s}</span><span class="ns-v">${v == null ? "—" : h(m.fmt(v))}</span></div>${ver}</div>`;
+      const stCol = (STAGE_STYLE[s] || {}).color || "var(--accent)";
+      return `<div class="ns-col"><div class="ns-col-hd"><span class="ns-st" style="color:${stCol};background:color-mix(in srgb,${stCol} 12%,transparent)">${s}</span><span class="ns-v">${v == null ? "—" : h(m.fmt(v))}</span></div>${ver}</div>`;
     }).join("");
     return `<div class="card ns-card ns-${m.role}" title="${h(m.q)}">
       <div class="ns-h"><span class="pill${m.role === "primary" ? " violet" : ""}">${ROLE_WORD[m.role]}</span>
         <b>${h(m.label)}</b><span class="muted">${h(m.unit)} ${m.better === "lower" ? "↓" : "↑"}</span></div>
-      <div class="ns-pair">${lines}</div>
+      <div class="ns-pair${present.length >= 3 ? " ns-3" : ""}">${lines}</div>
       ${chartHtml ? `<div class="ns-inline-chart">${chartHtml}</div>` : ""}</div>`;
   };
   const m = k => CORE_METRICS.find(x => x.key === k);
@@ -1618,17 +1629,17 @@ function northStarBlock(LD, landDates, col){
     ＝ REL ${p0.reliability.toFixed(5)} − RES ${p0.resolution.toFixed(5)} ＋ UNC ${p0.uncertainty.toFixed(5)} ＋ 分档修正 ${p0.binning_correction.toFixed(5)}；
     Resolution 能涨到的上限是 UNC ${p0.uncertainty.toFixed(5)}。` : "";
   const series = key => STAGES.filter(s => (LD[s] || []).some(r => r[key] != null))
-    .map(s => ({name: s, values: col(LD[s], landDates, key)}));
-  const scaled = key => series(key).map(x => ({name: x.name, values: x.values.map(v => v == null ? null : 1000 * v)}));
+    .map(s => ({name: s, color: (STAGE_STYLE[s] || {}).color, dash: Boolean((STAGE_STYLE[s] || {}).dash), values: col(LD[s], landDates, key)}));
+  const scaled = key => series(key).map(x => ({name: x.name, color: x.color, dash: x.dash, values: x.values.map(v => v == null ? null : 1000 * v)}));
   const marks = (T.version_marks || []).filter(mk => mk.stage === "P0" || (mk.stage === "P1" && mk.label === "MOS"))
     .map(mk => ({date: String(mk.at).slice(0, 10), label: mk.stage === "P1" ? "P1 " + mk.label : mk.label}));
   const chartByKey = {
-    nll: trendChart({title: "", sub: "", dates: landDates, series: series("nll"), marks, fmt: v => Number(v).toFixed(2)}),
-    crps_c: trendChart({title: "", sub: "", dates: landDates, series: series("crps_c"), marks, fmt: v => Number(v).toFixed(2)}),
-    bucket_brier: trendChart({title: "", sub: "", dates: landDates, series: series("bucket_brier"), marks, fmt: v => Number(v).toFixed(3)}),
-    reliability: trendChart({title: "", sub: "", dates: landDates, series: scaled("reliability_7d"), marks, fmt: v => Number(v).toFixed(2)}),
-    resolution: trendChart({title: "", sub: "", dates: landDates, series: scaled("resolution_7d"), marks, fmt: v => Number(v).toFixed(1)}),
-    rmse_c: trendChart({title: "", sub: "", dates: landDates, series: series("rmse_c"), marks, fmt: v => Number(v).toFixed(2)}),
+    nll: trendChart({title: "", sub: "", right: 86, dates: landDates, series: series("nll"), marks, fmt: v => Number(v).toFixed(2)}),
+    crps_c: trendChart({title: "", sub: "", right: 86, dates: landDates, series: series("crps_c"), marks, fmt: v => Number(v).toFixed(2)}),
+    bucket_brier: trendChart({title: "", sub: "", right: 86, dates: landDates, series: series("bucket_brier"), marks, fmt: v => Number(v).toFixed(3)}),
+    reliability: trendChart({title: "", sub: "", right: 86, dates: landDates, series: scaled("reliability_7d"), marks, fmt: v => Number(v).toFixed(2)}),
+    resolution: trendChart({title: "", sub: "", right: 86, dates: landDates, series: scaled("resolution_7d"), marks, fmt: v => Number(v).toFixed(1)}),
+    rmse_c: trendChart({title: "", sub: "", right: 86, dates: landDates, series: series("rmse_c"), marks, fmt: v => Number(v).toFixed(2)}),
   };
   return {
     coreCards: CORE_METRICS.filter(x => x.decide).map(x => card(x, chartByKey[x.key])).join(""),
@@ -3365,19 +3376,40 @@ function l2EvalPanel(){
     </div>
     <div class="sd-pnl-c">
       <span>OOS45 校准（LogLoss）</span>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px">
-        <div style="min-width:0"><div class="muted" style="font-size:10.5px">P1_LL</div><b class="${(L2BC.oos45_p1_ll != null && L2BP.oos45_p1_ll != null && Number(L2BC.oos45_p1_ll) <= Number(L2BP.oos45_p1_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_p1_ll != null ? Number(L2BC.oos45_p1_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_p1_ll, L2BP.oos45_p1_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
-        <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">P_seb_LL</div><b class="${(L2BC.oos45_pseb_ll != null && L2BP.oos45_pseb_ll != null && Number(L2BC.oos45_pseb_ll) <= Number(L2BP.oos45_pseb_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:2px">
+        <div style="min-width:0"><div class="muted" style="font-size:10px;color:#2563eb;font-weight:600">P0_LL</div><b style="font-size:15px;line-height:1.25;white-space:nowrap">${L2BC.oos45_p0_ll != null ? Number(L2BC.oos45_p0_ll).toFixed(4) : "—"}</b><div style="font-size:10px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_p0_ll, L2BP.oos45_p0_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(4)}`, true)}</div></div>
+        <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:6px"><div class="muted" style="font-size:10px;color:#6366f1;font-weight:600">P_seb_LL</div><b class="${(L2BC.oos45_pseb_ll != null && L2BP.oos45_pseb_ll != null && Number(L2BC.oos45_pseb_ll) <= Number(L2BP.oos45_pseb_ll)) ? "up" : ""}" style="font-size:15px;line-height:1.25;white-space:nowrap">${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(4) : "—"}</b><div style="font-size:10px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(4)}`, true)}</div></div>
+        <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:6px"><div class="muted" style="font-size:10px;color:#16a34a;font-weight:600">P1_LL</div><b class="${(L2BC.oos45_p1_ll != null && L2BP.oos45_p1_ll != null && Number(L2BC.oos45_p1_ll) <= Number(L2BP.oos45_p1_ll)) ? "up" : ""}" style="font-size:15px;line-height:1.25;white-space:nowrap">${L2BC.oos45_p1_ll != null ? Number(L2BC.oos45_p1_ll).toFixed(4) : "—"}</b><div style="font-size:10px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_p1_ll, L2BP.oos45_p1_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(4)}`, true)}</div></div>
       </div>
       ${(() => {
         const rawHist = Array.isArray(L2BT.calibration_history) && L2BT.calibration_history.length >= 2
           ? L2BT.calibration_history.filter(x => x && x.oos45_p1_ll != null)
           : [
-              ...(L2BP.oos45_p1_ll != null ? [{label: l2VerLbl(L2BP.posterior_version), posterior_version: L2BP.posterior_version, oos45_p1_ll: L2BP.oos45_p1_ll, oos45_pseb_ll: L2BP.oos45_pseb_ll}] : []),
-              ...(L2BC.oos45_p1_ll != null ? [{label: l2VerLbl(L2BC.posterior_version), posterior_version: L2BC.posterior_version, oos45_p1_ll: L2BC.oos45_p1_ll, oos45_pseb_ll: L2BC.oos45_pseb_ll}] : []),
+              ...(L2BP.oos45_p1_ll != null ? [{label: l2VerLbl(L2BP.posterior_version), posterior_version: L2BP.posterior_version, oos45_p0_ll: L2BP.oos45_p0_ll, oos45_p1_ll: L2BP.oos45_p1_ll, oos45_pseb_ll: L2BP.oos45_pseb_ll}] : []),
+              ...(L2BC.oos45_p1_ll != null ? [{label: l2VerLbl(L2BC.posterior_version), posterior_version: L2BC.posterior_version, oos45_p0_ll: L2BC.oos45_p0_ll, oos45_p1_ll: L2BC.oos45_p1_ll, oos45_pseb_ll: L2BC.oos45_pseb_ll}] : []),
             ];
         if(rawHist.length < 2) return "";
-        const W = 240, H = 40, pxL = 6, pxR = 6, pyT = 5, pyB = 5;
+        const p0Arr = rawHist.map((pt, i) => pt.oos45_p0_ll != null ? [i, Number(pt.oos45_p0_ll)] : null).filter(Boolean);
+        const hasP0 = p0Arr.length >= 2;
+        const W = 240, pxL = 6, pxR = 6;
+        const H = hasP0 ? 52 : 40;
+        const xOf = i => pxL + (rawHist.length > 1 ? (i / (rawHist.length - 1)) * (W - pxL - pxR) : (W - pxL - pxR) / 2);
+        let p0Svg = "";
+        const loTop = hasP0 ? 20 : 5, loBot = H - 5;
+        if(hasP0){
+          const p0Vals = p0Arr.map(([, v]) => v);
+          const p0Min = Math.min(...p0Vals), p0Max = Math.max(...p0Vals);
+          const p0Span = Math.max(p0Max - p0Min, 1e-3);
+          const yP0 = v => (p0Max - p0Min < 1e-5) ? 9.0 : (3.5 + (1 - (v - p0Min) / p0Span) * 10.5);
+          const p0Pts = p0Arr.map(([i, v]) => `${xOf(i).toFixed(1)},${yP0(v).toFixed(1)}`).join(" ");
+          const p0Dots = p0Arr.map(([i, v]) => {
+            const pt = rawHist[i];
+            const isLast = i === rawHist.length - 1;
+            const tip = `${pt.label || l2VerLbl(pt.posterior_version)}\nP0_LL: ${v.toFixed(5)}\nP_seb_LL: ${pt.oos45_pseb_ll != null ? Number(pt.oos45_pseb_ll).toFixed(5) : "—"}\nP1_LL: ${Number(pt.oos45_p1_ll).toFixed(5)}`;
+            return `<circle cx="${xOf(i).toFixed(1)}" cy="${yP0(v).toFixed(1)}" r="${isLast ? 2.4 : 1.5}" fill="#2563eb" stroke="var(--card,#fff)" stroke-width="0.7"><title>${h(tip)}</title></circle>`;
+          }).join("");
+          p0Svg = `<polyline fill="none" stroke="#2563eb" stroke-width="1.35" opacity="0.85" points="${p0Pts}"/>${p0Dots}<line x1="${pxL}" x2="${W - pxR}" y1="16.5" y2="16.5" stroke="var(--line,rgba(148,163,184,.35))" stroke-width="0.7" stroke-dasharray="2 2"/>`;
+        }
         const vals = [];
         for(const pt of rawHist){
           vals.push(Number(pt.oos45_p1_ll));
@@ -3385,30 +3417,30 @@ function l2EvalPanel(){
         }
         const vMin = Math.min(...vals), vMax = Math.max(...vals);
         const span = Math.max(vMax - vMin, 1e-4);
-        const xOf = i => pxL + (rawHist.length > 1 ? (i / (rawHist.length - 1)) * (W - pxL - pxR) : (W - pxL - pxR) / 2);
-        const yOf = v => pyT + (1 - (Number(v) - vMin) / span) * (H - pyT - pyB);
+        const yOf = v => loTop + (1 - (Number(v) - vMin) / span) * (loBot - loTop);
         const p1Pts = rawHist.map((pt, i) => `${xOf(i).toFixed(1)},${yOf(pt.oos45_p1_ll).toFixed(1)}`).join(" ");
         const psArr = rawHist.map((pt, i) => pt.oos45_pseb_ll != null ? [i, Number(pt.oos45_pseb_ll)] : null).filter(Boolean);
         const psPts = psArr.length >= 2 ? psArr.map(([i, v]) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ") : "";
         const dots = rawHist.map((pt, i) => {
           const cx = xOf(i).toFixed(1), cy = yOf(pt.oos45_p1_ll).toFixed(1);
           const isLast = i === rawHist.length - 1;
-          const tip = `${pt.label || l2VerLbl(pt.posterior_version)} (${pt.posterior_version || ""})\nP1_LL: ${Number(pt.oos45_p1_ll).toFixed(5)}${pt.oos45_pseb_ll != null ? `\nP_seb_LL: ${Number(pt.oos45_pseb_ll).toFixed(5)}` : ""}`;
-          return `<circle cx="${cx}" cy="${cy}" r="${isLast ? 3.2 : 2}" fill="${isLast ? "#16a34a" : "#22c55e"}" stroke="var(--card,#fff)" stroke-width="0.9"><title>${h(tip)}</title></circle>`;
+          const tip = `${pt.label || l2VerLbl(pt.posterior_version)} (${pt.posterior_version || ""})${pt.oos45_p0_ll != null ? `\nP0_LL: ${Number(pt.oos45_p0_ll).toFixed(5)}` : ""}${pt.oos45_pseb_ll != null ? `\nP_seb_LL: ${Number(pt.oos45_pseb_ll).toFixed(5)}` : ""}\nP1_LL: ${Number(pt.oos45_p1_ll).toFixed(5)}`;
+          return `<circle cx="${cx}" cy="${cy}" r="${isLast ? 3.0 : 1.9}" fill="${isLast ? "#16a34a" : "#22c55e"}" stroke="var(--card,#fff)" stroke-width="0.9"><title>${h(tip)}</title></circle>`;
         }).join("");
         const first = rawHist[0], last = rawHist[rawHist.length - 1];
         const dTot = Number(last.oos45_p1_ll) - Number(first.oos45_p1_ll);
         const dCls = dTot <= 0 ? "up" : "down";
         const dTxt = `${dTot >= 0 ? "+" : ""}${dTot.toFixed(4)}`;
         return `<div style="margin-top:5px;padding-top:4px;border-top:1px dashed var(--line,rgba(148,163,184,.25))">
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;display:block;overflow:visible" aria-label="OOS45 LogLoss 多版本趋势">
-            ${psPts ? `<polyline fill="none" stroke="#6366f1" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.75" points="${psPts}"/>` : ""}
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;display:block;overflow:visible" aria-label="OOS45 LogLoss 多版本趋势（P0 / P_seb / P1）">
+            ${p0Svg}
+            ${psPts ? `<polyline fill="none" stroke="#6366f1" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.8" points="${psPts}"/>` : ""}
             <polyline fill="none" stroke="#16a34a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="${p1Pts}"/>
             ${dots}
           </svg>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;line-height:1.2;margin-top:2px" class="muted">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:10px;line-height:1.2;margin-top:2px" class="muted">
             <span class="mono">${h(first.label || "")}→${h(last.label || "")} (${rawHist.length}版)</span>
-            <span><b class="${dCls} mono">${dTxt}</b> · <span style="color:#16a34a">━</span>P1 <span style="color:#6366f1">╌</span>P_seb</span>
+            <span><b class="${dCls} mono">${dTxt}</b> · ${hasP0 ? `<span style="color:#2563eb">━</span>P0 ` : ""}<span style="color:#6366f1">╌</span>P_seb <span style="color:#16a34a">━</span>P1</span>
           </div>
         </div>`;
       })()}

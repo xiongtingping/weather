@@ -1254,11 +1254,15 @@ tr.det-row-wn3 td:first-child{border-left:3px solid #39d353}
 .sd-pnl-g.sd-kpi4 .sd-pnl-c>b{font-size:18px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:1px 0}
 .sd-pnl-g.sd-kpi4 .sd-pnl-c>i{font-size:11.5px;line-height:1.4;white-space:normal;overflow-wrap:break-word}
 .ns-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.ns-pair.ns-3{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .ns-col{padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--text) 3.5%,transparent);border:1px solid color-mix(in srgb,var(--line) 80%,transparent);display:flex;flex-direction:column;gap:3px;min-width:0;overflow:hidden}
+.ns-pair.ns-3 .ns-col{padding:7px 8px}
 .ns-col-hd{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .ns-col .ns-st{font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text);flex:none}
 .ns-col .ns-v{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.15;color:var(--text)}
+.ns-pair.ns-3 .ns-v{font-size:16px}
 .ns-col .ns-sub{font-size:11px;line-height:1.3;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ns-pair.ns-3 .ns-sub{font-size:10.5px}
 .ns-inline-chart{margin-top:8px;padding-top:6px;border-top:1px dashed var(--line)}
 .ns-inline-chart .card{border:none;padding:0;margin:0;background:transparent;box-shadow:none}
 .ns-inline-chart .card > div:first-child:empty{display:none}

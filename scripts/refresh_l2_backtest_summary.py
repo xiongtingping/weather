@@ -15,6 +15,7 @@ Never modifies live trading code, configs, or SSOT.
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import os
@@ -89,7 +90,7 @@ def _run_seb_only(panel: dict[str, Any], days_list: list[str], barred: set[str],
 def _compute_panel_ll_and_nwa(panel: dict[str, Any], oos45_set: set[str], barred: set[str]) -> dict[str, float | None]:
     import math
     nwa_n = nwa_tot = 0
-    ll_p1 = ll_ps = ll_n = 0.0
+    ll_p0 = ll_p1 = ll_ps = ll_n = ll_p0_n = 0.0
     eps = 1e-6
     sd_meta = panel["sd_meta"]
     for (st, day, H), fr in panel["frames"].items():
@@ -109,8 +110,21 @@ def _compute_panel_ll_and_nwa(panel: dict[str, Any], oos45_set: set[str], barred
             ll_p1 -= math.log(max(eps, float(p1[wk])))
             ll_ps -= math.log(max(eps, float(ps[wk])))
             ll_n += 1.0
+            p0_raw = fr.get("p0_probs") or meta.get("p0_probs")
+            ordered = fr.get("ordered") or meta.get("ordered")
+            p0_w: float | None = None
+            if isinstance(p0_raw, dict) and ordered and 0 <= wk < len(ordered):
+                val = p0_raw.get(ordered[wk])
+                if val is not None:
+                    p0_w = float(val)
+            elif isinstance(p0_raw, (list, tuple)) and 0 <= wk < len(p0_raw):
+                p0_w = float(p0_raw[wk])
+            if p0_w is not None:
+                ll_p0 -= math.log(max(eps, p0_w))
+                ll_p0_n += 1.0
     return {
         "nwa_12_14_pct": round(100.0 * nwa_n / nwa_tot, 2) if nwa_tot > 0 else None,
+        "oos45_p0_ll": round(ll_p0 / ll_p0_n, 5) if ll_p0_n > 0 else None,
         "oos45_p1_ll": round(ll_p1 / ll_n, 5) if ll_n > 0 else None,
         "oos45_pseb_ll": round(ll_ps / ll_n, 5) if ll_n > 0 else None,
     }
@@ -153,13 +167,18 @@ def _collect_calibration_history(
             return
         if v not in by_ver:
             order_vers.append(v)
+        prev_rec = by_ver.get(v) or {}
+        p0_val = rec.get("oos45_p0_ll") if rec.get("oos45_p0_ll") is not None else prev_rec.get("oos45_p0_ll")
+        ps_val = rec.get("oos45_pseb_ll") if rec.get("oos45_pseb_ll") is not None else prev_rec.get("oos45_pseb_ll")
+        nwa_val = rec.get("nwa_12_14_pct") if rec.get("nwa_12_14_pct") is not None else prev_rec.get("nwa_12_14_pct")
         by_ver[v] = {
             "posterior_version": v,
             "label": str(rec.get("label") or _short_ver_label(v)),
-            "artifact_sha256_short": str(rec.get("artifact_sha256_short") or ""),
+            "artifact_sha256_short": str(rec.get("artifact_sha256_short") or prev_rec.get("artifact_sha256_short") or ""),
+            "oos45_p0_ll": round(float(p0_val), 5) if p0_val is not None else None,
             "oos45_p1_ll": round(float(rec["oos45_p1_ll"]), 5),
-            "oos45_pseb_ll": round(float(rec["oos45_pseb_ll"]), 5) if rec.get("oos45_pseb_ll") is not None else None,
-            "nwa_12_14_pct": round(float(rec["nwa_12_14_pct"]), 2) if rec.get("nwa_12_14_pct") is not None else None,
+            "oos45_pseb_ll": round(float(ps_val), 5) if ps_val is not None else None,
+            "nwa_12_14_pct": round(float(nwa_val), 2) if nwa_val is not None else None,
         }
 
     if isinstance(existing, dict) and isinstance(existing.get("calibration_history"), list):
@@ -167,7 +186,7 @@ def _collect_calibration_history(
             if isinstance(item, dict):
                 _upsert(item)
 
-    # Backfill any versioned 60d panels sitting on SSD cache not yet recorded
+    # Backfill any versioned 60d panels sitting on SSD cache not yet recorded (or missing oos45_p0_ll)
     if cache_dir.is_dir():
         cands = sorted(
             (p for p in cache_dir.glob("live_regime_l2_clob_60d_v*.pkl") if p.is_file()),
@@ -175,7 +194,7 @@ def _collect_calibration_history(
         )
         for pkl_p in cands:
             stem_ver = "p0_seb_bayes_" + pkl_p.stem[len("live_regime_l2_clob_60d_"):]
-            if stem_ver in by_ver:
+            if stem_ver in by_ver and by_ver[stem_ver].get("oos45_p0_ll") is not None:
                 continue
             try:
                 with pkl_p.open("rb") as fh:
@@ -183,7 +202,9 @@ def _collect_calibration_history(
                 if not isinstance(pnl, dict) or not isinstance(pnl.get("frames"), dict):
                     continue
                 p_ver = str(pnl.get("posterior_version") or stem_ver).strip()
-                if p_ver in by_ver:
+                if p_ver in by_ver and by_ver[p_ver].get("oos45_p0_ll") is not None:
+                    del pnl
+                    gc.collect()
                     continue
                 p_sha = str(pnl.get("artifact_sha256") or "")[:12]
                 d = _compute_panel_ll_and_nwa(pnl, oos45_set, barred)
@@ -192,11 +213,13 @@ def _collect_calibration_history(
                         "posterior_version": p_ver,
                         "label": _short_ver_label(p_ver),
                         "artifact_sha256_short": p_sha,
+                        "oos45_p0_ll": d["oos45_p0_ll"],
                         "oos45_p1_ll": d["oos45_p1_ll"],
                         "oos45_pseb_ll": d["oos45_pseb_ll"],
                         "nwa_12_14_pct": d["nwa_12_14_pct"],
                     })
                 del pnl
+                gc.collect()
             except Exception:  # noqa: BLE001
                 continue
 
@@ -329,7 +352,7 @@ def refresh_summary(
     diag = _compute_panel_ll_and_nwa(panel, oos45_set, barred)
     prev_cur = (existing or {}).get("current") if isinstance(existing, dict) else None
     if isinstance(prev_cur, dict) and str(prev_cur.get("artifact_sha256") or "") == active_sha:
-        for k in ("nwa_12_14_pct", "oos45_p1_ll", "oos45_pseb_ll"):
+        for k in ("nwa_12_14_pct", "oos45_p0_ll", "oos45_p1_ll", "oos45_pseb_ll"):
             if diag.get(k) is None and prev_cur.get(k) is not None:
                 diag[k] = prev_cur[k]
 
@@ -375,6 +398,7 @@ def refresh_summary(
         "strategy_lanes_sha256_short": lanes_sha[:12],
         "n_frames": len(panel.get("frames") or {}),
         "nwa_12_14_pct": diag["nwa_12_14_pct"],
+        "oos45_p0_ll": diag["oos45_p0_ll"],
         "oos45_p1_ll": diag["oos45_p1_ll"],
         "oos45_pseb_ll": diag["oos45_pseb_ll"],
         "seb_act45_oos45": _seb_metrics(s_oos_45, oos45),
@@ -469,6 +493,14 @@ def refresh_calibration_history_only(summary_path: Path = SUMMARY_PATH) -> dict[
         barred=barred,
     )
     existing["calibration_history"] = hist
+    hist_by_ver = {str(x.get("posterior_version") or ""): x for x in hist}
+    for slot_k in ("current", "previous"):
+        slot = existing.get(slot_k)
+        if isinstance(slot, dict):
+            sv = str(slot.get("posterior_version") or "").strip()
+            matched = hist_by_ver.get(sv)
+            if matched and matched.get("oos45_p0_ll") is not None:
+                slot["oos45_p0_ll"] = matched["oos45_p0_ll"]
     tmp = summary_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, summary_path)

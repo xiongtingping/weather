@@ -1389,6 +1389,7 @@ def _center_landing_tiers() -> tuple[tuple[float, float, str, str], ...]:
 CENTER_LANDING_TIERS = _center_landing_tiers()
 CENTER_LANDING_STAGE_MEANING = {
     "P0": "开仓：模型融合出的第一版概率",
+    "P_seb": "盘中物理：纯 SEB 实况物理后验（未与 P0 融合）",
     "P1": "盯盘：当天实测进来后的滚动更新",
 }
 
@@ -2032,6 +2033,52 @@ def _landing_station_day_spans(
     return [(s, d, bounds[0], bounds[1]) for (s, d), bounds in spans.items()]
 
 
+def _fetch_p1_pseb_probabilities(
+    conn: sqlite3.Connection,
+    cell_keys: Sequence[tuple[str, str, str]],
+) -> dict[tuple[str, str, str], dict[str, float]]:
+    """Point-seek canonical ``P_seb`` bucket distributions for freshly sampled P1 cells.
+
+    Uses covering index ``basket_probability_bridge_history_rank_idx`` joined to
+    ``basket_probability_envelope_checkpoint_idx`` (O(log N) per cell, ~4 ms/cell),
+    and only runs on uncached ``todo`` cells so closed-day memo hits do zero DB reads.
+    """
+
+    if not cell_keys or not _table_exists(conn, "basket_probability_envelope"):
+        return {}
+    q = (
+        "SELECT json_extract(e.lineage_json, '$.mos_bayes_update_json')"
+        " FROM basket_probability_bridge_history h"
+        " JOIN basket_probability_envelope e ON e.checkpoint_id = h.checkpoint_id"
+        " WHERE h.stage='P1' AND h.station_id=? AND h.event_date=? AND h.decision_at_utc=?"
+        " LIMIT 1"
+    )
+    out: dict[tuple[str, str, str], dict[str, float]] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for st, day, dec in cell_keys:
+        if not (st and day and dec):
+            continue
+        ck = (str(st), str(day), str(dec))
+        if ck in seen:
+            continue
+        seen.add(ck)
+        try:
+            row = conn.execute(q, ck).fetchone()
+        except sqlite3.Error:
+            continue
+        if not row or not row[0]:
+            continue
+        try:
+            upd = json.loads(row[0])
+            sb = upd.get("seb_bayes_p1") if isinstance(upd, Mapping) else None
+            pseb = sb.get("canonical_pseb_bucket_probabilities") if isinstance(sb, Mapping) else None
+            if isinstance(pseb, Mapping) and pseb:
+                out[ck] = {str(k): float(v) for k, v in pseb.items() if v is not None}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    return out
+
+
 def _landing_entries(
     conn: sqlite3.Connection,
     truth: Mapping[tuple[str, str], float],
@@ -2124,6 +2171,7 @@ def _landing_entries(
     extra_kw: dict[str, Any] = {}
     if stage == "P1" and "exclude_legacy_p1_from" in inspect.signature(serving_cells_by_day).parameters:
         extra_kw["exclude_legacy_p1_from"] = CHARTER_285_MOS_LIVE_START_UTC
+    raw_cells: list[tuple[tuple[str, str], dict[str, Any]]] = []
     for low, high, wants_whole in reads:
         for cells in serving_cells_by_day(
             conn, truth, stage=stage, min_decision_at_utc=low, max_decision_at_utc=high,
@@ -2133,9 +2181,26 @@ def _landing_entries(
                 key = (str(cell["station_id"]), str(cell["event_date"]))
                 if todo.get(key) is not wants_whole:
                     continue
-                entry = _center_landing_entry(stage, cell, truth, stored_seats)
-                if entry is not None:
-                    fresh[key].append((str(cell.get("decision_at_utc") or ""), entry))
+                raw_cells.append((key, cell))
+    pseb_map: dict[tuple[str, str, str], dict[str, float]] = (
+        _fetch_p1_pseb_probabilities(
+            conn,
+            [
+                (str(c["station_id"]), str(c["event_date"]), str(c.get("decision_at_utc") or ""))
+                for _k, c in raw_cells
+            ],
+        )
+        if stage == "P1" and raw_cells
+        else {}
+    )
+    for key, cell in raw_cells:
+        ck = (str(cell["station_id"]), str(cell["event_date"]), str(cell.get("decision_at_utc") or ""))
+        entry = _center_landing_entry(
+            stage, cell, truth, stored_seats,
+            pseb_probabilities=pseb_map.get(ck),
+        )
+        if entry is not None:
+            fresh[key].append((str(cell.get("decision_at_utc") or ""), entry))
     for key in todo:
         by_day[key[1]].extend(fresh.get(key) or [])
     # Every whole day is held as soon as it has truth: settled, it takes no
@@ -2342,6 +2407,69 @@ def collect_center_landing(
             "stations": _station_calibration_rows(landings),
             "flat_cells": len(flat),
         })
+        if stage == "P1":
+            pseb_landings = [
+                {
+                    **row,
+                    "core": row["core_pseb"],
+                    "error": float(row.get("error_pseb", row["error"])),
+                    "sigma": float(row.get("sigma_pseb", row["sigma"])),
+                }
+                for row in landings
+                if isinstance(row.get("core_pseb"), Mapping)
+            ]
+            if pseb_landings:
+                pseb_daily_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+                for row in pseb_landings:
+                    pseb_daily_rows[row["event_date"]].append(row)
+                pseb_daily = []
+                for day_key in sorted(pseb_daily_rows):
+                    group = pseb_daily_rows[day_key]
+                    pseb_daily.append({
+                        "event_date": day_key,
+                        "cells": len(group),
+                        "bias_rungs": sum(row["error"] for row in group) / len(group),
+                        "sigma_rungs": sum(row["sigma"] for row in group) / len(group),
+                    })
+                pseb_core_by_day = {row["event_date"]: row for row in _core_daily(pseb_landings)}
+                for row in pseb_daily:
+                    row.update({
+                        key: value for key, value in pseb_core_by_day.get(
+                            row["event_date"], {}
+                        ).items() if key != "event_date"
+                    })
+                pseb_days = sorted(pseb_daily_rows)
+                pseb_mos_days = [d for d in pseb_days if d >= CHARTER_285_MOS_LIVE_START_UTC[:10]]
+                pseb_rec_days = pseb_mos_days[-CORE_RECENT_DAYS:] if pseb_mos_days else pseb_days[-CORE_RECENT_DAYS:]
+                pseb_rec_set = set(pseb_rec_days)
+                pseb_rec_entries = [row for row in pseb_landings if row["event_date"] in pseb_rec_set]
+                pseb_core_recent = _core_metrics(pseb_rec_entries) if pseb_rec_entries else {}
+                if pseb_core_recent:
+                    pseb_core_recent["since"] = pseb_rec_days[0]
+                    pseb_core_recent["through"] = pseb_rec_days[-1]
+                    pseb_core_recent["scope"] = (
+                        "mos_live" if pseb_rec_days[0] >= CHARTER_285_MOS_LIVE_START_UTC[:10] else "recent_7d"
+                    )
+                stages_out.insert(
+                    len(stages_out) - 1,
+                    {
+                        "stage": "P_seb",
+                        "meaning": CENTER_LANDING_STAGE_MEANING["P_seb"],
+                        "cells": len(pseb_landings),
+                        "days": len(pseb_daily_rows),
+                        "core": _core_metrics(pseb_landings),
+                        "core_recent": pseb_core_recent,
+                        "daily": pseb_daily,
+                        "until": until,
+                        "since": (floor or "")[:10],
+                        "unseated_cells": len(pseb_landings),
+                        "rows": [],
+                        "states": [],
+                        "flat_stations": [],
+                        "stations": {},
+                        "flat_cells": 0,
+                    },
+                )
     if not stages_out:
         return {}
     return {
@@ -2357,6 +2485,8 @@ def _center_landing_entry(
     cell: Mapping[str, Any],
     truth: Mapping[tuple[str, str], float],
     stored_seats: Mapping[tuple[str, str, str], Mapping[str, Any]] | None = None,
+    *,
+    pseb_probabilities: Mapping[str, float] | None = None,
 ) -> dict[str, Any] | None:
     """One serving cell's landing: truth minus the served mean in rungs, the
     served width, the seat window's claim and hit, and the core readings.
@@ -2442,6 +2572,33 @@ def _center_landing_entry(
         entry["same_window"] = set(seat["seat_keys"]) == set(mode_names)
     entry["mode_claim"], entry["mode_hit"] = _cover(mode_names)
     entry["legacy_claim"], entry["legacy_hit"] = _cover(legacy_names)
+    if (
+        stage == "P1"
+        and isinstance(pseb_probabilities, Mapping)
+        and all(k in pseb_probabilities for k in keys)
+    ):
+        pseb_total = sum(max(0.0, float(pseb_probabilities[k])) for k in keys)
+        if pseb_total > 0.0:
+            pseb_clean = {k: max(0.0, float(pseb_probabilities[k])) for k in keys}
+            pseb_mean_c = sum(
+                centers[index] * pseb_clean[key]
+                for index, key in enumerate(keys)
+            ) / pseb_total
+            try:
+                _pl, pseb_sigma_c, _pr = sigma_floor_lift_v1(
+                    pseb_clean,
+                    ordered_keys=keys,
+                    key_centers_c=centers,
+                    floor_rungs=0.0,
+                )
+            except (ValueError, KeyError):
+                pseb_sigma_c = sigma_c
+            entry["core_pseb"] = _core_cell(
+                pseb_clean, keys, cell["settled_bucket"],
+                pseb_mean_c, float(actual), rung_c,
+            )
+            entry["error_pseb"] = (float(actual) - pseb_mean_c) / rung_c
+            entry["sigma_pseb"] = pseb_sigma_c / rung_c
     return entry
 
 

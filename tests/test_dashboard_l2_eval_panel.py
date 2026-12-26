@@ -256,12 +256,13 @@ def test_l2_eval_panel_frontend_renders_synced_and_stale() -> None:
                 "evaluated_at_utc": "2026-12-19T04:45:00Z",
                 "disclosure": "5-7 fold discount disclosure",
                 "calibration_history": [
-                    {"posterior_version": "p0_seb_bayes_v35_1", "label": "v35.1", "oos45_p1_ll": 0.70100, "oos45_pseb_ll": 0.74500},
-                    {"posterior_version": "p0_seb_bayes_prev", "label": "prev", "oos45_p1_ll": 0.69081, "oos45_pseb_ll": 0.73684},
-                    {"posterior_version": "p0_seb_bayes_test1", "label": "test1", "oos45_p1_ll": 0.67387, "oos45_pseb_ll": 0.71111},
+                    {"posterior_version": "p0_seb_bayes_v35_1", "label": "v35.1", "oos45_p0_ll": 1.33210, "oos45_p1_ll": 0.70100, "oos45_pseb_ll": 0.74500},
+                    {"posterior_version": "p0_seb_bayes_prev", "label": "prev", "oos45_p0_ll": 1.32540, "oos45_p1_ll": 0.69081, "oos45_pseb_ll": 0.73684},
+                    {"posterior_version": "p0_seb_bayes_test1", "label": "test1", "oos45_p0_ll": 1.31890, "oos45_p1_ll": 0.67387, "oos45_pseb_ll": 0.71111},
                 ],
                 "current": {
                     "posterior_version": "p0_seb_bayes_test1",
+                    "oos45_p0_ll": 1.31890,
                     "oos45_p1_ll": 0.67387,
                     "oos45_pseb_ll": 0.71111,
                     "nwa_12_14_pct": 1.37,
@@ -273,6 +274,7 @@ def test_l2_eval_panel_frontend_renders_synced_and_stale() -> None:
                 },
                 "previous": {
                     "posterior_version": "p0_seb_bayes_prev",
+                    "oos45_p0_ll": 1.32540,
                     "oos45_p1_ll": 0.69081,
                     "oos45_pseb_ll": 0.73684,
                     "nwa_12_14_pct": 34.21,
@@ -305,7 +307,7 @@ def test_l2_eval_panel_frontend_renders_synced_and_stale() -> None:
         "const a = modelChainSummary(), m = mosBayesBoard(), b = l2EvalPanel(), c = sebEdgeStopLane({embedded:true});\n"
         "if (m.includes('id=\"l2-eval-panel\"')) { console.error('MOS_SHOULD_NOT_EMBED_L2'); process.exit(8); }\n"
         "if (!a.includes('已同步 · p0_seb_bayes_test1') || !a.includes('联合 +$331')) { console.error('CHAIN_MISSING'); process.exit(2); }\n"
-        "if (!b.includes('L2 评估面板') || !b.includes('111122223333') || !b.includes('official_l2_frames_2026_12.sqlite') || !b.includes('+$331.06') || !b.includes('+$230.79') || !b.includes('+$100.27') || !b.includes('5-7 fold discount disclosure') || !b.includes('回测同源') || !b.includes('<details') || !b.includes('<svg') || !b.includes('v35.1→test1 (3版)')) { console.error('MOS_MISSING'); process.exit(3); }\n"
+        "if (!b.includes('L2 评估面板') || !b.includes('111122223333') || !b.includes('official_l2_frames_2026_12.sqlite') || !b.includes('+$331.06') || !b.includes('+$230.79') || !b.includes('+$100.27') || !b.includes('5-7 fold discount disclosure') || !b.includes('回测同源') || !b.includes('<details') || !b.includes('<svg') || !b.includes('v35.1→test1 (3版)') || !b.includes('P0_LL') || !b.includes('1.3189') || !b.includes('P_seb_LL') || !b.includes('P1_LL')) { console.error('MOS_MISSING'); process.exit(3); }\n"
         "if (!c.includes('L2面板 已同步·p0_seb_bayes_test1') || !c.includes('+$331.06')) { console.error('LANE_MISSING'); process.exit(4); }\n"
         "D.l2_eval_panel.in_sync = false; D.l2_eval_panel.mismatch_reasons = ['sha256_mismatch']; D.l2_eval_panel.backtest.in_sync = false;\n"
         "const a2 = modelChainSummary(), b2 = l2EvalPanel(), c2 = sebEdgeStopLane({embedded:true});\n"
