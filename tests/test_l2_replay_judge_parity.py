@@ -67,9 +67,10 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
 
     cfg_obs = lanes["obs_vs_fc_shift"]
     assert cfg_obs["enable_sub_lane_b"] is False
-    assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.35)
+    assert cfg_obs["min_tau_pos_a"] == pytest.approx(0.25)
     assert cfg_obs["min_tau_neg_a"] == pytest.approx(0.35)
-    assert cfg_obs["max_tau_a"] == pytest.approx(0.50)
+    assert cfg_obs["max_tau_a"] == pytest.approx(0.55)
+    assert cfg["mode_inversion_1b_bayes_kelly_bypass"] is True
     assert cfg_obs["min_kelly_f_a"] == pytest.approx(0.15)
     assert cfg_obs["min_seb_edge_a"] == pytest.approx(0.0)
     assert cfg_obs["min_ask_a"] == pytest.approx(0.01)

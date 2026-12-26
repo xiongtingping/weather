@@ -464,6 +464,10 @@ def simulate_joint_portfolio(
         cfg_seb["logit_market_prior_lambda_2b"] = float(p["logit_market_prior_lambda_2b"])
     if "enable_zero_magic_2b_v_bracket" in p:
         cfg_seb["enable_zero_magic_2b_v_bracket"] = bool(p["enable_zero_magic_2b_v_bracket"])
+    if "mode_inversion_1b_veto_to_2b" in p:
+        cfg_seb["mode_inversion_1b_veto_to_2b"] = bool(p["mode_inversion_1b_veto_to_2b"])
+    if "mode_inversion_1b_bayes_kelly_bypass" in p:
+        cfg_seb["mode_inversion_1b_bayes_kelly_bypass"] = bool(p["mode_inversion_1b_bayes_kelly_bypass"])
     enable_seb_2b = bool(p.get("enable_seb_2b", True))
 
     frames = panel["frames"]

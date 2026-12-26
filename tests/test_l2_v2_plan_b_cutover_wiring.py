@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "790de989c8d9bdf0b3bbe0366fbc8c3d3026ab6284f97696ffa5ab979c2a2c66"
+EXPECTED_LANES_V2_SHA256 = "f76e7b1bf48f5661a6f7e2087840858dcd3f3965aa834548c9f467c718669ec9"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -44,6 +44,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert v1["source"] == "file"
     seb_v1 = v1["lanes"]["seb_edge_stop"]
     assert seb_v1["mode_inversion_1b_veto_to_2b"] is False
+    assert seb_v1["mode_inversion_1b_bayes_kelly_bypass"] is False
     assert seb_v1["min5_post_rounding_net_ev_filter"] is False
     assert seb_v1["min_ask"] == pytest.approx(0.01)
     assert seb_v1["min_model_confirm_edge"] == pytest.approx(0.0)
@@ -57,6 +58,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert seb_v2["min_ask"] == pytest.approx(0.01)
     assert seb_v2["min_model_confirm_edge"] == pytest.approx(0.0)
     assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
+    assert seb_v2["mode_inversion_1b_bayes_kelly_bypass"] is True
     assert seb_v2["min5_post_rounding_net_ev_filter"] is True
     assert seb_v2["enable_zero_magic_2b_v_bracket"] is True
     assert seb_v2["pair_min_leg_ask"] == pytest.approx(0.01)
@@ -67,6 +69,9 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert seb_v2["max_pair_cost_2b"] == pytest.approx(0.99)
     assert seb_v2["min_pair_share_ev_roi_2b"] == pytest.approx(0.0)
     assert obs_v2["enable_sub_lane_b"] is False
+    assert obs_v2["min_tau_pos_a"] == pytest.approx(0.25)
+    assert obs_v2["min_tau_neg_a"] == pytest.approx(0.35)
+    assert obs_v2["max_tau_a"] == pytest.approx(0.55)
     assert obs_v2["min_ask_a"] == pytest.approx(0.01)
     assert obs_v2["logit_market_prior_lambda_a"] == pytest.approx(0.0)
     assert obs_v2["enable_p0_variance_precision_ratio_a"] is True
@@ -542,3 +547,100 @@ def test_zero_magic_2b_b5a_v_bracket_and_conditional_kelly() -> None:
         total_cost_usdc=4.05, spread_sum=0.08, steady_min_kelly_f=0.28,
     )
     assert err_thin is not None and err_thin.startswith("post_round_2b_kelly_fail:")
+
+
+def test_c2_mode_inversion_1b_bayes_kelly_bypass_and_falling_knife_guard() -> None:
+    """Verify C2 (B2d) 0-DOF single-bucket Bayes-Kelly bypass (`pi_Bayes >= 1 - f_K` & `drop60 >= 0`):
+      1. Stale market mode (mid 0.35 > 0.21) with overwhelming unimodal P1 (0.86 vs 0.10)
+         where `pi_Bayes(19°C) >= 0.72` and `ask_drop_60m >= 0` bypasses dead-end veto -> `TAKER_1B`
+         (whereas 2B B5a rejects the 0.10 weak leg).
+      2. Identical probabilities with active 60m price drop (`ask_drop_60m = -0.04 < 0`)
+         MUST still veto `TAKER_1B` to prevent winter falling-knife catches.
+      3. Bimodal setup (`P1 = 0.50 vs 0.44`, `pi_Bayes = 0.39 < 0.72`) still vetoes `1B` -> `TAKER_2B`.
+      4. When `mode_inversion_1b_bayes_kelly_bypass=False`, legacy 100% inversion veto holds.
+    """
+    ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {
+            "<=18°C": [None, 18.5],
+            "19°C": [18.5, 19.5],
+            "20°C": [19.5, 20.5],
+            ">=21°C": [20.5, None],
+        },
+    )
+    p1_unimodal = {"<=18°C": 0.02, "19°C": 0.86, "20°C": 0.10, ">=21°C": 0.02}
+    belief = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities=p1_unimodal,
+        p_seb=p1_unimodal,
+        mu_fut_c=19.0,
+        tau=0.55,
+        brake_mode="p1_entropy_brake",
+        brake_entropy_c=0.062,
+    )
+    assert belief is not None
+
+    def _books(drop60_19: float) -> list[dict[str, Any]]:
+        return [
+            {"bucket": "<=18°C", "best_bid": 0.01, "best_ask": 0.03, "ask_drop_60m": 0.0, "mid_drop_60m": 0.0,
+             "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+            {"bucket": "19°C", "best_bid": 0.20, "best_ask": 0.22, "ask_drop_60m": drop60_19, "mid_drop_60m": drop60_19,
+             "ask_levels": [{"price": 0.22, "shares": 50.0}], "bid_levels": [{"price": 0.20, "shares": 50.0}]},
+            {"bucket": "20°C", "best_bid": 0.34, "best_ask": 0.36, "ask_drop_60m": 0.0, "mid_drop_60m": 0.0,
+             "ask_levels": [{"price": 0.36, "shares": 50.0}], "bid_levels": [{"price": 0.34, "shares": 50.0}]},
+            {"bucket": ">=21°C", "best_bid": 0.01, "best_ask": 0.03, "ask_drop_60m": 0.0, "mid_drop_60m": 0.0,
+             "ask_levels": [{"price": 0.03, "shares": 50.0}], "bid_levels": [{"price": 0.01, "shares": 50.0}]},
+        ]
+
+    active_cfg = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)["lanes"]["seb_edge_stop"]
+
+    # Case 1: Steady stale book (`drop60 == 0.0`) -> `pi_Bayes(19°C) = (0.86*0.21)/(0.86*0.21+0.10*0.35+0.04*0.02) = 0.833 >= 0.72` -> TAKER_1B!
+    res_steady = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=_books(0.0),
+        local_hour=14,
+        cfg=active_cfg,
+    )
+    assert res_steady["selected"] is not None
+    assert res_steady["selected"]["execution_mode"] == seb_lane.MODE_TAKER_1B
+    assert res_steady["selected"]["bucket"] == "19°C"
+    assert res_steady["selected"]["mode_inversion_1b_bayes_kelly_bypassed"] is True
+    assert res_steady["selected"]["mode_inversion_1b_pi_bayes"] >= 0.72
+
+    # Case 2: Active 60m falling knife (`drop60 == -0.04 < 0`) -> bypass refused, 2B B5a also rejects 10% leg -> None!
+    res_drop = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=_books(-0.04),
+        local_hour=14,
+        cfg=active_cfg,
+    )
+    assert res_drop["selected"] is None
+    assert str(res_drop["refusal"]).startswith("mode_inversion_1b_vetoed:19°C<mkt_mode=20°C")
+
+    # Case 3: Bimodal setup (`pi_Bayes(19°C) < 0.72`) with active C2 config -> still vetoes 1B cleanly to TAKER_2B!
+    ord_bi, bel_bi, bks_bi = _sample_mode_inversion_setup()
+    res_bi = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ord_bi,
+        belief=bel_bi,
+        book_buckets=bks_bi,
+        local_hour=14,
+        cfg={**active_cfg, "require_bayes_product_dominance_1b": False},
+    )
+    assert res_bi["selected"] is not None
+    assert res_bi["selected"]["execution_mode"] == seb_lane.MODE_TAKER_2B
+    assert res_bi["selected"]["buckets"] == ("19°C", "20°C")
+
+    # Case 4: Bypass flag False -> legacy 100% inversion veto even on steady unimodal book
+    res_flag_off = seb_lane.select_seb_bsm_p1_action(
+        ordered_buckets=ordered,
+        belief=belief,
+        book_buckets=_books(0.0),
+        local_hour=14,
+        cfg={**active_cfg, "mode_inversion_1b_bayes_kelly_bypass": False},
+    )
+    assert res_flag_off["selected"] is None
+    assert str(res_flag_off["refusal"]).startswith("mode_inversion_1b_vetoed:19°C<mkt_mode=20°C")

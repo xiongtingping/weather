@@ -28,6 +28,7 @@ DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "trading" / "str
 ACTIVE_POINTER_PATH = Path(__file__).resolve().parents[1] / "config" / "trading" / "strategy_lanes_active_pointer.json"
 _SEB_V2_BOOL_FLAGS: tuple[str, ...] = (
     "mode_inversion_1b_veto_to_2b",
+    "mode_inversion_1b_bayes_kelly_bypass",
     "min5_post_rounding_net_ev_filter",
     "enable_zero_magic_2b_v_bracket",
 )
@@ -174,6 +175,7 @@ SEB_EDGE_STOP_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_spread": 0.10,
     "require_bayes_product_dominance_1b": True,
     "mode_inversion_1b_veto_to_2b": False,
+    "mode_inversion_1b_bayes_kelly_bypass": False,
     "min5_post_rounding_net_ev_filter": False,
     "enable_zero_magic_2b_v_bracket": False,
     "min_ask_depth_usdc": 1.50,

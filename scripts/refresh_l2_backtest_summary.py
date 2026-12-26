@@ -141,12 +141,20 @@ def _build_rule_label() -> str:
     if seb.get("require_bayes_product_dominance_1b"):
         parts.append("1B乘积占优门")
     if seb.get("mode_inversion_1b_veto_to_2b"):
-        parts.append("1B零魔数倒挂门")
+        if seb.get("mode_inversion_1b_bayes_kelly_bypass"):
+            parts.append("1B零魔数倒挂门(π_Bayes≥1-fK不跌直通)")
+        else:
+            parts.append("1B零魔数倒挂门")
     if seb.get("enable_zero_magic_2b_v_bracket"):
         parts.append("2B零魔数V型括号(B5a)")
     sp_pol = str(seb.get("stop_policy") or "").strip().lower()
     if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
         parts.append("p1_bid_net止损")
+    tp_a = obs.get("min_tau_pos_a")
+    tn_a = obs.get("min_tau_neg_a")
+    tm_a = obs.get("max_tau_a")
+    if tp_a is not None and tn_a is not None and tm_a is not None and float(tp_a) != float(tn_a):
+        parts.append(f"早盘A非对称τ(热{float(tp_a):.2f}/冷{float(tn_a):.2f}..{float(tm_a):.2f})")
     if obs.get("enable_p0_variance_precision_ratio_a"):
         parts.append("早盘偏移A零参方差精度比(I-1a)")
     if obs.get("taker_require_min_order_shares_a") is False:

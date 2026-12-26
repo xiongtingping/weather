@@ -1184,6 +1184,45 @@ def detect_mode_inversion_1b(
     return True, mkt_mode_bkt
 
 
+def check_mode_inversion_1b_bayes_kelly_bypass(
+    *,
+    ordered_buckets: Sequence[str],
+    selected_bucket: str,
+    p1_map: Mapping[str, float],
+    by_bucket: Mapping[str, Mapping[str, Any]],
+    eff_drop_60m: float | None,
+    steady_min_kelly_f: float,
+    max_spread_cap: float,
+    min_live_idx: int = 0,
+    hard_excluded_buckets: Sequence[str] | set[str] | frozenset[str] = (),
+) -> tuple[bool, float]:
+    """0-DOF single-bucket Bayes-Kelly posterior dominance bypass under mode inversion (C2 / B2d).
+
+    Exact 1-bucket mathematical mirror of Plan B5a's 2-bucket ``pi_Bayes(B1 u B2) >= 1 - f_K``:
+    when a stale rival bucket leads in orderbook midpoint (``mid(mkt) > mid(k*)``), ``TAKER_1B``
+    bypasses the dead-end inversion veto iff:
+      1. The target bucket has NOT suffered a 60-minute price/midpoint drop
+         (``eff_drop_60m >= 0`` — distinguishing dormant stale quotes from active falling knives);
+      2. Normalized joint Bayes posterior ``pi_Bayes(k*) >= 1 - steady_min_kelly_f``
+         (zero new magic constants; reuses ``compute_live_bayes_posterior_map`` and ``f_K``).
+    """
+    d60 = _finite_float(eff_drop_60m)
+    if d60 is not None and d60 < -1e-6:
+        return False, 0.0
+    pi_map, _ = compute_live_bayes_posterior_map(
+        ordered_buckets=ordered_buckets,
+        min_live_idx=min_live_idx,
+        hard_excluded_buckets=hard_excluded_buckets,
+        p1_map=p1_map,
+        by_bucket=by_bucket,
+        max_spread_cap=max_spread_cap,
+    )
+    pi_sel = round(float(pi_map.get(str(selected_bucket), 0.0)), 6)
+    fk = max(0.0, float(_finite_float(steady_min_kelly_f) or 0.0))
+    floor = max(0.0, 1.0 - fk)
+    return (pi_sel >= floor - 1e-9), pi_sel
+
+
 def min5_post_rounding_net_ev_1b_refusal(
     *,
     shares: float,
@@ -1745,10 +1784,30 @@ def select_seb_bsm_p1_action(
             hard_excluded_buckets=hard_set,
         )
         if inv_hit and mkt_mode_bkt is not None:
-            best_raw["mode_inversion_1b_vetoed"] = True
-            best_raw["market_mode_bucket"] = mkt_mode_bkt
-            mode_inv_veto_reason = f"mode_inversion_1b_vetoed:{best_1b['bucket']}<mkt_mode={mkt_mode_bkt}"
-            best_1b = None
+            bypassed = False
+            if bool(c.get("mode_inversion_1b_bayes_kelly_bypass", False)):
+                bypassed, pi_sel = check_mode_inversion_1b_bayes_kelly_bypass(
+                    ordered_buckets=ordered,
+                    selected_bucket=str(best_1b["bucket"]),
+                    p1_map=p1_map,
+                    by_bucket=by_bucket,
+                    eff_drop_60m=_finite_float(best_1b.get("eff_drop_60m")),
+                    steady_min_kelly_f=steady_min_kelly_f,
+                    min_live_idx=min_live_idx,
+                    hard_excluded_buckets=hard_set,
+                    max_spread_cap=max_spread,
+                )
+                best_raw["mode_inversion_1b_pi_bayes"] = pi_sel
+                best_1b["mode_inversion_1b_pi_bayes"] = pi_sel
+            if bypassed:
+                best_raw["mode_inversion_1b_bayes_kelly_bypassed"] = True
+                best_raw["market_mode_bucket"] = mkt_mode_bkt
+                best_1b["mode_inversion_1b_bayes_kelly_bypassed"] = True
+            else:
+                best_raw["mode_inversion_1b_vetoed"] = True
+                best_raw["market_mode_bucket"] = mkt_mode_bkt
+                mode_inv_veto_reason = f"mode_inversion_1b_vetoed:{best_1b['bucket']}<mkt_mode={mkt_mode_bkt}"
+                best_1b = None
 
     if best_1b is not None:
         return {"selected": best_1b, "best_raw": best_raw, "refusal": None}
@@ -6073,6 +6132,7 @@ __all__ = [
     "STOP_POLICY_DUAL_MODEL_MID",
     "STOP_POLICY_P1_MID",
     "TITLE",
+    "check_mode_inversion_1b_bayes_kelly_bypass",
     "check_zero_magic_2b_v_bracket",
     "classify_seb_bsm_regime",
     "compute_live_bayes_posterior_map",

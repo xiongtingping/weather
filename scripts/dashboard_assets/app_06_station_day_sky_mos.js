@@ -2611,7 +2611,10 @@ function sdObsShiftPanel(day){
       riskPartsM.push(`0参贝叶斯乘积占优门 <b class="mono">P1·q_mid 须居首（否→降级2B）</b>`);
     }
     if(HS.mode_inversion_1b_veto_to_2b === true){
-      riskPartsM.push(`0参众数倒挂否决 <b class="mono">（mid落后盘口头号活桶→否决1B转2B）</b>`);
+      const invDesc = HS.mode_inversion_1b_bayes_kelly_bypass === true
+        ? `（mid落后→转2B；π_Bayes≥1−f_K且60m未跌直通）`
+        : `（mid落后盘口头号活桶→否决1B转2B）`;
+      riskPartsM.push(`0参众数倒挂否决 <b class="mono">${invDesc}</b>`);
     }
     if(HS.min5_post_rounding_net_ev_filter === true){
       riskPartsM.push(`5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>`);

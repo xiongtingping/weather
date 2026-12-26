@@ -184,16 +184,20 @@ assert(htmlV2.includes("0.062"), "expected active v2 brake_entropy_c 0.062");
 assert(htmlV2.includes("众数倒挂否决"), "expected mode_inversion_1b_veto_to_2b badge");
 assert(htmlV2.includes("5股取整净EV护栏"), "expected min5_post_rounding_net_ev_filter badge");
 hs.enable_zero_magic_2b_v_bracket = true;
+hs.mode_inversion_1b_bayes_kelly_bypass = true;
 const htmlV2ZeroMagic2B = sdObsShiftPanel({
   axis: [{bucket: "12°C"}],
   stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.2, tau: 0.6}}},
   obs_vs_fc_shift: {
-    settings: {...wideSettings, enable_sub_lane_b: false, enable_p0_variance_precision_ratio_a: true},
+    settings: {...wideSettings, min_tau_pos_a: 0.25, min_tau_neg_a: 0.35, max_tau_a: 0.55, enable_sub_lane_b: false, enable_p0_variance_precision_ratio_a: true},
     reading: {available: true, evidence_hour: 15, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 0},
   },
 });
 assert(htmlV2ZeroMagic2B.includes("V型均衡"), "expected 0-magic 2B V-bracket pill");
 assert(htmlV2ZeroMagic2B.includes("0参贝叶斯并集后验"), "expected 0-magic 2B Bayes union posterior text");
+assert(htmlV2ZeroMagic2B.includes("π_Bayes≥1−f_K且60m未跌直通"), "expected C2 B2d Bayes-Kelly bypass text");
+assert(htmlV2ZeroMagic2B.includes("25.0%,55.0%"), "expected C2 warm tau [25.0%,55.0%) pill");
+assert(htmlV2ZeroMagic2B.includes("≥35.0%"), "expected C2 cold tau >=35.0% pill");
 assert(htmlV2ZeroMagic2B.includes("0参方差精度比门"), "expected I-1a P0 variance precision ratio gate");
 assert(htmlV2ZeroMagic2B.includes("双桶兜底已关停"), "expected closed OBS_B chip");
 assert(!htmlV2ZeroMagic2B.includes("三态 Edge 门槛"), "must not render retired 3-state Edge card in zero-magic mode");
@@ -201,6 +205,7 @@ assert(!htmlV2ZeroMagic2B.includes("双桶兜底车道"), "must hide active OBS_
 assert(!/NaN|undefined/.test(htmlV2ZeroMagic2B));
 hs.brake_entropy_c = prevHsEnt;
 delete hs.mode_inversion_1b_veto_to_2b;
+delete hs.mode_inversion_1b_bayes_kelly_bypass;
 delete hs.min5_post_rounding_net_ev_filter;
 delete hs.enable_zero_magic_2b_v_bracket;
 """

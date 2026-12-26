@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-25T23:30:00Z",
+  "updated_at_utc": "2026-12-26T02:32:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -36,9 +36,9 @@
         16,
         17
       ],
-      "min_tau_pos_a": 0.35,
+      "min_tau_pos_a": 0.25,
       "min_tau_neg_a": 0.35,
-      "max_tau_a": 0.5,
+      "max_tau_a": 0.55,
       "entry_local_hours_b": [
         9,
         10,
@@ -126,7 +126,7 @@
       "enabled_at_utc": "2026-12-01T13:20:00Z",
       "max_evidence_lag_hours": 0,
       "max_model_age_seconds": 600.0,
-      "note": "偏移/辅助线 v19（2026-12-23 早盘A 删2常数极简化 P1_LINSP_NOLEAD_T35）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注。同轮顺序 早盘偏移A -> P1主线 -> 午后辅助B：早盘偏移A（37 °C 站，纯 P_seb 驱动，最先入场）：tau∈[0.35, 0.50)，取消硬领先门槛（min_seb_shift_lead_a=0），1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.05, 0.76]，max_spread_a=0.10，关闭重复扣减的辐射反向硬门（require_sky_agreement_a=false），保留风场方向确认（require_wind_agreement_a=true），与 P1主线完全解耦。午后辅助B（49 站午后纠缠双桶，P1主线的纯 P1 辅助补位，use_pure_p1_b=true 零 P_seb 耦合）：tau>=0.45，1-DOF 凯利 0.25*(1-合价) + 纯 P1 股数加权 EV ROI>=+4%，单腿点差 max_leg_spread_b=0.10（与单桶统一）且总点差 max_pair_spread_sum_b=0.24，max_bypassed_b0_mass_b=0.22，dedup_mode=decouple_a_yield_b 遇活跃 P1主线持仓自动让行且保留早盘存活 A 互斥。"
+      "note": "偏移/辅助线 v20（2026-12-26 C2 抗寒稳健版：早盘A物理非对称时相 + 吃单免5股 + 零参方差精度比I-1a）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：早盘偏移A（37 °C 站，纯 P_seb 驱动，0参方差精度比门 I-1a）：暖偏移 z>0 已破逆温盖 tau∈[0.25, 0.55)，冷偏移 z<0 防冬季清晨浅辐射逆温维持 tau∈[0.35, 0.55)，1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.76]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
     },
     "seb_edge_stop": {
       "enabled": true,
@@ -229,9 +229,10 @@
       "live_ws_book": true,
       "lookback_days": 1,
       "enabled_at_utc": "2026-12-06T09:25:00Z",
-      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-23 方案 A）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截（OBS_B 后置让行），唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.055*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门（require_bayes_product_dominance_1b=true，未过自然降级 TAKER_2B），单一 tau>=0.30 准入（仅实测 ov_lock 且 post_pk_adv<=0.05 豁免），全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 凯利 0.28*(1-csum) 与纯 P1 确认 0.04 / 股数加权 EV +6%；p1_bid_net 零参净卖价现值止损（P1 < 实得卖价或物理死桶才平仓，死桶免受同小时/卫星拦截）。",
+      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-26 C2 抗寒稳健版）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.062*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门 + 0 参众数倒挂否决（当 π_Bayes(k*)>=1-f_K 且 60m 未跌时零魔数直通防 1B->2B 断头路），单一 tau>=0.30 准入，全 49 站统一 max_ask=0.76、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 0 增参 V 型括号门(B5a)；p1_bid_net 零参净卖价现值止损。",
       "us_f_int_dead_bucket_alignment": true,
       "mode_inversion_1b_veto_to_2b": true,
+      "mode_inversion_1b_bayes_kelly_bypass": true,
       "min5_post_rounding_net_ev_filter": true,
       "linked_l2_v2_scorecard": "/Users/xiong/weather_ssd/scratch/fullstack_nextgen_arena/l2_and_gate4/l2_v2_gates_2_3_scorecard.json"
     },
