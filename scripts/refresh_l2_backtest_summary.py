@@ -116,6 +116,105 @@ def _compute_panel_ll_and_nwa(panel: dict[str, Any], oos45_set: set[str], barred
     }
 
 
+def _short_ver_label(ver: str) -> str:
+    """Compact human-readable short tag for chart axes (e.g. `p0_seb_bayes_v36_8_f4_sbv3_sb4_probmix` -> `v36.8+`)."""
+    s = str(ver or "").strip()
+    if s.startswith("p0_seb_bayes_"):
+        s = s[len("p0_seb_bayes_"):]
+    parts = s.split("_")
+    if len(parts) >= 2 and parts[0].startswith("v") and parts[1] and parts[1][0].isdigit():
+        base = f"{parts[0]}.{parts[1]}"
+        if "sbv3" in parts or "sb4" in parts:
+            return base + "b"
+        return base
+    return parts[0] if parts else (s or "—")
+
+
+def _collect_calibration_history(
+    *,
+    existing: dict[str, Any] | None,
+    cur_doc: dict[str, Any],
+    oos45_set: set[str],
+    barred: set[str],
+    cache_dir: Path = CACHE_DIR,
+    max_points: int = 16,
+) -> list[dict[str, Any]]:
+    """Build & persist authentic multi-version OOS45 LogLoss history from versioned 60d panels.
+
+    Reuses already-cached entries in `existing["calibration_history"]` so subsequent runs
+    do zero extra `.pkl` reads, and only scans uncached `live_regime_l2_clob_60d_v*.pkl` files.
+    """
+    by_ver: dict[str, dict[str, Any]] = {}
+    order_vers: list[str] = []
+
+    def _upsert(rec: dict[str, Any]) -> None:
+        v = str(rec.get("posterior_version") or "").strip()
+        if not v or rec.get("oos45_p1_ll") is None:
+            return
+        if v not in by_ver:
+            order_vers.append(v)
+        by_ver[v] = {
+            "posterior_version": v,
+            "label": str(rec.get("label") or _short_ver_label(v)),
+            "artifact_sha256_short": str(rec.get("artifact_sha256_short") or ""),
+            "oos45_p1_ll": round(float(rec["oos45_p1_ll"]), 5),
+            "oos45_pseb_ll": round(float(rec["oos45_pseb_ll"]), 5) if rec.get("oos45_pseb_ll") is not None else None,
+            "nwa_12_14_pct": round(float(rec["nwa_12_14_pct"]), 2) if rec.get("nwa_12_14_pct") is not None else None,
+        }
+
+    if isinstance(existing, dict) and isinstance(existing.get("calibration_history"), list):
+        for item in existing["calibration_history"]:
+            if isinstance(item, dict):
+                _upsert(item)
+
+    # Backfill any versioned 60d panels sitting on SSD cache not yet recorded
+    if cache_dir.is_dir():
+        cands = sorted(
+            (p for p in cache_dir.glob("live_regime_l2_clob_60d_v*.pkl") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime, p.name),
+        )
+        for pkl_p in cands:
+            stem_ver = "p0_seb_bayes_" + pkl_p.stem[len("live_regime_l2_clob_60d_"):]
+            if stem_ver in by_ver:
+                continue
+            try:
+                with pkl_p.open("rb") as fh:
+                    pnl = pickle.load(fh)
+                if not isinstance(pnl, dict) or not isinstance(pnl.get("frames"), dict):
+                    continue
+                p_ver = str(pnl.get("posterior_version") or stem_ver).strip()
+                if p_ver in by_ver:
+                    continue
+                p_sha = str(pnl.get("artifact_sha256") or "")[:12]
+                d = _compute_panel_ll_and_nwa(pnl, oos45_set, barred)
+                if d.get("oos45_p1_ll") is not None:
+                    _upsert({
+                        "posterior_version": p_ver,
+                        "label": _short_ver_label(p_ver),
+                        "artifact_sha256_short": p_sha,
+                        "oos45_p1_ll": d["oos45_p1_ll"],
+                        "oos45_pseb_ll": d["oos45_pseb_ll"],
+                        "nwa_12_14_pct": d["nwa_12_14_pct"],
+                    })
+                del pnl
+            except Exception:  # noqa: BLE001
+                continue
+
+    # Ensure previous & current live points are always up-to-date and current sits at tail
+    prev_doc = (existing or {}).get("previous") if isinstance(existing, dict) else None
+    if isinstance(prev_doc, dict) and prev_doc.get("oos45_p1_ll") is not None:
+        _upsert(prev_doc)
+    if cur_doc.get("oos45_p1_ll") is not None:
+        cur_v = str(cur_doc.get("posterior_version") or "").strip()
+        if cur_v in order_vers:
+            order_vers.remove(cur_v)
+            order_vers.append(cur_v)
+        _upsert(cur_doc)
+
+    hist = [by_ver[v] for v in order_vers if v in by_ver]
+    return hist[-max_points:] if max_points > 0 else hist
+
+
 def _build_rule_label() -> str:
     doc = sl_mod.load_strategy_lanes()
     obs = (doc.get("lanes") or {}).get("obs_vs_fc_shift") or {}
@@ -296,6 +395,12 @@ def refresh_summary(
     else:
         prev_doc = None
 
+    cal_history = _collect_calibration_history(
+        existing=existing,
+        cur_doc=cur_doc,
+        oos45_set=oos45_set,
+        barred=barred,
+    )
     j4_roi = cur_doc["j4_act45_oos45"]["roi"]
     disc_lo = round(j4_roi * 0.5, 1)
     disc_hi = round(j4_roi * 0.7, 1)
@@ -321,6 +426,7 @@ def refresh_summary(
         ),
         "current": cur_doc,
         "previous": prev_doc,
+        "calibration_history": cal_history,
     }
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = summary_path.with_suffix(".json.tmp")
@@ -339,12 +445,39 @@ def refresh_summary(
     }
 
 
+def refresh_calibration_history_only(summary_path: Path = SUMMARY_PATH) -> dict[str, Any]:
+    """Fast (~10s) backfill of `calibration_history` into an existing synced summary JSON."""
+    t0 = time.time()
+    existing = json.loads(summary_path.read_text(encoding="utf-8"))
+    panel_path = rlc.resolve_default_l2_panel_path(auto_rebuild=False)
+    with open(panel_path, "rb") as fh:
+        panel = pickle.load(fh)
+    barred = {r["station"] for r in json.loads(EXCL_PATH.read_text(encoding="utf-8"))["excluded_stations"]}
+    oos45_set = set(panel["windows"]["AUTUMN_34D"]) | set(panel["windows"]["WINTER_11D"])
+    del panel
+    hist = _collect_calibration_history(
+        existing=existing,
+        cur_doc=existing.get("current") or {},
+        oos45_set=oos45_set,
+        barred=barred,
+    )
+    existing["calibration_history"] = hist
+    tmp = summary_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, summary_path)
+    return {"ok": True, "n_versions": len(hist), "elapsed_s": round(time.time() - t0, 1), "versions": [x["label"] for x in hist]}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Auto-refresh L2 evaluation panel backtest summary JSON")
     ap.add_argument("--auto", action="store_true", help="Skip recomputation if model SHA256 and strategy_lanes SHA256 match")
     ap.add_argument("--keep-previous", action="store_true", help="Keep existing `previous` baseline during same-model config updates")
+    ap.add_argument("--refresh-history-only", action="store_true", help="Backfill multi-version calibration_history without re-simulating L2")
     args = ap.parse_args()
-    res = refresh_summary(auto=args.auto, keep_previous=args.keep_previous)
+    if args.refresh_history_only:
+        res = refresh_calibration_history_only()
+    else:
+        res = refresh_summary(auto=args.auto, keep_previous=args.keep_previous)
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res.get("ok") else 1
 

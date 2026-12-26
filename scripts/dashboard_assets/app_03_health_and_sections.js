@@ -3369,6 +3369,49 @@ function l2EvalPanel(){
         <div style="min-width:0"><div class="muted" style="font-size:10.5px">P1_LL</div><b class="${(L2BC.oos45_p1_ll != null && L2BP.oos45_p1_ll != null && Number(L2BC.oos45_p1_ll) <= Number(L2BP.oos45_p1_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_p1_ll != null ? Number(L2BC.oos45_p1_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_p1_ll, L2BP.oos45_p1_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
         <div style="min-width:0;border-left:1px solid var(--line,rgba(148,163,184,.25));padding-left:8px"><div class="muted" style="font-size:10.5px">P_seb_LL</div><b class="${(L2BC.oos45_pseb_ll != null && L2BP.oos45_pseb_ll != null && Number(L2BC.oos45_pseb_ll) <= Number(L2BP.oos45_pseb_ll)) ? "up" : ""}" style="font-size:17px;line-height:1.25;white-space:nowrap">${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"}</b><div style="font-size:10.5px;line-height:1.35;margin-top:1px">${l2Arrow(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, d => `${d >= 0 ? "+" : ""}${d.toFixed(5)}`, true)}</div></div>
       </div>
+      ${(() => {
+        const rawHist = Array.isArray(L2BT.calibration_history) && L2BT.calibration_history.length >= 2
+          ? L2BT.calibration_history.filter(x => x && x.oos45_p1_ll != null)
+          : [
+              ...(L2BP.oos45_p1_ll != null ? [{label: l2VerLbl(L2BP.posterior_version), posterior_version: L2BP.posterior_version, oos45_p1_ll: L2BP.oos45_p1_ll, oos45_pseb_ll: L2BP.oos45_pseb_ll}] : []),
+              ...(L2BC.oos45_p1_ll != null ? [{label: l2VerLbl(L2BC.posterior_version), posterior_version: L2BC.posterior_version, oos45_p1_ll: L2BC.oos45_p1_ll, oos45_pseb_ll: L2BC.oos45_pseb_ll}] : []),
+            ];
+        if(rawHist.length < 2) return "";
+        const W = 240, H = 40, pxL = 6, pxR = 6, pyT = 5, pyB = 5;
+        const vals = [];
+        for(const pt of rawHist){
+          vals.push(Number(pt.oos45_p1_ll));
+          if(pt.oos45_pseb_ll != null) vals.push(Number(pt.oos45_pseb_ll));
+        }
+        const vMin = Math.min(...vals), vMax = Math.max(...vals);
+        const span = Math.max(vMax - vMin, 1e-4);
+        const xOf = i => pxL + (rawHist.length > 1 ? (i / (rawHist.length - 1)) * (W - pxL - pxR) : (W - pxL - pxR) / 2);
+        const yOf = v => pyT + (1 - (Number(v) - vMin) / span) * (H - pyT - pyB);
+        const p1Pts = rawHist.map((pt, i) => `${xOf(i).toFixed(1)},${yOf(pt.oos45_p1_ll).toFixed(1)}`).join(" ");
+        const psArr = rawHist.map((pt, i) => pt.oos45_pseb_ll != null ? [i, Number(pt.oos45_pseb_ll)] : null).filter(Boolean);
+        const psPts = psArr.length >= 2 ? psArr.map(([i, v]) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ") : "";
+        const dots = rawHist.map((pt, i) => {
+          const cx = xOf(i).toFixed(1), cy = yOf(pt.oos45_p1_ll).toFixed(1);
+          const isLast = i === rawHist.length - 1;
+          const tip = `${pt.label || l2VerLbl(pt.posterior_version)} (${pt.posterior_version || ""})\nP1_LL: ${Number(pt.oos45_p1_ll).toFixed(5)}${pt.oos45_pseb_ll != null ? `\nP_seb_LL: ${Number(pt.oos45_pseb_ll).toFixed(5)}` : ""}`;
+          return `<circle cx="${cx}" cy="${cy}" r="${isLast ? 3.2 : 2}" fill="${isLast ? "#16a34a" : "#22c55e"}" stroke="var(--card,#fff)" stroke-width="0.9"><title>${h(tip)}</title></circle>`;
+        }).join("");
+        const first = rawHist[0], last = rawHist[rawHist.length - 1];
+        const dTot = Number(last.oos45_p1_ll) - Number(first.oos45_p1_ll);
+        const dCls = dTot <= 0 ? "up" : "down";
+        const dTxt = `${dTot >= 0 ? "+" : ""}${dTot.toFixed(4)}`;
+        return `<div style="margin-top:5px;padding-top:4px;border-top:1px dashed var(--line,rgba(148,163,184,.25))">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;display:block;overflow:visible" aria-label="OOS45 LogLoss 多版本趋势">
+            ${psPts ? `<polyline fill="none" stroke="#6366f1" stroke-width="1.3" stroke-dasharray="3 2" opacity="0.75" points="${psPts}"/>` : ""}
+            <polyline fill="none" stroke="#16a34a" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="${p1Pts}"/>
+            ${dots}
+          </svg>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;line-height:1.2;margin-top:2px" class="muted">
+            <span class="mono">${h(first.label || "")}→${h(last.label || "")} (${rawHist.length}版)</span>
+            <span><b class="${dCls} mono">${dTxt}</b> · <span style="color:#16a34a">━</span>P1 <span style="color:#6366f1">╌</span>P_seb</span>
+          </div>
+        </div>`;
+      })()}
     </div>
   </div>` : "";
   const l2MergeSeb = lanesObj => {

@@ -2762,6 +2762,7 @@ def _collect_l2_backtest_summary(
         "disclosure": str(doc.get("disclosure") or ""),
         "current": cur,
         "previous": prev,
+        "calibration_history": list(doc.get("calibration_history") or []),
     })
     return out
 
