@@ -587,6 +587,20 @@ def _compute_stage_a_bsm_fusion(
                 gfs_upper_air_profile=gfs_ua_profile_i,
                 _include_gear_history=False,
             )
+            try:
+                from bayes_basket_target import sat_kt_ring_store as _kt_ring_store_board
+                _obs_utc_board = (
+                    rep.get("valid_at")
+                    if (isinstance(rep, dict) and isinstance(rep.get("valid_at"), datetime))
+                    else frame_cut_dt
+                )
+                _kt_ring_store_board.hydrate_v37_1_live_state_ro_safe(
+                    st_i,
+                    station_id=station,
+                    obs_utc=_obs_utc_board,
+                )
+            except Exception:
+                pass
         infer_kw_i = seb_p1.build_canonical_infer_kwargs(
             artifact=art,
             station_id=station,

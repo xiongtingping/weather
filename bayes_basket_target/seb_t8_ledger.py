@@ -586,6 +586,8 @@ def _build_t8_evidence(
     dtd_dt = _finite_float(infer_kwargs.get("dtd_dt"))
     if dtd_dt is None:
         dtd_dt = _finite_float(m16.get("dTd_dt"))
+    lo_6h_val = _finite_float(infer_kwargs.get("lo_6h"))
+    upwind_kt_val = _finite_float(infer_kwargs.get("upwind_kt_40km_gsol"))
     snow_pin = _finite_float(infer_res.get("snow_melt_pin"))
     post_pk_adv = _finite_float(obs.get("post_pk_adv"))
     if post_pk_adv is None:
@@ -898,6 +900,21 @@ def _build_t8_evidence(
                                 gate_note=_slot_note(j, lbl, val),
                             ),
                         )
+                elif j == 17 and ch_key == "sw_rad_c":
+                    _add(
+                        ch_key,
+                        "clr_cp_reb",
+                        _ev_chip(
+                            label="晴夜6h低云",
+                            text=f"{round(lo_6h_val * 100)}%" if lo_6h_val is not None else f"信号 {_fmt_sig(float(phi[j]), signed=False)}",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"过去6h平均低云量 {round(lo_6h_val * 100)}%" if lo_6h_val is not None else ""),
+                        ),
+                    )
                 elif j in (15, 17) and wspd_anom is not None:
                     _add(
                         ch_key,
@@ -1066,6 +1083,21 @@ def _build_t8_evidence(
                             contrib_c=val,
                             source_key=skey,
                             gate_note=_slot_note(j, lbl, val, f"扣潮汐 3h 变压 dP_syn/dt={dp_syn:+.2f} hPa/h"),
+                        ),
+                    )
+                elif j == 26 and ch_key == "sw_rad_c":
+                    _add(
+                        ch_key,
+                        "upwind_kt_40km",
+                        _ev_chip(
+                            label="上风向40km云墙",
+                            text=f"{upwind_kt_val:+.2f}" if upwind_kt_val is not None else f"{float(phi[j]):+.2f}",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm" if val > 0 else "cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"上风向40km云梯度投影 Δkt·g_sol={upwind_kt_val:+.3f}" if upwind_kt_val is not None else ""),
                         ),
                     )
                 elif j == 26:

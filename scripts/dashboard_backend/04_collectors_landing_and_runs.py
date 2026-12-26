@@ -2319,6 +2319,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     wspd_anom_mode = str(ortho_v36_4.get("wspd_anom_mode") or "legacy") if ortho_enabled else "legacy"
     dp_syn_mode = str(ortho_v36_4.get("dp_syn_mode") or "legacy") if ortho_enabled else "legacy"
     dtd_rise_mode = str(ortho_v36_4.get("dtd_rise_mode") or "legacy") if ortho_enabled else "legacy"
+    clr_cp_mode = str(ortho_v36_4.get("clr_cp_mode") or "legacy") if ortho_enabled else "legacy"
+    upwind_kt_mode = str(ortho_v36_4.get("upwind_kt_mode") or "legacy") if ortho_enabled else "legacy"
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
     if scale_dev_mode in ("cold_dev", "abs_dev"):
@@ -2358,12 +2360,16 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "wspd_anom_signed", "风场·平流", "实况-预报风速异常 (wspd_obs-fc_wspd)·rem (TIER_A)", "<=0"))
         elif ortho_enabled and idx == 15 and wspd_anom_mode == "split":
             eff_mean_slot_specs.append((idx, "wspd_anom_lull", "风场·平流", "实况偏静风抑通风增温 max(0,fc-obs)·rem (TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 17 and clr_cp_mode != "legacy":
+            eff_mean_slot_specs.append((idx, "clr_cp_reb", "辐射·云量", "晴夜辐射冷池消散 (1-lo_6h)(1-lo_now)tanh(-t_dev/2)·rem (TIER_G)", ">=0"))
         elif ortho_enabled and idx == 17 and wspd_anom_mode == "split":
             eff_mean_slot_specs.append((idx, "wspd_anom_excess", "风场·平流", "实况偏大风强混合抑峰 max(0,obs-fc)·rem (TIER_A)", "<=0"))
         elif ortho_enabled and idx == 23 and dtd_rise_mode == "pos_act":
             eff_mean_slot_specs.append((idx, "dtd_rise_2h", "湿热·降水", "2h 正露点飙升暖湿平流 max(0,dTd/dt)·act (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 25 and dp_syn_mode == "signed":
             eff_mean_slot_specs.append((idx, "dp_syn_3h", "风场·平流", "原子化 3h 潮汐修正变压 dP_syn/dt·rem (TIER_A)", "<=0"))
+        elif ortho_enabled and idx == 26 and upwind_kt_mode == "gsol_40km":
+            eff_mean_slot_specs.append((idx, "upwind_kt_40km", "辐射·云量", "上风向40km卫星云墙平流 Δkt_40km·rem·sin_el (TIER_G)", ">=0"))
         elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
             eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
         else:
@@ -3161,7 +3167,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                f"Stage-A v36.8 (新气象原生槽 φ[{','.join(str(i) for i in sorted(react_mean & {15, 17, 23, 25}))}] + 双向偏离尺度 xsc[5] + 退 φ[4,6] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                f"Stage-A v37.1 (上风向40km云墙 φ[26] + 晴夜冷池消散 φ[17] + 亚度 φ[7] + 无星补 φ[3] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (ortho_enabled and (clr_cp_mode != "legacy" or upwind_kt_mode != "legacy"))
+                else f"Stage-A v36.8 (新气象原生槽 φ[{','.join(str(i) for i in sorted(react_mean & {15, 17, 23, 25}))}] + 双向偏离尺度 xsc[5] + 退 φ[4,6] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy"))
                 else "Stage-A v36.7 (双向偏离分叉尺度 xsc[5] + 退 φ[4,6] 去重 · 20 活跃单调槽 + 11 尺度槽)"
                 if (ortho_enabled and scale_dev_mode in ("abs_dev", "cold_dev"))
