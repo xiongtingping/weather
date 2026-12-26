@@ -821,7 +821,18 @@ function _lcLaneLiveOnText(key){
       const kATxt = S.min_kelly_f_a != null ? `凯利≥${(Number(S.min_kelly_f_a) * 100).toFixed(0)}%` : `边际≥${((S.min_net_edge_a ?? 0.09) * 100).toFixed(0)}%+`;
       const kBTxt = S.min_kelly_f_b != null ? `凯利≥${(Number(S.min_kelly_f_b) * 100).toFixed(0)}%+` : "";
       const dedupTxt = S.dedup_mode === "decouple_a_yield_b" ? "早盘A→众数桶→双桶兜底让行" : (S.dedup_mode || "—");
-      return `实盘举旗时，诚实平注：早盘偏移A（37°C站 P_seb）τ∈[${S.min_tau_pos_a ?? 0.30},${S.max_tau_a ?? 0.50}) ΔP≥+${((S.min_seb_shift_lead_a ?? 0.05) * 100).toFixed(0)}%、${kATxt}、卖一 ${S.min_ask_a ?? 0.05}–${S.max_ask_a ?? 0.76}；双桶兜底车道（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}；编排：${dedupTxt}`;
+      const tauPosL = S.min_tau_pos_a ?? 0.35;
+      const tauNegL = S.min_tau_neg_a ?? tauPosL;
+      const tauMaxL = S.max_tau_a ?? 0.50;
+      const tauSpanL = Number(tauPosL) === Number(tauNegL)
+        ? `τ∈[${tauPosL},${tauMaxL})`
+        : `热τ∈[${tauPosL},${tauMaxL})/冷τ∈[${tauNegL},${tauMaxL})`;
+      const varTxtA = S.enable_p0_variance_precision_ratio_a ? "、0参方差精度比I-1a" : "";
+      const min5TxtA = S.taker_require_min_order_shares_a === false ? "、吃单免5股" : "";
+      const subBTxt = S.enable_sub_lane_b === false
+        ? "；双桶兜底车道已关停"
+        : `；双桶兜底车道（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}`;
+      return `实盘举旗时，诚实平注：早盘偏移A（37°C站 P_seb）${tauSpanL}${varTxtA}${min5TxtA}、${kATxt}、卖一 ${S.min_ask_a ?? 0.01}–${S.max_ask_a ?? 0.76}${subBTxt}；编排：${dedupTxt}`;
     }
   }
   if(key === "seb_edge_stop"){
@@ -839,7 +850,11 @@ function _lcLaneLiveOnText(key){
         : "（无时钟硬限）";
       const stopTxt = HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`;
       const bayesDomTxt = HS.require_bayes_product_dominance_1b ? " + 1B乘积占优门" : "";
-      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行众数桶·1B${HS.enable_2b_cover ? "+2B" : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+      const invTxt = HS.mode_inversion_1b_veto_to_2b
+        ? (HS.mode_inversion_1b_bayes_kelly_bypass ? " + 1B倒挂否决(π_Bayes≥1−f_K不跌直通)" : " + 1B倒挂否决")
+        : "";
+      const v2bTxt = HS.enable_zero_magic_2b_v_bracket ? "(B5a零魔数V型括号)" : "";
+      return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行众数桶·1B${HS.enable_2b_cover ? `+2B${v2bTxt}` : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}${invTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
     }
   }
   return (LC_LANES[key] && LC_LANES[key].on) || "";
@@ -1546,7 +1561,7 @@ function liveReadiness(){
     ["实盘盈亏（上：U · 下：ROI）", [
       {th:['title="该站全部在役车道（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道）合并命中率（上：命中率 · 下：胜/已结）"', "命中率"],
         td:r=>totHitCell(obsOf(r.station), hybOf(r.station))},
-      {th:['title="早盘偏移A（37°C站 τ∈[0.30,0.50) P_seb 单桶）已结算盈亏与 ROI"', "早盘A"],
+      {th:[`title="早盘偏移A（37°C站 ${(() => { const os = (D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || {}; const tp = os.min_tau_pos_a ?? 0.35, tn = os.min_tau_neg_a ?? tp, tm = os.max_tau_a ?? 0.50; return Number(tp) === Number(tn) ? `τ∈[${tp},${tm})` : `热τ∈[${tp},${tm})/冷τ∈[${tn},${tm})`; })()} P_seb 单桶）已结算盈亏与 ROI"`, "早盘A"],
         td:r=>{ const x=obsOf(r.station); return pnlCell(x.a_pnl_usdc, x.a_cost_usdc, x.a_settled_entries, x.a_pending_entries, `早盘偏移A ${x.a_entries} 笔`); }},
       {th:['title="双桶兜底车道（49站 τ≥0.45 纯P1纠缠双桶 ≤0.86，遇活跃众数桶车道让行）已结算盈亏与 ROI"', "双桶兜底"],
         td:r=>{ const x=obsOf(r.station); return pnlCell(x.b_pnl_usdc, x.b_cost_usdc, x.b_settled_entries, x.b_pending_entries, `双桶兜底车道 ${x.b_entries} 笔`); }},

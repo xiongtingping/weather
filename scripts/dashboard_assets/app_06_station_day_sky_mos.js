@@ -818,10 +818,28 @@ function sdEvidence(day){
     ? `<section class="sd-box sd-box-p1" style="margin-top:10px">${p1HeroHtml}</section>`
     : "";
   const obsHtml = typeof sdObsShiftPanel === "function" ? sdObsShiftPanel(day) : "";
-  const execEnableB = (((typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || ((day.obs_vs_fc_shift || {}).settings) || {}).enable_sub_lane_b !== false);
+  const execObsS = ((typeof D !== "undefined" && D && D.obs_vs_fc_shift_lane && D.obs_vs_fc_shift_lane.settings) || ((day.obs_vs_fc_shift || {}).settings) || {});
+  const execSebS = ((typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {});
+  const execEnableB = execObsS.enable_sub_lane_b !== false;
+  const execTauPosA = execObsS.min_tau_pos_a != null ? Number(execObsS.min_tau_pos_a) : 0.35;
+  const execTauNegA = execObsS.min_tau_neg_a != null ? Number(execObsS.min_tau_neg_a) : execTauPosA;
+  const execMaxTauA = execObsS.max_tau_a != null ? Number(execObsS.max_tau_a) : 0.50;
+  const execTauATxt = execTauPosA === execTauNegA
+    ? `τ∈[${execTauPosA},${execMaxTauA})`
+    : `热[${execTauPosA},${execMaxTauA})/冷[${execTauNegA},${execMaxTauA})`;
+  const execATags = [
+    execObsS.enable_p0_variance_precision_ratio_a ? "0参方差精度比 I-1a" : "",
+    execTauATxt,
+    execObsS.taker_require_min_order_shares_a === false ? "吃单免5股" : "",
+    "P_seb单桶",
+  ].filter(Boolean).join(" · ");
+  const execInv1BTxt = execSebS.mode_inversion_1b_veto_to_2b
+    ? (execSebS.mode_inversion_1b_bayes_kelly_bypass ? "1B倒挂(π_Bayes不跌直通)/乘积占优" : "1B倒挂/乘积占优")
+    : (execSebS.require_bayes_product_dominance_1b ? "1B乘积占优" : "1B");
+  const exec2BTxt = execSebS.enable_2b_cover === false ? "" : (execSebS.enable_zero_magic_2b_v_bracket ? " + 2B V型括号 B5a" : " + 2B");
   const execSubHdr = execEnableB
-    ? "早盘偏移A（P_seb单桶）→ 众数桶车道（纯P1 1B/2B+止损）→ 双桶兜底车道（纯P1双桶让行）"
-    : "早盘偏移A（0参方差精度比 I-1a · P_seb单桶）+ 众数桶车道（纯P1 · 0魔数 1B倒挂/乘积占优 + 2B V型括号 B5a + 止损）";
+    ? `早盘偏移A（${execATags}）→ 众数桶车道（纯P1 ${execInv1BTxt}${exec2BTxt} + 止损）→ 双桶兜底车道（纯P1双桶让行）`
+    : `早盘偏移A（${execATags}）+ 众数桶车道（纯P1 · ${execInv1BTxt}${exec2BTxt} + 止损）`;
   const execSection = obsHtml
     ? `<section class="sd-box sd-box-exec" style="margin-top:10px"><div class="sd-box-h">执行层 <small>${execSubHdr}</small></div>${obsHtml}</section>`
     : "";
@@ -1454,10 +1472,18 @@ function sdObsShiftPanel(day){
     const curEdgeStClsZ = hybLiveEdge == null ? "" : (curEdgePassZ ? "up" : "down");
     const mktModeBkt = R.mkt_mode_bucket || null;
     const invTriggered = Boolean(HS.mode_inversion_1b_veto_to_2b && mktModeBkt && hybTargetBucket && mktModeBkt !== hybTargetBucket);
+    const invBypassOn = HS.mode_inversion_1b_bayes_kelly_bypass === true;
+    const invPiFloorTxt = fmtPct(Math.max(0, 1 - steadyMinKellyF));
     const zmRows = [
       {hit: curEdgePassZ, label: `唯一连续凯利方程：Edge ≥ ${fmtPct(steadyMinKellyF)}×(1−卖一) + ${fkLowK.toFixed(2)}×60m跌刀×(1−卖一) + 点差扣减`, val: steadyKellyFloor != null ? `门槛 ${fmtPct(hybEdgeGate)}` : "待卖一"},
       ...(HS.require_bayes_product_dominance_1b ? [{hit: Boolean(hybTargetBucket), label: "0参贝叶斯乘积占优门：P1(B*)·q_mid(B*) 居全活桶首位（未过自然降级 2B）", val: hybTargetBucket || "—"}] : []),
-      ...(HS.mode_inversion_1b_veto_to_2b ? [{hit: !invTriggered && Boolean(hybTargetBucket), label: "0魔数盘口众数倒挂门：目标桶中价不落后于盘口头号活桶（倒挂否决 1B 转 2B）", val: mktModeBkt ? (invTriggered ? `盘口众数 ${mktModeBkt}（检查倒挂）` : `一致 (${mktModeBkt})`) : "待盘口"}] : []),
+      ...(HS.mode_inversion_1b_veto_to_2b ? [{
+        hit: !invTriggered && Boolean(hybTargetBucket),
+        label: invBypassOn
+          ? `0魔数盘口众数倒挂门：目标桶中价不落后于盘口头号活桶（倒挂→转2B；若 π_Bayes≥${invPiFloorTxt} 且 60m未跌则1B直通）`
+          : "0魔数盘口众数倒挂门：目标桶中价不落后于盘口头号活桶（倒挂否决 1B 转 2B）",
+        val: mktModeBkt ? (invTriggered ? (invBypassOn ? `盘口众数 ${mktModeBkt}（检 π_Bayes≥${invPiFloorTxt} 且未跌）` : `盘口众数 ${mktModeBkt}（检查倒挂）`) : `一致 (${mktModeBkt})`) : "待盘口",
+      }] : []),
       ...(HS.min5_post_rounding_net_ev_filter ? [{hit: true, label: "5股凑整真净 EV 守恒门：凑满交易所 5 股并计入 0.999 回收摩擦后 EV_net > 0", val: "已启用"}] : []),
     ];
     return `<details class="sd-os-regsub">
@@ -2099,9 +2125,16 @@ function sdObsShiftPanel(day){
     const s4TipB = (S.max_upper_tail_prob_b != null || S.forbid_cold_underdog_b)
       ? ` · S4上尾锁${S.max_upper_tail_prob_b != null ? `≤${(Number(S.max_upper_tail_prob_b) * 100).toFixed(0)}%` : ""}${S.forbid_cold_underdog_b ? "+禁冷倒挂" : ""}`
       : "";
-    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · τ∈[${minTauPosATip},${maxTauATip}) · 仅 37 °C 站）：P_seb 概率众数偏移${hasVarGateA ? " · 0参方差精度比门(σ²_P0≤Med_s)·λ_A=0" : ""} · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
+    const tauATipSpan = minTauPosATip === minTauNegATip
+      ? `τ∈[${minTauPosATip},${maxTauATip})`
+      : `热τ∈[${minTauPosATip},${maxTauATip}) · 冷τ∈[${minTauNegATip},${maxTauATip})`;
+    const noMin5TipA = S.taker_require_min_order_shares_a === false ? " · 吃单免5股" : "";
+    const invTipM = HS.mode_inversion_1b_veto_to_2b
+      ? (HS.mode_inversion_1b_bayes_kelly_bypass ? " · 0魔数众数倒挂门(π_Bayes≥1−f_K不跌直通)" : " · 0魔数众数倒挂门")
+      : "";
+    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · ${tauATipSpan} · 仅 37 °C 站）：P_seb 概率众数偏移${hasVarGateA ? " · 0参方差精度比门(σ²_P0≤Med_s)·λ_A=0" : ""}${noMin5TipA} · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
     const tipB = `双桶兜底车道（当地 ${fmtHrs(S.entry_local_hours_b, [9, 20])} · τ≥${S.min_tau_b ?? 0.45} · 49 站 · ${S.use_pure_p1_b !== false ? "纯P1补位让行" : "双桶"}）：纠缠活桶双腿 · ask≥${fmtAsk(S.afternoon_min_leg_ask ?? 0.15)} · 合计 ≤ ${maxPairB.toFixed(2)}${s4TipB} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
-    const tipM = `众数桶车道（单一 τ≥${HS.min_entry_tau ?? 0.30} · 49 站 · dedup=${HS.dedup_mode || "none"}）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (平注 ${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK}${HS.mode_inversion_1b_veto_to_2b ? " · 0魔数众数倒挂门" : ""}${HS.require_bayes_product_dominance_1b ? " · 0参乘积占优门" : ""} · 止损 ${HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`}`;
+    const tipM = `众数桶车道（单一 τ≥${HS.min_entry_tau ?? 0.30} · 49 站 · dedup=${HS.dedup_mode || "none"}）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (平注 ${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK}${invTipM}${HS.require_bayes_product_dominance_1b ? " · 0参乘积占优门" : ""} · 止损 ${HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`}`;
 
     const hybLiveQk = (() => {
       const pv = Number(hybPExec), cv = Number(hybLiveAsk);
