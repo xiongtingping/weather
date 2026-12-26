@@ -113,6 +113,11 @@ _LOCK = threading.Lock()
 _LOCAL = threading.local()
 _STATE: dict[str, Any] | None = None
 _STATE_MTIME_NS: int | None = None
+_SIDECAR_FRAMES: dict[str, dict[str, float | None]] = {}
+_SIDECAR_MTIME_NS: int | None = None
+_SIDECAR_PATH_SEEN: Path | None = None
+LIVE_SIDECAR_FILENAME = "seb_bsm_himawari_l1b_live_frames_v1.json"
+LIVE_SIDECAR_SCHEMA = "seb_bsm_himawari_l1b_live_frames_v1"
 _PENDING_HOURS: set[str] = set()
 _PENDING_SCANS: set[str] = set()
 _MISSES: dict[str, float] = {}
@@ -503,6 +508,53 @@ def decode_hsd_segment(
             "spatial_operator": "5x5_1km_b02_heliosat2_v1",
             "calibration_version": CALIBRATION_VERSION,
         }
+    try:
+        from .sat_kt_ring_extractor import extract_kt_ring_himawari_hsd  # noqa: PLC0415
+        from .sat_kt_ring_store import record_kt_ring_batch_safe  # noqa: PLC0415
+
+        ring_rows: list[dict[str, Any]] = []
+        for sid, gm in grid_meta.items():
+            if gm.get("spatial_operator") == "solar_below_horizon_zero_swr":
+                continue
+            lat_d = float(gm["latitude"])
+            lon_d = float(gm["longitude"])
+            elev_m = float(_station_elevation_m(sid)) if "_station_elevation_m" in globals() else 0.0
+
+            def _inv_fn(alb_v: float, la_v: float, lo_v: float, dt_v: datetime, _sid: str = sid) -> float | None:
+                return invert_heliosat_swr(_sid, alb_v, la_v, lo_v, dt_v)
+
+            ext = extract_kt_ring_himawari_hsd(
+                data,
+                first_line=int(first_line),
+                coff=float(coff),
+                loff=float(loff),
+                cfac=float(cfac),
+                lfac=float(lfac),
+                gain=float(gain),
+                const=float(const),
+                c_prime=float(c_prime),
+                err_val=int(err_val),
+                out_val=int(out_val),
+                invert_swr_fn=_inv_fn,
+                station_lat=lat_d,
+                station_lon=lon_d,
+                dt_utc=scan_utc,
+                elev_m=elev_m,
+                half_box=2,
+            )
+            if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
+                ring_rows.append({
+                    "station_id": sid,
+                    "scan_utc": scan_utc,
+                    "source_id": NATIVE_SOURCE_ID,
+                    "kt_0": ext["kt_0"],
+                    "valid_mask_u16": ext["valid_mask_u16"],
+                    "packed_bytes": ext["packed_bytes"],
+                })
+        if ring_rows:
+            record_kt_ring_batch_safe(ring_rows)
+    except Exception:  # noqa: BLE001 -- passive kt_ring MUST NEVER affect live Himawari L1b SWR
+        pass
     return values, grid_meta
 
 
@@ -643,6 +695,66 @@ def _load_state() -> dict[str, Any]:
     _STATE = base
     _STATE_MTIME_NS = mtime_ns
     return _STATE
+
+
+def _load_sidecar_frames() -> dict[str, dict[str, float | None]]:
+    """Read-only view of ``seb_bsm`` live 10-min L1b sidecar frames to avoid
+    downloading the same S3 HSD segments twice across processes."""
+    global _SIDECAR_FRAMES, _SIDECAR_MTIME_NS, _SIDECAR_PATH_SEEN
+    sidecar_path = CACHE_PATH.parent / LIVE_SIDECAR_FILENAME
+    try:
+        mtime_ns = sidecar_path.stat().st_mtime_ns
+    except OSError:
+        _SIDECAR_FRAMES = {}
+        _SIDECAR_MTIME_NS = None
+        _SIDECAR_PATH_SEEN = sidecar_path
+        return {}
+    if _SIDECAR_PATH_SEEN == sidecar_path and mtime_ns == _SIDECAR_MTIME_NS:
+        return _SIDECAR_FRAMES
+    parsed_frames: dict[str, dict[str, float | None]] = {}
+    try:
+        doc = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict) and doc.get("schema") == LIVE_SIDECAR_SCHEMA:
+            raw_frames = doc.get("frames")
+            if isinstance(raw_frames, dict):
+                for skey, row in raw_frames.items():
+                    if not isinstance(row, dict):
+                        continue
+                    cleaned = {
+                        str(st): float(val)
+                        for st, val in row.items()
+                        if val is not None
+                    }
+                    if cleaned:
+                        parsed_frames[str(skey)] = cleaned
+    except (OSError, ValueError, TypeError):
+        parsed_frames = {}
+    _SIDECAR_FRAMES = parsed_frames
+    _SIDECAR_MTIME_NS = mtime_ns
+    _SIDECAR_PATH_SEEN = sidecar_path
+    return _SIDECAR_FRAMES
+
+
+def _merged_cached_frames(state: dict[str, Any]) -> dict[str, dict[str, float | None]]:
+    """Merge read-only live sidecar frames underneath resident ``state['frames']``."""
+    sidecar = _load_sidecar_frames()
+    own = state.get("frames") or {}
+    if not sidecar:
+        return dict(own)
+    merged: dict[str, dict[str, float | None]] = {}
+    for skey in set(sidecar) | set(own):
+        row: dict[str, float | None] = {}
+        sc_row = sidecar.get(skey)
+        if isinstance(sc_row, dict):
+            row.update(sc_row)
+        own_row = own.get(skey)
+        if isinstance(own_row, dict):
+            for st, val in own_row.items():
+                if val is not None or st not in row:
+                    row[st] = val
+        if row:
+            merged[skey] = row
+    return merged
 
 
 def _persist_state(state: dict[str, Any]) -> None:
@@ -935,14 +1047,21 @@ def _work() -> None:
             try:
                 with _LOCK:
                     state = _load_state()
-                    cached_row = (state.get("frames") or {}).get(skey)
+                    merged_frames = _merged_cached_frames(state)
+                    cached_row = merged_frames.get(skey)
                     missing_sts = (
-                        tuple(sid for sid in EAST_ASIA_STATIONS if sid not in cached_row)
+                        tuple(sid for sid in EAST_ASIA_STATIONS if sid not in cached_row or cached_row.get(sid) is None)
                         if isinstance(cached_row, dict)
                         else EAST_ASIA_STATIONS
                     )
-                if not missing_sts:
-                    continue
+                    if not missing_sts and isinstance(cached_row, dict):
+                        own_row = (state.get("frames") or {}).get(skey)
+                        if not (isinstance(own_row, dict) and all(own_row.get(sid) is not None for sid in EAST_ASIA_STATIONS)):
+                            prev_row = dict(own_row or {}) if isinstance(own_row, dict) else {}
+                            prev_row.update(cached_row)
+                            state["frames"][skey] = prev_row
+                            _persist_state(state)
+                        continue
                 partial_scan = False
                 if all(_is_station_night(sid, target_dt) for sid in missing_sts):
                     vals: dict[str, float | None] | None = {sid: 0.0 for sid in missing_sts}
@@ -954,6 +1073,10 @@ def _work() -> None:
                     state = _load_state()
                     if vals is not None:
                         prev_row = dict((state.get("frames") or {}).get(skey) or {})
+                        if isinstance(cached_row, dict):
+                            for sid, val in cached_row.items():
+                                if sid not in prev_row and val is not None:
+                                    prev_row[sid] = val
                         prev_row.update(vals)
                         state["frames"][skey] = prev_row
                         if partial_scan:
@@ -984,7 +1107,7 @@ def _work() -> None:
                     and all(st in existing_row for st in EAST_ASIA_STATIONS)
                 ):
                     continue
-                cached_frames = dict(state.get("frames") or {})
+                cached_frames = _merged_cached_frames(state)
             res = capture_physical_hour(hour_start, cached_frames=cached_frames)
             now_mono = time.monotonic()
             with _LOCK:
@@ -1060,7 +1183,7 @@ def prefetch_intra_hour_scans(now_utc: datetime | None = None) -> list[str]:
     queued: list[str] = []
     with _LOCK:
         state = _load_state()
-        frames = state.get("frames") or {}
+        frames = _merged_cached_frames(state)
         to_enqueue: list[datetime] = []
         for m in FRAME_MINUTES[:-1]:
             fdt = hour_start + timedelta(minutes=m)
@@ -1068,7 +1191,7 @@ def prefetch_intra_hour_scans(now_utc: datetime | None = None) -> list[str]:
                 continue
             skey = _scan_key(fdt)
             cached = frames.get(skey)
-            if isinstance(cached, dict) and all(st in cached for st in EAST_ASIA_STATIONS):
+            if isinstance(cached, dict) and all(st in cached and cached.get(st) is not None for st in EAST_ASIA_STATIONS):
                 continue
             if skey in _PENDING_SCANS or now_mono - _MISSES.get(skey, -1e9) < MISS_RETRY_SECONDS:
                 continue

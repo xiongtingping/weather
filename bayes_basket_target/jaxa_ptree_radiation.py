@@ -14,7 +14,7 @@ Product: JAXA Himawari Short Wave Radiation, Level 3 hourly, version 2.1,
 file named ``..._YYYYMMDD_HH00_1H_RFL...`` is the mean of HH:00-HH:59 UTC
 and lands about 15 minutes after that hour ends.  Every file is the whole
 disk, so an hour is downloaded once and read for every fleet station in it,
-the file deleted at once (bounded: size cap, a free-disk floor, one reader
+the temporary file deleted after an immutable candidate receipt (bounded: size cap, a free-disk floor, one reader
 thread); the readings are kept in a small runtime file so a restart does not
 fetch again.  Access is the account in ``~/.netrc`` (never in this tree)
 over implicit FTPS against the pinned SECOM TLS RSA Root CA 2024
@@ -50,13 +50,13 @@ UPPER_LAT, LEFT_LON, STEP = 60.0, 70.0, 0.05
 ROWS, COLS = 2401, 2801
 #: An hour's file is public this long after the hour began (measured
 #: 2026-10-14: the 22:00 file at 23:15).
-PUBLISH_AFTER = timedelta(minutes=75)
+PUBLISH_AFTER = timedelta(minutes=70)
 MAX_FILE_BYTES = 80 * 1024 * 1024
 MIN_FREE_BYTES = 2 * 1024 ** 3
 CURL_TIMEOUT_SECONDS = 300
 STALE_DOWNLOAD_SECONDS = 3600
-LISTING_TTL_SECONDS = 300.0
-MISS_RETRY_SECONDS = 600.0
+LISTING_TTL_SECONDS = 120.0
+MISS_RETRY_SECONDS = 180.0
 KEEP_HOURS = 96
 CACHE_PATH = ROOT / "data" / "runtime" / "jaxa_ptree_swr_v1.json"
 CACHE_SCHEMA = "jaxa_ptree_swr_v1"
@@ -68,6 +68,7 @@ L2_DIR = "/pub/himawari/L2/PAR"
 _L2_RE = re.compile(r"^H\d\d_(\d{8})_(\d{4})_RFL\d{3}_FLDK\.02801_02401\.nc$")
 #: The server is asked for a newer scan at most this often.
 L2_CHECK_SECONDS = 300.0
+L2_PUBLISH_AFTER = timedelta(minutes=25)
 _L2_TASK = "L2"
 #: JAXA Himawari Cloud Property (user 2026-10-15 「接云」): Level 2, one
 #: 10-minute scan, day-time only, 0.05 deg on its own grid (60N..60S,
@@ -94,6 +95,7 @@ ARP_PUBLISH_AFTER = timedelta(minutes=95)
 ARP_LABEL = "JAXA Himawari 气溶胶（P-Tree 官方）"
 _ARP: dict[str, dict[str, dict[str, Any]]] = {}   # hour ISO -> station -> reading
 _L2_STATE: dict[str, Any] = {"pending": False, "checked": -1e9}
+_L2_SCANS: dict[str, dict[str, float | None]] = {}   # scan ISO -> station -> W/m2
 _CLP: dict[str, dict[str, dict[str, Any]]] = {}   # scan ISO -> station -> reading
 
 _LOCK = threading.Lock()
@@ -101,18 +103,78 @@ _LOCK = threading.Lock()
 # hourly SWR first -- the MOS needs every hour 06..H, so one hour left waiting
 # froze it at 10:00 while 11..13 h sat queued -- then the cloud scan, the
 # aerosol, and last the 10-minute L2 scan, a 28-50 MB file re-asked every
-# L2_CHECK_SECONDS that at ~200 KB/s kept the plain FIFO busy.  Newest first
-# within a kind.
-_PRIORITY = {"SWR": 0, "CLP": 1, "ARP": 2, "L2": 3}
+# L2_CHECK_SECONDS that at ~200 KB/s kept the plain FIFO busy.  Historical L2
+# sub-hourly scans sit at lowest priority so hourly MOS SWR never starves.
+_PRIORITY = {"SWR": 0, "CLP": 1, "ARP": 2, "L2": 3, "L2_SCAN": 4}
 _QUEUE: "queue.PriorityQueue[tuple[int, float, int, Any]]" = queue.PriorityQueue()
 _SEQ = itertools.count()
 _PENDING: set[str] = set()
 _MISSES: dict[str, float] = {}
 _LISTINGS: dict[str, tuple[float, list[str]]] = {}
+_HOST_BACKOFF_SECONDS = 600.0
+_HOST_DOWN_UNTIL: float = 0.0
+_HOST_DOWN_ERROR: str = ""
 _CACHE: dict[str, dict[str, float | None]] | None = None   # hour ISO -> station -> W/m2
 _CACHE_STAMP: int | None = None   # the file's mtime when last folded in
 _WORKER: threading.Thread | None = None
 _STATUS: dict[str, Any] = {}
+# Independent from the board cache: never infer transport times for cached values.
+_RECEIPT_LOCK = threading.Lock()
+_TRANSPORT: dict[str, dict[str, str]] = {}
+_RECEIPT_STATUS: dict[str, Any] = {}
+
+
+def _receipt_clock() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _record_physical(path: str, remote: str, stations: dict, values: dict, *, cloud: bool = False) -> None:
+    """Keep evidence independently; failure cannot change current board/P1 values."""
+    with _RECEIPT_LOCK:
+        transport = _TRANSPORT.pop(path, None)
+    try:
+        if transport is None:
+            raise RuntimeError("actual_download_receipt_missing")
+        match = (_CLP_RE if cloud else _FILE_RE).fullmatch(Path(remote).name)
+        if match is None:
+            raise RuntimeError("physical_product_name_not_supported")
+        stamp = datetime.strptime(match[1] + match[2], "%Y%m%d%H%M" if cloud else "%Y%m%d%H").replace(tzinfo=timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        if cloud:
+            variables = {"cover": {"unit": "1", "statistic": "cloudy_fraction_of_judged_5x5_cells"},
+                         "top_km": {"unit": "km", "statistic": "median_cloud_top_of_cloudy_5x5_cells"},
+                         "optical_thickness": {"unit": "1", "statistic": "median_cloud_optical_thickness_of_cloudy_5x5_cells"}}
+            decoded = values
+        else:
+            variables = {"swr": {"unit": "W m-2", "statistic": "surface_downwelling_shortwave_interval_mean"}}
+            decoded = {station: {"swr": value} for station, value in values.items()}
+        cell_fn = clp_cell if cloud else pixel
+        coordinates = {station: {"latitude": stations[station][0], "longitude": stations[station][1],
+                                "grid_row": cell_fn(*stations[station])[0], "grid_column": cell_fn(*stations[station])[1],
+                                "grid_id": "JAXA_CLP_0.05_2401x2401" if cloud else "JAXA_SWR_0.05_2401x2801",
+                                "spatial_operator": "5x5_qa_screened_box" if cloud else "nearest_cell"}
+                       for station in decoded}
+        from .physical_source_receipts import PhysicalSourceStore
+        record = PhysicalSourceStore().commit(path,
+            source_id="JAXA_HIMAWARI_L2_CLP" if cloud else "JAXA_HIMAWARI_L3_SWR",
+            remote_object_id=remote, **transport, decoded_at_utc=_receipt_clock(),
+            quantity={"time_kind": "instant" if cloud else "interval_mean", "valid_start_utc": iso(stamp),
+                      "valid_end_utc": iso(stamp if cloud else stamp + timedelta(hours=1)),
+                      "sampling_definition": "scan_reference_time" if cloud else "named_hour_start_to_next_hour",
+                      "variables": variables}, stations=coordinates, decoded_values=decoded,
+            decoder_version="jaxa_ptree_clp_box_v1" if cloud else "jaxa_ptree_swr_cell_v1")
+        result = {"state": "RECORDED_CANDIDATE_NOT_OOS", "source_id": record["fact"]["facts"]["source_id"],
+                  "fact_key_sha256": record["fact"]["fact_key_sha256"],
+                  "fact_content_sha256": record["fact"]["content_sha256"],
+                  "observed_durable_at_utc": record["commit"]["observed_durable_at_utc"]}
+    except Exception as exc:
+        # No source data or transport credentials in diagnostics.
+        result = {"state": "EVIDENCE_UNAVAILABLE", "error_type": type(exc).__name__,
+                  "error_code": str(exc)[:160], "checked_at_utc": _receipt_clock()}
+    with _RECEIPT_LOCK:
+        _RECEIPT_STATUS.clear()
+        _RECEIPT_STATUS.update(result)
+
 
 
 def covers(lat: float, lon: float) -> bool:
@@ -138,6 +200,16 @@ def _key(hour: datetime) -> str:
 
 
 def _curl(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    # Launchd services export ALL_PROXY=http://127.0.0.1:1082 for HTTPS, which
+    # breaks implicit FTPS data channels on curl. Try direct first, then proxy.
+    direct = subprocess.run(
+        ["curl", "--noproxy", "*", "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args],
+        capture_output=True, timeout=timeout + 15, check=False,
+    )
+    if direct.returncode == 0:
+        return direct
+    if not (os.environ.get("ALL_PROXY") or os.environ.get("all_proxy")):
+        return direct
     return subprocess.run(
         ["curl", "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args],
         capture_output=True, timeout=timeout + 15, check=False,
@@ -145,12 +217,22 @@ def _curl(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
 
 
 def _listing(directory: str) -> list[str]:
+    global _HOST_DOWN_UNTIL, _HOST_DOWN_ERROR
     hit = _LISTINGS.get(directory)
     if hit and time.monotonic() - hit[0] < LISTING_TTL_SECONDS:
         return hit[1]
+    now = time.monotonic()
+    if now < _HOST_DOWN_UNTIL:
+        raise RuntimeError(_HOST_DOWN_ERROR or f"listing {directory}: host backoff")
     out = _curl("--list-only", f"ftps://{HOST}{directory}/")
     if out.returncode != 0:
-        raise RuntimeError(f"listing {directory}: curl {out.returncode} {out.stderr.decode(errors='replace')[:120]}")
+        err = f"listing {directory}: curl {out.returncode} {out.stderr.decode(errors='replace')[:120]}"
+        if out.returncode in (6, 7, 28, 35, 52, 56):
+            _HOST_DOWN_UNTIL = time.monotonic() + _HOST_BACKOFF_SECONDS
+            _HOST_DOWN_ERROR = err
+        raise RuntimeError(err)
+    _HOST_DOWN_UNTIL = 0.0
+    _HOST_DOWN_ERROR = ""
     names = [line.strip() for line in out.stdout.decode(errors="replace").splitlines() if line.strip()]
     _LISTINGS[directory] = (time.monotonic(), names)
     return names
@@ -193,6 +275,23 @@ def _latest_l2(now: datetime) -> tuple[datetime, str] | None:
     return None
 
 
+def _l2_remote(scan: datetime) -> str | None:
+    """One 10-minute 5 km Level-2 PAR scan on P-Tree, or None when absent."""
+
+    scan = scan.astimezone(timezone.utc)
+    directory = f"{L2_DIR}/{_version(L2_DIR)}/{scan:%Y%m}/{scan:%d}/{scan:%H}"
+    try:
+        names = _listing(directory)
+    except RuntimeError:
+        return None
+    stamp = (scan.strftime("%Y%m%d"), scan.strftime("%H%M"))
+    for name in names:
+        m = _L2_RE.match(name)
+        if m and (m.group(1), m.group(2)) == stamp:
+            return f"{directory}/{name}"
+    return None
+
+
 def clp_cell(lat: float, lon: float) -> tuple[int, int] | None:
     east = lon if lon >= 0.0 else lon + 360.0
     r = round((CLP_UPPER_LAT - lat) / STEP)
@@ -229,8 +328,10 @@ def _download(remote: str) -> str:
         # A transfer the server closes early (curl 18, seen 2026-10-15) is
         # tried once more; anything else fails at once.
         for _attempt in range(2):
+            request_started = _receipt_clock()
             got = _curl("--max-filesize", str(MAX_FILE_BYTES), "-o", path, f"ftps://{HOST}{remote}",
                         timeout=CURL_TIMEOUT_SECONDS)
+            response_completed = _receipt_clock()
             if got.returncode != 18:
                 break
         if got.returncode != 0:
@@ -240,6 +341,11 @@ def _download(remote: str) -> str:
         # of tmp*.nc by 2026-10-26.
         os.unlink(path)
         raise
+    if _FILE_RE.fullmatch(Path(remote).name) or _CLP_RE.fullmatch(Path(remote).name):
+        with _RECEIPT_LOCK:
+            if len(_TRANSPORT) < 4:
+                _TRANSPORT[path] = {"request_started_at_utc": request_started,
+                                    "response_completed_at_utc": response_completed}
     return path
 
 
@@ -307,8 +413,11 @@ def read_clp_file(remote: str, stations: dict[str, tuple[float, float]]) -> dict
                     "top_km": round(float(np.nanmedian(top)), 1) if top.size and np.isfinite(top).any() else None,
                     "optical_thickness": round(float(np.nanmedian(cot)), 1) if cot.size and np.isfinite(cot).any() else None,
                 }
+        _record_physical(path, remote, stations, out, cloud=True)
         return out
     finally:
+        with _RECEIPT_LOCK:
+            _TRANSPORT.pop(path, None)
         try:
             os.unlink(path)
         except OSError:
@@ -421,8 +530,65 @@ def read_file(remote: str, stations: dict[str, tuple[float, float]]) -> dict[str
                     raise RuntimeError(f"grid axis disagrees at {station}")
                 raw = int(swr[r, c])
                 out[station] = None if raw == missing else round(raw * scale, 1)
+            try:
+                from .sat_kt_ring_extractor import extract_kt_ring_regular_latlon  # noqa: PLC0415
+                from .sat_kt_ring_store import record_kt_ring_batch_safe  # noqa: PLC0415
+
+                fname = Path(remote).name
+                m_l3 = _FILE_RE.fullmatch(fname)
+                m_l2 = _L2_RE.fullmatch(fname)
+                scan_dt = None
+                src_id = "JAXA_HIMAWARI_L3_SWR"
+                if m_l3 is not None:
+                    scan_dt = datetime.strptime(m_l3[1] + m_l3[2], "%Y%m%d%H").replace(tzinfo=timezone.utc) + timedelta(minutes=30)
+                elif m_l2 is not None:
+                    scan_dt = datetime.strptime(m_l2[1] + m_l2[2], "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+                    src_id = "JAXA_HIMAWARI_L2_SWR"
+                if scan_dt is not None:
+                    ring_rows: list[dict[str, Any]] = []
+                    pad_r, pad_c = 18, 22
+                    for station, (lat_v, lon_v) in stations.items():
+                        cell = pixel(lat_v, lon_v)
+                        if cell is None:
+                            continue
+                        rr, cc = cell
+                        r0, r1 = max(0, rr - pad_r), min(ROWS, rr + pad_r + 1)
+                        c0, c1 = max(0, cc - pad_c), min(COLS, cc + pad_c + 1)
+                        sub_swr = np.asarray(swr[r0:r1, c0:c1])
+                        sub_lat = np.asarray(lat_axis[r0:r1], dtype=float)
+                        sub_lon = np.asarray(lon_axis[c0:c1], dtype=float)
+                        ext = extract_kt_ring_regular_latlon(
+                            sub_swr,
+                            sub_lat,
+                            sub_lon,
+                            station_lat=float(lat_v),
+                            station_lon=float(lon_v),
+                            dt_utc=scan_dt,
+                            scale=scale,
+                            offset=0.0,
+                            fill_values=(float(missing),),
+                            half_box=1,
+                        )
+                        if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
+                            ring_rows.append({
+                                "station_id": station,
+                                "scan_utc": scan_dt,
+                                "source_id": src_id,
+                                "kt_0": ext["kt_0"],
+                                "valid_mask_u16": ext["valid_mask_u16"],
+                                "packed_bytes": ext["packed_bytes"],
+                            })
+                    if ring_rows:
+                        record_kt_ring_batch_safe(ring_rows)
+            except Exception:  # noqa: BLE001 -- passive kt_ring MUST NEVER affect live JAXA P-Tree SWR
+                pass
+        # L2 SWR and aerosol are deliberately outside this hourly evidence contract.
+        if _FILE_RE.fullmatch(Path(remote).name):
+            _record_physical(path, remote, stations, out)
         return out
     finally:
+        with _RECEIPT_LOCK:
+            _TRANSPORT.pop(path, None)
         try:
             os.unlink(path)
         except OSError:
@@ -444,7 +610,11 @@ def _absorb(doc: dict[str, Any]) -> None:
         _CLP.setdefault(key, values)
     for key, values in (doc.get("arp") or {}).items():
         _ARP.setdefault(key, values)
+    for key, values in (doc.get("l2_scans") or {}).items():
+        _L2_SCANS.setdefault(key, values)
     latest = doc.get("l2_latest")
+    if isinstance(latest, dict) and latest.get("scan_utc") and isinstance(latest.get("values"), dict):
+        _L2_SCANS.setdefault(str(latest["scan_utc"]), latest["values"])
     mine = _L2_STATE.get("latest") or {}
     if isinstance(latest, dict) and str(latest.get("scan_utc") or "") > str(mine.get("scan_utc") or ""):
         _L2_STATE["latest"] = latest
@@ -491,11 +661,14 @@ def _persist(cache: dict[str, dict[str, float | None]]) -> None:
                 _CLP.pop(stale, None)
             for stale in set(_ARP) - set(sorted(_ARP)[-KEEP_HOURS:]):
                 _ARP.pop(stale, None)
+            for stale in set(_L2_SCANS) - set(sorted(_L2_SCANS)[-KEEP_HOURS:]):
+                _L2_SCANS.pop(stale, None)
             fd, temporary = tempfile.mkstemp(dir=CACHE_PATH.parent, prefix=CACHE_PATH.name, suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 json.dump({"schema": CACHE_SCHEMA, "written_at_utc": datetime.now(timezone.utc)
                            .strftime("%Y-%m-%dT%H:%M:%SZ"), "hours": cache,
-                           "l2_latest": _L2_STATE.get("latest"), "clp": _CLP, "arp": _ARP}, out, sort_keys=True)
+                           "l2_latest": _L2_STATE.get("latest"), "l2_scans": _L2_SCANS,
+                           "clp": _CLP, "arp": _ARP}, out, sort_keys=True)
             os.replace(temporary, CACHE_PATH)
             _CACHE_STAMP = CACHE_PATH.stat().st_mtime_ns
         finally:
@@ -517,7 +690,10 @@ def _read_latest_l2() -> None:
         if error:
             _STATUS.update(l2_error=error)
         if values is not None and found is not None:
-            _L2_STATE["latest"] = {"scan_utc": found[0].strftime("%Y-%m-%dT%H:%MZ"), "file": found[1],
+            scan_key = found[0].strftime("%Y-%m-%dT%H:%MZ")
+            _load()
+            _L2_SCANS[scan_key] = values
+            _L2_STATE["latest"] = {"scan_utc": scan_key, "file": found[1],
                                    "read_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                    "values": values}
             _persist(_load())
@@ -567,6 +743,26 @@ def _read_arp(hour: datetime) -> None:
         _persist(_load())
 
 
+def _read_l2_scan(scan: datetime) -> None:
+    key = "L2_SCAN:" + _clp_key(scan)
+    try:
+        remote = _l2_remote(scan)
+        values = read_file(remote, _fleet()) if remote else None
+        error = None
+    except Exception as exc:  # noqa: BLE001 -- asked again after MISS_RETRY_SECONDS
+        values, error = None, f"{type(exc).__name__}: {str(exc)[:120]}"
+    with _LOCK:
+        _PENDING.discard(key)
+        if values is None:
+            _MISSES[key] = time.monotonic()
+            if error:
+                _STATUS.update(l2_error=error)
+            return
+        _load()
+        _L2_SCANS[_clp_key(scan)] = values
+        _persist(_load())
+
+
 def _enqueue(kind: str, task: Any, when: datetime | None = None) -> None:
     _QUEUE.put((_PRIORITY[kind], -when.timestamp() if when else 0.0, next(_SEQ), task))
 
@@ -576,6 +772,9 @@ def _work() -> None:
         hour = _QUEUE.get()[-1]
         if hour == _L2_TASK:
             _read_latest_l2()
+            continue
+        if isinstance(hour, tuple) and hour[0] == "L2_SCAN":
+            _read_l2_scan(hour[1])
             continue
         if isinstance(hour, tuple) and hour[0] == "ARP":
             _read_arp(hour[1])
@@ -599,6 +798,8 @@ def _work() -> None:
             cache = _load()
             cache[key] = values
             _persist(cache)
+            _STATUS.pop("last_error", None)
+            _STATUS.pop("last_error_hour", None)
             _STATUS.update(last_read_hour=key, last_read_at_utc=datetime.now(timezone.utc)
                            .strftime("%Y-%m-%dT%H:%M:%SZ"))
 
@@ -628,6 +829,8 @@ def measured(station: str, hours: list[datetime]) -> dict[str, float | None]:
 
 def _ensure_worker() -> None:
     global _WORKER
+    if os.environ.get("PM_BOARD_SAT_CACHE_ONLY") == "1":
+        return
     if _WORKER is None or not _WORKER.is_alive():
         _WORKER = threading.Thread(target=_work, name="jaxa-ptree-swr", daemon=True)
         _WORKER.start()
@@ -703,9 +906,35 @@ def latest(station: str) -> dict[str, Any] | None:
                 "read_at_utc": got.get("read_at_utc")}
 
 
-def status() -> dict[str, Any]:
+def l2_scans(station: str, scans: list[datetime]) -> dict[str, float | None]:
+    """scan (``YYYY-MM-DDTHH:MMZ``) -> W/m2 for the 10-minute L2 scans already
+    read; the others are queued at lowest priority behind hourly SWR/CLP/ARP,
+    newest first.  Never waits on the network."""
+
+    out: dict[str, float | None] = {}
+    now = time.monotonic()
     with _LOCK:
-        return dict(_STATUS, pending=len(_PENDING))
+        _ensure_worker()
+        _load()
+        for scan in sorted(scans, reverse=True):
+            key = _clp_key(scan)
+            if key in _L2_SCANS:
+                if station.upper() in _L2_SCANS[key]:
+                    out[key] = _L2_SCANS[key][station.upper()]
+                continue
+            task = "L2_SCAN:" + key
+            if task in _PENDING or now - _MISSES.get(task, -1e9) < MISS_RETRY_SECONDS:
+                continue
+            _PENDING.add(task)
+            _enqueue("L2_SCAN", ("L2_SCAN", scan.astimezone(timezone.utc)), scan)
+    return out
+
+
+def status() -> dict[str, Any]:
+    with _RECEIPT_LOCK:
+        receipt = dict(_RECEIPT_STATUS)
+    with _LOCK:
+        return dict(_STATUS, pending=len(_PENDING), physical_evidence=receipt)
 
 
 def newest_hour() -> str | None:
@@ -717,6 +946,6 @@ def newest_hour() -> str | None:
         return max(cache) if cache else None
 
 
-__all__ = ["ARP_LABEL", "ARP_PUBLISH_AFTER", "CLP_PUBLISH_AFTER", "CLP_TYPES", "LABEL", "PUBLISH_AFTER", "aerosol",
-           "clouds", "clp_cell", "covers", "read_arp_file",
+__all__ = ["ARP_LABEL", "ARP_PUBLISH_AFTER", "CLP_PUBLISH_AFTER", "CLP_TYPES", "L2_PUBLISH_AFTER", "LABEL", "PUBLISH_AFTER", "aerosol",
+           "clouds", "clp_cell", "covers", "l2_scans", "read_arp_file",
            "hour_start", "latest", "measured", "newest_hour", "pixel", "read_clp_file", "read_file", "read_hour", "status"]

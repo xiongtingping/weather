@@ -198,6 +198,8 @@ def _http_get(url: str, *, max_bytes: int = MAX_NC_BYTES) -> tuple[bytes, dict[s
 def decode_mdssftd_nc4_bytes(
     nc_bytes: bytes,
     stations: tuple[str, ...] = ALL_STATIONS,
+    *,
+    scan_utc: datetime | None = None,
 ) -> tuple[dict[str, float | None], dict[str, dict[str, Any]]]:
     """Decode one NetCDF4/HDF5 MDSSFTD IODC frame for all requested stations."""
     if len(nc_bytes) > MAX_NC_BYTES:
@@ -250,6 +252,38 @@ def decode_mdssftd_nc4_bytes(
                 "grid_lon": round(float(lon[j]), 4),
                 "spatial_operator": op,
             }
+        if scan_utc is not None:
+            try:
+                from .sat_kt_ring_extractor import extract_kt_ring_regular_latlon  # noqa: PLC0415
+                from .sat_kt_ring_store import record_kt_ring_batch_safe  # noqa: PLC0415
+
+                ring_rows: list[dict[str, Any]] = []
+                for sid, gm in grid_meta.items():
+                    ext = extract_kt_ring_regular_latlon(
+                        arr2d,
+                        lat,
+                        lon,
+                        station_lat=float(gm["latitude"]),
+                        station_lon=float(gm["longitude"]),
+                        dt_utc=scan_utc,
+                        scale=scale,
+                        offset=offset,
+                        fill_values=(float(fill),),
+                        half_box=1,
+                    )
+                    if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
+                        ring_rows.append({
+                            "station_id": sid,
+                            "scan_utc": scan_utc,
+                            "source_id": NATIVE_SOURCE_ID,
+                            "kt_0": ext["kt_0"],
+                            "valid_mask_u16": ext["valid_mask_u16"],
+                            "packed_bytes": ext["packed_bytes"],
+                        })
+                if ring_rows:
+                    record_kt_ring_batch_safe(ring_rows)
+            except Exception:  # noqa: BLE001 -- passive kt_ring MUST NEVER affect live IODC SWR
+                pass
         return values, grid_meta
 
 
@@ -268,7 +302,7 @@ def fetch_frame(
     started = _utc_iso(datetime.now(timezone.utc))
     raw_nc, headers = fetcher(url, max_bytes=MAX_NC_BYTES)
     completed = _utc_iso(datetime.now(timezone.utc))
-    values, grid_meta = decode_mdssftd_nc4_bytes(raw_nc, stations=stations)
+    values, grid_meta = decode_mdssftd_nc4_bytes(raw_nc, stations=stations, scan_utc=dt_utc)
     return {
         "scan_utc": _scan_key(dt_utc),
         "url": url,
