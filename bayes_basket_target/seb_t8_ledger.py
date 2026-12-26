@@ -1363,10 +1363,17 @@ def decompose_exact_mu_lock(
         ("base:kf", "日内卡尔曼漂移", comp["kf_term"]),
         ("base:pec", "M4佩克莱修正", comp["pec_term"]),
     )
+    warm_total_raw = 0.0
+    cool_total_raw = 0.0
     for skey, lbl, val in base_traj_items:
-        channels_raw["traj_base_c"] += float(val)
-        if abs(val) >= 0.0005:
-            subitems["traj_base_c"].append({"key": skey, "label": lbl, "val": round(float(val), 5)})
+        fval = float(val)
+        channels_raw["traj_base_c"] += fval
+        if fval > 0.0:
+            warm_total_raw += fval
+        elif fval < 0.0:
+            cool_total_raw += fval
+        if abs(fval) >= 0.0005:
+            subitems["traj_base_c"].append({"key": skey, "label": lbl, "val": round(fval, 5)})
 
     slot_terms = comp["slot_terms"]
     for j in range(len(slot_terms)):
@@ -1375,6 +1382,10 @@ def decompose_exact_mu_lock(
         if ch_key not in channels_raw:
             ch_key = "traj_base_c"
         channels_raw[ch_key] += val
+        if val > 0.0:
+            warm_total_raw += val
+        elif val < 0.0:
+            cool_total_raw += val
         if abs(val) >= 0.0005:
             subitems[ch_key].append({"key": f"slot:{j}", "label": lbl, "val": round(val, 5)})
 
@@ -1406,6 +1417,8 @@ def decompose_exact_mu_lock(
         "t8_channels": t8_channels,
         "t8_subitems": subitems,
         "t8_evidence": t8_evidence,
+        "t8_warm_total_c": round(warm_total_raw, 5),
+        "t8_cool_total_c": round(cool_total_raw, 5),
         "rho_static": float(comp["rho0"]),
         "rho_effective": float(comp["rho"]),
         "mu_reconstructed_c": round(mu_reconstructed, 10),

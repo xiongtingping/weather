@@ -113,6 +113,9 @@ def test_exact_mu_lock_closure_all_48_stations_both_modes() -> None:
                     max_err = max(max_err, dec["closure_err_c"])
                     reconstructed = float(kw["c_fut_max_c"]) + sum(dec["t8_channels"].values())
                     assert abs(reconstructed - float(res["mu_fut_c"])) < 5e-5
+                    assert dec["t8_warm_total_c"] >= 0.0
+                    assert dec["t8_cool_total_c"] <= 0.0
+                    assert abs((dec["t8_warm_total_c"] + dec["t8_cool_total_c"]) - sum(dec["t8_channels"].values())) < 5e-5
                     for ch_key, ch_val in dec["t8_channels"].items():
                         sub_sum = sum(float(x["val"]) for x in dec["t8_subitems"][ch_key])
                         # Subitems omit tiny terms < 0.0005°C, so tolerance matches display floor * max slots

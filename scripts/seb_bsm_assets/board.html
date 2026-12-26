@@ -865,9 +865,14 @@ function draw(){
     return [];
   };
 
-  const warmTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0);
-  const coolTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0);
   const t8Subs=(sab.t8_subitems && typeof sab.t8_subitems==='object')?sab.t8_subitems:null;
+  const subFlat=t8Subs?CH_ORDER.flatMap(c=>Array.isArray(t8Subs[c.key])?t8Subs[c.key]:[]):[];
+  const warmTot=typeof sab.t8_warm_total_c==='number'&&isFinite(sab.t8_warm_total_c)
+    ?sab.t8_warm_total_c
+    :(t8Subs?subFlat.reduce((s,x)=>s+((Number(x?.val)||0)>0?Number(x.val):0),0):CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0));
+  const coolTot=typeof sab.t8_cool_total_c==='number'&&isFinite(sab.t8_cool_total_c)
+    ?sab.t8_cool_total_c
+    :(t8Subs?subFlat.reduce((s,x)=>s+((Number(x?.val)||0)<0?Number(x.val):0),0):CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0));
   const buildSubNodes=(chKey,chVal)=>{
     const rawArr=(t8Subs&&Array.isArray(t8Subs[chKey]))?t8Subs[chKey].filter(x=>x&&Math.abs(Number(x.val)||0)>=0.0005):[];
     if(!rawArr.length)return [el('span',{class:'muted',style:'font-size:10.5px'},'0.00°（当前无激活子项）')];
@@ -906,7 +911,7 @@ function draw(){
   main.appendChild(el('div',{class:'panel'},[
     el('div',{class:'panel-hd'},[
       el('h2',{title:'盘前基准高点 c_fut_max + Σ6通道 = 综合物理中心 μ_lock；触发破云或平流突破时叠可选右尾补涨 Δμ_break / Δμ_adv'},hasAnyFork?'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心 · 含可选三态突破）':'今日最高温 6 大物理拆解（盘前基准高点 + 6通道 = 综合物理中心）'),
-      el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,el('span',{class:'pill bad'},`推温 ${fmtDTV(warmTot,2)}`),el('span',{class:'pill ok'},`压温 ${fmtDTV(coolTot,2)}`),el('span',{class:'pill lock'},hasT8Ch?(closureErr!=null&&closureErr<0.001?`精准闭环（误差 <${isF?'0.002°F':'0.001°C'}）`:`净贡献 ${fmtDTV(chSum,2)}`):'旧快照估算')])
+      el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,el('span',{class:'pill bad',title:`全部正向推温原子子项合计 ${fmtDT(warmTot,4)}（不因同通道内正负抵消被隐藏）；推温 + 压温 = 净贡献 ${fmtDT(chSum,4)}`},`推温 ${fmtDTV(warmTot,2)}`),el('span',{class:'pill ok',title:`全部负向压温原子子项合计 ${fmtDT(coolTot,4)}（不因同通道内正负抵消被隐藏）；推温 + 压温 = 净贡献 ${fmtDT(chSum,4)}`},`压温 ${fmtDTV(coolTot,2)}`),el('span',{class:'pill lock'},hasT8Ch?(closureErr!=null&&closureErr<0.001?`精准闭环（误差 <${isF?'0.002°F':'0.001°C'}）`:`净贡献 ${fmtDTV(chSum,2)}`):'旧快照估算')])
     ]),
     buildWaterfallSvg(),
     wfEvTbl

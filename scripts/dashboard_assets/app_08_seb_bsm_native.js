@@ -943,9 +943,14 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
     return [];
   };
 
-  const warmTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0);
-  const coolTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0);
   const t8Subs=(sab.t8_subitems && typeof sab.t8_subitems==='object')?sab.t8_subitems:null;
+  const subFlat=t8Subs?CH_ORDER.flatMap(c=>Array.isArray(t8Subs[c.key])?t8Subs[c.key]:[]):[];
+  const warmTot=typeof sab.t8_warm_total_c==='number'&&isFinite(sab.t8_warm_total_c)
+    ?sab.t8_warm_total_c
+    :(t8Subs?subFlat.reduce((s,x)=>s+((Number(x?.val)||0)>0?Number(x.val):0),0):CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0));
+  const coolTot=typeof sab.t8_cool_total_c==='number'&&isFinite(sab.t8_cool_total_c)
+    ?sab.t8_cool_total_c
+    :(t8Subs?subFlat.reduce((s,x)=>s+((Number(x?.val)||0)<0?Number(x.val):0),0):CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0));
   const buildSubNodes=(chKey,chVal)=>{
     const rawArr=(t8Subs&&Array.isArray(t8Subs[chKey]))?t8Subs[chKey].filter(x=>x&&Math.abs(Number(x.val)||0)>=0.0005):[];
     if(!rawArr.length)return [el('span',{class:'muted',style:'font-size:10.5px'},'0.00°（当前无激活子项）')];
@@ -987,8 +992,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
       el('div',{style:'display:flex;gap:5px;flex-wrap:wrap'},[
         sebMean!=null?el('span',{class:'pill teal',title:sebMeanTip},`均值 ${fmtT(sebMean,2)}`):null,
         sebVar!=null?el('span',{class:`pill ${sebVb.cls}`,title:sebVarTip},`方差 ${fmtVar(sebVar,3)}${tU2} · ${sebVb.lbl}`):null,
-        el('span',{class:'pill bad'},`推温 ${fmtDTV(warmTot,2)}`),
-        el('span',{class:'pill ok'},`压温 ${fmtDTV(coolTot,2)}`),
+        el('span',{class:'pill bad',title:`全部正向推温原子子项合计 ${fmtDT(warmTot,4)}（不因同通道内正负抵消被隐藏）；推温 + 压温 = 净贡献 ${fmtDT(chSum,4)}`},`推温 ${fmtDTV(warmTot,2)}`),
+        el('span',{class:'pill ok',title:`全部负向压温原子子项合计 ${fmtDT(coolTot,4)}（不因同通道内正负抵消被隐藏）；推温 + 压温 = 净贡献 ${fmtDT(chSum,4)}`},`压温 ${fmtDTV(coolTot,2)}`),
         el('span',{class:'pill lock'},hasT8Ch?(closureErr!=null&&closureErr<0.001?`精准闭环（误差 <${isF?'0.002°F':'0.001°C'}）`:`净贡献 ${fmtDTV(chSum,2)}`):'旧快照估算')
       ])
     ]),

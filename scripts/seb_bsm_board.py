@@ -426,6 +426,8 @@ def _compute_stage_a_bsm_fusion(
     last_channels: dict[str, float] = {k: 0.0 for k in t8_ledger.T8_CHANNEL_KEYS}
     last_subitems: dict[str, list[dict[str, Any]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
     last_evidence: dict[str, list[dict[str, Any]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
+    last_warm_total_c = 0.0
+    last_cool_total_c = 0.0
     last_active_flags: dict[str, Any] = t8_ledger.resolve_t8_active_flags(art)
     last_f16: dict = {}
     last_raw_text: str | None = None
@@ -745,6 +747,8 @@ def _compute_stage_a_bsm_fusion(
             last_channels = ch_i
             last_subitems = t8_dec_i["t8_subitems"]
             last_evidence = t8_dec_i["t8_evidence"]
+            last_warm_total_c = float(t8_dec_i["t8_warm_total_c"])
+            last_cool_total_c = float(t8_dec_i["t8_cool_total_c"])
             last_active_flags = t8_dec_i["t8_active_flags"]
             last_f16 = f16_i
             last_raw_text = rep.get("raw_text")
@@ -827,6 +831,8 @@ def _compute_stage_a_bsm_fusion(
         "t8_channels": last_channels,
         "t8_subitems": last_subitems,
         "t8_evidence": last_evidence,
+        "t8_warm_total_c": last_warm_total_c,
+        "t8_cool_total_c": last_cool_total_c,
         "t8_active_flags": last_active_flags,
         "kalman_state": last_res.get("kalman_state"),
         "mixture": {
@@ -1959,6 +1965,7 @@ def _build_unlocked(
                     and isinstance(prev["stage_a_bsm"].get("t8_channels"), dict)
                     and isinstance(prev["stage_a_bsm"].get("t8_subitems"), dict)
                     and isinstance(prev["stage_a_bsm"].get("t8_evidence"), dict)
+                    and "t8_warm_total_c" in prev["stage_a_bsm"]
                     and isinstance(prev["stage_a_bsm"].get("mixture"), dict)
                     and "kalman_state" in prev["stage_a_bsm"]
                     and "pi_adv" in prev["stage_a_bsm"]["mixture"]
