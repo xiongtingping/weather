@@ -1872,8 +1872,8 @@ function sdObsShiftPanel(day){
     if(frontalExempt){
       return {list: hList, label: `锁峰豁免 · ${fmtHrs(hList, [])}`, tip: `当前锋面锁峰豁免（p_peak_locked=${fmtPct(hybSeb.p_peak_locked)}），外框 ${fmtHrs(hList, [])} 全段可入场`};
     }
-    const minT = HS.min_entry_tau != null ? Number(HS.min_entry_tau) : null;
-    const maxH2p = HS.max_entry_hours_to_peak != null ? Number(HS.max_entry_hours_to_peak) : null;
+    const minT = (HS.min_entry_tau != null && isFinite(Number(HS.min_entry_tau)) && Number(HS.min_entry_tau) > 0) ? Number(HS.min_entry_tau) : null;
+    const maxH2p = (HS.max_entry_hours_to_peak != null && isFinite(Number(HS.max_entry_hours_to_peak)) && Number(HS.max_entry_hours_to_peak) > 0) ? Number(HS.max_entry_hours_to_peak) : null;
     const tTau = minT != null ? tauCrossHour(minT, hMin, hMax) : null;
     const tH2p = (maxH2p != null && tPeakEst != null) ? Math.max(hMin, tPeakEst - maxH2p) : null;
     let startF = null;
@@ -1881,11 +1881,13 @@ function sdObsShiftPanel(day){
     else if(tTau != null) startF = tTau;
     else if(tH2p != null) startF = tH2p;
     if(startF == null) return {list: hList, label: fmtHrs(hList, []), tip: `安全外框 ${fmtHrs(hList, [])}（等待当日 τ / 峰值曲线）`};
-    if(startF > hMax + 1e-6) return {list: [], label: "今日无窗口", tip: `按 τ≥${fmtPct(minT)} & 距峰≤${maxH2p}h 推算，今日未达准入窗口`};
+    if(startF > hMax + 1e-6) return {list: [], label: "今日无窗口", tip: maxH2p != null ? `按 τ≥${fmtPct(minT)} & 距峰≤${maxH2p}h 推算，今日未达准入窗口` : `按单一 τ≥${fmtPct(minT)} 推算，今日未达准入窗口`};
     const effList = hList.filter(h => h + 0.99 >= startF - 1e-6);
     const endLabel = `${String(hMax).padStart(2, "0")}:59`;
     const lbl = `${fmtHM(startF)}–${endLabel}`;
-    const tip = `今日实际可入场时段（由 τ≥${fmtPct(minT)}${tTau != null ? `→${fmtHM(tTau)}` : ""} 与 距峰≤${maxH2p ?? "—"}h${tH2p != null ? `→${fmtHM(tH2p)}` : ""}${tPeakEst != null ? `，预计峰 ${fmtHM(tPeakEst)}` : ""} 取较晚者推算；锋面锁峰可提前）`;
+    const tip = maxH2p != null
+      ? `今日实际可入场时段（由 τ≥${fmtPct(minT)}${tTau != null ? `→${fmtHM(tTau)}` : ""} 与 距峰≤${maxH2p}h${tH2p != null ? `→${fmtHM(tH2p)}` : ""}${tPeakEst != null ? `，预计峰 ${fmtHM(tPeakEst)}` : ""} 取较晚者推算；锋面锁峰可提前）`
+      : `今日实际可入场时段（单一 τ≥${fmtPct(minT)}${tTau != null ? `→${fmtHM(tTau)}` : ""}，无时钟硬限；安全外框 ${fmtHrs(hList, [])}，锋面锁峰可提前）`;
     return {list: effList, label: lbl, tip};
   })();
   const dynSchedB = (() => {
@@ -1894,7 +1896,8 @@ function sdObsShiftPanel(day){
     const hMin = hList[0], hMax = hList[hList.length - 1];
     const tMain = S.min_tau_b != null ? tauCrossHour(Number(S.min_tau_b), hMin, hMax) : null;
     const tNearTau = S.near_peak_tau_b != null ? tauCrossHour(Number(S.near_peak_tau_b), hMin, hMax) : null;
-    const tNearH2p = (S.near_peak_h2p_b != null && tPeakEst != null) ? Math.max(hMin, tPeakEst - Number(S.near_peak_h2p_b)) : null;
+    const nearH2pB = (S.near_peak_h2p_b != null && isFinite(Number(S.near_peak_h2p_b)) && Number(S.near_peak_h2p_b) > 0) ? Number(S.near_peak_h2p_b) : null;
+    const tNearH2p = (nearH2pB != null && tPeakEst != null) ? Math.max(hMin, tPeakEst - nearH2pB) : null;
     const tNear = (tNearTau != null && tNearH2p != null) ? Math.max(tNearTau, tNearH2p) : null;
     let startF = null;
     if(tMain != null && tNear != null) startF = Math.min(tMain, tNear);
@@ -1910,15 +1913,19 @@ function sdObsShiftPanel(day){
     const hList = hybHrs.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
     if(!hList.length) return {list: [], label: "单桶未触发时", tip: ""};
     const hMin = hList[0], hMax = hList[hList.length - 1];
-    const t2b = HS.min_tau_2b != null ? tauCrossHour(Number(HS.min_tau_2b), hMin, hMax) : null;
-    const tH2p = (HS.max_entry_hours_to_peak != null && tPeakEst != null) ? Math.max(hMin, tPeakEst - Number(HS.max_entry_hours_to_peak)) : null;
+    const minT2B = (HS.min_tau_2b != null && isFinite(Number(HS.min_tau_2b)) && Number(HS.min_tau_2b) > 0) ? Number(HS.min_tau_2b) : null;
+    const maxH2p2B = (HS.max_entry_hours_to_peak != null && isFinite(Number(HS.max_entry_hours_to_peak)) && Number(HS.max_entry_hours_to_peak) > 0) ? Number(HS.max_entry_hours_to_peak) : null;
+    const t2b = minT2B != null ? tauCrossHour(minT2B, hMin, hMax) : null;
+    const tH2p = (maxH2p2B != null && tPeakEst != null) ? Math.max(hMin, tPeakEst - maxH2p2B) : null;
     const startF = (t2b != null && tH2p != null) ? Math.max(t2b, tH2p) : (t2b ?? tH2p);
     if(startF == null) return {list: hList, label: "单桶未触发时", tip: ""};
     const effList = hList.filter(h => h + 0.99 >= startF - 1e-6);
     return {
       list: effList,
       label: `${fmtHM(startF)}–${String(hMax).padStart(2, "0")}:59`,
-      tip: `单桶未触发时评估；按今日 τ≥${fmtPct(HS.min_tau_2b)} 与距峰门推算`,
+      tip: maxH2p2B != null
+        ? `单桶未触发时评估；按今日 τ≥${fmtPct(minT2B)} 与距峰≤${maxH2p2B}h 取较晚者推算`
+        : `单桶未触发时评估；按今日单一 τ≥${fmtPct(minT2B)}${t2b != null ? `→${fmtHM(t2b)}` : ""}（无时钟硬限）推算`,
     };
   })();
   const hrsA = new Set(dynSchedA.list);
@@ -2526,15 +2533,18 @@ function sdObsShiftPanel(day){
     const fmtK = (v, d = 2) => (v != null && isFinite(Number(v))) ? Number(v).toFixed(d) : "—";
     const laneCard = ({cls, title, scope, hours, hoursTip, pills, rows, foot}) => `<section class="sd-sg-card ${cls}">
       <div class="sd-sg-hd">
-        <div class="sd-sg-hd-l"><span class="sd-sg-title">${sdEsc(title)}</span><span class="sd-sg-scope">${sdEsc(scope)}</span></div>
-        <span class="sd-sg-hrs mono"${hoursTip ? ` title="${sdEsc(hoursTip)}"` : ""}>${sdEsc(hours)}</span>
+        <div class="sd-sg-hd-top">
+          <span class="sd-sg-title">${sdEsc(title)}</span>
+          <span class="sd-sg-hrs mono"${hoursTip ? ` title="${sdEsc(hoursTip)}"` : ""}>${sdEsc(hours)}</span>
+        </div>
+        <div class="sd-sg-hd-sub"><span class="sd-sg-scope">${sdEsc(scope)}</span></div>
       </div>
       <div class="sd-sg-pills">${pills.join("")}</div>
-      <div class="sd-sg-rows">${rows.join("")}</div>
+      ${rows.join("")}
       <div class="sd-sg-foot">${foot}</div>
     </section>`;
 
-    const holdFoot = `<span class="sd-sg-badge hold">持有结算</span><span>无独立止损/止盈 · 锁胜后自动 0.999 回收</span>`;
+    const holdFoot = `<div class="sd-sg-foot-hd"><span class="sd-sg-badge hold">持有结算</span></div><div class="sd-sg-foot-txt">无独立止损/止盈 · 锁胜后自动 0.999 回收</div>`;
     const dedupChips = !enableB
       ? [chip("双线独立并行：早盘偏移A + 众数桶车道", "ok"), chip("众数桶零OBS拦截", "ok"), chip("双桶兜底已关停", "muted")]
       : (S.dedup_mode === "decouple_a_yield_b"
@@ -2577,7 +2587,7 @@ function sdObsShiftPanel(day){
         ...tauPillA,
         ...(hasVarGateA ? [pill("精度门", "0参 σ²_P0≤Med_s (I-1a)")] : []),
         pill("卖一", `${fmtAsk(S.min_ask_a)}–${fmtAsk(S.max_ask_a)}`),
-        pill("平注", fmtUsd(S.stake_usdc_a)),
+        pill("平注", `${fmtUsd(S.stake_usdc_a)}${S.taker_require_min_order_shares_a === false ? " · 免5股" : ""}`),
       ],
       rows: [
         row("信号", `<b>P_seb</b> 众数偏离 ${sdEsc(baseLabelShort)} <b class="mono">${sdEsc(zonesA)}</b> 档（领先 <b class="mono">≥${sdEsc(fmtPct(S.min_seb_shift_lead_a))}</b>${S.record_zone_zero_control ? "，0 档仅对照" : ""}）；${sdEsc(agreeItemsA.join("、"))}不得反向`),
@@ -2633,8 +2643,8 @@ function sdObsShiftPanel(day){
       ? "P1 < 实得卖价（0参现值止损）"
       : (HS.stop_policy === "p1_mid" ? "P1 ≤ 止损中价（纯P1）" : "双模 ≤ 止损中价");
     const stopFoot = HS.enable_stop_loss === true
-      ? `<span class="sd-sg-badge stop">FAK 止损</span><span><b class="mono">${sdEsc(fmtHrs(HS.stop_local_hours, []))}</b> ${HS.stop_require_newer_evidence_hour ? "证据更新后" : ""}买一低于入场且死桶或${stopPolicyTxt}（点差 ≤${sdEsc(fmtAsk(HS.max_stop_spread))} · 买一 ≥${sdEsc(fmtAsk(HS.stop_min_bid))} · 深 ≥${sdEsc(String(HS.stop_min_bid_depth_shares ?? "—"))} 股，自动撤 0.999）；止损/死桶下小时独立复入（≤${sdEsc(String(HS.max_entries_per_station_day ?? "—"))} 轮，禁重买旧桶）</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}`
-      : `<span class="sd-sg-badge off">${HS.enable_stop_loss === false ? "止损关闭" : "止损待更新"}</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}`;
+      ? `<div class="sd-sg-foot-hd"><span class="sd-sg-badge stop">FAK 止损</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}<span class="sd-sg-foot-meta mono">${sdEsc(fmtHrs(HS.stop_local_hours, []))} · ≤${sdEsc(String(HS.max_entries_per_station_day ?? "—"))} 轮复入</span></div><div class="sd-sg-foot-txt">${HS.stop_require_newer_evidence_hour ? "证据更新后" : ""}买一低于入场且死桶或${stopPolicyTxt}（点差 ≤${sdEsc(fmtAsk(HS.max_stop_spread))} · 买一 ≥${sdEsc(fmtAsk(HS.stop_min_bid))} · 深 ≥${sdEsc(String(HS.stop_min_bid_depth_shares ?? "—"))} 股，自动撤 0.999；禁重买旧桶）</div>`
+      : `<div class="sd-sg-foot-hd"><span class="sd-sg-badge off">${HS.enable_stop_loss === false ? "止损关闭" : "止损待更新"}</span>${HS.enable_overpriced_tp === false ? `<span class="sd-sg-badge off">溢价止盈关</span>` : ""}</div><div class="sd-sg-foot-txt">持有至结算 · 锁胜后自动 0.999 回收</div>`;
     const isPureP1Brake = bModeH === "p1_entropy_brake";
     const riskPartsM = [
       `点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_spread))}</b>（超 ${sdEsc(fmtAsk(spFree))} ×${sdEsc(fmtK(spK, 2))}）`,

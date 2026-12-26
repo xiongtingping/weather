@@ -203,7 +203,33 @@ assert(htmlV2ZeroMagic2B.includes("双桶兜底已关停"), "expected closed OBS
 assert(!htmlV2ZeroMagic2B.includes("三态 Edge 门槛"), "must not render retired 3-state Edge card in zero-magic mode");
 assert(!htmlV2ZeroMagic2B.includes("双桶兜底车道"), "must hide active OBS_B card and row when enable_sub_lane_b=false");
 assert(!/NaN|undefined/.test(htmlV2ZeroMagic2B));
+
+// Regression: max_entry_hours_to_peak=0.0 (disabled) must NEVER clamp 1B/2B start time to tPeakEst!
+// With skyRows (10:00 tau=0.26, 11:00 tau=0.44, 12:00 tau=0.62) and tPeakEst=14:30:
+//   - OBS_A [0.25, 0.55): crosses 0.25 at 09:56, 0.55 at 11:37 -> 09:56–11:37
+//   - SEB_1B (tau>=0.30, h2p=0 disabled): crosses 0.30 at 10:13 -> 10:13–20:59 (zero gap!)
+//   - SEB_2B (tau>=0.45, h2p=0 disabled): crosses 0.45 at 11:03 -> 11:03–20:59 (zero gap!)
+hs.entry_local_hours = [7,8,9,10,11,12,13,14,15,16,17,18,19,20];
+hs.min_entry_tau = 0.30;
+hs.min_tau_2b = 0.45;
+hs.max_entry_hours_to_peak = 0.0;
+const htmlNoGap = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.1, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: {...wideSettings, min_tau_pos_a: 0.25, min_tau_neg_a: 0.35, max_tau_a: 0.55, enable_sub_lane_b: false},
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: 1},
+  },
+});
+assert(htmlNoGap.includes("10:13–20:59"), "1B with max_entry_hours_to_peak=0 must start at tau=0.30 (10:13), not peak 14:30");
+assert(htmlNoGap.includes("11:03–20:59"), "2B with max_entry_hours_to_peak=0 must start at tau=0.45 (11:03), not peak 14:30");
+assert(!htmlNoGap.includes("14:30–20:59"), "must not falsely clamp 1B/2B start time to predicted peak when max_entry_hours_to_peak=0");
+assert(!htmlNoGap.includes("距峰≤0h"), "must not print fake h2p<=0h tooltip");
+
 hs.brake_entropy_c = prevHsEnt;
+delete hs.entry_local_hours;
+delete hs.min_tau_2b;
 delete hs.mode_inversion_1b_veto_to_2b;
 delete hs.mode_inversion_1b_bayes_kelly_bypass;
 delete hs.min5_post_rounding_net_ev_filter;
