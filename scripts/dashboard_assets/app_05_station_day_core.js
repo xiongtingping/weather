@@ -228,7 +228,7 @@ function sdLegacyP1(day){
 
 function sdEnsembleCard(day){
   const p0 = (day.stages || {})["P0"];
-  if(!p0) return "";
+  if(!p0) return {html: "", meta: null};
   const G = p0.ngr || {}, served = G.state === "SERVED", CT = G.centre_terms || {};
   const p0NgrRoot = (typeof D !== "undefined" && D && D.p0_ngr) || {};
   const hasSrvW = Boolean(G.ens_weights && typeof G.ens_weights === "object" && Object.keys(G.ens_weights).length);
@@ -254,7 +254,7 @@ function sdEnsembleCard(day){
     });
   }
   const activeModels = allModels.filter(m => !m.dropped);
-  if(!activeModels.length) return "";
+  if(!activeModels.length) return {html: "", meta: null};
   const famN = {};
   activeModels.forEach(m => { if(m.family in NW) famN[m.family] = (famN[m.family] || 0) + 1; });
   const shownW = m => served ? (m.family in NW && NW[m.family] != null ? NW[m.family] / (famN[m.family] || 1) : null) : m.weight;
@@ -356,7 +356,7 @@ function sdEnsembleCard(day){
   const repPill = repN ? ` <span class="sd-ngr-guard warn" title="午夜后截断轮次已回退为完整 24h 全天轮次">全天替 ${repN} 家</span>` : "";
   const fresh = p0.decided_at_utc ? sdAgeSpan(p0.decided_at_utc, "sd-age sd-bare") + sdTrendBadge(mv, "集合加权中心最近一次变化") : "";
   const tip = `${ordered.length} 套全球原生集合按本站实际生效权重（family_priors × exp(β) 归一化）加权得到的集合中心 μ_E，与左侧确定性 F 共同输入 P0 分布回归${ensVarTip}`;
-  return sdChainCard({
+  const html = sdChainCard({
     title: "全球集合预报",
     tag: `进 P0 · ${ordered.length} 套集合`,
     color: "#2563eb",
@@ -372,13 +372,17 @@ function sdEnsembleCard(day){
     body: `<div class="sd-det-grid sd-ens-grid">${chips}</div>`,
     body2,
   });
+  return {html, meta: {mean: ensVal, varDisp: ensVarInfo ? (ensVarInfo.vTot * fScale2).toFixed(2) + varU : null, sdC: ensVarInfo ? ensVarInfo.sd : null, sharePct: ensSharePct}};
 }
 
 function sdChain(day){
-  const ngrObj = (((day.stages || {})["P0"] || {}).ngr) || {};
+  const p0Stage = (day.stages || {})["P0"] || {};
+  const ngrObj = p0Stage.ngr || {};
   const ngrRuleLabel = ngrObj.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
   const det = sdDeterministic(day, true);
-  const ens = sdEnsembleCard(day);
+  const ensRes = sdEnsembleCard(day);
+  const ens = ensRes.html || "";
+  const ensMeta = ensRes.meta || null;
   const p = sdProbabilityCards(day, true);
   const reports = sdTafMetar(day);
   const modelsHtml = sdModels(day);
@@ -387,13 +391,33 @@ function sdChain(day){
     : "";
   const hasFormula = Boolean(det && ens && p.P0);
   const fw = ngrObj.centre_terms && ngrObj.centre_terms.f_weight != null ? Number(ngrObj.centre_terms.f_weight) : null;
-  const ratioTxt = fw != null && isFinite(fw) ? `${Math.round(100 * fw)}%:${Math.round(100 * (1 - fw))}%` : "融合";
-  const opPlus = `<div class="sd-eq-op" title="${sdEsc(fw != null ? `确定性占 ${Math.round(100 * fw)}% ＋ 全球集合占 ${Math.round(100 * (1 - fw))}%` : "确定性与全球集合融合")}" aria-hidden="true"><span>＋</span><small>${ratioTxt}</small></div>`;
-  const opEq = `<div class="sd-eq-op is-eq" title="合成最终 P0 盘前概率分布" aria-hidden="true"><span>＝</span><small>合成 P0</small></div>`;
+  const fPct = fw != null && isFinite(fw) ? Math.round(100 * fw) : null;
+  const ePct = fPct != null ? (100 - fPct) : null;
+  const ratioTxt = fPct != null ? `${fPct}%:${ePct}%` : "融合";
+  const fScale2 = sdIsF(day) ? 3.24 : 1, varU = sdIsF(day) ? "°F²" : "°C²";
+  const detMuTxt = ngrObj.f_c != null && isFinite(Number(ngrObj.f_c)) ? sdTemp(Number(ngrObj.f_c), 2, day) : "—";
+  const detVarTxt = ngrObj.sd_det_c != null && isFinite(Number(ngrObj.sd_det_c)) ? `${(Number(ngrObj.sd_det_c) * Number(ngrObj.sd_det_c) * fScale2).toFixed(2)}${varU}` : null;
+  const ensMuTxt = ensMeta && ensMeta.mean != null ? sdTemp(ensMeta.mean, 2, day) : "—";
+  const ensVarTxt = ensMeta && ensMeta.varDisp ? ensMeta.varDisp : null;
+  const p0VarTxt = ngrObj.sd_c != null && isFinite(Number(ngrObj.sd_c)) ? `${(Number(ngrObj.sd_c) * Number(ngrObj.sd_c) * fScale2).toFixed(2)}${varU}` : null;
+  const bridgeHtml = hasFormula
+    ? `<div class="sd-p0-bridge">
+        <span class="sd-p0-bridge-tag">▲ P0 合成来源 ＝</span>
+        <span class="sd-p0-bridge-part is-det"><b>确定性预报</b>${fPct != null ? ` <em class="sd-p0-pct">${fPct}%</em>` : ""} · 均值 ${detMuTxt}${detVarTxt ? ` · 方差 ${detVarTxt}` : ""}</span>
+        <span class="sd-p0-bridge-plus">＋</span>
+        <span class="sd-p0-bridge-part is-ens"><b>全球集合预报</b>${ePct != null ? ` <em class="sd-p0-pct">${ePct}%</em>` : ""} · 均值 ${ensMuTxt}${ensVarTxt ? ` · 方差 ${ensVarTxt}` : ""}</span>
+        ${p0VarTxt ? `<span class="sd-p0-bridge-res muted">→ P0 回归方差 ${p0VarTxt}</span>` : ""}
+      </div>`
+    : "";
+  const opPlus = `<div class="sd-eq-op" title="${sdEsc(fPct != null ? `确定性占 ${fPct}% ＋ 全球集合占 ${ePct}%` : "确定性与全球集合融合")}" aria-hidden="true"><span>＋</span><small>${ratioTxt}</small></div>`;
   const rowHtml = hasFormula
-    ? `<div class="sd-chain sd-upstream-row sd-p0-formula">${det}${opPlus}${ens}${opEq}${p.P0}</div>`
-    : `<div class="sd-chain sd-upstream-row${(det || ens) ? "" : " sd-chain-1"}">${det || ""}${ens || ""}${p.P0 || ""}</div>`;
-  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>P0 ＝ 确定性预报${fw != null ? ` (${Math.round(100 * fw)}%)` : ""} ＋ 全球原始成员集合${fw != null ? ` (${Math.round(100 * (1 - fw))}%)` : ""}（${sdEsc(ngrRuleLabel)}，供给下方盘中更新）</small></div>
+    ? `<div class="sd-p0-group">
+        <div class="sd-chain sd-upstream-row sd-p0-hero-row">${p.P0}</div>
+        ${bridgeHtml}
+        <div class="sd-chain sd-upstream-row sd-p0-sources">${det}${opPlus}${ens}</div>
+      </div>`
+    : `<div class="sd-chain sd-upstream-row${(det || ens) ? "" : " sd-chain-1"}">${p.P0 || ""}${det || ""}${ens || ""}</div>`;
+  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>P0 ＝ 确定性预报${fPct != null ? ` (${fPct}%)` : ""} ＋ 全球原始成员集合${ePct != null ? ` (${ePct}%)` : ""}（${sdEsc(ngrRuleLabel)}，供给下方盘中更新）</small></div>
     ${rowHtml}
     ${modelsInner}</section>
     ${reports ? `<div class="sd-four sd-reports">${reports}</div>` : ""}`;
