@@ -69,8 +69,49 @@ _BASE_SLOT_CHANNEL_SPEC: dict[int, tuple[str, str]] = {
 }
 
 
-def resolve_t8_active_flags(artifact: Mapping[str, Any] | None) -> dict[str, bool]:
-    """Derive active orthogonal channel flags dynamically from artifact metadata."""
+def _resolve_artifact_slot_counts(artifact: Mapping[str, Any] | None) -> tuple[int, int, int]:
+    """Count (total, active, retired) mean slots directly from trained artifact weights."""
+    if not isinstance(artifact, Mapping):
+        return (0, 0, 0)
+    try:
+        caps = seb_p1.resolve_schema_capabilities(artifact)
+        _, req_phi_dim, _, _ = seb_p1._artifact_dims(caps.schema)
+    except Exception:
+        req_phi_dim = len(_BASE_SLOT_CHANNEL_SPEC)
+    modes = artifact.get("modes")
+    phys_map = None
+    if isinstance(modes, Mapping):
+        for mk in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+            md = modes.get(mk)
+            if isinstance(md, Mapping) and isinstance(md.get("physics_by_station_season"), Mapping):
+                phys_map = md["physics_by_station_season"]
+                break
+    if not isinstance(phys_map, Mapping) or not phys_map:
+        retired = set(artifact.get("retired_mean_slots") or ())
+        ortho_cfg = ortho_ops.get_v36_4_ortho_cfg(artifact) or {}
+        retired -= set(ortho_cfg.get("reactivated_mean_slots") or ())
+        n_ret = sum(1 for j in retired if 0 <= int(j) < req_phi_dim)
+        return (req_phi_dim, max(0, req_phi_dim - n_ret), n_ret)
+    active = 0
+    for j in range(req_phi_dim):
+        idx = 4 + j
+        is_nz = False
+        for vec in phys_map.values():
+            if isinstance(vec, Sequence) and idx < len(vec):
+                try:
+                    if abs(float(vec[idx])) > 1e-9:
+                        is_nz = True
+                        break
+                except (TypeError, ValueError):
+                    pass
+        if is_nz:
+            active += 1
+    return (req_phi_dim, active, max(0, req_phi_dim - active))
+
+
+def resolve_t8_active_flags(artifact: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Derive active orthogonal channel flags and slot counts dynamically from artifact metadata."""
+    total_slots, active_slots, retired_slots = _resolve_artifact_slot_counts(artifact)
     ortho_cfg = ortho_ops.get_v36_4_ortho_cfg(artifact)
     if not ortho_cfg:
         return {
@@ -81,6 +122,9 @@ def resolve_t8_active_flags(artifact: Mapping[str, Any] | None) -> dict[str, boo
             "cold_adv_active": False,
             "cap_lock_active": False,
             "rebound_active": False,
+            "total_mean_slots": total_slots,
+            "active_mean_slots": active_slots,
+            "retired_mean_slots": retired_slots,
         }
     return {
         "ortho_enabled": True,
@@ -90,6 +134,9 @@ def resolve_t8_active_flags(artifact: Mapping[str, Any] | None) -> dict[str, boo
         "cold_adv_active": bool(ortho_cfg.get("cold_adv_enabled", False)),
         "cap_lock_active": bool(ortho_cfg.get("cap_lock_enabled", False)),
         "rebound_active": bool(ortho_cfg.get("rebound_enabled", True)),
+        "total_mean_slots": total_slots,
+        "active_mean_slots": active_slots,
+        "retired_mean_slots": retired_slots,
     }
 
 
@@ -303,15 +350,23 @@ def _prepare_phi_and_scalars(
     )
     w_beta_kf = float(p2_params.get("w_beta") or 0.0) if (is_v34_ou_nis and isinstance(p2_params, Mapping)) else 0.0
 
+    act_orig = (0.15 + 0.85 * min(1.0, tv0 / 0.18)) * (1.0 - tv0)
     return {
         "caps": caps,
         "mode_doc": mode_doc,
+        "evidence_mode": evidence_mode,
         "is_v34_ou_nis": is_v34_ou_nis,
         "req_phi_dim": req_phi_dim,
         "req_phys_dim": req_phys_dim,
         "phi": phi,
         "tv": tv,
+        "tv0": tv0,
         "rem": rem,
+        "act_orig": act_orig,
+        "cool": cool,
+        "hrs": hrs,
+        "td": td,
+        "is_int": is_int,
         "cfut": cfut,
         "yd": yd,
         "t_dev_eff": t_dev_eff,
@@ -378,6 +433,8 @@ def _decompose_single_head(
     return {
         "rho0": rho0,
         "rho": rho,
+        "b0": float(params[3]),
+        "th": th,
         "tdev_term": float(tdev_term),
         "b0_rem": float(b0_rem),
         "yday_term": float(yday_term),
@@ -387,16 +444,839 @@ def _decompose_single_head(
     }
 
 
+def _finite_float(v: Any) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        fv = float(v)
+        return fv if math.isfinite(fv) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_hhmm(h: float | None) -> str:
+    if h is None or not math.isfinite(h):
+        return "—"
+    m = int(round(((h % 24.0) + 24.0) % 24.0 * 60.0))
+    return f"{(m // 60) % 24:02d}:{m % 60:02d}"
+
+
+def _ev_chip(
+    *,
+    label: str,
+    active: bool,
+    tone: str,
+    gate_note: str,
+    text: str | None = None,
+    val: float | None = None,
+    val2: float | None = None,
+    unit_kind: str = "text",
+    decimals: int = 2,
+    contrib_c: float = 0.0,
+    source_key: str = "",
+) -> dict[str, Any]:
+    # Conservation lock: inactive/zero-contribution readings NEVER emit active highlight tones.
+    if active:
+        eff_tone = "warm" if contrib_c > 0.0 else ("cool" if contrib_c < 0.0 else "muted")
+    else:
+        eff_tone = "dormant" if tone == "dormant" else "muted"
+    out: dict[str, Any] = {
+        "label": label,
+        "unit_kind": unit_kind,
+        "decimals": int(decimals),
+        "active": bool(active),
+        "tone": eff_tone,
+        "gate_note": gate_note,
+    }
+    if text is not None:
+        out["text"] = text
+    if val is not None:
+        out["val"] = round(float(val), 4)
+    if val2 is not None:
+        out["val2"] = round(float(val2), 4)
+    if active and abs(contrib_c) >= 1e-6:
+        out["contrib_c"] = round(float(contrib_c), 5)
+    if source_key:
+        out["source_key"] = source_key
+    return out
+
+
+def _build_t8_evidence(
+    *,
+    ctx: Mapping[str, Any],
+    comp: Mapping[str, Any],
+    infer_kwargs: Mapping[str, Any],
+    infer_res: Mapping[str, Any],
+    channels_raw: Mapping[str, float],
+    subitems: Mapping[str, list[dict[str, Any]]],
+    catalog: Mapping[int, tuple[str, str]],
+    active_flags: Mapping[str, Any],
+    obs_context: Mapping[str, Any] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Derive gate-conserved raw-reading evidence chips directly from active Stage-A terms.
+
+    Guarantees:
+      1. Every active subitem in `subitems[ch]` produces >=1 active driver chip in `t8_evidence[ch]`.
+      2. When `subitems[ch]` is empty (channel contribution == 0), ZERO chips carry active highlights,
+         and daytime-gated channels explicitly surface their dormant gate state (`act == 0`).
+      3. Zero hardcoded slot lists: driven entirely by `comp`, `phi`, `th`, `catalog`, and `obs_context`.
+    """
+    obs = obs_context if isinstance(obs_context, Mapping) else {}
+    flux = obs.get("flux") if isinstance(obs.get("flux"), Mapping) else {}
+    f16 = obs.get("f16") if isinstance(obs.get("f16"), Mapping) else {}
+    m16 = obs.get("m16") if isinstance(obs.get("m16"), Mapping) else {}
+    l2_lat = obs.get("l2_latest") if isinstance(obs.get("l2_latest"), Mapping) else None
+
+    phi = ctx["phi"]
+    th = comp["th"]
+    tv = float(ctx["tv"])
+    rem = float(ctx["rem"])
+    act_orig = float(ctx["act_orig"])
+    daytime_closed = act_orig <= 1e-4
+    cool_val = float(ctx["cool"])
+    hrs_val = float(ctx["hrs"])
+    td_val = float(ctx["td"])
+    t_dev_eff = float(ctx["t_dev_eff"])
+    yd_val = float(ctx["yd"])
+    rho_eff = float(comp["rho"])
+    rho0 = float(comp["rho0"])
+    b0_val = float(comp["b0"])
+    m4_gate = float(ctx["g_m4_v"])
+    m4_kap = float(ctx["m4_kap"])
+    f_pec = float(ctx["v32_1_f_pec"])
+    kf_st = infer_res.get("kalman_state") if isinstance(infer_res.get("kalman_state"), Mapping) else {}
+    kf_b_hat = _finite_float(kf_st.get("b_hat")) if kf_st.get("enabled") else None
+
+    t_obs_c = _finite_float(obs.get("t_obs_c"))
+    if t_obs_c is None:
+        t_obs_c = _finite_float(f16.get("temp_c"))
+    td_obs_c = _finite_float(obs.get("td_obs_c"))
+    if td_obs_c is None:
+        td_obs_c = _finite_float(f16.get("dew_c"))
+    is_subdeg = bool(f16.get("is_subdegree")) if f16 else (not bool(ctx["is_int"]))
+    rmax_c = _finite_float(infer_kwargs.get("rmax_c"))
+    if rmax_c is None:
+        rmax_c = _finite_float(obs.get("rmax_c"))
+    hours_to_peak = _finite_float(infer_kwargs.get("hours_to_peak"))
+    hrs_past_peak = hrs_val if hrs_val > 1e-6 else (abs(hours_to_peak) if (hours_to_peak is not None and hours_to_peak < 0.0) else 0.0)
+
+    cbase_ft = _finite_float(obs.get("cloud_base_ft"))
+    if cbase_ft is None:
+        cbase_ft = _finite_float(f16.get("ceiling_ft") if f16.get("ceiling_ft") is not None else f16.get("lowest_base_ft"))
+    vis_m = _finite_float(f16.get("vis_m")) if f16 else _finite_float(obs.get("vis_m"))
+    inv_c = _finite_float(flux.get("inversion_strength_c"))
+    blh_m = _finite_float(obs.get("blh_m"))
+    z_brk = _finite_float(obs.get("z_brk"))
+    if z_brk is None:
+        z_brk = _finite_float(m16.get("z_brk"))
+    gust_ex = _finite_float(f16.get("gust_excess_mps")) if f16 else _finite_float(obs.get("gust_excess"))
+    da_adv = _finite_float(flux.get("da_advection_drive"))
+    dt850_c = _finite_float(obs.get("dt850_c"))
+    ua_adv_raw = _finite_float(infer_kwargs.get("ua_adv_raw"))
+    wspd_anom = _finite_float(infer_kwargs.get("wspd_anom_ms"))
+    dp_syn = _finite_float(infer_kwargs.get("dp_syn_dt"))
+    if dp_syn is None:
+        dp_syn = _finite_float(m16.get("dP_syn_dt"))
+    dtd_dt = _finite_float(infer_kwargs.get("dtd_dt"))
+    if dtd_dt is None:
+        dtd_dt = _finite_float(m16.get("dTd_dt"))
+    snow_pin = _finite_float(infer_res.get("snow_melt_pin"))
+    post_pk_adv = _finite_float(obs.get("post_pk_adv"))
+    if post_pk_adv is None:
+        post_pk_adv = _finite_float(infer_res.get("post_pk_adv"))
+    cutoff_h = _finite_float(obs.get("cutoff_hour"))
+    cb_tcu = str(obs.get("cb_tcu") or "")
+    if not cb_tcu and f16:
+        cb_tcu = "CB" if (f16.get("has_cb") or f16.get("has_thunder")) else ("TCU" if f16.get("has_tcu") else "")
+    is_speci = bool(obs.get("is_speci") or f16.get("is_speci"))
+    sensor_maint = bool(obs.get("sensor_maint") or f16.get("sensor_maint_dollar"))
+    tr_sig = _finite_float(f16.get("trend_forcing")) if f16 else _finite_float(obs.get("trend_sig"))
+
+    l2_fresh = bool(l2_lat and l2_lat.get("fresh") is not False and _finite_float(l2_lat.get("sw_wm2")) is not None)
+    l2_sw_wm2 = _finite_float(l2_lat.get("sw_wm2")) if l2_fresh else None
+    l2_badge = ""
+    if l2_lat:
+        if l2_fresh:
+            l2_badge = str(l2_lat.get("badge") or ("葵花 L1b 10m" if l2_lat.get("source") == "himawari_l1b" else "葵花 L2 10m"))
+        else:
+            l2_badge = "葵花 10m 离线"
+    mode_zh = {
+        "FULL_SAT_MOS": "全证据（卫星+地面报）",
+        "FULL_SAT": "全证据（卫星+地面报）",
+        "METAR_ONLY_NO_SAT": "仅地面报",
+    }.get(str(obs.get("mode_label") or ctx.get("evidence_mode") or ""), "仅地面报")
+
+    out: dict[str, list[dict[str, Any]]] = {k: [] for k in T8_CHANNEL_KEYS}
+    covered: dict[str, set[str]] = {k: set() for k in T8_CHANNEL_KEYS}
+
+    def _add(ch_key: str, tag: str | None, chip: dict[str, Any]) -> None:
+        out[ch_key].append(chip)
+        if tag:
+            covered[ch_key].add(tag)
+
+    def _fmt_sig(v: float, signed: bool = True) -> str:
+        prec = 3 if (0.0 < abs(v) < 0.01) else 2
+        return f"{v:+.{prec}f}" if signed else f"{v:.{prec}f}"
+
+    def _slot_note(j: int, lbl: str, val: float, extra: str = "") -> str:
+        base = f"驱动「{lbl}」({val:+.3f}°C)：φ[{j}]={float(phi[j]):+.3f} × θ[{j}]={float(th[j]):+.3f}"
+        return f"{base}；{extra}" if extra else base
+
+    # 1) Law 1: Emit exact active driver chip(s) for EVERY active subitem (in exact subitem order).
+    for ch_key in T8_CHANNEL_KEYS:
+        for item in subitems.get(ch_key) or ():
+            val = float(item["val"])
+            lbl = str(item["label"])
+            skey = str(item.get("key") or "")
+            if skey == "base:tdev":
+                tdev_lbl = "较预期偏暖" if td_val >= 0.0 else "较预期偏冷"
+                _add(
+                    ch_key,
+                    "tdev",
+                    _ev_chip(
+                        label=tdev_lbl,
+                        val=abs(td_val),
+                        unit_kind="abs_delta_c",
+                        decimals=2,
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：实况温差 {t_dev_eff:+.2f}°C × 留存度 {rho_eff * 100:.1f}%",
+                    ),
+                )
+                rho_txt = f"{rho_eff * 100:.0f}%{' M4↓' if m4_gate > 0.05 else ''}"
+                rho_note = (
+                    f"驱动「{lbl}」({val:+.3f}°C)：M4 晴空收敛动态阻尼 ρ₀ {rho0 * 100:.0f}% → ρ_eff {rho_eff * 100:.0f}% (g_m4={m4_gate * 100:.0f}%, κ={m4_kap:.2f})"
+                    if m4_gate > 0.05
+                    else f"驱动「{lbl}」({val:+.3f}°C)：ρ(τ) 当前温差保留到收盘最高温的比例"
+                )
+                _add(
+                    ch_key,
+                    "rho",
+                    _ev_chip(
+                        label="实况留存度",
+                        text=rho_txt,
+                        unit_kind="text",
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=rho_note,
+                    ),
+                )
+            elif skey == "base:b0_rem":
+                _add(
+                    ch_key,
+                    "b0_rem",
+                    _ev_chip(
+                        label="早盘偏置",
+                        val=b0_val,
+                        val2=rem * 100.0,
+                        unit_kind="b0_rem",
+                        decimals=2,
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：站点早盘静态偏置 b₀={b0_val:+.3f}°C × 余昼份额 {rem * 100:.1f}%",
+                    ),
+                )
+            elif skey == "base:yday":
+                _add(
+                    ch_key,
+                    "yday",
+                    _ev_chip(
+                        label="昨日误差",
+                        val=yd_val,
+                        unit_kind="delta_c",
+                        decimals=2,
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：昨日误差 {yd_val:+.2f}°C × (1−ρ)={1.0 - rho_eff:.2f}",
+                    ),
+                )
+            elif skey == "base:kf":
+                _add(
+                    ch_key,
+                    "kf",
+                    _ev_chip(
+                        label="卡尔曼漂移",
+                        val=kf_b_hat if kf_b_hat is not None else 0.0,
+                        val2=rem * 100.0,
+                        unit_kind="kf_bhat",
+                        decimals=2,
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：OU 卡尔曼状态漂移 b_hat={kf_b_hat or 0.0:+.3f}°C × 余昼 {rem * 100:.1f}%",
+                    ),
+                )
+            elif skey == "base:pec":
+                _add(
+                    ch_key,
+                    "pec",
+                    _ev_chip(
+                        label="M4佩克莱阻尼",
+                        text=f"{f_pec:.2f}×",
+                        unit_kind="text",
+                        active=True,
+                        tone="warm" if val > 0 else "cool",
+                        contrib_c=val,
+                        source_key=skey,
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：海风佩克莱阻尼倍率 {f_pec:.3f}×",
+                    ),
+                )
+            elif skey.startswith("slot:"):
+                j = int(skey.split(":", 1)[1])
+                if j == 28:
+                    _add(
+                        ch_key,
+                        "hrs",
+                        _ev_chip(
+                            label="已过峰",
+                            text=f"{hrs_past_peak:.1f}h",
+                            unit_kind="text",
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"距峰值已过 {hrs_past_peak:.2f}h"),
+                        ),
+                    )
+                elif j == 12:
+                    extra = f"自今日已出最高 {rmax_c:.1f}°C 回落 {cool_val:.1f}°C" if rmax_c is not None else f"较峰回落 {cool_val:.1f}°C"
+                    _add(
+                        ch_key,
+                        "cool",
+                        _ev_chip(
+                            label="自日高回落",
+                            val=cool_val,
+                            unit_kind="abs_delta_c",
+                            decimals=1,
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, extra),
+                        ),
+                    )
+                elif j in (0, 1):
+                    if l2_sw_wm2 is not None and "l2_sw" not in covered[ch_key]:
+                        _add(
+                            ch_key,
+                            "l2_sw",
+                            _ev_chip(
+                                label=l2_badge or "卫星短波",
+                                text=f"{round(l2_sw_wm2)}W/m²",
+                                unit_kind="text",
+                                active=True,
+                                tone="warm" if val > 0 else "cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val, f"卫星实测落地阳光 {round(l2_sw_wm2)} W/m²"),
+                            ),
+                        )
+                    else:
+                        _add(
+                            ch_key,
+                            f"slot_{j}",
+                            _ev_chip(
+                                label=lbl,
+                                text=f"信号 {_fmt_sig(float(phi[j]))}",
+                                unit_kind="text",
+                                active=True,
+                                tone="warm" if val > 0 else "cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val),
+                            ),
+                        )
+                elif j == 3:
+                    if vis_m is not None:
+                        _add(
+                            ch_key,
+                            "vis",
+                            _ev_chip(
+                                label="低能见度",
+                                text=f"{vis_m / 1000.0:.1f}km",
+                                unit_kind="text",
+                                active=True,
+                                tone="cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val, f"水平能见度 {round(vis_m)}m"),
+                            ),
+                        )
+                    else:
+                        _add(
+                            ch_key,
+                            "vis",
+                            _ev_chip(
+                                label="雾霾视障",
+                                text=f"信号 {_fmt_sig(float(phi[j]))}",
+                                unit_kind="text",
+                                active=True,
+                                tone="cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val),
+                            ),
+                        )
+                elif j == 5 and da_adv is not None:
+                    _add(
+                        ch_key,
+                        "wind_adv",
+                        _ev_chip(
+                            label="地面风输送",
+                            val=da_adv,
+                            unit_kind="delta_c_per_h",
+                            decimals=2,
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val),
+                        ),
+                    )
+                elif j == 9 and t_obs_c is not None and td_obs_c is not None:
+                    _add(
+                        ch_key,
+                        "dd",
+                        _ev_chip(
+                            label="温露差",
+                            val=max(0.0, t_obs_c - td_obs_c),
+                            unit_kind="abs_delta_c",
+                            decimals=1,
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"干空气温露差 {max(0.0, t_obs_c - td_obs_c):.1f}°C"),
+                        ),
+                    )
+                elif j == 10:
+                    if cbase_ft is not None and cbase_ft < 20000.0 and inv_c is not None and inv_c > 0.05:
+                        _add(
+                            ch_key,
+                            "cap_lock",
+                            _ev_chip(
+                                label="封盖低云·逆温",
+                                val=inv_c,
+                                val2=cbase_ft,
+                                unit_kind="cap_lock",
+                                decimals=1,
+                                active=True,
+                                tone="cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val, f"低云底 {round(cbase_ft)}ft + 逆温 {inv_c:+.1f}°C"),
+                            ),
+                        )
+                        covered[ch_key].add("cbase")
+                    else:
+                        _add(
+                            ch_key,
+                            "cap_lock",
+                            _ev_chip(
+                                label="盆地低云封盖",
+                                text=f"信号 {_fmt_sig(float(phi[j]), signed=False)}",
+                                unit_kind="text",
+                                active=True,
+                                tone="cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val),
+                            ),
+                        )
+                elif j in (15, 17) and wspd_anom is not None:
+                    _add(
+                        ch_key,
+                        "wspd_anom",
+                        _ev_chip(
+                            label="风速异常",
+                            text=f"{wspd_anom:+.1f}m/s",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm" if val > 0 else "cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"实况较预报风速异常 {wspd_anom:+.2f} m/s"),
+                        ),
+                    )
+                elif j == 16 and cbase_ft is not None and cbase_ft < 20000.0:
+                    _add(
+                        ch_key,
+                        "cbase",
+                        _ev_chip(
+                            label="低云底",
+                            text=f"{round(cbase_ft)}ft",
+                            unit_kind="text",
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"最低有效云底 {round(cbase_ft)}ft"),
+                        ),
+                    )
+                elif j == 18 and inv_c is not None:
+                    _add(
+                        ch_key,
+                        "inv",
+                        _ev_chip(
+                            label="头顶逆温",
+                            val=inv_c,
+                            unit_kind="delta_c",
+                            decimals=1,
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"低空逆温暖盖 {inv_c:+.1f}°C"),
+                        ),
+                    )
+                elif j == 19 and blh_m is not None:
+                    _add(
+                        ch_key,
+                        "blh",
+                        _ev_chip(
+                            label="混合高度",
+                            text=f"{round(blh_m)}m",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"边界层混合高度 BLH={round(blh_m)}m"),
+                        ),
+                    )
+                elif j in (20, 21):
+                    if ua_adv_raw is not None:
+                        _add(
+                            ch_key,
+                            "ua_adv",
+                            _ev_chip(
+                                label="高空平流",
+                                val=ua_adv_raw,
+                                unit_kind="delta_c",
+                                decimals=2,
+                                active=True,
+                                tone="warm" if val > 0 else "cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val, f"高空温度平流信号 {ua_adv_raw:+.2f}°C"),
+                            ),
+                        )
+                    elif dt850_c is not None:
+                        _add(
+                            ch_key,
+                            "ua_adv",
+                            _ev_chip(
+                                label="高空温变",
+                                val=dt850_c,
+                                unit_kind="delta_c",
+                                decimals=1,
+                                active=True,
+                                tone="warm" if val > 0 else "cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val),
+                            ),
+                        )
+                    else:
+                        _add(
+                            ch_key,
+                            "ua_adv",
+                            _ev_chip(
+                                label=lbl,
+                                text=f"信号 {_fmt_sig(float(phi[j]))}",
+                                unit_kind="text",
+                                active=True,
+                                tone="warm" if val > 0 else "cool",
+                                contrib_c=val,
+                                source_key=skey,
+                                gate_note=_slot_note(j, lbl, val),
+                            ),
+                        )
+                elif j == 22 and snow_pin is not None:
+                    _add(
+                        ch_key,
+                        "snow",
+                        _ev_chip(
+                            label="融雪吸热",
+                            text=f"{snow_pin:.2f}",
+                            unit_kind="text",
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"冰雪融化相变钉温信号 {snow_pin:.2f}"),
+                        ),
+                    )
+                elif j == 23 and dtd_dt is not None:
+                    _add(
+                        ch_key,
+                        "dtd_dt",
+                        _ev_chip(
+                            label="2h露点变",
+                            val=dtd_dt,
+                            unit_kind="delta_c_per_h",
+                            decimals=2,
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"2h 露点变化率 {dtd_dt:+.2f}°C/h"),
+                        ),
+                    )
+                elif j == 24 and z_brk is not None:
+                    _add(
+                        ch_key,
+                        "z_brk",
+                        _ev_chip(
+                            label="破雾信号",
+                            text=f"{z_brk:+.2f}",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"z_brk={z_brk:+.2f}"),
+                        ),
+                    )
+                elif j == 25 and dp_syn is not None:
+                    _add(
+                        ch_key,
+                        "dp_syn",
+                        _ev_chip(
+                            label="气压平流",
+                            text=f"{dp_syn:+.2f} hPa/h",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm" if val > 0 else "cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val, f"扣潮汐 3h 变压 dP_syn/dt={dp_syn:+.2f} hPa/h"),
+                        ),
+                    )
+                elif j == 26:
+                    txt26 = "雷暴积雨云" if cb_tcu == "CB" else ("浓积云对流" if cb_tcu == "TCU" else ("突发报冷池" if is_speci else f"对流信号 {float(phi[j]):.2f}"))
+                    _add(
+                        ch_key,
+                        "cb_tcu",
+                        _ev_chip(
+                            label=txt26,
+                            text="",
+                            unit_kind="text",
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val),
+                        ),
+                    )
+                elif j == 27 and post_pk_adv is not None:
+                    _add(
+                        ch_key,
+                        "post_pk_adv",
+                        _ev_chip(
+                            label="峰后暖平流",
+                            val=post_pk_adv,
+                            unit_kind="abs_delta_c",
+                            decimals=3 if (0.0 < abs(post_pk_adv) < 0.01) else 2,
+                            active=True,
+                            tone="warm",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val),
+                        ),
+                    )
+                else:
+                    # Generic automatic fallback for any other / future active slot (zero hardcoding!)
+                    _add(
+                        ch_key,
+                        f"slot_{j}",
+                        _ev_chip(
+                            label=lbl,
+                            text=f"信号 {_fmt_sig(float(phi[j]))}",
+                            unit_kind="text",
+                            active=True,
+                            tone="warm" if val > 0 else "cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(j, lbl, val),
+                        ),
+                    )
+
+    # 2) Law 2: Dormant gate marker + muted non-duplicated background reference chips.
+    def _ref_reason(ch_key: str) -> str:
+        ch_active = bool(subitems.get(ch_key)) or abs(float(channels_raw.get(ch_key, 0.0))) >= 0.0005
+        if not ch_active and ch_key != "traj_base_c" and daytime_closed:
+            return "仅参考（贡献 0.00°C）：过峰后余昼 0%，白昼活跃门 act=0 已关闭"
+        if not ch_active:
+            return "仅参考（贡献 0.00°C）：本通道当前未触发物理门控或权重归零"
+        return "背景参考读数（本项未单独触发额外子项贡献）"
+
+    for ch_key in T8_CHANNEL_KEYS:
+        if ch_key != "traj_base_c" and not subitems.get(ch_key) and abs(float(channels_raw.get(ch_key, 0.0))) < 0.0005 and daytime_closed:
+            out[ch_key].insert(
+                0,
+                _ev_chip(
+                    label="余昼 0% · 门控关",
+                    text="",
+                    unit_kind="text",
+                    active=False,
+                    tone="dormant",
+                    gate_note=f"白昼进度 τ={tv * 100:.0f}%（活跃门 act=0），本通道日间物理算子全部归零，右侧原始读数仅供实况参考",
+                ),
+            )
+
+    # traj_base_c context
+    if t_obs_c is not None:
+        _add(
+            "traj_base_c",
+            "t_obs",
+            _ev_chip(
+                label="高精温露" if is_subdeg else "实况温露",
+                val=t_obs_c,
+                val2=td_obs_c,
+                unit_kind="temp_dew_c",
+                decimals=1 if is_subdeg else 0,
+                active=False,
+                tone="muted",
+                gate_note="最新实况气温与露点（参考读数）",
+            ),
+        )
+    if "tdev" not in covered["traj_base_c"]:
+        _add(
+            "traj_base_c",
+            "tdev",
+            _ev_chip(
+                label="较预期偏暖" if td_val >= 0.0 else "较预期偏冷",
+                val=abs(td_val),
+                unit_kind="abs_delta_c",
+                decimals=2,
+                active=False,
+                tone="muted",
+                gate_note=_ref_reason("traj_base_c"),
+            ),
+        )
+    if "rho" not in covered["traj_base_c"]:
+        _add(
+            "traj_base_c",
+            "rho",
+            _ev_chip(
+                label="实况留存度",
+                text=f"{rho_eff * 100:.0f}%",
+                unit_kind="text",
+                active=False,
+                tone="muted",
+                gate_note=_ref_reason("traj_base_c"),
+            ),
+        )
+
+    # sw_rad_c context
+    r_sw = _ref_reason("sw_rad_c")
+    if "l2_sw" not in covered["sw_rad_c"]:
+        if l2_sw_wm2 is not None:
+            _add("sw_rad_c", "l2_sw", _ev_chip(label=l2_badge, text=f"{round(l2_sw_wm2)}W/m²", active=False, tone="muted", gate_note=f"卫星实测落地阳光功率；{r_sw}"))
+        else:
+            _add("sw_rad_c", "l2_sw", _ev_chip(label=mode_zh, text="", active=False, tone="muted", gate_note=r_sw))
+    if "cbase" not in covered["sw_rad_c"] and "cap_lock" not in covered["sw_rad_c"]:
+        if cbase_ft is not None:
+            cb_lbl = "晴空无低云" if cbase_ft >= 20000.0 else f"低云底 {round(cbase_ft)}ft"
+            _add("sw_rad_c", "cbase", _ev_chip(label=cb_lbl, text="", active=False, tone="muted", gate_note=f"最低有效云底高度；{r_sw}"))
+        elif obs:
+            _add("sw_rad_c", "cbase", _ev_chip(label="云底未知", text="", active=False, tone="muted", gate_note=r_sw))
+    if cutoff_h is not None:
+        _add("sw_rad_c", "cutoff", _ev_chip(label="日照截止", text=_fmt_hhmm(cutoff_h), active=False, tone="muted", gate_note=f"午后停止日照净增温时刻；{r_sw}"))
+
+    # le_wet_c context
+    r_le = _ref_reason("le_wet_c")
+    if "dd" not in covered["le_wet_c"] and t_obs_c is not None and td_obs_c is not None:
+        _add("le_wet_c", "dd", _ev_chip(label="温露差", val=max(0.0, t_obs_c - td_obs_c), unit_kind="abs_delta_c", decimals=1, active=False, tone="muted", gate_note=f"温露差越小空气越潮湿；{r_le}"))
+    if "dtd_dt" not in covered["le_wet_c"] and dtd_dt is not None and abs(dtd_dt) >= 0.05 and active_flags.get("dtd_rise_active"):
+        _add("le_wet_c", "dtd_dt", _ev_chip(label="2h露点变", val=dtd_dt, unit_kind="delta_c_per_h", decimals=2, active=False, tone="muted", gate_note=f"2h 露点变化率；{r_le}"))
+    if "snow" not in covered["le_wet_c"]:
+        if snow_pin is not None and snow_pin >= 0.02:
+            _add("le_wet_c", "snow", _ev_chip(label="融雪吸热", text=f"{snow_pin:.2f}", active=False, tone="muted", gate_note=r_le))
+        else:
+            _add("le_wet_c", "snow", _ev_chip(label="无融雪相变", text="", active=False, tone="muted", gate_note=r_le))
+
+    # entrain_break_c context
+    r_ent = _ref_reason("entrain_break_c")
+    if "z_brk" not in covered["entrain_break_c"] and z_brk is not None:
+        _add("entrain_break_c", "z_brk", _ev_chip(label="破雾信号", text=f"{z_brk:+.2f}", active=False, tone="muted", gate_note=f"z_brk 破雾指数；{r_ent}"))
+    if gust_ex is not None:
+        _add(
+            "entrain_break_c",
+            "gust",
+            _ev_chip(
+                label=f"阵风 +{gust_ex:.1f}m/s" if gust_ex > 0.05 else "无阵风",
+                text="",
+                active=False,
+                tone="muted",
+                gate_note=f"阵风超额；{r_ent}",
+            ),
+        )
+    if "inv" not in covered["entrain_break_c"] and inv_c is not None:
+        _add("entrain_break_c", "inv", _ev_chip(label="头顶逆温", val=inv_c, unit_kind="delta_c", decimals=1, active=False, tone="muted", gate_note=f"低空逆温暖盖强度；{r_ent}"))
+    if "blh" not in covered["entrain_break_c"] and blh_m is not None:
+        _add("entrain_break_c", "blh", _ev_chip(label="混合高度", text=f"{round(blh_m)}m", active=False, tone="muted", gate_note=f"边界层垂直混合高度 BLH；{r_ent}"))
+
+    # adv_press_c context
+    r_adv = _ref_reason("adv_press_c")
+    if "wind_adv" not in covered["adv_press_c"] and da_adv is not None:
+        _add("adv_press_c", "wind_adv", _ev_chip(label="地面风输送", val=da_adv, unit_kind="delta_c_per_h", decimals=2, active=False, tone="muted", gate_note=r_adv))
+    if "wspd_anom" not in covered["adv_press_c"] and wspd_anom is not None and abs(wspd_anom) >= 0.5 and active_flags.get("wspd_anom_active"):
+        _add("adv_press_c", "wspd_anom", _ev_chip(label="风速异常", text=f"{wspd_anom:+.1f}m/s", active=False, tone="muted", gate_note=r_adv))
+    if "ua_adv" not in covered["adv_press_c"] and dt850_c is not None:
+        _add("adv_press_c", "ua_adv", _ev_chip(label="高空温变", val=dt850_c, unit_kind="delta_c", decimals=1, active=False, tone="muted", gate_note=f"850hPa 相对早间温变；{r_adv}"))
+    if "post_pk_adv" not in covered["adv_press_c"] and post_pk_adv is not None and post_pk_adv >= 0.08:
+        _add("adv_press_c", "post_pk_adv", _ev_chip(label="峰后暖平流", val=post_pk_adv, unit_kind="abs_delta_c", decimals=2, active=False, tone="muted", gate_note=r_adv))
+    if "dp_syn" not in covered["adv_press_c"] and dp_syn is not None and abs(dp_syn) >= 0.01:
+        dp_lbl = "气压平流" if active_flags.get("dp_syn_active") else "气压参考"
+        _add("adv_press_c", "dp_syn", _ev_chip(label=dp_lbl, text=f"{dp_syn:+.2f} hPa/h", active=False, tone="muted", gate_note=f"扣潮汐 3h 变压 dP_syn/dt；{r_adv}"))
+
+    # nowcast_trend_c context
+    r_now = _ref_reason("nowcast_trend_c")
+    if "cb_tcu" not in covered["nowcast_trend_c"]:
+        cb_lbl = "雷暴积雨云" if cb_tcu == "CB" else ("浓积云对流" if cb_tcu == "TCU" else "无对流雷暴")
+        _add("nowcast_trend_c", "cb_tcu", _ev_chip(label=cb_lbl, text="", active=False, tone="muted", gate_note=r_now))
+    if is_speci:
+        _add("nowcast_trend_c", "speci", _ev_chip(label="突发报", text="", active=False, tone="muted", gate_note=f"最新报文为 SPECI 特殊天气报；{r_now}"))
+    if tr_sig is not None and abs(tr_sig) >= 0.05:
+        _add("nowcast_trend_c", "trend", _ev_chip(label="机场2h趋势", text=f"{tr_sig:+.2f}", active=False, tone="muted", gate_note=f"TREND 临近预报参考读数；{r_now}"))
+    _add(
+        "nowcast_trend_c",
+        "maint",
+        _ev_chip(
+            label="⚠ 传感器维护告警" if sensor_maint else "传感器正常",
+            text="",
+            active=False,
+            tone="muted",
+            gate_note="报文含 $ 或 /// 缺测" if sensor_maint else "报文传感器状态正常",
+        ),
+    )
+
+    return out
+
+
 def decompose_exact_mu_lock(
     *,
     artifact: Mapping[str, Any],
     infer_kwargs: Mapping[str, Any],
     infer_res: Mapping[str, Any],
+    obs_context: Mapping[str, Any] | None = None,
+    include_evidence: bool = True,
 ) -> dict[str, Any]:
-    """Return exact 6-channel °C breakdown & sub-items closing to `mu_fut_c`.
+    """Return exact 6-channel °C breakdown, sub-items & gate-conserved evidence closing to `mu_fut_c`.
 
     Guarantees `c_fut_max_c + sum(t8_channels.values()) == infer_res['mu_fut_c']`
-    under all artifact generations (v11..v36.8+, Stage-B v2/v3, Exact ProbMix soft
+    under all artifact generations (v11..v37.0+, Stage-B v2/v3, Exact ProbMix soft
     season, or legacy parameter interpolation), with zero hardcoded slot retirement.
     """
     ctx = _prepare_phi_and_scalars(artifact, infer_kwargs)
@@ -438,6 +1318,8 @@ def decompose_exact_mu_lock(
         comp = {
             "rho0": ww * dw["rho0"] + wc * dc["rho0"],
             "rho": ww * dw["rho"] + wc * dc["rho"],
+            "b0": ww * dw["b0"] + wc * dc["b0"],
+            "th": ww * dw["th"] + wc * dc["th"],
             "tdev_term": ww * dw["tdev_term"] + wc * dc["tdev_term"],
             "b0_rem": ww * dw["b0_rem"] + wc * dc["b0_rem"],
             "yday_term": ww * dw["yday_term"] + wc * dc["yday_term"],
@@ -471,20 +1353,20 @@ def decompose_exact_mu_lock(
 
     catalog = resolve_t8_channel_catalog(artifact)
     channels_raw: dict[str, float] = {k: 0.0 for k in T8_CHANNEL_KEYS}
-    subitems: dict[str, list[dict[str, str | float]]] = {k: [] for k in T8_CHANNEL_KEYS}
+    subitems: dict[str, list[dict[str, Any]]] = {k: [] for k in T8_CHANNEL_KEYS}
 
     # Base trajectory terms belong to traj_base_c
     base_traj_items = (
-        ("实况温差留存", comp["tdev_term"]),
-        ("站点剩余升温偏置", comp["b0_rem"]),
-        ("昨日误差延续", comp["yday_term"]),
-        ("日内卡尔曼漂移", comp["kf_term"]),
-        ("M4佩克莱修正", comp["pec_term"]),
+        ("base:tdev", "实况温差留存", comp["tdev_term"]),
+        ("base:b0_rem", "站点剩余升温偏置", comp["b0_rem"]),
+        ("base:yday", "昨日误差延续", comp["yday_term"]),
+        ("base:kf", "日内卡尔曼漂移", comp["kf_term"]),
+        ("base:pec", "M4佩克莱修正", comp["pec_term"]),
     )
-    for lbl, val in base_traj_items:
+    for skey, lbl, val in base_traj_items:
         channels_raw["traj_base_c"] += float(val)
         if abs(val) >= 0.0005:
-            subitems["traj_base_c"].append({"label": lbl, "val": round(float(val), 5)})
+            subitems["traj_base_c"].append({"key": skey, "label": lbl, "val": round(float(val), 5)})
 
     slot_terms = comp["slot_terms"]
     for j in range(len(slot_terms)):
@@ -494,7 +1376,7 @@ def decompose_exact_mu_lock(
             ch_key = "traj_base_c"
         channels_raw[ch_key] += val
         if abs(val) >= 0.0005:
-            subitems[ch_key].append({"label": lbl, "val": round(val, 5)})
+            subitems[ch_key].append({"key": f"slot:{j}", "label": lbl, "val": round(val, 5)})
 
     for ch_key in T8_CHANNEL_KEYS:
         subitems[ch_key].sort(key=lambda x: -abs(float(x["val"])))
@@ -503,13 +1385,30 @@ def decompose_exact_mu_lock(
     mu_reconstructed = float(ctx["cfut"]) + sum(channels_raw.values())
     mu_target = float(infer_res.get("mu_fut_c", mu_reconstructed))
     closure_err_c = abs(mu_reconstructed - mu_target)
+    active_flags = resolve_t8_active_flags(artifact)
+    t8_evidence = (
+        _build_t8_evidence(
+            ctx=ctx,
+            comp=comp,
+            infer_kwargs=infer_kwargs,
+            infer_res=infer_res,
+            channels_raw=channels_raw,
+            subitems=subitems,
+            catalog=catalog,
+            active_flags=active_flags,
+            obs_context=obs_context,
+        )
+        if include_evidence
+        else {k: [] for k in T8_CHANNEL_KEYS}
+    )
 
     return {
         "t8_channels": t8_channels,
         "t8_subitems": subitems,
+        "t8_evidence": t8_evidence,
         "rho_static": float(comp["rho0"]),
         "rho_effective": float(comp["rho"]),
         "mu_reconstructed_c": round(mu_reconstructed, 10),
         "closure_err_c": round(closure_err_c, 10),
-        "t8_active_flags": resolve_t8_active_flags(artifact),
+        "t8_active_flags": active_flags,
     }

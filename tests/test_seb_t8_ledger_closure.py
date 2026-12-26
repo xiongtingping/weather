@@ -146,3 +146,84 @@ def test_dynamic_channel_catalog_tracks_artifact_metadata_without_hardcoding() -
     assert flags_legacy["dp_syn_active"] is False
     assert flags_legacy["wspd_anom_active"] is False
     assert flags_legacy["dtd_rise_active"] is False
+    assert flags_live["total_mean_slots"] == 29
+    assert flags_live["active_mean_slots"] > 0
+    assert flags_live["active_mean_slots"] + flags_live["retired_mean_slots"] == flags_live["total_mean_slots"]
+
+
+def test_t8_evidence_front_back_conservation_daytime_and_post_peak() -> None:
+    """Every active subitem must have a matching active driver chip; zero-contribution channels must never highlight."""
+    cfg = mbr.load_config(PROD_CFG_PATH)
+    art = json.loads((ROOT / str(cfg["seb_artifact_path"])).read_text(encoding="utf-8"))
+
+    # Case 1: Daytime active frame (multiple channels active)
+    kw_day = _sample_infer_kwargs(art, station_id="ZGGG", event_date="2026-12-26", evidence_mode="FULL_SAT")
+    res_day = seb_p1.infer(**kw_day)
+    dec_day = t8_ledger.decompose_exact_mu_lock(
+        artifact=art,
+        infer_kwargs=kw_day,
+        infer_res=res_day,
+        obs_context={
+            "flux": {"inversion_strength_c": 2.4, "da_advection_drive": -0.35},
+            "t_obs_c": 12.0,
+            "td_obs_c": 4.0,
+            "blh_m": 850.0,
+            "cloud_base_ft": 1800,
+            "z_brk": 0.4,
+            "cutoff_hour": 16.75,
+        },
+    )
+    for ch_key in t8_ledger.T8_CHANNEL_KEYS:
+        subs = dec_day["t8_subitems"][ch_key]
+        evs = dec_day["t8_evidence"][ch_key]
+        active_keys = {e.get("source_key") for e in evs if e.get("active")}
+        for it in subs:
+            assert it["key"] in active_keys, f"{ch_key} active subitem {it} missing active driver chip"
+        for e in evs:
+            if e.get("active"):
+                c = float(e.get("contrib_c", 0.0))
+                assert (e["tone"] == "warm" and c > 0) or (e["tone"] == "cool" and c < 0)
+            else:
+                assert e["tone"] in ("muted", "dormant")
+
+    # Case 2: Post-peak tau=1.0 frame (ZGGG 21:00 specimen: inversion=+1.8, dp_syn=+0.11, but act=0)
+    kw_night = _sample_infer_kwargs(art, station_id="ZGGG", event_date="2026-12-26", evidence_mode="FULL_SAT")
+    kw_night["tau"] = 1.0
+    kw_night["tau_orig"] = 1.0
+    kw_night["t_dev_c"] = -0.571
+    kw_night["t_dev_01_c"] = -0.571
+    kw_night["cool_from_peak_c"] = 6.0
+    kw_night["hours_since_peak"] = 6.2
+    kw_night["hours_to_peak"] = -6.2
+    kw_night["dp_syn_dt"] = 0.11
+    kw_night["phi_mean"] = [0.0] * 29
+    kw_night["phi_mean"][12] = 6.0
+    kw_night["phi_mean"][28] = 1.0
+    res_night = seb_p1.infer(**kw_night)
+    dec_night = t8_ledger.decompose_exact_mu_lock(
+        artifact=art,
+        infer_kwargs=kw_night,
+        infer_res=res_night,
+        obs_context={
+            "flux": {"inversion_strength_c": 1.8, "da_advection_drive": 0.0},
+            "t_obs_c": 9.0,
+            "td_obs_c": -2.0,
+            "rmax_c": 15.0,
+            "blh_m": 725.0,
+            "cloud_base_ft": 25000,
+            "z_brk": 0.0,
+            "cutoff_hour": 16.75,
+        },
+    )
+    assert dec_night["closure_err_c"] < 1e-6
+    traj_active_labels = [e["label"] for e in dec_night["t8_evidence"]["traj_base_c"] if e.get("active")]
+    assert "已过峰" in traj_active_labels
+    assert "自日高回落" in traj_active_labels
+    assert "较预期偏冷" in traj_active_labels
+    # All non-traj channels have 0.00°C contribution -> MUST have zero active chips & explicit dormant gate badge
+    for ch_key in ("sw_rad_c", "le_wet_c", "entrain_break_c", "adv_press_c", "nowcast_trend_c"):
+        assert dec_night["t8_subitems"][ch_key] == []
+        evs = dec_night["t8_evidence"][ch_key]
+        assert all(not e.get("active") for e in evs), f"{ch_key} must have zero active chips at tau=1.0"
+        assert all(e["tone"] in ("muted", "dormant") for e in evs), f"{ch_key} leaked highlight tone at tau=1.0"
+        assert any(e["tone"] == "dormant" for e in evs), f"{ch_key} missing dormant gate chip at tau=1.0"

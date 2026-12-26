@@ -283,6 +283,9 @@ def _compute_stage_a_bsm_fusion(
     live_extended: bool,
     ua_doc: dict | None,
     timeline: list[dict] | None = None,
+    flux_doc: dict | None = None,
+    l2_latest: dict | None = None,
+    cutoff_hour: float | None = None,
 ) -> tuple[list[float], dict, dict]:
     """Compute Stage-A x SEB-BSM (p0_seb_bayes_v9) fused posterior, persistence diagnostics,
     and per-frame evolution across ``timeline``.
@@ -421,8 +424,9 @@ def _compute_stage_a_bsm_fusion(
     last_rho_eff = 0.5
     last_feats = [0.0] * seb_p1.N_RHO_GEARBOX_FEATS
     last_channels: dict[str, float] = {k: 0.0 for k in t8_ledger.T8_CHANNEL_KEYS}
-    last_subitems: dict[str, list[dict[str, str | float]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
-    last_active_flags: dict[str, bool] = t8_ledger.resolve_t8_active_flags(art)
+    last_subitems: dict[str, list[dict[str, Any]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
+    last_evidence: dict[str, list[dict[str, Any]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
+    last_active_flags: dict[str, Any] = t8_ledger.resolve_t8_active_flags(art)
     last_f16: dict = {}
     last_raw_text: str | None = None
     last_act = 0.0
@@ -619,28 +623,59 @@ def _compute_stage_a_bsm_fusion(
                 if ((is_v11_art or is_int_i) and 0.35 <= tv_reb_i < 0.78 and 0.0 < cool_used_i <= 1.05 and hrs_used_i <= 1.5)
                 else 0.0
             )
-        # Single-source-of-truth exact mu_lock decomposition (zero hardcoding; covers v36.4..v36.8 ortho & soft-season).
+        m16_ch_i = st_i.get("metar_16cat_channels") if isinstance(st_i.get("metar_16cat_channels"), dict) else {}
+        f16_i = rep.get("full_metar_16cat") if isinstance(rep.get("full_metar_16cat"), dict) else {}
+        phi27_i = st_i.get("phi_27") or ()
+        z_brk_i = max(-2.0, min(2.5, float(phi27_i[24]) / max(act_orig_i, 1e-4))) if len(phi27_i) > 24 else 0.0
+        cbase_i = f16_i.get("ceiling_ft") if f16_i.get("ceiling_ft") is not None else f16_i.get("lowest_base_ft")
+        cb_i = "CB" if (f16_i.get("has_cb") or f16_i.get("has_thunder")) else ("TCU" if f16_i.get("has_tcu") else "")
+        maint_i = bool(f16_i.get("sensor_maint_dollar")) or ("///" in str(rep.get("raw_text") or ""))
+        obs_ctx_i: dict[str, Any] | None = None
+        if is_last:
+            last_tl_row = tl_list[idx] if (idx < len(tl_list) and isinstance(tl_list[idx], dict)) else (tl_list[-1] if tl_list else {})
+            dt850_last = None
+            if isinstance(last_tl_row, dict) and last_tl_row.get("t850") is not None:
+                b8 = next((x for x in tl_list if isinstance(x, dict) and (x.get("h") or 0) >= 8 and x.get("t850") is not None), None)
+                if b8 is None:
+                    b8 = next((x for x in tl_list if isinstance(x, dict) and x.get("t850") is not None), None)
+                if b8 is not None and b8.get("t850") is not None:
+                    dt850_last = float(last_tl_row["t850"]) - float(b8["t850"])
+            obs_ctx_i = {
+                "flux": flux_doc or {},
+                "f16": f16_i,
+                "m16": m16_ch_i,
+                "l2_latest": l2_latest,
+                "cutoff_hour": cutoff_hour,
+                "mode_label": ev_mode,
+                "t_obs_c": f16_i.get("temp_c") if f16_i.get("temp_c") is not None else (last_tl_row.get("t") if isinstance(last_tl_row, dict) else st_i.get("t_obs_c")),
+                "td_obs_c": f16_i.get("dew_c") if f16_i.get("dew_c") is not None else (last_tl_row.get("td") if isinstance(last_tl_row, dict) else None),
+                "rmax_c": rmax_obs_i,
+                "blh_m": last_tl_row.get("blh") if isinstance(last_tl_row, dict) else None,
+                "dt850_c": dt850_last,
+                "z_brk": z_brk_i,
+                "cloud_base_ft": cbase_i,
+                "cb_tcu": cb_i,
+                "is_speci": bool(f16_i.get("is_speci")),
+                "sensor_maint": maint_i,
+                "post_pk_adv": st_i.get("post_pk_adv"),
+            }
+        # Single-source-of-truth exact mu_lock decomposition (zero hardcoding; covers v36.4..v37.0+ ortho & soft-season).
         t8_dec_i = t8_ledger.decompose_exact_mu_lock(
             artifact=art,
             infer_kwargs=infer_kw_i,
             infer_res=res_i,
+            obs_context=obs_ctx_i,
+            include_evidence=is_last,
         )
         rho_0_i = float(t8_dec_i["rho_static"])
         rho_eff_i = float(res_i.get("rho_effective", t8_dec_i["rho_effective"]))
         ch_i = t8_dec_i["t8_channels"]
-        m16_ch_i = st_i.get("metar_16cat_channels") if isinstance(st_i.get("metar_16cat_channels"), dict) else {}
-        f16_i = rep.get("full_metar_16cat") if isinstance(rep.get("full_metar_16cat"), dict) else {}
         pi_brk_i = float(res_i.get("mixture_pi_break") or 0.0)
         dmu_brk_i = float(res_i.get("mixture_dmu_break_c") or 0.0)
         mu_brk_i = float(res_i.get("mixture_mu_break_c", res_i.get("mu_fut_c", 0.0)))
         pi_adv_i = float(res_i.get("mixture_pi_adv") or 0.0)
         dmu_adv_i = float(res_i.get("mixture_dmu_adv_c") or 0.0)
         mu_adv_i = float(res_i.get("mixture_mu_adv_c", res_i.get("mu_fut_c", 0.0)))
-        phi27_i = st_i.get("phi_27") or ()
-        z_brk_i = max(-2.0, min(2.5, float(phi27_i[24]) / max(act_orig_i, 1e-4))) if len(phi27_i) > 24 else 0.0
-        cbase_i = f16_i.get("ceiling_ft") if f16_i.get("ceiling_ft") is not None else f16_i.get("lowest_base_ft")
-        cb_i = "CB" if (f16_i.get("has_cb") or f16_i.get("has_thunder")) else ("TCU" if f16_i.get("has_tcu") else "")
-        maint_i = bool(f16_i.get("sensor_maint_dollar")) or ("///" in str(rep.get("raw_text") or ""))
         sub_t01_i = round(float(f16_i["temp_c"]), 1) if (f16_i.get("is_subdegree") and f16_i.get("temp_c") is not None) else None
         sub_td01_i = round(float(f16_i["dew_c"]), 1) if (f16_i.get("is_subdegree") and f16_i.get("dew_c") is not None) else None
         feats_i = (
@@ -709,6 +744,7 @@ def _compute_stage_a_bsm_fusion(
             last_feats = feats_i
             last_channels = ch_i
             last_subitems = t8_dec_i["t8_subitems"]
+            last_evidence = t8_dec_i["t8_evidence"]
             last_active_flags = t8_dec_i["t8_active_flags"]
             last_f16 = f16_i
             last_raw_text = rep.get("raw_text")
@@ -790,6 +826,7 @@ def _compute_stage_a_bsm_fusion(
         "local_hour_now": last_state.get("local_hour_for_tail"),
         "t8_channels": last_channels,
         "t8_subitems": last_subitems,
+        "t8_evidence": last_evidence,
         "t8_active_flags": last_active_flags,
         "kalman_state": last_res.get("kalman_state"),
         "mixture": {
@@ -1536,6 +1573,9 @@ def project(path, issued, station, day, meta, heights, archetypes, conn, archive
         live_extended=bool(live_extended),
         ua_doc=ua_doc,
         timeline=tl_rows,
+        flux_doc=audit.get("seb_flux"),
+        l2_latest=l2_info.get("latest"),
+        cutoff_hour=audit.get("cutoff_hour"),
     )
     p_seb_vec, p_exec_vec, seb_exec_meta = _compute_board_seb_and_exec(
         env=env,
@@ -1918,6 +1958,7 @@ def _build_unlocked(
                     and "alpha_mem" not in prev["stage_a_bsm"]
                     and isinstance(prev["stage_a_bsm"].get("t8_channels"), dict)
                     and isinstance(prev["stage_a_bsm"].get("t8_subitems"), dict)
+                    and isinstance(prev["stage_a_bsm"].get("t8_evidence"), dict)
                     and isinstance(prev["stage_a_bsm"].get("mixture"), dict)
                     and "kalman_state" in prev["stage_a_bsm"]
                     and "pi_adv" in prev["stage_a_bsm"]["mixture"]

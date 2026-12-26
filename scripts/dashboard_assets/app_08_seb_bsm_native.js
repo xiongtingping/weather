@@ -111,6 +111,7 @@ a{color:var(--lock);text-decoration:none}
 .ev-chip.hot-cool{background:var(--ok-bg);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 35%,transparent);font-weight:650}
 .ev-chip.hot-warn{background:var(--brk-bg);color:var(--brk);border-color:color-mix(in srgb,var(--brk) 40%,transparent);font-weight:650}
 .ev-chip.hot-speci{background:var(--speci-bg);color:var(--speci);border-color:color-mix(in srgb,var(--speci) 40%,transparent);font-weight:650}
+.ev-chip.dormant{background:transparent;color:var(--muted);border:1px dashed var(--bd);opacity:0.86}
 .viz-svg{width:100%;height:auto;display:block;overflow:visible}
 .viz-leg{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
 .leg-i{display:inline-flex;align-items:center;gap:4px}
@@ -398,7 +399,13 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
         ]),
         el('div',null,[
           el('h4',null,'2. SEB 6 大正交通道与单调约束'),
-          el('p',null,'μ_lock = c_fut_max + ρ_eff·t_dev_eff + b0·(1−τ) + θ_8·e_yday·(1−ρ_eff) + Σθ_j·φ_j；29 维固定槽位中 21 维活跃单调锁定（8 维原地冻结退役）无重叠划分进 6 大通道，严格算术闭环。')
+          el('p',null,(()=>{
+            const fl=(sab.t8_active_flags&&typeof sab.t8_active_flags==='object')?sab.t8_active_flags:{};
+            const slotTxt=(typeof fl.active_mean_slots==='number'&&typeof fl.total_mean_slots==='number'&&fl.total_mean_slots>0)
+              ?`${fl.total_mean_slots} 维固定槽位中 ${fl.active_mean_slots} 维活跃单调锁定（${fl.retired_mean_slots??(fl.total_mean_slots-fl.active_mean_slots)} 维原地冻结退役）`
+              :'固定物理槽位按当前制品动态激活并单调锁定';
+            return `μ_lock = c_fut_max + ρ_eff·t_dev_eff + b0·(1−τ) + θ_8·e_yday·(1−ρ_eff) + Σθ_j·φ_j；${slotTxt}，无重叠划分进 6 大通道，严格算术闭环。`;
+          })())
         ]),
         el('div',null,[
           el('h4',null,isV32SerialVer?'3. Stage-B 串行 PCHIP 解耦与下游 LCB 刹车':'3. 纯物理视角隔离'),
@@ -907,85 +914,70 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
   };
 
   const chip=(txt,hotCls,tip)=>el('span',{class:'ev-chip'+(hotCls?' '+hotCls:''),title:tip},txt);
-  const t01Txt=m16.temp_01_c!=null?`${fmtTV(Number(m16.temp_01_c),m16.is_subdegree?1:0)} / ${m16.dew_01_c!=null?fmtTV(Number(m16.dew_01_c),m16.is_subdegree?1:0):'—'}`:(lastF?`${fmtTV(lastF.t??0,0)} / ${fmtTV(lastF.td??0,0)}`:'—');
-  const tdev01=typeof mix.t_dev_01_c==='number'?mix.t_dev_01_c:(typeof sab.t_dev_c==='number'?sab.t_dev_c:null);
-  const dpSyn=typeof m16.dp_syn_hpa_h==='number'?m16.dp_syn_hpa_h:0;
-  const gustEx=typeof m16.gust_excess==='number'?m16.gust_excess:0;
-  const zBrk=typeof m16.z_brk==='number'?m16.z_brk:0;
-  const trSig=typeof m16.trend_sig==='number'?m16.trend_sig:0;
-  const cbase=m16.cloud_base_ft!=null?Number(m16.cloud_base_ft):null;
-  const dt850=(()=>{
-    const b8=tl.find(x=>x.h>=8&&x.t850!=null)||tl.find(x=>x.t850!=null);
-    return (lastF&&lastF.t850!=null&&b8)?(lastF.t850-b8.t850):null;
-  })();
-
-  const evByKey={
-    traj_base_c:[
-      chip(`${m16.is_subdegree?'高精':'实况'}温露 ${t01Txt}`,m16.is_subdegree?'hot-cool':'','最新实况气温与露点'),
-      tdev01!=null?chip(`较预期${tdev01>=0?'偏暖':'偏冷'} ${fmtAbsDV(tdev01,2)}`,Math.abs(tdev01)>=0.8?(tdev01>0?'hot-warm':'hot-cool'):'','t_dev 实况相对盘前曲线温差'):null,
-      typeof sab.rho_effective==='number'?chip(`实况留存度 ${(sab.rho_effective*100).toFixed(0)}%${(typeof sab.m4_convergence_gate==='number'&&sab.m4_convergence_gate>0.05)?' M4↓':''}`,'',(typeof sab.m4_convergence_gate==='number'&&sab.m4_convergence_gate>0.05)?`ρ_eff(τ) 经 M4 晴空收敛动态阻尼下调：静态 ρ_0 ${(typeof sab.rho_static==='number'?(sab.rho_static*100).toFixed(0):'—')}% → ${(sab.rho_effective*100).toFixed(0)}%（g_m4=${(sab.m4_convergence_gate*100).toFixed(0)}%，κ=${typeof sab.m4_rho_damp_kappa==='number'?sab.m4_rho_damp_kappa.toFixed(2):'0.45'}）`:'ρ(τ) 当前温差保留到收盘最高温的比例'):null,
-      typeof sab.yday_err_c==='number'&&Math.abs(sab.yday_err_c)>=0.2?chip(`昨日误差 ${fmtDTV(sab.yday_err_c,2)}`,'','昨日实况与预报误差'):null
-    ],
-    sw_rad_c:[
-      l2Lat&&l2Fresh?chip(`${l2Badge} ${Math.round(l2Lat.sw_wm2)}W/m²`,l2Lat.sw_wm2>=450?'hot-warm':'','卫星实测落地阳光功率'):chip(MODE_ZH[r.mode]||'仅地面报',''),
-      cbase!=null?chip(cbase>=20000?'晴空无低云':`低云底 ${Math.round(cbase)}ft`,cbase<=2000?'hot-warn':'','最低有效云底高度'):chip('云底未知',''),
-      chip(`日照截止 ${fmtH(typeof r.cutoff_hour==='number'?r.cutoff_hour:16.75)}`,'','午后停止日照净增温的时刻')
-    ],
-    le_wet_c:[
-      (lastF&&typeof lastF.t==='number'&&typeof lastF.td==='number')?chip(`温露差 ${fmtAbsD(lastF.t-lastF.td,1)}`,(lastF.t-lastF.td)<=2.0?'hot-cool':'','温露差越小空气越潮湿'):null,
-      (typeof sab.snow_melt_pin==='number'&&sab.snow_melt_pin>=0.02)?chip(`${isF?'32°F':'0°C'} 融雪吸热 ${sab.snow_melt_pin.toFixed(2)}`,'hot-cool',`冰雪融化吸热钉死 ${isF?'32°F':'0°C'}`):chip('无融雪相变','')
-    ],
-    entrain_break_c:[
-      chip(`破雾信号 ${fmtS(zBrk,2)}`,zBrk>=0.45?'hot-warn':(zBrk<=-0.45?'hot-cool':''),'z_brk 综合露点/云底/能见度/阵风破雾指数'),
-      gustEx>0.05?chip(`阵风 +${gustEx.toFixed(1)}m/s`,gustEx>=3.5?'hot-warn':'','阵风超额增强垂直混合'):chip('无阵风',''),
-      typeof flux.inversion_strength_c==='number'?chip(`头顶逆温 ${fmtDTV(flux.inversion_strength_c,1)}`,flux.inversion_strength_c>=1.5?'hot-cool':'','低空逆温暖盖压制强度'):null,
-      lastF&&lastF.blh!=null?chip(`混合高度 ${Math.round(lastF.blh)}m`,'','边界层垂直混合高度 BLH'):null
-    ],
-    adv_press_c:[
-      typeof flux.da_advection_drive==='number'?chip(`地面风输送 ${fmtDTV(flux.da_advection_drive,2)}/h`,Math.abs(flux.da_advection_drive)>=0.25?(flux.da_advection_drive>0?'hot-warm':'hot-cool'):''):null,
-      dt850!=null?chip(`高空温变 ${fmtDTV(dt850,1)}`,Math.abs(dt850)>=0.4?(dt850>0?'hot-warm':'hot-cool'):'','850hPa 相对早间冷暖变化'):null,
-      (typeof sab.post_pk_adv==='number'&&sab.post_pk_adv>=0.08)?chip(`峰后暖平流 +${fmtAbsDV(sab.post_pk_adv,2)}`,'hot-warm','峰后暖平流驱动信号（入模并触发平流突破态）'):null,
-      Math.abs(dpSyn)>=0.01?chip(`${(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active)?'气压平流':'气压参考'} ${fmtS(dpSyn,2)} hPa/h`,(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active&&Math.abs(dpSyn)>=0.4)?(dpSyn>0?'hot-cool':'hot-warm'):'',(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active)?'扣太阳潮汐后 3h 变压 dP_syn/dt（已入模：风场与高空平流）':'扣太阳潮汐后变压 dP_syn/dt（参考读数）'):null
-    ],
-    nowcast_trend_c:[
-      m16.cb_tcu?chip(m16.cb_tcu==='CB'?'雷暴积雨云':'浓积云对流',m16.cb_tcu==='CB'?'hot-warm':'hot-warn','报文 CB/TCU 对流冷池提示'):chip('无对流雷暴',''),
-      m16.is_speci?chip('突发报','hot-speci','最新报文为 SPECI 特殊天气报'):null,
-      Math.abs(trSig)>=0.05?chip(`机场2h趋势 ${fmtS(trSig,2)}`,'','TREND 临近预报参考读数（v19 已从线性槽退役）'):null,
-      m16.sensor_maint?chip('⚠ 传感器维护告警','hot-warm','报文含 $ 或 /// 缺测'):chip('传感器正常','')
-    ]
+  const t8Ev=(sab.t8_evidence && typeof sab.t8_evidence==='object')?sab.t8_evidence:null;
+  const renderT8EvChip=ev=>{
+    if(!ev || typeof ev!=='object')return null;
+    const uk=String(ev.unit_kind||'text'), dec=typeof ev.decimals==='number'?ev.decimals:2, lbl=String(ev.label||'');
+    const txt=(uk==='abs_delta_c'&&typeof ev.val==='number')?((lbl==='温露差')?`${lbl} ${fmtAbsD(ev.val,dec)}`:`${lbl} ${fmtAbsDV(ev.val,dec)}`)
+      :(uk==='delta_c'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)}`
+      :(uk==='delta_c_per_h'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)}/h`
+      :(uk==='temp_dew_c'&&typeof ev.val==='number')?`${lbl} ${fmtTV(ev.val,dec)} / ${typeof ev.val2==='number'?fmtTV(ev.val2,dec):'—'}`
+      :(uk==='b0_rem'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)} × 余昼 ${Math.round(Number(ev.val2)||0)}%`
+      :(uk==='kf_bhat'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)} (余昼 ${Math.round(Number(ev.val2)||0)}%)`
+      :(uk==='cap_lock'&&typeof ev.val==='number')?`封盖低云 ${Math.round(Number(ev.val2)||0)}ft · 逆温 ${fmtDTV(ev.val,dec)}`
+      :(ev.text!=null&&String(ev.text)?(lbl?`${lbl} ${ev.text}`:String(ev.text)):lbl);
+    const toneCls=ev.active?({warm:'hot-warm',cool:'hot-cool',warn:'hot-warn',speci:'hot-speci'}[ev.tone]||''):(ev.tone==='dormant'?'dormant':'');
+    return chip(txt,toneCls,String(ev.gate_note||''));
+  };
+  // Archive fallback only when old snapshots predate `t8_evidence` (never highlights zero-contribution rows).
+  const legacyFallbackEv=chKey=>{
+    if(chKey==='traj_base_c'){
+      const t01Txt=m16.temp_01_c!=null?`${fmtTV(Number(m16.temp_01_c),m16.is_subdegree?1:0)} / ${m16.dew_01_c!=null?fmtTV(Number(m16.dew_01_c),m16.is_subdegree?1:0):'—'}`:(lastF?`${fmtTV(lastF.t??0,0)} / ${fmtTV(lastF.td??0,0)}`:'—');
+      const tdev01=typeof mix.t_dev_01_c==='number'?mix.t_dev_01_c:(typeof sab.t_dev_c==='number'?sab.t_dev_c:null);
+      return [chip(`${m16.is_subdegree?'高精':'实况'}温露 ${t01Txt}`,'','最新实况气温与露点'),tdev01!=null?chip(`较预期${tdev01>=0?'偏暖':'偏冷'} ${fmtAbsDV(tdev01,2)}`,'','实况相对盘前曲线温差'):null,typeof sab.rho_effective==='number'?chip(`实况留存度 ${(sab.rho_effective*100).toFixed(0)}%`,'','当前温差保留到收盘最高温的比例'):null].filter(Boolean);
+    }
+    if(chKey==='sw_rad_c'){
+      const cbase=m16.cloud_base_ft!=null?Number(m16.cloud_base_ft):null;
+      return [l2Lat&&l2Fresh?chip(`${l2Badge} ${Math.round(l2Lat.sw_wm2)}W/m²`,'','卫星实测落地阳光功率'):chip(MODE_ZH[r.mode]||'仅地面报',''),cbase!=null?chip(cbase>=20000?'晴空无低云':`低云底 ${Math.round(cbase)}ft`,'','最低有效云底高度'):null].filter(Boolean);
+    }
+    return [];
   };
 
   const warmTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]>0?chVals[c.key]:0),0);
   const coolTot=CH_ORDER.reduce((s,c)=>s+(chVals[c.key]<0?chVals[c.key]:0),0);
   const t8Subs=(sab.t8_subitems && typeof sab.t8_subitems==='object')?sab.t8_subitems:null;
+  const buildSubNodes=(chKey,chVal)=>{
+    const rawArr=(t8Subs&&Array.isArray(t8Subs[chKey]))?t8Subs[chKey].filter(x=>x&&Math.abs(Number(x.val)||0)>=0.0005):[];
+    if(!rawArr.length)return [el('span',{class:'muted',style:'font-size:10.5px'},'0.00°（当前无激活子项）')];
+    const major=rawArr.filter(x=>Math.abs(Number(x.val))>=0.005), minor=rawArr.filter(x=>Math.abs(Number(x.val))<0.005);
+    const mkTag=(x,d)=>{const sv=Number(x.val)||0; return el('span',{class:`attr-tag ${sv>0?'pos':'neg'}`,title:`${x.label}: ${fmtDT(sv,4)}`},`${x.label} ${fmtDTV(sv,d)}`);};
+    if(!major.length){
+      if(Math.abs(chVal)>=0.005)return minor.map(x=>mkTag(x,3));
+      const mTip=minor.map(x=>`${x.label} ${fmtDT(Number(x.val)||0,4)}`).join(' · ');
+      return [el('span',{class:'muted',style:'font-size:10.5px',title:mTip},`0.00°（微项合计 ${fmtDTV(chVal,3)}）`)];
+    }
+    const nodes=major.map(x=>mkTag(x,2));
+    if(minor.length){
+      const majSum=major.reduce((s,x)=>s+(Number(x.val)||0),0), minSum=minor.reduce((s,x)=>s+(Number(x.val)||0),0);
+      if(Math.abs(minSum)>=0.002 || Math.abs(Math.round(majSum*100)-Math.round(chVal*100))>=1){
+        if(minor.length<=2)minor.forEach(x=>nodes.push(mkTag(x,3)));
+        else nodes.push(el('span',{class:`attr-tag ${minSum>0?'pos':'neg'}`,title:`${minor.length} 项微贡献合计 ${fmtDT(minSum,4)}：${minor.map(x=>`${x.label}: ${fmtDT(Number(x.val)||0,4)}`).join(' | ')}`},`其余微项 ${fmtDTV(minSum,3)}`));
+      }
+    }
+    return nodes;
+  };
   const wfEvTbl=el('table',{class:'wf-ev-table'},[
     el('thead',null,el('tr',null,[
       el('th',null,'物理通道'),
       el('th',{style:'text-align:right;padding-right:12px'},'温度贡献'),
       t8Subs?el('th',{class:'wf-sub-col',title:'彩色胶囊为各子项精确温度贡献，合计严格等于左侧通道贡献'},'子项拆解（合计 = 通道贡献）'):null,
-      el('th',{class:t8Subs?'wf-raw-col':null,title:'对应通道的原始实况气象读数'},'原始实况读数')
+      el('th',{class:t8Subs?'wf-raw-col':null,title:'由后端物理账本按当前激活子项动态派生的原始实况读数（彩色=正在做功，灰色=仅参考/门控休眠）'},'原始实况读数（彩色=激活驱动 · 灰=参考/休眠）')
     ])),
     el('tbody',null,CH_ORDER.map(c=>{
-      const v=chVals[c.key];
-      const vCol=v>=0.05?'color:var(--bad)':(v<=-0.05?'color:var(--ok)':'color:var(--muted)');
-      const subs=t8Subs && Array.isArray(t8Subs[c.key]) ? t8Subs[c.key].filter(x=>x && Math.abs(Number(x.val)||0)>=0.005) : null;
-      const subCell=t8Subs
-        ? el('td',{class:'wf-sub-col'},[
-            el('div',{class:'wf-sub-row'},(subs && subs.length)
-              ? subs.map(x=>{
-                  const sv=Number(x.val)||0;
-                  return el('span',{class:`attr-tag ${sv>0?'pos':'neg'}`,title:`${x.label}: ${fmtDT(sv,4)}`},`${x.label} ${fmtDTV(sv,2)}`);
-                })
-              : [el('span',{class:'muted',style:'font-size:10.5px'},'0.00°（当前无激活子项）')])
-          ])
-        : null;
-      const rawChips=(evByKey[c.key]||[]).filter(Boolean);
-      return el('tr',null,[
-        el('td',{class:'wf-ch'},c.name),
-        el('td',{class:'num',style:vCol},fmtDT(v,2)),
-        subCell,
-        el('td',{class:t8Subs?'wf-raw-col':null},rawChips.length?el('div',{class:'wf-ev-raw'},rawChips):el('span',{class:'muted'},'—'))
-      ]);
+      const v=chVals[c.key], vCol=v>=0.05?'color:var(--bad)':(v<=-0.05?'color:var(--ok)':'color:var(--muted)');
+      const subCell=t8Subs?el('td',{class:'wf-sub-col'},[el('div',{class:'wf-sub-row'},buildSubNodes(c.key,v))]):null;
+      const rawChips=(t8Ev&&Array.isArray(t8Ev[c.key]))?t8Ev[c.key].map(renderT8EvChip).filter(Boolean):legacyFallbackEv(c.key);
+      return el('tr',null,[el('td',{class:'wf-ch'},c.name),el('td',{class:'num',style:vCol},fmtDT(v,2)),subCell,el('td',{class:t8Subs?'wf-raw-col':null},rawChips.length?el('div',{class:'wf-ev-raw'},rawChips):el('span',{class:'muted'},'—'))]);
     }))
   ]);
 
