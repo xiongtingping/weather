@@ -226,18 +226,175 @@ function sdLegacyP1(day){
   });
 }
 
+function sdEnsembleCard(day){
+  const p0 = (day.stages || {})["P0"];
+  if(!p0) return "";
+  const G = p0.ngr || {}, served = G.state === "SERVED", CT = G.centre_terms || {};
+  const p0NgrRoot = (typeof D !== "undefined" && D && D.p0_ngr) || {};
+  const hasSrvW = Boolean(G.ens_weights && typeof G.ens_weights === "object" && Object.keys(G.ens_weights).length);
+  const NW = hasSrvW
+    ? G.ens_weights
+    : (typeof ngrFamilyWeights === "function"
+      ? ngrFamilyWeights(p0NgrRoot.theta, Object.keys(G.family_moments || {}), p0NgrRoot.families, G.family_priors)
+      : {});
+  const allModels = (p0.models || []).slice();
+  const wn3Mom = (G.family_moments || {}).GOOGLE_WN3;
+  if(wn3Mom && !allModels.some(m => m.family === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN")){
+    const wn3Det = ((day.deterministic || {}).systems || []).find(r => r.product === "WN3_0P05" || r.system_id === "GOOGLE_WN3_0P05_STAT_MEAN") || null;
+    const wn3Mu = Array.isArray(wn3Mom) ? wn3Mom[0] : (wn3Mom.mu != null ? wn3Mom.mu : wn3Mom.mean_c);
+    const wn3Sd = Array.isArray(wn3Mom) ? wn3Mom[1] : wn3Mom.sd;
+    const wn3RawMean = (G.deterministic || {}).WN3_0P05;
+    allModels.push({
+      system_id: "GOOGLE_WN3_0P05_STAT_MEAN", family: "GOOGLE_WN3", seated: true, dropped: false,
+      run_init_utc: (G.deterministic_runs || {}).WN3_0P05 || (wn3Det && wn3Det.run_init_utc) || null,
+      run_cycle: "hourly", lead_bucket: p0.lead_bucket || "—",
+      calibrated_centre_c: wn3Mu != null && isFinite(Number(wn3Mu)) ? Number(wn3Mu) : null,
+      raw: {members: 64, mean_c: wn3RawMean != null && isFinite(Number(wn3RawMean)) ? Number(wn3RawMean) : null, sd_c: wn3Sd != null && isFinite(Number(wn3Sd)) ? Number(wn3Sd) : null},
+      weight: NW.GOOGLE_WN3 || 0,
+    });
+  }
+  const activeModels = allModels.filter(m => !m.dropped);
+  if(!activeModels.length) return "";
+  const famN = {};
+  activeModels.forEach(m => { if(m.family in NW) famN[m.family] = (famN[m.family] || 0) + 1; });
+  const shownW = m => served ? (m.family in NW && NW[m.family] != null ? NW[m.family] / (famN[m.family] || 1) : null) : m.weight;
+  const ordered = activeModels.slice().sort((a, b) => (shownW(b) || 0) - (shownW(a) || 0));
+  const MR = p0.model_runs || {};
+  const fdRepMap = (G.full_day_replaced_systems && typeof G.full_day_replaced_systems === "object") ? G.full_day_replaced_systems : {};
+  const ensMaeMap = G.ens_mae || {}, ensSkillMap = G.ens_skill_mult || {};
+  const runHH = t => t ? String(t).slice(11, 13) + "Z" : "—";
+  const famLbl = m => {
+    const f = m.family || "";
+    if(f === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN") return "WeatherNext 3 集合";
+    return (typeof NGR_FAM_LABEL !== "undefined" && NGR_FAM_LABEL[f]) || m.system_id || f;
+  };
+  const chips = ordered.map(m => {
+    const isWn3 = m.family === "GOOGLE_WN3" || m.system_id === "GOOGLE_WN3_0P05_STAT_MEAN";
+    const w = shownW(m), fam = m.family || "", raw = m.raw || {};
+    const steps = ((MR[m.system_id] || {}).runs || []).filter(r => r.change_c != null);
+    const chg = steps.length ? Number(steps[0].change_c) : null;
+    const fdRep = fdRepMap[m.system_id] || null;
+    const rawMean = raw.mean_c != null && isFinite(Number(raw.mean_c)) ? Number(raw.mean_c) : null;
+    const calC = m.calibrated_centre_c != null && isFinite(Number(m.calibrated_centre_c)) ? Number(m.calibrated_centre_c) : null;
+    const pr = (G.family_priors || {})[fam], maeV = ensMaeMap[fam], skM = ensSkillMap[fam];
+    const tipParts = [
+      `${m.system_id}（${fam}）`,
+      `起报 ${m.run_init_utc ? String(m.run_init_utc).slice(5, 16).replace("T", " ") + "Z" : "—"}${fdRep ? ` · 全天替：${String(fdRep.from_init_utc || "").slice(5, 13)}Z → ${String(fdRep.to_init_utc || "").slice(5, 13)}Z` : ""}`,
+      calC != null ? `校准中心 ${sdTemp(calC, 2, day)}${rawMean != null ? `（原值 ${sdTempV(rawMean, 1, day)}，偏移 ${sdTempSg(calC - rawMean, 2, day)}）` : ""}` : "",
+      w != null ? `本站生效权重 ${(100 * w).toFixed(1)}%${pr != null ? `（先验 ${(100 * Number(pr)).toFixed(1)}% × exp(β)）` : ""}` : "",
+      maeV != null ? `家族 MAE ${sdTempDiff(Number(maeV), 2, day)}${skM != null ? ` · 技能乘子 ${sdN(Number(skM), 2)}×` : ""}` : "",
+    ].filter(Boolean).join("\n");
+    const repTag = fdRep ? ` <span class="sd-ens-rep" title="${sdEsc(`午夜后截断轮次已回退为全天轮次 ${fdRep.to_init_utc || ""}`)}">替</span>` : "";
+    const chgCls = chg == null ? "flat" : chg > 0.04 ? "up" : chg < -0.04 ? "down" : "flat";
+    const chgTxt = chg == null ? "—" : (chg > 0 ? "↑" : chg < 0 ? "↓" : "") + sdTempDiffV(chg, 1, day);
+    const wTxt = w != null ? `${(100 * w).toFixed(w >= 0.095 ? 0 : 1)}%` : "—";
+    const isTop = w != null && w >= 0.15;
+    return `<div class="sd-det${isWn3 ? " det-chip-wn3" : ""}${isTop ? " sd-det-set" : ""}" title="${sdEsc(tipParts)}"><div class="sd-det-h"><span>${sdEsc(famLbl(m))}${repTag}</span><span>${runHH(m.run_init_utc)}</span></div><b>${calC == null ? "—" : sdTempV(calC, 1, day)}</b><div class="sd-det-f"><span class="${chgCls}">${chgTxt}</span><span class="sd-det-wt">${wTxt}</span></div></div>`;
+  }).join("");
+
+  // Build weighted ensemble center trend & recent run arrivals from p0.model_runs
+  const runEvents = ordered.flatMap(m => {
+    const w = shownW(m) || 0;
+    return ((MR[m.system_id] || {}).runs || [])
+      .filter(r => r && r.first_used_utc && r.centre_c != null && isFinite(Number(r.centre_c)))
+      .map(r => ({at: r.first_used_utc, init: r.init_utc, v: Number(r.centre_c), chg: r.change_c != null ? Number(r.change_c) : null, sid: m.system_id, name: famLbl(m), w}));
+  }).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const latestMap = {}, trendPts = [], recRows = [];
+  let prevMu = null;
+  runEvents.forEach(e => {
+    latestMap[e.sid] = {v: e.v, w: e.w};
+    const items = Object.values(latestMap);
+    const wSum = items.reduce((s, x) => s + x.w, 0);
+    const mu = wSum > 0 ? items.reduce((s, x) => s + x.w * x.v, 0) / wSum : null;
+    const dMu = mu != null && prevMu != null ? mu - prevMu : null;
+    if(mu != null){
+      trendPts.push([e.at, mu, null]);
+      prevMu = mu;
+    }
+    recRows.push(`<tr title="${sdEsc(`${e.name} ${String(e.init || "").slice(5, 13).replace("T", " ")}Z 校准中心 ${sdTemp(e.v, 2, day)}`)}"><td>${sdLocal(e.at, true)}</td><td>${sdTemp(e.v, 1, day)} ${e.chg == null ? '<span class="flat">首轮</span>' : sdMvT(e.chg, day)}</td><td>${mu == null ? "—" : `<b>${sdTemp(mu, 2, day)}</b> ${sdMvT(dMu, day)}`}</td></tr>` + sdWhyRow(3, `原因：${e.name} ${e.init ? String(e.init).slice(11, 13) + "Z " : ""}入座`));
+  });
+  const ensVal = served && CT.ensemble_c != null ? Number(CT.ensemble_c) : (p0.model_center_c != null ? Number(p0.model_center_c) : null);
+  const fScale2 = sdIsF(day) ? 3.24 : 1;
+  const varU = sdIsF(day) ? "°F²" : "°C²";
+  const ensVarInfo = (() => {
+    const fms = G.family_moments || {};
+    let wSum = 0, vIn = 0, vBtw = 0, muRef = ensVal;
+    const parts = [];
+    ordered.forEach(m => {
+      const w = shownW(m), fm = fms[m.family];
+      if(!(w > 0) || !fm) return;
+      const mu = Array.isArray(fm) ? Number(fm[0]) : Number(fm.mu ?? fm.mean_c);
+      const sd = Array.isArray(fm) ? Number(fm[1]) : Number(fm.sd);
+      if(isFinite(mu) && isFinite(sd)){ wSum += w; parts.push({w, mu, sd}); }
+    });
+    if(!(wSum > 0)) return null;
+    if(muRef == null) muRef = parts.reduce((s, x) => s + x.w * x.mu, 0) / wSum;
+    parts.forEach(x => { const wn = x.w / wSum; vIn += wn * x.sd * x.sd; vBtw += wn * (x.mu - muRef) * (x.mu - muRef); });
+    const vTot = vIn + vBtw;
+    return {vTot, vIn, vBtw, sd: Math.sqrt(Math.max(0, vTot))};
+  })();
+  if(ensVal != null && p0.decided_at_utc && trendPts.length) trendPts.push([p0.decided_at_utc, ensVal, null]);
+  const chart = trendPts.length >= 2
+    ? sdTimeTempChart([{pts: trendPts, stroke: "#2563eb", width: 2, marks: trendPts, label: "集合中心"}], null, null, {day: day.event_date, ...sdAxisOpts(day)})
+    : "";
+  const trend = chart ? `<div class="sd-d0-trend">${chart}</div>` : "";
+  const body2 = recRows.length
+    ? sdFoldRecent("upstream-ens-recent", "最近 10 次集合变化", sdRecentTable(`${day.event_date}:ENS`, ["校准中心", "集合均值"], recRows.reverse()))
+    : "";
+  const mk = ((day.market || {}).stats || {}).mean_c;
+  const p0Ref = G.mu_c != null ? Number(G.mu_c) : (p0.model_center_c != null ? Number(p0.model_center_c) : null);
+  const mv = trendPts.length >= 2 ? trendPts[trendPts.length - 1][1] - trendPts[trendPts.length - 2][1] : null;
+  const ensSharePct = served && CT.f_weight != null ? Math.round(100 * (1 - Number(CT.f_weight))) : null;
+  const ensShare = ensSharePct != null ? ` · <b>占比 ${ensSharePct}%</b>` : "";
+  const ensVarTxt = ensVarInfo
+    ? ` · <b>方差</b> ${(ensVarInfo.vTot * fScale2).toFixed(2)}${varU} (σ ${sdTempDiff(ensVarInfo.sd, 2, day)})`
+    : "";
+  const ensVarTip = ensVarInfo
+    ? `\n总方差 ${(ensVarInfo.vTot * fScale2).toFixed(3)}${varU} ＝ 族内 ${(ensVarInfo.vIn * fScale2).toFixed(3)} ＋ 族间分歧 ${(ensVarInfo.vBtw * fScale2).toFixed(3)}`
+    : "";
+  const repN = Object.keys(fdRepMap).length;
+  const repPill = repN ? ` <span class="sd-ngr-guard warn" title="午夜后截断轮次已回退为完整 24h 全天轮次">全天替 ${repN} 家</span>` : "";
+  const fresh = p0.decided_at_utc ? sdAgeSpan(p0.decided_at_utc, "sd-age sd-bare") + sdTrendBadge(mv, "集合加权中心最近一次变化") : "";
+  const tip = `${ordered.length} 套全球原生集合按本站实际生效权重（family_priors × exp(β) 归一化）加权得到的集合中心 μ_E，与左侧确定性 F 共同输入 P0 分布回归${ensVarTip}`;
+  return sdChainCard({
+    title: "全球集合预报",
+    tag: `进 P0 · ${ordered.length} 套集合`,
+    color: "#2563eb",
+    fresh,
+    value: ensVal == null ? "—" : `μ<sub>E</sub> ${sdTemp(ensVal, 2, day)}`,
+    valueTip: tip,
+    cmp: [
+      ["比 P0", ensVal == null || p0Ref == null ? null : ensVal - p0Ref, "集合中心 μ_E 减 P0 回归中心"],
+      ["比市场", ensVal == null || mk == null ? null : ensVal - mk, "集合中心 μ_E 减市场均值"],
+    ],
+    sub: `<span title="${sdEsc(tip)}"><b>均值</b> ${ensVal == null ? "—" : sdTemp(ensVal, 2, day)}${ensVarTxt}${ensShare}</span>${repPill}`,
+    trend,
+    body: `<div class="sd-det-grid sd-ens-grid">${chips}</div>`,
+    body2,
+  });
+}
+
 function sdChain(day){
   const ngrObj = (((day.stages || {})["P0"] || {}).ngr) || {};
   const ngrRuleLabel = ngrObj.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
   const det = sdDeterministic(day, true);
+  const ens = sdEnsembleCard(day);
   const p = sdProbabilityCards(day, true);
   const reports = sdTafMetar(day);
   const modelsHtml = sdModels(day);
   const modelsInner = modelsHtml
     ? `<details class="sd-fold-recent" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" data-sd-fold="upstream-models-detail"><summary>模型明细（单一预报 & 集合各轮起报与权重）</summary><div class="sd-models-inner" style="margin-top:6px">${modelsHtml}</div></details>`
     : "";
-  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>均值 → 方差 → 分布（${sdEsc(ngrRuleLabel)}，供给下方盘中更新）</small></div>
-    <div class="sd-chain sd-upstream-row${det ? "" : " sd-chain-1"}">${det || ""}${p.P0 || ""}</div>
+  const hasFormula = Boolean(det && ens && p.P0);
+  const fw = ngrObj.centre_terms && ngrObj.centre_terms.f_weight != null ? Number(ngrObj.centre_terms.f_weight) : null;
+  const ratioTxt = fw != null && isFinite(fw) ? `${Math.round(100 * fw)}%:${Math.round(100 * (1 - fw))}%` : "融合";
+  const opPlus = `<div class="sd-eq-op" title="${sdEsc(fw != null ? `确定性占 ${Math.round(100 * fw)}% ＋ 全球集合占 ${Math.round(100 * (1 - fw))}%` : "确定性与全球集合融合")}" aria-hidden="true"><span>＋</span><small>${ratioTxt}</small></div>`;
+  const opEq = `<div class="sd-eq-op is-eq" title="合成最终 P0 盘前概率分布" aria-hidden="true"><span>＝</span><small>合成 P0</small></div>`;
+  const rowHtml = hasFormula
+    ? `<div class="sd-chain sd-upstream-row sd-p0-formula">${det}${opPlus}${ens}${opEq}${p.P0}</div>`
+    : `<div class="sd-chain sd-upstream-row${(det || ens) ? "" : " sd-chain-1"}">${det || ""}${ens || ""}${p.P0 || ""}</div>`;
+  return `<section class="sd-box sd-box-prob"><div class="sd-box-h">模型预测 <small>P0 ＝ 确定性预报${fw != null ? ` (${Math.round(100 * fw)}%)` : ""} ＋ 全球原始成员集合${fw != null ? ` (${Math.round(100 * (1 - fw))}%)` : ""}（${sdEsc(ngrRuleLabel)}，供给下方盘中更新）</small></div>
+    ${rowHtml}
     ${modelsInner}</section>
     ${reports ? `<div class="sd-four sd-reports">${reports}</div>` : ""}`;
 }
@@ -445,20 +602,24 @@ function sdDeterministic(day, chain){
     const scopeNote = basis.v3
       ? `${rows.length} 家原生确定性（${globCnt} 家全球原生${basis.regionalActive ? "＋≤36h 区域高分" : ""}，经 L1 地形海拔订正与 L2 逐站收缩偏置）`
       : `${rows.length} 家确定性逐家去偏`;
-    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · 入 P0 占比 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%` : "";
+    const wfShare = ngr.centre_terms && ngr.centre_terms.f_weight != null ? ` · <b>占比 ${sdN(100 * ngr.centre_terms.f_weight, 0)}%</b>` : "";
+    const detVarU = sdIsF(day) ? "°F²" : "°C²", detVarScale = sdIsF(day) ? 3.24 : 1;
+    const detVarTxt = ngr.sd_det_c != null && isFinite(Number(ngr.sd_det_c))
+      ? ` · <b>方差</b> ${(Number(ngr.sd_det_c) * Number(ngr.sd_det_c) * detVarScale).toFixed(2)}${detVarU} (σ ${sdTempDiff(ngr.sd_det_c, 2, day)})`
+      : "";
     const ngrTip = `${scopeNote}按逆 MAE² 精度加权得到的生产 F（实际进入 P0 分布回归）${others.length ? `\n未进本期：${others.join("、")}` : ""}`;
     if(chain) {
       return sdChainCard({title: "确定性预报", tag: "进 P0 · 单一预报", color: SD_COL.DET, trend, body2,
         fresh: fresh + sdTrendBadge(mv, `${basis.label}最近一次到货的变化`),
         value: `F ${sdTemp(liveNgrF, 2, day)}`, valueTip: ngrTip,
         cmp: [["比 P0", ngr.mu_c == null ? null : liveNgrF - ngr.mu_c, "生产 F 减 P0 回归中心"], ["比市场", mk == null ? null : liveNgrF - mk, "生产 F 减市场均值"]],
-        sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
+        sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${sdTemp(liveNgrF, 2, day)}${detVarTxt}${wfShare}</span>`,
         body});
     }
     return sdModelCard({title, tag: "进 P0 · 单一预报", color: SD_COL.DET, fresh, trend, body2,
       value: `F ${sdTemp(liveNgrF, 2, day)}`, valueTip: ngrTip,
       cmp: [[`比 ${bel ? bel.stage : "信念"}`, bel ? liveNgrF - bel.mean : null, "生产 F 减当前服务信念均值"], ["比市场", mk == null ? null : liveNgrF - mk, "生产 F 减市场均值"]],
-      sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${rows.length} 家加权${ngr.sd_det_c != null ? ` · <b>分歧</b> ${sdTempDiff(ngr.sd_det_c, 2, day)}` : ""}${wfShare}</span>`,
+      sub: `<span title="${sdEsc(ngrTip)}"><b>均值</b> ${sdTemp(liveNgrF, 2, day)}${detVarTxt}${wfShare}</span>`,
       body, foot: "各家最新一轮当日最高温（原值）；角标＝进 P0 逆 MAE² 权重"});
   }
   if(ded) {

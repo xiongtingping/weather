@@ -1010,6 +1010,20 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 /* Softened upstream input row (Det / P0 aligned two-column cards) */
 .sd-upstream-h{margin-top:4px;opacity:.85}
 .sd-chain.sd-upstream-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto;gap:12px;align-items:stretch;margin:4px 0 8px}
+.sd-chain.sd-upstream-row.sd-p0-formula{grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr) 36px minmax(0,1.24fr);gap:0;align-items:stretch}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc.sd-mc-slots{grid-template-columns:minmax(0,1fr) minmax(112px,39%);column-gap:8px}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:not(:last-child){background:color-mix(in srgb,var(--line) 10%,transparent);border-color:color-mix(in srgb,var(--line) 68%,transparent);opacity:.86}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:not(:last-child):hover{opacity:1}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:last-child{opacity:1;border:1.5px solid color-mix(in srgb,var(--accent,#0969da) 55%,var(--line));box-shadow:0 4px 16px color-mix(in srgb,var(--accent,#0969da) 12%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent,#0969da) 5%,var(--card)) 0%,var(--card) 120px)}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:last-child .sd-mc-t{font-size:14px;font-weight:750;color:var(--accent,#0969da)}
+.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:last-child .sd-mc-v{font-size:25px;font-weight:800;color:var(--text)}
+.sd-eq-op{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;user-select:none}
+.sd-eq-op span{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;font-size:13px;font-weight:800;line-height:1;color:var(--muted);background:color-mix(in srgb,var(--line) 35%,var(--card));border:1px solid var(--border)}
+.sd-eq-op.is-eq span{width:26px;height:26px;font-size:14px;color:var(--accent,#0969da);background:color-mix(in srgb,var(--accent,#0969da) 12%,var(--card));border-color:color-mix(in srgb,var(--accent,#0969da) 42%,transparent)}
+.sd-eq-op small{font-size:9.5px;color:var(--muted);white-space:nowrap;line-height:1.1}
+.sd-eq-op.is-eq small{color:var(--accent,#0969da);font-weight:650}
+.sd-chain.sd-upstream-row .sd-ens-grid{grid-template-columns:minmax(0,1fr);gap:0}
+.sd-ens-rep{display:inline-block;margin-left:4px;padding:0 4px;border-radius:3px;font-size:9.5px;line-height:1.35;background:color-mix(in srgb,#d97706 14%,transparent);color:var(--pill-amber-fg,#b45309);border:1px solid color-mix(in srgb,#d97706 38%,transparent);font-weight:650;vertical-align:baseline}
 .sd-chain.sd-upstream-row.sd-chain-1{grid-template-columns:minmax(0,1fr)}
 .sd-chain.sd-upstream-row>.sd-mc{padding:12px 14px;background:color-mix(in srgb,var(--line) 12%,transparent);border-color:color-mix(in srgb,var(--line) 72%,transparent);opacity:.92;transition:opacity .15s ease}
 .sd-chain.sd-upstream-row>.sd-mc.sd-mc-slots{grid-row:auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,46%);grid-template-rows:auto auto auto auto minmax(0,1fr) auto auto;align-content:start;column-gap:12px;row-gap:4px;align-items:start}
@@ -1079,7 +1093,8 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-fold-recent>summary::before{content:"▸ ";font-size:10px}
 .sd-fold-recent[open]>summary::before{content:"▾ "}
 .sd-fold-recent[open]>summary{margin-bottom:4px;color:var(--text)}
-@media (max-width:900px){.sd-chain.sd-upstream-row{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1340px){.sd-chain.sd-upstream-row.sd-p0-formula{grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr);row-gap:6px}.sd-chain.sd-upstream-row.sd-p0-formula>.sd-eq-op.is-eq{grid-column:1 / -1;flex-direction:row;gap:6px;padding:2px 0}.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:last-child{grid-column:1 / -1}}
+@media (max-width:900px){.sd-chain.sd-upstream-row,.sd-chain.sd-upstream-row.sd-p0-formula{grid-template-columns:minmax(0,1fr);row-gap:6px}.sd-chain.sd-upstream-row.sd-p0-formula>.sd-eq-op{grid-column:auto;flex-direction:row;gap:6px;padding:2px 0}.sd-chain.sd-upstream-row.sd-p0-formula>.sd-mc:last-child{grid-column:auto}}
 /* Compact, strictly aligned side-evidence cards (旁证) */
 .sd-p1-side-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
 .sd-p1-side-chip{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:7px;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--sc,var(--muted))}

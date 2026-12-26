@@ -2933,22 +2933,26 @@ function sdNgrBlock(g){
     const radOnly = Number(ct.radiation_c || 0) - cldV - pkV;
     const step = (lbl, val, tipTxt, sumCls) => `<div class="sd-ngr-step${sumCls ? " is-sum" : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
     const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}`;
+    const fPct = ct.f_weight != null && isFinite(Number(ct.f_weight)) ? Math.round(100 * Number(ct.f_weight)) : null;
+    const ePct = fPct != null ? (100 - fPct) : null;
+    const p0VarU = sdIsF() ? "°F²" : "°C²", p0VarScale = sdIsF() ? 3.24 : 1;
+    const p0VarVal = g.sd_c != null && isFinite(Number(g.sd_c)) ? (Number(g.sd_c) * Number(g.sd_c) * p0VarScale).toFixed(2) : null;
     const varTip = [
-      g.sd_c != null ? `分布标准差宽度 ${sdTempDiff(g.sd_c, 2)}` : "",
-      g.sd_det_c != null ? `确定性各家分歧 ${sdTempDiff(g.sd_det_c, 2)}` : "",
+      p0VarVal != null ? `P0 回归方差 ${p0VarVal}${p0VarU}（标准差 σ ${sdTempDiff(g.sd_c, 2)}${g.df != null ? `，df ${sdN(g.df, 1)}` : ""}）` : "",
+      g.sd_det_c != null ? `确定性各家分歧 σ ${sdTempDiff(g.sd_det_c, 2)}` : "",
       g.radiation_standardised != null ? `日照 ${sdSg(g.radiation_standardised, 2)}σ` : "",
       g.icon_eps_cycle ? `ICON ${g.icon_eps_cycle}` : "",
     ].filter(Boolean).join(" · ");
-    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b></div>`
+    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">确定性 <b>${fPct}%</b> ＋ 集合 <b>${ePct}%</b></span>` : ""}</div>`
       + `<div class="sd-ngr-wf">`
-      + step("集合", sdTempV(ct.ensemble_c, 2), "各套覆盖全天集合预报的加权平均")
-      + step("确定性", sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${sdN(100 * ct.f_weight, 0)}%`)
+      + step("集合", sdTempV(ct.ensemble_c, 2), `各套覆盖全天集合预报的加权平均（入 P0 占 ${ePct ?? "—"}%）`)
+      + step("确定性", sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${fPct ?? "—"}%`)
       + step("日照", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
       + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他", sdTempDiffV(physSum, 2), physTip) : "")
       + step("偏置", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移")
       + step("中心", sdTemp(g.mu_c, 2), "拟合中心 μ（严格相加等于此值；经偏斜与离散化后得到上方分布均值）", true)
       + `</div>`
-      + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> · 宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
+      + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> ${p0VarVal != null ? `<b>${p0VarVal}${p0VarU}</b> · ` : ""}宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {
     bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml}</div>`;
   }
