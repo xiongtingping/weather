@@ -3488,48 +3488,57 @@ function l2EvalPanel(){
       return `<tr><td class="mono"><b>${ck}</b></td><td class="mono">${sUsd2(sp)} → <b>${sUsd2(sc)}</b> (${dUsd2(sc, sp)})</td><td class="mono">${sUsd2(jp)} → <b>${sUsd2(jc)}</b> (${dUsd2(jc, jp)})</td></tr>`;
     }).filter(Boolean).join("");
     const jLbl = enableBL2 ? "全线联合" : "在役联合";
-    return `<div class="muted" style="font-size:11.5px;margin-bottom:6px">${h(L2BT.protocol || "")} · ${h(L2BT.rule_label || "")} · P_seb_LL ${L2BP.oos45_pseb_ll != null ? Number(L2BP.oos45_pseb_ll).toFixed(5) : "—"} → ${L2BC.oos45_pseb_ll != null ? Number(L2BC.oos45_pseb_ll).toFixed(5) : "—"} (${dNum(L2BC.oos45_pseb_ll, L2BP.oos45_pseb_ll, 5, true)})</div>
-      <div class="scroll"><table class="os-tab"><thead><tr><th>口径</th><th>上一版（${h(l2VerLbl(L2BP.posterior_version))}）</th><th>现行版（${h(l2VerLbl(L2BC.posterior_version))}）</th><th>Δ 净利 / Δ ROI</th><th>Sharpe</th><th>MaxDD</th><th>止损</th></tr></thead><tbody>
-        ${l2CoreRow(`众数桶车道独跑 · OOS45 (${actTag})`, L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
-        ${l2CoreRow(`众数桶车道独跑 · ALL60 (${actTag})`, L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
-        ${l2CoreRow("众数桶车道独跑 · AUT34 / 欧亚秋窗", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
-        ${l2CoreRow("众数桶车道独跑 · WIN11 / 冬季盲窗", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
-        ${l2CoreRow("众数桶车道独跑 · All-49 含封禁", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
-        ${l2CoreRow(`${jLbl} · OOS45 (${actTag})`, L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
-        ${l2CoreRow(`${jLbl} · ALL60 (${actTag})`, L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
+    const prevFull = l2VerLbl(L2BP.posterior_version);
+    const curFull = l2VerLbl(L2BC.posterior_version);
+    return `<div class="scroll"><table class="os-tab"><thead><tr><th>口径 (${h(actTag)})</th><th title="${attr(prevFull)}">上一版</th><th title="${attr(curFull)}">现行版</th><th>Δ 净利 / Δ ROI</th><th>Sharpe</th><th>MaxDD</th><th>止损</th></tr></thead><tbody>
+        ${l2CoreRow("众数桶独跑 · OOS45", L2BP.seb_act45_oos45, L2BC.seb_act45_oos45, {showStop: true})}
+        ${l2CoreRow("众数桶独跑 · ALL60", L2BP.seb_act45_all60, L2BC.seb_act45_all60, {showStop: true})}
+        ${l2CoreRow("众数桶独跑 · AUT34", L2BP.seb_act45_aut34, L2BC.seb_act45_aut34, {showStop: true})}
+        ${l2CoreRow("众数桶独跑 · WIN11 冬季", L2BP.seb_act45_win11, L2BC.seb_act45_win11, {showStop: true})}
+        ${l2CoreRow("众数桶独跑 · All-49", L2BP.seb_all49_oos45, L2BC.seb_all49_oos45, {showStop: true})}
+        ${l2CoreRow(`${jLbl} · OOS45`, L2BP.j4_act45_oos45, L2BC.j4_act45_oos45, {})}
+        ${l2CoreRow(`${jLbl} · ALL60`, L2BP.j4_act45_all60, L2BC.j4_act45_all60, {})}
         ${l2CoreRow(`${jLbl} · AUT34`, L2BP.j4_act45_aut34, L2BC.j4_act45_aut34, {})}
-        ${l2CoreRow(`${jLbl} · WIN11`, L2BP.j4_act45_win11, L2BC.j4_act45_win11, {})}
-        ${l2CoreRow(`${jLbl} · All-49 含封禁`, L2BP.j4_all49_oos45, L2BC.j4_all49_oos45, {})}
+        ${l2CoreRow(`${jLbl} · WIN11 冬季`, L2BP.j4_act45_win11, L2BC.j4_act45_win11, {})}
+        ${l2CoreRow(`${jLbl} · All-49`, L2BP.j4_all49_oos45, L2BC.j4_all49_oos45, {})}
       </tbody></table></div>
       ${(subRows || clusRows) ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;margin-top:8px">
         ${subRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>子车道 (${h(actTag)} OOS45)</th><th>上一版</th><th>现行版</th><th>Δ 净利</th></tr></thead><tbody>${subRows}</tbody></table></div>` : ""}
         ${clusRows ? `<div class="scroll"><table class="os-tab"><thead><tr><th>地形簇</th><th>众数桶独跑</th><th>${h(jLbl)}</th></tr></thead><tbody>${clusRows}</tbody></table></div>` : ""}
       </div>` : ""}`;
   })() : "";
-  const l2MetaDetails = `<div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;line-height:1.6;margin-bottom:6px">
-      <span>面板 <b class="mono">${h(L2P.posterior_version || "—")}</b> <span class="muted mono">(${h(L2P.artifact_sha256_short || "—")})</span></span>
-      <span>线上 <b class="mono">${h(L2P.live_posterior_version || "—")}</b> <span class="muted mono">(${h(L2P.live_sha256_short || "—")})</span></span>
-      <span>剖面 <code class="mono">${h(L2P.feature_profile || "—")}</code></span>
-      <span>样本 <b class="mono">${L2P.n_frames ?? "—"}</b> 帧 / <b class="mono">${L2P.n_mp_books ?? "—"}</b> 盘口</span>
-      <span>回退 <b class="mono">${L2P.n_frames_fallback ?? "—"}</b> · 误差 <b class="mono">${h(l2ErrTxt)}</b></span>
-      <span class="muted">构建 ${whenZ(L2P.built_at_utc)}</span>
-      ${L2A.available ? `<span class="muted">归档 <code>${h(L2A.latest_file || "official_l2_frames")}</code>(${L2A.files ?? 0}库)：${L2A.rows ?? 0}行/${L2A.slots ?? 0}槽 · ${h(L2A.first_slot_utc || "—")} → ${h(L2A.last_slot_utc || "—")} · ${L2A.size_mb ?? 0} MB</span>` : ""}
+  const l2AuditFoot = `<div class="muted" style="font-size:10.5px;line-height:1.5;margin-top:8px;padding-top:6px;border-top:1px dashed var(--line,rgba(148,163,184,.22))" title="${attr([L2BT.protocol || "", L2BT.rule_label || ""].filter(Boolean).join(" · "))}">
+      SHA <span class="mono">${h(L2P.artifact_sha256_short || "—")}</span> · ${L2P.n_frames ?? "—"}帧/${L2P.n_mp_books ?? "—"}盘口 · 回退${L2P.n_frames_fallback ?? "—"} · 误差${h(l2ErrTxt)} · 构建${whenZ(L2P.built_at_utc)}${L2BT.evaluated_at_utc ? ` · 回测${whenZ(L2BT.evaluated_at_utc)}` : ""}${L2A.available ? ` · 归档 <span class="mono">${h(L2A.latest_file || "official_l2_frames")}</span>(${L2A.slots ?? 0}槽/${L2A.size_mb ?? 0}MB)` : ""}
     </div>`;
+  const l2DiscSummary = (() => {
+    if(!L2BT.disclosure) return "";
+    const parts = [];
+    if(l2J4C.roi != null){
+      const r = Number(l2J4C.roi);
+      parts.push(`预期实盘 ROI（5–7 折）<b style="color:var(--text)">${(r * 0.5) >= 0 ? "+" : ""}${(r * 0.5).toFixed(1)}% ~ ${(r * 0.7) >= 0 ? "+" : ""}${(r * 0.7).toFixed(1)}%</b>`);
+    }
+    if(L2BT.available && L2BC.nwa_12_14_pct != null){
+      const pNwa = L2BP.nwa_12_14_pct != null ? `${Number(L2BP.nwa_12_14_pct).toFixed(1)}%→` : "";
+      parts.push(`午间伪暖 ${pNwa}${Number(L2BC.nwa_12_14_pct).toFixed(1)}%`);
+    }
+    if(L2P.n_frames != null) parts.push(`零泄露 ${L2P.n_frames} 帧`);
+    if(L2A.available) parts.push(`5m归档 ${L2A.slots ?? 0} 槽`);
+    return `<div class="muted" style="font-size:11px;margin-top:5px;cursor:help" title="${attr(L2BT.disclosure)}">${parts.join(" · ")}${parts.length ? " · " : ""}<span>样本重叠与口径说明 ⓘ</span></div>`;
+  })();
+  const l2RuleTip = [L2BT.protocol || "", L2BT.rule_label || ""].filter(Boolean).join(" · ");
   return `<h2>L2 评估面板${l2VerBadge}</h2>
   <div id="l2-eval-panel" class="card" style="margin-top:8px;border-left:4px solid ${L2P.available ? (L2P.in_sync ? "#22c55e" : "#f59e0b") : "#94a3b8"}">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-      <b>实盘体制多档 L2 回放评估${l2VerBadge}</b>
+      <b title="${attr(l2RuleTip)}">实盘体制多档 L2 回放评估${l2VerBadge}${l2RuleTip ? ` <span class="muted" style="font-weight:400;font-size:11px;cursor:help">口径 ⓘ</span>` : ""}</b>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${l2BtPill}${l2StatusPill}${!L2P.in_sync && (L2P.mismatch_reasons || []).length ? `<span class="pill amber">${h((L2P.mismatch_reasons || []).join(" / "))}</span>` : ""}</div>
     </div>
-    ${L2BT.rule_label ? `<div class="muted" style="font-size:11.5px;margin-top:4px"><b style="color:var(--text)">同源策略口径：</b>${h(L2BT.rule_label)}</div>` : ""}
     ${l2KpiHtml}
     ${l2LaneStrip}
-    ${L2BT.disclosure ? `<div class="muted" style="font-size:11.5px;margin-top:5px">注：${L2BT.available ? `午间伪暖 ${L2BP.nwa_12_14_pct != null ? Number(L2BP.nwa_12_14_pct).toFixed(1) + "%" : "—"}→${L2BC.nwa_12_14_pct != null ? Number(L2BC.nwa_12_14_pct).toFixed(1) + "%" : "—"} · 面板 ${L2P.n_frames ?? "—"} 帧${L2A.available ? ` · 5m归档 ${L2A.slots ?? 0} 槽` : ""} ｜ ` : ""}${h(L2BT.disclosure)}</div>` : ""}
-    <details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:12px">展开明细：分窗回测 / 子车道拆解 / 5 地形簇 / SHA256 与归档</summary>
+    ${l2DiscSummary}
+    <details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:12px">展开明细：分窗回测 / 子车道拆解 / 5 地形簇</summary>
       <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line,rgba(148,163,184,.25))">
-        ${l2MetaDetails}
         ${l2BtDetails}
-        ${L2BT.evaluated_at_utc ? `<div class="muted" style="font-size:11.5px;margin-top:6px">回测评估于 ${whenZ(L2BT.evaluated_at_utc)}</div>` : ""}
+        ${l2AuditFoot}
       </div>
     </details>
   </div>`;
