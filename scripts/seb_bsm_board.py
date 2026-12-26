@@ -19,6 +19,7 @@ from scipy.special import expit
 
 from bayes_basket_target import seb_bayes_p1 as seb_p1
 from bayes_basket_target import seb_edge_stop_lane as seb_lane
+from bayes_basket_target import seb_t8_ledger as t8_ledger
 from bayes_basket_target import strategy_lanes
 from bayes_basket_target.awc_meteorology import (
     decode_full_metar_16cat,
@@ -419,8 +420,9 @@ def _compute_stage_a_bsm_fusion(
     last_rho_0 = 0.5
     last_rho_eff = 0.5
     last_feats = [0.0] * seb_p1.N_RHO_GEARBOX_FEATS
-    last_channels: dict[str, float] = {k: 0.0 for k in T8_CHANNEL_INDICES}
-    last_subitems: dict[str, list[dict[str, str | float]]] = {k: [] for k in T8_CHANNEL_INDICES}
+    last_channels: dict[str, float] = {k: 0.0 for k in t8_ledger.T8_CHANNEL_KEYS}
+    last_subitems: dict[str, list[dict[str, str | float]]] = {k: [] for k in t8_ledger.T8_CHANNEL_KEYS}
+    last_active_flags: dict[str, bool] = t8_ledger.resolve_t8_active_flags(art)
     last_f16: dict = {}
     last_raw_text: str | None = None
     last_act = 0.0
@@ -602,9 +604,6 @@ def _compute_stage_a_bsm_fusion(
         rem_i = 1.0 - tau_i
         act_i = (0.15 + 0.85 * min(1.0, tau_i / 0.18)) * rem_i
         act_orig_i = (0.15 + 0.85 * min(1.0, tau_orig_i / 0.18)) * (1.0 - tau_orig_i) if is_v12_art else act_i
-        rho_0_i = float(expit(max(-15.0, min(15.0, a0 + a1 * tau_i + a2 * tau_i * tau_i))))
-        rho_eff_i = float(res_i.get("rho_effective", rho_0_i))
-        rho_exact_i = rho_eff_i if ("rho_effective" in res_i) else rho_0_i
         is_int_i = bool(st_i["is_integer_metar"])
         td_i = float(st_i["t_dev_c"])
         td_01_i = st_i.get("t_dev_01_c")
@@ -620,60 +619,15 @@ def _compute_stage_a_bsm_fusion(
                 if ((is_v11_art or is_int_i) and 0.35 <= tv_reb_i < 0.78 and 0.0 < cool_used_i <= 1.05 and hrs_used_i <= 1.5)
                 else 0.0
             )
-        b0_rem_i = (float(params_raw[3]) * rem_i) if is_v12_art else 0.0
-        phi_used_i = list(infer_kw_i["phi_mean"])
-        if is_v24_art:
-            phi_used_i = seb_p1.v24_purify_phi(phi_used_i, st_up, metar_only=metar_only)
-        elif is_v22_art:
-            # Same dual-mode symmetric in-place slot freeze seb_p1.infer applies, closing waterfall on mu_lock exactly.
-            phi_used_i = seb_p1.v22_purify_phi(phi_used_i, st_up, metar_only=metar_only)
-        elif is_v19_art:
-            # Same in-place slot freeze seb_p1.infer applies (FULL_SAT 8 retired slots; METAR_ONLY guards phi[26] sign), closing waterfall on mu_lock.
-            phi_used_i = seb_p1.v19_purify_phi(phi_used_i, st_up, metar_only=metar_only)
-        elif is_v18_art:
-            # Same in-place slot freeze seb_p1.infer applies (2/15/17/23/25 on FULL_SAT), so waterfall closes on mu_lock exactly.
-            phi_used_i = seb_p1.v18_purify_phi(phi_used_i, st_up) if not metar_only else seb_p1.v15_purify_phi(phi_used_i, st_up)
-        elif is_v15_art:
-            # Same in-place slot freeze seb_p1.infer applies, so the waterfall closes on mu_lock exactly.
-            phi_used_i = seb_p1.v15_purify_phi(phi_used_i, st_up)
-        if is_v34_ou_nis:
-            phi_used_i = list(phi_used_i)
-            for rj in seb_p1.V34_FULL_SAT_RETIRED_MEAN_SLOTS:
-                if rj < len(phi_used_i):
-                    phi_used_i[rj] = 0.0
-        kf_state_i = res_i.get("kalman_state") if isinstance(res_i.get("kalman_state"), dict) else None
-        kalman_ou_shift_i = (
-            v34_w_beta * float(kf_state_i.get("b_hat") or 0.0) * rem_i
-            if (is_v34_ou_nis and kf_state_i is not None and kf_state_i.get("enabled"))
-            else 0.0
+        # Single-source-of-truth exact mu_lock decomposition (zero hardcoding; covers v36.4..v36.8 ortho & soft-season).
+        t8_dec_i = t8_ledger.decompose_exact_mu_lock(
+            artifact=art,
+            infer_kwargs=infer_kw_i,
+            infer_res=res_i,
         )
-        yday_h1_adj_i = 0.0
-        if res_i.get("v32_1_h1_yday_gate") is not None and len(th_params) > 8:
-            g_h1_i = float(res_i["v32_1_h1_yday_gate"])
-            yd_c_i = max(-4.0, min(4.0, float(yday_err_c)))
-            if is_v34_ou_nis:
-                m4_kap_i = float(res_i.get("m4_rho_damp_kappa") or 0.0)
-                g_m4_i = float(res_i.get("m4_convergence_gate") or 0.0)
-                f_pec_i = float(res_i.get("v32_1_a2b_peclet_mult") or 1.0)
-                denom_pec = 1.0 - m4_kap_i * g_m4_i * f_pec_i
-                rho_base_v34_i = (
-                    rho_exact_i * (1.0 - m4_kap_i * g_m4_i) / denom_pec
-                    if abs(denom_pec) > 1e-9
-                    else rho_0_i * (1.0 - m4_kap_i * g_m4_i)
-                )
-                yday_h1_adj_i = float(th_params[8]) * yd_c_i * (1.0 - rho_base_v34_i) * (g_h1_i - 1.0)
-            else:
-                yday_h1_adj_i = float(th_params[8]) * yd_c_i * (1.0 - rho_exact_i) * (g_h1_i - 1.0)
-        ch_i = _compute_t8_channels(
-            phi=phi_used_i,
-            th=th_params,
-            rho_eff=rho_exact_i,
-            t_dev_eff=t_dev_eff_i,
-            yday_err_c=yday_err_c,
-            b0_rem_c=b0_rem_i,
-            kalman_ou_shift_c=kalman_ou_shift_i,
-            yday_h1_adj_c=yday_h1_adj_i,
-        )
+        rho_0_i = float(t8_dec_i["rho_static"])
+        rho_eff_i = float(res_i.get("rho_effective", t8_dec_i["rho_effective"]))
+        ch_i = t8_dec_i["t8_channels"]
         m16_ch_i = st_i.get("metar_16cat_channels") if isinstance(st_i.get("metar_16cat_channels"), dict) else {}
         f16_i = rep.get("full_metar_16cat") if isinstance(rep.get("full_metar_16cat"), dict) else {}
         pi_brk_i = float(res_i.get("mixture_pi_break") or 0.0)
@@ -754,16 +708,8 @@ def _compute_stage_a_bsm_fusion(
             last_rho_eff = rho_eff_i
             last_feats = feats_i
             last_channels = ch_i
-            last_subitems = _compute_t8_subitems(
-                phi=phi_used_i,
-                th=th_params,
-                rho_eff=rho_exact_i,
-                t_dev_eff=t_dev_eff_i,
-                yday_err_c=yday_err_c,
-                b0_rem_c=b0_rem_i,
-                kalman_ou_shift_c=kalman_ou_shift_i,
-                yday_h1_adj_c=yday_h1_adj_i,
-            )
+            last_subitems = t8_dec_i["t8_subitems"]
+            last_active_flags = t8_dec_i["t8_active_flags"]
             last_f16 = f16_i
             last_raw_text = rep.get("raw_text")
             last_act = act_i
@@ -844,6 +790,7 @@ def _compute_stage_a_bsm_fusion(
         "local_hour_now": last_state.get("local_hour_for_tail"),
         "t8_channels": last_channels,
         "t8_subitems": last_subitems,
+        "t8_active_flags": last_active_flags,
         "kalman_state": last_res.get("kalman_state"),
         "mixture": {
             "mu_lock_c": round(mu_lk_last, 5),

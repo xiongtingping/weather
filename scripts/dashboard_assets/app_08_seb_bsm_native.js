@@ -945,7 +945,7 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
       typeof flux.da_advection_drive==='number'?chip(`地面风输送 ${fmtDTV(flux.da_advection_drive,2)}/h`,Math.abs(flux.da_advection_drive)>=0.25?(flux.da_advection_drive>0?'hot-warm':'hot-cool'):''):null,
       dt850!=null?chip(`高空温变 ${fmtDTV(dt850,1)}`,Math.abs(dt850)>=0.4?(dt850>0?'hot-warm':'hot-cool'):'','850hPa 相对早间冷暖变化'):null,
       (typeof sab.post_pk_adv==='number'&&sab.post_pk_adv>=0.08)?chip(`峰后暖平流 +${fmtAbsDV(sab.post_pk_adv,2)}`,'hot-warm','峰后暖平流驱动信号（入模并触发平流突破态）'):null,
-      Math.abs(dpSyn)>=0.01?chip(`气压参考 ${fmtS(dpSyn,2)} hPa/h`,'','扣太阳潮汐后变压 dP_syn/dt（参考读数，v18 气压槽已退役）'):null
+      Math.abs(dpSyn)>=0.01?chip(`${(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active)?'气压平流':'气压参考'} ${fmtS(dpSyn,2)} hPa/h`,(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active&&Math.abs(dpSyn)>=0.4)?(dpSyn>0?'hot-cool':'hot-warm'):'',(sab.t8_active_flags&&sab.t8_active_flags.dp_syn_active)?'扣太阳潮汐后 3h 变压 dP_syn/dt（已入模：风场与高空平流）':'扣太阳潮汐后变压 dP_syn/dt（参考读数）'):null
     ],
     nowcast_trend_c:[
       m16.cb_tcu?chip(m16.cb_tcu==='CB'?'雷暴积雨云':'浓积云对流',m16.cb_tcu==='CB'?'hot-warm':'hot-warn','报文 CB/TCU 对流冷池提示'):chip('无对流雷暴',''),
