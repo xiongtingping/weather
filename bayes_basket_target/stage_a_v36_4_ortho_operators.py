@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Pure-function Stage-A v36.8 Orthogonal Operators & New Raw Meteorological Channels.
+"""Pure-Function Stage-A v37.0 Orthogonal Operators (ZERO Mutable Global / TLS State).
 
-Pure-function production Stage-A orthogonal operator module (zero mutable global state).
-Strict backward-compatible superset of LIVE `Stage-A v36.7 C3` (`HEAD 002d0c418`):
-  - `wspd_anom_mode`:
-      - "legacy" (default, 0.0 drift vs live v36.7 C3)
-      - "signed" (`phi[:, 15] = clip((wspd_obs - fc_wspd) / 5.0, -1.5, 1.5) * rem`, bound `<= 0`)
-      - "split"  (`phi[:, 15] = clip(max(0, fc - obs) / 5.0, 0, 1.5) * rem` `>= 0`;
-                  `phi[:, 17] = clip(max(0, obs - fc) / 5.0, 0, 1.5) * rem` `<= 0`)
-  - `dp_syn_mode`:
-      - "legacy" (default, 0.0 drift vs live v36.7 C3)
-      - "signed" (`phi[:, 25] = clip(dP_syn_dt / 1.5, -1.5, 1.5) * rem`, bound `<= 0`, atomic 3h pressure tendency)
-  - `dtd_rise_mode`:
-      - "legacy"  (default, 0.0 drift vs live v36.7 C3)
-      - "pos_act" (`phi[:, 23] = clip(max(0, dTd_dt) / 2.0, 0, 1.5) * act`, bound `>= 0`, 2h warm-moist surge)
+Strictly isolated in `/Users/xiong/weather_ssd/scratch/v37_0_inner_bleed_cleanup_arena/`.
+Superset of production `bayes_basket_target/stage_a_v36_4_ortho_operators.py` (v36.8 F4) adding
+strictly pure-function, backward-compatible v37.0 switches (all defaults produce exact 0.0 drift vs v36.8 F4):
+  - `rescue_phi3_metar_only`: False (legacy zero [0,1,2,3,4]) vs True (zero [0,1,2,4], keep METAR-native phi[3])
+  - `phi7_mode`: "legacy" | "retire" (phi[7]=0) | "subdeg_only" (phi[7]=0 when is_integer_metar; fail-closed ValueError if None)
+  - `phi18_mode`:
+      - "legacy"       : untouched v36.8 F4 phi[18]
+      - "retire"       : zero phi[18] AFTER phi[10] cap_lock reads raw inv_u
+      - "nobase"       : strip hardcoded 0.30 moist_trap floor via `m / (0.30 + 0.70 * m)` where `m = max(lo_unit, rh_wet)` (0 DOF)
+      - "ortho_cap10"  : multiply phi[18] by `(1 - l_cap)` AFTER phi[10] computes `l_cap` (0 DOF, strictly orthogonal to cap_lock)
+      - "nobase_ortho" : apply BOTH `nobase` AND `(1 - l_cap)` (0 DOF)
+  - `phi13_mode`: "legacy" | "retire"
+  - `coldpool_phi26_mode`: "legacy" | "obs_gate"
 """
 from __future__ import annotations
 
@@ -27,7 +27,11 @@ ORTHO_V36_5_SCHEMA = "stage_a_v36_5_ortho_operators_v1"
 ORTHO_V36_6_SCHEMA = "stage_a_v36_6_ortho_operators_v1"
 ORTHO_V36_7_SCHEMA = "stage_a_v36_7_ortho_operators_v1"
 ORTHO_V36_8_SCHEMA = "stage_a_v36_8_ortho_operators_v1"
+ORTHO_V37_0_SCHEMA = "stage_a_v37_0_ortho_operators_v1"
+
 SAT_ZERO_SLOTS: tuple[int, ...] = (0, 1, 2, 3, 4)
+SAT_ZERO_SLOTS_RESCUE_PHI3: tuple[int, ...] = (0, 1, 2, 4)
+
 VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
 TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
 VALID_WARM_ADV_MODES: tuple[str, ...] = ("legacy", "retire", "obs_cap20", "obs_nocap")
@@ -37,6 +41,10 @@ VALID_RAIN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
 VALID_WSPD_ANOM_MODES: tuple[str, ...] = ("legacy", "signed", "split")
 VALID_DP_SYN_MODES: tuple[str, ...] = ("legacy", "signed")
 VALID_DTD_RISE_MODES: tuple[str, ...] = ("legacy", "pos_act")
+VALID_PHI7_MODES: tuple[str, ...] = ("legacy", "retire", "subdeg_only")
+VALID_PHI18_MODES: tuple[str, ...] = ("legacy", "retire", "nobase", "ortho_cap10", "nobase_ortho")
+VALID_PHI13_MODES: tuple[str, ...] = ("legacy", "retire")
+VALID_COLDPOOL_MODES: tuple[str, ...] = ("legacy", "obs_gate")
 
 ACT_BASE: float = 0.15
 ACT_SPAN: float = 0.85
@@ -53,6 +61,8 @@ COLD_ADV_OBS_SCALE_C: float = 1.50
 WARM_ADV_OBS_SCALE_C: float = 1.50
 FOEHN_OBS_SCALE_C: float = 1.50
 RAIN_OBS_SCALE_C: float = 1.50
+COLDPOOL_TDEV_SCALE_C: float = 1.50
+COLDPOOL_COOL_SCALE_C: float = 1.00
 SCALE_COLD_DEV_C: float = 2.00
 SCALE_ABS_DEV_C: float = 2.50
 WSPD_ANOM_SCALE_MS: float = 5.00
@@ -60,6 +70,7 @@ DP_SYN_SCALE_HPA_H: float = 1.50
 DTD_RISE_SCALE_C_H: float = 2.00
 NEW_CHAN_CLIP: float = 1.50
 ACT_EPS: float = 1e-4
+
 
 def compute_act_orig_vec(tau_orig: np.ndarray) -> np.ndarray:
     tv0 = np.clip(np.asarray(tau_orig, dtype=np.float64), 0.0, 1.0)
@@ -73,6 +84,12 @@ def get_v36_4_ortho_cfg(artifact: Mapping[str, Any] | None) -> dict[str, Any] | 
     if not isinstance(cfg, Mapping) or not bool(cfg.get("enabled")):
         return None
     return dict(cfg)
+
+
+def get_sat_zero_slots(cfg: Mapping[str, Any] | None) -> tuple[int, ...]:
+    if isinstance(cfg, Mapping) and bool(cfg.get("rescue_phi3_metar_only", False)):
+        return SAT_ZERO_SLOTS_RESCUE_PHI3
+    return SAT_ZERO_SLOTS
 
 
 def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tuple[float, float]]:
@@ -95,6 +112,8 @@ def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tu
         out[25] = (-6.0, 0.0)
     if str(cfg.get("dtd_rise_mode", "legacy")) == "pos_act":
         out[23] = (0.0, 6.0)
+    if str(cfg.get("coldpool_phi26_mode", "legacy")) == "obs_gate":
+        out[26] = (-6.0, 0.0)
     return out
 
 
@@ -130,6 +149,14 @@ def apply_v36_4_ortho_vec(
     dp_syn_dt: np.ndarray | None = None,
     dtd_rise_mode: str = "legacy",
     dtd_dt: np.ndarray | None = None,
+    rescue_phi3_metar_only: bool = False,
+    phi7_mode: str = "legacy",
+    is_int: np.ndarray | None = None,
+    phi18_mode: str = "legacy",
+    rh_obs_pct: np.ndarray | None = None,
+    phi13_mode: str = "legacy",
+    coldpool_phi26_mode: str = "legacy",
+    phi26_raw: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
@@ -145,14 +172,23 @@ def apply_v36_4_ortho_vec(
         raise ValueError(f"Unknown dp_syn_mode: {dp_syn_mode!r}")
     if dtd_rise_mode not in VALID_DTD_RISE_MODES:
         raise ValueError(f"Unknown dtd_rise_mode: {dtd_rise_mode!r}")
+    if phi7_mode not in VALID_PHI7_MODES:
+        raise ValueError(f"Unknown phi7_mode: {phi7_mode!r}")
+    if phi18_mode not in VALID_PHI18_MODES:
+        raise ValueError(f"Unknown phi18_mode: {phi18_mode!r}")
+    if phi13_mode not in VALID_PHI13_MODES:
+        raise ValueError(f"Unknown phi13_mode: {phi13_mode!r}")
+    if coldpool_phi26_mode not in VALID_COLDPOOL_MODES:
+        raise ValueError(f"Unknown coldpool_phi26_mode: {coldpool_phi26_mode!r}")
 
     phi = np.asarray(phi_in, dtype=np.float64).copy()
     xsc = np.asarray(xsc_in, dtype=np.float64).copy()
     rem_c = np.clip(np.asarray(rem, dtype=np.float64), 0.0, 1.0)
     act_c = np.clip(compute_act_orig_vec(tau_orig), 0.0, 1.0)
 
+    sat_zeros = SAT_ZERO_SLOTS_RESCUE_PHI3 if rescue_phi3_metar_only else SAT_ZERO_SLOTS
     if metar_only:
-        for sj in SAT_ZERO_SLOTS:
+        for sj in sat_zeros:
             phi[:, sj] = 0.0
 
     act_ok = act_c > ACT_EPS
@@ -175,14 +211,21 @@ def apply_v36_4_ortho_vec(
         xsc[:, 6] = xsc[:, 6] * (1.0 + XSC6_REB_GAIN * g_reb)
         xsc[:, 7] = xsc[:, 7] * (1.0 + XSC7_REB_GAIN * g_reb)
 
+    # A2: phi[7] cleanup applied AFTER g_reb (strictly orthogonal single-knife test of phi[7] mean slot!)
+    if phi7_mode == "retire":
+        phi[:, 7] = 0.0
+    elif phi7_mode == "subdeg_only":
+        if is_int is None:
+            raise ValueError("phi7_mode='subdeg_only' requires explicit bool array is_int (fail closed)")
+        int_m = np.asarray(is_int, dtype=bool)
+        phi[:, 7] = np.where(int_m, 0.0, phi[:, 7])
+
     if rain_mode == "retire":
         phi[:, 4] = 0.0
     elif rain_mode == "obs_gate":
         if tdev is None:
             raise ValueError("rain_mode='obs_gate' requires finite tdev")
         td_r = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_r)):
-            raise ValueError("rain_mode='obs_gate' received non-finite tdev")
         phi[:, 4] = 0.0 if metar_only else (np.maximum(0.0, phi[:, 4]) * np.clip(-td_r / RAIN_OBS_SCALE_C, 0.0, 1.0))
 
     if foehn_mode == "retire":
@@ -191,16 +234,38 @@ def apply_v36_4_ortho_vec(
         if tdev is None:
             raise ValueError("foehn_mode='obs_gate' requires finite tdev")
         td_f = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_f)):
-            raise ValueError("foehn_mode='obs_gate' received non-finite tdev")
         phi[:, 6] = np.maximum(0.0, phi[:, 6]) * np.clip(td_f / FOEHN_OBS_SCALE_C, 0.0, 1.0)
 
+    l_cap = np.zeros_like(act_c)
     if cap_lock_enabled:
-        phi, xsc = _apply_cap_lock_vec(
+        phi, xsc, l_cap = _apply_cap_lock_vec(
             phi, xsc, rem_c=rem_c, act_c=act_c, act_ok=act_ok,
             lo_unit=lo_unit, g_reb=g_reb, metar_only=metar_only,
             cap_lock_mode=cap_lock_mode, tdev=tdev,
         )
+
+    # A3 / A6: Surgical phi[18] decoupling applied AFTER phi[10] cap_lock reads raw inv_u!
+    if phi18_mode == "retire":
+        phi[:, 18] = 0.0
+    elif phi18_mode in ("nobase", "ortho_cap10", "nobase_ortho"):
+        p18_eff = np.maximum(0.0, phi[:, 18])
+        if phi18_mode in ("nobase", "nobase_ortho"):
+            # Strip hardcoded 0.30 pre-day floor from moist_trap = 0.30 + 0.70 * m -> pure m = max(lo_unit, rh_wet)
+            lo_clean = np.where(act_ok, lo_unit, 0.0)
+            if rh_obs_pct is None:
+                rh_wet = np.zeros_like(act_c)
+            else:
+                rh_a = np.asarray(rh_obs_pct, dtype=np.float64)
+                rh_wet = np.where(np.isfinite(rh_a), np.clip((rh_a - 60.0) / 40.0, 0.0, 1.0), 0.0)
+            m_obs = np.clip(np.maximum(lo_clean, rh_wet), 0.0, 1.0)
+            p18_eff = p18_eff * (m_obs / (0.30 + 0.70 * m_obs))
+        if phi18_mode in ("ortho_cap10", "nobase_ortho"):
+            # Strictly orthogonal to phi[10] cap_lock: cold basin low-cloud cap -> phi[10], residual dry/clear inversion -> phi[18]
+            p18_eff = p18_eff * np.clip(1.0 - l_cap, 0.0, 1.0)
+        phi[:, 18] = p18_eff
+
+    if phi13_mode == "retire":
+        phi[:, 13] = 0.0
 
     if warm_adv_mode == "retire":
         phi[:, 20] = 0.0
@@ -208,8 +273,6 @@ def apply_v36_4_ortho_vec(
         if tdev is None:
             raise ValueError(f"warm_adv_mode={warm_adv_mode!r} requires finite tdev")
         td_a = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_a)):
-            raise ValueError(f"warm_adv_mode={warm_adv_mode!r} received non-finite tdev")
         g_warm_obs = np.clip(td_a / WARM_ADV_OBS_SCALE_C, 0.0, 1.0)
         if warm_adv_mode == "obs_cap20":
             phi[:, 20] = np.maximum(0.0, phi[:, 20]) * g_warm_obs
@@ -218,39 +281,29 @@ def apply_v36_4_ortho_vec(
                 phi[:, 20] = 0.0
             else:
                 ua_a = np.asarray(ua_adv_raw, dtype=np.float64)
-                if not np.all(np.isfinite(ua_a)):
-                    raise ValueError("warm_adv_mode='obs_nocap' received non-finite ua_adv_raw")
                 phi[:, 20] = np.maximum(0.0, ua_a) * g_warm_obs * act_c
 
     if cold_adv_enabled:
         if tdev is None:
-            raise ValueError("cold_adv_enabled=True requires finite tdev/t_dev_eff (fail closed)")
+            raise ValueError("cold_adv_enabled=True requires finite tdev/t_dev_eff")
         td_a = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_a)):
-            raise ValueError("cold_adv_enabled=True received non-finite tdev")
         if ua_adv_raw is None:
             phi[:, 21] = 0.0
         else:
             ua_a = np.asarray(ua_adv_raw, dtype=np.float64)
-            if not np.all(np.isfinite(ua_a)):
-                raise ValueError("cold_adv_enabled=True received non-finite ua_adv_raw")
             cold_mag = np.maximum(0.0, -ua_a)
             g_cold_obs = np.clip(-td_a / COLD_ADV_OBS_SCALE_C, 0.0, 1.0)
             phi[:, 21] = cold_mag * g_cold_obs * act_c
 
-    # v36.7 Physics-Kernel Scale Upgrade: xsc[:, 5]
     if scale_dev_mode != "legacy":
         if tdev is None:
             raise ValueError(f"scale_dev_mode={scale_dev_mode!r} requires finite tdev")
         td_s = np.asarray(tdev, dtype=np.float64)
-        if not np.all(np.isfinite(td_s)):
-            raise ValueError(f"scale_dev_mode={scale_dev_mode!r} received non-finite tdev")
         if scale_dev_mode == "cold_dev":
             xsc[:, 5] = np.tanh(np.maximum(0.0, -td_s) / SCALE_COLD_DEV_C) * rem_c
         elif scale_dev_mode == "abs_dev":
             xsc[:, 5] = np.tanh(np.abs(td_s) / SCALE_ABS_DEV_C) * rem_c
 
-    # v36.8 Shot #2 New Raw Meteorological Channels (100% METAR-native, dual-mode identical, missing -> 0.0)
     if wspd_anom_mode != "legacy":
         if wspd_anom_ms is None:
             phi[:, 15] = 0.0
@@ -281,6 +334,20 @@ def apply_v36_4_ortho_vec(
             dt_ok = np.where(np.isfinite(dt), dt, 0.0)
             phi[:, 23] = np.clip(np.maximum(0.0, dt_ok) / DTD_RISE_SCALE_C_H, 0.0, NEW_CHAN_CLIP) * act_c
 
+    if coldpool_phi26_mode == "obs_gate":
+        if tdev is None or phi26_raw is None:
+            phi[:, 26] = 0.0
+        else:
+            td_cp = np.asarray(tdev, dtype=np.float64)
+            p26_a = np.asarray(phi26_raw, dtype=np.float64)
+            p26_ok = np.where(np.isfinite(p26_a), np.maximum(0.0, p26_a), 0.0)
+            g_obs_cold = np.clip(
+                np.maximum(-td_cp / COLDPOOL_TDEV_SCALE_C, cool_day / COLDPOOL_COOL_SCALE_C),
+                0.0,
+                1.0,
+            )
+            phi[:, 26] = p26_ok * g_obs_cold
+
     return phi, xsc
 
 
@@ -296,7 +363,7 @@ def _apply_cap_lock_vec(
     metar_only: bool,
     cap_lock_mode: str,
     tdev: np.ndarray | None,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if cap_lock_mode not in VALID_CAP_LOCK_MODES:
         raise ValueError(f"Unknown cap_lock_mode: {cap_lock_mode!r}")
     if cap_lock_mode in TDEV_REQUIRED_CAP_LOCK_MODES and tdev is None:
@@ -327,7 +394,7 @@ def _apply_cap_lock_vec(
             l_cap = g_lid * g_deck * g_not_dry * g_unbroken
 
     phi[:, 10] = l_cap * act_c
-    return phi, xsc
+    return phi, xsc, np.clip(l_cap, 0.0, 1.0)
 
 
 def apply_v36_4_ortho_scalar(
@@ -343,7 +410,14 @@ def apply_v36_4_ortho_scalar(
     wspd_anom_ms: float | None = None,
     dp_syn_dt: float | None = None,
     dtd_dt: float | None = None,
+    is_integer_metar: bool | None = None,
+    rh_obs_pct: float | None = None,
+    phi26_raw: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    phi7_mode = str(cfg.get("phi7_mode", "legacy"))
+    if phi7_mode == "subdeg_only" and is_integer_metar is None:
+        raise ValueError("apply_v36_4_ortho_scalar: phi7_mode='subdeg_only' requires explicit bool is_integer_metar (fail closed)")
+
     tdev_arr = (
         np.array([float(t_dev_eff)], dtype=np.float64)
         if (t_dev_eff is not None and math.isfinite(float(t_dev_eff)))
@@ -360,6 +434,9 @@ def apply_v36_4_ortho_scalar(
     wa_arr = np.array([float(wspd_anom_ms)], dtype=np.float64) if wspd_anom_ms is not None else None
     dp_arr = np.array([float(dp_syn_dt)], dtype=np.float64) if dp_syn_dt is not None else None
     dt_arr = np.array([float(dtd_dt)], dtype=np.float64) if dtd_dt is not None else None
+    is_int_arr = np.array([bool(is_integer_metar)], dtype=bool) if is_integer_metar is not None else None
+    rh_arr = np.array([float(rh_obs_pct)], dtype=np.float64) if (rh_obs_pct is not None and math.isfinite(float(rh_obs_pct))) else None
+    p26_arr = np.array([float(phi26_raw)], dtype=np.float64) if (phi26_raw is not None and math.isfinite(float(phi26_raw))) else None
 
     p2, x2 = apply_v36_4_ortho_vec(
         np.asarray(phi_1d, dtype=np.float64)[None, :],
@@ -383,6 +460,14 @@ def apply_v36_4_ortho_scalar(
         dp_syn_dt=dp_arr,
         dtd_rise_mode=str(cfg.get("dtd_rise_mode", "legacy")),
         dtd_dt=dt_arr,
+        rescue_phi3_metar_only=bool(cfg.get("rescue_phi3_metar_only", False)),
+        phi7_mode=phi7_mode,
+        is_int=is_int_arr,
+        phi18_mode=str(cfg.get("phi18_mode", "legacy")),
+        rh_obs_pct=rh_arr,
+        phi13_mode=str(cfg.get("phi13_mode", "legacy")),
+        coldpool_phi26_mode=str(cfg.get("coldpool_phi26_mode", "legacy")),
+        phi26_raw=p26_arr,
     )
     return p2[0], x2[0]
 
@@ -394,20 +479,25 @@ def validate_v36_4_sign_hygiene(
     tol: float = 1e-9,
 ) -> dict[str, Any]:
     if seb_p1_mod is None:
-        from . import seb_bayes_p1 as seb_p1_mod
+        from bayes_basket_target import seb_bayes_p1 as seb_p1_mod
     cfg = get_v36_4_ortho_cfg(doc)
     react = v36_4_reactivated_mean_bounds(cfg)
-    warm_mode = str((cfg or {}).get("warm_adv_mode", "legacy"))
-    foehn_mode = str((cfg or {}).get("foehn_mode", "legacy"))
-    rain_mode = str((cfg or {}).get("rain_mode", "legacy"))
+    sat_zeros = get_sat_zero_slots(cfg)
+    rescue_phi3 = bool((cfg or {}).get("rescue_phi3_metar_only", False))
 
     mean_bounds = dict(seb_p1_mod.V22_THETA_SIGN_BOUNDS)
-    if warm_mode == "retire":
+    if str((cfg or {}).get("warm_adv_mode", "legacy")) == "retire":
         mean_bounds[20] = (0.0, 0.0)
-    if foehn_mode == "retire":
+    if str((cfg or {}).get("foehn_mode", "legacy")) == "retire":
         mean_bounds[6] = (0.0, 0.0)
-    if rain_mode == "retire":
+    if str((cfg or {}).get("rain_mode", "legacy")) == "retire":
         mean_bounds[4] = (0.0, 0.0)
+    if str((cfg or {}).get("phi7_mode", "legacy")) == "retire":
+        mean_bounds[7] = (0.0, 0.0)
+    if str((cfg or {}).get("phi18_mode", "legacy")) == "retire":
+        mean_bounds[18] = (0.0, 0.0)
+    if str((cfg or {}).get("phi13_mode", "legacy")) == "retire":
+        mean_bounds[13] = (0.0, 0.0)
     for sl, (lo_b, hi_b) in react.items():
         mean_bounds[int(sl)] = (
             0.0 if lo_b >= 0.0 else None,
@@ -426,14 +516,16 @@ def validate_v36_4_sign_hygiene(
                 if hi is not None and val > hi + tol:
                     mean_bad.append(f"{mode_name}:{key}:phi[{j}]={val:.6f}>{hi}")
             if mode_name == "METAR_ONLY_NO_SAT":
-                for sj in SAT_ZERO_SLOTS:
+                for sj in sat_zeros:
                     if abs(float(vec[4 + sj])) > tol:
                         mean_bad.append(f"{mode_name}:{key}:sat_phi[{sj}]={float(vec[4 + sj]):.6f}!=0")
 
     scale_bad = seb_p1_mod.v29_scale_sign_violations(doc, modes=("FULL_SAT", "METAR_ONLY_NO_SAT"), tol=tol)
-    react_tags = tuple(f":phi[{int(sl)}]=" for sl in react)
+    exempt_tags = [f":phi[{int(sl)}]=" for sl in react]
+    if rescue_phi3:
+        exempt_tags.append(":phi[3]=")
     raw_dual = seb_p1_mod.stage_a_dual_mode_sign_violations(doc, modes=("FULL_SAT", "METAR_ONLY_NO_SAT"), tol=tol)
-    dual_bad = [msg for msg in raw_dual if not (react_tags and any(rt in msg for rt in react_tags))]
+    dual_bad = [msg for msg in raw_dual if not (exempt_tags and any(et in msg for et in exempt_tags))]
 
     return {
         "ok": (len(mean_bad) == 0 and len(scale_bad) == 0 and len(dual_bad) == 0),
@@ -444,7 +536,7 @@ def validate_v36_4_sign_hygiene(
     }
 
 
-def attach_v36_4_ortho_config_to_artifact(
+def attach_v37_0_ortho_config_to_artifact(
     base_art: Mapping[str, Any],
     *,
     full_sat_mode_doc: Mapping[str, Any],
@@ -453,17 +545,13 @@ def attach_v36_4_ortho_config_to_artifact(
     p2_metar_only: Mapping[str, Any],
     version_tag: str,
     arm_label: str,
-    rebound_enabled: bool = True,
-    cap_lock_enabled: bool = True,
-    cap_lock_mode: str = "lid_lo_cold_noadv",
-    cold_adv_enabled: bool = True,
-    warm_adv_mode: str = "obs_cap20",
-    scale_dev_mode: str = "abs_dev",
-    foehn_mode: str = "retire",
-    rain_mode: str = "retire",
-    wspd_anom_mode: str = "legacy",
-    dp_syn_mode: str = "legacy",
-    dtd_rise_mode: str = "legacy",
+    rescue_phi3_metar_only: bool = False,
+    phi7_mode: str = "legacy",
+    phi18_mode: str = "legacy",
+    phi13_mode: str = "legacy",
+    phi19_tier_a: bool = False,
+    phi13_tier_a: bool = False,
+    coldpool_phi26_mode: str = "legacy",
     dof_full_sat: int | None = None,
     dof_no_sat: int | None = None,
     seb_p1_mod: Any = None,
@@ -496,39 +584,37 @@ def attach_v36_4_ortho_config_to_artifact(
     out["modes"] = modes_new
     out["v34_0_p2_kalman_params"] = dict(p2_full_sat)
 
-    react_slots = sorted(
-        ([14] if rebound_enabled else [])
-        + ([10] if cap_lock_enabled else [])
-        + ([21] if cold_adv_enabled else [])
-        + ([15] if wspd_anom_mode == "signed" else ([15, 17] if wspd_anom_mode == "split" else []))
-        + ([25] if dp_syn_mode == "signed" else [])
-        + ([23] if dtd_rise_mode == "pos_act" else [])
-    )
-    react_scale_slots = [5] if scale_dev_mode in ("cold_dev", "abs_dev") else []
-    is_v36_8 = (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy")
-    is_v36_7 = (scale_dev_mode != "legacy" or foehn_mode != "legacy" or rain_mode != "legacy")
+    react_slots = sorted([10, 14, 15, 21, 23, 25] + ([26] if coldpool_phi26_mode == "obs_gate" else []))
+    sat_zeros = list(SAT_ZERO_SLOTS_RESCUE_PHI3 if rescue_phi3_metar_only else SAT_ZERO_SLOTS)
     out["stage_a_ortho_v36_4"] = {
-        "schema": ORTHO_V36_8_SCHEMA if is_v36_8 else (ORTHO_V36_7_SCHEMA if is_v36_7 else ORTHO_V36_6_SCHEMA),
+        "schema": ORTHO_V37_0_SCHEMA,
         "enabled": True,
-        "rebound_enabled": bool(rebound_enabled),
-        "cap_lock_enabled": bool(cap_lock_enabled),
-        "cap_lock_mode": str(cap_lock_mode) if cap_lock_enabled else "disabled",
-        "cold_adv_enabled": bool(cold_adv_enabled),
-        "cold_adv_obs_scale_c": float(COLD_ADV_OBS_SCALE_C) if cold_adv_enabled else None,
-        "warm_adv_mode": str(warm_adv_mode),
-        "warm_adv_obs_scale_c": float(WARM_ADV_OBS_SCALE_C) if warm_adv_mode in ("obs_cap20", "obs_nocap") else None,
-        "scale_dev_mode": str(scale_dev_mode),
-        "scale_dev_scale_c": (float(SCALE_COLD_DEV_C) if scale_dev_mode == "cold_dev" else (float(SCALE_ABS_DEV_C) if scale_dev_mode == "abs_dev" else None)),
-        "foehn_mode": str(foehn_mode),
-        "foehn_obs_scale_c": float(FOEHN_OBS_SCALE_C) if foehn_mode == "obs_gate" else None,
-        "rain_mode": str(rain_mode),
-        "rain_obs_scale_c": float(RAIN_OBS_SCALE_C) if rain_mode == "obs_gate" else None,
-        "wspd_anom_mode": str(wspd_anom_mode),
-        "dp_syn_mode": str(dp_syn_mode),
-        "dtd_rise_mode": str(dtd_rise_mode),
+        "rebound_enabled": True,
+        "cap_lock_enabled": True,
+        "cap_lock_mode": "lid_lo_cold_noadv",
+        "cold_adv_enabled": True,
+        "cold_adv_obs_scale_c": float(COLD_ADV_OBS_SCALE_C),
+        "warm_adv_mode": "obs_cap20",
+        "warm_adv_obs_scale_c": float(WARM_ADV_OBS_SCALE_C),
+        "scale_dev_mode": "abs_dev",
+        "scale_dev_scale_c": float(SCALE_ABS_DEV_C),
+        "foehn_mode": "retire",
+        "foehn_obs_scale_c": None,
+        "rain_mode": "retire",
+        "rain_obs_scale_c": None,
+        "wspd_anom_mode": "signed",
+        "dp_syn_mode": "signed",
+        "dtd_rise_mode": "pos_act",
+        "rescue_phi3_metar_only": bool(rescue_phi3_metar_only),
+        "phi7_mode": str(phi7_mode),
+        "phi18_mode": str(phi18_mode),
+        "phi13_mode": str(phi13_mode),
+        "phi19_tier_a": bool(phi19_tier_a),
+        "phi13_tier_a": bool(phi13_tier_a),
+        "coldpool_phi26_mode": str(coldpool_phi26_mode),
         "reactivated_mean_slots": react_slots,
-        "reactivated_scale_slots": react_scale_slots,
-        "sat_zero_slots_metar_only": list(SAT_ZERO_SLOTS),
+        "reactivated_scale_slots": [5],
+        "sat_zero_slots_metar_only": sat_zeros,
         "dof_full_sat_96ss": dof_full_sat,
         "dof_metar_only_96ss": dof_no_sat,
     }

@@ -6,8 +6,8 @@
   "model_pair_key": "db978002034762b6313fc37cc4b00f6dff0caa5f4b68f951c7a08c1fa2eee4fd",
   "posterior_version": "p0_seb_bayes_v36",
   "schema": "mos_bayes_production_config_v1",
-  "seb_artifact_content_sha256": "809c223c1f3f20f6f5cbc2776a6e4cbdbeec3c5070e3d096fc06bd96b98f2fa1",
-  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v36_8_f4_sbv3_sb4_probmix.json",
+  "seb_artifact_content_sha256": "8371b321e936eafd83955b7a09bf5fe6ce74a3d8b8d0c735344955804e8a3c4c",
+  "seb_artifact_path": "config/artifacts/p0_seb_bayes_v37_0_a5_joint_winners_sbv3_sb4_probmix.json",
   "source_audit_path": "config/artifacts/p0_mos_bayes_v10.source_audit.json",
   "source_interval_seconds": 900,
   "source_workers": 2,
@@ -417,5 +417,5 @@
       "settlement_timezone": "Asia/Shanghai"
     }
   },
-  "content_sha256": "9ff2c8cb87cbc16f87aa4d6cb7f663fe124d5baff02377b9ac261d851b24c910"
+  "content_sha256": "7ad0eab525876010687d2422136ede7cdd0ca66625a697adc0fad0b50738055e"
 }

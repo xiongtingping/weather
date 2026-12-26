@@ -393,6 +393,7 @@ def test_staged_mos_production_config_and_rollback_roundtrip(tmp_path: Path) -> 
         assert cfg["seb_artifact_path"] in {
             "config/artifacts/p0_seb_bayes_v36_8_f4_joint_3chan_ta_probmix_sbv2.json",
             "config/artifacts/p0_seb_bayes_v36_8_f4_sbv3_sb4_probmix.json",
+            "config/artifacts/p0_seb_bayes_v37_0_a5_joint_winners_sbv3_sb4_probmix.json",
         }
         assert len(str(cfg["seb_artifact_content_sha256"])) == 64
     else:

@@ -224,6 +224,8 @@ def _prepare_phi_and_scalars(
             wspd_anom_ms=infer_kwargs.get("wspd_anom_ms"),
             dp_syn_dt=infer_kwargs.get("dp_syn_dt"),
             dtd_dt=infer_kwargs.get("dtd_dt"),
+            is_integer_metar=bool(is_int),
+            rh_obs_pct=infer_kwargs.get("rh_obs_pct"),
         )
 
     u_bsm = 0.0
