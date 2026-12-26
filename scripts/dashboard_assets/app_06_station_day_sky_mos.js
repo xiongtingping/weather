@@ -3521,11 +3521,11 @@ function sdSky(day){
   const tempNowFc = tempNow ? fcVal(tempNow.forecast, "temp_c") : null;
   const tempU = sdTempU(day);
   const tempCard = isP0Temp && p0Mu != null
-    ? sdSunCard("temp", "气温 · temp_c_p0", `μ_P0 顶高 + 原生日型 · ${tempU}`, `${sdTempV(p0Mu, 1, day)} ${tempU}`, "",
+    ? sdSunCard("temp", "气温 · temp_c_p0", `P0 分布均值顶高 + 原生日型 · ${tempU}`, `${sdTempV(p0Mu, 2, day)} ${tempU}`, "",
         (tempNow ? [[`${hh(tempNow.hour)} 点实况 / temp_c_p0`, `${sdTempV(tempNow.obs.temp_c, 1, day)} / ${sdTempV(tempNowFc, 1, day)}`]] : [])
           .concat(peakNow == null ? [] : [["best_match 最新", sdTempV(peakNow, 1, day)]])
           .concat(peakD1 == null ? [] : [["best_match D1", sdTempV(peakD1, 1, day)]]),
-        `temp_c_p0 ＝ P0 无掩码均值 μ_P0 (${sdTemp(p0Mu, 2, day)}) 顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型（${p0Sys || "原生确定性"}）合成的 24h 曲线，随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源（非纯 P0 集合曲线）；best_match 仅作只读参考`
+        `temp_c_p0 ＝ P0 概率分布均值 (${sdTemp(p0Mu, 2, day)}，与上方 P0 概率卡分布均值同源) 顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型（${p0Sys || "原生确定性"}）合成的 24h 曲线，随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源（非纯 P0 集合曲线）；best_match 仅作只读参考`
           + (tempNow ? `。${hh(tempNow.hour)}:00 报文气温对同一小时的 ${tempNowUseP0 ? "temp_c_p0" : "预报"}` : ""))
     : peakNow == null ? diffCard("temp", "气温 · 实况对比预报", "temp_c", tempU, 1, "报文气温")
     : sdSunCard("temp", "气温", `best_match${H.forecast_frozen ? " · 冻结" : ""} · ${tempU}`, `${sdTempV(peakNow, 1, day)} ${tempU}`, "",
@@ -3844,10 +3844,10 @@ function sdSky(day){
   const headline = (!H.available ? "逐小时预报暂缺" : observed.length ? `<b>${off}</b>/${observed.length} 小时云或日照偏离预报` : "尚无实况可对照")
     + (subVisible.length ? ` · 含 ${subVisible.length} 条非整点例行报` : "");
   const tempTh = isP0Temp
-    ? `<th class="sd-sky-num" title="${sdEsc(`报文气温 / temp_c_p0（μ_P0 顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型${p0Sys ? "：" + p0Sys : ""}），随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源，非纯 P0 集合曲线（悬停看 D1 与最新轮）`)}">气温<small>实况 / temp_c_p0</small></th>`
+    ? `<th class="sd-sky-num" title="${sdEsc(`报文气温 / temp_c_p0（P0 分布均值顶高 + ${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型${p0Sys ? "：" + p0Sys : ""}），随新轮 P0 与完整日型报滚动更新，与生产 P_seb 日内基准同源，非纯 P0 集合曲线（悬停看 D1 与最新轮）`)}">气温<small>实况 / temp_c_p0</small></th>`
     : `<th class="sd-sky-num">气温<small>实况 / D1</small></th>`;
   const p0CurveNote = isP0Temp
-    ? `<div class="sd-sub" style="margin-top:4px"><span class="pill muted">temp_c_p0 非纯 P0</span> <span class="muted">列中 <b>temp_c_p0</b> ＝ <b>μ_P0${p0Mu != null ? ` (${sdTemp(p0Mu, 1, day)})` : ""}</b>（P0 顶高）＋ <b>${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型</b>${p0Sys ? `（${sdEsc(p0Sys)}）` : ""}，随新轮 P0 与完整日型报滚动更新，与 P_seb 日内基准同源（非 51 集合曲线）</span></div>`
+    ? `<div class="sd-sub" style="margin-top:4px"><span class="pill muted">temp_c_p0 非纯 P0</span> <span class="muted">列中 <b>temp_c_p0</b> ＝ <b>P0 分布均值${p0Mu != null ? ` (${sdTemp(p0Mu, 2, day)})` : ""}</b>（与 P0 概率卡同源，全天顶高）＋ <b>${p0SysList.length ? `${p0SysList.length} 家` : ""}原生确定性滚动日型</b>${p0Sys ? `（${sdEsc(p0Sys)}）` : ""}，随新轮 P0 与完整日型报滚动更新，与 P_seb 日内基准同源（非 51 集合曲线）</span></div>`
     : "";
   const metarSection = `<div class="sd-metar-section">${sdSkyTable(rows, ordered.filter(isFuture).length, `<thead><tr><th class="sd-sky-time">当地</th><th class="sd-sky-num" title="该时刻太阳离地平线的高度角（按站点经纬度计算）与当日太阳加热进度 τ（日出 0% 至午后升温截止 100%，早盘破逆温门槛 ≥12%）">太阳<small>高度角 / 进度τ</small></th><th class="sd-sky-num" title="${bySat ? `卫星实测（${sdEsc(sat.label)}，${sdEsc(sat.via || "经 Open-Meteo 转发，约晚 1 小时")}）/ 提前 1 天（D1）预报（悬停看最新轮）` : sat.upstream_suspended ? `${sdEsc(sat.label || "JAXA P-Tree")} 官方服务暂停维护，无卫星实测日照 / 提前 1 天（D1）预报` : "无卫星覆盖，不使用报文低云推算 / 提前 1 天（D1）预报"}">日照 W/m²<small>${bySat ? "卫星" : "无卫星"} / D1</small></th><th class="sd-sky-num" title="报文低云：云底 ≤ 3 km（约 10000 ft）的云层里最多的一层（FEW 19%、SCT 44%、BKN 75%、OVC 100%，垂直能见度 VV 算 100%，云底未报的不计）/ 预报低云（云底 ≤ 3 km，同量纲对照；缺失时回退 D1 总云，悬停看最新总云与 D1 总云）">云<small>低云 / 预报低</small></th>${satCloud ? `<th class="sd-sky-num" title="JAXA Himawari 云产品（P-Tree 官方）：该小时中点那次 10 分钟扫描，站点周围约 25 km 内判为有云的格点占比与最常见云型；卫星看得到中高云和薄云，报文只报低云；后面是最新预报的总云（低中高云合计），悬停看提前 1 天的预报总云">云<small>卫星 / 预报总云</small></th>` : ""}<th class="sd-sky-num" title="报文天气现象（RA 雨、DZ 毛毛雨、SH 阵性、TS 雷暴…，附近 VC 不算）与 JAXA GSMaP 卫星雨量（mm）/ 预报雨量（mm）；后面是这一小时的降雨命中/漏报/空报">雨 mm<small>实况 / 预报</small></th><th class="sd-sky-num" title="相对湿度（2 m）：报文湿度由报文气温与露点算出 / D1 预报湿度（悬停看最新轮）">湿度<small>实况 / D1</small></th><th class="sd-sky-num" title="报文露点 / D1 预报露点（悬停看最新轮）">露点<small>实况 / D1</small></th>${tempTh}<th class="sd-sky-wind" title="METAR 实况风向（中文）与风速；摆动/阵风折行显示">风<small>METAR</small></th><th class="sd-sky-num" title="METAR 实况海平面气压（hPa）及相对上一报 Δ">气压<small>hPa / Δ</small></th><th class="sd-sky-num" title="METAR 实况水平能见度（≥10k 为 10 km 及以上）">能见度<small>m / km</small></th><th class="sd-sky-tags" title="实况对预报的偏离方向与该小时 METAR 实况物理状态（雾霾遮蔽、降雨/地表湿冷、高湿近饱和、低云覆顶、实况晴透）">状态</th></tr></thead>`, [], null, navHtml)}</div>`;
   const histTag = isHistoryView ? ` <span class="pill sd-metar-badge">历史 · ${sdEsc(viewDate)}</span>` : "";

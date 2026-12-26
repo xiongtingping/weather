@@ -773,8 +773,9 @@ function sdModels(day){
   const W = p0.width || {}, Bg = p0.bridge || {}, CT = G.centre_terms || {};
   const seatedCnt = W.seated != null ? W.seated : allModels.filter(m => m.seated && !m.dropped).length;
   const h2sVal = W.hours_to_settlement != null ? W.hours_to_settlement : G.hours_to_settlement;
+  const p0DistMean = p0.stats && p0.stats.mean_c != null && isFinite(Number(p0.stats.mean_c)) ? Number(p0.stats.mean_c) : null;
   const centreSummary = served && CT.ensemble_c != null
-    ? `${seatedCnt} 套集合加权中心 μ<sub>E</sub> <b>${sdTemp(CT.ensemble_c, 2, day)}</b> → 叠确定性 F 与物理修正得最终 P0 中心 <b>${sdTemp(p0.model_center_c, 2, day)}</b>`
+    ? `${seatedCnt} 套集合加权中心 μ<sub>E</sub> <b>${sdTemp(CT.ensemble_c, 2, day)}</b> → 叠确定性 F 与物理修正得回归中心 μ <b>${sdTemp(p0.model_center_c, 2, day)}</b>${p0DistMean != null ? ` → 分桶分布均值 <b>${sdTemp(p0DistMean, 2, day)}</b>` : ""}`
     : `P0 模型加权温度中心 ${sdTemp(p0.model_center_c, 2, day)}（各模型校准中心的加权值）`;
   const widthSummary = W.lambda != null ? ` · 宽度 λ ${sdN(W.lambda, 2)}` : "";
   const changed = models.filter(m => m.dropped || !m.prev || (m.prev.run_init_utc !== m.run_init_utc)

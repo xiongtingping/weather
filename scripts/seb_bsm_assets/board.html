@@ -767,8 +767,9 @@ function draw(){
   // 2. SECTION 2 — 6-CHANNEL WATERFALL BRIDGE + PLAIN-CHINESE LIVE EVIDENCE
   const buildWaterfallSvg=()=>{
     const baseT=cfutVal!=null?cfutVal:((muLock!=null)?(muLock-chSum):0);
+    const isPostPeakBase=(p0Mu!=null && cfutVal!=null && cfutVal<p0Mu-0.01);
     let cur=baseT;
-    const rowsW=[{label:'盘前基准高点',kind:'base',s:baseT,e:baseT,v:baseT}];
+    const rowsW=[{label:isPostPeakBase?'余段盘前高点':'盘前基准高点',kind:'base',s:baseT,e:baseT,v:baseT,tip:isPostPeakBase?`当前时刻起剩余时段盘前曲线最高点 ${fmtT(baseT,2)}（全天 P0 分布均值顶高 ${fmtT(p0Mu,2)}，已过盘前峰值）`:`全天 P0 分布均值顶高 ${fmtT(baseT,2)}`}];
     CH_ORDER.forEach(c=>{
       const v=chVals[c.key];
       const next=cur+v;
@@ -788,7 +789,7 @@ function draw(){
     const xMinRaw=Math.min(...allX), xMaxRaw=Math.max(...allX);
     const span=Math.max(1.2,xMaxRaw-xMinRaw);
     const xMin=xMinRaw-span*0.18, xMax=xMaxRaw+span*0.20;
-    const W=920, rowH=23, padT=8, padB=22, lblW=142, padR=88, plotW=W-lblW-padR;
+    const W=920, rowH=23, padT=8, padB=22, lblW=142, padR=116, plotW=W-lblW-padR;
     const H=padT+rowsW.length*rowH+padB;
     const xOf=v=>lblW+plotW*((v-xMin)/Math.max(0.5,xMax-xMin));
 
@@ -805,13 +806,14 @@ function draw(){
       else if(rw.kind==='adv')nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--adv)','fill-opacity':0.08}));
       else if(idx%2===1)nodes.push(svgEl('rect',{x:4,y:nf(ry),width:W-8,height:rowH,rx:4,fill:'var(--fg)','fill-opacity':0.024}));
 
-      nodes.push(svgEl('text',{x:lblW-10,y:nf(cy+3.5),'text-anchor':'end','font-size':11,'font-weight':(rw.kind==='base'||rw.kind==='lock'||rw.kind==='brk'||rw.kind==='adv')?700:500,fill:rw.kind==='adv'?'var(--adv)':(rw.kind==='brk'?'var(--brk)':(rw.kind==='lock'?'var(--lock)':'var(--fg)'))},rw.label));
+      nodes.push(svgEl('text',{x:lblW-10,y:nf(cy+3.5),'text-anchor':'end','font-size':11,'font-weight':(rw.kind==='base'||rw.kind==='lock'||rw.kind==='brk'||rw.kind==='adv')?700:500,fill:rw.kind==='adv'?'var(--adv)':(rw.kind==='brk'?'var(--brk)':(rw.kind==='lock'?'var(--lock)':'var(--fg)'))},rw.tip?[rw.label,svgEl('title',null,rw.tip)]:rw.label));
       const x1=xOf(rw.s), x2=xOf(rw.e);
       if(rw.kind==='base'||rw.kind==='lock'){
         const col=rw.kind==='lock'?'var(--lock)':'var(--muted)';
+        const baseNote=(rw.kind==='base'&&isPostPeakBase&&p0Mu!=null)?`（全天 ${fmtTV(p0Mu,2)}）`:'';
         nodes.push(svgEl('line',{x1:nf(x1),x2:nf(x1),y1:nf(ry+3),y2:nf(ry+rowH-3),stroke:col,'stroke-width':2.5}));
         nodes.push(svgEl('circle',{cx:nf(x1),cy:nf(cy),r:4,fill:col}));
-        nodes.push(svgEl('text',{x:nf(x1+8),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:col},fmtT(rw.v,2)));
+        nodes.push(svgEl('text',{x:nf(x1+8),y:nf(cy+3.5),'text-anchor':'start','font-size':10.5,'font-weight':800,fill:col},rw.tip?[fmtT(rw.v,2)+baseNote,svgEl('title',null,rw.tip)]:fmtT(rw.v,2)+baseNote));
       } else if(rw.kind==='brk'||rw.kind==='adv'){
         const col=rw.kind==='adv'?'var(--adv)':'var(--brk)';
         const bx=Math.min(x1,x2), bw=Math.max(4,Math.abs(x2-x1));
