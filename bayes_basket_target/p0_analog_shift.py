@@ -35,9 +35,11 @@ FIT_SCHEMA_V17 = "bayes_basket_target_p0_ngr_fit_v17"
 RULE_VERSION_V17 = "p0_ngr_v17_4"
 RULE_VERSION_V17_5 = "p0_ngr_v17_5"
 RULE_VERSION_V17_6 = "p0_ngr_v17_6"
+RULE_VERSION_V17_7 = "p0_ngr_v17_7"
 VARIANT_V17_4 = "V17_4_DID_TARGET_4D"
 VARIANT_V17_5 = "V17_5_DID_TARGET_4D_B3A_FN"
 VARIANT_V17_6 = "V17_6_DID_TARGET_4D_B3A_ORTHO3"
+VARIANT_V17_7 = "V17_7_DID_TARGET_4D_B3A_ORTHO4_FC"
 STATIC_BASE_SCHEMA_V1 = "p0_v17_4_tier1_static_base_v1"
 LEDGER_SCHEMA_V1 = "p0_v17_4_analog_ledger_v1"
 
@@ -139,6 +141,20 @@ DEFAULT_V17_6_ORTHO_HYPERPARAMS: dict[str, Any] = {
     "skill_sq_cap_c2": 9.0,
     "skill_min_settled_days": 6,
     "tau_syn_days": 3.0,
+}
+
+# P0 v17.7 (V17_7_DID_TARGET_4D_B3A_ORTHO4_FC) strictly Pre-Dec locked M4 false-consensus / double-counted
+# sub-grid split log-scale calibration on top of P0 v17.6 C3:
+#   - M4_ANOM_SD (k_eta_m4_fc=0.025): Zero-mean dimensionless dynamic consensus scale adjustment
+#       r_anom = |(m_WN3 - m_6Ens) - hr_bg| / sd_v17.6,  u_m4 = tanh((bg_ranom_45d - r_anom) / 0.80),
+#     lifting narrow-tail false consensus (r_anom << bg_ranom_45d) and trimming triple-counted WN3-vs-6Ens
+#     split inflation (100% forecast-only trailing statistics -> zero unsettled-day degeneration).
+DEFAULT_V17_7_ORTHO_HYPERPARAMS: dict[str, Any] = {
+    **DEFAULT_V17_6_ORTHO_HYPERPARAMS,
+    "k_eta_m4_fc": 0.025,
+    "fc_anom_scale": 0.80,
+    "fc_window_days": 45,
+    "fc_min_bg_days": 8,
 }
 
 _PREV_P0_MU0_CACHE: dict[tuple[str, str, str, str], tuple[float | None, str | None]] = {}
@@ -895,13 +911,17 @@ def compute_station_ortho_post_shifts_v17_6(
     m_6ens_c: float | None,
     is_dedicated_basin: bool = False,
     prev_day_source: str | None = None,
+    sd0_cur_c: float | None = None,
+    band: str | None = None,
 ) -> dict[str, Any]:
-    """Compute P0 v17.6 orthogonal post-calibration shifts (M1 warm-surge lag, M2_EB 5km-vs-25km skill-gated divergence,
-    M3 frontal phase-timing volatility scale).
+    """Compute P0 v17.6 / v17.7 orthogonal post-calibration shifts (M1 warm-surge lag, M2_EB 5km-vs-25km
+    skill-gated divergence, M3 frontal phase-timing volatility scale, and v17.7 M4 false-consensus scale).
 
     Backward-compatibility & safety invariants:
       - Legacy v17.4 / v17.5 ledgers without ``ortho_hyperparams`` or ``ortho_state`` return ``applied=False, 0.0``
         (bit-for-bit v17.4 / v17.5 parity).
+      - Legacy v17.6 ledgers without ``k_eta_m4_fc`` or ``ranom_by_band`` evaluate ``d_eta_m4_fc == 0.0``
+        (bit-for-bit v17.6 parity).
       - Dedicated sided-radiation basin stations (e.g. ``ZUUU``) are protected (``0.0``).
       - ``g_hr`` skill dominance valve strictly filters settled days by ``(ords < d_o) & (eods <= dec_ts)``.
     """
@@ -912,11 +932,15 @@ def compute_station_ortho_post_shifts_v17_6(
         "d_mu_adv_c": 0.0,
         "d_mu_hr_c": 0.0,
         "d_eta": 0.0,
+        "d_eta_m3": 0.0,
+        "d_eta_m4_fc": 0.0,
         "dt_adv_c": None,
         "prev_day_mu0_c": None,
         "prev_day_source": prev_day_source or "none",
         "d_hr_c": None,
         "g_hr_dom": None,
+        "ranom_fc": None,
+        "ranom_bg_fc": None,
     }
     if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
         return empty
@@ -943,6 +967,10 @@ def compute_station_ortho_post_shifts_v17_6(
     g1 = float(hp["gamma_adv_m1"])
     g2 = float(hp["gamma_hr_m2_eb"])
     k_eta = float(hp["k_eta_m3"])
+    k_m4 = float(hp.get("k_eta_m4_fc") or 0.0)
+    fc_sc = max(float(hp.get("fc_anom_scale") or 0.80), 0.10)
+    fc_win = int(hp.get("fc_window_days") or 45)
+    fc_min_bg = int(hp.get("fc_min_bg_days") or 8)
     adv_sc = max(float(hp["adv_scale_c"]), 0.5)
     hr_sc = max(float(hp["hr_scale_c"]), 0.5)
     eta_fl = max(float(hp["adv_eta_floor_c"]), 0.5)
@@ -978,7 +1006,7 @@ def compute_station_ortho_post_shifts_v17_6(
 
     # --- M1 (warm-surge thermal-inertia lag) & M3 (frontal phase-timing volatility) ---
     d_mu_adv = 0.0
-    d_eta = 0.0
+    d_eta_m3 = 0.0
     dt_adv_val: float | None = None
     if prev_day_mu0_c is not None and math.isfinite(float(prev_day_mu0_c)):
         dt_adv_val = float(mu0_cur_c) - float(prev_day_mu0_c)
@@ -996,12 +1024,17 @@ def compute_station_ortho_post_shifts_v17_6(
         u_m1 = math.tanh(max(0.0, dt_adv_val) / adv_sc) - uw_bg
         d_mu_adv = g1 * u_m1
         u_m3 = math.tanh((abs(dt_adv_val) - aa_mean) / aa_sc)
-        d_eta = float(np.clip(k_eta * u_m3, -eta_clip, eta_clip))
+        d_eta_m3 = float(np.clip(k_eta * u_m3, -eta_clip, eta_clip))
 
-    # --- M2_EB (skill-dominance gated 5km WN3 vs 25km 6Ens sub-grid divergence) ---
+    # --- M2_EB (skill-dominance gated 5km WN3 vs 25km 6Ens sub-grid divergence) & M4_ANOM_SD (false-consensus scale) ---
     d_mu_hr = 0.0
+    d_eta_m4 = 0.0
     d_hr_val: float | None = None
     g_hr_val: float | None = None
+    ranom_val: float | None = None
+    ranom_bg_val: float | None = None
+    rb_map = ost.get("ranom_by_band")
+    has_m4_ledger = bool(k_m4 > 0.0 and isinstance(rb_map, Mapping))
     if (
         m_wn3_c is not None and math.isfinite(float(m_wn3_c))
         and m_6ens_c is not None and math.isfinite(float(m_6ens_c))
@@ -1033,19 +1066,52 @@ def compute_station_ortho_post_shifts_v17_6(
         g_hr_val = float(g_hr)
         d_mu_hr = g2 * g_hr * u_hr
 
+        if has_m4_ledger and sd0_cur_c is not None and math.isfinite(float(sd0_cur_c)):
+            assert isinstance(rb_map, Mapping)
+            sd_v17_6 = max(float(sd0_cur_c) * math.exp(d_eta_m3), 0.25)
+            ranom_val = abs(d_hr_val - hr_bg) / sd_v17_6
+            bd_key = str(band or "lt12").strip()
+            ra_arr = _to_float_arr(rb_map.get(bd_key))
+            m_fc = (ords < d_o) & (ords >= (d_o - fc_win))
+            if len(ra_arr) == len(ords) and len(ords) > 0:
+                m_b = m_fc & np.isfinite(ra_arr)
+                if int(m_b.sum()) >= fc_min_bg:
+                    ranom_bg_val = float(np.mean(ra_arr[m_b]))
+            if ranom_bg_val is None and len(ords) > 0:
+                band_rows: list[np.ndarray] = []
+                for _bk in ("far", "near", "lt12"):
+                    arr_k = _to_float_arr(rb_map.get(_bk))
+                    if len(arr_k) == len(ords):
+                        band_rows.append(arr_k)
+                if band_rows:
+                    mat_b = np.vstack(band_rows)
+                    fin_cnt = np.sum(np.isfinite(mat_b), axis=0)
+                    valid_day_mask = m_fc & (fin_cnt > 0)
+                    if int(valid_day_mask.sum()) >= fc_min_bg:
+                        day_avg = np.sum(np.where(np.isfinite(mat_b[:, valid_day_mask]), mat_b[:, valid_day_mask], 0.0), axis=0) / fin_cnt[valid_day_mask]
+                        ranom_bg_val = float(np.mean(day_avg))
+            if ranom_bg_val is not None:
+                u_m4 = math.tanh((ranom_bg_val - ranom_val) / fc_sc)
+                d_eta_m4 = k_m4 * u_m4
+
     d_mu_tot = d_mu_adv + d_mu_hr
+    d_eta_tot = float(np.clip(d_eta_m3 + d_eta_m4, -eta_clip, eta_clip))
     return {
         "applied": True,
-        "reason": "v17_6_ortho3_warm_hrdom_frontsd",
+        "reason": "v17_7_ortho4_warm_hrdom_frontsd_fc" if has_m4_ledger else "v17_6_ortho3_warm_hrdom_frontsd",
         "d_mu_c": round(float(d_mu_tot), 5),
         "d_mu_adv_c": round(float(d_mu_adv), 5),
         "d_mu_hr_c": round(float(d_mu_hr), 5),
-        "d_eta": round(float(d_eta), 5),
+        "d_eta": round(float(d_eta_tot), 5),
+        "d_eta_m3": round(float(d_eta_m3), 5),
+        "d_eta_m4_fc": round(float(d_eta_m4), 5),
         "dt_adv_c": None if dt_adv_val is None else round(float(dt_adv_val), 4),
         "prev_day_mu0_c": None if (prev_day_mu0_c is None or not math.isfinite(float(prev_day_mu0_c))) else round(float(prev_day_mu0_c), 4),
         "prev_day_source": prev_day_source or ("caller_or_ssot" if dt_adv_val is not None else "missing_prev_day_p0"),
         "d_hr_c": None if d_hr_val is None else round(float(d_hr_val), 4),
         "g_hr_dom": None if g_hr_val is None else round(float(g_hr_val), 4),
+        "ranom_fc": None if ranom_val is None else round(float(ranom_val), 4),
+        "ranom_bg_fc": None if ranom_bg_val is None else round(float(ranom_bg_val), 4),
     }
 
 
@@ -1105,11 +1171,14 @@ def build_daily_analog_ledger_v17_4_ro(
     # B3a truth-anchored calibrated residuals: [st_u][band][model][d_ord] -> float
     b3a_det_res: dict[str, dict[str, dict[str, dict[int, float]]]] = {}
     b3a_ens_res: dict[str, dict[str, dict[str, dict[int, float]]]] = {}
-    # v17.6 orthogonal 75d settled histories: [st_u][d_ord]
+    # v17.6 / v17.7 orthogonal histories (< ref_day): 140d d_hr & mu0 so every day in 75d window has 60d causal bg
     ortho_sq_w: dict[str, dict[int, list[float]]] = {}
     ortho_sq_6: dict[str, dict[int, list[float]]] = {}
     ortho_d_hr: dict[str, dict[int, list[float]]] = {}
     ortho_mu0_day: dict[str, dict[int, float]] = {}
+    ortho_fc_rows: dict[str, list[tuple[Any, ...]]] = {}
+    st_sd_mult_map = fit_v16_payload.get("station_sd_mult") or {}
+    rp_fit_map = fit_v16_payload.get("station_rad_prior") or {}
 
     for sd_key, sd_val in rc_sdays.items():
         if isinstance(sd_val, Mapping):
@@ -1213,8 +1282,8 @@ def build_daily_analog_ledger_v17_4_ro(
                 eb_f = 0.0 if is_ded_ens else float((ens_bo_map.get(fam) or {}).get(b_nm, 0.0))
                 b3a_ens_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(fam, {})[d_o] = round(ry_f - (mu_f + eb_f), 4)
 
-        # 1b) v17.6 75d settled NGR-weighted WN3 vs 6Ens divergence, capped MSEs & daily mu0 (< ref_day)
-        if d_o >= ref_ord - 80:
+        # 1b) v17.6 / v17.7 140d NGR-weighted WN3 vs 6Ens divergence + 75d capped MSEs & exact raw_sd inputs (< ref_day)
+        if d_o >= ref_ord - 140:
             for rec in recs:
                 if not isinstance(rec, Mapping):
                     continue
@@ -1227,6 +1296,7 @@ def build_daily_analog_ledger_v17_4_ro(
 
                 rec_det_o = rec.get("det") or {}
                 mw_o: float | None = None
+                m_cal_wo: float | None = None
                 raw_w_o = rec_det_o.get(_ngr.WN3_PRODUCT)
                 if isinstance(raw_w_o, (int, float)) and not isinstance(raw_w_o, bool) and math.isfinite(float(raw_w_o)):
                     bf_w = float(fleet_bias_map.get(_ngr.WN3_PRODUCT, 0.0))
@@ -1265,13 +1335,84 @@ def build_daily_analog_ledger_v17_4_ro(
                 m6_o = (num_6 / den_6) if den_6 > _NUMERIC_EPS else None
                 if mw_o is not None and m6_o is not None:
                     ortho_d_hr.setdefault(st_u, {}).setdefault(d_o, []).append(mw_o - m6_o)
-                    if ry_ok:
-                        ortho_sq_w.setdefault(st_u, {}).setdefault(d_o, []).append(min((ry_fv - mw_o) ** 2, sq_cap_v17_6))
-                        ortho_sq_6.setdefault(st_u, {}).setdefault(d_o, []).append(min((ry_fv - m6_o) ** 2, sq_cap_v17_6))
+                    if d_o >= ref_ord - 80:
+                        if ry_ok:
+                            ortho_sq_w.setdefault(st_u, {}).setdefault(d_o, []).append(min((ry_fv - mw_o) ** 2, sq_cap_v17_6))
+                            ortho_sq_6.setdefault(st_u, {}).setdefault(d_o, []).append(min((ry_fv - m6_o) ** 2, sq_cap_v17_6))
+                        if b_nm_o in ("far", "near", "lt12") and m_cal_wo is not None:
+                            hrs_o = rec.get("hours")
+                            L_o = float(_ngr.lead_covariate(hrs_o if hrs_o is not None else 12.0))
+                            pk_o = rec.get("peak_local_hour")
+                            rad_mult_o = (
+                                _ngr.MIDNIGHT_PEAK_RAD_MULT
+                                if (isinstance(pk_o, (int, float)) and not isinstance(pk_o, bool) and math.isfinite(float(pk_o)) and float(pk_o) < _ngr.MIDNIGHT_PEAK_HOUR_CUTOFF)
+                                else 1.0
+                            )
+                            rad_raw_o = rec.get("rad")
+                            rad_o = (float(rad_raw_o) * rad_mult_o) if (isinstance(rad_raw_o, (int, float)) and not isinstance(rad_raw_o, bool) and math.isfinite(float(rad_raw_o))) else 0.0
+                            lw_o = _ngr.log_wind_feature(rec.get("windspeed_10m_max_kmh"))
+                            det_clean_o = {
+                                str(pk_d): float(pv_d)
+                                for pk_d, pv_d in rec_det_o.items()
+                                if isinstance(pv_d, (int, float)) and not isinstance(pv_d, bool) and math.isfinite(float(pv_d))
+                            }
+                            df_o = _ngr.det_features(
+                                det_clean_o,
+                                fleet_bias_map,
+                                station_id=st_u,
+                                station_bias=sb_bias_map,
+                                hours_to_settlement=hrs_o,
+                                terrain_table=t_table,
+                                station_mae=st_mae_map,
+                                fleet_mae=fl_mae_map,
+                                dedicated_det=ded_cfg if isinstance(ded_cfg, Mapping) else None,
+                                det_band_offset=det_bo_map,
+                                sflux_stations=sflux_sts,
+                                inv_mae_power=inv_mae_pwr,
+                            )
+                            F_o = float(df_o[0]) if df_o is not None else float(mw_o)
+                            Z_o = float(df_o[1]) if df_o is not None else 0.0
+                            sdd_o = float(df_o[2]) if (df_o is not None and len(df_o) >= 3) else 0.5
+                            wsig_raw = rec.get("wn3_sigma")
+                            wsig_o = max(float(wsig_raw), _ngr.WN3_SIGMA_FLOOR_C) if (isinstance(wsig_raw, (int, float)) and not isinstance(wsig_raw, bool) and math.isfinite(float(wsig_raw))) else 0.65
+                            raw_mom_o = {
+                                fam_m: [float(mv_m[0]), max(float(mv_m[1]), 0.1)]
+                                for fam_m, mv_m in rec_mom_o.items()
+                                if fam_m in CANONICAL_6_FAMS and isinstance(mv_m, (list, tuple)) and len(mv_m) >= 2 and math.isfinite(float(mv_m[0])) and math.isfinite(float(mv_m[1]))
+                            }
+                            nm_o, sw_o, fb_o = _ngr.wn3_family_inputs(
+                                raw_mom_o,
+                                rec.get("system_weights"),
+                                rec.get("family_by_system"),
+                                m_cal=m_cal_wo,
+                                sigma=wsig_o,
+                            )
+                            pri_o = _ngr.family_priors(
+                                nm_o,
+                                system_weights=sw_o,
+                                family_by_system=fb_o,
+                            )
+                            adj_m_o, adj_p_o = _ngr.adjust_ensemble_inputs(
+                                nm_o,
+                                pri_o,
+                                station_id=st_u,
+                                hours_to_settlement=hrs_o,
+                                ens_band_offset=ens_bo_map,
+                                ens_skill_mult=ens_sk_map,
+                                all_band_skill=True,
+                                icon_eps_cycle=("06Z" if ic_fl_o == 1 else ("00Z" if ic_fl_o == 0 else None)),
+                                icon_eps_cycle_offsets_c=icon_cyc_off,
+                            )
+                            m_row_o = [adj_m_o.get(f_k, (0.0, 1.0))[0] for f_k in _ngr.FAMILIES]
+                            s_row_o = [adj_m_o.get(f_k, (0.0, 1.0))[1] for f_k in _ngr.FAMILIES]
+                            h_row_o = [f_k in adj_m_o for f_k in _ngr.FAMILIES]
+                            ortho_fc_rows.setdefault(st_u, []).append(
+                                (d_o, b_nm_o, mw_o - m6_o, m_row_o, s_row_o, h_row_o, adj_p_o, F_o, Z_o, sdd_o, L_o, rad_o, lw_o)
+                            )
 
-        # 1c) Daily v17.4 TARGET_4D & Tier-1 features (+ daily v17.6 mu0 baseline) from latest record of the station-day
+        # 1c) Daily v17.4 TARGET_4D & Tier-1 features (+ daily v17.6/v17.7 mu0 baseline) from latest record of the station-day
         best_r = sorted(recs, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
-        if d_o >= ref_ord - 80:
+        if d_o >= ref_ord - 140:
             b_best = str(best_r.get("band") or _ngr.lead_band(best_r.get("hours")) or "lt12").strip()
             det_b = {
                 str(pk): float(pv)
@@ -1556,6 +1697,92 @@ def build_daily_analog_ledger_v17_4_ro(
                 o for o in (set(mu0_st_map) | set(dhr_st_map))
                 if (ref_ord - 75) <= o < ref_ord
             )
+
+            # Vectorized per-station M4 false-consensus ranom_by_band history using shared p0_ngr.raw_sd_batch
+            dhr_day_mean = {o_k: float(np.mean(vs_k)) for o_k, vs_k in dhr_st_map.items() if vs_k}
+            dt_day_all = {
+                o_k: float(mu0_st_map[o_k] - mu0_st_map[o_k - 1])
+                for o_k in sorted(mu0_st_map)
+                if (o_k - 1) in mu0_st_map
+            }
+            bg_win_hp = int(DEFAULT_V17_7_ORTHO_HYPERPARAMS["bg_window_days"])
+            min_bg_hp = int(DEFAULT_V17_7_ORTHO_HYPERPARAMS["min_bg_days"])
+            k_m3_hp = float(DEFAULT_V17_7_ORTHO_HYPERPARAMS["k_eta_m3"])
+            eta_fl_hp = float(DEFAULT_V17_7_ORTHO_HYPERPARAMS["adv_eta_floor_c"])
+            def_aa_hp = float(DEFAULT_V17_7_ORTHO_HYPERPARAMS["default_abs_adv_mean_c"])
+            eta_clip_hp = float(DEFAULT_V17_7_ORTHO_HYPERPARAMS["eta_clip"])
+
+            ranom_st_band: dict[str, dict[int, list[float]]] = {"far": {}, "near": {}, "lt12": {}}
+            fc_rows_st = ortho_fc_rows.get(st_u) or []
+            ded_cfg_st = ded_map.get(st_u)
+            is_ded_sided_st = bool(isinstance(ded_cfg_st, Mapping) and "bw" in ded_cfg_st)
+            if fc_rows_st and not is_ded_sided_st:
+                n_fc = len(fc_rows_st)
+                m_mat = np.asarray([r_i[3] for r_i in fc_rows_st], dtype=np.float64)
+                s_mat = np.asarray([r_i[4] for r_i in fc_rows_st], dtype=np.float64)
+                h_mat = np.asarray([r_i[5] for r_i in fc_rows_st], dtype=bool)
+                wp_mat = np.asarray([r_i[6] for r_i in fc_rows_st], dtype=np.float64)
+                F_vec = np.asarray([r_i[7] for r_i in fc_rows_st], dtype=np.float64)
+                Z_vec = np.asarray([r_i[8] for r_i in fc_rows_st], dtype=np.float64)
+                sdd_vec = np.asarray([r_i[9] for r_i in fc_rows_st], dtype=np.float64)
+                L_vec = np.asarray([r_i[10] for r_i in fc_rows_st], dtype=np.float64)
+                rad_vec = np.asarray([r_i[11] for r_i in fc_rows_st], dtype=np.float64)
+                lw_vec = np.asarray([r_i[12] for r_i in fc_rows_st], dtype=np.float64)
+                isf_vec = np.full(n_fc, 1.0 if st_u in _ngr.F_UNIT_STATIONS else 0.0, dtype=np.float64)
+                rp_vec = np.full(n_fc, float(rp_fit_map.get(st_u, 0.0)), dtype=np.float64)
+                sdm_vec = np.full(n_fc, float(st_sd_mult_map.get(st_u, 1.0)), dtype=np.float64)
+                t_fc = _ngr.centre_terms(
+                    th_fit,
+                    m=m_mat,
+                    has=h_mat,
+                    F=F_vec,
+                    L=L_vec,
+                    rad=rad_vec,
+                    w_prior=wp_mat,
+                    rad_prior=rp_vec,
+                    s=s_mat,
+                    Z=Z_vec,
+                    sd_det=sdd_vec,
+                    is_f=isf_vec,
+                )
+                sd0_vec, _ = _ngr.raw_sd_batch(
+                    th_fit,
+                    m=m_mat,
+                    s=s_mat,
+                    F=F_vec,
+                    Z=Z_vec,
+                    L=L_vec,
+                    rad=rad_vec,
+                    pi=t_fc["pi"],
+                    tot=t_fc["tot"],
+                    mu_e=t_fc["mu_e"],
+                    fw=t_fc["f_weight"],
+                    is_f=isf_vec,
+                    station_sd_mult=sdm_vec,
+                    log_wind=lw_vec,
+                )
+                hr_bg_by_o: dict[int, float] = {}
+                eta_m3_by_o: dict[int, float] = {}
+                for o_day in o_days_75:
+                    past_hr_vals = [v_h for o_h, v_h in dhr_day_mean.items() if (o_day - bg_win_hp) <= o_h < o_day]
+                    hr_bg_by_o[o_day] = float(np.mean(past_hr_vals)) if len(past_hr_vals) >= min_bg_hp else 0.0
+                    if o_day in dt_day_all:
+                        past_dt_vals = [abs(v_d) for o_d, v_d in dt_day_all.items() if (o_day - bg_win_hp) <= o_d < o_day]
+                        aa_m = float(np.mean(past_dt_vals)) if len(past_dt_vals) >= min_bg_hp else def_aa_hp
+                        aa_s = math.sqrt((float(np.std(past_dt_vals)) ** 2 if len(past_dt_vals) >= min_bg_hp else 0.0) + eta_fl_hp * eta_fl_hp)
+                        eta_m3_by_o[o_day] = float(np.clip(k_m3_hp * math.tanh((abs(dt_day_all[o_day]) - aa_m) / aa_s), -eta_clip_hp, eta_clip_hp))
+                    else:
+                        eta_m3_by_o[o_day] = 0.0
+
+                o_set_75 = set(o_days_75)
+                for idx_fc, r_i in enumerate(fc_rows_st):
+                    o_fc, b_fc, dhr_fc = int(r_i[0]), str(r_i[1]), float(r_i[2])
+                    if o_fc not in o_set_75 or b_fc not in ranom_st_band:
+                        continue
+                    sd176_fc = max(float(sd0_vec[idx_fc]) * math.exp(eta_m3_by_o.get(o_fc, 0.0)), 0.25)
+                    ra_fc = abs(dhr_fc - hr_bg_by_o.get(o_fc, 0.0)) / sd176_fc
+                    ranom_st_band[b_fc].setdefault(o_fc, []).append(ra_fc)
+
             ortho_state = {
                 "ords": [int(o) for o in o_days_75],
                 "eods": [
@@ -1587,6 +1814,13 @@ def build_daily_analog_ledger_v17_4_ro(
                     if (o in mu0_st_map and (o - 1) in mu0_st_map) else None
                     for o in o_days_75
                 ],
+                "ranom_by_band": {
+                    b_k: [
+                        round(float(np.mean(ranom_st_band[b_k][o])), 4) if ranom_st_band[b_k].get(o) else None
+                        for o in o_days_75
+                    ]
+                    for b_k in ("far", "near", "lt12")
+                },
             }
 
             stations_out[st_u] = {
@@ -1611,7 +1845,7 @@ def build_daily_analog_ledger_v17_4_ro(
         "static_base_sha256": str(sb["content_sha256"]),
         "hyperparams": dict(DEFAULT_V17_4_HYPERPARAMS),
         "b3a_hyperparams": dict(DEFAULT_V17_5_B3A_HYPERPARAMS),
-        "ortho_hyperparams": dict(DEFAULT_V17_6_ORTHO_HYPERPARAMS),
+        "ortho_hyperparams": dict(DEFAULT_V17_7_ORTHO_HYPERPARAMS),
         "station_count": len(stations_out),
         "stations": stations_out,
     }

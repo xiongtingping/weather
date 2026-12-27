@@ -1301,6 +1301,70 @@ def _resolve_copula_cell_params(
     return copula_calibrator.get(u_key)
 
 
+def raw_sd_batch(
+    theta: Sequence[float],
+    *,
+    m: np.ndarray,
+    s: np.ndarray,
+    F: np.ndarray,
+    Z: np.ndarray,
+    L: np.ndarray,
+    rad: np.ndarray,
+    pi: np.ndarray,
+    tot: np.ndarray,
+    mu_e: np.ndarray,
+    fw: np.ndarray,
+    is_f: np.ndarray | None = None,
+    dedicated_mask: np.ndarray | None = None,
+    dedicated_sd_mult: np.ndarray | None = None,
+    station_sd_mult: np.ndarray | None = None,
+    log_wind: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact pre-ortho NGR scale ``sd_0`` and ensemble spread ``s_e`` (shared across train/ledger/serve)."""
+
+    theta_arr = np.asarray(theta, float)
+    nf = len(FAMILIES)
+    n = len(F)
+    c0, c1, c2, c3 = theta_arr[nf + 3:nf + 7]
+    is_f_arr = np.zeros(n, float) if is_f is None else np.asarray(is_f, float)
+    dmask = np.zeros(n, bool) if dedicated_mask is None else np.asarray(dedicated_mask, bool)
+
+    within = (pi * s ** 2).sum(1) / tot
+    between = (pi * (m - mu_e[:, None]) ** 2).sum(1) / tot
+    var_e = np.maximum(within + between, 1e-6)
+    s_e = np.sqrt(var_e)
+
+    c_f = float(theta_arr[nf + 13]) if len(theta_arr) >= nf + 14 else 0.0
+    c_gap_root = float(theta_arr[nf + 14]) if len(theta_arr) >= nf + 15 else 0.0
+    c_gap = c_gap_root * c_gap_root
+    dfe = F - mu_e
+    fwc = np.clip(fw, 0.1, 0.9)
+    var_c = var_e + c_gap * fwc * (1.0 - fwc) * (dfe ** 2)
+    log_sc = 0.5 * np.log(np.maximum(var_c, 1e-6))
+
+    eta = c0 + c_f * is_f_arr + c1 * L + c2 * log_sc + c3 * Z
+    if len(theta_arr) >= nf + 12:
+        eta = eta + float(theta_arr[nf + 11]) * np.maximum(-L, 0.0)
+    if len(theta_arr) > SD_RAD_IDX:
+        sd_rad_w = float(theta_arr[SD_RAD_IDX])
+        if abs(sd_rad_w) > 0.0:
+            eta = eta + np.where(dmask, 0.0, sd_rad_w * rad)
+    if len(theta_arr) > SD_LOG_WIND_IDX and log_wind is not None:
+        sd_wind_w = float(theta_arr[SD_LOG_WIND_IDX])
+        if abs(sd_wind_w) > 0.0:
+            eta = eta + np.where(dmask, 0.0, sd_wind_w * np.asarray(log_wind, float))
+    sd = np.exp(np.clip(eta, -3.0, 2.5))
+    if dedicated_mask is not None and dedicated_sd_mult is not None and np.any(dmask):
+        sd = np.where(dmask, sd * np.asarray(dedicated_sd_mult, float), sd)
+    if station_sd_mult is not None:
+        sd = np.where(dmask, sd, sd * np.asarray(station_sd_mult, float))
+    if len(theta_arr) >= nf + 19:
+        sd_fl = float(np.clip(theta_arr[nf + 18], -SD_FLOOR_CAP_C, SD_FLOOR_CAP_C))
+        if abs(sd_fl) > 0.0:
+            sd = np.where(dmask, sd, np.sqrt(sd ** 2 + sd_fl ** 2))
+    return sd, s_e
+
+
 def predict_batch(
     theta: Sequence[float], *, m: np.ndarray, s: np.ndarray, has: np.ndarray, F: np.ndarray, Z: np.ndarray,
     L: np.ndarray, rad: np.ndarray, tlo: np.ndarray, thi: np.ndarray, mask: np.ndarray,
@@ -1328,7 +1392,6 @@ def predict_batch(
     theta = np.asarray(theta, float)
     nf = len(FAMILIES)
     n = len(F)
-    _a, _w0, _w1, c0, c1, c2, c3, _rw, _rc = theta[nf:nf + 9]
     is_f_arr = np.zeros(n, float) if is_f is None else np.asarray(is_f, float)
     dmask = np.zeros(n, bool) if dedicated_mask is None else np.asarray(dedicated_mask, bool)
 
@@ -1338,10 +1401,6 @@ def predict_batch(
         lapse_rad=lapse_rad,
     )
     pi, tot, mu_e, fw = t["pi"], t["tot"], t["mu_e"], t["f_weight"]
-    within = (pi * s ** 2).sum(1) / tot
-    between = (pi * (m - mu_e[:, None]) ** 2).sum(1) / tot
-    var_e = np.maximum(within + between, 1e-6)
-    s_e = np.sqrt(var_e)
 
     rad_total = t["rad_warm"] + t["rad_cold"] + t["rad_prior"] + t["cloud_lat"] + t["peak_off_noon"]
     if (dedicated_mask is not None and dedicated_bw is not None
@@ -1353,35 +1412,26 @@ def predict_batch(
         )
         rad_total = np.where(dmask, ded_rad, rad_total)
     mu = mu_e + t["a"] + t["f_pull"] + rad_total + t["lapse_rad"]
-
-    c_f = float(theta[nf + 13]) if len(theta) >= nf + 14 else 0.0
-    c_gap_root = float(theta[nf + 14]) if len(theta) >= nf + 15 else 0.0
-    c_gap = c_gap_root * c_gap_root
     dfe = F - mu_e
-    fwc = np.clip(fw, 0.1, 0.9)
-    var_c = var_e + c_gap * fwc * (1.0 - fwc) * (dfe ** 2)
-    log_sc = 0.5 * np.log(np.maximum(var_c, 1e-6))
 
-    eta = c0 + c_f * is_f_arr + c1 * L + c2 * log_sc + c3 * Z
-    if len(theta) >= nf + 12:
-        eta = eta + float(theta[nf + 11]) * np.maximum(-L, 0.0)
-    if len(theta) > SD_RAD_IDX:
-        sd_rad_w = float(theta[SD_RAD_IDX])
-        if abs(sd_rad_w) > 0.0:
-            eta = eta + np.where(dmask, 0.0, sd_rad_w * rad)
-    if len(theta) > SD_LOG_WIND_IDX and log_wind is not None:
-        sd_wind_w = float(theta[SD_LOG_WIND_IDX])
-        if abs(sd_wind_w) > 0.0:
-            eta = eta + np.where(dmask, 0.0, sd_wind_w * np.asarray(log_wind, float))
-    sd = np.exp(np.clip(eta, -3.0, 2.5))
-    if dedicated_mask is not None and dedicated_sd_mult is not None and np.any(dmask):
-        sd = np.where(dmask, sd * np.asarray(dedicated_sd_mult, float), sd)
-    if station_sd_mult is not None:
-        sd = np.where(dmask, sd, sd * np.asarray(station_sd_mult, float))
-    if len(theta) >= nf + 19:
-        sd_fl = float(np.clip(theta[nf + 18], -SD_FLOOR_CAP_C, SD_FLOOR_CAP_C))
-        if abs(sd_fl) > 0.0:
-            sd = np.where(dmask, sd, np.sqrt(sd ** 2 + sd_fl ** 2))
+    sd, s_e = raw_sd_batch(
+        theta,
+        m=m,
+        s=s,
+        F=F,
+        Z=Z,
+        L=L,
+        rad=rad,
+        pi=pi,
+        tot=tot,
+        mu_e=mu_e,
+        fw=fw,
+        is_f=is_f_arr,
+        dedicated_mask=dedicated_mask,
+        dedicated_sd_mult=dedicated_sd_mult,
+        station_sd_mult=station_sd_mult,
+        log_wind=log_wind,
+    )
     if mu_offset_c is not None:
         mu = mu + np.where(dmask, 0.0, np.asarray(mu_offset_c, float))
     if sd_log_mult_extra is not None:
@@ -2447,6 +2497,24 @@ def serve(
             else None
         )
         m_wn3_val = float(adj_moments[WN3_FAMILY][0]) if WN3_FAMILY in adj_moments else None
+        sd0_cur_arr, _ = raw_sd_batch(
+            theta,
+            m=m,
+            s=s,
+            F=np.array([F]),
+            Z=np.array([Z]),
+            L=np.array([L]),
+            rad=np.array([rad_eff]),
+            pi=terms["pi"],
+            tot=terms["tot"],
+            mu_e=terms["mu_e"],
+            fw=terms["f_weight"],
+            is_f=is_f_arr,
+            station_sd_mult=np.array([st_sd_val]),
+            log_wind=log_wind_arr,
+            dedicated_mask=ded_kw.get("dedicated_mask"),
+            dedicated_sd_mult=ded_kw.get("dedicated_sd_mult"),
+        )
         ortho_v17_6_res = _pas.compute_station_ortho_post_shifts_v17_6(
             ledger=led_eff,
             station_id=st_u,
@@ -2458,6 +2526,8 @@ def serve(
             m_6ens_c=m_6ens_val,
             is_dedicated_basin=is_ded_sided,
             prev_day_source=prev_src,
+            sd0_cur_c=float(sd0_cur_arr[0]),
+            band=band_lbl,
         )
         if ortho_v17_6_res.get("applied"):
             mu_off_arr = np.array([float(ortho_v17_6_res.get("d_mu_c", 0.0))])
@@ -2465,7 +2535,11 @@ def serve(
         if isinstance(v17_diag, dict):
             st_ost = ((led_eff.get("stations") or {}).get(st_u) or {}).get("ortho_state")
             if isinstance(st_ost, Mapping):
-                v17_diag["variant"] = _pas.VARIANT_V17_6
+                has_m4_fc = (
+                    float((led_eff.get("ortho_hyperparams") or {}).get("k_eta_m4_fc") or 0.0) > 0.0
+                    and isinstance(st_ost.get("ranom_by_band"), Mapping)
+                )
+                v17_diag["variant"] = _pas.VARIANT_V17_7 if has_m4_fc else _pas.VARIANT_V17_6
             v17_diag["v17_6_ortho_post"] = ortho_v17_6_res
 
     q, mu, sd = predict_batch(
