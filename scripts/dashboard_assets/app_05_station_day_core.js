@@ -369,7 +369,8 @@ function sdEnsembleCard(day){
     ],
     sub: `<span title="${sdEsc(tip)}"><b>均值</b> ${ensVal == null ? "—" : sdTemp(ensVal, 2, day)}${ensVarTxt}${ensShare}</span>${repPill}`,
     trend,
-    body: `<div class="sd-det-grid sd-ens-grid">${chips}</div>`,
+    body: `<div class="sd-det-grid sd-ens-grid">${chips}</div>`
+      + (typeof sdEnsHistory30dBlock === "function" ? sdEnsHistory30dBlock() : ""),
     body2,
   });
   return {html, meta: {mean: ensVal, varDisp: ensVarInfo ? (ensVarInfo.vTot * fScale2).toFixed(2) + varU : null, sdC: ensVarInfo ? ensVarInfo.sd : null, sharePct: ensSharePct}};

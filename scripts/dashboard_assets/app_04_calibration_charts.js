@@ -2868,6 +2868,39 @@ function sdDetHistory30dBlock(){
     <div class="sd-p0h-grid">${cells}</div>
   </div>`;
 }
+function sdEnsHistory30dBlock(){
+  const H = (typeof SD !== "undefined" && SD && SD.data) ? SD.data.ens_history_30d : null;
+  if(!H || !Array.isArray(H.days) || !H.days.length) return "";
+  const scored = Number(H.scored || 0);
+  const hits = Number(H.hits || 0);
+  const misses = Number(H.misses || 0);
+  const pct = scored > 0 && H.hit_rate != null ? `${(Number(H.hit_rate) * 100).toFixed(1)}%` : "—";
+  const mae = H.mae_c != null ? ` · MAE ${sdTempDiff(H.mae_c, 2)}` : "";
+  const bias = H.bias_c != null ? ` · 偏差 ${sdTempSg(H.bias_c, 2)}` : "";
+  const cells = H.days.map(r => {
+    const cls = r.hit === true ? "hit" : r.hit === false ? "miss" : "none";
+    const dd = String(r.date || "").slice(8, 10) || "—";
+    const status = r.hit === true ? "命中" : r.hit === false ? "Miss" : "无数据";
+    const ensTxt = r.ens_bucket
+      ? `${r.ens_bucket}${r.ens_c != null ? `（${sdTemp(r.ens_c, 2)}）` : ""}`
+      : (r.ens_c != null ? sdTemp(r.ens_c, 2) : "—");
+    const trTxt = r.truth_c != null
+      ? `${sdTemp(r.truth_c, 1)}${r.truth_bucket ? `（${r.truth_bucket}）` : ""}`
+      : "未结算";
+    const errTxt = (r.truth_c != null && r.ens_c != null) ? ` · 真值−集合 ${sdTempSg(r.truth_c - r.ens_c, 2)}` : "";
+    const srcTxt = r.source === "envelope" ? "最新 μ_E" : "";
+    const tip = `${r.date} · ${status}\n全球集合 μ_E：${ensTxt}${srcTxt ? ` [${srcTxt}]` : ""}\n正式真值：${trTxt}${errTxt}`;
+    return `<span class="sd-p0h-cell ${cls}" title="${sdEsc(tip)}">${sdEsc(dd)}</span>`;
+  }).join("");
+  const rangeStr = `${H.days[0].date.slice(5)} ~ ${H.days[H.days.length - 1].date.slice(5)}`;
+  return `<div class="sd-p0h-box">
+    <div class="sd-p0h-head">
+      <span class="sd-p0h-title">近 30 天命中 <b>${hits}/${scored}</b>（${pct}）<span class="muted">${mae}${bias}</span></span>
+      <span class="sd-p0h-legend muted" title="${sdEsc(`命中 ${hits} · 未中 ${misses}`)}">${sdEsc(rangeStr)}</span>
+    </div>
+    <div class="sd-p0h-grid">${cells}</div>
+  </div>`;
+}
 const SD_P0_SHAPE_NAME = {
   WN3_0P05: "WN3", IFS_HRES: "IFS", ICON_GLOBAL: "ICON全球", ICON_EU: "ICON-EU",
   ICON_D2: "ICON-D2", UKMO_GLOBAL: "UKMO", GFS_HOURLY: "GFS", GDPS: "GDPS",

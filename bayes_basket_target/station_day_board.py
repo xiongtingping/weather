@@ -7807,7 +7807,7 @@ def build(station: str = "ZUUU", *, db: Path = DEFAULT_DB, now: datetime | None 
             if day["event_date"] == today:
                 day["peak"] = peak_today
                 day["convergence"] = convergence_now(conn, station, day, zone, now)
-        p0_history_30d, det_history_30d = _upstream_history_30d(conn, station, now.astimezone(zone).date())
+        p0_history_30d, det_history_30d, ens_history_30d = _upstream_history_30d(conn, station, now.astimezone(zone).date())
     finally:
         conn.close()
     finished = datetime.now(timezone.utc)
@@ -7825,6 +7825,7 @@ def build(station: str = "ZUUU", *, db: Path = DEFAULT_DB, now: datetime | None 
         "first_forecast": first_forecast_view(station),
         "p0_history_30d": p0_history_30d,
         "det_history_30d": det_history_30d,
+        "ens_history_30d": ens_history_30d,
         "mos_runtime_wait": _mos_runtime_wait(station),
     }
 
@@ -7886,7 +7887,7 @@ def estimate_hit_view(station: str) -> dict[str, Any] | None:
                     "stations": {station: ((v.get("taf") or {}).get("stations") or {}).get(station)}} if v.get("taf") else None}
 
 
-_UPSTREAM_HIST30_CACHE: dict[tuple[str, str], tuple[float, tuple[dict[str, Any], dict[str, Any]]]] = {}
+_UPSTREAM_HIST30_CACHE: dict[tuple[str, str], tuple[float, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]]] = {}
 _UPSTREAM_HIST30_TTL_SECONDS = 300.0
 
 
@@ -7902,13 +7903,14 @@ def _bucket_on_axis(axis: list[dict[str, Any]] | None, val_c: float | None) -> s
 
 def _upstream_history_30d(
     conn: sqlite3.Connection, station: str, today: date
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Per-day P0 and deterministic-F prediction vs formal settled truth hit stats for the past 30 days.
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Per-day P0, deterministic-F, and global-ensemble (mu_E) prediction vs formal settled truth hit stats for the past 30 days.
 
     Prefers SSOT's newest committed P0 envelope (mode bucket for P0, ``p0_ngr_json.f_c``
-    mapped onto the day's canonical bucket ladder for deterministic F) for days still in
-    hot storage, and falls back to ``first_forecast_view`` for earlier days already
-    offloaded from hot envelopes. Single pass, read-only, display-only.
+    for deterministic F, and ``p0_ngr_json.centre_terms.ensemble_c`` for global ensemble mu_E,
+    mapped onto the day's canonical bucket ladder) for days still in hot storage, and falls
+    back to ``first_forecast_view`` for P0/F on earlier days already offloaded from hot
+    envelopes. Single pass, read-only, display-only.
     """
     ck = (station, today.isoformat())
     now_m = time.monotonic()
@@ -7933,6 +7935,7 @@ def _upstream_history_30d(
     ff_days = ((first_forecast_view(station) or {}).get("days") or {})
     p0_out: list[dict[str, Any]] = []
     det_out: list[dict[str, Any]] = []
+    ens_out: list[dict[str, Any]] = []
     for off in range(30, 0, -1):
         day_dt = today - timedelta(days=off)
         d_str = day_dt.isoformat()
@@ -7945,6 +7948,9 @@ def _upstream_history_30d(
         det_bucket: str | None = None
         det_c: float | None = None
         det_src: str | None = None
+        ens_bucket: str | None = None
+        ens_c: float | None = None
+        ens_src: str | None = None
         truth_bucket: str | None = None
         axis: list[dict[str, Any]] | None = None
         rungs = None
@@ -7960,11 +7966,34 @@ def _upstream_history_30d(
             p0_src = "envelope"
             truth_bucket = _bucket_on_axis(axis, tr)
             ngr = _json(lin.get("p0_ngr_json"), {})
-            if isinstance(ngr, dict) and ngr.get("f_c") is not None:
-                det_c = _float(ngr.get("f_c"))
-                det_bucket = _bucket_on_axis(axis, det_c)
-                if det_c is not None:
-                    det_src = "envelope"
+            if isinstance(ngr, dict):
+                if ngr.get("f_c") is not None:
+                    det_c = _float(ngr.get("f_c"))
+                    det_bucket = _bucket_on_axis(axis, det_c)
+                    if det_c is not None:
+                        det_src = "envelope"
+                ct = ngr.get("centre_terms")
+                if isinstance(ct, dict) and ct.get("ensemble_c") is not None:
+                    ens_c = _float(ct.get("ensemble_c"))
+                elif isinstance(ngr.get("family_moments"), dict) and isinstance(ngr.get("ens_weights"), dict):
+                    fms = ngr["family_moments"]
+                    ews = ngr["ens_weights"]
+                    w_sum = 0.0
+                    mu_sum = 0.0
+                    for fam, w_raw in ews.items():
+                        wf = _float(w_raw)
+                        fm = fms.get(fam)
+                        if wf is None or wf <= 0.0 or fm is None:
+                            continue
+                        mu_v = _float(fm[0] if isinstance(fm, (list, tuple)) and fm else (fm.get("mu") if isinstance(fm, dict) else None))
+                        if mu_v is not None:
+                            w_sum += wf
+                            mu_sum += wf * mu_v
+                    if w_sum > 0.0:
+                        ens_c = mu_sum / w_sum
+                if ens_c is not None:
+                    ens_bucket = _bucket_on_axis(axis, ens_c)
+                    ens_src = "envelope"
         else:
             ff_methods = (ff_days.get(d_str) or {}).get("methods") or {}
             p0_arr = ff_methods.get("P0")
@@ -8019,6 +8048,17 @@ def _upstream_history_30d(
             "source": det_src,
         })
 
+        ens_hit = (ens_bucket == truth_bucket) if (ens_bucket and truth_bucket) else None
+        ens_out.append({
+            "date": d_str,
+            "ens_bucket": ens_bucket,
+            "ens_c": None if ens_c is None else round(ens_c, 2),
+            "truth_c": None if tr is None else round(tr, 2),
+            "truth_bucket": truth_bucket,
+            "hit": ens_hit,
+            "source": ens_src,
+        })
+
     def _summarize(rows: list[dict[str, Any]], val_key: str) -> dict[str, Any]:
         scored = [r for r in rows if r["hit"] is not None]
         hits = [r for r in scored if r["hit"] is True]
@@ -8034,11 +8074,11 @@ def _upstream_history_30d(
             "days": rows,
         }
 
-    pair = (_summarize(p0_out, "p0_mean_c"), _summarize(det_out, "det_c"))
-    _UPSTREAM_HIST30_CACHE[ck] = (now_m, pair)
+    triple = (_summarize(p0_out, "p0_mean_c"), _summarize(det_out, "det_c"), _summarize(ens_out, "ens_c"))
+    _UPSTREAM_HIST30_CACHE[ck] = (now_m, triple)
     if len(_UPSTREAM_HIST30_CACHE) > 128:
         _UPSTREAM_HIST30_CACHE.pop(next(iter(_UPSTREAM_HIST30_CACHE)))
-    return pair
+    return triple
 
 
 def _p0_history_30d(conn: sqlite3.Connection, station: str, today: date) -> dict[str, Any]:
@@ -8047,6 +8087,10 @@ def _p0_history_30d(conn: sqlite3.Connection, station: str, today: date) -> dict
 
 def _det_history_30d(conn: sqlite3.Connection, station: str, today: date) -> dict[str, Any]:
     return _upstream_history_30d(conn, station, today)[1]
+
+
+def _ens_history_30d(conn: sqlite3.Connection, station: str, today: date) -> dict[str, Any]:
+    return _upstream_history_30d(conn, station, today)[2]
 
 
 def first_forecast_view(station: str) -> dict[str, Any] | None:

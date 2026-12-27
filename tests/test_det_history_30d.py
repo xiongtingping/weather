@@ -55,7 +55,7 @@ def test_upstream_history_30d_computes_det_from_envelope_and_first_forecast(monk
             "vector": {"10°C or below": 0.02, "11°C": 0.03, "12°C": 0.05, "13°C": 0.10, "14°C": 0.70, "15°C or higher": 0.10},
             "lineage": {
                 "bucket_intervals_c_json": intervals_json,
-                "p0_ngr_json": json.dumps({"state": "SERVED", "f_c": 14.2}),
+                "p0_ngr_json": json.dumps({"state": "SERVED", "f_c": 14.2, "centre_terms": {"ensemble_c": 13.8}}),
             },
         },
         "2026-12-21": {
@@ -63,7 +63,12 @@ def test_upstream_history_30d_computes_det_from_envelope_and_first_forecast(monk
             "vector": {"10°C or below": 0.05, "11°C": 0.60, "12°C": 0.15, "13°C": 0.10, "14°C": 0.05, "15°C or higher": 0.05},
             "lineage": {
                 "bucket_intervals_c_json": intervals_json,
-                "p0_ngr_json": json.dumps({"state": "SERVED", "f_c": 13.6}),
+                "p0_ngr_json": json.dumps({
+                    "state": "SERVED",
+                    "f_c": 13.6,
+                    "family_moments": {"ECMWF": [11.2, 0.5], "DWD_ICON_EPS": [11.4, 0.6]},
+                    "ens_weights": {"ECMWF": 0.75, "DWD_ICON_EPS": 0.25},
+                }),
             },
         },
     }
@@ -96,7 +101,7 @@ def test_upstream_history_30d_computes_det_from_envelope_and_first_forecast(monk
         ],
     )
 
-    p0_hist, det_hist = sdb._upstream_history_30d(conn, "ZGGG", date(2026, 12, 23))
+    p0_hist, det_hist, ens_hist = sdb._upstream_history_30d(conn, "ZGGG", date(2026, 12, 23))
     conn.close()
 
     assert len(det_hist["days"]) == 30
@@ -117,6 +122,20 @@ def test_upstream_history_30d_computes_det_from_envelope_and_first_forecast(monk
     assert by_day["2026-11-25"]["source"] == "first_forecast"
     assert by_day["2026-11-30"]["hit"] is None
 
+    # Global ensemble (mu_E) stats from centre_terms.ensemble_c and family_moments*ens_weights fallback.
+    assert len(ens_hist["days"]) == 30
+    assert ens_hist["scored"] == 2
+    assert ens_hist["hits"] == 2
+    assert ens_hist["misses"] == 0
+    assert ens_hist["hit_rate"] == 1.0
+    ens_by_day = {r["date"]: r for r in ens_hist["days"]}
+    assert ens_by_day["2026-12-22"]["ens_bucket"] == "14°C"
+    assert ens_by_day["2026-12-22"]["ens_c"] == 13.8
+    assert ens_by_day["2026-12-22"]["source"] == "envelope"
+    assert ens_by_day["2026-12-21"]["ens_bucket"] == "11°C"
+    assert ens_by_day["2026-12-21"]["ens_c"] == 11.25
+    assert ens_by_day["2026-11-25"]["hit"] is None
+
     # P0 stats remain intact in the same single pass.
     assert p0_hist["scored"] == 3
     assert p0_hist["hits"] == 3
@@ -136,18 +155,24 @@ def test_det_history_30d_js_renders_grid_and_embeds_in_deterministic_card() -> N
     js_05 = (root / "scripts" / "dashboard_assets" / "app_05_station_day_core.js").read_text(encoding="utf-8")
 
     assert "function sdDetHistory30dBlock(" in js_04
+    assert "function sdEnsHistory30dBlock(" in js_04
     assert "sdDetHistory30dBlock()" in js_05
+    assert "sdEnsHistory30dBlock()" in js_05
     assert "function sdDetHistory30dBlock(" in C.HTML_TEMPLATE
+    assert "function sdEnsHistory30dBlock(" in C.HTML_TEMPLATE
 
-    start = js_04.index("function sdDetHistory30dBlock(")
-    depth, end = 0, None
-    for idx in range(js_04.index("{", start), len(js_04)):
-        depth += {"{": 1, "}": -1}.get(js_04[idx], 0)
-        if depth == 0:
-            end = idx + 1
-            break
-    assert end is not None
-    fn_src = js_04[start:end]
+    def _extract_fn(src: str, name: str) -> str:
+        start = src.index(f"function {name}(")
+        depth, end = 0, None
+        for idx in range(src.index("{", start), len(src)):
+            depth += {"{": 1, "}": -1}.get(src[idx], 0)
+            if depth == 0:
+                end = idx + 1
+                break
+        assert end is not None
+        return src[start:end]
+
+    fn_src = _extract_fn(js_04, "sdDetHistory30dBlock") + "\n" + _extract_fn(js_04, "sdEnsHistory30dBlock")
 
     payload = {
         "det_history_30d": {
@@ -163,7 +188,21 @@ def test_det_history_30d_js_renders_grid_and_embeds_in_deterministic_card() -> N
                 {"date": "2026-12-21", "det_bucket": "14°C", "det_c": 13.59, "truth_c": 11.0, "truth_bucket": "11°C", "hit": False, "source": "envelope"},
                 {"date": "2026-12-22", "det_bucket": None, "det_c": None, "truth_c": 14.0, "truth_bucket": "14°C", "hit": None, "source": None},
             ],
-        }
+        },
+        "ens_history_30d": {
+            "window_days": 30,
+            "scored": 2,
+            "hits": 2,
+            "misses": 0,
+            "hit_rate": 1.0,
+            "mae_c": 0.42,
+            "bias_c": 0.12,
+            "days": [
+                {"date": "2026-12-20", "ens_bucket": "12°C", "ens_c": 11.95, "truth_c": 12.0, "truth_bucket": "12°C", "hit": True, "source": "envelope"},
+                {"date": "2026-12-21", "ens_bucket": "11°C", "ens_c": 11.20, "truth_c": 11.0, "truth_bucket": "11°C", "hit": True, "source": "envelope"},
+                {"date": "2026-12-22", "ens_bucket": None, "ens_c": None, "truth_c": 14.0, "truth_bucket": "14°C", "hit": None, "source": None},
+            ],
+        },
     }
     script = (
         f"const SD = {{data: {json.dumps(payload, ensure_ascii=False)}}};\n"
@@ -172,14 +211,22 @@ def test_det_history_30d_js_renders_grid_and_embeds_in_deterministic_card() -> N
         "const sdTempDiff = (v, d) => `${Number(v).toFixed(d)}°C`;\n"
         "const sdTempSg = (v, d) => `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(d)}°C`;\n"
         + fn_src
-        + "\nconsole.log(sdDetHistory30dBlock());\n"
+        + "\nconsole.log(JSON.stringify({det: sdDetHistory30dBlock(), ens: sdEnsHistory30dBlock()}));\n"
     )
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10, check=True)
-    html = proc.stdout
-    assert "近 30 天确定性命中 <b>1/2</b>（50.0%）" in html
+    rendered = json.loads(proc.stdout)
+    html = rendered["det"]
+    assert "近 30 天命中 <b>1/2</b>（50.0%）" in html
     assert "MAE 1.15°C" in html
     assert "偏差 -0.35°C" in html
     assert 'class="sd-p0h-cell hit"' in html
     assert 'class="sd-p0h-cell miss"' in html
     assert 'class="sd-p0h-cell none"' in html
     assert "[最新 F]" in html
+
+    ens_html = rendered["ens"]
+    assert "近 30 天命中 <b>2/2</b>（100.0%）" in ens_html
+    assert "MAE 0.42°C" in ens_html
+    assert "偏差 +0.12°C" in ens_html
+    assert "全球集合 μ_E：12°C" in ens_html
+    assert "[最新 μ_E]" in ens_html
