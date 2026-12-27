@@ -3133,9 +3133,11 @@ function sdNgrBlock(g){
     const lrV = Number(ct.lapse_rad_c || 0);
     const physSum = cldV + pkV + lrV;
     const radOnly = Number(ct.radiation_c || 0) - cldV - pkV;
-    const step = (lbl, val, tipTxt, sumCls) => `<div class="sd-ngr-step${sumCls ? " is-sum" : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
+    const step = (lbl, val, tipTxt, cls) => `<div class="sd-ngr-step${cls ? " " + cls : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
+    const op = (sym, eqCls) => `<span class="sd-ngr-op${eqCls ? " is-eq" : ""}" aria-hidden="true">${sym}</span>`;
     const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}`;
-    const fPct = ct.f_weight != null && isFinite(Number(ct.f_weight)) ? Math.round(100 * Number(ct.f_weight)) : null;
+    const fwNum = ct.f_weight != null && isFinite(Number(ct.f_weight)) ? Number(ct.f_weight) : null;
+    const fPct = fwNum != null ? Math.round(100 * fwNum) : null;
     const ePct = fPct != null ? (100 - fPct) : null;
     const p0VarU = sdIsF() ? "°F²" : "°C²", p0VarScale = sdIsF() ? 3.24 : 1;
     const p0VarVal = g.sd_c != null && isFinite(Number(g.sd_c)) ? (Number(g.sd_c) * Number(g.sd_c) * p0VarScale).toFixed(2) : null;
@@ -3145,15 +3147,36 @@ function sdNgrBlock(g){
       g.radiation_standardised != null ? `日照 ${sdSg(g.radiation_standardised, 2)}σ` : "",
       g.icon_eps_cycle ? `ICON ${g.icon_eps_cycle}` : "",
     ].filter(Boolean).join(" · ");
-    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">确定性 <b>${fPct}%</b> ＋ 集合 <b>${ePct}%</b>（逐项相加＝回归中心）</span>` : ""}</div>`
-      + `<div class="sd-ngr-wf">`
-      + step("集合底盘", sdTemp(ct.ensemble_c, 2), `起点：全球集合加权中心 μ_E（入 P0 占 ${ePct ?? "—"}%）`)
-      + step("确定性拉动", sdTempSg(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）相对集合底盘之差 × ${fPct ?? "—"}%`)
-      + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
-      + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他修正", sdTempSg(physSum, 2), physTip) : "")
-      + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
-      + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（左起前几项严格相加等于此值；经偏斜与离散落桶后得到上方分布均值）", true)
-      + `</div>`
+    const hasTwoStep = g.f_c != null && isFinite(Number(g.f_c)) && ct.ensemble_c != null && isFinite(Number(ct.ensemble_c)) && fwNum != null;
+    const blendC = hasTwoStep ? (Number(ct.ensemble_c) + Number(ct.f_pull_c || 0)) : null;
+    const eqHtml = hasTwoStep
+      ? `<div class="sd-ngr-wf sd-ngr-eq-row">`
+          + step(`确定性 ×${fPct}%`, sdTemp(Number(g.f_c), 2), `${detSummary}（${names.length} 家按误差反比加权），入 P0 权重 ${sdN(100 * fwNum, 1)}%（相对集合拉动 ${sdTempSg(ct.f_pull_c, 2)}）`, "is-det")
+          + op("＋")
+          + step(`全球集合 ×${ePct}%`, sdTemp(Number(ct.ensemble_c), 2), `全球原生集合加权中心 μ_E，入 P0 权重 ${sdN(100 * (1 - fwNum), 1)}%`, "is-ens")
+          + op("＝", true)
+          + step("融合基值", sdTemp(blendC, 2), `${sdTemp(Number(g.f_c), 2)} × ${sdN(100 * fwNum, 1)}% ＋ ${sdTemp(Number(ct.ensemble_c), 2)} × ${sdN(100 * (1 - fwNum), 1)}% ＝ ${sdTemp(blendC, 2)}`, "is-mid")
+        + `</div>`
+        + `<div class="sd-ngr-wf sd-ngr-eq-row">`
+          + step("融合基值", sdTemp(blendC, 2), "上一步确定性与全球集合按权重融合得到的盘前温度基值", "is-mid")
+          + op("＋")
+          + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
+          + (!isDed && Math.abs(physSum) >= 0.005 ? op("＋") + step("其他修正", sdTempSg(physSum, 2), physTip) : "")
+          + op("＋")
+          + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
+          + op("＝", true)
+          + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（上式严格相加等于此值；经偏斜与分桶离散化后得到上方分布均值）", "is-sum")
+        + `</div>`
+      : `<div class="sd-ngr-wf">`
+          + step("集合底盘", sdTemp(ct.ensemble_c, 2), `起点：全球集合加权中心 μ_E（入 P0 占 ${ePct ?? "—"}%）`)
+          + step("确定性拉动", sdTempSg(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）相对集合底盘之差 × ${fPct ?? "—"}%`)
+          + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
+          + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他修正", sdTempSg(physSum, 2), physTip) : "")
+          + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
+          + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（严格相加等于此值）", "is-sum")
+        + `</div>`;
+    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">如何算出回归中心 <b>${sdTemp(g.mu_c, 2)}</b>（确定性 ${fPct}% ＋ 集合 ${ePct}% ＋ 物理修正）</span>` : ""}</div>`
+      + eqHtml
       + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> ${p0VarVal != null ? `<b>${p0VarVal}${p0VarU}</b> · ` : ""}宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {
     bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml}</div>`;
