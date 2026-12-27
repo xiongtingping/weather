@@ -2348,6 +2348,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     upwind_kt_mode = str(ortho_v36_4.get("upwind_kt_mode") or "legacy") if ortho_enabled else "legacy"
     peak_brake_mode = str(ortho_v36_4.get("peak_brake_mode") or "legacy") if ortho_enabled else "legacy"
     fast4_nwp_mode = str(ortho_v36_4.get("fast4_nwp_mode") or "legacy") if ortho_enabled else "legacy"
+    post_pk_adv_mode = str(ortho_v36_4.get("post_pk_adv_mode") or "legacy") if ortho_enabled else "legacy"
     phi7_mode = str(ortho_v36_4.get("phi7_mode") or "legacy") if ortho_enabled else "legacy"
     phi18_mode = str(ortho_v36_4.get("phi18_mode") or "legacy") if ortho_enabled else "legacy"
     phi13_mode = str(ortho_v36_4.get("phi13_mode") or "legacy") if ortho_enabled else "legacy"
@@ -2387,7 +2388,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         elif ortho_enabled and idx == 20 and warm_adv_mode == "obs_nocap":
             eff_mean_slot_specs.append((idx, "ua_warm_adv_obs", ch, "实况确认高空暖平流镜像 (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 20 and warm_adv_mode == "retire":
-            eff_mean_slot_specs.append((idx, code, "退役冻结", "旧盘前高空平流（v36.6 原地冻结退役）", "=0"))
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "旧高空暖平流（v37.4 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 4 and fast4_nwp_mode != "legacy":
             eff_mean_slot_specs.append((idx, "fast4_nwp_rem", "轨迹·先验", "四快NWP(ICON/ARPEGE/HRRR/ICON-EU)盘中余窗修正 tanh(Δ/2)·rem (TIER_G)", ">=0"))
         elif ortho_enabled and idx == 6 and peak_brake_mode != "legacy":
@@ -2422,6 +2423,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "dp_syn_3h", "风场·平流", "原子化 3h 潮汐修正变压 dP_syn/dt·rem (TIER_A)", "<=0"))
         elif ortho_enabled and idx == 26 and upwind_kt_mode == "gsol_40km":
             eff_mean_slot_specs.append((idx, "upwind_kt_40km", "辐射·云量", "上风向40km卫星云墙平流 Δkt_40km·rem·sin_el (TIER_G)", ">=0"))
+        elif ortho_enabled and idx == 27 and post_pk_adv_mode == "tanh_1p5":
+            eff_mean_slot_specs.append((idx, "post_pk_adv_tanh", ch, "峰后暖平流补升强迫 1.5·tanh(Δ/1.5) 软饱和", ">=0"))
         elif ortho_enabled and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS:
             eff_mean_slot_specs.append((idx, code, ch, f"{lbl} · 二分体制已验真", bnd))
         else:
