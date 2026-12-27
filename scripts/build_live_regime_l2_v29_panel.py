@@ -469,6 +469,30 @@ def build_l2_panel_for_artifact(
                 for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT")
             }
             any_v34 = any(is_v34_by_mode.values())
+            _ortho_cfg = art.get("stage_a_ortho_v36_4") if isinstance(art.get("stage_a_ortho_v36_4"), Mapping) else {}
+            _ortho_on = bool(_ortho_cfg.get("enabled"))
+            _need_v37_1_hyd = _ortho_on and (
+                str(_ortho_cfg.get("clr_cp_mode") or "legacy") != "legacy"
+                or str(_ortho_cfg.get("upwind_kt_mode") or "legacy") != "legacy"
+            )
+            _need_v37_2_hyd = _ortho_on and (
+                str(_ortho_cfg.get("peak_brake_mode") or "legacy") != "legacy"
+                or str(_ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy"
+            )
+            _kt_store_mod = None
+            _f4_lookup_mod = None
+            if _need_v37_1_hyd:
+                try:
+                    from bayes_basket_target import sat_kt_ring_store as _kt_store_mod
+                except Exception:
+                    _kt_store_mod = None
+            if _need_v37_2_hyd:
+                try:
+                    from bayes_basket_target import fast4_nwp_live_lookup as _f4_lookup_mod
+                except Exception:
+                    _f4_lookup_mod = None
+            _f4_mode_arg = "rem" if str(_ortho_cfg.get("fast4_nwp_mode") or "") == "rem_med" else "fut"
+            _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0}
             kf_map_by_mode: dict[str, dict[tuple[str, str, int], tuple[float, float, float]]] = {}
             elev_map = seb_p1._load_station_elevations() if any_v34 else {}
             if any_v34 and lookup:
@@ -563,6 +587,40 @@ def build_l2_panel_for_artifact(
                             float(s_feat["c_fut_max_c"]),
                         )
                         s_feat["x_scale_v12_v34"] = [_x8, _x9, 0.0, float(_xv[3]), float(_x12), 0.0, 0.0]
+                _cut_ts_hyd = r.get("cutoff_ts")
+                if _cut_ts_hyd is not None:
+                    if _kt_store_mod is not None:
+                        try:
+                            _kt_store_mod.hydrate_v37_1_live_state_ro_safe(
+                                s_feat,
+                                station_id=st,
+                                obs_utc=float(_cut_ts_hyd),
+                            )
+                        except Exception:
+                            pass
+                    if _f4_lookup_mod is not None:
+                        try:
+                            _tz_hyd = str((meta_all_st.get(st) or {}).get("settlement_timezone") or "UTC")
+                            _f4_lookup_mod.hydrate_v37_2_live_state_ro_safe(
+                                s_feat,
+                                station_id=st,
+                                target_local_date=str(day),
+                                obs_utc=float(_cut_ts_hyd),
+                                timezone_name=_tz_hyd,
+                                rmax_c=hb_src,
+                                reports=None,
+                                fast4_mode=_f4_mode_arg,
+                            )
+                        except Exception:
+                            pass
+                    if s_feat.get("lo_6h") is not None:
+                        _hyd_stats["lo_6h"] += 1
+                    if abs(float(s_feat.get("upwind_kt_40km_gsol") or 0.0)) > 1e-9:
+                        _hyd_stats["upwind_kt"] += 1
+                    if s_feat.get("dt_1h_c") is not None:
+                        _hyd_stats["dt_1h_c"] += 1
+                    if abs(float(s_feat.get("fast4_nwp_phi") or 0.0)) > 1e-9:
+                        _hyd_stats["fast4_nwp"] += 1
                 kw = seb_p1.build_canonical_infer_kwargs(
                     artifact=art,
                     station_id=st,
@@ -644,18 +702,24 @@ def build_l2_panel_for_artifact(
                 assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
                 out_f[k] = sf
                 n_ok += 1
-            return out_f, n_ok, n_sk, mx_err
+            return out_f, n_ok, n_sk, mx_err, _hyd_stats
 
-        sf_final, n_upd, n_fb, err_m = _score_zl_lookup(main_lookup)
-        sf_early, n_upd_e, _n_sk_e, err_e = _score_zl_lookup(early_lookup)
+        sf_final, n_upd, n_fb, err_m, hyd_m = _score_zl_lookup(main_lookup)
+        sf_early, n_upd_e, _n_sk_e, err_e, hyd_e = _score_zl_lookup(early_lookup)
         max_ssot_err = max(err_m, err_e)
         assert max_ssot_err < 1e-12, f"A3_PSEB_DISC SSOT violation: {max_ssot_err}"
+        print(
+            f"[{art_ver}] v37.1/v37.2 RO hydration hits: main={hyd_m} early={hyd_e}",
+            flush=True,
+        )
         del main_lookup, early_lookup
         gc.collect()
 
         contract_stats = {
             "n_frames": len(sf_final),
             "n_frames_early": len(sf_early),
+            "v37_hydration_main": hyd_m,
+            "v37_hydration_early": hyd_e,
             "n_a2_applied": 0,
             "zero_leakage_panel_v2": True,
             "h59_sidecar_removed": True,

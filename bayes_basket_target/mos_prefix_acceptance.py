@@ -900,18 +900,21 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
             gfs_upper_air_profile=gfs_ua_profile_doc,
             _include_gear_history=False,
         )
+        _obs_utc_v37_1 = (
+            latest_seb_report['valid_at']
+            if (latest_seb_report is not None and isinstance(latest_seb_report.get('valid_at'), datetime))
+            else cutoff
+        )
         try:
             from . import sat_kt_ring_store as _kt_ring_store_v37_1
-            _obs_utc_v37_1 = (
-                latest_seb_report['valid_at']
-                if (latest_seb_report is not None and isinstance(latest_seb_report.get('valid_at'), datetime))
-                else cutoff
-            )
             _kt_ring_store_v37_1.hydrate_v37_1_live_state_ro_safe(
                 seb_physical_state,
                 station_id=station,
                 obs_utc=_obs_utc_v37_1,
             )
+        except Exception:
+            pass
+        try:
             from . import fast4_nwp_live_lookup as _fast4_nwp_v37_2
             _fast4_nwp_v37_2.hydrate_v37_2_live_state_ro_safe(
                 seb_physical_state,

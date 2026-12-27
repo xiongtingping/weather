@@ -2490,7 +2490,7 @@ function obsVsFcShiftLane(){
     : "";
   const disKH = HS.disagree_penalty_k != null ? Number(HS.disagree_penalty_k) : 0.0;
   const bModeH = String(HS.brake_mode || "p1_entropy_brake").toLowerCase();
-  const bEntH = HS.brake_entropy_c != null ? Number(HS.brake_entropy_c) : 0.062;
+  const bEntH = HS.brake_entropy_c != null ? Number(HS.brake_entropy_c) : 0.025;
   const bLamH = HS.brake_lcb_lambda != null ? Number(HS.brake_lcb_lambda) : 0.75;
   const bC0H = HS.brake_var_c0 != null ? Number(HS.brake_var_c0) : 0.06;
   const bC1H = HS.brake_center_c1 != null ? Number(HS.brake_center_c1) : 0.02;

@@ -5164,6 +5164,8 @@ def plan_seb_edge_stop(
                     "alpha_seb": belief["alpha_seb"],
                     "seb_regime": belief["seb_regime"],
                     "brake_mode": belief.get("brake_mode"),
+                    "brake_entropy_c": belief.get("brake_entropy_c"),
+                    "p1_entropy_norm": belief.get("p1_entropy_norm"),
                     "brake_lcb_lambda": belief.get("brake_lcb_lambda"),
                     "brake_var_c0": belief.get("brake_var_c0"),
                     "brake_center_c1": belief.get("brake_center_c1"),
