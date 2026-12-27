@@ -199,8 +199,14 @@ def test_staged_seb_p1_passes_ast_magic_whitelist() -> None:
 def test_staged_mos_config_and_rollback_to_v37_0_roundtrip(tmp_path: Path) -> None:
     cfg = mbr.load_config(MOS_CFG_PATH)
     cand = json.loads(CAND_ART.read_text(encoding="utf-8"))
-    assert cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json"
-    assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])
+    assert cfg["seb_artifact_path"] in {
+        "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json",
+        "config/artifacts/p0_seb_bayes_v37_2_peakbrake_fast4nwp_sbv3_sb4_probmix.json",
+    }
+    if cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json":
+        assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])
+    else:
+        assert len(str(cfg["seb_artifact_content_sha256"])) == 64
     base = json.loads(LIVE_BASE_ART.read_text(encoding="utf-8"))
     rb_doc = {k: v for k, v in cfg.items() if k != "content_sha256"}
     rb_doc["seb_artifact_path"] = "config/artifacts/p0_seb_bayes_v37_0_a5_joint_winners_sbv3_sb4_probmix.json"

@@ -3029,6 +3029,8 @@ def infer(
     rh_obs_pct: float | None = None,
     lo_6h: float | None = None,
     upwind_kt_40km_gsol: float | None = None,
+    dt_1h_c: float | None = None,
+    fast4_nwp_phi: float | None = None,
     intraday_obs_series: Sequence[Mapping[str, Any]] | None = None,
     kalman_b_hat: float | None = None,
     kalman_v_hat: float | None = None,
@@ -3284,6 +3286,11 @@ def infer(
             rh_obs_pct=rh_obs_pct,
             lo_6h=lo_6h,
             upwind_kt_40km_gsol=upwind_kt_40km_gsol,
+            hours_to_peak=hours_to_peak,
+            dt_1h_c=dt_1h_c,
+            cool_rmax_c=cool,
+            solar_elev_deg=solar_elev_deg,
+            fast4_nwp_phi=fast4_nwp_phi,
         )
 
     u_bsm = 0.0
@@ -6426,6 +6433,12 @@ def build_canonical_infer_kwargs(
         _upw_v37_1 = seb_state.get("upwind_kt_40km_gsol")
         if _upw_v37_1 is not None:
             kwargs_out["upwind_kt_40km_gsol"] = _upw_v37_1
+        _dt1_v37_2 = seb_state.get("dt_1h_c")
+        if _dt1_v37_2 is not None:
+            kwargs_out["dt_1h_c"] = _dt1_v37_2
+        _f4_v37_2 = seb_state.get("fast4_nwp_phi")
+        if _f4_v37_2 is not None:
+            kwargs_out["fast4_nwp_phi"] = _f4_v37_2
     return kwargs_out
 
 

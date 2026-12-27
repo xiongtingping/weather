@@ -912,6 +912,17 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                 station_id=station,
                 obs_utc=_obs_utc_v37_1,
             )
+            from . import fast4_nwp_live_lookup as _fast4_nwp_v37_2
+            _fast4_nwp_v37_2.hydrate_v37_2_live_state_ro_safe(
+                seb_physical_state,
+                station_id=station,
+                target_local_date=str(day),
+                obs_utc=_obs_utc_v37_1,
+                timezone_name=str(zone),
+                rmax_c=running_max_c,
+                reports=reports,
+                fast4_mode="fut",
+            )
         except Exception:
             pass
         guard()

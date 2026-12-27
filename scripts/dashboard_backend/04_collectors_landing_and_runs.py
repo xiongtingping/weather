@@ -2321,6 +2321,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     dtd_rise_mode = str(ortho_v36_4.get("dtd_rise_mode") or "legacy") if ortho_enabled else "legacy"
     clr_cp_mode = str(ortho_v36_4.get("clr_cp_mode") or "legacy") if ortho_enabled else "legacy"
     upwind_kt_mode = str(ortho_v36_4.get("upwind_kt_mode") or "legacy") if ortho_enabled else "legacy"
+    peak_brake_mode = str(ortho_v36_4.get("peak_brake_mode") or "legacy") if ortho_enabled else "legacy"
+    fast4_nwp_mode = str(ortho_v36_4.get("fast4_nwp_mode") or "legacy") if ortho_enabled else "legacy"
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
     if scale_dev_mode in ("cold_dev", "abs_dev"):
@@ -2330,9 +2332,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     ret_mean = (ret_mean_base | ret_mean_fs) - react_mean
     if warm_adv_mode == "retire":
         ret_mean.add(20)
-    if foehn_mode == "retire":
+    if foehn_mode == "retire" and peak_brake_mode == "legacy":
         ret_mean.add(6)
-    if rain_mode == "retire":
+    if rain_mode == "retire" and fast4_nwp_mode == "legacy":
         ret_mean.add(4)
     ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
     ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
@@ -2350,6 +2352,10 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "ua_warm_adv_obs", ch, "实况确认高空暖平流镜像 (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 20 and warm_adv_mode == "retire":
             eff_mean_slot_specs.append((idx, code, "退役冻结", "旧盘前高空平流（v36.6 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 4 and fast4_nwp_mode != "legacy":
+            eff_mean_slot_specs.append((idx, "fast4_nwp_rem", "轨迹·先验", "四快NWP(ICON/ARPEGE/HRRR/ICON-EU)盘中余窗修正 tanh(Δ/2)·rem (TIER_G)", ">=0"))
+        elif ortho_enabled and idx == 6 and peak_brake_mode != "legacy":
+            eff_mean_slot_specs.append((idx, "peak_brake_v7", "轨迹·先验", "过峰波峰过冲刹车 g_post·exp(-cool/0.5)·g_sun10·g_dT1h (TIER_A)", "<=0"))
         elif ortho_enabled and idx == 4 and rain_mode == "retire":
             eff_mean_slot_specs.append((idx, code, "退役冻结", "日间降水分数（v36.7 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 6 and foehn_mode == "retire":
@@ -3167,7 +3173,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                f"Stage-A v37.1 (上风向40km云墙 φ[26] + 晴夜冷池消散 φ[17] + 亚度 φ[7] + 无星补 φ[3] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                f"Stage-A v37.2 (过峰波峰刹车 φ[6] + 四快NWP余窗 φ[4] + 上风向云墙 φ[26] + 晴夜冷池 φ[17] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (ortho_enabled and (peak_brake_mode != "legacy" or fast4_nwp_mode != "legacy"))
+                else f"Stage-A v37.1 (上风向40km云墙 φ[26] + 晴夜冷池消散 φ[17] + 亚度 φ[7] + 无星补 φ[3] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (clr_cp_mode != "legacy" or upwind_kt_mode != "legacy"))
                 else f"Stage-A v36.8 (新气象原生槽 φ[{','.join(str(i) for i in sorted(react_mean & {15, 17, 23, 25}))}] + 双向偏离尺度 xsc[5] + 退 φ[4,6] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy"))

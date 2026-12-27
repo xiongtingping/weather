@@ -85,6 +85,7 @@ def test_v36_6_artifact_and_production_config_live_load() -> None:
         "config/artifacts/p0_seb_bayes_v36_8_f4_sbv3_sb4_probmix.json",
         "config/artifacts/p0_seb_bayes_v37_0_a5_joint_winners_sbv3_sb4_probmix.json",
         "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json",
+        "config/artifacts/p0_seb_bayes_v37_2_peakbrake_fast4nwp_sbv3_sb4_probmix.json",
     }
 
     val = mbr._load_cached_seb_artifact(V36_6_PATH, expected_sha256=str(cand["content_sha256"]))

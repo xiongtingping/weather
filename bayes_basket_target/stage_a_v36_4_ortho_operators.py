@@ -48,6 +48,10 @@ VALID_PHI13_MODES: tuple[str, ...] = ("legacy", "retire")
 VALID_COLDPOOL_MODES: tuple[str, ...] = ("legacy", "obs_gate")
 VALID_CLR_CP_MODES: tuple[str, ...] = ("legacy", "full", "ov_only", "sun_now_ctl")
 VALID_UPWIND_KT_MODES: tuple[str, ...] = ("legacy", "gsol_40km")
+VALID_PEAK_BRAKE_MODES: tuple[str, ...] = ("legacy", "v9_slope", "v7_sun10_crest", "v7_sun10_crest_elev")
+VALID_FAST4_NWP_MODES: tuple[str, ...] = ("legacy", "fut_med", "rem_med")
+ORTHO_V37_2_SCHEMA: str = "stage_a_v37_2_ortho_operators_v1"
+PEAK_BRAKE_ELEV_SCALE_M: float = 1200.0
 CLR_CP_TDEV_SCALE_C: float = 2.0
 
 ACT_BASE: float = 0.15
@@ -91,9 +95,10 @@ def get_v36_4_ortho_cfg(artifact: Mapping[str, Any] | None) -> dict[str, Any] | 
 
 
 def get_sat_zero_slots(cfg: Mapping[str, Any] | None) -> tuple[int, ...]:
-    if isinstance(cfg, Mapping) and bool(cfg.get("rescue_phi3_metar_only", False)):
-        return SAT_ZERO_SLOTS_RESCUE_PHI3
-    return SAT_ZERO_SLOTS
+    base_z = SAT_ZERO_SLOTS_RESCUE_PHI3 if (isinstance(cfg, Mapping) and bool(cfg.get("rescue_phi3_metar_only", False))) else SAT_ZERO_SLOTS
+    if isinstance(cfg, Mapping) and str(cfg.get("fast4_nwp_mode", "legacy")) != "legacy":
+        return tuple(s for s in base_z if s != 4)
+    return base_z
 
 
 def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tuple[float, float]]:
@@ -126,6 +131,14 @@ def v36_4_reactivated_mean_bounds(cfg: Mapping[str, Any] | None) -> dict[int, tu
         if str(cfg.get("coldpool_phi26_mode", "legacy")) == "obs_gate":
             raise ValueError("upwind_kt_mode conflicts with coldpool_phi26_mode='obs_gate' on phi[26]")
         out[26] = (0.0, 6.0)
+    if str(cfg.get("peak_brake_mode", "legacy")) != "legacy":
+        if str(cfg.get("foehn_mode", "retire")) == "obs_gate":
+            raise ValueError("peak_brake_mode conflicts with foehn_mode='obs_gate' on phi[6]")
+        out[6] = (-6.0, 0.0)
+    if str(cfg.get("fast4_nwp_mode", "legacy")) != "legacy":
+        if str(cfg.get("rain_mode", "retire")) == "obs_gate":
+            raise ValueError("fast4_nwp_mode conflicts with rain_mode='obs_gate' on phi[4]")
+        out[4] = (0.0, 6.0)
     return out
 
 
@@ -136,6 +149,68 @@ def v36_7_reactivated_scale_bounds(cfg: Mapping[str, Any] | None) -> dict[int, t
     if sm in ("cold_dev", "abs_dev"):
         return {5: (0.0, 2.0)}
     return {}
+
+
+def _expit_np(x: np.ndarray) -> np.ndarray:
+    xc = np.clip(np.asarray(x, dtype=np.float64), -20.0, 20.0)
+    return 1.0 / (1.0 + np.exp(-xc))
+
+
+def compute_peak_brake_phi6_vec(
+    *,
+    peak_brake_mode: str,
+    tau_orig: np.ndarray,
+    phi_in: np.ndarray,
+    h_minus_tpk: np.ndarray | None,
+    dt_1h_c: np.ndarray | None,
+    cool_rmax_c: np.ndarray | None = None,
+    solar_elev_deg: np.ndarray | None = None,
+    dp_syn_dt: np.ndarray | None = None,
+    elev_m: np.ndarray | None = None,
+) -> np.ndarray:
+    if peak_brake_mode not in VALID_PEAK_BRAKE_MODES:
+        raise ValueError(f"Unknown peak_brake_mode: {peak_brake_mode!r}")
+    n = len(tau_orig)
+    if peak_brake_mode == "legacy" or h_minus_tpk is None:
+        return np.zeros(n, dtype=np.float64)
+    ht = np.asarray(h_minus_tpk, dtype=np.float64)
+    ht_ok = np.isfinite(ht)
+    g_post = np.where(ht_ok, _expit_np(ht / 0.8), 0.0)
+    if peak_brake_mode == "v9_slope":
+        if dt_1h_c is None:
+            return np.zeros(n, dtype=np.float64)
+        dt1 = np.asarray(dt_1h_c, dtype=np.float64)
+        g_climb = np.where(np.isfinite(dt1), np.tanh(np.maximum(0.0, dt1) / 1.0), 0.0)
+        act_c = np.clip(compute_act_orig_vec(tau_orig), 0.0, 1.0)
+        act_ok = act_c > ACT_EPS
+        lo_u = np.where(act_ok, np.clip(np.maximum(0.0, phi_in[:, 16]) / np.maximum(act_c, ACT_EPS), 0.0, 1.0), 0.5)
+        return np.where(ht_ok, g_post * g_climb * np.clip(1.0 - lo_u, 0.0, 1.0), 0.0)
+    if cool_rmax_c is None or solar_elev_deg is None:
+        return np.zeros(n, dtype=np.float64)
+    cl = np.asarray(cool_rmax_c, dtype=np.float64)
+    se = np.asarray(solar_elev_deg, dtype=np.float64)
+    ok = ht_ok & np.isfinite(cl) & np.isfinite(se)
+    g_pin = np.where(ok, np.exp(-np.maximum(0.0, cl) / 0.5), 0.0)
+    g_sun10 = np.where(ok, _expit_np((se - 10.0) / 3.0), 0.0)
+    if dt_1h_c is None:
+        g_rf = np.full(n, 0.5, dtype=np.float64)
+    else:
+        dt1 = np.asarray(dt_1h_c, dtype=np.float64)
+        g_rf = np.where(np.isfinite(dt1), _expit_np(dt1 / 0.4), 0.5)
+    if dp_syn_dt is None:
+        g_dp = np.zeros(n, dtype=np.float64)
+    else:
+        dp = np.asarray(dp_syn_dt, dtype=np.float64)
+        g_dp = np.where(np.isfinite(dp), np.clip((dp * 3.0) / 2.0, 0.0, 1.0), 0.0)
+    base_v7 = np.where(ok, g_post * g_pin * g_sun10 * g_rf * (1.0 - g_dp), 0.0)
+    if peak_brake_mode == "v7_sun10_crest_elev":
+        if elev_m is None:
+            return np.zeros(n, dtype=np.float64)
+        ev = np.asarray(elev_m, dtype=np.float64)
+        ev_ok = np.isfinite(ev)
+        z_e = np.maximum(0.0, np.where(ev_ok, ev, 0.0)) / PEAK_BRAKE_ELEV_SCALE_M
+        return base_v7 * np.where(ev_ok, np.exp(-(z_e * z_e)), 0.0)
+    return base_v7
 
 
 def apply_v36_4_ortho_vec(
@@ -173,6 +248,14 @@ def apply_v36_4_ortho_vec(
     lo_6h: np.ndarray | None = None,
     upwind_kt_mode: str = "legacy",
     upwind_kt_40km_gsol: np.ndarray | None = None,
+    peak_brake_mode: str = "legacy",
+    h_minus_tpk: np.ndarray | None = None,
+    dt_1h_c: np.ndarray | None = None,
+    cool_rmax_c: np.ndarray | None = None,
+    solar_elev_deg: np.ndarray | None = None,
+    elev_m: np.ndarray | None = None,
+    fast4_nwp_mode: str = "legacy",
+    fast4_nwp_phi: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
@@ -395,6 +478,29 @@ def apply_v36_4_ortho_vec(
             uk_a = np.asarray(upwind_kt_40km_gsol, dtype=np.float64)
             phi[:, 26] = np.where(np.isfinite(uk_a), uk_a, 0.0)
 
+    if peak_brake_mode not in VALID_PEAK_BRAKE_MODES:
+        raise ValueError(f"Unknown peak_brake_mode: {peak_brake_mode!r}")
+    if fast4_nwp_mode not in VALID_FAST4_NWP_MODES:
+        raise ValueError(f"Unknown fast4_nwp_mode: {fast4_nwp_mode!r}")
+    if peak_brake_mode != "legacy":
+        phi[:, 6] = compute_peak_brake_phi6_vec(
+            peak_brake_mode=peak_brake_mode,
+            tau_orig=np.asarray(tau_orig, dtype=np.float64),
+            phi_in=np.asarray(phi_in, dtype=np.float64),
+            h_minus_tpk=h_minus_tpk,
+            dt_1h_c=dt_1h_c,
+            cool_rmax_c=cool_rmax_c,
+            solar_elev_deg=solar_elev_deg,
+            dp_syn_dt=dp_syn_dt,
+            elev_m=elev_m,
+        )
+    if fast4_nwp_mode != "legacy":
+        if fast4_nwp_phi is None:
+            phi[:, 4] = 0.0
+        else:
+            f4_a = np.asarray(fast4_nwp_phi, dtype=np.float64)
+            phi[:, 4] = np.where(np.isfinite(f4_a), np.clip(f4_a, -1.0, 1.0), 0.0)
+
     return phi, xsc
 
 
@@ -462,6 +568,12 @@ def apply_v36_4_ortho_scalar(
     phi26_raw: float | None = None,
     lo_6h: float | None = None,
     upwind_kt_40km_gsol: float | None = None,
+    hours_to_peak: float | None = None,
+    dt_1h_c: float | None = None,
+    cool_rmax_c: float | None = None,
+    solar_elev_deg: float | None = None,
+    elev_m: float | None = None,
+    fast4_nwp_phi: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     phi7_mode = str(cfg.get("phi7_mode", "legacy"))
     if phi7_mode == "subdeg_only" and is_integer_metar is None:
@@ -523,6 +635,14 @@ def apply_v36_4_ortho_scalar(
         lo_6h=lo6_arr,
         upwind_kt_mode=str(cfg.get("upwind_kt_mode", "legacy")),
         upwind_kt_40km_gsol=uk_arr,
+        peak_brake_mode=str(cfg.get("peak_brake_mode", "legacy")),
+        h_minus_tpk=(np.array([-float(hours_to_peak)], dtype=np.float64) if (hours_to_peak is not None and math.isfinite(float(hours_to_peak))) else None),
+        dt_1h_c=(np.array([float(dt_1h_c)], dtype=np.float64) if (dt_1h_c is not None and math.isfinite(float(dt_1h_c))) else None),
+        cool_rmax_c=(np.array([float(cool_rmax_c)], dtype=np.float64) if (cool_rmax_c is not None and math.isfinite(float(cool_rmax_c))) else None),
+        solar_elev_deg=(np.array([float(solar_elev_deg)], dtype=np.float64) if (solar_elev_deg is not None and math.isfinite(float(solar_elev_deg))) else None),
+        elev_m=(np.array([float(elev_m)], dtype=np.float64) if (elev_m is not None and math.isfinite(float(elev_m))) else None),
+        fast4_nwp_mode=str(cfg.get("fast4_nwp_mode", "legacy")),
+        fast4_nwp_phi=(np.array([float(fast4_nwp_phi)], dtype=np.float64) if (fast4_nwp_phi is not None and math.isfinite(float(fast4_nwp_phi))) else None),
     )
     return p2[0], x2[0]
 
@@ -579,6 +699,8 @@ def validate_v36_4_sign_hygiene(
     exempt_tags = [f":phi[{int(sl)}]=" for sl in react]
     if rescue_phi3:
         exempt_tags.append(":phi[3]=")
+    if str((cfg or {}).get("fast4_nwp_mode", "legacy")) != "legacy":
+        exempt_tags.append(":sat_phi[4]=")
     raw_dual = seb_p1_mod.stage_a_dual_mode_sign_violations(doc, modes=("FULL_SAT", "METAR_ONLY_NO_SAT"), tol=tol)
     dual_bad = [msg for msg in raw_dual if not (exempt_tags and any(et in msg for et in exempt_tags))]
 

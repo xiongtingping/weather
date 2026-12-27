@@ -599,6 +599,17 @@ def _compute_stage_a_bsm_fusion(
                     station_id=station,
                     obs_utc=_obs_utc_board,
                 )
+                from bayes_basket_target import fast4_nwp_live_lookup as _fast4_nwp_board
+                _fast4_nwp_board.hydrate_v37_2_live_state_ro_safe(
+                    st_i,
+                    station_id=station,
+                    target_local_date=str(day),
+                    obs_utc=_obs_utc_board,
+                    timezone_name=str(zone),
+                    rmax_c=rmax_obs_i,
+                    reports=rows_p,
+                    fast4_mode="fut",
+                )
             except Exception:
                 pass
         infer_kw_i = seb_p1.build_canonical_infer_kwargs(

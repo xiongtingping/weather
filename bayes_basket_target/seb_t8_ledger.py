@@ -180,6 +180,10 @@ def resolve_t8_channel_catalog(artifact: Mapping[str, Any] | None) -> dict[int, 
         catalog[17] = ("sw_rad_c", "晴夜辐射冷池消散")
     if str(ortho_cfg.get("upwind_kt_mode") or "legacy") == "gsol_40km":
         catalog[26] = ("sw_rad_c", "上风向40km云墙平流")
+    if str(ortho_cfg.get("peak_brake_mode") or "legacy") != "legacy":
+        catalog[6] = ("traj_base_c", "过峰波峰过冲刹车")
+    if str(ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy":
+        catalog[4] = ("traj_base_c", "日内快报NWP余窗修正")
 
     return catalog
 
@@ -279,6 +283,11 @@ def _prepare_phi_and_scalars(
             rh_obs_pct=infer_kwargs.get("rh_obs_pct"),
             lo_6h=infer_kwargs.get("lo_6h"),
             upwind_kt_40km_gsol=infer_kwargs.get("upwind_kt_40km_gsol"),
+            hours_to_peak=infer_kwargs.get("hours_to_peak"),
+            dt_1h_c=infer_kwargs.get("dt_1h_c"),
+            cool_rmax_c=infer_kwargs.get("cool_from_peak_c"),
+            solar_elev_deg=infer_kwargs.get("solar_elev_deg"),
+            fast4_nwp_phi=infer_kwargs.get("fast4_nwp_phi"),
         )
 
     u_bsm = 0.0
@@ -588,6 +597,9 @@ def _build_t8_evidence(
         dtd_dt = _finite_float(m16.get("dTd_dt"))
     lo_6h_val = _finite_float(infer_kwargs.get("lo_6h"))
     upwind_kt_val = _finite_float(infer_kwargs.get("upwind_kt_40km_gsol"))
+    dt_1h_val = _finite_float(infer_kwargs.get("dt_1h_c"))
+    fast4_phi_val = _finite_float(infer_kwargs.get("fast4_nwp_phi"))
+    fast4_delta_val = _finite_float(obs.get("fast4_nwp_delta_c"))
     snow_pin = _finite_float(infer_res.get("snow_melt_pin"))
     post_pk_adv = _finite_float(obs.get("post_pk_adv"))
     if post_pk_adv is None:
@@ -834,6 +846,45 @@ def _build_t8_evidence(
                                 gate_note=_slot_note(j, lbl, val),
                             ),
                         )
+                elif j == 4 and ch_key == "traj_base_c":
+                    _add(
+                        ch_key,
+                        "fast4_nwp_rem",
+                        _ev_chip(
+                            label="四快NWP余窗",
+                            text=(f"{fast4_delta_val:+.2f}°C" if fast4_delta_val is not None else f"{float(phi[j]):+.2f}"),
+                            unit_kind="text",
+                            active=True,
+                            tone="warm" if val > 0 else "cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(
+                                j, lbl, val,
+                                f"ICON/ARPEGE/HRRR/ICON-EU 盘中余窗 Δ={fast4_delta_val:+.2f}°C"
+                                if fast4_delta_val is not None
+                                else f"四快NWP余窗信号 φ[4]={fast4_phi_val:+.3f}" if fast4_phi_val is not None else "",
+                            ),
+                        ),
+                    )
+                elif j == 6 and ch_key == "traj_base_c":
+                    _add(
+                        ch_key,
+                        "peak_brake_crest",
+                        _ev_chip(
+                            label="过峰波峰刹车",
+                            text=(f"1h {dt_1h_val:+.1f}°C" if dt_1h_val is not None else f"信号 {_fmt_sig(float(phi[j]), signed=False)}"),
+                            unit_kind="text",
+                            active=True,
+                            tone="cool",
+                            contrib_c=val,
+                            source_key=skey,
+                            gate_note=_slot_note(
+                                j, lbl, val,
+                                f"过峰午后贴顶平台防外推过冲（dT_1h={dt_1h_val:+.2f}°C/h）"
+                                if dt_1h_val is not None else "过峰午后贴顶平台防外推过冲",
+                            ),
+                        ),
+                    )
                 elif j == 5 and da_adv is not None:
                     _add(
                         ch_key,
