@@ -2793,7 +2793,7 @@ function sdProbabilityCards(day, split){
            `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>`,
            mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
            mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr, st.mean_c)}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr, st.mean_c, {omitWxDrawer: true})}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdV17AnalogDrawer === "function" ? sdV17AnalogDrawer(e.ngr) : "") + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -3063,7 +3063,7 @@ function sdP0StageAHandoff(day, p0Stage){
 }
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
                        NO_HOURS_TO_SETTLEMENT: "距结算未知", GATE_NOT_PASSED: "每日前推未过 240 门", MODE_SHADOW: "影子模式", ERROR: "出错"};
-function sdNgrBlock(g, distMeanC){
+function sdNgrBlock(g, distMeanC, opts){
   if(!g) return `<div class="sd-cons-sh">分布回归 · 本次编译早于上线，等下一次编译</div>`;
   const det = g.deterministic || {};
   const names = (g.det_active_products && g.det_active_products.length) ? g.det_active_products : Object.keys(det);
@@ -3234,7 +3234,7 @@ function sdNgrBlock(g, distMeanC){
     `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
   ).join("");
   const bTable = bChips ? `<div class="sd-ngr-sec" style="margin-top:5px"><b>分布</b></div><div class="sd-ngr-buckets" title="最终盘前概率分布">${bChips}</div>` : "";
-  const wxDrawer = sdV17AnalogDrawer(g);
+  const wxDrawer = (opts && opts.omitWxDrawer) ? "" : sdV17AnalogDrawer(g);
   return `<div class="sd-cons" title="${sdEsc(tip)}">${bodyHtml}${bTable}${wxDrawer}</div>`;
 }
 function sdSwitchWxDuel(btn, key){
