@@ -442,5 +442,59 @@ def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
+    """Whitebox overview must derive all 6 active physical channels + short tags 100% dynamically from seb_t8_ledger."""
+    from bayes_basket_target import seb_t8_ledger as t8
+
+    cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    art_live = json.loads((ROOT / cfg_live["seb_artifact_path"]).read_text(encoding="utf-8"))
+    sb_live = C._collect_seb_bayes_whitebox(cfg_live)
+    assert sb_live["available"] is True
+
+    channels = sb_live["channels"]
+    assert [c["key"] for c in channels] == list(t8.T8_CHANNEL_KEYS)
+    assert [c["channel"] for c in channels] == [t8.T8_CHANNEL_META[k]["name_zh"] for k in t8.T8_CHANNEL_KEYS]
+    assert all(c["channel"] != "退役冻结" for c in channels)
+    assert sum(int(c["active_count"]) for c in channels) == int(sb_live["active_mean_count"]) == 27
+    assert all(int(c["active_count"]) > 0 for c in channels)
+
+    cat = t8.resolve_t8_channel_catalog(art_live)
+    by_idx = {int(r["idx"]): r for r in sb_live["mean_slots"]}
+    for idx in (4, 6, 17, 26):
+        ch_key, zh = cat[idx]
+        assert by_idx[idx]["retired"] is False
+        assert by_idx[idx]["channel_key"] == ch_key
+        assert by_idx[idx]["channel"] == t8.T8_CHANNEL_META[ch_key]["name_zh"]
+        assert by_idx[idx]["short_zh"] == zh
+        assert idx in next(c["slot_indices"] for c in channels if c["key"] == ch_key)
+    for idx in (1, 2):
+        assert by_idx[idx]["retired"] is True
+        assert by_idx[idx]["channel"] == "退役冻结"
+        assert all(idx not in c["slot_indices"] for c in channels)
+
+    node = shutil.which("node")
+    if node:
+        src_03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+        assert "slotShortZh" not in src_03 and "5 组活跃物理因子" not in src_03
+        script = (
+            "globalThis.window = globalThis;\n"
+            "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+            "const attr = h;\n"
+            f"let D = {{ model_version_scope: {{ p1_posterior_version: 'p0_seb_bayes_v36' }}, mos_bayes: {{ available: true, live: {{ hours: 18, pseb_live: {{ stations: [], summary: {{}} }} }}, seb: {json.dumps(sb_live, ensure_ascii=False)} }} }};\n"
+            + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
+            + "\nconst out = psebPhysicsBoard();\n"
+            + "for (const tok of ['6 大正交物理通道总览（与站日 T8 账本 100% 同源', '热力初值与轨迹', '辐射与云光学', '潜热/降水/融雪', '破雾与垂直混合', '风场与高空平流', '雷暴对流冷池', '日内快报NWP余窗修正', '过峰波峰过冲刹车', '晴夜辐射冷池消散', '上风向40km云墙平流', '已冻结退役（2 槽原地归零']) {\n"
+            + "  if (!out.includes(tok)) { console.error('T8_WHITEBOX_MISSING:', tok); process.exit(4); }\n"
+            + "}\n"
+            + "for (const bad of ['5 组活跃物理因子', '对流雷暴下击']) {\n"
+            + "  if (out.includes(bad)) { console.error('STALE_HARDCODE_FOUND:', bad); process.exit(5); }\n"
+            + "}\n"
+            + "console.log('OK_WHITEBOX_T8_6CH');\n"
+        )
+        proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+
 
 

@@ -2481,13 +2481,24 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "max": round(s[-1], d),
         }
 
+    from bayes_basket_target import seb_t8_ledger as _t8_ledger  # noqa: PLC0415
+    t8_catalog = _t8_ledger.resolve_t8_channel_catalog(doc)
+    t8_meta = _t8_ledger.T8_CHANNEL_META
+
     mean_slots = []
     for idx, code, ch, lbl, bnd in eff_mean_slot_specs:
         elig_vals = [float(v[4 + idx]) for k, v in ss_items if _is_slot_eligible("mean", idx, _ss_station_code(k))]
         st_dist = _dist_stats(elig_vals, d=4)
+        is_retired = idx in ret_mean
+        t8_ch_key, t8_short_zh = t8_catalog.get(idx, ("traj_base_c", lbl))
+        t8_ch_name = str((t8_meta.get(t8_ch_key) or {}).get("name_zh") or ch)
         mean_slots.append({
-            "idx": idx, "code": code, "channel": ch, "label": lbl, "bound": bnd,
-            "retired": idx in ret_mean,
+            "idx": idx, "code": code,
+            "channel_key": None if is_retired else t8_ch_key,
+            "channel": "退役冻结" if is_retired else t8_ch_name,
+            "short_zh": t8_short_zh,
+            "label": lbl, "bound": bnd,
+            "retired": is_retired,
             "retired_full_sat_only": (idx in ret_mean_fs) and (idx not in ret_mean_base) and (idx not in react_mean),
             "verified_dichotomous": bool(ortho_enabled and warm_adv_mode == "legacy" and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS),
             "eligible_ss_count": len(elig_vals),
@@ -2516,27 +2527,25 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             "ss_p90": st_dist["p90"],
         })
 
-    channel_order = ("辐射·云量", "湿热·降水", "风场·平流", "升温·高空", "过峰·锁底", "退役冻结")
-    channel_live_keys = {
-        "辐射·云量": ("sky_c", "rad_c", "entrain_c"),
-        "湿热·降水": ("snow_pin",),
-        "风场·平流": ("wind_c", "post_pk_adv"),
-        "升温·高空": ("upper_air_c", "shallow_inv_c"),
-        "过峰·锁底": ("p_peak_locked",),
-        "退役冻结": (),
-    }
+    # 100% single-source-of-truth 6 active orthogonal physical channels from seb_t8_ledger
+    # (retired slots are rendered exclusively in the bottom retired bar, never consuming a channel slot).
     channels_summary = []
-    for ch_name in channel_order:
-        slots_in = [x for x in mean_slots if x["channel"] == ch_name]
+    for ch_key in _t8_ledger.T8_CHANNEL_KEYS:
+        meta = t8_meta[ch_key]
+        ch_name = str(meta["name_zh"])
+        slots_in = [x for x in mean_slots if (not x["retired"]) and x["channel_key"] == ch_key]
         bnds = sorted({x["bound"] for x in slots_in})
         channels_summary.append({
+            "key": ch_key,
             "channel": ch_name,
+            "icon": str(meta.get("icon") or "🔹"),
+            "desc": str(meta.get("desc") or ""),
             "slot_indices": [x["idx"] for x in slots_in],
             "codes": [x["code"] for x in slots_in],
-            "active_count": sum(1 for x in slots_in if not x["retired"]),
-            "retired_count": sum(1 for x in slots_in if x["retired"]),
+            "active_count": len(slots_in),
+            "retired_count": 0,
             "bounds": " / ".join(bnds),
-            "live_keys": list(channel_live_keys.get(ch_name, ())),
+            "live_keys": list(meta.get("live_keys") or ()),
         })
     pool_fs = list(fs.get("pooling_s3_global") or [])
     pool_mo = list(mo.get("pooling_s3_global") or [])

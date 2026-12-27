@@ -2307,36 +2307,22 @@ function psebPhysicsBoard(){
     </div>
   </div>` : "";
 
-  // 2) Six orthogonal physical channels overview table (Channel -> Operators -> Live 18h Mean/SD/Range)
+  // 2) Six canonical T8 orthogonal physical channels overview (100% artifact-driven from seb_t8_ledger, zero hardcoding)
   const liveKeyLabel = {
     sky_c: "辐射+云总影响", rad_c: "太阳辐射", entrain_c: "破雾破盖",
     snow_pin: "融雪压温", wind_c: "海风 / 焚风", post_pk_adv: "峰后暖平流",
     upper_air_c: "高空平流/混合", shallow_inv_c: "浅层逆温", p_peak_locked: "已过峰锁顶概率",
   };
-  const chMeta = {
-    "辐射·云量": { icon: "☀️", desc: "管阳光强弱、低云雾霾遮挡、盆地冷池封盖与破雾抬升" },
-    "湿热·降水": { icon: "💧", desc: "管降水降温、空气干爽显热增强与 0°C 融雪封顶" },
-    "风场·平流": { icon: "💨", desc: "管海风冷涌、下坡焚风、实况冷平流与峰后暖平流" },
-    "升温·高空": { icon: "🌡️", desc: "管实况升温斜率、昨日余温延续与高空逆温/深层混合" },
-    "过峰·锁底": { icon: "⏱️", desc: "管过峰后回落、午后放晴二次反弹与日落热力耗竭" },
-  };
-  const slotShortZh = {
-    0: "短波累积偏强", 1: "瞬时短波异常", 3: "雾霾/低能见度", 4: "日间累计降水",
-    5: "海/湖风冷涌", 6: "下坡焚风暖风", 7: "2h 升温加快", 8: "昨日误差延续",
-    9: "干爽显热增强", 10: "盆地冷池封盖", 11: "低云快速消散", 12: "过峰持续降温",
-    13: "晚段残余收敛", 14: "雨后放晴反弹", 16: "低云覆盖压温", 18: "高空浅逆温锁顶",
-    19: "高空深层混合", 20: "高空暖平流", 21: "实况高空冷平流", 22: "融雪相变钉死",
-    24: "云底抬升破盖", 26: "对流雷暴下击", 27: "峰后暖平流补升", 28: "峰后热力耗竭",
-  };
   const meanByIdx = Object.fromEntries((SB.mean_slots || []).map(r => [Number(r.idx), r]));
-  const activeChCards = (SB.channels || []).filter(ch => ch.active_count > 0).map(ch => {
-    const meta = chMeta[ch.channel] || { icon: "🔹", desc: "" };
+  const activeChCards = (SB.channels || []).map(ch => {
+    const icon = ch.icon || "🔹";
+    const desc = ch.desc || "";
     const activeSlots = (ch.slot_indices || []).map(idx => meanByIdx[Number(idx)]).filter(r => r && !r.retired);
     const warmSlots = activeSlots.filter(r => r.bound === ">=0");
     const coolSlots = activeSlots.filter(r => r.bound === "<=0");
     const mkTag = r => {
       const isUp = r.bound === ">=0";
-      const zh = slotShortZh[Number(r.idx)] || r.label || r.code;
+      const zh = r.short_zh || r.label || r.code;
       const tip = `[φ${r.idx}] ${r.code}：${r.label}（约束 ${r.bound}${r.overreach_alert ? " · 触发越位警报" : ""}）`;
       return `<span class="pseb-ch-tag ${isUp ? "up" : "dn"}${r.overreach_alert ? " ov" : ""}" title="${attr(tip)}">${isUp ? "↑" : "↓"} ${h(zh)}${r.overreach_alert ? ' <b style="color:#dc2626">!</b>' : ""}</span>`;
     };
@@ -2357,10 +2343,10 @@ function psebPhysicsBoard(){
     }).filter(Boolean).join("");
     return `<div class="pseb-ch-card">
       <div class="pseb-ch-h">
-        <b>${meta.icon} ${h(ch.channel)}</b>
+        <b>${h(icon)} ${h(ch.channel)}</b>
         <span class="pill" style="font-size:10.5px">${activeSlots.length} 个活跃因子</span>
       </div>
-      ${meta.desc ? `<div class="pseb-ch-desc">${h(meta.desc)}</div>` : ""}
+      ${desc ? `<div class="pseb-ch-desc">${h(desc)}</div>` : ""}
       <div class="pseb-ch-tags">${tagsHtml || '<span class="muted">无活跃因子</span>'}</div>
       <div class="pseb-ch-live">${liveHtml || '<span class="muted" style="font-size:11px">由上方因子直接叠加进物理中心</span>'}</div>
     </div>`;
@@ -2764,10 +2750,10 @@ function psebPhysicsBoard(){
     </table></div>
   </details>` : ""}
 
-  ${tierBar("02", "模型机制：全队怎么算", "3 步计算逻辑 → 5 大天气物理通道 → 全队动力学与突破分支")}
+  ${tierBar("02", "模型机制：全队怎么算", "3 步计算逻辑 → 6 大 T8 同源物理通道 → 全队动力学与突破分支")}
   ${formulaBox}
   ${chCardsHtml ? `<div id="pseb-ops" class="os-box pseb-sec-teal">
-    <div class="os-box-t">6 大正交物理通道总览（5 组活跃物理因子 + 1 组冻结退役 · 最近 ${L.hours ?? 18}h 全站实盘影响）</div>
+    <div class="os-box-t">${(SB.channels || []).length} 大正交物理通道总览（与站日 T8 账本 100% 同源 · ${SB.active_mean_count ?? 0} 个活跃单调因子 · 最近 ${L.hours ?? 18}h 全站实盘影响）</div>
     ${chCardsHtml}
   </div>` : ""}
   ${fleetDynGrid}

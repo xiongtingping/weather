@@ -34,6 +34,47 @@ T8_CHANNEL_KEYS: tuple[str, ...] = (
     "nowcast_trend_c",
 )
 
+# Canonical single source of truth for the 6 active T8 orthogonal physical channels
+# (shared by station-day T8 ledger and Model Whitebox dashboard overview).
+T8_CHANNEL_META: dict[str, dict[str, Any]] = {
+    "traj_base_c": {
+        "name_zh": "热力初值与轨迹",
+        "icon": "📈",
+        "desc": "管实况温差留存、日内快报 NWP 余窗修正、过峰波峰刹车与日落热力耗竭",
+        "live_keys": ("p_peak_locked",),
+    },
+    "sw_rad_c": {
+        "name_zh": "辐射与云光学",
+        "icon": "☀️",
+        "desc": "管阳光短波强弱、上风向 40km 云墙平流、晴夜冷池消散、低云雾霾与盆地冷池封盖",
+        "live_keys": ("sky_c", "rad_c"),
+    },
+    "le_wet_c": {
+        "name_zh": "潜热/降水/融雪",
+        "icon": "💧",
+        "desc": "管干爽低湿鲍文显热增强、0°C 融雪相变钉温与 2h 暖湿露点飙升",
+        "live_keys": ("snow_pin",),
+    },
+    "entrain_break_c": {
+        "name_zh": "破雾与垂直混合",
+        "icon": "🌫️",
+        "desc": "管高空浅层逆温锁顶、深混合冲顶与低云底/雾抬升夹卷破盖",
+        "live_keys": ("entrain_c", "shallow_inv_c"),
+    },
+    "adv_press_c": {
+        "name_zh": "风场与高空平流",
+        "icon": "💨",
+        "desc": "管海/湖风向岸冷涌、实况风速异常、3h 潮汐变压与高空实况冷/暖平流",
+        "live_keys": ("wind_c", "upper_air_c", "post_pk_adv"),
+    },
+    "nowcast_trend_c": {
+        "name_zh": "雷暴对流冷池",
+        "icon": "⛈️",
+        "desc": "管阵雨/短时降温砸坑后的放晴二次回暖反弹及对流冷池响应",
+        "live_keys": (),
+    },
+}
+
 # Canonical default (channel_key, label_zh) for each fixed 29-dim slot index.
 # Mode-dependent reactivated slots are resolved dynamically in `resolve_t8_channel_catalog`.
 _BASE_SLOT_CHANNEL_SPEC: dict[int, tuple[str, str]] = {
