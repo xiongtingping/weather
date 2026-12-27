@@ -101,7 +101,7 @@ _BASE_SLOT_CHANNEL_SPEC: dict[int, tuple[str, str]] = {
     20: ("adv_press_c", "高空暖平流"),
     21: ("adv_press_c", "高空冷平流压温"),
     22: ("le_wet_c", "0°C融雪钉温"),
-    23: ("le_wet_c", "2h暖湿露点飙升"),
+    23: ("adv_press_c", "2h暖湿露点飙升"),
     24: ("entrain_break_c", "破雾夹卷增温"),
     25: ("adv_press_c", "3h潮汐修正变压平流"),
     26: ("nowcast_trend_c", "雷暴/强降水冷池"),
@@ -207,7 +207,7 @@ def resolve_t8_channel_catalog(artifact: Mapping[str, Any] | None) -> dict[int, 
         catalog[25] = ("adv_press_c", "3h潮汐修正变压平流")
 
     if str(ortho_cfg.get("dtd_rise_mode") or "legacy") == "pos_act":
-        catalog[23] = ("le_wet_c", "2h暖湿露点飙升")
+        catalog[23] = ("adv_press_c", "2h暖湿露点飙升")
 
     if bool(ortho_cfg.get("cold_adv_enabled", False)):
         catalog[21] = ("adv_press_c", "高空冷平流压温")
@@ -1328,8 +1328,6 @@ def _build_t8_evidence(
     r_le = _ref_reason("le_wet_c")
     if "dd" not in covered["le_wet_c"] and t_obs_c is not None and td_obs_c is not None:
         _add("le_wet_c", "dd", _ev_chip(label="温露差", val=max(0.0, t_obs_c - td_obs_c), unit_kind="abs_delta_c", decimals=1, active=False, tone="muted", gate_note=f"温露差越小空气越潮湿；{r_le}"))
-    if "dtd_dt" not in covered["le_wet_c"] and dtd_dt is not None and abs(dtd_dt) >= 0.05 and active_flags.get("dtd_rise_active"):
-        _add("le_wet_c", "dtd_dt", _ev_chip(label="2h露点变", val=dtd_dt, unit_kind="delta_c_per_h", decimals=2, active=False, tone="muted", gate_note=f"2h 露点变化率；{r_le}"))
     if "snow" not in covered["le_wet_c"]:
         if snow_pin is not None and snow_pin >= 0.02:
             _add("le_wet_c", "snow", _ev_chip(label="融雪吸热", text=f"{snow_pin:.2f}", active=False, tone="muted", gate_note=r_le))
@@ -1370,6 +1368,8 @@ def _build_t8_evidence(
     if "dp_syn" not in covered["adv_press_c"] and dp_syn is not None and abs(dp_syn) >= 0.01:
         dp_lbl = "气压平流" if active_flags.get("dp_syn_active") else "气压参考"
         _add("adv_press_c", "dp_syn", _ev_chip(label=dp_lbl, text=f"{dp_syn:+.2f} hPa/h", active=False, tone="muted", gate_note=f"扣潮汐 3h 变压 dP_syn/dt；{r_adv}"))
+    if "dtd_dt" not in covered["adv_press_c"] and dtd_dt is not None and abs(dtd_dt) >= 0.05 and active_flags.get("dtd_rise_active"):
+        _add("adv_press_c", "dtd_dt", _ev_chip(label="2h露点变", val=dtd_dt, unit_kind="delta_c_per_h", decimals=2, active=False, tone="muted", gate_note=f"2h 暖湿平流露点变化率；{r_adv}"))
 
     # nowcast_trend_c context
     r_now = _ref_reason("nowcast_trend_c")

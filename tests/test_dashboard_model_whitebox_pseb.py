@@ -86,14 +86,15 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v37_2_peakbrake_fast4nwp_sbv3_sb4_probmix"
+    assert sb["posterior_version"] == "p0_seb_bayes_v37_3_hygiene_sbv4_probmix"
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)
     assert sb["v32_architecture"]["active_profile"] == "V36_P0V15_P5_ARM_EF_FULL_CHAIN"
     assert len(sb["mean_slots"]) == 29
-    assert sb["active_mean_count"] == 27 and sb["retired_mean_count"] == 2
+    assert sb["active_mean_count"] == 26 and sb["retired_mean_count"] == 3
     assert sb["mean_slots"][1]["retired"] is True and sb["mean_slots"][1]["retired_full_sat_only"] is True
+    assert sb["mean_slots"][7]["retired"] is True and sb["mean_slots"][7]["zero_pct"] is None
     assert sb["mean_slots"][26]["retired"] is False and sb["mean_slots"][26]["zero_pct"] == 0.0
     assert sb["mean_slots"][17]["retired"] is False and sb["mean_slots"][17]["zero_pct"] == 0.0
     assert sb["mean_slots"][6]["retired"] is False and sb["mean_slots"][6]["zero_pct"] == 0.0
@@ -143,7 +144,7 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert reg["reg_st_base"] == pytest.approx(5e-3)
     assert reg["reg_st_scale"] == pytest.approx(1e-2)
     assert reg["reg_st_upper_air"] == pytest.approx(1.2e-2)
-    assert reg["nominal_active_dof"] == 98 * (4 + 27 + 11) + 11
+    assert reg["nominal_active_dof"] == 98 * (4 + 26 + 11) + 11
     assert reg["mean_pinned_zero_pct"] is not None and 0.0 <= reg["mean_pinned_zero_pct"] < 15.0
     assert reg["b0_span"] is not None and reg["b0_span"] > 0.5
     assert sb["mean_slots"][0]["zero_pct"] is not None and sb["mean_slots"][0]["outlier_gt35_count"] >= 0
@@ -375,10 +376,12 @@ def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None
     cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
     sb_live = C._collect_seb_bayes_whitebox(cfg_live)
     assert sb_live["available"] is True
-    assert sb_live["active_mean_count"] == 27 and sb_live["retired_mean_count"] == 2
+    assert sb_live["active_mean_count"] == 26 and sb_live["retired_mean_count"] == 3
     assert sb_live["active_scale_count"] == 11 and sb_live["retired_scale_count"] == 4
     slots_live = {int(r["idx"]): r for r in sb_live["mean_slots"]}
     sc_live = {int(r["idx"]): r for r in sb_live["scale_slots"]}
+    assert slots_live[7]["retired"] is True
+    assert slots_live[18]["code"] == "ua_shallow_inv_nobase"
     assert slots_live[4]["retired"] is False and slots_live[4]["code"] == "fast4_nwp_rem" and slots_live[4]["bound"] == ">=0"
     assert slots_live[6]["retired"] is False and slots_live[6]["code"] == "peak_brake_v7" and slots_live[6]["bound"] == "<=0"
     assert slots_live[17]["retired"] is False and slots_live[26]["retired"] is False
@@ -455,19 +458,20 @@ def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
     assert [c["key"] for c in channels] == list(t8.T8_CHANNEL_KEYS)
     assert [c["channel"] for c in channels] == [t8.T8_CHANNEL_META[k]["name_zh"] for k in t8.T8_CHANNEL_KEYS]
     assert all(c["channel"] != "退役冻结" for c in channels)
-    assert sum(int(c["active_count"]) for c in channels) == int(sb_live["active_mean_count"]) == 27
+    assert sum(int(c["active_count"]) for c in channels) == int(sb_live["active_mean_count"]) == 26
     assert all(int(c["active_count"]) > 0 for c in channels)
 
     cat = t8.resolve_t8_channel_catalog(art_live)
     by_idx = {int(r["idx"]): r for r in sb_live["mean_slots"]}
-    for idx in (4, 6, 17, 26):
+    for idx in (4, 6, 17, 23, 26):
         ch_key, zh = cat[idx]
         assert by_idx[idx]["retired"] is False
         assert by_idx[idx]["channel_key"] == ch_key
         assert by_idx[idx]["channel"] == t8.T8_CHANNEL_META[ch_key]["name_zh"]
         assert by_idx[idx]["short_zh"] == zh
         assert idx in next(c["slot_indices"] for c in channels if c["key"] == ch_key)
-    for idx in (1, 2):
+    assert by_idx[23]["channel_key"] == "adv_press_c"
+    for idx in (1, 2, 7):
         assert by_idx[idx]["retired"] is True
         assert by_idx[idx]["channel"] == "退役冻结"
         assert all(idx not in c["slot_indices"] for c in channels)
@@ -483,7 +487,7 @@ def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
             f"let D = {{ model_version_scope: {{ p1_posterior_version: 'p0_seb_bayes_v36' }}, mos_bayes: {{ available: true, live: {{ hours: 18, pseb_live: {{ stations: [], summary: {{}} }} }}, seb: {json.dumps(sb_live, ensure_ascii=False)} }} }};\n"
             + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
             + "\nconst out = psebPhysicsBoard();\n"
-            + "for (const tok of ['6 大正交物理通道总览（与站日 T8 账本 100% 同源', '热力初值与轨迹', '辐射与云光学', '潜热/降水/融雪', '破雾与垂直混合', '风场与高空平流', '雷暴对流冷池', '日内快报NWP余窗修正', '过峰波峰过冲刹车', '晴夜辐射冷池消散', '上风向40km云墙平流', '已冻结退役（2 槽原地归零']) {\n"
+            + "for (const tok of ['6 大正交物理通道总览（与站日 T8 账本 100% 同源', '热力初值与轨迹', '辐射与云光学', '潜热/降水/融雪', '破雾与垂直混合', '风场与高空平流', '雷暴对流冷池', '日内快报NWP余窗修正', '过峰波峰过冲刹车', '晴夜辐射冷池消散', '上风向40km云墙平流', '已冻结退役（3 槽原地归零']) {\n"
             + "  if (!out.includes(tok)) { console.error('T8_WHITEBOX_MISSING:', tok); process.exit(4); }\n"
             + "}\n"
             + "for (const bad of ['5 组活跃物理因子', '对流雷暴下击']) {\n"

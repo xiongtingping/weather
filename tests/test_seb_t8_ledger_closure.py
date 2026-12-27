@@ -135,7 +135,7 @@ def test_dynamic_channel_catalog_tracks_artifact_metadata_without_hardcoding() -
     cat_live = t8_ledger.resolve_t8_channel_catalog(art)
     assert cat_live[25][0] == "adv_press_c"
     assert cat_live[15][0] == "adv_press_c"
-    assert cat_live[23][0] == "le_wet_c"
+    assert cat_live[23][0] == "adv_press_c"
     assert cat_live[21][0] == "adv_press_c"
     assert cat_live[10][0] == "sw_rad_c"
     assert cat_live[14][0] == "nowcast_trend_c"

@@ -202,6 +202,7 @@ def test_staged_mos_config_and_rollback_to_v37_0_roundtrip(tmp_path: Path) -> No
     assert cfg["seb_artifact_path"] in {
         "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json",
         "config/artifacts/p0_seb_bayes_v37_2_peakbrake_fast4nwp_sbv3_sb4_probmix.json",
+        "config/artifacts/p0_seb_bayes_v37_3_hygiene_sbv4_probmix.json",
     }
     if cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v37_1_cloud_coldpool_sbv3_sb4_probmix.json":
         assert cfg["seb_artifact_content_sha256"] == str(cand["content_sha256"])

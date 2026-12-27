@@ -2323,6 +2323,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     upwind_kt_mode = str(ortho_v36_4.get("upwind_kt_mode") or "legacy") if ortho_enabled else "legacy"
     peak_brake_mode = str(ortho_v36_4.get("peak_brake_mode") or "legacy") if ortho_enabled else "legacy"
     fast4_nwp_mode = str(ortho_v36_4.get("fast4_nwp_mode") or "legacy") if ortho_enabled else "legacy"
+    phi7_mode = str(ortho_v36_4.get("phi7_mode") or "legacy") if ortho_enabled else "legacy"
+    phi18_mode = str(ortho_v36_4.get("phi18_mode") or "legacy") if ortho_enabled else "legacy"
+    phi13_mode = str(ortho_v36_4.get("phi13_mode") or "legacy") if ortho_enabled else "legacy"
+    phi13_tier_a = bool(ortho_v36_4.get("phi13_tier_a", False)) if ortho_enabled else False
+    sbv4_cal = doc.get("stage_b_v4_cal") if isinstance(doc.get("stage_b_v4_cal"), Mapping) else None
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
     if scale_dev_mode in ("cold_dev", "abs_dev"):
@@ -2336,6 +2341,12 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         ret_mean.add(6)
     if rain_mode == "retire" and fast4_nwp_mode == "legacy":
         ret_mean.add(4)
+    if phi7_mode == "retire":
+        ret_mean.add(7)
+    if phi13_mode == "retire":
+        ret_mean.add(13)
+    if phi18_mode == "retire":
+        ret_mean.add(18)
     ret_scale_base = set(int(i) for i in (doc.get("retired_scale_slots") or []))
     ret_scale_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_scale_slots") or []))
     ret_scale = (ret_scale_base | ret_scale_fs) - react_scale
@@ -2370,8 +2381,18 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "clr_cp_reb", "辐射·云量", "晴夜辐射冷池消散 (1-lo_6h)(1-lo_now)tanh(-t_dev/2)·rem (TIER_G)", ">=0"))
         elif ortho_enabled and idx == 17 and wspd_anom_mode == "split":
             eff_mean_slot_specs.append((idx, "wspd_anom_excess", "风场·平流", "实况偏大风强混合抑峰 max(0,obs-fc)·rem (TIER_A)", "<=0"))
+        elif ortho_enabled and idx == 7 and phi7_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "2h 实况升温斜率（v37.3 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 13 and phi13_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "晚时段预报残余温升衰减（v37.3 原地冻结退役）", "=0"))
+        elif ortho_enabled and idx == 13 and phi13_tier_a:
+            eff_mean_slot_specs.append((idx, code, ch, "晚时段预报残余温升衰减 (×τ · TIER_A)", bnd))
+        elif ortho_enabled and idx == 18 and phi18_mode == "nobase":
+            eff_mean_slot_specs.append((idx, "ua_shallow_inv_nobase", ch, "无底薪纯实况湿雾浅逆温封顶 m/(0.3+0.7m)·inv", "<=0"))
+        elif ortho_enabled and idx == 18 and phi18_mode == "retire":
+            eff_mean_slot_specs.append((idx, code, "退役冻结", "高空浅层逆温封顶（v37.3 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 23 and dtd_rise_mode == "pos_act":
-            eff_mean_slot_specs.append((idx, "dtd_rise_2h", "湿热·降水", "2h 正露点飙升暖湿平流 max(0,dTd/dt)·act (TIER_A)", ">=0"))
+            eff_mean_slot_specs.append((idx, "dtd_rise_2h", "风场·平流", "2h 正露点飙升暖湿平流 max(0,dTd/dt)·act (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 25 and dp_syn_mode == "signed":
             eff_mean_slot_specs.append((idx, "dp_syn_3h", "风场·平流", "原子化 3h 潮汐修正变压 dP_syn/dt·rem (TIER_A)", "<=0"))
         elif ortho_enabled and idx == 26 and upwind_kt_mode == "gsol_40km":
@@ -3182,7 +3203,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                f"Stage-A v37.2 (过峰波峰刹车 φ[6] + 四快NWP余窗 φ[4] + 上风向云墙 φ[26] + 晴夜冷池 φ[17] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                f"Stage-A v37.3 + Stage-B v4 (去双重锐化 {sbv4_cal.get('arm_id', 'SBv4')} + 清障退φ[7]/φ[18]无底薪/φ[23]归平流 · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (ortho_enabled and sbv4_cal is not None)
+                else f"Stage-A v37.3 (清障退φ[7]/φ[18]无底薪/φ[23]归平流 · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (ortho_enabled and (phi7_mode == "retire" or phi18_mode == "nobase" or phi13_mode == "retire"))
+                else f"Stage-A v37.2 (过峰波峰刹车 φ[6] + 四快NWP余窗 φ[4] + 上风向云墙 φ[26] + 晴夜冷池 φ[17] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (peak_brake_mode != "legacy" or fast4_nwp_mode != "legacy"))
                 else f"Stage-A v37.1 (上风向40km云墙 φ[26] + 晴夜冷池消散 φ[17] + 亚度 φ[7] + 无星补 φ[3] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (clr_cp_mode != "legacy" or upwind_kt_mode != "legacy"))
