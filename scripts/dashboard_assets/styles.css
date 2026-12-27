@@ -1020,9 +1020,19 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-chain.sd-upstream-row.sd-p0-hero-row>.sd-mc{opacity:1;border:1.5px solid color-mix(in srgb,var(--accent,#0969da) 58%,var(--line));box-shadow:0 4px 16px color-mix(in srgb,var(--accent,#0969da) 11%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--accent,#0969da) 5.5%,var(--card)) 0%,var(--card) 124px)}
 .sd-chain.sd-upstream-row.sd-p0-hero-row>.sd-mc .sd-mc-t{font-size:15px;font-weight:750;color:var(--accent,#0969da)}
 .sd-chain.sd-upstream-row.sd-p0-hero-row>.sd-mc .sd-mc-v{font-size:26px;font-weight:800;color:var(--text)}
-.sd-chain.sd-upstream-row.sd-p0-hero-row>.sd-mc.sd-mc-slots{grid-template-columns:minmax(0,1fr) minmax(240px,40%)}
-.sd-chain.sd-upstream-row.sd-p0-hero-row .sd-d0-trend{height:76px;min-height:76px;justify-content:flex-end}
-.sd-chain.sd-upstream-row.sd-p0-hero-row .sd-d0-trend svg{width:100%;height:74px;max-height:74px}
+.sd-chain.sd-upstream-row.sd-p0-hero-row>.sd-mc.sd-mc-slots{grid-template-columns:minmax(0,1fr)}
+.sd-p0-evo-box{margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:color-mix(in srgb,var(--bg) 52%,var(--card))}
+.sd-p0-evo-hd{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;font-size:11.5px;margin-bottom:6px}
+.sd-p0-evo-hd b{color:var(--text);font-weight:700}
+.sd-p0-evo-hd span{font-size:11px;font-variant-numeric:tabular-nums}
+.sd-p0-evo-grid{display:grid;grid-template-columns:minmax(0,0.88fr) minmax(0,1.32fr);gap:10px;align-items:start}
+.sd-p0-evo-grid.is-single{grid-template-columns:minmax(0,1fr)}
+.sd-p0-evo-chart{min-width:0;padding:4px 6px;border-radius:6px;border:1px solid color-mix(in srgb,var(--line) 75%,transparent);background:var(--card)}
+.sd-p0-evo-chart .sd-d0-trend{height:auto;min-height:0;margin:0;display:block}
+.sd-p0-evo-chart .sd-d0-trend svg{width:100%;height:auto;max-height:178px;display:block}
+.sd-p0-evo-table{min-width:0}
+.sd-p0-evo-table .sd-recent{margin-top:0}
+@media (max-width:1040px){.sd-p0-evo-grid{grid-template-columns:minmax(0,1fr)}}
 .sd-p0-core-grid{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:10px;align-items:stretch;margin:6px 0 2px}
 .sd-p0-core-grid>.sd-cons{margin:0;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-start;gap:4px}
 .sd-p0-stagea{border-left:3px solid var(--accent,#0969da);background:color-mix(in srgb,var(--accent,#0969da) 3.5%,var(--card))}

@@ -2793,7 +2793,13 @@ function sdProbabilityCards(day, split){
            `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>`,
            mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
            mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr, st.mean_c, {omitWxDrawer: true})}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdV17AnalogDrawer === "function" ? sdV17AnalogDrawer(e.ngr) : "") + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+      trend: stage === "P0" ? "" : sdStageTrend(day, stage),
+      body: stage === "P0"
+        ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr, st.mean_c, {omitWxDrawer: true})}${sdP0StageAHandoff(day, e)}</div>`
+          + (typeof sdV17AnalogDrawer === "function" ? sdV17AnalogDrawer(e.ngr) : "")
+          + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "")
+        : sdStageMove(e, stage, day),
+      body2: stage === "P0" ? sdP0EvoPanel(day) : sdRecentRuns(day, stage)});
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -3686,6 +3692,29 @@ function sdTxSteps(day, marks){
 // sdCompareChart removed per user ruling (2026-12-02: 去掉「曲线汇总：各估计放在一起（分布均值 / 中心，°C）」).
 // The stage's distribution mean through the day, on the clock (user
 // 2026-10-18「P1 概率也是」「P0 概率和P0-M 概率也是」「统一风格」).
+function sdP0EvoPanel(day){
+  const trendHtml = sdStageTrend(day, "P0", {w: 440, h: 168});
+  const recentHtml = sdRecentRuns(day, "P0");
+  if(!trendHtml && !recentHtml) return "";
+  const pts = (day.timeline || []).filter(t => t.stage === "P0" && (t.stats || {}).mean_c != null);
+  const vals = pts.map(t => Number(t.stats.mean_c)).filter(isFinite);
+  const last = pts.length ? pts[pts.length - 1] : null;
+  const lo = vals.length ? Math.min(...vals) : null;
+  const hi = vals.length ? Math.max(...vals) : null;
+  const metaParts = [
+    pts.length ? `共 ${pts.length} 轮` : "",
+    last ? `最新 ${sdLocal(last.at_utc, true)} <b>${sdTemp(last.stats.mean_c, 2, day)}</b>` : "",
+    lo != null && hi != null ? `区间 ${sdTempV(lo, 2, day)} ~ ${sdTemp(hi, 2, day)}` : "",
+  ].filter(Boolean).join(" · ");
+  const gridCls = trendHtml && recentHtml ? "sd-p0-evo-grid" : "sd-p0-evo-grid is-single";
+  return `<div class="sd-p0-evo-box">`
+    + `<div class="sd-p0-evo-hd"><b>P0 变化曲线与最近 10 次变化</b>${metaParts ? `<span class="muted">${metaParts}</span>` : ""}</div>`
+    + `<div class="${gridCls}">`
+      + (trendHtml ? `<div class="sd-p0-evo-chart">${trendHtml}</div>` : "")
+      + (recentHtml ? `<div class="sd-p0-evo-table">${recentHtml}</div>` : "")
+    + `</div>`
+  + `</div>`;
+}
 function sdStageTrend(day, stage, opts){
   const T = (day.timeline || []).filter(t => t.stage === stage && (t.stats || {}).mean_c != null);
   const chart = sdTimeTempChart([sdStageLine(day, stage)], null, null, {...(opts || {}), day: day.event_date, ...sdAxisOpts(day)});
