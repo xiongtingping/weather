@@ -2778,13 +2778,22 @@ function sdProbabilityCards(day, split){
       cmp: [["比上次", pv && st.mean_c != null && (pv.stats || {}).mean_c != null ? st.mean_c - pv.stats.mean_c : null, "本次分布均值减同阶段上一次决策的分布均值"],
             ["比市场", mk == null || st.mean_c == null ? null : st.mean_c - mk, "分布均值减市场均值"]],
       sub: stage === "P0"
-        ? [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`].join("")
+        ? (() => {
+            const g = e.ngr || {};
+            const fScale2 = sdIsF(day) ? 3.24 : 1, varU = sdIsF(day) ? "°F²" : "°C²";
+            const parts = [
+              `<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">分布均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
+              g.mu_c != null && isFinite(Number(g.mu_c)) ? `<span title="P0 连续分布回归中心 μ（经偏斜与分桶离散化后得到分布均值）">回归中心 <b>${sdTemp(Number(g.mu_c), 2, day)}</b></span>` : "",
+              g.sd_c != null && isFinite(Number(g.sd_c)) ? `<span title="P0 回归方差 σ² 与宽度 σ">方差 <b>${(Number(g.sd_c) * Number(g.sd_c) * fScale2).toFixed(2)}${varU}</b> (σ ${sdTempDiff(Number(g.sd_c), 2, day)})</span>` : "",
+            ].filter(Boolean);
+            return parts.join(" · ");
+          })()
         : [`<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}`)}">均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
            st.median_c != null ? `<span title="累计概率达到 50% 的中位数温度">中位 <b>${sdTemp(st.median_c, 2, day)}</b></span>` : "",
            `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>`,
            mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
            mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? sdNgrBlock(e.ngr) + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr)}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -2857,6 +2866,166 @@ function sdDetHistory30dBlock(){
       <span class="sd-p0h-legend muted" title="${sdEsc(`命中 ${hits} · 未中 ${misses}`)}">${sdEsc(rangeStr)}</span>
     </div>
     <div class="sd-p0h-grid">${cells}</div>
+  </div>`;
+}
+const SD_P0_SHAPE_NAME = {
+  WN3_0P05: "WN3", IFS_HRES: "IFS", ICON_GLOBAL: "ICON全球", ICON_EU: "ICON-EU",
+  ICON_D2: "ICON-D2", UKMO_GLOBAL: "UKMO", GFS_HOURLY: "GFS", GDPS: "GDPS",
+  HRRR: "HRRR", ARPEGE_EU: "ARPEGE", AROME_FR: "AROME", JMA_MSM: "MSM",
+};
+function sdP0StageAHandoff(day, p0Stage){
+  const hs = (day && day.hourly_sky) || {};
+  const rows = Array.isArray(hs.rows) ? hs.rows : [];
+  const p0St = (p0Stage && p0Stage.stats) || {};
+  const g = (p0Stage && p0Stage.ngr) || {};
+  const p1Seb = (((day && day.stages) || {}).P1 || {}).seb || {};
+  const isNative = hs.temp_ref_mode === "P0_CENTRE_PLUS_NATIVE_ROLL_SHAPE";
+  const curvePts = rows
+    .filter(r => r && r.hour != null && r.forecast && r.forecast.temp_c_p0 != null && isFinite(Number(r.forecast.temp_c_p0)))
+    .map(r => ({
+      h: Number(r.hour),
+      v: Number(r.forecast.temp_c_p0),
+      obs: r.obs && r.obs.temp_c != null && isFinite(Number(r.obs.temp_c)) ? Number(r.obs.temp_c) : null,
+      past: !!r.past,
+    }))
+    .sort((a, b) => a.h - b.h);
+  const anchorC = (isNative && hs.temp_ref_p0_mu_c != null && isFinite(Number(hs.temp_ref_p0_mu_c)))
+    ? Number(hs.temp_ref_p0_mu_c)
+    : (p0St.mean_c != null && isFinite(Number(p0St.mean_c)) ? Number(p0St.mean_c) : (g.mu_c != null && isFinite(Number(g.mu_c)) ? Number(g.mu_c) : null));
+  const fScale2 = sdIsF(day) ? 3.24 : 1, varU = sdIsF(day) ? "°F²" : "°C²";
+  const sdC = g.sd_c != null && isFinite(Number(g.sd_c)) ? Number(g.sd_c) : (p0St.sd_c != null && isFinite(Number(p0St.sd_c)) ? Number(p0St.sd_c) : null);
+  const varDisp = sdC != null ? `${(sdC * sdC * fScale2).toFixed(2)}${varU}` : "—";
+  const natSys = Array.isArray(hs.temp_ref_native_systems) ? hs.temp_ref_native_systems.filter(Boolean) : [];
+  const sysLabels = natSys.map(s => SD_P0_SHAPE_NAME[s] || s);
+
+  let peakPt = null, lowPt = null, lastObsPt = null, remMaxC = null;
+  if(curvePts.length){
+    peakPt = curvePts.reduce((a, b) => (b.v > a.v ? b : a), curvePts[0]);
+    lowPt = curvePts.reduce((a, b) => (b.v < a.v ? b : a), curvePts[0]);
+    const obsList = curvePts.filter(p => p.obs != null);
+    if(obsList.length){
+      lastObsPt = obsList[obsList.length - 1];
+      const fut = curvePts.filter(p => p.h >= lastObsPt.h);
+      if(fut.length) remMaxC = Math.max(...fut.map(p => p.v));
+    }
+  }
+  const peakH = p1Seb.peak_hour_day_local != null && isFinite(Number(p1Seb.peak_hour_day_local))
+    ? Number(p1Seb.peak_hour_day_local)
+    : (peakPt ? peakPt.h : null);
+  const peakHStr = peakH != null ? `${String(Math.round(peakH)).padStart(2, "0")}:00` : "—";
+
+  let svgHtml = "";
+  if(curvePts.length >= 2){
+    const W = 430, H = 136, L = 34, R = 14, T = 18, B = 22;
+    const allVals = curvePts.map(p => p.v).concat(curvePts.filter(p => p.obs != null).map(p => p.obs));
+    if(anchorC != null) allVals.push(anchorC);
+    const rawMin = Math.min(...allVals), rawMax = Math.max(...allVals);
+    const pad = Math.max(0.45, (rawMax - rawMin) * 0.14);
+    const lo = rawMin - pad, hi = rawMax + pad;
+    const X = h => L + (W - L - R) * (h / 23);
+    const Y = v => T + (H - T - B) * (hi - v) / Math.max(hi - lo, 0.2);
+
+    const ticks = [lo + (hi - lo) * 0.12, (lo + hi) / 2, hi - (hi - lo) * 0.12];
+    const grid = ticks.map(v => {
+      const y = Y(v).toFixed(1);
+      return `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="2 3" opacity=".7"/>`
+        + `<text x="${L - 4}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--muted)">${sdTempV(v, 1, day)}°</text>`;
+    }).join("");
+    const xTicks = [0, 4, 8, 12, 16, 20, 23].map(h => {
+      const x = X(h).toFixed(1);
+      return `<line x1="${x}" x2="${x}" y1="${H - B}" y2="${H - B + 3}" stroke="var(--muted)" opacity=".55"/>`
+        + `<text x="${x}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${String(h).padStart(2, "0")}</text>`;
+    }).join("");
+
+    const fullPath = curvePts.map((p, i) => `${i ? "L" : "M"}${X(p.h).toFixed(1)},${Y(p.v).toFixed(1)}`).join(" ");
+    const futPts = lastObsPt ? curvePts.filter(p => p.h >= lastObsPt.h) : curvePts;
+    const areaPath = futPts.length >= 2
+      ? `M${X(futPts[0].h).toFixed(1)},${(H - B).toFixed(1)} `
+        + futPts.map(p => `L${X(p.h).toFixed(1)},${Y(p.v).toFixed(1)}`).join(" ")
+        + ` L${X(futPts[futPts.length - 1].h).toFixed(1)},${(H - B).toFixed(1)} Z`
+      : "";
+
+    const obsPts = curvePts.filter(p => p.obs != null);
+    const obsPath = obsPts.length >= 2
+      ? `<path d="${obsPts.map((p, i) => `${i ? "L" : "M"}${X(p.h).toFixed(1)},${Y(p.obs).toFixed(1)}`).join(" ")}" fill="none" stroke="#0d9488" stroke-width="1.6" stroke-dasharray="3 2" opacity=".9"/>`
+      : "";
+    const obsDots = obsPts.map(p => `<circle cx="${X(p.h).toFixed(1)}" cy="${Y(p.obs).toFixed(1)}" r="2" fill="#0d9488"/>`).join("");
+
+    const curLine = lastObsPt
+      ? `<line x1="${X(lastObsPt.h).toFixed(1)}" x2="${X(lastObsPt.h).toFixed(1)}" y1="${T}" y2="${H - B}" stroke="#0d9488" stroke-width="1" stroke-dasharray="2 2" opacity=".75"/>`
+      : "";
+
+    const pkX = peakPt ? X(peakPt.h) : X(14);
+    const pkY = peakPt ? Y(peakPt.v) : T;
+    const pkAnchor = pkX > W * 0.72 ? "end" : pkX < W * 0.25 ? "start" : "middle";
+    const pkLabelX = pkAnchor === "end" ? pkX - 6 : pkAnchor === "start" ? pkX + 6 : pkX;
+    const pkLine = peakPt
+      ? `<line x1="${L}" x2="${W - R}" y1="${pkY.toFixed(1)}" y2="${pkY.toFixed(1)}" stroke="var(--accent,#0969da)" stroke-width="1" stroke-dasharray="4 3" opacity=".55"/>`
+        + `<circle cx="${pkX.toFixed(1)}" cy="${pkY.toFixed(1)}" r="3.8" fill="var(--accent,#0969da)" stroke="var(--card)" stroke-width="1.5"/>`
+        + `<text x="${pkLabelX.toFixed(1)}" y="${Math.max(11, pkY - 6).toFixed(1)}" text-anchor="${pkAnchor}" font-size="10" font-weight="700" fill="var(--accent,#0969da)">锚点峰 ${sdTemp(peakPt.v, 2, day)} (${String(peakPt.h).padStart(2, "0")}:00)</text>`
+      : "";
+
+    const stepW = (W - L - R) / 23;
+    const hits = curvePts.map(p => {
+      const tip = [
+        `${String(p.h).padStart(2, "0")}:00 当地`,
+        `交付曲线 ${sdTemp(p.v, 2, day)}${peakPt ? `（距峰 ${sdTempSg(p.v - peakPt.v, 2, day)}）` : ""}`,
+        p.obs != null ? `实况 ${sdTemp(p.obs, 1, day)}（实况−曲线 ${sdTempSg(p.obs - p.v, 2, day)}）` : "尚未到该小时",
+      ].join("\n");
+      return `<rect x="${(X(p.h) - stepW / 2).toFixed(1)}" y="${T}" width="${stepW.toFixed(1)}" height="${H - T - B}" fill="transparent"><title>${sdEsc(tip)}</title></rect>`;
+    }).join("");
+
+    svgHtml = `<div class="sd-p0-sa-chart">
+      <svg viewBox="0 0 ${W} ${H}" class="sd-p0-sa-svg" role="img" aria-label="P0 交付给 Stage-A 的 24 小时盘前温度曲线">
+        ${grid}${xTicks}
+        ${areaPath ? `<path d="${areaPath}" fill="var(--accent,#0969da)" opacity=".10"/>` : ""}
+        <path d="${fullPath}" fill="none" stroke="var(--accent,#0969da)" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+        ${curLine}${obsPath}${obsDots}${pkLine}${hits}
+      </svg>
+      <div class="sd-p0-sa-leg">
+        <span><i style="background:var(--accent,#0969da)"></i>P0 锚定 24h 曲线（进 Stage-A）</span>
+        ${obsPts.length ? `<span><i style="background:#0d9488"></i>当日实况对照（已至 ${String(lastObsPt.h).padStart(2, "0")}:00）</span>` : ""}
+        ${sysLabels.length ? `<span class="muted" style="margin-left:auto">日型：${sdEsc(sysLabels.join("·"))}</span>` : ""}
+      </div>
+    </div>`;
+  } else {
+    const missMsg = hs.temp_ref_unavailable_reason
+      ? `纯原生 24h 日型暂不可用（${sdEsc(hs.temp_ref_unavailable_reason)}）`
+      : `等待纯原生 24h 盘前温度曲线（${sdEsc(hs.temp_ref_mode || "未就绪")}）`;
+    svgHtml = `<div class="sd-p0-sa-empty muted">${missMsg}</div>`;
+  }
+
+  const badgeTxt = isNative
+    ? `纯原生 ${natSys.length || "—"} 家日型`
+    : (curvePts.length ? "P0 曲线" : "待日型曲线");
+  const remPart = (remMaxC != null && peakPt && lastObsPt && lastObsPt.h > peakPt.h)
+    ? ` · 余段 ${sdTemp(remMaxC, 2, day)}`
+    : (lowPt && peakPt ? ` · 谷 ${sdTempV(lowPt.v, 1, day)}°` : "");
+  const tipAll = `P0 向下层 Stage-A（P_seb 物理核）交付三项无掩码盘前锚点：\n1) 全天温度中心 p0_mu_c = ${anchorC != null ? sdTemp(anchorC, 2, day) : "—"}\n2) 24h 原生锚定曲线 c_nat_24h（峰值钉死在 p0_mu_c，用于计算实况温差留存与余段盘前高点）\n3) 盘前先验宽度 σ = ${sdC != null ? sdTempDiff(sdC, 2, day) : "—"}（方差 ${varDisp}）与完整 P0 概率向量`;
+
+  return `<div class="sd-cons sd-p0-stagea" title="${sdEsc(tipAll)}">
+    <div class="sd-p0-sa-hd">
+      <b>输出 → Stage-A（物理核基准）</b>
+      <span class="sd-ngr-guard ${isNative ? "ok" : "warn"}">${sdEsc(badgeTxt)}</span>
+    </div>
+    <div class="sd-p0-sa-kpis">
+      <div class="sd-p0-sa-kpi is-anchor" title="交付给 Stage-A 的全天盘前锚点中心 p0_mu_c（与 P0 分布均值同源）">
+        <span>交付温度中心</span>
+        <b>${anchorC != null ? sdTemp(anchorC, 2, day) : "—"}</b>
+        <small>曲线峰值锚点</small>
+      </div>
+      <div class="sd-p0-sa-kpi" title="交付给 Stage-A 的盘前先验方差 σ² 与宽度 σ">
+        <span>先验宽度 / 方差</span>
+        <b>${sdC != null ? sdTempDiff(sdC, 2, day) : "—"}</b>
+        <small>方差 ${varDisp}</small>
+      </div>
+      <div class="sd-p0-sa-kpi" title="盘前 24h 曲线预计最高温时刻；若当前已过峰则标出余段盘前基准高点">
+        <span>预计达峰</span>
+        <b>${peakHStr}</b>
+        <small>${peakPt ? `峰 ${sdTempV(peakPt.v, 1, day)}°${remPart}` : "待曲线"}</small>
+      </div>
+    </div>
+    ${svgHtml}
   </div>`;
 }
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
