@@ -335,3 +335,24 @@ def test_hpbl_first_packet_cold_start_no_kelvin_race(tmp_path: Path) -> None:
     assert t850_vals_1 == t850_vals_2
 
 
+def test_mos_prefix_acceptance_enables_gfs_upper_air_for_v36_and_all_v31_plus_profiles() -> None:
+    """P0 Regression guard: mos_prefix_acceptance must NEVER silently skip GFS upper-air
+    lookup for v36 (or any future v31+ supported feature profile)."""
+    from bayes_basket_target import seb_bayes_p1 as seb_p1
+
+    src = (ROOT / "bayes_basket_target" / "mos_prefix_acceptance.py").read_text(encoding="utf-8")
+    ast.parse(src)
+    assert "SUPPORTED_FEATURE_PROFILES" in src
+    assert "eff_seb_fp not in _pre_v31_fps" in src
+    pre_v31 = {
+        seb_p1.FEATURE_PROFILE_LEGACY_V28,
+        seb_p1.FEATURE_PROFILE_V29_SMOOTH_W1BCD,
+        seb_p1.FEATURE_PROFILE_V30_P3D_PURE_NO_GPM,
+    }
+    assert seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1 in seb_p1.SUPPORTED_FEATURE_PROFILES
+    assert seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1 not in pre_v31
+    assert seb_p1.FEATURE_PROFILE_V31_GFS_LOWCLOUD_S1B_K1 not in pre_v31
+    assert seb_p1.FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1 not in pre_v31
+
+
+

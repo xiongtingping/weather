@@ -91,7 +91,7 @@ _BASE_SLOT_CHANNEL_SPEC: dict[int, tuple[str, str]] = {
     10: ("sw_rad_c", "盆地封盖低云冷池"),
     11: ("sw_rad_c", "2h低云消散"),
     12: ("traj_base_c", "过峰回落压温"),
-    13: ("traj_base_c", "后段预报余温"),
+    13: ("traj_base_c", "后段预报折扣"),
     14: ("nowcast_trend_c", "阵雨/降温后放晴反弹"),
     15: ("adv_press_c", "实况风速异常混合"),
     16: ("sw_rad_c", "低云覆盖遮挡"),
@@ -526,6 +526,7 @@ def _ev_chip(
     text: str | None = None,
     val: float | None = None,
     val2: float | None = None,
+    val3: float | None = None,
     unit_kind: str = "text",
     decimals: int = 2,
     contrib_c: float = 0.0,
@@ -550,6 +551,8 @@ def _ev_chip(
         out["val"] = round(float(val), 4)
     if val2 is not None:
         out["val2"] = round(float(val2), 4)
+    if val3 is not None:
+        out["val3"] = round(float(val3), 5)
     if active and abs(contrib_c) >= 1e-6:
         out["contrib_c"] = round(float(contrib_c), 5)
     if source_key:
@@ -600,6 +603,7 @@ def _build_t8_evidence(
     m4_gate = float(ctx["g_m4_v"])
     m4_kap = float(ctx["m4_kap"])
     f_pec = float(ctx["v32_1_f_pec"])
+    w_beta_kf = float(ctx.get("w_beta_kf", 0.0))
     kf_st = infer_res.get("kalman_state") if isinstance(infer_res.get("kalman_state"), Mapping) else {}
     kf_b_hat = _finite_float(kf_st.get("b_hat")) if kf_st.get("enabled") else None
 
@@ -740,7 +744,7 @@ def _build_t8_evidence(
                         tone="warm" if val > 0 else "cool",
                         contrib_c=val,
                         source_key=skey,
-                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：站点早盘静态偏置 b₀={b0_val:+.3f}°C × 余昼份额 {rem * 100:.1f}%",
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：站点早盘静态偏置 b₀={b0_val:+.3f}°C × 24h余窗 {rem * 100:.1f}%",
                     ),
                 )
             elif skey == "base:yday":
@@ -767,13 +771,14 @@ def _build_t8_evidence(
                         label="卡尔曼漂移",
                         val=kf_b_hat if kf_b_hat is not None else 0.0,
                         val2=rem * 100.0,
+                        val3=w_beta_kf,
                         unit_kind="kf_bhat",
                         decimals=2,
                         active=True,
                         tone="warm" if val > 0 else "cool",
                         contrib_c=val,
                         source_key=skey,
-                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：OU 卡尔曼状态漂移 b_hat={kf_b_hat or 0.0:+.3f}°C × 余昼 {rem * 100:.1f}%",
+                        gate_note=f"驱动「{lbl}」({val:+.3f}°C)：OU 卡尔曼状态漂移 b_hat={kf_b_hat or 0.0:+.3f}°C × 权重 w_β={w_beta_kf * 100:.2f}% × 24h余窗 {rem * 100:.1f}%",
                     ),
                 )
             elif skey == "base:pec":
@@ -1255,12 +1260,12 @@ def _build_t8_evidence(
             out[ch_key].insert(
                 0,
                 _ev_chip(
-                    label="余昼 0% · 门控关",
+                    label="日照余昼 0% · 门控关",
                     text="",
                     unit_kind="text",
                     active=False,
                     tone="dormant",
-                    gate_note=f"白昼进度 τ={tv * 100:.0f}%（活跃门 act=0），本通道日间物理算子全部归零，右侧原始读数仅供实况参考",
+                    gate_note=f"日照活跃门 act=0 已关闭（24h 进度 τ={tv * 100:.0f}%），本通道日间物理算子全部归零，右侧原始读数仅供实况参考",
                 ),
             )
 

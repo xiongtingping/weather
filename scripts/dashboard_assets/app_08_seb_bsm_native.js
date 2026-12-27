@@ -924,8 +924,8 @@ function draw(main, snapshot, station, evDate, state, rerender, onManualRefresh,
       :(uk==='delta_c'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)}`
       :(uk==='delta_c_per_h'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)}/h`
       :(uk==='temp_dew_c'&&typeof ev.val==='number')?`${lbl} ${fmtTV(ev.val,dec)} / ${typeof ev.val2==='number'?fmtTV(ev.val2,dec):'—'}`
-      :(uk==='b0_rem'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)} × 余昼 ${Math.round(Number(ev.val2)||0)}%`
-      :(uk==='kf_bhat'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)} (余昼 ${Math.round(Number(ev.val2)||0)}%)`
+      :(uk==='b0_rem'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)} × 24h余窗 ${Math.round(Number(ev.val2)||0)}%`
+      :(uk==='kf_bhat'&&typeof ev.val==='number')?`${lbl} ${fmtDTV(ev.val,dec)}${typeof ev.val3==='number'?` × ${(ev.val3*100).toFixed(1)}%`:''} (24h余窗 ${Math.round(Number(ev.val2)||0)}%)`
       :(uk==='cap_lock'&&typeof ev.val==='number')?`封盖低云 ${Math.round(Number(ev.val2)||0)}ft · 逆温 ${fmtDTV(ev.val,dec)}`
       :(ev.text!=null&&String(ev.text)?(lbl?`${lbl} ${ev.text}`:String(ev.text)):lbl);
     const toneCls=ev.active?({warm:'hot-warm',cool:'hot-cool',warn:'hot-warn',speci:'hot-speci'}[ev.tone]||''):(ev.tone==='dormant'?'dormant':'');

@@ -2238,7 +2238,7 @@ _SEB_SCALE_SLOT_SPECS: tuple[tuple[int, str, str, str], ...] = (
     (3, "post_cut_24h", "旧 24h 阶跃悬崖（v22 原地冻结退役）", "=0"),
     (4, "shape_spread_c", "多模日变化曲线分歧度 (°C)", ">=0"),
     (5, "crit_trans", "关键相变/海风/破雾转折强度", ">=0"),
-    (6, "cool_from_peak", "过峰回落幅度（过峰收敛）", "free"),
+    (6, "cool_from_peak", "过峰回落幅度（删失尾展宽/收敛）", "free"),
     (7, "hrs_post_peak", "过峰后持续小时（平滑 expit 门控）", "free"),
     (8, "shallow_blh_sc", "浅边界层不确定性（以 700m 居中）", ">=0"),
     (9, "inv_breakup_uncert", "逆温破盖不确定性", ">=0"),
