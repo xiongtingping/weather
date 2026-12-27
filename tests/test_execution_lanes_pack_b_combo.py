@@ -217,6 +217,141 @@ def test_canonical_dead_bucket_uses_half_step_upper_edge_and_settlement_unit() -
     canonical.close()
 
 
+def test_canonical_dead_bucket_us_fahrenheit_quantization_safe_and_rmk_tgroup_parity() -> None:
+    """Regression for live KDAL 2026-12-26 false ``stop_loss_dead_bucket`` exit on ``70°F to 71°F``:
+    ``reported_trajectory_canonical_station_day_bounds.observed_max_c`` stored whole-degree ``22.0°C``
+    (``71.6°F > 71.5°F`` upper edge ``21.9444°C``) while ``reported_trajectory_observations`` had
+    ``RMK AO2 ... T02171011`` (``21.7°C = 71.06°F``, inside ``70-71°F`` with ``P1 = 0.906``).
+    Even without an RMK T-group, a whole-degree ``22°C`` METAR carries ``±0.5°C`` rounding uncertainty
+    (``[21.5, 22.5)°C``) and MUST shift down to ``21.5°C`` via ``quantization_safe_hard_bound_c``.
+    """
+    conn = sqlite3.connect(":memory:")
+    canonical = sqlite3.connect(":memory:")
+    canonical.execute(
+        "CREATE TABLE reported_trajectory_canonical_station_day_bounds ("
+        " station_id TEXT, event_date TEXT, settlement_timezone TEXT, selected_source_lane TEXT,"
+        " observed_max_c REAL, max_observation_id TEXT)"
+    )
+    canonical.execute(
+        "CREATE TABLE reported_trajectory_station_day_bounds ("
+        " source_lane TEXT, station_id TEXT, event_date TEXT, settlement_timezone TEXT,"
+        " reported_max_c REAL, max_observation_id TEXT)"
+    )
+    canonical.execute(
+        "CREATE TABLE reported_trajectory_observations ("
+        " observation_id TEXT PRIMARY KEY, source_lane TEXT, station_id TEXT, report_type TEXT,"
+        " valid_at TEXT, reported_temperature_c REAL, raw_text TEXT, correction_suspected INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE basket_target_market_registry ("
+        " station_id TEXT, event_date TEXT, outcome TEXT, yes_token TEXT, market_accepting_orders INTEGER,"
+        " tick_size REAL, min_size REAL, registry_json TEXT, refreshed_at TEXT)"
+    )
+    for outcome, lo_f, hi_f, tok in (
+        ("68°F to 69°F", 68.0, 69.0, "t69"),
+        ("70°F to 71°F", 70.0, 71.0, "t71"),
+    ):
+        conn.execute(
+            "INSERT INTO basket_target_market_registry VALUES ('KDAL','2026-12-26',?,?,1,0.001,5.0,?,'2026-12-26T20:00:00Z')",
+            (
+                outcome,
+                tok,
+                json.dumps(
+                    {
+                        "lower": lo_f,
+                        "upper": hi_f,
+                        "settlement_unit": "F",
+                        "settlement_timezone": "America/Chicago",
+                    }
+                ),
+            ),
+        )
+
+    # Case 1: Exact KDAL 2026-12-26 incident (bounds=22.0°C whole-degree, obs=21.7°C RMK T02171011).
+    # 68-69°F (upper 20.833°C) IS dead; 70-71°F (upper 21.944°C) MUST remain alive!
+    canonical.execute(
+        "INSERT INTO reported_trajectory_canonical_station_day_bounds VALUES"
+        " ('KDAL','2026-12-26','America/Chicago','awc',22.0,'rtobs_kdal_2053')"
+    )
+    canonical.execute(
+        "INSERT INTO reported_trajectory_observations VALUES"
+        " ('rtobs_kdal_2053','awc','KDAL','METAR','2026-12-26T20:53:00Z',21.7,"
+        "  'METAR KDAL 262053Z 25013G25KT 10SM FEW050 22/M01 A2997 RMK AO2 SLP146 T02171011',0)"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="68°F to 69°F"
+    ) is True
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is False
+
+    # Case 2: Whole-degree 22°C METAR WITHOUT RMK T-group -> quantization_safe_hard_bound_c shifts to 21.5°C -> ALIVE!
+    canonical.execute(
+        "UPDATE reported_trajectory_observations SET reported_temperature_c=22.0,"
+        " raw_text='METAR KDAL 262053Z 25013G25KT 10SM FEW050 22/M01 A2997' WHERE observation_id='rtobs_kdal_2053'"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is False
+
+    # Case 3: Sub-degree RMK T0220 (exact 22.0°C = 71.6°F > 71.5°F) -> resolution_c=0.1 -> genuinely DEAD!
+    canonical.execute(
+        "UPDATE reported_trajectory_observations SET reported_temperature_c=22.0,"
+        " raw_text='METAR KDAL 262053Z 25013G25KT 10SM FEW050 22/M01 A2997 RMK AO2 T02201011'"
+        " WHERE observation_id='rtobs_kdal_2053'"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is True
+
+    # Case 4: Unreviewed correction_suspected=1 on T0222 MUST NOT bypass P1 to hard-stop prematurely.
+    canonical.execute(
+        "UPDATE reported_trajectory_observations SET reported_temperature_c=22.2,"
+        " raw_text='METAR COR KDAL 262053Z 25013G25KT 10SM FEW050 22/M01 A2997 RMK AO2 T02221011',"
+        " correction_suspected=1 WHERE observation_id='rtobs_kdal_2053'"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is False
+
+    # Case 5: SOFT_PATH_SOURCE_LANES (e.g. madis_hfmetar spike 23.0°C) falls back to official AWC bound (21.7°C).
+    canonical.execute(
+        "UPDATE reported_trajectory_observations SET reported_temperature_c=21.7,"
+        " raw_text='METAR KDAL 262053Z 25013G25KT 10SM FEW050 22/M01 A2997 RMK AO2 T02171011',"
+        " correction_suspected=0 WHERE observation_id='rtobs_kdal_2053'"
+    )
+    canonical.execute(
+        "UPDATE reported_trajectory_canonical_station_day_bounds"
+        " SET selected_source_lane='madis_hfmetar', observed_max_c=23.0, max_observation_id='madis_1'"
+        " WHERE station_id='KDAL' AND event_date='2026-12-26'"
+    )
+    canonical.execute(
+        "INSERT INTO reported_trajectory_station_day_bounds VALUES"
+        " ('awc','KDAL','2026-12-26','America/Chicago',22.0,'rtobs_kdal_2053')"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is False
+
+    # Case 6: Whole-degree 23°C METAR without RMK (safe bound 22.5°C > 21.944°C) -> genuinely DEAD!
+    canonical.execute(
+        "UPDATE reported_trajectory_canonical_station_day_bounds"
+        " SET selected_source_lane='awc', observed_max_c=23.0, max_observation_id='rtobs_kdal_2053'"
+        " WHERE station_id='KDAL' AND event_date='2026-12-26'"
+    )
+    canonical.execute(
+        "UPDATE reported_trajectory_observations SET reported_temperature_c=23.0,"
+        " raw_text='METAR KDAL 262153Z 25013G25KT 10SM FEW050 23/M01 A2997'"
+        " WHERE observation_id='rtobs_kdal_2053'"
+    )
+    assert seb_lane._is_bucket_physically_dead_from_canonical(
+        canonical, conn, station_id="KDAL", event_date="2026-12-26", bucket="70°F to 71°F"
+    ) is True
+
+    conn.close()
+    canonical.close()
+
+
 def test_b3_short_fill_499_visibility_and_l2_stop_anti_dust_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _new_db()
     # 1) Unsold 4.99-share short-filled buy MUST remain visible in _open_own_positions & _cross_lane_seb_overlap

@@ -3352,7 +3352,18 @@ def _is_bucket_physically_dead_from_canonical(
     bucket: str,
 ) -> bool:
     """Direct canonical-bounds physical dead-bucket check independent of P0/P1 envelope availability
-    or civil stop_local_hours, enabling 24h immediate hard stop-loss on nocturnal warm advection."""
+    or civil stop_local_hours, enabling 24h immediate hard stop-loss on nocturnal warm advection.
+
+    Strictly aligned with ``mos_bayes_runtime.read_scope`` / ``build_result``:
+      1. ``SOFT_PATH_SOURCE_LANES`` (IEM 1m / MADIS 5m) fall back to ``source_lane='awc'`` bounds;
+      2. When ``max_observation_id`` resolves in ``reported_trajectory_observations``, validate
+         settling report eligibility / reviewed correction status and extract exact ``RMK`` T-group
+         temperature + resolution (``0.1°C`` vs ``1.0°C``);
+      3. Shift whole-degree Celsius bounds on non-``1°C`` ladders (US ``2°F`` markets) via
+         ``quantization_safe_hard_bound_c`` and honor active dirty-METAR soft-bound floors so
+         whole-degree rounding (e.g. ``22°C`` for ``21.7°C = 71.1°F`` inside ``70-71°F``) never
+         falsely stop-outs a live winning bucket.
+    """
     if canonical_conn is None:
         return False
     try:
@@ -3362,14 +3373,81 @@ def _is_bucket_physically_dead_from_canonical(
         ).fetchone()
         if has_tbl is None:
             return False
+        bcols = {
+            str(r[1])
+            for r in canonical_conn.execute(
+                "PRAGMA table_info(reported_trajectory_canonical_station_day_bounds)"
+            ).fetchall()
+        }
+        if "observed_max_c" not in bcols:
+            return False
+
+        from .metar_precision import (  # noqa: PLC0415
+            REMARK_RESOLUTION_C,
+            WHOLE_DEGREE_RESOLUTION_C,
+            official_temperature_c,
+        )
+        from .metar_trajectory import (  # noqa: PLC0415
+            SOFT_PATH_SOURCE_LANES,
+            hard_bound_excluded_buckets,
+            quantization_safe_hard_bound_c,
+        )
+        from .settlement_basis import report_settles  # noqa: PLC0415
+
+        lane_expr = "selected_source_lane" if "selected_source_lane" in bcols else "''"
+        obs_id_expr = "max_observation_id" if "max_observation_id" in bcols else "''"
+        tz_expr = "settlement_timezone" if "settlement_timezone" in bcols else "''"
         row = canonical_conn.execute(
-            "SELECT observed_max_c FROM reported_trajectory_canonical_station_day_bounds"
+            f"SELECT observed_max_c, {lane_expr}, {obs_id_expr}, {tz_expr}"
+            " FROM reported_trajectory_canonical_station_day_bounds"
             " WHERE station_id=? AND event_date=? LIMIT 1",
             (str(station_id), str(event_date)),
         ).fetchone()
-        obs_max = _finite_float(row[0]) if row else None
+        if row is None:
+            return False
+        winner_lane = str(row[1] or "").strip().lower()
+        tz_name = str(row[3] or "").strip()
+        if winner_lane in SOFT_PATH_SOURCE_LANES:
+            has_awc_tbl = canonical_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table'"
+                " AND name='reported_trajectory_station_day_bounds'"
+            ).fetchone()
+            if has_awc_tbl is None:
+                return False
+            abcols = {
+                str(r[1])
+                for r in canonical_conn.execute(
+                    "PRAGMA table_info(reported_trajectory_station_day_bounds)"
+                ).fetchall()
+            }
+            max_col = "reported_max_c" if "reported_max_c" in abcols else (
+                "observed_max_c" if "observed_max_c" in abcols else ""
+            )
+            if not max_col:
+                return False
+            a_obs_expr = "max_observation_id" if "max_observation_id" in abcols else "''"
+            a_tz_expr = "settlement_timezone" if "settlement_timezone" in abcols else "''"
+            awc_row = canonical_conn.execute(
+                f"SELECT {max_col}, {a_obs_expr}, {a_tz_expr}"
+                " FROM reported_trajectory_station_day_bounds"
+                " WHERE source_lane='awc' AND station_id=? AND event_date=? LIMIT 1",
+                (str(station_id), str(event_date)),
+            ).fetchone()
+            if awc_row is None:
+                return False
+            obs_max = _finite_float(awc_row[0])
+            obs_id = str(awc_row[1] or "").strip()
+            if not tz_name:
+                tz_name = str(awc_row[2] or "").strip()
+            expected_lane = "awc"
+        else:
+            obs_max = _finite_float(row[0])
+            obs_id = str(row[2] or "").strip()
+            expected_lane = winner_lane
+
         if obs_max is None:
             return False
+
         mkt = _registry_rows(
             target_conn, canonical_conn, station_id=station_id, event_date=event_date, outcome=bucket
         ).get(bucket) or {}
@@ -3379,6 +3457,8 @@ def _is_bucket_physically_dead_from_canonical(
         reg = json.loads(str(reg_raw)) if isinstance(reg_raw, str) else reg_raw
         if not isinstance(reg, Mapping):
             return False
+        if not tz_name:
+            tz_name = str(reg.get("settlement_timezone") or "").strip()
         hi = _finite_float(reg.get("upper_c"))
         if hi is None:
             hi_raw = _finite_float(reg.get("upper"))
@@ -3398,9 +3478,121 @@ def _is_bucket_physically_dead_from_canonical(
                 return False
         if hi is None:
             return False
-        from .metar_trajectory import hard_bound_excluded_buckets  # noqa: PLC0415
 
-        return str(bucket) in set(hard_bound_excluded_buckets([str(bucket)], {str(bucket): float(hi)}, float(obs_max)))
+        reported_c = float(obs_max)
+        resolution_c = (
+            REMARK_RESOLUTION_C
+            if abs(reported_c - round(reported_c)) > 1e-6
+            else WHOLE_DEGREE_RESOLUTION_C
+        )
+        has_obs_tbl = (
+            canonical_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table'"
+                " AND name='reported_trajectory_observations'"
+            ).fetchone()
+            is not None
+        )
+        if obs_id and has_obs_tbl:
+            ocols = {
+                str(r[1])
+                for r in canonical_conn.execute(
+                    "PRAGMA table_info(reported_trajectory_observations)"
+                ).fetchall()
+            }
+            rt_expr = "report_type" if "report_type" in ocols else "''"
+            raw_expr = "raw_text" if "raw_text" in ocols else "''"
+            corr_expr = "correction_suspected" if "correction_suspected" in ocols else "0"
+            sl_expr = "source_lane" if "source_lane" in ocols else "''"
+            obs_row = canonical_conn.execute(
+                f"SELECT station_id, {sl_expr}, {rt_expr}, reported_temperature_c, {raw_expr}, {corr_expr}"
+                " FROM reported_trajectory_observations WHERE observation_id=? LIMIT 1",
+                (obs_id,),
+            ).fetchone()
+            if obs_row is None:
+                return False
+            if str(obs_row[0] or "").strip().upper() != str(station_id).strip().upper():
+                return False
+            obs_lane = str(obs_row[1] or "").strip().lower()
+            if expected_lane and obs_lane and obs_lane != expected_lane:
+                return False
+            rep_temp = _finite_float(obs_row[3])
+            if rep_temp is None or abs(float(rep_temp) - float(obs_max)) > 0.6:
+                return False
+            rep_type = str(obs_row[2] or "").strip()
+            if "report_type" in ocols and (
+                not rep_type or not report_settles(str(station_id), str(event_date), rep_type)
+            ):
+                return False
+            if int(obs_row[5] or 0) == 1:
+                has_reviews = canonical_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table'"
+                    " AND name='reported_trajectory_station_halt_reviews'"
+                ).fetchone()
+                if has_reviews is None:
+                    return False
+                rev_rows = canonical_conn.execute(
+                    "SELECT review_id, decision, reviewed_at"
+                    " FROM reported_trajectory_station_halt_reviews"
+                    " WHERE source_lane='awc' AND station_id=? AND event_date=?"
+                    " AND triggering_observation_id=?"
+                    " ORDER BY reviewed_at ASC, review_id ASC",
+                    (str(station_id), str(event_date), obs_id),
+                ).fetchall()
+                if not rev_rows or str(rev_rows[-1][1] or "").strip().upper() not in {
+                    "CLEAR_REFERENCE_ONLY",
+                    "CLEAR_WITH_REPLACEMENT",
+                }:
+                    return False
+            reported_c = float(rep_temp)
+            raw_text = obs_row[4]
+            if isinstance(raw_text, str) and raw_text.strip():
+                _, resolution_c = official_temperature_c(
+                    raw_text, whole_degree_c=round(reported_c)
+                )
+            else:
+                resolution_c = (
+                    REMARK_RESOLUTION_C
+                    if abs(reported_c - round(reported_c)) > 1e-6
+                    else WHOLE_DEGREE_RESOLUTION_C
+                )
+
+        upper_map = {str(bucket): float(hi)}
+        safe_bound_c = float(
+            quantization_safe_hard_bound_c(
+                float(reported_c),
+                upper_map,
+                resolution_c=float(resolution_c),
+            )
+        )
+        if has_obs_tbl and tz_name:
+            from .awc_station_day_bounds import evaluate_awc_station_day_guard  # noqa: PLC0415
+
+            guard = evaluate_awc_station_day_guard(
+                canonical_conn,
+                station_id=str(station_id),
+                event_date=str(event_date),
+                settlement_timezone=tz_name,
+            )
+            if guard and guard.get("soft_bound_active"):
+                alt_raw = _finite_float(guard.get("soft_floor_alt_c"))
+                eps_raw = float(guard.get("soft_floor_eps") or 0.0)
+                if alt_raw is not None and 0.0 < eps_raw < 1.0:
+                    alt_res = (
+                        REMARK_RESOLUTION_C
+                        if abs(alt_raw - round(alt_raw)) > 1e-6
+                        else WHOLE_DEGREE_RESOLUTION_C
+                    )
+                    alt_safe = float(
+                        quantization_safe_hard_bound_c(
+                            float(alt_raw), upper_map, resolution_c=alt_res
+                        )
+                    )
+                    if alt_safe < safe_bound_c:
+                        safe_bound_c = alt_safe
+
+        return str(bucket) in set(
+            hard_bound_excluded_buckets([str(bucket)], upper_map, float(safe_bound_c))
+        )
     except Exception:  # noqa: BLE001
         return False
 
