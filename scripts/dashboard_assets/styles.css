@@ -1101,6 +1101,7 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-ngr-cap.skip{border-color:color-mix(in srgb,#d97706 40%,transparent);background:color-mix(in srgb,#d97706 10%,transparent);color:#b45309}
 .sd-ngr-wf{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;margin:4px 0}
 .sd-ngr-wf.sd-ngr-eq-row{display:flex;align-items:center;gap:3px;margin:4px 0}
+.sd-ngr-wf.sd-ngr-eq-row.sd-ngr-disc-row{margin-top:5px;padding-top:4px;border-top:1px dashed color-mix(in srgb,var(--line) 80%,transparent)}
 .sd-ngr-wf.sd-ngr-eq-row>.sd-ngr-step{flex:1 1 0}
 .sd-ngr-op{flex:none;font-size:11px;font-weight:750;color:var(--muted);line-height:1;user-select:none;padding:0 1px}
 .sd-ngr-op.is-eq{color:var(--accent,#0969da);font-size:12px}

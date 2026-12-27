@@ -2782,8 +2782,8 @@ function sdProbabilityCards(day, split){
             const g = e.ngr || {};
             const fScale2 = sdIsF(day) ? 3.24 : 1, varU = sdIsF(day) ? "°F²" : "°C²";
             const parts = [
-              `<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">分布均值 <b>${sdTemperature(st.mean_c, day)}</b></span>`,
-              g.mu_c != null && isFinite(Number(g.mu_c)) ? `<span title="P0 连续分布回归中心 μ（经偏斜与分桶离散化后得到分布均值）">回归中心 <b>${sdTemp(Number(g.mu_c), 2, day)}</b></span>` : "",
+              `<span title="${sdEsc(`${centerLabel}${st.mean_bucket ? `；均值桶 ${st.mean_bucket}${meanP != null ? " " + sdPc(meanP, 0) : ""}` : ""}${st.median_c != null ? `；中位数 ${sdTemp(st.median_c, 2, day)}` : ""}`)}">分布均值 <b>${sdTemperature(st.mean_c, day)}</b><span class="muted">（＝交付中心）</span></span>`,
+              g.mu_c != null && isFinite(Number(g.mu_c)) ? `<span title="P0 连续分布回归中心 μ（经切桶与 0.1% 保底地板后得到分布均值）">回归中心 <b>${sdTemp(Number(g.mu_c), 2, day)}</b></span>` : "",
               g.sd_c != null && isFinite(Number(g.sd_c)) ? `<span title="P0 回归方差 σ² 与宽度 σ">方差 <b>${(Number(g.sd_c) * Number(g.sd_c) * fScale2).toFixed(2)}${varU}</b> (σ ${sdTempDiff(Number(g.sd_c), 2, day)})</span>` : "",
             ].filter(Boolean);
             return parts.join(" · ");
@@ -2793,7 +2793,7 @@ function sdProbabilityCards(day, split){
            `<span title="本阶段实际引用的前序信封（服务向量）的分布均值，更新前的输入">${rootLabel} <b>${sdTemp((e.stage_move || {}).pre ? e.stage_move.pre.mean_c : null, 2, day)}</b></span>`,
            mosHour ? `<span title="宪章 285：按实际到货截断时刻选用的最新完整证据小时与 phase">${mosHour}</span>` : "",
            mosSatSub ? `<span title="本次 P0＋MOS 信封实际采用的卫星日照来源与血统">${mosSatSub}</span>` : ""].filter(Boolean).join(" · "),
-      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr)}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
+      trend: sdStageTrend(day, stage), body: stage === "P0" ? `<div class="sd-p0-core-grid">${sdNgrBlock(e.ngr, st.mean_c)}${sdP0StageAHandoff(day, e)}</div>` + (typeof sdP0History30dBlock === "function" ? sdP0History30dBlock() : "") : sdStageMove(e, stage, day), body2: split && stage === "P0" ? sdFoldRecent("upstream-p0-recent", "最近 10 次 P0 变化", sdRecentRuns(day, stage)) : sdRecentRuns(day, stage)});
   });
   if(split) return {P0: cards[0], P1: cards[1]};
   return cards.join("");
@@ -3063,7 +3063,7 @@ function sdP0StageAHandoff(day, p0Stage){
 }
 const SD_NGR_REASON = {NO_FIT: "等待首次拟合", NO_SEATED_FAMILY: "没有入座的集合家族", TOO_FEW_DETERMINISTIC: "确定性预报不足 3 家",
                        NO_HOURS_TO_SETTLEMENT: "距结算未知", GATE_NOT_PASSED: "每日前推未过 240 门", MODE_SHADOW: "影子模式", ERROR: "出错"};
-function sdNgrBlock(g){
+function sdNgrBlock(g, distMeanC){
   if(!g) return `<div class="sd-cons-sh">分布回归 · 本次编译早于上线，等下一次编译</div>`;
   const det = g.deterministic || {};
   const names = (g.det_active_products && g.det_active_products.length) ? g.det_active_products : Object.keys(det);
@@ -3175,8 +3175,23 @@ function sdNgrBlock(g){
           + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
           + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（严格相加等于此值）", "is-sum")
         + `</div>`;
-    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">如何算出回归中心 <b>${sdTemp(g.mu_c, 2)}</b>（确定性 ${fPct}% ＋ 集合 ${ePct}% ＋ 物理修正）</span>` : ""}</div>`
+    const hasDistBridge = distMeanC != null && isFinite(Number(distMeanC)) && g.mu_c != null && isFinite(Number(g.mu_c));
+    const discDelta = hasDistBridge ? (Number(distMeanC) - Number(g.mu_c)) : null;
+    const distBridgeTip = hasDistBridge
+      ? `将连续回归中心 μ（${sdTemp(Number(g.mu_c), 3)}）切入当日各结算温度桶，并按宪章 224 为冷门空桶保留 0.1%（1e-3）防零地板后的期望偏移 ${sdTempSg(discDelta, 3)} → 最终分桶分布均值 ${sdTemp(Number(distMeanC), 3)}（与右侧交付 Stage-A 的锚点中心严格一致）`
+      : "";
+    const distBridgeHtml = hasDistBridge
+      ? `<div class="sd-ngr-wf sd-ngr-eq-row sd-ngr-disc-row" title="${sdEsc(distBridgeTip)}">`
+          + step("回归中心", sdTemp(Number(g.mu_c), 2), "切桶前的连续回归中心 μ", "is-mid")
+          + op("＋")
+          + step("切桶与0.1%地板", sdTempSg(discDelta, 2), distBridgeTip)
+          + op("＝", true)
+          + step("分布均值 → 交付", sdTemp(Number(distMeanC), 2), "最终分桶期望 E[T_max | P0]，严格等于右侧交付给 Stage-A 的温度中心", "is-sum")
+        + `</div>`
+      : "";
+    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">如何算出回归中心 <b>${sdTemp(g.mu_c, 2)}</b>${hasDistBridge ? ` → 交付均值 <b>${sdTemp(Number(distMeanC), 2)}</b>` : ""}</span>` : ""}</div>`
       + eqHtml
+      + distBridgeHtml
       + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> ${p0VarVal != null ? `<b>${p0VarVal}${p0VarU}</b> · ` : ""}宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {
     bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml}</div>`;

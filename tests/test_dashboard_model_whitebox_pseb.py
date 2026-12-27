@@ -298,7 +298,7 @@ def test_p0_v16_card_and_models_render_guard_badges_in_node() -> None:
     src_03 = (C.DASHBOARD_ASSETS_DIR / "app_03_health_and_sections.js").read_text(encoding="utf-8")
     src_04 = (C.DASHBOARD_ASSETS_DIR / "app_04_calibration_charts.js").read_text(encoding="utf-8")
     src_05 = (C.DASHBOARD_ASSETS_DIR / "app_05_station_day_core.js").read_text(encoding="utf-8")
-    ngr_block = src_04[src_04.index("function sdNgrBlock(g){"):src_04.index("function sdStageMove(")]
+    ngr_block = src_04[src_04.index("function sdNgrBlock(g"):src_04.index("function sdStageMove(")]
     models_block = src_05[src_05.index("function sdModels(day){"):src_05.index("// Evidence: radiation shift")]
     fam_block = src_03[src_03.index("const NGR_FAM_BASE6 ="):src_03.index("function ngrFWeight(")]
 
@@ -330,7 +330,7 @@ const g = {
   family_moments: { ECMWF: [10.0, 0.8] },
   buckets: [{ bucket: '10°C', post: 0.42 }]
 };
-const cardHtml = sdNgrBlock(g);
+const cardHtml = sdNgrBlock(g, 10.33);
 const modHtml = sdModels({
   stages: {
     P0: {
@@ -343,7 +343,7 @@ const modHtml = sdModels({
     }
   }
 });
-for (const tok of ['<b>均值</b>', 'sd-ngr-wf', 'sd-ngr-eq-row', '<span>确定性 ×60%</span>', '<span>全球集合 ×40%</span>', '<span>融合基值</span>', '<span>其他修正</span>', '<span>回归中心</span>', '<b>方差</b>', '宽度 <b>', '<b>分布</b>', '回退全天 1 家', 'ECMWF_IFS_ENS_OPEN_PF50', '2026-12-24T00:00:00Z → 2026-12-23T18:00:00Z', '剔除 1 家', 'NOAA_GEFS_05']) {
+for (const tok of ['<b>均值</b>', 'sd-ngr-wf', 'sd-ngr-eq-row', '<span>确定性 ×60%</span>', '<span>全球集合 ×40%</span>', '<span>融合基值</span>', '<span>其他修正</span>', '<span>回归中心</span>', '<span>切桶与0.1%地板</span>', '<span>分布均值 → 交付</span>', '<b>方差</b>', '宽度 <b>', '<b>分布</b>', '回退全天 1 家', 'ECMWF_IFS_ENS_OPEN_PF50', '2026-12-24T00:00:00Z → 2026-12-23T18:00:00Z', '剔除 1 家', 'NOAA_GEFS_05']) {
   if (!cardHtml.includes(tok)) { console.error('CARD MISSING:', tok); process.exit(2); }
 }
 for (const tok of ['>全天替<', '2026-12-24T00:00:00Z 已回退为全天轮次 2026-12-23T18:00:00Z', '>午夜截断剔除<']) {
