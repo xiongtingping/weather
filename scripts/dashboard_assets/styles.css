@@ -1087,6 +1087,8 @@ details.sd-skybox > summary .sd-sub{font-weight:400}
 .sd-chain.sd-upstream-row .sd-mc-sub{min-height:0;margin:2px 0 0;font-size:11px;line-height:1.35}
 .sd-chain.sd-upstream-row .sd-d0-trend{height:66px;min-height:66px;display:flex;align-items:center;margin:0}
 .sd-chain.sd-upstream-row .sd-d0-trend svg{width:100%;height:64px;max-height:64px;display:block}
+.sd-chain.sd-upstream-row .sd-p0-evo-chart .sd-d0-trend{height:auto;min-height:0;margin:0;display:block}
+.sd-chain.sd-upstream-row .sd-p0-evo-chart .sd-d0-trend svg{width:100%;height:auto;max-height:none;display:block}
 .sd-chain.sd-upstream-row .sd-cons{margin:4px 0;padding:6px 8px}
 .sd-chain.sd-upstream-row .sd-cons-v{font-size:15px;line-height:1.2}
 .sd-chain.sd-upstream-row .sd-cons-p{font-size:11px;line-height:1.35;margin-top:2px}
