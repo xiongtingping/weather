@@ -6,7 +6,7 @@ base terms onto the 6 orthogonal physical channels:
   - le_wet_c        (潜热/降水/融雪)
   - entrain_break_c (破雾与垂直混合)
   - adv_press_c     (风场与高空平流)
-  - nowcast_trend_c (雷暴对流冷池)
+  - nowcast_trend_c (对流冷池与雨后反弹)
   - traj_base_c     (热力初值与轨迹)
 
 Zero hardcoded retired/active version lists: slot-to-channel routing, Chinese labels,
@@ -68,7 +68,7 @@ T8_CHANNEL_META: dict[str, dict[str, Any]] = {
         "live_keys": ("wind_c", "upper_air_c", "post_pk_adv"),
     },
     "nowcast_trend_c": {
-        "name_zh": "雷暴对流冷池",
+        "name_zh": "对流冷池与雨后反弹",
         "icon": "⛈️",
         "desc": "管阵雨/短时降温砸坑后的放晴二次回暖反弹及对流冷池响应",
         "live_keys": (),

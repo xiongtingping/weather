@@ -490,7 +490,7 @@ def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
             f"let D = {{ model_version_scope: {{ p1_posterior_version: 'p0_seb_bayes_v36' }}, mos_bayes: {{ available: true, live: {{ hours: 18, pseb_live: {{ stations: [], summary: {{}} }} }}, seb: {json.dumps(sb_live, ensure_ascii=False)} }} }};\n"
             + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
             + "\nconst out = psebPhysicsBoard();\n"
-            + "for (const tok of ['6 大正交物理通道总览（与站日 T8 账本 100% 同源', '热力初值与轨迹', '辐射与云光学', '潜热/降水/融雪', '破雾与垂直混合', '风场与高空平流', '雷暴对流冷池', '日内快报NWP余窗修正', '过峰波峰过冲刹车', '晴夜辐射冷池消散', '上风向40km云墙平流', '已冻结退役（4 槽原地归零']) {\n"
+            + "for (const tok of ['6 大正交物理通道总览（与站日 T8 账本 100% 同源', '热力初值与轨迹', '辐射与云光学', '潜热/降水/融雪', '破雾与垂直混合', '风场与高空平流', '对流冷池与雨后反弹', '日内快报NWP余窗修正', '过峰波峰过冲刹车', '晴夜辐射冷池消散', '上风向40km云墙平流', '已冻结退役（4 槽原地归零']) {\n"
             + "  if (!out.includes(tok)) { console.error('T8_WHITEBOX_MISSING:', tok); process.exit(4); }\n"
             + "}\n"
             + "for (const bad of ['5 组活跃物理因子', '对流雷暴下击']) {\n"
