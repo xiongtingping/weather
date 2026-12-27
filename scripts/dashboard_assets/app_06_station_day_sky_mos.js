@@ -2873,6 +2873,10 @@ function sdSky(day){
       || (obsMinute(a) ?? a._sortMin) - (obsMinute(b) ?? b._sortMin);
   };
   const latestDayHigh = timeline.filter(r => r.obs && r.is_day_high).sort(obsOrder).at(-1);
+  const p0TempVals = hourly
+    .map(r => (r.forecast && r.forecast.temp_c_p0 != null && isFinite(Number(r.forecast.temp_c_p0))) ? Number(r.forecast.temp_c_p0) : null)
+    .filter(v => v != null);
+  const p0TempPeakC = p0TempVals.length ? Math.max(...p0TempVals) : null;
   const sortSky = (a, b) => Number(isFuture(b)) - Number(isFuture(a)) || b._sortMin - a._sortMin || obsOrder(b, a);
   const earlyOrdered = timeline.filter(beforeSunrise).sort(sortSky);
   // Show full 24 hours (pre-sunrise, daylight, post-sunset) plus all sub-hourly reports in the main METAR table.
@@ -3310,9 +3314,13 @@ function sdSky(day){
     const rhRef = f.rh_pct_d1 != null ? f.rh_pct_d1 : f.rh_pct;
     const dewRef = f.dew_c_d1 != null ? f.dew_c_d1 : f.dew_c;
     const tempRef = f.temp_c_p0 != null ? f.temp_c_p0 : (f.temp_c_d1 != null ? f.temp_c_d1 : f.temp_c);
+    const isP0Peak = !r._sub && p0TempPeakC != null && f.temp_c_p0 != null && Math.abs(Number(f.temp_c_p0) - p0TempPeakC) <= 1e-4;
     const tempTip = f.temp_c_p0 != null
-      ? `temp_c_p0 ${deg(f.temp_c_p0)}（μ_P0 顶高 + 原生确定性滚动日型，非纯 P0 集合曲线）${f.temp_c_d1 != null ? ` · D1 ${deg(f.temp_c_d1)}` : ""}${f.temp_c != null ? ` · 最新轮 ${deg(f.temp_c)}` : ""}`
+      ? `${isP0Peak ? "【temp_c_p0 全天预报最高点】" : ""}temp_c_p0 ${deg(f.temp_c_p0)}（μ_P0 顶高 + 原生确定性滚动日型，非纯 P0 集合曲线）${f.temp_c_d1 != null ? ` · D1 ${deg(f.temp_c_d1)}` : ""}${f.temp_c != null ? ` · 最新轮 ${deg(f.temp_c)}` : ""}`
       : (f.temp_c_d1 != null && f.temp_c != null ? `D1 ${deg(f.temp_c_d1)} · 最新轮 ${deg(f.temp_c)}` : null);
+    const tempFcHtml = isP0Peak
+      ? `<b class="sd-p0-fc-peak">${deg(tempRef)}</b><span class="sd-p0-fc-peak-tag">预最高</span>`
+      : deg(tempRef);
     const hrMet = metarForRow(r);
     const wxBody = [wxHtmlOf(r, o), trendHtmlOf(r)].filter(Boolean).join("");
     const hrTauHtml = r.solar_tau == null ? "" : `<span class="sd-sep">/</span><span class="${Number(r.solar_tau) >= 0.12 ? "" : "muted"}">${Math.round(Number(r.solar_tau) * 100)}%</span>`;
@@ -3346,7 +3354,7 @@ function sdSky(day){
       ${rainTd}
       ${pair(o && o.rh_pct != null ? pc0(o.rh_pct) : r.past || o ? missingLbl : "—", pc0(rhRef), f.rh_pct_d1 != null && f.rh_pct != null ? `D1 ${pc0(f.rh_pct_d1)} · 最新轮 ${pc0(f.rh_pct)}` : null, "")}
       ${pair(o && o.dew_c != null ? deg(o.dew_c) : r.past || o ? missingLbl : "—", deg(dewRef), f.dew_c_d1 != null && f.dew_c != null ? `D1 ${deg(f.dew_c_d1)} · 最新轮 ${deg(f.dew_c)}` : null, "")}
-      ${pair((o && o.temp_c != null ? deg(o.temp_c) : "—") + tempDeltaOf(r), deg(tempRef), tempTip, tone(r, "temp") + (isDayHigh ? " sd-peak-temp" : ""))}
+      ${pair((o && o.temp_c != null ? deg(o.temp_c) : "—") + tempDeltaOf(r), tempFcHtml, tempTip, tone(r, "temp") + (isDayHigh ? " sd-peak-temp" : "") + (isP0Peak ? " sd-p0-fc-peak-cell" : ""))}
       ${windQnhCells(r, o)}
       <td class="sd-sky-tags"><div class="sd-tags-box">${tags || '<span class="muted">—</span>'}</div></td></tr>`;
   };

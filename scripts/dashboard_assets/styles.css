@@ -128,6 +128,11 @@ table.sd-sky td.sd-cold{background:rgba(56,139,253,.16)}
 table.sd-sky tr.sd-subhr td{background:rgba(128,128,128,.04)}
 table.sd-sky tr.sd-peak-high td{background:rgba(248,81,73,.10)}
 table.sd-sky tr.sd-peak-high td.sd-peak-temp{background:rgba(248,81,73,.22)}
+table.sd-sky td.sd-p0-fc-peak-cell{background:color-mix(in srgb,var(--accent,#0969da) 11%,transparent)}
+table.sd-sky tr.sd-peak-high td.sd-peak-temp.sd-p0-fc-peak-cell{background:linear-gradient(90deg,rgba(248,81,73,.22) 0%,rgba(248,81,73,.22) 48%,color-mix(in srgb,var(--accent,#0969da) 14%,transparent) 52%,color-mix(in srgb,var(--accent,#0969da) 14%,transparent) 100%)}
+table.sd-sky tr.sd-future td.sd-p0-fc-peak-cell{opacity:1}
+.sd-p0-fc-peak{color:var(--accent,#0969da);font-weight:800}
+.sd-p0-fc-peak-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;font-size:10px;line-height:1.45;font-weight:700;color:var(--accent,#0969da);background:color-mix(in srgb,var(--accent,#0969da) 14%,var(--card));border:1px solid color-mix(in srgb,var(--accent,#0969da) 42%,transparent);vertical-align:middle}
 .pill.sd-subhr-tag{font-size:10px;padding:0 4px;opacity:.8}
 .pill.sd-warm{background:var(--pill-red-bg);color:var(--pill-red-fg);border-color:transparent}
 .pill.sd-cold{background:rgba(56,139,253,.15);color:var(--accent);border-color:transparent}
