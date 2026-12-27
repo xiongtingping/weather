@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.dashboard_source import read_dashboard_source
 import math
 
 from bayes_basket_target.station_day_board import bucket_of, ladder_axis, vector_stats
@@ -15,35 +16,39 @@ def _axis():
 
 
 def test_open_edges_sit_where_production_places_them() -> None:
-    # User 2026-10-09「统一」: production's axis, an open edge 1°C inside.
+    # Unified with production Stage-A finite_geometry (half a canonical bucket width past the bound).
     axis = _axis()
-    assert [r["centre_c"] for r in axis] == [19.5, 21.0, 22.0, 23.5]
+    assert [r["centre_c"] for r in axis] == [20.0, 21.0, 22.0, 23.0]
     assert bucket_of(axis, 21.49) == "21°C"
     assert bucket_of(axis, 30.0) == "23°C or higher"
 
 
 def test_board_mean_is_the_served_stage_anchor() -> None:
-    """The panel's 分布均值 and the P0-M / P1 served centre are one number on
-    one vector (ZUUU 2026-10-10 P0-M read 21.67 beside 21.66 before)."""
+    """The panel's 分布均值 and production Stage-A's P0 curve anchor (p0_curve_anchor_c)
+    are strictly one identical number on the same probability vector."""
 
-    from bayes_basket_target.materialization import _bucket_centers_c, _stage_anchor
+    from bayes_basket_target.mos_native_shape import (
+        SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
+        p0_curve_anchor_c,
+    )
 
     ordinals = {"20°C or below": 0, "21°C": 1, "22°C": 2, "23°C or higher": 3}
     intervals = {"20°C or below": [None, 20.5], "21°C": [20.5, 21.5],
                  "22°C": [21.5, 22.5], "23°C or higher": [22.5, None]}
     vector = {"20°C or below": 0.2, "21°C": 0.35, "22°C": 0.3, "23°C or higher": 0.15}
-    import json
-    keys, centres = _bucket_centers_c({"bucket_intervals_c_json": json.dumps(intervals)}, bucket_ordinals=ordinals)
-    served = _stage_anchor(vector, bucket_ordinals=ordinals, centers_c=dict(zip(keys, centres)),
-                           upper_bounds_c={b: v[1] for b, v in intervals.items()}, excluded=set())
-    assert math.isclose(vector_stats(vector, ladder_axis(ordinals, intervals))["mean_c"], round(served[1], 3))
+    ordered = [b for b, _ in sorted(ordinals.items(), key=lambda kv: kv[1])]
+    anchor = p0_curve_anchor_c(
+        {"ordered_buckets": ordered, "bucket_intervals_c": intervals, "probabilities": vector, "lineage": {}},
+        shape_aggregation_mode=SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
+    )
+    assert math.isclose(vector_stats(vector, ladder_axis(ordinals, intervals))["mean_c"], round(anchor, 3))
 
 
 def test_mean_variance_mode_and_spread() -> None:
     axis = _axis()
     s = vector_stats({"20°C or below": 0.1, "21°C": 0.4, "22°C": 0.4, "23°C or higher": 0.1}, axis)
     assert math.isclose(s["mean_c"], 21.5)
-    assert math.isclose(s["var_c2"], 1.0, abs_tol=1e-9)
+    assert math.isclose(s["var_c2"], 0.65, abs_tol=1e-9)
     # A tie goes to the lower rung, as the market mode does (charter 249).
     # The mean ordinal 1.5 sits between two equal rungs: production's centre
     # bucket takes the heavier, then the lower (charter 75).
@@ -96,6 +101,94 @@ def test_today_is_past_its_peak_only_once_the_reading_turns_down(monkeypatch) ->
     early = datetime(2026, 10, 5, 4, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(B, "_metar", reports(("2026-10-05T01:00:00Z", 19.0), ("2026-10-05T03:00:00Z", 18.0)))
     assert B.past_peak(None, "ZUUU", "2026-10-05", zone, early)["past"] is False
+
+
+def test_past_peak_prefers_p1_hours_to_peak_true_over_3h_model_peak(monkeypatch) -> None:
+    import json
+    import sqlite3
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    import bayes_basket_target.station_day_board as B
+
+    zone = ZoneInfo("Asia/Shanghai")
+    # Stale 3h P0 curve peak is 13:00 local (05:00Z), which would falsely say past peak at 15:00 local (07:00Z).
+    monkeypatch.setattr(B, "_model_peak", lambda *a: {"peak_at_utc": "2026-12-20T05:00:00Z", "peak_local": "13:00", "curve_peak_c": 20.14})
+    monkeypatch.setattr(
+        B,
+        "_metar",
+        lambda *a: [
+            {"valid_at_utc": "2026-12-20T05:00:00Z", "temp_c": 18.0, "local": "13:00"},
+            {"valid_at_utc": "2026-12-20T07:00:00Z", "temp_c": 17.0, "local": "15:00"},
+        ],
+    )
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE basket_probability_envelope ("
+        " station_id TEXT, event_date TEXT, stage TEXT, state TEXT, decision_at_utc TEXT, lineage_json TEXT)"
+    )
+    # Latest P1 at ev_h=14 local (06:00Z) says hours_to_peak_true = +2.25 -> peak at 16:15 local (08:15Z).
+    lineage = json.dumps({
+        "mos_bayes_update_json": json.dumps({
+            "evidence_hour": 14,
+            "seb_bayes_p1": {"hours_to_peak_true": 2.25, "hours_to_peak": -1.0},
+        })
+    })
+    conn.execute(
+        "INSERT INTO basket_probability_envelope VALUES ('ZUUU','2026-12-20','P1','COMMITTED','2026-12-20T06:12:00Z',?)",
+        (lineage,),
+    )
+    now_pre = datetime(2026, 12, 20, 7, 0, tzinfo=timezone.utc)  # 15:00 local, h2p_now = +1.25h
+    res_pre = B.past_peak(conn, "ZUUU", "2026-12-20", zone, now_pre)
+    assert res_pre["past"] is False
+    assert res_pre["peak"]["source"] == "hours_to_peak_true"
+    assert res_pre["peak"]["peak_local"] == "16:15"
+    assert res_pre["peak"]["hours_to_peak"] == 1.25
+
+    # After 16:15 local with a post-peak report strictly below 18.0 -> past peak is True.
+    now_post = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)  # 17:00 local, h2p_now = -0.75h
+    monkeypatch.setattr(
+        B,
+        "_metar",
+        lambda *a: [
+            {"valid_at_utc": "2026-12-20T05:00:00Z", "temp_c": 18.0, "local": "13:00"},
+            {"valid_at_utc": "2026-12-20T08:30:00Z", "temp_c": 17.0, "local": "16:30"},
+        ],
+    )
+    res_post = B.past_peak(conn, "ZUUU", "2026-12-20", zone, now_post)
+    assert res_post["past"] is True
+    assert res_post["peak"]["hours_to_peak"] == -0.75
+
+    # Evening warm front / double-peak day: h2p_true < 0 and latest < high,
+    # yet remaining forecast curve c_fut_max_c (19.09) still exceeds running_high_c (18.0) -> NOT past peak.
+    lineage_wf = json.dumps({
+        "mos_bayes_update_json": json.dumps({
+            "evidence_hour": 15,
+            "seb_bayes_p1": {
+                "hours_to_peak_true": -4.32,
+                "c_fut_max_c": 19.09,
+                "peak_regime": "NOCTURNAL_WARM_ADV",
+            },
+        })
+    })
+    conn.execute("DELETE FROM basket_probability_envelope")
+    conn.execute(
+        "INSERT INTO basket_probability_envelope VALUES ('NZWN','2026-12-20','P1','COMMITTED','2026-12-20T02:30:00Z',?)",
+        (lineage_wf,),
+    )
+    zone_nz = ZoneInfo("Pacific/Auckland")
+    monkeypatch.setattr(
+        B,
+        "_metar",
+        lambda *a: [
+            {"valid_at_utc": "2026-12-19T21:00:00Z", "temp_c": 18.0, "local": "10:00"},
+            {"valid_at_utc": "2026-12-20T02:00:00Z", "temp_c": 17.0, "local": "15:00"},
+        ],
+    )
+    res_wf = B.past_peak(conn, "NZWN", "2026-12-20", zone_nz, datetime(2026, 12, 20, 2, 35, tzinfo=timezone.utc))
+    assert res_wf["past"] is False
+    assert res_wf["future_exceeds_high"] is True
+    conn.close()
 
 
 def test_clear_sky_radiation_follows_the_sun() -> None:
@@ -629,7 +722,9 @@ def test_mode_agreement_card_draws_three_picks() -> None:
                                                       "n_ask": 1618, "hit_ask": 0.512, "ask": 0.544,
                                                       "over_ask_ci": [-0.057, -0.007]},
                          "first": None, "slices": [], "daily": []}]}
+    doc["model_version_scope"] = {"p0_ngr_rule": "p0_ngr_v9", "p1_posterior_version": "p0_mos_bayes_v10"}
     script = ("const SD_COL = {\"P0\":\"b\",\"P0-M\":\"o\",\"P1\":\"g\",\"MKT\":\"p\"};\nconst SD = {};\n"
+              "const currentModelReading = a => !!a.model_version_scope;\n"
               "const sdEsc = s => String(s == null ? '' : s);\nconst sdLocal = s => s;\n"
               + function("sdAgreeEdge") + "\n" + function("sdModeAgreement") + "\n" + function("sdModeConverge")
               + "\n" + function("sdAgreeLedger")
@@ -875,7 +970,7 @@ def test_goes_skin_hours_read_the_scan_at_each_hour_and_only_in_the_americas(mon
 def test_the_soil_card_sets_satellite_skin_against_the_forecast_surface() -> None:
     from pathlib import Path
 
-    dash = (Path(__file__).resolve().parents[1] / "scripts" / "calibration_dashboard.py").read_text(encoding="utf-8")
+    dash = read_dashboard_source()
     assert 'sdSunCard("soil", "地表皮温 · 实况对比预报"' in dash
     assert "skinRow.sat_skin_c - skinRow.forecast.soil0_c" in dash
     assert "skinRaw - skinN.offset_c" in dash and "toned(soilCard, toneOf([], skinD, true, 2))" in dash
@@ -934,7 +1029,7 @@ def test_mos_mode_side_reads_its_rung_against_the_market_mode_and_its_newest_cha
 def test_both_mos_cards_show_the_mode_side_boxes() -> None:
     from pathlib import Path
 
-    dash = (Path(__file__).resolve().parents[1] / "scripts" / "calibration_dashboard.py").read_text(encoding="utf-8")
+    dash = read_dashboard_source()
     assert "function sdMosSide(X)" in dash
     assert "body: sdMosSide(X) +" in dash and "+ sdMosSide(CX)" in dash
     assert "<small>真值在市场众数哪侧</small>" in dash and "MOS 方向变化" in dash

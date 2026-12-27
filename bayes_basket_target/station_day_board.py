@@ -125,28 +125,35 @@ def _float(value: Any) -> float | None:
 def ladder_axis(ordinals: Mapping[str, Any], intervals: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Each rung with its °C bounds and representative temperature, lowest first.
 
-    The representative temperatures are production's own
-    (``center_width_calibration.bucket_centers_from_intervals`` at
-    ``center_width_store.EDGE_WIDTH_C``, the axis the P0-M and P1 stage
-    anchors weight): a finite rung at its midpoint, an open edge 1°C inside
-    its bound.  User 2026-10-09「统一」: the board had put the edges half a rung
-    inside, so its 分布均值 read 21.67 beside the served centre 21.66 on the
-    same P0-M vector.  An axis production could not place has no centres.
+    Representative temperatures strictly match production Stage-A's canonical
+    ``mos_increment_likelihood.finite_geometry`` (used by ``mos_native_shape.p0_curve_anchor_c``
+    and ``p0_discrete_mean_c``): every finite rung sits at its midpoint, and open
+    tails span one median finite bucket width (midpoint half a rung past the bound,
+    e.g. ``15°C or higher`` ``[14.5, None]`` -> ``15.0°C``), so the board's ``分布均值``
+    and P0's Stage-A handoff anchor ``p0_mu_c`` are bit-identical on every vector.
+    Falls back to ``bucket_centers_from_intervals`` only for non-contiguous legacy axes.
     """
 
     from .center_width_calibration import bucket_centers_from_intervals  # noqa: PLC0415
     from .center_width_store import EDGE_WIDTH_C  # noqa: PLC0415
+    from .contracts import ContractError  # noqa: PLC0415
+    from .mos_increment_likelihood import finite_geometry  # noqa: PLC0415
 
     order = sorted(ordinals, key=lambda b: int(ordinals[b]))
     bounds = {}
     for b in order:
         lo, hi = (list(intervals.get(b) or [None, None]) + [None, None])[:2]
         bounds[b] = (_float(lo), _float(hi))
+    centres: list[float | None]
     try:
-        centres = bucket_centers_from_intervals(
-            {b: list(v) for b, v in bounds.items()}, ordered_keys=order, edge_width_c=EDGE_WIDTH_C)
-    except (TypeError, ValueError):
-        centres = [None] * len(order)
+        geom = finite_geometry(order, {b: [bounds[b][0], bounds[b][1]] for b in order})
+        centres = [0.5 * (float(lo) + float(hi)) for lo, hi in zip(geom["slo"], geom["shi"])]
+    except (ContractError, TypeError, ValueError):
+        try:
+            centres = bucket_centers_from_intervals(
+                {b: list(v) for b, v in bounds.items()}, ordered_keys=order, edge_width_c=EDGE_WIDTH_C)
+        except (TypeError, ValueError):
+            centres = [None] * len(order)
     return [{"bucket": str(b), "ordinal": int(ordinals[b]), "lo_c": bounds[b][0], "hi_c": bounds[b][1],
              "centre_c": None if c is None else round(float(c), 4)} for b, c in zip(order, centres)]
 
