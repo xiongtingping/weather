@@ -3693,7 +3693,7 @@ function sdTxSteps(day, marks){
 // The stage's distribution mean through the day, on the clock (user
 // 2026-10-18「P1 概率也是」「P0 概率和P0-M 概率也是」「统一风格」).
 function sdP0EvoPanel(day){
-  const trendHtml = sdStageTrend(day, "P0", {w: 440, h: 168});
+  const trendHtml = sdStageTrend(day, "P0", {w: 980, h: 195});
   const recentHtml = sdRecentRuns(day, "P0");
   if(!trendHtml && !recentHtml) return "";
   const pts = (day.timeline || []).filter(t => t.stage === "P0" && (t.stats || {}).mean_c != null);
