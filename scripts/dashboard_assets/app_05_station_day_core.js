@@ -262,6 +262,7 @@ function sdEnsembleCard(day){
   const MR = p0.model_runs || {};
   const fdRepMap = (G.full_day_replaced_systems && typeof G.full_day_replaced_systems === "object") ? G.full_day_replaced_systems : {};
   const ensMaeMap = G.ens_mae || {}, ensSkillMap = G.ens_skill_mult || {};
+  const ensFinMap = G.ens_final_centres || {}, ensV17Net = G.ens_v17_net_c || {}, ensB3aMap = G.ens_b3a_c || {}, ensS3bDed = G.ens_v17_s3b_deduct_c || {};
   const runHH = t => t ? String(t).slice(11, 13) + "Z" : "—";
   const famLbl = m => {
     const f = m.family || "";
@@ -275,12 +276,15 @@ function sdEnsembleCard(day){
     const chg = steps.length ? Number(steps[0].change_c) : null;
     const fdRep = fdRepMap[m.system_id] || null;
     const rawMean = raw.mean_c != null && isFinite(Number(raw.mean_c)) ? Number(raw.mean_c) : null;
-    const calC = m.calibrated_centre_c != null && isFinite(Number(m.calibrated_centre_c)) ? Number(m.calibrated_centre_c) : null;
+    const baseCalC = m.calibrated_centre_c != null && isFinite(Number(m.calibrated_centre_c)) ? Number(m.calibrated_centre_c) : null;
+    const calC = (served && ensFinMap[fam] != null && isFinite(Number(ensFinMap[fam]))) ? Number(ensFinMap[fam]) : baseCalC;
+    const wxShift = Number(ensV17Net[fam] || 0) + Number(ensB3aMap[fam] || 0);
     const pr = (G.family_priors || {})[fam], maeV = ensMaeMap[fam], skM = ensSkillMap[fam];
     const tipParts = [
       `${m.system_id}（${fam}）`,
       `起报 ${m.run_init_utc ? String(m.run_init_utc).slice(5, 16).replace("T", " ") + "Z" : "—"}${fdRep ? ` · 全天替：${String(fdRep.from_init_utc || "").slice(5, 13)}Z → ${String(fdRep.to_init_utc || "").slice(5, 13)}Z` : ""}`,
-      calC != null ? `校准中心 ${sdTemp(calC, 2, day)}${rawMean != null ? `（原值 ${sdTempV(rawMean, 1, day)}，偏移 ${sdTempSg(calC - rawMean, 2, day)}）` : ""}` : "",
+      calC != null ? `最终入池中心 ${sdTemp(calC, 2, day)}${rawMean != null ? `（原值 ${sdTempV(rawMean, 1, day)}，总校准 ${sdTempSg(calC - rawMean, 2, day)}）` : ""}` : "",
+      Math.abs(wxShift) > 1e-4 ? `└ 含天气相似核净移 ${sdTempSg(ensV17Net[fam] || 0, 2, day)}${Math.abs(Number(ensS3bDed[fam] || 0)) > 1e-4 ? `（已扣S3b重叠 ${sdTempDiff(ensS3bDed[fam], 2, day)}）` : ""}${Math.abs(Number(ensB3aMap[fam] || 0)) > 1e-4 ? ` ＋ B3a ${sdTempSg(ensB3aMap[fam], 2, day)}` : ""}` : (isWn3 && G.v17_whitebox ? "└ 5km高分保护（免粗网格天气核平移）" : ""),
       w != null ? `本站生效权重 ${(100 * w).toFixed(1)}%${pr != null ? `（先验 ${(100 * Number(pr)).toFixed(1)}% × exp(β)）` : ""}` : "",
       maeV != null ? `家族 MAE ${sdTempDiff(Number(maeV), 2, day)}${skM != null ? ` · 技能乘子 ${sdN(Number(skM), 2)}×` : ""}` : "",
     ].filter(Boolean).join("\n");
@@ -729,9 +733,12 @@ function sdStatsTable(day, S){
 // station-shrunk bias).
 function sdNgrDetTable(day, G){
   const det = G.deterministic || {}, runsOf = G.deterministic_runs || {};
+  const effRaw = G.det_effective_raw || {};
   const hasStationOffsets = !!(G.det_offsets && Object.keys(G.det_offsets).length);
   const B = hasStationOffsets ? G.det_offsets : ((D.p0_ngr || {}).bias || {});
   const L1 = G.det_l1_terrain || {}, L2 = G.det_l2_bias || {};
+  const V17C = G.det_v17_coarse || {}, V17B = G.det_v17_b3a || {}, HProt = G.det_highres_protected || {};
+  const hasV17 = Boolean(G.v17_whitebox && G.v17_whitebox.applied);
   const MAEs = G.det_mae || {}, Ws = G.det_weights || {}, WM = G.det_weight_meta || {};
   const wMode = G.det_weight_mode || "";
   const wPow = G.det_inv_mae_power != null ? Number(G.det_inv_mae_power) : 2;
@@ -748,12 +755,17 @@ function sdNgrDetTable(day, G){
     ? (Number(Ws[b] ?? -1) - Number(Ws[a] ?? -1)) || ((det[b] ?? -99) - (det[a] ?? -99))
     : ((det[b] ?? -99) - (det[a] ?? -99)));
   const rows = ordered.map(p => {
-    const v = det[p], b = B[p], R = ((board[p] || {}).runs || []).slice().sort((x, y) => String(x[2] || "").localeCompare(String(y[2] || "")));
-    const init = runsOf[p];
+    const wm = WM[p] || {};
+    const useSfRow = wm.gfs_source === "GFS_SFLUX" && (effRaw[p] != null || det.GFS_SFLUX != null);
+    const v = effRaw[p] != null ? effRaw[p] : (useSfRow && det.GFS_SFLUX != null ? det.GFS_SFLUX : det[p]);
+    const b = B[p];
+    const boardKey = (useSfRow && board.GFS_SFLUX) ? "GFS_SFLUX" : p;
+    const R = ((board[boardKey] || board[p] || {}).runs || []).slice().sort((x, y) => String(x[2] || "").localeCompare(String(y[2] || "")));
+    const init = (useSfRow && runsOf.GFS_SFLUX) ? runsOf.GFS_SFLUX : runsOf[p];
     const at = R.findIndex(x => x[2] === init);
     const prev = at > 0 ? R[at - 1] : null;
     const steps = R.map((x, i) => i ? [x[2], x[1] - R[i - 1][1]] : null).filter(Boolean).reverse().slice(0, 4);
-    const inits = R.map(x => Date.parse(x[2])).filter(isFinite);
+    const inits = R.map((x) => Date.parse(x[2])).filter(isFinite);
     const gaps = inits.slice(1).map((t, i) => (t - inits[i]) / 3600e3).filter(g => g > 0);
     const lags = R.map(x => (Date.parse(x[0]) - Date.parse(x[2])) / 3600e3).filter(g => isFinite(g) && g >= 0).sort((x, y) => x - y);
     const cyc = gaps.length ? Math.min(...gaps) : null, lag = lags.length ? lags[Math.floor(lags.length / 2)] : null;
@@ -765,10 +777,17 @@ function sdNgrDetTable(day, G){
     const aiBadge = typeof sdDetBadge === "function" ? sdDetBadge(p, true) : "";
     const isWn3 = p === "WN3_0P05";
     const aiExtra = p === "AURO_IFS" ? " · 含 ifs_0p25 lsm 海岸连续门控" : (isWn3 ? " · 0.05° 5km 站点头逐小时（零海拔偏置）" : "");
-    const bTip = (hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 逐站收缩偏置 ${sdTempSg(L2[p] || 0, 2, day)}` : "全队偏差") + aiExtra;
-    const cTip = `原值 ${v == null ? "—" : sdTemp(v, 1, day)}（${prev ? `上一轮 ${sdTempV(prev[1], 1, day)}` : "无上一轮"}） · 去偏订正 ${b == null ? "—" : sdTempDiffV(b, 2, day)}（${bTip}）`;
+    const baseCalOff = Number(L1[p] || 0) + Number(L2[p] || 0);
+    const wxC = Number(V17C[p] || 0), b3aC = Number(V17B[p] || 0);
+    const v17TipPart = hasV17
+      ? (HProt[p]
+        ? ` ＋ ≤5km高分保护 0.00${sdTempU(day)}${Math.abs(b3aC) > 1e-4 ? ` ＋ B3a真值残差 ${sdTempSg(b3aC, 2, day)}` : ""}`
+        : ` ＋ v17.4天气相似核 ${sdTempSg(wxC, 2, day)}${Math.abs(b3aC) > 1e-4 ? ` ＋ v17.5 B3a(${((G.v17_whitebox || {}).b3a || {}).band || "段"}) ${sdTempSg(b3aC, 2, day)}` : ""}`)
+      : "";
+    const bTip = (hasStationOffsets ? `L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 日历逐站偏置 ${sdTempSg(L2[p] || 0, 2, day)}${v17TipPart}` : "全队偏差") + aiExtra;
+    const sfluxRawNote = (useSfRow && det.GFS != null && det.GFS_SFLUX != null) ? `（13km GFS_SFLUX 原值；0.25° GFS 原值 ${sdTemp(det.GFS, 1, day)}）` : "";
+    const cTip = `原值 ${v == null ? "—" : sdTemp(v, 1, day)}${sfluxRawNote}（${prev ? `上一轮 ${sdTempV(prev[1], 1, day)}` : "无上一轮"}） · 总订正 ${b == null ? "—" : sdTempDiffV(b, 2, day)}（${bTip}）`;
     const maeV = MAEs[p];
-    const wm = WM[p] || {};
     const maeTipParts = [];
     if(wm.mae_source === "station") maeTipParts.push("站级收缩 MAE");
     else if(wm.mae_source === "fleet") maeTipParts.push("全队 MAE 兜底");
@@ -794,8 +813,22 @@ function sdNgrDetTable(day, G){
     const maeCell = maeV == null || !isFinite(Number(maeV))
       ? `<td class="mono muted">—</td>`
       : `<td class="mono" title="${sdEsc(maeTipParts.join(" · "))}">${sdTempDiff(Number(maeV), 2, day)}${wm.mae_source === "fleet" ? `<div class="muted sd-sub">全队</div>` : ""}</td>`;
-    const calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)}${b == null ? "" : ` <span class="${b > 0 ? "up" : b < 0 ? "down" : "flat"}">${sdTempDiffV(b, 2, day)}</span>`}`;
-    return `<tr class="${aiMeta ? aiMeta.rowCls : ""}"${aiMeta ? ` title="${sdEsc(aiMeta.desc)}"` : ""}><td><b>${sdEsc(SD_DET_LABEL[p] || p)}</b>${aiBadge}<div class="muted sd-sub">${sdEsc(p)}</div></td>
+    let calSub;
+    if(hasV17 && hasStationOffsets){
+      const baseCls = baseCalOff > 0.005 ? "up" : (baseCalOff < -0.005 ? "down" : "flat");
+      const wxTag = HProt[p]
+        ? `<span class="sd-wx-tag is-prot" title="≤5km高分模型，100%豁免粗网格天气核平移">≤5km保护</span>`
+        : `<span class="sd-wx-tag ${wxC > 0.005 ? "is-warm" : (wxC < -0.005 ? "is-cool" : "is-flat")}" title="v17.4 天气状态相似核平移">天气${sdTempDiffV(wxC, 2, day)}</span>`;
+      const b3aTag = Math.abs(b3aC) > 1e-3
+        ? ` <span class="sd-wx-tag ${b3aC > 0 ? "is-warm" : "is-cool"}" title="v17.5 B3a 远近端闭日真值残差补偿">B3a${sdTempDiffV(b3aC, 2, day)}</span>`
+        : "";
+      calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)} · 日历<span class="${baseCls}">${sdTempDiffV(baseCalOff, 2, day)}</span> ${wxTag}${b3aTag}`;
+    } else {
+      calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)}${b == null ? "" : ` <span class="${b > 0 ? "up" : b < 0 ? "down" : "flat"}">${sdTempDiffV(b, 2, day)}</span>`}`;
+    }
+    const dispProdKey = useSfRow ? "GFS_SFLUX" : p;
+    const sfluxBadge = useSfRow ? ` <span class="pill" style="font-size:10px;padding:0 5px" title="因果 MAE 胜出，已自动切换至 13km GFS_SFLUX 通量格点">13km通量</span>` : "";
+    return `<tr class="${aiMeta ? aiMeta.rowCls : ""}"${aiMeta ? ` title="${sdEsc(aiMeta.desc)}"` : ""}><td><b>${sdEsc(SD_DET_LABEL[dispProdKey] || SD_DET_LABEL[p] || p)}</b>${aiBadge}${sfluxBadge}<div class="muted sd-sub">${sdEsc(dispProdKey)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮：起报当地 ${init ? sdLocal(init, true) : "—"}（${init ? `${String(init).slice(11, 13)}Z` : "—"}）`)}">${init ? sdLocal(init, true) : "—"}</div>${nextInit ? `<div class="muted sd-sub sd-next" title="${sdEsc(`下一轮（${nextInit.toISOString().slice(11, 13)}Z）：预计被 P0 用上的当地时间（按这家在本站的节奏推算）`)}">${sdLocal(due.toISOString(), true)}${late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>` : ""}</td>
       ${wCell}
       ${maeCell}
@@ -829,9 +862,12 @@ function sdNgrDetTable(day, G){
   const fHeroPill = G.f_c != null
     ? ` <span class="pill" style="background:rgba(245,158,11,.15);color:#d97706;border:1px solid rgba(245,158,11,.42);font-weight:800;font-size:12.5px;vertical-align:middle" title="确定性预报逆 MAE² 加权中心 F（本表最终输出）">确定性中心 F ${sdTemp(G.f_c, 2, day)}</span>`
     : "";
+  const wxDetNote = (hasV17 && G.v17_whitebox)
+    ? ` · <b>含天气核+B3a 净拉动 ${sdTempSg(G.v17_whitebox.det_wx_pull_c || 0, 2, day)}</b>`
+    : "";
   return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}${fHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</span></div>
-    <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th title="${sdEsc(wHeadTip)}">权重</th><th title="站点收缩 MAE（缺站级时用全队 MAE 兜底）；悬停单格看有效 MAE 与 GFS_SFLUX 切换">MAE</th><th title="${hasStationOffsets ? "粗体＝去偏后（实际进 P0 的值）；小字＝当日最高原值＋去偏订正（L1 地形＋L2 逐站收缩偏置）" : "粗体＝去偏后；小字＝原值＋全队偏差"}">校准中心</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">确定性中心 F（逆 MAE² 加权均值）<b style="color:#d97706;font-size:13px">${sdTemp(G.f_c, 2, day)}</b> · 内部离散 SD<sub>w</sub> ${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 对集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} 取差 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 ${sdTempSg(ct.f_pull_c, 2, day)} · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ ${sdTemp(G.mu_c, 2, day)}，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
+    <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th title="${sdEsc(wHeadTip)}">权重</th><th title="站点收缩 MAE（缺站级时用全队 MAE 兜底）；悬停单格看有效 MAE 与 GFS_SFLUX 切换">MAE</th><th title="${hasStationOffsets ? "粗体＝最终进入 P0 合成的值（各行×权重严格等于表头 F）；小字＝原值＋L1/L2日历底盘＋v17.4天气相似核＋v17.5 B3a段补偿" : "粗体＝去偏后；小字＝原值＋全队偏差"}">校准中心</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="muted sd-sub">确定性中心 F（逆 MAE² 加权均值，与上表各行×权重严格相等）<b style="color:#d97706;font-size:13px">${sdTemp(G.f_c, 2, day)}</b>${wxDetNote} · 内部离散 SD<sub>w</sub> ${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 对集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} 取差 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 ${sdTempSg(ct.f_pull_c, 2, day)} · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ ${sdTemp(G.mu_c, 2, day)}，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +951,9 @@ function sdModels(day){
     return `<div class="muted sd-sub sd-next" title="${sdEsc(tipAt)}">${N.next_due_utc ? sdLocal(N.next_due_utc, true) : sdLocal(N.next_init_utc, true)}${late != null && late > 0 ? ` <span style="color:var(--amber)">晚 ${sdN(late, 1)} h</span>` : ""}</div>`;
   };
   const ensMaeMap = G.ens_mae || {}, ensMaeSrcMap = G.ens_mae_source || {}, ensSkillMap = G.ens_skill_mult || {};
+  const ensFinMap = G.ens_final_centres || {}, ensBoMap = G.ens_band_offsets_c || {};
+  const ensV17Raw = G.ens_v17_raw_c || {}, ensV17Net = G.ens_v17_net_c || {}, ensS3bDed = G.ens_v17_s3b_deduct_c || {}, ensB3aMap = G.ens_b3a_c || {}, ensHProt = G.ens_highres_protected || {};
+  const hasEnsV17 = Boolean(G.v17_whitebox && G.v17_whitebox.applied);
   const fdRepMap = (G.full_day_replaced_systems && typeof G.full_day_replaced_systems === "object") ? G.full_day_replaced_systems : {};
   const pmFiltSet = new Set(Array.isArray(G.post_midnight_filtered_systems) ? G.post_midnight_filtered_systems : []);
   const rows = allModels.slice().sort((a, b) => (shownW(b) || 0) - (shownW(a) || 0)).map(m => {
@@ -951,13 +990,30 @@ function sdModels(day){
       maeCell = `<td class="mono" title="${sdEsc(tips.join(" · "))}">${sdTempDiff(Number(m.rmse_c), 2, day)}<div class="muted sd-sub">RMSE</div></td>`;
     }
     const rawMean = raw && raw.mean_c != null && isFinite(Number(raw.mean_c)) ? Number(raw.mean_c) : null;
-    const calOff = (m.calibrated_centre_c != null && rawMean != null) ? Number(m.calibrated_centre_c) - rawMean : null;
-    const calSub = rawMean != null
-      ? `<div class="muted sd-sub">原 ${sdTempV(rawMean, 1, day)}${calOff == null ? "" : ` <span class="${calOff > 0 ? "up" : calOff < 0 ? "down" : "flat"}">${sdTempDiffV(calOff, 2, day)}</span>`}</div>`
-      : (raw && raw.members != null ? `<div class="muted sd-sub">${raw.members} 成员</div>` : "");
-    const cTip = rawMean != null
-      ? `原值均值 ${sdTemp(rawMean, 1, day)}${raw && raw.members != null ? `（${raw.members} 成员）` : ""} · 校准偏移 ${sdTempDiffV(calOff, 2, day)}`
-      : (isWn3 ? "p0_ngr 第 7 集合家族校准中心（64 成员）" : "校准层给出的分布中心（加宽核前）");
+    const baseCentre = m.calibrated_centre_c != null && isFinite(Number(m.calibrated_centre_c)) ? Number(m.calibrated_centre_c) : null;
+    const dispCentre = (served && ensFinMap[fam] != null && isFinite(Number(ensFinMap[fam]))) ? Number(ensFinMap[fam]) : baseCentre;
+    const calOff = (dispCentre != null && rawMean != null) ? dispCentre - rawMean : null;
+    const wxNet = Number(ensV17Net[fam] || 0), wxRaw = Number(ensV17Raw[fam] || 0), s3bDed = Number(ensS3bDed[fam] || 0), b3aE = Number(ensB3aMap[fam] || 0), boE = Number(ensBoMap[fam] || 0);
+    let calSub = "";
+    if(hasEnsV17 && served && dispCentre != null){
+      const base60d = rawMean != null ? (dispCentre - wxNet - b3aE - rawMean) : null;
+      const wxBadge = ensHProt[fam]
+        ? `<span class="sd-wx-tag is-prot" title="5km高分集合，免粗网格天气核平移">5km保护</span>`
+        : `<span class="sd-wx-tag ${wxNet > 0.005 ? "is-warm" : (wxNet < -0.005 ? "is-cool" : "is-flat")}" title="${sdEsc(`v17.4天气核 ${sdTempSg(wxRaw, 2, day)}${Math.abs(s3bDed) > 1e-3 ? `（同向S3b重叠核销 ${sdTempSg(-s3bDed, 2, day)} → 净移 ${sdTempSg(wxNet, 2, day)}）` : ""}`)}">天气${sdTempDiffV(wxNet, 2, day)}</span>`;
+      const b3aBadge = Math.abs(b3aE) > 1e-3 ? ` <span class="sd-wx-tag ${b3aE > 0 ? "is-warm" : "is-cool"}" title="v17.5 B3a 远近端闭日真值残差补偿">B3a${sdTempDiffV(b3aE, 2, day)}</span>` : "";
+      calSub = `<div class="muted sd-sub">${rawMean != null ? `原 ${sdTempV(rawMean, 1, day)} · 60d<span class="${(base60d || 0) > 0.005 ? "up" : (base60d || 0) < -0.005 ? "down" : "flat"}">${sdTempDiffV(base60d || 0, 2, day)}</span> ` : ""}${wxBadge}${b3aBadge}</div>`;
+    } else {
+      calSub = rawMean != null
+        ? `<div class="muted sd-sub">原 ${sdTempV(rawMean, 1, day)}${calOff == null ? "" : ` <span class="${calOff > 0 ? "up" : calOff < 0 ? "down" : "flat"}">${sdTempDiffV(calOff, 2, day)}</span>`}</div>`
+        : (raw && raw.members != null ? `<div class="muted sd-sub">${raw.members} 成员</div>` : "");
+    }
+    const cTip = [
+      rawMean != null ? `原值均值 ${sdTemp(rawMean, 1, day)}${raw && raw.members != null ? `（${raw.members} 成员）` : ""}` : (isWn3 ? "p0_ngr 第 7 集合家族校准中心（64 成员）" : "最终入池集合中心"),
+      baseCentre != null ? `60d单系统校准中心 ${sdTemp(baseCentre, 2, day)}${Math.abs(boE) > 1e-4 ? ` · 段/时次修正 ${sdTempSg(boE, 2, day)}` : ""}` : "",
+      hasEnsV17 ? (ensHProt[fam] ? "v17.4：5km高分保护 0.00" : `v17.4天气核：裸移 ${sdTempSg(wxRaw, 2, day)}${Math.abs(s3bDed) > 1e-3 ? ` − S3b同向重叠核销 ${sdTempDiff(s3bDed, 2, day)} ＝ 净移 ${sdTempSg(wxNet, 2, day)}` : ""}`) : "",
+      hasEnsV17 && Math.abs(b3aE) > 1e-4 ? `v17.5 B3a段真值补偿：${sdTempSg(b3aE, 2, day)}` : "",
+      dispCentre != null ? `最终入 μ_E 中心：${sdTemp(dispCentre, 2, day)}` : "",
+    ].filter(Boolean).join(" · ");
     return `<tr class="${isWn3 ? "det-row-wn3" : ""}"${m.dropped ? ' style="opacity:.6"' : ""}><td><b>${sdEsc(isWn3 ? "WeatherNext 3 集合" : m.system_id)}</b>${wn3Pill}${tag}<div class="muted sd-sub">${sdEsc(fam)}</div></td>
       <td class="mono"><div title="${sdEsc(`这一轮（${m.run_cycle || "—"}）：起报的当地时间${newRun ? `；上期 ${sdLocal(pv.run_init_utc, true)}` : ""}`)}">${m.run_init_utc ? sdLocal(m.run_init_utc, true) : "—"}${newRun ? ' <span class="pill">新 run</span>' : ""}</div>${nextRun(m.system_id)}</td>
       <td class="mono">${sdEsc(m.lead_bucket || "—")}</td>
@@ -968,7 +1024,7 @@ function sdModels(day){
           : "分布回归的家族权重（宪章 281，每日拟合），在入座家族里归一";
       })() : weightWhy)}"><div class="sd-wbar${isWn3 ? " sd-wbar-wn3" : ""}"><i style="width:${(100 * (shownW(m) || 0) / wmax).toFixed(1)}%"></i></div><span class="mono">${sdPc(shownW(m))}</span>${served ? "" : pv ? dv(m.weight, pv.weight, 1, "点", 100) : ""}${m.seated || m.dropped ? "" : ' <span class="pill red">未入座</span>'}</td>
       ${maeCell}
-      <td class="mono" title="${sdEsc(cTip)}"><b>${sdTemp(m.calibrated_centre_c, 2, day)}</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "", sdIsF(day) ? 9 / 5 : 1) : ""}${calSub}</td>
+      <td class="mono" title="${sdEsc(cTip)}"><b>${sdTemp(dispCentre, 2, day)}</b>${pv ? dv(m.calibrated_centre_c, pv.calibrated_centre_c, 2, "", sdIsF(day) ? 9 / 5 : 1) : ""}${calSub}</td>
       <td class="mono">${runSteps(m.system_id)}</td></tr>`;
   }).join("");
   const W = p0.width || {}, Bg = p0.bridge || {}, CT = G.centre_terms || {};

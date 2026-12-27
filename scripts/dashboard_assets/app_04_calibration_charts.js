@@ -3112,6 +3112,34 @@ function sdNgrBlock(g, distMeanC){
     }
     return pills.join("");
   })();
+  const wb17 = (g.v17_whitebox && typeof g.v17_whitebox === "object") ? g.v17_whitebox : null;
+  const v17HeroPill = (() => {
+    if(!wb17) return "";
+    if(!wb17.applied){
+      return `<span class="sd-wx-pill is-warn" title="${sdEsc(`天气相似核未激活（${wb17.reason || "missing_ledger"}），已无损回退至 v16 日历滚动窗口`)}">天气核未激活 · 回退日历窗</span>`;
+    }
+    const dMu = Number(wb17.mu_p0_wx_pull_c || 0);
+    const dF = Number(wb17.det_wx_pull_c || 0);
+    const dE = Number(wb17.ens_wx_pull_c || 0);
+    const t4 = Array.isArray(wb17.target4_vec) ? wb17.target4_vec : [];
+    const dtrC = t4.length >= 2 && isFinite(Number(t4[1])) ? Number(t4[1]) : null;
+    const wxTag = dtrC == null ? "" : (dtrC <= 2.2 ? "阴雨/锁云小温差" : (dtrC >= 8.5 ? "晴干大温差" : "常态温差"));
+    const b3a = wb17.b3a || {};
+    const b3aNote = b3a.applied ? ` + ${b3a.band}段B3a` : "";
+    const noMetarNote = wb17.metar_hit === false ? ` · 仅4D预报核` : "";
+    const tone = dMu > 0.03 ? "is-warm" : (dMu < -0.03 ? "is-cool" : "is-flat");
+    const actVerb = dMu > 0.03 ? "托举" : (dMu < -0.03 ? "压温" : "微调");
+    const pillTip = [
+      `天气相似核（${wb17.variant || "v17.5"}）：按今日天气状态检索历史同款天气纠偏`,
+      `对确定性中心 F 净拉动：${sdTempSg(dF, 2)}（v17.4 粗网格 ${sdTempSg(wb17.det_v17_4_pull_c || 0, 2)} ＋ B3a ${sdTempSg(wb17.det_b3a_pull_c || 0, 2)}）`,
+      `对全球集合中心 μ_E 净拉动：${sdTempSg(dE, 2)}（v17.4 去S3b重叠后 ${sdTempSg(wb17.ens_v17_4_pull_c || 0, 2)} ＋ B3a ${sdTempSg(wb17.ens_b3a_pull_c || 0, 2)}）`,
+      `对 P0 回归中心 μ 总净贡献：${sdTempSg(dMu, 2)}`,
+      dtrC != null ? `今日预测昼夜温差 DTR：${sdTempDiff(dtrC, 1)}（${wxTag}）` : "",
+      `2yr ECMWF 气团双重差分锚：${sdTempSg(wb17.anc_did_c || 0, 2)}${wb17.metar_hit ? "" : "（缺实时METAR，置 0）"}`,
+      "点击下方「天气相似核寻源账本」查看历史同款天气日 vs 近期日历日打擂明细",
+    ].filter(Boolean).join("\n");
+    return `<span class="sd-wx-pill ${tone}" title="${sdEsc(pillTip)}">天气核${b3aNote}${actVerb} <b>${sdTempSg(dMu, 2)}</b> <span class="sd-wx-pill-sub">(F ${sdTempSg(dF, 2)} / μ<sub>E</sub> ${sdTempSg(dE, 2)}${wxTag ? ` · ${wxTag}` : ""}${noMetarNote})</span></span>`;
+  })();
   const tip = `宪章 281${g.rule ? `（${g.rule}）` : ""}：${v16SummaryTip ? `${v16SummaryTip}。\n` : ""}`
     + `最终中心 ${sdTemp(g.mu_c, 2)} · 波动宽度 ${sdTempDiff(g.sd_c, 2)}${g.df != null ? ` · df ${sdN(g.df, 1)}` : ""} · 日照 ${sdSg(g.radiation_standardised, 2)}σ${radSlopeText}\n`
     + Object.entries(g.family_moments || {}).map(([f, v]) => `${f} ${sdTempV(v[0], 2)}±${sdTempDiff(v[1], 2)}`).join("\n")
@@ -3189,12 +3217,12 @@ function sdNgrBlock(g, distMeanC){
           + step("分布均值 → 交付", sdTemp(Number(distMeanC), 2), "最终分桶期望 E[T_max | P0]，严格等于右侧交付给 Stage-A 的温度中心", "is-sum")
         + `</div>`
       : "";
-    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">如何算出回归中心 <b>${sdTemp(g.mu_c, 2)}</b>${hasDistBridge ? ` → 交付均值 <b>${sdTemp(Number(distMeanC), 2)}</b>` : ""}</span>` : ""}</div>`
+    bodyHtml = `<div class="sd-ngr-sec sd-ngr-sec-head"><div><b>均值</b>${fPct != null ? ` · <span class="muted">如何算出回归中心 <b>${sdTemp(g.mu_c, 2)}</b>${hasDistBridge ? ` → 交付均值 <b>${sdTemp(Number(distMeanC), 2)}</b>` : ""}</span>` : ""}</div>${v17HeroPill}</div>`
       + eqHtml
       + distBridgeHtml
       + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> ${p0VarVal != null ? `<b>${p0VarVal}${p0VarU}</b> · ` : ""}宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {
-    bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml}</div>`;
+    bodyHtml = `<div class="sd-cons-p"><b>均值</b> ${sdTemp(g.mu_c, 2)}（${detSummary}） · <b>方差</b> 宽度 ${sdTempDiff(g.sd_c, 2)}${v16GuardHtml} ${v17HeroPill}</div>`;
   }
   const bNum = s => { const m = String(s || "").match(/-?\d+(?:\.\d+)?/); return m ? Number(m[0]) : Infinity; };
   const bList = ((g.move && g.move.buckets) || g.buckets || [])
@@ -3206,7 +3234,144 @@ function sdNgrBlock(g, distMeanC){
     `<span class="sd-ngr-bchip${b.post >= bMax - 1e-9 ? " is-top" : ""}">${sdEsc(b.bucket)} <b>${sdPc(b.post, 1)}</b></span>`
   ).join("");
   const bTable = bChips ? `<div class="sd-ngr-sec" style="margin-top:5px"><b>分布</b></div><div class="sd-ngr-buckets" title="最终盘前概率分布">${bChips}</div>` : "";
-  return `<div class="sd-cons" title="${sdEsc(tip)}">${bodyHtml}${bTable}</div>`;
+  const wxDrawer = sdV17AnalogDrawer(g);
+  return `<div class="sd-cons" title="${sdEsc(tip)}">${bodyHtml}${bTable}${wxDrawer}</div>`;
+}
+function sdSwitchWxDuel(btn, key){
+  const root = btn && btn.closest ? btn.closest(".sd-wx-drawer") : null;
+  if(!root) return;
+  root.querySelectorAll(".sd-wx-tab").forEach(el => el.classList.toggle("on", el.getAttribute("data-m") === key));
+  root.querySelectorAll(".sd-wx-pane").forEach(el => { el.style.display = el.getAttribute("data-m") === key ? "" : "none"; });
+}
+function sdV17AnalogDrawer(g){
+  const wb = g && g.v17_whitebox;
+  if(!wb || typeof wb !== "object") return "";
+  if(!wb.applied){
+    return `<div class="sd-wx-fallback"><b>天气相似核（${sdEsc(wb.variant || "v17.5")}）未激活</b>：${sdEsc(wb.reason || "缺少账本")} → 本帧 100% 无损使用 v16 日历滚动窗口。</div>`;
+  }
+  const mLbl = m => {
+    const detMap = typeof SD_DET_LABEL !== "undefined" ? SD_DET_LABEL : {};
+    const famMap = typeof NGR_FAM_LABEL !== "undefined" ? NGR_FAM_LABEL : {};
+    if(m === "GFS_SFLUX") return "GFS 通量格 (13km)";
+    return detMap[m] || famMap[m] || m;
+  };
+  const t4 = Array.isArray(wb.target4_vec) ? wb.target4_vec : [];
+  const sc4 = Array.isArray(wb.scale_target4) ? wb.scale_target4 : [2.5, 1.5, 2.0, 0.4];
+  const fl4 = Array.isArray(wb.phys_floors_target4) ? wb.phys_floors_target4 : [2.5, 1.5, 2.0, 0.4];
+  const dtrVal = t4[1] != null && isFinite(Number(t4[1])) ? Number(t4[1]) : null;
+  const dtrRegime = dtrVal == null ? "—" : (dtrVal <= 2.2 ? "阴雨/锁云态" : (dtrVal >= 8.5 ? "晴干大温差态" : "过渡常态"));
+  const advVal = t4[2] != null && isFinite(Number(t4[2])) ? Number(t4[2]) : null;
+  const dtrSrcTxt = wb.dtr_source === "regional_point_runs_ro" ? "区域侧车小时曲线实取" : (wb.dtr_source === "caller" ? "实时传入" : "站点历史中位兜底");
+
+  const t1 = wb.tier1_detail || null;
+  let t1Html = "";
+  if(t1){
+    const wspd = (t1.u_wind_mps != null && t1.v_wind_mps != null) ? Math.hypot(Number(t1.u_wind_mps), Number(t1.v_wind_mps)) : null;
+    const wdir = (wspd != null && wspd > 0.15) ? Math.round((Math.atan2(-Number(t1.u_wind_mps), -Number(t1.v_wind_mps)) * 180 / Math.PI + 360) % 360) : null;
+    const windStr = wspd == null ? "—" : (wspd <= 0.15 ? "静风" : `${wdir}° ${wspd.toFixed(1)}m/s`);
+    const obsTime = t1.valid_at_utc ? `${String(t1.valid_at_utc).slice(5, 16).replace("T", " ")}Z` : "最新实况";
+    t1Html = `<div class="sd-wx-t1">`
+      + `<div class="sd-wx-t1-h"><b>① 2年跨季气团双重差分锚（ECMWF Tier-1 6D DiD）</b><span class="muted">实况报 ${sdEsc(obsTime)}（≤决策−60s）· 历史池 ${t1.n_pool_days ?? "—"} 天 / 有效 ${sdN(t1.neff_did, 1)} 场</span></div>`
+      + `<div class="sd-wx-t1-row">`
+        + `<span class="sd-wx-kv">露点 <b>${sdTemp(t1.td_c, 1)}</b>（干湿差 DD <b>${sdTempDiff(t1.dd_safe_c, 1)}</b>）</span>`
+        + `<span class="sd-wx-kv">气压 <b>${t1.slp_hpa != null ? `${Number(t1.slp_hpa).toFixed(0)} hPa` : "—"}</b></span>`
+        + `<span class="sd-wx-kv">风矢量 <b>${sdEsc(windStr)}</b></span>`
+        + `<span class="sd-wx-eq">同气团2yr偏差 <b>${sdTempSg(t1.b_2yr_cur_c, 2)}</b> − 近40d平均气团偏差 <b>${sdTempSg(t1.b_2yr_bg40_c, 2)}</b> ＝ 裸差 <b>${sdTempSg(t1.est_did_raw_c, 2)}</b> → 收缩后气团锚 <b class="${Number(wb.anc_did_c) > 0.01 ? "up" : Number(wb.anc_did_c) < -0.01 ? "down" : ""}">${sdTempSg(wb.anc_did_c, 2)}</b></span>`
+      + `</div>`
+    + `</div>`;
+  } else if(wb.metar_hit){
+    t1Html = `<div class="sd-wx-t1"><b>① 2年跨季气团双重差分锚（ECMWF Tier-1 6D DiD）</b>：实况 METAR 已命中（≤决策−60s）→ 收缩后气团锚 <b class="${Number(wb.anc_did_c) > 0.01 ? "up" : Number(wb.anc_did_c) < -0.01 ? "down" : ""}">${sdTempSg(wb.anc_did_c, 2)}</b> <span class="muted">（新编译轮次自动展示露点/气压/风矢量与 2yr−40d 差分细项）</span></div>`;
+  } else {
+    t1Html = `<div class="sd-wx-t1 is-amber"><b>① 2年跨季气团锚（Tier-1 6D）</b>：当帧未取到 ≤决策−60s 完整 4 要素 METAR，气团锚安全置 <b>0.00${sdTempU()}</b>（仅运行下方 120d 4D 纯预报天气核）。</div>`;
+  }
+
+  const duels = wb.model_duels || {};
+  const order = (Array.isArray(wb.duel_order) && wb.duel_order.length ? wb.duel_order : Object.keys(duels)).filter(k => duels[k]);
+  let duelHtml = "";
+  if(order.length){
+    const tabs = order.map((mk, idx) => {
+      const fn = (duels[mk] || {}).funnel || {};
+      const sh = Number(fn.shift_c || 0);
+      const cls = sh > 0.01 ? "up" : (sh < -0.01 ? "down" : "muted");
+      return `<button type="button" class="sd-wx-tab${idx === 0 ? " on" : ""}" data-m="${sdEsc(mk)}" onclick="sdSwitchWxDuel(this,'${sdEsc(mk)}')">${sdEsc(mLbl(mk))} <b class="${cls}">${sdTempSg(sh, 2)}</b></button>`;
+    }).join("");
+
+    const renderRows = (arr, isAnalog) => {
+      if(!Array.isArray(arr) || !arr.length) return `<tr><td colspan="4" class="muted">暂无满门槛历史闭日样本</td></tr>`;
+      return arr.map(r => {
+        const x = Array.isArray(r.x4) ? r.x4 : [];
+        const w = Number(r.w_analog || 0);
+        const wPct = Math.max(2, Math.min(100, Math.round(w * 100)));
+        const res = Number(r.resid_vs_bcal_c || 0);
+        const resCls = res > 0.05 ? "up" : (res < -0.05 ? "down" : "flat");
+        return `<tr>`
+          + `<td class="mono">${sdEsc(String(r.date || "").slice(5))}</td>`
+          + `<td class="mono">${x[0] != null ? sdTemp(x[0], 1) : "—"} <span class="muted">/ 差${x[1] != null ? sdTempDiff(x[1], 1) : "—"}</span></td>`
+          + `<td class="mono ${resCls}" title="${sdEsc(`当日原始误差(真值−预报) ${sdTempSg(r.err_c, 2)}，相对日历底盘残差 ${sdTempSg(res, 2)}`)}"><b>${sdTempSg(res, 2)}</b></td>`
+          + `<td><div class="sd-wx-wcell"><div class="sd-wx-wbar${isAnalog ? " is-hi" : ""}"><i style="width:${wPct}%"></i></div><span class="mono">${w.toFixed(2)}</span></div></td>`
+        + `</tr>`;
+      }).join("");
+    };
+
+    const panes = order.map((mk, idx) => {
+      const d = duels[mk] || {};
+      const fn = d.funnel || {};
+      const sh = Number(fn.shift_c || 0);
+      const shCls = sh > 0.01 ? "up" : (sh < -0.01 ? "down" : "");
+      return `<div class="sd-wx-pane" data-m="${sdEsc(mk)}" style="${idx === 0 ? "" : "display:none"}">`
+        + `<div class="sd-wx-funnel">`
+          + `<span>日历底盘 b<sub>cal</sub> <b>${sdTempSg(fn.b_cal_c || 0, 2)}</b></span>`
+          + `<span class="muted">｜</span>`
+          + `<span>2yr气团迁移 <b>${sdTempSg(fn.dxfer_c || 0, 2)}</b></span>`
+          + `<span>＋ 裸天气残差 <b>${sdTempSg(fn.raw_est_c || 0, 2)}</b> × 过程/信噪收缩 <b>${Math.round(100 * Number(fn.shrink_mult || 0))}%</b> <span class="muted">(${fn.n_days ?? 0}天折算 ${sdN(fn.neff, 1)} 场独立天气)</span></span>`
+          + `<span>＝ 本模型天气核平移 <b class="${shCls}">${sdTempSg(sh, 2)}</b></span>`
+        + `</div>`
+        + `<div class="sd-wx-duel-grid">`
+          + `<div class="sd-wx-duel-col">`
+            + `<div class="sd-wx-col-h"><span>最近 5 个已闭日历日（传统日历窗视角）</span><span class="muted">不相似日自动降权</span></div>`
+            + `<table class="sd-wx-tbl"><thead><tr><th>日期</th><th>高温 / 昼夜差</th><th>相对底盘偏差</th><th>天气相似度</th></tr></thead><tbody>${renderRows(d.recent_calendar_5d, false)}</tbody></table>`
+          + `</div>`
+          + `<div class="sd-wx-duel-col is-analog">`
+            + `<div class="sd-wx-col-h"><span>历史 Top-5 同款天气日（天气相似核跨月检索）</span><span class="muted">主导纠偏方向</span></div>`
+            + `<table class="sd-wx-tbl"><thead><tr><th>日期</th><th>高温 / 昼夜差</th><th>相对底盘偏差</th><th>天气相似度</th></tr></thead><tbody>${renderRows(d.top_analog_5d, true)}</tbody></table>`
+          + `</div>`
+        + `</div>`
+      + `</div>`;
+    }).join("");
+
+    duelHtml = `<div class="sd-wx-duel-wrap">`
+      + `<div class="sd-wx-duel-bar"><b>② 历史同款天气 vs 近期日历日打擂台（120d TARGET_4D 池）</b><div class="sd-wx-tabs">${tabs}</div></div>`
+      + panes
+    + `</div>`;
+  }
+
+  const b3a = wb.b3a || {};
+  const b3aTxt = b3a.applied
+    ? `<b>已激活（${sdEsc(b3a.band)} 段，距结算 ≥12h）</b>：确定性 ${b3a.n_det_shifted || 0} 家 + 集合 ${b3a.n_ens_shifted || 0} 家按 45d 半衰严格闭日真值残差（eod_utc ≤ 决策时刻）完成 EB-SNR 补偿（均值 <b>${sdTempSg(b3a.mean_b3a_shift_c || 0, 2)}</b> → ΔF <b>${sdTempSg(wb.det_b3a_pull_c || 0, 2)}</b> / Δμ<sub>E</sub> <b>${sdTempSg(wb.ens_b3a_pull_c || 0, 2)}</b>）。`
+    : `<b>本段按规豁免（${sdEsc(b3a.band || "lt12")} 段）</b>：&lt;12h 短临盘完全交由 6.5d 短窗与日内实况接管，B3a 严格置 0 不重叠干预。`;
+
+  const dMu = Number(wb.mu_p0_wx_pull_c || 0);
+  const sumTone = dMu > 0.03 ? "up" : (dMu < -0.03 ? "down" : "");
+  return `<details class="sd-wx-drawer">`
+    + `<summary class="sd-wx-sum">`
+      + `<span class="sd-wx-sum-title">天气相似核寻源账本（${sdEsc(wb.variant || "v17.5")}）</span>`
+      + `<span class="sd-wx-sum-meta">今日4D指纹: 高温 <b>${t4[0] != null ? sdTemp(t4[0], 1) : "—"}</b> · 昼夜差 <b>${dtrVal != null ? sdTempDiff(dtrVal, 1) : "—"}</b> (${dtrRegime}) · 分歧 <b>${t4[3] != null ? sdTempDiff(t4[3], 2) : "—"}</b> ｜ 2yr气团锚 <b>${sdTempSg(wb.anc_did_c || 0, 2)}</b> ｜ 净拉动 F <b>${sdTempSg(wb.det_wx_pull_c || 0, 2)}</b> · μ<sub>E</sub> <b>${sdTempSg(wb.ens_wx_pull_c || 0, 2)}</b> → P0 <b class="${sumTone}">${sdTempSg(dMu, 2)}</b></span>`
+    + `</summary>`
+    + `<div class="sd-wx-body">`
+      + `<div class="sd-wx-fprint">`
+        + `<div class="sd-wx-fp-c"><span>预测最高温 fc_tmax</span><b>${t4[0] != null ? sdTemp(t4[0], 2) : "—"}</b><i>自适应尺子 ±${sdTempDiff(sc4[0], 2)} (地板 ${sdTempDiff(fl4[0], 1)})</i></div>`
+        + `<div class="sd-wx-fp-c"><span>预测昼夜温差 DTR<sub>fc</sub></span><b>${dtrVal != null ? sdTempDiff(dtrVal, 2) : "—"} · ${dtrRegime}</b><i>尺子 ±${sdTempDiff(sc4[1], 2)} · ${sdEsc(dtrSrcTxt)}</i></div>`
+        + `<div class="sd-wx-fp-c"><span>隔日预测变温 dT<sub>adv</sub></span><b>${advVal != null ? sdTempSg(advVal, 2) : "—"}</b><i>尺子 ±${sdTempDiff(sc4[2], 2)}${advVal === 0 ? ` · 账本截至 ${sdEsc(wb.ledger_ref_day || "已闭日")} 缺前日置0` : ""}</i></div>`
+        + `<div class="sd-wx-fp-c"><span>多模式分歧 σ<sub>ens</sub></span><b>${t4[3] != null ? sdTempDiff(t4[3], 2) : "—"}</b><i>尺子 ±${sdTempDiff(sc4[3], 2)} · 粗网格受调 ${wb.n_models_shifted || 0}/15 家</i></div>`
+      + `</div>`
+      + t1Html
+      + duelHtml
+      + `<div class="sd-wx-foot">`
+        + `<div><b>③ 远近端真值锚定补偿（v17.5 B3a）</b>：${b3aTxt}</div>`
+        + `<div class="muted" style="margin-top:3px"><b>≤5km 高分微物理保护铁律</b>：<code>WN3_0P05</code>、<code>GOOGLE_WN3</code> 及 ≤36h 区域高分（<code>HRRR / NBM / ICON_EU / MSM</code>）100% 豁免 v17.4 粗网格天气核平移，绝不拿粗网格历史残差涂抹高分局地微物理。</div>`
+      + `</div>`
+    + `</div>`
+  + `</details>`;
 }
 // User 2026-10-25 「…应该体现…挪动效果」: P1 shows its own update -- the root it
 // multiplied against what it serves (station_day_board._stage_move).  P0-M

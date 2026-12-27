@@ -2238,9 +2238,12 @@ def serve(
                 "anc_did_c": float(sh_res.get("anc_did_c", 0.0)),
                 "n_models_shifted": len(v17_shifts),
                 "mean_coarse_shift_c": round(float(np.mean(list(v17_shifts.values()))), 4) if v17_shifts else 0.0,
+                "coarse_shifts_c": {k: round(float(v), 4) for k, v in sorted(v17_shifts.items())},
                 "target4_vec": sh_res.get("target4_vec"),
                 "dtr_source": dtr_src,
                 "metar_hit": air_obs is not None,
+                "airmass_obs": dict(air_obs) if isinstance(air_obs, Mapping) else None,
+                "tier1_detail": sh_res.get("tier1_detail"),
                 "ledger_ref_day": str(led_eff.get("ref_day") or ""),
                 "b3a_band_shift": {
                     "applied": bool(b3a_res.get("applied")),
@@ -2249,6 +2252,8 @@ def serve(
                     "n_det_shifted": len(b3a_det_shifts),
                     "n_ens_shifted": len(b3a_ens_shifts),
                     "mean_b3a_shift_c": round(float(np.mean(all_b3a_vals)), 4) if all_b3a_vals else 0.0,
+                    "det_shifts_c": {k: round(float(v), 4) for k, v in sorted(b3a_det_shifts.items())},
+                    "ens_shifts_c": {k: round(float(v), 4) for k, v in sorted(b3a_ens_shifts.items())},
                 },
             }
         else:
@@ -2303,6 +2308,8 @@ def serve(
                 if fam_k in _pas.CANONICAL_6_FAMS and isinstance(sb_v, (int, float)) and math.isfinite(float(sb_v)):
                     s3b_by_fam.setdefault(fam_k, []).append(float(sb_v))
         adj_moments = dict(adj_moments)
+        ens_net_v17_shifts_c: dict[str, float] = {}
+        ens_s3b_deduct_c: dict[str, float] = {}
         for fam_k, delta_c in v17_shifts.items():
             if fam_k in _pas.CANONICAL_6_FAMS and fam_k in adj_moments:
                 orig_mu, orig_sd = float(adj_moments[fam_k][0]), float(adj_moments[fam_k][1])
@@ -2314,11 +2321,19 @@ def serve(
                     orig_mu=orig_mu,
                     soft_cap_c=s3b_cap_c,
                 )
+                net_d = mu_shifted - orig_mu
+                ens_net_v17_shifts_c[fam_k] = round(float(net_d), 4)
+                if abs(delta_c - net_d) > 1e-5:
+                    ens_s3b_deduct_c[fam_k] = round(float(delta_c - net_d), 4)
                 adj_moments[fam_k] = (mu_shifted, orig_sd)
         for fam_k, delta_c in b3a_ens_shifts.items():
             if fam_k in _pas.B3A_ENS_MODELS and fam_k in adj_moments:
                 orig_mu, orig_sd = float(adj_moments[fam_k][0]), float(adj_moments[fam_k][1])
                 adj_moments[fam_k] = (orig_mu + delta_c, orig_sd)
+        if isinstance(v17_diag, dict):
+            v17_diag["ens_net_v17_shifts_c"] = dict(sorted(ens_net_v17_shifts_c.items()))
+            if ens_s3b_deduct_c:
+                v17_diag["ens_s3b_overlap_deduct_c"] = dict(sorted(ens_s3b_deduct_c.items()))
     L = lead_covariate(hours_to_settlement)
     rp_map = fit.get("station_rad_prior") or {}
     rp_val = float(rp_map.get(station_id, rp_map.get(st_u, 0.0))) if station_id else 0.0
@@ -2417,6 +2432,7 @@ def serve(
         "fit_verdict": verdict,
         "deterministic": det_systems,
         "family_moments": moments,
+        "adj_family_moments": {str(k): [round(float(v[0]), 6), round(float(v[1]), 6)] for k, v in adj_moments.items()},
         "family_priors": {FAMILIES[i]: round(adj_priors[i], 6) for i in range(len(FAMILIES)) if FAMILIES[i] in adj_moments},
         "fit_families": list(fitted_families),
         "wn3_family_seated": wn3_seated,

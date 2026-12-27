@@ -1736,6 +1736,8 @@ function ngrOverviewSection(){
   if(!G.available) return "";
   const F = G.fleet || {}, fw = G.walk_forward || {}, ls = fw.logscore || {};
   const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const isV17 = Boolean(G.is_v17 || G.v17_analog_shift || (F.v17_live && F.v17_live.present_n > 0));
+  const V17M = G.v17_analog_shift || {}, V17L = F.v17_live || {};
   const softCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
   const gLive = F.v16_guard_live || {};
   const famCnt = (G.families || []).length || 6;
@@ -2087,6 +2089,8 @@ function ngrDistributionSection(){
   const states = Object.entries(F.states || {}).map(([k, n]) => `${h(k === "SERVED" ? "在服务" : k)} ${n}`).join(" · ");
   const bands = Object.entries(fw.by_band || {}).map(([k, v]) => `<tr><td>${h(NGR_BAND[k] || k)}</td><td class="mono">${n3(v.delta_logscore)}</td><td class="mono">${v.n}</td></tr>`).join("");
   const isV16 = Boolean(G.is_v16 || G.full_day_ensemble_guard || G.half_bucket_llshift_soft_cap_c != null);
+  const isV17 = Boolean(G.is_v17 || G.v17_analog_shift || (F.v17_live && F.v17_live.present_n > 0));
+  const V17M = G.v17_analog_shift || {}, V17L = F.v17_live || {};
   const softCap = G.half_bucket_llshift_soft_cap_c != null ? Number(G.half_bucket_llshift_soft_cap_c) : null;
   const cop = G.copula_calibrator || {}, copMeta = G.copula_meta || {}, v16TC = G.v16_transform_counts || {};
   const copLabel = copMeta.calibrator === "SmoothUnitCopulaCalibrator"
@@ -2117,14 +2121,53 @@ function ngrDistributionSection(){
   Object.entries(fw.by_band || {}).forEach(([k, v]) => {
     if(v && v.delta_logscore != null && Number(v.delta_logscore) >= 0) p0Reds.push(`${NGR_BAND[k] || k} 未优于单用集合`);
   });
+  if(isV17 && V17M.ledger_verified === false) p0Reds.push("v17 天气相似核账本 SHA256 校验失败");
+  const advAct = ((V17L.t4_nonzero || {}).dT_adv || {}).pct;
+  if(isV17 && advAct != null && Number(advAct) < 5) p0Ambers.push(`4D·dT_adv 隔日变温激活 ${advAct}%（账本仅含 <${V17M.ledger_ref_day || "ref_day"} 已闭日）`);
   const lsSt = fw.verdict === "PASS" && ls.delta != null && Number(ls.delta) <= -0.02 ? ["good", "更准"] : (fw.verdict === "PASS" ? ["warn", "微优"] : ["bad", "未过"]);
   const srvSt = F.station_days && F.served != null ? (F.served >= F.station_days ? ["good", "满编"] : ["bad", "缺口"]) : ["muted", "—"];
   const p0Rule = G.rule || (typeof curP0Rule === "function" ? curP0Rule() : "P0");
+  const v17AuditHtml = (() => {
+    if(!isV17) return "";
+    const nz = V17L.t4_nonzero || {};
+    const dimLabels = [["fc_tmax", "预测高温 fc_tmax"], ["DTR_fc", "预测昼夜差 DTR_fc"], ["dT_adv", "隔日变温 dT_adv"], ["sigma_ens_fc", "多模式分歧 σ_ens"]];
+    const dimChips = dimLabels.map(([k, lbl]) => {
+      const item = nz[k] || {};
+      const pct = item.pct;
+      const cls = pct == null ? "muted" : (pct >= 80 ? "green" : (pct >= 15 ? "amber" : "amber"));
+      return `<span class="pill ${cls}" title="${h(`${lbl} 非零激活 ${item.n ?? 0}/${V17L.t4_seen_n ?? 0} 站日`)}">${h(lbl)}: <b>${pct == null ? "—" : `${pct}%`}</b></span>`;
+    }).join(" ");
+    const topSh = (V17L.top_shifted || []).map(r => {
+      const msh = Number(r.mean_coarse_shift_c || 0);
+      const b3s = Number(r.mean_b3a_shift_c || 0);
+      const cls = (msh + b3s) >= 0 ? "up" : "down";
+      const dtrTxt = Array.isArray(r.target4_vec) && r.target4_vec[1] != null ? `DTR ${Number(r.target4_vec[1]).toFixed(1)}°C` : "";
+      const b3Txt = r.b3a_applied ? `+B3a(${r.b3a_band}) ${n3(b3s)}°C` : "";
+      return `<button type="button" class="lc-issue-st" style="margin-right:8px;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card)" onclick="if(typeof sdJumpToStation==='function')sdJumpToStation('${h(r.station_id)}')" title="${h(`点击打开 ${r.station_id} 站日页查看天气相似核寻源账本\n2yr气团锚 ${n3(r.anc_did_c)}°C · ${dtrTxt}`)}"><b>${h(r.station_id)}</b> <span class="muted">${h(String(r.event_date || "").slice(5))}</span> <b class="${cls}">${n3(msh)}°C</b>${b3Txt ? ` <span class="muted">${h(b3Txt)}</span>` : ""}</button>`;
+    }).join("");
+    return `<div class="card" style="margin-top:8px;padding:10px 12px">`
+      + `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">`
+        + `<div><b>天气相似核 &amp; B3a 远近端真值补偿激活审计（${h(V17M.variant || "V17_5_DID_TARGET_4D_B3A_FN")}）</b></div>`
+        + `<div style="display:flex;gap:6px;flex-wrap:wrap">`
+          + `<span class="pill ${V17M.ledger_verified ? "green" : "red"}">${V17M.ledger_verified ? `账本 SHA256 已验 (${h(V17M.ledger_sha256_prefix || "OK")})` : "账本校验失败"}</span>`
+          + `<span class="pill">基准日 ${h(V17M.ledger_ref_day || "—")} · ${V17M.ledger_station_count ?? "—"} 站</span>`
+        + `</div>`
+      + `</div>`
+      + `<div class="sd-pnl-g sd-kpi4" style="margin-top:8px">`
+        + `<div class="sd-pnl-c"><span>天气核在服站日</span><b>${V17L.applied_n ?? "—"} / ${F.served ?? "—"}</b><i>粗网格平均|Δ| 中位 ${n3(V17L.coarse_abs_med).replace("+","")}°C · 最大 ${n3(V17L.coarse_abs_max).replace("+","")}°C</i></div>`
+        + `<div class="sd-pnl-c"><span>2yr 6D 实况气团命中</span><b>${V17L.metar_hit_pct != null ? `${V17L.metar_hit_pct}%` : "—"} (${V17L.metar_hit_n ?? 0})</b><i>DiD 气团锚|Δ| 中位 ${n3(V17L.anc_abs_med).replace("+","")}°C · 最大 ${n3(V17L.anc_abs_max).replace("+","")}°C</i></div>`
+        + `<div class="sd-pnl-c"><span>区域侧车 DTR<sub>fc</sub> 命中</span><b>${V17L.dtr_ro_hit_pct != null ? `${V17L.dtr_ro_hit_pct}%` : "—"} (${V17L.dtr_ro_hit_n ?? 0})</b><i>≤5km 高分模型 100% 豁免粗网格干扰</i></div>`
+        + `<div class="sd-pnl-c"><span>v17.5 B3a (far/near) 激活</span><b>${V17L.b3a_applied_n ?? 0} 站日</b><i>闭日真值补偿|Δ| 中位 ${n3(V17L.b3a_abs_med).replace("+","")}°C · lt12 免干预</i></div>`
+      + `</div>`
+      + `<div style="margin-top:8px;font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="muted"><b>4D 特征非零激活率（G1-Forcing 审计）：</b></span>${dimChips}</div>`
+      + (topSh ? `<div style="margin-top:8px;font-size:12px;display:flex;align-items:center;gap:4px;flex-wrap:wrap"><span class="muted"><b>当前天气核纠偏幅度 Top 站日（点击直达寻源账本）：</b></span>${topSh}</div>` : "")
+    + `</div>`;
+  })();
   return `<h2>分布 · 准不准（${h(p0Rule)}）</h2>
   <p class="sub">把上面的 <b>均值</b> 与 <b>方差</b> 切进每个温度桶得到最终盘前概率；下面检验它是否比单用集合更准。</p>
   <div id="p0-ngr-triage" class="card" style="margin-top:6px;padding:8px 12px;border-left:4px solid ${p0Reds.length ? "#ef4444" : (p0Ambers.length ? "#f59e0b" : "#22c55e")}">
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
-      <b>结论：</b>${p0Reds.map(x => `<span class="pill red">${h(x)}</span>`).join("")}${p0Ambers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部正常（各时间段均优于单用集合 · 全部站日在服）</span>` : ""}${isV16 ? `<span class="pill green">仅用覆盖全天轮次</span>${softCap != null ? `<span class="pill green">单次纠偏 ≤${softCap.toFixed(2)}°C</span>` : ""}` : ""}
+      <b>结论：</b>${p0Reds.map(x => `<span class="pill red">${h(x)}</span>`).join("")}${p0Ambers.map(x => `<span class="pill amber">${h(x)}</span>`).join("")}${!p0Reds.length && !p0Ambers.length ? `<span class="pill green">全部正常（各时间段均优于单用集合 · 全部站日在服）</span>` : ""}${isV16 ? `<span class="pill green">仅用覆盖全天轮次</span>${softCap != null ? `<span class="pill green">单次纠偏 ≤${softCap.toFixed(2)}°C</span>` : ""}` : ""}${isV17 ? `<span class="pill green">天气相似核 v17.5 + B3a 在服</span>` : ""}
     </div>
   </div>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
@@ -2133,6 +2176,7 @@ function ngrDistributionSection(){
     <div class="sd-pnl-c"><span>各站波动倍率</span><b>${sdm.count ? `[${sdm.min}×, ${sdm.max}×]` : "—"}</b><i>中位 ${sdm.median ?? "—"}×（${sdm.count || 0} 站）</i></div>
     <div class="sd-pnl-c ${_cardTone(srvSt[0])}"><span>全队在服（近 ${F.hours ?? "—"} h）${_diagPill(srvSt[0], srvSt[1])}</span><b>${F.served ?? "—"} / ${F.station_days ?? "—"}</b><i>${states || "—"}</i></div>
   </div>
+  ${v17AuditHtml}
   ${bands ? `<div class="card" style="margin-top:8px"><div class="muted" style="margin-bottom:4px">各时间段相对单用集合的准确度提升（负＝更准）</div><table style="width:auto"><thead><tr><th>提前量分段</th><th>对数分变化</th><th>决策数</th></tr></thead><tbody>${bands}</tbody></table></div>` : ""}
   <details class="note" style="margin-top:8px">
     <summary>技术明细（${G.theta_dim || 31} 维参数 · ${h(copLabel)} · 底层统计 · 极值）</summary>

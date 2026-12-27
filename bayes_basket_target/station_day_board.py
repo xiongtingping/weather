@@ -751,12 +751,21 @@ def _is_ngr_v3_plus(rule: str) -> bool:
     return match is not None and int(match.group(1)) >= 3
 
 
-def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]:
-    """Resolve the active deterministic products and per-product L1+L2 offsets
+def _ngr_det_details(
+    station: str,
+    receipt: Mapping[str, Any],
+    *,
+    day: str = "",
+    decided_at_utc: str = "",
+    s3b_bias_by_system: Mapping[str, float] | None = None,
+    family_by_system: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Resolve the active deterministic products and per-product L1+L2(+v17) offsets
     matching ``p0_ngr.serve`` so the station board and its trend curve stay on
     the exact same deterministic roster and debiasing as P0."""
 
     from . import listing_forecast_f_terrain as terrain  # noqa: PLC0415
+    from . import p0_analog_shift as PAS  # noqa: PLC0415
     from . import p0_ngr as NGR  # noqa: PLC0415
     from .regional_point_lane import SYSTEM_IDS  # noqa: PLC0415
 
@@ -816,14 +825,70 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
     )
     weight_mode = "dedicated" if has_ded_weights else ("inv_mae" if use_inv_mae else "median")
 
+    v17_raw = receipt.get("v17_analog_shift") if isinstance(receipt.get("v17_analog_shift"), Mapping) else None
+    is_v17 = bool(rule == NGR.RULE_VERSION_V17 or v17_raw is not None)
+    v17_applied = bool(isinstance(v17_raw, Mapping) and v17_raw.get("applied"))
+    v17_wb_explain: dict[str, Any] | None = None
+    v17_coarse_map: dict[str, float] = {}
+    b3a_det_map: dict[str, float] = {}
+    b3a_ens_map: dict[str, float] = {}
+
+    if is_v17 and isinstance(v17_raw, Mapping):
+        raw_cs = v17_raw.get("coarse_shifts_c")
+        if isinstance(raw_cs, Mapping):
+            v17_coarse_map = {str(k): float(v) for k, v in raw_cs.items() if isinstance(v, (int, float)) and math.isfinite(float(v))}
+        b3a_blk = v17_raw.get("b3a_band_shift") if isinstance(v17_raw.get("b3a_band_shift"), Mapping) else {}
+        if isinstance(b3a_blk.get("det_shifts_c"), Mapping):
+            b3a_det_map = {str(k): float(v) for k, v in b3a_blk["det_shifts_c"].items() if isinstance(v, (int, float)) and math.isfinite(float(v))}
+        if isinstance(b3a_blk.get("ens_shifts_c"), Mapping):
+            b3a_ens_map = {str(k): float(v) for k, v in b3a_blk["ens_shifts_c"].items() if isinstance(v, (int, float)) and math.isfinite(float(v))}
+
+        if v17_applied and st_u and day and isinstance(v17_raw.get("target4_vec"), (list, tuple)):
+            fit_v17_meta = fit.get("v17_analog_shift") if isinstance(fit.get("v17_analog_shift"), Mapping) else {}
+            led_path = fit_v17_meta.get("analog_ledger_path") or fit.get("analog_ledger_path")
+            ledger_obj = NGR.load_v17_analog_ledger(led_path)
+            if isinstance(ledger_obj, Mapping):
+                dec_eff = str(decided_at_utc or f"{day}T00:00:00Z")
+                air_obs = v17_raw.get("airmass_obs") if isinstance(v17_raw.get("airmass_obs"), Mapping) else None
+                rec_moms = receipt.get("family_moments") if isinstance(receipt.get("family_moments"), Mapping) else {}
+                focus_first = ["GFS_SFLUX" if use_sflux else "GFS", "IFS_HRES", "ECMWF", "AIFS"]
+                v17_wb_explain = PAS.explain_station_analog_whitebox(
+                    ledger=ledger_obj,
+                    station_id=st_u,
+                    target_day=str(day),
+                    decision_at_utc=dec_eff,
+                    target4_vec=v17_raw.get("target4_vec"),
+                    airmass_obs=air_obs,
+                    band=band,
+                    ens_fams=tuple(str(k) for k in rec_moms.keys()),
+                    det_prods=tuple(str(k) for k in receipt_det.keys()),
+                    focus_models=focus_first,
+                    known_anc_did_c=_float(v17_raw.get("anc_did_c")),
+                )
+                if isinstance(v17_wb_explain, Mapping):
+                    if not v17_coarse_map and isinstance(v17_wb_explain.get("coarse_shifts_c"), Mapping):
+                        v17_coarse_map = {str(k): float(v) for k, v in v17_wb_explain["coarse_shifts_c"].items()}
+                    wb_b3a = v17_wb_explain.get("b3a") if isinstance(v17_wb_explain.get("b3a"), Mapping) else {}
+                    if not b3a_det_map and isinstance(wb_b3a.get("det_shifts"), Mapping):
+                        b3a_det_map = {str(k): float(v) for k, v in wb_b3a["det_shifts"].items()}
+                    if not b3a_ens_map and isinstance(wb_b3a.get("ens_shifts"), Mapping):
+                        b3a_ens_map = {str(k): float(v) for k, v in wb_b3a["ens_shifts"].items()}
+
     det_offsets: dict[str, float] = {}
     det_l1: dict[str, float] = {}
     det_l2: dict[str, float] = {}
+    det_v17_coarse: dict[str, float] = {}
+    det_v17_b3a: dict[str, float] = {}
+    det_highres_protected: dict[str, bool] = {}
+    det_effective_raw: dict[str, float | None] = {}
     det_mae: dict[str, float] = {}
     det_weight_meta: dict[str, dict[str, Any]] = {}
     raw_weights: dict[str, float] = {}
     for product in scope_products:
         src_prod = "GFS_SFLUX" if (use_sflux and product == "GFS") else product
+        src_entry_raw = receipt_det.get(src_prod) if isinstance(receipt_det, Mapping) else None
+        if isinstance(src_entry_raw, Mapping):
+            det_effective_raw[product] = _float(src_entry_raw.get("day_max_c"))
         l1 = 0.0
         if is_v3 and station and t_table is not None:
             sid = SYSTEM_IDS.get(src_prod)
@@ -833,6 +898,8 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
                     l1 = float(off)
         if is_v3 and ded_bias and product in ded_bias:
             l2 = float(ded_bias[product])
+            if isinstance(ded_cfg, Mapping) and ded_cfg.get("preserve_band_offset") and band and det_band_offset:
+                l2 += float(((det_band_offset.get(src_prod) or {}).get(band, 0.0)))
         else:
             b_fleet = float(fleet_bias.get(src_prod, 0.0))
             if is_v3 and station and src_prod in station_bias and station in station_bias[src_prod]:
@@ -842,9 +909,17 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
                 l2 = b_fleet
             if band and det_band_offset:
                 l2 += float(((det_band_offset.get(src_prod) or {}).get(band, 0.0)))
+        v17_c = float(v17_coarse_map.get(src_prod, 0.0)) if (v17_applied and src_prod in PAS.COARSE_GLOBAL_DET) else 0.0
+        b3a_c = float(b3a_det_map.get(src_prod, 0.0)) if (v17_applied and src_prod in PAS.B3A_DET_MODELS) else 0.0
         det_l1[product] = round(l1, 3)
         det_l2[product] = round(l2, 3)
-        det_offsets[product] = round(l1 + l2, 3)
+        if is_v17:
+            det_v17_coarse[product] = round(v17_c, 4)
+            det_v17_b3a[product] = round(b3a_c, 4)
+            det_highres_protected[product] = bool(src_prod not in PAS.COARSE_GLOBAL_DET)
+            det_offsets[product] = round(l1 + l2 + v17_c + b3a_c, 4)
+        else:
+            det_offsets[product] = round(l1 + l2, 3)
 
         mae_src_map = station_mae.get(src_prod) if isinstance(station_mae, Mapping) else None
         raw_mae = None
@@ -1000,7 +1075,139 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
         if tot_ew > 0.0:
             ens_weights = {f: round(v / tot_ew, 6) for f, v in raw_ew.items()}
 
-    return {
+    # Ensemble family final centres & v17 whitebox accounting (ensures weighted sum == centre_terms.ensemble_c)
+    ens_final_centres: dict[str, float] = {}
+    ens_band_offsets_c: dict[str, float] = {}
+    ens_v17_raw_c: dict[str, float] = {}
+    ens_v17_net_c: dict[str, float] = {}
+    ens_v17_s3b_deduct_c: dict[str, float] = {}
+    ens_b3a_c: dict[str, float] = {}
+    ens_highres_protected: dict[str, bool] = {}
+
+    adj_moms_rec = receipt.get("adj_family_moments") if isinstance(receipt.get("adj_family_moments"), Mapping) else {}
+    ens_bo_fit = fit.get("ens_band_offset") if isinstance(fit.get("ens_band_offset"), Mapping) else {}
+    icon_cyc = str(receipt.get("icon_eps_cycle") or "").strip().upper()
+    icon_cyc_map = fit.get("icon_eps_cycle_offsets_c") if isinstance(fit.get("icon_eps_cycle_offsets_c"), Mapping) else {}
+    is_ded_ens = bool(st_u and st_u in NGR.DEDICATED_DET_STATIONS)
+    rec_net_ens = (v17_raw.get("ens_net_v17_shifts_c") if isinstance(v17_raw, Mapping) else None) or {}
+    rec_s3b_ded = (v17_raw.get("ens_s3b_overlap_deduct_c") if isinstance(v17_raw, Mapping) else None) or {}
+
+    s3b_by_fam: dict[str, list[float]] = {}
+    if isinstance(s3b_bias_by_system, Mapping) and isinstance(family_by_system, Mapping):
+        for sys_id, sb_v in s3b_bias_by_system.items():
+            fam_m = family_by_system.get(str(sys_id))
+            if fam_m in PAS.CANONICAL_6_FAMS and isinstance(sb_v, (int, float)) and math.isfinite(float(sb_v)):
+                s3b_by_fam.setdefault(str(fam_m), []).append(float(sb_v))
+    s3b_cap_c = float(
+        receipt.get("half_bucket_llshift_soft_cap_c")
+        or fit.get("half_bucket_llshift_soft_cap_c")
+        or NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C
+    )
+
+    for fam_k, mv in receipt_moments.items():
+        fam_s = str(fam_k)
+        if not (isinstance(mv, (list, tuple)) and len(mv) >= 1 and isinstance(mv[0], (int, float))):
+            continue
+        base_mu = float(mv[0])
+        bo_v = 0.0
+        if not is_ded_ens and band:
+            bo_v += float((ens_bo_fit.get(fam_s) or {}).get(band, 0.0))
+        if fam_s == "DWD_ICON_EPS":
+            if icon_cyc in ("06Z", "18Z"):
+                bo_v += float(icon_cyc_map.get("delta_6h_c", 0.0))
+            elif icon_cyc in ("00Z", "12Z"):
+                bo_v += float(icon_cyc_map.get("delta_3h_c", 0.0))
+        ens_band_offsets_c[fam_s] = round(bo_v, 4)
+
+        orig_adj_mu = base_mu + bo_v
+        raw_v17 = float(v17_coarse_map.get(fam_s, 0.0)) if (v17_applied and fam_s in PAS.CANONICAL_6_FAMS) else 0.0
+        b3a_e = float(b3a_ens_map.get(fam_s, 0.0)) if (v17_applied and fam_s in PAS.B3A_ENS_MODELS) else 0.0
+        if fam_s in rec_net_ens and isinstance(rec_net_ens[fam_s], (int, float)):
+            net_v17 = float(rec_net_ens[fam_s])
+            s3b_ded = float(rec_s3b_ded.get(fam_s, raw_v17 - net_v17))
+        elif fam_s in adj_moms_rec and isinstance(adj_moms_rec[fam_s], (list, tuple)) and adj_moms_rec[fam_s]:
+            fin_m = float(adj_moms_rec[fam_s][0])
+            net_v17 = fin_m - (orig_adj_mu + b3a_e)
+            s3b_ded = raw_v17 - net_v17 if abs(raw_v17 - net_v17) > 1e-4 else 0.0
+        elif v17_applied and fam_s in PAS.CANONICAL_6_FAMS and abs(raw_v17) > 1e-9 and s3b_by_fam.get(fam_s):
+            s3b_f = sum(s3b_by_fam[fam_s]) / len(s3b_by_fam[fam_s])
+            mu_sh = PAS.apply_s3b_overlap_deduct(
+                raw_mean=orig_adj_mu - s3b_f,
+                b_cal=0.0,
+                delta_b=raw_v17,
+                orig_mu=orig_adj_mu,
+                soft_cap_c=s3b_cap_c,
+            )
+            net_v17 = mu_sh - orig_adj_mu
+            s3b_ded = raw_v17 - net_v17 if abs(raw_v17 - net_v17) > 1e-4 else 0.0
+        else:
+            net_v17 = raw_v17
+            s3b_ded = 0.0
+
+        if fam_s in adj_moms_rec and isinstance(adj_moms_rec[fam_s], (list, tuple)) and adj_moms_rec[fam_s]:
+            fin_centre = float(adj_moms_rec[fam_s][0])
+        else:
+            fin_centre = orig_adj_mu + net_v17 + b3a_e
+        ens_final_centres[fam_s] = round(fin_centre, 4)
+        if is_v17:
+            ens_v17_raw_c[fam_s] = round(raw_v17, 4)
+            ens_v17_net_c[fam_s] = round(net_v17, 4)
+            ens_v17_s3b_deduct_c[fam_s] = round(s3b_ded, 4)
+            ens_b3a_c[fam_s] = round(b3a_e, 4)
+            ens_highres_protected[fam_s] = bool(fam_s not in PAS.CANONICAL_6_FAMS)
+
+    v17_whitebox: dict[str, Any] | None = None
+    if is_v17 and isinstance(v17_raw, Mapping):
+        det_v17_4_pull = sum(float(det_weights.get(p, 0.0)) * float(det_v17_coarse.get(p, 0.0)) for p in det_weights)
+        det_b3a_pull = sum(float(det_weights.get(p, 0.0)) * float(det_v17_b3a.get(p, 0.0)) for p in det_weights)
+        det_wx_pull = det_v17_4_pull + det_b3a_pull
+        ens_v17_4_pull = sum(float(ens_weights.get(f, 0.0)) * float(ens_v17_net_c.get(f, 0.0)) for f in ens_weights)
+        ens_b3a_pull = sum(float(ens_weights.get(f, 0.0)) * float(ens_b3a_c.get(f, 0.0)) for f in ens_weights)
+        ens_wx_pull = ens_v17_4_pull + ens_b3a_pull
+        ct_map = receipt.get("centre_terms") if isinstance(receipt.get("centre_terms"), Mapping) else {}
+        fw_eff = _float(ct_map.get("f_weight"))
+        mu_p0_wx_pull = (
+            (fw_eff * det_wx_pull + (1.0 - fw_eff) * ens_wx_pull)
+            if fw_eff is not None
+            else det_wx_pull
+        )
+        b3a_blk = v17_raw.get("b3a_band_shift") if isinstance(v17_raw.get("b3a_band_shift"), Mapping) else {}
+        t1_det = v17_raw.get("tier1_detail") or (v17_wb_explain.get("tier1_detail") if isinstance(v17_wb_explain, Mapping) else None)
+        v17_whitebox = {
+            "variant": str(v17_raw.get("variant") or PAS.VARIANT_V17_5),
+            "applied": v17_applied,
+            "reason": str(v17_raw.get("reason") or ""),
+            "ledger_ref_day": str(v17_raw.get("ledger_ref_day") or (v17_wb_explain or {}).get("ledger_ref_day") or ""),
+            "dtr_source": str(v17_raw.get("dtr_source") or ""),
+            "metar_hit": bool(v17_raw.get("metar_hit")),
+            "anc_did_c": _float(v17_raw.get("anc_did_c")) or 0.0,
+            "mean_coarse_shift_c": _float(v17_raw.get("mean_coarse_shift_c")) or 0.0,
+            "n_models_shifted": int(v17_raw.get("n_models_shifted") or len(v17_coarse_map)),
+            "target4_vec": list(v17_raw.get("target4_vec") or ()),
+            "scale_target4": list((v17_wb_explain or {}).get("scale_target4") or PAS.TARGET4_PHYS_FLOORS),
+            "phys_floors_target4": list(PAS.TARGET4_PHYS_FLOORS),
+            "tier1_detail": t1_det,
+            "det_v17_4_pull_c": round(det_v17_4_pull, 4),
+            "det_b3a_pull_c": round(det_b3a_pull, 4),
+            "det_wx_pull_c": round(det_wx_pull, 4),
+            "ens_v17_4_pull_c": round(ens_v17_4_pull, 4),
+            "ens_b3a_pull_c": round(ens_b3a_pull, 4),
+            "ens_wx_pull_c": round(ens_wx_pull, 4),
+            "mu_p0_wx_pull_c": round(mu_p0_wx_pull, 4),
+            "b3a": {
+                "applied": bool(b3a_blk.get("applied")),
+                "band": str(b3a_blk.get("band") or band or ""),
+                "reason": str(b3a_blk.get("reason") or ""),
+                "n_det_shifted": int(b3a_blk.get("n_det_shifted") or len(b3a_det_map)),
+                "n_ens_shifted": int(b3a_blk.get("n_ens_shifted") or len(b3a_ens_map)),
+                "mean_b3a_shift_c": _float(b3a_blk.get("mean_b3a_shift_c")) or 0.0,
+            },
+            "coarse_models": (v17_wb_explain or {}).get("coarse_models") or {},
+            "duel_order": (v17_wb_explain or {}).get("duel_order") or [],
+            "model_duels": (v17_wb_explain or {}).get("model_duels") or {},
+        }
+
+    out_details: dict[str, Any] = {
         "hours_to_settlement": hours,
         "det_regional_active": use_regional,
         "det_scope_products": scope_products,
@@ -1008,6 +1215,7 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
         "det_offsets": det_offsets,
         "det_l1_terrain": det_l1,
         "det_l2_bias": det_l2,
+        "det_effective_raw": det_effective_raw,
         "det_mae": det_mae,
         "det_weights": det_weights,
         "det_weight_meta": det_weight_meta,
@@ -1017,13 +1225,34 @@ def _ngr_det_details(station: str, receipt: Mapping[str, Any]) -> dict[str, Any]
         "ens_mae_source": ens_mae_source,
         "ens_skill_mult": ens_skill_out,
         "ens_weights": ens_weights,
+        "ens_final_centres": ens_final_centres,
+        "ens_band_offsets_c": ens_band_offsets_c,
         "det_gfs_source": "GFS_SFLUX" if use_sflux else ("GFS" if "GFS" in receipt_det else None),
         "station_rad_prior": rad_prior,
         "station_dedicated": dict(ded_cfg) if isinstance(ded_cfg, Mapping) else None,
     }
+    if is_v17:
+        out_details["det_v17_coarse"] = det_v17_coarse
+        out_details["det_v17_b3a"] = det_v17_b3a
+        out_details["det_highres_protected"] = det_highres_protected
+        out_details["ens_v17_raw_c"] = ens_v17_raw_c
+        out_details["ens_v17_net_c"] = ens_v17_net_c
+        out_details["ens_v17_s3b_deduct_c"] = ens_v17_s3b_deduct_c
+        out_details["ens_b3a_c"] = ens_b3a_c
+        out_details["ens_highres_protected"] = ens_highres_protected
+        out_details["v17_whitebox"] = v17_whitebox
+    return out_details
 
 
-def _ngr_brief(L: Mapping[str, Any], axis, *, station: str = "") -> dict[str, Any] | None:
+def _ngr_brief(
+    L: Mapping[str, Any],
+    axis,
+    *,
+    station: str = "",
+    day: str = "",
+    decided_at_utc: str = "",
+    s3b_bias_by_system: Mapping[str, float] | None = None,
+) -> dict[str, Any] | None:
     """Charter 281: the regression's receipt without its vectors, and its move
     against the pure Layer-1 ensemble pool reference (or historical fallback)."""
 
@@ -1068,7 +1297,14 @@ def _ngr_brief(L: Mapping[str, Any], axis, *, station: str = "") -> dict[str, An
         "deterministic": {str(k): _float((v or {}).get("day_max_c")) for k, v in (receipt.get("deterministic") or {}).items()},
         # Each product's run as the regression read it (user 2026-11-02 「确定性模型是否进入了p0」).
         "deterministic_runs": {str(k): (v or {}).get("run_init_utc") for k, v in (receipt.get("deterministic") or {}).items()},
-        **_ngr_det_details(station, receipt),
+        **_ngr_det_details(
+            station,
+            receipt,
+            day=day,
+            decided_at_utc=decided_at_utc,
+            s3b_bias_by_system=s3b_bias_by_system,
+            family_by_system=_json(L.get("system_family_ids_json"), {}),
+        ),
         "move": move,
         "buckets": buckets,
         "half_bucket_llshift_soft_cap_c": _float(receipt.get("half_bucket_llshift_soft_cap_c")),
@@ -1221,7 +1457,21 @@ def _p0_brief(head: Mapping[str, Any], axis, previous: Mapping[str, Any] | None 
             "wind_speed_mps": _float(taf_w.get("wind_speed_mps")),
         } if taf_w else None,
         "far_peak_ceiling": ceiling or None,
-        "ngr": _ngr_brief(L, axis, station=station),
+        "ngr": _ngr_brief(
+            L,
+            axis,
+            station=station,
+            day=day,
+            decided_at_utc=str(head.get("decided_at_utc") or ""),
+            s3b_bias_by_system={
+                str(m["system_id"]): float(m["calibrated_centre_c"]) - float(m["raw"]["mean_c"])
+                for m in models
+                if m.get("system_id")
+                and isinstance(m.get("calibrated_centre_c"), (int, float))
+                and isinstance(m.get("raw"), Mapping)
+                and isinstance(m["raw"].get("mean_c"), (int, float))
+            },
+        ),
     }
     if ck is not None:
         _P0_BRIEF_CACHE[ck] = (time.monotonic(), _clone_p0_brief(out))

@@ -1813,11 +1813,33 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
             }
     except Exception:  # noqa: BLE001
         listing_summary = {"available": False}
+    is_v17 = bool(
+        raw.get("schema") == NGR.FIT_SCHEMA_V17
+        or raw.get("rule") == NGR.RULE_VERSION_V17
+        or isinstance(raw.get("v17_analog_shift"), Mapping)
+    )
     is_v16 = bool(
-        raw.get("schema") == NGR.FIT_SCHEMA_V16
+        is_v17
+        or raw.get("schema") == NGR.FIT_SCHEMA_V16
         or raw.get("rule") == NGR.RULE_VERSION_V16
         or raw.get("full_day_ensemble_guard")
     )
+    v17_meta_raw = raw.get("v17_analog_shift") if isinstance(raw.get("v17_analog_shift"), Mapping) else {}
+    v17_summary: dict[str, Any] | None = None
+    if is_v17:
+        led_path_s = str(v17_meta_raw.get("analog_ledger_path") or raw.get("analog_ledger_path") or NGR.ANALOG_LEDGER_PATH_V17)
+        led_doc = NGR.load_v17_analog_ledger(led_path_s)
+        v17_summary = {
+            "variant": str(v17_meta_raw.get("variant") or "V17_5_DID_TARGET_4D_B3A_FN"),
+            "ledger_verified": led_doc is not None,
+            "ledger_ref_day": str((led_doc or {}).get("ref_day") or v17_meta_raw.get("analog_ledger_ref_day") or ""),
+            "ledger_built_at_utc": str((led_doc or {}).get("built_at_utc") or ""),
+            "ledger_station_count": int((led_doc or {}).get("station_count") or v17_meta_raw.get("analog_ledger_station_count") or 0),
+            "ledger_sha256_prefix": str((led_doc or {}).get("content_sha256") or v17_meta_raw.get("analog_ledger_sha256") or "")[:12],
+            "static_base_sha256_prefix": str(v17_meta_raw.get("static_base_sha256") or "")[:12],
+            "hyperparams": dict(v17_meta_raw.get("hyperparams") or {}),
+            "b3a_hyperparams": dict(v17_meta_raw.get("b3a_hyperparams") or {}),
+        }
     copula_meta = (
         {"calibrator": "SmoothUnitCopulaCalibrator", "half_life_days": 40.0, "rel_weight": 6.0}
         if is_v16
@@ -1826,8 +1848,10 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
     return {
         "available": True,
         "schema": raw.get("schema"),
-        "rule": raw.get("rule") or (NGR.RULE_VERSION_V16 if is_v16 else NGR.RULE_VERSION),
+        "rule": raw.get("rule") or (NGR.RULE_VERSION_V17 if is_v17 else (NGR.RULE_VERSION_V16 if is_v16 else NGR.RULE_VERSION)),
         "is_v16": is_v16,
+        "is_v17": is_v17,
+        "v17_analog_shift": v17_summary,
         "artifact_path": str(path),
         "half_bucket_llshift_soft_cap_c": (
             raw.get("half_bucket_llshift_soft_cap_c")
@@ -3720,7 +3744,8 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
             f" {receipt.format('rule')}, {receipt.format('half_bucket_llshift_soft_cap_c')},"
             f" {receipt.format('full_day_ensemble_guard')},"
             f" {receipt.format('post_midnight_filtered_systems')},"
-            f" {receipt.format('full_day_replaced_systems')}"
+            f" {receipt.format('full_day_replaced_systems')},"
+            f" {receipt.format('v17_analog_shift')}"
             " FROM basket_probability_envelope WHERE station_id=? AND stage='P0' AND state='COMMITTED'"
             " AND decision_at_utc>=? ORDER BY decision_at_utc DESC", (station, since)):
             rows.setdefault((station, str(row[0])), row[1:])
@@ -3750,7 +3775,18 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
     p0_sds: list[float] = []
     p0_theo_vars: list[float] = []
     ct_abs: dict[str, list[float]] = {k: [] for k in ("f_pull_c", "radiation_c", "rad_prior_c", "cloud_lat_c", "peak_off_noon_c", "lapse_rad_c", "constant_c")}
-    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val, rule_val, sc_val, fdg_val, pmf_raw, fdr_raw) in rows.items():
+    v17_present_n = 0
+    v17_applied_n = 0
+    v17_metar_hit_n = 0
+    v17_dtr_ro_n = 0
+    v17_b3a_applied_n = 0
+    v17_t4_seen_n = 0
+    v17_t4_nonzero = [0, 0, 0, 0]
+    v17_anc_abs: list[float] = []
+    v17_coarse_abs: list[float] = []
+    v17_b3a_abs: list[float] = []
+    v17_top_candidates: list[dict[str, Any]] = []
+    for (st, day), (_at, state, reason, pull, fw, fc, muc, sdc, sd_det, z_val, ens_c, gfs_src, fm_raw, fp_raw, ct_raw, df_val, rule_val, sc_val, fdg_val, pmf_raw, fdr_raw, v17_raw) in rows.items():
         key = str(state or "NO_RECEIPT") + ("" if not reason else f":{reason}")
         states[key] = states.get(key, 0) + 1
         r_key = str(rule_val or "NO_RULE")
@@ -3787,6 +3823,53 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
                 replaced_sd_n += 1
                 for sid in fdr_map:
                     replaced_sys_counts[sid] = replaced_sys_counts.get(sid, 0) + 1
+            if v17_raw:
+                try:
+                    v17_obj = json.loads(v17_raw) if isinstance(v17_raw, str) else v17_raw
+                except (TypeError, ValueError):
+                    v17_obj = None
+                if isinstance(v17_obj, Mapping):
+                    v17_present_n += 1
+                    if v17_obj.get("applied"):
+                        v17_applied_n += 1
+                        if v17_obj.get("metar_hit"):
+                            v17_metar_hit_n += 1
+                        if v17_obj.get("dtr_source") in ("regional_point_runs_ro", "caller"):
+                            v17_dtr_ro_n += 1
+                        t4_v = v17_obj.get("target4_vec")
+                        if isinstance(t4_v, (list, tuple)) and len(t4_v) >= 4:
+                            v17_t4_seen_n += 1
+                            for idx_4 in range(4):
+                                try:
+                                    if abs(float(t4_v[idx_4])) > 1e-6:
+                                        v17_t4_nonzero[idx_4] += 1
+                                except (TypeError, ValueError):
+                                    pass
+                        anc_v = v17_obj.get("anc_did_c")
+                        msh_v = v17_obj.get("mean_coarse_shift_c")
+                        if isinstance(anc_v, (int, float)) and math.isfinite(float(anc_v)):
+                            v17_anc_abs.append(abs(float(anc_v)))
+                        if isinstance(msh_v, (int, float)) and math.isfinite(float(msh_v)):
+                            v17_coarse_abs.append(abs(float(msh_v)))
+                        b3a_o = v17_obj.get("b3a_band_shift") if isinstance(v17_obj.get("b3a_band_shift"), Mapping) else {}
+                        b3a_m = b3a_o.get("mean_b3a_shift_c")
+                        if b3a_o.get("applied"):
+                            v17_b3a_applied_n += 1
+                            if isinstance(b3a_m, (int, float)) and math.isfinite(float(b3a_m)):
+                                v17_b3a_abs.append(abs(float(b3a_m)))
+                        tot_mag = abs(float(msh_v or 0.0)) + abs(float(b3a_m or 0.0))
+                        v17_top_candidates.append({
+                            "station_id": st,
+                            "event_date": day,
+                            "mean_coarse_shift_c": round(float(msh_v or 0.0), 3),
+                            "anc_did_c": round(float(anc_v or 0.0), 3),
+                            "b3a_band": str(b3a_o.get("band") or ""),
+                            "b3a_applied": bool(b3a_o.get("applied")),
+                            "mean_b3a_shift_c": round(float(b3a_m or 0.0), 3),
+                            "target4_vec": list(t4_v) if isinstance(t4_v, (list, tuple)) else None,
+                            "metar_hit": bool(v17_obj.get("metar_hit")),
+                            "mag": tot_mag,
+                        })
             if pmf_list or fdr_map:
                 recent_guard_events.append({
                     "station_id": st,
@@ -3947,11 +4030,44 @@ def collect_p0_ngr_fleet(conn: sqlite3.Connection) -> dict[str, Any]:
         "replaced_system_counts": dict(sorted(replaced_sys_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
         "recent_events": recent_guard_events[:8],
     }
+    v17_coarse_abs.sort()
+    v17_anc_abs.sort()
+    v17_b3a_abs.sort()
+    v17_top_candidates.sort(key=lambda r: float(r.get("mag") or 0.0), reverse=True)
+    for item_c in v17_top_candidates:
+        item_c.pop("mag", None)
+    t4_names = ("fc_tmax", "DTR_fc", "dT_adv", "sigma_ens_fc")
+    v17_live = {
+        "present_n": v17_present_n,
+        "applied_n": v17_applied_n,
+        "metar_hit_n": v17_metar_hit_n,
+        "metar_hit_pct": round(100.0 * v17_metar_hit_n / v17_applied_n, 1) if v17_applied_n else None,
+        "dtr_ro_hit_n": v17_dtr_ro_n,
+        "dtr_ro_hit_pct": round(100.0 * v17_dtr_ro_n / v17_applied_n, 1) if v17_applied_n else None,
+        "b3a_applied_n": v17_b3a_applied_n,
+        "t4_seen_n": v17_t4_seen_n,
+        "t4_nonzero": {
+            t4_names[i]: {
+                "n": v17_t4_nonzero[i],
+                "pct": round(100.0 * v17_t4_nonzero[i] / v17_t4_seen_n, 1) if v17_t4_seen_n else None,
+            }
+            for i in range(4)
+        },
+        "coarse_abs_med": round(_q_sorted(v17_coarse_abs, 0.5) or 0.0, 3) if v17_coarse_abs else None,
+        "coarse_abs_p90": round(_q_sorted(v17_coarse_abs, 0.9) or 0.0, 3) if v17_coarse_abs else None,
+        "coarse_abs_max": round(v17_coarse_abs[-1], 3) if v17_coarse_abs else None,
+        "anc_abs_med": round(_q_sorted(v17_anc_abs, 0.5) or 0.0, 3) if v17_anc_abs else None,
+        "anc_abs_max": round(v17_anc_abs[-1], 3) if v17_anc_abs else None,
+        "b3a_abs_med": round(_q_sorted(v17_b3a_abs, 0.5) or 0.0, 3) if v17_b3a_abs else None,
+        "b3a_abs_max": round(v17_b3a_abs[-1], 3) if v17_b3a_abs else None,
+        "top_shifted": v17_top_candidates[:8],
+    }
     return {
         "hours": P0_NGR_FLEET_HOURS, "station_days": len(rows), "states": states,
         "served": sum(n for k, n in states.items() if k == "SERVED"),
         "rule_counts": dict(sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
         "v16_guard_live": v16_guard_live,
+        "v17_live": v17_live,
         "f_pull_abs_median_c": statistics.median(pulls) if pulls else None,
         "f_pull_abs_max_c": max(pulls) if pulls else None,
         "det_live": det_live,

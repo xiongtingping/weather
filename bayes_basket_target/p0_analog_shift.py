@@ -506,6 +506,7 @@ def compute_station_coarse_shifts_v17_4(
 
     # Tier-1 2yr ECMWF Version-Invariant Diff-in-Diff anchor (cross-day-safe DD_safe + 2D wind!)
     db_anc_did = 0.0
+    tier1_detail: dict[str, Any] | None = None
     b_cal_anc = _bcal(TIER1_ANCHOR_FAM)
     t1_blk = st_blk.get("tier1_ecmwf_2yr_6d")
     metar_ok = (
@@ -557,6 +558,20 @@ def compute_station_coarse_shifts_v17_4(
                     r_did = ea - b_2yr_bg
                     est_did = huber_m_estimate(r_did, w_cur, lam_anc, delta_h)
                     db_anc_did = eb_snr_shrink(est_did, r_did, w_cur, neff_did, n0_anc, c_snr)
+                    tier1_detail = {
+                        "b_2yr_cur_c": round(float(b_2yr_bg + est_did), 4),
+                        "b_2yr_bg40_c": round(float(b_2yr_bg), 4),
+                        "est_did_raw_c": round(float(est_did), 4),
+                        "anc_did_c": round(float(db_anc_did), 4),
+                        "neff_did": round(float(neff_did), 2),
+                        "n_pool_days": int(k_hi),
+                        "dd_safe_c": round(float(dd_safe), 2),
+                        "td_c": round(float(td_o), 2),
+                        "slp_hpa": round(float(slp_o), 1),
+                        "u_wind_mps": round(float(uw_o), 2),
+                        "v_wind_mps": round(float(vw_o), 2),
+                        "valid_at_utc": str(airmass_obs.get("valid_at_utc") or "") or None,
+                    }
 
     # Short-history TARGET_4D full-time adaptation for all 6 global ensembles + 9 coarse det keys
     shifts: dict[str, float] = {}
@@ -609,6 +624,7 @@ def compute_station_coarse_shifts_v17_4(
         "anc_did_c": round(float(db_anc_did), 4),
         "target4_vec": [round(float(x), 3) for x in x_t4],
         "shifts": shifts,
+        "tier1_detail": tier1_detail,
     }
 
 
@@ -1123,3 +1139,207 @@ def build_daily_analog_ledger_v17_4_ro(
     }
     ledger["content_sha256"] = sha256_canonical_json(ledger)
     return ledger
+
+
+def explain_station_analog_whitebox(
+    *,
+    ledger: Mapping[str, Any] | None,
+    station_id: str,
+    target_day: str,
+    decision_at_utc: str,
+    target4_vec: Sequence[float] | None,
+    airmass_obs: Mapping[str, Any] | None,
+    band: str | None,
+    ens_fams: Sequence[str],
+    det_prods: Sequence[str],
+    focus_models: Sequence[str] | None = None,
+    known_anc_did_c: float | None = None,
+    top_k: int = 5,
+) -> dict[str, Any] | None:
+    """Pure in-memory read-only whitebox breakdown for dashboard display (zero DB writes / zero hotpath impact).
+
+    Reconstructs per-model v17.4 coarse shifts, v17.5 B3a truth-anchored lead-band shifts,
+    Tier-1 2yr ECMWF DiD anchor decomposition, and side-by-side ``recent_calendar_5d`` vs
+    ``top_analog_5d`` historical matches with episode-deduplicated ``N_eff`` and EB-SNR shrinkage funnels.
+    """
+    if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
+        return None
+    if not target4_vec or len(target4_vec) < 4:
+        return None
+    try:
+        x_t4 = np.asarray([float(v) for v in target4_vec[:4]], dtype=np.float64)
+        if not np.all(np.isfinite(x_t4)):
+            return None
+        d_o = date.fromisoformat(str(target_day)).toordinal()
+        dec_ts = parse_iso_utc_ts(str(decision_at_utc))
+    except Exception:  # noqa: BLE001
+        return None
+
+    st_u = str(station_id).upper()
+    st_blk = (ledger.get("stations") or {}).get(st_u)
+    if not isinstance(st_blk, Mapping):
+        return None
+
+    hp = {**DEFAULT_V17_4_HYPERPARAMS, **(ledger.get("hyperparams") or {})}
+    l_rms = float(hp["l_rms"])
+    inv_2l2 = 1.0 / (2.0 * l_rms * l_rms)
+    tau_syn = float(hp["tau_syn_days"])
+    tau_short = float(hp["tau_short_days"])
+    n0_ep = float(hp["n0_ep"])
+    c_snr = float(hp["c_snr"])
+    lam_short = float(hp["lam_ridge_short"])
+    gamma_xfer = float(hp["gamma_xfer"])
+    delta_h = float(hp["huber_delta_c"])
+    min_short = int(hp["min_short_hist"])
+
+    sc_t4 = np.asarray(st_blk.get("scale_target4") or TARGET4_PHYS_FLOORS, dtype=np.float64)
+    sc_t1 = np.asarray(st_blk.get("scale_tier1_6d") or TIER1_6D_PHYS_FLOORS, dtype=np.float64)
+    bcal_led = st_blk.get("b_cal_settled") or {}
+
+    def _bcal(mk: str) -> float:
+        v = bcal_led.get(mk)
+        return float(v) if (v is not None and math.isfinite(float(v))) else 0.0
+
+    if airmass_obs is not None:
+        coarse_res = compute_station_coarse_shifts_v17_4(
+            ledger=ledger,
+            station_id=st_u,
+            target_day=str(target_day),
+            decision_at_utc=str(decision_at_utc),
+            fc_tmax_c=float(x_t4[0]),
+            dtr_fc_c=float(x_t4[1]),
+            sigma_ens_fc_c=float(x_t4[3]),
+            airmass_obs=airmass_obs,
+            ens_fams=ens_fams,
+            det_prods=det_prods,
+        )
+        db_anc_did = float(coarse_res.get("anc_did_c", 0.0))
+        tier1_det_out = coarse_res.get("tier1_detail")
+    else:
+        db_anc_did = float(known_anc_did_c) if (known_anc_did_c is not None and math.isfinite(float(known_anc_did_c))) else 0.0
+        tier1_det_out = None
+    b_cal_anc = _bcal(TIER1_ANCHOR_FAM)
+
+    pools = st_blk.get("model_pools_t4") or {}
+    targets = list(dict.fromkeys([m for m in ens_fams if m in CANONICAL_6_FAMS] + [p for p in det_prods if p in COARSE_GLOBAL_DET]))
+
+    coarse_models: dict[str, dict[str, Any]] = {}
+    duel_candidates: list[str] = list(dict.fromkeys(focus_models or ()))
+    for d_default in ("GFS_SFLUX", "GFS", "IFS_HRES", "ECMWF", "AIFS", "ICON_GLOBAL"):
+        if d_default in targets and d_default not in duel_candidates:
+            duel_candidates.append(d_default)
+    duel_set = set(duel_candidates[:4])
+    model_duels: dict[str, dict[str, Any]] = {}
+
+    for mk in targets:
+        b_cal_m = _bcal(mk)
+        if mk == TIER1_ANCHOR_FAM:
+            dxfer = db_anc_did
+        elif gamma_xfer > 0.0 and db_anc_did != 0.0 and (b_cal_m * b_cal_anc > 0.0):
+            dxfer = gamma_xfer * min(1.0, abs(b_cal_m) / (abs(b_cal_anc) + _XFER_DENOM_FLOOR_C)) * db_anc_did
+        else:
+            dxfer = 0.0
+        b_prior = b_cal_m + dxfer
+
+        mp = pools.get(mk)
+        d_self = 0.0
+        est_m = 0.0
+        neff_m = 0.0
+        n_days_m = 0
+        shrink_mult = 0.0
+        recent_5: list[dict[str, Any]] = []
+        analog_5: list[dict[str, Any]] = []
+
+        if isinstance(mp, Mapping):
+            m_ords = np.asarray(mp.get("ords") or (), dtype=np.int64)
+            m_eods = np.asarray(mp.get("eods") or (), dtype=np.float64)
+            m_errs = np.asarray(mp.get("errs") or (), dtype=np.float64)
+            m_x4 = np.asarray(mp.get("x4") or (), dtype=np.float64)
+            if len(m_ords) >= min_short and m_x4.ndim == 2 and m_x4.shape[1] == 4:
+                k_hi = int(np.searchsorted(m_ords, d_o, side="left"))
+                while k_hi > 0 and float(m_eods[k_hi - 1]) > dec_ts:
+                    k_hi -= 1
+                k_lo = int(np.searchsorted(m_ords, d_o - 120, side="left"))
+                if k_hi - k_lo >= min_short:
+                    om = m_ords[k_lo:k_hi]
+                    em = m_errs[k_lo:k_hi]
+                    xm = m_x4[k_lo:k_hi]
+                    n_days_m = int(len(om))
+                    diff = (xm - x_t4[None, :]) / sc_t4[None, :]
+                    vm = np.isfinite(diff)
+                    cnt_v = np.maximum(vm.sum(axis=1), 1.0)
+                    d2_rms = np.sum(np.where(vm, diff, 0.0) ** 2, axis=1) / cnt_v
+                    wm = np.exp(-d2_rms * inv_2l2 - np.maximum(0.0, float(d_o) - om.astype(np.float64)) / tau_short)
+                    neff_m = neff_episode_exact(om, wm, tau_syn)
+                    if neff_m > 1e-6:
+                        r_m = em - b_prior
+                        est_m = huber_m_estimate(r_m, wm, lam_short, delta_h)
+                        d_self = eb_snr_shrink(est_m, r_m, wm, neff_m, n0_ep, c_snr)
+                        shrink_mult = (d_self / est_m) if abs(est_m) > 1e-6 else 0.0
+
+                    if mk in duel_set:
+                        k_lim = max(1, min(int(top_k), n_days_m))
+                        for idx in range(n_days_m - k_lim, n_days_m):
+                            recent_5.append({
+                                "date": date.fromordinal(int(om[idx])).isoformat(),
+                                "x4": [round(float(v), 2) if math.isfinite(float(v)) else None for v in xm[idx]],
+                                "err_c": round(float(em[idx]), 2),
+                                "resid_vs_bcal_c": round(float(em[idx] - b_cal_m), 2),
+                                "w_analog": round(float(wm[idx]), 3),
+                            })
+                        for idx in np.argsort(-wm)[:k_lim]:
+                            i_int = int(idx)
+                            analog_5.append({
+                                "date": date.fromordinal(int(om[i_int])).isoformat(),
+                                "x4": [round(float(v), 2) if math.isfinite(float(v)) else None for v in xm[i_int]],
+                                "err_c": round(float(em[i_int]), 2),
+                                "resid_vs_bcal_c": round(float(em[i_int] - b_cal_m), 2),
+                                "w_analog": round(float(wm[i_int]), 3),
+                            })
+
+        db = dxfer + d_self
+        m_summary = {
+            "b_cal_c": round(float(b_cal_m), 4),
+            "dxfer_c": round(float(dxfer), 4),
+            "raw_est_c": round(float(est_m), 4),
+            "neff": round(float(neff_m), 2),
+            "n_days": int(n_days_m),
+            "shrink_mult": round(float(shrink_mult), 3),
+            "d_self_c": round(float(d_self), 4),
+            "shift_c": round(float(db), 5) if abs(db) > 1e-6 else 0.0,
+        }
+        coarse_models[mk] = m_summary
+        if mk in duel_set and (recent_5 or analog_5):
+            model_duels[mk] = {
+                "funnel": m_summary,
+                "recent_calendar_5d": list(reversed(recent_5)),
+                "top_analog_5d": analog_5,
+            }
+
+    b3a_res = compute_station_band_resid_shifts_b3a(
+        ledger=ledger,
+        station_id=st_u,
+        target_day=str(target_day),
+        decision_at_utc=str(decision_at_utc),
+        band=band,
+        ens_fams=ens_fams,
+        det_prods=det_prods,
+    )
+
+    return {
+        "station_id": st_u,
+        "target_day": str(target_day),
+        "ledger_ref_day": str(ledger.get("ref_day") or ""),
+        "target4_vec": [round(float(v), 3) for v in x_t4],
+        "scale_target4": [round(float(v), 3) for v in sc_t4],
+        "phys_floors_target4": list(TARGET4_PHYS_FLOORS),
+        "scale_tier1_6d": [round(float(v), 3) for v in sc_t1],
+        "phys_floors_tier1_6d": list(TIER1_6D_PHYS_FLOORS),
+        "anc_did_c": round(float(db_anc_did), 4),
+        "tier1_detail": tier1_det_out,
+        "coarse_shifts_c": {k: float(v["shift_c"]) for k, v in coarse_models.items() if abs(float(v["shift_c"])) > 1e-6},
+        "coarse_models": coarse_models,
+        "b3a": b3a_res,
+        "duel_order": [m for m in duel_candidates[:4] if m in model_duels],
+        "model_duels": model_duels,
+    }
