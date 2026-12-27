@@ -40,7 +40,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     lanes = load_strategy_lanes()["lanes"]
     cfg = lanes["seb_edge_stop"]
     assert cfg["brake_mode"] == "p1_entropy_brake"
-    assert cfg["brake_entropy_c"] == pytest.approx(0.062)
+    assert cfg["brake_entropy_c"] == pytest.approx(0.025)
     assert cfg["disagree_penalty_k"] == pytest.approx(0.0)
     assert cfg["stop_policy"] == "p1_bid_net"
     assert cfg["require_bayes_product_dominance_1b"] is True
@@ -187,7 +187,7 @@ def test_materialize_book_rows_and_joint_helpers_shared_with_zero_double_count()
     assert rows_rlc[1]["ask_drop_60m"] == pytest.approx(-0.15)
     assert jpl2.resolve_live_disagree_penalty_k() == rlc.resolve_live_disagree_penalty_k() == pytest.approx(0.0)
     assert jpl2.resolve_live_brake_config()["brake_mode"] == rlc.resolve_live_brake_config()["brake_mode"] == "p1_entropy_brake"
-    assert jpl2.resolve_live_brake_config()["brake_entropy_c"] == rlc.resolve_live_brake_config()["brake_entropy_c"] == pytest.approx(0.062)
+    assert jpl2.resolve_live_brake_config()["brake_entropy_c"] == rlc.resolve_live_brake_config()["brake_entropy_c"] == pytest.approx(0.025)
     assert jpl2.resolve_live_max_evidence_lag_hours() == rlc.resolve_live_max_evidence_lag_hours() == 0
 
     # Verify native falling-knife penalty fires ONCE inside select_seb_bsm_p1_action

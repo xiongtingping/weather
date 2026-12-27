@@ -182,7 +182,7 @@
       "min_model_confirm_edge": 0.0,
       "disagree_penalty_k": 0.0,
       "brake_mode": "p1_entropy_brake",
-      "brake_entropy_c": 0.062,
+      "brake_entropy_c": 0.025,
       "falling_knife_low_px_k": 0.35,
       "steady_min_kelly_f": 0.28,
       "spread_penalty_k": 0.35,

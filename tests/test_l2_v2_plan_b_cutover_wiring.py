@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "f76e7b1bf48f5661a6f7e2087840858dcd3f3965aa834548c9f467c718669ec9"
+EXPECTED_LANES_V2_SHA256 = "e6cfc4b099192b0429a75101499dc5ae3c7ad4f04f4a48f5f76be775bb0aa57c"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -54,7 +54,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     seb_v2 = v2["lanes"]["seb_edge_stop"]
     obs_v2 = v2["lanes"]["obs_vs_fc_shift"]
     assert seb_v2["brake_mode"] == "p1_entropy_brake"
-    assert seb_v2["brake_entropy_c"] == pytest.approx(0.062)
+    assert seb_v2["brake_entropy_c"] == pytest.approx(0.025)
     assert seb_v2["min_ask"] == pytest.approx(0.01)
     assert seb_v2["min_model_confirm_edge"] == pytest.approx(0.0)
     assert seb_v2["mode_inversion_1b_veto_to_2b"] is True
@@ -70,7 +70,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert seb_v2["min_pair_share_ev_roi_2b"] == pytest.approx(0.0)
     assert obs_v2["enable_sub_lane_b"] is False
     assert obs_v2["min_tau_pos_a"] == pytest.approx(0.25)
-    assert obs_v2["min_tau_neg_a"] == pytest.approx(0.35)
+    assert obs_v2["min_tau_neg_a"] == pytest.approx(0.25)
     assert obs_v2["max_tau_a"] == pytest.approx(0.55)
     assert obs_v2["min_ask_a"] == pytest.approx(0.01)
     assert obs_v2["logit_market_prior_lambda_a"] == pytest.approx(0.0)
@@ -103,7 +103,7 @@ def test_strategy_lanes_pointer_resolution_precedence_and_30s_rollback(
     )
     assert strategy_lanes.config_path() == v2_copy
     seb_active = strategy_lanes.lane_settings("seb_edge_stop")
-    assert seb_active["brake_entropy_c"] == pytest.approx(0.062)
+    assert seb_active["brake_entropy_c"] == pytest.approx(0.025)
     assert seb_active["mode_inversion_1b_veto_to_2b"] is True
     assert seb_active["min5_post_rounding_net_ev_filter"] is True
 
