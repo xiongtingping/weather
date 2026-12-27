@@ -2832,9 +2832,10 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
         _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
         payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)
         payload_out["v17_analog_shift"] = {
-            "variant": PAS.VARIANT_V17_5,
+            "variant": PAS.VARIANT_V17_6,
             "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
             "b3a_hyperparams": dict(PAS.DEFAULT_V17_5_B3A_HYPERPARAMS),
+            "ortho_hyperparams": dict(PAS.DEFAULT_V17_6_ORTHO_HYPERPARAMS),
             "static_base_path": str(NGR.STATIC_BASE_PATH_V17),
             "static_base_sha256": str(ledger["static_base_sha256"]),
             "analog_ledger_path": str(NGR.ANALOG_LEDGER_PATH_V17),
@@ -2903,7 +2904,7 @@ def main() -> int:
         try:
             _ptr = json.loads(NGR.ACTIVE_POINTER_PATH.read_text(encoding="utf-8"))
             _ns = str(_ptr.get("active_namespace") or "").strip()
-            if _ns in (NGR.RULE_VERSION_V17, "p0_ngr_v17_4"):
+            if _ns in (NGR.RULE_VERSION_V17, "p0_ngr_v17_4", "p0_ngr_v17_5", "p0_ngr_v17_6"):
                 use_v17 = True
                 use_v16 = True
             elif _ns == NGR.RULE_VERSION_V16:

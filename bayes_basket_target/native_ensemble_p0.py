@@ -5716,6 +5716,7 @@ def compile_native_ensemble_p0(
         ),
         decision_at_utc=decision_at_utc,
         s3b_bias_by_system=(system_bias_c if v16_active else None),
+        ssot_conn=(conn if v16_active else None),
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])
     model_center_bucket = _bucket_for_value(model_center_c, intervals_raw)

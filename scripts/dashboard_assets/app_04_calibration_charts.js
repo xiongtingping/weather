@@ -3165,11 +3165,12 @@ function sdNgrBlock(g, distMeanC, opts){
     const cldV = Number(ct.cloud_lat_c || 0);
     const pkV = Number(ct.peak_off_noon_c || 0);
     const lrV = Number(ct.lapse_rad_c || 0);
-    const physSum = cldV + pkV + lrV;
+    const orthoV = Number(ct.v17_6_ortho_mu_c || 0);
+    const physSum = cldV + pkV + lrV + orthoV;
     const radOnly = Number(ct.radiation_c || 0) - cldV - pkV;
     const step = (lbl, val, tipTxt, cls) => `<div class="sd-ngr-step${cls ? " " + cls : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
     const op = (sym, eqCls) => `<span class="sd-ngr-op${eqCls ? " is-eq" : ""}" aria-hidden="true">${sym}</span>`;
-    const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}`;
+    const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}${Math.abs(orthoV) >= 1e-4 ? ` · v17.6正交(暖冲+高分) ${sdTempDiffV(orthoV, 3)}` : ""}`;
     const fwNum = ct.f_weight != null && isFinite(Number(ct.f_weight)) ? Number(ct.f_weight) : null;
     const fPct = fwNum != null ? Math.round(100 * fwNum) : null;
     const ePct = fPct != null ? (100 - fPct) : null;

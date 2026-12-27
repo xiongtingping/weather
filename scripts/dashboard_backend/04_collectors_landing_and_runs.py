@@ -1839,6 +1839,7 @@ def collect_p0_ngr(fleet: Mapping[str, Any] | None = None) -> dict[str, Any]:
             "static_base_sha256_prefix": str(v17_meta_raw.get("static_base_sha256") or "")[:12],
             "hyperparams": dict(v17_meta_raw.get("hyperparams") or {}),
             "b3a_hyperparams": dict(v17_meta_raw.get("b3a_hyperparams") or {}),
+            "ortho_hyperparams": dict(v17_meta_raw.get("ortho_hyperparams") or {}),
         }
     copula_meta = (
         {"calibrator": "SmoothUnitCopulaCalibrator", "half_life_days": 40.0, "rel_weight": 6.0}

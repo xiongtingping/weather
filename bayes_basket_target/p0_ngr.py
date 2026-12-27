@@ -178,6 +178,7 @@ STATIC_BASE_PATH_V17 = ROOT / "config" / "artifacts" / "p0_v17_4_tier1_static_ba
 _HOT_DATA_ROOT = Path("/Users/xiong/weather_hot")
 _DEFAULT_ARCHIVE_DB_PATH = _HOT_DATA_ROOT / "archive.db"
 _DEFAULT_REGIONAL_DB_PATH = _HOT_DATA_ROOT / "regional_point_runs.sqlite"
+_DEFAULT_SSOT_DB_PATH = ROOT / "data" / "bayes_basket_target_ssot.db"
 ACTIVE_POINTER_PATH = _RUNTIME_NWP_DIR / "p0_ngr_active_pointer.json"
 FIT_ARTIFACT_PATH = Path(
     os.environ.get("PM_P0_NGR_FIT_PATH")
@@ -1319,6 +1320,8 @@ def predict_batch(
     peak_off_noon: np.ndarray | None = None,
     log_wind: np.ndarray | None = None,
     lapse_rad: np.ndarray | None = None,
+    mu_offset_c: np.ndarray | None = None,
+    sd_log_mult_extra: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Bucket probabilities (floored), mu and sd for n decisions (arrays n x families / n x buckets)."""
 
@@ -1379,6 +1382,10 @@ def predict_batch(
         sd_fl = float(np.clip(theta[nf + 18], -SD_FLOOR_CAP_C, SD_FLOOR_CAP_C))
         if abs(sd_fl) > 0.0:
             sd = np.where(dmask, sd, np.sqrt(sd ** 2 + sd_fl ** 2))
+    if mu_offset_c is not None:
+        mu = mu + np.where(dmask, 0.0, np.asarray(mu_offset_c, float))
+    if sd_log_mult_extra is not None:
+        sd = np.where(dmask, sd, sd * np.exp(np.clip(np.asarray(sd_log_mult_extra, float), -0.35, 0.35)))
 
     lo = np.where(np.isfinite(tlo), (tlo - mu[:, None]) / sd[:, None], -np.inf)
     hi = np.where(np.isfinite(thi), (thi - mu[:, None]) / sd[:, None], np.inf)
@@ -2034,6 +2041,9 @@ def serve(
     v17_analog_ledger: Mapping[str, Any] | None = None,
     v17_dtr_fc_c: float | None = None,
     v17_airmass_obs: Mapping[str, Any] | None = None,
+    v17_prev_day_mu0_c: float | None = None,
+    ssot_conn: Any = None,
+    ssot_db_path: Path | str | None = None,
     archive_db_path: Path | str | None = None,
     regional_db_path: Path | str | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
@@ -2164,6 +2174,8 @@ def serve(
     v17_shifts: dict[str, float] = {}
     b3a_det_shifts: dict[str, float] = {}
     b3a_ens_shifts: dict[str, float] = {}
+    led_eff: Mapping[str, Any] | None = None
+    dec_eff_v17 = ""
     if is_v17:
         from . import p0_analog_shift as _pas  # noqa: PLC0415
 
@@ -2174,6 +2186,7 @@ def serve(
             led_eff = load_v17_analog_ledger(led_path_raw)
         if isinstance(led_eff, Mapping) and st_u and event_date:
             dec_eff = str(decision_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            dec_eff_v17 = dec_eff
             fc_pool = [float(v) for v in values.values() if math.isfinite(float(v))] + [
                 float(mv[0]) for mv in moments.values() if math.isfinite(float(mv[0]))
             ]
@@ -2375,22 +2388,97 @@ def serve(
         fleet_mae=fit.get("fleet_mae"),
     )
     lapse_rad_arr = np.array([lapse_rad_val])
-    q, mu, sd = predict_batch(
-        theta, m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
-        rad=np.array([rad_eff]), tlo=np.array([geom["tlo"]]), thi=np.array([geom["thi"]]),
-        mask=np.ones((1, len(ordered)), bool), w_prior=wp, rad_prior=rp_arr,
-        sd_det=np.array([sd_det_val]), is_f=is_f_arr, station_sd_mult=np.array([st_sd_val]),
-        bands=[band_lbl], copula_calibrator=copula_cal, cld_lat=cld_lat_arr,
-        peak_off_noon=peak_off_arr, log_wind=log_wind_arr, lapse_rad=lapse_rad_arr, **ded_kw,
-    )
-    ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
-    pure_pool = pure_ensemble_pool_vector(ordered, effective_sys_probs, system_weights)
     terms = centre_terms(
         theta, m=m, has=has, F=np.array([F]), L=np.array([L]),
         rad=np.array([rad_eff]), w_prior=wp, rad_prior=rp_arr,
         s=s, Z=np.array([Z]), sd_det=np.array([sd_det_val]), is_f=is_f_arr,
         cld_lat=cld_lat_arr, peak_off_noon=peak_off_arr, lapse_rad=lapse_rad_arr,
     )
+    is_ded_sided = bool(isinstance(ded_cfg, Mapping) and "bw" in ded_cfg)
+    if is_ded_sided:
+        rad_tot_0 = (
+            float(ded_cfg.get("c0", 0.0)) * rad_mult
+            + float(ded_cfg.get("bw", 0.0)) * max(rad_eff, 0.0)
+            + float(ded_cfg.get("bc", 0.0)) * min(rad_eff, 0.0)
+        )
+    else:
+        rad_tot_0 = float(
+            terms["rad_warm"][0] + terms["rad_cold"][0] + terms["rad_prior"][0]
+            + terms["cloud_lat"][0] + terms["peak_off_noon"][0]
+        )
+    mu_base_v17_5_c = float(
+        terms["mu_e"][0] + terms["a"][0] + terms["f_pull"][0] + rad_tot_0 + terms["lapse_rad"][0]
+    )
+
+    mu_off_arr: np.ndarray | None = None
+    sd_eta_arr: np.ndarray | None = None
+    ortho_v17_6_res: dict[str, Any] | None = None
+    if (
+        is_v17
+        and isinstance(led_eff, Mapping)
+        and isinstance(led_eff.get("ortho_hyperparams"), Mapping)
+        and st_u
+        and event_date
+        and dec_eff_v17
+    ):
+        from . import p0_analog_shift as _pas  # noqa: PLC0415
+
+        prev_mu0_use = v17_prev_day_mu0_c
+        prev_src = "caller"
+        if prev_mu0_use is None:
+            eff_ssot_path = ssot_db_path
+            if eff_ssot_path is None and ssot_conn is None and v17_analog_ledger is None:
+                eff_ssot_path = _DEFAULT_SSOT_DB_PATH
+            prev_info = _pas.read_committed_prev_day_p0_mu0_ro(
+                st_u,
+                str(event_date),
+                dec_eff_v17,
+                ssot_conn=ssot_conn,
+                ssot_db_path=eff_ssot_path,
+            )
+            prev_mu0_use = prev_info.get("mu0_c")
+            prev_src = str(prev_info.get("source") or "none")
+
+        n_nat6 = len(NATIVE_ENSEMBLE_FAMILIES)
+        pi_6 = terms["pi"][0, :n_nat6]
+        m_6ens_val = (
+            float((pi_6 * m[0, :n_nat6]).sum() / float(pi_6.sum()))
+            if float(pi_6.sum()) > 1e-12
+            else None
+        )
+        m_wn3_val = float(adj_moments[WN3_FAMILY][0]) if WN3_FAMILY in adj_moments else None
+        ortho_v17_6_res = _pas.compute_station_ortho_post_shifts_v17_6(
+            ledger=led_eff,
+            station_id=st_u,
+            target_day=str(event_date),
+            decision_at_utc=dec_eff_v17,
+            mu0_cur_c=mu_base_v17_5_c,
+            prev_day_mu0_c=prev_mu0_use,
+            m_wn3_c=m_wn3_val,
+            m_6ens_c=m_6ens_val,
+            is_dedicated_basin=is_ded_sided,
+            prev_day_source=prev_src,
+        )
+        if ortho_v17_6_res.get("applied"):
+            mu_off_arr = np.array([float(ortho_v17_6_res.get("d_mu_c", 0.0))])
+            sd_eta_arr = np.array([float(ortho_v17_6_res.get("d_eta", 0.0))])
+        if isinstance(v17_diag, dict):
+            st_ost = ((led_eff.get("stations") or {}).get(st_u) or {}).get("ortho_state")
+            if isinstance(st_ost, Mapping):
+                v17_diag["variant"] = _pas.VARIANT_V17_6
+            v17_diag["v17_6_ortho_post"] = ortho_v17_6_res
+
+    q, mu, sd = predict_batch(
+        theta, m=m, s=s, has=has, F=np.array([F]), Z=np.array([Z]), L=np.array([L]),
+        rad=np.array([rad_eff]), tlo=np.array([geom["tlo"]]), thi=np.array([geom["thi"]]),
+        mask=np.ones((1, len(ordered)), bool), w_prior=wp, rad_prior=rp_arr,
+        sd_det=np.array([sd_det_val]), is_f=is_f_arr, station_sd_mult=np.array([st_sd_val]),
+        bands=[band_lbl], copula_calibrator=copula_cal, cld_lat=cld_lat_arr,
+        peak_off_noon=peak_off_arr, log_wind=log_wind_arr, lapse_rad=lapse_rad_arr,
+        mu_offset_c=mu_off_arr, sd_log_mult_extra=sd_eta_arr, **ded_kw,
+    )
+    ngr = {k: float(q[0, i]) for i, k in enumerate(ordered)}
+    pure_pool = pure_ensemble_pool_vector(ordered, effective_sys_probs, system_weights)
     df_val = theta_df(theta)
     ct_dict = {
         "ensemble_c": round(float(terms["mu_e"][0]), 4),
@@ -2403,6 +2491,10 @@ def serve(
         "lapse_rad_c": round(float(terms["lapse_rad"][0]), 4),
         "constant_c": round(float(terms["a"][0]), 4),
     }
+    if ortho_v17_6_res is not None and ortho_v17_6_res.get("applied"):
+        ct_dict["v17_6_ortho_mu_c"] = round(float(ortho_v17_6_res.get("d_mu_c", 0.0)), 4)
+        ct_dict["v17_6_ortho_adv_c"] = round(float(ortho_v17_6_res.get("d_mu_adv_c", 0.0)), 4)
+        ct_dict["v17_6_ortho_hr_c"] = round(float(ortho_v17_6_res.get("d_mu_hr_c", 0.0)), 4)
     if isinstance(ded_cfg, Mapping) and "bw" in ded_cfg:
         ded_rad_c = (
             float(ded_cfg.get("c0", 0.0)) * rad_mult
@@ -2473,6 +2565,7 @@ def serve(
             receipt["full_day_replaced_systems"] = dict(full_day_replaced_systems)
     if v17_diag is not None:
         receipt["v17_analog_shift"] = v17_diag
+        receipt["mu_base_v17_5_c"] = round(float(mu_base_v17_5_c), 4)
     if isinstance(inversion_fog_readonly, Mapping):
         receipt["inversion_fog_readonly"] = dict(inversion_fog_readonly)
     return ngr, receipt

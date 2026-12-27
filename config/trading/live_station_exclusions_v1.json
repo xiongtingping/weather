@@ -4,17 +4,6 @@
   "why_not_automatic": "Walk-forward over the 332 settlements of 2026-08-15..29, warming up on six days and testing on the remaining nine: fourteen automatic rules were swept (ROI thresholds -8%/-25%/-50% crossed with minimum samples 3/5/8, plus both-halves-negative persistence at 4/6/8, plus their intersections). Every one landed between -6.8 and +1.8 points against a +5.6% baseline, and the best of the fourteen (ROI<=-25%, n>=5) is p=0.346 against randomly excluding the same number of stations -- so even that is a multiple-comparison artifact. The persistence rules were the worst of all: the stations they barred went on to return +26% to +44%, because a station that just lost is disproportionately about to mean-revert. The same nine-station hand list held fixed across the whole test returned +15.3 points at p=0.001, and with RKSI/KAUS/FACT added, +17.0 points at p=0.002. Judgement about the stations beats any statistic about their recent returns, so this file does not compute itself.",
   "excluded_stations": [
     {
-      "station": "KSFO",
-      "city": "旧金山",
-      "full_sample_roi": -0.39,
-      "settlements": 15,
-      "added_utc": "2026-12-15",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-09-30",
-      "rebarred_utc": "2026-12-15"
-    },
-    {
       "station": "RCSS",
       "city": "台北",
       "full_sample_roi": 0.038,
@@ -26,63 +15,10 @@
       "rebarred_utc": "2026-12-17"
     },
     {
-      "station": "CYYZ",
-      "city": "多伦多",
-      "full_sample_roi": -0.193,
-      "settlements": 18,
-      "added_utc": "2026-12-17",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-12-17",
-      "rebarred_utc": "2026-12-17"
-    },
-    {
-      "station": "LTAC",
-      "city": "安卡拉",
-      "full_sample_roi": -0.363,
-      "settlements": 17,
-      "added_utc": "2026-12-21",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-12-17",
-      "rebarred_utc": "2026-12-21"
-    },
-    {
-      "station": "LEMD",
-      "city": "马德里",
-      "full_sample_roi": -0.368,
-      "settlements": 26,
-      "added_utc": "2026-12-21",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-12-17",
-      "rebarred_utc": "2026-12-21"
-    },
-    {
       "station": "SBGR",
       "city": "圣保罗",
       "full_sample_roi": -0.549,
       "settlements": 21,
-      "added_utc": "2026-12-21",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-12-17",
-      "rebarred_utc": "2026-12-21"
-    },
-    {
-      "station": "LLBG",
-      "city": "特拉维夫",
-      "full_sample_roi": -0.306,
-      "settlements": 10,
-      "added_utc": "2026-12-21",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch."
-    },
-    {
-      "station": "ZUUU",
-      "city": "成都",
-      "full_sample_roi": -0.141,
-      "settlements": 15,
       "added_utc": "2026-12-21",
       "by": "dashboard",
       "note": "Barred from the board's station switch. Re-barred after an earlier release.",
@@ -99,17 +35,6 @@
       "note": "Barred from the board's station switch."
     },
     {
-      "station": "ZUCK",
-      "city": "重庆",
-      "full_sample_roi": -0.507,
-      "settlements": 15,
-      "added_utc": "2026-12-23",
-      "by": "dashboard",
-      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-09-16",
-      "rebarred_utc": "2026-12-23"
-    },
-    {
       "station": "FACT",
       "city": "开普敦",
       "full_sample_roi": -0.082,
@@ -121,22 +46,37 @@
       "rebarred_utc": "2026-12-23"
     },
     {
-      "station": "ZGSZ",
-      "city": "深圳",
-      "full_sample_roi": -0.471,
-      "settlements": 15,
+      "station": "SAEZ",
+      "city": "布宜诺斯艾利斯",
+      "full_sample_roi": 0.093,
+      "settlements": 25,
       "added_utc": "2026-12-23",
       "by": "dashboard",
       "note": "Barred from the board's station switch. Re-barred after an earlier release.",
-      "released_utc": "2026-12-17",
+      "released_utc": "2026-09-13",
       "rebarred_utc": "2026-12-23"
     },
     {
-      "station": "MMMX",
-      "city": "墨西哥城",
-      "added_utc": "2026-12-23",
-      "by": "operator_track_b_safety_directive",
-      "note": "S0-CRITICAL (9分) 重度失真站（海拔 2230m，100% 地下 850 hPa），显式封禁暂不开放实盘（严禁自动解封）。"
+      "station": "LEMD",
+      "city": "马德里",
+      "full_sample_roi": -0.392,
+      "settlements": 28,
+      "added_utc": "2026-12-26",
+      "by": "dashboard",
+      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
+      "released_utc": "2026-12-23",
+      "rebarred_utc": "2026-12-26"
+    },
+    {
+      "station": "CYYZ",
+      "city": "多伦多",
+      "full_sample_roi": -0.207,
+      "settlements": 20,
+      "added_utc": "2026-12-27",
+      "by": "dashboard",
+      "note": "Barred from the board's station switch. Re-barred after an earlier release.",
+      "released_utc": "2026-12-23",
+      "rebarred_utc": "2026-12-27"
     }
   ],
   "review_policy": {
@@ -157,7 +97,7 @@
   },
   "authority": "operator rulings 2026-08-30 for the 2026-09-01 live open; the list moved four times in the day and each row carries its own dates",
   "valid_from_utc": "2026-08-30T00:00:00Z",
-  "updated_at_utc": "2026-12-23T04:20:51Z",
+  "updated_at_utc": "2026-12-27T11:26:46Z",
   "released_stations": [
     {
       "station": "VILK",
@@ -196,24 +136,6 @@
       "note": "Released from the board's station switch."
     },
     {
-      "station": "WSSS",
-      "city": "新加坡",
-      "full_sample_roi": 0.074,
-      "settlements": 2,
-      "released_utc": "2026-09-08",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
-      "station": "SAEZ",
-      "city": "布宜诺斯艾利斯",
-      "full_sample_roi": 1.703,
-      "settlements": 1,
-      "released_utc": "2026-09-13",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
       "station": "EHAM",
       "city": "阿姆斯特丹",
       "full_sample_roi": 1.063,
@@ -227,15 +149,6 @@
       "city": "北京",
       "full_sample_roi": 0.857,
       "settlements": 2,
-      "released_utc": "2026-09-13",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
-      "station": "RJTT",
-      "city": "东京",
-      "full_sample_roi": 0.049,
-      "settlements": 3,
       "released_utc": "2026-09-13",
       "by": "dashboard",
       "note": "Released from the board's station switch."
@@ -304,24 +217,6 @@
       "note": "Released from the board's station switch."
     },
     {
-      "station": "RKSI",
-      "city": "首尔",
-      "full_sample_roi": -1.0,
-      "settlements": 3,
-      "released_utc": "2026-09-16",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
-      "station": "ZSPD",
-      "city": "上海",
-      "full_sample_roi": -1.0,
-      "settlements": 1,
-      "released_utc": "2026-09-16",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
       "station": "KATL",
       "city": "亚特兰大",
       "full_sample_roi": 1.105,
@@ -349,15 +244,6 @@
       "note": "Released from the board's station switch."
     },
     {
-      "station": "KSEA",
-      "city": "西雅图",
-      "full_sample_roi": -0.2,
-      "settlements": 3,
-      "released_utc": "2026-09-16",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
       "station": "KHOU",
       "city": "休斯敦",
       "full_sample_roi": -0.756,
@@ -369,15 +255,6 @@
     {
       "station": "LIMC",
       "city": "米兰",
-      "full_sample_roi": -1.0,
-      "settlements": 1,
-      "released_utc": "2026-09-16",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
-      "station": "RPLL",
-      "city": "马尼拉",
       "full_sample_roi": -1.0,
       "settlements": 1,
       "released_utc": "2026-09-16",
@@ -407,15 +284,6 @@
       "city": "武汉",
       "full_sample_roi": -1.0,
       "settlements": 4,
-      "released_utc": "2026-09-16",
-      "by": "dashboard",
-      "note": "Released from the board's station switch."
-    },
-    {
-      "station": "EDDM",
-      "city": "慕尼黑",
-      "full_sample_roi": -0.475,
-      "settlements": 3,
       "released_utc": "2026-09-16",
       "by": "dashboard",
       "note": "Released from the board's station switch."
@@ -455,6 +323,141 @@
       "released_utc": "2026-12-23",
       "by": "dashboard",
       "note": "Released from the board's station switch."
+    },
+    {
+      "station": "ZUCK",
+      "city": "重庆",
+      "full_sample_roi": -0.507,
+      "settlements": 15,
+      "released_utc": "2026-12-23",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "LLBG",
+      "city": "特拉维夫",
+      "full_sample_roi": -0.306,
+      "settlements": 10,
+      "released_utc": "2026-12-23",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "ZGSZ",
+      "city": "深圳",
+      "full_sample_roi": -0.471,
+      "settlements": 15,
+      "released_utc": "2026-12-23",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "MMMX",
+      "city": "墨西哥城",
+      "full_sample_roi": -0.037,
+      "settlements": 23,
+      "released_utc": "2026-12-24",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "KDEN",
+      "city": "丹佛",
+      "full_sample_roi": -0.537,
+      "settlements": 3,
+      "released_utc": "2026-12-24",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "WSSS",
+      "city": "新加坡",
+      "full_sample_roi": 0.15,
+      "settlements": 14,
+      "released_utc": "2026-12-24",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "KSFO",
+      "city": "旧金山",
+      "full_sample_roi": -0.364,
+      "settlements": 15,
+      "released_utc": "2026-12-24",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "ZUUU",
+      "city": "成都",
+      "full_sample_roi": -0.141,
+      "settlements": 15,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "RJTT",
+      "city": "东京",
+      "full_sample_roi": -0.298,
+      "settlements": 15,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "EDDM",
+      "city": "慕尼黑",
+      "full_sample_roi": -0.076,
+      "settlements": 28,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "RPLL",
+      "city": "马尼拉",
+      "full_sample_roi": -0.071,
+      "settlements": 17,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "RKSI",
+      "city": "首尔",
+      "full_sample_roi": -0.216,
+      "settlements": 17,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "ZSPD",
+      "city": "上海",
+      "full_sample_roi": -0.069,
+      "settlements": 19,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "LTAC",
+      "city": "安卡拉",
+      "full_sample_roi": -0.363,
+      "settlements": 17,
+      "released_utc": "2026-12-25",
+      "by": "dashboard",
+      "note": "Released from the board's station switch."
+    },
+    {
+      "station": "KSEA",
+      "city": "西雅图",
+      "full_sample_roi": -0.16,
+      "settlements": 20,
+      "released_utc": "2026-12-27",
+      "by": "operator_ruling_20261227_ksea_15d_qualified",
+      "note": "Released from the board's station switch."
     }
   ],
   "auto_excluded_stations": [],
@@ -471,6 +474,6 @@
     "max_barred_stations": null,
     "cap_applies_to": "nothing -- the cap was lifted by operator ruling 2026-09-02. It bound this layer only, and what it did in practice was hide the layer's own verdicts: six stations it had barred were being dropped every pass, so the stored list was not the list the criterion produced. Barring costs one skipped market and the board's switch retracts any row in one click.",
     "measured": "Walk-forward on 332 settlements over 2026-08-15..29, warming on six days and scoring on nine: the best of sixteen automatic rules returned +2.4 points at p=0.356 against excluding the same number of stations at random. The operator's own ten-station list held fixed returned +15.6 points at p=0.001. This layer runs because it was asked for and because barring a station only costs a skipped market -- not because it was shown to pay.",
-    "updated_utc": "2026-12-23"
+    "updated_utc": "2026-12-27"
   }
 }
