@@ -388,7 +388,7 @@ function sdChain(day){
   const reports = sdTafMetar(day);
   const modelsHtml = sdModels(day);
   const modelsInner = modelsHtml
-    ? `<details class="sd-fold-recent" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" data-sd-fold="upstream-models-detail"><summary>模型明细（单一预报 & 集合各轮起报与权重）</summary><div class="sd-models-inner" style="margin-top:6px">${modelsHtml}</div></details>`
+    ? `<details class="sd-fold-recent" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" data-sd-fold="upstream-models-detail"><summary>模型明细（确定性预报 & 全球集合预报 · 各轮起报与权重）</summary><div class="sd-models-inner" style="margin-top:6px">${modelsHtml}</div></details>`
     : "";
   const hasFormula = Boolean(det && ens && p.P0);
   const fw = ngrObj.centre_terms && ngrObj.centre_terms.f_weight != null ? Number(ngrObj.centre_terms.f_weight) : null;
@@ -988,7 +988,7 @@ function sdModels(day){
   const vsPrev = p0.previous_decided_at_utc
     ? `<div class="muted sd-sub">箭头＝与上一期 P0（${sdLocal(p0.previous_decided_at_utc, true)}）相比的变化：权重按百分点、中心按 ${sdTempU(day)}；「新 run」＝这家换了起报轮次。${changed ? `本期有 ${changed} 家换了 run 或权重。` : "本期 run 与权重都没变。"}${served ? "权重为本站先验 × 分布回归 exp(β) 的实际生效集合权重。" : changed ? `权重变化原因：${sdEsc(weightWhy)}。` : ""}</div>` : "";
   return `${sdNgrDetTable(day, G)}
-    <div class="sd-t">模型 run 与权重${ensHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</span></div>
+    <div class="sd-t">全球集合预报${seatedCnt != null ? ` · 进 P0 的 ${seatedCnt} 套` : ""}${ensHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（最新 P0 ${sdLocal(p0.decided_at_utc, true)} · ${sdEsc(p0.version || "")} · 提前量 ${sdEsc(p0.lead_bucket || "—")} · 相位 ${sdEsc(p0.season_bin || "—")}）</span></div>
     ${vsPrev}
     <div class="scroll"><table class="sd-tab"><thead><tr><th>系统</th><th title="起报时次与当地时间；下一轮按本站日内节奏推算（起报与被 P0 用上的当地时间）">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th>校准提前量</th><th title="分布回归在服务时：本站先验 family_priors × 回归 exp(β) 归一化后的实际生效集合权重（严格对齐 μ_E）；回退时是站点混合（宪章 199/242）的权重">权重</th><th title="站级收缩家族 MAE（25d 半衰，缺站级时用全队 MAE 兜底）；未重拟出家族 MAE 前回退显示单系统激活 RMSE 并显式标注">MAE</th><th title="粗体＝校准中心（加宽核前）；小字＝原始成员均值＋校准偏移">校准中心</th><th title="每一轮的校准中心减这家上一轮的，新的在上（粗体＝最新一轮）">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="muted sd-sub">${centreSummary} · 模型包络 ${sdEsc((p0.model_envelope || []).join(" ~ "))}${widthSummary} · 入座 ${sdEsc(seatedCnt == null ? "—" : seatedCnt)} 家 · 距结算 ${sdN(h2sVal, 1)} h${
