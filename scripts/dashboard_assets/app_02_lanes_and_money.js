@@ -1041,7 +1041,11 @@ function liveReadiness(){
   const _winBiasTh = anomBiasAbsC(_winRefN);
   const _winMaeTh = anomMaeC(_winRefN);
   let anomOnlyOn = false;
-  try{ anomOnlyOn = localStorage.getItem("lc-anom-only") === "1"; }catch(e){}
+  let barRecOnlyOn = false;
+  try{
+    anomOnlyOn = localStorage.getItem("lc-anom-only") === "1";
+    barRecOnlyOn = localStorage.getItem("lc-barrec-only") === "1";
+  }catch(e){}
   const shrPct1 = v => v == null || !Number.isFinite(Number(v)) ? "—" : (100 * Number(v)).toFixed(1) + "%";
   // Recent-3-day hit-rate delta: vs current window overall on d7/d15 (>=4 days), or vs 15d baseline when viewing d3.
   const shrRecent3OfStation = (stId, stageIdx, overallHit) => {
@@ -1539,6 +1543,180 @@ function liveReadiness(){
   const MISS = ['class="mono muted"', "—"];
   const shrPendingCell = ['class="mono muted" data-sort="" title="三线同帧命中率与分布 LogScore 正在后台重算（缓存刷新中），完成后自动显示"', "…"];
   const shrPendingFootCell = ['class="mono muted" title="三线同帧数据正在后台重算，完成后自动显示"', '<span style="font-size:10px">重算中…</span>'];
+
+  // Multi-dimensional station bar recommendation engine (5 dimensions + d15/d7/d3 trend awareness; zero hot-path DB I/O).
+  const shrD7Slot = (shrEditions && shrEditions.d7 && shrSlot)
+    ? ((shrEditions.d7.slots || []).find(s => s.key === shrSlot.key) || null) : null;
+  const shrD7BySt = Object.fromEntries(((shrD7Slot && shrD7Slot.stations) || []).map(r => [r.station, r]));
+  const _d7LsPack = (shrD7Slot && shrD7Slot.station_daily) ? _calcLsFromStDaily(shrD7Slot.station_daily) : null;
+  const _ls15Map = _baseLsPack.bySt || {};
+  const _ls7Map = (_d7LsPack && _d7LsPack.bySt) || {};
+  const _ls3Map = (_d3LsPack && _d3LsPack.bySt) || {};
+  const _p1BaseVals = Object.values(_ls15Map).filter(x => x && x.n >= 3).map(x => x.p1_ls).sort((a, b) => a - b);
+  const p1BaseMed = _p1BaseVals.length ? _p1BaseVals[Math.floor(_p1BaseVals.length / 2)] : p1LsMedian;
+  const _maeBaseVals = Object.values(shrBaseBySt)
+    .filter(r => r && r.p1_mae_c != null && Number(r.n || 0) >= 3 && Number.isFinite(Number(r.p1_mae_c)))
+    .map(r => Number(r.p1_mae_c))
+    .sort((a, b) => a - b);
+  const maeBaseMed = _maeBaseVals.length ? _maeBaseVals[Math.floor(_maeBaseVals.length / 2)] : p1MaeMedian;
+
+  const barRecBySt = {};
+  stationRows.forEach(r => {
+    const sid = r.station;
+    const lbl = r.station_label || sid;
+    const x = obsOf(sid), y = hybOf(sid);
+    const setN = Number(x.settled_entries || 0) + Number(y.settled_entries || 0);
+    const wins = Number(x.wins || 0) + Number(y.wins || 0);
+    const cost = Number(x.cost_usdc || 0) + Number(y.cost_usdc || 0);
+    const pnl = Number(x.pnl_usdc || 0) + Number(y.pnl_usdc || 0);
+    const roi = cost > 0 ? pnl / cost : null;
+    const hr = setN > 0 ? wins / setN : null;
+
+    const otN = Number(x.order_truth_n || 0) + Number(y.order_truth_n || 0);
+    const otDs = Number(x.order_truth_diff_sum_c || 0) + Number(y.order_truth_diff_sum_c || 0);
+    const otSq = Number(x.order_truth_sq_sum_c || 0) + Number(y.order_truth_sq_sum_c || 0);
+    const otMean = otN > 0 ? otDs / otN : null;
+    const otVar = (otN > 0 && otMean != null) ? Math.max(0, otSq / otN - otMean * otMean) : null;
+
+    const r15 = shrBaseBySt[sid] || shrBySt[sid] || {};
+    const r7 = shrD7BySt[sid] || {};
+    const r3 = shrD3BySt[sid] || {};
+    const ls15 = _ls15Map[sid] || shrLsBySt[sid] || null;
+    const ls7 = _ls7Map[sid] || null;
+    const ls3 = _ls3Map[sid] || null;
+
+    const dims = [];
+    const dimKeys = new Set();
+    let pts = 0;
+
+    // ① 实盘绩效维度（已结合并盈亏 / ROI / 命中率）
+    if(setN >= 4 && pnl < 0 && roi != null){
+      if((roi <= -0.45 && pnl <= -6.0) || pnl <= -12.0 || (setN >= 5 && (hr != null && hr <= 0.20) && roi <= -0.35 && pnl <= -6.0)){
+        pts += 2.2; dimKeys.add("money");
+        dims.push(`①实盘深亏(${wins}/${setN}·ROI ${(100 * roi).toFixed(0)}%·$${pnl.toFixed(1)})`);
+      }else if(roi <= -0.25 && pnl <= -4.5 && (hr == null || hr <= 0.35)){
+        pts += 1.2; dimKeys.add("money");
+        dims.push(`①实盘负收益(${wins}/${setN}·ROI ${(100 * roi).toFixed(0)}%)`);
+      }
+    }else if(setN === 3 && wins === 0 && pnl <= -4.5){
+      pts += 1.4; dimKeys.add("money");
+      dims.push(`①实盘连败(0/3·$${pnl.toFixed(1)})`);
+    }
+
+    // ② 概率分布校准维度（15d P1_LS 尾高 / P0 底子极差 / 盘中反向修歪 / 近 7d→3d 持续恶化）
+    const calParts = [];
+    if(ls15 && ls15.n >= 5 && p1BaseMed != null){
+      const gap1 = ls15.p1_ls - p1BaseMed;
+      const degSeb = ls15.pseb_ls - ls15.p0_ls;
+      const degP1 = ls15.p1_ls - ls15.pseb_ls;
+      if(gap1 >= 0.24 || ls15.p0_ls >= 1.50){
+        pts += gap1 >= 0.32 ? 1.8 : 1.2;
+        dimKeys.add("calib");
+        calParts.push(gap1 >= 0.24 ? `15d P1_LS ${ls15.p1_ls.toFixed(2)}` : `15d P0_LS ${ls15.p0_ls.toFixed(2)}`);
+      }
+      if(degSeb > 0.06 || (degP1 > 0.06 && ls15.p1_ls > p1BaseMed + 0.12)){
+        pts += 0.9; dimKeys.add("calib");
+        calParts.push(`盘中劣化+${Math.max(degSeb, degP1).toFixed(2)}`);
+      }
+    }
+    if(p1BaseMed != null && ls7 && ls3 && ls7.p1_ls >= p1BaseMed + 0.30 && ls3.p1_ls >= p1BaseMed + 0.40){
+      pts += 1.1; dimKeys.add("calib");
+      calParts.push(`近7/3d恶化(${ls7.p1_ls.toFixed(2)}→${ls3.p1_ls.toFixed(2)})`);
+    }else if(p1BaseMed != null && ls3 && ls3.n >= 3 && ls3.p1_ls >= p1BaseMed + 0.55){
+      pts += 0.7; dimKeys.add("calib");
+      calParts.push(`近3d脉冲(${ls3.p1_ls.toFixed(2)})`);
+    }
+    if(calParts.length) dims.push(`②校准:${calParts.join("/")}`);
+
+    // ③ 真值众数命中塌陷维度（排除 P1_LS 达标的双桶均衡良性站，防误伤宽桶站）
+    const n15 = Number(r15.n || 0);
+    const p1Hit = r15.p1_hit != null ? Number(r15.p1_hit) : null;
+    const p0Hit = r15.p0_hit != null ? Number(r15.p0_hit) : null;
+    const lsUnhealthy = !ls15 || p1BaseMed == null || (ls15.p1_ls > p1BaseMed + 0.08);
+    if(n15 >= 7 && p1Hit != null && lsUnhealthy){
+      if(p1Hit <= 0.44){
+        pts += 1.3; dimKeys.add("hit");
+        dims.push(`③15d命中低(${(100 * p1Hit).toFixed(0)}%)`);
+      }else if(p0Hit != null && p1Hit < p0Hit - 0.15){
+        pts += 1.0; dimKeys.add("hit");
+        dims.push(`③P1较P0跌${(100 * (p0Hit - p1Hit)).toFixed(0)}点`);
+      }
+    }else if(r7.p1_hit != null && r3.p1_hit != null && Number(r7.p1_hit) <= 0.30 && Number(r3.p1_hit) === 0
+      && (!ls3 || p1BaseMed == null || ls3.p1_ls > p1BaseMed + 0.15)){
+      pts += 1.1; dimKeys.add("hit");
+      dims.push("③近7/3d连续脱靶");
+    }
+
+    // ④ 均值偏差与下单偏移维度（P1偏 / MAE / 单偏°）
+    const b15 = r15.p1_bias_c != null ? Number(r15.p1_bias_c) : null;
+    const m15 = r15.p1_mae_c != null ? Number(r15.p1_mae_c) : null;
+    const b7 = r7.p1_bias_c != null ? Number(r7.p1_bias_c) : null;
+    const maeCut = Math.max(0.70, (maeBaseMed != null ? maeBaseMed : 0.55) + 0.20);
+    const meanParts = [];
+    if(n15 >= 7 && b15 != null && Math.abs(b15) >= 0.28){
+      pts += 1.1; dimKeys.add("mean");
+      meanParts.push(`P1偏${b15 >= 0 ? "+" : ""}${b15.toFixed(2)}°`);
+    }else if(b7 != null && Number(r7.n || 0) >= 5 && Math.abs(b7) >= 0.45){
+      pts += 0.9; dimKeys.add("mean");
+      meanParts.push(`近7d偏${b7 >= 0 ? "+" : ""}${b7.toFixed(2)}°`);
+    }
+    if(n15 >= 7 && m15 != null && m15 >= maeCut){
+      pts += 1.0; dimKeys.add("mean");
+      meanParts.push(`MAE ${m15.toFixed(2)}°`);
+    }
+    if(otN >= 5 && otMean != null && Math.abs(otMean) >= 0.80){
+      pts += 1.0; dimKeys.add("mean");
+      meanParts.push(`单偏${otMean >= 0 ? "+" : ""}${otMean.toFixed(2)}°`);
+    }
+    if(meanParts.length) dims.push(`④均值:${meanParts.join("/")}`);
+
+    // ⑤ 方差与尾部尺度畸变维度（偏方差 σ² / 盘中反常增熵 / 窄尾过自信）
+    const varParts = [];
+    if(otN >= 5 && otVar != null && otVar >= 1.65){
+      pts += 1.2; dimKeys.add("var");
+      varParts.push(`偏方差${otVar.toFixed(2)}`);
+    }
+    const sf15 = (r15.sigma_fut_c != null && Number.isFinite(Number(r15.sigma_fut_c)))
+      ? Number(r15.sigma_fut_c)
+      : ((r.sigma_fut_c != null && Number.isFinite(Number(r.sigma_fut_c))) ? Number(r.sigma_fut_c) : null);
+    const sfr15 = (r15.sigma_fut_p0_ratio != null && Number.isFinite(Number(r15.sigma_fut_p0_ratio)))
+      ? Number(r15.sigma_fut_p0_ratio)
+      : ((r.sigma_fut_p0_ratio != null && Number.isFinite(Number(r.sigma_fut_p0_ratio))) ? Number(r.sigma_fut_p0_ratio) : null);
+    const pLkLive = (r15.sigma_fut_c == null && r.p_peak_locked != null && Number.isFinite(Number(r.p_peak_locked))) ? Number(r.p_peak_locked) : 0;
+    if(pLkLive < 0.85 && sf15 != null && sfr15 != null && sf15 >= 1.35 && sfr15 >= 1.35){
+      pts += 1.0; dimKeys.add("var");
+      varParts.push(`增熵${sf15.toFixed(2)}°`);
+    }else if(ls15 && p1BaseMed != null && ls15.p1_ls >= p1BaseMed + 0.24 && b15 != null && Math.abs(b15) < 0.28 && sf15 != null && sf15 <= 0.68){
+      pts += 0.9; dimKeys.add("var");
+      varParts.push(`窄尾(σ_fut ${sf15.toFixed(2)}°)`);
+    }
+    if(varParts.length) dims.push(`⑤方差:${varParts.join("/")}`);
+
+    // 净盈利实盘保护：稳定正收益站（如高波动但定价优势显著的站点）不误标建议封禁
+    const netProfitable = setN >= 5 && pnl >= 3.0 && roi != null && roi >= 0.12;
+    const hasModelCore = dimKeys.has("calib") || dimKeys.has("hit")
+      || (dimKeys.has("mean") && ((b15 != null && Math.abs(b15) >= 0.28) || (b7 != null && Math.abs(b7) >= 0.45) || (m15 != null && m15 >= maeCut)));
+    let rawTier = "ok";
+    if(!netProfitable){
+      if(hasModelCore && ((dimKeys.size >= 3 && pts >= 3.6) || (dimKeys.has("money") && dimKeys.size >= 2 && pts >= 3.4))){
+        rawTier = "bar";
+      }else if(dimKeys.size >= 2 && pts >= 2.2){
+        rawTier = "watch";
+      }
+    }
+    const recWarm = Boolean(
+      p1BaseMed != null && ls7 && ls3 && ls7.n >= 5 && ls3.n >= 2
+      && ls7.p1_ls <= p1BaseMed + 0.02 && ls3.p1_ls <= p1BaseMed + 0.05
+      && r7.p1_mae_c != null && Number(r7.p1_mae_c) <= 0.52
+    );
+    barRecBySt[sid] = {
+      sid, lbl, rawTier, recWarm, hasModelCore,
+      dimCount: dimKeys.size, pts: Math.round(pts * 10) / 10, dims,
+      d7Ls: ls7 ? ls7.p1_ls : null, d3Ls: ls3 ? ls3.p1_ls : null,
+      d7Mae: r7.p1_mae_c != null ? Number(r7.p1_mae_c) : null,
+    };
+  });
+  if(typeof window !== "undefined") window.__lcBarRecBySt = barRecBySt;
   const COLUMN_GROUPS = [
     ["站点与开关", [
       {th:['title="点击城市/站点代码可直接跳转到下方站点看板；悬停查看气候带、海陆、跳变/日与形状gap"', "站"], td:r=>{
@@ -1556,9 +1734,15 @@ function liveReadiness(){
       }},
       {th:['title="SEB Stage-A 地形气候原型分类（A1–A7，来自 station_archetypes_and_regimes_v1）"', "地形气候簇"],
         td:r=>archClusterCell(r)},
-      {th:['title="人工闸门图标开关（三者互斥，点击即写盘并记审计）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察"', "闸门"],
-        td:r=>['style="white-space:nowrap"', lcGateButtons(r.station, barred.has(r.station),
-          waived.has(r.station), heldSet.has(r.station), autoBar.has(r.station))]},
+      {th:['title="人工闸门图标开关（三者互斥，点击即写盘并记审计）：⛔ 禁入 · ✅ 豁免 · ⏳ 待观察；右侧徽章为五维（实盘ROI/概率校准LS/众数命中/均值单偏/偏方差尺度＋近7/3日趋势）综合封禁评估建议，点击表头按风险优先级排序"', "闸门"],
+        td:r=>{
+          const isBar = barred.has(r.station);
+          const rec = barRecBySt[r.station];
+          const sortVal = lcBarRecSortScore(rec, isBar);
+          return [`style="white-space:nowrap" data-sort="${sortVal.toFixed(2)}"`,
+            lcGateButtons(r.station, isBar, waived.has(r.station), heldSet.has(r.station), autoBar.has(r.station))
+            + lcRenderBarRecChip(r.station, rec, isBar)];
+        }},
     ]],
     ["实盘盈亏（上：U · 下：ROI）", [
       {th:['title="该站全部在役车道（早盘偏移A / 双桶兜底车道 ＋ 众数桶车道）合并命中率（上：命中率 · 下：胜/已结）"', "命中率"],
@@ -1810,14 +1994,29 @@ function liveReadiness(){
     <span class="lc-issue-probs">${it.probs.map(p => h(p)).join(" · ")}</span>
     <span class="lc-issue-hint">→ 排查：${it.checks.map(c => h(c)).join("；")}</span>
   </div>`).join("");
-  const issueBar = `<div class="lc-issue-bar${anomStations.size ? " has-bad" : ""}">
+
+  // Aggregate unbarred "建议封禁" & "观察预警" + barred "维持禁 / 回暖待验" summary strip.
+  const openBarRecs = Object.values(barRecBySt)
+    .filter(x => !barred.has(x.sid) && x.rawTier === "bar")
+    .sort((a, b) => b.pts - a.pts);
+  const barRecStations = new Set(openBarRecs.map(x => x.sid));
+  const barRecSummaryInner = lcBuildBarRecStripInner(barRecBySt, barred);
+  const barRecSummaryHtml = `<div class="lc-rec-strip" id="lc-rec-strip-box"${barRecSummaryInner ? "" : " hidden"}>${barRecSummaryInner}</div>`;
+
+  const issueBar = `<div class="lc-issue-bar${(anomStations.size || openBarRecs.length) ? " has-bad" : ""}">
     <div class="lc-issue-hd">
       <b style="font-size:12px">${anomStations.size ? "问题速览 · Top 5" : "状态"}</b>
       ${anomStations.size
-        ? `<span class="muted" style="font-size:11px">共 ${anomStations.size} 站命中异常（按严重度排序，仅列前 ${top5Issues.length}）</span>
-           <button type="button" class="lc-anom-btn${anomOnlyOn ? " on" : ""}" onclick="lcToggleAnomOnly(this)" title="表格仅显示命中任意红标异常（不含瞬时天气分歧）的站点">只看异常站 (${anomStations.size})</button>`
+        ? `<span class="muted" style="font-size:11px">共 ${anomStations.size} 站命中异常（按严重度排序，仅列前 ${top5Issues.length}）</span>`
         : `<span class="lc-issue-chip ok">当前无超阈值红标站</span>`}
+      <span style="margin-left:auto;display:inline-flex;gap:6px;flex-wrap:wrap">
+        <button type="button" id="lc-barrec-filter-btn" class="lc-anom-btn lc-barrec-btn${barRecOnlyOn && openBarRecs.length ? " on" : ""}"${openBarRecs.length ? "" : " hidden"} onclick="lcToggleBarRecOnly(this)" title="表格仅显示当前尚未封禁但触发多维共振「建议封禁」的站点">只看建议封禁 (${openBarRecs.length})</button>
+        ${anomStations.size
+          ? `<button type="button" class="lc-anom-btn${anomOnlyOn ? " on" : ""}" onclick="lcToggleAnomOnly(this)" title="表格仅显示命中任意红标异常（不含瞬时天气分歧）的站点">只看异常站 (${anomStations.size})</button>`
+          : ""}
+      </span>
     </div>
+    ${barRecSummaryHtml}
     ${top5RowsHtml ? `<div class="lc-issue-list">${top5RowsHtml}</div>` : ""}
   </div>`;
   const legendBlock = `<details class="lc-legend">
@@ -1845,6 +2044,7 @@ function liveReadiness(){
           <li><b>P1偏/MAE</b>：上排 <code>真值 − P1分布均值</code>（<b>正＝模型偏冷，负＝偏暖</b>）＋近 3 天趋势箭头；下排平均绝对误差 MAE＋近 3 天趋势箭头。标红按样本量与同帧 τ 中位自适应（当前窗：<code>|偏|≥${_winBiasTh.toFixed(2)}°</code> 或 <code>MAE≥${_winMaeTh.toFixed(2)}°</code>；15 天基线 <code>0.30° / 0.80°</code>）。</li>
           <li><b>单偏°</b>：窗口内 <code>订单桶 − 真值桶</code>（<b>符号与 P1偏 相反！正＝买高，负＝买低</b>）＋近 3 天趋势箭头；下排为腿数与均值。≥5 腿且 <code>|均值|≥1.00°</code> 标红。</li>
           <li><b>诊断口诀</b>：P1_LS 差但 P1偏 小 → 尾部/方差失准；P1偏 大且单偏反号 → 系统性冷暖偏；仅偏方差大 → 执行/时机问题。</li>
+          <li><b>闸门封禁建议徽章</b>：综合 ①实盘盈亏 ②15d校准LS与近7/3d恶化 ③众数命中 ④均值与单偏 ⑤偏方差与尺度 五维交叉裁定——<b>建议禁</b>＝未禁且 ≥3 维异常或实盘深亏＋模型失准共振（净盈利站免封）；<b>观察</b>＝模型尚可仅执行侧波动；<b>维持禁 / 回暖待验</b>＝已禁站病灶仍在 / 近 7 日 P1_LS 与 MAE 已回落达标。</li>
         </ul>
       </div>
     </div>
@@ -1860,7 +2060,11 @@ function liveReadiness(){
   const columnHead = COLUMN_GROUPS.flatMap(([_, cols], gi) =>
     cols.map((c, ci) => cell("th", c.th, gi>0 && ci===0))).join("");
   const rows = stationRows.map(r=>{
-    const cls = [barred.has(r.station) ? "muted" : "", anomStations.has(r.station) ? "lc-anom" : ""].filter(Boolean).join(" ");
+    const cls = [
+      barred.has(r.station) ? "muted" : "",
+      anomStations.has(r.station) ? "lc-anom" : "",
+      barRecStations.has(r.station) ? "lc-bar-rec" : "",
+    ].filter(Boolean).join(" ");
     return `<tr${cls ? ` class="${cls}"` : ""}>${
       COLUMN_GROUPS.flatMap(([_, cols], gi) =>
         cols.map((c, ci) => cell("td", c.td(r), gi>0 && ci===0))).join("")}</tr>`;
@@ -1996,16 +2200,38 @@ function liveReadiness(){
     ${issueBar}
     ${legendBlock}
     <div class="scroll" style="max-height:520px;margin-top:6px">
-    <table class="lc-gate-tbl${anomOnlyOn && anomStations.size ? " anom-only" : ""}" style="white-space:nowrap"><thead><tr>${groupHead}</tr><tr>${columnHead}</tr></thead><tbody>${rows}</tbody><tfoot>${footRow}</tfoot></table></div>
+    <table class="lc-gate-tbl${anomOnlyOn && anomStations.size ? " anom-only" : ""}${barRecOnlyOn && openBarRecs.length ? " barrec-only" : ""}" style="white-space:nowrap"><thead><tr>${groupHead}</tr><tr>${columnHead}</tr></thead><tbody>${rows}</tbody><tfoot>${footRow}</tfoot></table></div>
   </div>`;
 }
 
 window.lcToggleAnomOnly = function(btn){
-  const tbl = btn && btn.closest(".card") && btn.closest(".card").querySelector(".lc-gate-tbl");
+  const card = btn && btn.closest(".card");
+  const tbl = card && card.querySelector(".lc-gate-tbl");
   if(!tbl) return;
   const on = tbl.classList.toggle("anom-only");
   btn.classList.toggle("on", on);
+  if(on){
+    tbl.classList.remove("barrec-only");
+    const other = card.querySelector(".lc-barrec-btn");
+    if(other) other.classList.remove("on");
+    try{ localStorage.setItem("lc-barrec-only", "0"); }catch(e){}
+  }
   try{ localStorage.setItem("lc-anom-only", on ? "1" : "0"); }catch(e){}
+};
+
+window.lcToggleBarRecOnly = function(btn){
+  const card = btn && btn.closest(".card");
+  const tbl = card && card.querySelector(".lc-gate-tbl");
+  if(!tbl) return;
+  const on = tbl.classList.toggle("barrec-only");
+  btn.classList.toggle("on", on);
+  if(on){
+    tbl.classList.remove("anom-only");
+    const other = card.querySelector(".lc-anom-btn:not(.lc-barrec-btn)");
+    if(other) other.classList.remove("on");
+    try{ localStorage.setItem("lc-anom-only", "0"); }catch(e){}
+  }
+  try{ localStorage.setItem("lc-barrec-only", on ? "1" : "0"); }catch(e){}
 };
 
 // Every request is numbered and every write is counted while it is out, so
@@ -2315,6 +2541,81 @@ function lcGateTip(kind, on, isAuto){
   return on ? "点击＝解除按住，回到按结算笔数判"
             : "点击＝按住：够格也先不下单，不占禁入席位";
 }
+function lcBarRecDisplaySpec(rec, isBarred){
+  if(!rec) return null;
+  const detail = rec.dims && rec.dims.length ? rec.dims.join(" ｜ ") : "各项指标均在健康范围内";
+  if(!isBarred){
+    if(rec.rawTier === "bar"){
+      return {
+        cls: "is-bar",
+        text: `建议禁·${rec.dimCount}维`,
+        tip: `【建议封禁】${rec.sid} ${rec.lbl}（命中 ${rec.dimCount} 维风险 · 综合 ${rec.pts.toFixed(1)} 分）：${detail}。点击左侧 ⛔ 即可封禁。`,
+      };
+    }
+    if(rec.rawTier === "watch"){
+      return {
+        cls: "is-watch",
+        text: `观察·${rec.dimCount}维`,
+        tip: `【建议观察】${rec.sid} ${rec.lbl}（命中 ${rec.dimCount} 维 · ${rec.pts.toFixed(1)} 分）：${detail}。${rec.hasModelCore ? "轻度跨维异常，建议密切观察。" : "15d 概率校准模型本身正常，仅实盘小样本或执行侧波动，暂缓盲封。"}`,
+      };
+    }
+    return null;
+  }
+  if(rec.recWarm){
+    const recNote = `近7/3日 P1_LS=${rec.d7Ls != null ? rec.d7Ls.toFixed(2) : "—"}/${rec.d3Ls != null ? rec.d3Ls.toFixed(2) : "—"}、MAE=${rec.d7Mae != null ? rec.d7Mae.toFixed(2) + "°" : "—"} 已回落至全队中位以内`;
+    return {
+      cls: "is-warm",
+      text: "回暖待验",
+      tip: `【已封禁 · 近期模型回暖】${rec.sid} ${rec.lbl}：${recNote}${rec.dims && rec.dims.length ? `（历史遗留：${detail}）` : ""}，建议再观察数日稳定后评估解封。`,
+    };
+  }
+  const nDim = Math.max(rec.dimCount || 0, 1);
+  return {
+    cls: "is-keep",
+    text: rec.dimCount >= 2 ? `维持禁·${nDim}维` : "维持禁",
+    tip: `【已封禁 · 建议维持】${rec.sid} ${rec.lbl}（${rec.dimCount} 维未达标 · ${rec.pts.toFixed(1)} 分）：${detail}。`,
+  };
+}
+function lcBarRecSortScore(rec, isBarred){
+  if(!rec) return isBarred ? 100 : 0;
+  if(!isBarred && rec.rawTier === "bar") return 400 + rec.pts;
+  if(!isBarred && rec.rawTier === "watch") return 300 + rec.pts;
+  if(isBarred && !rec.recWarm) return 200 + rec.pts;
+  if(isBarred && rec.recWarm) return 100 + rec.pts;
+  return rec.pts;
+}
+function lcAttrEsc(s){
+  return h(s).replace(/"/g, "&quot;");
+}
+function lcBuildBarRecStripInner(recMap, barredSet){
+  const vals = Object.values(recMap || {});
+  const openBar = vals.filter(x => !barredSet.has(x.sid) && x.rawTier === "bar").sort((a, b) => b.pts - a.pts);
+  const openWatch = vals.filter(x => !barredSet.has(x.sid) && x.rawTier === "watch").sort((a, b) => b.pts - a.pts);
+  const barredWarm = vals.filter(x => barredSet.has(x.sid) && x.recWarm).sort((a, b) => a.pts - b.pts);
+  if(!openBar.length && !openWatch.length && !barredWarm.length) return "";
+  return `<div class="lc-rec-line">
+    <span class="lc-rec-hd">🛑 五维封禁评估</span>
+    ${openBar.length
+      ? `<span class="muted" style="font-size:11px">未封禁·建议封禁 <b>${openBar.length}</b> 站：</span>`
+        + openBar.map(it => `<button type="button" class="lc-rec-pill is-bar" onclick="sdJumpToStation('${lcAttrEsc(it.sid)}')" title="${lcAttrEsc(`${it.sid} ${it.lbl}（${it.dimCount}维 ${it.pts.toFixed(1)}分）：${it.dims.join(" ｜ ")} · 点击跳转站点看板`)}"><b>${h(it.sid)}</b> ${h(it.lbl)} <small>${it.dimCount}维·${it.pts.toFixed(1)}分</small></button>`).join("")
+      : `<span class="lc-issue-chip ok" style="font-size:11px">当前开放站无多维共振建议封禁目标</span>`}
+    ${openWatch.length
+      ? `<span class="muted" style="font-size:11px;margin-left:4px">观察预警 ${openWatch.length} 站：</span>`
+        + openWatch.map(it => `<button type="button" class="lc-rec-pill is-watch" onclick="sdJumpToStation('${lcAttrEsc(it.sid)}')" title="${lcAttrEsc(`${it.sid} ${it.lbl}（${it.dimCount}维 ${it.pts.toFixed(1)}分，${it.hasModelCore ? "轻度异常建议观察" : "模型校准正常，仅实盘/执行侧波动，暂缓盲封"}）：${it.dims.join(" ｜ ")}`)}">${h(it.sid)} ${h(it.lbl)}</button>`).join("")
+      : ""}
+    ${barredWarm.length
+      ? `<span class="muted" style="font-size:11px;margin-left:4px">已禁·近7日回暖 ${barredWarm.length} 站：</span>`
+        + barredWarm.map(it => `<button type="button" class="lc-rec-pill is-warm" onclick="sdJumpToStation('${lcAttrEsc(it.sid)}')" title="${lcAttrEsc(`${it.sid} ${it.lbl}：近7/3日 P1_LS=${it.d7Ls != null ? it.d7Ls.toFixed(2) : "—"}/${it.d3Ls != null ? it.d3Ls.toFixed(2) : "—"}、近7日 MAE=${it.d7Mae != null ? it.d7Mae.toFixed(2) + "°" : "—"} 已回落至全队中位以内，可继续观察评估解封`)}">${h(it.sid)} ${h(it.lbl)}</button>`).join("")
+      : ""}
+  </div>`;
+}
+function lcRenderBarRecChip(station, rec, isBarred){
+  const spec = lcBarRecDisplaySpec(rec, isBarred);
+  if(!spec){
+    return `<span class="lc-rec-slot" data-lc-rec="${lcAttrEsc(station)}"></span>`;
+  }
+  return `<span class="lc-rec-slot" data-lc-rec="${lcAttrEsc(station)}"><span class="lc-rec-chip ${spec.cls}" title="${lcAttrEsc(spec.tip)}">${h(spec.text)}</span></span>`;
+}
 function lcGateButtons(station, isBarred, isWaived, isHeld, isAuto){
   const state = {bar:isBarred, waive:isWaived, hold:isHeld};
   return Object.keys(LC_GATES).map(kind=>{
@@ -2391,6 +2692,40 @@ function lcPaintGates(s){
     const row = el.closest("tr");
     if(row) row.classList.toggle("muted", barred.has(station));
   });
+  document.querySelectorAll("[data-lc-rec]").forEach(slot=>{
+    const station = slot.dataset.lcRec;
+    const rec = (typeof window !== "undefined" && window.__lcBarRecBySt) ? window.__lcBarRecBySt[station] : null;
+    if(!rec) return;
+    const isBar = barred.has(station);
+    const spec = lcBarRecDisplaySpec(rec, isBar);
+    slot.innerHTML = spec
+      ? `<span class="lc-rec-chip ${spec.cls}" title="${lcAttrEsc(spec.tip)}">${h(spec.text)}</span>`
+      : "";
+    const td = slot.closest("td");
+    if(td) td.setAttribute("data-sort", lcBarRecSortScore(rec, isBar).toFixed(2));
+    const row = slot.closest("tr");
+    if(row) row.classList.toggle("lc-bar-rec", !isBar && rec.rawTier === "bar");
+  });
+  const recMap = (typeof window !== "undefined" && window.__lcBarRecBySt) ? window.__lcBarRecBySt : null;
+  if(recMap){
+    const stripBox = document.getElementById("lc-rec-strip-box");
+    if(stripBox){
+      const inner = lcBuildBarRecStripInner(recMap, barred);
+      stripBox.innerHTML = inner;
+      stripBox.hidden = !inner;
+    }
+    const fBtn = document.getElementById("lc-barrec-filter-btn");
+    if(fBtn){
+      const nOpenBar = Object.values(recMap).filter(x => !barred.has(x.sid) && x.rawTier === "bar").length;
+      fBtn.textContent = `只看建议封禁 (${nOpenBar})`;
+      fBtn.hidden = nOpenBar === 0;
+      if(nOpenBar === 0 && fBtn.classList.contains("on")){
+        fBtn.classList.remove("on");
+        const tbl = fBtn.closest(".card") && fBtn.closest(".card").querySelector(".lc-gate-tbl");
+        if(tbl) tbl.classList.remove("barrec-only");
+      }
+    }
+  }
 }
 function lcInit(){
   if(!document.getElementById("lc-status")) return;
