@@ -3145,14 +3145,14 @@ function sdNgrBlock(g){
       g.radiation_standardised != null ? `日照 ${sdSg(g.radiation_standardised, 2)}σ` : "",
       g.icon_eps_cycle ? `ICON ${g.icon_eps_cycle}` : "",
     ].filter(Boolean).join(" · ");
-    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">确定性 <b>${fPct}%</b> ＋ 集合 <b>${ePct}%</b></span>` : ""}</div>`
+    bodyHtml = `<div class="sd-ngr-sec"><b>均值</b>${fPct != null ? ` · <span class="muted">确定性 <b>${fPct}%</b> ＋ 集合 <b>${ePct}%</b>（逐项相加＝回归中心）</span>` : ""}</div>`
       + `<div class="sd-ngr-wf">`
-      + step("集合", sdTempV(ct.ensemble_c, 2), `各套覆盖全天集合预报的加权平均（入 P0 占 ${ePct ?? "—"}%）`)
-      + step("确定性", sdTempDiffV(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）与集合平均之差的 ${fPct ?? "—"}%`)
-      + step("日照", sdTempDiffV(isDed ? ct.radiation_c : radOnly, 2), radTip)
-      + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他", sdTempDiffV(physSum, 2), physTip) : "")
-      + step("偏置", sdTempDiffV(ct.constant_c, 2), "全局/F站常数偏移")
-      + step("中心", sdTemp(g.mu_c, 2), "拟合中心 μ（严格相加等于此值；经偏斜与离散化后得到上方分布均值）", true)
+      + step("集合底盘", sdTemp(ct.ensemble_c, 2), `起点：全球集合加权中心 μ_E（入 P0 占 ${ePct ?? "—"}%）`)
+      + step("确定性拉动", sdTempSg(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）相对集合底盘之差 × ${fPct ?? "—"}%`)
+      + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
+      + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他修正", sdTempSg(physSum, 2), physTip) : "")
+      + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
+      + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（左起前几项严格相加等于此值；经偏斜与离散落桶后得到上方分布均值）", true)
       + `</div>`
       + `<div class="sd-ngr-sec sd-ngr-var" title="${sdEsc(varTip)}"><b>方差</b> ${p0VarVal != null ? `<b>${p0VarVal}${p0VarU}</b> · ` : ""}宽度 <b>${sdTempDiff(g.sd_c, 2)}</b>${v16GuardHtml}</div>`;
   } else {

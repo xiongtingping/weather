@@ -343,7 +343,7 @@ const modHtml = sdModels({
     }
   }
 });
-for (const tok of ['<b>均值</b>', 'sd-ngr-wf', '<span>集合</span>', '<span>确定性</span>', '<span>其他</span>', '<span>中心</span>', '<b>方差</b>', '宽度 <b>', '<b>分布</b>', '回退全天 1 家', 'ECMWF_IFS_ENS_OPEN_PF50', '2026-12-24T00:00:00Z → 2026-12-23T18:00:00Z', '剔除 1 家', 'NOAA_GEFS_05']) {
+for (const tok of ['<b>均值</b>', 'sd-ngr-wf', '<span>集合底盘</span>', '<span>确定性拉动</span>', '<span>其他修正</span>', '<span>回归中心</span>', '<b>方差</b>', '宽度 <b>', '<b>分布</b>', '回退全天 1 家', 'ECMWF_IFS_ENS_OPEN_PF50', '2026-12-24T00:00:00Z → 2026-12-23T18:00:00Z', '剔除 1 家', 'NOAA_GEFS_05']) {
   if (!cardHtml.includes(tok)) { console.error('CARD MISSING:', tok); process.exit(2); }
 }
 for (const tok of ['>全天替<', '2026-12-24T00:00:00Z 已回退为全天轮次 2026-12-23T18:00:00Z', '>午夜截断剔除<']) {
