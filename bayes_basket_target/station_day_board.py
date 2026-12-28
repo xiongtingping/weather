@@ -787,25 +787,17 @@ def _ngr_det_details(
     det_band_offset = fit.get("det_band_offset") or {}
     sflux_stations = {str(s).upper() for s in (fit.get("sflux_stations") or ())}
     ded_cfg = ((fit.get("station_dedicated") or {}).get(station)) if station else None
-    ded_bias = (ded_cfg.get("det_bias") if isinstance(ded_cfg, Mapping) else None) or None
-    ded_weights = (ded_cfg.get("det_weights") if isinstance(ded_cfg, Mapping) else None) or None
-    has_ded_weights = bool(is_v3 and ded_bias and ded_weights)
     rad_prior = _float(receipt.get("station_rad_prior"))
     if rad_prior is None and station:
         rad_prior = _float((fit.get("station_rad_prior") or {}).get(station))
     st_u = str(station).upper() if station else ""
-    prefer_sflux = (
-        bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("prefer_gfs_sflux"))
-        if (ded_bias if not has_ded_weights else True) and ded_bias
-        else bool(st_u and st_u in sflux_stations and "GFS_SFLUX" in fleet_bias)
-    )
+    prefer_sflux = bool(st_u and st_u in sflux_stations and "GFS_SFLUX" in fleet_bias)
     use_sflux = bool(prefer_sflux and "GFS_SFLUX" in receipt_det)
     need_terrain = bool(
         is_v3
         and station
         and (
             station_bias
-            or ded_bias
             or sflux_stations
             or any(p in NGR.LSM_VALVE_PRODUCTS for p in scope_products)
         )
@@ -823,7 +815,7 @@ def _ngr_det_details(
         for entry in receipt_det.values()
         if isinstance(entry, Mapping)
     )
-    weight_mode = "dedicated" if has_ded_weights else ("inv_mae" if use_inv_mae else "median")
+    weight_mode = "inv_mae" if use_inv_mae else "median"
 
     v17_raw = receipt.get("v17_analog_shift") if isinstance(receipt.get("v17_analog_shift"), Mapping) else None
     is_v17 = bool(rule == NGR.RULE_VERSION_V17 or v17_raw is not None)
@@ -896,19 +888,14 @@ def _ngr_det_details(
                 off = terrain.offset_c(t_table, system_id=sid, station_id=station)
                 if off is not None:
                     l1 = float(off)
-        if is_v3 and ded_bias and product in ded_bias:
-            l2 = float(ded_bias[product])
-            if isinstance(ded_cfg, Mapping) and ded_cfg.get("preserve_band_offset") and band and det_band_offset:
-                l2 += float(((det_band_offset.get(src_prod) or {}).get(band, 0.0)))
+        b_fleet = float(fleet_bias.get(src_prod, 0.0))
+        if is_v3 and station and src_prod in station_bias and station in station_bias[src_prod]:
+            b_s, k = station_bias[src_prod][station]
+            l2 = b_fleet + float(k) * (float(b_s) - b_fleet)
         else:
-            b_fleet = float(fleet_bias.get(src_prod, 0.0))
-            if is_v3 and station and src_prod in station_bias and station in station_bias[src_prod]:
-                b_s, k = station_bias[src_prod][station]
-                l2 = b_fleet + float(k) * (float(b_s) - b_fleet)
-            else:
-                l2 = b_fleet
-            if band and det_band_offset:
-                l2 += float(((det_band_offset.get(src_prod) or {}).get(band, 0.0)))
+            l2 = b_fleet
+        if band and det_band_offset:
+            l2 += float(((det_band_offset.get(src_prod) or {}).get(band, 0.0)))
         v17_c = float(v17_coarse_map.get(src_prod, 0.0)) if (v17_applied and src_prod in PAS.COARSE_GLOBAL_DET) else 0.0
         b3a_c = float(b3a_det_map.get(src_prod, 0.0)) if (v17_applied and src_prod in PAS.B3A_DET_MODELS) else 0.0
         det_l1[product] = round(l1, 3)
@@ -958,12 +945,7 @@ def _ngr_det_details(
             raw_weights[product] = 0.0
             det_weight_meta[product] = meta
             continue
-        if has_ded_weights:
-            w_val = max(float(ded_weights.get(product, 1.0)), 1e-4)
-            meta["age_mult"] = 1.0
-            meta["reg_mult"] = 1.0
-            raw_weights[product] = w_val
-        elif use_inv_mae:
+        if use_inv_mae:
             mae_eff = max(raw_mae if raw_mae is not None else 1.0, NGR.STATION_MAE_FLOOR_C)
             if 0.0 < lsm_w < 1.0:
                 mae_eff = mae_eff / math.sqrt(lsm_w)
@@ -1088,7 +1070,6 @@ def _ngr_det_details(
     ens_bo_fit = fit.get("ens_band_offset") if isinstance(fit.get("ens_band_offset"), Mapping) else {}
     icon_cyc = str(receipt.get("icon_eps_cycle") or "").strip().upper()
     icon_cyc_map = fit.get("icon_eps_cycle_offsets_c") if isinstance(fit.get("icon_eps_cycle_offsets_c"), Mapping) else {}
-    is_ded_ens = bool(st_u and st_u in NGR.DEDICATED_DET_STATIONS)
     rec_net_ens = (v17_raw.get("ens_net_v17_shifts_c") if isinstance(v17_raw, Mapping) else None) or {}
     rec_s3b_ded = (v17_raw.get("ens_s3b_overlap_deduct_c") if isinstance(v17_raw, Mapping) else None) or {}
 
@@ -1110,7 +1091,7 @@ def _ngr_det_details(
             continue
         base_mu = float(mv[0])
         bo_v = 0.0
-        if not is_ded_ens and band:
+        if band:
             bo_v += float((ens_bo_fit.get(fam_s) or {}).get(band, 0.0))
         if fam_s == "DWD_ICON_EPS":
             if icon_cyc in ("06Z", "18Z"):

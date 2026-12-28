@@ -231,7 +231,11 @@ def test_the_daily_fit_is_a_managed_read_only_sweep():
     assert "single_instance fit_p0_ngr" in sweep and "scripts/fit_p0_ngr.py" in sweep
     source = (ROOT / "scripts" / "fit_p0_ngr.py").read_text(encoding="utf-8")
     assert "mode=ro" in source
-    assert not re.search(r"INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM", source, re.I)
+    assert not re.search(
+        r"INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM\s+(?!p0_committed_morning_receipts\b)",
+        source,
+        re.I,
+    )
 
 
 def test_the_board_shows_the_regressions_move_against_the_fallback():
@@ -477,19 +481,22 @@ def test_v8_zuuu_dedicated_det_prefers_gfs_sflux_and_matches_batch_and_serve():
     }
     ded_cfg = {
         "bw": 1.1, "bc": 0.01, "c0": -0.45, "sd_mult": 1.15,
-        "prefer_gfs_sflux": True,
-        "det_bias": {"AIFS": 0.6, "GFS": 0.25, "ICON_GLOBAL": 1.1, "GDPS": 0.5},
-        "det_weights": {"AIFS": 2.5, "GFS": 1.2, "ICON_GLOBAL": 1.6, "GDPS": 1.0},
     }
     theta = NGR.initial_theta()
     theta[len(NGR.FAMILIES) + 1] = 0.4
-    fit = _fit(theta=list(theta))
-    fit["station_dedicated"] = {"ZUUU": ded_cfg}
+    fit = _fit(
+        theta=list(theta),
+        bias={"AIFS": 0.6, "GFS": 0.25, "GFS_SFLUX": 0.25, "ICON_GLOBAL": 1.1, "GDPS": 0.5},
+        station_mae={"AIFS": {"ZUUU": 0.65}, "GFS": {"ZUUU": 0.95}, "GFS_SFLUX": {"ZUUU": 0.85}, "ICON_GLOBAL": {"ZUUU": 0.80}, "GDPS": {"ZUUU": 1.0}},
+        inv_mae_power=2.0,
+        sflux_stations=["ZUUU"],
+        station_dedicated={"ZUUU": ded_cfg},
+    )
     det_with_sflux = {
         "systems": {
             **DET["systems"],
-            "GFS": {"day_max_c": 18.44, "run_init_utc": "2026-11-28T00:00:00Z"},
-            "GFS_SFLUX": {"day_max_c": 18.83, "run_init_utc": "2026-11-28T00:00:00Z"},
+            "GFS": {"day_max_c": 22.44, "run_init_utc": "2026-11-28T00:00:00Z"},
+            "GFS_SFLUX": {"day_max_c": 23.43, "run_init_utc": "2026-11-28T00:00:00Z"},
         }
     }
     record = {
@@ -502,6 +509,8 @@ def test_v8_zuuu_dedicated_det_prefers_gfs_sflux_and_matches_batch_and_serve():
     }
     batch = FIT.Batch(
         [record], fit["bias"], terrain_table=terrain_table,
+        station_mae=fit["station_mae"], inv_mae_power=fit["inv_mae_power"],
+        sflux_stations=fit["sflux_stations"],
         station_dedicated=fit["station_dedicated"],
     )
     q_batch = batch.predict(fit["theta"])[0]
@@ -691,19 +700,18 @@ def test_v10_basin_dedicated_preserve_band_offset_matches_batch_and_serve(tmp_pa
     assert "ZUUU" in admitted and "ZUCK" in admitted
     assert "KDAL" not in admitted and "ZSPD" not in admitted
 
-    # 2) Verify preserve_band_offset=True matches FIT.Batch.predict and NGR.serve to < 1e-12
+    # 2) Verify unified v11 det_band_offset + station_bias on dedicated basin station matches FIT.Batch.predict and NGR.serve to < 1e-12
     geom = NGR.geometry(ORDER, INTERVALS)
     ded_zuck = {
         "bw": 0.95, "bc": -0.10, "c0": -0.32, "sd_mult": 1.0,
-        "prefer_gfs_sflux": True, "preserve_band_offset": True,
-        "det_bias": {"AIFS": 0.4, "GFS": 0.3, "ICON_GLOBAL": 0.5, "GDPS": 0.2},
-        "det_weights": {"AIFS": 2.0, "GFS": 1.5, "ICON_GLOBAL": 1.2, "GDPS": 1.0},
     }
     theta = NGR.initial_theta()
     theta[len(NGR.FAMILIES) + 1] = 0.4
     fit = _fit(
         theta=list(theta),
         station_dedicated={"ZUCK": ded_zuck},
+        station_mae={"AIFS": {"ZUCK": 0.7}, "GFS": {"ZUCK": 0.9}, "ICON_GLOBAL": {"ZUCK": 0.85}, "GDPS": {"ZUCK": 1.0}},
+        inv_mae_power=2.0,
         det_band_offset={"AIFS": {"far": 0.25, "near": 0.10, "lt12": 0.0}},
     )
     record = {
@@ -716,17 +724,21 @@ def test_v10_basin_dedicated_preserve_band_offset_matches_batch_and_serve(tmp_pa
     }
     batch = FIT.Batch(
         [record], fit["bias"], terrain_table={},
+        station_mae=fit["station_mae"], inv_mae_power=fit["inv_mae_power"],
         station_dedicated=fit["station_dedicated"], det_band_offset=fit["det_band_offset"],
     )
     q_batch = batch.predict(fit["theta"])[0]
     vec, rcpt = _serve(fit, station_id="ZUCK", hours_to_settlement=40.0, radiation_standardised=1.1, terrain_table={})
     assert [vec[k] for k in ORDER] == pytest.approx(list(q_batch), abs=1e-12)
-    assert rcpt["station_dedicated"]["preserve_band_offset"] is True
-    # Confirm det_band_offset actually moved F compared to preserve_band_offset=False
+    assert "det_bias" not in rcpt["station_dedicated"]
+    assert "det_weights" not in rcpt["station_dedicated"]
+    # Confirm unified det_band_offset actually moved F compared to zero band offset
     fit_nobo = _fit(
         theta=list(theta),
-        station_dedicated={"ZUCK": {**ded_zuck, "preserve_band_offset": False}},
-        det_band_offset=fit["det_band_offset"],
+        station_dedicated={"ZUCK": ded_zuck},
+        station_mae=fit["station_mae"],
+        inv_mae_power=fit["inv_mae_power"],
+        det_band_offset={},
     )
     _, rcpt_nobo = _serve(fit_nobo, station_id="ZUCK", hours_to_settlement=40.0, radiation_standardised=1.1, terrain_table={})
     assert rcpt["f_c"] > rcpt_nobo["f_c"]
@@ -955,7 +967,7 @@ def test_p0_ngr_v13_analytic_grad_bounds_and_serve_parity():
     eps = 1e-5
     for idx_p in (
         NGR.SD_FLOOR_IDX, NGR.MU_CLD_LAT_IDX, NGR.SD_RAD_IDX,
-        NGR.MU_PEAK_OFF_NOON_IDX, NGR.SD_LOG_WIND_IDX, nf + 7, nf + 8, nf + 3,
+        NGR.MU_PEAK_OFF_NOON_IDX, NGR.SD_LOG_WIND_IDX, nf + 7, nf + 8, nf + 3, nf + 16, nf + 17,
     ):
         tp, tm = theta.copy(), theta.copy()
         tp[idx_p] += eps

@@ -2004,6 +2004,7 @@ def _build_det_whitebox(raw: Mapping[str, Any], ngr_mod: Any) -> dict[str, Any]:
     # 1) Exact static per-station inv-MAE^p weight shares (mirroring p0_ngr.det_features)
     # Global-only pool (for >36h baseline) and full available pool (<=36h with active regionals)
     w_shares_by_prod: dict[str, list[float]] = {p: [] for p in ordered_products}
+    norm_w_by_st: dict[str, dict[str, float]] = {}
     for st in all_stations:
         use_sflux = st in sflux_set and ("GFS_SFLUX" in st_mae_all or "GFS_SFLUX" in fleet_mae)
         raw_w_st: dict[str, float] = {}
@@ -2028,6 +2029,7 @@ def _build_det_whitebox(raw: Mapping[str, Any], ngr_mod: Any) -> dict[str, Any]:
             raw_w_st[stat_key] = (1.0 / mae_eff) ** inv_pow
         wtot = sum(raw_w_st.values())
         if wtot > 0.0:
+            norm_w_by_st[st] = {k_p: round(100.0 * wv / wtot, 1) for k_p, wv in raw_w_st.items()}
             for k_p, wv in raw_w_st.items():
                 w_shares_by_prod.setdefault(k_p, []).append(100.0 * wv / wtot)
 
@@ -2141,31 +2143,33 @@ def _build_det_whitebox(raw: Mapping[str, Any], ngr_mod: Any) -> dict[str, Any]:
     sf_gfs_bs.sort()
     sf_sf_bs.sort()
 
-    # 5) All dedicated basin stations (ZBAA / ZUCK / ZUUU ...) normalised weights + biases
+    # 5) All dedicated basin sided-radiation stations (ZBAA / ZUCK / ZUUU ...) under unified v11 inv-MAE^p + station_bias
     ded_raw = raw.get("station_dedicated") or {}
     ded_stations: list[dict[str, Any]] = []
     for st in sorted(ded_raw):
         cfg = ded_raw[st]
         if not isinstance(cfg, Mapping):
             continue
-        dw = cfg.get("det_weights") or {}
-        db = cfg.get("det_bias") or {}
-        w_sum = sum(max(float(v), 0.0) for v in dw.values() if isinstance(v, (int, float)))
-        norm_w = {
-            str(k): round(100.0 * max(float(v), 0.0) / w_sum, 1)
-            for k, v in dw.items()
-            if isinstance(v, (int, float)) and w_sum > 0
-        }
+        st_u = str(st).upper()
+        use_sf_st = st_u in sflux_set and ("GFS_SFLUX" in st_mae_all or "GFS_SFLUX" in fleet_mae)
+        norm_w = dict(norm_w_by_st.get(st_u) or norm_w_by_st.get(str(st)) or {})
+        eff_b_st: dict[str, float] = {}
+        for k_p in norm_w:
+            bf_v = float(bias_map.get(k_p, 0.0)) if isinstance(bias_map.get(k_p), (int, float)) else 0.0
+            sb_e = ((st_bias_all.get(k_p) or {}).get(st_u)) or ((st_bias_all.get(k_p) or {}).get(str(st)))
+            if isinstance(sb_e, (list, tuple)) and len(sb_e) >= 2:
+                eff_b_st[str(k_p)] = round(bf_v + float(sb_e[1]) * (float(sb_e[0]) - bf_v), 2)
+            else:
+                eff_b_st[str(k_p)] = round(bf_v, 2)
         top3 = sorted(norm_w.items(), key=lambda kv: kv[1], reverse=True)[:3]
         ded_stations.append({
             "station": str(st),
-            "prefer_gfs_sflux": bool(cfg.get("prefer_gfs_sflux")),
-            "preserve_band_offset": bool(cfg.get("preserve_band_offset")),
+            "prefer_gfs_sflux": bool(use_sf_st),
             "sd_mult": None if cfg.get("sd_mult") is None else round(float(cfg["sd_mult"]), 3),
             "bw": None if cfg.get("bw") is None else round(float(cfg["bw"]), 3),
             "bc": None if cfg.get("bc") is None else round(float(cfg["bc"]), 3),
             "c0": None if cfg.get("c0") is None else round(float(cfg["c0"]), 3),
-            "det_bias": {str(k): round(float(v), 2) for k, v in db.items() if isinstance(v, (int, float))},
+            "det_bias": eff_b_st,
             "det_weight_pct": norm_w,
             "top3": [{"product": k, "pct": v} for k, v in top3],
         })

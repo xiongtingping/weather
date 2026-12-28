@@ -331,7 +331,7 @@ def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_JSON) -> str:
         "regional_products": list(NGR.REGIONAL_PRODUCTS),
         "n_theta": int(NGR.N_THETA),
         "p0_window_days": int(fpn.WINDOW_DAYS),
-        "p0_v17_variant": str(PAS.VARIANT_V17_7),
+        "p0_v17_variant": str(PAS.VARIANT_V17_8),
     }
     h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
     if recs_path.is_file():
@@ -595,7 +595,7 @@ def build_strict_p0_timelines(
                 "p0_full_75d_unified": True,
                 "p0_v17_7_homologous_60d": True,
                 "p0_rolling_window_days": int(fpn.WINDOW_DAYS),
-                "p0_v17_variant": str(PAS.VARIANT_V17_7),
+                "p0_v17_variant": str(PAS.VARIANT_V17_8),
                 "p0_continuous_mu_v1": True,
                 "p0_morn0730_included": True,
                 "p0_timeline_days": p0_timeline_days,
@@ -1495,7 +1495,7 @@ def main(argv: list[str] | None = None) -> int:
         "p0_full_75d_unified": True,
         "p0_v17_7_homologous_60d": True,
         "p0_rolling_window_days": int(fpn.WINDOW_DAYS),
-        "p0_v17_variant": str(PAS.VARIANT_V17_7),
+        "p0_v17_variant": str(PAS.VARIANT_V17_8),
         "p0_timeline_days": p0_timeline_days,
         "shape_mode": shape_mode,
         "shape_aggregation_mode": shape_agg_mode,
@@ -1511,7 +1511,7 @@ def main(argv: list[str] | None = None) -> int:
             "p0_full_75d_unified": True,
             "p0_v17_7_homologous_60d": True,
             "p0_rolling_window_days": int(fpn.WINDOW_DAYS),
-            "p0_v17_variant": str(PAS.VARIANT_V17_7),
+            "p0_v17_variant": str(PAS.VARIANT_V17_8),
             "p0_timeline_days": p0_timeline_days,
         },
         "zero_leakage_audit": {
@@ -1523,7 +1523,7 @@ def main(argv: list[str] | None = None) -> int:
             "p0_full_75d_unified": True,
             "p0_v17_7_homologous_60d": True,
             "p0_rolling_window_days": int(fpn.WINDOW_DAYS),
-            "p0_v17_variant": str(PAS.VARIANT_V17_7),
+            "p0_v17_variant": str(PAS.VARIANT_V17_8),
             "p0_timeline_days": p0_timeline_days,
             "shape_mode": shape_mode,
             "shape_aggregation_mode": shape_agg_mode,

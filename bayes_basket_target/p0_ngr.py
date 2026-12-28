@@ -128,7 +128,6 @@ RULE_VERSION_V17 = "p0_ngr_v17"
 HALF_BUCKET_LLSHIFT_SOFT_CAP_C: float = 0.40
 CLOUD_LAT_REF_DEG = 45.0
 DEDICATED_SIDED_STATIONS: tuple[str, ...] = ("ZUUU",)
-DEDICATED_DET_STATIONS: frozenset[str] = frozenset(DEDICATED_SIDED_STATIONS)
 DET_INV_MAE_POWER = 2.0
 SFLUX_SWITCH_MARGIN_C = 0.015
 STATION_BIAS_RATIO_SCALE = 0.75
@@ -863,7 +862,6 @@ def det_features(
     terrain_table: Mapping[str, Any] | None = None,
     station_mae: Mapping[str, Mapping[str, float]] | None = None,
     fleet_mae: Mapping[str, float] | None = None,
-    dedicated_det: Mapping[str, Any] | None = None,
     det_band_offset: Mapping[str, Mapping[str, float]] | None = None,
     sflux_stations: Sequence[str] | set[str] | None = None,
     inv_mae_power: float = 1.0,
@@ -874,48 +872,13 @@ def det_features(
 
     use_regional = hours_to_settlement is not None and float(hours_to_settlement) <= REGIONAL_MAX_HOURS
     products = ALL_DET_PRODUCTS if use_regional else DET_PRODUCTS
-    ded_bias = (dedicated_det.get("det_bias") if isinstance(dedicated_det, Mapping) else None) or None
-    ded_weights = (dedicated_det.get("det_weights") if isinstance(dedicated_det, Mapping) else None) or None
     st_upper = str(station_id).upper() if station_id else ""
-    has_ded = bool(ded_bias and ded_weights)
-    if has_ded:
-        prefer_sflux = bool(isinstance(dedicated_det, Mapping) and dedicated_det.get("prefer_gfs_sflux"))
-    else:
-        sflux_set = {str(s).upper() for s in (sflux_stations or ())}
-        prefer_sflux = bool(st_upper and st_upper in sflux_set and "GFS_SFLUX" in values and "GFS_SFLUX" in bias)
+    sflux_set = {str(s).upper() for s in (sflux_stations or ())}
+    prefer_sflux = bool(st_upper and st_upper in sflux_set and "GFS_SFLUX" in values and "GFS_SFLUX" in bias)
     l1 = apply_terrain(
         values, station_id=station_id, terrain_table=terrain_table,
         products=products, prefer_gfs_sflux=prefer_sflux,
     )
-    if has_ded:
-        keep_bo = bool(isinstance(dedicated_det, Mapping) and dedicated_det.get("preserve_band_offset"))
-        band_d = lead_band(hours_to_settlement) if keep_bo else None
-        corrected_d: list[float] = []
-        weights_d: list[float] = []
-        for product, val in l1.items():
-            stat_key = "GFS_SFLUX" if (prefer_sflux and product == "GFS") else product
-            if product in ded_bias:
-                b = float(ded_bias[product])
-            else:
-                b_fleet = float(bias.get(stat_key, 0.0))
-                if station_id and station_bias and stat_key in station_bias and station_id in station_bias[stat_key]:
-                    b_s, k = station_bias[stat_key][station_id]
-                    b = b_fleet + float(k) * (float(b_s) - b_fleet)
-                else:
-                    b = b_fleet
-            b_off = float(((det_band_offset or {}).get(stat_key) or {}).get(band_d, 0.0)) if band_d else 0.0
-            corrected_d.append(val + b_off + b)
-            weights_d.append(max(float(ded_weights.get(product, 1.0)), 1e-4))
-        if len(corrected_d) < MIN_DET:
-            return None
-        c_arr = np.asarray(corrected_d, float)
-        w_arr = np.asarray(weights_d, float)
-        w_arr = w_arr / float(w_arr.sum())
-        mu_w = float(np.dot(w_arr, c_arr))
-        sd_w = math.sqrt(max(float(np.dot(w_arr, (c_arr - mu_w) ** 2)), 0.0))
-        z_w = math.log(sd_w + 0.2)
-        return (mu_w, z_w, max(sd_w, 0.05)) if return_sd else (mu_w, z_w)
-
     band = lead_band(hours_to_settlement)
     use_inv_mae = bool(station_mae or fleet_mae)
     pwr = float(inv_mae_power)
@@ -1033,8 +996,6 @@ def adjust_ensemble_inputs(
     if not (ens_band_offset or ens_skill_mult) or not adj_m:
         return adj_m, adj_p
     st_u = str(station_id).upper() if station_id else ""
-    if st_u in DEDICATED_DET_STATIONS:
-        return adj_m, adj_p
     band = lead_band(hours_to_settlement)
     if ens_band_offset and band:
         for fam, (mf, sf) in list(adj_m.items()):
@@ -1445,7 +1406,7 @@ def predict_batch(
         k_asy = float(np.clip(theta[nf + 17], *K_ASYM_CLIP)) if len(theta) >= nf + 18 else 0.0
         if abs(l_sk0) > 1e-9 or abs(k_asy) > 1e-9:
             asy = np.tanh(dfe / np.maximum(s_e, 0.5))
-            lg_vec = np.where(dmask, 0.0, np.clip(l_sk0 + k_asy * asy, *LOG_GAMMA_CLIP))
+            lg_vec = np.clip(l_sk0 + k_asy * asy, *LOG_GAMMA_CLIP)
             clo, _, _ = _skewed_t_cdf_and_grads(lo, df, np.exp(lg_vec), want_grad=False)
             chi, _, _ = _skewed_t_cdf_and_grads(hi, df, np.exp(lg_vec), want_grad=False)
         else:
@@ -1621,7 +1582,7 @@ def logscore_and_grad(
     df = theta_df(theta)
     asy_feat = np.tanh(dfe / np.maximum(s_e, 0.5)) if has_skew else np.zeros(n)
     lg_unclipped = l_sk0 + k_asy * asy_feat
-    lg_vec = np.where(dmask, 0.0, np.clip(lg_unclipped, *LOG_GAMMA_CLIP)) if has_skew else np.zeros(n)
+    lg_vec = np.clip(lg_unclipped, *LOG_GAMMA_CLIP) if has_skew else np.zeros(n)
     gam = np.exp(lg_vec)
 
     if df is not None:
@@ -1673,7 +1634,7 @@ def logscore_and_grad(
         g_var_e += np.where(in_pr, g_fw_total * w_prec * (0.5 / var_e), 0.0)
 
     if df is not None and has_skew and dlg_hi is not None and dlg_lo is not None:
-        sk_act = (~dmask) & (lg_unclipped > LOG_GAMMA_CLIP[0]) & (lg_unclipped < LOG_GAMMA_CLIP[1])
+        sk_act = (lg_unclipped > LOG_GAMMA_CLIP[0]) & (lg_unclipped < LOG_GAMMA_CLIP[1])
         g_lg = np.where(sk_act, (g_raw * (dlg_hi - dlg_lo)).sum(1), 0.0)
         if LOG_SKEW0_CLIP[0] < l_sk0_raw < LOG_SKEW0_CLIP[1]:
             grad[nf + 16] = float(g_lg.sum())
@@ -2281,11 +2242,10 @@ def serve(
 
     ded_map = fit.get("station_dedicated") or {}
     ded_cfg = (ded_map.get(station_id) or ded_map.get(st_u)) if station_id else None
-    has_ded_det = bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("det_bias"))
     sflux_stations = fit.get("sflux_stations") or ()
     t_table = (
         load_terrain_table()
-        if (station_id and terrain_table is None and (fit.get("terrain_loaded") or fit.get("station_bias") or has_ded_det or sflux_stations))
+        if (station_id and terrain_table is None and (fit.get("terrain_loaded") or fit.get("station_bias") or sflux_stations))
         else terrain_table
     )
     v17_diag: dict[str, Any] | None = None
@@ -2416,7 +2376,6 @@ def serve(
         terrain_table=t_table,
         station_mae=fit.get("station_mae"),
         fleet_mae=fit.get("fleet_mae"),
-        dedicated_det=ded_cfg if isinstance(ded_cfg, Mapping) else None,
         det_band_offset=fit.get("det_band_offset"),
         sflux_stations=sflux_stations,
         inv_mae_power=float(fit.get("inv_mae_power") or 1.0),
@@ -2617,7 +2576,10 @@ def serve(
                     float((led_eff.get("ortho_hyperparams") or {}).get("k_eta_m4_fc") or 0.0) > 0.0
                     and isinstance(st_ost.get("ranom_by_band"), Mapping)
                 )
-                v17_diag["variant"] = _pas.VARIANT_V17_7 if has_m4_fc else _pas.VARIANT_V17_6
+                if has_m4_fc and str(led_eff.get("variant") or "") == _pas.VARIANT_V17_8:
+                    v17_diag["variant"] = _pas.VARIANT_V17_8
+                else:
+                    v17_diag["variant"] = _pas.VARIANT_V17_7 if has_m4_fc else _pas.VARIANT_V17_6
             v17_diag["v17_6_ortho_post"] = ortho_v17_6_res
 
     q, mu, sd = predict_batch(
@@ -2658,10 +2620,8 @@ def serve(
         ct_dict["cloud_lat_c"] = 0.0
         ct_dict["peak_off_noon_c"] = 0.0
 
-    sflux_selected = (
-        bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("prefer_gfs_sflux"))
-        if has_ded_det
-        else bool(st_u and st_u in {str(x).upper() for x in sflux_stations} and "GFS_SFLUX" in (fit.get("bias") or {}))
+    sflux_selected = bool(
+        st_u and st_u in {str(x).upper() for x in sflux_stations} and "GFS_SFLUX" in (fit.get("bias") or {})
     )
     det_gfs_src = (
         "GFS_SFLUX"

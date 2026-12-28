@@ -740,7 +740,6 @@ function sdNgrDetTable(day, G){
   const V17C = G.det_v17_coarse || {}, V17B = G.det_v17_b3a || {}, HProt = G.det_highres_protected || {};
   const hasV17 = Boolean(G.v17_whitebox && G.v17_whitebox.applied);
   const MAEs = G.det_mae || {}, Ws = G.det_weights || {}, WM = G.det_weight_meta || {};
-  const wMode = G.det_weight_mode || "";
   const wPow = G.det_inv_mae_power != null ? Number(G.det_inv_mae_power) : 2;
   const names = (G.det_active_products && G.det_active_products.length)
     ? G.det_active_products.filter(p => p in det)
@@ -800,7 +799,6 @@ function sdNgrDetTable(day, G){
     const wTipParts = [];
     if(wm.excluded_reason === "lsm_gate") wTipParts.push("lsm≤0.50 已剔除");
     else if(wm.excluded_reason === "retired") wTipParts.push("站点已停用");
-    else if(wm.source === "dedicated") wTipParts.push("专属盆地站固定权重");
     else if(wm.source === "inv_mae"){
       wTipParts.push(`(1/MAE)^${sdN(wPow, 0)}`);
       if(wm.age_hours != null) wTipParts.push(`账龄 ${sdN(wm.age_hours, 1)}h ×${sdN(wm.age_mult, 2)}`);
@@ -856,9 +854,7 @@ function sdNgrDetTable(day, G){
   const exclNote = excluded.length
     ? ` · 另 ${excluded.length} 家（${sdEsc(excluded.map(p => SD_DET_LABEL[p] || p).join("、"))}）${G.det_regional_active === false ? "距结算 >36 h 暂未并入" : "未并入本站合成"}`
     : "";
-  const wHeadTip = wMode === "dedicated"
-    ? "专属盆地站固定逆 MAE² 权重（不叠加账龄衰减和区域提权）；悬停单格看详情"
-    : `当次合成 F 的归一化权重：(1/MAE)^${sdN(wPow, 0)} × 账龄衰减 × ≤24h 区域提权（AURO_IFS 另含 lsm 连续门控）；悬停单格看拆分`;
+  const wHeadTip = `当次合成 F 的归一化权重：(1/MAE)^${sdN(wPow, 0)} × 账龄衰减 × ≤24h 区域提权（AURO_IFS 另含 lsm 连续门控）；悬停单格看拆分`;
   const fHeroPill = G.f_c != null
     ? ` <span class="pill" style="background:rgba(245,158,11,.15);color:#d97706;border:1px solid rgba(245,158,11,.42);font-weight:800;font-size:12.5px;vertical-align:middle" title="确定性预报逆 MAE² 加权中心 F（本表最终输出）">确定性中心 F ${sdTemp(G.f_c, 2, day)}</span>`
     : "";

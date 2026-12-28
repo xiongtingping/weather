@@ -484,7 +484,11 @@ def _p0_wf_worker_chunk(chunk_days: list[str]) -> list[dict[str, Any]]:
         st_ded = FPN.fit_dedicated_station_params(
             train_w, warm, bias, station_bias=st_bias, terrain_table=t_table,
             station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            rad_prior_store=rad_store, ref_day=ref_d, dedicated_det_history=det_hist_clean,
+            rad_prior_store=rad_store, ref_day=ref_d,
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
+            icon_eps_cycle_offsets_c=ic_off,
         )
         bt_v16_canon = FPN.Batch(
             [r for r in test_w if str(r["day"]) == day and not r.get("is_morn_0730")],
@@ -784,10 +788,6 @@ def run_strict_60d_p0_v17_7_walkforward(
             sb_st = (sb_doc.get("stations") or {}).get(st_u) or {}
             tz_s = str(tz_by_station.get(st_u) or sb_st.get("tz") or "UTC")
             ded_cfg = st_ded_map.get(st_u)
-            ded_bias = (ded_cfg.get("det_bias") if isinstance(ded_cfg, Mapping) else None) or {}
-            ded_keep_bo = bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("preserve_band_offset"))
-            has_ded = bool(ded_bias and isinstance(ded_cfg, Mapping) and ded_cfg.get("det_weights"))
-            is_ded_ens = st_u in NGR.DEDICATED_DET_STATIONS
             is_ded_sided = bool(isinstance(ded_cfg, Mapping) and "bw" in ded_cfg)
 
             # Strictly `< ref_ord` 140d history
@@ -886,18 +886,15 @@ def run_strict_60d_p0_v17_7_walkforward(
                             if off_static is None:
                                 continue
                             vl1 = float(rv) + off_static
-                            if has_ded and p in ded_bias:
-                                beff = float(ded_bias[p])
-                            else:
-                                bf = float(fleet_b.get(p, 0.0))
-                                sbe = (st_b.get(p) or {}).get(st_u)
-                                beff = (bf + float(sbe[1]) * (float(sbe[0]) - bf)) if (isinstance(sbe, (list, tuple)) and len(sbe) >= 2) else bf
-                            bop = float((det_bo.get(p) or {}).get(b_nm, 0.0)) if (not has_ded or ded_keep_bo) else 0.0
+                            bf = float(fleet_b.get(p, 0.0))
+                            sbe = (st_b.get(p) or {}).get(st_u)
+                            beff = (bf + float(sbe[1]) * (float(sbe[0]) - bf)) if (isinstance(sbe, (list, tuple)) and len(sbe) >= 2) else bf
+                            bop = float((det_bo.get(p) or {}).get(b_nm, 0.0))
                             b3a_det.setdefault(b_nm, {}).setdefault(p, {})[o] = round(ry_f - (vl1 + bop + beff), 4)
                             if p == NGR.WN3_PRODUCT:
                                 sbe_w = (st_b.get(p) or {}).get(st_u)
                                 mcw = NGR.wn3_calibrated_mean(float(rv), band=b_nm, bias_fleet=float(fleet_b.get(p, 0.0)), det_band_offset_wn3=det_bo.get(p), station_bias_entry=(sbe_w if isinstance(sbe_w, (list, tuple)) and len(sbe_w) >= 2 else None))
-                                ebw = 0.0 if is_ded_ens else float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_nm, 0.0))
+                                ebw = float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_nm, 0.0))
                                 b3a_ens.setdefault(b_nm, {}).setdefault(NGR.WN3_FAMILY, {})[o] = round(ry_f - (mcw + ebw), 4)
                         for fam in PAS.CANONICAL_6_FAMS:
                             mv = rec_mom.get(fam)
@@ -908,7 +905,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                                         muf += float(icon_cyc_off.get("delta_6h_c", 0.0))
                                     elif ic_fl == 0:
                                         muf += float(icon_cyc_off.get("delta_3h_c", 0.0))
-                                ebf = 0.0 if is_ded_ens else float((ens_bo.get(fam) or {}).get(b_nm, 0.0))
+                                ebf = float((ens_bo.get(fam) or {}).get(b_nm, 0.0))
                                 b3a_ens.setdefault(b_nm, {}).setdefault(fam, {})[o] = round(ry_f - (muf + ebf), 4)
 
                     mw_o = mcal_wo = None
@@ -916,7 +913,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                     if isinstance(rw_w, (int, float)) and not isinstance(rw_w, bool) and math.isfinite(float(rw_w)):
                         sbe_w = (st_b.get(NGR.WN3_PRODUCT) or {}).get(st_u)
                         mcal_wo = NGR.wn3_calibrated_mean(float(rw_w), band=b_nm, bias_fleet=float(fleet_b.get(NGR.WN3_PRODUCT, 0.0)), det_band_offset_wn3=det_bo.get(NGR.WN3_PRODUCT), station_bias_entry=(sbe_w if isinstance(sbe_w, (list, tuple)) and len(sbe_w) >= 2 else None))
-                        mw_o = mcal_wo + (0.0 if is_ded_ens else float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_nm, 0.0)))
+                        mw_o = mcal_wo + float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_nm, 0.0))
                     num6 = den6 = 0.0
                     for fam in PAS.CANONICAL_6_FAMS:
                         mv = rec_mom.get(fam)
@@ -927,8 +924,8 @@ def run_strict_60d_p0_v17_7_walkforward(
                                     muf += float(icon_cyc_off.get("delta_6h_c", 0.0))
                                 elif ic_fl == 0:
                                     muf += float(icon_cyc_off.get("delta_3h_c", 0.0))
-                            muf += 0.0 if is_ded_ens else float((ens_bo.get(fam) or {}).get(b_nm, 0.0))
-                            skf = 1.0 if is_ded_ens else float((ens_sk.get(fam) or {}).get(st_u, 1.0))
+                            muf += float((ens_bo.get(fam) or {}).get(b_nm, 0.0))
+                            skf = float((ens_sk.get(fam) or {}).get(st_u, 1.0))
                             pif = max(skf, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                             num6 += pif * muf
                             den6 += pif
@@ -947,7 +944,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                                 rad_o = float(rec.get("rad") or 0.0) * rmult
                                 lw_o = NGR.log_wind_feature(rec.get("windspeed_10m_max_kmh"))
                                 det_cl = {str(pk_d): float(pv_d) for pk_d, pv_d in rec_det.items() if isinstance(pv_d, (int, float)) and not isinstance(pv_d, bool) and math.isfinite(float(pv_d))}
-                                df_o = NGR.det_features(det_cl, fleet_b, station_id=st_u, station_bias=st_b, hours_to_settlement=hrs_o, terrain_table=t_table, station_mae=st_mae, fleet_mae=fl_mae, dedicated_det=(ded_cfg if isinstance(ded_cfg, Mapping) else None), det_band_offset=det_bo, sflux_stations=sflux_sts, inv_mae_power=NGR.DET_INV_MAE_POWER)
+                                df_o = NGR.det_features(det_cl, fleet_b, station_id=st_u, station_bias=st_b, hours_to_settlement=hrs_o, terrain_table=t_table, station_mae=st_mae, fleet_mae=fl_mae, det_band_offset=det_bo, sflux_stations=sflux_sts, inv_mae_power=NGR.DET_INV_MAE_POWER)
                                 F_o = float(df_o[0]) if df_o is not None else float(mw_o)
                                 Z_o = float(df_o[1]) if df_o is not None else 0.0
                                 sdd_o = float(df_o[2]) if (df_o is not None and len(df_o) >= 3) else 0.5
@@ -968,19 +965,19 @@ def run_strict_60d_p0_v17_7_walkforward(
                     best_r = sorted(recs_sd, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
                     b_b = str(best_r.get("band") or NGR.lead_band(best_r.get("hours")) or "lt12").strip()
                     det_b = {str(pk): float(pv) for pk, pv in (best_r.get("det") or {}).items() if isinstance(pv, (int, float)) and not isinstance(pv, bool) and math.isfinite(float(pv))}
-                    df_b = NGR.det_features(det_b, fleet_b, station_id=st_u, station_bias=st_b, hours_to_settlement=best_r.get("hours"), terrain_table=t_table, station_mae=st_mae, fleet_mae=fl_mae, dedicated_det=(ded_cfg if isinstance(ded_cfg, Mapping) else None), det_band_offset=det_bo, sflux_stations=sflux_sts, inv_mae_power=NGR.DET_INV_MAE_POWER)
+                    df_b = NGR.det_features(det_b, fleet_b, station_id=st_u, station_bias=st_b, hours_to_settlement=best_r.get("hours"), terrain_table=t_table, station_mae=st_mae, fleet_mae=fl_mae, det_band_offset=det_bo, sflux_stations=sflux_sts, inv_mae_power=NGR.DET_INV_MAE_POWER)
                     num_eb = den_eb = 0.0
                     for fam, mvb in (best_r.get("moments") or {}).items():
                         if fam in PAS.CANONICAL_6_FAMS and isinstance(mvb, (list, tuple)) and mvb:
-                            ebf = 0.0 if is_ded_ens else float((ens_bo.get(fam) or {}).get(b_b, 0.0))
-                            skf = 1.0 if is_ded_ens else float((ens_sk.get(fam) or {}).get(st_u, 1.0))
+                            ebf = float((ens_bo.get(fam) or {}).get(b_b, 0.0))
+                            skf = float((ens_sk.get(fam) or {}).get(st_u, 1.0))
                             pif = max(skf, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                             num_eb += pif * (float(mvb[0]) + ebf)
                             den_eb += pif
                     if NGR.WN3_PRODUCT in det_b:
                         sbe_wb = (st_b.get(NGR.WN3_PRODUCT) or {}).get(st_u)
-                        mwb = NGR.wn3_calibrated_mean(float(det_b[NGR.WN3_PRODUCT]), band=b_b, bias_fleet=float(fleet_b.get(NGR.WN3_PRODUCT, 0.0)), det_band_offset_wn3=det_bo.get(NGR.WN3_PRODUCT), station_bias_entry=(sbe_wb if isinstance(sbe_wb, (list, tuple)) and len(sbe_wb) >= 2 else None)) + (0.0 if is_ded_ens else float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_b, 0.0)))
-                        skw = 1.0 if is_ded_ens else float((ens_sk.get(NGR.WN3_FAMILY) or {}).get(st_u, 1.0))
+                        mwb = NGR.wn3_calibrated_mean(float(det_b[NGR.WN3_PRODUCT]), band=b_b, bias_fleet=float(fleet_b.get(NGR.WN3_PRODUCT, 0.0)), det_band_offset_wn3=det_bo.get(NGR.WN3_PRODUCT), station_bias_entry=(sbe_wb if isinstance(sbe_wb, (list, tuple)) and len(sbe_wb) >= 2 else None)) + float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_b, 0.0))
+                        skw = float((ens_sk.get(NGR.WN3_FAMILY) or {}).get(st_u, 1.0))
                         piw = max(skw, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(NGR.WN3_FAMILY, 0.0))))
                         num_eb += piw * mwb
                         den_eb += piw
@@ -1255,7 +1252,11 @@ def run_strict_60d_p0_v17_7_walkforward(
         st_ded = FPN.fit_dedicated_station_params(
             train_w, warm, bias, station_bias=st_bias, terrain_table=t_table,
             station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            rad_prior_store=rad_store, ref_day=ref_d, dedicated_det_history=det_hist_clean,
+            rad_prior_store=rad_store, ref_day=ref_d,
+            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+            inv_mae_power=NGR.DET_INV_MAE_POWER,
+            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
+            icon_eps_cycle_offsets_c=ic_off,
         )
         copula_params = copula.fit_as_of(ref_d)
 
@@ -1602,7 +1603,7 @@ def main() -> int:
         "judge": "scripts/replay_p0_strict_oos.py",
         "rolling_window_days": FPN.WINDOW_DAYS,
         "v16_s3b_overlap_deduct": True,
-        "v17_variant": PAS.VARIANT_V17_7,
+        "v17_variant": PAS.VARIANT_V17_8,
         "poison_future_canary": canary,
     }
     if args.canary_only:

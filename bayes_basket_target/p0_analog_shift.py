@@ -36,10 +36,12 @@ RULE_VERSION_V17 = "p0_ngr_v17_4"
 RULE_VERSION_V17_5 = "p0_ngr_v17_5"
 RULE_VERSION_V17_6 = "p0_ngr_v17_6"
 RULE_VERSION_V17_7 = "p0_ngr_v17_7"
+RULE_VERSION_V17_8 = "p0_ngr_v17_8"
 VARIANT_V17_4 = "V17_4_DID_TARGET_4D"
 VARIANT_V17_5 = "V17_5_DID_TARGET_4D_B3A_FN"
 VARIANT_V17_6 = "V17_6_DID_TARGET_4D_B3A_ORTHO3"
 VARIANT_V17_7 = "V17_7_DID_TARGET_4D_B3A_ORTHO4_FC"
+VARIANT_V17_8 = "V17_8_UNIFIED_49ST_DET_ENS_SKEWT"
 STATIC_BASE_SCHEMA_V1 = "p0_v17_4_tier1_static_base_v1"
 LEDGER_SCHEMA_V1 = "p0_v17_4_analog_ledger_v1"
 
@@ -1270,12 +1272,6 @@ def build_daily_analog_ledger_v17_4_ro(
             continue
 
         # 1a) B3a truth-anchored calibrated residuals across all active lead bands (`far`, `near`)
-        ded_cfg = ded_map.get(st_u)
-        ded_bias = (ded_cfg.get("det_bias") if isinstance(ded_cfg, Mapping) else None) or {}
-        ded_keep_bo = bool(isinstance(ded_cfg, Mapping) and ded_cfg.get("preserve_band_offset"))
-        has_ded = bool(ded_bias and isinstance(ded_cfg, Mapping) and ded_cfg.get("det_weights"))
-        is_ded_ens = st_u in _ngr.DEDICATED_DET_STATIONS
-
         for rec in recs:
             if not isinstance(rec, Mapping):
                 continue
@@ -1306,13 +1302,10 @@ def build_daily_analog_ledger_v17_4_ro(
                         off_c = _terrain.offset_c(t_table, system_id=sid_p, station_id=st_u)
                         if off_c is not None:
                             val_l1 += float(off_c)
-                if has_ded and p in ded_bias:
-                    b_eff = float(ded_bias[p])
-                else:
-                    bf = float(fleet_bias_map.get(p, 0.0))
-                    sb_e = (sb_bias_map.get(p) or {}).get(st_u)
-                    b_eff = (bf + float(sb_e[1]) * (float(sb_e[0]) - bf)) if (isinstance(sb_e, (list, tuple)) and len(sb_e) >= 2) else bf
-                bo_p = float((det_bo_map.get(p) or {}).get(b_nm, 0.0)) if (not has_ded or ded_keep_bo) else 0.0
+                bf = float(fleet_bias_map.get(p, 0.0))
+                sb_e = (sb_bias_map.get(p) or {}).get(st_u)
+                b_eff = (bf + float(sb_e[1]) * (float(sb_e[0]) - bf)) if (isinstance(sb_e, (list, tuple)) and len(sb_e) >= 2) else bf
+                bo_p = float((det_bo_map.get(p) or {}).get(b_nm, 0.0))
                 b3a_det_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(p, {})[d_o] = round(ry_f - (val_l1 + bo_p + b_eff), 4)
 
                 # Separate GOOGLE_WN3 ensemble-family track (exact parity with p0_ngr.wn3_calibrated_mean + ens_band_offset)
@@ -1326,7 +1319,7 @@ def build_daily_analog_ledger_v17_4_ro(
                         det_band_offset_wn3=det_bo_map.get(p),
                         station_bias_entry=sb_w if (isinstance(sb_w, (list, tuple)) and len(sb_w) >= 2) else None,
                     )
-                    eb_w = 0.0 if is_ded_ens else float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_nm, 0.0))
+                    eb_w = float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_nm, 0.0))
                     b3a_ens_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(_ngr.WN3_FAMILY, {})[d_o] = round(ry_f - (m_cal_w + eb_w), 4)
 
             # Calibrated canonical ensemble residuals (exact parity with p0_ngr.adjust_ensemble_inputs)
@@ -1342,7 +1335,7 @@ def build_daily_analog_ledger_v17_4_ro(
                         mu_f += float(icon_cyc_off.get("delta_6h_c", 0.0))
                     elif ic_flag == 0:
                         mu_f += float(icon_cyc_off.get("delta_3h_c", 0.0))
-                eb_f = 0.0 if is_ded_ens else float((ens_bo_map.get(fam) or {}).get(b_nm, 0.0))
+                eb_f = float((ens_bo_map.get(fam) or {}).get(b_nm, 0.0))
                 b3a_ens_res.setdefault(st_u, {}).setdefault(b_nm, {}).setdefault(fam, {})[d_o] = round(ry_f - (mu_f + eb_f), 4)
 
         # 1b) v17.6 / v17.7 140d NGR-weighted WN3 vs 6Ens divergence + 75d capped MSEs & exact raw_sd inputs (< ref_day)
@@ -1371,7 +1364,7 @@ def build_daily_analog_ledger_v17_4_ro(
                         det_band_offset_wn3=det_bo_map.get(_ngr.WN3_PRODUCT),
                         station_bias_entry=sb_w if (isinstance(sb_w, (list, tuple)) and len(sb_w) >= 2) else None,
                     )
-                    eb_wo = 0.0 if is_ded_ens else float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_nm_o, 0.0))
+                    eb_wo = float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_nm_o, 0.0))
                     mw_o = m_cal_wo + eb_wo
 
                 rec_mom_o = rec.get("moments") or {}
@@ -1388,9 +1381,9 @@ def build_daily_analog_ledger_v17_4_ro(
                             mu_fo += float(icon_cyc_off.get("delta_6h_c", 0.0))
                         elif ic_fl_o == 0:
                             mu_fo += float(icon_cyc_off.get("delta_3h_c", 0.0))
-                    eb_fo = 0.0 if is_ded_ens else float((ens_bo_map.get(fam) or {}).get(b_nm_o, 0.0))
+                    eb_fo = float((ens_bo_map.get(fam) or {}).get(b_nm_o, 0.0))
                     mu_fo += eb_fo
-                    sk_fo = 1.0 if is_ded_ens else float((ens_sk_map.get(fam) or {}).get(st_u, 1.0))
+                    sk_fo = float((ens_sk_map.get(fam) or {}).get(st_u, 1.0))
                     pi_fo = max(sk_fo, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                     num_6 += pi_fo * mu_fo
                     den_6 += pi_fo
@@ -1428,7 +1421,6 @@ def build_daily_analog_ledger_v17_4_ro(
                                 terrain_table=t_table,
                                 station_mae=st_mae_map,
                                 fleet_mae=fl_mae_map,
-                                dedicated_det=ded_cfg if isinstance(ded_cfg, Mapping) else None,
                                 det_band_offset=det_bo_map,
                                 sflux_stations=sflux_sts,
                                 inv_mae_power=inv_mae_pwr,
@@ -1491,7 +1483,6 @@ def build_daily_analog_ledger_v17_4_ro(
                 terrain_table=t_table,
                 station_mae=st_mae_map,
                 fleet_mae=fl_mae_map,
-                dedicated_det=ded_cfg if isinstance(ded_cfg, Mapping) else None,
                 det_band_offset=det_bo_map,
                 sflux_stations=sflux_sts,
                 inv_mae_power=inv_mae_pwr,
@@ -1499,8 +1490,8 @@ def build_daily_analog_ledger_v17_4_ro(
             num_e_b, den_e_b = 0.0, 0.0
             for fam, mv_b in (best_r.get("moments") or {}).items():
                 if fam in CANONICAL_6_FAMS and isinstance(mv_b, (list, tuple)) and mv_b and math.isfinite(float(mv_b[0])):
-                    eb_fb = 0.0 if is_ded_ens else float((ens_bo_map.get(fam) or {}).get(b_best, 0.0))
-                    sk_fb = 1.0 if is_ded_ens else float((ens_sk_map.get(fam) or {}).get(st_u, 1.0))
+                    eb_fb = float((ens_bo_map.get(fam) or {}).get(b_best, 0.0))
+                    sk_fb = float((ens_sk_map.get(fam) or {}).get(st_u, 1.0))
                     pi_fb = max(sk_fb, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                     num_e_b += pi_fb * (float(mv_b[0]) + eb_fb)
                     den_e_b += pi_fb
@@ -1513,8 +1504,8 @@ def build_daily_analog_ledger_v17_4_ro(
                     bias_fleet=bf_wb,
                     det_band_offset_wn3=det_bo_map.get(_ngr.WN3_PRODUCT),
                     station_bias_entry=sb_wb if (isinstance(sb_wb, (list, tuple)) and len(sb_wb) >= 2) else None,
-                ) + (0.0 if is_ded_ens else float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_best, 0.0)))
-                sk_wb = 1.0 if is_ded_ens else float((ens_sk_map.get(_ngr.WN3_FAMILY) or {}).get(st_u, 1.0))
+                ) + float((ens_bo_map.get(_ngr.WN3_FAMILY) or {}).get(b_best, 0.0))
+                sk_wb = float((ens_sk_map.get(_ngr.WN3_FAMILY) or {}).get(st_u, 1.0))
                 pi_wb = max(sk_wb, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(_ngr.WN3_FAMILY, 0.0))))
                 num_e_b += pi_wb * mw_b
                 den_e_b += pi_wb
@@ -1903,6 +1894,7 @@ def build_daily_analog_ledger_v17_4_ro(
 
     ledger: dict[str, Any] = {
         "schema": LEDGER_SCHEMA_V1,
+        "variant": VARIANT_V17_8,
         "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "ref_day": str(ref_day),
         "static_base_sha256": str(sb["content_sha256"]),

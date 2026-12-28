@@ -121,7 +121,7 @@ def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
         "regional_products": list(NGR.REGIONAL_PRODUCTS),
         "n_theta": int(NGR.N_THETA),
         "p0_window_days": 60,
-        "p0_v17_variant": str(PAS.VARIANT_V17_7),
+        "p0_v17_variant": str(PAS.VARIANT_V17_8),
     }
     h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
     if recs_path.is_file():
