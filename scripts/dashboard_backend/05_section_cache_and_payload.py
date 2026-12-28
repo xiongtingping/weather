@@ -2848,8 +2848,15 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
         "station_calibration_windows", collect_station_calibration_windows,
         conn,
         _unavailable={},
-        # The windows end today: a new day is a new answer.
-        _salt=_now().strftime("%Y-%m-%d") + _center_landing_salt(),
+        # The windows end today: a new day is a new answer, and the active
+        # P0/P1 architecture epochs bound the cumulative window.
+        _salt=(
+            _now().strftime("%Y-%m-%d")
+            + CHARTER_281_P0_NGR_LIVE_START_UTC
+            + CHARTER_285_MOS_LIVE_START_UTC
+            + _loaded_source(_station_rank_stage_floor)
+            + _center_landing_salt()
+        ),
     )
     scorecard_previous = _cached_section(
         "scorecard_previous", collect_calibration_scorecard, conn,

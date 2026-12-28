@@ -684,7 +684,19 @@ function stationCalibrationRank(){
         <th title="席位窗实际盖住的比例 − 声称的概率">席位覆盖 实际−声称</th><th>CRPS °C</th><th>NLL</th><th title="结算桶概率为 0 的站日数">零桶</th>
       </tr></thead><tbody>${rows}</tbody></table></div>${(R.rows || []).length > 5 ? `<button type="button" class="rank-toggle-btn" onclick="const t=this.previousElementSibling.querySelector('table');const on=t.classList.toggle('show-all');this.textContent=on?'收起至前 5':'展开全部 ${(R.rows || []).length} 站'">展开全部 ${(R.rows || []).length} 站</button>` : ""}`;
   };
-  const winName = w => w.since ? `${w.label}（${h(w.since)} 起）` : w.label;
+  const stageAnchorDay = stg => {
+    const S = WS[stg] || {};
+    return S.anchor_utc ? String(S.anchor_utc).slice(0, 10) : (S.first_day || "");
+  };
+  const winName = (w, stg) => {
+    if(w.since) return `${w.label}（${h(w.since)} 起）`;
+    if(stg){
+      const ad = stageAnchorDay(stg);
+      return ad ? `${w.label}（${h((WS[stg] || {}).anchor_utc ? ad + " 现役锚点" : ad)}起）` : w.label;
+    }
+    const anyAnchored = stages.some(x => (WS[x] || {}).anchor_utc);
+    return anyAnchored ? `${w.label}（现役锚点起）` : w.label;
+  };
   // One row a station, a centre and a width column per window.  Rows start
   // in the starred window's centre order; every header sorts.
   const windowTable = s => {
@@ -709,7 +721,7 @@ function stationCalibrationRank(){
     const centre = (r, w) => {
       if(!r) return `<td class="mono muted${w.key === best ? " best-col" : ""}" data-sort="">—</td>`;
       const off = !r.ranked;
-      const tip = `${winName(w)}：${r.station_days} 个站日 · 真值−均值 ${sgn(r.bias_rungs)} 档${r.se_rungs == null ? "" : " ± " + n2(r.se_rungs)}（${sgn(r.bias_c)}°C）· 平均离真值 ${n2(r.mae_rungs)} 档${centreGateNote(r, TH.bias_rungs)}`;
+      const tip = `${winName(w, s)}：${r.station_days} 个站日 · 真值−均值 ${sgn(r.bias_rungs)} 档${r.se_rungs == null ? "" : " ± " + n2(r.se_rungs)}（${sgn(r.bias_c)}°C）· 平均离真值 ${n2(r.mae_rungs)} 档${centreGateNote(r, TH.bias_rungs)}`;
       return `<td class="mono${w.key === best ? " best-col" : ""}" data-sort="${r.centre_rank == null ? "" : r.centre_rank}" title="${h(tip)}"><span class="dot ${off ? "muted" : gradeCentre(r, TH.bias_rungs)}"></span>${sgn(r.bias_rungs)}${
         r.significant ? ' <b title="按 2σ 显著偏离 0">✱</b>' : ""} <span class="muted">${r.centre_rank == null ? (off ? "样本不足" : "") : "#" + r.centre_rank}</span></td>`;
     };
@@ -717,7 +729,7 @@ function stationCalibrationRank(){
       if(!r) return `<td class="mono muted" data-sort="">—</td>`;
       const off = !r.ranked;
       const wSig = widthSig(r, TH.spread);
-      const tip = `${winName(w)}：${r.station_days} 个站日 · 宽度÷误差 ${n2(r.spread_ratio)}${r.spread_ratio == null ? "" : " ±" + (100 * (r.spread_rel_se || 0)).toFixed(0) + "% " + widthWord(r.spread_ratio)}${widthGateNote(r, TH.spread)}`;
+      const tip = `${winName(w, s)}：${r.station_days} 个站日 · 宽度÷误差 ${n2(r.spread_ratio)}${r.spread_ratio == null ? "" : " ±" + (100 * (r.spread_rel_se || 0)).toFixed(0) + "% " + widthWord(r.spread_ratio)}${widthGateNote(r, TH.spread)}`;
       return `<td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}" title="${h(tip)}"><span class="dot ${off ? "muted" : gradeWidth(r, TH.spread)}"></span>${n2(r.spread_ratio)}${
         wSig ? ' <b title="按对数 2σ 显著偏离 1">✱</b>' : ""} <span class="muted">${r.width_rank == null ? "" : "#" + r.width_rank}</span></td>`;
     };
@@ -731,12 +743,12 @@ function stationCalibrationRank(){
     }).join("");
     const fleetHead = w => {
       const F = (tabs[w.key] || {}).fleet || {}, R = tabs[w.key] || {};
-      return `<th${tint(w)} title="${winName(w)} · ${R.ranked} / ${R.stations} 站入榜 · 全队 ${F.station_days || 0} 个站日；名次按 |真值−均值| 从小到大">${h(w.label)}${
+      return `<th${tint(w)} title="${h(winName(w, s))} · ${R.ranked} / ${R.stations} 站入榜 · 全队 ${F.station_days || 0} 个站日；名次按 |真值−均值| 从小到大">${h(w.label)}${
         w.key === best ? ' <span class="best-tag">★ 中心最准</span>' : ""}<br><span class="muted" style="font-weight:400">离真值 ${n2(F.mae_rungs)} · 偏差 ${sgn(F.bias_rungs)}</span></th>`;
     };
     const widthHead = w => {
       const F = (tabs[w.key] || {}).fleet || {};
-      return `<th title="${winName(w)} · 全队宽度÷误差 ${n2(F.spread_ratio)}；名次按 |ln(宽度÷误差)| 从小到大">${h(w.label)}<br><span class="muted" style="font-weight:400">全队 ${n2(F.spread_ratio)}</span></th>`;
+      return `<th title="${h(winName(w, s))} · 全队宽度÷误差 ${n2(F.spread_ratio)}；名次按 |ln(宽度÷误差)| 从小到大">${h(w.label)}<br><span class="muted" style="font-weight:400">全队 ${n2(F.spread_ratio)}</span></th>`;
     };
     return `<div class="scroll" style="max-height:620px"><table class="rank-top5"><thead>
       <tr><th rowspan="2">站</th><th rowspan="2" title="已结算的站日数：${wins.map(w => w.label).join(" / ")}">站日<br><span class="muted" style="font-weight:400">${wins.map(w => w.label.replace("近 ", "")).join(" / ")}</span></th>
@@ -792,8 +804,14 @@ function stationCalibrationRank(){
       : `<div data-daypane="${s}"${i ? " hidden" : ""}>${buildPane()}</div>`;
   }).join("");
   const firstDays = stages.map(s => (WS[s] || {}).first_day).filter(Boolean).sort();
+  const anchorParts = stages
+    .filter(s => (WS[s] || {}).anchor_utc)
+    .map(s => `${s} 自 ${h(String(WS[s].anchor_utc).slice(0, 10))}${s === "P0" ? " p0_ngr" : s === "P1" ? " MOS/SEB" : ""} 锚点起`);
+  const cumulativeScopeNote = anchorParts.length
+    ? `累计按现役证据锚点起算：${anchorParts.join("、")}，已剥离退役旧链`
+    : `${h(firstDays[0] || "")} 起，跨版本`;
   return `${title}
-  <p class="sub">读数，不订正：一行一个站，每站的中心和宽度各排一次名，<b>近 7 天、近 30 天、累计</b>（${h(firstDays[0] || "")} 起，跨版本）三个窗口并排，按结算日切窗。
+  <p class="sub">读数，不订正：一行一个站，每站的中心和宽度各排一次名，<b>近 7 天、近 30 天、累计</b>（${cumulativeScopeNote}）三个窗口并排，按结算日切窗。
     <b>看中心读「中心」三列</b>：数值＝真值 − 服务均值，按本站桶宽计（C 站 1°C 一档、F 站 2°F 一档，第 53 条），正＝真值比模型暖；<b>#1 是该窗 |偏差| 最小、中心最准的站</b>。
     <b>★ 中心最准</b>标在全队离真值最近的那一列：比的是每个站日 |真值−均值| 的平均（列头「离真值」），不比全队偏差（暖站冷站会互相抵消），也不比各站 |偏差| 的平均（窗口越短抽样噪声越大，7 天会被系统性抬高）。
     一个站日只算一票，再多的三小时格也只算一次；鼠标停在格子上看 ± se、°C 和站日数，✱ 是按 2σ 显著偏离 0。

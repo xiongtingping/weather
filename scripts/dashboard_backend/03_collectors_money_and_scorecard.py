@@ -1713,6 +1713,10 @@ def _core_daily(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 #: (``_landing_entries``).
 RENDER_CLOSED_LANDING_CELLS = "_closed_landing_cells.json"
 RENDER_COLD_BRIDGE_HISTORY_MEMO = "_cold_bridge_history_memo.json"
+#: Charter 281 live pure-native p0_ngr launch UTC (calibrated_native_cross_ensemble_p0_v35):
+#: from this instant on, P0 station calibration windows exclude retired pre-p0_ngr
+#: consensus-bridge / center-width envelopes.
+CHARTER_281_P0_NGR_LIVE_START_UTC = "2026-11-25T03:00:00Z"
 #: Charter 285 live P0+MOS Bayes launch UTC: from this instant on, P1 scoring
 #: admits only live ``p0_mos_bayes_*`` envelopes and excludes retired legacy
 #: ``p1_joint_likelihood_*`` side-evidence rows.
@@ -1885,13 +1889,23 @@ def _bridge_history_span_query(
         where.append("decision_at_utc<?")
         params.append(str(max_decided))
     where_sql = " AND ".join(where)
+    has_scope_idx = bool(
+        conn.execute(
+            "SELECT 1 FROM main.sqlite_master"
+            " WHERE type='index' AND name='basket_probability_bridge_history_stage_scope_idx'"
+        ).fetchone()
+    )
+    main_hint = (
+        " INDEXED BY basket_probability_bridge_history_stage_scope_idx"
+        if has_scope_idx else ""
+    )
     cold_schema = _bridge_history_cold_schema(conn)
     if not cold_schema:
         return {
             (str(station), str(day)): [str(first), str(last)]
             for station, day, first, last in conn.execute(
                 "SELECT station_id, event_date, MIN(decision_at_utc), MAX(decision_at_utc)"
-                f" FROM basket_probability_bridge_history WHERE {where_sql}"
+                f" FROM basket_probability_bridge_history{main_hint} WHERE {where_sql}"
                 " GROUP BY station_id, event_date",
                 params,
             )
@@ -1900,26 +1914,43 @@ def _bridge_history_span_query(
     spans: dict[tuple[str, str], list[str]] = {}
     for station, day, first, last in conn.execute(
         "SELECT station_id, event_date, MIN(decision_at_utc), MAX(decision_at_utc)"
-        f" FROM main.basket_probability_bridge_history WHERE {where_sql}"
+        f" FROM main.basket_probability_bridge_history{main_hint} WHERE {where_sql}"
         " GROUP BY station_id, event_date",
         params,
     ):
         if first is not None and last is not None:
             spans[(str(station), str(day))] = [str(first), str(last)]
+    unbounded_cold = _cold_bridge_history_unbounded_spans(conn, cold_schema, stage)
     if not min_decided and not max_decided:
-        cold_iter = _cold_bridge_history_unbounded_spans(conn, cold_schema, stage)
+        cold_iter = unbounded_cold
     else:
-        cold_iter = [
-            (str(station), str(day), str(first), str(last))
-            for station, day, first, last in conn.execute(
-                "SELECT station_id, event_date, MIN(decision_at_utc), MAX(decision_at_utc)"
+        cold_iter = []
+        for st_c, day_c, first_c, last_c in unbounded_cold:
+            if min_decided and last_c < str(min_decided):
+                continue
+            if max_decided and first_c >= str(max_decided):
+                continue
+            if (not min_decided or first_c >= str(min_decided)) and (
+                not max_decided or last_c < str(max_decided)
+            ):
+                cold_iter.append((st_c, day_c, first_c, last_c))
+                continue
+            c_where = ["station_id=?", "event_date=?", "stage=?"]
+            c_params: list[Any] = [st_c, day_c, stage]
+            if min_decided:
+                c_where.append("decision_at_utc>=?")
+                c_params.append(str(min_decided))
+            if max_decided:
+                c_where.append("decision_at_utc<?")
+                c_params.append(str(max_decided))
+            row = conn.execute(
+                "SELECT MIN(decision_at_utc), MAX(decision_at_utc)"
                 f" FROM {cold_schema}.basket_probability_bridge_history"
-                f" WHERE {where_sql}"
-                " GROUP BY station_id, event_date",
-                params,
-            )
-            if first is not None and last is not None
-        ]
+                f" WHERE {' AND '.join(c_where)}",
+                c_params,
+            ).fetchone()
+            if row and row[0] is not None and row[1] is not None:
+                cold_iter.append((st_c, day_c, str(row[0]), str(row[1])))
     for station_s, day_s, first_s, last_s in cold_iter:
         key = (station_s, day_s)
         prev = spans.get(key)
@@ -4478,29 +4509,50 @@ STATION_RANK_WINDOW_ROW_KEYS = (
 )
 
 
+def _station_rank_stage_floor(stage: str, *, now_dt: datetime) -> str | None:
+    """Active-architecture evidence anchor for ``逐站校准排序``'s cumulative window.
+
+    Cuts ``P0`` at Charter 281's pure-native ``p0_ngr`` launch
+    (``2026-11-25T03:00:00Z``) and ``P1`` at Charter 285's ``p0_mos_bayes`` /
+    SEB launch (``2026-11-24T00:00:00Z``) once the evaluation clock is at or
+    past that epoch (or any newer ``STAGE_EVIDENCE_EPOCH``), stripping retired
+    pre-11-24/25 legacy wide-tail envelopes without resetting evidence across
+    minor v11->v17 / v35->v37 bumps.
+    """
+
+    epoch = (
+        CHARTER_281_P0_NGR_LIVE_START_UTC
+        if stage == "P0"
+        else CHARTER_285_MOS_LIVE_START_UTC
+    )
+    try:
+        from bayes_basket_target import serving_arithmetic as sa  # noqa: PLC0415
+
+        sa_epoch = (sa.STAGE_EVIDENCE_EPOCH or {}).get(stage)
+        if sa_epoch and str(sa_epoch) > epoch:
+            epoch = str(sa_epoch)
+    except ImportError:
+        pass
+    aware_now = (
+        now_dt.astimezone(timezone.utc)
+        if now_dt.tzinfo is not None
+        else now_dt.replace(tzinfo=timezone.utc)
+    )
+    now_utc_iso = aware_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return epoch if now_utc_iso >= epoch else None
+
+
 def collect_station_calibration_windows(
     conn: sqlite3.Connection,
 ) -> dict[str, Any]:
     """逐站校准排序 over three windows -- the last 7 days, the last 30, and
-    everything settled -- and, per stage, the window whose centre landed
-    closest to truth.
+    cumulative settled days since each stage's active architecture anchor --
+    and, per stage, the window whose centre landed closest to truth.
 
-    One population with the trend's table: ``serving_cells_by_day`` with no
-    evidence floor (the windows cut on the event day, across versions),
-    each cell through ``_center_landing_entry``, each station-day through
-    ``_station_day_readings``, each window ranked by
-    ``_station_calibration_rank``.
-
-    The closest window is the one with the smallest fleet mean |truth -
-    served mean| in rungs, a station-day one vote.  Not the fleet's signed
-    bias, which cancels a warm station against a cold one, and not the mean
-    of the stations' |bias|, which rises as a window shortens: seven days
-    of noise read as bias.
-
-    Everything settled is two months of three stages, so the cells come off
-    the centre landing's own held days (``_landing_entries``, no floor):
-    a run reads only the station-days it does not hold (user 2026-11-03
-    「前端所有都是改为只读按日增量的部分」).
+    ``P0`` cuts at Charter 281's pure-native ``p0_ngr`` epoch and ``P1`` cuts
+    at Charter 285's ``p0_mos_bayes`` / SEB epoch so retired pre-11-24/25
+    wide-tail legacy rows never pollute the cumulative reading, while closed
+    post-anchor days still reuse ``_landing_entries``'s incremental memo.
     """
 
     try:
@@ -4514,7 +4566,8 @@ def collect_station_calibration_windows(
         return {}
     truth = _truth(conn)
     stored_seats = _stored_seat_shapes(conn)
-    today = _now().date()
+    now_dt = _now()
+    today = now_dt.date()
     windows = [
         {
             "key": key,
@@ -4527,7 +4580,8 @@ def collect_station_calibration_windows(
     ]
     stages_out: dict[str, Any] = {}
     for stage in ("P0", "P1"):
-        by_day = _landing_entries(conn, truth, stored_seats, stage=stage, floor=None)
+        floor = _station_rank_stage_floor(stage, now_dt=now_dt)
+        by_day = _landing_entries(conn, truth, stored_seats, stage=stage, floor=floor)
         readings = _station_day_readings(
             [entry for cells in by_day.values() for _decided, entry in cells]
         )
@@ -4554,6 +4608,7 @@ def collect_station_calibration_windows(
         ]
         stages_out[stage] = {
             "first_day": min(day for _station, day in readings),
+            "anchor_utc": floor,
             "windows": tables,
             "best_centre_window": min(
                 scored,

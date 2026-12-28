@@ -443,3 +443,79 @@ def test_small_sample_and_nonsignificant_width_and_centre_get_muted_grey_dot_pro
     assert '<span class="dot red"></span>1.62 <b title="按对数 2σ 显著偏离 1">✱</b>' in html
     # ZUCK 7d 2-sigma significant -0.77 centre bias keeps amber dot + star
     assert '<span class="dot amber"></span>−0.77 <b title="按 2σ 显著偏离 0">✱</b>' in html
+
+
+def test_cumulative_window_cuts_at_active_p0_ngr_and_mos_p1_evidence_anchors(monkeypatch, tmp_path):
+    import bayes_basket_target.center_width_store as store
+
+    rows_db = [
+        # Retired legacy wide-tail rows (August & pre-anchor November) -- MUST be stripped!
+        ("EGLC", "2026-08-20", "2026-08-20T06:00:00Z", "P0", 0.5, 2.40),
+        ("EGLC", "2026-11-24", "2026-11-24T12:00:00Z", "P0", 0.5, 2.40),
+        ("EGLC", "2026-08-20", "2026-08-20T12:00:00Z", "P1", 0.5, 2.10),
+        ("EGLC", "2026-11-23", "2026-11-23T18:00:00Z", "P1", 0.5, 2.10),
+        # Active p0_ngr (>= 2026-11-25T03:00:00Z) & MOS/SEB P1 (>= 2026-11-24T00:00:00Z) rows
+        ("EGLC", "2026-11-25", "2026-11-25T06:00:00Z", "P0", 0.5, 0.55),
+        ("EGLC", "2026-12-10", "2026-12-10T06:00:00Z", "P0", -0.5, 0.55),
+        ("EGLC", "2026-12-25", "2026-12-25T06:00:00Z", "P0", 0.5, 0.55),
+        ("EGLC", "2026-11-24", "2026-11-24T06:00:00Z", "P1", 0.4, 0.44),
+        ("EGLC", "2026-12-10", "2026-12-10T12:00:00Z", "P1", -0.4, 0.44),
+        ("EGLC", "2026-12-25", "2026-12-25T12:00:00Z", "P1", 0.4, 0.44),
+    ]
+    truth = {(s, d): 20.0 for s, d, *_ in rows_db}
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE basket_probability_bridge_history("
+        " station_id TEXT, event_date TEXT, decision_at_utc TEXT, stage TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO basket_probability_bridge_history VALUES (?,?,?,?)",
+        [(s, d, ts, stg) for s, d, ts, stg, _e, _sig in rows_db],
+    )
+
+    def cells(_conn, _truth, *, stage, min_decision_at_utc=None, pre_band=True, max_decision_at_utc=None, **_kw):
+        out: dict = {}
+        for s, d, ts, stg, e, sig in rows_db:
+            if stg == stage and ts >= (min_decision_at_utc or "") and (
+                max_decision_at_utc is None or ts <= max_decision_at_utc
+            ):
+                out.setdefault(d, []).append({
+                    "station_id": s, "event_date": d, "decision_at_utc": ts, "e": e, "sig": sig,
+                })
+        return out
+
+    monkeypatch.setattr(store, "_truth", lambda _conn: truth)
+    monkeypatch.setattr(store, "serving_cells_by_day", cells)
+    monkeypatch.setattr(
+        C, "_center_landing_entry",
+        lambda stage, cell, _truth, _seats=None, **_kw: _entry(
+            cell["station_id"], cell["event_date"], cell["e"], cell["sig"]
+        ),
+    )
+    monkeypatch.setattr(C, "_stored_seat_shapes", lambda _conn: {})
+    monkeypatch.setattr(C, "_now", lambda: C.datetime.fromisoformat("2026-12-28T12:00:00+00:00"))
+    monkeypatch.setattr(C, "SECTION_CACHE_DIR", tmp_path)
+    monkeypatch.setitem(C._PAGED_RUN, "test", True)
+
+    out = C.collect_station_calibration_windows(conn)
+    p0 = out["stages"]["P0"]
+    p1 = out["stages"]["P1"]
+    assert p0["anchor_utc"] == "2026-11-25T03:00:00Z"
+    assert p1["anchor_utc"] == "2026-11-24T00:00:00Z"
+    assert p0["first_day"] == "2026-11-25"
+    assert p1["first_day"] == "2026-11-24"
+    # Only the 3 post-anchor days remain in cumulative ("all"), with clean ~1.10 spread_ratio (zero 2.40/2.10 legacy inflation)
+    assert p0["windows"]["all"]["fleet"]["station_days"] == 3
+    assert p0["windows"]["all"]["fleet"]["spread_ratio"] == pytest.approx(1.10)
+    assert p1["windows"]["all"]["fleet"]["station_days"] == 3
+    assert p1["windows"]["all"]["fleet"]["spread_ratio"] == pytest.approx(1.10)
+
+    html = _render({
+        "model_accuracy_trend": {},
+        "calibration_landing": {"stages": [{"stage": "P0", "since": "2026-11-25"}]},
+        "station_calibration_windows": out,
+        "station_markets": {},
+    })
+    assert "累计按现役证据锚点起算：P0 自 2026-11-25 p0_ngr 锚点起、P1 自 2026-11-24 MOS/SEB 锚点起，已剥离退役旧链" in html
+    assert "累计（2026-11-25 现役锚点起）" in html
+    assert "累计（2026-11-24 现役锚点起）" in html
