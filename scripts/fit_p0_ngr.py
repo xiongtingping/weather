@@ -2904,7 +2904,7 @@ def main() -> int:
         try:
             _ptr = json.loads(NGR.ACTIVE_POINTER_PATH.read_text(encoding="utf-8"))
             _ns = str(_ptr.get("active_namespace") or "").strip()
-            if _ns in (NGR.RULE_VERSION_V17, "p0_ngr_v17_4", "p0_ngr_v17_5", "p0_ngr_v17_6"):
+            if _ns in (NGR.RULE_VERSION_V17, "p0_ngr_v17_4", "p0_ngr_v17_5", "p0_ngr_v17_6", "p0_ngr_v17_7"):
                 use_v17 = True
                 use_v16 = True
             elif _ns == NGR.RULE_VERSION_V16:
