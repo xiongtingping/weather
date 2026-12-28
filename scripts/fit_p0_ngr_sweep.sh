@@ -23,3 +23,8 @@ echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] P0 distributional regression fit"
 # sweep reconciles any SHA256 drift), instead of blocking synchronously inside
 # fit_p0_ngr's own 1800s sweep timeout.
 nice -n 10 "$PY" scripts/fit_p0_ngr.py
+# Chain decoupled daily rolling causal Stage-B full-fusion auto-fit and
+# incremental Stage-A 2-year training corpus sync sequentially after P0 finishes
+# so both caches track newly closed days with zero RAM overlap.
+bash "$SCRIPT_DIR/fit_stage_b_sweep.sh" || true
+bash "$SCRIPT_DIR/sync_stage_a_2yr_corpus_sweep.sh" || true

@@ -7,6 +7,7 @@ writes. A bounded source process is used because source deadlines use signals.
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 import signal
 import sqlite3
@@ -25,7 +26,7 @@ from .database import DEFAULT_TARGET_DB, SHARED_LIVE_DB
 from .materialization import rehydrate_lineage_documents
 from .mos_production_sources import _readonly, _guard, now_utc
 from .physical_increment_evidence import instant, sealed, sha, verify
-from .physical_source_receipts import _read_json, _body, _sync_dir
+from .physical_source_receipts import _open_regular, _read_json, _body, _sync_dir
 
 ROOT=Path(__file__).resolve().parents[1]
 CONFIG=ROOT/'config/trading/mos_bayes_production_v1.json'
@@ -173,20 +174,81 @@ def _load_cached_activation_package(art_path: Path, audit_path: Path, *, at_utc:
     return pkg
 
 
+MAX_SEB_ARTIFACT_BYTES = 8 * 1024**2
+MAX_SEB_ARTIFACT_JSON_NODES = 200_000
+
+
+def _read_seb_artifact_json(path: Path) -> dict:
+    """Bounded fail-closed JSON reader for sealed multi-expert SEB parameter artifacts."""
+    def unique(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ContractError('physical_json_duplicate_key')
+            out[key] = value
+        return out
+
+    with _open_regular(path) as handle:
+        body = handle.read(MAX_SEB_ARTIFACT_BYTES + 1)
+    if not 0 < len(body) <= MAX_SEB_ARTIFACT_BYTES:
+        raise ContractError('physical_fact_size_cap')
+    try:
+        doc = json.loads(
+            body,
+            object_pairs_hook=unique,
+            parse_constant=lambda _: (_ for _ in ()).throw(ContractError('physical_json_number_invalid')),
+        )
+    except ContractError:
+        raise
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise ContractError('physical_fact_json_invalid') from exc
+    if not isinstance(doc, dict):
+        raise ContractError('physical_fact_json_invalid')
+    stack = [(doc, 0)]
+    nodes = 0
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if nodes > MAX_SEB_ARTIFACT_JSON_NODES or depth > 16:
+            raise ContractError('physical_json_structure_cap')
+        if isinstance(item, dict):
+            for k, v in item.items():
+                if not isinstance(k, str):
+                    raise ContractError('physical_json_key_invalid')
+                nodes += 1
+                if nodes > MAX_SEB_ARTIFACT_JSON_NODES:
+                    raise ContractError('physical_json_structure_cap')
+                stack.append((v, depth + 1))
+        elif isinstance(item, list):
+            for v in item:
+                stack.append((v, depth + 1))
+        elif isinstance(item, int) and not isinstance(item, bool) and item.bit_length() > 256:
+            raise ContractError('physical_json_number_invalid')
+        elif isinstance(item, float) and not math.isfinite(item):
+            raise ContractError('physical_json_number_invalid')
+        elif item is not None and not isinstance(item, (bool, int, float, str)):
+            raise ContractError('physical_json_type_invalid')
+    return doc
+
+
 def _load_cached_seb_artifact(seb_path: Path, *, expected_sha256: str) -> dict:
     st = seb_path.stat()
     sig = (st.st_mtime_ns, st.st_size)
     key = (str(seb_path), str(expected_sha256))
+    base_art = None
     with _ARTIFACT_CACHE_LOCK:
         hit = _SEB_ARTIFACT_CACHE.get(key)
         if hit is not None and hit[0] == sig:
-            return hit[1]
-    from . import seb_bayes_p1 as _seb_p1
-    seb_raw = _read_json(seb_path)
-    validated = _seb_p1.validate_artifact(seb_raw, expected_sha256=expected_sha256)
-    with _ARTIFACT_CACHE_LOCK:
-        _SEB_ARTIFACT_CACHE[key] = (sig, validated)
-    return validated
+            base_art = hit[1]
+    if base_art is None:
+        from . import seb_bayes_p1 as _seb_p1
+        seb_raw = _read_seb_artifact_json(seb_path)
+        base_art = _seb_p1.validate_artifact(seb_raw, expected_sha256=expected_sha256)
+        with _ARTIFACT_CACHE_LOCK:
+            _SEB_ARTIFACT_CACHE[key] = (sig, base_art)
+    from . import stage_b_runtime as _sb_rt
+    overlaid, _ = _sb_rt.maybe_overlay_active_stage_b(base_art)
+    return overlaid
 MAX_READY=49
 MAX_EVIDENCE_FILES=65536
 MAX_EVIDENCE_BYTES=2*1024**3

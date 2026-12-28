@@ -110,8 +110,15 @@ ORDER BY decision_at_utc DESC, checkpoint_id DESC LIMIT 1"""
 
 
 @lru_cache(maxsize=1)
-def _seb_v3_artifact() -> dict:
+def _base_seb_v3_artifact() -> dict:
     return seb_p1.validate_artifact(model.bounded_json(SEB_V9_ARTIFACT))
+
+
+def _seb_v3_artifact() -> dict:
+    from bayes_basket_target import stage_b_runtime as _sb_rt
+
+    overlaid, _ = _sb_rt.maybe_overlay_active_stage_b(_base_seb_v3_artifact())
+    return overlaid
 
 
 T8_CHANNEL_INDICES: dict[str, tuple[int, ...]] = {

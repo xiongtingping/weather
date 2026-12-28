@@ -412,11 +412,21 @@ def resolve_active_seb_artifact(mos_prod_path: Path = MOS_PROD_PATH) -> dict[str
                 art_version = str(art_doc["posterior_version"])
         except (OSError, ValueError):
             pass
+    sb_sha = ""
+    try:
+        _ensure_builder_paths()
+        from bayes_basket_target import stage_b_runtime as _sb_rt
+        sb_doc, _ = _sb_rt.resolve_active_stage_b_fit({"content_sha256": expected_sha})
+        if sb_doc is not None:
+            sb_sha = str(sb_doc.get("content_sha256") or "")
+    except Exception:
+        sb_sha = ""
     return {
         "posterior_version": version,
         "artifact_posterior_version": art_version,
         "artifact_path": art_path,
         "expected_sha256": expected_sha,
+        "stage_b_fit_sha256": sb_sha,
     }
 
 
@@ -482,13 +492,16 @@ def build_l2_panel_for_artifact(
 
     t0 = time.time()
     raw_art = json.loads(artifact_path.read_text(encoding="utf-8"))
-    art = seb_p1.validate_artifact(raw_art)
-    art_ver = str(art.get("posterior_version") or artifact_path.stem)
-    art_sha = str(art.get("content_sha256") or "")
-    feat_prof = str(art.get("feature_profile") or "")
+    base_art = seb_p1.validate_artifact(raw_art)
+    art_ver = str(base_art.get("posterior_version") or artifact_path.stem)
+    art_sha = str(base_art.get("content_sha256") or "")
+    feat_prof = str(base_art.get("feature_profile") or "")
 
     if expected_sha256 and art_sha != expected_sha256:
         raise RuntimeError(f"artifact_sha256_mismatch: file={art_sha[:12]} != pointer={expected_sha256[:12]}")
+    from bayes_basket_target import stage_b_runtime as _sb_rt
+    art, sb_overlay_info = _sb_rt.maybe_overlay_active_stage_b(base_art)
+    active_sb_sha = str(sb_overlay_info.get("stage_b_sha256") or "")
     if feat_prof not in SUPPORTED_BUILDER_PROFILES:
         raise RuntimeError(
             f"unsupported_feature_profile_for_l2_panel_builder:{feat_prof!r} "
@@ -928,6 +941,7 @@ def build_l2_panel_for_artifact(
             "artifact_version": art_ver,
             "artifact_path": str(artifact_path.resolve()),
             "artifact_sha256": art_sha,
+            "stage_b_fit_sha256": active_sb_sha,
             "retired_stations_excluded": ["KBKF"],
             "feature_profile": feat_prof,
             "stage_a_physics_schema": seb_p1.resolve_mode_stage_a_physics_schema(art, "FULL_SAT"),
@@ -961,6 +975,7 @@ def build_l2_panel_for_artifact(
             "schema": "live_regime_l2_clob_current_manifest_v1",
             "posterior_version": art_ver,
             "artifact_sha256": art_sha,
+            "stage_b_fit_sha256": active_sb_sha,
             "feature_profile": feat_prof,
             "zero_leakage_panel_v2": True,
             "zero_leakage_built_at_utc": zl_built_at,
@@ -1280,6 +1295,7 @@ def build_l2_panel_for_artifact(
         "schema": "live_regime_l2_clob_current_manifest_v1",
         "posterior_version": art_ver,
         "artifact_sha256": art_sha,
+        "stage_b_fit_sha256": active_sb_sha,
         "feature_profile": feat_prof,
         "panel_path": str(out_path.resolve()),
         "built_at_utc": built_at,
@@ -1320,6 +1336,8 @@ def _check_sync_state(
         reasons.append("panel_file_missing")
     if cur.get("artifact_sha256") != active_seb["expected_sha256"]:
         reasons.append("seb_sha256_mismatch")
+    if str(cur.get("stage_b_fit_sha256") or "") != str(active_seb.get("stage_b_fit_sha256") or ""):
+        reasons.append("stage_b_fit_sha256_mismatch")
     allowed_seb_vers = {active_seb["posterior_version"]}
     if active_seb.get("artifact_posterior_version"):
         allowed_seb_vers.add(active_seb["artifact_posterior_version"])
