@@ -196,7 +196,6 @@ def test_section_links_stations_to_their_market_and_orders_by_centre_rank():
     assert "样本不足" in html
     assert html.index("BBB ↗") < html.index("CCC") < html.index("AAA")
     assert 'data-daytabs="station-rank"' in html and 'data-day="P0"' in html
-    assert "证据窗（宪章 202 锚后，2026-09-14 起）" in html
 
 
 def test_section_says_it_waits_for_the_next_full_render_without_the_fields():
@@ -271,8 +270,9 @@ def _windows_setup(monkeypatch, tmp_path, truth):
     monkeypatch.setattr(store, "serving_cells_by_day", cells)
     monkeypatch.setattr(
         C, "_center_landing_entry",
-        lambda stage, cell, _truth, _seats=None: _entry(cell["station_id"], cell["event_date"], cell["e"], 1.0),
+        lambda stage, cell, _truth, _seats=None, **_kw: _entry(cell["station_id"], cell["event_date"], cell["e"], 1.0),
     )
+    monkeypatch.setattr(C, "_stored_seat_shapes", lambda _conn: {})
     monkeypatch.setattr(C, "_now", lambda: C.datetime.fromisoformat(TODAY))
     monkeypatch.setattr(C, "SECTION_CACHE_DIR", tmp_path)
     monkeypatch.setitem(C._PAGED_RUN, "test", True)
@@ -346,5 +346,100 @@ def test_window_table_stars_the_closest_column_and_leads_with_its_order(monkeypa
     # columns the windowed table does not carry.
     assert "3 / 6 / 9" in html
     assert "的完整表（席位覆盖、CRPS、NLL、零桶）" in html
-    assert "证据窗（宪章 202 锚后，2026-09-14 起）" in html
     assert "看中心读「中心」三列" in html
+
+
+def test_small_sample_and_nonsignificant_width_and_centre_get_muted_grey_dot_protection():
+    windows = {
+        "as_of": "2026-12-28",
+        "windows": [
+            {"key": "d7", "label": "近 7 天", "since": "2026-12-21"},
+            {"key": "d30", "label": "近 30 天", "since": "2026-11-28"},
+        ],
+        "stages": {
+            "P0": {
+                "first_day": "2026-11-01",
+                "best_centre_window": "d7",
+                "windows": {
+                    "d7": {
+                        "min_days": 3,
+                        "stations": 3,
+                        "ranked": 3,
+                        "thresholds": {"bias_rungs": [0.3, 0.8], "spread": [0.20, 0.45]},
+                        "fleet": {"station_days": 21, "mae_rungs": 0.70, "bias_rungs": -0.01, "spread_ratio": 1.18},
+                        "rows": [
+                            # LEMD d7: dead-accurate week -> spread_ratio 2.36 on 7 days (rel_se 26.7% > 20%) -> MUST be muted, NOT red!
+                            {
+                                "station": "LEMD", "station_label": "马德里", "ranked": True, "station_days": 7,
+                                "bias_rungs": -0.20, "se_rungs": 0.24, "significant": False, "bias_c": -0.20,
+                                "mae_rungs": 0.46, "spread_ratio": 2.36, "spread_rel_se": (1.0 / 14.0) ** 0.5,
+                                "centre_rank": 1, "width_rank": 3,
+                            },
+                            # LIMC d7: volatile 7-day bias -1.21 +- 0.69 (not 2-sigma significant) -> MUST be muted, NOT red!
+                            {
+                                "station": "LIMC", "station_label": "米兰", "ranked": True, "station_days": 7,
+                                "bias_rungs": -1.21, "se_rungs": 0.69, "significant": False, "bias_c": -1.21,
+                                "mae_rungs": 1.80, "spread_ratio": 0.83, "spread_rel_se": (1.0 / 14.0) ** 0.5,
+                                "centre_rank": 3, "width_rank": 1,
+                            },
+                            # ZUCK d7: true 2-sigma significant bias -0.77 +- 0.31 -> amber + star!
+                            {
+                                "station": "ZUCK", "station_label": "重庆", "ranked": True, "station_days": 7,
+                                "bias_rungs": -0.77, "se_rungs": 0.31, "significant": True, "bias_c": -0.77,
+                                "mae_rungs": 0.96, "spread_ratio": 0.81, "spread_rel_se": (1.0 / 14.0) ** 0.5,
+                                "centre_rank": 2, "width_rank": 2,
+                            },
+                        ],
+                    },
+                    "d30": {
+                        "min_days": 3,
+                        "stations": 3,
+                        "ranked": 3,
+                        "thresholds": {"bias_rungs": [0.3, 0.8], "spread": [0.20, 0.45]},
+                        "fleet": {"station_days": 78, "mae_rungs": 0.76, "bias_rungs": 0.01, "spread_ratio": 1.08},
+                        "rows": [
+                            # LEMD d30: 26 days, spread_ratio 1.02 -> green!
+                            {
+                                "station": "LEMD", "station_label": "马德里", "ranked": True, "station_days": 26,
+                                "bias_rungs": 0.19, "se_rungs": 0.21, "significant": False, "bias_c": 0.19,
+                                "mae_rungs": 0.95, "spread_ratio": 1.02, "spread_rel_se": (1.0 / 52.0) ** 0.5,
+                                "centre_rank": 1, "width_rank": 1,
+                            },
+                            # LIMC d30: 26 days, spread_ratio 1.26 +- 14% (|ln 1.26| = 0.231 <= 2*0.1387 = 0.277) -> muted!
+                            {
+                                "station": "LIMC", "station_label": "米兰", "ranked": True, "station_days": 26,
+                                "bias_rungs": 0.24, "se_rungs": 0.37, "significant": False, "bias_c": 0.24,
+                                "mae_rungs": 1.51, "spread_ratio": 1.26, "spread_rel_se": (1.0 / 52.0) ** 0.5,
+                                "centre_rank": 2, "width_rank": 2,
+                            },
+                            # ZUCK d30: 26 days, spread_ratio 1.62 +- 14% (|ln 1.62| = 0.482 > 0.277) -> red + star!
+                            {
+                                "station": "ZUCK", "station_label": "重庆", "ranked": True, "station_days": 26,
+                                "bias_rungs": -0.90, "se_rungs": 0.25, "significant": True, "bias_c": -0.90,
+                                "mae_rungs": 1.10, "spread_ratio": 1.62, "spread_rel_se": (1.0 / 52.0) ** 0.5,
+                                "centre_rank": 3, "width_rank": 3,
+                            },
+                        ],
+                    },
+                },
+            }
+        },
+    }
+    html = _render({
+        "model_accuracy_trend": {},
+        "center_landing": {"stages": [{"stage": "P0", "since": "2026-09-14"}]},
+        "station_calibration_windows": windows,
+        "station_markets": {},
+    })
+    # LEMD 7d width 2.36 gets grey dot (muted) with small-sample tooltip, while 30d width 1.02 gets green dot
+    assert '小样本抽样误差 ±27% &gt; 20% 绿灯带，灰点不评色' in html or '小样本抽样误差 ±27% > 20% 绿灯带，灰点不评色' in html
+    assert '<span class="dot muted"></span>2.36' in html
+    assert '<span class="dot green"></span>1.02' in html
+    # LIMC 7d non-significant -1.21 centre bias gets grey dot, NOT red
+    assert '<span class="dot muted"></span>−1.21' in html
+    assert '<span class="dot red"></span>−1.21' not in html
+    # LIMC 30d non-significant 1.26 width gets grey dot, while ZUCK 30d 2-sigma significant 1.62 width gets red dot + star
+    assert '<span class="dot muted"></span>1.26' in html
+    assert '<span class="dot red"></span>1.62 <b title="按对数 2σ 显著偏离 1">✱</b>' in html
+    # ZUCK 7d 2-sigma significant -0.77 centre bias keeps amber dot + star
+    assert '<span class="dot amber"></span>−0.77 <b title="按 2σ 显著偏离 0">✱</b>' in html

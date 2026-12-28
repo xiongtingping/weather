@@ -613,10 +613,40 @@ function stationCalibrationRank(){
   const n2 = v => v == null ? "—" : Number(v).toFixed(2);
   const sgn = (v, d = 2) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d);
   const pts = v => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(100 * v).toFixed(0) + " 点";
-  const grade = (v, band, ideal) => {
-    if(v == null || !band) return "muted";
-    const d = Math.abs(v - ideal);
-    return d <= band[0] ? "green" : d <= band[1] ? "amber" : "red";
+  const gradeCentre = (r, band) => {
+    if(!r || !r.ranked || r.bias_rungs == null || !band) return "muted";
+    const d = Math.abs(r.bias_rungs);
+    if(d <= band[0]) return "green";
+    if(r.se_rungs != null && !r.significant) return "muted";
+    return d <= band[1] ? "amber" : "red";
+  };
+  const widthSig = (r, band) => {
+    if(!r || !r.ranked || !(r.spread_ratio > 0)) return false;
+    const se = r.spread_rel_se;
+    if(se == null || !(se > 0)) return false;
+    if(band && se > band[0]) return false;
+    return Math.abs(Math.log(r.spread_ratio)) > 2 * se;
+  };
+  const gradeWidth = (r, band) => {
+    if(!r || !r.ranked || !(r.spread_ratio > 0) || !band) return "muted";
+    const se = r.spread_rel_se;
+    if(se != null && se > band[0]) return "muted";
+    const d = Math.abs(r.spread_ratio - 1);
+    if(d <= band[0]) return "green";
+    if(se != null && !widthSig(r, band)) return "muted";
+    return d <= band[1] ? "amber" : "red";
+  };
+  const centreGateNote = (r, band) => {
+    if(!r || !r.ranked || r.bias_rungs == null || !band) return "";
+    if(Math.abs(r.bias_rungs) > band[0] && r.se_rungs != null && !r.significant) return "（未达 2σ 显著偏离 0，灰点不评色）";
+    return "";
+  };
+  const widthGateNote = (r, band) => {
+    if(!r || !r.ranked || !(r.spread_ratio > 0) || !band) return "";
+    const se = r.spread_rel_se;
+    if(se != null && se > band[0]) return `（小样本抽样误差 ±${(100 * se).toFixed(0)}% > ${(100 * band[0]).toFixed(0)}% 绿灯带，灰点不评色）`;
+    if(Math.abs(r.spread_ratio - 1) > band[0] && se != null && !widthSig(r, band)) return "（按对数 2σ 未显著偏离 1，灰点不评色）";
+    return "";
   };
   const widthWord = r => r == null ? "" : r > 1 ? "偏宽" : r < 1 ? "偏窄" : "";
   const table = (R, what) => {
@@ -624,16 +654,18 @@ function stationCalibrationRank(){
     const rows = (R.rows || []).map(r => {
       const unranked = !r.ranked;
       const bias = r.bias_rungs;
+      const wSig = widthSig(r, TH.spread);
       return `<tr${unranked ? ' class="muted"' : ""}>
         <td class="mono" data-sort="${r.centre_rank == null ? "" : r.centre_rank}">${r.centre_rank == null ? "—" : r.centre_rank}</td>
         <td class="mono">${stationMarketLink(r.station)}${r.station_label ? ` <span class="muted">${h(r.station_label)}</span>` : ""}${
           unranked ? ` <span class="muted" title="不足 ${R.min_days} 个站日，不排名">样本不足</span>` : ""}</td>
         <td class="mono">${r.station_days}</td>
-        <td class="mono" data-sort="${bias == null ? "" : bias}"><span class="dot ${unranked ? "muted" : grade(bias, TH.bias_rungs, 0)}"></span>${sgn(bias)}${
+        <td class="mono" data-sort="${bias == null ? "" : bias}" title="${h(centreGateNote(r, TH.bias_rungs))}"><span class="dot ${unranked ? "muted" : gradeCentre(r, TH.bias_rungs)}"></span>${sgn(bias)}${
           r.se_rungs == null ? "" : ` <span class="muted">± ${n2(r.se_rungs)}</span>`}${
           r.significant ? ' <b title="按 2σ 显著偏离 0">✱</b>' : ""}</td>
         <td class="mono">${sgn(r.bias_c)}</td>
-        <td class="mono" data-sort="${r.spread_ratio == null ? "" : r.spread_ratio}"><span class="dot ${unranked ? "muted" : grade(r.spread_ratio, TH.spread, 1)}"></span>${n2(r.spread_ratio)}${
+        <td class="mono" data-sort="${r.spread_ratio == null ? "" : r.spread_ratio}" title="${h(widthGateNote(r, TH.spread))}"><span class="dot ${unranked ? "muted" : gradeWidth(r, TH.spread)}"></span>${n2(r.spread_ratio)}${
+          wSig ? ' <b title="按对数 2σ 显著偏离 1">✱</b>' : ""}${
           r.spread_ratio == null ? "" : ` <span class="muted">±${(100 * (r.spread_rel_se || 0)).toFixed(0)}% ${widthWord(r.spread_ratio)}</span>`}</td>
         <td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}">${r.width_rank == null ? "—" : r.width_rank}</td>
         <td class="mono" data-sort="${r.seat_gap == null ? "" : r.seat_gap}">${pts(r.seat_gap)}${
@@ -677,15 +709,17 @@ function stationCalibrationRank(){
     const centre = (r, w) => {
       if(!r) return `<td class="mono muted${w.key === best ? " best-col" : ""}" data-sort="">—</td>`;
       const off = !r.ranked;
-      const tip = `${winName(w)}：${r.station_days} 个站日 · 真值−均值 ${sgn(r.bias_rungs)} 档${r.se_rungs == null ? "" : " ± " + n2(r.se_rungs)}（${sgn(r.bias_c)}°C）· 平均离真值 ${n2(r.mae_rungs)} 档`;
-      return `<td class="mono${w.key === best ? " best-col" : ""}" data-sort="${r.centre_rank == null ? "" : r.centre_rank}" title="${tip}"><span class="dot ${off ? "muted" : grade(r.bias_rungs, TH.bias_rungs, 0)}"></span>${sgn(r.bias_rungs)}${
+      const tip = `${winName(w)}：${r.station_days} 个站日 · 真值−均值 ${sgn(r.bias_rungs)} 档${r.se_rungs == null ? "" : " ± " + n2(r.se_rungs)}（${sgn(r.bias_c)}°C）· 平均离真值 ${n2(r.mae_rungs)} 档${centreGateNote(r, TH.bias_rungs)}`;
+      return `<td class="mono${w.key === best ? " best-col" : ""}" data-sort="${r.centre_rank == null ? "" : r.centre_rank}" title="${h(tip)}"><span class="dot ${off ? "muted" : gradeCentre(r, TH.bias_rungs)}"></span>${sgn(r.bias_rungs)}${
         r.significant ? ' <b title="按 2σ 显著偏离 0">✱</b>' : ""} <span class="muted">${r.centre_rank == null ? (off ? "样本不足" : "") : "#" + r.centre_rank}</span></td>`;
     };
     const width = (r, w) => {
       if(!r) return `<td class="mono muted" data-sort="">—</td>`;
       const off = !r.ranked;
-      const tip = `${winName(w)}：${r.station_days} 个站日 · 宽度÷误差 ${n2(r.spread_ratio)}${r.spread_ratio == null ? "" : " ±" + (100 * (r.spread_rel_se || 0)).toFixed(0) + "% " + widthWord(r.spread_ratio)}`;
-      return `<td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}" title="${tip}"><span class="dot ${off ? "muted" : grade(r.spread_ratio, TH.spread, 1)}"></span>${n2(r.spread_ratio)} <span class="muted">${r.width_rank == null ? "" : "#" + r.width_rank}</span></td>`;
+      const wSig = widthSig(r, TH.spread);
+      const tip = `${winName(w)}：${r.station_days} 个站日 · 宽度÷误差 ${n2(r.spread_ratio)}${r.spread_ratio == null ? "" : " ±" + (100 * (r.spread_rel_se || 0)).toFixed(0) + "% " + widthWord(r.spread_ratio)}${widthGateNote(r, TH.spread)}`;
+      return `<td class="mono" data-sort="${r.width_rank == null ? "" : r.width_rank}" title="${h(tip)}"><span class="dot ${off ? "muted" : gradeWidth(r, TH.spread)}"></span>${n2(r.spread_ratio)}${
+        wSig ? ' <b title="按对数 2σ 显著偏离 1">✱</b>' : ""} <span class="muted">${r.width_rank == null ? "" : "#" + r.width_rank}</span></td>`;
     };
     const rows = order.map(st => {
       const anyRanked = wins.some(w => (st[w.key] || {}).ranked);
@@ -764,7 +798,7 @@ function stationCalibrationRank(){
     <b>★ 中心最准</b>标在全队离真值最近的那一列：比的是每个站日 |真值−均值| 的平均（列头「离真值」），不比全队偏差（暖站冷站会互相抵消），也不比各站 |偏差| 的平均（窗口越短抽样噪声越大，7 天会被系统性抬高）。
     一个站日只算一票，再多的三小时格也只算一次；鼠标停在格子上看 ± se、°C 和站日数，✱ 是按 2σ 显著偏离 0。
     <b>宽度</b>＝服务 σ ÷ 实际误差，与总览的「宽度 ÷ 实际误差」同一口径：1 最好，大于 1 太宽、小于 1 太窄；抽样误差约 1/√(2n)，四个站日 ±35%，短窗读出 2.0 不是发现。
-    灯用总检同一套阈值（中心 |偏差| ≤0.3 档绿、≤0.8 黄；宽度 |比值−1| ≤0.20 绿、≤0.45 黄）。
+    灯用总检同一套阈值（中心 |偏差| ≤0.3 档绿、≤0.8 黄；宽度 |比值−1| ≤0.20 绿、≤0.45 黄），并施加小样本与 2σ 显著性保护：宽度抽样误差 >20%（≤12 个站日，如近 7 天）或偏出绿灯带但未达 2σ 显著（✱）时统一标灰点不评色，避免短窗碰巧误差极小（分母太小）误亮红灯。
     不足 ${(trend[stages[0]] || evid[stages[0]] || {}).min_days || 3} 个站日的窗口列出但不排名。
     站级中心偏差存在但<b>不持续</b>（09-17 实测：前后两段相关 r=+0.26），所以这张表是读数，不是站级订正的依据。
     点站名打开该站最新挂牌那一天的市场盘口；表头可点击排序。</p>
