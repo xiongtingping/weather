@@ -502,6 +502,111 @@ def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_collect_mos_bayes_live_prefers_inner_seb_posterior_version() -> None:
+    """Hot-upgraded SEB artifacts keep outer envelope.posterior_version pinned to the
+    contract constant while recording the active sub-generation in
+    lineage_json.mos_bayes_update_json.seb_bayes_p1.posterior_version.
+    collect_mos_bayes_live must report the inner SEB version (falling back to outer)
+    so mosBayesBoard / modelChainSummary do not raise a false stale-version warning."""
+    import sqlite3
+    from datetime import datetime, timezone
 
+    cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    art_live = json.loads((ROOT / cfg_live["seb_artifact_path"]).read_text(encoding="utf-8"))
+    active_seb_ver = str(art_live["posterior_version"])
+    outer_contract_ver = str(cfg_live["posterior_version"])
+    stations = sorted((cfg_live.get("stations") or {}).keys())
+    assert len(stations) >= 2
 
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """
+        CREATE TABLE basket_probability_envelope (
+            station_id TEXT,
+            stage TEXT,
+            state TEXT,
+            event_date TEXT,
+            posterior_version TEXT,
+            decision_at_utc TEXT,
+            created_at TEXT,
+            probabilities_json TEXT,
+            bucket_ordinals_json TEXT,
+            lineage_json TEXT
+        )
+        """
+    )
+    for st in stations:
+        lineage = {
+            "mos_bayes_evidence_mode": "FULL_SAT_MOS",
+            "mos_bayes_rmax_observation_scope": "ALL_SETTLING_REPORTS_UP_TO_CEILING",
+            "mos_bayes_update_json": json.dumps(
+                {"seb_bayes_p1": {"posterior_version": active_seb_ver}},
+                ensure_ascii=False,
+            ),
+            "reported_high_c": 12.0,
+        }
+        conn.execute(
+            "INSERT INTO basket_probability_envelope VALUES (?, 'P1', 'COMMITTED', '2026-12-28', ?, ?, ?, ?, ?, ?)",
+            (
+                st,
+                outer_contract_ver,
+                now_iso,
+                now_iso,
+                json.dumps({"12°C": 0.6, "13°C": 0.4}),
+                json.dumps({"12°C": 0, "13°C": 1}),
+                json.dumps(lineage, ensure_ascii=False),
+            ),
+        )
+
+    live_all_active = C.collect_mos_bayes_live(conn)
+    assert live_all_active["served_stations"] == len(stations)
+    assert live_all_active["versions"] == {active_seb_ver: len(stations)}
+    if live_all_active["zuuu_latest"] is not None:
+        assert live_all_active["zuuu_latest"]["posterior_version"] == active_seb_ver
+
+    # Also verify fallback when inner seb_bayes_p1 is absent on one station.
+    conn.execute(
+        "UPDATE basket_probability_envelope SET lineage_json=? WHERE station_id=?",
+        (
+            json.dumps(
+                {
+                    "mos_bayes_evidence_mode": "FULL_SAT_MOS",
+                    "mos_bayes_rmax_observation_scope": "ALL_SETTLING_REPORTS_UP_TO_CEILING",
+                    "mos_bayes_update_json": json.dumps({}, ensure_ascii=False),
+                }
+            ),
+            stations[0],
+        ),
+    )
+    live_mixed = C.collect_mos_bayes_live(conn)
+    assert live_mixed["versions"] == {
+        active_seb_ver: len(stations) - 1,
+        outer_contract_ver: 1,
+    }
+
+    node = shutil.which("node")
+    if node:
+        mb = C.collect_mos_bayes(live=live_all_active)
+        src_03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+        payload = {
+            "mos_bayes": mb,
+            "seb_edge_stop_lane": {"settings": {"brake_mode": "p1_entropy_brake", "brake_entropy_c": 0.025}},
+            "model_version_scope": {"p0_ngr_rule": "p0_ngr_v17", "p1_posterior_version": outer_contract_ver},
+        }
+        script = (
+            "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+            "const attr = h;\n"
+            "const whenZ = s => String(s || '—');\n"
+            "const satelliteCoverage = L => ({satFull:48, satNo:0, satTot:48, satPct:'100%'});\n"
+            "const _cardTone = t => t === 'bad' ? 'down' : (t === 'good' ? 'up' : '');\n"
+            "const _diagPill = (t, s) => `<span>${s}</span>`;\n"
+            f"const D = {json.dumps(payload, ensure_ascii=False)};\n"
+            + src_03[src_03.index("function mosBayesBoard(){"):src_03.index("function l2EvalPanel(){")]
+            + "\nconst html = mosBayesBoard();\n"
+            + "if (html.includes('停留在旧版')) { console.error('FALSE_STALE_WARNING:', html); process.exit(2); }\n"
+            + f"if (!html.includes('pill green\">{active_seb_ver} × {len(stations)}')) {{ console.error('MISSING_GREEN_PILL:', html); process.exit(3); }}\n"
+        )
+        proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
 

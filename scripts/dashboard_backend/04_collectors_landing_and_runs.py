@@ -3387,15 +3387,18 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
             continue
         served_stations += 1
         ev_date, ver, created_at, probs_raw, ords_raw, ev_mode, rmax_scope, upd_raw, rep_high = row
-        versions[str(ver or "")] += 1
+        try:
+            raw_upd = json.loads(upd_raw) if upd_raw else {}
+        except (TypeError, ValueError):
+            raw_upd = {}
+        upd = raw_upd if isinstance(raw_upd, Mapping) else {}
+        sb = upd.get("seb_bayes_p1") if isinstance(upd.get("seb_bayes_p1"), Mapping) else None
+        eff_ver = str((sb.get("posterior_version") if sb else None) or ver or "").strip()
+        versions[eff_ver] += 1
         modes[str(ev_mode or "UNKNOWN")] += 1
         if ev_mode == "METAR_ONLY_NO_SAT":
             metar_only_stations.append(st)
         scopes[str(rmax_scope or "HOURLY_MATCHED_ONLY")] += 1
-        try:
-            upd = json.loads(upd_raw) if upd_raw else {}
-        except (TypeError, ValueError):
-            upd = {}
         try:
             probs = {str(k): float(v) for k, v in json.loads(probs_raw or "{}").items()}
             ords = {str(k): int(v) for k, v in json.loads(ords_raw or "{}").items()}
@@ -3422,7 +3425,6 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
                 p1_rung_var = max(0.0, var_o)
                 p1_rung_sd = math.sqrt(p1_rung_var)
 
-        sb = upd.get("seb_bayes_p1") if isinstance(upd.get("seb_bayes_p1"), Mapping) else None
         if sb:
             c_fut = _fnum(sb.get("c_fut_max_c"))
             mu_fut = _fnum(sb.get("mu_fut_eff_c"))
@@ -3596,7 +3598,7 @@ def collect_mos_bayes_live(conn: sqlite3.Connection) -> dict[str, Any]:
             math_r = upd.get("math_receipt") or {}
             zuuu_latest = {
                 "event_date": str(ev_date),
-                "posterior_version": str(ver),
+                "posterior_version": eff_ver,
                 "created_at_utc": str(created_at),
                 "evidence_mode": str(ev_mode or ""),
                 "rmax_observation_scope": str(rmax_scope or ""),
