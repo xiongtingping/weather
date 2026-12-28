@@ -3613,9 +3613,12 @@ function l2EvalPanel(){
     const scopeL2 = (!unitsL2.length || (unitsL2.includes("C") && unitsL2.includes("F"))) ? "全49站·" : "";
     const tauTxtL2 = Number(tauPosL2) === Number(tauNegL2) ? `τ[${tauPosL2},${tauMaxL2})` : `热${tauPosL2}/冷${tauNegL2}..${tauMaxL2}`;
     const coldCushL2 = (osCfg.cold_upper_cushion_sigma_k_a != null && Number(osCfg.cold_upper_cushion_sigma_k_a) > 0) ? `·冷垫≥${Number(osCfg.cold_upper_cushion_sigma_k_a)}σ` : "";
+    const varTagL2 = osCfg.p0_variance_cap_at_bucket_width_a === true ? "I-1b" : "I-1a";
+    const openTagL2 = osCfg.forbid_open_tail_bucket_a === true ? "·禁开口" : "";
+    const min5TagL2 = osCfg.taker_require_min_order_shares_a === false ? "·免5股" : "·≥5股";
     const aTitleL2 = osCfg.enable_p0_variance_precision_ratio_a !== false
-      ? `早盘偏移A（${scopeL2}${tauTxtL2} · I-1a${coldCushL2}${osCfg.taker_require_min_order_shares_a === false ? "·免5股" : ""}）`
-      : `早盘偏移A（${scopeL2}${tauTxtL2}${coldCushL2} · P_seb单桶）`;
+      ? `早盘偏移A（${scopeL2}${tauTxtL2} · ${varTagL2}${coldCushL2}${openTagL2}${min5TagL2}）`
+      : `早盘偏移A（${scopeL2}${tauTxtL2}${coldCushL2}${openTagL2} · P_seb单桶）`;
     const title1BL2 = hsCfg.mode_inversion_1b_veto_to_2b
       ? (hsCfg.mode_inversion_1b_bayes_kelly_bypass ? "众数桶车道 · 1B（0魔数倒挂·π_Bayes直通）" : "众数桶车道 · 1B（0魔数倒挂门·乘积占优）")
       : "众数桶车道 · 1B（单桶）";
@@ -3636,8 +3639,10 @@ function l2EvalPanel(){
     const tauPosTop = osCfgTop.min_tau_pos_a ?? 0.35, tauNegTop = osCfgTop.min_tau_neg_a ?? tauPosTop, tauMaxTop = osCfgTop.max_tau_a ?? 0.50;
     const tauTxtTop = Number(tauPosTop) === Number(tauNegTop) ? `τ[${tauPosTop},${tauMaxTop})` : `热${tauPosTop}/冷${tauNegTop}..${tauMaxTop}`;
     const coldCushTop = (osCfgTop.cold_upper_cushion_sigma_k_a != null && Number(osCfgTop.cold_upper_cushion_sigma_k_a) > 0) ? `·冷垫≥${Number(osCfgTop.cold_upper_cushion_sigma_k_a)}σ` : "";
+    const varTagTop = osCfgTop.p0_variance_cap_at_bucket_width_a === true ? "I-1b" : "I-1a";
+    const openTagTop = osCfgTop.forbid_open_tail_bucket_a === true ? "·禁开口" : "";
     const subRows = [
-      ["OBS_A", osCfgTop.enable_p0_variance_precision_ratio_a !== false ? `早盘偏移A（${tauTxtTop} · I-1a${coldCushTop}）` : `早盘偏移A（${tauTxtTop}${coldCushTop}）`],
+      ["OBS_A", osCfgTop.enable_p0_variance_precision_ratio_a !== false ? `早盘偏移A（${tauTxtTop} · ${varTagTop}${coldCushTop}${openTagTop}）` : `早盘偏移A（${tauTxtTop}${coldCushTop}${openTagTop}）`],
       ["OBS_B", enableBL2 ? "双桶兜底车道（纯P1双桶）" : "双桶兜底车道（已关停）"],
       ["SEB_1B", hsCfgTop.mode_inversion_1b_veto_to_2b ? (hsCfgTop.mode_inversion_1b_bayes_kelly_bypass ? "众数桶车道 · 1B（0魔数倒挂·π_Bayes直通）" : "众数桶车道 · 1B（0魔数倒挂/乘积占优）") : "众数桶车道 · 1B 单桶"],
       ["SEB_2B", hsCfgTop.enable_zero_magic_2b_v_bracket ? "众数桶车道 · 2B（0魔数V型括号 B5a）" : "众数桶车道 · 2B 覆盖"],

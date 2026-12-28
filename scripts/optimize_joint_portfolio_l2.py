@@ -415,6 +415,12 @@ def simulate_joint_portfolio(
     enable_p0_var_prec_a = bool(
         p.get("enable_p0_variance_precision_ratio_a", cfg_obs.get("enable_p0_variance_precision_ratio_a", False))
     )
+    cap_var_bkt_w_a = bool(
+        p.get("p0_variance_cap_at_bucket_width_a", cfg_obs.get("p0_variance_cap_at_bucket_width_a", False))
+    )
+    forbid_open_tail_a = bool(
+        p.get("forbid_open_tail_bucket_a", cfg_obs.get("forbid_open_tail_bucket_a", False))
+    )
     cold_cush_sig_k_a = max(
         0.0,
         float(p.get("cold_upper_cushion_sigma_k_a", cfg_obs.get("cold_upper_cushion_sigma_k_a", 0.0)) or 0.0),
@@ -713,10 +719,17 @@ def simulate_joint_portfolio(
                                 sel_vec = pseb_vec
                             mode_i = max(live_ks, key=lambda idx: float(sel_vec[idx]))
                             bkt_a = ordered[mode_i]
-                            g_prec_a = (
-                                float(reading.get("p0_variance_precision_ratio", 1.0))
-                                if enable_p0_var_prec_a
-                                else 1.0
+                            g_prec_a = obs_lane.resolve_sublane_a_variance_precision_ratio(
+                                reading=reading,
+                                sigma_fut_c=fr["sigma_fut_c"],
+                                enable_ratio=enable_p0_var_prec_a,
+                                cap_at_bucket_width=cap_var_bkt_w_a,
+                                geometry=geom,
+                            )
+                            open_tail_ref = obs_lane.sublane_a_open_tail_bucket_refusal(
+                                geometry=geom,
+                                bucket=bkt_a,
+                                forbid_open_tail_bucket_a=forbid_open_tail_a,
                             )
                             target_p = round(float(sel_vec[mode_i]) * g_prec_a, 6)
                             p0_base_p = round(float(sel_vec[p0_base_i]) * g_prec_a, 6) if p0_base_i not in ex_set else 0.0
@@ -790,7 +803,7 @@ def simulate_joint_portfolio(
                             sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
                             sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
                             if (
-                                z_a in live_zones_a and cold_ref is None and not conflict_a
+                                z_a in live_zones_a and cold_ref is None and open_tail_ref is None and not conflict_a
                                 and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
                                 and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
                                 and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12

@@ -78,7 +78,10 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["min_ask_a"] == pytest.approx(0.01)
     assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.0)
     assert cfg_obs["enable_p0_variance_precision_ratio_a"] is True
+    assert cfg_obs["p0_variance_cap_at_bucket_width_a"] is True
     assert cfg_obs["cold_upper_cushion_sigma_k_a"] == pytest.approx(0.45)
+    assert cfg_obs["forbid_open_tail_bucket_a"] is True
+    assert cfg_obs["taker_require_min_order_shares_a"] is True
     assert cfg_obs["max_ask_a"] == pytest.approx(0.85)
     assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
     assert cfg["enable_zero_magic_2b_v_bracket"] is True
@@ -793,18 +796,18 @@ def test_optimize_joint_portfolio_matches_live_s1_8_wind_and_0999_recycle_fricti
     )
     assert len(res_s18["by_lane"]["OBS_A"]) == 0
 
-    # 2) 0.999 recycle friction parity on 0.001-tick book vs 0.01-tick book:
-    # At ask=0.60, bid=0.58 (sp=0.02 -> sp_pen=0.01), req_e_a = 0.15*(1-0.60) = 0.060.
-    # Choose target_p = 0.6704:
-    # - On 0.01-tick (fric=0.0): net_e_a = 0.6704 - 0.60 - 0.01 = 0.0604 >= 0.060 -> ADMITTED
-    # - On 0.001-tick (fric=0.001): net_e_a = 0.6704*0.999 - 0.60 - 0.01 = 0.05973 < 0.060 -> REFUSED
+    # 2) 0.999 recycle friction parity on 0.001-tick book vs 0.01-tick book (ask=0.50 -> 5*0.50=$2.50 <= $2.75 cap):
+    # At ask=0.50, bid=0.48 (sp=0.02 -> sp_pen=0.01), req_e_a = 0.15*(1-0.50) = 0.075.
+    # Choose target_p = 0.5853:
+    # - On 0.01-tick (fric=0.0): net_e_a = 0.5853 - 0.50 - 0.01 = 0.0753 >= 0.075 -> ADMITTED
+    # - On 0.001-tick (fric=0.001): net_e_a = 0.5853*0.999 - 0.50 - 0.01 = 0.07471 < 0.075 -> REFUSED
     def _run_borderline_tick(tk: float) -> int:
         bk_t = {
             "ticks": (tk, tk, tk, tk),
-            "asks": (0.04, 0.60, 0.30, 0.06),
-            "bids": (0.02, 0.58, 0.28, 0.04),
-            "ask_lvls": (((0.04, 50.0),), ((0.60, 50.0),), ((0.30, 50.0),), ((0.06, 50.0),)),
-            "bid_lvls": (((0.02, 50.0),), ((0.58, 50.0),), ((0.28, 50.0),), ((0.04, 50.0),)),
+            "asks": (0.04, 0.50, 0.40, 0.06),
+            "bids": (0.02, 0.48, 0.38, 0.04),
+            "ask_lvls": (((0.04, 50.0),), ((0.50, 50.0),), ((0.40, 50.0),), ((0.06, 50.0),)),
+            "bid_lvls": (((0.02, 50.0),), ((0.48, 50.0),), ((0.38, 50.0),), ((0.04, 50.0),)),
             "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
             "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
             "local_minute": 3,
@@ -812,8 +815,13 @@ def test_optimize_joint_portfolio_matches_live_s1_8_wind_and_0999_recycle_fricti
         panel_t = {**panel_s18, "mp_books": {(st, day, H, sub): bk_t}}
         jc_t = {(st, day, H, sub): {
             **jc_s18[(st, day, H, sub)],
-            "pseb_vec": [0.05, 0.6704, 0.20, 0.0796],
-            "reading": {**jc_s18[(st, day, H, sub)]["reading"], "mkt_mode_idx": 1, "p0_variance_precision_ratio": 1.0},
+            "pseb_vec": [0.05, 0.5853, 0.28, 0.0847],
+            "reading": {
+                **jc_s18[(st, day, H, sub)]["reading"],
+                "mkt_mode_idx": 1,
+                "p0_variance_precision_ratio": 1.0,
+                "p0_variance_precision_ratio_i1b": 1.0,
+            },
         }}
         out_t = jpl2.simulate_joint_portfolio(
             panel_t, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc_t
@@ -822,6 +830,75 @@ def test_optimize_joint_portfolio_matches_live_s1_8_wind_and_0999_recycle_fricti
 
     assert _run_borderline_tick(0.01) == 1
     assert _run_borderline_tick(0.001) == 0
+
+    # 3) C6 zero-magic parity in L2 judge:
+    # (a) Open-tail bucket target ("<=18°C", idx=0, z_a=-2 vs P0 "20°C") MUST be refused by forbid_open_tail_bucket_a=True;
+    # (b) High-ask >=0.60 target ("19°C", 5*0.60=$3.00 > $2.75 cap) MUST be refused by taker_require_min_order_shares_a=True;
+    # (c) Chaotic P0 variance (e.g. Var(P0)=4.0°C², sigma_fut=1.5°C -> I-1a=1.0, I-1b=1.0/2.25=0.4444) MUST shrink target_p via I-1b!
+    bk_open = {
+        "ticks": (0.01, 0.01, 0.01, 0.01),
+        "asks": (0.25, 0.35, 0.30, 0.10),
+        "bids": (0.23, 0.33, 0.28, 0.08),
+        "ask_lvls": (((0.25, 50.0),), ((0.35, 50.0),), ((0.30, 50.0),), ((0.10, 50.0),)),
+        "bid_lvls": (((0.23, 50.0),), ((0.33, 50.0),), ((0.28, 50.0),), ((0.08, 50.0),)),
+        "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+        "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+        "local_minute": 3,
+    }
+    fr_open = {**fr_s18, "delta_total_c": -2.2, "mu_fut_c": 17.6, "sigma_fut_c": 0.65}
+    panel_open = {**panel_s18, "frames": {(st, day, H): fr_open}, "mp_books": {(st, day, H, sub): bk_open}}
+    jc_open = {(st, day, H, sub): {
+        **jc_s18[(st, day, H, sub)],
+        "fr": fr_open,
+        "pseb_vec": [0.62, 0.22, 0.10, 0.06],
+        "reading": {**jc_s18[(st, day, H, sub)]["reading"], "mkt_mode_idx": 1, "p0_variance_precision_ratio_i1b": 1.0},
+    }}
+    assert len(jpl2.simulate_joint_portfolio(
+        panel_open, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc_open
+    )["by_lane"]["OBS_A"]) == 0
+    assert len(jpl2.simulate_joint_portfolio(
+        panel_open, [day],
+        params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9, "forbid_open_tail_bucket_a": False},
+        joint_cache=jc_open,
+    )["by_lane"]["OBS_A"]) == 1
+
+    # Chaotic P0: I-1a=1.0 would admit (0.45 - 0.25 - 0.01 = 0.19 >= 0.1125), while I-1b=0.4444 shrinks 0.45*0.4444=0.20 < 0.25 -> refused!
+    bk_i1b = {
+        "ticks": (0.01, 0.01, 0.01, 0.01),
+        "asks": (0.05, 0.25, 0.55, 0.15),
+        "bids": (0.03, 0.23, 0.53, 0.13),
+        "ask_lvls": (((0.05, 50.0),), ((0.25, 50.0),), ((0.55, 50.0),), ((0.15, 50.0),)),
+        "bid_lvls": (((0.03, 50.0),), ((0.23, 50.0),), ((0.53, 50.0),), ((0.13, 50.0),)),
+        "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+        "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+        "local_minute": 3,
+    }
+    fr_i1b = {**fr_s18, "mu_fut_c": 18.6, "sigma_fut_c": 1.50}
+    p0_chaotic = {"<=18°C": 0.45, "19°C": 0.05, "20°C": 0.05, ">=21°C": 0.45}
+    panel_i1b = {
+        "frames": {(st, day, H): fr_i1b},
+        "mp_books": {(st, day, H, sub): bk_i1b},
+        "sd_meta": {(st, day): {**panel_s18["sd_meta"][(st, day)], "p0_probs": p0_chaotic}},
+    }
+    jc_i1b = {(st, day, H, sub): {
+        **jc_s18[(st, day, H, sub)],
+        "fr": fr_i1b,
+        "pseb_vec": [0.10, 0.45, 0.30, 0.15],
+        "reading": {
+            **jc_s18[(st, day, H, sub)]["reading"],
+            "mkt_mode_idx": 2,
+            "p0_variance_precision_ratio": 1.0,
+            "p0_variance_precision_ratio_i1b": 1.0 / (1.50 * 1.50),
+        },
+    }}
+    assert len(jpl2.simulate_joint_portfolio(
+        panel_i1b, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc_i1b
+    )["by_lane"]["OBS_A"]) == 0
+    assert len(jpl2.simulate_joint_portfolio(
+        panel_i1b, [day],
+        params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9, "p0_variance_cap_at_bucket_width_a": False},
+        joint_cache=jc_i1b,
+    )["by_lane"]["OBS_A"]) == 1
 
 
 

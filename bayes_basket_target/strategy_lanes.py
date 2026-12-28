@@ -95,6 +95,8 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_ask_a": 0.76,
     "logit_market_prior_lambda_a": 0.0,
     "enable_p0_variance_precision_ratio_a": False,
+    "p0_variance_cap_at_bucket_width_a": False,
+    "forbid_open_tail_bucket_a": False,
     "cold_upper_cushion_sigma_k_a": 0.0,
     "max_spread_a": 0.10,
     "spread_penalty_frac_a": 0.50,
@@ -447,19 +449,35 @@ DEFAULT_VENUE_MIN_TICK_PRICE = 0.01
 def p0_intraday_variance_precision_ratio(
     p0_var_c2: float | None,
     sigma_fut_c: float | None,
+    *,
+    bucket_width_c: float | None = None,
+    cap_at_bucket_width: bool = False,
 ) -> float:
-    """0-DOF Gaussian Fisher-information precision ratio ``min(1.0, Var(P0) / sigma_fut^2)``.
+    """0-DOF Gaussian Fisher-information precision ratio.
 
-    Returns ``1.0`` (zero haircut) whenever intraday physical uncertainty ``sigma_fut_c``
-    is at least as sharp as pre-market ``P0`` (``sigma_fut^2 <= Var(P0)``) or when either
-    variance input is unavailable/degenerate. Scales down fat-tail variance-inflation
-    probabilities strictly by ``Var(P0) / sigma_fut^2`` when ``sigma_fut^2 > Var(P0)``.
+    - Legacy ``I-1a`` (``cap_at_bucket_width=False``): ``min(1.0, Var_disc(P0) / sigma_fut^2)``.
+    - Upgraded ``I-1b`` (``cap_at_bucket_width=True`` with ``bucket_width_c = w > 0``):
+      adds Sheppard's exact uniform within-bucket variance ``w^2 / 12`` so ultra-sharp ``P0`` days
+      are not under-counted by discrete binning, and caps the numerator at a single settlement
+      bucket width squared ``w^2`` (``min(1.0, min(Var_disc(P0) + w^2/12, w^2) / sigma_fut^2)``)
+      so chaotic frontal-split ``P0`` days still shrink single-bucket certainty when ``sigma_fut > w``.
     """
     if p0_var_c2 is None or sigma_fut_c is None:
         return 1.0
     v0 = float(p0_var_c2)
     sf = float(sigma_fut_c)
-    if not (math.isfinite(v0) and math.isfinite(sf)) or v0 <= 1e-6 or sf <= 1e-6:
+    if not (math.isfinite(v0) and math.isfinite(sf)) or sf <= 1e-6:
+        return 1.0
+    if cap_at_bucket_width and bucket_width_c is not None:
+        bw = float(bucket_width_c)
+        if math.isfinite(bw) and bw > 1e-6:
+            v_cont = max(0.0, v0) + (bw * bw) / 12.0
+            eff_num = min(v_cont, bw * bw)
+            vf = sf * sf
+            if vf <= eff_num:
+                return 1.0
+            return round(min(1.0, eff_num / vf), 6)
+    if v0 <= 1e-6:
         return 1.0
     vf = sf * sf
     if vf <= v0:

@@ -579,7 +579,14 @@ def obs_vs_fc_shift_reading(
     p0_base_center_c = float(centers_c[p0_base_idx])
     p0_dist_mu_c = sum(p * float(c) for p, c in zip(p0_vec, centers_c))
     p0_var_c2 = sum(p * ((float(c) - p0_dist_mu_c) ** 2) for p, c in zip(p0_vec, centers_c))
-    p0_prec_ratio = p0_intraday_variance_precision_ratio(p0_var_c2, _finite_float(sigma_fut_c))
+    sf_clean = _finite_float(sigma_fut_c)
+    p0_prec_ratio = p0_intraday_variance_precision_ratio(p0_var_c2, sf_clean)
+    p0_prec_ratio_i1b = p0_intraday_variance_precision_ratio(
+        p0_var_c2,
+        sf_clean,
+        bucket_width_c=bucket_width_c,
+        cap_at_bucket_width=True,
+    )
     mkt_mode_center_c = float(centers_c[mkt_mode_idx])
     mkt_mu_c = sum(q * c for q, c in zip(q_vec, centers_c))
     implied_tmax_c = float(p0_mu_c) + float(delta_v10_c)
@@ -671,6 +678,7 @@ def obs_vs_fc_shift_reading(
         "sigma_tilde": sigma_tilde,
         "p0_var_c2": round(p0_var_c2, 6),
         "p0_variance_precision_ratio": p0_prec_ratio,
+        "p0_variance_precision_ratio_i1b": p0_prec_ratio_i1b,
         "thresholds_a_effective": resolved_th_a,
         "p0_mode_idx": p0_mode_idx,
         "p0_mode_bucket": ordered[p0_mode_idx],
@@ -1884,6 +1892,7 @@ _STRATEGY_LOCK_REFUSAL_PREFIXES: tuple[str, ...] = (
     "seb_shift_lead_weak",
     "cold_upper_cushion_thin",
     "cold_upper_cushion_inputs_missing",
+    "target_is_open_tail_bucket",
 )
 
 
@@ -2554,6 +2563,75 @@ def sublane_a_recycle_friction_per_share(*, tick_size: Any) -> float:
     if tk is not None and 0.0 < float(tk) <= 0.001 + 1e-9:
         return round(1.0 - float(RECYCLE_PRICE), 6)
     return 0.0
+
+
+def is_bounded_finite_bucket(
+    geometry: Mapping[str, Any] | None,
+    bucket: str,
+) -> bool:
+    """Return True iff ``bucket`` has finite lower AND finite upper settlement bounds (not ``<=X`` or ``>=Y``)."""
+    if not isinstance(geometry, Mapping) or not bucket:
+        return False
+    ordered_raw = geometry.get("ordered_buckets")
+    if isinstance(ordered_raw, Sequence) and not isinstance(ordered_raw, (str, bytes)):
+        ordered = [str(x) for x in ordered_raw]
+        if bucket in ordered:
+            idx = ordered.index(bucket)
+            lo_open, hi_open = _open_ends(geometry, ordered)
+            if (idx == 0 and lo_open) or (idx == len(ordered) - 1 and hi_open):
+                return False
+    ivs = geometry.get("bucket_intervals_c")
+    if isinstance(ivs, Mapping) and bucket in ivs:
+        pair = ivs.get(bucket)
+        if isinstance(pair, Sequence) and len(pair) >= 2:
+            return _finite_float(pair[0]) is not None and _finite_float(pair[1]) is not None
+    return False
+
+
+def sublane_a_open_tail_bucket_refusal(
+    *,
+    geometry: Mapping[str, Any] | None,
+    bucket: str,
+    forbid_open_tail_bucket_a: bool = False,
+) -> str | None:
+    """0-DOF open-tail exclusion for Sub-lane A: requires finite lower and upper settlement bounds."""
+    if not forbid_open_tail_bucket_a:
+        return None
+    if not is_bounded_finite_bucket(geometry, str(bucket)):
+        return f"target_is_open_tail_bucket:{bucket}"
+    return None
+
+
+def resolve_sublane_a_variance_precision_ratio(
+    *,
+    reading: Mapping[str, Any],
+    sigma_fut_c: float | None,
+    enable_ratio: bool,
+    cap_at_bucket_width: bool = False,
+    geometry: Mapping[str, Any] | None = None,
+) -> float:
+    """Resolve active Sub-lane A ``g_prec`` (``I-1b`` when ``cap_at_bucket_width=True``, else ``I-1a``)."""
+    if not enable_ratio:
+        return 1.0
+    if cap_at_bucket_width:
+        pre_i1b = _finite_float(reading.get("p0_variance_precision_ratio_i1b"))
+        if pre_i1b is not None:
+            return float(pre_i1b)
+        bw = _finite_float(reading.get("bucket_width_c"))
+        if bw is None and isinstance(geometry, Mapping):
+            parsed = _geometry_width_and_centers(geometry)
+            if parsed is not None:
+                bw = float(parsed[2])
+        v0 = _finite_float(reading.get("p0_var_c2"))
+        if v0 is not None and bw is not None:
+            return p0_intraday_variance_precision_ratio(
+                v0,
+                _finite_float(sigma_fut_c),
+                bucket_width_c=bw,
+                cap_at_bucket_width=True,
+            )
+    pre_i1a = _finite_float(reading.get("p0_variance_precision_ratio"))
+    return float(pre_i1a) if pre_i1a is not None else 1.0
 
 
 def sublane_a_shift_horizon_refusal(
@@ -3493,10 +3571,13 @@ def plan_obs_vs_fc_shift(
                     p0_base_b = str(reading["p0_base_bucket"])
                     p0_base_i = ord_list.index(p0_base_b) if p0_base_b in ord_list else ml_i
                     lam_mkt_a = max(0.0, float(_finite_float(cfg.get("logit_market_prior_lambda_a")) or 0.0))
-                    g_prec_a = (
-                        float(_finite_float(reading.get("p0_variance_precision_ratio")) or 1.0)
-                        if bool(cfg.get("enable_p0_variance_precision_ratio_a", False))
-                        else 1.0
+                    cap_bkt_w_a = bool(cfg.get("p0_variance_cap_at_bucket_width_a", False))
+                    g_prec_a = resolve_sublane_a_variance_precision_ratio(
+                        reading=reading,
+                        sigma_fut_c=_finite_float(inputs.get("sigma_fut_c")),
+                        enable_ratio=bool(cfg.get("enable_p0_variance_precision_ratio_a", False)),
+                        cap_at_bucket_width=cap_bkt_w_a,
+                        geometry=inputs.get("geometry"),
                     )
                     eff_seb_by_bkt: dict[str, float] = {}
                     seb_mode_i = ml_i
@@ -3658,6 +3739,14 @@ def plan_obs_vs_fc_shift(
                     break
                 if target_clamped_a:
                     refuse_a("target_clamped_dead_bucket")
+                    break
+                open_tail_ref_a = sublane_a_open_tail_bucket_refusal(
+                    geometry=inputs.get("geometry"),
+                    bucket=bucket,
+                    forbid_open_tail_bucket_a=bool(cfg.get("forbid_open_tail_bucket_a", False)),
+                )
+                if open_tail_ref_a is not None:
+                    refuse_a(open_tail_ref_a)
                     break
                 blocked_pos_hours = {int(h) for h in (cfg.get("block_positive_zones_at_hours_a") or ())}
                 if z > 0 and int(local_now.hour) in blocked_pos_hours:

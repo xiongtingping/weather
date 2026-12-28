@@ -247,6 +247,38 @@ assert(!htmlColdCush.includes("Med_s") && !htmlColdCush.includes("站点中位�
 assert(!/NaN|undefined/.test(htmlColdCush));
 assert.equal(sdRefusalZh("cold_upper_cushion_thin:+0.24sig<0.45sig"), "冷偏移距上界安全垫不足 (+0.24sig<0.45sig)");
 
+// Regression: C6 full zero-magic mode (I-1b bucket-cap + Sheppard, forbid_open_tail_bucket_a, native >=5 shares)
+const htmlC6 = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.1, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: {
+      ...wideSettings,
+      allowed_units_a: ["C", "F"],
+      min_tau_pos_a: 0.25,
+      min_tau_neg_a: 0.25,
+      max_tau_a: 0.55,
+      enable_sub_lane_b: false,
+      enable_p0_variance_precision_ratio_a: true,
+      p0_variance_cap_at_bucket_width_a: true,
+      cold_upper_cushion_sigma_k_a: 0.45,
+      forbid_open_tail_bucket_a: true,
+      taker_require_min_order_shares_a: true,
+      stake_usdc_a: 1.5,
+    },
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: -1},
+  },
+});
+assert(htmlC6.includes("0参 min(1,min(σ²_P0+w²/12,w²)/σ²_fut) (I-1b)"), "expected exact I-1b pill formula");
+assert(htmlC6.includes("g = min(1, min(σ²_P0 + w²/12, w²) / σ²_fut)"), "expected exact I-1b risk formula");
+assert(htmlC6.includes("双边有界桶(禁开口)"), "expected finite bounded bucket pill");
+assert(htmlC6.includes("仅双边有界中间桶"), "expected finite bounded bucket signal description");
+assert(htmlC6.includes("≥5股可0.999回收"), "expected native >=5 share 0.999 recycle pill");
+assert(!htmlC6.includes("免5股"), "must not render 免5股 when taker_require_min_order_shares_a=true");
+assert(!/NaN|undefined/.test(htmlC6));
+assert.equal(sdRefusalZh("target_is_open_tail_bucket:>=24°C"), "目标桶为两端无界开口桶 (>=24°C)");
+
 hs.brake_entropy_c = prevHsEnt;
 delete hs.entry_local_hours;
 delete hs.min_tau_2b;

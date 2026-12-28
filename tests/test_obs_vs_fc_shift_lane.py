@@ -3894,3 +3894,142 @@ def test_sublane_a_wind_and_0999_recycle_friction_helpers() -> None:
     )
 
 
+def test_sublane_a_c6_zero_magic_i1b_open_tail_and_min5_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C6 full zero-magic guard:
+    1) `I-1b` (`cap_at_bucket_width=True`) caps numerator at `w²` on chaotic `P0` days (fixing `I-1a` high-variance
+       paradox) and applies Sheppard `+w²/12` continuity correction on sharp single-bucket `P0` days (`°C` & `2°F`);
+    2) `is_bounded_finite_bucket` / `sublane_a_open_tail_bucket_refusal` blocks unbounded `<=X` and `>=Y` tails
+       while admitting finite interior buckets;
+    3) End-to-end `execute_obs_vs_fc_shift` under active `strategy_lanes_v2.json` refuses open-tail targets and
+       high-ask `<5`-share orphan orders (`ask=0.60`, `5*0.60=$3.00 > $2.75` cap -> refused by native 5-share floor)."""
+    # 1a) Chaotic P0 (Var_disc = 3.6°C² >> 1.0°C²) with large intraday uncertainty sigma_fut=1.50°C (2.25°C²):
+    # I-1a falsely saturates to 1.0, while I-1b caps numerator at w²=1.0°C² -> 1.0 / 2.25 = 0.444444!
+    g_i1a_chaos = strategy_lanes.p0_intraday_variance_precision_ratio(
+        3.60, 1.50, bucket_width_c=1.0, cap_at_bucket_width=False
+    )
+    g_i1b_chaos = strategy_lanes.p0_intraday_variance_precision_ratio(
+        3.60, 1.50, bucket_width_c=1.0, cap_at_bucket_width=True
+    )
+    assert g_i1a_chaos == pytest.approx(1.0)
+    assert g_i1b_chaos == pytest.approx(1.0 / (1.50 * 1.50), abs=1e-6)
+
+    # 1b) Sharp P0 (96% in 21°C, 4% in 20°C -> Var_disc = 0.0384°C²) vs sigma_fut = 0.50°C (0.25°C²):
+    # I-1a under-counts continuous spread (0.0384 / 0.25 = 0.1536), while I-1b adds Sheppard +w²/12 = +1/12!
+    assert strategy_lanes.p0_intraday_variance_precision_ratio(
+        0.0384, 0.50, bucket_width_c=1.0, cap_at_bucket_width=False
+    ) == pytest.approx(0.0384 / 0.25, abs=1e-6)
+    assert strategy_lanes.p0_intraday_variance_precision_ratio(
+        0.0384, 0.50, bucket_width_c=1.0, cap_at_bucket_width=True
+    ) == pytest.approx((0.0384 + 1.0 / 12.0) / 0.25, abs=1e-6)
+
+    # 1c) US ASOS 2°F bucket width w = 10/9 = 1.1111°C -> cap w² = 100/81 = 1.234568°C² (and verified via obs_vs_fc_shift_reading)
+    w_f = 2.0 * 5.0 / 9.0
+    assert strategy_lanes.p0_intraday_variance_precision_ratio(
+        5.0, 1.50, bucket_width_c=w_f, cap_at_bucket_width=True
+    ) == pytest.approx((w_f * w_f) / 2.25, abs=1e-5)
+    p0_chaotic_f = {b: (0.5 if idx in (0, len(ORDERED_F) - 1) else 0.0) for idx, b in enumerate(ORDERED_F)}
+    book_f = _book_rows(ORDERED_F, {b: 0.20 for b in ORDERED_F}, {b: 0.18 for b in ORDERED_F})
+    rd_f = L.obs_vs_fc_shift_reading(
+        geometry=GEOM_F,
+        p0_probabilities=p0_chaotic_f,
+        book_buckets=book_f,
+        p0_mu_c=19.0,
+        delta_v10_c=-1.0,
+        sky_forcing_c=-0.10,
+        sigma_fut_c=1.50,
+        hard_excluded_buckets=(),
+    )
+    assert rd_f["p0_variance_precision_ratio"] == pytest.approx(1.0)
+    assert rd_f["p0_variance_precision_ratio_i1b"] == pytest.approx((w_f * w_f) / 2.25, abs=1e-5)
+
+    # 2) Bounded finite bucket check vs open-tail refusal
+    assert L.is_bounded_finite_bucket(GEOM_C, "20°C") is True
+    assert L.is_bounded_finite_bucket(GEOM_C, "<=18°C") is False
+    assert L.is_bounded_finite_bucket(GEOM_C, ">=24°C") is False
+    assert L.is_bounded_finite_bucket(GEOM_F, "66-67°F") is True
+    assert L.is_bounded_finite_bucket(GEOM_F, "<=65°F") is False
+    assert L.is_bounded_finite_bucket(GEOM_F, ">=72°F") is False
+    assert L.sublane_a_open_tail_bucket_refusal(geometry=GEOM_C, bucket="20°C", forbid_open_tail_bucket_a=True) is None
+    assert (
+        L.sublane_a_open_tail_bucket_refusal(geometry=GEOM_C, bucket="<=18°C", forbid_open_tail_bucket_a=True)
+        == "target_is_open_tail_bucket:<=18°C"
+    )
+    assert (
+        L.sublane_a_open_tail_bucket_refusal(geometry=GEOM_C, bucket=">=24°C", forbid_open_tail_bucket_a=True)
+        == "target_is_open_tail_bucket:>=24°C"
+    )
+    assert L.sublane_a_open_tail_bucket_refusal(geometry=GEOM_C, bucket=">=24°C", forbid_open_tail_bucket_a=False) is None
+
+    # 3a) End-to-end open-tail refusal (`z=+2` from `22°C` -> `>=24°C`)
+    monkeypatch.setattr(lane_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(lane_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(L, "_cash_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(L, "assert_mos_current_root", lambda *a, **kw: None)
+
+    cfg_v2 = {
+        **strategy_lanes.load_strategy_lanes()["lanes"][L.LANE],
+        "enabled": True,
+        "live_ws_book": False,
+    }
+    assert cfg_v2["p0_variance_cap_at_bucket_width_a"] is True
+    assert cfg_v2["forbid_open_tail_bucket_a"] is True
+    assert cfg_v2["taker_require_min_order_shares_a"] is True
+
+    seb_open_warm = [0.01, 0.01, 0.02, 0.04, 0.12, 0.25, 0.55]  # mode = ">=24°C" (z=+2 vs P0_mu=22.0 -> "22°C")
+    asks_open = {"<=18°C": 0.01, "19°C": 0.02, "20°C": 0.04, "21°C": 0.08, "22°C": 0.45, "23°C": 0.22, ">=24°C": 0.25}
+    bids_open = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.02, "21°C": 0.06, "22°C": 0.43, "23°C": 0.20, ">=24°C": 0.23}
+    c_open = _seed_store(
+        tmp_path / "c6_open",
+        p0_mu_c=22.0,
+        delta_v10_c=+2.1,
+        sky_forcing_c=+0.30,
+        wind_forcing_c=+0.15,
+        evidence_hour=11,
+        decision_at_utc="2026-12-01T03:05:00Z",
+        fresh_until_utc="2026-12-01T05:05:00Z",
+        book_observed_at="2026-12-01T03:06:00Z",
+        asks=asks_open,
+        bids=bids_open,
+        seb_probabilities_vec=seb_open_warm,
+        sigma_fut_c=0.65,
+        seb_student_t={"canonical_pseb_vec": seb_open_warm, "mu_fut_c": 24.2, "tau": 0.40, "hours_to_peak": 2.5},
+    )
+    r_open = L.execute_obs_vs_fc_shift(
+        c_open, None, transport=_fill_transport([]), now_utc="2026-12-01T03:06:30Z",
+        live_submit_authorized=True, settings=cfg_v2,
+        admission=lambda st, c: {"admitted": True}, pause_flag_path=tmp_path / "no_pause",
+    )
+    assert r_open["planned"] == 0
+    assert "target_is_open_tail_bucket:>=24°C" in r_open["refusals"]
+
+    # 3b) End-to-end native 5-share floor blocks <5-share orphan order at high ask=0.60 ($2.75 / 0.60 = 4.58 < 5 shares)
+    seb_hi_ask = [0.01, 0.02, 0.05, 0.12, 0.72, 0.06, 0.02]  # mode = "22°C" (z=+1 vs P0_mu=21.0)
+    asks_60 = {"<=18°C": 0.01, "19°C": 0.02, "20°C": 0.05, "21°C": 0.25, "22°C": 0.60, "23°C": 0.05, ">=24°C": 0.02}
+    bids_60 = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.03, "21°C": 0.23, "22°C": 0.58, "23°C": 0.03, ">=24°C": 0.01}
+    c_min5 = _seed_store(
+        tmp_path / "c6_min5",
+        p0_mu_c=21.0,
+        delta_v10_c=+1.1,
+        sky_forcing_c=+0.30,
+        wind_forcing_c=+0.15,
+        evidence_hour=11,
+        decision_at_utc="2026-12-01T03:05:00Z",
+        fresh_until_utc="2026-12-01T05:05:00Z",
+        book_observed_at="2026-12-01T03:06:00Z",
+        asks=asks_60,
+        bids=bids_60,
+        seb_probabilities_vec=seb_hi_ask,
+        sigma_fut_c=0.55,
+        seb_student_t={"canonical_pseb_vec": seb_hi_ask, "mu_fut_c": 22.1, "tau": 0.40, "hours_to_peak": 2.5},
+    )
+    r_min5 = L.execute_obs_vs_fc_shift(
+        c_min5, None, transport=_fill_transport([]), now_utc="2026-12-01T03:06:30Z",
+        live_submit_authorized=True, settings=cfg_v2,
+        admission=lambda st, c: {"admitted": True}, pause_flag_path=tmp_path / "no_pause",
+    )
+    assert r_min5["planned"] == 0
+    assert "above_leg_notional_cap:3.00>2.75" in r_min5["refusals"]
+
+

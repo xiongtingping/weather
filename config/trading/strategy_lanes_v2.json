@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-28T09:55:00Z",
+  "updated_at_utc": "2026-12-28T16:35:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -80,13 +80,15 @@
       "max_ask_a": 0.85,
       "logit_market_prior_lambda_a": 0.0,
       "enable_p0_variance_precision_ratio_a": true,
+      "p0_variance_cap_at_bucket_width_a": true,
       "cold_upper_cushion_sigma_k_a": 0.45,
+      "forbid_open_tail_bucket_a": true,
       "max_spread_a": 0.1,
       "spread_penalty_frac_a": 0.5,
       "spread_penalty_free_a": 0.0,
       "min_ask_depth_usdc_a": 2.0,
       "max_leg_notional_usdc_a": 2.75,
-      "taker_require_min_order_shares_a": false,
+      "taker_require_min_order_shares_a": true,
       "min_abs_obs_vs_p0_b_a": 0.0,
       "forbid_mkt_mode_a": false,
       "require_non_negative_seb_edge_a": true,
@@ -128,12 +130,12 @@
       "enabled_at_utc": "2026-12-01T13:20:00Z",
       "max_evidence_lag_hours": 0,
       "max_model_age_seconds": 600.0,
-      "note": "偏移/辅助线 v22（2026-12-28 方案2 冷偏移波动率弹性上界安全垫 cold_upper_cushion_sigma_k_a=0.45：在 M5 全49站°C+°F、对称τ∈[0.25,0.55)、卖一上限0.85 + 吃单免5股 + 零参方差精度比I-1a 基础上，要求冷偏移 z<0 无截断物理中心距目标桶上方+0.5结算边界 hi_c - mu_fut_c >= 0.45*sigma_fut_c，纯 P_seb 零 P1 耦合，防晨雾/浅逆温贴线被午后升温冲破）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.85]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
+      "note": "偏移/辅助线 v23（2026-12-28 C6 完整零魔数版：在方案2冷偏移上界安全垫 cold_upper_cushion_sigma_k_a=0.45 + M5全49站°C+°F对称τ∈[0.25,0.55)底座上，0增参升级三项物理与微结构机制——① I-1b 桶宽封顶+Sheppard连续修正方差精度比 p0_variance_cap_at_bucket_width_a=true：g=min(1, min(σ²_P0+w²/12, w²)/σ²_fut)，根治盘前混沌日P0高方差悖论并消除离散分桶低估；② 禁买无界开口尾桶 forbid_open_tail_bucket_a=true：早盘A仅允许双边有界有限桶；③ 恢复交易所原生5股成单门槛 taker_require_min_order_shares_a=true：杜绝<5股孤儿碎股无法挂0.999锁胜回收或卖出，配合 max_leg_notional_usdc_a=2.75 自然约束顶价≤0.55）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），0.999 回收摩擦已计入净 Edge，保留 S1-8 风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
     },
     "seb_edge_stop": {
       "enabled": true,
       "rule": "seb_bsm_p1_mode_hybrid_v3",
-      "stake_usdc": 3.0,
+      "stake_usdc": 4.0,
       "pair_stake_usdc": 3.0,
       "entry_local_hours": [
         7,
