@@ -36,7 +36,7 @@ SAT_ZERO_SLOTS_RESCUE_PHI3: tuple[int, ...] = (0, 1, 2, 4)
 VALID_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold", "lid_deck_noadv")
 TDEV_REQUIRED_CAP_LOCK_MODES: tuple[str, ...] = ("lid_lo_cold_noadv", "lid_deck_cold")
 VALID_WARM_ADV_MODES: tuple[str, ...] = ("legacy", "retire", "obs_cap20", "obs_nocap")
-VALID_SCALE_DEV_MODES: tuple[str, ...] = ("legacy", "cold_dev", "abs_dev")
+VALID_SCALE_DEV_MODES: tuple[str, ...] = ("legacy", "cold_dev", "abs_dev", "abs_dev_sqrt_rem")
 VALID_FOEHN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
 VALID_RAIN_MODES: tuple[str, ...] = ("legacy", "retire", "obs_gate")
 VALID_WSPD_ANOM_MODES: tuple[str, ...] = ("legacy", "signed", "split")
@@ -53,6 +53,7 @@ VALID_FAST4_NWP_MODES: tuple[str, ...] = ("legacy", "fut_med", "rem_med")
 VALID_POST_PK_ADV_MODES: tuple[str, ...] = ("legacy", "tanh_1p5")
 ORTHO_V37_2_SCHEMA: str = "stage_a_v37_2_ortho_operators_v1"
 ORTHO_V37_4_SCHEMA: str = "stage_a_v37_4_ortho_operators_v1"
+ORTHO_V37_5_SCHEMA: str = "stage_a_v37_5_ortho_operators_v1"
 POST_PK_ADV_TANH_SCALE: float = 1.50
 PEAK_BRAKE_ELEV_SCALE_M: float = 1200.0
 CLR_CP_TDEV_SCALE_C: float = 2.0
@@ -149,7 +150,7 @@ def v36_7_reactivated_scale_bounds(cfg: Mapping[str, Any] | None) -> dict[int, t
     if not isinstance(cfg, Mapping) or not bool(cfg.get("enabled")):
         return {}
     sm = str(cfg.get("scale_dev_mode", "legacy"))
-    if sm in ("cold_dev", "abs_dev"):
+    if sm in ("cold_dev", "abs_dev", "abs_dev_sqrt_rem"):
         return {5: (0.0, 2.0)}
     return {}
 
@@ -414,6 +415,8 @@ def apply_v36_4_ortho_vec(
             xsc[:, 5] = np.tanh(np.maximum(0.0, -td_s) / SCALE_COLD_DEV_C) * rem_c
         elif scale_dev_mode == "abs_dev":
             xsc[:, 5] = np.tanh(np.abs(td_s) / SCALE_ABS_DEV_C) * rem_c
+        elif scale_dev_mode == "abs_dev_sqrt_rem":
+            xsc[:, 5] = np.tanh(np.abs(td_s) / SCALE_ABS_DEV_C) * np.sqrt(rem_c)
 
     if wspd_anom_mode != "legacy":
         if wspd_anom_ms is None:

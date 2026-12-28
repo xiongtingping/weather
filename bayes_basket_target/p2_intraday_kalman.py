@@ -300,13 +300,18 @@ def apply_p2_kalman_to_stage_a(
     rem = np.clip(1.0 - tv, 0.0, 1.0)
     w_beta = float(p2_params["w_beta"])
     c_nis = max(0.0, float(p2_params["c_nis"]))
+    c_nis_fast = max(0.0, float(p2_params.get("c_nis_fast", 0.0)))
 
     b_hat = np.asarray(kf_out["b_hat"], dtype=np.float64)
     v_hat = np.maximum(np.asarray(kf_out["v_hat"], dtype=np.float64), EPS)
+    log_scale = 0.5 * c_nis * np.log(v_hat)
+    if c_nis_fast > 0.0:
+        nis_arr = np.asarray(kf_out["nis"], dtype=np.float64)
+        log_scale = log_scale + 0.5 * c_nis_fast * np.log1p(np.maximum(0.0, nis_arr - 1.0))
 
     out["mu_lk"] = np.asarray(out["mu_lk"], dtype=np.float64) + w_beta * b_hat * rem
     out["sb_2yr"] = np.maximum(
-        np.asarray(out["sb_2yr"], dtype=np.float64) * np.exp(0.5 * c_nis * np.log(v_hat)),
+        np.asarray(out["sb_2yr"], dtype=np.float64) * np.exp(log_scale),
         SIG_FLOOR,
     )
     return out
@@ -505,6 +510,7 @@ def compute_live_intraday_kalman_state(
     s_bet = float(params["s_bet"])
     r_obs = float(params["r_obs"])
     c_nis = max(0.0, float(params.get("c_nis", 0.0)))
+    c_nis_fast = max(0.0, float(params.get("c_nis_fast", 0.0)))
     nu_0 = float(params.get("prior_nis_df", PRIOR_NIS_DF))
 
     is_precomputed = (
@@ -608,7 +614,10 @@ def compute_live_intraday_kalman_state(
         t_prev = t_cur
 
     v_hat = (nu_0 + v_acc) / (nu_0 + n_acc)
-    nis_scale = math.exp(0.5 * c_nis * math.log(max(v_hat, EPS)))
+    log_nis_scale = 0.5 * c_nis * math.log(max(v_hat, EPS))
+    if c_nis_fast > 0.0:
+        log_nis_scale += 0.5 * c_nis_fast * math.log1p(max(0.0, nis_last - 1.0))
+    nis_scale = math.exp(log_nis_scale)
     return {
         "enabled": True,
         "d_hat": float(d_hat),

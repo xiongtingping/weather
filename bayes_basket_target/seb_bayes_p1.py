@@ -2312,12 +2312,19 @@ def v34_apply_kalman_stage_a_modulation(
     v_hat: float,
     w_beta: float,
     c_nis: float,
+    *,
+    nis: float = 1.0,
+    c_nis_fast: float = 0.0,
 ) -> tuple[float, float, float]:
-    """Apply P2 2D OU drift & NIS adaptive variance scaling strictly before D3 and Stage-B."""
+    """Apply P2 2D OU drift & two-timescale (cumulative v_hat + transient shock NIS) variance scaling strictly before D3 and Stage-B."""
     r = max(0.0, min(1.0, float(rem)))
     c_n = max(0.0, float(c_nis))
+    c_nf = max(0.0, float(c_nis_fast))
     vh = max(float(v_hat), 1e-12)
-    nis_scale = math.exp(0.5 * c_n * math.log(vh))
+    log_scale = 0.5 * c_n * math.log(vh)
+    if c_nf > 0.0:
+        log_scale += 0.5 * c_nf * math.log1p(max(0.0, float(nis) - 1.0))
+    nis_scale = math.exp(log_scale)
     mu_out = float(mu_lk) + float(w_beta) * float(b_hat) * r
     sb_out = max(float(sb_base) * nis_scale, 1e-4)
     return float(mu_out), float(sb_out), float(nis_scale)
@@ -2551,8 +2558,9 @@ def validate_artifact(
                 robs_v = _finite_float(p2_p.get("r_obs"), f"seb_p1_artifact_v34_robs_nonfinite:{mode_name}")
                 _finite_float(p2_p.get("w_beta"), f"seb_p1_artifact_v34_wbeta_nonfinite:{mode_name}")
                 cnis_v = _finite_float(p2_p.get("c_nis"), f"seb_p1_artifact_v34_cnis_nonfinite:{mode_name}")
+                cnis_fast_v = _finite_float(p2_p.get("c_nis_fast", 0.0), f"seb_p1_artifact_v34_cnis_fast_nonfinite:{mode_name}")
                 nu0_v = _finite_float(p2_p.get("prior_nis_df", 2.0), f"seb_p1_artifact_v34_nu0_nonfinite:{mode_name}")
-                if not (lam_v > 0.0 and kap_v > 0.0 and sbet_v > 0.0 and robs_v > 0.0 and cnis_v >= 0.0 and nu0_v > 0.0):
+                if not (lam_v > 0.0 and kap_v > 0.0 and sbet_v > 0.0 and robs_v > 0.0 and cnis_v >= 0.0 and cnis_fast_v >= 0.0 and nu0_v > 0.0):
                     raise ContractError(f"seb_p1_artifact_v34_kalman_params_range:{mode_name}")
         if caps.is_v15_plus:
             expected_retired = (
@@ -3450,19 +3458,23 @@ def infer(
                 raise ContractError(f"seb_p1_artifact_v34_kalman_params_missing:{evidence_mode}")
             w_beta_kf = float(p2_params["w_beta"])
             c_nis_kf = max(0.0, float(p2_params["c_nis"]))
+            c_nis_fast_kf = max(0.0, float(p2_params.get("c_nis_fast", 0.0)))
             if intraday_obs_series is not None:
                 kf_st = _p2_kf.compute_live_intraday_kalman_state(intraday_obs_series, None, p2_params)
             elif kalman_b_hat is not None or kalman_v_hat is not None:
                 bh_in = _finite_float(kalman_b_hat if kalman_b_hat is not None else 0.0, "seb_p1_kf_bhat_nonfinite")
                 vh_in = max(_finite_float(kalman_v_hat if kalman_v_hat is not None else 1.0, "seb_p1_kf_vhat_nonfinite"), 1e-12)
                 nis_in = _finite_float(kalman_nis if kalman_nis is not None else 1.0, "seb_p1_kf_nis_nonfinite")
+                _fb_log_sc = 0.5 * c_nis_kf * math.log(vh_in) + (
+                    0.5 * c_nis_fast_kf * math.log1p(max(0.0, nis_in - 1.0)) if c_nis_fast_kf > 0.0 else 0.0
+                )
                 kf_st = {
                     "enabled": True,
                     "d_hat": 0.0,
                     "b_hat": bh_in,
                     "v_hat": vh_in,
                     "nis": nis_in,
-                    "nis_scale": math.exp(0.5 * c_nis_kf * math.log(vh_in)),
+                    "nis_scale": math.exp(_fb_log_sc),
                     "n_obs": int(kalman_n_obs) if kalman_n_obs is not None else 0,
                     "n_updates": max(0, int(kalman_n_obs) - 1) if kalman_n_obs is not None else 0,
                     "last_obs_ts": kalman_last_obs_ts,
@@ -3489,6 +3501,8 @@ def infer(
                 float(kf_st["v_hat"]),
                 w_beta_kf,
                 c_nis_kf,
+                nis=float(kf_st["nis"]),
+                c_nis_fast=c_nis_fast_kf,
             )
             if v32_1_k_air > 0.0:
                 mu_lk += yday_contrib_base_v34 * (v32_1_g_h1 - 1.0)
