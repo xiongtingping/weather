@@ -2527,7 +2527,7 @@ function obsVsFcShiftLane(){
   const coldCushTipA = coldCushSHA > 0 ? `，冷偏移上界安全垫 hi−μ_fut≥${coldCushSHA}·σ_fut` : "";
   const v2bTipH = HS.enable_zero_magic_2b_v_bracket ? " · 2B 0魔数V型均衡括号 B5a (P_weak≥max(P_out,f_K·P_strong), π_pair≥1−f_K)" : "";
   const min5TipH = HS.min5_post_rounding_net_ev_filter ? " · 5股凑整条件赔付凯利守恒门(含0.999摩擦)" : "";
-  const varTipA = hasVarGateA ? "，0参 P0/站点方差精度比门 I-1a (σ²_P0≤Med_s, λ_A=0 零盘口收缩)" : "";
+  const varTipA = hasVarGateA ? "，0参 P0/日内方差精度比门 I-1a (g=min(1,σ²_P0/σ²_fut), λ_A=0 零盘口收缩)" : "";
   const ruleLineB = enableB
     ? `\n3) 双桶兜底车道（49 站，τ≥${minTauB}，${usePureP1B?"纯 P1 辅助补位，零 P_seb 耦合":"P_seb 纠缠双桶"}${S.allow_b_after_dead_a?"，A死桶解锁":""}）：遇活跃众数桶车道自动让行；相邻纠缠双腿（ask≥${p3(S.afternoon_min_leg_ask??0.15)}、总点差≤${p3(S.max_pair_spread_sum_b??0.24)}${s4LabelB}），合价 ≤ ${p3(S.afternoon_max_pair_cost??0.86)}，1-DOF 凯利 ≥ ${(minKellyB*100).toFixed(0)}%·(1−合价) + ${usePureP1B?"纯P1":"双模"}股数加权 EV ≥ +${((S.min_seb_pair_edge_b??0.04)*100).toFixed(0)}%（单腿 ≤ ${usd(S.afternoon_max_leg_notional_usdc ?? 4.5)} / 合计 ≤ ${usd(S.afternoon_max_pair_notional_usdc ?? 5.5)}）`
     : `\n3) 双桶兜底车道：已关停（历史订单保留于账本，新单由众数桶·2B 0魔数V型括号统一承接）`;

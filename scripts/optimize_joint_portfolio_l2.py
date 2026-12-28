@@ -772,7 +772,18 @@ def simulate_joint_portfolio(
                             sp_pen_frac_a = float(cfg_obs.get("spread_penalty_frac_a", 0.50))
                             sp_pen_free_a = float(cfg_obs.get("spread_penalty_free_a", 0.0))
                             sky_ok = (not req_sky_a) or (not ((z_a > 0 and sky_c < -sky_tol_a - 1e-12) or (z_a < 0 and sky_c > sky_tol_a + 1e-12)))
-                            wind_ok = (not req_wind_a) or (not ((z_a > 0 and wind_c < -wind_tol_a - 1e-12) or (z_a < 0 and wind_c > wind_tol_a + 1e-12)))
+                            wind_ok = (not req_wind_a) or (
+                                obs_lane.sublane_a_wind_forcing_refusal(
+                                    zone=z_a,
+                                    bucket=bkt_a,
+                                    ordered_buckets=ordered,
+                                    mkt_mode_bucket=str(reading.get("mkt_mode_bucket") or ""),
+                                    mkt_mode_idx=(int(reading["mkt_mode_idx"]) if reading.get("mkt_mode_idx") is not None else None),
+                                    wind_forcing_c=wind_c,
+                                    wind_oppose_tolerance_c=wind_tol_a,
+                                )
+                                is None
+                            )
                             lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12
 
                             ak, bbid = bk["asks"][mode_i], bk["bids"][mode_i]
@@ -784,8 +795,11 @@ def simulate_joint_portfolio(
                                 and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
                                 and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
                             ):
+                                tick_a = book_rows_a[mode_i].get("price_tick_size") or (ticks_arr[mode_i] if mode_i < len(ticks_arr) else 0.01)
+                                fric_a = obs_lane.sublane_a_recycle_friction_per_share(tick_size=tick_a)
+                                eff_target_p = target_p * (1.0 - fric_a)
                                 fk_pen_a = fk60_a_k * max(0.0, -float(drop60[mode_i]))
-                                est_edge_a = target_p - float(ak) - sp_pen_a - fk_pen_a
+                                est_edge_a = eff_target_p - float(ak) - sp_pen_a - fk_pen_a
                                 min_sh_a = (
                                     5.0
                                     if bool(
@@ -802,7 +816,6 @@ def simulate_joint_portfolio(
                                     fallback_max_leg_notional=float(cfg_obs.get("max_leg_notional_usdc_a", 2.75)),
                                     min_shares=min_sh_a,
                                 )
-                                tick_a = book_rows_a[mode_i].get("price_tick_size") or (ticks_arr[mode_i] if mode_i < len(ticks_arr) else 0.01)
                                 take_a = obs_lane.small_stake_taker_take(
                                     book_rows_a[mode_i], t_stake_a,
                                     tick_size=tick_a,
@@ -823,8 +836,8 @@ def simulate_joint_portfolio(
                                         base_req_a = min_edge_a_first if H <= first_h else min_edge_a_rest
                                         kelly_req_a = (min_kelly_f_a * max(0.0, 1.0 - px_a)) if min_kelly_f_a > 0.0 else 0.0
                                         req_e_a = round(max(base_req_a, kelly_req_a) + fk_pen_a, 6)
-                                    net_e_a = target_p - px_a - sp_pen_a
-                                    if net_e_a >= req_e_a - 1e-12 and target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
+                                    net_e_a = eff_target_p - px_a - sp_pen_a
+                                    if net_e_a >= req_e_a - 1e-12 and eff_target_p >= px_a - 1e-12 and (spend_obs + cost_a <= daily_cap_obs + 1e-9):
                                         hit_a = (winner_k == mode_i)
                                         rec_c = _rlc.recycle_friction_usdc(sh_a, tick_a, hit_a)
                                         pnl_a = round((sh_a - rec_c if hit_a else 0.0) - cost_a, 4)

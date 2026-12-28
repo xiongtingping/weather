@@ -3861,3 +3861,36 @@ def test_execute_obs_vs_fc_shift_cold_upper_cushion_uses_untruncated_mu_fut_c(
     assert r_safe["filled"] == 1
     assert len(sent_ok) == 1
 
+
+def test_sublane_a_wind_and_0999_recycle_friction_helpers() -> None:
+    """Pure engineering guard:
+    1) `sublane_a_wind_forcing_refusal` enforces S1-8 direction relative to `mkt_mode_bucket`
+       (falling back to `zone` when `bucket == mkt_mode_bucket`);
+    2) `sublane_a_recycle_friction_per_share` returns `0.001` on `0.001`-tick books and `0.0` on `0.01`-tick."""
+    assert L.sublane_a_recycle_friction_per_share(tick_size=0.001) == pytest.approx(0.001)
+    assert L.sublane_a_recycle_friction_per_share(tick_size=0.01) == pytest.approx(0.0)
+    assert L.sublane_a_recycle_friction_per_share(tick_size=None) == pytest.approx(0.0)
+
+    # Target "20°C" > market mode "19°C" (even with z=-1 vs P0="21°C"): wind_dir = +1 -> cold wind -0.06 opposed!
+    ref_past = L.sublane_a_wind_forcing_refusal(
+        zone=-1,
+        bucket="20°C",
+        ordered_buckets=ORDERED_C,
+        mkt_mode_bucket="19°C",
+        wind_forcing_c=-0.06,
+    )
+    assert ref_past == "wind_forcing_opposes:-0.06_vs_dir+1"
+
+    # Target "20°C" == market mode "20°C" with z=-1: falls back to wind_dir = -1 -> cold wind -0.06 allowed!
+    assert (
+        L.sublane_a_wind_forcing_refusal(
+            zone=-1,
+            bucket="20°C",
+            ordered_buckets=ORDERED_C,
+            mkt_mode_bucket="20°C",
+            wind_forcing_c=-0.06,
+        )
+        is None
+    )
+
+

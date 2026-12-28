@@ -2513,6 +2513,49 @@ def sublane_a_cold_upper_cushion_refusal(
     return None
 
 
+def sublane_a_wind_forcing_refusal(
+    *,
+    zone: int,
+    bucket: str,
+    ordered_buckets: Sequence[str],
+    mkt_mode_bucket: str | None = None,
+    mkt_mode_idx: int | None = None,
+    wind_forcing_c: float | None = None,
+    wind_oppose_tolerance_c: float = 0.0,
+) -> str | None:
+    """Canonical Pack-B S1-8 wind-forcing direction guard shared by live runtime & L2 replay judge.
+
+    Aligns wind direction to the bet direction relative to market mode (`mkt_mode_bucket`),
+    falling back to `sign(zone)` when `bucket == mkt_mode_bucket` or market mode is unresolved.
+    """
+    wf = _finite_float(wind_forcing_c)
+    if wf is None:
+        return None
+    tol = float(_finite_float(wind_oppose_tolerance_c) or 0.0)
+    ord_w = [str(x) for x in ordered_buckets]
+    mkt_b = str(mkt_mode_bucket or "")
+    if not mkt_b and mkt_mode_idx is not None and 0 <= int(mkt_mode_idx) < len(ord_w):
+        mkt_b = ord_w[int(mkt_mode_idx)]
+    b_str = str(bucket or "")
+    if b_str in ord_w and mkt_b in ord_w and b_str != mkt_b:
+        wind_dir = 1 if ord_w.index(b_str) > ord_w.index(mkt_b) else -1
+    else:
+        wind_dir = 1 if int(zone) > 0 else (-1 if int(zone) < 0 else 0)
+    if (wind_dir > 0 and float(wf) < -tol - 1e-12) or (wind_dir < 0 and float(wf) > tol + 1e-12):
+        return f"wind_forcing_opposes:{float(wf):+.2f}_vs_dir{wind_dir:+d}"
+    return None
+
+
+def sublane_a_recycle_friction_per_share(*, tick_size: Any) -> float:
+    """Per-share `0.999` certain-win recycle friction (`1 - RECYCLE_PRICE` on `0.001`-tick books, `0.0` on `0.01`-tick)."""
+    from .certain_win_recycle import RECYCLE_PRICE  # noqa: PLC0415
+
+    tk = _finite_float(tick_size)
+    if tk is not None and 0.0 < float(tk) <= 0.001 + 1e-9:
+        return round(1.0 - float(RECYCLE_PRICE), 6)
+    return 0.0
+
+
 def sublane_a_shift_horizon_refusal(
     *,
     zone: int,
@@ -3688,21 +3731,17 @@ def plan_obs_vs_fc_shift(
                         refuse_a(f"sky_forcing_opposes:{sky_c:+.2f}_vs_z{z:+d}")
                         break
                 if bool(cfg.get("require_wind_agreement_a", True)):
-                    wind_raw = inputs.get("wind_forcing_c")
-                    if wind_raw is not None:
-                        wind_c = float(wind_raw)
-                        wind_tol = float(cfg.get("wind_oppose_tolerance_c", 0.0))
-                        # Align wind direction to bet direction relative to market mode (0-DOF):
-                        # if buying colder than market mode, cold wind supports the cap and warm wind opposes it.
-                        ord_w = [str(x) for x in reading["ordered"]]
-                        mkt_b_w = str(reading.get("mkt_mode_bucket") or "")
-                        if bucket in ord_w and mkt_b_w in ord_w and bucket != mkt_b_w:
-                            wind_dir = 1 if ord_w.index(bucket) > ord_w.index(mkt_b_w) else -1
-                        else:
-                            wind_dir = 1 if z > 0 else (-1 if z < 0 else 0)
-                        if (wind_dir > 0 and wind_c < -wind_tol - 1e-12) or (wind_dir < 0 and wind_c > wind_tol + 1e-12):
-                            refuse_a(f"wind_forcing_opposes:{wind_c:+.2f}_vs_dir{wind_dir:+d}")
-                            break
+                    wind_ref_a = sublane_a_wind_forcing_refusal(
+                        zone=int(z),
+                        bucket=bucket,
+                        ordered_buckets=reading["ordered"],
+                        mkt_mode_bucket=str(reading.get("mkt_mode_bucket") or ""),
+                        wind_forcing_c=_finite_float(inputs.get("wind_forcing_c")),
+                        wind_oppose_tolerance_c=float(cfg.get("wind_oppose_tolerance_c", 0.0)),
+                    )
+                    if wind_ref_a is not None:
+                        refuse_a(wind_ref_a)
+                        break
                 if bool(cfg.get("enable_persistence_gate_a", False)):
                     first_h_for_pers = int(resolved_h_start_a) if (enable_tau_a and resolved_h_start_a is not None) else base_min_h_a
                     req_prev = (
@@ -3795,9 +3834,20 @@ def plan_obs_vs_fc_shift(
                     float(cfg.get("max_leg_notional_usdc_a", 2.75)),
                     round(stake_a * 1.375, 2),
                 )
+                eff_tick_a = (
+                    market_row.get("tick_size")
+                    if market_row.get("tick_size") is not None
+                    else (rows_by_bucket.get(bucket) or {}).get("price_tick_size")
+                )
+                fric_a = sublane_a_recycle_friction_per_share(tick_size=eff_tick_a)
+                eff_seb_payout_p = (
+                    float(seb_target_prob) * (1.0 - fric_a)
+                    if seb_target_prob is not None
+                    else None
+                )
                 est_edge_a = (
-                    float(seb_target_prob) - float(quote["ask"]) - sp_pen_a
-                    if (cal_seb_a and seb_target_prob is not None and quote["ask"] is not None)
+                    float(eff_seb_payout_p) - float(quote["ask"]) - sp_pen_a
+                    if (cal_seb_a and eff_seb_payout_p is not None and quote["ask"] is not None)
                     else None
                 )
                 min_shares_a = (
@@ -3838,7 +3888,7 @@ def plan_obs_vs_fc_shift(
                 if price > float(cfg["max_ask_a"]) + 1e-12:
                     refuse_a(f"ask_outside:{price:.3f}")
                     break
-                if cal_seb_a and seb_target_prob is not None:
+                if cal_seb_a and eff_seb_payout_p is not None:
                     first_h_for_edge = int(resolved_h_start_a) if (enable_tau_a and resolved_h_start_a is not None) else base_min_h_a
                     req_edge_a = sublane_a_required_edge(
                         tau=tau_in,
@@ -3847,13 +3897,13 @@ def plan_obs_vs_fc_shift(
                         cfg=cfg,
                         price=price,
                     )
-                    net_edge_a = float(seb_target_prob) - price - sp_pen_a
+                    net_edge_a = float(eff_seb_payout_p) - price - sp_pen_a
                     if net_edge_a < req_edge_a - 1e-12:
                         refuse_a(f"seb_net_edge_low:{net_edge_a:.3f}<{req_edge_a:.3f}")
                         break
-                if bool(cfg.get("require_non_negative_seb_edge_a", True)) and seb_target_prob is not None:
-                    if float(seb_target_prob) < price - 1e-12:
-                        refuse_a(f"seb_posterior_below_price:{float(seb_target_prob):.3f}<{price:.3f}")
+                if bool(cfg.get("require_non_negative_seb_edge_a", True)) and eff_seb_payout_p is not None:
+                    if float(eff_seb_payout_p) < price - 1e-12:
+                        refuse_a(f"seb_posterior_below_price:{float(eff_seb_payout_p):.3f}<{price:.3f}")
                         break
                 cost = round(price * shares, 6)
                 fee = taker_fee_usdc(price, shares, fee_rate)

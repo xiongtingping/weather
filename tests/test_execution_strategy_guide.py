@@ -241,6 +241,9 @@ assert(htmlColdCush.includes("冷上界垫"), "expected Scheme 2 cold upper cush
 assert(htmlColdCush.includes("≥0.45·σ_fut"), "expected dynamic 0.45·σ_fut pill value");
 assert(htmlColdCush.includes("冷偏移上界安全垫"), "expected Scheme 2 risk formula label");
 assert(htmlColdCush.includes("hi−μ_fut ≥ 0.45·σ_fut"), "expected Scheme 2 untruncated risk formula");
+assert(htmlColdCush.includes("min(1,σ²_P0/σ²_fut)"), "expected exact I-1a precision ratio pill formula");
+assert(htmlColdCush.includes("g = min(1, σ²_P0 / σ²_fut)"), "expected exact I-1a risk formula");
+assert(!htmlColdCush.includes("Med_s") && !htmlColdCush.includes("站点中位方差"), "must not render misleading Med_s text");
 assert(!/NaN|undefined/.test(htmlColdCush));
 assert.equal(sdRefusalZh("cold_upper_cushion_thin:+0.24sig<0.45sig"), "冷偏移距上界安全垫不足 (+0.24sig<0.45sig)");
 

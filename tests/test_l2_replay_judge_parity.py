@@ -736,5 +736,94 @@ def test_optimize_joint_portfolio_enforces_cold_upper_cushion_parity() -> None:
     assert len(res_safe["by_lane"]["OBS_A"]) == 1
 
 
+def test_optimize_joint_portfolio_matches_live_s1_8_wind_and_0999_recycle_friction() -> None:
+    """`optimize_joint_portfolio_l2` must share `obs_vs_fc_shift_lane`'s exact S1-8 `mkt_mode` wind
+    direction helper and `0.999` (`0.001`-tick) recycle-friction net-edge deduction."""
+    ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {"<=18°C": [None, 18.5], "19°C": [18.5, 19.5], "20°C": [19.5, 20.5], ">=21°C": [20.5, None]},
+    )
+    day, st, H, sub = "2026-10-19", "LIMC", 12, 0
+    p0_probs = {"<=18°C": 0.05, "19°C": 0.25, "20°C": 0.55, ">=21°C": 0.15}
+    joint = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities={"<=18°C": 0.10, "19°C": 0.55, "20°C": 0.25, ">=21°C": 0.10},
+        p_seb={"<=18°C": 0.10, "19°C": 0.55, "20°C": 0.25, ">=21°C": 0.10},
+        mu_fut_c=19.0,
+        tau=0.40,
+    )
+
+    # 1) S1-8 wind parity: z_a=-1 (target "19°C" idx=1 < P0 "20°C" idx=2), while market crashed to "<=18°C" (mkt_mode_idx=0).
+    # Because target idx 1 > mkt_mode_idx 0, wind_dir=+1 -> cold wind -0.05 MUST be blocked in L2 judge just like production!
+    bk_s18 = {
+        "ticks": (0.01, 0.01, 0.01, 0.01),
+        "asks": (0.55, 0.22, 0.15, 0.08),
+        "bids": (0.53, 0.20, 0.13, 0.06),
+        "ask_lvls": (((0.55, 50.0),), ((0.22, 50.0),), ((0.15, 50.0),), ((0.08, 50.0),)),
+        "bid_lvls": (((0.53, 50.0),), ((0.20, 50.0),), ((0.13, 50.0),), ((0.06, 50.0),)),
+        "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+        "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+        "local_minute": 3,
+    }
+    fr_s18 = {
+        "tau": 0.40, "hours_to_peak": 2.5, "p_peak_locked": 0.10, "peak_regime": "NORMAL_SOLAR",
+        "post_pk_adv": 0.0, "rmax_c": 18.2, "raw_cool_c": 0.0, "p0_mu_c": 20.0,
+        "delta_total_c": -1.0, "mu_fut_c": 19.0, "rad_forcing_c": -0.10, "wind_forcing_c": -0.05,
+        "sigma_fut_c": 0.70, "snow_melt_pin": 0.0,
+    }
+    panel_s18 = {
+        "frames": {(st, day, H): fr_s18},
+        "mp_books": {(st, day, H, sub): bk_s18},
+        "sd_meta": {(st, day): {"ordered": ordered, "geom": geom, "p0_probs": p0_probs, "is_int": True, "unit": "C", "winner": 1, "season": "AUTUMN"}},
+    }
+    jc_s18 = {(st, day, H, sub): {
+        "fr": fr_s18, "ev_h": H, "ex_set": set(), "hard_ex": [], "hard_ex_set": set(),
+        "p1_vec": [0.10, 0.55, 0.25, 0.10], "pseb_vec": [0.10, 0.55, 0.25, 0.10], "joint": joint,
+        "reading": {
+            "state": "complete", "min_live_idx": 0, "p0_base_bucket": "20°C",
+            "obs_vs_p0_b": -1.0, "zone_bc": 0, "afternoon_primary_clamped": False,
+            "mkt_mode_idx": 0, "afternoon_k1_idx": 0, "afternoon_k2_idx": 1,
+        },
+        "b_rows": None,
+    }}
+    res_s18 = jpl2.simulate_joint_portfolio(
+        panel_s18, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc_s18
+    )
+    assert len(res_s18["by_lane"]["OBS_A"]) == 0
+
+    # 2) 0.999 recycle friction parity on 0.001-tick book vs 0.01-tick book:
+    # At ask=0.60, bid=0.58 (sp=0.02 -> sp_pen=0.01), req_e_a = 0.15*(1-0.60) = 0.060.
+    # Choose target_p = 0.6704:
+    # - On 0.01-tick (fric=0.0): net_e_a = 0.6704 - 0.60 - 0.01 = 0.0604 >= 0.060 -> ADMITTED
+    # - On 0.001-tick (fric=0.001): net_e_a = 0.6704*0.999 - 0.60 - 0.01 = 0.05973 < 0.060 -> REFUSED
+    def _run_borderline_tick(tk: float) -> int:
+        bk_t = {
+            "ticks": (tk, tk, tk, tk),
+            "asks": (0.04, 0.60, 0.30, 0.06),
+            "bids": (0.02, 0.58, 0.28, 0.04),
+            "ask_lvls": (((0.04, 50.0),), ((0.60, 50.0),), ((0.30, 50.0),), ((0.06, 50.0),)),
+            "bid_lvls": (((0.02, 50.0),), ((0.58, 50.0),), ((0.28, 50.0),), ((0.04, 50.0),)),
+            "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+            "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+            "local_minute": 3,
+        }
+        panel_t = {**panel_s18, "mp_books": {(st, day, H, sub): bk_t}}
+        jc_t = {(st, day, H, sub): {
+            **jc_s18[(st, day, H, sub)],
+            "pseb_vec": [0.05, 0.6704, 0.20, 0.0796],
+            "reading": {**jc_s18[(st, day, H, sub)]["reading"], "mkt_mode_idx": 1, "p0_variance_precision_ratio": 1.0},
+        }}
+        out_t = jpl2.simulate_joint_portfolio(
+            panel_t, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc_t
+        )
+        return len(out_t["by_lane"]["OBS_A"])
+
+    assert _run_borderline_tick(0.01) == 1
+    assert _run_borderline_tick(0.001) == 0
+
+
+
 
 
