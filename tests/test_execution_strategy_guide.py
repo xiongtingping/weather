@@ -15,7 +15,7 @@ const src = fs.readFileSync("scripts/dashboard_assets/app_06_station_day_sky_mos
 const sdEsc = String, sdN = String;
 const hs = {brake_mode: "p1_entropy_brake", brake_entropy_c: 0.055, min_entry_tau: 0.30, max_entry_hours_to_peak: 0.0, steady_min_kelly_f: 0.28, falling_knife_low_px_k: 0.35, require_bayes_product_dominance_1b: true, min_pair_share_ev_roi_2b: .061, stop_policy: "p1_bid_net", stop_local_hours:[10,11]};
 const D = {seb_edge_stop_lane:{settings:hs}};
-eval(src.slice(src.indexOf("function sdObsShiftPanel"), src.indexOf("function sdSky(day)")));
+eval(src.slice(src.indexOf("const SD_REFUSAL_ZH = {"), src.indexOf("function sdSky(day)")));
 for(const enabled of [true,false,true,false,true]){
   hs.enable_stop_loss = hs.enable_2b_cover = enabled;
   for(const p of [.719,.72,.721,.72,.719]){
@@ -226,6 +226,23 @@ assert(htmlNoGap.includes("10:13–20:59"), "1B with max_entry_hours_to_peak=0 m
 assert(htmlNoGap.includes("11:03–20:59"), "2B with max_entry_hours_to_peak=0 must start at tau=0.45 (11:03), not peak 14:30");
 assert(!htmlNoGap.includes("14:30–20:59"), "must not falsely clamp 1B/2B start time to predicted peak when max_entry_hours_to_peak=0");
 assert(!htmlNoGap.includes("距峰≤0h"), "must not print fake h2p<=0h tooltip");
+
+// Regression: Scheme 2 cold_upper_cushion_sigma_k_a=0.45 dynamic pill, risk rule & Chinese refusal mapping
+const htmlColdCush = sdObsShiftPanel({
+  axis: [{bucket: "12°C"}],
+  hourly_sky: {rows: skyRows},
+  stages: {P1: {stats: {mode: "12°C"}, seb: {p_peak_locked: 0.1, tau: 0.44, hours_to_peak: 3.5}}},
+  obs_vs_fc_shift: {
+    settings: {...wideSettings, allowed_units_a: ["C", "F"], min_tau_pos_a: 0.25, min_tau_neg_a: 0.25, max_tau_a: 0.55, enable_sub_lane_b: false, enable_p0_variance_precision_ratio_a: true, cold_upper_cushion_sigma_k_a: 0.45},
+    reading: {available: true, evidence_hour: 11, min_live_bucket: "11°C", seb_mode_bucket: "12°C", zone_a: -1},
+  },
+});
+assert(htmlColdCush.includes("冷上界垫"), "expected Scheme 2 cold upper cushion pill title");
+assert(htmlColdCush.includes("≥0.45·σ_fut"), "expected dynamic 0.45·σ_fut pill value");
+assert(htmlColdCush.includes("冷偏移上界安全垫"), "expected Scheme 2 risk formula label");
+assert(htmlColdCush.includes("hi−μ_fut ≥ 0.45·σ_fut"), "expected Scheme 2 untruncated risk formula");
+assert(!/NaN|undefined/.test(htmlColdCush));
+assert.equal(sdRefusalZh("cold_upper_cushion_thin:+0.24sig<0.45sig"), "冷偏移距上界安全垫不足 (+0.24sig<0.45sig)");
 
 hs.brake_entropy_c = prevHsEnt;
 delete hs.entry_local_hours;

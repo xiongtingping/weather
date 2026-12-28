@@ -78,6 +78,7 @@ def test_option1_strategy_config_and_kernel_invariants() -> None:
     assert cfg_obs["min_ask_a"] == pytest.approx(0.01)
     assert cfg_obs["logit_market_prior_lambda_a"] == pytest.approx(0.0)
     assert cfg_obs["enable_p0_variance_precision_ratio_a"] is True
+    assert cfg_obs["cold_upper_cushion_sigma_k_a"] == pytest.approx(0.45)
     assert cfg_obs["max_ask_a"] == pytest.approx(0.85)
     assert cfg["pair_min_leg_ask"] == pytest.approx(0.01)
     assert cfg["enable_zero_magic_2b_v_bracket"] is True
@@ -272,7 +273,7 @@ def test_optimize_joint_portfolio_enforces_obs_vs_p0_sign_parity() -> None:
     fr = {
         "tau": 0.35, "hours_to_peak": 3.0, "p_peak_locked": 0.20, "peak_regime": "NORMAL_SOLAR",
         "post_pk_adv": 0.0, "rmax_c": 18.0, "raw_cool_c": 0.0, "p0_mu_c": 20.0,
-        "delta_total_c": 0.05, "rad_forcing_c": -0.10, "wind_forcing_c": 0.0,
+        "delta_total_c": 0.05, "mu_fut_c": 19.0, "rad_forcing_c": -0.10, "wind_forcing_c": 0.0,
         "sigma_fut_c": 1.0, "snow_melt_pin": 0.0,
     }
     panel = {
@@ -663,6 +664,77 @@ def test_plan_i1a_obsa_variance_precision_ratio_keeps_rkpk_blocks_zggg_and_seb2b
         cfg=base_cfg,
     )
     assert sel_live["selected"] is None
+
+
+def test_optimize_joint_portfolio_enforces_cold_upper_cushion_parity() -> None:
+    """`optimize_joint_portfolio_l2` must enforce `cold_upper_cushion_sigma_k_a=0.45` on OBS_A cold shifts (`z_a < 0`)."""
+    ordered = ["<=18°C", "19°C", "20°C", ">=21°C"]
+    geom = finite_geometry(
+        ordered,
+        {"<=18°C": [None, 18.5], "19°C": [18.5, 19.5], "20°C": [19.5, 20.5], ">=21°C": [20.5, None]},
+    )
+    day = "2026-10-18"
+    st = "ZGSZ"
+    H, sub = 12, 0
+    bk = {
+        "ticks": (0.01, 0.01, 0.01, 0.01),
+        "asks": (0.05, 0.22, 0.52, 0.10),
+        "bids": (0.03, 0.20, 0.50, 0.08),
+        "ask_lvls": (((0.05, 50.0),), ((0.22, 50.0),), ((0.52, 50.0),), ((0.10, 50.0),)),
+        "bid_lvls": (((0.03, 50.0),), ((0.20, 50.0),), ((0.50, 50.0),), ((0.08, 50.0),)),
+        "bid_depth_sh": (50.0, 50.0, 50.0, 50.0),
+        "ask_drop_60m": (0.0, 0.0, 0.0, 0.0),
+        "local_minute": 3,
+    }
+    p0_probs = {"<=18°C": 0.05, "19°C": 0.25, "20°C": 0.55, ">=21°C": 0.15}
+    joint = seb_lane.compute_seb_bsm_p1_joint_belief(
+        ordered_buckets=ordered,
+        geometry=geom,
+        p1_probabilities={"<=18°C": 0.05, "19°C": 0.55, "20°C": 0.30, ">=21°C": 0.10},
+        p_seb={"<=18°C": 0.05, "19°C": 0.55, "20°C": 0.30, ">=21°C": 0.10},
+        mu_fut_c=19.2,
+        tau=0.38,
+    )
+
+    def _run_with_mu(mu_fut_val: float) -> dict:
+        fr = {
+            "tau": 0.38, "hours_to_peak": 2.8, "p_peak_locked": 0.15, "peak_regime": "NORMAL_SOLAR",
+            "post_pk_adv": 0.0, "rmax_c": 18.6, "raw_cool_c": 0.0, "p0_mu_c": 20.0,
+            "delta_total_c": -0.66, "mu_fut_c": mu_fut_val, "rad_forcing_c": -0.10, "wind_forcing_c": -0.05,
+            "sigma_fut_c": 0.68, "snow_melt_pin": 0.0,
+        }
+        panel = {
+            "frames": {(st, day, H): fr},
+            "mp_books": {(st, day, H, sub): bk},
+            "sd_meta": {(st, day): {
+                "ordered": ordered, "geom": geom, "p0_probs": p0_probs,
+                "is_int": True, "unit": "C", "winner": 1, "season": "AUTUMN",
+            }},
+        }
+        jc = {(st, day, H, sub): {
+            "fr": fr, "ev_h": H, "ex_set": set(), "hard_ex": [], "hard_ex_set": set(),
+            "p1_vec": [0.05, 0.55, 0.30, 0.10],
+            "pseb_vec": [0.05, 0.55, 0.30, 0.10],
+            "joint": joint,
+            "reading": {
+                "state": "complete", "min_live_idx": 0, "p0_base_bucket": "20°C",
+                "obs_vs_p0_b": -0.66, "zone_bc": 0, "afternoon_primary_clamped": False,
+                "mkt_mode_idx": 2, "afternoon_k1_idx": 1, "afternoon_k2_idx": 2,
+            },
+            "b_rows": None,
+        }}
+        return jpl2.simulate_joint_portfolio(
+            panel, [day], params={"pure_physical": True, "enable_seb_2b": False, "min_ask_seb": 9.9}, joint_cache=jc
+        )
+
+    # Thin upper cushion on target "19°C" (hi_c=19.5): (19.5 - 19.34) / 0.68 = 0.24σ < 0.45σ -> blocked!
+    res_thin = _run_with_mu(19.34)
+    assert len(res_thin["by_lane"]["OBS_A"]) == 0
+
+    # Sufficient upper cushion on target "19°C" (hi_c=19.5): (19.5 - 19.12) / 0.68 = 0.56σ >= 0.45σ -> admitted!
+    res_safe = _run_with_mu(19.12)
+    assert len(res_safe["by_lane"]["OBS_A"]) == 1
+
 
 
 

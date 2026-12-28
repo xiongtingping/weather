@@ -828,13 +828,14 @@ function _lcLaneLiveOnText(key){
         ? `τ∈[${tauPosL},${tauMaxL})`
         : `热τ∈[${tauPosL},${tauMaxL})/冷τ∈[${tauNegL},${tauMaxL})`;
       const varTxtA = S.enable_p0_variance_precision_ratio_a ? "、0参方差精度比I-1a" : "";
+      const cushTxtA = (S.cold_upper_cushion_sigma_k_a != null && Number(S.cold_upper_cushion_sigma_k_a) > 0) ? `、冷上界≥${Number(S.cold_upper_cushion_sigma_k_a)}σ` : "";
       const min5TxtA = S.taker_require_min_order_shares_a === false ? "、吃单免5股" : "";
       const subBTxt = S.enable_sub_lane_b === false
         ? "；双桶兜底车道已关停"
         : `；双桶兜底车道（49站 ${bProbTxt}）τ≥${S.min_tau_b ?? 0.45} 双桶≤${S.afternoon_max_pair_cost ?? 0.86}、${kBTxt}EV≥+${((S.min_seb_pair_edge_b ?? 0.04) * 100).toFixed(0)}%${s4}`;
       const unitsAL = Array.isArray(S.allowed_units_a) ? S.allowed_units_a.map(u => String(u).trim().toUpperCase()) : ["C"];
       const scopeAL = (!unitsAL.length || (unitsAL.includes("C") && unitsAL.includes("F"))) ? "全49站" : (unitsAL.length === 1 && unitsAL[0] === "C" ? "37°C站" : `°${unitsAL.join("/°")}站`);
-      return `实盘举旗时，诚实平注：早盘偏移A（${scopeAL} P_seb）${tauSpanL}${varTxtA}${min5TxtA}、${kATxt}、卖一 ${S.min_ask_a ?? 0.01}–${S.max_ask_a ?? 0.76}${subBTxt}；编排：${dedupTxt}`;
+      return `实盘举旗时，诚实平注：早盘偏移A（${scopeAL} P_seb）${tauSpanL}${varTxtA}${cushTxtA}${min5TxtA}、${kATxt}、卖一 ${S.min_ask_a ?? 0.01}–${S.max_ask_a ?? 0.76}${subBTxt}；编排：${dedupTxt}`;
     }
   }
   if(key === "seb_edge_stop"){

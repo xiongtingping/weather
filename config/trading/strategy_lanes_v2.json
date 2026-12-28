@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-26T04:18:00Z",
+  "updated_at_utc": "2026-12-28T09:55:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -80,6 +80,7 @@
       "max_ask_a": 0.85,
       "logit_market_prior_lambda_a": 0.0,
       "enable_p0_variance_precision_ratio_a": true,
+      "cold_upper_cushion_sigma_k_a": 0.45,
       "max_spread_a": 0.1,
       "spread_penalty_frac_a": 0.5,
       "spread_penalty_free_a": 0.0,
@@ -127,7 +128,7 @@
       "enabled_at_utc": "2026-12-01T13:20:00Z",
       "max_evidence_lag_hours": 0,
       "max_model_age_seconds": 600.0,
-      "note": "偏移/辅助线 v21（2026-12-26 M5 方案1 完整扩容：早盘A放开全49站°C+°F、对称τ∈[0.25,0.55)、卖一上限0.85 + 吃单免5股 + 零参方差精度比I-1a）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：早盘偏移A（全49站 °C+°F，纯 P_seb 驱动，0参方差精度比门 I-1a）：对称时相 tau∈[0.25, 0.55)，1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.85]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
+      "note": "偏移/辅助线 v22（2026-12-28 方案2 冷偏移波动率弹性上界安全垫 cold_upper_cushion_sigma_k_a=0.45：在 M5 全49站°C+°F、对称τ∈[0.25,0.55)、卖一上限0.85 + 吃单免5股 + 零参方差精度比I-1a 基础上，要求冷偏移 z<0 无截断物理中心距目标桶上方+0.5结算边界 hi_c - mu_fut_c >= 0.45*sigma_fut_c，纯 P_seb 零 P1 耦合，防晨雾/浅逆温贴线被午后升温冲破）：全 A/B 强制当小时新鲜证据（max_evidence_lag_hours=0）、MADIS 5m 破桶门、缺买盘 Fail-Closed，诚实平注（1.5U）。同轮顺序 早盘偏移A -> 众数桶车道（双桶兜底已关停）：1-DOF 凯利 0.15*(1-ask)，纯线性点差扣减 0.50*sp（spread_penalty_free_a=0），ask∈[0.01, 0.85]，max_spread_a=0.10，保留风场方向确认（require_wind_agreement_a=true），与众数桶车道完全解耦。"
     },
     "seb_edge_stop": {
       "enabled": true,

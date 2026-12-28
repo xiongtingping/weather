@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "773c1b5bc535daa7e562d00c83ed7e07cde7b9581bf0a4872b78d5cf9c8060e6"
+EXPECTED_LANES_V2_SHA256 = "d8b87d7aa496f46d8994a5cbc2b3c87d63de54b24fbc34f73bfe42c56b59c656"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -48,6 +48,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert seb_v1["min5_post_rounding_net_ev_filter"] is False
     assert seb_v1["min_ask"] == pytest.approx(0.01)
     assert seb_v1["min_model_confirm_edge"] == pytest.approx(0.0)
+    assert v1["lanes"]["obs_vs_fc_shift"]["cold_upper_cushion_sigma_k_a"] == pytest.approx(0.0)
 
     v2 = strategy_lanes.load_strategy_lanes(LANES_V2_PATH)
     assert v2["source"] == "file"
@@ -75,6 +76,7 @@ def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() ->
     assert obs_v2["min_ask_a"] == pytest.approx(0.01)
     assert obs_v2["logit_market_prior_lambda_a"] == pytest.approx(0.0)
     assert obs_v2["enable_p0_variance_precision_ratio_a"] is True
+    assert obs_v2["cold_upper_cushion_sigma_k_a"] == pytest.approx(0.45)
 
 
 def test_strategy_lanes_pointer_resolution_precedence_and_30s_rollback(

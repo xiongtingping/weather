@@ -829,6 +829,7 @@ function sdEvidence(day){
     : `热[${execTauPosA},${execMaxTauA})/冷[${execTauNegA},${execMaxTauA})`;
   const execATags = [
     execObsS.enable_p0_variance_precision_ratio_a ? "0参方差精度比 I-1a" : "",
+    (execObsS.cold_upper_cushion_sigma_k_a != null && Number(execObsS.cold_upper_cushion_sigma_k_a) > 0) ? `冷上界≥${Number(execObsS.cold_upper_cushion_sigma_k_a)}σ` : "",
     execTauATxt,
     execObsS.taker_require_min_order_shares_a === false ? "吃单免5股" : "",
     "P_seb单桶",
@@ -1043,6 +1044,8 @@ const SD_REFUSAL_ZH = {
   zone_0_locked_for_hour: "本小时0桶已锁",
   obs_vs_p0_mismatch: "实况偏离方向不一致",
   cold_shift_tau_too_early: "偏冷信号过早(τ不足)",
+  cold_upper_cushion_thin: "冷偏移距上界安全垫不足",
+  cold_upper_cushion_inputs_missing: "冷偏移上界安全垫缺参数",
   max_orders_reached: "同桶订单数达上限",
   target_is_mkt_mode: "目标桶即市场众数",
   target_past_mkt_mode: "目标桶越过市场众数",
@@ -1219,6 +1222,7 @@ function sdObsShiftPanel(day){
   const maxPairB = S.afternoon_max_pair_cost != null ? Number(S.afternoon_max_pair_cost) : 0.86;
   const enableB = S.enable_sub_lane_b !== false;
   const hasVarGateA = S.enable_p0_variance_precision_ratio_a === true;
+  const coldCushSigKA = (S.cold_upper_cushion_sigma_k_a != null && Number(S.cold_upper_cushion_sigma_k_a) > 0) ? Number(S.cold_upper_cushion_sigma_k_a) : 0;
   const enableC = S.enable_sub_lane_c === true;
   const maxSC = S.postpeak_max_signal_s_c != null ? Number(S.postpeak_max_signal_s_c) : 0.35;
   const minCoolC = S.postpeak_min_cooling_c != null ? Number(S.postpeak_min_cooling_c) : 0.4;
@@ -2139,7 +2143,10 @@ function sdObsShiftPanel(day){
     const invTipM = HS.mode_inversion_1b_veto_to_2b
       ? (HS.mode_inversion_1b_bayes_kelly_bypass ? " · 0魔数众数倒挂门(π_Bayes≥1−f_K不跌直通)" : " · 0魔数众数倒挂门")
       : "";
-    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · ${tauATipSpan} · 仅 37 °C 站）：P_seb 概率众数偏移${hasVarGateA ? " · 0参方差精度比门(σ²_P0≤Med_s)·λ_A=0" : ""}${noMin5TipA} · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
+    const unitsTipA = Array.isArray(S.allowed_units_a) ? S.allowed_units_a.map(u => String(u).trim().toUpperCase()).filter(Boolean) : [];
+    const scopeTipA = (!unitsTipA.length || (unitsTipA.includes("C") && unitsTipA.includes("F"))) ? "全 49 站 (°C+°F)" : `仅 °${unitsTipA.join("/°")} 站`;
+    const coldCushTipA = coldCushSigKA > 0 ? ` · 冷上界安全垫 hi−μ_fut≥${coldCushSigKA}·σ_fut` : "";
+    const tipA = `早盘偏移A（本站当地 ${dynSchedA.label} · ${tauATipSpan} · ${scopeTipA}）：P_seb 概率众数偏移${hasVarGateA ? " · 0参方差精度比门(σ²_P0≤Med_s)·λ_A=0" : ""}${coldCushTipA}${noMin5TipA} · ΔP≥+${(minLeadA * 100).toFixed(0)}% · 凯利≥${((S.min_kelly_f_a ?? 0.15) * 100).toFixed(0)}%·(1−ask) · 卖一 ${minAskA.toFixed(2)}–${maxAskA.toFixed(2)} · 平注 ${fmtUsd(S.stake_usdc_a ?? 1)}`;
     const tipB = `双桶兜底车道（当地 ${fmtHrs(S.entry_local_hours_b, [9, 20])} · τ≥${S.min_tau_b ?? 0.45} · 49 站 · ${S.use_pure_p1_b !== false ? "纯P1补位让行" : "双桶"}）：纠缠活桶双腿 · ask≥${fmtAsk(S.afternoon_min_leg_ask ?? 0.15)} · 合计 ≤ ${maxPairB.toFixed(2)}${s4TipB} · 合计 ≤ ${fmtUsd(S.afternoon_max_pair_notional_usdc ?? 5.5)}`;
     const tipM = `众数桶车道（单一 τ≥${HS.min_entry_tau ?? 0.30} · 49 站 · dedup=${HS.dedup_mode || "none"}）：${hybPExecDesc} · 卖一 ${hybMinAsk.toFixed(2)}–${hybMaxAsk.toFixed(2)} (平注 ${fmtUsd(HS.stake_usdc ?? 3)} · ≤${HS.max_entries_per_station_day ?? 2}轮) · 凯利≥${(steadyMinKellyF * 100).toFixed(0)}% · 跌刀k=${fkLowK}${invTipM}${HS.require_bayes_product_dominance_1b ? " · 0参乘积占优门" : ""} · 止损 ${HS.enable_stop_loss === false ? "关" : `开(${HS.stop_policy || "p1_bid_net"})`}`;
 
@@ -2587,12 +2594,13 @@ function sdObsShiftPanel(day){
       pills: [
         ...tauPillA,
         ...(hasVarGateA ? [pill("精度门", "0参 σ²_P0≤Med_s (I-1a)")] : []),
+        ...(coldCushSigKA > 0 ? [pill("冷上界垫", `≥${coldCushSigKA}·σ_fut`)] : []),
         pill("卖一", `${fmtAsk(S.min_ask_a)}–${fmtAsk(S.max_ask_a)}`),
         pill("平注", `${fmtUsd(S.stake_usdc_a)}${S.taker_require_min_order_shares_a === false ? " · 免5股" : ""}`),
       ],
       rows: [
         row("信号", `<b>P_seb</b> 众数偏离 ${sdEsc(baseLabelShort)} <b class="mono">${sdEsc(zonesA)}</b> 档（领先 <b class="mono">≥${sdEsc(fmtPct(S.min_seb_shift_lead_a))}</b>${S.record_zone_zero_control ? "，0 档仅对照" : ""}）；${sdEsc(agreeItemsA.join("、"))}不得反向`),
-        row("风控", `${hasVarGateA ? `0参方差精度比门 <b class="mono">σ²_P0 ≤ 站点中位方差（λ_A=0 零盘口收缩）</b> · ` : ""}点差 <b class="mono">≤${sdEsc(fmtAsk(S.max_spread_a))}</b> · 深度 <b class="mono">≥${sdEsc(fmtUsd(S.min_ask_depth_usdc_a))}</b> · 门槛 <b class="mono">${sdEsc(edgeFormulaA)}</b>`),
+        row("风控", `${hasVarGateA ? `0参方差精度比门 <b class="mono">σ²_P0 ≤ 站点中位方差（λ_A=0 零盘口收缩）</b> · ` : ""}${coldCushSigKA > 0 ? `冷偏移上界安全垫 <b class="mono">hi−μ_fut ≥ ${coldCushSigKA}·σ_fut</b> · ` : ""}点差 <b class="mono">≤${sdEsc(fmtAsk(S.max_spread_a))}</b> · 深度 <b class="mono">≥${sdEsc(fmtUsd(S.min_ask_depth_usdc_a))}</b> · 门槛 <b class="mono">${sdEsc(edgeFormulaA)}</b>`),
       ],
       foot: holdFoot,
     });

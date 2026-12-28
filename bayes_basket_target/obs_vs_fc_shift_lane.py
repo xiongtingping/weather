@@ -1622,6 +1622,7 @@ def _latest_v10_physical_inputs(
         "wind_forcing_c": wind_forcing_c,
         "upper_air_forcing_c": upper_air_forcing_c,
         "sigma_fut_c": sigma_fut_c,
+        "mu_fut_c": mu_fut_seb if mu_fut_seb is not None else mu_fut_eff_c,
         "mu_fut_eff_c": mu_fut_eff_c,
         "sigma_fut_eff_c": sigma_fut_eff_c,
         "cooling_from_peak_c": cool_c,
@@ -1881,6 +1882,8 @@ _STRATEGY_LOCK_REFUSAL_PREFIXES: tuple[str, ...] = (
     "prev_hour_evidence_missing",
     "seb_mode_unshifted",
     "seb_shift_lead_weak",
+    "cold_upper_cushion_thin",
+    "cold_upper_cushion_inputs_missing",
 )
 
 
@@ -2437,6 +2440,76 @@ def sublane_a_cold_shift_solar_tau_refusal(
         return None
     if tv < min_t - 1e-9:
         return f"cold_shift_tau_too_early:{tv:.3f}<{min_t:.2f}"
+    return None
+
+
+def bucket_upper_settlement_boundary_c(
+    geometry: Mapping[str, Any] | None,
+    bucket: str,
+) -> float | None:
+    """Resolve finite upper settlement boundary (degC) of ``bucket`` from canonical geometry.
+
+    Returns ``None`` when ``bucket`` is an open-upper-tail bucket (e.g. ``>= X``) or geometry
+    cannot resolve ``bucket``. Never hardcodes 1 degC / 2 degF bucket widths.
+    """
+    if not isinstance(geometry, Mapping) or not bucket:
+        return None
+    ordered_raw = geometry.get("ordered_buckets")
+    if isinstance(ordered_raw, Sequence) and not isinstance(ordered_raw, (str, bytes)):
+        ordered = [str(x) for x in ordered_raw]
+        if bucket in ordered:
+            idx = ordered.index(bucket)
+            _, upper_open = _open_ends(geometry, ordered)
+            if idx == len(ordered) - 1 and upper_open:
+                return None
+            shi = geometry.get("shi")
+            if isinstance(shi, Sequence) and idx < len(shi):
+                hi_v = _finite_float(shi[idx])
+                if hi_v is not None:
+                    return float(hi_v)
+    ivs = geometry.get("bucket_intervals_c")
+    if isinstance(ivs, Mapping) and bucket in ivs:
+        pair = ivs.get(bucket)
+        if isinstance(pair, Sequence) and len(pair) >= 2 and pair[1] is not None:
+            hi_iv = _finite_float(pair[1])
+            if hi_iv is not None:
+                return float(hi_iv)
+    return None
+
+
+def sublane_a_cold_upper_cushion_refusal(
+    *,
+    zone: int,
+    bucket: str,
+    geometry: Mapping[str, Any] | None,
+    mu_fut_c: float | None,
+    sigma_fut_c: float | None,
+    cushion_sigma_k: float | None,
+    overnight_locked: bool = False,
+) -> str | None:
+    """Volatility-adaptive upper +0.5 settlement-boundary safety cushion for Sub-lane A cold shifts (``z < 0``).
+
+    Enforces ``(hi_c - mu_fut_c) >= cushion_sigma_k * max(0.15, sigma_fut_c)`` using the untruncated
+    Stage-A physical center ``mu_fut_c`` (pure ``P_seb`` physics, zero ``P1`` double-counting, immune
+    to lower dead-bucket truncation pileup). Exempts warm shifts (``z > 0``) and overnight frontal
+    peak-locked trajectories.
+    """
+    if int(zone) >= 0 or overnight_locked:
+        return None
+    k_val = _finite_float(cushion_sigma_k)
+    if k_val is None or k_val <= 0.0:
+        return None
+    hi_c = bucket_upper_settlement_boundary_c(geometry, str(bucket))
+    if hi_c is None:
+        return None
+    mu_val = _finite_float(mu_fut_c)
+    sf_val = _finite_float(sigma_fut_c)
+    if mu_val is None or sf_val is None or sf_val <= 0.0:
+        return "cold_upper_cushion_inputs_missing"
+    eff_sig = max(0.15, float(sf_val))
+    cush_sig = (float(hi_c) - float(mu_val)) / eff_sig
+    if cush_sig < float(k_val) - 1e-9:
+        return f"cold_upper_cushion_thin:{cush_sig:+.2f}sig<{float(k_val):.2f}sig"
     return None
 
 
@@ -3426,7 +3499,24 @@ def plan_obs_vs_fc_shift(
                     features_payload_a["zone_label"] = ZONE_LABELS[int(z)]
                     common_a["zone"] = int(z)
                     common_a["zone_label"] = ZONE_LABELS[int(z)]
-                    common_a["features_json"] = json.dumps(features_payload_a, ensure_ascii=False, sort_keys=True)
+
+                mu_fut_a = _finite_float(inputs.get("mu_fut_c"))
+                if mu_fut_a is None:
+                    mu_fut_a = _finite_float(inputs.get("mu_fut_eff_c"))
+                if mu_fut_a is None:
+                    mu_fut_a = _finite_float(reading.get("implied_tmax_c"))
+                sig_fut_a = _finite_float(inputs.get("sigma_fut_c"))
+                if sig_fut_a is None:
+                    sig_fut_a = _finite_float(reading.get("sigma_fut_c"))
+                hi_bound_a = bucket_upper_settlement_boundary_c(inputs.get("geometry"), bucket)
+                features_payload_a["mu_fut_c"] = round(float(mu_fut_a), 4) if mu_fut_a is not None else None
+                features_payload_a["bucket_upper_c"] = round(float(hi_bound_a), 4) if hi_bound_a is not None else None
+                if hi_bound_a is not None and mu_fut_a is not None:
+                    cush_c_a = float(hi_bound_a) - float(mu_fut_a)
+                    features_payload_a["cold_upper_cushion_c"] = round(cush_c_a, 4)
+                    if sig_fut_a is not None and sig_fut_a > 0.0:
+                        features_payload_a["cold_upper_cushion_sig"] = round(cush_c_a / max(0.15, float(sig_fut_a)), 4)
+                common_a["features_json"] = json.dumps(features_payload_a, ensure_ascii=False, sort_keys=True)
 
                 quote = yes_quote(rows_by_bucket.get(bucket))
                 top_shares, top_usdc = ask_top_depth(rows_by_bucket.get(bucket))
@@ -3539,6 +3629,18 @@ def plan_obs_vs_fc_shift(
                 )
                 if cold_tau_ref is not None:
                     refuse_a(cold_tau_ref)
+                    break
+                cold_cush_ref = sublane_a_cold_upper_cushion_refusal(
+                    zone=int(z),
+                    bucket=bucket,
+                    geometry=inputs.get("geometry"),
+                    mu_fut_c=mu_fut_a,
+                    sigma_fut_c=sig_fut_a,
+                    cushion_sigma_k=_finite_float(cfg.get("cold_upper_cushion_sigma_k_a")),
+                    overnight_locked=overnight_locked_obs,
+                )
+                if cold_cush_ref is not None:
+                    refuse_a(cold_cush_ref)
                     break
                 h2p_a_ref = sublane_a_shift_horizon_refusal(
                     zone=int(z),

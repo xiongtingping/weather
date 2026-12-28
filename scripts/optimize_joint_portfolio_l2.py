@@ -415,6 +415,12 @@ def simulate_joint_portfolio(
     enable_p0_var_prec_a = bool(
         p.get("enable_p0_variance_precision_ratio_a", cfg_obs.get("enable_p0_variance_precision_ratio_a", False))
     )
+    cold_cush_sig_k_a = max(
+        0.0,
+        float(p.get("cold_upper_cushion_sigma_k_a", cfg_obs.get("cold_upper_cushion_sigma_k_a", 0.0)) or 0.0),
+    )
+    raw_zones_a = p.get("live_zones_a", cfg_obs.get("live_zones_a"))
+    live_zones_a = {int(z) for z in (raw_zones_a if raw_zones_a is not None else (-2, -1, 1, 2))}
     min_edge_a_first = float(p.get("min_seb_edge_10h_a", cfg_obs.get("min_seb_edge_10h_a", 0.0) or 0.0))
     min_edge_a_rest = float(p.get("min_seb_edge_a", cfg_obs.get("min_seb_edge_a", 0.0) or 0.0))
     min_kelly_f_a = float(p.get("min_kelly_f_a", cfg_obs.get("min_kelly_f_a", 0.0) or 0.0))
@@ -724,6 +730,21 @@ def simulate_joint_portfolio(
                                     cold_ref = "cold_shift_h2p_too_early"
                                 elif (not pure_phys) and H < min_h_neg_a:
                                     cold_ref = "cold_shift_before_min_hour"
+                                if cold_ref is None and cold_cush_sig_k_a > 0.0:
+                                    mu_fut_chk = (
+                                        float(fr["mu_fut_c"])
+                                        if fr.get("mu_fut_c") is not None
+                                        else (float(fr["p0_mu_c"]) + float(fr["delta_total_c"]))
+                                    )
+                                    cold_ref = obs_lane.sublane_a_cold_upper_cushion_refusal(
+                                        zone=z_a,
+                                        bucket=bkt_a,
+                                        geometry=geom,
+                                        mu_fut_c=mu_fut_chk,
+                                        sigma_fut_c=fr["sigma_fut_c"],
+                                        cushion_sigma_k=cold_cush_sig_k_a,
+                                        overnight_locked=overnight_locked,
+                                    )
                             elif z_a > 0:
                                 if h2p_val is not None and float(h2p_val) > max_h2p_pos_a + 1e-9 and not overnight_locked:
                                     cold_ref = "warm_shift_h2p_too_early"
@@ -758,7 +779,7 @@ def simulate_joint_portfolio(
                             sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
                             sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
                             if (
-                                z_a in {-2, -1, 1, 2} and cold_ref is None and not conflict_a
+                                z_a in live_zones_a and cold_ref is None and not conflict_a
                                 and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
                                 and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
                                 and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12

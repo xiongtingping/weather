@@ -3682,3 +3682,182 @@ def test_obs_a_plan2_sky_off_and_parameterized_spread_penalty(tmp_path: Path, mo
     assert 'cfg_obs.get("min_seb_shift_lead_a"' in src_ojp
     assert "0.5 * max(0.0, sp_a - 0.02)" not in src_ojp
     assert "0.5 * max(0.0, sp_a - 0.02)" not in inspect.getsource(L.execute_obs_vs_fc_shift)
+
+
+def test_sublane_a_cold_upper_cushion_helper_c_and_f_and_exemptions() -> None:
+    """Scheme 2 guard: `bucket_upper_settlement_boundary_c` and `sublane_a_cold_upper_cushion_refusal`
+    resolve exact °C / °F upper settlement boundaries dynamically and exempt warm shifts / overnight locks."""
+    # 1) °C finite bucket vs open upper tail
+    assert L.bucket_upper_settlement_boundary_c(GEOM_C, "20°C") == pytest.approx(20.5)
+    assert L.bucket_upper_settlement_boundary_c(GEOM_C, "<=18°C") == pytest.approx(18.5)
+    assert L.bucket_upper_settlement_boundary_c(GEOM_C, ">=24°C") is None
+
+    # 2) US ASOS °F 2°F bucket ("66-67°F" settles up to 67.5°F = 19.7222°C)
+    hi_f_c = (67.5 - 32.0) * 5.0 / 9.0
+    assert L.bucket_upper_settlement_boundary_c(GEOM_F, "66-67°F") == pytest.approx(hi_f_c)
+    assert L.bucket_upper_settlement_boundary_c(GEOM_F, ">=72°F") is None
+
+    # 3) ZGSZ-style thin margin: (20.5 - 20.34) / 0.68 = +0.2353σ < 0.45σ -> blocked
+    ref_thin = L.sublane_a_cold_upper_cushion_refusal(
+        zone=-1,
+        bucket="20°C",
+        geometry=GEOM_C,
+        mu_fut_c=20.34,
+        sigma_fut_c=0.68,
+        cushion_sigma_k=0.45,
+    )
+    assert ref_thin == "cold_upper_cushion_thin:+0.24sig<0.45sig"
+
+    # 4) WSSS-style safe margin: (20.5 - 19.95) / 0.57 = +0.9649σ >= 0.45σ -> allowed
+    assert (
+        L.sublane_a_cold_upper_cushion_refusal(
+            zone=-1,
+            bucket="20°C",
+            geometry=GEOM_C,
+            mu_fut_c=19.95,
+            sigma_fut_c=0.57,
+            cushion_sigma_k=0.45,
+        )
+        is None
+    )
+
+    # 5) KDEN-style US °F cold shift: hi_c=19.7222°C, mu_fut_c=19.41°C, sigma_fut_c=0.62°C -> 0.50σ >= 0.45σ -> allowed
+    assert (
+        L.sublane_a_cold_upper_cushion_refusal(
+            zone=-1,
+            bucket="66-67°F",
+            geometry=GEOM_F,
+            mu_fut_c=19.41,
+            sigma_fut_c=0.62,
+            cushion_sigma_k=0.45,
+        )
+        is None
+    )
+
+    # 6) Warm shift (z > 0), overnight_locked=True, or cushion_sigma_k=0.0 are exempt
+    assert (
+        L.sublane_a_cold_upper_cushion_refusal(
+            zone=+1,
+            bucket="22°C",
+            geometry=GEOM_C,
+            mu_fut_c=22.49,
+            sigma_fut_c=0.80,
+            cushion_sigma_k=0.45,
+        )
+        is None
+    )
+    assert (
+        L.sublane_a_cold_upper_cushion_refusal(
+            zone=-1,
+            bucket="20°C",
+            geometry=GEOM_C,
+            mu_fut_c=20.45,
+            sigma_fut_c=0.80,
+            cushion_sigma_k=0.45,
+            overnight_locked=True,
+        )
+        is None
+    )
+    assert (
+        L.sublane_a_cold_upper_cushion_refusal(
+            zone=-1,
+            bucket="20°C",
+            geometry=GEOM_C,
+            mu_fut_c=20.45,
+            sigma_fut_c=0.80,
+            cushion_sigma_k=0.0,
+        )
+        is None
+    )
+
+
+def test_execute_obs_vs_fc_shift_cold_upper_cushion_uses_untruncated_mu_fut_c(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end Sub-lane A verification for `cold_upper_cushion_sigma_k_a=0.45`:
+    1) Blocks thin-cushion cold shift (`mu_fut_c=20.34`, `hi_c=20.5`, `sigma_fut_c=0.68` -> `0.24σ < 0.45σ`)
+       and persists `cold_upper_cushion_sig` in `features_json`;
+    2) Admits genuine cold shift when untruncated `mu_fut_c=20.02` has `0.71σ >= 0.45σ` clearance
+       even when truncated `p0_mu_c + delta_v10_c` (`20.40°C`) sits near `20.5°C` due to floor censoring!"""
+    monkeypatch.setattr(lane_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(lane_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(L, "_cash_refusal", lambda *a, **kw: None)
+    monkeypatch.setattr(L, "assert_mos_current_root", lambda *a, **kw: None)
+
+    cfg = {
+        **strategy_lanes.load_strategy_lanes()["lanes"][L.LANE],
+        "enabled": True,
+        "live_ws_book": False,
+        "cold_upper_cushion_sigma_k_a": 0.45,
+    }
+    seb_vec_cold = [0.03, 0.14, 0.52, 0.21, 0.07, 0.02, 0.01]  # mode = "20°C" (z = -1 vs P0_mu=21.0 -> "21°C")
+
+    # Case 1: Untruncated mu_fut_c = 20.34 -> (20.5 - 20.34)/0.68 = 0.2353σ < 0.45σ -> refused!
+    c_thin = _seed_store(
+        tmp_path / "cush_thin",
+        p0_mu_c=21.0,
+        delta_v10_c=-0.66,
+        sky_forcing_c=-0.25,
+        wind_forcing_c=-0.10,
+        evidence_hour=11,
+        decision_at_utc="2026-12-01T03:05:00Z",
+        fresh_until_utc="2026-12-01T05:05:00Z",
+        book_observed_at="2026-12-01T03:06:00Z",
+        seb_probabilities_vec=seb_vec_cold,
+        sigma_fut_c=0.68,
+        seb_student_t={"canonical_pseb_vec": seb_vec_cold, "mu_fut_c": 20.34, "tau": 0.40, "hours_to_peak": 2.5},
+    )
+    r_thin = L.execute_obs_vs_fc_shift(
+        c_thin,
+        None,
+        transport=_fill_transport([]),
+        now_utc="2026-12-01T03:06:30Z",
+        live_submit_authorized=True,
+        settings=cfg,
+        admission=lambda st, c: {"admitted": True},
+        pause_flag_path=tmp_path / "no_pause",
+    )
+    assert r_thin["planned"] == 0
+    assert "cold_upper_cushion_thin:+0.24sig<0.45sig" in r_thin["refusals"]
+    feat_row = c_thin.execute(
+        f"SELECT refusal, features_json FROM {L.EVALUATION_TABLE} WHERE sub_lane=?",
+        (L.SUB_LANE_A,),
+    ).fetchone()
+    assert feat_row is not None
+    assert feat_row[0] == "cold_upper_cushion_thin:+0.24sig<0.45sig"
+    feat_doc = json.loads(feat_row[1])
+    assert feat_doc["mu_fut_c"] == pytest.approx(20.34)
+    assert feat_doc["bucket_upper_c"] == pytest.approx(20.5)
+    assert feat_doc["cold_upper_cushion_sig"] == pytest.approx((20.5 - 20.34) / 0.68, abs=1e-3)
+
+    # Case 2: Untruncated mu_fut_c = 20.02 ((20.5 - 20.02)/0.68 = 0.7059σ >= 0.45σ),
+    # while truncated implied_tmax_c = 21.0 - 0.60 = 20.40°C (only 0.15σ if truncated center were used!).
+    # Must pass and fill cleanly!
+    sent_ok: list = []
+    c_safe = _seed_store(
+        tmp_path / "cush_safe",
+        p0_mu_c=21.0,
+        delta_v10_c=-0.60,
+        sky_forcing_c=-0.25,
+        wind_forcing_c=-0.10,
+        evidence_hour=11,
+        decision_at_utc="2026-12-01T03:05:00Z",
+        fresh_until_utc="2026-12-01T05:05:00Z",
+        book_observed_at="2026-12-01T03:06:00Z",
+        seb_probabilities_vec=seb_vec_cold,
+        sigma_fut_c=0.68,
+        seb_student_t={"canonical_pseb_vec": seb_vec_cold, "mu_fut_c": 20.02, "tau": 0.40, "hours_to_peak": 2.5},
+    )
+    r_safe = L.execute_obs_vs_fc_shift(
+        c_safe,
+        None,
+        transport=_fill_transport(sent_ok),
+        now_utc="2026-12-01T03:06:30Z",
+        live_submit_authorized=True,
+        settings=cfg,
+        admission=lambda st, c: {"admitted": True},
+        pause_flag_path=tmp_path / "no_pause",
+    )
+    assert r_safe["filled"] == 1
+    assert len(sent_ok) == 1
+

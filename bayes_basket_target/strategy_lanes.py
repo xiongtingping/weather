@@ -95,6 +95,7 @@ OBS_VS_FC_SHIFT_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_ask_a": 0.76,
     "logit_market_prior_lambda_a": 0.0,
     "enable_p0_variance_precision_ratio_a": False,
+    "cold_upper_cushion_sigma_k_a": 0.0,
     "max_spread_a": 0.10,
     "spread_penalty_frac_a": 0.50,
     "spread_penalty_free_a": 0.0,

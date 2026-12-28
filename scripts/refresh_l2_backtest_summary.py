@@ -286,6 +286,8 @@ def _build_rule_label() -> str:
             parts.append(f"早盘A({scope_a}) τ[{float(tp_a):.2f}..{float(tm_a):.2f})")
     if obs.get("enable_p0_variance_precision_ratio_a"):
         parts.append("早盘偏移A零参方差精度比(I-1a)")
+    if float(obs.get("cold_upper_cushion_sigma_k_a") or 0.0) > 0.0:
+        parts.append(f"早盘A冷上界≥{float(obs['cold_upper_cushion_sigma_k_a']):g}σ")
     if obs.get("taker_require_min_order_shares_a") is False:
         st_a = obs.get("stake_usdc_a") if obs.get("stake_usdc_a") is not None else obs.get("stake_usdc", 1.5)
         parts.append(f"早盘A吃单免5股({st_a:g}U平注)")
