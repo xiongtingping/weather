@@ -86,7 +86,11 @@ def test_collect_p0_ngr_and_seb_whitebox_from_live_artifacts() -> None:
     assert mb["available"] is True
     sb = mb["seb"]
     assert sb["available"] is True
-    assert sb["posterior_version"] == "p0_seb_bayes_v37_4_hygiene_sbv4_probmix"
+    assert sb["posterior_version"] == "p0_seb_bayes_v38_0_w6_ortho_4expert_sbv4"
+    assert isinstance(sb["w6_weather_regime"], dict) and sb["w6_weather_regime"]["enabled"] is True
+    assert sb["w6_weather_regime"]["merged_with_v37_5_perturb_width"] is True
+    assert sb["w6_weather_regime"]["station_wx_count_full_sat"] == 98
+    assert len(sb["w6_weather_regime"]["wx_groups"]) == 2
     assert sb["stage_b_pooling_mode"] == "S3_SERIAL_PCHIP_D3_V32"
     assert sb["enable_d3"] is True
     assert isinstance(sb["v32_architecture"], dict)

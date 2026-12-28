@@ -2876,8 +2876,12 @@ function psebPhysicsBoard(){
         <tbody>${scaleRows}</tbody>
       </table></div>
     </div>
+    ${(SB.w6_weather_regime && SB.w6_weather_regime.enabled) ? `<div class="os-box" style="margin-top:10px;border-left:3px solid #10b981">
+      <div class="os-box-t">分站×真实物理天气相态矩阵摘要（<code>stage_a_ortho_w6_weather</code> · 快变天气双头 ${SB.w6_weather_regime.station_wx_count_full_sat ?? 98} 组 × 慢背景双头 ${FS.station_season_count ?? 98} 组 正交四专家 50:50 ProbMix · κ<sub>wx</sub>=${SB.w6_weather_regime.kappa_wx ?? 1.6}）</div>
+      <div class="scroll"><table style="width:auto"><thead><tr><th>物理天气相态</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>动态 Student-t ν</th><th>动态尺度倍率</th></tr></thead><tbody>${(SB.w6_weather_regime.wx_groups || []).map(g => `<tr><td><code>${h(g.regime)}</code> <span class="muted" style="font-size:11.5px">${h(g.label_zh || "")}</span></td><td class="mono">${g.stations} 站</td><td class="mono">${g.rho05_median == null ? "—" : Number(g.rho05_median).toFixed(3)}</td><td class="mono">${f3(g.b0_median)}°C</td><td class="mono">${g.nu_dynamic == null ? "—" : Number(g.nu_dynamic).toFixed(2)}</td><td class="mono">${g.scale_mult == null ? "—" : Number(g.scale_mult).toFixed(3) + "×"}${g.regime === "rad" ? ' <span class="muted" style="font-size:11px">(晴空收窄)</span>' : ' <span class="muted" style="font-size:11px">(锋面放宽)</span>'}</td></tr>`).join("")}</tbody></table></div>
+    </div>` : ""}
     ${seasRows ? `<div class="os-box" style="margin-top:10px">
-      <div class="os-box-t">分站×季节物理矩阵摘要（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</div>
+      <div class="os-box-t">${(SB.w6_weather_regime && SB.w6_weather_regime.enabled) ? "慢变海陆/太阳背景矩阵摘要" : "分站×季节物理矩阵摘要"}（<code>physics_by_station_season</code> · FULL_SAT ${FS.station_season_count ?? 0} 组 · 含南半球真季节站 ${h((SB.southern_hemisphere_stations || []).join(" / "))}）</div>
       <div class="scroll"><table style="width:auto"><thead><tr><th>季节分档</th><th>站数</th><th>ρ(τ=0.5) 中位</th><th>b₀ 中位</th><th>Student-t ν 中位</th></tr></thead><tbody>${seasRows}</tbody></table></div>
     </div>` : ""}
   </details>

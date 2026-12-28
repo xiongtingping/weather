@@ -441,6 +441,8 @@ def _decompose_single_head(
     params_raw: Sequence[float],
     ctx: Mapping[str, Any],
     kalman_b_hat: float,
+    *,
+    w_beta_override: float | None = None,
 ) -> dict[str, Any]:
     """Compute exact additive °C terms for one Stage-A parameter head."""
     params = np.asarray(params_raw, dtype=np.float64)
@@ -458,7 +460,7 @@ def _decompose_single_head(
     v32_1_k_pec = float(ctx["v32_1_k_pec"])
     v32_1_f_pec = float(ctx["v32_1_f_pec"])
     v32_1_g_h1 = float(ctx["v32_1_g_h1"])
-    w_beta_kf = float(ctx["w_beta_kf"])
+    w_beta_kf = float(ctx["w_beta_kf"]) if w_beta_override is None else float(w_beta_override)
     is_v34_ou_nis = bool(ctx["is_v34_ou_nis"])
 
     a0, a1, a2 = float(params[0]), float(params[1]), float(params[2])
@@ -1438,7 +1440,30 @@ def decompose_exact_mu_lock(
         and len(pc) == req_phys_dim
     )
 
-    if exact_probmix:
+    w6_cfg = artifact.get("stage_a_ortho_w6_weather") if isinstance(artifact.get("stage_a_ortho_w6_weather"), Mapping) else None
+    w6_info = None
+    if isinstance(w6_cfg, Mapping) and w6_cfg.get("enabled") is True:
+        from . import stage_a_w6_ortho_weather_experts as _w6_wx
+        w6_info = _w6_wx.compute_w6_expert_weights_and_state(artifact, infer_kwargs)
+
+    if w6_info is not None:
+        from . import stage_a_w6_ortho_weather_experts as _w6_wx
+        wb_bg = float((w6_info["bg_m_doc"].get("v34_0_p2_kalman_params") or {}).get("w_beta") or 0.0) if ctx["is_v34_ou_nis"] else 0.0
+        wb_wx = float((w6_info["wx_m_doc"].get("v34_0_p2_kalman_params_wx") or {}).get("w_beta") or 0.0) if ctx["is_v34_ou_nis"] else 0.0
+        raw_heads = [
+            (w6_info["raw_weights"][0], w6_info["p_warm"], wb_bg),
+            (w6_info["raw_weights"][1], w6_info["p_cool"], wb_bg),
+            (w6_info["raw_weights"][2], w6_info["p_rad"], wb_wx),
+            (w6_info["raw_weights"][3], w6_info["p_supp"], wb_wx),
+        ]
+        act_heads = [(float(wh), vec_h, wbh) for wh, vec_h, wbh in raw_heads if float(wh) > _w6_wx.BOUNDARY_EPS]
+        w_tot = sum(wh for wh, _, _ in act_heads)
+        decomps = [(wh / w_tot, _decompose_single_head(vec_h, ctx, kf_b_hat, w_beta_override=wbh)) for wh, vec_h, wbh in act_heads]
+        comp = {
+            k_c: sum(wn * d_h[k_c] for wn, d_h in decomps)
+            for k_c in ("rho0", "rho", "b0", "th", "tdev_term", "b0_rem", "yday_term", "kf_term", "pec_term", "slot_terms")
+        }
+    elif exact_probmix:
         ww = soft_season.compute_soft_warm_weight(
             st,
             ev_date,

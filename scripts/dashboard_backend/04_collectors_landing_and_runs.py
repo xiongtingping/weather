@@ -2360,7 +2360,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     sbv4_cal = doc.get("stage_b_v4_cal") if isinstance(doc.get("stage_b_v4_cal"), Mapping) else None
     react_mean = {int(i) for i in (ortho_v36_4.get("reactivated_mean_slots") or [])} if ortho_enabled else set()
     react_scale = {int(i) for i in (ortho_v36_4.get("reactivated_scale_slots") or [])} if ortho_enabled else set()
-    if scale_dev_mode in ("cold_dev", "abs_dev"):
+    if scale_dev_mode in ("cold_dev", "abs_dev", "abs_dev_sqrt_rem"):
         react_scale.add(5)
     ret_mean_base = set(int(i) for i in (doc.get("retired_mean_slots") or []))
     ret_mean_fs = set(int(i) for i in (doc.get("v34_full_sat_retired_mean_slots") or []))
@@ -2436,7 +2436,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     eff_scale_slot_specs: list[tuple[int, str, str, str]] = []
     for idx, code, lbl, bnd in _SEB_SCALE_SLOT_SPECS:
-        if ortho_enabled and idx == 5 and scale_dev_mode == "abs_dev":
+        if ortho_enabled and idx == 5 and scale_dev_mode == "abs_dev_sqrt_rem":
+            eff_scale_slot_specs.append((idx, "abs_tdev_bifurc", "盘中双向偏离分叉尺度 tanh(|t_dev|/2.5)·√rem (v37.5 TIER_A)", ">=0"))
+        elif ortho_enabled and idx == 5 and scale_dev_mode == "abs_dev":
             eff_scale_slot_specs.append((idx, "abs_tdev_bifurc", "盘中双向偏离分叉尺度 tanh(|t_dev|/2.5)·rem (TIER_A)", ">=0"))
         elif ortho_enabled and idx == 5 and scale_dev_mode == "cold_dev":
             eff_scale_slot_specs.append((idx, "cold_tdev_bifurc", "盘中冷偏离分叉尺度 tanh(max(0,-t_dev)/2.0)·rem (TIER_A)", ">=0"))
@@ -2966,6 +2968,62 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for seas, acc in sorted(season_acc.items())
     ]
 
+    w6_doc = doc.get("stage_a_ortho_w6_weather") if isinstance(doc.get("stage_a_ortho_w6_weather"), Mapping) else None
+    w6_enabled = bool(isinstance(w6_doc, Mapping) and w6_doc.get("enabled") is True)
+    w6_summary_out: dict[str, Any] | None = None
+    if w6_enabled and isinstance(w6_doc, Mapping):
+        w6_fs = (w6_doc.get("modes") or {}).get("FULL_SAT") or {}
+        w6_mo = (w6_doc.get("modes") or {}).get("METAR_ONLY_NO_SAT") or {}
+        wx_map_fs = w6_fs.get("physics_by_station_wx") or {}
+        st4_fs = [float(x) for x in (w6_fs.get("scale_tail_4p") or [0.0, 0.0, 1.7083, 0.0])]
+        st4_mo = [float(x) for x in (w6_mo.get("scale_tail_4p") or st4_fs)]
+        nu_clear_fs = round(2.5 + math.exp(max(-2.0, min(3.0, st4_fs[2]))), 2)
+        nu_turb_fs = round(2.5 + math.exp(max(-2.0, min(3.0, st4_fs[2] - st4_fs[3]))), 2)
+        wx_acc: dict[str, dict[str, list[float]]] = {}
+        for wk, wvec in sorted(wx_map_fs.items()):
+            if ":" not in str(wk) or not isinstance(wvec, Sequence) or len(wvec) < 49:
+                continue
+            st_c, rg_c = str(wk).split(":", 1)
+            a0w, a1w, a2w, b0w = float(wvec[0]), float(wvec[1]), float(wvec[2]), float(wvec[3])
+            zw = max(-15.0, min(15.0, a0w + 0.5 * a1w + 0.25 * a2w))
+            r05w = 1.0 / (1.0 + math.exp(-zw))
+            acc_w = wx_acc.setdefault(rg_c, {"rho05": [], "b0": []})
+            acc_w["rho05"].append(r05w)
+            acc_w["b0"].append(b0w)
+            if st_c in station_season_profiles:
+                station_season_profiles[st_c][rg_c] = {
+                    "b0": round(b0w, 4),
+                    "rho05": round(r05w, 4),
+                    "nu": nu_clear_fs if rg_c == "rad" else nu_turb_fs,
+                    "s0": round(float(wvec[33]), 4),
+                    "c_tau": round(float(wvec[34]), 4),
+                }
+        w6_summary_out = {
+            "enabled": True,
+            "schema": str(w6_doc.get("schema") or "stage_a_w6_ortho_4expert_wx_v1"),
+            "wx_share": float(w6_doc.get("wx_share", 0.50)),
+            "kappa_wx": float(w6_doc.get("kappa_wx", 1.60)),
+            "merged_with_v37_5_perturb_width": bool(w6_doc.get("merged_with_v37_5_perturb_width")),
+            "station_wx_count_full_sat": len(wx_map_fs),
+            "scale_tail_4p_full_sat": [round(x, 4) for x in st4_fs],
+            "scale_tail_4p_metar_only": [round(x, 4) for x in st4_mo],
+            "nu_clear_full_sat": nu_clear_fs,
+            "nu_turb_full_sat": nu_turb_fs,
+            "wx_groups": [
+                {
+                    "regime": rg_k,
+                    "label_zh": "辐射深混合相 (晴空/干爽/深BLH)" if rg_k == "rad" else "锁盖云雨受抑相 (低云/高湿/浅逆温)",
+                    "stations": len(wx_acc[rg_k]["rho05"]),
+                    "rho05_median": _med(wx_acc[rg_k]["rho05"], 3),
+                    "b0_median": _med(wx_acc[rg_k]["b0"], 3),
+                    "nu_dynamic": nu_clear_fs if rg_k == "rad" else nu_turb_fs,
+                    "scale_mult": round(math.exp(st4_fs[0]), 3) if rg_k == "rad" else round(math.exp(st4_fs[1]), 3),
+                }
+                for rg_k in ("rad", "supp")
+                if rg_k in wx_acc
+            ],
+        }
+
     v32_arch = doc.get("v32_architecture") if isinstance(doc.get("v32_architecture"), Mapping) else {}
     v31_arch = doc.get("v31_architecture") if isinstance(doc.get("v31_architecture"), Mapping) else {}
     v27_arch = doc.get("v27_architecture") if isinstance(doc.get("v27_architecture"), Mapping) else {}
@@ -3235,7 +3293,9 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "a2floor_params": doc.get("a2floor_params") or {},
         "stage_a_summary_short": (
             (
-                f"Stage-A v37.3 + Stage-B v4 (去双重锐化 {sbv4_cal.get('arm_id', 'SBv4')} + 清障退φ[7]/φ[18]无底薪/φ[23]归平流 · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                f"Stage-A v38.0 (正交四专家天气相态 rad/supp × 慢背景 warm/cool + 4参动态尺度/肥尾律 + v37.5 √rem/NIS扰动宽度) + Stage-B v4 ({sbv4_cal.get('arm_id', 'SBv4')} · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
+                if (w6_enabled and ortho_enabled and sbv4_cal is not None)
+                else f"Stage-A v37.3 + Stage-B v4 (去双重锐化 {sbv4_cal.get('arm_id', 'SBv4')} + 清障退φ[7]/φ[18]无底薪/φ[23]归平流 · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and sbv4_cal is not None)
                 else f"Stage-A v37.3 (清障退φ[7]/φ[18]无底薪/φ[23]归平流 · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (phi7_mode == "retire" or phi18_mode == "nobase" or phi13_mode == "retire"))
@@ -3246,7 +3306,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                 else f"Stage-A v36.8 (新气象原生槽 φ[{','.join(str(i) for i in sorted(react_mean & {15, 17, 23, 25}))}] + 双向偏离尺度 xsc[5] + 退 φ[4,6] · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
                 if (ortho_enabled and (wspd_anom_mode != "legacy" or dp_syn_mode != "legacy" or dtd_rise_mode != "legacy"))
                 else "Stage-A v36.7 (双向偏离分叉尺度 xsc[5] + 退 φ[4,6] 去重 · 20 活跃单调槽 + 11 尺度槽)"
-                if (ortho_enabled and scale_dev_mode in ("abs_dev", "cold_dev"))
+                if (ortho_enabled and scale_dev_mode in ("abs_dev", "cold_dev", "abs_dev_sqrt_rem"))
                 else "Stage-A v36.6 (实况确认高空暖/冷平流镜像 φ[20,21] + 盆地封盖 φ[10] + 午后反弹 φ[14] · 22 活跃单调槽 · 0 越位警报)"
                 if (ortho_enabled and warm_adv_mode in ("obs_cap20", "obs_nocap") and 21 in react_mean)
                 else "Stage-A v36.5 (正交盆地封盖 φ[10] + 午后反弹 φ[14] + 实况冷平流 φ[21] · 22 活跃单调槽)"
@@ -3318,6 +3378,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "scale_slots": scale_slots,
         "pool_slots": pool_slots,
         "season_summary": season_summary,
+        "w6_weather_regime": w6_summary_out,
         "four_gate": fg_out,
     }
 

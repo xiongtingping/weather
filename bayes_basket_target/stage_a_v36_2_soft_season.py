@@ -268,6 +268,12 @@ def maybe_infer_exact_probmix(infer_fn: Any, raw_locals: Mapping[str, Any]) -> d
         _INFER_PARAM_NAMES = frozenset(inspect.signature(infer_fn).parameters.keys())
 
     art = raw_locals.get("artifact")
+    w6_cfg = art.get("stage_a_ortho_w6_weather") if isinstance(art, Mapping) else None
+    if isinstance(w6_cfg, Mapping) and w6_cfg.get("enabled") is True:
+        from . import stage_a_w6_ortho_weather_experts as _w6_wx
+        _w6_out = _w6_wx.maybe_infer_w6_4expert_probmix(infer_fn, raw_locals)
+        if _w6_out is not None:
+            return _w6_out
     ss_cfg = art.get("stage_a_soft_season") if isinstance(art, Mapping) else None
     if not isinstance(ss_cfg, Mapping) or ss_cfg.get("enabled") is not True or ss_cfg.get("mode") != EXACT_PROBMIX_MODE:
         return None

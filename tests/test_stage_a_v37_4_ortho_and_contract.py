@@ -140,8 +140,11 @@ def test_v37_4_production_artifact_contract_hygiene_and_config_pointer() -> None
     art = json.loads(V37_4_ART_PATH.read_text(encoding="utf-8"))
 
     seb_p1.validate_artifact(art, strict_dual_mode_stage_a=True)
-    assert prod_cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v37_4_hygiene_sbv4_probmix.json"
-    assert prod_cfg["seb_artifact_content_sha256"] == art["content_sha256"]
+    active_seb_path = REPO_ROOT / str(prod_cfg["seb_artifact_path"])
+    assert active_seb_path.is_file()
+    active_seb_art = json.loads(active_seb_path.read_text(encoding="utf-8"))
+    seb_p1.validate_artifact(active_seb_art, strict_dual_mode_stage_a=True)
+    assert prod_cfg["seb_artifact_content_sha256"] == active_seb_art["content_sha256"]
 
     oc = art["stage_a_ortho_v36_4"]
     assert oc["enabled"] is True

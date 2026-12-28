@@ -789,7 +789,7 @@ def build_post_cutoff_l2_panel(
         "effective_blind_cutoff": eff_cut,
         "active_posterior_version": cut_info["posterior_version"],
         "active_artifact_sha256": cut_info["artifact_sha256"],
-        "n_ssot_settled_scopes": len(settled),
+        "n_ssot_settled_scopes": len(settled_scopes),
         "full_days": full_days,
         "all_settled_days": all_settled_days,
         "station_counts_by_day": panel["station_counts_by_day"],
