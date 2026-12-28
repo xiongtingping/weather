@@ -36,17 +36,21 @@ trap 'rm -f "$LOG_TMP"' EXIT
 rc=0
 nice -n 15 "$PY" scripts/build_live_regime_l2_v29_panel.py --auto --non-blocking-lock --workers 3 2>&1 | tee "$LOG_TMP" || rc=${PIPESTATUS[0]}
 if [ "$rc" -eq 0 ]; then
-  # Automatically keep live_regime_l2_clob_backtest_summary.json synced with the active panel + lane config.
+  # Automatically keep both the strictly post-cutoff (> pool_train_cutoff) real L2 blind panel
+  # and live_regime_l2_clob_backtest_summary.json synced with the active panel + lane config.
   if grep -q "sync_lock_busy" "$LOG_TMP"; then
     exit 0
   fi
+  nice -n 15 "$PY" scripts/build_post_cutoff_l2_blind_panel.py --auto 2>&1 | tee "$LOG_TMP" || true
   bt_rc=0
   nice -n 15 "$PY" scripts/refresh_l2_backtest_summary.py --auto 2>&1 | tee "$LOG_TMP" || bt_rc=${PIPESTATUS[0]}
   exit "$bt_rc"
 else
-  # Unmounted external HDD must not page as a daemon crash or clobber existing panels.
+  # Even if the external HDD for the 60d historical panel is unmounted, still keep the hot SSD
+  # post-cutoff blind panel synced without clobbering existing panels.
   if grep -q "zero_leakage_cold_db_unavailable" "$LOG_TMP"; then
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] sync_l2_eval_panel deferred: external cold DB unmounted"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] sync_l2_eval_panel: external cold DB unmounted; syncing hot post-cutoff blind panel only"
+    nice -n 15 "$PY" scripts/build_post_cutoff_l2_blind_panel.py --auto 2>&1 || true
     exit 0
   fi
   exit "$rc"

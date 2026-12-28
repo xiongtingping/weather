@@ -60,6 +60,8 @@ SKELETON_PANEL_PKL = next(
 CURRENT_MANIFEST_JSON = CACHE_DIR / "live_regime_l2_clob_current.json"
 ZERO_LEAK_PANEL_PKL = CACHE_DIR / "zero_leakage_panel_v2.pkl"
 ZERO_LEAK_MANIFEST_JSON = CACHE_DIR / "zero_leakage_panel_v2.manifest.json"
+P0_TIMELINES_CACHE = CACHE_DIR / "_zero_leak_p0_timelines_v2.pkl"
+SAT_KT_RING_BACKFILL_DB = CACHE_DIR / "sat_kt_ring_83d_backfill_v1.sqlite"
 SYNC_LOCK_PATH = CACHE_DIR / ".l2_eval_panel_sync.lock"
 MOS_PROD_PATH = ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
 P0_NGR_FIT_PATH = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit.json"
@@ -109,6 +111,7 @@ def _file_sha256(path: Path) -> str:
 def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
     """Match `build_zero_leakage_panel_v2.compute_p0_corpus_fingerprint` without heavy imports."""
     _ensure_builder_paths()
+    from bayes_basket_target import p0_analog_shift as PAS
     from bayes_basket_target import p0_ngr as NGR
 
     h = hashlib.sha256()
@@ -117,6 +120,8 @@ def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
         "det_products": list(NGR.DET_PRODUCTS),
         "regional_products": list(NGR.REGIONAL_PRODUCTS),
         "n_theta": int(NGR.N_THETA),
+        "p0_window_days": 60,
+        "p0_v17_variant": str(PAS.VARIANT_V17_7),
     }
     h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
     if recs_path.is_file():
@@ -128,6 +133,85 @@ def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_PATH) -> str:
     else:
         h.update(b"|missing_recs")
     return h.hexdigest()
+
+
+def ensure_kt_ring_eval_db(dst_path: Path = SAT_KT_RING_BACKFILL_DB) -> Path | None:
+    """Consolidate historical 83d `sat_kt_ring_frames` + live `sat_kt_ring_live_v1.sqlite`
+    into a read-only evaluation sidecar so Stage-A v37.1+ `upwind_kt` activates genuinely (`G1-Forcing`)."""
+    import sqlite3
+
+    srcs = [
+        ROOT / "scratch" / "v37_1_wave1_cloud_soil_lw" / "kt_ring_30stn_pre1023_52d.sqlite",
+        ROOT / "scratch" / "sat_kt_ring_poc" / "kt_ring_30stn_blind_54d.sqlite",
+        HOT / "sat_kt_ring_live_v1.sqlite",
+    ]
+    avail = [p for p in srcs if p.is_file()]
+    if dst_path.is_file() and len(avail) <= 1:
+        return dst_path
+    if not avail:
+        return dst_path if dst_path.is_file() else None
+    if dst_path.is_file() and dst_path.stat().st_size > 4 * 1024 * 1024:
+        return dst_path
+
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst_path.with_suffix(".sqlite.tmp")
+    if tmp.exists():
+        tmp.unlink()
+    con = sqlite3.connect(str(tmp))
+    try:
+        con.executescript(
+            """
+            PRAGMA journal_mode=DELETE;
+            PRAGMA synchronous=OFF;
+            CREATE TABLE sat_kt_ring_frames (
+                station_id TEXT NOT NULL,
+                scan_utc TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                kt_0 REAL,
+                valid_mask_u16 INTEGER NOT NULL,
+                kt_ring_blob BLOB NOT NULL,
+                created_at_utc TEXT NOT NULL,
+                PRIMARY KEY (station_id, scan_utc, source_id)
+            ) WITHOUT ROWID;
+            CREATE INDEX idx_kt_ring_scan_utc ON sat_kt_ring_frames(scan_utc);
+            """
+        )
+        for sp in avail:
+            scon = sqlite3.connect(f"file:{sp}?mode=ro", uri=True, timeout=15.0)
+            rows = scon.execute(
+                "SELECT station_id, scan_utc, source_id, kt_0, valid_mask_u16, kt_ring_blob, created_at_utc FROM sat_kt_ring_frames"
+            ).fetchall()
+            scon.close()
+            with con:
+                con.executemany("INSERT OR REPLACE INTO sat_kt_ring_frames VALUES (?,?,?,?,?,?,?)", rows)
+    finally:
+        con.close()
+    tmp.replace(dst_path)
+    return dst_path
+
+
+def _assert_sidecar_activation_hygiene(art: Mapping[str, Any], hyd_stats: Mapping[str, int]) -> None:
+    """Fail-closed `G1-Forcing` guard: any enabled Stage-A v37 sidecar operator MUST have non-zero panel activation."""
+    ortho = art.get("stage_a_ortho_v36_4")
+    if not isinstance(ortho, Mapping) or not bool(ortho.get("enabled")):
+        return
+    checks = (
+        ("lo_6h", str(ortho.get("clr_cp_mode") or "legacy") != "legacy"),
+        (
+            "upwind_kt",
+            str(ortho.get("upwind_kt_mode") or "legacy") != "legacy"
+            and abs(float(ortho.get("upwind_kt_beta_global") or 0.0)) > 1e-9,
+        ),
+        ("dt_1h_c", str(ortho.get("peak_brake_mode") or "legacy") != "legacy"),
+        (
+            "fast4_nwp",
+            str(ortho.get("fast4_nwp_mode") or "legacy") != "legacy"
+            and abs(float(ortho.get("fast4_nwp_beta_global") or 0.0)) > 1e-9,
+        ),
+    )
+    for key, required in checks:
+        if required and int(hyd_stats.get(key) or 0) <= 0:
+            raise RuntimeError(f"FAIL_CLOSED_SIDECAR_ZERO_ACTIVATION:{key} (hyd_stats={dict(hyd_stats)})")
 
 
 def _resolve_default_p0_fit_path() -> Path:
@@ -443,6 +527,10 @@ def build_l2_panel_for_artifact(
             main_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = r
         early_lookup: dict[tuple[str, str, int], dict[str, Any]] = dict(zp["rows_early"])
         zl_source_audit = dict(zp.get("zero_leakage_audit") or {})
+        zl_p0_v17_7_60d = bool(
+            zp.get("p0_v17_7_homologous_60d", False)
+            or zl_source_audit.get("p0_v17_7_homologous_60d", False)
+        )
         del zp
         gc.collect()
 
@@ -480,8 +568,10 @@ def build_l2_panel_for_artifact(
                 or str(_ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy"
             )
             _kt_store_mod = None
+            _kt_eval_db = None
             _f4_lookup_mod = None
             if _need_v37_1_hyd:
+                _kt_eval_db = ensure_kt_ring_eval_db()
                 try:
                     from bayes_basket_target import sat_kt_ring_store as _kt_store_mod
                 except Exception:
@@ -595,6 +685,7 @@ def build_l2_panel_for_artifact(
                                 s_feat,
                                 station_id=st,
                                 obs_utc=float(_cut_ts_hyd),
+                                kt_ring_db_path=_kt_eval_db,
                             )
                         except Exception:
                             pass
@@ -706,20 +797,113 @@ def build_l2_panel_for_artifact(
 
         sf_final, n_upd, n_fb, err_m, hyd_m = _score_zl_lookup(main_lookup)
         sf_early, n_upd_e, _n_sk_e, err_e, hyd_e = _score_zl_lookup(early_lookup)
+        _assert_sidecar_activation_hygiene(art, hyd_m)
         max_ssot_err = max(err_m, err_e)
         assert max_ssot_err < 1e-12, f"A3_PSEB_DISC SSOT violation: {max_ssot_err}"
         print(
-            f"[{art_ver}] v37.1/v37.2 RO hydration hits: main={hyd_m} early={hyd_e}",
+            f"[{art_ver}] v37.1/v37.2 RO hydration hits (G1-Forcing verified): main={hyd_m} early={hyd_e}",
             flush=True,
         )
         del main_lookup, early_lookup
         gc.collect()
+
+        # L2 Lock 3: Enforce minute-level `p0_decision_ts <= book_obs_ts` on EVERY `mp_books` checkpoint!
+        n_mp_p0_reanchored = 0
+        n_mp_p0_blocked = 0
+        p0_tl_for_mp: dict[tuple[str, str], dict[str, Any]] = {}
+        if P0_TIMELINES_CACHE.is_file():
+            try:
+                with P0_TIMELINES_CACHE.open("rb") as fh_tl:
+                    p0_tl_for_mp = (pickle.load(fh_tl) or {}).get("timelines") or {}
+            except Exception:
+                p0_tl_for_mp = {}
+        import bisect as _bisect
+
+        for (st_b, day_b, H_b, sub_b), bk_b in l2_panel["mp_books"].items():
+            bk_b.pop("causal_frame_override", None)
+            obs_ts_b = float(bk_b.get("obs_ts") or 1e18)
+            cand_fr = sf_early.get((st_b, day_b, int(H_b))) if int(sub_b) == 0 else sf_final.get((st_b, day_b, int(H_b)))
+            if cand_fr is None:
+                continue
+            p0_ts_fr = cand_fr.get("p0_decision_ts")
+            if p0_ts_fr is None or float(p0_ts_fr) <= obs_ts_b + 1e-6:
+                continue
+            tl_sd = p0_tl_for_mp.get((st_b, day_b))
+            meta_sd = sd_meta.get((st_b, day_b))
+            kw_b = cand_fr.get("infer_kw_base")
+            reanchored = False
+            if tl_sd and meta_sd is not None and isinstance(kw_b, Mapping):
+                idx_tl = _bisect.bisect_right(tl_sd["ts"], obs_ts_b) - 1
+                if idx_tl >= 0:
+                    p0_it = tl_sd["items"][idx_tl]
+                    ord_b = list(meta_sd["ordered"])
+                    if list(p0_it["ordered"]) == ord_b and float(p0_it["decision_ts"]) <= obs_ts_b + 1e-6:
+                        p0_u_new = [float(x) for x in p0_it["p0_u"][: len(ord_b)]]
+                        s0_new = sum(p0_u_new)
+                        if s0_new > 1e-12:
+                            p0_u_new = [x / s0_new for x in p0_u_new]
+                            p0_mu_new = float(p0_it["p0_mu"])
+                            ivd_b = dict(zip(ord_b, list(meta_sd["intervals"])))
+                            kw_new = {
+                                **kw_b,
+                                "artifact": art,
+                                "ordered_buckets": ord_b,
+                                "bucket_intervals_c": ivd_b,
+                                "prior_p0": p0_u_new,
+                                "p0_mu_c": p0_mu_new,
+                            }
+                            res_new = seb_p1.infer(**kw_new)
+                            pseb_new = list(res_new["canonical_pseb_vec"])
+                            e_disc_new = float(
+                                seb_p1.compute_discrete_bucket_expectation_c(
+                                    ordered_buckets=ord_b,
+                                    bucket_intervals_c=ivd_b,
+                                    probabilities_vec=pseb_new,
+                                )
+                            )
+                            kw_b_upd = dict(kw_b)
+                            kw_b_upd["p0_mu_c"] = p0_mu_new
+                            ov_fr = sync_clob_replay_frame(
+                                cand_fr,
+                                ordered_buckets=ord_b,
+                                p1_vec=list(res_new["probabilities_vec"]),
+                                pseb_vec=pseb_new,
+                                extra_fields={
+                                    "p0_probs": dict(zip(ord_b, p0_u_new)),
+                                    "p0_decision_ts": float(p0_it["decision_ts"]),
+                                    "p0_mu_c": p0_mu_new,
+                                    "mu_fut_c": float(res_new["mu_fut_c"]),
+                                    "sigma_fut_c": float(res_new["sigma_fut_c"]),
+                                    "sigma_fut_eff_c": float(res_new["sigma_fut_eff_c"]),
+                                    "rem_climb_c": float(res_new["rem_climb_c"]),
+                                    "p_peak_locked": float(res_new["p_peak_locked"]),
+                                    "delta_total_c": float(e_disc_new - p0_mu_new),
+                                    "implied_tmax_c": e_disc_new,
+                                    "infer_kw_base": kw_b_upd,
+                                },
+                            )
+                            bk_b["causal_frame_override"] = ov_fr
+                            n_mp_p0_reanchored += 1
+                            reanchored = True
+            if not reanchored:
+                n_mp_p0_blocked += 1
+        del p0_tl_for_mp
+        print(
+            f"[{art_ver}] Minute-level P0<=book_obs_ts guard: reanchored={n_mp_p0_reanchored}, "
+            f"blocked_no_prior_p0={n_mp_p0_blocked}",
+            flush=True,
+        )
 
         contract_stats = {
             "n_frames": len(sf_final),
             "n_frames_early": len(sf_early),
             "v37_hydration_main": hyd_m,
             "v37_hydration_early": hyd_e,
+            "v37_sidecar_activation_verified": True,
+            "mp_p0_decision_before_book_ts_verified": True,
+            "n_mp_p0_reanchored": n_mp_p0_reanchored,
+            "n_mp_p0_blocked_no_prior": n_mp_p0_blocked,
+            "p0_v17_7_homologous_60d": zl_p0_v17_7_60d,
             "n_a2_applied": 0,
             "zero_leakage_panel_v2": True,
             "h59_sidecar_removed": True,
@@ -1142,8 +1326,13 @@ def _check_sync_state(
     if cur.get("posterior_version") not in allowed_seb_vers:
         reasons.append("seb_version_mismatch")
     cur_cstats = cur.get("a2_a3_contract_stats")
-    if isinstance(cur_cstats, dict) and not bool(cur_cstats.get("mp_books_charter276_quant_safe", False)):
-        reasons.append("mp_books_charter276_stale")
+    if isinstance(cur_cstats, dict):
+        if not bool(cur_cstats.get("mp_books_charter276_quant_safe", False)):
+            reasons.append("mp_books_charter276_stale")
+        if not bool(cur_cstats.get("mp_p0_decision_before_book_ts_verified", False)):
+            reasons.append("mp_p0_clock_guard_missing")
+        if not bool(cur_cstats.get("v37_sidecar_activation_verified", False)):
+            reasons.append("v37_sidecar_activation_unverified")
 
     upstream_zl_synced = True
     p0_sha = str(active_p0.get("p0_fit_sha256") or "")
@@ -1174,6 +1363,8 @@ def _check_sync_state(
                     str(zl_man.get("p0_corpus_fingerprint") or "") == p0_fp
                     and str(zl_man.get("p0_trigger_sha256") or "") == p0_sha
                     and bool(zl_man.get("p0_full_75d_unified"))
+                    and bool(zl_man.get("p0_v17_7_homologous_60d"))
+                    and int(zl_man.get("p0_rolling_window_days") or 0) == 60
                     and int(zl_man.get("p0_timeline_days") or 0) >= 75
                     and (not req_fp or zl_fp == req_fp)
                     and (not req_shape or zl_shape == req_shape)

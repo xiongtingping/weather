@@ -2855,6 +2855,220 @@ def _write(path: Path, payload: dict) -> None:
     os.replace(tmp, path)
 
 
+P0_DAILY_FIT_ARCHIVE_DIR = Path("/Users/xiong/weather_hot/cache/p0_daily_fit_archive")
+P0_COMMITTED_RECEIPTS_DB = Path("/Users/xiong/weather_hot/cache/p0_committed_receipts_90d.sqlite")
+P0_DAILY_FIT_RETENTION_DAYS = 180
+P0_COMMITTED_RECEIPTS_RETENTION_DAYS = 100
+
+
+def archive_daily_p0_artifacts_and_committed_receipts(
+    *,
+    fit_payload: Mapping[str, Any] | None = None,
+    fit_path: Path | None = None,
+    ledger_path: Path | None = None,
+    ssot_db: Path = DB,
+    archive_dir: Path = P0_DAILY_FIT_ARCHIVE_DIR,
+    receipts_db: Path = P0_COMMITTED_RECEIPTS_DB,
+    lookback_days: int = 16,
+    min_day_rows: int = 150,
+) -> dict[str, Any]:
+    """Archive immutable date-stamped P0 fit + ledger `.json.gz` snapshots & harvest hot SSOT
+    committed morning `P0` receipts (`far`, `near`, `lt12`, `morn0730`) into a lightweight
+    90-day SSD sidecar immune to `ssot_cold_offload_sweep.sh`.
+    """
+    import gzip  # noqa: PLC0415
+
+    eff_fit_path = fit_path or NGR.FIT_ARTIFACT_PATH_V17
+    if fit_payload is None and eff_fit_path.is_file():
+        fit_payload = json.loads(eff_fit_path.read_text(encoding="utf-8"))
+    eff_led_path = ledger_path or NGR.ANALOG_LEDGER_PATH_V17
+
+    archived_files: list[str] = []
+    ref_day_str = ""
+    if isinstance(fit_payload, Mapping):
+        v17_meta = fit_payload.get("v17_analog_shift") if isinstance(fit_payload.get("v17_analog_shift"), Mapping) else {}
+        ref_day_str = str((v17_meta or {}).get("analog_ledger_ref_day") or "").strip()
+        if not ref_day_str:
+            win = fit_payload.get("window")
+            if isinstance(win, (list, tuple)) and len(win) >= 2 and win[1]:
+                ref_day_str = (date.fromisoformat(str(win[1])) + timedelta(days=1)).isoformat()
+        if not ref_day_str:
+            ref_day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        fit_gz = archive_dir / f"p0_fit_v17_{ref_day_str}.json.gz"
+        if not fit_gz.is_file():
+            tmp_fgz = fit_gz.with_suffix(".gz.tmp")
+            with gzip.open(tmp_fgz, "wt", encoding="utf-8") as gzf:
+                json.dump(fit_payload, gzf, sort_keys=True, separators=(",", ":"))
+            os.replace(tmp_fgz, fit_gz)
+        archived_files.append(str(fit_gz))
+
+        if eff_led_path.is_file():
+            led_doc = json.loads(eff_led_path.read_text(encoding="utf-8"))
+            led_ref = str(led_doc.get("ref_day") or ref_day_str)
+            led_gz = archive_dir / f"p0_ledger_v17_{led_ref}.json.gz"
+            if not led_gz.is_file():
+                tmp_lgz = led_gz.with_suffix(".gz.tmp")
+                with gzip.open(tmp_lgz, "wt", encoding="utf-8") as gzl:
+                    json.dump(led_doc, gzl, sort_keys=True, separators=(",", ":"))
+                os.replace(tmp_lgz, led_gz)
+            archived_files.append(str(led_gz))
+
+        # Prune fit/ledger snapshots older than retention window
+        try:
+            cut_iso = (date.fromisoformat(ref_day_str) - timedelta(days=P0_DAILY_FIT_RETENTION_DAYS)).isoformat()
+            for p_old in archive_dir.glob("p0_*_v17_*.json.gz"):
+                stem_d = p_old.name.split("_v17_", 1)[-1].split(".json.gz", 1)[0]
+                if len(stem_d) == 10 and stem_d < cut_iso:
+                    p_old.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Harvest hot SSOT committed P0 receipts (`far`, `near`, `lt12`, `morn0730`) before cold offload!
+    n_upserted = 0
+    hot_days_harvested: list[str] = []
+    if ssot_db.is_file():
+        receipts_db.parent.mkdir(parents=True, exist_ok=True)
+        today_u = datetime.now(timezone.utc).date()
+        start_h = (today_u - timedelta(days=max(3, int(lookback_days)))).isoformat()
+        end_h = (today_u + timedelta(days=3)).isoformat()
+
+        rcon = sqlite3.connect(str(receipts_db), timeout=10.0)
+        try:
+            rcon.execute("PRAGMA journal_mode=WAL")
+            rcon.execute("PRAGMA busy_timeout=5000")
+            rcon.execute(
+                """
+                CREATE TABLE IF NOT EXISTS p0_committed_morning_receipts (
+                    station_id TEXT NOT NULL,
+                    event_date TEXT NOT NULL,
+                    band_slot TEXT NOT NULL,
+                    decision_at_utc TEXT NOT NULL,
+                    settlement_timezone TEXT NOT NULL,
+                    hours_to_settlement REAL NOT NULL,
+                    bucket_ordinals_json TEXT NOT NULL,
+                    bucket_intervals_c_json TEXT NOT NULL,
+                    probabilities_json TEXT NOT NULL,
+                    p0_ngr_json TEXT NOT NULL,
+                    harvested_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (station_id, event_date, band_slot)
+                ) WITHOUT ROWID
+                """
+            )
+            rcon.execute(
+                "CREATE INDEX IF NOT EXISTS idx_p0_comm_rcpt_day ON p0_committed_morning_receipts(event_date)"
+            )
+            already_days = {
+                str(d_r): int(cnt_r)
+                for d_r, cnt_r in rcon.execute(
+                    "SELECT event_date, COUNT(*) FROM p0_committed_morning_receipts WHERE event_date >= ? GROUP BY event_date",
+                    (start_h,),
+                )
+            }
+
+            scon = sqlite3.connect(f"file:{ssot_db}?mode=ro", uri=True, timeout=15.0)
+            scon.execute("PRAGMA query_only=ON")
+            try:
+                if int(min_day_rows) == 150:
+                    pop_days = sorted(_hot_populated_days(scon, start=start_h, end=end_h))
+                else:
+                    pop_days = sorted(
+                        str(r[0])
+                        for r in scon.execute(
+                            "SELECT event_date FROM basket_probability_envelope"
+                            " WHERE +stage='P0' AND state='COMMITTED' AND event_date>=? AND event_date<=?"
+                            " GROUP BY event_date HAVING COUNT(*) >= ?",
+                            (start_h, end_h, max(1, int(min_day_rows))),
+                        )
+                    )
+                target_days = [d_p for d_p in pop_days if already_days.get(d_p, 0) < 160 or d_p >= (today_u - timedelta(days=2)).isoformat()]
+                has_pub_idx = any(
+                    str(r[1]) == "basket_probability_envelope_publisher_scope_idx"
+                    for r in scon.execute("PRAGMA index_list(basket_probability_envelope)").fetchall()
+                )
+                idx_clause = " INDEXED BY basket_probability_envelope_publisher_scope_idx" if has_pub_idx else ""
+                hdr_sql = (
+                    "SELECT rowid, station_id, decision_at_utc, settlement_timezone"
+                    f" FROM basket_probability_envelope{idx_clause}"
+                    " WHERE state='COMMITTED' AND event_date=? AND stage='P0'"
+                )
+                row_sql = (
+                    "SELECT bucket_ordinals_json, probabilities_json,"
+                    " json_extract(lineage_json, '$.bucket_intervals_c_json'),"
+                    " json_extract(lineage_json, '$.p0_ngr_json')"
+                    " FROM basket_probability_envelope WHERE rowid=?"
+                )
+                now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                batch_rows: list[tuple[Any, ...]] = []
+                for d_p in target_days:
+                    best_band: dict[tuple[str, str], tuple[str, float, int, str]] = {}
+                    best_m0730: dict[str, tuple[float, str, int, str]] = {}
+                    for rid, st_raw, dec_u, tz_s in scon.execute(hdr_sql, (d_p,)):
+                        st_u = str(st_raw or "").strip().upper()
+                        if not st_u or not dec_u or not tz_s:
+                            continue
+                        try:
+                            hrs = float(hours_to_settlement(event_date=d_p, settlement_timezone=str(tz_s), as_of_utc=str(dec_u)))
+                        except Exception:  # noqa: BLE001
+                            continue
+                        bd = _band(hrs)
+                        if bd in ("far", "near", "lt12"):
+                            kb = (st_u, bd)
+                            prev_b = best_band.get(kb)
+                            if prev_b is None or str(dec_u) < prev_b[0]:
+                                best_band[kb] = (str(dec_u), hrs, int(rid), str(tz_s))
+                        if 16.5 - 1e-6 <= hrs <= 20.5:
+                            prev_m = best_m0730.get(st_u)
+                            if prev_m is None or hrs < prev_m[0]:
+                                best_m0730[st_u] = (hrs, str(dec_u), int(rid), str(tz_s))
+
+                    chosen: list[tuple[str, str, str, float, int, str]] = [
+                        (st_u, bd, dec_u, hrs, rid, tz_s)
+                        for (st_u, bd), (dec_u, hrs, rid, tz_s) in sorted(best_band.items())
+                    ]
+                    for st_u, (hrs, dec_u, rid, tz_s) in sorted(best_m0730.items()):
+                        chosen.append((st_u, "morn0730", dec_u, hrs, rid, tz_s))
+
+                    for st_u, b_slot, dec_u, hrs, rid, tz_s in chosen:
+                        prow = scon.execute(row_sql, (rid,)).fetchone()
+                        if not prow or not prow[0] or not prow[1] or not prow[2] or not prow[3]:
+                            continue
+                        batch_rows.append((
+                            st_u, d_p, b_slot, dec_u, tz_s, round(float(hrs), 4),
+                            str(prow[0]), str(prow[2]), str(prow[1]), str(prow[3]), now_iso,
+                        ))
+                    if chosen:
+                        hot_days_harvested.append(d_p)
+                if batch_rows:
+                    rcon.executemany(
+                        """
+                        INSERT OR REPLACE INTO p0_committed_morning_receipts (
+                            station_id, event_date, band_slot, decision_at_utc, settlement_timezone,
+                            hours_to_settlement, bucket_ordinals_json, bucket_intervals_c_json,
+                            probabilities_json, p0_ngr_json, harvested_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        batch_rows,
+                    )
+                    n_upserted = len(batch_rows)
+                prune_cut = (today_u - timedelta(days=P0_COMMITTED_RECEIPTS_RETENTION_DAYS)).isoformat()
+                rcon.execute("DELETE FROM p0_committed_morning_receipts WHERE event_date < ?", (prune_cut,))
+                rcon.commit()
+            finally:
+                scon.close()
+        finally:
+            rcon.close()
+
+    return {
+        "ref_day": ref_day_str,
+        "archived_files": archived_files,
+        "receipts_db": str(receipts_db),
+        "hot_days_harvested": hot_days_harvested,
+        "n_receipts_upserted": n_upserted,
+    }
+
+
 def _spawn_auto_panel_sync() -> bool:
     """Best-effort detached read-only refresh of the L2 eval panel chain after production P0 fit writes."""
     import subprocess  # noqa: PLC0415
@@ -2897,7 +3111,12 @@ def main() -> int:
     parser.add_argument("--v15", action="store_true", help="Force legacy P0 v15 fit even when p0_ngr_active_pointer.json points to p0_ngr_v16 or p0_ngr_v17")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-panel-sync", action="store_true", help="Skip detached auto L2 panel sync after production write")
+    parser.add_argument("--archive-only", action="store_true", help="Archive current production P0 fit/ledger snapshot and harvest hot SSOT committed P0 receipts without refitting")
     args = parser.parse_args()
+    if args.archive_only:
+        res_arc = archive_daily_p0_artifacts_and_committed_receipts(ssot_db=args.db)
+        print(json.dumps(res_arc, ensure_ascii=False, indent=2))
+        return 0
     use_v17 = bool(args.v17)
     use_v16 = bool(args.v16) or use_v17
     if not use_v17 and not args.v16 and not args.v15 and NGR.ACTIVE_POINTER_PATH.is_file():
@@ -2933,6 +3152,17 @@ def main() -> int:
             )
         except OSError:
             is_prod_out = False
+        if is_prod_out and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                arc_info = archive_daily_p0_artifacts_and_committed_receipts(
+                    fit_payload=payload, fit_path=out_path, ssot_db=args.db,
+                )
+                print(
+                    f"archived daily P0 snapshot ({arc_info['ref_day']}) + "
+                    f"upserted {arc_info['n_receipts_upserted']} hot P0 receipts"
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"warning: P0 snapshot/receipt archive skipped ({exc})")
         if is_prod_out and not args.no_panel_sync:
             if _spawn_auto_panel_sync():
                 print("triggered detached read-only L2 eval panel auto-sync")

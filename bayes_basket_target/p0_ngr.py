@@ -2062,6 +2062,60 @@ def pure_ensemble_pool_vector(
     return floored
 
 
+def assert_no_future_fit_leak(
+    fit: Mapping[str, Any] | None,
+    *,
+    event_date: str | None,
+    decision_at_utc: str | None,
+    ledger: Mapping[str, Any] | None = None,
+    b_cal_override_provided: bool = False,
+) -> None:
+    """Hard fail-closed anti-time-travel guard for historical replay/backtest/eval of P0 NGR.
+
+    Raises ``ContractError('FAIL_CLOSED_FUTURE_FIT_LEAK:...')`` immediately whenever:
+      1) ``event_date`` or ``decision_at_utc`` is missing in strict replay mode;
+      2) ``fit['window'][1] >= event_date`` (fit training window overlaps or post-dates ``event_date``);
+      3) ``fit['fitted_at_utc'] > decision_at_utc`` (fit artifact created after ``decision_at_utc``);
+      4) ``ledger['ref_day'] > event_date`` without an explicit ``< event_date`` ``b_cal`` override.
+    """
+    from . import p0_analog_shift as _pas  # noqa: PLC0415
+
+    if not isinstance(fit, Mapping):
+        raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_FIT")
+    ev_day = str(event_date or "").strip()
+    dec_u = str(decision_at_utc or "").strip()
+    if not ev_day or not dec_u:
+        raise ContractError("FAIL_CLOSED_FUTURE_FIT_LEAK:missing_event_date_or_decision_at_utc_in_strict_mode")
+
+    win = fit.get("window")
+    if isinstance(win, (list, tuple)) and len(win) >= 2 and win[1]:
+        win_end = str(win[1]).strip()
+        if win_end >= ev_day:
+            raise ContractError(
+                f"FAIL_CLOSED_FUTURE_FIT_LEAK:fit_window_end={win_end}>=event_date={ev_day}"
+            )
+    fitted_u = str(fit.get("fitted_at_utc") or "").strip()
+    if fitted_u:
+        try:
+            fit_ts = _pas.parse_iso_utc_ts(fitted_u)
+            dec_ts = _pas.parse_iso_utc_ts(dec_u)
+        except Exception as exc:  # noqa: BLE001
+            raise ContractError(f"FAIL_CLOSED_FUTURE_FIT_LEAK:invalid_timestamp:{exc}") from exc
+        if fit_ts > dec_ts + 1e-6:
+            raise ContractError(
+                f"FAIL_CLOSED_FUTURE_FIT_LEAK:fitted_at_utc={fitted_u}>decision_at_utc={dec_u}"
+            )
+    if isinstance(ledger, Mapping):
+        led_ref = str(ledger.get("ref_day") or "").strip()
+        if led_ref and led_ref > ev_day and not b_cal_override_provided:
+            raise ContractError(
+                f"FAIL_CLOSED_FUTURE_FIT_LEAK:ledger_ref_day={led_ref}>event_date={ev_day}_without_causal_bcal"
+            )
+
+
+REPLAY_STRICT_MODES: frozenset[str] = frozenset({"replay", "replay_strict", "eval", "backtest"})
+
+
 def serve(
     *,
     ordered: Sequence[str],
@@ -2092,6 +2146,8 @@ def serve(
     v17_dtr_fc_c: float | None = None,
     v17_airmass_obs: Mapping[str, Any] | None = None,
     v17_prev_day_mu0_c: float | None = None,
+    v17_b_cal_by_model: Mapping[str, float] | None = None,
+    strict_as_of: bool = False,
     ssot_conn: Any = None,
     ssot_db_path: Path | str | None = None,
     archive_db_path: Path | str | None = None,
@@ -2102,13 +2158,25 @@ def serve(
     Decoupled from the retired old chain (user ruling 2026-12-09 「不要退至旧链！宁愿停摆，
     也不要黑箱退化！解耦旧链」): missing inputs, non-serve mode, or a non-passing walk-forward
     gate fail closed via ``ContractError('FAIL_CLOSED_NO_P0:p0_ngr_<reason>')``.
+    When ``strict_as_of=True`` or ``mode in {'replay', 'replay_strict', 'eval', 'backtest'}``,
+    enforces ``assert_no_future_fit_leak`` on line 1 to physically block future-fit time travel.
     """
 
     mode = MODE if mode is None else mode
-    if mode != "serve":
+    mode_norm = str(mode).strip().lower()
+    enforce_strict_as_of = bool(strict_as_of) or (mode_norm in REPLAY_STRICT_MODES)
+    if mode != "serve" and mode_norm not in REPLAY_STRICT_MODES:
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_MODE_SHADOW")
     if fit is None or not fit.get("theta"):
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_NO_FIT")
+    if enforce_strict_as_of:
+        assert_no_future_fit_leak(
+            fit,
+            event_date=event_date,
+            decision_at_utc=decision_at_utc,
+            ledger=v17_analog_ledger,
+            b_cal_override_provided=(v17_b_cal_by_model is not None),
+        )
     verdict = ((fit.get("walk_forward") or {}).get("verdict"))
     if verdict != "PASS":
         raise ContractError("FAIL_CLOSED_NO_P0:p0_ngr_GATE_NOT_PASSED")
@@ -2234,6 +2302,14 @@ def serve(
         if led_eff is None:
             led_path_raw = (v17_meta or {}).get("analog_ledger_path") or fit.get("analog_ledger_path")
             led_eff = load_v17_analog_ledger(led_path_raw)
+        if enforce_strict_as_of and isinstance(led_eff, Mapping):
+            assert_no_future_fit_leak(
+                fit,
+                event_date=event_date,
+                decision_at_utc=decision_at_utc,
+                ledger=led_eff,
+                b_cal_override_provided=(v17_b_cal_by_model is not None),
+            )
         if isinstance(led_eff, Mapping) and st_u and event_date:
             dec_eff = str(decision_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
             dec_eff_v17 = dec_eff
@@ -2265,6 +2341,8 @@ def serve(
                 airmass_obs=air_obs,
                 ens_fams=tuple(moments.keys()),
                 det_prods=tuple(values.keys()),
+                b_cal_by_model=v17_b_cal_by_model,
+                strict_as_of=enforce_strict_as_of,
             )
             v17_shifts = {str(k): float(v) for k, v in (sh_res.get("shifts") or {}).items() if math.isfinite(float(v))}
             # Apply coarse global deterministic shifts directly BEFORE det_features (<=5km protected!)

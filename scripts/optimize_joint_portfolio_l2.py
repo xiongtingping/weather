@@ -1300,7 +1300,9 @@ def main() -> int:
     win11 = sorted(panel["windows"]["WINTER_11D"])
     oos45 = sorted(set(aut34) | set(win11))
     all60 = sorted(set(aut49) | set(win11))
-    print(f"[LOADED] Multi-Point Real L2 Panel: mp_books={len(panel['mp_books'])}, barred={sorted(barred)}")
+    phys_cut, pool_cut = _rlc.resolve_panel_train_cutoffs(panel)
+    oos45_tag = _rlc.classify_window_oos_status(oos45, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut)
+    print(f"[LOADED] Multi-Point Real L2 Panel: mp_books={len(panel['mp_books'])}, barred={sorted(barred)}, window_tag={oos45_tag} (pool_cutoff={pool_cut})")
     jcache = precompute_multipoint_states(panel)
 
     b_ent = {
@@ -1360,7 +1362,7 @@ def main() -> int:
     results = {}
     base_45_n = None
     base_45_trades = None
-    print("\n================ JOINT 4-SUB-LANE PORTFOLIO OPTIMIZATION (45d STRICT OOS & 60d REAL MULTI-POINT L2) ================")
+    print(f"\n================ JOINT 4-SUB-LANE PORTFOLIO OPTIMIZATION (45d/60d [{oos45_tag}: pool_cutoff={pool_cut}] REAL MULTI-POINT L2) ================")
     hdr = f"{'Experiment':<30} | {'45d n(Ret%)':>12} {'WR%':>5} {'PnL($)':>8} {'ROI%':>6} {'Sh':>5} {'P>0':>5} {'DD($)':>7} | {'AUT34($/n)':>12} {'WIN11($/n)':>11} | {'A($/n)':>10} {'B($/n)':>10} {'SEB($/n)':>11} | {'Act45_45d($)'}"
     print(hdr)
     print("-" * len(hdr))

@@ -15,7 +15,8 @@ Before running, writing, or reporting ANY trading/execution backtest or ablation
 - Always build upon the permanent read-only multi-point real-L2 judges:
   - Single-lane & regime parity judge: [scripts/replay_live_regime_clob.py](../../../scripts/replay_live_regime_clob.py)
   - Four-sub-lane (`OBS_A` + `OBS_B` + `SEB_1B` + `SEB_2B`) joint portfolio optimizer: [scripts/optimize_joint_portfolio_l2.py](../../../scripts/optimize_joint_portfolio_l2.py)
-  - Active-version SHA256 panel syncer (rebuilds `live_regime_l2_clob_60d_current.pkl` on `100% zero_leakage_panel_v2` automatically whenever `mos_bayes_production_v1.json` advances, failing closed on unsupported future `feature_profile`): [scripts/build_live_regime_l2_v29_panel.py](../../../scripts/build_live_regime_l2_v29_panel.py)
+  - Active-version SHA256 panel syncer (rebuilds `live_regime_l2_clob_60d_current.pkl` on `100% zero_leakage_panel_v2` with homologous rolling-60d `P0 v17.7`, `p0_decision_ts <= book_obs_ts`, and fail-closed `G1-Forcing` sidecar non-zero activation checks): [scripts/build_live_regime_l2_v29_panel.py](../../../scripts/build_live_regime_l2_v29_panel.py)
+  - Strictly post-cutoff (`> pool_train_cutoff`) real multi-level L2 blind benchmark builder (`live_regime_l2_post_cutoff_oos_current.pkl`): [scripts/build_post_cutoff_l2_blind_panel.py](../../../scripts/build_post_cutoff_l2_blind_panel.py)
 - Never edit live strategy code or `config/trading/strategy_lanes_v1.json` before presenting the backtest report and receiving explicit user approval (`AGENTS.md` 最高禁令).
 
 ## 2. Five Non-Negotiable Anti-Fake-Backtest Gates
@@ -27,6 +28,10 @@ Before running, writing, or reporting ANY trading/execution backtest or ablation
    - Use `replay_live_regime_clob.resolve_checkpoint_evidence_hour` (`matched_metar_h` via production `mos_prefix_acceptance.match_hours`: `[axis[H]-1500s, min(obs_ts-60s, axis[H]+1800s)]`) — **NEVER truncate routine `:40–:56` ASOS/`MMMX`/EU METARs with `int(loc.hour)`**, and enforce `max_evidence_lag_hours` strictly across ALL `sub in (0, 1, 2)` (NO hardcoded `sub==0` `H-1` bypass).
    - Reconstruct `hours_to_peak` and `peak_regime` strictly from pre-market forecast diurnal curves (NEVER observed `T_max` time).
    - Compute pre-entry `ask_drop_60m` strictly over `[obs_ts - 4500s, obs_ts - 300s]`.
+   - Enforce minute-level `p0_decision_ts <= obs_ts` (and `p1_decision_ts <= obs_ts`) across 100% of admitted checkpoints (`frame_leaks_future_vs_book == None`) and fail-closed `G1-Forcing` non-zero sidecar activation (`_assert_sidecar_activation_hygiene`).
+   - **Mandatory `[IN_SAMPLE_POOL_OVERLAP]` vs `[STRICT_POST_CUTOFF_OOS]` Separation**:
+     - Check `physics_train_cutoff` and `pool_train_cutoff` on the active SEB artifact via `replay_live_regime_clob.classify_window_oos_status`.
+     - **BANNED**: Presenting any date window `<= pool_train_cutoff` (such as `OOS45` / `WIN11` when `pool_train_cutoff = "2026-12-16"`) as `"Strict OOS"`; always label it `[IN_SAMPLE_POOL_OVERLAP]` (historical regression panel) and ALWAYS evaluate & report the strictly post-cutoff blind benchmark `[STRICT_POST_CUTOFF_OOS]` (`DEC_POST_CUTOFF_OOS` from `live_regime_l2_post_cutoff_oos_current.pkl`, `> pool_train_cutoff`) alongside it!
 3. **100% Production Execution Kernel Reuse (Single-Pass, Zero Fork Drift)**:
    - Directly import and invoke production sizing/stop functions (`small_stake_taker_take`, `dual_bucket_equal_payout_take`, `evaluate_stop_loss_mid`, `resolve_kelly_leg_sizing`), pass `ask_drop_60m` via `materialize_book_rows` and `tau/rmax_c/cooling_from_peak_c/p0_mu_c` via `attach_joint_auxiliary_fields`, route ablation overrides inside `cfg` so penalties run natively **once** (preserving `TAKER_1B -> TAKER_2B` fallthrough), deduct shared intra-checkpoint L2 depth (`_consume_book_rows`), enforce real `bid_depth_sh` on `SELL_STOP`, and deduct `0.001 USDC/share` `0.999` recycle friction on winners.
    - For historical live-ledger re-filtering (`DecLive`), always read exact persisted `features_json["req_edge"]` (NEVER approximate with bare regime thresholds).

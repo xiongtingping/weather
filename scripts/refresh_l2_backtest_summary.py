@@ -42,6 +42,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from bayes_basket_target import strategy_lanes as sl_mod  # noqa: E402
+import build_post_cutoff_l2_blind_panel as bpc  # noqa: E402
 import optimize_joint_portfolio_l2 as ojp  # noqa: E402
 import replay_live_regime_clob as rlc  # noqa: E402
 
@@ -313,12 +314,21 @@ def refresh_summary(
     active_sha = str(manifest.get("artifact_sha256") or "")
 
     existing = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else None
+    pc_sync = {"ok": False}
+    try:
+        pc_sync = bpc.sync_post_cutoff_l2_panel(force=False)
+    except Exception as exc:  # noqa: BLE001
+        pc_sync = {"ok": False, "error": str(exc)}
+    pc_n_sd = int((((pc_sync.get("manifest") or {}).get("binding_stats") or {}).get("n_sd_meta")) or 0)
     if auto and isinstance(existing, dict):
         cur_old = existing.get("current") or {}
+        old_pc = cur_old.get("post_cutoff_oos") or {}
         if (
             str(cur_old.get("posterior_version") or "") == active_ver
             and str(cur_old.get("artifact_sha256") or "") == active_sha
             and str(existing.get("strategy_lanes_sha256") or "") == lanes_sha
+            and isinstance(existing.get("window_oos_classification"), dict)
+            and (not pc_sync.get("ok") or int(old_pc.get("n_station_days") or 0) == pc_n_sd)
         ):
             return {"ok": True, "skipped": True, "reason": "already_in_sync", "posterior_version": active_ver, "strategy_lanes_sha256": lanes_sha[:12]}
 
@@ -360,7 +370,13 @@ def refresh_summary(
 
     # Hard zero-leakage audit across every admitted entry checkpoint (ev_lag == 0)
     mp_books = panel.get("mp_books") or {}
-    leak_counts = {"future_dead_bucket": 0, "future_rmax_c": 0, "future_metar_clock": 0}
+    leak_counts = {
+        "future_dead_bucket": 0,
+        "future_rmax_c": 0,
+        "future_metar_clock": 0,
+        "future_p0_decision_ts": 0,
+        "future_p1_decision_ts": 0,
+    }
     n_entry_ckpts = 0
     for k_ck, st_ck in jcache.items():
         if int(st_ck.get("ev_lag", 0)) != 0:
@@ -371,6 +387,72 @@ def refresh_summary(
         if reason is not None:
             leak_counts[reason] = leak_counts.get(reason, 0) + 1
     assert sum(leak_counts.values()) == 0, f"L2_FUTURE_LEAKAGE_DETECTED: {leak_counts}"
+    phys_cut, pool_cut = rlc.resolve_panel_train_cutoffs(panel)
+    win_oos_cls = {
+        "physics_train_cutoff": phys_cut,
+        "pool_train_cutoff": pool_cut,
+        "ALL60": rlc.classify_window_oos_status(all60, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut),
+        "OOS45": rlc.classify_window_oos_status(oos45, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut),
+        "AUT34": rlc.classify_window_oos_status(aut34, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut),
+        "WIN11": rlc.classify_window_oos_status(win11, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut),
+    }
+
+    # Evaluate strictly post-cutoff (> pool_train_cutoff) real multi-level L2 blind panel!
+    post_cutoff_doc: dict[str, Any] | None = None
+    if bpc.OUT_PANEL_PKL.is_file():
+        with bpc.OUT_PANEL_PKL.open("rb") as fh_pc:
+            pc_panel = pickle.load(fh_pc)
+        pc_full_days = sorted(pc_panel["windows"].get("DEC_POST_CUTOFF_FULL_DAYS") or ())
+        pc_all_days = sorted(pc_panel["windows"].get("DEC_POST_CUTOFF_ALL_SETTLED") or pc_full_days)
+        pc_eval_days = pc_full_days if pc_full_days else pc_all_days
+        pc_status = rlc.classify_window_oos_status(
+            pc_eval_days,
+            physics_train_cutoff=phys_cut,
+            pool_train_cutoff=pool_cut,
+        )
+        assert pc_status == "STRICT_POST_CUTOFF_OOS", f"POST_CUTOFF_OOS_VIOLATION:{pc_status}"
+        win_oos_cls["DEC_POST_CUTOFF_OOS"] = pc_status
+        pc_jcache = ojp.precompute_multipoint_states(pc_panel)
+        pc_leaks = 0
+        pc_ckpts = 0
+        pc_mp = pc_panel.get("mp_books") or {}
+        for k_p, st_p in pc_jcache.items():
+            if int(st_p.get("ev_lag", 0)) != 0:
+                continue
+            pc_ckpts += 1
+            if rlc.frame_leaks_future_vs_book(st_p["fr"], pc_mp.get(k_p) or {}, H=int(k_p[2])) is not None:
+                pc_leaks += 1
+        assert pc_leaks == 0, f"POST_CUTOFF_L2_FUTURE_LEAK_DETECTED:{pc_leaks}"
+        pc_j4_res = ojp.simulate_joint_portfolio(pc_panel, pc_eval_days, params={"pure_physical": True}, joint_cache=pc_jcache)
+        pc_j4_49 = pc_j4_res["all"]
+        pc_j4_act = [t for t in pc_j4_49 if t["station"] not in barred]
+        pc_s_act, pc_s_49 = _run_seb_only(pc_panel, pc_eval_days, barred, pc_jcache)
+        pc_diag = _compute_panel_ll_and_nwa(pc_panel, set(pc_eval_days), barred)
+        post_cutoff_doc = {
+            "oos_status": pc_status,
+            "effective_blind_cutoff": pc_panel.get("effective_blind_cutoff"),
+            "days": pc_eval_days,
+            "n_days": len(pc_eval_days),
+            "all_settled_days": pc_all_days,
+            "n_station_days": len(pc_panel.get("sd_meta") or {}),
+            "served_seb_versions_histogram": pc_panel.get("served_seb_versions_histogram") or {},
+            "zero_leak_entry_checkpoints_checked": pc_ckpts,
+            "p0_ll": pc_diag["oos45_p0_ll"],
+            "p1_ll": pc_diag["oos45_p1_ll"],
+            "pseb_ll": pc_diag["oos45_pseb_ll"],
+            "seb_act": _seb_metrics(pc_s_act, pc_eval_days),
+            "seb_all49": _seb_metrics(pc_s_49, pc_eval_days),
+            "j4_act": ojp.summarize(pc_j4_act, pc_eval_days),
+            "j4_all49": ojp.summarize(pc_j4_49, pc_eval_days),
+            "j4_clusters_act": _cluster_pnl(pc_j4_act),
+            "j4_lanes_act": {
+                ln: ojp.summarize([t for t in pc_j4_act if t["lane"] == ln], pc_eval_days)
+                for ln in ("OBS_A", "OBS_B", "SEB_1B", "SEB_2B")
+            },
+        }
+        del pc_panel, pc_jcache
+        gc.collect()
+
     cstats = panel.get("a2_a3_contract_stats") or {}
     is_zl_v2 = bool(panel.get("zero_leakage_panel_v2", False) or cstats.get("zero_leakage_panel_v2", False))
     leakage_audit = {
@@ -378,8 +460,16 @@ def refresh_summary(
         "future_dead_bucket": leak_counts["future_dead_bucket"],
         "future_rmax_c": leak_counts["future_rmax_c"],
         "future_metar_clock": leak_counts["future_metar_clock"],
+        "future_p0_decision_ts": leak_counts["future_p0_decision_ts"],
+        "future_p1_decision_ts": leak_counts["future_p1_decision_ts"],
         "zero_leakage_panel_v2": is_zl_v2,
         "p0_full_75d_unified": bool(panel.get("p0_full_75d_unified", False)),
+        "p0_v17_7_homologous_60d": bool(
+            cstats.get("p0_v17_7_homologous_60d", False)
+            or (manifest.get("a2_a3_contract_stats") or {}).get("p0_v17_7_homologous_60d", False)
+        ),
+        "mp_p0_decision_before_book_ts_verified": bool(cstats.get("mp_p0_decision_before_book_ts_verified", False)),
+        "v37_sidecar_activation_verified": bool(cstats.get("v37_sidecar_activation_verified", False)),
         "p0_timeline_days": int(panel.get("p0_timeline_days") or 0),
         "n_frames_early": len(panel.get("frames_early") or {}),
         "per_frame_causal_p0": bool(cstats.get("per_frame_causal_p0", False)),
@@ -419,6 +509,8 @@ def refresh_summary(
             ln: ojp.summarize([t for t in j_oos_45 if t["lane"] == ln], oos45)
             for ln in ("OBS_A", "OBS_B", "SEB_1B", "SEB_2B")
         },
+        "window_oos_classification": win_oos_cls,
+        "post_cutoff_oos": post_cutoff_doc,
     }
 
     if keep_previous and isinstance(existing, dict) and isinstance(existing.get("current"), dict):
@@ -451,12 +543,15 @@ def refresh_summary(
         "strategy_lanes_sha256_short": lanes_sha[:12],
         "evaluated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source_report": str(panel_path),
+        "post_cutoff_oos_panel": str(bpc.OUT_PANEL_PKL) if bpc.OUT_PANEL_PKL.is_file() else None,
+        "window_oos_classification": win_oos_cls,
         "leakage_audit": leakage_audit,
         "disclosure": (
-            f"【零泄露面板 v2 + 样本内重叠提示】底层面板已 100% 清除未来P0/0-6h高空分析/卫星到站滞后/rows_w11/H:59侧车/帧内SPECI（0 帧未来违例）；"
-            f"但现役 {active_ver} 制品参数仍在全 83d（09-23..12-15）拟合，与 OOS45 重叠（严格嵌套前向盲测见 zero_leakage_walkforward_report_v2.json）。"
-            f"前向预期 ROI 须按 5–7 折折现（+{disc_lo}%~+{disc_hi}%）。"
+            f"【样本内池化重叠 vs 截点后真盲测物理隔离】60d/OOS45 历史回归面板已 100% 升级为同源 60d P0 v17.7 + G1-Forcing 侧车全激活 + 分钟级 P0<=book_obs_ts（0 帧未来违例），"
+            f"但因现役 {active_ver} pool_train_cutoff={pool_cut} 覆盖 09-23..12-15，60d/OOS45 统一标为 [IN_SAMPLE_POOL_OVERLAP]；"
+            f"真正零重叠盲测以 `post_cutoff_oos`（[STRICT_POST_CUTOFF_OOS] > {pool_cut}）为准，前向预期 ROI 按 5–7 折折现（+{disc_lo}%~+{disc_hi}%）。"
         ),
+        "post_cutoff_oos": post_cutoff_doc,
         "current": cur_doc,
         "previous": prev_doc,
         "calibration_history": cal_history,

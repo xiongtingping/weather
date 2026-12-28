@@ -63,6 +63,50 @@ V23_FRESH_PKL = Path("/Users/xiong/.gemini/antigravity/brain/a7ce077f-d95a-4218-
 SKELETON_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d.pkl"
 DEFAULT_CACHE_PKL = HOT / "cache" / "live_regime_l2_clob_60d_current.pkl"
 CURRENT_MANIFEST_JSON = HOT / "cache" / "live_regime_l2_clob_current.json"
+POST_CUTOFF_PANEL_PKL = HOT / "cache" / "live_regime_l2_post_cutoff_oos_current.pkl"
+
+
+def classify_window_oos_status(
+    days: Sequence[str],
+    *,
+    physics_train_cutoff: str | None,
+    pool_train_cutoff: str | None,
+) -> str:
+    """Classify whether an L2 evaluation date set is genuinely post-cutoff OOS vs overlapping Stage-A/B pool training."""
+    ds = [str(d) for d in days if d]
+    if not ds:
+        return "EMPTY_WINDOW"
+    min_d = min(ds)
+    phys_cut = str(physics_train_cutoff or "").strip()
+    pool_cut = str(pool_train_cutoff or "").strip()
+    if pool_cut and min_d <= pool_cut:
+        return "IN_SAMPLE_POOL_OVERLAP"
+    if phys_cut and min_d <= phys_cut:
+        return "IN_SAMPLE_PHYSICS_OVERLAP"
+    return "STRICT_POST_CUTOFF_OOS"
+
+
+def resolve_panel_train_cutoffs(panel: Mapping[str, Any]) -> tuple[str, str]:
+    """Return `(physics_train_cutoff, pool_train_cutoff)` from the panel metadata or active SEB artifact."""
+    phys_c = str(panel.get("physics_train_cutoff") or "").strip()
+    pool_c = str(panel.get("pool_train_cutoff") or "").strip()
+    if phys_c and pool_c:
+        return phys_c, pool_c
+    art = _load_panel_artifact(panel)
+    if isinstance(art, Mapping):
+        phys_c = phys_c or str(art.get("physics_train_cutoff") or "").strip()
+        pool_c = pool_c or str(art.get("pool_train_cutoff") or "").strip()
+    if not (phys_c and pool_c):
+        try:
+            mp = json.loads((ROOT / "config" / "trading" / "mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+            ap = (ROOT / str(mp["seb_artifact_path"])).resolve()
+            if ap.is_file():
+                adoc = json.loads(ap.read_text(encoding="utf-8"))
+                phys_c = phys_c or str(adoc.get("physics_train_cutoff") or "").strip()
+                pool_c = pool_c or str(adoc.get("pool_train_cutoff") or "").strip()
+        except Exception:
+            pass
+    return phys_c, pool_c
 
 
 def resolve_default_l2_panel_path(*, auto_rebuild: bool = True) -> Path:
@@ -344,11 +388,28 @@ def frame_leaks_future_vs_book(
 ) -> str | None:
     """Return a non-empty leak reason if frame `fr` contains future observations vs book `bk`.
 
-    Enforces three zero-future-leakage invariants on real L2 checkpoints:
+    Enforces four zero-future-leakage invariants on real L2 checkpoints:
       1. `future_dead_bucket`: `fr["ex_idx"]` already zeroed a bucket still alive in `bk["causal_ex_idx"]`.
       2. `future_rmax_c`: `fr["rmax_c"] > bk["rmax_asof"] + 1e-6`.
       3. `future_metar_clock`: `fr["eff_local_hour"] > H + local_minute / 60.0 + 1e-4`.
+      4. `future_p0_decision_ts`: `fr["p0_decision_ts"] > bk["obs_ts"] + 1e-6` (or `fr["p1_decision_ts"] > bk["obs_ts"] + 1e-6`).
     """
+    obs_ts_bk = bk.get("obs_ts")
+    if obs_ts_bk is not None:
+        p0_dec_ts = fr.get("p0_decision_ts")
+        if p0_dec_ts is not None:
+            try:
+                if float(p0_dec_ts) > float(obs_ts_bk) + 1e-6:
+                    return "future_p0_decision_ts"
+            except (TypeError, ValueError):
+                pass
+        p1_dec_ts = fr.get("p1_decision_ts")
+        if p1_dec_ts is not None:
+            try:
+                if float(p1_dec_ts) > float(obs_ts_bk) + 1e-6:
+                    return "future_p1_decision_ts"
+            except (TypeError, ValueError):
+                pass
     rm_bk = bk.get("rmax_asof")
     if rm_bk is not None:
         ex_fr = {int(x) for x in (fr.get("ex_idx") or ())}
@@ -398,13 +459,15 @@ def resolve_causal_checkpoint_frame(
     max_lag = max(0, int(max_evidence_lag_hours))
     cand_h = int(ev_h)
     while cand_h >= 0 and (H - cand_h) <= max_lag:
-        cands: list[Mapping[str, Any] | None]
+        cands: list[Mapping[str, Any] | None] = []
+        if cand_h == H and isinstance(bk.get("causal_frame_override"), Mapping):
+            cands.append(bk["causal_frame_override"])
         if frames_early is not None and sub == 0 and cand_h == H:
-            cands = [frames_early.get((st, day, cand_h))]
+            cands.append(frames_early.get((st, day, cand_h)))
         elif frames_early is not None and sub == 1 and cand_h == H:
-            cands = [frames.get((st, day, cand_h)), frames_early.get((st, day, cand_h))]
+            cands.extend([frames.get((st, day, cand_h)), frames_early.get((st, day, cand_h))])
         else:
-            cands = [frames.get((st, day, cand_h))]
+            cands.append(frames.get((st, day, cand_h)))
         for fr in cands:
             if fr is not None and frame_leaks_future_vs_book(fr, bk, H=H) is None:
                 return cand_h, fr
@@ -1962,13 +2025,27 @@ def compare_trades(base_trades: Sequence[Mapping[str, Any]], cand_trades: Sequen
 
 
 def run_audit(panel: Mapping[str, Any]) -> None:
+    phys_cut, pool_cut = resolve_panel_train_cutoffs(panel)
+    if "DEC_POST_CUTOFF_FULL_DAYS" in panel.get("windows", {}):
+        full_d = sorted(panel["windows"]["DEC_POST_CUTOFF_FULL_DAYS"])
+        all_d = sorted(panel["windows"].get("DEC_POST_CUTOFF_ALL_SETTLED", full_d))
+        st_full = classify_window_oos_status(full_d, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut)
+        print(f"\n================ POST-CUTOFF BLIND L2 AUDIT [{st_full} > pool_cutoff={pool_cut}] ================")
+        res = simulate_seb_regime(panel, all_d, mode="live_multipoint")["trades"]
+        for lbl, ds in [("DEC_FULL", full_d), ("DEC_ALL", all_d)]:
+            s = summarize([t for t in res if t["day"] in set(ds)], ds)
+            nd = max(len(ds), 1)
+            print(f"    {lbl:<10} ({len(ds)}d): n={s['n']:>3} ({s['n']/nd:>4.1f}/d) | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% (<40c:{s['lt40_pct']:>4.1f}%) | AvgPe={s['avg_pe']:>4.1f}% (Overconf {s['overconf']:>+5.1f}pp) | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+5.1f}%) | Sh={s['sharpe']:>+5.2f} | DD=${s['max_dd']:>+6.2f} | Stop={s['stopped']}")
+        return
+
     aut49 = sorted(panel["windows"]["AUTUMN_49D"])
     aut34 = sorted(panel["windows"]["AUTUMN_34D"])
     win11 = sorted(panel["windows"]["WINTER_11D"])
     oos45 = sorted(set(aut34) | set(win11))
     all60 = sorted(set(aut49) | set(win11))
+    oos45_tag = classify_window_oos_status(oos45, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut)
 
-    print("\n================ 1. THREE-REGIME ALIGNMENT AUDIT (45d STRICT OOS & 60d) ================")
+    print(f"\n================ 1. THREE-REGIME ALIGNMENT AUDIT (45d/60d [{oos45_tag}: pool_train_cutoff={pool_cut or 'unknown'}]) ================")
     for mode in ("legacy_eoh", "real_l2_eoh", "live_multipoint"):
         res = simulate_seb_regime(panel, all60, mode=mode)["trades"]
         s60 = summarize(res, all60)
@@ -1976,14 +2053,28 @@ def run_audit(panel: Mapping[str, Any]) -> None:
         s34 = summarize([t for t in res if t["day"] in set(aut34)], aut34)
         s11 = summarize([t for t in res if t["day"] in set(win11)], win11)
         print(f"\n  [{mode.upper()}]")
-        for lbl, s, nd in [("ALL 60d", s60, 60), ("OOS 45d", s45, 45), ("AUT 34d", s34, 34), ("WIN 11d", s11, 11)]:
-            print(f"    {lbl:<8}: n={s['n']:>3} ({s['n']/nd:>4.1f}/d) | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% (<40c:{s['lt40_pct']:>4.1f}%) | AvgPe={s['avg_pe']:>4.1f}% (Overconf {s['overconf']:>+5.1f}pp) | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+5.1f}%) | Sh={s['sharpe']:>+5.2f} | DD=${s['max_dd']:>+6.2f} | Stop={s['stopped']}")
+        for lbl, s, nd in [("ALL 60d", s60, 60), ("HIST 45d", s45, 45), ("AUT 34d", s34, 34), ("WIN 11d", s11, 11)]:
+            print(f"    {lbl:<8} [{oos45_tag}]: n={s['n']:>3} ({s['n']/nd:>4.1f}/d) | WR={s['wr']:>5.1f}% | AvgPx={s['avg_px']:>4.1f}% (<40c:{s['lt40_pct']:>4.1f}%) | AvgPe={s['avg_pe']:>4.1f}% (Overconf {s['overconf']:>+5.1f}pp) | PnL=${s['pnl']:>+7.2f} ({s['roi']:>+5.1f}%) | Sh={s['sharpe']:>+5.2f} | DD=${s['max_dd']:>+6.2f} | Stop={s['stopped']}")
 
-    # Detailed microstructure slices on REAL_L2_LIVE_MULTIPOINT (OOS 45d)
+    if POST_CUTOFF_PANEL_PKL.is_file():
+        try:
+            with POST_CUTOFF_PANEL_PKL.open("rb") as fh_pc:
+                pc_panel = pickle.load(fh_pc)
+            pc_days = sorted(pc_panel["windows"].get("DEC_POST_CUTOFF_FULL_DAYS") or pc_panel["windows"].get("DEC_POST_CUTOFF_ALL_SETTLED") or ())
+            if pc_days:
+                pc_tag = classify_window_oos_status(pc_days, physics_train_cutoff=phys_cut, pool_train_cutoff=pool_cut)
+                pc_tr = simulate_seb_regime(pc_panel, pc_days, mode="live_multipoint")["trades"]
+                spc = summarize(pc_tr, pc_days)
+                print(f"\n  [DEC_POST_CUTOFF_OOS ({pc_days[0]}..{pc_days[-1]}, {len(pc_days)}d) [{pc_tag}]]")
+                print(f"    POST_OOS [{pc_tag}]: n={spc['n']:>3} ({spc['n']/len(pc_days):>4.1f}/d) | WR={spc['wr']:>5.1f}% | AvgPx={spc['avg_px']:>4.1f}% (<40c:{spc['lt40_pct']:>4.1f}%) | AvgPe={spc['avg_pe']:>4.1f}% (Overconf {spc['overconf']:>+5.1f}pp) | PnL=${spc['pnl']:>+7.2f} ({spc['roi']:>+5.1f}%) | Sh={spc['sharpe']:>+5.2f} | DD=${spc['max_dd']:>+6.2f} | Stop={spc['stopped']}")
+        except Exception as exc:
+            print(f"\n  [DEC_POST_CUTOFF_OOS] Warning: could not load {POST_CUTOFF_PANEL_PKL.name}: {exc}")
+
+    # Detailed microstructure slices on REAL_L2_LIVE_MULTIPOINT (45d historical regression slice)
     mp_all = simulate_seb_regime(panel, all60, mode="live_multipoint")["trades"]
     mp_45 = [t for t in mp_all if t["day"] in set(oos45)]
 
-    print("\n================ 2. LIVE_MULTIPOINT (45d STRICT OOS) MICROSTRUCTURE SLICES ================")
+    print(f"\n================ 2. LIVE_MULTIPOINT (45d [{oos45_tag}]) MICROSTRUCTURE SLICES ================")
     print("  --- By Intra-Hour Checkpoint (sub=0 :00-:10 vs sub=1 :11-:35 vs sub=2 :36-:58) ---")
     for sub, lbl in ((0, ":00-:10 (sub=0)"), (1, ":11-:35 (sub=1)"), (2, ":36-:58 (sub=2)")):
         sub_t = [t for t in mp_45 if t["sub"] == sub]

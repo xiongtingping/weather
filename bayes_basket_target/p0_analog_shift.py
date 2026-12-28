@@ -478,6 +478,60 @@ def compute_dual_anchor_scale(values_mat: np.ndarray, floors: Sequence[float]) -
     return np.sqrt(sig_wx * sig_wx + fl * fl)
 
 
+def compute_causal_bcal_asof(
+    *,
+    ledger: Mapping[str, Any] | None,
+    station_id: str,
+    target_day: str,
+    decision_at_utc: str,
+    fleet_bias_map: Mapping[str, float] | None = None,
+    station_bias_map: Mapping[str, Mapping[str, Sequence[float]]] | None = None,
+) -> dict[str, float]:
+    """Compute strictly causal (`ords < d_o` and `eods <= dec_ts`) per-model baseline bias `b_cal`.
+
+    Eliminates future bias leakage when replaying historical dates against a newer `analog_ledger`
+    whose top-level `b_cal_settled` was summarized at `ledger["ref_day"] > target_day`.
+    """
+    if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
+        return {}
+    st_u = str(station_id or "").strip().upper()
+    st_blk = (ledger.get("stations") or {}).get(st_u)
+    if not isinstance(st_blk, Mapping):
+        return {}
+    d_o = date.fromisoformat(str(target_day)).toordinal()
+    dec_ts = parse_iso_utc_ts(str(decision_at_utc))
+    hp = {**DEFAULT_V17_4_HYPERPARAMS, **(ledger.get("hyperparams") or {})}
+    bg_hl = max(float(hp["bg_half_life_days"]), 5.0)
+    pools = st_blk.get("model_pools_t4") or {}
+    fb_map = fleet_bias_map or {}
+    sb_map = station_bias_map or {}
+    out: dict[str, float] = {}
+    for mk in COARSE_GLOBAL_DET + CANONICAL_6_FAMS:
+        sb_e = (sb_map.get(mk) or {}).get(st_u) if isinstance(sb_map, Mapping) else None
+        bf = float(fb_map.get(mk, 0.0)) if mk in fb_map else 0.0
+        if isinstance(sb_e, (list, tuple)) and len(sb_e) >= 2:
+            out[mk] = round(bf + float(sb_e[1]) * (float(sb_e[0]) - bf), 4)
+            continue
+        mp = pools.get(mk)
+        if isinstance(mp, Mapping):
+            m_ords = np.asarray(mp.get("ords") or (), dtype=np.int64)
+            m_eods = np.asarray(mp.get("eods") or (), dtype=np.float64)
+            m_errs = np.asarray(mp.get("errs") or (), dtype=np.float64)
+            if len(m_ords) >= 3 and len(m_eods) == len(m_ords) and len(m_errs) == len(m_ords):
+                sel = (m_ords < d_o) & (m_eods <= dec_ts) & np.isfinite(m_errs)
+                if int(sel.sum()) >= 3:
+                    om = m_ords[sel].astype(np.float64)
+                    em = m_errs[sel]
+                    w_bg = 0.5 ** (np.maximum(0.0, float(d_o) - om) / bg_hl)
+                    out[mk] = round(huber_m_estimate(em, w_bg, 1.5, 1.0), 4)
+                    continue
+        if mk in fb_map:
+            out[mk] = round(bf, 4)
+        else:
+            out[mk] = 0.0
+    return out
+
+
 def compute_station_coarse_shifts_v17_4(
     *,
     ledger: Mapping[str, Any] | None,
@@ -491,6 +545,7 @@ def compute_station_coarse_shifts_v17_4(
     ens_fams: Sequence[str],
     det_prods: Sequence[str],
     b_cal_by_model: Mapping[str, float] | None = None,
+    strict_as_of: bool = False,
 ) -> dict[str, Any]:
     """Compute P0 v17.4 TARGET_4D + Version-Invariant DiD Tier-1 coarse shifts (ZERO u_dead dead zone!).
 
@@ -498,10 +553,18 @@ def compute_station_coarse_shifts_v17_4(
       - Missing ledger / station / fc_tmax -> returns ``shifts = {}`` (100% P0 v16 parity).
       - Missing live METAR -> Tier-1 DiD anchor gracefully degrades to ``db_anc_did = 0.0`` while
         target-day endogenous ``TARGET_4D`` short-history shifts still execute cleanly!
+      - When ``strict_as_of=True``, rejects using a future ``ledger["ref_day"] > target_day`` unless
+        explicitly accompanied by a causal ``< target_day`` ``b_cal_by_model`` override.
     """
     empty: dict[str, Any] = {"applied": False, "reason": "missing_ledger_or_fc_tmax", "anc_did_c": 0.0, "shifts": {}}
     if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
         return empty
+    if strict_as_of:
+        led_ref = str(ledger.get("ref_day") or "").strip()
+        if led_ref and str(target_day) and led_ref > str(target_day) and b_cal_by_model is None:
+            raise ValueError(
+                f"FAIL_CLOSED_FUTURE_LEDGER_BCAL_LEAK:ledger_ref_day={led_ref}>target_day={target_day}"
+            )
     if fc_tmax_c is None or not math.isfinite(float(fc_tmax_c)):
         return empty
     st_u = str(station_id).upper()
