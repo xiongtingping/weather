@@ -563,7 +563,7 @@ HOSTED_SWEEPS: tuple[tuple[str, str, float, float], ...] = (
         "fit_p0_ngr",
         "scripts/fit_p0_ngr_sweep.sh",
         86400.0,
-        1800.0,
+        3600.0,
     ),
     # Decoupled Layer-3 Stage-B daily rolling-60d causal auto-fitter & <day OOS gate.
     # 100% read-only on all SQLite DBs (domain="none", writer-independent).
@@ -3237,9 +3237,10 @@ def run_target_forecast_refresh_cycle(
                 blocked_scope_count = 0
                 # One poll's worth of the call's segment spans (``_nwp_lap``).
                 setattr(worker, "_stage_spans", {})
+                poll_as_of_utc = utc_now()
                 for _ in range(scopes_this_poll):
                     call_started = time.perf_counter()
-                    advanced.append(refresh(as_of_utc=utc_now()))
+                    advanced.append(refresh(as_of_utc=poll_as_of_utc))
                     add_span = getattr(worker, "_add_span", None)
                     if callable(add_span):
                         add_span(
@@ -6885,6 +6886,7 @@ def main() -> int:
             # Forward OOS is observational for production_no_live and must
             # never narrow resident acquisition to a single station.
         )
+        forecast_worker._forecast_lane_skip_p0_compile = True
         locals_workers["forecast_worker"] = forecast_worker
         lane_futures: dict[str, Any] = {}
         lane_recovery_attempts = {lane: 0 for lane in lane_workers}

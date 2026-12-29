@@ -6022,16 +6022,10 @@ def _warm_live_ws_ask_ring_readonly(
         _LAST_PAUSED_RING_WARM_KEY = key
         scopes: list[tuple[str, str]] = []
         seen_scopes: set[tuple[str, str]] = set()
-        if _table_exists(target_conn, "basket_probability_envelope"):
-            for st, ev_d, _tz in _active_v10_scopes(
-                target_conn,
-                now_utc=now_utc,
-                lookback_days=lookback_days,
-                only_scopes=None,
-            ):
-                if (st, ev_d) not in seen_scopes:
-                    seen_scopes.add((st, ev_d))
-                    scopes.append((st, ev_d))
+        # ``live_ws_snapshot`` immediately returns None for any scope absent from
+        # ``root["scope_manifests"]``, so iterating ``scope_manifests`` directly
+        # warms the exact identical set of live scopes without a 1.2s scan across
+        # ``basket_probability_envelope``.
         for raw_key in (root.get("scope_manifests") or {}):
             if isinstance(raw_key, str) and "|" in raw_key:
                 st, ev_d = raw_key.split("|", 1)

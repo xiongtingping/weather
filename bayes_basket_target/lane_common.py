@@ -445,6 +445,30 @@ def _resolve_quote_shard_dir(manifest_path: Path) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
+_WS_SHARD_VERIFIED_CACHE: dict[str, tuple[tuple[int, int, int], Mapping[str, Any]]] = {}
+_WS_SHARD_VERIFIED_CACHE_MAX = 4096
+
+
+def _load_verified_quote_shard_cached(shard_path: Path) -> Mapping[str, Any] | None:
+    """Load and hash-verify a per-token WS shard, reusing the verified payload
+    across cycles while its ``(st_ino, st_mtime_ns, st_size)`` has not moved."""
+
+    st = shard_path.stat()
+    sig = (int(st.st_ino), int(st.st_mtime_ns), int(st.st_size))
+    key = str(shard_path)
+    cached = _WS_SHARD_VERIFIED_CACHE.get(key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    payload = load_bounded_json(shard_path)
+    if not isinstance(payload, Mapping):
+        return None
+    _verify_hash(TOKEN_SCHEMA, payload)
+    if len(_WS_SHARD_VERIFIED_CACHE) >= _WS_SHARD_VERIFIED_CACHE_MAX:
+        _WS_SHARD_VERIFIED_CACHE.clear()
+    _WS_SHARD_VERIFIED_CACHE[key] = (sig, payload)
+    return payload
+
+
 def _overlay_live_quote_shards(
     quotes: Mapping[str, Mapping[str, Any]],
     *,
@@ -470,13 +494,10 @@ def _overlay_live_quote_shards(
     updated = 0
     for token_id, base_quote in quotes.items():
         shard_path = shard_dir / f"{hashlib.sha256(token_id.encode('utf-8')).hexdigest()}.json"
-        if not shard_path.is_file():
-            continue
         try:
-            payload = load_bounded_json(shard_path)
+            payload = _load_verified_quote_shard_cached(shard_path)
             if not isinstance(payload, Mapping):
                 continue
-            _verify_hash(TOKEN_SCHEMA, payload)
             if payload.get("schema") != TOKEN_SCHEMA:
                 continue
             if payload.get("source") != "official_polymarket_clob_websocket":

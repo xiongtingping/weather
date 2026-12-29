@@ -1274,6 +1274,12 @@ _CORRECTION_SUSPECTS: dict[str, tuple[int, dict[str, str]]] = {}
 _CORRECTION_SUSPECTS_LOCK = threading.Lock()
 
 
+_CORRECTION_SUSPECTS_WATERMARK_PATH = (
+    ROOT / "data" / "runtime" / "correction_suspects_watermark_v1.json"
+)
+_CORRECTION_SUSPECTS_LAST_FLUSH_MONO: float = 0.0
+
+
 def forget_correction_suspects() -> None:
     """Drop the remembered flagged reports (tests)."""
     with _CORRECTION_SUSPECTS_LOCK:
@@ -1283,11 +1289,39 @@ def forget_correction_suspects() -> None:
 def _pending_correction_review_count_incremental(
     conn: "sqlite3.Connection", *, database_file: str, since: str,
 ) -> int:
+    global _CORRECTION_SUSPECTS_LAST_FLUSH_MONO
+    use_disk_cache = (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and bool(database_file)
+        and Path(database_file).is_file()
+    )
     with _CORRECTION_SUSPECTS_LOCK:
         mark, suspects = _CORRECTION_SUSPECTS.get(database_file, (0, {}))
         ceiling = int(conn.execute(
             "SELECT COALESCE(MAX(rowid),0) FROM reported_trajectory_observations"
         ).fetchone()[0])
+        if mark == 0 and ceiling > 0 and use_disk_cache and _CORRECTION_SUSPECTS_WATERMARK_PATH.is_file():
+            try:
+                cached = json.loads(_CORRECTION_SUSPECTS_WATERMARK_PATH.read_text(encoding="utf-8"))
+                if (
+                    isinstance(cached, Mapping)
+                    and str(cached.get("database_file") or "") == database_file
+                    and int(cached.get("mark") or 0) > 0
+                    and int(cached.get("mark") or 0) <= ceiling
+                    and isinstance(cached.get("suspects"), Mapping)
+                ):
+                    cand_mark = int(cached["mark"])
+                    cand_anchor = str(cached.get("anchor_observation_id") or "")
+                    anchor_row = conn.execute(
+                        "SELECT observation_id FROM reported_trajectory_observations WHERE rowid=?",
+                        (cand_mark,),
+                    ).fetchone()
+                    if anchor_row is not None and str(anchor_row[0]) == cand_anchor:
+                        mark = cand_mark
+                        suspects = {str(k): str(v) for k, v in cached["suspects"].items()}
+                        _CORRECTION_SUSPECTS[database_file] = (mark, suspects)
+            except (OSError, ValueError, TypeError, sqlite3.Error):
+                mark, suspects = 0, {}
         if ceiling < mark:
             # Not the table that was read: start again.
             mark, suspects = 0, {}
@@ -1301,6 +1335,41 @@ def _pending_correction_review_count_incremental(
             ):
                 suspects[str(row[0])] = str(row[1])
             _CORRECTION_SUSPECTS[database_file] = (ceiling, suspects)
+            now_m = time.monotonic()
+            if use_disk_cache and (now_m - _CORRECTION_SUSPECTS_LAST_FLUSH_MONO) >= 30.0:
+                try:
+                    anchor_row = conn.execute(
+                        "SELECT observation_id FROM reported_trajectory_observations WHERE rowid=?",
+                        (ceiling,),
+                    ).fetchone()
+                    if anchor_row is not None:
+                        retain_since = (
+                            datetime.now(timezone.utc) - timedelta(days=max(30, CORRECTION_PRECLEAR_WINDOW_DAYS * 2))
+                        ).isoformat().replace("+00:00", "Z")
+                        kept_suspects = {
+                            obs_id: ts for obs_id, ts in suspects.items() if ts >= retain_since
+                        }
+                        _CORRECTION_SUSPECTS_WATERMARK_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_p = _CORRECTION_SUSPECTS_WATERMARK_PATH.with_name(
+                            f".{_CORRECTION_SUSPECTS_WATERMARK_PATH.name}.{os.getpid()}.tmp"
+                        )
+                        tmp_p.write_text(
+                            json.dumps(
+                                {
+                                    "schema": "correction_suspects_watermark_v1",
+                                    "database_file": database_file,
+                                    "mark": ceiling,
+                                    "anchor_observation_id": str(anchor_row[0]),
+                                    "suspects": kept_suspects,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            encoding="utf-8",
+                        )
+                        os.replace(tmp_p, _CORRECTION_SUSPECTS_WATERMARK_PATH)
+                        _CORRECTION_SUSPECTS_LAST_FLUSH_MONO = now_m
+                except (OSError, ValueError, TypeError, sqlite3.Error):
+                    pass
     # The statement's own window test, on the same text it compares.
     in_window = [
         observation_id
@@ -8448,6 +8517,12 @@ class TargetProductionWorker:
             "live_submit_authorized": False,
             "orders_submitted": 0,
         }
+        if (
+            bool(getattr(self, "_forecast_lane_skip_p0_compile", False))
+            and self.commit_conn is None
+        ):
+            receipt["delegated_to_production_writer"] = True
+            return receipt
         if not official_inbox_path.is_file():
             return receipt
         try:
@@ -9084,6 +9159,45 @@ class TargetProductionWorker:
             else as_of_utc
         )
         if official_packet is not None:
+            if (
+                bool(getattr(self, "_forecast_lane_skip_p0_compile", False))
+                and self.commit_conn is None
+            ):
+                self._nwp_lap("nwp_official_compile")
+                rotation_receipt = self._persist_nwp_rotation(
+                    station_ids=station_allowlist,
+                    scopes=scopes,
+                    selected_scopes=[native_scope],
+                    outcomes=[{
+                        "scope_key": nwp_rotation_scope_key(native_scope),
+                        "state": "OFFICIAL_NATIVE_REUSED",
+                        "candidate_only": False,
+                        "reason": "official_native_precedence",
+                    }],
+                    as_of_utc=as_of_utc,
+                )
+                return {
+                    "schema": "bayes_basket_target_resident_nwp_cycle_v1",
+                    "state": "official_native_reused",
+                    "reason": "official_native_precedence",
+                    "arrival_drain": arrival_drain,
+                    **rotation_receipt,
+                    "station_id": native_station,
+                    "event_date": native_event_date,
+                    "source_role": "official_native",
+                    "official_packet_reused": True,
+                    "republisher_fallback_used": False,
+                    "official_probe_reason": official_probe_reason,
+                    "official_native_capture": official_capture,
+                    "native_p0_compile": None,
+                    "p0_inbox_path": str(self.p0_inbox_path),
+                    "p0_inbox_wrote": False,
+                    "writes_target_database": False,
+                    "calls_order_gateway": False,
+                    "places_orders": False,
+                    "live_submit_authorized": False,
+                    "orders_submitted": 0,
+                }
             try:
                 compiled_official = _compile_native_ensemble_p0_runtime(
                     read_conn,
@@ -12639,6 +12753,38 @@ class TargetProductionWorker:
                                 _active_replay_scopes,
                                 _scope_reg_sigs,
                             )
+                    _is_live_prod_replay = False
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        try:
+                            _is_live_prod_replay = (
+                                Path(self.db_path).resolve() == Path(DEFAULT_TARGET_DB).resolve()
+                            )
+                        except OSError:
+                            _is_live_prod_replay = False
+                    _replay_loop_started = time.monotonic()
+                    _p0_replay_budget_sec = 180.0
+                    _budget_deferred_count = 0
+                    _flushed_compiled_idx = 0
+                    _last_merge_receipt: dict[str, Any] | None = None
+
+                    def _persist_p0_fingerprints_snapshot() -> None:
+                        try:
+                            _now_wall = time.time()
+                            _now_m = time.monotonic()
+                            _fp_payload = {
+                                "d2": {f"{s}|{d}": v for (s, d), v in d2_fingerprints.items()},
+                                "all": {
+                                    f"{s}|{d}": [fp, _now_wall - max(0.0, _now_m - ts_m)]
+                                    for (s, d), (fp, ts_m) in all_p0_fingerprints.items()
+                                },
+                            }
+                            P0_FINGERPRINTS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                            _fp_tmp = P0_FINGERPRINTS_CACHE_PATH.with_name(f".{P0_FINGERPRINTS_CACHE_PATH.name}.{os.getpid()}.tmp")
+                            _fp_tmp.write_text(json.dumps(_fp_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                            os.replace(_fp_tmp, P0_FINGERPRINTS_CACHE_PATH)
+                        except OSError:
+                            pass
+
                     for replay_packet in active_replay_packets:
                         self._drain_mos_bayes_handoff_if_due()
                         replay_scope = (
@@ -12675,6 +12821,13 @@ class TargetProductionWorker:
                         ):
                             all_unchanged_skipped += 1
                             continue
+                        if (
+                            _is_live_prod_replay
+                            and len(active_replay_compiled) >= 4
+                            and (time.monotonic() - _replay_loop_started) >= _p0_replay_budget_sec
+                        ):
+                            _budget_deferred_count += 1
+                            continue
                         compiled, failures, source_class = _compile_native_p0_with_republisher_fallback(
                             self.commit_conn,
                             scope=replay_scope,
@@ -12709,6 +12862,14 @@ class TargetProductionWorker:
                             active_replay_fallback_attempts.extend(failures)
                             active_republisher_fallback_used += 1
                         active_replay_compiled.append(compiled)
+                        if _is_live_prod_replay and (len(active_replay_compiled) - _flushed_compiled_idx) >= 4:
+                            _last_merge_receipt = _upsert_native_p0_inbox(
+                                self.p0_inbox_path,
+                                compiled_packets=active_replay_compiled[_flushed_compiled_idx:],
+                                generated_at_utc=now,
+                            )
+                            _flushed_compiled_idx = len(active_replay_compiled)
+                            _persist_p0_fingerprints_snapshot()
 
                     for stale_scope in list(d2_fingerprints):
                         if stale_scope not in preferred_p0_packets:
@@ -12717,30 +12878,19 @@ class TargetProductionWorker:
                         if stale_scope not in preferred_p0_packets:
                             all_p0_fingerprints.pop(stale_scope, None)
                     if active_replay_compiled:
-                        try:
-                            _now_wall = time.time()
-                            _now_m = time.monotonic()
-                            _fp_payload = {
-                                "d2": {f"{s}|{d}": v for (s, d), v in d2_fingerprints.items()},
-                                "all": {
-                                    f"{s}|{d}": [fp, _now_wall - max(0.0, _now_m - ts_m)]
-                                    for (s, d), (fp, ts_m) in all_p0_fingerprints.items()
-                                },
-                            }
-                            P0_FINGERPRINTS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                            _fp_tmp = P0_FINGERPRINTS_CACHE_PATH.with_name(f".{P0_FINGERPRINTS_CACHE_PATH.name}.{os.getpid()}.tmp")
-                            _fp_tmp.write_text(json.dumps(_fp_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-                            os.replace(_fp_tmp, P0_FINGERPRINTS_CACHE_PATH)
-                        except OSError:
-                            pass
-                    active_activation_p0_replay = (
-                        _upsert_native_p0_inbox(
-                            self.p0_inbox_path,
-                            compiled_packets=active_replay_compiled,
-                            generated_at_utc=now,
-                        )
-                        if active_replay_compiled
-                        else {
+                        _persist_p0_fingerprints_snapshot()
+                    if active_replay_compiled:
+                        if _flushed_compiled_idx < len(active_replay_compiled) or _last_merge_receipt is None:
+                            active_activation_p0_replay = _upsert_native_p0_inbox(
+                                self.p0_inbox_path,
+                                compiled_packets=active_replay_compiled[_flushed_compiled_idx:],
+                                generated_at_utc=now,
+                            )
+                        else:
+                            active_activation_p0_replay = dict(_last_merge_receipt)
+                        active_activation_p0_replay["compiled_this_cycle_count"] = len(active_replay_compiled)
+                    else:
+                        active_activation_p0_replay = {
                             "state": "NO_COMPILED_P0",
                             "accepted_count": 0,
                             "packet_count": 0,
@@ -12749,7 +12899,6 @@ class TargetProductionWorker:
                             "orders_submitted": 0,
                             "live_submit_authorized": False,
                         }
-                    )
                     active_activation_p0_replay["active_station_count"] = len(active_native_stations)
                     active_activation_p0_replay["official_packet_count"] = len(official_by_scope)
                     active_activation_p0_replay["republisher_fallback_packet_count"] = len(republisher_by_scope)
@@ -12758,6 +12907,7 @@ class TargetProductionWorker:
                     active_activation_p0_replay["failures"] = active_replay_failures
                     active_activation_p0_replay["d2_unchanged_skipped_count"] = d2_unchanged_skipped
                     active_activation_p0_replay["unchanged_skipped_count"] = all_unchanged_skipped
+                    active_activation_p0_replay["budget_deferred_count"] = _budget_deferred_count
                     native_ensemble_ingress["active_activation_p0_replay"] = active_activation_p0_replay
                     self._p0_replay_compiled_shas = {
                         (str(p.get("station_id") or "").strip().upper(), str(p.get("event_date") or "")): str(p.get("snapshot_content_sha256") or "")
@@ -12766,7 +12916,12 @@ class TargetProductionWorker:
                     }
                     self._p0_replay_active_stations = set(active_native_stations)
                     self._p0_covered_official_watermark = official_mark
-                    if _inboxes_sig is not None and not pending_native_packets and not active_replay_failures:
+                    if (
+                        _inboxes_sig is not None
+                        and not pending_native_packets
+                        and not active_replay_failures
+                        and _budget_deferred_count == 0
+                    ):
                         self._native_p0_stage_fast_cache = (_p0_stage_key, dict(native_ensemble_ingress), valid_native_packets)
                     self._mark("native_p0_replay_compile")
 

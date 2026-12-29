@@ -1119,6 +1119,13 @@ def _interval_probability(
     }
 
 
+_FULL_DAY_MEMBER_VALUES_CACHE: dict[
+    tuple[str, int, str, str, str], tuple[tuple[str, str, str, float], ...]
+] = {}
+_FULL_DAY_MEMBER_VALUES_LOCK = threading.Lock()
+_FULL_DAY_MEMBER_VALUES_CACHE_MAX = 4096
+
+
 def _latest_full_day_member_values(
     conn: sqlite3.Connection,
     *,
@@ -1134,16 +1141,53 @@ def _latest_full_day_member_values(
     if day_start is None:
         return None
     mid_iso = day_start.strftime("%Y-%m-%dT%H:%M:%SZ")
-    try:
-        rows = conn.execute(
-            "SELECT native_run_init_utc, archive_query_at_utc, member_id, raw_tmax_c "
-            "FROM calibration_native_ensemble_historical_member_run "
-            "WHERE station_id=? AND target_local_date=? AND ensemble_system_id=? "
-            "AND qc_status='ACCEPTED' AND native_run_init_utc<=? AND archive_query_at_utc<=?",
-            (station_id, event_date, system_id, mid_iso, decision_at_utc),
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return None
+    db_file = _main_database_file(conn)
+    rows: Sequence[tuple[Any, ...]]
+    if db_file:
+        try:
+            max_rowid = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(rowid), 0) "
+                    "FROM calibration_native_ensemble_historical_member_run"
+                ).fetchone()[0]
+            )
+            cache_key = (db_file, max_rowid, station_id, event_date, system_id)
+            with _FULL_DAY_MEMBER_VALUES_LOCK:
+                scope_rows = _FULL_DAY_MEMBER_VALUES_CACHE.get(cache_key)
+            if scope_rows is None:
+                raw_rows = conn.execute(
+                    "SELECT native_run_init_utc, archive_query_at_utc, member_id, raw_tmax_c "
+                    "FROM calibration_native_ensemble_historical_member_run "
+                    "WHERE station_id=? AND target_local_date=? AND ensemble_system_id=? "
+                    "AND qc_status='ACCEPTED'",
+                    (station_id, event_date, system_id),
+                ).fetchall()
+                scope_rows = tuple(
+                    (str(r[0] or ""), str(r[1] or ""), str(r[2]), float(r[3]))
+                    for r in raw_rows
+                    if r[3] is not None
+                )
+                with _FULL_DAY_MEMBER_VALUES_LOCK:
+                    if len(_FULL_DAY_MEMBER_VALUES_CACHE) >= _FULL_DAY_MEMBER_VALUES_CACHE_MAX:
+                        _FULL_DAY_MEMBER_VALUES_CACHE.clear()
+                    _FULL_DAY_MEMBER_VALUES_CACHE[cache_key] = scope_rows
+            rows = [
+                r for r in scope_rows
+                if r[0] and r[0] <= mid_iso and r[1] <= decision_at_utc
+            ]
+        except sqlite3.OperationalError:
+            return None
+    else:
+        try:
+            rows = conn.execute(
+                "SELECT native_run_init_utc, archive_query_at_utc, member_id, raw_tmax_c "
+                "FROM calibration_native_ensemble_historical_member_run "
+                "WHERE station_id=? AND target_local_date=? AND ensemble_system_id=? "
+                "AND qc_status='ACCEPTED' AND native_run_init_utc<=? AND archive_query_at_utc<=?",
+                (station_id, event_date, system_id, mid_iso, decision_at_utc),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return None
     if not rows:
         return None
     best_init = max(str(r[0]) for r in rows if r[0])
