@@ -1,4 +1,4 @@
-"""Production regression tests for Stage-A v38.0 (`W6`) Orthogonal 4-Expert Weather-Regime Kernel."""
+"""Production regression tests for Stage-A v38.1 / v38.0 (`W6`) Orthogonal 4-Expert Weather-Regime Kernel."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ from bayes_basket_target.physical_increment_evidence import verify
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROD_CFG_PATH = REPO_ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
+V38_1_ART_PATH = REPO_ROOT / "config" / "artifacts" / "p0_seb_bayes_v38_1_w6_dtr_ortho_4expert_sbv4.json"
 V38_0_ART_PATH = REPO_ROOT / "config" / "artifacts" / "p0_seb_bayes_v38_0_w6_ortho_4expert_sbv4.json"
 V37_5_ART_PATH = REPO_ROOT / "config" / "artifacts" / "p0_seb_bayes_v37_5_perturb_width_sbv4_probmix.json"
 V37_4_ART_PATH = REPO_ROOT / "config" / "artifacts" / "p0_seb_bayes_v37_4_hygiene_sbv4_probmix.json"
@@ -33,6 +34,7 @@ def _sample_infer_kw(
     dt_airmass_24h_c: float = 0.4,
     shape_spread_c: float = 0.50,
     kalman_b_hat: float = 0.35,
+    dtr_fc_c: float | None = 11.5,
 ) -> dict:
     ord_b = ["<=16C", "17C", "18C", "19C", "20C", "21C", ">=22C"]
     ivd = {
@@ -92,6 +94,7 @@ def _sample_infer_kw(
         kalman_v_hat=1.15,
         kalman_nis=1.10,
         kalman_n_obs=4,
+        dtr_fc_c=dtr_fc_c,
     )
 
 
@@ -176,37 +179,49 @@ def test_w6_wx_state_vec_scalar_golden_parity_and_monotonic_gates() -> None:
     assert st_fog["w_rad"] < 0.20 and st_fog["g_cap"] > 0.60
 
 
-def test_v38_0_w6_production_artifact_hygiene_and_config_pointer() -> None:
-    assert V38_0_ART_PATH.is_file(), "v38.0 W6 production artifact missing"
+def test_v38_1_w6_production_artifact_hygiene_and_config_pointer() -> None:
+    assert V38_1_ART_PATH.is_file(), "v38.1 W6+DTR production artifact missing"
+    assert V38_0_ART_PATH.is_file(), "v38.0 rollback artifact must remain coexisting"
     assert V37_5_ART_PATH.is_file(), "v37.5 rollback artifact must remain coexisting"
     assert V37_4_ART_PATH.is_file(), "v37.4 rollback artifact must remain coexisting"
 
     prod_cfg = mbr.load_config(PROD_CFG_PATH)
-    art = json.loads(V38_0_ART_PATH.read_text(encoding="utf-8"))
-    assert prod_cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v38_0_w6_ortho_4expert_sbv4.json"
-    assert prod_cfg["seb_artifact_content_sha256"] == art["content_sha256"]
+    art_381 = json.loads(V38_1_ART_PATH.read_text(encoding="utf-8"))
+    art_380 = json.loads(V38_0_ART_PATH.read_text(encoding="utf-8"))
+    assert prod_cfg["seb_artifact_path"] == "config/artifacts/p0_seb_bayes_v38_1_w6_dtr_ortho_4expert_sbv4.json"
+    assert prod_cfg["seb_artifact_content_sha256"] == art_381["content_sha256"]
+    assert art_381["artifact_version"] == "p0_seb_bayes_v38_1_w6_dtr_ortho_4expert_sbv4"
+    assert art_381["posterior_version"] == "p0_seb_bayes_v38_1_w6_dtr_ortho_4expert_sbv4"
+    assert art_380["artifact_version"] == "p0_seb_bayes_v38_0_w6_ortho_4expert_sbv4"
+    assert art_380["posterior_version"] == "p0_seb_bayes_v38_0_w6_ortho_4expert_sbv4"
 
-    assert art["stage_a_ortho_v36_4"]["scale_dev_mode"] == "abs_dev_sqrt_rem"
-    assert art["stage_a_ortho_w6_weather"]["merged_with_v37_5_perturb_width"] is True
-    for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
-        assert float(art["modes"][m_nm]["v34_0_p2_kalman_params"]["c_nis_fast"]) > 0.0
-        assert float(art["stage_a_ortho_w6_weather"]["modes"][m_nm]["v34_0_p2_kalman_params_wx"]["c_nis_fast"]) > 0.0
+    assert art_381["stage_a_ortho_w6_weather"]["use_dtr_fc"] is True
+    assert float(art_381["stage_a_ortho_w6_weather"]["dtr_weight"]) == pytest.approx(0.35)
+    assert bool(art_380["stage_a_ortho_w6_weather"].get("use_dtr_fc", False)) is False
 
-    hyg = w6_wx.validate_w6_artifact_hygiene(art)
-    assert hyg["ok"] is True
-    assert hyg["bg_sign_hygiene"] == "0/0/0"
-    assert hyg["wx_sign_hygiene"] == "0/0/0"
-    assert len(art["stage_a_ortho_w6_weather"]["station_wx_climatology"]) == 49
+    for art in (art_381, art_380):
+        assert art["stage_a_ortho_v36_4"]["scale_dev_mode"] == "abs_dev_sqrt_rem"
+        assert art["stage_a_ortho_w6_weather"]["merged_with_v37_5_perturb_width"] is True
+        for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+            assert float(art["modes"][m_nm]["v34_0_p2_kalman_params"]["c_nis_fast"]) > 0.0
+            assert float(art["stage_a_ortho_w6_weather"]["modes"][m_nm]["v34_0_p2_kalman_params_wx"]["c_nis_fast"]) > 0.0
+
+        hyg = w6_wx.validate_w6_artifact_hygiene(art)
+        assert hyg["ok"] is True
+        assert hyg["bg_sign_hygiene"] == "0/0/0"
+        assert hyg["wx_sign_hygiene"] == "0/0/0"
+        assert len(art["stage_a_ortho_w6_weather"]["station_wx_climatology"]) == 49
 
 
+@pytest.mark.parametrize("art_path", [V38_1_ART_PATH, V38_0_ART_PATH], ids=["v38_1", "v38_0"])
 @pytest.mark.parametrize("station_id,event_date", [("KSFO", "2026-07-18"), ("ZUUU", "2026-12-20"), ("SAEZ", "2026-07-15")])
 @pytest.mark.parametrize("ev_mode", ["FULL_SAT", "METAR_ONLY_NO_SAT"])
-def test_v38_0_native_infer_dual_mode_and_t8_ledger_exact_closure(station_id: str, event_date: str, ev_mode: str) -> None:
-    art = json.loads(V38_0_ART_PATH.read_text(encoding="utf-8"))
+def test_v38_native_infer_dual_mode_and_t8_ledger_exact_closure(art_path: Path, station_id: str, event_date: str, ev_mode: str) -> None:
+    art = json.loads(art_path.read_text(encoding="utf-8"))
 
     # Clear-sky radiative regime vs capped/frontal turbulent regime
-    kw_rad = _sample_infer_kw(art, station_id=station_id, event_date=event_date, ev_mode=ev_mode, xsc8=-0.50, lo_6h=0.02, rh_obs_pct=30.0, dt_airmass_24h_c=0.2)
-    kw_turb = _sample_infer_kw(art, station_id=station_id, event_date=event_date, ev_mode=ev_mode, xsc8=+0.48, lo_6h=0.90, rh_obs_pct=93.0, dt_airmass_24h_c=-6.5, shape_spread_c=1.35)
+    kw_rad = _sample_infer_kw(art, station_id=station_id, event_date=event_date, ev_mode=ev_mode, xsc8=-0.50, lo_6h=0.02, rh_obs_pct=30.0, dt_airmass_24h_c=0.2, dtr_fc_c=14.2)
+    kw_turb = _sample_infer_kw(art, station_id=station_id, event_date=event_date, ev_mode=ev_mode, xsc8=+0.48, lo_6h=0.90, rh_obs_pct=93.0, dt_airmass_24h_c=-6.5, shape_spread_c=1.35, dtr_fc_c=3.0)
 
     res_rad = seb_p1.infer(**kw_rad)
     res_turb = seb_p1.infer(**kw_turb)
