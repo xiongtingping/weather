@@ -301,9 +301,6 @@ def _materialize_records_from_picks(
     truth_by_st: Mapping[str, Mapping[str, float]],
     picks_by_sd: Mapping[tuple[str, str], Mapping[str, tuple]],
 ) -> tuple[list[dict], dict]:
-    from bayes_basket_target.regional_point_lane import quantiles_for  # noqa: PLC0415
-
-    wn3_sid = NGR.SYSTEM_IDS[NGR.WN3_PRODUCT]
     records: list[dict] = []
     counts = {"stations": len(truth_by_st), "station_days": 0, "picked": 0, "no_systems": 0, "no_winner": 0}
     for station in roster:
@@ -316,7 +313,6 @@ def _materialize_records_from_picks(
                 continue
             counts["station_days"] += 1
             rows = runs_for(reg_conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
-            qmap = quantiles_for(reg_conn, station_id=station, event_date=day, system_id=wn3_sid)
             for band, (hours, prow_tup) in picked.items():
                 if len(prow_tup) >= 10:
                     dec, tz, pj, oj, ivj, sysj, famj, radj, swj, cycj = prow_tup[:10]
@@ -345,7 +341,7 @@ def _materialize_records_from_picks(
                 pure_pool = NGR.pure_ensemble_pool_vector(ordered, sys_probs, sys_weights)
                 z = _json(radj, {}).get("standardised")
                 det = NGR.read_deterministic(reg_conn, station_id=station, event_date=day, as_of_utc=dec,
-                                             settlement_timezone=tz, rows=rows, quantiles=qmap)
+                                             settlement_timezone=tz, rows=rows)
                 det_systems = det.get("systems") or {}
                 det_ages = {
                     k: float(v["age_hours"])

@@ -674,6 +674,16 @@ def build_l2_panel_for_artifact(
                     kf_m = kf_map_by_mode.get(ev_mode) or {}
                     if k in kf_m:
                         s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_m[k]
+                    _requires_v35_plus_v34_arrays = feat_prof in (
+                        seb_p1.FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+                        seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
+                    )
+                    if _requires_v35_plus_v34_arrays and (
+                        s_feat.get("phi_29_v34") is None or s_feat.get("x_scale_v12_v34") is None
+                    ):
+                        raise RuntimeError(
+                            f"FAIL_CLOSED_MISSING_HOMOLOGOUS_V35_V36_ARRAYS:{feat_prof}:{st}:{day}:{H}"
+                        )
                     if s_feat.get("phi_29_v34") is None and s_feat.get("phi_29") is not None:
                         _p29 = [float(x) for x in s_feat["phi_29"]]
                         _p29[7] = _p29[7] * seb_p1.v34_compute_density_ratio(float(elev_map.get(st, 50.0)))
@@ -824,6 +834,38 @@ def build_l2_panel_for_artifact(
             f"[{art_ver}] v37.1/v37.2 RO hydration hits (G1-Forcing verified): main={hyd_m} early={hyd_e}",
             flush=True,
         )
+        # Retain lightweight `(H, eff_h, t_obs_c, c_now_c)` trajectories ONLY for `(st, day, is_early)`
+        # station-days whose checkpoint `p0_decision_ts` exceeds `book_obs_ts` so minute-level P0
+        # re-anchoring updates `kalman_b_hat` / `kalman_v_hat` / `kalman_nis` causally before freeing lookups.
+        reanchor_kf_trajs: dict[tuple[str, str, bool], list[tuple[int, float, float, float]]] = {}
+        if any_v34:
+            need_reanchor_sd: set[tuple[str, str, bool]] = set()
+            for (st_q, day_q, H_q, sub_q), bk_q in l2_panel["mp_books"].items():
+                is_early_q = int(sub_q) == 0
+                cfr_q = sf_early.get((st_q, day_q, int(H_q))) if is_early_q else sf_final.get((st_q, day_q, int(H_q)))
+                if cfr_q is None:
+                    continue
+                p0_ts_q = cfr_q.get("p0_decision_ts")
+                obs_ts_q = float(bk_q.get("obs_ts") or 1e18)
+                if p0_ts_q is not None and float(p0_ts_q) > obs_ts_q + 1e-6:
+                    need_reanchor_sd.add((st_q, day_q, is_early_q))
+            if need_reanchor_sd:
+                for is_early_flag, lk_src in ((False, main_lookup), (True, early_lookup)):
+                    wanted_sd = {(s_w, d_w) for (s_w, d_w, e_w) in need_reanchor_sd if e_w is is_early_flag}
+                    if not wanted_sd:
+                        continue
+                    for (s_k, d_k, h_k), r_k in lk_src.items():
+                        if (s_k, d_k) not in wanted_sd:
+                            continue
+                        st_k = r_k["state"]
+                        to_k = float(st_k["t_obs_c"])
+                        cn_k = to_k - float(st_k["t_dev_c"])
+                        reanchor_kf_trajs.setdefault((s_k, d_k, is_early_flag), []).append(
+                            (int(h_k), float(st_k["eff_local_hour"]), to_k, cn_k)
+                        )
+                for pts_list in reanchor_kf_trajs.values():
+                    pts_list.sort(key=lambda item: (item[0], item[1]))
+
         del main_lookup, early_lookup
         gc.collect()
 
@@ -863,7 +905,14 @@ def build_l2_panel_for_artifact(
                         if s0_new > 1e-12:
                             p0_u_new = [x / s0_new for x in p0_u_new]
                             ivd_b = dict(zip(ord_b, list(meta_sd["intervals"])))
-                            is_v4_p5_re = str(art.get("shape_mode") or "").strip().lower() in ("v4_p5", "delta_stitch_v4_p5")
+                            _shape_mode_re = str(
+                                art.get("shape_aggregation_mode") or art.get("shape_mode") or ""
+                            ).strip().lower()
+                            is_v4_p5_re = _shape_mode_re in (
+                                "v4_p5",
+                                "delta_stitch_v4_p5",
+                                "skill_age_delta_stitch_v4_p5",
+                            )
                             p0_mu_new = (
                                 float(
                                     seb_p1.compute_discrete_bucket_expectation_c(
@@ -885,6 +934,28 @@ def build_l2_panel_for_artifact(
                                 kw_b_upd["t_dev_c"] = float(kw_b_upd["t_dev_c"]) - dp0_re
                             if kw_b_upd.get("t_dev_01_c") is not None:
                                 kw_b_upd["t_dev_01_c"] = float(kw_b_upd["t_dev_01_c"]) - dp0_re
+                            if any_v34:
+                                ev_mode_re = str(
+                                    kw_b_upd.get("evidence_mode") or cand_fr.get("evidence_mode") or "FULL_SAT"
+                                )
+                                if is_v34_by_mode.get(ev_mode_re):
+                                    traj_re = reanchor_kf_trajs.get((st_b, day_b, int(sub_b) == 0))
+                                    if traj_re:
+                                        from bayes_basket_target import p2_intraday_kalman as p2_kf_re
+                                        series_re = [
+                                            {"eff_h": eh_p, "t_obs_c": to_p, "c_now_c": cn_p + dp0_re}
+                                            for (h_p, eh_p, to_p, cn_p) in traj_re
+                                            if h_p <= int(H_b)
+                                        ]
+                                        if series_re:
+                                            kf_re = p2_kf_re.compute_live_intraday_kalman_state(
+                                                series_re,
+                                                None,
+                                                art["modes"][ev_mode_re]["v34_0_p2_kalman_params"],
+                                            )
+                                            kw_b_upd["kalman_b_hat"] = float(kf_re["b_hat"])
+                                            kw_b_upd["kalman_v_hat"] = float(kf_re["v_hat"])
+                                            kw_b_upd["kalman_nis"] = float(kf_re["nis"])
                             kw_new = {
                                 **kw_b_upd,
                                 "artifact": art,

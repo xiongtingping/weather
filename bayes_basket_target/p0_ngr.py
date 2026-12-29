@@ -661,7 +661,13 @@ def read_deterministic(
             wn3_sid = SYSTEM_IDS[WN3_PRODUCT]
             q_map = quantiles
             if q_map is None:
-                q_map = quantiles_for(conn, station_id=station_id, event_date=event_date, system_id=wn3_sid)
+                q_map = quantiles_for(
+                    conn,
+                    station_id=station_id,
+                    event_date=event_date,
+                    system_id=wn3_sid,
+                    as_of_utc=as_of_utc,
+                )
             sigma = wn3_spread_sigma(
                 rows=[r for r in (rows or ()) if str(r.get("ensemble_system_id")) == wn3_sid],
                 quantiles=q_map or {},

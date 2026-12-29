@@ -659,14 +659,22 @@ def quantiles_for(
 
     if conn is None:
         return {}
+    if as_of_utc is not None:
+        as_of_clean = str(as_of_utc).strip()
+        if not as_of_clean:
+            raise ContractError("quantiles_for requires non-empty as_of_utc when provided")
+        if cell_evidence_held(str(system_id), station_id, as_of_clean):
+            return {}
+    else:
+        as_of_clean = None
     sql = (
         f"SELECT run_init_utc, hourly_p10_json, hourly_p90_json FROM {QUANTILE_TABLE}"
         " WHERE ensemble_system_id=? AND station_id=? AND target_local_date=?"
     )
     params: list[Any] = [str(system_id), str(station_id).upper(), str(event_date)]
-    if as_of_utc:
+    if as_of_clean is not None:
         sql += " AND knowable_at_utc<=?"
-        params.append(str(as_of_utc))
+        params.append(as_of_clean)
     try:
         rows = conn.execute(sql, params).fetchall()
     except Exception:  # noqa: BLE001 -- missing table / attached store absent
