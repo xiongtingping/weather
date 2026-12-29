@@ -2353,6 +2353,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     peak_brake_mode = str(ortho_v36_4.get("peak_brake_mode") or "legacy") if ortho_enabled else "legacy"
     fast4_nwp_mode = str(ortho_v36_4.get("fast4_nwp_mode") or "legacy") if ortho_enabled else "legacy"
     post_pk_adv_mode = str(ortho_v36_4.get("post_pk_adv_mode") or "legacy") if ortho_enabled else "legacy"
+    lo_stagnant_mode = str(ortho_v36_4.get("lo_stagnant_mode") or "legacy") if ortho_enabled else "legacy"
     phi7_mode = str(ortho_v36_4.get("phi7_mode") or "legacy") if ortho_enabled else "legacy"
     phi18_mode = str(ortho_v36_4.get("phi18_mode") or "legacy") if ortho_enabled else "legacy"
     phi13_mode = str(ortho_v36_4.get("phi13_mode") or "legacy") if ortho_enabled else "legacy"
@@ -2417,6 +2418,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, code, "退役冻结", "晚时段预报残余温升衰减（v37.3 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 13 and phi13_tier_a:
             eff_mean_slot_specs.append((idx, code, ch, "晚时段预报残余温升衰减 (×τ · TIER_A)", bnd))
+        elif ortho_enabled and idx == 16 and lo_stagnant_mode == "wspd_3p2":
+            eff_mean_slot_specs.append((idx, "low_obs_stagnant", ch, "静风滞留低云压温 lo·2/(1+(u/3.2)²)·act", "<=0"))
         elif ortho_enabled and idx == 18 and phi18_mode == "nobase":
             eff_mean_slot_specs.append((idx, "ua_shallow_inv_nobase", ch, "无底薪纯实况湿雾浅逆温封顶 m/(0.3+0.7m)·inv", "<=0"))
         elif ortho_enabled and idx == 18 and phi18_mode == "retire":

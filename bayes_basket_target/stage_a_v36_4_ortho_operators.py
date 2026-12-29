@@ -51,10 +51,13 @@ VALID_UPWIND_KT_MODES: tuple[str, ...] = ("legacy", "gsol_40km")
 VALID_PEAK_BRAKE_MODES: tuple[str, ...] = ("legacy", "v9_slope", "v7_sun10_crest", "v7_sun10_crest_elev")
 VALID_FAST4_NWP_MODES: tuple[str, ...] = ("legacy", "fut_med", "rem_med")
 VALID_POST_PK_ADV_MODES: tuple[str, ...] = ("legacy", "tanh_1p5")
+VALID_LO_STAGNANT_MODES: tuple[str, ...] = ("legacy", "wspd_3p2")
 ORTHO_V37_2_SCHEMA: str = "stage_a_v37_2_ortho_operators_v1"
 ORTHO_V37_4_SCHEMA: str = "stage_a_v37_4_ortho_operators_v1"
 ORTHO_V37_5_SCHEMA: str = "stage_a_v37_5_ortho_operators_v1"
+ORTHO_V38_2_SCHEMA: str = "stage_a_v38_2_ortho_operators_v1"
 POST_PK_ADV_TANH_SCALE: float = 1.50
+LO_STAGNANT_WSPD_SCALE_MS: float = 3.20
 PEAK_BRAKE_ELEV_SCALE_M: float = 1200.0
 CLR_CP_TDEV_SCALE_C: float = 2.0
 
@@ -261,6 +264,8 @@ def apply_v36_4_ortho_vec(
     fast4_nwp_mode: str = "legacy",
     fast4_nwp_phi: np.ndarray | None = None,
     post_pk_adv_mode: str = "legacy",
+    lo_stagnant_mode: str = "legacy",
+    wspd_obs_ms: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if warm_adv_mode not in VALID_WARM_ADV_MODES:
         raise ValueError(f"Unknown warm_adv_mode: {warm_adv_mode!r}")
@@ -491,6 +496,8 @@ def apply_v36_4_ortho_vec(
         raise ValueError(f"Unknown fast4_nwp_mode: {fast4_nwp_mode!r}")
     if post_pk_adv_mode not in VALID_POST_PK_ADV_MODES:
         raise ValueError(f"Unknown post_pk_adv_mode: {post_pk_adv_mode!r}")
+    if lo_stagnant_mode not in VALID_LO_STAGNANT_MODES:
+        raise ValueError(f"Unknown lo_stagnant_mode: {lo_stagnant_mode!r}")
     if peak_brake_mode != "legacy":
         phi[:, 6] = compute_peak_brake_phi6_vec(
             peak_brake_mode=peak_brake_mode,
@@ -513,6 +520,13 @@ def apply_v36_4_ortho_vec(
         phi[:, 27] = POST_PK_ADV_TANH_SCALE * np.tanh(
             np.maximum(0.0, phi[:, 27]) / POST_PK_ADV_TANH_SCALE
         )
+    # Applied strictly AFTER all sister operators (`g_reb`, `cap_lock`, `phi[18] nobase`, `clr_cp`, `peak_brake`)
+    # read raw `lo_unit`, keeping every sister channel 100% invariant.
+    if lo_stagnant_mode == "wspd_3p2":
+        if wspd_obs_ms is not None:
+            ws_a = np.asarray(wspd_obs_ms, dtype=np.float64)
+            w_ok = np.where(np.isfinite(ws_a), np.maximum(0.0, ws_a), LO_STAGNANT_WSPD_SCALE_MS)
+            phi[:, 16] = phi[:, 16] * (2.0 / (1.0 + (w_ok / LO_STAGNANT_WSPD_SCALE_MS) ** 2))
 
     return phi, xsc
 
@@ -587,6 +601,7 @@ def apply_v36_4_ortho_scalar(
     solar_elev_deg: float | None = None,
     elev_m: float | None = None,
     fast4_nwp_phi: float | None = None,
+    wspd_obs_ms: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     phi7_mode = str(cfg.get("phi7_mode", "legacy"))
     if phi7_mode == "subdeg_only" and is_integer_metar is None:
@@ -657,6 +672,8 @@ def apply_v36_4_ortho_scalar(
         fast4_nwp_mode=str(cfg.get("fast4_nwp_mode", "legacy")),
         fast4_nwp_phi=(np.array([float(fast4_nwp_phi)], dtype=np.float64) if (fast4_nwp_phi is not None and math.isfinite(float(fast4_nwp_phi))) else None),
         post_pk_adv_mode=str(cfg.get("post_pk_adv_mode", "legacy")),
+        lo_stagnant_mode=str(cfg.get("lo_stagnant_mode", "legacy")),
+        wspd_obs_ms=(np.array([float(wspd_obs_ms)], dtype=np.float64) if (wspd_obs_ms is not None and math.isfinite(float(wspd_obs_ms))) else None),
     )
     return p2[0], x2[0]
 

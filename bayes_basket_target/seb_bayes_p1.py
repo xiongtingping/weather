@@ -3039,6 +3039,7 @@ def infer(
     upwind_kt_40km_gsol: float | None = None,
     dt_1h_c: float | None = None,
     fast4_nwp_phi: float | None = None,
+    dtr_fc_c: float | None = None,
     intraday_obs_series: Sequence[Mapping[str, Any]] | None = None,
     kalman_b_hat: float | None = None,
     kalman_v_hat: float | None = None,
@@ -3299,6 +3300,7 @@ def infer(
             cool_rmax_c=cool,
             solar_elev_deg=solar_elev_deg,
             fast4_nwp_phi=fast4_nwp_phi,
+            wspd_obs_ms=wspd_obs_ms,
         )
 
     u_bsm = 0.0
@@ -5736,7 +5738,9 @@ def build_live_seb_state(
     h_pk_day_val: int | None = None
     peak_regime_val: str | None = None
     hours_to_peak_val: float | None = None
+    dtr_fc_val: float | None = None
     if len(c24) == 24 and np.isfinite(c24).all():
+        dtr_fc_val = round(max(0.0, float(np.max(c24) - np.min(c24))), 5)
         t_pk_24h_val = float(parabolic_peak_24h(c24))
         h_star_24 = int(np.argmax(c24))
         sr_f, ss_f = float(sch["t_sunrise"]), float(sch["t_sunset"])
@@ -5910,6 +5914,7 @@ def build_live_seb_state(
         "solar_elev_deg": round(float(elev_deg), 4),
         "local_hour_for_tail": round(float(clock_h_float), 4),
         "c_fut_max_c": round(c_fut_max, 5),
+        "dtr_fc_c": dtr_fc_val,
         "t_obs_c": round(t_obs, 4),
         "eff_local_hour": round(eff_h_float, 4),
         "t_dev_c": round(t_dev, 5),
@@ -6453,6 +6458,9 @@ def build_canonical_infer_kwargs(
         _f4_v37_2 = seb_state.get("fast4_nwp_phi")
         if _f4_v37_2 is not None:
             kwargs_out["fast4_nwp_phi"] = _f4_v37_2
+        _dtr_fc_v38 = seb_state.get("dtr_fc_c")
+        if _dtr_fc_v38 is not None:
+            kwargs_out["dtr_fc_c"] = _finite_float(_dtr_fc_v38, "seb_p1_dtr_fc_nonfinite")
     return kwargs_out
 
 

@@ -225,6 +225,8 @@ def resolve_t8_channel_catalog(artifact: Mapping[str, Any] | None) -> dict[int, 
         catalog[6] = ("traj_base_c", "过峰波峰过冲刹车")
     if str(ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy":
         catalog[4] = ("traj_base_c", "日内快报NWP余窗修正")
+    if str(ortho_cfg.get("lo_stagnant_mode") or "legacy") == "wspd_3p2":
+        catalog[16] = ("sw_rad_c", "静风滞留低云压温")
 
     return catalog
 
@@ -329,6 +331,7 @@ def _prepare_phi_and_scalars(
             cool_rmax_c=infer_kwargs.get("cool_from_peak_c"),
             solar_elev_deg=infer_kwargs.get("solar_elev_deg"),
             fast4_nwp_phi=infer_kwargs.get("fast4_nwp_phi"),
+            wspd_obs_ms=infer_kwargs.get("wspd_obs_ms"),
         )
 
     u_bsm = 0.0
