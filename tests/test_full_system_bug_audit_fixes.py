@@ -303,3 +303,131 @@ def test_wb6_cross_lane_same_bucket_sell_allocation_no_double_count() -> None:
     assert obs_pr + seb_pr == pytest.approx(5.994)
     assert obs_k == "RECYCLE_999" and seb_k == "RECYCLE_999"
 
+
+def test_lane_common_empty_bid_no_drop_and_tail_no_stub_quote_and_noct_adv(tmp_path: Path) -> None:
+    from bayes_basket_target import lane_common as LC, tail_overpriced_no_lane as TNO
+
+    # 1) [待批-1] Empty bid book (`best_bid=None, best_ask=0.40`) followed 15m later by `best_bid=0.35, best_ask=0.40`
+    # must detect `no_drop_60m == +0.35` (never fake `prev_bk == 0.40 -> 0.0`!), while `<45s` merge keeps low bid.
+    sdir = tmp_path / "shards"
+    sdir.mkdir(parents=True, exist_ok=True)
+    LC._LIVE_WS_ASK_RING.clear()
+    LC._LIVE_WS_RING_LOADED_PATH = None
+    LC._LIVE_WS_RING_LOADED_MTIME_NS = None
+    LC._LIVE_WS_RING_LAST_FLUSH_MONO = 0.0
+    r0 = LC.record_and_compute_live_ws_ask_drops(
+        station_id="ZZTEST",
+        event_date="2026-12-29",
+        buckets=[{"bucket": "20°C", "bid_levels": [], "ask_levels": [{"price": 0.40, "shares": 50.0}]}],
+        observed_at="2026-12-29T10:00:00Z",
+        shard_dir=sdir,
+    )
+    assert r0[0]["no_drop_60m"] == pytest.approx(0.0)
+    # Within <45s (10:00:15Z), a higher quote arrives: ring must preserve the 0.0 low bid watermark!
+    LC.record_and_compute_live_ws_ask_drops(
+        station_id="ZZTEST",
+        event_date="2026-12-29",
+        buckets=[
+            {
+                "bucket": "20°C",
+                "bid_levels": [{"price": 0.30, "shares": 25.0}],
+                "ask_levels": [{"price": 0.42, "shares": 50.0}],
+            }
+        ],
+        observed_at="2026-12-29T10:00:15Z",
+        shard_dir=sdir,
+    )
+    r2 = LC.record_and_compute_live_ws_ask_drops(
+        station_id="ZZTEST",
+        event_date="2026-12-29",
+        buckets=[
+            {
+                "bucket": "20°C",
+                "bid_levels": [{"price": 0.35, "shares": 30.0}],
+                "ask_levels": [{"price": 0.40, "shares": 50.0}],
+            }
+        ],
+        observed_at="2026-12-29T10:15:00Z",
+        shard_dir=sdir,
+    )
+    assert r2[0]["ask_drop_60m"] == pytest.approx(-0.02)
+    assert r2[0]["no_drop_60m"] == pytest.approx(0.35)
+
+    # 2) [待批-2a] Wide stub quote (`0.01/0.99`) or ask-only (`None/0.98`) must NEVER hijack `mkt_mode_idx`
+    def _bk(b: str, bid: float | None, ask: float | None) -> dict[str, object]:
+        return {
+            "bucket": b,
+            "bid_levels": ([{"price": bid, "shares": 40.0}] if bid is not None else []),
+            "ask_levels": ([{"price": ask, "shares": 40.0}] if ask is not None else []),
+        }
+
+    ordered = ["19°C", "20°C", "21°C", "22°C"]
+    p1_probs = {"19°C": 0.55, "20°C": 0.08, "21°C": 0.35, "22°C": 0.02}
+    by_b = {
+        "19°C": _bk("19°C", 0.30, 0.33),
+        "20°C": _bk("20°C", 0.42, 0.44),  # True market favorite (mid=0.43)
+        "21°C": _bk("21°C", 0.01, 0.99),  # Zombie wide spread
+        "22°C": _bk("22°C", None, 0.98),  # Unquoted bid
+    }
+    _, mkt_idx = TNO._compute_bayes_posterior_and_mkt_mode(
+        ordered_buckets=ordered, p1_probabilities=p1_probs, by_bucket=by_b, live_idxs=[0, 1, 2, 3], max_spread_cap=0.10,
+    )
+    assert mkt_idx == 1  # Strictly "20°C", never hijacked by "21°C" or "22°C"!
+
+    # 3) [待批-2b] `NOCTURNAL_WARM_ADV` (`post_pk_adv > 0.05`) blocks premature warm-side `is_peak_passed`
+    w3_books = [
+        _bk("18°C", 0.72, 0.75),
+        _bk("19°C", 0.35, 0.38),  # Warm side (`i=1 > p1_mode_idx=0`)
+        _bk("20°C", 0.01, 0.99),
+    ]
+    sel_noct = TNO.select_zero_magic_w3_no_candidate(
+        ordered_buckets=["18°C", "19°C", "20°C"],
+        p1_probabilities={"18°C": 0.75, "19°C": 0.02, "20°C": 0.23},
+        p_seb={"18°C": 0.75, "19°C": 0.02, "20°C": 0.23},
+        book_buckets=w3_books,
+        geometry={"upper": [18.5, 19.5, None]},
+        tau=0.55,
+        p_peak_locked=0.80,
+        post_pk_adv=0.25,
+        peak_regime="NOCTURNAL_WARM_ADV",
+        cooling_from_peak_c=0.9,
+        sigma_fut_eff_c=0.6,
+        cfg={"warm_side_guard": "cold_or_locked"},
+    )
+    assert sel_noct["selected"] is None
+    assert sel_noct["refusal"] == "warm_side_pre_peak_ratchet"
+
+
+def test_stage_a_phi6_nocturnal_warm_adv_damping_homology() -> None:
+    from bayes_basket_target import stage_a_v36_4_ortho_operators as ortho_ops
+
+    # Normal solar peak (`post_pk_adv_true == 0`): 1.5h past afternoon peak -> positive h_minus_tpk == +1.5h
+    ht_solar = ortho_ops.compute_homologous_h_minus_tpk_scalar(
+        local_hour=16.0, peak_hour_local=14.5, hours_to_peak=-1.5, post_pk_adv_true=0.0,
+    )
+    assert ht_solar == pytest.approx(1.5, abs=1e-6)
+
+    # Nocturnal warm advection (`post_pk_adv_true == 2.5C` after afternoon solar dip): damps h_minus_tpk << 0
+    # so `phi[6]` afternoon solar crest brake (`g_post = expit(ht / 0.8)`) turns off cleanly!
+    ht_noct = ortho_ops.compute_homologous_h_minus_tpk_scalar(
+        local_hour=16.0, peak_hour_local=14.5, hours_to_peak=-1.5, post_pk_adv_true=2.5,
+    )
+    assert ht_noct is not None and ht_noct < -1.5
+
+    cfg = {"enabled": True, "peak_brake_mode": "v7_sun10_crest"}
+    phi_in = np.zeros(29, dtype=np.float64)
+    xsc_in = np.zeros(15, dtype=np.float64)
+    p_sol, _ = ortho_ops.apply_v36_4_ortho_scalar(
+        phi_in, xsc_in, tau_orig=0.72, rem=0.28, metar_only=False, cfg=cfg,
+        hours_to_peak=-1.5, dt_1h_c=0.1, cool_rmax_c=0.0, solar_elev_deg=22.0,
+        local_hour=16.0, peak_hour_local=14.5, post_pk_adv_true=0.0,
+    )
+    p_noct, _ = ortho_ops.apply_v36_4_ortho_scalar(
+        phi_in, xsc_in, tau_orig=0.72, rem=0.28, metar_only=False, cfg=cfg,
+        hours_to_peak=-1.5, dt_1h_c=0.1, cool_rmax_c=0.0, solar_elev_deg=22.0,
+        local_hour=16.0, peak_hour_local=14.5, post_pk_adv_true=2.5,
+    )
+    assert p_sol[6] > 0.35
+    assert p_noct[6] < 0.08 * p_sol[6]
+
+

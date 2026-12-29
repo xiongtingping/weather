@@ -337,6 +337,10 @@ def _prepare_phi_and_scalars(
             ),
             fast4_nwp_phi=infer_kwargs.get("fast4_nwp_phi"),
             wspd_obs_ms=infer_kwargs.get("wspd_obs_ms"),
+            local_hour=infer_kwargs.get("local_hour"),
+            peak_hour_local=infer_kwargs.get("peak_hour_local"),
+            post_pk_adv_true=infer_kwargs.get("post_pk_adv_true"),
+            post_pk_adv=infer_kwargs.get("post_pk_adv"),
         )
 
     u_bsm = 0.0

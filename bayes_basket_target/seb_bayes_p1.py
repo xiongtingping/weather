@@ -3302,6 +3302,10 @@ def infer(
             elev_m=_load_station_elevations().get(st),
             fast4_nwp_phi=fast4_nwp_phi,
             wspd_obs_ms=wspd_obs_ms,
+            local_hour=local_hour,
+            peak_hour_local=peak_hour_local,
+            post_pk_adv_true=post_pk_adv_true,
+            post_pk_adv=post_pk_adv,
         )
 
     u_bsm = 0.0

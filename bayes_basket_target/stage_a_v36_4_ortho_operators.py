@@ -582,6 +582,55 @@ def _apply_cap_lock_vec(
     return phi, xsc, np.clip(l_cap, 0.0, 1.0)
 
 
+def compute_homologous_h_minus_tpk_scalar(
+    *,
+    local_hour: float | None = None,
+    peak_hour_local: float | None = None,
+    hours_to_peak: float | None = None,
+    post_pk_adv_true: float | None = None,
+    post_pk_adv: float | None = None,
+) -> float | None:
+    """Training-homologous nocturnal-warm-advection damped ``h_minus_tpk`` for ``phi[6]`` crest brake.
+
+    Matches the 2-year corpus ``phi28_post_pk_p3d_unit`` -> ``0.75 + 0.6 * logit(p28_unit)`` construction:
+      - When ``post_pk_adv_true == 0`` (pure solar peak), equals ``local_hour - peak_hour_local`` (or ``-hours_to_peak``).
+      - When nocturnal warm advection arrives after afternoon solar crest (``post_pk_adv_true > 0``),
+        ``exp(-post_pk_adv_true / 0.5)`` smoothly damps ``g_post -> 0`` so ``phi[6]`` never falsely brakes a warm front.
+      - Backward-compatible passthrough (``-hours_to_peak``) when legacy unit tests omit both ``peak_hour_local``
+        and ``post_pk_adv_true`` / ``post_pk_adv``.
+    """
+    has_24h_clock = (
+        local_hour is not None
+        and peak_hour_local is not None
+        and math.isfinite(float(local_hour))
+        and math.isfinite(float(peak_hour_local))
+    )
+    if has_24h_clock:
+        raw_ht = float(local_hour) - float(peak_hour_local)  # type: ignore[arg-type]
+    elif hours_to_peak is not None and math.isfinite(float(hours_to_peak)):
+        raw_ht = -float(hours_to_peak)
+    else:
+        return None
+
+    has_adv_arg = (
+        (post_pk_adv_true is not None and math.isfinite(float(post_pk_adv_true)))
+        or (post_pk_adv is not None and math.isfinite(float(post_pk_adv)))
+    )
+    if not has_24h_clock and not has_adv_arg:
+        return raw_ht
+
+    adv_raw = (
+        float(post_pk_adv_true)
+        if (post_pk_adv_true is not None and math.isfinite(float(post_pk_adv_true)))
+        else (float(post_pk_adv) if (post_pk_adv is not None and math.isfinite(float(post_pk_adv))) else 0.0)
+    )
+    adv_pos = max(0.0, adv_raw)
+    u = max(-20.0, min(20.0, (raw_ht - 0.75) / 0.6))
+    p28_unit = (1.0 / (1.0 + math.exp(-u))) * math.exp(-adv_pos / 0.5)
+    p28_c = max(1e-8, min(1.0 - 1e-8, p28_unit))
+    return 0.75 + 0.6 * math.log(p28_c / (1.0 - p28_c))
+
+
 def apply_v36_4_ortho_scalar(
     phi_1d: np.ndarray,
     xsc_1d: np.ndarray,
@@ -607,6 +656,10 @@ def apply_v36_4_ortho_scalar(
     elev_m: float | None = None,
     fast4_nwp_phi: float | None = None,
     wspd_obs_ms: float | None = None,
+    local_hour: float | None = None,
+    peak_hour_local: float | None = None,
+    post_pk_adv_true: float | None = None,
+    post_pk_adv: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     phi7_mode = str(cfg.get("phi7_mode", "legacy"))
     if phi7_mode == "subdeg_only" and is_integer_metar is None:
@@ -633,6 +686,13 @@ def apply_v36_4_ortho_scalar(
     p26_arr = np.array([float(phi26_raw)], dtype=np.float64) if (phi26_raw is not None and math.isfinite(float(phi26_raw))) else None
     lo6_arr = np.array([float(lo_6h)], dtype=np.float64) if (lo_6h is not None and math.isfinite(float(lo_6h))) else None
     uk_arr = np.array([float(upwind_kt_40km_gsol)], dtype=np.float64) if (upwind_kt_40km_gsol is not None and math.isfinite(float(upwind_kt_40km_gsol))) else None
+    htpk_eff = compute_homologous_h_minus_tpk_scalar(
+        local_hour=local_hour,
+        peak_hour_local=peak_hour_local,
+        hours_to_peak=hours_to_peak,
+        post_pk_adv_true=post_pk_adv_true,
+        post_pk_adv=post_pk_adv,
+    )
 
     p2, x2 = apply_v36_4_ortho_vec(
         np.asarray(phi_1d, dtype=np.float64)[None, :],
@@ -669,7 +729,7 @@ def apply_v36_4_ortho_scalar(
         upwind_kt_mode=str(cfg.get("upwind_kt_mode", "legacy")),
         upwind_kt_40km_gsol=uk_arr,
         peak_brake_mode=str(cfg.get("peak_brake_mode", "legacy")),
-        h_minus_tpk=(np.array([-float(hours_to_peak)], dtype=np.float64) if (hours_to_peak is not None and math.isfinite(float(hours_to_peak))) else None),
+        h_minus_tpk=(np.array([float(htpk_eff)], dtype=np.float64) if (htpk_eff is not None and math.isfinite(float(htpk_eff))) else None),
         dt_1h_c=(np.array([float(dt_1h_c)], dtype=np.float64) if (dt_1h_c is not None and math.isfinite(float(dt_1h_c))) else None),
         cool_rmax_c=(np.array([float(cool_rmax_c)], dtype=np.float64) if (cool_rmax_c is not None and math.isfinite(float(cool_rmax_c))) else None),
         solar_elev_deg=(np.array([float(solar_elev_deg)], dtype=np.float64) if (solar_elev_deg is not None and math.isfinite(float(solar_elev_deg))) else None),
