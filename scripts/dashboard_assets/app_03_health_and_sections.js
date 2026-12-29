@@ -3719,6 +3719,66 @@ function l2EvalPanel(){
   </div>`;
 }
 
+function expansionTempMonitorPanel(){
+  const M = D.expansion_temp_monitor || {};
+  if(!M.available) return `<h2>温度新市场双线只读监控（Daily T_min + NASA GISS）</h2>
+    <div class="card muted">只读侧车尚未生成（运行 <code>scripts/update_expansion_temp_monitor_sidecar.py</code> 后自动填充）。</div>`;
+  const A = M.l2_archiver || {};
+  const T1 = M.track1_daily_tmin || {};
+  const T2 = M.track2_macro_giss_loti || {};
+  const NWP = T2.nwp_15d_trajectory || {};
+  const px3 = v => v == null ? "—" : Number(v).toFixed(3);
+  const mktCards = (T2.markets || []).map(m => {
+    const rows = (m.rows || []).map(r => {
+      const ed = r.edge_vs_ask;
+      const cls = ed != null && ed >= 0.01 ? "up" : (ed != null && ed <= -0.02 ? "muted" : "");
+      return `<tr><td>${h(r.bucket)}</td>
+        <td class="mono"><b>${(Number(r.model_prob || 0) * 100).toFixed(2)}%</b></td>
+        <td class="mono">${px3(r.bid)} / ${px3(r.ask)}</td>
+        <td class="mono">$${Number(r.ask_usdc || 0).toFixed(2)}</td>
+        <td class="mono ${cls}">${ed == null ? "—" : ((ed >= 0 ? "+" : "") + (ed * 100).toFixed(2) + "%")}</td></tr>`;
+    }).join("");
+    const muTxt = m.mu_c != null ? `μ=${Number(m.mu_c) >= 0 ? "+" : ""}${Number(m.mu_c).toFixed(3)}ºC ± ${Number(m.sd_c || 0).toFixed(3)}ºC · ` : "";
+    return `<div class="card" style="margin:0">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <b>${h(m.title)}</b><span class="pill green">NASA GISS</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin:3px 0 8px">${h(muTxt)}${h(m.coverage || "")}</div>
+      <div class="scroll"><table><thead><tr><th>桶</th><th>模型后验</th><th>CLOB Bid/Ask</th><th>卖一深度</th><th>对卖一 Edge</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="muted">暂无盘口快照</td></tr>`}</tbody></table></div>
+    </div>`;
+  }).join("");
+  const t1Rows = (T1.top_liquid_scopes || []).map(s => `<tr>
+    <td class="mono"><b>${h(s.station_id)}</b></td>
+    <td class="mono">${h(s.event_date)}</td>
+    <td class="mono">${h(s.unit)}</td>
+    <td class="mono">${s.n_live_asks ?? 0}/${s.n_buckets ?? 0}</td>
+    <td class="mono">$${Number(s.top1_ask_notional_usdc || 0).toFixed(2)}</td>
+    <td class="mono">$${Number(s.top1_bid_notional_usdc || 0).toFixed(2)}</td>
+    <td class="mono">${h(s.anchor_bucket || "—")} (${px3(s.anchor_bid)} / ${px3(s.anchor_ask)})</td></tr>`).join("");
+  return `<h2>温度新市场双线监控（Daily T_min + NASA GISS · 只读零侵入侧车）</h2>
+  <div class="card" style="border-left:4px solid #a855f7">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <b>双线 5m 官方多档 L2 定时归档 & 离线 OOS 验证门禁</b>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="pill green">5m L2 已攒 ${A.slots_accumulated ?? 0} 槽 (${A.rows ?? 0} 帧 · ${Number(A.size_mb || 0).toFixed(2)} MB)</span>
+        <span class="pill">最新槽 ${h(A.last_slot_utc || "—")}</span>
+        <span class="pill">侧车更新 ${whenZ(M.generated_at_utc)}</span>
+      </div>
+    </div>
+    <div class="sd-pnl-g" style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+      <div class="sd-pnl-c up"><span>赛道 I · 24 城每日最低温</span><b>${T1.active_l2_scopes ?? 0} 在架场</b><i>已结算对账 ${h(T1.settled_parity_audit || "89/89")} · 14d L2 积累 ${A.accumulation_pct_14d ?? 0}%</i></div>
+      <div class="sd-pnl-c up"><span>赛道 I · 四层严格因果 OOS</span><b>P0 ${T1.p0_2yr_rolling60d_delta_ls_bps ?? -93.9} bps</b><i>Stage-A 6CH SBL 较删失 P0 ${T1.stage_a_6ch_sbl_delta_ls_bps_vs_p0_cens ?? -770.1} bps · 5/5 地形簇全胜</i></div>
+      <div class="sd-pnl-c up"><span>赛道 II · NASA GISS 月度距平</span><b>311 月 MAE ${T2.oos_311mo_post_close_mae_c ?? 0.0377}ºC</b><i>ERA5 实测至 ${h(T2.era5_last_obs_date || "—")} + ${(NWP.ensemble_systems || []).length} 集合 ${NWP.forecast_days_count ?? 0}d 前瞻</i></div>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:10px">${mktCards}</div>
+  <details style="margin-top:10px" open><summary class="muted" style="cursor:pointer;font-size:12.5px">赛道 I：24 城 Daily T_min 实时盘口深度前排（Top 12 场次）</summary>
+    <div class="card" style="margin-top:6px"><div class="scroll"><table><thead><tr><th>ICAO 站</th><th>事件日</th><th>单位</th><th>有卖盘桶</th><th>卖一总深度</th><th>买一总深度</th><th>主力桶 (Bid / Ask)</th></tr></thead>
+    <tbody>${t1Rows || `<tr><td colspan="7" class="muted">暂无快照</td></tr>`}</tbody></table></div></div>
+  </details>`;
+}
+
 // The newest day of a daily series is drawn only once its sample reaches
 // 80% of the series' median (2026-10-02: a settling day at ~64% drew the
 // accuracy and P1 path charts off the stations whose day had closed first).

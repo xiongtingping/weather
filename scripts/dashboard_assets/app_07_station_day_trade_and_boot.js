@@ -741,7 +741,10 @@ const GROUPS = [
       sections:[[mosBayesBoard,"P1·SEB 融合层"]]},
      {box:"④ L2 评估面板（实盘体制多档回测）", nav:"L2 评估", kind:"audit",
       note:"官方 WS 多档 L2 回放评估面板：SHA256 同步态 · Act-45 OOS45 核心 KPI · 子车道拆解 · 5 地形簇与实时 5m 归档",
-      sections:[[l2EvalPanel,"L2 评估面板"]]}]},
+      sections:[[l2EvalPanel,"L2 评估面板"]]},
+     {box:"⑤ 温度新市场双线监控（Daily T_min + NASA GISS）", nav:"新温度市场", kind:"audit",
+      note:"只读零侵入侧车：5m 官方多档 L2 定时归档进度 · NASA GISS 实时定价与卖盘 Edge · 24 城最低温盘口深度",
+      sections:[[expansionTempMonitorPanel,"温度新市场双线监控"]]}]},
   // User 2026-12-05: 前端模型隐藏不渲染「边际层」与「兑现层」板块内容。
 ];
 // Every section an area holds, through its containers.

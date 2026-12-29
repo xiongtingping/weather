@@ -123,3 +123,10 @@ def test_classify_and_archive_dual_track_end_to_end(tmp_path: Path) -> None:
     assert payload_rjtt[1]["t"] == 0.001
     assert payload_rjtt[1]["a"] == [[0.42, 30.0], [0.95, 100.0]]
     assert payload_rjtt[1]["d"] == [[0.38, 25.0]]
+
+    status_file = tmp_path / "expansion_temp_latest_status.json"
+    assert status_file.is_file()
+    st_doc = json.loads(status_file.read_text(encoding="utf-8"))
+    assert st_doc["rows"] == 2
+    assert st_doc["slots"] == 1
+    assert st_doc["by_family"]["DAILY_TMIN"]["distinct_scopes"] == 1

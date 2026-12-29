@@ -480,23 +480,34 @@ def fit_stage_a_tmin_theta(
 
 
 # ============================================================================
-# Layer 3: Stage-B-Tmin (Pure-Probability Upper-Censored Fusion `P0_cens x P_sbl -> P1`)
+# Layer 3: Stage-B-Tmin v2 (U-Shaped Bimodal Trough-Proximity Pure-Probability Fusion)
 # ============================================================================
 
-# Stage-B parameter vector theta_b (5 bounded pure-probability DOF, zero physical feature leakage):
-#   0: w0_intercept   morning baseline logit weight on P_sbl     [-3.0, +2.5]
-#   1: w1_tau         monotone progress slope (>= 0)             [0.00, +5.0]
-#   2: gamma_temp     log-odds temperature scaling               [0.65, +1.35]
-#   3: c_dis_damp     JS-divergence tempering (>= 0)             [0.00, +1.50]
-#   4: lam_tail_logit linear mixture tail-protection logit       [-5.0, +1.0]
-STAGE_B_DEFAULT_THETA = np.array([-0.4, 2.2, 1.0, 0.35, -2.0], dtype=np.float64)
+# Stage-B v2 parameter vector theta_b (6 bounded pure-probability DOF, zero physical feature leakage):
+#   0: w_trough       logit Stage-A weight at dawn & midnight troughs [ 0.50, +6.50]
+#   1: w_mid_dip      midday plateau shrinkage toward P0_rem (>= 0)   [ 0.00, +5.50]
+#   2: gamma_p0       P0_rem log-odds calibration exponent            [ 0.65, +1.35]
+#   3: gamma_psbl     Stage-A log-odds calibration exponent           [ 0.75, +1.30]
+#   4: c_dis_damp     JS-divergence disagreement tempering (>= 0)     [ 0.00, +1.50]
+#   5: lam_tail_logit linear mixture tail-protection logit            [-8.00, +0.50]
+STAGE_B_DEFAULT_THETA = np.array([5.8, 2.2, 1.0, 1.0, 0.15, -6.0], dtype=np.float64)
 STAGE_B_BOUNDS: tuple[tuple[float, float], ...] = (
-    (-3.00, 2.50),
-    (0.00, 5.00),  # monotone >= 0: intraday SBL weight grows with info progress tau
+    (0.50, 8.50),   # high Stage-A trust when directly observing dawn (<=8.5h) or night (>=20.5h) cooling
+    (0.00, 6.50),   # monotone >= 0: midday plateau (11-16h, ~10h ahead of 23:59 trough) shrinks toward P0_rem
     (0.65, 1.35),
-    (0.00, 1.50),  # monotone >= 0: strong inter-model disagreement broadens posterior
-    (-5.00, 1.00),
+    (0.75, 1.30),
+    (0.00, 1.50),   # monotone >= 0: strong inter-model disagreement tempers overconfidence
+    (-9.00, 0.50),  # allows near-zero linear tail leakage at dawn while permitting fat-tail cushion if needed
 )
+
+
+def bimodal_midday_distance(local_hour: float) -> float:
+    """Dimensionless U-shaped distance from the two nocturnal T_min windows (`0.0` strictly at `<=8.5h` & `>=20.5h`, `1.0` at `14.5h`)."""
+    u = float(np.clip((float(local_hour) - 8.5) / 12.0, 0.0, 1.0))
+    if u <= 0.0 or u >= 1.0:
+        return 0.0
+    s = math.sin(math.pi * u)
+    return s * s
 
 
 def censor_p0_with_running_ceiling(
@@ -525,8 +536,10 @@ def fuse_stage_b_tmin(
     p_sbl: np.ndarray,
     tau_info: float,
     theta_b: np.ndarray,
+    *,
+    local_hour: float | None = None,
 ) -> np.ndarray:
-    """Pure-probability Tempered-Bayes + linear tail-protection fusion `P0_cens x P_sbl -> P1_tmin`."""
+    """Pure-probability U-shaped Tempered-Bayes + tail-protection fusion `P0_cens x P_sbl -> P1_tmin`."""
     alive = (p0_cens > 0.0) | (p_sbl > 0.0)
     if int(np.sum(alive)) <= 1:
         out = np.where(alive, 1.0, 0.0)
@@ -537,21 +550,31 @@ def fuse_stage_b_tmin(
     m_mid = 0.5 * (p0_safe + pa_safe)
     js_div = 0.5 * float(np.sum(p0_safe * np.log(p0_safe / m_mid) + pa_safe * np.log(pa_safe / m_mid)))
 
-    w_a = float(expit(theta_b[0] + theta_b[1] * float(tau_info)))
-    temp = float(theta_b[2]) / (1.0 + float(theta_b[3]) * max(0.0, js_div))
+    if local_hour is not None:
+        m_dist = bimodal_midday_distance(local_hour)
+    else:
+        # Fallback parabolic bridge `4 * tau * (1 - tau)` peaking at midday tau=0.5
+        t_c = float(np.clip(tau_info, 0.0, 1.0))
+        m_dist = 4.0 * t_c * (1.0 - t_c)
 
-    log_pool = temp * ((1.0 - w_a) * np.log(p0_safe) + w_a * np.log(pa_safe))
+    w_a = float(expit(theta_b[0] - theta_b[1] * m_dist))
+    damp = 1.0 / (1.0 + float(theta_b[4]) * max(0.0, js_div))
+
+    log_pool = damp * (
+        (1.0 - w_a) * float(theta_b[2]) * np.log(p0_safe)
+        + w_a * float(theta_b[3]) * np.log(pa_safe)
+    )
     log_pool = np.where(alive, log_pool, -1e30)
     log_pool -= float(logsumexp(log_pool[alive]))
     p_logpool = np.where(alive, np.exp(log_pool), 0.0)
 
     p_lin = (1.0 - w_a) * p0_cens + w_a * p_sbl
-    lam = float(expit(theta_b[4]))
+    lam = float(expit(theta_b[5]))
     p_mix = (1.0 - lam) * p_logpool + lam * p_lin
 
-    # Enforce Charter 224 1e-3 floor across alive buckets only
+    # Enforce 1e-4 floor across alive buckets matching Stage-A scale
     n_alive = int(np.sum(alive))
-    fl = min(PROB_FLOOR, 0.15 / n_alive)
+    fl = min(1e-4, 0.10 / n_alive)
     p_out = np.where(alive, np.maximum(p_mix, fl), 0.0)
     return p_out / float(np.sum(p_out))
 
@@ -559,16 +582,24 @@ def fuse_stage_b_tmin(
 def fit_stage_b_tmin_theta(
     oos_stage_a_frames: Sequence[Mapping[str, Any]],
     *,
-    l2_reg: float = 2e-3,
+    l2_reg: float = 5e-4,
 ) -> np.ndarray:
-    """Fit 5-DOF Stage-B strictly on causal out-of-sample `(p0_cens, p_sbl, tau_info, win_idx)` tuples (vectorized)."""
+    """Fit 6-DOF U-shaped Stage-B strictly on causal out-of-sample `(p0_cens, p_sbl, h_eval, win_idx)` tuples."""
     if len(oos_stage_a_frames) < 80:
         return STAGE_B_DEFAULT_THETA.copy()
 
     x0 = STAGE_B_DEFAULT_THETA.copy()
     p0_mat = np.array([fr["p0_cens"] for fr in oos_stage_a_frames], dtype=np.float64)
     pa_mat = np.array([fr["p_sbl"] for fr in oos_stage_a_frames], dtype=np.float64)
-    tau_vec = np.array([float(fr["tau_info"]) for fr in oos_stage_a_frames], dtype=np.float64)[:, None]
+    m_vec = np.array(
+        [
+            bimodal_midday_distance(float(fr["h_eval"]))
+            if "h_eval" in fr
+            else 4.0 * float(fr["tau_info"]) * (1.0 - float(fr["tau_info"]))
+            for fr in oos_stage_a_frames
+        ],
+        dtype=np.float64,
+    )[:, None]
     win_vec = np.array([int(fr["win_idx"]) for fr in oos_stage_a_frames], dtype=np.int64)
     rows_idx = np.arange(len(oos_stage_a_frames))
 
@@ -581,18 +612,18 @@ def fit_stage_b_tmin_theta(
     js_vec = 0.5 * np.maximum(0.0, np.sum(p0_s * (lp0 - np.log(m_mid)) + pa_s * (lpa - np.log(m_mid)), axis=1))[:, None]
 
     def loss(th: np.ndarray) -> float:
-        w_a = expit(th[0] + th[1] * tau_vec)  # (N, 1)
-        temp = th[2] / (1.0 + th[3] * js_vec)  # (N, 1)
-        log_pool = temp * ((1.0 - w_a) * lp0 + w_a * lpa)
+        w_a = expit(th[0] - th[1] * m_vec)
+        damp = 1.0 / (1.0 + th[4] * js_vec)
+        log_pool = damp * ((1.0 - w_a) * th[2] * lp0 + w_a * th[3] * lpa)
         log_pool = np.where(alive, log_pool, -1e30)
         lse = np.max(log_pool, axis=1, keepdims=True)
         lse = lse + np.log(np.maximum(1e-30, np.sum(np.where(alive, np.exp(log_pool - lse), 0.0), axis=1, keepdims=True)))
         p_lp = np.where(alive, np.exp(log_pool - lse), 0.0)
         p_lin = (1.0 - w_a) * p0_mat + w_a * pa_mat
-        lam = float(expit(th[4]))
+        lam = float(expit(th[5]))
         p_mix = (1.0 - lam) * p_lp + lam * p_lin
         p_win = np.maximum(1e-7, p_mix[rows_idx, win_vec])
         return -float(np.mean(np.log(p_win))) + l2_reg * float(np.sum(np.square(th - x0)))
 
-    res = minimize(loss, x0, method="L-BFGS-B", bounds=STAGE_B_BOUNDS, options={"maxiter": 80, "ftol": 1e-6})
+    res = minimize(loss, x0, method="L-BFGS-B", bounds=STAGE_B_BOUNDS, options={"maxiter": 90, "ftol": 1e-7})
     return np.asarray(res.x, dtype=np.float64)

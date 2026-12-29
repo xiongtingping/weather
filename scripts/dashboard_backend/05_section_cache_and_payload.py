@@ -3113,6 +3113,7 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
         "live_readiness": live_readiness,
         "board_evidence": collect_board_evidence(),
         "l2_eval_panel": collect_l2_eval_panel(),
+        "expansion_temp_monitor": collect_expansion_temp_monitor(),
         # Charter 279: one file read, for the P0 / P0-M cards' shadow comparison.
         "p0_ngr": collect_p0_ngr(_cached_section("p0_ngr_fleet", collect_p0_ngr_fleet, conn)),
         "obs_vs_fc_shift_lane": obs_vs_fc_shift_lane,

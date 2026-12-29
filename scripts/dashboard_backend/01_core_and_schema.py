@@ -2735,8 +2735,52 @@ BOARD_EVIDENCE_PATH = ROOT / "config" / "ui" / "board_evidence_v1.json"
 L2_EVAL_MANIFEST_PATH = Path("/Users/xiong/weather_hot/cache/live_regime_l2_clob_current.json")
 L2_EVAL_BACKTEST_PATH = Path("/Users/xiong/weather_hot/cache/live_regime_l2_clob_backtest_summary.json")
 L2_ARCHIVE_DIR = Path("/Users/xiong/weather_hot/l2_archive")
+EXPANSION_TEMP_MONITOR_PATH = Path("/Users/xiong/weather_hot/runtime/expansion_temp_monitor_v1.json")
 MOS_BAYES_PROD_CFG_PATH = ROOT / "config" / "trading" / "mos_bayes_production_v1.json"
 STRATEGY_LANES_CFG_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
+
+
+def collect_expansion_temp_monitor(
+    monitor_path: Path = EXPANSION_TEMP_MONITOR_PATH,
+    archive_dir: Path = L2_ARCHIVE_DIR,
+) -> dict[str, Any]:
+    """Read-only JSON sidecar for the dual-track expansion temperature markets (`Daily T_min` + `NASA GISS`).
+
+    Zero SQLite reads, zero network calls: reads only `expansion_temp_monitor_v1.json`
+    and `expansion_temp_latest_status.json`.
+    """
+    out: dict[str, Any] = {"available": False, "path": str(monitor_path)}
+    try:
+        doc = json.loads(monitor_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        out["reason"] = f"{type(exc).__name__}: {exc}"
+        return out
+    if not isinstance(doc, dict):
+        out["reason"] = "invalid_monitor_sidecar"
+        return out
+    out.update(doc)
+    out["available"] = True
+    # Overlay freshest 5m L2 archiver status if newer than 30m monitor build
+    st_p = archive_dir / "expansion_temp_latest_status.json"
+    if st_p.is_file():
+        try:
+            st_doc = json.loads(st_p.read_text(encoding="utf-8"))
+            if isinstance(st_doc, dict) and int(st_doc.get("slots") or 0) >= int((out.get("l2_archiver") or {}).get("slots_accumulated") or 0):
+                slots = int(st_doc.get("slots") or 0)
+                tgt = int((out.get("l2_archiver") or {}).get("target_slots_14d") or 4032)
+                out["l2_archiver"] = {
+                    **(out.get("l2_archiver") or {}),
+                    "available": True,
+                    "slots_accumulated": slots,
+                    "accumulation_pct_14d": round(min(100.0, 100.0 * slots / max(1, tgt)), 2),
+                    "rows": int(st_doc.get("rows") or 0),
+                    "first_slot_utc": str(st_doc.get("first_slot_utc") or ""),
+                    "last_slot_utc": str(st_doc.get("last_slot_utc") or ""),
+                    "size_mb": float(st_doc.get("size_mb") or 0.0),
+                }
+        except (OSError, ValueError):
+            pass
+    return out
 
 
 def _collect_l2_archiver_summary(archive_dir: Path) -> dict[str, Any]:

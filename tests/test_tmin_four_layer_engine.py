@@ -8,6 +8,7 @@ from bayes_basket_target.tmin_four_layer_engine import (
     P0_TMIN_DEFAULT_THETA,
     STAGE_A_DEFAULT_THETA,
     STAGE_B_DEFAULT_THETA,
+    bimodal_midday_distance,
     build_synthetic_market_geometry_c,
     censor_p0_with_running_ceiling,
     decode_metar_sbl_observables,
@@ -87,6 +88,9 @@ def test_metar_sbl_decoder_and_stage_b_fusion() -> None:
         "lo_c": lo_c, "hi_c": hi_c,
     }
     p_sbl, _, _ = predict_stage_a_tmin_frame(fr, STAGE_A_DEFAULT_THETA)
-    p1 = fuse_stage_b_tmin(p0_cens, p_sbl, 0.6, STAGE_B_DEFAULT_THETA)
+    assert bimodal_midday_distance(7.0) == 0.0
+    assert bimodal_midday_distance(22.0) == 0.0
+    assert math.isclose(bimodal_midday_distance(14.5), 1.0, abs_tol=1e-12)
+    p1 = fuse_stage_b_tmin(p0_cens, p_sbl, 0.6, STAGE_B_DEFAULT_THETA, local_hour=14.5)
     assert math.isclose(float(np.sum(p1)), 1.0, abs_tol=1e-12)
     assert np.all(p1[p0_cens == 0.0] == 0.0)

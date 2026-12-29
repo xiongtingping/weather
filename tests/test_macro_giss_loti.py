@@ -70,3 +70,13 @@ def test_poison_future_canary_and_stale_era5_fail_closed() -> None:
     a2t_stale = {d: v for d, v in a2t.items() if d <= date(2026, 5, 1)}
     with pytest.raises(RuntimeError, match="FAIL_CLOSED_STALE_ERA5"):
         predict_giss_month_strict_asof(2026, 6, as_of_date=eval_asof, giss_monthly=giss_m, anom_2t=a2t_stale)
+
+    # Verify 15-day NWP ensemble forward trajectory shifts mean toward warm NWP surge and tightens sigma
+    nwp_warm = {date(2026, 6, d): 185.0 for d in range(18, 31)}
+    nwp_post = predict_giss_month_strict_asof(
+        2026, 6, as_of_date=eval_asof, giss_monthly=giss_m, anom_2t=a2t,
+        forecast_2t_anom_hundredths=nwp_warm,
+    )
+    assert nwp_post.nwp_forecast_days_in_month == 13
+    assert nwp_post.mu_hundredths > clean_post.mu_hundredths
+    assert nwp_post.sigma_hundredths < clean_post.sigma_hundredths

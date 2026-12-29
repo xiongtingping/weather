@@ -159,6 +159,7 @@ class MacroMonthPosterior:
     as_of_date: date
     era5_last_obs_date: date
     observed_days_in_month: int
+    nwp_forecast_days_in_month: int
     total_days_in_month: int
     mu_hundredths: float
     sigma_hundredths: float
@@ -275,6 +276,7 @@ def predict_giss_month_strict_asof(
     as_of_date: date,
     giss_monthly: Mapping[tuple[int, int], int],
     anom_2t: Mapping[date, float],
+    forecast_2t_anom_hundredths: Mapping[date, float] | None = None,
     era5_operational_lag_days: int = 3,
     max_era5_staleness_days: int = 10,
     rolling_train_months: int = 240,
@@ -283,7 +285,15 @@ def predict_giss_month_strict_asof(
     df: float = 8.0,
     prob_floor: float = 1e-5,
 ) -> MacroMonthPosterior:
-    """Predict NASA GISS `(target_year, target_month)` strictly as-of `as_of_date` with fail-closed staleness guard."""
+    """Predict NASA GISS `(target_year, target_month)` strictly as-of `as_of_date` with optional 15d NWP trajectory.
+
+    When `forecast_2t_anom_hundredths` is provided (`{future_date: global_2t_anom_01c}` for `d > era5_cutoff`
+    and `d <= as_of_date + 15d`), unobserved days inside the target month split into:
+      - Segment B (NWP 15-day ensemble horizon): damped smoothly by `w_nwp(lead) = exp(-lead_days / 10.0)`
+        into the Stage-1 planetary thermal-inertia projection `pred_rem_2t`, reducing forecast variance on
+        NWP-covered days by the ensemble skill factor.
+      - Segment C (beyond 15-day NWP horizon): projected purely by Stage-1 `(t5, t15, t45)` thermal inertia.
+    """
     idx = _get_2t_index(anom_2t)
     s_dates = idx["dates"]
     target_cut = as_of_date - timedelta(days=era5_operational_lag_days)
@@ -357,6 +367,7 @@ def predict_giss_month_strict_asof(
 
     # Stage 1 fit: matched-horizon projection of remaining unobserved days `A_rem` from `(t5_2t, t15_2t, t45_2t)`
     # Note: `t45_2t` acts as the multi-week ocean/planetary thermal-inertia anchor!
+    k_nwp = 0
     if k_target >= n_target:
         hat_a2t = cur_feat["mean_obs_2t"]
         sigma_fc_giss = 0.0
@@ -388,14 +399,47 @@ def predict_giss_month_strict_asof(
         rem_err = y2 - xf @ w_2t
         full_err_in_giss = (1.0 - f_cur) * beta_basis[1] * rem_err
         dof_f = max(1, len(y2) - xf.shape[1])
-        sigma_fc_giss = float(np.sqrt(np.sum(np.square(full_err_in_giss)) / dof_f))
+        base_sigma_fc_giss = float(np.sqrt(np.sum(np.square(full_err_in_giss)) / dof_f))
 
         x_cur = np.array(
             [1.0, cur_feat["t5_2t"], cur_feat["t15_2t"], cur_feat["t45_2t"], cur_feat["sin_m"], cur_feat["cos_m"]],
             dtype=np.float64,
         )
         pred_rem_2t = float(x_cur @ w_2t)
-        hat_a2t = f_cur * cur_feat["mean_obs_2t"] + (1.0 - f_cur) * pred_rem_2t
+
+        # Blend strict-as-of 15-day global NWP ensemble trajectory on unobserved target-month days `(era5_cutoff < d <= as_of + 15d)`
+        if forecast_2t_anom_hundredths:
+            max_nwp_date = as_of_date + timedelta(days=15)
+            m_end = date(target_year, target_month, n_target)
+            unobs_start = max(m_start, era5_cutoff + timedelta(days=1))
+            day_preds: list[float] = []
+            var_weight_sum = 0.0
+            n_unobs = 0
+            cur_d = unobs_start
+            while cur_d <= m_end:
+                n_unobs += 1
+                if cur_d <= max_nwp_date and cur_d in forecast_2t_anom_hundredths:
+                    k_nwp += 1
+                    lead_d = max(1, (cur_d - era5_cutoff).days)
+                    w_nwp = math.exp(-lead_d / 10.0)
+                    day_preds.append(w_nwp * float(forecast_2t_anom_hundredths[cur_d]) + (1.0 - w_nwp) * pred_rem_2t)
+                    # NWP ensemble explains ~65% of short-lead global anomaly variance, decaying with lead_d
+                    var_weight_sum += 1.0 - 0.65 * (w_nwp ** 2)
+                else:
+                    day_preds.append(pred_rem_2t)
+                    var_weight_sum += 1.0
+                cur_d += timedelta(days=1)
+            if n_unobs > 0 and k_nwp > 0:
+                eff_rem_2t = float(np.mean(day_preds))
+                var_scale = math.sqrt(max(0.20, var_weight_sum / float(n_unobs)))
+                hat_a2t = f_cur * cur_feat["mean_obs_2t"] + (1.0 - f_cur) * eff_rem_2t
+                sigma_fc_giss = base_sigma_fc_giss * var_scale
+            else:
+                hat_a2t = f_cur * cur_feat["mean_obs_2t"] + (1.0 - f_cur) * pred_rem_2t
+                sigma_fc_giss = base_sigma_fc_giss
+        else:
+            hat_a2t = f_cur * cur_feat["mean_obs_2t"] + (1.0 - f_cur) * pred_rem_2t
+            sigma_fc_giss = base_sigma_fc_giss
 
     mu_giss = float(
         beta_basis[0]
@@ -422,6 +466,7 @@ def predict_giss_month_strict_asof(
         as_of_date=as_of_date,
         era5_last_obs_date=era5_cutoff,
         observed_days_in_month=k_target,
+        nwp_forecast_days_in_month=k_nwp,
         total_days_in_month=n_target,
         mu_hundredths=mu_giss,
         sigma_hundredths=total_sd,

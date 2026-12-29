@@ -86,12 +86,18 @@ _MONTHS = {
 }
 
 
-def _resolve_proxy() -> str | None:
+def _candidate_proxies() -> list[str | None]:
+    """Return `[env_proxy, None]` or `[None, 'http://127.0.0.1:1082']` so launchd runs survive proxy restarts."""
+    seen: list[str | None] = []
     for key in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
         val = str(os.environ.get(key) or "").strip()
-        if val:
-            return val
-    return None
+        if val and val not in seen:
+            seen.append(val)
+    if None not in seen:
+        seen.append(None)
+    if "http://127.0.0.1:1082" not in seen:
+        seen.append("http://127.0.0.1:1082")
+    return seen
 
 
 def _floor_slot_utc(dt: datetime, interval_minutes: int) -> str:
@@ -380,11 +386,12 @@ def archive_expansion_once(
     obs_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     own_client = client is None
-    if own_client:
-        proxy = _resolve_proxy()
-        client = httpx.Client(proxy=proxy, trust_env=True, timeout=20.0, follow_redirects=True)
+    last_net_err: Exception | None = None
+    scopes: list[dict[str, Any]] = []
+    all_tokens: list[str] = []
+    books_by_token: dict[str, Mapping[str, Any]] = {}
 
-    try:
+    if not own_client:
         assert client is not None
         scopes = load_or_refresh_catalog(
             client,
@@ -394,7 +401,6 @@ def archive_expansion_once(
         )
         if not scopes:
             return {"ok": False, "error": "no_active_expansion_scopes_found"}
-
         all_tokens = [
             b["yes_token_id"]
             for sc in scopes
@@ -402,9 +408,31 @@ def archive_expansion_once(
             if b.get("yes_token_id")
         ]
         books_by_token = fetch_clob_books_by_token(client, all_tokens)
-    finally:
-        if own_client and client is not None:
-            client.close()
+    else:
+        for proxy_cand in _candidate_proxies():
+            try:
+                with httpx.Client(proxy=proxy_cand, trust_env=False, timeout=20.0, follow_redirects=True) as tmp_cl:
+                    scopes = load_or_refresh_catalog(
+                        tmp_cl,
+                        fleet_bindings=fleet_bindings,
+                        cache_path=resolved_cache,
+                        force_refresh=force_refresh_catalog,
+                    )
+                    if not scopes:
+                        return {"ok": False, "error": "no_active_expansion_scopes_found"}
+                    all_tokens = [
+                        b["yes_token_id"]
+                        for sc in scopes
+                        for b in (sc.get("buckets") or [])
+                        if b.get("yes_token_id")
+                    ]
+                    books_by_token = fetch_clob_books_by_token(tmp_cl, all_tokens)
+                last_net_err = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_net_err = exc
+        if last_net_err is not None and not books_by_token:
+            return {"ok": False, "error": f"network_transport_failed:{type(last_net_err).__name__}:{last_net_err}"}
 
     zi_cache: dict[str, ZoneInfo] = {}
     rows_by_month: dict[str, list[tuple[Any, ...]]] = {}
@@ -499,6 +527,36 @@ def archive_expansion_once(
                         rows,
                     )
                 written += len(rows)
+                if ym == sorted(rows_by_month.keys())[-1]:
+                    stat_row = conn.execute(
+                        "SELECT COUNT(*), COUNT(DISTINCT slot_utc), MIN(slot_utc), MAX(slot_utc) "
+                        "FROM official_expansion_l2_frames"
+                    ).fetchone()
+                    fam_rows = conn.execute(
+                        "SELECT market_family, COUNT(*), COUNT(DISTINCT scope_id) "
+                        "FROM official_expansion_l2_frames GROUP BY market_family"
+                    ).fetchall()
+                    all_files = sorted(archive_dir.glob("expansion_temp_l2_frames_*.sqlite"))
+                    status_doc = {
+                        "schema": "expansion_temp_l2_archive_status_v1",
+                        "files": len(all_files),
+                        "latest_file": db_path.name,
+                        "rows": int((stat_row[0] if stat_row else 0) or 0),
+                        "slots": int((stat_row[1] if stat_row else 0) or 0),
+                        "first_slot_utc": str((stat_row[2] if stat_row else "") or ""),
+                        "last_slot_utc": str((stat_row[3] if stat_row else "") or ""),
+                        "size_mb": round(sum(f.stat().st_size for f in all_files) / (1024.0 * 1024.0), 3),
+                        "by_family": {
+                            str(f_k): {"rows": int(r_c), "distinct_scopes": int(s_c)}
+                            for f_k, r_c, s_c in fam_rows
+                        },
+                        "latest_slot_family_counts": family_counts,
+                        "updated_at_utc": obs_iso,
+                    }
+                    status_path = archive_dir / "expansion_temp_latest_status.json"
+                    status_tmp = archive_dir / f".expansion_temp_latest_status.{os.getpid()}.tmp"
+                    status_tmp.write_text(json.dumps(status_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    os.replace(status_tmp, status_path)
             finally:
                 conn.close()
     else:
