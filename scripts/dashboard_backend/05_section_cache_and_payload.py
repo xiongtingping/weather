@@ -1192,6 +1192,15 @@ def _vercel_publish_health(now: datetime | None = None) -> dict[str, Any]:
     mode_zh = "全量(含站点)" if mode == "full" else "仅页面"
     dur_txt = f"{int(dur)}s" if isinstance(dur, (int, float)) else ""
 
+    if (
+        status != "disabled"
+        and fresh_age_min is not None
+        and fresh_age_min > VERCEL_PUBLISH_STALE_MIN
+        and VERCEL_PUBLISH_STATUS_FILE == ROOT / "data" / "runtime" / "vercel_dashboard_publish_status.json"
+        and not (Path.home() / "Library" / "LaunchAgents" / "com.weather.vercel_dashboard_publish.plist").is_file()
+    ):
+        status = "disabled"
+
     if status == "failed":
         last_ok = _parse_utc_opt(doc.get("last_ok_finished_at_utc"))
         last_ok_age_min = (

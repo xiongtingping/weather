@@ -129,6 +129,15 @@ class _WarmSourceWorker:
 
 
 def _shutdown_warm_workers() -> None:
+    global _RUNTIME
+    with _LOCK:
+        rt = _RUNTIME
+        _RUNTIME = None
+    if rt is not None and hasattr(rt, 'stop'):
+        try:
+            rt.stop()
+        except Exception:
+            pass
     with _WARM_POOL_LOCK:
         workers = list(_WARM_WORKERS)
         _WARM_WORKERS.clear()
@@ -1350,6 +1359,9 @@ class ResidentMOS:
         self.retry_after={}
         self._seed_order=_seed_station_freshness()
         self._obs_woken=set();self._rerun_after_pending=set();self._wake_event=threading.Event()
+        self._stop_event=threading.Event();self._stopped=False
+        self._status_write_lock=threading.Lock()
+        self._last_config_check=0.
         self._past_peak_frozen={};self._metar_only_degraded=_seed_metar_only_degraded((config or {}).get('stations'))
         self.last_status=0;self.status_identity=None;self.last_jaxa_schedule=0.
         self.last_quota_check=0.;self.quota_rebuild=None;self.quota_retry_after=0.
@@ -1358,12 +1370,93 @@ class ResidentMOS:
         self.thread=threading.Thread(target=self.run,name='mos-read-scheduler',daemon=True)
         self.thread.start()
 
+    def stop(self, *, wait: bool = False, timeout: float = 5.0) -> None:
+        """Stop background scheduler and worker pool cleanly so old instances never race."""
+        self._stopped = True
+        stop_ev = getattr(self, '_stop_event', None)
+        if stop_ev is not None:
+            stop_ev.set()
+        wake_ev = getattr(self, '_wake_event', None)
+        if wake_ev is not None:
+            wake_ev.set()
+        th = getattr(self, 'thread', None)
+        if wait and th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=timeout)
+        pool = getattr(self, 'pool', None)
+        if pool is not None and hasattr(pool, 'shutdown'):
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=False)
+
+    def reload_config(self, new_config: dict, *, cfg_sig=None) -> bool:
+        """Atomically hot-swap ``self.config`` in-place without leaking threads or resetting NWP cursor."""
+        seb_rel = new_config.get('seb_artifact_path')
+        seb_sha = new_config.get('seb_artifact_content_sha256')
+        if isinstance(seb_rel, str) and seb_rel and isinstance(seb_sha, str) and len(seb_sha) == 64:
+            _load_cached_seb_artifact(ROOT / seb_rel, expected_sha256=seb_sha)
+        with self.lock:
+            self.config = new_config
+            if cfg_sig is not None:
+                self._config_mtime_sig = cfg_sig
+            self.ready.clear()
+            rerun = getattr(self, '_rerun_after_pending', None)
+            if rerun is None:
+                rerun = set()
+                self._rerun_after_pending = rerun
+            rerun.update(self.pending.keys())
+            self.last.clear()
+            if isinstance(getattr(self, 'last_attempt', None), dict):
+                self.last_attempt.clear()
+            if isinstance(getattr(self, 'retry_after', None), dict):
+                self.retry_after.clear()
+            obs_woken = getattr(self, '_obs_woken', None)
+            if isinstance(obs_woken, set):
+                obs_woken.update(new_config.get('stations') or ())
+            for k in list(self.errors.keys()):
+                msg = str(self.errors.get(k) or '')
+                if (
+                    k == 'config_reload'
+                    or 'seb_p1_artifact_digest_pinned_mismatch' in msg
+                    or 'mos_runtime_config_' in msg
+                    or 'artifact_sha256' in msg
+                ):
+                    self.errors.pop(k, None)
+        wake_ev = getattr(self, '_wake_event', None)
+        if wake_ev is not None:
+            wake_ev.set()
+        return True
+
+    def _maybe_reload_config_from_disk(self) -> None:
+        tracked_sig = getattr(self, '_config_mtime_sig', None)
+        if tracked_sig is None:
+            return
+        cfg_path = getattr(self, '_config_path', CONFIG)
+        try:
+            st = Path(cfg_path).stat()
+            cur_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return
+        if cur_sig == tracked_sig:
+            return
+        try:
+            new_cfg = load_config(cfg_path)
+            if not new_cfg.get('enabled'):
+                return
+            self.reload_config(new_cfg, cfg_sig=cur_sig)
+        except Exception as exc:
+            with self.lock:
+                self.errors['config_reload'] = f"{type(exc).__name__}:{str(exc)[:160]}"
+
     def run(self):
-        while True:
+        stop_ev = getattr(self, '_stop_event', None)
+        while not getattr(self, '_stopped', False) and not (stop_ev is not None and stop_ev.is_set()):
             try:
                 self.poll()
             except Exception as exc:
                 with self.lock:self.errors['scheduler']=type(exc).__name__+':'+str(exc)[:160]
+            if getattr(self, '_stopped', False) or (stop_ev is not None and stop_ev.is_set()):
+                break
             wake_event=getattr(self,'_wake_event',None)
             if wake_event is not None:
                 wake_event.wait(0.25)
@@ -1372,7 +1465,12 @@ class ResidentMOS:
                 time.sleep(0.25)
 
     def poll(self):
+        if getattr(self, '_stopped', False):
+            return
         now=time.monotonic()
+        if now - getattr(self, '_last_config_check', 0.) >= 5.:
+            self._last_config_check = now
+            self._maybe_reload_config_from_disk()
         if hasattr(self, 'quota_rebuild') and now-self.last_quota_check>=60.:
             self.last_quota_check=now
             self._maintain_physical_quota()
@@ -1521,12 +1619,31 @@ class ResidentMOS:
                     'past_peak_frozen':sorted(f'{s}|{d}' for s,d in frozen_map),
                     'errors':dict(self.errors),'writes_ssot':False}
         # This status is operational arrival evidence, not an execution refusal.
-        identity={k:v for k,v in status.items() if k!='at_utc'}
-        if identity==self.status_identity and time.monotonic()-self.last_status<60:return
-        self.status_identity=identity;self.last_status=time.monotonic()
-        RUNTIME.mkdir(parents=True,exist_ok=True)
-        path=RUNTIME/'status.json';temporary=RUNTIME/'status.tmp'
-        temporary.write_bytes(_body(status));os.replace(temporary,path)
+        # Guard with per-instance write lock + unique temp filename so concurrent
+        # callers never clobber ``status.tmp`` and trigger JSONDecodeError.
+        if getattr(self, '_stopped', False):
+            return
+        status_lock = getattr(self, '_status_write_lock', None)
+        if status_lock is None:
+            status_lock = self.lock
+        with status_lock:
+            if getattr(self, '_stopped', False):
+                return
+            identity={k:v for k,v in status.items() if k!='at_utc'}
+            if identity==self.status_identity and time.monotonic()-self.last_status<60:return
+            self.status_identity=identity;self.last_status=time.monotonic()
+            RUNTIME.mkdir(parents=True,exist_ok=True)
+            path=RUNTIME/'status.json'
+            temporary=RUNTIME/f'.status.{os.getpid()}.{threading.get_ident()}.tmp'
+            try:
+                temporary.write_bytes(_body(status))
+                os.replace(temporary,path)
+            finally:
+                try:
+                    if temporary.exists():
+                        temporary.unlink()
+                except OSError:
+                    pass
 
     def _maintain_physical_quota(self):
         """Rebuild a missing receipt quota cache outside both source and SSOT writers."""
@@ -1755,15 +1872,24 @@ def writer_handoff(conn,*,created_at_utc,materializer):
     except OSError:
         _cfg_sig = None
     with _LOCK:
-        if _RUNTIME is None or (
+        if _RUNTIME is None:
+            config=load_config()
+            if not config['enabled']:return []
+            _RUNTIME=ResidentMOS(config)
+            _RUNTIME._config_path = CONFIG
+            _RUNTIME._config_mtime_sig = _cfg_sig
+        elif (
             _cfg_sig is not None
             and hasattr(_RUNTIME, '_config_mtime_sig')
             and getattr(_RUNTIME, '_config_mtime_sig') != _cfg_sig
         ):
             config=load_config()
-            if not config['enabled']:return []
-            _RUNTIME=ResidentMOS(config)
-            _RUNTIME._config_mtime_sig = _cfg_sig
+            if not config['enabled']:
+                _RUNTIME.stop()
+                _RUNTIME = None
+                return []
+            _RUNTIME._config_path = CONFIG
+            _RUNTIME.reload_config(config, cfg_sig=_cfg_sig)
         resident=_RUNTIME
     with resident.lock:ready=list(resident.ready.items())[:24]
     receipts=[]

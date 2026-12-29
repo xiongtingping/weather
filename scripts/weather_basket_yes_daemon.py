@@ -1584,6 +1584,17 @@ def hosted_sweep_clock_entry(
         entry["network_retry_streak"] = int(entry.get("network_retry_streak") or 0) + 1
     else:
         entry.pop("network_retry_streak", None)
+    # Read-only (``domain == "none"``) sweeps hold zero SSOT/archive write locks,
+    # so a transient ``timeout_killed`` or ``failed`` on a 24h daily job (such as
+    # ``fit_p0_ngr`` or ``fit_stage_b``) backs off from 30m rather than staying
+    # degraded for an entire day.
+    if (
+        hosted_sweep_write_domain(name) == "none"
+        and state in {"timeout_killed", "failed", "future_failed"}
+    ):
+        entry["readonly_failure_streak"] = int(entry.get("readonly_failure_streak") or 0) + 1
+    else:
+        entry.pop("readonly_failure_streak", None)
     # Why it failed, kept where a restart cannot take it.  The run's output
     # tail otherwise lives only in the status file, which a restart empties:
     # on 2026-09-25 delta_v2_authority and paper_ledger_aligned both read
@@ -1629,11 +1640,18 @@ def hosted_sweep_boot_outcome(entry: Any) -> dict[str, Any]:
         "state": str(entry.get("last_state") or "ok"),
         "continue": entry.get("continue_requested"),
         "network_retry_streak": entry.get("network_retry_streak"),
+        "readonly_failure_streak": entry.get("readonly_failure_streak"),
     }
 
 
+HOSTED_SWEEP_READONLY_FAILURE_BASE_DELAY_SEC = 1800.0
+
+
 def hosted_sweep_interval_after(
-    result: "Mapping[str, Any]", interval_sec: float
+    result: "Mapping[str, Any]",
+    interval_sec: float,
+    *,
+    name: str | None = None,
 ) -> float:
     """How long until this member is due again, given how its run ended."""
 
@@ -1645,6 +1663,17 @@ def hosted_sweep_interval_after(
         return network_retry_delay(
             interval_sec, int(result.get("network_retry_streak") or 1)
         )
+    if (
+        name is not None
+        and hosted_sweep_write_domain(name) == "none"
+        and float(interval_sec) >= 3600.0
+        and result.get("state") in {"timeout_killed", "failed", "future_failed"}
+    ):
+        streak = max(1, int(result.get("readonly_failure_streak") or 1))
+        delay = HOSTED_SWEEP_READONLY_FAILURE_BASE_DELAY_SEC * (
+            2 ** min(streak - 1, 4)
+        )
+        return min(float(interval_sec), float(delay))
     return float(interval_sec)
 
 
@@ -6210,13 +6239,38 @@ class AwcFastLaneWorker:
             self.state.update(fields)
 
     def start(self) -> None:
-        if self.thread is not None:
+        if self.thread is not None and self.thread.is_alive():
             return
         self.thread = threading.Thread(
             target=self._run, name="reported-trajectory-awc-fast", daemon=True
         )
         self._publish(state="starting", started_at=utc_now())
         self.thread.start()
+
+    def ensure_alive(self, *, now_mono: float | None = None, backoff_sec: float = 30.0) -> bool:
+        """Respawn the fast-lane thread automatically if an unexpected BaseException killed it."""
+        if self.stop_event.is_set():
+            return False
+        if self.thread is not None and self.thread.is_alive():
+            return False
+        mono = time.monotonic() if now_mono is None else float(now_mono)
+        last_respawn = float(getattr(self, "_last_respawn_mono", 0.0) or 0.0)
+        if last_respawn > 0.0 and (mono - last_respawn) < backoff_sec:
+            return False
+        self._last_respawn_mono = mono
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self.conn = None
+                self.ingress = None
+        restarts = int(self.state.get("restarts") or 0) + 1
+        self._publish(restarts=restarts, last_restarted_at=utc_now())
+        self.thread = None
+        self.start()
+        return True
 
     def stop(self, *, timeout: float = 10.0) -> None:
         self.stop_event.set()
@@ -6905,6 +6959,8 @@ def main() -> int:
         production_due_since_mono: float | None = None
         production_wait_blockers: list[str] = []
         forecast_future: Any = None
+        forecast_submitted_mono: float = time.monotonic()
+        forecast_submitted_at: str = ""
         registry_future: Any = None
         production_recovery_attempts = 0
         production_lock_contention_attempts = 0
@@ -7020,6 +7076,7 @@ def main() -> int:
                 interval_sec=hosted_sweep_interval_after(
                     hosted_sweep_boot_outcome(_sweep_clocks.get(name)),
                     interval_sec,
+                    name=name,
                 ),
                 stagger_sec=60.0 + 90.0 * index,
             )
@@ -7065,6 +7122,7 @@ def main() -> int:
                 state["maintenance_worker"] = maintenance_supervisor.tick()
                 next_maintenance_tick = now_mono + 5.0
             if awc_fast_worker is not None:
+                awc_fast_worker.ensure_alive(now_mono=now_mono)
                 state["awc_fast_lane"] = awc_fast_worker.snapshot()
                 awc_fast_worker.take_wake_signal()
             if now_mono >= next_storage_probe:
@@ -7554,9 +7612,18 @@ def main() -> int:
                         "checked_at": utc_now(),
                     }
                 forecast_future = None
+                forecast_submitted_at = ""
+                state.pop("forecast_inflight", None)
                 next_forecast = max(
                     next_forecast, time.monotonic() + WRITER_YIELD_SEC
                 )
+            elif forecast_future is not None:
+                state["forecast_inflight"] = {
+                    "submitted_at_utc": forecast_submitted_at,
+                    "elapsed_sec": round(
+                        max(0.0, time.monotonic() - forecast_submitted_mono), 1
+                    ),
+                }
             storage_ok = storage_guard.get("ok") is True
             # Whose turn it is at the single writer.
             #
@@ -7727,8 +7794,12 @@ def main() -> int:
                                     "network_retry_streak": _clocks[done_name].get(
                                         "network_retry_streak"
                                     ),
+                                    "readonly_failure_streak": _clocks[done_name].get(
+                                        "readonly_failure_streak"
+                                    ),
                                 },
                                 interval_sec,
+                                name=done_name,
                             )
                         )
                 # Only a completed attempt advances the COMPLETION stamp: a
@@ -8028,6 +8099,12 @@ def main() -> int:
                     run_target_forecast_refresh_cycle,
                     forecast_worker,
                 )
+                forecast_submitted_mono = time.monotonic()
+                forecast_submitted_at = utc_now()
+                state["forecast_inflight"] = {
+                    "submitted_at_utc": forecast_submitted_at,
+                    "elapsed_sec": 0.0,
+                }
                 next_forecast = time.monotonic() + 15.0
             if now_mono >= next_status_write:
                 state["heartbeat_at"] = utc_now()
