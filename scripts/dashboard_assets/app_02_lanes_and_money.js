@@ -829,7 +829,7 @@ const LC_LANES = {
     on:"实盘举旗时，纯 P1 归一化香农熵刹车 P_exec = max(0, P1 − cH·H̃(P1))，1B 0参贝叶斯乘积占优门（未过自然降级2B），dedup_mode=none 零 OBS 拦截，执行众数桶·1B / 2B 与 p1_bid_net 现值止损",
     off:"整条车道跳过：不评估、不发新单"},
   tail_overpriced_no: {name:"双模证伪 NO 线",
-    on:"实盘举旗时（方案W3 · 5单金丝雀硬锁），排在 YES 车道后且站日绝对互补让行：对 max(P1,P_seb,π_Bayes)≤0.14（NO≥86%）、非盘口热门、非开口尾桶且满足热力学棘轮（冷侧τ≥0.25；暖侧须物理锁顶/回落≥1σ）的虚高桶 FOK 买入 NO（4.0U平注/4.50U硬顶，NO≤0.85），锁胜后 0.999 回收",
+    on:"实盘举旗时（方案W2 · 5单金丝雀硬锁），排在 YES 车道后且站日绝对互补让行：对 max(P1,P_seb,π_Bayes)≤f_K（凯利≥28%自然控价）、非盘口热门、非开口尾桶且满足热力学棘轮（冷侧τ≥0.25；暖侧τ≥0.50或物理锁顶/回落≥1σ）的虚高桶 FOK 买入 NO（4.0U平注/4.50U硬顶，NO≤0.85），锁胜后 0.999 回收",
     off:"整条车道跳过：不评估、不发新单"},
   certain_win_recycle: {name:"0.999 回收",
     on:"对持有的 YES/NO 腿，在交易所允许 0.999 刻度时挂回收卖单；低于 0.999 的旧单（0.99、0.998）先确认撤销及成交（宪章 264）",
@@ -884,6 +884,18 @@ function _lcLaneLiveOnText(key){
         : "";
       const v2bTxt = HS.enable_zero_magic_2b_v_bracket ? "(B5a零魔数V型括号)" : "";
       return `实盘举旗时，诚实平注，${bTxt}（dedup=${HS.dedup_mode || "none"} 零OBS拦截），τ≥${HS.min_entry_tau ?? 0.30}${h2pTxt} 执行众数桶·1B${HS.enable_2b_cover ? `+2B${v2bTxt}` : ""}，唯一连续方程 凯利≥${((HS.steady_min_kelly_f ?? 0.28) * 100).toFixed(0)}% + 跌刀k=${HS.falling_knife_low_px_k ?? 0.35}·(1−ask)${bayesDomTxt}${invTxt}；止损${stopTxt}（≤${HS.max_entries_per_station_day ?? 2}轮）`;
+    }
+  }
+  if(key === "tail_overpriced_no"){
+    const NS = ((typeof D !== "undefined" && D && D.tail_overpriced_no_lane && D.tail_overpriced_no_lane.settings) || {});
+    if(Object.keys(NS).length){
+      const fk = Number(NS.steady_min_kelly_f ?? 0.28);
+      const km = Number(NS.max_yes_prob_kelly_mult ?? 1.0);
+      const pCap = +(fk * km).toFixed(2);
+      const wg = String(NS.warm_side_guard || "cold_or_tau50");
+      const wgTxt = wg === "cold_or_locked" ? "暖侧须物理锁顶/回落≥1σ" : (wg === "cold_or_tau50" ? "暖侧τ≥0.50或物理锁顶" : "全侧开放");
+      const capTxt = Number(NS.max_live_filled_orders_cap || 0) > 0 ? ` · ${NS.max_live_filled_orders_cap}单硬锁` : "";
+      return `实盘举旗时（${NS.rule || "W2"}${capTxt}），YES后站日互补让行：max(P1,P_seb,π_Bayes)≤${pCap}、凯利≥${(fk * 100).toFixed(0)}%、冷侧τ≥${NS.min_entry_tau ?? 0.25}/${wgTxt}，${NS.stake_usdc ?? 4.0}U平注/${NS.max_leg_notional_usdc ?? 4.5}U顶（NO≤${NS.max_no_ask ?? 0.85}），锁胜0.999回收`;
     }
   }
   return (LC_LANES[key] && LC_LANES[key].on) || "";

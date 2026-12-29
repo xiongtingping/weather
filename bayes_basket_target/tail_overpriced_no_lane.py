@@ -554,11 +554,15 @@ def _compute_bayes_posterior_and_mkt_mode(
     p1_probabilities: Mapping[str, float],
     by_bucket: Mapping[str, Mapping[str, Any]],
     live_idxs: Sequence[int],
+    max_spread_cap: float = 0.10,
 ) -> tuple[list[float], int | None]:
     K = len(ordered_buckets)
+    sp_cap = max(0.01, float(max_spread_cap))
     mids = [0.0] * K
     mkt_mode_idx: int | None = None
-    best_mid = -1.0
+    best_bid_backed_mid = -1.0
+    fallback_mode_idx: int | None = None
+    best_fallback_mid = -1.0
     for i in live_idxs:
         b = str(ordered_buckets[i])
         brow = by_bucket.get(b)
@@ -566,18 +570,28 @@ def _compute_bayes_posterior_and_mkt_mode(
         yb, ya = q.get("bid"), q.get("ask")
         tk = _finite_float((brow or {}).get("price_tick_size")) or 0.01
         floor_q = 0.5 * float(tk)
-        if yb is not None and ya is not None:
-            m = max(floor_q, 0.5 * (float(yb) + float(ya)))
-        elif ya is not None:
-            m = max(floor_q, 0.5 * float(ya))
-        elif yb is not None:
+        has_bid = yb is not None and math.isfinite(float(yb)) and float(yb) > 0.0
+        has_ask = ya is not None and math.isfinite(float(ya)) and float(ya) > 0.0
+        if has_bid and has_ask:
+            yb_f = float(yb)
+            eff_ya = min(float(ya), min(1.0, max(yb_f, yb_f + sp_cap)))
+            m = max(floor_q, 0.5 * (yb_f + eff_ya))
+        elif has_bid:
             m = max(floor_q, float(yb))
+        elif has_ask:
+            # Unquoted bid side (`bid=None, ask=0.98`): cap effective ask at `sp_cap` so zombie asks never fake mid=0.49
+            m = max(floor_q, 0.5 * min(float(ya), sp_cap))
         else:
             m = floor_q
         mids[i] = m
-        if m > best_mid + 1e-12:
-            best_mid = m
+        if has_bid and m > best_bid_backed_mid + 1e-12:
+            best_bid_backed_mid = m
             mkt_mode_idx = i
+        if m > best_fallback_mid + 1e-12:
+            best_fallback_mid = m
+            fallback_mode_idx = i
+    if mkt_mode_idx is None:
+        mkt_mode_idx = fallback_mode_idx
     prods = [0.0] * K
     s_prod = 0.0
     for i in live_idxs:
@@ -605,6 +619,7 @@ def select_zero_magic_w3_no_candidate(
     tau: float | None = None,
     p_peak_locked: float | None = None,
     post_pk_adv: float | None = None,
+    peak_regime: str | None = None,
     cooling_from_peak_c: float | None = None,
     sigma_fut_eff_c: float | None = None,
     cfg: Mapping[str, Any] | None = None,
@@ -638,12 +653,16 @@ def select_zero_magic_w3_no_candidate(
         0.15,
         float(sigma_fut_eff_c) if sigma_fut_eff_c is not None and math.isfinite(float(sigma_fut_eff_c)) else 0.8,
     )
-    overnight_locked = bool(p_pk >= 0.999 and post_adv <= 0.05)
+    is_noct_adv = (
+        str(peak_regime or "").strip().upper() == "NOCTURNAL_WARM_ADV"
+        or post_adv > 0.05 + 1e-9
+    )
+    overnight_locked = bool(p_pk >= 0.999 and not is_noct_adv)
     if tau is not None and math.isfinite(float(tau)):
         if float(tau) < min_tau - 1e-9 and not overnight_locked:
             return {"selected": None, "refusal": f"solar_tau_below_min:{float(tau):.3f}<{min_tau:.2f}"}
 
-    is_peak_passed = (p_pk >= (1.0 - f_k) - 1e-9) or (cool_c >= sig_fut - 1e-9)
+    is_peak_passed = (not is_noct_adv) and ((p_pk >= (1.0 - f_k) - 1e-9) or (cool_c >= sig_fut - 1e-9))
 
     hard_set = {str(b) for b in (hard_excluded_buckets or ())}
     blocked_set = {str(b) for b in (blocked_buckets or ())}
@@ -663,6 +682,7 @@ def select_zero_magic_w3_no_candidate(
         p1_probabilities=p1_probabilities,
         by_bucket=by_bucket,
         live_idxs=live_idxs,
+        max_spread_cap=max_sp,
     )
 
     eff_win_payout = 1.0 - float(CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE)
@@ -779,6 +799,7 @@ def select_tail_overpriced_no_candidate(
     tau: float | None = None,
     p_peak_locked: float | None = None,
     post_pk_adv: float | None = None,
+    peak_regime: str | None = None,
     cooling_from_peak_c: float | None = None,
     sigma_fut_eff_c: float | None = None,
     cfg: Mapping[str, Any] | None = None,
@@ -797,6 +818,7 @@ def select_tail_overpriced_no_candidate(
             tau=tau,
             p_peak_locked=p_peak_locked,
             post_pk_adv=post_pk_adv,
+            peak_regime=peak_regime,
             cooling_from_peak_c=cooling_from_peak_c,
             sigma_fut_eff_c=sigma_fut_eff_c,
             cfg=c,
@@ -1148,6 +1170,7 @@ def execute_tail_overpriced_no(
                 tau=tau_val,
                 p_peak_locked=p_pk_val,
                 post_pk_adv=post_adv_val,
+                peak_regime=str(inputs.get("peak_regime") or "") or None,
                 cooling_from_peak_c=cool_val,
                 sigma_fut_eff_c=sig_eff_val,
                 cfg=cfg,

@@ -332,7 +332,7 @@ def _seed_store(
 # 1. Production config & dial contract
 
 
-def test_shipped_production_config_has_v1_disabled_and_v2_w3_five_order_canary() -> None:
+def test_shipped_production_config_has_v1_disabled_and_v2_w2_five_order_canary() -> None:
     # Legacy fallback v1 remains disabled
     v1_cfg = strategy_lanes.load_strategy_lanes(strategy_lanes.DEFAULT_PATH)["lanes"][
         strategy_lanes.LANE_TAIL_OVERPRICED_NO
@@ -340,11 +340,11 @@ def test_shipped_production_config_has_v1_disabled_and_v2_w3_five_order_canary()
     assert v1_cfg["enabled"] is False, "v1 fallback must stay disabled"
     assert v1_cfg["rule"] == "tail_overpriced_no_tier_a_v1"
 
-    # Active v2 pointer serves Scheme W3 + 5-order live canary hard latch
+    # Active v2 pointer serves Scheme W2 + 5-order live canary hard latch
     cfg = strategy_lanes.lane_settings(strategy_lanes.LANE_TAIL_OVERPRICED_NO)
     assert strategy_lanes.LANE_TAIL_OVERPRICED_NO in strategy_lanes.KNOWN_LANES
     assert cfg["enabled"] is True
-    assert cfg["rule"] == "tail_overpriced_no_w3_therm_lock_bayes_v1"
+    assert cfg["rule"] == "tail_overpriced_no_w2_therm_tau50_bayes_v1"
     assert cfg["selection_mode"] == "zero_magic_w3"
     assert cfg["stake_usdc"] == 4.0
     assert cfg["max_leg_notional_usdc"] == 4.5
@@ -353,9 +353,10 @@ def test_shipped_production_config_has_v1_disabled_and_v2_w3_five_order_canary()
     assert cfg["forbid_upper_open_bucket"] is True
     assert cfg["forbid_mkt_mode"] is True
     assert cfg["use_bayes_posterior_max"] is True
-    assert cfg["warm_side_guard"] == "cold_or_locked"
+    assert cfg["warm_side_guard"] == "cold_or_tau50"
     assert cfg["steady_min_kelly_f"] == pytest.approx(0.28)
-    assert cfg["max_yes_prob_kelly_mult"] == pytest.approx(0.5)
+    assert cfg["max_yes_prob_kelly_mult"] == pytest.approx(1.0)
+    assert cfg["max_model_prob"] == pytest.approx(0.28)
     assert cfg["max_no_ask"] == pytest.approx(0.85)
     assert cfg["max_spread"] == pytest.approx(0.10)
     assert cfg["max_live_filled_orders_cap"] == 5
@@ -799,6 +800,72 @@ def test_w3_thermodynamic_ratchet_bayes_veto_and_open_tail_guard() -> None:
         cfg=w3_cfg,
     )
     assert veto["selected"] is None
+
+
+def test_w2_tau50_ratchet_kelly_prob_cap_and_nocturnal_zombie_ask_guards() -> None:
+    # Live EGLC-style cold-side bucket ("19°C"): P1=0.08, P_seb=0.162, YES=0.26/0.30 (NO=0.74, sp=0.04)
+    # Under W3 (0.5*f_K=0.14), P_seb=0.162 was hard-clipped; under W2 (1.0*f_K=0.28), Kelly f_K=0.28 admits it!
+    p1 = {"<=18°C": 0.01, "19°C": 0.08, "20°C": 0.75, "21°C": 0.12, "22°C": 0.03, "23°C": 0.005, ">=24°C": 0.005}
+    p_seb = {**p1, "19°C": 0.162}
+    bids = {"<=18°C": 0.02, "19°C": 0.26, "20°C": 0.56, "21°C": 0.10, "22°C": 0.34, "23°C": 0.02, ">=24°C": 0.01}
+    asks = {b: round(v + 0.04, 2) for b, v in bids.items()}
+    w2_cfg = strategy_lanes.lane_settings(strategy_lanes.LANE_TAIL_OVERPRICED_NO)
+
+    # 1. Morning tau=0.30 (un-locked): warm-side "22°C" blocked by cold_or_tau50; cold-side "19°C" (p_seb=0.162) selected!
+    morn = NO.select_tail_overpriced_no_candidate(
+        ordered_buckets=ORDERED_C,
+        p1_probabilities=p1,
+        p_seb=p_seb,
+        book_buckets=_book_rows(ORDERED_C, asks, bids),
+        geometry=GEOM_C,
+        tau=0.30,
+        p_peak_locked=0.05,
+        cooling_from_peak_c=0.0,
+        sigma_fut_eff_c=0.60,
+        cfg=w2_cfg,
+    )
+    assert morn["refusal"] is None
+    assert morn["selected"]["bucket"] == "19°C"
+    assert morn["selected"]["side_vs_mode"] == "COLD"
+
+    # 2. Afternoon tau=0.52 (even before p_peak_locked reaches 0.72): warm-side "22°C" unlocks and beats "19°C"!
+    aft = NO.select_tail_overpriced_no_candidate(
+        ordered_buckets=ORDERED_C,
+        p1_probabilities=p1,
+        p_seb=p_seb,
+        book_buckets=_book_rows(ORDERED_C, asks, bids),
+        geometry=GEOM_C,
+        tau=0.52,
+        p_peak_locked=0.25,
+        cooling_from_peak_c=0.0,
+        sigma_fut_eff_c=0.60,
+        cfg=w2_cfg,
+    )
+    assert aft["refusal"] is None
+    assert aft["selected"]["bucket"] == "22°C"
+    assert aft["selected"]["side_vs_mode"] == "WARM"
+
+    # 3. Zombie unquoted ask (bid=None, ask=0.98 on "23°C") never steals mkt_mode_idx from real bid-backed favorite
+    zombie_rows = _book_rows(ORDERED_C, asks, bids)
+    for r in zombie_rows:
+        if r["bucket"] == "23°C":
+            r["bid_price"] = None
+            r["bid_available"] = False
+            r["bid_levels"] = []
+            r["best_ask"] = 0.98
+            r["ask_levels"] = [{"price": 0.98, "shares": 10.0}]
+    z_res = NO.select_tail_overpriced_no_candidate(
+        ordered_buckets=ORDERED_C,
+        p1_probabilities=p1,
+        p_seb=p_seb,
+        book_buckets=zombie_rows,
+        geometry=GEOM_C,
+        tau=0.52,
+        p_peak_locked=0.25,
+        cfg=w2_cfg,
+    )
+    assert z_res["refusal"] is None
+    assert z_res["selected"]["bucket"] == "22°C"
 
 
 def test_w3_end_to_end_live_book_zero_conflict_and_five_order_canary_latch(
