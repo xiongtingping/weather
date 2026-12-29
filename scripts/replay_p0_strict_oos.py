@@ -509,10 +509,25 @@ def _p0_wf_worker_chunk(chunk_days: list[str]) -> list[dict[str, Any]]:
             th_vec=warm, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
         )
 
+        fc_asof_idx: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+        for r_fc in train_w + test_w:
+            do_fc = date.fromisoformat(str(r_fc["day"])).toordinal()
+            if do_fc < ref_ord - 5:
+                continue
+            pool_fc = [float(v) for v in (r_fc.get("det") or {}).values() if math.isfinite(float(v))] + [
+                float(mv[0]) for mv in (r_fc.get("moments") or {}).values() if mv and math.isfinite(float(mv[0]))
+            ]
+            if pool_fc:
+                dts_fc = PAS.parse_iso_utc_ts(str(r_fc.get("decision_at_utc") or f"{r_fc['day']}T00:00:00Z"))
+                fc_asof_idx[(str(r_fc["station"]).upper(), do_fc)].append((dts_fc, float(np.median(pool_fc))))
+        for k_fc in fc_asof_idx:
+            fc_asof_idx[k_fc].sort(key=lambda x: x[0])
+
         shifted_test: list[dict[str, Any]] = []
         for r in test_w:
             st_u = str(r["station"]).upper()
             d_s = str(r["day"])
+            d_o_r = date.fromisoformat(d_s).toordinal()
             du = str(r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
             dts = PAS.parse_iso_utc_ts(du)
             bd = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
@@ -527,11 +542,22 @@ def _p0_wf_worker_chunk(chunk_days: list[str]) -> list[dict[str, Any]]:
                 ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
                 fleet_bias_map=bias, station_bias_map=(st_bias if d_s == day else None),
             )
+            prev_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, d_o_r - 1), ()) if ts_p <= dts]
+            prev_fc_asof = prev_fcs[-1] if prev_fcs else None
+            dec_loc_fc_asof: float | None = None
+            if air_v is not None:
+                tz_r = str(((led_day.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
+                dec_loc_ord = datetime.fromtimestamp(dts, tz=timezone.utc).astimezone(ZoneInfo(tz_r)).date().toordinal()
+                if dec_loc_ord < d_o_r:
+                    loc_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, dec_loc_ord), ()) if ts_p <= dts]
+                    dec_loc_fc_asof = loc_fcs[-1] if loc_fcs else None
             sh174 = PAS.compute_station_coarse_shifts_v17_4(
                 ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
                 fc_tmax_c=fc_tmax, dtr_fc_c=dtr_v, sigma_ens_fc_c=sig_fc,
                 airmass_obs=air_v, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
                 b_cal_by_model=bcal_causal, strict_as_of=True,
+                prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
+                prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
             )
             s3b_d_map = r.get("_s3b_delta_by_fam") or {}
             for dk, dc in (sh174.get("shifts") or {}).items():
@@ -1276,10 +1302,25 @@ def run_strict_60d_p0_v17_7_walkforward(
             th_vec=warm, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
         )
 
+        fc_asof_idx: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+        for r_fc in train_w + test_w:
+            do_fc = date.fromisoformat(str(r_fc["day"])).toordinal()
+            if do_fc < ref_ord - 5:
+                continue
+            pool_fc = [float(v) for v in (r_fc.get("det") or {}).values() if math.isfinite(float(v))] + [
+                float(mv[0]) for mv in (r_fc.get("moments") or {}).values() if mv and math.isfinite(float(mv[0]))
+            ]
+            if pool_fc:
+                dts_fc = PAS.parse_iso_utc_ts(str(r_fc.get("decision_at_utc") or f"{r_fc['day']}T00:00:00Z"))
+                fc_asof_idx[(str(r_fc["station"]).upper(), do_fc)].append((dts_fc, float(np.median(pool_fc))))
+        for k_fc in fc_asof_idx:
+            fc_asof_idx[k_fc].sort(key=lambda x: x[0])
+
         shifted_test: list[dict[str, Any]] = []
         for r in test_w:
             st_u = str(r["station"]).upper()
             d_s = str(r["day"])
+            d_o_r = date.fromisoformat(d_s).toordinal()
             du = str(r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
             dts = PAS.parse_iso_utc_ts(du)
             bd = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
@@ -1294,11 +1335,22 @@ def run_strict_60d_p0_v17_7_walkforward(
                 ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
                 fleet_bias_map=bias, station_bias_map=(st_bias if d_s == day else None),
             )
+            prev_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, d_o_r - 1), ()) if ts_p <= dts]
+            prev_fc_asof = prev_fcs[-1] if prev_fcs else None
+            dec_loc_fc_asof: float | None = None
+            if air_v is not None:
+                tz_r = str(((led_day.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
+                dec_loc_ord = datetime.fromtimestamp(dts, tz=timezone.utc).astimezone(ZoneInfo(tz_r)).date().toordinal()
+                if dec_loc_ord < d_o_r:
+                    loc_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, dec_loc_ord), ()) if ts_p <= dts]
+                    dec_loc_fc_asof = loc_fcs[-1] if loc_fcs else None
             sh174 = PAS.compute_station_coarse_shifts_v17_4(
                 ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
                 fc_tmax_c=fc_tmax, dtr_fc_c=dtr_v, sigma_ens_fc_c=sig_fc,
                 airmass_obs=air_v, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
                 b_cal_by_model=bcal_causal, strict_as_of=True,
+                prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
+                prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
             )
             s3b_d_map = r.get("_s3b_delta_by_fam") or {}
             for dk, dc in (sh174.get("shifts") or {}).items():

@@ -159,7 +159,7 @@ DEFAULT_V17_7_ORTHO_HYPERPARAMS: dict[str, Any] = {
     "fc_min_bg_days": 8,
 }
 
-_PREV_P0_MU0_CACHE: dict[tuple[str, str, str, str], tuple[float | None, str | None]] = {}
+_PREV_P0_MU0_CACHE: dict[tuple[str, str, str, str], tuple[float | None, float | None, str | None]] = {}
 _PREV_P0_MU0_CACHE_MAX = 2048
 
 _KT_TO_MPS = 0.514444
@@ -548,6 +548,9 @@ def compute_station_coarse_shifts_v17_4(
     det_prods: Sequence[str],
     b_cal_by_model: Mapping[str, float] | None = None,
     strict_as_of: bool = False,
+    prev_fc_tmax_c: float | None = None,
+    dec_loc_fc_tmax_c: float | None = None,
+    prev_fc_source: str | None = None,
 ) -> dict[str, Any]:
     """Compute P0 v17.4 TARGET_4D + Version-Invariant DiD Tier-1 coarse shifts (ZERO u_dead dead zone!).
 
@@ -555,8 +558,12 @@ def compute_station_coarse_shifts_v17_4(
       - Missing ledger / station / fc_tmax -> returns ``shifts = {}`` (100% P0 v16 parity).
       - Missing live METAR -> Tier-1 DiD anchor gracefully degrades to ``db_anc_did = 0.0`` while
         target-day endogenous ``TARGET_4D`` short-history shifts still execute cleanly!
+      - Prefers strictly causal ``prev_fc_tmax_c`` (e.g. from hot SSOT committed P0 envelopes with
+        ``decision_at_utc <= as_of_utc``) over static closed-day ``recent_fc_tmax_by_ord`` so unsettled
+        ``near`` / ``far`` and cross-timezone ``lt12`` station-days never degenerate ``dT_adv`` to ``0.0``.
       - When ``strict_as_of=True``, rejects using a future ``ledger["ref_day"] > target_day`` unless
-        explicitly accompanied by a causal ``< target_day`` ``b_cal_by_model`` override.
+        explicitly accompanied by a causal ``< target_day`` ``b_cal_by_model`` override, and blocks
+        reading static end-of-day ``recent_fc_tmax_by_ord[o]`` before ``eod(o) <= dec_ts``.
     """
     empty: dict[str, Any] = {"applied": False, "reason": "missing_ledger_or_fc_tmax", "anc_did_c": 0.0, "shifts": {}}
     if not isinstance(ledger, Mapping) or ledger.get("schema") != LEDGER_SCHEMA_V1:
@@ -595,11 +602,27 @@ def compute_station_coarse_shifts_v17_4(
     d_o = date.fromisoformat(str(target_day)).toordinal()
     dec_ts = parse_iso_utc_ts(str(decision_at_utc))
     tz_s = str(st_blk.get("tz") or "UTC")
-    dec_loc_o = datetime.fromtimestamp(dec_ts, tz=timezone.utc).astimezone(ZoneInfo(tz_s)).date().toordinal()
+    tz_obj = ZoneInfo(tz_s)
+    dec_loc_o = datetime.fromtimestamp(dec_ts, tz=timezone.utc).astimezone(tz_obj).date().toordinal()
+
+    def _ledger_ord_fc_asof(ord_q: int) -> float | None:
+        raw_fc = (st_blk.get("recent_fc_tmax_by_ord") or {}).get(str(ord_q))
+        if raw_fc is None or not math.isfinite(float(raw_fc)):
+            return None
+        if strict_as_of:
+            d_q = date.fromordinal(int(ord_q))
+            eod_q_ts = datetime(d_q.year, d_q.month, d_q.day, 23, 59, 59, tzinfo=tz_obj).astimezone(timezone.utc).timestamp()
+            if eod_q_ts > dec_ts:
+                return None
+        return float(raw_fc)
 
     # Target-day dT_adv(d) = fc_tmax(d) - fc_tmax(d-1)
-    fc_prev_map = st_blk.get("recent_fc_tmax_by_ord") or {}
-    fc_prev = fc_prev_map.get(str(d_o - 1))
+    if prev_fc_tmax_c is not None and math.isfinite(float(prev_fc_tmax_c)):
+        fc_prev: float | None = float(prev_fc_tmax_c)
+        eff_prev_fc_src = str(prev_fc_source or "caller_or_ssot")
+    else:
+        fc_prev = _ledger_ord_fc_asof(d_o - 1)
+        eff_prev_fc_src = "ledger_closed_day" if fc_prev is not None else "missing"
     dt_adv = (float(fc_tmax_c) - float(fc_prev)) if (fc_prev is not None and math.isfinite(float(fc_prev))) else 0.0
     dtr_val = float(dtr_fc_c) if (dtr_fc_c is not None and math.isfinite(float(dtr_fc_c))) else float(st_blk.get("median_dtr_fc_c", 6.0))
     sig_val = float(sigma_ens_fc_c) if (sigma_ens_fc_c is not None and math.isfinite(float(sigma_ens_fc_c))) else 0.8
@@ -633,7 +656,14 @@ def compute_station_coarse_shifts_v17_4(
         vw_o = float(airmass_obs["v_wind_mps"])
         # Cross-day-safe DD_safe: forbid fc_tmax(d) - Td_obs(d-1) on far/near pre-day serves!
         if dec_loc_o < d_o:
-            ref_t = fc_prev_map.get(str(dec_loc_o), fc_prev)
+            if dec_loc_fc_tmax_c is not None and math.isfinite(float(dec_loc_fc_tmax_c)):
+                ref_t: float | None = float(dec_loc_fc_tmax_c)
+            elif dec_loc_o == (d_o - 1) and fc_prev is not None:
+                ref_t = fc_prev
+            else:
+                ref_t = _ledger_ord_fc_asof(dec_loc_o)
+                if ref_t is None:
+                    ref_t = fc_prev
             ref_tf = float(ref_t) if (ref_t is not None and math.isfinite(float(ref_t))) else float(fc_tmax_c)
             dd_safe = ref_tf - td_o
         else:
@@ -736,6 +766,9 @@ def compute_station_coarse_shifts_v17_4(
         "reason": "v17_4_target4d_did_eb_snr" if metar_ok else "v17_4_target4d_only_no_metar",
         "anc_did_c": round(float(db_anc_did), 4),
         "target4_vec": [round(float(x), 3) for x in x_t4],
+        "fc_tmax_c": round(float(fc_tmax_c), 4),
+        "prev_fc_tmax_c": round(float(fc_prev), 4) if fc_prev is not None else None,
+        "prev_fc_source": eff_prev_fc_src,
         "shifts": shifts,
         "tier1_detail": tier1_detail,
     }
@@ -848,33 +881,72 @@ def compute_station_band_resid_shifts_b3a(
     }
 
 
-def read_committed_prev_day_p0_mu0_ro(
+def _extract_nonrecursive_fc_tmax_from_p0_receipt(rc: Mapping[str, Any]) -> float | None:
+    """Extract strictly non-recursive raw pre-shift ``fc_tmax`` median from a committed P0 receipt.
+
+    Priority:
+      1) Exact raw ``deterministic`` + ``family_moments`` 64-bit median (bit-identical ``< 1e-12`` to
+         ``p0_ngr.serve``'s pre-shift ``fc_pool`` before any ``v17_shifts`` or ``b3a`` offsets are applied).
+      2) Pre-shift ``v17_analog_shift.fc_tmax_c`` or ``v17_analog_shift.target4_vec[0]``.
+      3) Returns ``None`` on minimal synthetic stubs lacking NWP forecast inputs (never substitutes post-shift ``mu_c``).
+    """
+    det_map = rc.get("deterministic")
+    mom_map = rc.get("family_moments")
+    if isinstance(det_map, Mapping) and det_map and isinstance(mom_map, Mapping) and mom_map:
+        sys_map = det_map.get("systems") if isinstance(det_map.get("systems"), Mapping) else det_map
+        pool: list[float] = []
+        for dk, dv in sys_map.items():
+            if str(dk) in ("peak_local_hour", "systems"):
+                continue
+            raw_v = dv.get("day_max_c") if isinstance(dv, Mapping) else dv
+            if isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool) and math.isfinite(float(raw_v)):
+                pool.append(float(raw_v))
+        for mv in mom_map.values():
+            if isinstance(mv, (list, tuple)) and mv and isinstance(mv[0], (int, float)) and not isinstance(mv[0], bool) and math.isfinite(float(mv[0])):
+                pool.append(float(mv[0]))
+        if pool:
+            return float(np.median(pool))
+    v17_obj = rc.get("v17_analog_shift")
+    if isinstance(v17_obj, Mapping):
+        fc_raw = v17_obj.get("fc_tmax_c")
+        if isinstance(fc_raw, (int, float)) and not isinstance(fc_raw, bool) and math.isfinite(float(fc_raw)):
+            return float(fc_raw)
+        t4_v = v17_obj.get("target4_vec")
+        if isinstance(t4_v, (list, tuple)) and t4_v:
+            v0 = t4_v[0]
+            if isinstance(v0, (int, float)) and not isinstance(v0, bool) and math.isfinite(float(v0)):
+                return float(v0)
+    return None
+
+
+def read_committed_day_p0_summary_ro(
     station_id: str,
-    target_day: str,
+    query_day: str,
     as_of_utc: str,
     *,
     ssot_conn: Any = None,
     ssot_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Read strictly causal ``mu0(d - 1, decision_at_utc <= as_of_utc)`` from live hot SSOT ``basket_probability_envelope``.
-
-    Anti-pitfall guarantee:
-      - Queries committed ``+stage='P0'`` envelopes directly via covering index ``basket_probability_envelope_asof_idx``
-        with ZERO settlement-truth filter (``< ref_day``), so tomorrow (`near`) and day-after-tomorrow (`far`) serves
-        read unsettled today/tomorrow's latest committed P0 ``mu_base_v17_5_c`` (falling back to ``mu_c`` on pre-v17.6
-        envelopes) with ~100% live activation and zero recursive feedback.
-      - Never touches ``analog_ledger`` or ``records_cache`` for ``mu0(d - 1)``.
+    """Read strictly causal ``(mu0_c, fc_tmax_c)`` for ``query_day`` with ``decision_at_utc <= as_of_utc``
+    from live hot SSOT ``basket_probability_envelope`` in a single indexed lookup.
     """
-    empty = {"hit": False, "prev_day": None, "mu0_c": None, "prev_decision_at_utc": None, "source": "none"}
+    empty: dict[str, Any] = {
+        "hit": False,
+        "query_day": None,
+        "mu0_c": None,
+        "fc_tmax_c": None,
+        "decision_at_utc": None,
+        "source": "none",
+    }
     try:
         st_u = str(station_id or "").strip().upper()
+        q_day = date.fromisoformat(str(query_day)).isoformat()
         dec_s = str(as_of_utc or "").strip()
-        if not st_u or not target_day or not dec_s:
+        if not st_u or not q_day or not dec_s:
             return empty
-        prev_day = (date.fromisoformat(str(target_day)) - timedelta(days=1)).isoformat()
     except Exception:  # noqa: BLE001
         return empty
-    empty["prev_day"] = prev_day
+    empty["query_day"] = q_day
 
     sql = (
         "SELECT decision_at_utc, json_extract(lineage_json, '$.p0_ngr_json')"
@@ -891,33 +963,48 @@ def read_committed_prev_day_p0_mu0_ro(
         " ORDER BY decision_at_utc DESC LIMIT 3"
     )
 
-    def _extract_from_conn(conn_use: Any) -> tuple[float | None, str | None]:
+    def _extract_from_conn(conn_use: Any) -> tuple[float | None, float | None, str | None]:
         try:
-            rows = conn_use.execute(sql, (st_u, prev_day, dec_s)).fetchall()
+            rows = conn_use.execute(sql, (st_u, q_day, dec_s)).fetchall()
         except sqlite3.Error:
-            rows = conn_use.execute(sql_fallback, (st_u, prev_day, dec_s)).fetchall()
+            rows = conn_use.execute(sql_fallback, (st_u, q_day, dec_s)).fetchall()
+        mu_found: float | None = None
+        fc_found: float | None = None
+        dec_found: str | None = None
         for p_dec, p0_raw in rows:
             if not p0_raw:
                 continue
             rc = json.loads(p0_raw) if isinstance(p0_raw, str) else p0_raw
             if not isinstance(rc, Mapping):
                 continue
-            mv = rc.get("mu_base_v17_5_c")
-            if mv is None:
-                mv = rc.get("mu_c")
-            if isinstance(mv, (int, float)) and not isinstance(mv, bool) and math.isfinite(float(mv)):
-                return float(mv), str(p_dec)
-        return None, None
+            if mu_found is None:
+                mv = rc.get("mu_base_v17_5_c")
+                if mv is None:
+                    mv = rc.get("mu_c")
+                if isinstance(mv, (int, float)) and not isinstance(mv, bool) and math.isfinite(float(mv)):
+                    mu_found = float(mv)
+                    if dec_found is None:
+                        dec_found = str(p_dec)
+            if fc_found is None:
+                fv = _extract_nonrecursive_fc_tmax_from_p0_receipt(rc)
+                if fv is not None:
+                    fc_found = float(fv)
+                    if dec_found is None:
+                        dec_found = str(p_dec)
+            if mu_found is not None or fc_found is not None:
+                return mu_found, fc_found, dec_found
+        return None, None, None
 
     if ssot_conn is not None:
         try:
-            mu_v, p_dec_u = _extract_from_conn(ssot_conn)
-            if mu_v is not None:
+            mu_v, fc_v, p_dec_u = _extract_from_conn(ssot_conn)
+            if mu_v is not None or fc_v is not None:
                 return {
                     "hit": True,
-                    "prev_day": prev_day,
-                    "mu0_c": round(float(mu_v), 5),
-                    "prev_decision_at_utc": p_dec_u,
+                    "query_day": q_day,
+                    "mu0_c": round(float(mu_v), 5) if mu_v is not None else None,
+                    "fc_tmax_c": round(float(fc_v), 5) if fc_v is not None else None,
+                    "decision_at_utc": p_dec_u,
                     "source": "ssot_live_conn",
                 }
         except Exception:  # noqa: BLE001
@@ -929,39 +1016,93 @@ def read_committed_prev_day_p0_mu0_ro(
     p = Path(ssot_db_path)
     if not p.is_file():
         return empty
-    ck = (str(p), st_u, prev_day, dec_s)
+    ck = (str(p), st_u, q_day, dec_s)
     if ck in _PREV_P0_MU0_CACHE:
-        mu_c_hit, p_dec_hit = _PREV_P0_MU0_CACHE[ck]
-        if mu_c_hit is None:
+        mu_c_hit, fc_c_hit, p_dec_hit = _PREV_P0_MU0_CACHE[ck]
+        if mu_c_hit is None and fc_c_hit is None:
             return empty
         return {
             "hit": True,
-            "prev_day": prev_day,
-            "mu0_c": round(float(mu_c_hit), 5),
-            "prev_decision_at_utc": p_dec_hit,
+            "query_day": q_day,
+            "mu0_c": round(float(mu_c_hit), 5) if mu_c_hit is not None else None,
+            "fc_tmax_c": round(float(fc_c_hit), 5) if fc_c_hit is not None else None,
+            "decision_at_utc": p_dec_hit,
             "source": "ssot_ro_cache",
         }
     try:
         con_ro = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=2.0)
         con_ro.execute("PRAGMA query_only=ON")
         try:
-            mu_v, p_dec_u = _extract_from_conn(con_ro)
+            mu_v, fc_v, p_dec_u = _extract_from_conn(con_ro)
         finally:
             con_ro.close()
         if len(_PREV_P0_MU0_CACHE) >= _PREV_P0_MU0_CACHE_MAX:
             _PREV_P0_MU0_CACHE.pop(next(iter(_PREV_P0_MU0_CACHE)))
-        _PREV_P0_MU0_CACHE[ck] = (mu_v, p_dec_u)
-        if mu_v is not None:
+        _PREV_P0_MU0_CACHE[ck] = (mu_v, fc_v, p_dec_u)
+        if mu_v is not None or fc_v is not None:
             return {
                 "hit": True,
-                "prev_day": prev_day,
-                "mu0_c": round(float(mu_v), 5),
-                "prev_decision_at_utc": p_dec_u,
+                "query_day": q_day,
+                "mu0_c": round(float(mu_v), 5) if mu_v is not None else None,
+                "fc_tmax_c": round(float(fc_v), 5) if fc_v is not None else None,
+                "decision_at_utc": p_dec_u,
                 "source": "ssot_ro",
             }
     except Exception:  # noqa: BLE001
         return empty
     return empty
+
+
+def read_committed_prev_day_p0_mu0_ro(
+    station_id: str,
+    target_day: str,
+    as_of_utc: str,
+    *,
+    ssot_conn: Any = None,
+    ssot_db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Read strictly causal ``(mu0_c, fc_tmax_c)`` for ``d - 1`` (``decision_at_utc <= as_of_utc``)
+    from live hot SSOT ``basket_probability_envelope``.
+
+    Anti-pitfall guarantee:
+      - Queries committed ``+stage='P0'`` envelopes directly via covering index ``basket_probability_envelope_asof_idx``
+        with ZERO settlement-truth filter (``< ref_day``), so tomorrow (`near`) and day-after-tomorrow (`far`) serves
+        read unsettled today/tomorrow's latest committed P0 ``mu_base_v17_5_c`` and non-recursive pre-shift
+        ``fc_tmax_c`` with ~100% live activation and zero recursive feedback.
+      - Never touches ``analog_ledger`` or ``records_cache`` for ``mu0(d - 1)``.
+    """
+    empty: dict[str, Any] = {
+        "hit": False,
+        "prev_day": None,
+        "mu0_c": None,
+        "fc_tmax_c": None,
+        "prev_decision_at_utc": None,
+        "source": "none",
+    }
+    try:
+        if not target_day:
+            return empty
+        prev_day = (date.fromisoformat(str(target_day)) - timedelta(days=1)).isoformat()
+    except Exception:  # noqa: BLE001
+        return empty
+    empty["prev_day"] = prev_day
+    res = read_committed_day_p0_summary_ro(
+        station_id,
+        prev_day,
+        as_of_utc,
+        ssot_conn=ssot_conn,
+        ssot_db_path=ssot_db_path,
+    )
+    if not res.get("hit"):
+        return empty
+    return {
+        "hit": bool(res.get("mu0_c") is not None or res.get("fc_tmax_c") is not None),
+        "prev_day": prev_day,
+        "mu0_c": res.get("mu0_c"),
+        "fc_tmax_c": res.get("fc_tmax_c"),
+        "prev_decision_at_utc": res.get("decision_at_utc"),
+        "source": str(res.get("source") or "none"),
+    }
 
 
 def compute_station_ortho_post_shifts_v17_6(
@@ -1190,6 +1331,7 @@ def build_daily_analog_ledger_v17_4_ro(
     ref_day: str,
     tz_by_station: Mapping[str, str],
     terrain_table: Mapping[str, Any] | None = None,
+    ssot_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Build daily ``analog_ledger_v17`` (v17.4 TARGET_4D + v17.5 B3a ``far/near`` truth-anchored residuals).
 
@@ -1517,24 +1659,40 @@ def build_daily_analog_ledger_v17_4_ro(
         y_c = best_r.get("y_c")
         if y_c is None:
             y_c = sd_yc
-        if y_c is None or not math.isfinite(float(y_c)):
-            continue
-        y_f = float(y_c)
+        y_ok = y_c is not None and math.isfinite(float(y_c))
+        y_f = float(y_c) if y_ok else 0.0
         vals_fc: list[float] = []
         for p, v in (best_r.get("det") or {}).items():
-            if isinstance(v, (int, float)) and math.isfinite(float(v)):
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                 vals_fc.append(float(v))
-                if p in COARSE_GLOBAL_DET:
+                if y_ok and p in COARSE_GLOBAL_DET:
                     st_errs.setdefault(st_u, {}).setdefault(p, {})[d_o] = y_f - float(v)
         for fam, mv in (best_r.get("moments") or {}).items():
             if isinstance(mv, (list, tuple)) and len(mv) >= 1 and isinstance(mv[0], (int, float)) and math.isfinite(float(mv[0])):
                 vals_fc.append(float(mv[0]))
-                if fam in CANONICAL_6_FAMS:
+                if y_ok and fam in CANONICAL_6_FAMS:
                     st_errs.setdefault(st_u, {}).setdefault(fam, {})[d_o] = y_f - float(mv[0])
         if vals_fc:
             st_fc.setdefault(st_u, {})[d_o] = float(np.median(vals_fc))
             st_sig.setdefault(st_u, {})[d_o] = float(np.std(vals_fc)) if len(vals_fc) >= 3 else 0.8
             st_dec.setdefault(st_u, {})[d_o] = parse_iso_utc_ts(str(best_r.get("decision_at_utc") or f"{day_raw}T00:00:00Z"))
+
+    built_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if ssot_db_path is not None and Path(ssot_db_path).is_file():
+        for st_u in all_sts:
+            st_fc_map = st_fc.setdefault(st_u, {})
+            for o_gap in range(ref_ord - 7, ref_ord):
+                if o_gap in st_fc_map:
+                    continue
+                info_gap = read_committed_day_p0_summary_ro(
+                    st_u,
+                    date.fromordinal(o_gap).isoformat(),
+                    built_at_utc,
+                    ssot_db_path=ssot_db_path,
+                )
+                fc_gap = info_gap.get("fc_tmax_c")
+                if fc_gap is not None and math.isfinite(float(fc_gap)):
+                    st_fc_map[o_gap] = float(fc_gap)
 
     # 2) Live daily DTR_fc (< ref_day) from regional_point_runs.sqlite (strictly ?mode=ro)
     dtr_by_sd: dict[tuple[str, int], float] = {}
@@ -1895,7 +2053,7 @@ def build_daily_analog_ledger_v17_4_ro(
     ledger: dict[str, Any] = {
         "schema": LEDGER_SCHEMA_V1,
         "variant": VARIANT_V17_8,
-        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "built_at_utc": built_at_utc,
         "ref_day": str(ref_day),
         "static_base_sha256": str(sb["content_sha256"]),
         "hyperparams": dict(DEFAULT_V17_4_HYPERPARAMS),
@@ -1921,6 +2079,8 @@ def explain_station_analog_whitebox(
     det_prods: Sequence[str],
     focus_models: Sequence[str] | None = None,
     known_anc_did_c: float | None = None,
+    prev_fc_tmax_c: float | None = None,
+    prev_fc_source: str | None = None,
     top_k: int = 5,
 ) -> dict[str, Any] | None:
     """Pure in-memory read-only whitebox breakdown for dashboard display (zero DB writes / zero hotpath impact).
@@ -1967,6 +2127,9 @@ def explain_station_analog_whitebox(
         v = bcal_led.get(mk)
         return float(v) if (v is not None and math.isfinite(float(v))) else 0.0
 
+    eff_prev_fc = prev_fc_tmax_c
+    if eff_prev_fc is None and abs(float(x_t4[2])) > 1e-9:
+        eff_prev_fc = float(x_t4[0] - x_t4[2])
     if airmass_obs is not None:
         coarse_res = compute_station_coarse_shifts_v17_4(
             ledger=ledger,
@@ -1979,6 +2142,8 @@ def explain_station_analog_whitebox(
             airmass_obs=airmass_obs,
             ens_fams=ens_fams,
             det_prods=det_prods,
+            prev_fc_tmax_c=eff_prev_fc,
+            prev_fc_source=prev_fc_source,
         )
         db_anc_did = float(coarse_res.get("anc_did_c", 0.0))
         tier1_det_out = coarse_res.get("tier1_detail")

@@ -254,3 +254,122 @@ def test_dedicated_basin_zuuu_protected_and_legacy_v17_5_bit_exact() -> None:
     p_b, _ = NGR.serve(**kw_g, fit=fit_v17, v17_analog_ledger=led_v17_5, v17_prev_day_mu0_c=None)
     assert r_a["v17_analog_shift"]["variant"] == PAS.VARIANT_V17_5
     assert max(abs(p_a[k] - p_b[k]) for k in kw_g["ordered"]) == 0.0
+
+
+def test_target4d_and_tier1_dt_adv_live_ssot_prev_fc_tmax_non_degeneration_and_whitebox_closure(monkeypatch) -> None:
+    """Locks fix for `4D·dT_adv 0%` on unsettled `near` / `far` & cross-timezone `lt12` serves:
+      - Even when `recent_fc_tmax_by_ord == {}` (unsettled yesterday/today absent from closed-day ledger),
+        `TARGET_4D[2] = dT_adv` and `TIER1_6D` (`dT_adv` + cross-day `DD_safe`) resolve strictly causal
+        `decision_at_utc <= as_of_utc` raw pre-shift `fc_tmax_c` from hot SSOT committed P0 envelopes.
+      - Blocks future commits (`decision_at_utc > as_of_utc`), avoids recursive `mu_c` feedback,
+        blocks unsettled `eod(d-1) > dec_ts` static ledger entries under `strict_as_of=True`,
+        and preserves 100% `station_day_board` whitebox Tier-1 anchor parity.
+    """
+    from bayes_basket_target import station_day_board as SDB
+
+    con = sqlite3.connect(":memory:")
+    con.execute(
+        """
+        CREATE TABLE basket_probability_envelope (
+            station_id TEXT,
+            event_date TEXT,
+            state TEXT,
+            stage TEXT,
+            decision_at_utc TEXT,
+            lineage_json TEXT
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX basket_probability_envelope_asof_idx ON basket_probability_envelope(station_id, event_date, state, decision_at_utc)"
+    )
+    # Unsettled today 2026-12-27 (decision local day): raw pre-shift fc_tmax = 14.50C (while post-shift mu_c = 15.90C)
+    rc_today = {
+        "mu_base_v17_5_c": 14.80,
+        "mu_c": 15.90,
+        "deterministic": {"GFS": {"day_max_c": 14.40}, "IFS_HRES": {"day_max_c": 14.60}},
+        "family_moments": {"ECMWF": [14.50, 0.80], "NOAA_GEFS": [14.50, 0.90]},
+        "v17_analog_shift": {"target4_vec": [14.50, 6.0, 0.0, 0.50], "fc_tmax_c": 14.50},
+    }
+    con.execute(
+        "INSERT INTO basket_probability_envelope VALUES (?, ?, 'COMMITTED', 'P0', ?, ?)",
+        ("ZGGG", "2026-12-27", "2026-12-27T10:00:00Z", json.dumps({"p0_ngr_json": json.dumps(rc_today)})),
+    )
+    # Future poison at 14:00Z (> 11:00Z as_of_utc): must NOT leak!
+    rc_today_poison = copy.deepcopy(rc_today)
+    rc_today_poison["deterministic"] = {"GFS": {"day_max_c": 45.0}, "IFS_HRES": {"day_max_c": 45.0}}
+    rc_today_poison["family_moments"] = {"ECMWF": [45.0, 0.80], "NOAA_GEFS": [45.0, 0.90]}
+    con.execute(
+        "INSERT INTO basket_probability_envelope VALUES (?, ?, 'COMMITTED', 'P0', ?, ?)",
+        ("ZGGG", "2026-12-27", "2026-12-27T14:00:00Z", json.dumps({"p0_ngr_json": json.dumps(rc_today_poison)})),
+    )
+    # Unsettled tomorrow 2026-12-28 (for `far` 2026-12-29): raw pre-shift fc_tmax = 16.00C
+    rc_tmr = {
+        "mu_base_v17_5_c": 16.10,
+        "mu_c": 16.80,
+        "v17_analog_shift": {"target4_vec": [16.00, 6.2, 1.50, 0.55]},
+    }
+    con.execute(
+        "INSERT INTO basket_probability_envelope VALUES (?, ?, 'COMMITTED', 'P0', ?, ?)",
+        ("ZGGG", "2026-12-28", "2026-12-27T10:05:00Z", json.dumps({"p0_ngr_json": json.dumps(rc_tmr)})),
+    )
+
+    fit_v17 = copy.deepcopy(json.loads(NGR.FIT_ARTIFACT_PATH_V17.read_text(encoding="utf-8")))
+    led = _build_v17_6_test_ledger("ZGGG", sq_w=0.45, sq_6=3.20)
+    ords_t1 = [739550 + i * 4 for i in range(30)]
+    eods_t1 = [1730000000.0 + i * 4 * 86400.0 for i in range(30)]
+    led["stations"]["ZGGG"]["tier1_ecmwf_2yr_6d"] = {
+        "ords": ords_t1,
+        "eods": eods_t1,
+        "errs": [-0.8 if i < 15 else 0.7 for i in range(30)],
+        "x6": [[20.0, 4.0, 5.5, 1015.0, 1.0, 2.0] if i < 15 else [10.0, -4.0, 12.0, 1025.0, -2.0, -4.0] for i in range(30)],
+    }
+    air_obs = {"td_c": 9.0, "slp_hpa": 1015.5, "u_wind_mps": 1.1, "v_wind_mps": 1.9, "valid_at_utc": "2026-12-27T10:30:00Z"}
+
+    # 1) `near` tomorrow (2026-12-28) with empty `recent_fc_tmax_by_ord`: TARGET_4D dT_adv must be nonzero!
+    kw_near = _serve_kwargs(station_id="ZGGG", event_date="2026-12-28", hours_to_settlement=22.0, wn3_max_c=20.6)
+    _, rcpt_near = NGR.serve(**kw_near, fit=fit_v17, v17_analog_ledger=led, v17_dtr_fc_c=6.5, v17_airmass_obs=air_obs, ssot_conn=con)
+    v17_n = rcpt_near["v17_analog_shift"]
+    assert v17_n["prev_fc_source"] == "ssot_live_conn"
+    assert v17_n["prev_fc_tmax_c"] == pytest.approx(14.50, abs=1e-4)  # NOT recursive mu_c=15.90, NOT future 45.0!
+    assert v17_n["target4_vec"][2] == pytest.approx(v17_n["fc_tmax_c"] - 14.50, abs=2e-3)
+    assert abs(v17_n["target4_vec"][2]) > 4.0
+
+    # 2) `far` day-after-tomorrow (2026-12-29): dT_adv uses 2026-12-28 (16.00C), DD_safe uses decision local day 2026-12-27 (14.50C - 9.0C = 5.50C)!
+    kw_far = _serve_kwargs(station_id="ZGGG", event_date="2026-12-29", hours_to_settlement=46.0, wn3_max_c=20.6)
+    _, rcpt_far = NGR.serve(**kw_far, fit=fit_v17, v17_analog_ledger=led, v17_dtr_fc_c=6.5, v17_airmass_obs=air_obs, ssot_conn=con)
+    v17_f = rcpt_far["v17_analog_shift"]
+    assert v17_f["prev_fc_tmax_c"] == pytest.approx(16.00, abs=1e-4)
+    assert v17_f["target4_vec"][2] == pytest.approx(v17_f["fc_tmax_c"] - 16.00, abs=2e-3)
+    assert v17_f["tier1_detail"]["dd_safe_c"] == pytest.approx(14.50 - 9.0, abs=1e-2)
+
+    # 3) Station board whitebox reconstructs identical Tier-1 DiD anchor from receipt
+    monkeypatch.setattr(NGR, "load_fit_artifact", lambda path=None, pointer_path=None: fit_v17)
+    monkeypatch.setattr(NGR, "load_v17_analog_ledger", lambda path=None: led)
+    axis = [{"bucket": k, "ordinal": i, "centre_c": 16.0 + i} for i, k in enumerate(kw_near["ordered"])]
+    brief = SDB._ngr_brief(
+        {NGR.LINEAGE_KEY: json.dumps(rcpt_near), "system_family_ids_json": json.dumps(kw_near["family_by_system"])},
+        axis, station="ZGGG", day="2026-12-28", decided_at_utc="2026-12-27T11:00:00Z",
+    )
+    assert brief["v17_whitebox"]["anc_did_c"] == pytest.approx(v17_n["anc_did_c"], abs=1e-4)
+
+    # 4) Under `strict_as_of=True`, unsettled static ledger entry (`eod(2026-12-27) = 15:59:59Z > 11:00:00Z`) is blocked if no as-of SSOT exists
+    led_unsettled = copy.deepcopy(led)
+    led_unsettled["stations"]["ZGGG"]["recent_fc_tmax_by_ord"] = {str( PAS.date.fromisoformat("2026-12-27").toordinal() ): 33.0}
+    sh_strict = PAS.compute_station_coarse_shifts_v17_4(
+        ledger=led_unsettled,
+        station_id="ZGGG",
+        target_day="2026-12-28",
+        decision_at_utc="2026-12-27T11:00:00Z",
+        fc_tmax_c=19.5,
+        dtr_fc_c=6.5,
+        sigma_ens_fc_c=0.5,
+        airmass_obs=None,
+        ens_fams=("ECMWF",),
+        det_prods=("GFS",),
+        b_cal_by_model={"ECMWF": 0.0, "GFS": 0.0},
+        strict_as_of=True,
+    )
+    assert sh_strict["prev_fc_tmax_c"] is None
+    assert sh_strict["target4_vec"][2] == 0.0
+    con.close()

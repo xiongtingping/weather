@@ -2701,6 +2701,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             ref_day=today.isoformat(),
             tz_by_station=zones,
             terrain_table=terrain_table,
+            ssot_db_path=DB,
         )
         _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
         payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)

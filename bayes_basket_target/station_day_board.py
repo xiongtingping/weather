@@ -856,6 +856,8 @@ def _ngr_det_details(
                     det_prods=tuple(str(k) for k in receipt_det.keys()),
                     focus_models=focus_first,
                     known_anc_did_c=_float(v17_raw.get("anc_did_c")),
+                    prev_fc_tmax_c=_float(v17_raw.get("prev_fc_tmax_c")),
+                    prev_fc_source=str(v17_raw.get("prev_fc_source") or "") or None,
                 )
                 if isinstance(v17_wb_explain, Mapping):
                     if not v17_coarse_map and isinstance(v17_wb_explain.get("coarse_shifts_c"), Mapping):

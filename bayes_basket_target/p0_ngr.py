@@ -2107,6 +2107,7 @@ def serve(
     v17_dtr_fc_c: float | None = None,
     v17_airmass_obs: Mapping[str, Any] | None = None,
     v17_prev_day_mu0_c: float | None = None,
+    v17_prev_day_fc_tmax_c: float | None = None,
     v17_b_cal_by_model: Mapping[str, float] | None = None,
     strict_as_of: bool = False,
     ssot_conn: Any = None,
@@ -2254,9 +2255,13 @@ def serve(
     b3a_ens_shifts: dict[str, float] = {}
     led_eff: Mapping[str, Any] | None = None
     dec_eff_v17 = ""
+    prev_p0_ssot_info: dict[str, Any] | None = None
+    eff_ssot_path_v17: Path | str | None = ssot_db_path
     if is_v17:
         from . import p0_analog_shift as _pas  # noqa: PLC0415
 
+        if eff_ssot_path_v17 is None and ssot_conn is None and v17_analog_ledger is None:
+            eff_ssot_path_v17 = _DEFAULT_SSOT_DB_PATH
         v17_meta = fit.get("v17_analog_shift") if isinstance(fit.get("v17_analog_shift"), Mapping) else {}
         led_eff = v17_analog_ledger
         if led_eff is None:
@@ -2290,6 +2295,43 @@ def serve(
                 air_obs = _pas.read_latest_metar_airmass_ro(
                     archive_db_path or _DEFAULT_ARCHIVE_DB_PATH, st_u, dec_eff,
                 )
+            prev_fc_use = v17_prev_day_fc_tmax_c
+            prev_fc_src: str | None = "caller" if prev_fc_use is not None else None
+            if prev_fc_use is None or (v17_prev_day_mu0_c is None and isinstance(led_eff.get("ortho_hyperparams"), Mapping)):
+                prev_p0_ssot_info = _pas.read_committed_prev_day_p0_mu0_ro(
+                    st_u,
+                    str(event_date),
+                    dec_eff,
+                    ssot_conn=ssot_conn,
+                    ssot_db_path=eff_ssot_path_v17,
+                )
+                if prev_fc_use is None and prev_p0_ssot_info.get("fc_tmax_c") is not None:
+                    prev_fc_use = float(prev_p0_ssot_info["fc_tmax_c"])
+                    prev_fc_src = str(prev_p0_ssot_info.get("source") or "ssot")
+            dec_loc_fc_use: float | None = None
+            if air_obs is not None and (ssot_conn is not None or eff_ssot_path_v17 is not None):
+                try:
+                    st_tz_s = str(
+                        settlement_timezone
+                        or (((led_eff.get("stations") or {}).get(st_u) or {}).get("tz"))
+                        or "UTC"
+                    )
+                    d_ord_cur = date.fromisoformat(str(event_date)).toordinal()
+                    dec_loc_d = datetime.fromtimestamp(
+                        _pas.parse_iso_utc_ts(dec_eff), tz=timezone.utc
+                    ).astimezone(ZoneInfo(st_tz_s)).date()
+                    if dec_loc_d.toordinal() < (d_ord_cur - 1):
+                        loc_info = _pas.read_committed_day_p0_summary_ro(
+                            st_u,
+                            dec_loc_d.isoformat(),
+                            dec_eff,
+                            ssot_conn=ssot_conn,
+                            ssot_db_path=eff_ssot_path_v17,
+                        )
+                        if loc_info.get("fc_tmax_c") is not None:
+                            dec_loc_fc_use = float(loc_info["fc_tmax_c"])
+                except Exception:  # noqa: BLE001
+                    dec_loc_fc_use = None
             sh_res = _pas.compute_station_coarse_shifts_v17_4(
                 ledger=led_eff,
                 station_id=st_u,
@@ -2303,6 +2345,9 @@ def serve(
                 det_prods=tuple(values.keys()),
                 b_cal_by_model=v17_b_cal_by_model,
                 strict_as_of=enforce_strict_as_of,
+                prev_fc_tmax_c=prev_fc_use,
+                dec_loc_fc_tmax_c=dec_loc_fc_use,
+                prev_fc_source=prev_fc_src,
             )
             v17_shifts = {str(k): float(v) for k, v in (sh_res.get("shifts") or {}).items() if math.isfinite(float(v))}
             # Apply coarse global deterministic shifts directly BEFORE det_features (<=5km protected!)
@@ -2341,6 +2386,9 @@ def serve(
                 "mean_coarse_shift_c": round(float(np.mean(list(v17_shifts.values()))), 4) if v17_shifts else 0.0,
                 "coarse_shifts_c": {k: round(float(v), 4) for k, v in sorted(v17_shifts.items())},
                 "target4_vec": sh_res.get("target4_vec"),
+                "fc_tmax_c": sh_res.get("fc_tmax_c"),
+                "prev_fc_tmax_c": sh_res.get("prev_fc_tmax_c"),
+                "prev_fc_source": sh_res.get("prev_fc_source"),
                 "dtr_source": dtr_src,
                 "metar_hit": air_obs is not None,
                 "airmass_obs": dict(air_obs) if isinstance(air_obs, Mapping) else None,
@@ -2513,16 +2561,15 @@ def serve(
         prev_mu0_use = v17_prev_day_mu0_c
         prev_src = "caller"
         if prev_mu0_use is None:
-            eff_ssot_path = ssot_db_path
-            if eff_ssot_path is None and ssot_conn is None and v17_analog_ledger is None:
-                eff_ssot_path = _DEFAULT_SSOT_DB_PATH
-            prev_info = _pas.read_committed_prev_day_p0_mu0_ro(
-                st_u,
-                str(event_date),
-                dec_eff_v17,
-                ssot_conn=ssot_conn,
-                ssot_db_path=eff_ssot_path,
-            )
+            prev_info = prev_p0_ssot_info
+            if prev_info is None:
+                prev_info = _pas.read_committed_prev_day_p0_mu0_ro(
+                    st_u,
+                    str(event_date),
+                    dec_eff_v17,
+                    ssot_conn=ssot_conn,
+                    ssot_db_path=eff_ssot_path_v17,
+                )
             prev_mu0_use = prev_info.get("mu0_c")
             prev_src = str(prev_info.get("source") or "none")
 
