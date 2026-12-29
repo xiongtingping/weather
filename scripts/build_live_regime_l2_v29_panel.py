@@ -20,12 +20,14 @@ When live upgrades to a new artifact SHA256:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 from contextlib import contextmanager
 import fcntl
 import gc
 import hashlib
 import json
 import math
+import multiprocessing as mp
 import os
 import pickle
 import subprocess
@@ -482,6 +484,267 @@ def register_existing_panel(
     return meta
 
 
+_SCORE_ZL_CTX: dict[str, Any] = {}
+
+
+def _row_evidence_mode_shared(r_row: Mapping[str, Any]) -> str:
+    if "has_full_sat" in r_row:
+        return "FULL_SAT" if bool(r_row["has_full_sat"]) else "METAR_ONLY_NO_SAT"
+    if "n_sw_obs" in r_row:
+        return "FULL_SAT" if int(r_row["n_sw_obs"]) > 0 else "METAR_ONLY_NO_SAT"
+    return "FULL_SAT"
+
+
+def _score_zl_chunk_worker(
+    chunk_keys: list[tuple[str, str, int]],
+) -> tuple[dict[tuple[str, str, int], dict[str, Any]], int, int, float, dict[str, int]]:
+    _ensure_builder_paths()
+    from bayes_basket_target import seb_bayes_p1 as seb_p1
+    from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets
+    import replay_live_regime_clob as rlc
+
+    c = _SCORE_ZL_CTX
+    art = c["art"]
+    feat_prof = c["feat_prof"]
+    lookup = c["lookup"]
+    orig_frames = c["orig_frames"]
+    sd_meta = c["sd_meta"]
+    metar_by_sd = c["metar_by_sd"]
+    is_v34_by_mode = c["is_v34_by_mode"]
+    kf_map_by_mode = c["kf_map_by_mode"]
+    elev_map = c["elev_map"]
+    meta_all_st = c["meta_all_st"]
+    need_v37_1 = bool(c["need_v37_1"])
+    need_v37_2 = bool(c["need_v37_2"])
+    kt_eval_db = c["kt_eval_db"]
+    f4_mode_arg = c["f4_mode_arg"]
+
+    _kt_store_mod = None
+    _f4_lookup_mod = None
+    if need_v37_1:
+        try:
+            from bayes_basket_target import sat_kt_ring_store as _kt_store_mod
+            _kt_store_mod.close_cached_ro_connections()
+        except Exception:
+            _kt_store_mod = None
+    if need_v37_2:
+        try:
+            from bayes_basket_target import fast4_nwp_live_lookup as _f4_lookup_mod
+            _f4_lookup_mod.close_cached_connections()
+        except Exception:
+            _f4_lookup_mod = None
+
+    out_f: dict[tuple[str, str, int], dict[str, Any]] = {}
+    n_ok = 0
+    n_sk = 0
+    mx_err = 0.0
+    _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0, "dtr_fc_c": 0}
+    try:
+        for k in chunk_keys:
+            orig_fr = orig_frames[k]
+            st, day, H = k
+            r = lookup.get(k)
+            meta_sd = sd_meta.get((st, day))
+            if r is None or meta_sd is None:
+                n_sk += 1
+                continue
+            ord_b = list(meta_sd["ordered"])
+            if list(r["ordered"]) != ord_b:
+                n_sk += 1
+                continue
+            ivd = dict(zip(ord_b, list(meta_sd["intervals"])))
+            hi_map = {b: ivd[b][1] for b in ord_b}
+            p0_u = [float(x) for x in r["p0_u"][: len(ord_b)]]
+            s0 = sum(p0_u)
+            if s0 <= 1e-12:
+                n_sk += 1
+                continue
+            p0_u = [x / s0 for x in p0_u]
+            rm_src = float(r["rm"])
+            if r.get("hard_bound_c") is not None:
+                hb_src = float(r["hard_bound_c"])
+            elif metar_by_sd.get((st, day)) and r.get("cutoff_ts") is not None:
+                _rm_c, _hb_c, _, _ = rlc.causal_metar_bounds_asof(
+                    metar_by_sd[(st, day)], hi_map, cutoff_ts=float(r["cutoff_ts"]) - 60.0
+                )
+                hb_src = float(_hb_c) if _hb_c is not None else rm_src
+            else:
+                hb_src = rm_src
+            ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, hb_src))
+            ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
+            ev_mode = _row_evidence_mode_shared(r)
+            is_v34_row = is_v34_by_mode[ev_mode]
+            s_feat = dict(r["state"])
+            s_feat["feature_profile"] = feat_prof
+            if is_v34_row:
+                kf_m = kf_map_by_mode.get(ev_mode) or {}
+                if k in kf_m:
+                    s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_m[k]
+                _requires_v35_plus_v34_arrays = feat_prof in (
+                    seb_p1.FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
+                    seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
+                )
+                if _requires_v35_plus_v34_arrays and (
+                    s_feat.get("phi_29_v34") is None or s_feat.get("x_scale_v12_v34") is None
+                ):
+                    raise RuntimeError(
+                        f"FAIL_CLOSED_MISSING_HOMOLOGOUS_V35_V36_ARRAYS:{feat_prof}:{st}:{day}:{H}"
+                    )
+                if s_feat.get("phi_29_v34") is None and s_feat.get("phi_29") is not None:
+                    _p29 = [float(x) for x in s_feat["phi_29"]]
+                    _p29[7] = _p29[7] * seb_p1.v34_compute_density_ratio(float(elev_map.get(st, 50.0)))
+                    for _rj in seb_p1.V34_FULL_SAT_RETIRED_MEAN_SLOTS:
+                        _p29[_rj] = 0.0
+                    s_feat["phi_29_v34"] = _p29
+                if s_feat.get("x_scale_v12_v34") is None and s_feat.get("x_scale_v12") is not None:
+                    _xv = [float(x) for x in s_feat["x_scale_v12"]]
+                    _rem0 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau", 0.0))))
+                    _rem24 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau_24h", s_feat.get("tau", 0.0)))))
+                    _x8 = (_xv[0] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
+                    _x9 = (_xv[1] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
+                    _, _x12 = seb_p1._compute_clim_scale_v5(
+                        st,
+                        day,
+                        float(s_feat["eff_local_hour"]),
+                        _rem24,
+                        float(s_feat["c_fut_max_c"]),
+                    )
+                    s_feat["x_scale_v12_v34"] = [_x8, _x9, 0.0, float(_xv[3]), float(_x12), 0.0, 0.0]
+            _cut_ts_hyd = r.get("cutoff_ts")
+            if _cut_ts_hyd is not None:
+                _obs_ceil_hyd = float(_cut_ts_hyd) - 60.0
+                if _kt_store_mod is not None:
+                    try:
+                        _kt_store_mod.hydrate_v37_1_live_state_ro_safe(
+                            s_feat,
+                            station_id=st,
+                            obs_utc=_obs_ceil_hyd,
+                            kt_ring_db_path=kt_eval_db,
+                        )
+                    except Exception:
+                        pass
+                if _f4_lookup_mod is not None:
+                    try:
+                        _tz_hyd = str((meta_all_st.get(st) or {}).get("settlement_timezone") or "UTC")
+                        _f4_lookup_mod.hydrate_v37_2_live_state_ro_safe(
+                            s_feat,
+                            station_id=st,
+                            target_local_date=str(day),
+                            obs_utc=_obs_ceil_hyd,
+                            timezone_name=_tz_hyd,
+                            rmax_c=hb_src,
+                            reports=None,
+                            fast4_mode=f4_mode_arg,
+                            enforce_live_lag_floor=True,
+                        )
+                    except Exception:
+                        pass
+                if s_feat.get("lo_6h") is not None:
+                    _hyd_stats["lo_6h"] += 1
+                if abs(float(s_feat.get("upwind_kt_40km_gsol") or 0.0)) > 1e-9:
+                    _hyd_stats["upwind_kt"] += 1
+                if s_feat.get("dt_1h_c") is not None:
+                    _hyd_stats["dt_1h_c"] += 1
+                if abs(float(s_feat.get("fast4_nwp_phi") or 0.0)) > 1e-9:
+                    _hyd_stats["fast4_nwp"] += 1
+                if abs(float(s_feat.get("dtr_fc_c") or 0.0)) > 1e-9:
+                    _hyd_stats["dtr_fc_c"] += 1
+            kw = seb_p1.build_canonical_infer_kwargs(
+                artifact=art,
+                station_id=st,
+                event_date=day,
+                evidence_mode=ev_mode,
+                ordered_buckets=ord_b,
+                bucket_intervals_c=ivd,
+                prior_p0=p0_u,
+                p0_mu_c=float(r["p0_mu"]),
+                excluded_indices=ex_idx,
+                seb_state=s_feat,
+                rmax_c=hb_src,
+                cool_from_peak_c=float(s_feat["cool_day_c"]),
+                hours_since_peak=float(s_feat["hrs_since_day_peak"]),
+            )
+            res = seb_p1.infer(**kw)
+            pseb_vec_c = list(res["canonical_pseb_vec"])
+            e_disc = float(
+                seb_p1.compute_discrete_bucket_expectation_c(
+                    ordered_buckets=ord_b,
+                    bucket_intervals_c=ivd,
+                    probabilities_vec=pseb_vec_c,
+                )
+            )
+            p0_mu_v = float(r["p0_mu"])
+            delta_disc = float(e_disc - p0_mu_v)
+            mx_err = max(mx_err, abs((p0_mu_v + delta_disc) - e_disc))
+            infer_kw_base = {
+                ik: iv
+                for ik, iv in kw.items()
+                if ik not in ("artifact", "ordered_buckets", "bucket_intervals_c", "prior_p0", "intraday_obs_series")
+            }
+            h2p_lane = float(
+                s_feat["hours_to_peak_true"]
+                if s_feat.get("hours_to_peak_true") is not None
+                else s_feat["hours_to_peak"]
+            )
+            pk_reg_lane = str(s_feat.get("peak_regime_true") or s_feat.get("peak_regime") or "")
+            post_adv_lane = float(
+                s_feat["post_pk_adv_true"]
+                if s_feat.get("post_pk_adv_true") is not None
+                else s_feat.get("post_pk_adv", 0.0)
+            )
+            sf = sync_clob_replay_frame(
+                orig_fr,
+                ordered_buckets=ord_b,
+                p1_vec=list(res["probabilities_vec"]),
+                pseb_vec=pseb_vec_c,
+                extra_fields={
+                    "p0_probs": dict(zip(ord_b, p0_u)),
+                    "p0_decision_ts": float(r["p0_decision_ts"]),
+                    "sat_locked": int(r["sat_locked"]),
+                    "evidence_mode": ev_mode,
+                    "ex_idx": ex_idx,
+                    "rmax_c": rm_src,
+                    "hard_bound_c": hb_src,
+                    "raw_cool_c": float(r["raw_cool"]),
+                    "p0_mu_c": p0_mu_v,
+                    "eff_local_hour": float(s_feat["eff_local_hour"]),
+                    "tau": float(res["tau"]),
+                    "hours_to_peak": h2p_lane,
+                    "peak_regime": pk_reg_lane,
+                    "post_pk_adv": post_adv_lane,
+                    "mu_fut_c": float(res["mu_fut_c"]),
+                    "sigma_fut_c": float(res["sigma_fut_c"]),
+                    "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
+                    "nu": float(res["nu"]),
+                    "delta_total_c": delta_disc,
+                    "implied_tmax_c": e_disc,
+                    "rad_forcing_c": float(res["rad_forcing_c"]),
+                    "wind_forcing_c": float(res["wind_forcing_c"]),
+                    "upper_air_forcing_c": float(res["upper_air_forcing_c"]),
+                    "shallow_inv_forcing_c": float(res["shallow_inv_forcing_c"]),
+                    "snow_melt_pin": float(res["snow_melt_pin"]),
+                    "rem_climb_c": float(res["rem_climb_c"]),
+                    "p_peak_locked": float(res["p_peak_locked"]),
+                    "infer_kw_base": infer_kw_base,
+                },
+            )
+            assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
+            out_f[k] = sf
+            n_ok += 1
+    finally:
+        if _kt_store_mod is not None:
+            try:
+                _kt_store_mod.close_cached_ro_connections()
+            except Exception:
+                pass
+        if _f4_lookup_mod is not None:
+            try:
+                _f4_lookup_mod.close_cached_connections()
+            except Exception:
+                pass
+    return out_f, n_ok, n_sk, mx_err, _hyd_stats
+
+
 def build_l2_panel_for_artifact(
     *,
     artifact_path: Path,
@@ -489,6 +752,7 @@ def build_l2_panel_for_artifact(
     out_path: Path | None = None,
     expected_sha256: str | None = None,
     p0_meta: dict[str, Any] | None = None,
+    workers: int = 3,
 ) -> dict[str, Any]:
     _ensure_builder_paths()
     from bayes_basket_target import seb_bayes_p1 as seb_p1
@@ -523,15 +787,94 @@ def build_l2_panel_for_artifact(
     using_zero_leak_v2 = zero_leak_path.is_file() and feat_prof in ZERO_LEAK_V2_PROFILES
     if using_zero_leak_v2:
         import replay_live_regime_clob as rlc
-        with zero_leak_path.open("rb") as fh_zl:
-            zp = pickle.load(fh_zl)
+        import tempfile
+
+        # Isolate the two huge unpickles into ephemeral forked children that exit via `os._exit(0)`
+        # so the 3.1 GB `zero_leakage_panel_v2.pkl` heap and 2.4 GB `skeleton_panel_path` heap NEVER
+        # coexist in the same process on an 8 GB Mac (and kernel reclaims pages in 1 ms without Py_DECREF swap).
+        tmp_keys_p = Path(tempfile.mktemp(prefix=".zl_wanted_keys_", suffix=".pkl", dir=str(CACHE_DIR)))
+        tmp_filt_p = Path(tempfile.mktemp(prefix=".zl_filtered_sub_", suffix=".pkl", dir=str(CACHE_DIR)))
+        try:
+            pid1 = os.fork()
+            if pid1 == 0:
+                try:
+                    with skeleton_panel_path.open("rb") as fh_k:
+                        sk_doc = pickle.load(fh_k)
+                    w_keys = {k for k in sk_doc["frames"].keys() if str(k[0]) != "KBKF"}
+                    tmp_keys_p.write_bytes(pickle.dumps(w_keys, protocol=pickle.HIGHEST_PROTOCOL))
+                    os._exit(0)
+                except Exception:
+                    os._exit(1)
+            _, st1 = os.waitpid(pid1, 0)
+            if not os.WIFEXITED(st1) or os.WEXITSTATUS(st1) != 0:
+                raise RuntimeError(f"zl_wanted_keys_child_failed:{st1}")
+
+            pid2 = os.fork()
+            if pid2 == 0:
+                try:
+                    w_keys = pickle.loads(tmp_keys_p.read_bytes())
+                    with zero_leak_path.open("rb") as fh_zl:
+                        zp = pickle.load(fh_zl)
+                    m_lk: dict[tuple[str, str, int], dict[str, Any]] = {}
+                    for r in zp.get("rows_55") or ():
+                        rk = (str(r["st"]), str(r["day"]), int(r["H"]))
+                        if rk in w_keys:
+                            m_lk[rk] = r
+                    for r in zp.get("rows_29") or ():
+                        rk = (str(r["st"]), str(r["day"]), int(r["H"]))
+                        if rk in w_keys:
+                            m_lk[rk] = r
+                    e_lk: dict[tuple[str, str, int], dict[str, Any]] = {
+                        rk: rv for rk, rv in (zp.get("rows_early") or {}).items() if rk in w_keys
+                    }
+                    z_aud = dict(zp.get("zero_leakage_audit") or {})
+                    z_h60 = bool(
+                        zp.get("p0_v17_7_homologous_60d", False)
+                        or z_aud.get("p0_v17_7_homologous_60d", False)
+                    )
+                    tmp_filt_p.write_bytes(
+                        pickle.dumps((m_lk, e_lk, z_aud, z_h60), protocol=pickle.HIGHEST_PROTOCOL)
+                    )
+                    os._exit(0)
+                except Exception:
+                    os._exit(1)
+            _, st2 = os.waitpid(pid2, 0)
+            if not os.WIFEXITED(st2) or os.WEXITSTATUS(st2) != 0:
+                raise RuntimeError(f"zl_filter_child_failed:{st2}")
+
+            main_lookup, early_lookup, zl_source_audit, zl_p0_v17_7_60d = pickle.loads(tmp_filt_p.read_bytes())
+        finally:
+            tmp_keys_p.unlink(missing_ok=True)
+            tmp_filt_p.unlink(missing_ok=True)
+
         with skeleton_panel_path.open("rb") as fh:
             l2_panel = pickle.load(fh)
+        l2_panel.pop("frames_early", None)
+        raw_frames = l2_panel.pop("frames")
         sd_meta = {k: v for k, v in l2_panel["sd_meta"].items() if str(k[0]) != "KBKF"}
-        orig_frames = {k: v for k, v in l2_panel["frames"].items() if str(k[0]) != "KBKF"}
+        orig_frames: dict[tuple[str, str, int], dict[str, Any]] = {}
+        for k, v in raw_frames.items():
+            if str(k[0]) == "KBKF":
+                continue
+            if isinstance(v, dict) and "infer_kw_base" in v:
+                vc = dict(v)
+                vc.pop("infer_kw_base", None)
+                orig_frames[k] = vc
+            else:
+                orig_frames[k] = v
+        del raw_frames
         l2_panel["sd_meta"] = sd_meta
-        l2_panel["mp_books"] = {k: v for k, v in l2_panel["mp_books"].items() if str(k[0]) != "KBKF"}
+        mp_books_slim: dict[tuple[str, str, int, int], dict[str, Any]] = {}
+        for k, bk_v in l2_panel["mp_books"].items():
+            if str(k[0]) == "KBKF":
+                continue
+            if isinstance(bk_v, dict) and "causal_frame_override" in bk_v:
+                bk_v.pop("causal_frame_override", None)
+            mp_books_slim[k] = bk_v
+        l2_panel["mp_books"] = mp_books_slim
         l2_panel["legacy_books"] = {k: v for k, v in l2_panel["legacy_books"].items() if str(k[0]) != "KBKF"}
+        gc.collect()
+
         meta_all_st = json.loads(rlc.META_PATH.read_text(encoding="utf-8"))["stations"]
         metar_by_sd = rlc._load_metar_day_series(list(sd_meta.keys()), meta_all_st)
         rlc.refresh_mp_books_causal_metar(
@@ -539,41 +882,18 @@ def build_l2_panel_for_artifact(
         )
         print(f"[{art_ver}] Using 100% ZERO-LEAKAGE Panel v2: {zero_leak_path.name} (Charter-276 & quant-safe METAR synced, KBKF dropped)", flush=True)
 
-        main_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
-        for r in (list(zp["rows_55"]) + list(zp["rows_29"])):
-            main_lookup[(str(r["st"]), str(r["day"]), int(r["H"]))] = r
-        early_lookup: dict[tuple[str, str, int], dict[str, Any]] = dict(zp["rows_early"])
-        zl_source_audit = dict(zp.get("zero_leakage_audit") or {})
-        zl_p0_v17_7_60d = bool(
-            zp.get("p0_v17_7_homologous_60d", False)
-            or zl_source_audit.get("p0_v17_7_homologous_60d", False)
-        )
-        del zp
-        gc.collect()
-
-        def _row_evidence_mode(r_row: Mapping[str, Any]) -> str:
-            # P0-6: Dynamic evidence_mode routing matching live production (FULL_SAT vs METAR_ONLY_NO_SAT)
-            if "has_full_sat" in r_row:
-                return "FULL_SAT" if bool(r_row["has_full_sat"]) else "METAR_ONLY_NO_SAT"
-            if "n_sw_obs" in r_row:
-                return "FULL_SAT" if int(r_row["n_sw_obs"]) > 0 else "METAR_ONLY_NO_SAT"
-            return "FULL_SAT"
+        is_v34_by_mode = {
+            m_nm: (
+                seb_p1.resolve_mode_stage_a_physics_schema(art, m_nm)
+                == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
+            )
+            for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT")
+        }
+        any_v34 = any(is_v34_by_mode.values())
 
         def _score_zl_lookup(
             lookup: dict[tuple[str, str, int], dict[str, Any]],
-        ) -> tuple[dict[tuple[str, str, int], dict[str, Any]], int, int, float]:
-            out_f: dict[tuple[str, str, int], dict[str, Any]] = {}
-            n_ok = 0
-            n_sk = 0
-            mx_err = 0.0
-            is_v34_by_mode = {
-                m_nm: (
-                    seb_p1.resolve_mode_stage_a_physics_schema(art, m_nm)
-                    == seb_p1.STAGE_A_PHYSICS_SCHEMA_V34
-                )
-                for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT")
-            }
-            any_v34 = any(is_v34_by_mode.values())
+        ) -> tuple[dict[tuple[str, str, int], dict[str, Any]], int, int, float, dict[str, int]]:
             _ortho_cfg = art.get("stage_a_ortho_v36_4") if isinstance(art.get("stage_a_ortho_v36_4"), Mapping) else {}
             _ortho_on = bool(_ortho_cfg.get("enabled"))
             _need_v37_1_hyd = _ortho_on and (
@@ -584,22 +904,8 @@ def build_l2_panel_for_artifact(
                 str(_ortho_cfg.get("peak_brake_mode") or "legacy") != "legacy"
                 or str(_ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy"
             )
-            _kt_store_mod = None
-            _kt_eval_db = None
-            _f4_lookup_mod = None
-            if _need_v37_1_hyd:
-                _kt_eval_db = ensure_kt_ring_eval_db()
-                try:
-                    from bayes_basket_target import sat_kt_ring_store as _kt_store_mod
-                except Exception:
-                    _kt_store_mod = None
-            if _need_v37_2_hyd:
-                try:
-                    from bayes_basket_target import fast4_nwp_live_lookup as _f4_lookup_mod
-                except Exception:
-                    _f4_lookup_mod = None
+            _kt_eval_db = ensure_kt_ring_eval_db() if _need_v37_1_hyd else None
             _f4_mode_arg = "rem" if str(_ortho_cfg.get("fast4_nwp_mode") or "") == "rem_med" else "fut"
-            _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0, "dtr_fc_c": 0}
             kf_map_by_mode: dict[str, dict[tuple[str, str, int], tuple[float, float, float]]] = {}
             elev_map = seb_p1._load_station_elevations() if any_v34 else {}
             if any_v34 and lookup:
@@ -635,194 +941,57 @@ def build_l2_panel_for_artifact(
                             float(kf_zl["nis"][idx_k]),
                         )
                     kf_map_by_mode[m_nm] = kf_m
-            for k, orig_fr in orig_frames.items():
-                st, day, H = k
-                r = lookup.get(k)
-                meta_sd = sd_meta.get((st, day))
-                if r is None or meta_sd is None:
-                    n_sk += 1
-                    continue
-                ord_b = list(meta_sd["ordered"])
-                if list(r["ordered"]) != ord_b:
-                    n_sk += 1
-                    continue
-                ivd = dict(zip(ord_b, list(meta_sd["intervals"])))
-                hi_map = {b: ivd[b][1] for b in ord_b}
-                p0_u = [float(x) for x in r["p0_u"][: len(ord_b)]]
-                s0 = sum(p0_u)
-                if s0 <= 1e-12:
-                    n_sk += 1
-                    continue
-                p0_u = [x / s0 for x in p0_u]
-                rm_src = float(r["rm"])
-                if r.get("hard_bound_c") is not None:
-                    hb_src = float(r["hard_bound_c"])
-                elif metar_by_sd.get((st, day)) and r.get("cutoff_ts") is not None:
-                    _rm_c, _hb_c, _, _ = rlc.causal_metar_bounds_asof(
-                        metar_by_sd[(st, day)], hi_map, cutoff_ts=float(r["cutoff_ts"]) - 60.0
-                    )
-                    hb_src = float(_hb_c) if _hb_c is not None else rm_src
-                else:
-                    hb_src = rm_src
-                ex_keys = set(hard_bound_excluded_buckets(ord_b, hi_map, hb_src))
-                ex_idx = [i for i, b in enumerate(ord_b) if b in ex_keys]
-                ev_mode = _row_evidence_mode(r)
-                is_v34_row = is_v34_by_mode[ev_mode]
-                s_feat = dict(r["state"])
-                s_feat["feature_profile"] = feat_prof
-                if is_v34_row:
-                    kf_m = kf_map_by_mode.get(ev_mode) or {}
-                    if k in kf_m:
-                        s_feat["kalman_b_hat"], s_feat["kalman_v_hat"], s_feat["kalman_nis"] = kf_m[k]
-                    _requires_v35_plus_v34_arrays = feat_prof in (
-                        seb_p1.FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
-                        seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
-                    )
-                    if _requires_v35_plus_v34_arrays and (
-                        s_feat.get("phi_29_v34") is None or s_feat.get("x_scale_v12_v34") is None
-                    ):
-                        raise RuntimeError(
-                            f"FAIL_CLOSED_MISSING_HOMOLOGOUS_V35_V36_ARRAYS:{feat_prof}:{st}:{day}:{H}"
-                        )
-                    if s_feat.get("phi_29_v34") is None and s_feat.get("phi_29") is not None:
-                        _p29 = [float(x) for x in s_feat["phi_29"]]
-                        _p29[7] = _p29[7] * seb_p1.v34_compute_density_ratio(float(elev_map.get(st, 50.0)))
-                        for _rj in seb_p1.V34_FULL_SAT_RETIRED_MEAN_SLOTS:
-                            _p29[_rj] = 0.0
-                        s_feat["phi_29_v34"] = _p29
-                    if s_feat.get("x_scale_v12_v34") is None and s_feat.get("x_scale_v12") is not None:
-                        _xv = [float(x) for x in s_feat["x_scale_v12"]]
-                        _rem0 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau", 0.0))))
-                        _rem24 = max(0.0, min(1.0, 1.0 - float(s_feat.get("tau_24h", s_feat.get("tau", 0.0)))))
-                        _x8 = (_xv[0] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
-                        _x9 = (_xv[1] / _rem0) * _rem24 if _rem0 > 1e-6 else 0.0
-                        _, _x12 = seb_p1._compute_clim_scale_v5(
-                            st,
-                            day,
-                            float(s_feat["eff_local_hour"]),
-                            _rem24,
-                            float(s_feat["c_fut_max_c"]),
-                        )
-                        s_feat["x_scale_v12_v34"] = [_x8, _x9, 0.0, float(_xv[3]), float(_x12), 0.0, 0.0]
-                _cut_ts_hyd = r.get("cutoff_ts")
-                if _cut_ts_hyd is not None:
-                    _obs_ceil_hyd = float(_cut_ts_hyd) - 60.0
-                    if _kt_store_mod is not None:
-                        try:
-                            _kt_store_mod.hydrate_v37_1_live_state_ro_safe(
-                                s_feat,
-                                station_id=st,
-                                obs_utc=_obs_ceil_hyd,
-                                kt_ring_db_path=_kt_eval_db,
-                            )
-                        except Exception:
-                            pass
-                    if _f4_lookup_mod is not None:
-                        try:
-                            _tz_hyd = str((meta_all_st.get(st) or {}).get("settlement_timezone") or "UTC")
-                            _f4_lookup_mod.hydrate_v37_2_live_state_ro_safe(
-                                s_feat,
-                                station_id=st,
-                                target_local_date=str(day),
-                                obs_utc=_obs_ceil_hyd,
-                                timezone_name=_tz_hyd,
-                                rmax_c=hb_src,
-                                reports=None,
-                                fast4_mode=_f4_mode_arg,
-                            )
-                        except Exception:
-                            pass
-                    if s_feat.get("lo_6h") is not None:
-                        _hyd_stats["lo_6h"] += 1
-                    if abs(float(s_feat.get("upwind_kt_40km_gsol") or 0.0)) > 1e-9:
-                        _hyd_stats["upwind_kt"] += 1
-                    if s_feat.get("dt_1h_c") is not None:
-                        _hyd_stats["dt_1h_c"] += 1
-                    if abs(float(s_feat.get("fast4_nwp_phi") or 0.0)) > 1e-9:
-                        _hyd_stats["fast4_nwp"] += 1
-                    if abs(float(s_feat.get("dtr_fc_c") or 0.0)) > 1e-9:
-                        _hyd_stats["dtr_fc_c"] += 1
-                kw = seb_p1.build_canonical_infer_kwargs(
-                    artifact=art,
-                    station_id=st,
-                    event_date=day,
-                    evidence_mode=ev_mode,
-                    ordered_buckets=ord_b,
-                    bucket_intervals_c=ivd,
-                    prior_p0=p0_u,
-                    p0_mu_c=float(r["p0_mu"]),
-                    excluded_indices=ex_idx,
-                    seb_state=s_feat,
-                    rmax_c=hb_src,
-                    cool_from_peak_c=float(s_feat["cool_day_c"]),
-                    hours_since_peak=float(s_feat["hrs_since_day_peak"]),
-                )
-                res = seb_p1.infer(**kw)
-                pseb_vec_c = list(res["canonical_pseb_vec"])
-                e_disc = float(seb_p1.compute_discrete_bucket_expectation_c(
-                    ordered_buckets=ord_b,
-                    bucket_intervals_c=ivd,
-                    probabilities_vec=pseb_vec_c,
-                ))
-                p0_mu_v = float(r["p0_mu"])
-                delta_disc = float(e_disc - p0_mu_v)
-                mx_err = max(mx_err, abs((p0_mu_v + delta_disc) - e_disc))
-                # Compact canonical infer kwargs base for P0-5 native sub-hourly left-censoring re-infer
-                infer_kw_base = {
-                    ik: iv
-                    for ik, iv in kw.items()
-                    if ik not in ("artifact", "ordered_buckets", "bucket_intervals_c", "prior_p0", "intraday_obs_series")
+
+            all_keys = list(orig_frames.keys())
+            n_w = max(1, min(3, int(workers)))
+            _SCORE_ZL_CTX.clear()
+            _SCORE_ZL_CTX.update(
+                {
+                    "art": art,
+                    "feat_prof": feat_prof,
+                    "lookup": lookup,
+                    "orig_frames": orig_frames,
+                    "sd_meta": sd_meta,
+                    "metar_by_sd": metar_by_sd,
+                    "is_v34_by_mode": is_v34_by_mode,
+                    "kf_map_by_mode": kf_map_by_mode,
+                    "elev_map": elev_map,
+                    "meta_all_st": meta_all_st,
+                    "need_v37_1": _need_v37_1_hyd,
+                    "need_v37_2": _need_v37_2_hyd,
+                    "kt_eval_db": _kt_eval_db,
+                    "f4_mode_arg": _f4_mode_arg,
                 }
-                h2p_lane = float(
-                    s_feat["hours_to_peak_true"]
-                    if s_feat.get("hours_to_peak_true") is not None
-                    else s_feat["hours_to_peak"]
-                )
-                pk_reg_lane = str(s_feat.get("peak_regime_true") or s_feat.get("peak_regime") or "")
-                post_adv_lane = float(
-                    s_feat["post_pk_adv_true"]
-                    if s_feat.get("post_pk_adv_true") is not None
-                    else s_feat.get("post_pk_adv", 0.0)
-                )
-                sf = sync_clob_replay_frame(
-                    orig_fr,
-                    ordered_buckets=ord_b,
-                    p1_vec=list(res["probabilities_vec"]),
-                    pseb_vec=pseb_vec_c,
-                    extra_fields={
-                        "p0_probs": dict(zip(ord_b, p0_u)),
-                        "p0_decision_ts": float(r["p0_decision_ts"]),
-                        "sat_locked": int(r["sat_locked"]),
-                        "evidence_mode": ev_mode,
-                        "ex_idx": ex_idx,
-                        "rmax_c": rm_src,
-                        "hard_bound_c": hb_src,
-                        "raw_cool_c": float(r["raw_cool"]),
-                        "p0_mu_c": p0_mu_v,
-                        "eff_local_hour": float(s_feat["eff_local_hour"]),
-                        "tau": float(res["tau"]),
-                        "hours_to_peak": h2p_lane,
-                        "peak_regime": pk_reg_lane,
-                        "post_pk_adv": post_adv_lane,
-                        "mu_fut_c": float(res["mu_fut_c"]),
-                        "sigma_fut_c": float(res["sigma_fut_c"]),
-                        "sigma_fut_eff_c": float(res["sigma_fut_eff_c"]),
-                        "nu": float(res["nu"]),
-                        "delta_total_c": delta_disc,
-                        "implied_tmax_c": e_disc,
-                        "rad_forcing_c": float(res["rad_forcing_c"]),
-                        "wind_forcing_c": float(res["wind_forcing_c"]),
-                        "upper_air_forcing_c": float(res["upper_air_forcing_c"]),
-                        "shallow_inv_forcing_c": float(res["shallow_inv_forcing_c"]),
-                        "snow_melt_pin": float(res["snow_melt_pin"]),
-                        "rem_climb_c": float(res["rem_climb_c"]),
-                        "p_peak_locked": float(res["p_peak_locked"]),
-                        "infer_kw_base": infer_kw_base,
-                    },
-                )
-                assert_clob_replay_frame_synced(sf, ordered_buckets=ord_b)
-                out_f[k] = sf
-                n_ok += 1
+            )
+            out_f: dict[tuple[str, str, int], dict[str, Any]] = {}
+            n_ok = 0
+            n_sk = 0
+            mx_err = 0.0
+            _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0, "dtr_fc_c": 0}
+            try:
+                if n_w <= 1 or len(all_keys) < 64:
+                    parts = [_score_zl_chunk_worker(all_keys)]
+                else:
+                    chunk_sz = (len(all_keys) + n_w - 1) // n_w
+                    chunks = [all_keys[i : i + chunk_sz] for i in range(0, len(all_keys), chunk_sz)]
+                    gc.collect()
+                    if hasattr(gc, "freeze"):
+                        gc.freeze()
+                    try:
+                        with cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=mp.get_context("fork")) as ex:
+                            parts = list(ex.map(_score_zl_chunk_worker, chunks))
+                    finally:
+                        if hasattr(gc, "unfreeze"):
+                            gc.unfreeze()
+            finally:
+                _SCORE_ZL_CTX.clear()
+            for p_out, p_ok, p_sk, p_err, p_hyd in parts:
+                out_f.update(p_out)
+                n_ok += p_ok
+                n_sk += p_sk
+                mx_err = max(mx_err, p_err)
+                for hk, hv in p_hyd.items():
+                    _hyd_stats[hk] = _hyd_stats.get(hk, 0) + int(hv)
             return out_f, n_ok, n_sk, mx_err, _hyd_stats
 
         sf_final, n_upd, n_fb, err_m, hyd_m = _score_zl_lookup(main_lookup)
@@ -866,7 +1035,7 @@ def build_l2_panel_for_artifact(
                 for pts_list in reanchor_kf_trajs.values():
                     pts_list.sort(key=lambda item: (item[0], item[1]))
 
-        del main_lookup, early_lookup
+        del main_lookup, early_lookup, orig_frames
         gc.collect()
 
         # L2 Lock 3: Enforce minute-level `p0_decision_ts <= book_obs_ts` on EVERY `mp_books` checkpoint!
@@ -1292,6 +1461,30 @@ def build_l2_panel_for_artifact(
             s_feat["dt_airmass_24h_c"] = None
         w_raw = (src.get("ctx") or {}).get("wspd_obs")
         s_feat["wspd_obs_ms"] = (float(w_raw) if (w_raw is not None and np.isfinite(float(w_raw))) else 0.0)
+        _ortho_leg = art.get("stage_a_ortho_v36_4") if isinstance(art.get("stage_a_ortho_v36_4"), Mapping) else {}
+        if bool(_ortho_leg.get("enabled")) and src.get("eff_local_hour") is not None:
+            try:
+                from datetime import datetime as _dt_fb, timezone as _tz_fb
+                from zoneinfo import ZoneInfo as _ZI_fb
+                from bayes_basket_target import sat_kt_ring_store as _kt_fb, fast4_nwp_live_lookup as _f4_fb
+
+                _tz_s_fb = str((json.loads(META_PATH.read_text(encoding="utf-8"))["stations"].get(st) or {}).get("settlement_timezone") or "UTC")
+                _d0_fb = _dt_fb.fromisoformat(f"{day}T00:00:00").replace(tzinfo=_ZI_fb(_tz_s_fb)).astimezone(_tz_fb.utc).timestamp()
+                _obs_fb = _d0_fb + float(src["eff_local_hour"]) * 3600.0
+                _kt_fb.hydrate_v37_1_live_state_ro_safe(s_feat, station_id=st, obs_utc=_obs_fb, kt_ring_db_path=ensure_kt_ring_eval_db())
+                _f4_fb.hydrate_v37_2_live_state_ro_safe(
+                    s_feat,
+                    station_id=st,
+                    target_local_date=str(day),
+                    obs_utc=_obs_fb,
+                    timezone_name=_tz_s_fb,
+                    rmax_c=rm_src,
+                    reports=None,
+                    fast4_mode=("rem" if str(_ortho_leg.get("fast4_nwp_mode") or "") == "rem_med" else "fut"),
+                    enforce_live_lag_floor=True,
+                )
+            except Exception:
+                pass
         kw = seb_p1.build_canonical_infer_kwargs(
             artifact=art,
             station_id=st,

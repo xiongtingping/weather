@@ -1153,6 +1153,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out_p = Path(args.out)
     out_p.parent.mkdir(parents=True, exist_ok=True)
+    # Idempotency guard: if existing stage_b_fit_v1.json already has identical Stage-A SHA, P0 corpus
+    # fingerprint, train window, frame count, and theta_16, preserve its fitted_at_utc & content_sha256
+    # so 30m periodic sweeps never trigger spurious 25m L2 panel rebuilds.
+    if out_p.is_file():
+        try:
+            prev_doc = json.loads(out_p.read_text(encoding="utf-8"))
+            same_keys = ("bound_stage_a_sha256", "p0_corpus_fingerprint", "train_start_day", "train_end_day", "n_frames", "theta_16")
+            if (
+                all(prev_doc.get(k) == fit_doc.get(k) for k in same_keys)
+                and (prev_doc.get("walk_forward_gate") or {}).get("verdict") == wf["verdict"]
+                and sb_rt.canonical_stage_b_sha256(prev_doc) == prev_doc.get("content_sha256")
+            ):
+                fit_doc = prev_doc
+        except Exception:
+            pass
     tmp_out = out_p.with_suffix(".json.tmp")
     body_txt = json.dumps(fit_doc, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     tmp_out.write_text(body_txt, encoding="utf-8")

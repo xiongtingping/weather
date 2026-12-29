@@ -39,6 +39,8 @@ from typing import Any, Mapping
 import zlib
 from zoneinfo import ZoneInfo
 
+import numpy as np
+
 ROOT = Path("/Users/xiong/weather_ssd")
 HOT = Path("/Users/xiong/weather_hot")
 CACHE_DIR = HOT / "cache"
@@ -352,7 +354,7 @@ def build_post_cutoff_l2_panel(
             for row in con_s.execute(
                 f"SELECT rowid, checkpoint_id, settlement_timezone, decision_at_utc, "
                 f"bucket_ordinals_json, probabilities_json, lineage_json "
-                f"FROM basket_probability_envelope WHERE checkpoint_id IN ({ph}) AND state = 'COMMITTED'",
+                f"FROM basket_probability_envelope WHERE checkpoint_id IN ({ph}) AND +state = 'COMMITTED'",
                 chunk,
             ):
                 rid_v = int(row[0])
