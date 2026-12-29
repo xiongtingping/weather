@@ -80,9 +80,16 @@ REGIONAL_DB = HOT / "regional_point_runs.sqlite"
 GFS_LIVE_UA_DB = HOT / "gfs025_upper_air_live.db"
 GFS_COLD_UA_DB = COLD / "gfs025_upper_air_2yr.db"
 KT_RING_LIVE_DB = HOT / "sat_kt_ring_live_v1.sqlite"
+KT_RING_BACKFILL_DB = HOT / "cache" / "sat_kt_ring_83d_backfill_v1.sqlite"
+TRAIN_D1_DB = ROOT / "data" / "tmax_physics" / "train.db"
 MOS_FACTS_INDEX_DIR = HOT / "mos_facts_index"
 PIE_FACTS_DIR = ROOT / "data" / "physical_increment_evidence" / "facts"
+PIE_OBJECTS_DIR = ROOT / "data" / "physical_increment_evidence" / "objects"
 BEST_MATCH_DIR = HOT / "runtime" / "best_match_hourly"
+BEST_MATCH_DIRS: tuple[Path, ...] = (
+    HOT / "runtime" / "best_match_hourly",
+    ROOT / "data" / "runtime" / "best_match_hourly",
+)
 
 P0_NGR_RECS_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_records_cache_v1.json"
 P0_NGR_DET_HIST_JSON = ROOT / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_det_history_cache_v1.json"
@@ -570,26 +577,31 @@ def _load_hot_d1_and_sat(
     sat_by_sd: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
     tz_cache = {st: ZoneInfo(tz_s) for st, tz_s in tz_map.items()}
 
-    # Background fallback D-1 layer from best_match_hourly if present
+    # Layer 3 (background fallback): best_match_hourly JSONs on hot/SSD runtime dirs
     coord_to_st: dict[str, list[str]] = defaultdict(list)
     for st, m in meta_all.items():
         if st in tz_cache and m.get("latitude") is not None and m.get("longitude") is not None:
             coord_to_st[f"{float(m['latitude']):.3f},{float(m['longitude']):.3f}"].append(st)
-    if BEST_MATCH_DIR.is_dir():
-        cur_bm = date.fromisoformat(d_lo)
-        end_bm = date.fromisoformat(d_hi)
-        bm_days: list[str] = []
-        while cur_bm <= end_bm:
-            bm_days.append(cur_bm.isoformat())
-            cur_bm += timedelta(days=1)
+    bm_days: list[str] = []
+    cur_bm = date.fromisoformat(d_lo)
+    end_bm = date.fromisoformat(d_hi)
+    while cur_bm <= end_bm:
+        bm_days.append(cur_bm.isoformat())
+        cur_bm += timedelta(days=1)
+    for bm_dir in BEST_MATCH_DIRS:
+        if not bm_dir.is_dir():
+            continue
         for dt in bm_days:
             for ck, sts_ck in coord_to_st.items():
-                p = BEST_MATCH_DIR / f"{ck}_{dt}.json"
+                p = bm_dir / f"{ck}_{dt}.json"
                 if not p.is_file():
                     continue
                 try:
                     doc = json.loads(p.read_text(encoding="utf-8"))
                     hr = doc.get("hourly") or {}
+                    h_units = doc.get("hourly_units") or {}
+                    w_unit = str(h_units.get("wind_speed_10m") or "km/h").strip().lower()
+                    w_is_mps = w_unit in {"m/s", "ms", "m s-1"}
                     times = hr.get("time") or []
                     for idx, ts in enumerate(times):
                         if not str(ts).startswith(dt):
@@ -607,19 +619,106 @@ def _load_hot_d1_and_sat(
                             arr = hr.get(src_k)
                             if isinstance(arr, list) and idx < len(arr) and arr[idx] is not None:
                                 vf = float(arr[idx])
-                                row[dst_k] = (vf / 3.6) if src_k == "wind_speed_10m" else vf
+                                if src_k == "wind_speed_10m" and not w_is_mps:
+                                    vf /= 3.6
+                                row[dst_k] = vf
                         if row:
                             for st in sts_ck:
                                 d1_by_sd[(st, dt)][hh].update(row)
                 except Exception:
                     continue
 
-    # Primary layer: PhysicalSourceStore facts indexed in `/Users/xiong/weather_hot/mos_facts_index/*_v3.sqlite`
+    # Layer 2: local SSD train.db (`forecast_d1_hourly` + `sw_measured_hourly`) for `<= 2026-12-09`
+    if d_lo <= "2026-12-09" and TRAIN_D1_DB.is_file():
+        con_tr = ro_connect(TRAIN_D1_DB)
+        try:
+            tr_lo = (date.fromisoformat(d_lo) - timedelta(days=1)).isoformat() + "T00:00:00Z"
+            tr_hi = min("2026-12-09T23:59:59Z", (date.fromisoformat(d_hi) + timedelta(days=1)).isoformat() + "T23:59:59Z")
+            vmap_tr = {
+                "temperature_2m": "temp",
+                "shortwave_radiation": "sw",
+                "cloud_cover": "cloud_pct",
+                "dew_point_2m": "dew_c",
+                "relative_humidity_2m": "rh_pct",
+                "wind_speed_10m": "wind_mps",
+            }
+            tr_utc_by_st_var: dict[tuple[str, str], dict[float, float]] = defaultdict(dict)
+            for st_r, v_utc, var_r, val_r in con_tr.execute(
+                """
+                SELECT station, valid_utc, variable, value
+                FROM forecast_d1_hourly
+                WHERE valid_utc >= ? AND valid_utc <= ?
+                  AND variable IN ('temperature_2m','shortwave_radiation','cloud_cover','dew_point_2m','relative_humidity_2m','wind_speed_10m')
+                """,
+                (tr_lo, tr_hi),
+            ):
+                st_u = str(st_r or "").upper()
+                if st_u not in tz_cache or val_r is None or var_r not in vmap_tr:
+                    continue
+                vf = float(val_r)
+                if var_r == "wind_speed_10m":
+                    vf /= 3.6
+                ts_v = _parse_iso_ts(str(v_utc))
+                tr_utc_by_st_var[(st_u, vmap_tr[var_r])][ts_v] = vf
+                dt_loc = datetime.fromtimestamp(ts_v, tz=timezone.utc).astimezone(tz_cache[st_u])
+                d_l = dt_loc.date().isoformat()
+                if dt_loc.minute == 0 and d_lo <= d_l <= d_hi:
+                    d1_by_sd[(st_u, d_l)][dt_loc.hour][vmap_tr[var_r]] = vf
+
+            # Populate half-hour settlement zones (e.g. VILK/VECC UTC+5:30) via exact ±30m average
+            for st_u, tz_o in tz_cache.items():
+                for d_l in bm_days:
+                    if d_l > "2026-12-09":
+                        continue
+                    d_o = date.fromisoformat(d_l)
+                    t0_ts = datetime(d_o.year, d_o.month, d_o.day, 0, 0, tzinfo=tz_o).timestamp()
+                    if int(round(t0_ts)) % 3600 == 0:
+                        continue
+                    for hh in range(24):
+                        at_ts = datetime(d_o.year, d_o.month, d_o.day, hh, 0, tzinfo=tz_o).timestamp()
+                        for out_k in ("temp", "sw", "cloud_pct", "dew_c", "rh_pct", "wind_mps"):
+                            mp_sv = tr_utc_by_st_var.get((st_u, out_k))
+                            if mp_sv and (at_ts - 1800.0) in mp_sv and (at_ts + 1800.0) in mp_sv:
+                                d1_by_sd[(st_u, d_l)][hh][out_k] = 0.5 * (
+                                    mp_sv[at_ts - 1800.0] + mp_sv[at_ts + 1800.0]
+                                )
+
+            for st_r, h_utc, sw_v in con_tr.execute(
+                """
+                SELECT station, hour_utc, sw_wm2
+                FROM sw_measured_hourly
+                WHERE hour_utc >= ? AND hour_utc <= ?
+                  AND sw_wm2 IS NOT NULL
+                """,
+                (tr_lo, tr_hi),
+            ):
+                st_u = str(st_r or "").upper()
+                if st_u not in tz_cache:
+                    continue
+                dt_loc = _parse_iso_dt(str(h_utc)).astimezone(tz_cache[st_u])
+                d_l = dt_loc.date().isoformat()
+                if d_lo <= d_l <= d_hi:
+                    sat_by_sd[(st_u, d_l)][dt_loc.hour] = float(sw_v)
+        finally:
+            con_tr.close()
+
+    # Layer 1 (highest priority): PhysicalSourceStore facts & raw D-1 blobs (`objects/<sha256>.blob`)
     def _find_fact(fk_l: str) -> Path | None:
         p1 = PIE_FACTS_DIR / f"{fk_l}.json"
         if p1.is_file():
             return p1
         p2 = PIE_FACTS_DIR / fk_l[:2] / f"{fk_l}.json"
+        if p2.is_file():
+            return p2
+        return None
+
+    def _find_blob(sha_l: str) -> Path | None:
+        if not sha_l:
+            return None
+        p1 = PIE_OBJECTS_DIR / f"{sha_l}.blob"
+        if p1.is_file():
+            return p1
+        p2 = PIE_OBJECTS_DIR / sha_l[:2] / f"{sha_l}.blob"
         if p2.is_file():
             return p2
         return None
@@ -661,10 +760,56 @@ def _load_hot_d1_and_sat(
                 continue
             try:
                 doc = json.loads(fp.read_text(encoding="utf-8"))
-                dv = ((doc.get("facts") or {}).get("decoded_values") or {}).get(st) or {}
-                if not dv:
-                    continue
+                facts_obj = doc.get("facts") or {}
                 tz = tz_cache[st]
+                # 1) Decode all 6 `*_previous_day1` quantities from raw `objects/<source_object_sha256>.blob`
+                #    identically to `mos_forecast_reference.read_forecast` (`facts.decoded_values` only holds `swr`).
+                sha_raw = str(facts_obj.get("source_object_sha256") or "").strip().lower()
+                bp = _find_blob(sha_raw)
+                if bp is not None:
+                    bdoc = json.loads(bp.read_text(encoding="utf-8"))
+                    hr_b = bdoc.get("hourly") or {}
+                    units_b = bdoc.get("hourly_units") or {}
+                    times_b = hr_b.get("time") or []
+                    ts_to_i: dict[float, int] = {}
+                    for i_t, t_str in enumerate(times_b):
+                        if t_str is not None:
+                            ts_to_i[_parse_iso_ts(str(t_str))] = i_t
+                    d_td = date.fromisoformat(td)
+                    for src_k, out_k in (
+                        ("temperature_2m_previous_day1", "temp"),
+                        ("shortwave_radiation_previous_day1", "sw"),
+                        ("cloud_cover_previous_day1", "cloud_pct"),
+                        ("dew_point_2m_previous_day1", "dew_c"),
+                        ("relative_humidity_2m_previous_day1", "rh_pct"),
+                        ("wind_speed_10m_previous_day1", "wind_mps"),
+                    ):
+                        arr_b = hr_b.get(src_k)
+                        if not isinstance(arr_b, list) or len(arr_b) != len(times_b):
+                            continue
+                        u_str = str(units_b.get(src_k) or "").strip().lower()
+                        wind_div_kmh = (out_k == "wind_mps") and (u_str in {"km/h", "kmh"})
+                        for hh_loc in range(24):
+                            at_ts = datetime(d_td.year, d_td.month, d_td.day, hh_loc, 0, tzinfo=tz).timestamp()
+                            val_f: float | None = None
+                            if at_ts in ts_to_i:
+                                v_raw = arr_b[ts_to_i[at_ts]]
+                                if v_raw is not None:
+                                    val_f = float(v_raw)
+                            elif (at_ts - 1800.0) in ts_to_i and (at_ts + 1800.0) in ts_to_i:
+                                v0 = arr_b[ts_to_i[at_ts - 1800.0]]
+                                v1 = arr_b[ts_to_i[at_ts + 1800.0]]
+                                if v0 is not None and v1 is not None:
+                                    val_f = 0.5 * (float(v0) + float(v1))
+                            if val_f is not None and math.isfinite(val_f):
+                                if out_k == "cloud_pct" and val_f <= 1.05 and u_str not in {"%"}:
+                                    val_f *= 100.0
+                                elif wind_div_kmh:
+                                    val_f /= 3.6
+                                d1_by_sd[(st, td)][hh_loc][out_k] = val_f
+
+                # 2) Overlay `decoded_values` (e.g. `swr` or legacy decoded variables)
+                dv = (facts_obj.get("decoded_values") or {}).get(st) or {}
                 for vk, out_k in (
                     ("swr", "sw"),
                     ("temperature_2m", "temp"),
@@ -899,7 +1044,7 @@ def _load_native_runs_by_day_ro(
 
 def sync_incremental_closed_day_rows(
     *,
-    shape_aggregation_mode: str = SHAPE_AGGREGATION_DELTA_STITCH_V3,
+    shape_aggregation_mode: str = SHAPE_AGGREGATION_DELTA_STITCH_V4_P5,
     feature_profile: str = seb_p1.V36_FEATURE_PROFILE,
     cache_path: Path = INCREMENTAL_ROWS_CACHE_PKL,
     ssot_db: Path = SSOT_DB,
@@ -930,10 +1075,11 @@ def sync_incremental_closed_day_rows(
                 and doc.get("feature_profile") == feature_profile
                 and isinstance(doc.get("rows_by_day"), dict)
             ):
-                sample_ok = True
+                stats_prev = doc.get("stats") if isinstance(doc.get("stats"), Mapping) else {}
+                sample_ok = bool(stats_prev.get("d1_raw_blob_v2") == 1)
                 for _rl in doc["rows_by_day"].values():
                     if isinstance(_rl, list) and _rl:
-                        sample_ok = "dtr_fc_c" in (_rl[0].get("state") or {})
+                        sample_ok = sample_ok and ("dtr_fc_c" in (_rl[0].get("state") or {}))
                         break
                 if sample_ok:
                     cached_fp_matched = bool(doc.get("p0_corpus_fingerprint") == p0_fp)
@@ -959,7 +1105,7 @@ def sync_incremental_closed_day_rows(
                         "feature_profile": feature_profile,
                         "days": sorted(existing_rows_by_day.keys()),
                         "rows_by_day": existing_rows_by_day,
-                        "stats": {},
+                        "stats": {"d1_raw_blob_v2": 1},
                     },
                     protocol=pickle.HIGHEST_PROTOCOL,
                 )
@@ -1218,13 +1364,38 @@ def sync_incremental_closed_day_rows(
                 ex_idx = [bi for bi, b in enumerate(ordered) if b in ex_names]
 
                 # Hydrate canonical v37.1 (`lo_6h`, `upwind_kt_40km_gsol`) & v37.2 (`dt_1h_c`, `fast4_nwp_phi`)
+                kt_primary_db = KT_RING_LIVE_DB if KT_RING_LIVE_DB.is_file() else (
+                    KT_RING_BACKFILL_DB if KT_RING_BACKFILL_DB.is_file() else None
+                )
                 kt_store.hydrate_v37_1_live_state_ro_safe(
                     st_v,
                     station_id=station,
                     obs_utc=obs_ceil_ts,
-                    kt_ring_db_path=KT_RING_LIVE_DB if KT_RING_LIVE_DB.is_file() else None,
+                    kt_ring_db_path=kt_primary_db,
                     archive_db_path=ARCHIVE_DB,
                 )
+                if (
+                    abs(float(st_v.get("upwind_kt_40km_gsol") or 0.0)) <= 1e-12
+                    and KT_RING_BACKFILL_DB.is_file()
+                    and kt_primary_db != KT_RING_BACKFILL_DB
+                ):
+                    tau24_fb = st_v.get("tau_24h", st_v.get("tau"))
+                    rem24_fb = (
+                        1.0 - max(0.0, min(1.0, float(tau24_fb)))
+                        if (tau24_fb is not None and math.isfinite(float(tau24_fb)))
+                        else None
+                    )
+                    upw_fb = kt_store.resolve_live_upwind_kt_40km_gsol_safe(
+                        station_id=station,
+                        obs_utc=obs_ceil_ts,
+                        wind_dir_deg=st_v.get("wdir_obs_deg"),
+                        wind_spd_ms=st_v.get("wspd_obs_ms"),
+                        rem_24=rem24_fb,
+                        solar_elev_deg=st_v.get("solar_elev_deg"),
+                        db_path=KT_RING_BACKFILL_DB,
+                    )
+                    if abs(float(upw_fb)) > 1e-12:
+                        st_v["upwind_kt_40km_gsol"] = round(float(upw_fb), 6)
                 f4_live.hydrate_v37_2_live_state_ro_safe(
                     st_v,
                     station_id=station,
@@ -1293,6 +1464,7 @@ def sync_incremental_closed_day_rows(
             merged_by_day[d] = r_list
     merged_by_day = {d: merged_by_day[d] for d in sorted(merged_by_day) if d >= cutoff_keep}
 
+    stats["d1_raw_blob_v2"] = 1
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_p = cache_path.with_suffix(".pkl.tmp")
     payload = {

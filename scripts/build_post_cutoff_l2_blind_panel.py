@@ -484,6 +484,59 @@ def build_post_cutoff_l2_panel(
         con_s.close()
 
     # Build normalized replay frame dicts for fetched P1 rowids + `sd_meta`
+    # Charter 255 guard: homogeneously rescore historical cross-version envelopes through the active production
+    # artifact (`Stage-A + Stage-B`) via `incremental_closed_days` strict-as-of rows + causal OU2D Kalman,
+    # while attaching `infer_kw_base` and recording `historical_served_seb_version` for audit.
+    from bayes_basket_target import incremental_closed_days as icd_mod  # noqa: PLC0415
+    from bayes_basket_target import p2_intraday_kalman as p2_kf_mod  # noqa: PLC0415
+    from bayes_basket_target import seb_bayes_p1 as seb_p1_mod  # noqa: PLC0415
+    from bayes_basket_target import stage_b_runtime as sb_rt_mod  # noqa: PLC0415
+    from bayes_basket_target.metar_trajectory import hard_bound_excluded_buckets as hb_excl_mod  # noqa: PLC0415
+
+    active_base_art = json.loads(Path(cut_info["artifact_path"]).read_text(encoding="utf-8"))
+    active_art, active_sb_meta = sb_rt_mod.maybe_overlay_active_stage_b(active_base_art)
+    active_art_ver = str(active_art.get("posterior_version") or active_art.get("artifact_version") or "")
+    active_feat_prof = str(active_art.get("feature_profile") or "")
+
+    inc_sync = icd_mod.sync_incremental_closed_day_rows(force_rebuild=False)
+    inc_lookup: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for r_inc in inc_sync.get("rows") or ():
+        k_inc = (str(r_inc["st"]).upper(), str(r_inc["day"]), int(r_inc["H"]))
+        if k_inc not in inc_lookup:
+            inc_lookup[k_inc] = r_inc
+
+    inc_kf_by_mode: dict[str, dict[tuple[str, str, int], tuple[float, float, float]]] = {}
+    if inc_lookup:
+        inc_keys = sorted(inc_lookup.keys())
+        packed_inc = p2_kf_mod.pack_causal_trajectories(
+            np.array([k[0] for k in inc_keys], dtype=object),
+            np.array([k[1] for k in inc_keys], dtype=object),
+            np.array([int(k[2]) for k in inc_keys], dtype=np.int32),
+            np.array([float(inc_lookup[k]["state"]["eff_local_hour"]) for k in inc_keys], dtype=np.float64),
+            np.array([float(inc_lookup[k]["state"]["t_obs_c"]) for k in inc_keys], dtype=np.float64),
+            np.array(
+                [float(inc_lookup[k]["state"]["t_obs_c"]) - float(inc_lookup[k]["state"]["t_dev_c"]) for k in inc_keys],
+                dtype=np.float64,
+            ),
+        )
+        for m_nm in ("FULL_SAT", "METAR_ONLY_NO_SAT"):
+            if seb_p1_mod.resolve_mode_stage_a_physics_schema(active_art, m_nm) != seb_p1_mod.STAGE_A_PHYSICS_SCHEMA_V34:
+                continue
+            p2_p = active_art["modes"][m_nm]["v34_0_p2_kalman_params"]
+            kf_i = p2_kf_mod.run_causal_ou2d_kalman(
+                packed_inc,
+                float(p2_p["lam"]),
+                float(p2_p["kap"]),
+                float(p2_p["s_bet"]),
+                float(p2_p["r_obs"]),
+                prior_nis_df=float(p2_p.get("prior_nis_df", 2.0)),
+            )
+            inc_kf_by_mode[m_nm] = {
+                kk: (float(kf_i["b_hat"][ii]), float(kf_i["v_hat"][ii]), float(kf_i["nis"][ii]))
+                for ii, kk in enumerate(inc_keys)
+            }
+
+    n_homog_rescored = 0
     frame_by_rid: dict[int, dict[str, Any]] = {}
     sd_ladder: dict[tuple[str, str], dict[str, Any]] = {}
     for rid, item in raw_p1_by_rid.items():
@@ -575,42 +628,131 @@ def build_post_cutoff_l2_panel(
             else None
         )
 
+        hist_served_ver = str(seb.get("posterior_version") or "")
+        ev_mode_f = str(seb.get("evidence_mode") or "FULL_SAT")
+        infer_kw_base_pc: dict[str, Any] | None = None
+        r_inc_m = inc_lookup.get((item["station_id"], item["event_date"], int(ev_h_val))) if ev_h_val is not None else None
+        if r_inc_m is not None:
+            s_inc = dict(r_inc_m["state"])
+            s_inc["feature_profile"] = active_feat_prof
+            ev_mode_inc = "FULL_SAT" if bool(r_inc_m.get("has_full_sat", True)) else "METAR_ONLY_NO_SAT"
+            kf_tup = (inc_kf_by_mode.get(ev_mode_inc) or {}).get((item["station_id"], item["event_date"], int(ev_h_val)))
+            if kf_tup is not None:
+                s_inc["kalman_b_hat"], s_inc["kalman_v_hat"], s_inc["kalman_nis"] = kf_tup
+            iv_dict_f = dict(zip(ordered, p0_rec["intervals"]))
+            hi_map_f = {b: iv_dict_f[b][1] for b in ordered}
+            p0_u_f = [max(0.0, float(p0_rec["p0_probs"].get(b, 0.0))) for b in ordered]
+            s0_f = sum(p0_u_f)
+            if s0_f > 1e-12:
+                p0_u_f = [x / s0_f for x in p0_u_f]
+                hb_eff_f = max(hb_f, float(r_inc_m.get("hard_bound_c") if r_inc_m.get("hard_bound_c") is not None else rm_f))
+                ex_keys_f = set(hb_excl_mod(ordered, hi_map_f, hb_eff_f))
+                ex_idx_f = sorted(set(ex_idx) | {i for i, b in enumerate(ordered) if b in ex_keys_f})
+                if len(ex_idx_f) < len(ordered):
+                    try:
+                        kw_pc = seb_p1_mod.build_canonical_infer_kwargs(
+                            artifact=active_art,
+                            station_id=item["station_id"],
+                            event_date=item["event_date"],
+                            evidence_mode=ev_mode_inc,
+                            ordered_buckets=ordered,
+                            bucket_intervals_c=iv_dict_f,
+                            prior_p0=p0_u_f,
+                            p0_mu_c=p0_mu_c,
+                            excluded_indices=ex_idx_f,
+                            seb_state=s_inc,
+                            rmax_c=hb_eff_f,
+                            cool_from_peak_c=float(s_inc["cool_day_c"]),
+                            hours_since_peak=float(s_inc["hrs_since_day_peak"]),
+                        )
+                        res_pc = seb_p1_mod.infer(**kw_pc)
+                        infer_kw_base_pc = {
+                            kk: vv
+                            for kk, vv in kw_pc.items()
+                            if kk not in ("artifact", "ordered_buckets", "bucket_intervals_c", "prior_p0", "intraday_obs_series")
+                        }
+                        # Charter 255: eliminate cross-version cutover mixing by serving homogeneous active-chain strict-as-of outputs
+                        p1_vec = [float(x) for x in res_pc["probabilities_vec"]]
+                        pseb_vec = [float(x) for x in res_pc["canonical_pseb_vec"]]
+                        ev_mode_f = ev_mode_inc
+                        ex_idx = ex_idx_f
+                        hb_f = hb_eff_f
+                        e_disc_pc = float(
+                            seb_p1_mod.compute_discrete_bucket_expectation_c(
+                                ordered_buckets=ordered,
+                                bucket_intervals_c=iv_dict_f,
+                                probabilities_vec=pseb_vec,
+                            )
+                        )
+                        imp_c = e_disc_pc
+                        delta_c = float(e_disc_pc - p0_mu_c)
+                        seb = {
+                            **seb,
+                            "posterior_version": active_art_ver,
+                            "tau": float(res_pc["tau"]),
+                            "mu_fut_c": float(res_pc["mu_fut_c"]),
+                            "sigma_fut_c": float(res_pc["sigma_fut_c"]),
+                            "sigma_fut_eff_c": float(res_pc["sigma_fut_eff_c"]),
+                            "nu": float(res_pc["nu"]),
+                            "rad_forcing_c": float(res_pc["rad_forcing_c"]),
+                            "wind_forcing_c": float(res_pc["wind_forcing_c"]),
+                            "upper_air_forcing_c": float(res_pc["upper_air_forcing_c"]),
+                            "shallow_inv_forcing_c": float(res_pc["shallow_inv_forcing_c"]),
+                            "snow_melt_pin": float(res_pc["snow_melt_pin"]),
+                            "rem_climb_c": float(res_pc["rem_climb_c"]),
+                            "p_peak_locked": float(res_pc["p_peak_locked"]),
+                        }
+                        if s_inc.get("hours_to_peak_true") is not None:
+                            h2p_v = float(s_inc["hours_to_peak_true"])
+                        if s_inc.get("peak_regime_true"):
+                            pk_reg = str(s_inc["peak_regime_true"])
+                        if s_inc.get("post_pk_adv_true") is not None:
+                            padv_v = float(s_inc["post_pk_adv_true"])
+                        n_homog_rescored += 1
+                    except Exception:
+                        infer_kw_base_pc = None
+
+        extra_pc = {
+            "p0_probs": dict(p0_rec["p0_probs"]),
+            "p0_decision_ts": float(p0_rec["decision_ts"]),
+            "p1_decision_ts": float(item["decision_ts"]),
+            "evidence_hour": ev_h_val,
+            "served_seb_version": str(seb.get("posterior_version") or ""),
+            "historical_served_seb_version": hist_served_ver,
+            "evidence_mode": ev_mode_f,
+            "ex_idx": ex_idx,
+            "rmax_c": rm_f,
+            "hard_bound_c": hb_f,
+            "raw_cool_c": cool_f,
+            "p0_mu_c": p0_mu_c,
+            "eff_local_hour": eff_lh,
+            "tau": float(seb.get("tau") or 0.0),
+            "hours_to_peak": float(h2p_v) if h2p_v is not None else 0.0,
+            "peak_regime": pk_reg,
+            "post_pk_adv": float(padv_v) if padv_v is not None else 0.0,
+            "mu_fut_c": float(seb.get("mu_fut_c") if seb.get("mu_fut_c") is not None else p0_mu_c),
+            "sigma_fut_c": float(seb.get("sigma_fut_c") or 1.0),
+            "sigma_fut_eff_c": float(seb.get("sigma_fut_eff_c") or seb.get("sigma_fut_c") or 1.0),
+            "nu": float(seb.get("nu") or 6.0),
+            "delta_total_c": delta_c,
+            "implied_tmax_c": imp_c,
+            "rad_forcing_c": float(seb.get("rad_forcing_c") or 0.0),
+            "wind_forcing_c": float(seb.get("wind_forcing_c") or 0.0),
+            "upper_air_forcing_c": float(seb.get("upper_air_forcing_c") or 0.0),
+            "shallow_inv_forcing_c": float(seb.get("shallow_inv_forcing_c") or 0.0),
+            "snow_melt_pin": float(seb.get("snow_melt_pin") or 0.0),
+            "rem_climb_c": float(seb.get("rem_climb_c") or 0.0),
+            "p_peak_locked": float(seb.get("p_peak_locked") or 0.0),
+        }
+        if infer_kw_base_pc is not None:
+            extra_pc["infer_kw_base"] = infer_kw_base_pc
+
         frame_by_rid[rid] = b29.sync_clob_replay_frame(
             {},
             ordered_buckets=ordered,
             p1_vec=p1_vec,
             pseb_vec=pseb_vec,
-            extra_fields={
-                "p0_probs": dict(p0_rec["p0_probs"]),
-                "p0_decision_ts": float(p0_rec["decision_ts"]),
-                "p1_decision_ts": float(item["decision_ts"]),
-                "evidence_hour": ev_h_val,
-                "served_seb_version": str(seb.get("posterior_version") or ""),
-                "evidence_mode": str(seb.get("evidence_mode") or "FULL_SAT"),
-                "ex_idx": ex_idx,
-                "rmax_c": rm_f,
-                "hard_bound_c": hb_f,
-                "raw_cool_c": cool_f,
-                "p0_mu_c": p0_mu_c,
-                "eff_local_hour": eff_lh,
-                "tau": float(seb.get("tau") or 0.0),
-                "hours_to_peak": float(h2p_v) if h2p_v is not None else 0.0,
-                "peak_regime": pk_reg,
-                "post_pk_adv": float(padv_v) if padv_v is not None else 0.0,
-                "mu_fut_c": float(seb.get("mu_fut_c") if seb.get("mu_fut_c") is not None else p0_mu_c),
-                "sigma_fut_c": float(seb.get("sigma_fut_c") or 1.0),
-                "sigma_fut_eff_c": float(seb.get("sigma_fut_eff_c") or seb.get("sigma_fut_c") or 1.0),
-                "nu": float(seb.get("nu") or 6.0),
-                "delta_total_c": delta_c,
-                "implied_tmax_c": imp_c,
-                "rad_forcing_c": float(seb.get("rad_forcing_c") or 0.0),
-                "wind_forcing_c": float(seb.get("wind_forcing_c") or 0.0),
-                "upper_air_forcing_c": float(seb.get("upper_air_forcing_c") or 0.0),
-                "shallow_inv_forcing_c": float(seb.get("shallow_inv_forcing_c") or 0.0),
-                "snow_melt_pin": float(seb.get("snow_melt_pin") or 0.0),
-                "rem_climb_c": float(seb.get("rem_climb_c") or 0.0),
-                "p_peak_locked": float(seb.get("p_peak_locked") or 0.0),
-            },
+            extra_fields=extra_pc,
         )
     del raw_p1_by_rid
 
@@ -770,6 +912,8 @@ def build_post_cutoff_l2_panel(
             "n_bound_exact_h": n_bound_exact_h,
             "n_bound_lag1": n_bound_lag1,
             "n_unready_skipped": n_unready_skipped,
+            "n_homogeneous_active_rescored": n_homog_rescored,
+            "charter_255_homogeneous_rescore_v1": True,
         },
     }
 
@@ -830,6 +974,7 @@ def sync_post_cutoff_l2_panel(
                 man.get("active_artifact_sha256") == cut_info["artifact_sha256"]
                 and man.get("effective_blind_cutoff") == cut_info["effective_blind_cutoff"]
                 and man.get("oos_status") == "STRICT_POST_CUTOFF_OOS"
+                and bool((man.get("binding_stats") or {}).get("charter_255_homogeneous_rescore_v1"))
                 and int(man.get("n_ssot_settled_scopes") or sum((man.get("station_counts_by_day") or {}).values())) >= len(settled)
             ):
                 return {"ok": True, "skipped": True, "manifest": man}

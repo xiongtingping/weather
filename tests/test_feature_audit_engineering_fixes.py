@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -173,3 +174,108 @@ def test_shape_aggregation_mode_v4_p5_recognition() -> None:
         seb_p1.FEATURE_PROFILE_V35_WN3_T4_ABC_S1B_K1,
         seb_p1.FEATURE_PROFILE_V36_WN3_T4_ABC_EF_S1B_K1,
     )
+
+
+def test_incremental_d1_raw_blob_extracts_wind_mps_and_half_hour_zone(tmp_path: Path) -> None:
+    """Verify `_load_hot_d1_and_sat` decodes all 6 `*_previous_day1` fields from `objects/<sha>.blob` (including UTC+5:30)."""
+    import hashlib
+    import json
+    from bayes_basket_target import incremental_closed_days as icd
+
+    pie_root = tmp_path / "pie"
+    facts_dir = pie_root / "facts"
+    objs_dir = pie_root / "objects"
+    idx_dir = tmp_path / "idx"
+    facts_dir.mkdir(parents=True)
+    objs_dir.mkdir(parents=True)
+    idx_dir.mkdir(parents=True)
+
+    times = [f"2026-12-19T{h:02d}:00" for h in range(24)] + [f"2026-12-20T{h:02d}:00" for h in range(24)]
+    n_t = len(times)
+    blob_payload = {
+        "timezone": "UTC",
+        "utc_offset_seconds": 0,
+        "hourly_units": {
+            "time": "iso8601",
+            "temperature_2m_previous_day1": "°C",
+            "shortwave_radiation_previous_day1": "W/m²",
+            "cloud_cover_previous_day1": "%",
+            "dew_point_2m_previous_day1": "°C",
+            "relative_humidity_2m_previous_day1": "%",
+            "wind_speed_10m_previous_day1": "m/s",
+        },
+        "hourly": {
+            "time": times,
+            "temperature_2m_previous_day1": [15.0 + 0.2 * i for i in range(n_t)],
+            "shortwave_radiation_previous_day1": [100.0 + i for i in range(n_t)],
+            "cloud_cover_previous_day1": [40.0 for _ in range(n_t)],
+            "dew_point_2m_previous_day1": [8.0 for _ in range(n_t)],
+            "relative_humidity_2m_previous_day1": [65.0 for _ in range(n_t)],
+            "wind_speed_10m_previous_day1": [2.0 + 0.1 * i for i in range(n_t)],
+        },
+    }
+    raw_bytes = json.dumps(blob_payload).encode("utf-8")
+    obj_sha = hashlib.sha256(raw_bytes).hexdigest()
+    (objs_dir / f"{obj_sha}.blob").write_bytes(raw_bytes)
+
+    fk_eglc = "a" * 64
+    fk_vilk = "b" * 64
+    for fk, st in ((fk_eglc, "EGLC"), (fk_vilk, "VILK")):
+        (facts_dir / f"{fk}.json").write_text(
+            json.dumps({"facts": {"source_object_sha256": obj_sha, "decoded_values": {st: {"swr": None}}}}),
+            encoding="utf-8",
+        )
+
+    db_p = idx_dir / "facts_index_test_v3.sqlite"
+    # Ensure >= 32768 bytes so `_load_hot_d1_and_sat` glob filter includes it
+    con = sqlite3.connect(db_p)
+    con.execute("CREATE TABLE fact_index (fact_key BLOB, kind INTEGER, station_id TEXT, target_date TEXT, valid_end_utc TEXT)")
+    con.execute("CREATE TABLE pad (blob_pad TEXT)")
+    con.execute("INSERT INTO pad VALUES (?)", ("x" * 40000,))
+    con.execute("INSERT INTO fact_index VALUES (X'" + fk_eglc + "', 1, 'EGLC', '2026-12-20', NULL)")
+    con.execute("INSERT INTO fact_index VALUES (X'" + fk_vilk + "', 1, 'VILK', '2026-12-20', NULL)")
+    con.commit()
+    con.close()
+
+    orig_facts, orig_objs, orig_idx, orig_bms, orig_tr = (
+        icd.PIE_FACTS_DIR,
+        icd.PIE_OBJECTS_DIR,
+        icd.MOS_FACTS_INDEX_DIR,
+        icd.BEST_MATCH_DIRS,
+        icd.TRAIN_D1_DB,
+    )
+    try:
+        icd.PIE_FACTS_DIR = facts_dir
+        icd.PIE_OBJECTS_DIR = objs_dir
+        icd.MOS_FACTS_INDEX_DIR = idx_dir
+        icd.BEST_MATCH_DIRS = ()
+        icd.TRAIN_D1_DB = tmp_path / "nonexistent_train.db"
+        d1_m, _ = icd._load_hot_d1_and_sat(
+            {"EGLC": {"latitude": 51.5, "longitude": 0.05}, "VILK": {"latitude": 26.76, "longitude": 80.88}},
+            {"EGLC": "Europe/London", "VILK": "Asia/Kolkata"},
+            "2026-12-20",
+            "2026-12-20",
+        )
+    finally:
+        icd.PIE_FACTS_DIR, icd.PIE_OBJECTS_DIR, icd.MOS_FACTS_INDEX_DIR, icd.BEST_MATCH_DIRS, icd.TRAIN_D1_DB = (
+            orig_facts,
+            orig_objs,
+            orig_idx,
+            orig_bms,
+            orig_tr,
+        )
+
+    # EGLC 12:00 UTC is index 36 -> wind_mps = 2.0 + 3.6 = 5.6 m/s (NOT divided by 3.6!)
+    assert d1_m[("EGLC", "2026-12-20")][12]["wind_mps"] == pytest.approx(5.6)
+    # VILK 12:00 IST is 06:30 UTC -> average of index 30 (5.0) and index 31 (5.1) = 5.05 m/s
+    assert d1_m[("VILK", "2026-12-20")][12]["wind_mps"] == pytest.approx(5.05)
+
+
+def test_corpus_sync_sidecars_include_hours_to_peak_and_default_v4_p5_shape() -> None:
+    import inspect
+    from bayes_basket_target import incremental_closed_days as icd
+    from bayes_basket_target import stage_a_corpus_sync as cs
+
+    assert "hours_to_peak" in cs.SIDECAR_KEYS
+    sig = inspect.signature(icd.sync_incremental_closed_day_rows)
+    assert sig.parameters["shape_aggregation_mode"].default == icd.SHAPE_AGGREGATION_DELTA_STITCH_V4_P5

@@ -1350,7 +1350,103 @@ def is_zero_leakage_panel_in_sync(
             "manifest_p0_v17_7_homologous_60d": bool(man.get("p0_v17_7_homologous_60d", False)),
             "manifest_p0_rolling_window_days": int(man.get("p0_rolling_window_days") or 0),
         }
+    if not bool(man.get("rows29_fc_wspd_hydrated_v1")):
+        return False, {
+            "reason": "rows29_fc_wspd_missing",
+            "manifest_rows29_fc_wspd_hydrated_v1": False,
+        }
     return True, man
+
+
+def repair_rows29_missing_fc_wspd_in_place(
+    *,
+    out_pkl: Path = OUT_PKL,
+    out_manifest: Path = OUT_MANIFEST,
+    p0_corpus_fp: str = "",
+    p0_trigger_sha: str = "",
+) -> dict[str, Any]:
+    """Deterministically hydrate missing `fc_wspd_ms` & `wspd_anom_ms` on `rows_29` (`2026-11-17..12-15`) from local SSD D-1 stores."""
+    from bayes_basket_target import incremental_closed_days as icd  # noqa: PLC0415
+
+    if not out_pkl.is_file():
+        return {"ok": False, "reason": "panel_missing"}
+    scon = ro_connect(SSOT_DB)
+    try:
+        tz_map = dict(
+            scon.execute(
+                "SELECT station_id, settlement_timezone FROM calibration_station_market_timezone_binding WHERE station_id != '' AND station_id != '*'"
+            )
+        )
+    finally:
+        scon.close()
+    meta_all = json.loads(b83.META_PATH.read_text(encoding="utf-8"))["stations"]
+    d1_29, _ = icd._load_hot_d1_and_sat(meta_all, tz_map, "2026-11-17", "2026-12-15")
+
+    pdoc = pickle.loads(out_pkl.read_bytes())
+    n_r29_fixed = 0
+    n_early_fixed = 0
+
+    def _patch_state_wind(st_code: str, day_s: str, hh: int, st_dict: dict[str, Any]) -> bool:
+        fc_w = (d1_29.get((st_code, day_s)) or {}).get(hh, {}).get("wind_mps")
+        if fc_w is None or not math.isfinite(float(fc_w)):
+            return False
+        st_dict["fc_wspd_ms"] = round(float(fc_w), 4)
+        w_obs = st_dict.get("wspd_obs_ms")
+        has_obs_wind = (
+            w_obs is not None
+            and math.isfinite(float(w_obs))
+            and (
+                float(w_obs) > 0.0
+                or st_dict.get("wdir_obs_deg") is not None
+                or ((st_dict.get("metar_16cat_channels") or {}).get("wind_mps") is not None)
+            )
+        )
+        st_dict["wspd_anom_ms"] = round(float(w_obs) - float(fc_w), 4) if has_obs_wind else None
+        return True
+
+    for r in pdoc.get("rows_29") or ():
+        st_c, d_s, h_i = str(r["st"]).upper(), str(r["day"]), int(r["H"])
+        if "2026-11-17" <= d_s <= "2026-12-15" and isinstance(r.get("state"), dict):
+            if _patch_state_wind(st_c, d_s, h_i, r["state"]):
+                n_r29_fixed += 1
+
+    for (st_k, d_k, h_k), r_e in (pdoc.get("rows_early") or {}).items():
+        st_c, d_s, h_i = str(st_k).upper(), str(d_k), int(h_k)
+        if "2026-11-17" <= d_s <= "2026-12-15" and isinstance(r_e.get("state"), dict):
+            if _patch_state_wind(st_c, d_s, h_i, r_e["state"]):
+                n_early_fixed += 1
+
+    man_cur = json.loads(out_manifest.read_text(encoding="utf-8")) if out_manifest.is_file() else {}
+    aud = dict(pdoc.get("zero_leakage_audit") or man_cur)
+    aud["rows29_fc_wspd_hydrated_v1"] = True
+    aud["n_rows29_fc_wspd_hydrated"] = n_r29_fixed
+    aud["n_rows_early_29_fc_wspd_hydrated"] = n_early_fixed
+    if p0_corpus_fp:
+        pdoc["p0_corpus_fingerprint"] = p0_corpus_fp
+        aud["p0_corpus_fingerprint"] = p0_corpus_fp
+    if p0_trigger_sha:
+        pdoc["p0_trigger_sha256"] = p0_trigger_sha
+        aud["p0_trigger_sha256"] = p0_trigger_sha
+    le1215_now = compute_p0_bounded_le1215_fingerprint()
+    pdoc["p0_bounded_le1215_fp"] = le1215_now
+    aud["p0_bounded_le1215_fp"] = le1215_now
+    pdoc["zero_leakage_audit"] = aud
+
+    tmp_pk = out_pkl.with_suffix(".pkl.tmp")
+    with tmp_pk.open("wb") as fhw:
+        pickle.dump(pdoc, fhw, protocol=pickle.HIGHEST_PROTOCOL)
+    tmp_pk.replace(out_pkl)
+    tmp_mn = out_manifest.with_suffix(".json.tmp")
+    tmp_mn.write_text(json.dumps(aud, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_mn.replace(out_manifest)
+    del pdoc
+    gc.collect()
+    return {
+        "ok": True,
+        "n_rows29_fc_wspd_hydrated": n_r29_fixed,
+        "n_rows_early_29_fc_wspd_hydrated": n_early_fixed,
+        "panel_path": str(out_pkl),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1413,24 +1509,48 @@ def main(argv: list[str] | None = None) -> int:
         if args.check_only:
             print(json.dumps({"ok": False, "action": "stale", **info}, ensure_ascii=False), flush=True)
             return 2
-        # Bounded <= 2026-12-15 fast-forward when only post-12-15 closed days were appended to P0 cache
-        if args.auto and not args.force and info.get("reason") in {"p0_corpus_fingerprint_mismatch", "p0_trigger_sha_mismatch"}:
+        # Bounded <= 2026-12-15 fast-forward / hot `rows_29` D-1 wind hydration without requiring cold HDD
+        if args.auto and not args.force and info.get("reason") in {
+            "p0_corpus_fingerprint_mismatch",
+            "p0_trigger_sha_mismatch",
+            "rows29_fc_wspd_missing",
+        }:
             try:
                 man_cur = json.loads(out_manifest.read_text(encoding="utf-8"))
-                ok_rest, _ = is_zero_leakage_panel_in_sync(
-                    p0_corpus_fp=str(man_cur.get("p0_corpus_fingerprint") or ""),
-                    p0_trigger_sha=str(man_cur.get("p0_trigger_sha256") or ""),
-                    shape_mode=shape_mode,
-                    feature_profile=feature_profile,
-                    shape_skill_path=str(skill_path),
-                    shape_skill_sha256=skill_sha256,
-                    out_pkl=out_pkl,
-                    out_manifest=out_manifest,
+                man_probe = dict(man_cur)
+                man_probe["rows29_fc_wspd_hydrated_v1"] = True
+                tmp_probe_ok = (
+                    str(man_probe.get("shape_mode") or "v2") == str(shape_mode)
+                    and str(man_probe.get("feature_profile") or "") == str(feature_profile)
+                    and (not skill_sha256 or str(man_probe.get("shape_skill_sha256") or "") == str(skill_sha256))
+                    and bool(man_probe.get("p0_full_75d_unified"))
+                    and bool(man_probe.get("p0_v17_7_homologous_60d"))
+                    and man_cur.get("p0_v17_variant") == str(PAS.VARIANT_V17_8)
                 )
-                if ok_rest and man_cur.get("p0_v17_variant") == str(PAS.VARIANT_V17_8):
+                if tmp_probe_ok:
                     le1215_now = compute_p0_bounded_le1215_fingerprint()
                     le_match = man_cur.get("p0_bounded_le1215_fp") in (None, le1215_now)
                     if le_match:
+                        if not bool(man_cur.get("rows29_fc_wspd_hydrated_v1")):
+                            rep_w = repair_rows29_missing_fc_wspd_in_place(
+                                out_pkl=out_pkl,
+                                out_manifest=out_manifest,
+                                p0_corpus_fp=p0_corpus_fp,
+                                p0_trigger_sha=str(args.p0_trigger_sha or ""),
+                            )
+                            if rep_w.get("ok"):
+                                print(
+                                    json.dumps(
+                                        {
+                                            "ok": True,
+                                            "action": "repaired_rows29_fc_wspd_and_fast_forwarded",
+                                            **rep_w,
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                    flush=True,
+                                )
+                                return 0
                         pdoc = pickle.loads(out_pkl.read_bytes())
                         r55 = pdoc.get("rows_55") or ()
                         has_dtr = bool(r55 and "dtr_fc_c" in (r55[0].get("state") or {}))
@@ -1519,8 +1639,9 @@ def main(argv: list[str] | None = None) -> int:
     # 2. Strict D-1 frozen GFS upper-air across ALL 83 days
     gfs_ua = load_strict_gfs_upper_air_24h(tz_map)
 
-    # 3. Load D1/SAT 29d + IODC + Win15 fixed sat clock (strictly excluding evening runtime/best_match fallback)
-    d1_29_all, sat_29_all = b83._load_d1_and_sat_1117_1215(meta_all)
+    # 3. Load D1/SAT 29d (including full 6-field `wind_mps` from train.db/3.6 + PhysicalSourceStore raw blobs)
+    from bayes_basket_target import incremental_closed_days as _icd_d1
+    d1_29_all, sat_29_all = _icd_d1._load_hot_d1_and_sat(meta_all, tz_map, "2026-11-17", "2026-12-15")
     d1_29_by_st: dict[str, dict[str, Any]] = defaultdict(dict)
     sat_29_by_st: dict[str, dict[str, Any]] = defaultdict(dict)
     for (st, d), v in d1_29_all.items():

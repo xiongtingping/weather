@@ -93,8 +93,8 @@ GAMMA_D = 0.00976
 Z_925_M = 760.0
 Z_850_M = 1460.0
 Z_700_M = 3010.0
-TIER_LOW_ELEV_M = 450.0
-TIER_MID_ELEV_M = 1150.0
+TIER_LOW_ELEV_M = float(seb_p1.V34_TIER_LOW_ELEV_M)
+TIER_MID_ELEV_M = float(seb_p1.V34_TIER_MID_ELEV_M)
 RI_C = 0.25
 
 ARRAY_46_KEYS: tuple[str, ...] = (
@@ -156,6 +156,7 @@ SIDECAR_KEYS: tuple[str, ...] = (
     "dt1h",
     "rh_obs_pct",
     "dtr_fc_c",
+    "hours_to_peak",
     "upwind_kt_40km_gsol",
     "fast4_nwp_phi",
     "station_codes",
@@ -397,7 +398,7 @@ def convert_live_rows_to_stage_a_bundle(
         tau_24h = float(sf.get("tau_24h", tau_orig))
         rem_0 = max(0.0, min(1.0, 1.0 - tau_orig))
         rem_24 = max(0.0, min(1.0, 1.0 - tau_24h))
-        act_orig = float(seb_p1._v22_act_envelope(tau_orig)) if hasattr(seb_p1, "_v22_act_envelope") else rem_0
+        act_orig = (0.15 + 0.85 * min(1.0, max(0.0, tau_orig) / 0.18)) * rem_0
 
         t_obs = float(sf["t_obs_c"])
         t_dev = float(sf["t_dev_c"])
@@ -592,7 +593,7 @@ def convert_live_rows_to_stage_a_bundle(
         arr["cfut"][i] = cfut
         arr["tdev"][i] = t_dev
         arr["yday_err"][i] = float(r.get("yday_err", sf.get("yday_err_c", 0.0)))
-        arr["rmax"][i] = hb_src
+        arr["rmax"][i] = float(r["rm"])
         arr["y_true"][i] = float(r["yt"])
         arr["g_m4_sat"][i] = float(sf.get("g_m4_sat", 0.0))
         arr["ua_adv_raw"][i] = float(sf.get("ua_adv_raw", 0.0))
@@ -634,6 +635,11 @@ def convert_live_rows_to_stage_a_bundle(
             sidecars["fast4_nwp_phi"][i] = float(sf["fast4_nwp_phi"])
         if sf.get("dtr_fc_c") is not None and math.isfinite(float(sf["dtr_fc_c"])):
             sidecars["dtr_fc_c"][i] = float(sf["dtr_fc_c"])
+        h2p_sc = sf.get("hours_to_peak")
+        if h2p_sc is not None and math.isfinite(float(h2p_sc)):
+            sidecars["hours_to_peak"][i] = float(h2p_sc)
+        elif tpk_loc is not None and math.isfinite(float(tpk_loc)):
+            sidecars["hours_to_peak"][i] = float(tpk_loc) - float(clock_h)
 
     kt_store.close_cached_ro_connections()
     f4_live.close_cached_connections()
@@ -689,6 +695,8 @@ def _load_seed_2yr_bundle() -> tuple[
     st_idx = np.asarray(corp["arrays"]["st_idx"], dtype=np.int32)
     dates = np.asarray([str(d) for d in corp["dates"]], dtype="<U10")
 
+    _p28_seed = np.clip(np.asarray(corp["arrays"]["phi28_post_pk_p3d_unit"], dtype=np.float64), 1e-8, 1.0 - 1e-8)
+    _h2p_seed = -(0.75 + 0.6 * np.log(_p28_seed / (1.0 - _p28_seed)))
     sidecars: dict[str, np.ndarray] = {
         "wspd_anom_ms": np.full(n_seed, np.nan, dtype=np.float64),
         "dP_syn_dt": np.full(n_seed, np.nan, dtype=np.float64),
@@ -697,6 +705,7 @@ def _load_seed_2yr_bundle() -> tuple[
         "dt1h": np.full(n_seed, np.nan, dtype=np.float64),
         "rh_obs_pct": np.full(n_seed, np.nan, dtype=np.float64),
         "dtr_fc_c": np.full(n_seed, np.nan, dtype=np.float64),
+        "hours_to_peak": _h2p_seed.astype(np.float64),
         "upwind_kt_40km_gsol": np.zeros(n_seed, dtype=np.float64),
         "fast4_nwp_phi": np.zeros(n_seed, dtype=np.float64),
         "station_codes": np.array([st_list[int(i)] for i in st_idx], dtype="<U8"),
@@ -802,9 +811,8 @@ def _load_seed_2yr_bundle() -> tuple[
                 arr["tdev"][idx] = (float(arr["t_obs_c"][idx]) - c_now_new) + (reb_off if abs(reb_off) <= 2.5 else 0.0)
                 dc_rem_new = max(0.0, c_fut_new - c_now_new)
                 arr["phi_29_raw"][idx, 13] = min(dc_rem_new, 10.0) * float(arr["tau_orig"][idx])
-                ef_doc["feat_v36_ef"]["phi_29"][idx, 13] = arr["phi_29_raw"][idx, 13] * float(
-                    ef_doc["aux_2yr_d"]["r_half"][idx]
-                )
+                # `v35_apply_t4_abc_transforms` keeps `phi[13]` on `tau_orig` without `* r_half` scaling!
+                ef_doc["feat_v36_ef"]["phi_29"][idx, 13] = arr["phi_29_raw"][idx, 13]
                 n_realigned += 1
             if n_realigned > 0:
                 ou_p = _resolve_active_ou_kalman_params()
@@ -861,6 +869,7 @@ def sync_stage_a_2yr_corpus(
             mf = json.loads(manifest_json.read_text(encoding="utf-8"))
             if (
                 mf.get("schema") == MANIFEST_SCHEMA
+                and mf.get("d1_blob_and_h2p_v2") is True
                 and str(mf.get("max_day") or "") >= latest_closed_day
                 and int(mf.get("retention_days") or 0) == int(retention_days)
             ):
@@ -879,6 +888,8 @@ def sync_stage_a_2yr_corpus(
 
     have_hot_current = (
         not force_rebuild
+        and manifest_json.is_file()
+        and bool(json.loads(manifest_json.read_text(encoding="utf-8")).get("d1_blob_and_h2p_v2") is True)
         and corpus_pkl.is_file()
         and v36_ef_pkl.is_file()
         and kf_pkl.is_file()
@@ -961,6 +972,10 @@ def sync_stage_a_2yr_corpus(
         min_nd = min(str(r["day"]) for r in new_live_rows)
         max_nd = max(str(r["day"]) for r in new_live_rows)
         ua_24h_new, _ = icd._load_strict_d1_upper_air(tz_map, min_nd, max_nd)
+        import sys as _sys  # noqa: PLC0415
+
+        if str(ROOT / "scripts") not in _sys.path:
+            _sys.path.insert(0, str(ROOT / "scripts"))
         import build_live_regime_l2_v29_panel as b29  # noqa: PLC0415
 
         kt_eval_db = b29.ensure_kt_ring_eval_db()
@@ -1064,6 +1079,7 @@ def sync_stage_a_2yr_corpus(
 
     manifest = {
         "schema": MANIFEST_SCHEMA,
+        "d1_blob_and_h2p_v2": True,
         "updated_at_utc": built_utc,
         "min_day": min_day_f,
         "max_day": max_day_f,
