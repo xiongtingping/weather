@@ -1298,13 +1298,51 @@ def _seed_station_freshness(target_db: Path = DEFAULT_TARGET_DB) -> dict[str, st
         return {}
 
 
+def _seed_metar_only_degraded(
+    stations: object = None,
+    target_db: Path = DEFAULT_TARGET_DB,
+) -> set[tuple[str, str]]:
+    """Seed currently degraded ``METAR_ONLY_NO_SAT`` ``(station_id, event_date)`` pairs
+    from SSOT on startup using ``basket_probability_envelope_station_stage_recency_idx``
+    (48 single-row index seeks, zero table scan) so a cold restart during local evening
+    immediately wakes them as soon as backfilled daytime satellite frames commit."""
+    try:
+        station_ids = sorted(str(s) for s in (stations or ()) if str(s or '').strip())
+        if not station_ids:
+            return set()
+        resolved = Path(target_db).expanduser().resolve(strict=True)
+        with closing(sqlite3.connect('file:' + quote(str(resolved), safe='/') + '?mode=ro', uri=True, timeout=1.0)) as conn:
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('PRAGMA mmap_size=0')
+            out: set[tuple[str, str]] = set()
+            for st in station_ids:
+                row = conn.execute(
+                    "SELECT event_date, posterior_version,"
+                    " json_extract(lineage_json, '$.mos_bayes_evidence_mode')"
+                    " FROM basket_probability_envelope"
+                    " WHERE station_id=? AND stage='P1' AND state='COMMITTED'"
+                    " ORDER BY decision_at_utc DESC LIMIT 1",
+                    (st,),
+                ).fetchone()
+                if (
+                    row is not None
+                    and row[0]
+                    and str(row[1] or '') == P0_MOS_POSTERIOR_VERSION
+                    and str(row[2] or '') == 'METAR_ONLY_NO_SAT'
+                ):
+                    out.add((st, str(row[0])))
+            return out
+    except Exception:
+        return set()
+
+
 class ResidentMOS:
     def __init__(self,config):
         self.config=config;self.ready={};self.pending={};self.last={};self.last_attempt={};self.errors={}
         self.retry_after={}
         self._seed_order=_seed_station_freshness()
         self._obs_woken=set();self._rerun_after_pending=set();self._wake_event=threading.Event()
-        self._past_peak_frozen={}
+        self._past_peak_frozen={};self._metar_only_degraded=_seed_metar_only_degraded((config or {}).get('stations'))
         self.last_status=0;self.status_identity=None;self.last_jaxa_schedule=0.
         self.last_quota_check=0.;self.quota_rebuild=None;self.quota_retry_after=0.
         workers=_max_source_workers(config)
@@ -1385,6 +1423,15 @@ class ResidentMOS:
                     _now_dt=datetime.now(timezone.utc)
                     _lday=_station_local_day(_scope_cfg,now_utc_dt=_now_dt)
                     _ev_mode=((result.get('envelope') or {}).get('lineage') or {}).get('mos_bayes_evidence_mode')
+                    _degraded=getattr(self,'_metar_only_degraded',None)
+                    if _degraded is None:
+                        _degraded=set()
+                        self._metar_only_degraded=_degraded
+                    if _lday:
+                        if _ev_mode == 'METAR_ONLY_NO_SAT':
+                            _degraded.add((station,_lday))
+                        else:
+                            _degraded.discard((station,_lday))
                     if _tz and _lday and _ev_mode != 'METAR_ONLY_NO_SAT':
                         _is_past,_high=_check_station_past_peak(station,_lday,_tz,now_utc_dt=_now_dt)
                         if _is_past and _high is not None:
@@ -1423,6 +1470,11 @@ class ResidentMOS:
             for fkey in list(frozen_map):
                 if active_local_days.get(fkey[0]) != fkey[1]:
                     frozen_map.pop(fkey, None)
+            degraded_map=getattr(self,'_metar_only_degraded',None)
+            if degraded_map:
+                for dkey in list(degraded_map):
+                    if active_local_days.get(dkey[0]) != dkey[1]:
+                        degraded_map.discard(dkey)
             def _refresh_interval_for(st_id: str) -> float:
                 if st_id in obs_woken:
                     return 0.0
@@ -1434,7 +1486,7 @@ class ResidentMOS:
             retry_after_map=getattr(self,'retry_after',{})
             eligible=sorted(
                 (
-                    _station_priority_tier(
+                    1 if (s in obs_woken and s not in PRIORITY_STATIONS) else _station_priority_tier(
                         s,
                         self.config['stations'].get(s),
                         now_mono=now,
@@ -1517,12 +1569,14 @@ class ResidentMOS:
                 rerun_after_pending = set()
                 self._rerun_after_pending = rerun_after_pending
             frozen_map = getattr(self, '_past_peak_frozen', None)
+            degraded_map = getattr(self, '_metar_only_degraded', None)
             for st in targets:
                 if st not in stations:
                     continue
-                if only_active_daytime and not _station_in_active_daytime(stations.get(st), now_utc_dt=dt_now):
-                    continue
                 ld = _station_local_day(stations.get(st), now_utc_dt=dt_now)
+                is_degraded_no_sat = bool(degraded_map and ld and (st, ld) in degraded_map)
+                if only_active_daytime and not is_degraded_no_sat and not _station_in_active_daytime(stations.get(st), now_utc_dt=dt_now):
+                    continue
                 if frozen_map and ld and (st, ld) in frozen_map:
                     # Routine obs/satellite wakeups stay throttled at 720s keepalive
                     # unless a genuinely higher observed temperature breaks the peak;
@@ -1693,7 +1747,11 @@ def writer_handoff(conn,*,created_at_utc,materializer):
     except OSError:
         _cfg_sig = None
     with _LOCK:
-        if _RUNTIME is None or (_cfg_sig is not None and getattr(_RUNTIME, '_config_mtime_sig', None) != _cfg_sig):
+        if _RUNTIME is None or (
+            _cfg_sig is not None
+            and hasattr(_RUNTIME, '_config_mtime_sig')
+            and getattr(_RUNTIME, '_config_mtime_sig') != _cfg_sig
+        ):
             config=load_config()
             if not config['enabled']:return []
             _RUNTIME=ResidentMOS(config)

@@ -261,9 +261,12 @@ def _list_hour_scans(bucket: str, hour_start_utc: datetime, product: str = PRODU
         start = datetime(y, 1, 1, tzinfo=timezone.utc) + timedelta(days=doy - 1, hours=hh, minutes=mm, seconds=ss)
         scans.append((start, key, int(size)))
     scans.sort(key=lambda x: x[0])
+    overdue = datetime.now(timezone.utc) >= (
+        u.replace(minute=0, second=0, microsecond=0) + PUBLISH_AFTER_HOUR_START + timedelta(minutes=15)
+    )
     ttl = (
         SCAN_LIST_COMPLETE_TTL_SECONDS
-        if (product == PRODUCT and len(scans) >= len(FRAME_MINUTES))
+        if (product == PRODUCT and (len(scans) >= len(FRAME_MINUTES) or overdue))
         else SCAN_LIST_PARTIAL_TTL_SECONDS
     )
     with _SHARED_CACHE_LOCK:
@@ -446,6 +449,27 @@ def _solar_elevation_deg_simple(lat: float, lon: float, at_utc: datetime) -> flo
     lat_r = math.radians(lat)
     sin_el = math.sin(lat_r) * math.sin(decl) + math.cos(lat_r) * math.cos(decl) * math.cos(ha)
     return math.degrees(math.asin(max(-1.0, min(1.0, sin_el))))
+
+
+def _clear_sky_ghi_simple(lat: float, lon: float, at_utc: datetime, linke_turbidity: float = 3.0) -> float:
+    """Sea-level Ineichen-Perez clear-sky GHI (W/m2) for intra-hour partial-scan geometry scaling."""
+    el_deg = _solar_elevation_deg_simple(lat, lon, at_utc)
+    if el_deg <= 0.0:
+        return 0.0
+    cos_sza = math.sin(math.radians(el_deg))
+    if cos_sza <= 0.02:
+        return 0.0
+    doy = at_utc.timetuple().tm_yday
+    hour = at_utc.hour + at_utc.minute / 60.0 + at_utc.second / 3600.0
+    gamma = 2.0 * math.pi / 365.0 * (doy - 1 + (hour - 12.0) / 24.0)
+    e0 = (
+        1.000110 + 0.034221 * math.cos(gamma) + 0.001280 * math.sin(gamma)
+        + 0.000719 * math.cos(2 * gamma) + 0.000077 * math.sin(2 * gamma)
+    )
+    sza_deg = 90.0 - el_deg
+    am = 1.0 / (cos_sza + 0.50572 * max(0.1, 96.07995 - sza_deg) ** -1.6364)
+    ghi = 0.868 * (1361.0 * e0) * cos_sza * math.exp(-0.0387 * am * linke_turbidity) * math.exp(0.01 * am ** 1.8)
+    return max(0.0, ghi)
 
 
 def _read_dsr_scan_key(
@@ -658,9 +682,16 @@ def _read_dsr_hour_with_meta(
     scans = _list_hour_scans(bucket, start, PRODUCT)
     if not scans:
         return None
-    # Wait for all 6 scans if we are still inside the normal publish window (~25 min after :50 scan)
-    if len(scans) < len(FRAME_MINUTES) and now_dt < start + PUBLISH_AFTER_HOUR_START + timedelta(minutes=15):
-        return None
+    overdue_at = start + PUBLISH_AFTER_HOUR_START + timedelta(minutes=15)
+    is_overdue = now_dt >= overdue_at
+    has_final_scan = (scans[-1][0] - start) >= timedelta(minutes=FRAME_MINUTES[-1] - 2)
+    # Inside the normal publish window, wait until all 6 scans arrive unless the
+    # final :50 scan is already live and >= MIN_VALID_SCANS exist (skipped housekeeping scan).
+    if not is_overdue:
+        if len(scans) < MIN_VALID_SCANS:
+            return None
+        if len(scans) < len(FRAME_MINUTES) and not has_final_scan:
+            return None
 
     def _one(item: tuple[datetime, str, int]) -> dict[str, Any] | None:
         sdt, key, size = item
@@ -675,6 +706,7 @@ def _read_dsr_hour_with_meta(
                 "valid_pixels": 0,
                 "swr_wm2": 0.0,
                 "scan_start_utc": _utc_iso(sdt),
+                "_scan_dt": sdt,
                 "request_started_at_utc": now_u,
                 "response_completed_at_utc": now_u,
             }
@@ -703,14 +735,36 @@ def _read_dsr_hour_with_meta(
             return None
         if res is not None:
             res["scan_start_utc"] = _utc_iso(sdt)
+            res["_scan_dt"] = sdt
         return res
 
     with ThreadPoolExecutor(max_workers=min(SCAN_FETCH_WORKERS, len(scans))) as pool:
         results = [r for r in pool.map(_one, scans) if r is not None]
 
-    if len(results) < MIN_VALID_SCANS:
-        return None
-    mean_swr = round(sum(float(r["swr_wm2"]) for r in results) / len(results), 1)
+    sampling_def = "hourly_mean_of_6_abi_l2_dsrf_00_to_50_5x5_box"
+    if len(results) >= MIN_VALID_SCANS:
+        mean_swr = round(sum(float(r["swr_wm2"]) for r in results) / len(results), 1)
+    else:
+        if not is_overdue or not results:
+            return None
+        has_measured_pixels = any(int(r.get("valid_pixels") or 0) > 0 for r in results)
+        slot_mids = [start + timedelta(minutes=m + 5) for m in FRAME_MINUTES]
+        if not has_measured_pixels:
+            mean_slot_el = sum(_solar_elevation_deg_simple(lat, lon, mid) for mid in slot_mids) / len(slot_mids)
+            if mean_slot_el > _LOW_SUN_FILL_ZERO_MAX_EL_DEG:
+                return None
+            mean_swr = 0.0
+        else:
+            swr_sum = sum(float(r["swr_wm2"]) for r in results)
+            g_obs_sum = sum(_clear_sky_ghi_simple(lat, lon, r["_scan_dt"] + timedelta(minutes=5)) for r in results)
+            g_all_mean = sum(_clear_sky_ghi_simple(lat, lon, mid) for mid in slot_mids) / len(slot_mids)
+            if g_obs_sum >= 5.0 and g_all_mean > 0.0:
+                kt_eff = min(1.35, max(0.0, swr_sum / g_obs_sum))
+                mean_swr = round(min(1500.0, max(0.0, g_all_mean * kt_eff)), 1)
+            else:
+                mean_swr = round(swr_sum / len(results), 1)
+        sampling_def = "hourly_solar_scaled_partial_abi_l2_dsrf_5x5_box"
+
     first = next((r for r in results if int(r.get("valid_pixels") or 0) > 0), results[0])
     return {
         "bucket": bucket,
@@ -720,6 +774,7 @@ def _read_dsr_hour_with_meta(
         "grid_column": int(first["grid_column"]),
         "valid_pixels": int(round(sum(int(r["valid_pixels"]) for r in results) / len(results))),
         "scan_count": len(results),
+        "sampling_definition": sampling_def,
         "scans": [
             {
                 "scan_start_utc": r["scan_start_utc"],
@@ -772,11 +827,14 @@ def capture_physical_dsr_hour(
             "response_completed_at_utc": now_u,
         }
     else:
-        meta = _read_dsr_hour_with_meta(lat, lon, start, station=st)
+        try:
+            meta = _read_dsr_hour_with_meta(lat, lon, start, station=st)
+        except TypeError:
+            meta = _read_dsr_hour_with_meta(lat, lon, start)
         if meta is None:
             return None
         meta["solar_elevation_deg"] = round(sol_el, 3)
-        meta["sampling_definition"] = "hourly_mean_of_6_abi_l2_dsrf_00_to_50_5x5_box"
+        meta.setdefault("sampling_definition", "hourly_mean_of_6_abi_l2_dsrf_00_to_50_5x5_box")
 
     raw_doc = {
         "schema": "noaa_goes_abi_l2_dsrf_hour_evidence_v1",
