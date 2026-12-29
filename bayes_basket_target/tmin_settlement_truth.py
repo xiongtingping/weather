@@ -200,6 +200,63 @@ def evaluate_tmin_cold_spike_guard(
     }
 
 
+def parse_polymarket_temp_bucket_bounds_c(label: str) -> tuple[float, float, str] | None:
+    """Parse a live Polymarket `Lowest/Highest temperature` bucket label into exact Celsius `(lo_c, hi_c, unit)`.
+
+    Under positive half-up rounding `floor(x + 0.5)`:
+      - Celsius integer `k°C` settles on `[k - 0.5, k + 0.5)` °C;
+        `k°C or below` settles on `(-inf, k + 0.5)` °C;
+        `k°C or higher` settles on `[k - 0.5, +inf)` °C.
+      - Fahrenheit range `a°F to b°F` settles on `[a - 0.5, b + 0.5)` °F converted via `(F - 32) * 5/9`;
+        `b°F or below` settles on `(-inf, b + 0.5)` °F;
+        `a°F or higher` settles on `[a - 0.5, +inf)` °F.
+    """
+    s = " ".join(str(label or "").strip().split())
+    if not s:
+        return None
+
+    def _f2c(deg_f: float) -> float:
+        return (deg_f - 32.0) * 5.0 / 9.0
+
+    m_le = re.match(r"^(?P<hi>-?\d+)\s*°(?P<u>[CF])\s+or\s+(?:below|lower)$", s, re.IGNORECASE)
+    if m_le:
+        hi_i = int(m_le.group("hi"))
+        u = m_le.group("u").upper()
+        hi_c = (hi_i + 0.5) if u == "C" else _f2c(hi_i + 0.5)
+        return (-math.inf, hi_c, u)
+
+    m_ge = re.match(r"^(?P<lo>-?\d+)\s*°(?P<u>[CF])\s+or\s+(?:higher|above)$", s, re.IGNORECASE)
+    if m_ge:
+        lo_i = int(m_ge.group("lo"))
+        u = m_ge.group("u").upper()
+        lo_c = (lo_i - 0.5) if u == "C" else _f2c(lo_i - 0.5)
+        return (lo_c, math.inf, u)
+
+    m_rng = re.match(
+        r"^(?P<lo>-?\d+)\s*°?[CF]?\s*(?:to|–|-)\s*(?P<hi>-?\d+)\s*°(?P<u>[CF])$",
+        s,
+        re.IGNORECASE,
+    )
+    if m_rng:
+        lo_i, hi_i = int(m_rng.group("lo")), int(m_rng.group("hi"))
+        u = m_rng.group("u").upper()
+        if lo_i > hi_i:
+            lo_i, hi_i = hi_i, lo_i
+        lo_c = (lo_i - 0.5) if u == "C" else _f2c(lo_i - 0.5)
+        hi_c = (hi_i + 0.5) if u == "C" else _f2c(hi_i + 0.5)
+        return (lo_c, hi_c, u)
+
+    m_eq = re.match(r"^(?P<v>-?\d+)\s*°(?P<u>[CF])$", s, re.IGNORECASE)
+    if m_eq:
+        v_i = int(m_eq.group("v"))
+        u = m_eq.group("u").upper()
+        lo_c = (v_i - 0.5) if u == "C" else _f2c(v_i - 0.5)
+        hi_c = (v_i + 0.5) if u == "C" else _f2c(v_i + 0.5)
+        return (lo_c, hi_c, u)
+
+    return None
+
+
 def match_polymarket_bucket_label(settled_int: int, bucket_labels: Sequence[str]) -> str | None:
     """Map settled integer temperature (`C` or `F`) to the winning Polymarket `groupItemTitle`."""
     for label in bucket_labels:

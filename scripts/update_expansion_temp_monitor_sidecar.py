@@ -40,6 +40,8 @@ ATLAS_PATH = ROOT / "config" / "stations" / "station_climate_terrain_atlas_v1.js
 
 DEFAULT_JSON_OUT = RUNTIME_DIR / "expansion_temp_monitor_v1.json"
 DEFAULT_HTML_OUT = RUNTIME_DIR / "expansion_temp_monitor_v1.html"
+DEFAULT_EXPANSION_SSOT_DB = HOT / "expansion_temp_ssot.db"
+DEFAULT_LANES_CONFIG_PATH = ROOT / "config" / "trading" / "expansion_temp_lanes_v1.json"
 
 GISS_URL = "https://data.giss.nasa.gov/gistemp/tabledata_v4/GLB.Ts+dSST.txt"
 ERA5_2T_URL = "https://sites.ecmwf.int/data/climatepulse/data/series/era5_daily_series_2t_global.csv"
@@ -128,15 +130,29 @@ def extract_global_ensemble_15d_trajectory_hundredths(
     conn.execute("PRAGMA query_only=ON")
     try:
         # Select latest run per `(ensemble_system_id, station_id, event_date)` strictly `archive_query_at_utc <= cutoff_iso`
+        # Pass `station_id IN (...)` when atlas stations are loaded so SQLite uses `native_member_trajectory_day_idx(station_id, event_date)`!
         best_rid: dict[tuple[str, str, str], tuple[str, int]] = {}
-        for rid, sys_id, st, ev_d, q_utc in conn.execute(
-            """
-            SELECT rowid, ensemble_system_id, station_id, event_date, archive_query_at_utc
-              FROM native_member_trajectory
-             WHERE event_date >= ? AND event_date <= ?
-            """,
-            (min_ev, max_ev),
-        ):
+        st_keys = sorted(cos_weights.keys())
+        if st_keys:
+            st_ph = ",".join("?" for _ in st_keys)
+            cur_iter = conn.execute(
+                f"""
+                SELECT rowid, ensemble_system_id, station_id, event_date, archive_query_at_utc
+                  FROM native_member_trajectory
+                 WHERE station_id IN ({st_ph}) AND event_date >= ? AND event_date <= ?
+                """,
+                (*st_keys, min_ev, max_ev),
+            )
+        else:
+            cur_iter = conn.execute(
+                """
+                SELECT rowid, ensemble_system_id, station_id, event_date, archive_query_at_utc
+                  FROM native_member_trajectory
+                 WHERE event_date >= ? AND event_date <= ?
+                """,
+                (min_ev, max_ev),
+            )
+        for rid, sys_id, st, ev_d, q_utc in cur_iter:
             qs = str(q_utc or "")
             if not qs or qs[:19] + "Z" > cutoff_iso:
                 continue
@@ -263,11 +279,241 @@ def _read_latest_l2_frames(archive_dir: Path) -> tuple[dict[str, Any], dict[str,
     return status_doc, macro_books, tmin_scopes
 
 
+def _read_e2e_ledger_snapshot(
+    ssot_db_path: Path,
+    lanes_config_path: Path = DEFAULT_LANES_CONFIG_PATH,
+) -> dict[str, Any]:
+    """Read live E2E pipeline state strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`)."""
+    cfg_doc: dict[str, Any] = {}
+    if lanes_config_path.is_file():
+        try:
+            cfg_doc = json.loads(lanes_config_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg_doc = {}
+    lanes_cfg = cfg_doc.get("lanes") or {}
+    mode_info = {
+        "execution_mode": str(cfg_doc.get("execution_mode") or "shadow_forward_no_live"),
+        "daily_tmin_live_authorized": bool((lanes_cfg.get("daily_tmin_sbl") or {}).get("live_submit_authorized", False)),
+        "macro_giss_live_authorized": bool((lanes_cfg.get("macro_giss_loti") or {}).get("live_submit_authorized", False)),
+    }
+    if not ssot_db_path.is_file():
+        return {"available": False, "mode": mode_info}
+
+    conn = sqlite3.connect(f"file:{ssot_db_path}?mode=ro", uri=True)
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        reg_cnt = int(conn.execute("SELECT COUNT(*) FROM expansion_market_registry").fetchone()[0])
+        art_row = conn.execute(
+            "SELECT artifact_key, trained_through_date, content_sha256, artifact_json, created_at_utc "
+            "FROM expansion_model_artifacts ORDER BY created_at_utc DESC LIMIT 1"
+        ).fetchone()
+        art_info: dict[str, Any] = {"available": False}
+        if art_row is not None:
+            adoc = json.loads(art_row[3])
+            art_info = {
+                "available": True,
+                "artifact_key": str(art_row[0]),
+                "trained_through_date": str(art_row[1]),
+                "content_sha12": str(art_row[2])[:12],
+                "n_closed_station_days": int(adoc.get("n_closed_station_days") or 0),
+                "n_intraday_frames": int(adoc.get("n_intraday_frames") or 0),
+                "sign_violations": int(adoc.get("sign_violations") or 0),
+                "stage_a_named_phis": adoc.get("stage_a_named_phis") or {},
+                "created_at_utc": str(art_row[4]),
+            }
+
+        max_slot_row = conn.execute("SELECT MAX(slot_utc) FROM expansion_trade_decisions").fetchone()
+        dec_slot = str((max_slot_row[0] if max_slot_row else "") or "")
+        by_reason: dict[str, int] = {}
+        by_stage: dict[str, int] = {}
+        dec_by_pk: dict[tuple[str, str, str], dict[str, Any]] = {}
+        if dec_slot:
+            for fam, sc_id, ev_k, stg, d_st, rsn, cbkt, pm, px, b_px, a_px, w_px, spr, dep, req_e, net_e in conn.execute(
+                """
+                SELECT market_family, scope_id, event_key, stage, decided_state, reason_code,
+                       candidate_bucket, p_model, p_exec, bid_px, ask_px, walked_px,
+                       spread, ask_depth_usdc, req_edge, net_edge
+                  FROM expansion_trade_decisions
+                 WHERE slot_utc = ?
+                """,
+                (dec_slot,),
+            ):
+                by_reason[str(rsn)] = by_reason.get(str(rsn), 0) + 1
+                by_stage[str(stg)] = by_stage.get(str(stg), 0) + 1
+                dec_by_pk[(str(fam), str(sc_id), str(ev_k))] = {
+                    "decided_state": str(d_st),
+                    "reason_code": str(rsn),
+                    "candidate_bucket": cbkt,
+                    "p_model": pm,
+                    "p_exec": px,
+                    "bid_px": b_px,
+                    "ask_px": a_px,
+                    "walked_px": w_px,
+                    "spread": spr,
+                    "ask_depth_usdc": dep,
+                    "req_edge": req_e,
+                    "net_edge": net_e,
+                }
+
+        tmin_envelopes: list[dict[str, Any]] = []
+        p1_cnt, p0_cnt = 0, 0
+        for sc_id, ev_k, stg, as_of, lh, tau, mu, sd, r_ceil, s_und, obs_age, probs_j in conn.execute(
+            """
+            SELECT scope_id, event_key, stage, as_of_utc, local_hour, tau_info,
+                   mu_val, sd_val, r_ceiling_c, soft_undercut_c, obs_age_sec, buckets_probs_json
+              FROM expansion_latest_envelopes
+             WHERE market_family = 'DAILY_TMIN'
+            """
+        ):
+            if str(stg) == "P1_TMIN":
+                p1_cnt += 1
+            else:
+                p0_cnt += 1
+            pmap = json.loads(probs_j)
+            mode_b, mode_p = max(pmap.items(), key=lambda kv: float(kv[1])) if pmap else ("", 0.0)
+            d_info = dec_by_pk.get(("DAILY_TMIN", str(sc_id), str(ev_k))) or {}
+            tmin_envelopes.append({
+                "station_id": str(sc_id),
+                "event_date": str(ev_k),
+                "stage": str(stg),
+                "as_of_utc": str(as_of),
+                "local_hour": lh,
+                "tau_info": tau,
+                "mu_c": mu,
+                "sd_c": sd,
+                "r_ceiling_c": r_ceil,
+                "soft_undercut_c": s_und,
+                "obs_age_sec": obs_age,
+                "mode_bucket": d_info.get("candidate_bucket") or mode_b,
+                "p_model": d_info.get("p_model") if d_info.get("p_model") is not None else round(float(mode_p), 4),
+                "p_exec": d_info.get("p_exec"),
+                "bid": d_info.get("bid_px"),
+                "ask": d_info.get("ask_px"),
+                "spread": d_info.get("spread"),
+                "net_edge": d_info.get("net_edge"),
+                "req_edge": d_info.get("req_edge"),
+                "decided_state": d_info.get("decided_state", "—"),
+                "reason_code": d_info.get("reason_code", "—"),
+            })
+        tmin_envelopes.sort(
+            key=lambda r: (
+                0 if r["stage"] == "P1_TMIN" else 1,
+                -(r["net_edge"] if r["net_edge"] is not None else -9.0),
+                -float(r["p_model"] or 0.0),
+            )
+        )
+
+        intent_agg = conn.execute(
+            """
+            SELECT COUNT(*),
+                   COALESCE(SUM(CASE WHEN intent_state='SHADOW_FILLED' THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN intent_state IN ('LIVE_FILLED','LIVE_SUBMITTED') THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(fill_cost_usdc), 0.0),
+                   COALESCE(SUM(CASE WHEN settled_win IS NOT NULL THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN settled_win = 1 THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(COALESCE(settled_pnl_usdc, 0.0)), 0.0)
+              FROM expansion_order_intents
+            """
+        ).fetchone()
+        recent_intents = [
+            {
+                "order_intent_id": str(r[0]),
+                "strategy_id": str(r[1]),
+                "market_family": str(r[2]),
+                "scope_id": str(r[3]),
+                "event_key": str(r[4]),
+                "bucket": str(r[5]),
+                "execution_mode": str(r[6]),
+                "intent_state": str(r[7]),
+                "fill_price": r[8],
+                "fill_shares": r[9],
+                "fill_cost_usdc": r[10],
+                "created_at_utc": str(r[11]),
+                "settled_winning_bucket": r[12],
+                "settled_win": r[13],
+                "settled_pnl_usdc": r[14],
+            }
+            for r in conn.execute(
+                """
+                SELECT order_intent_id, strategy_id, market_family, scope_id, event_key,
+                       bucket, execution_mode, intent_state, fill_price, fill_shares,
+                       fill_cost_usdc, created_at_utc, settled_winning_bucket, settled_win, settled_pnl_usdc
+                  FROM expansion_order_intents
+                 ORDER BY created_at_utc DESC LIMIT 20
+                """
+            ).fetchall()
+        ]
+
+        truth_agg = conn.execute(
+            "SELECT COUNT(*), AVG(p0_log_score), AVG(p1_log_score) FROM expansion_settlement_truth"
+        ).fetchone()
+        recent_truths = [
+            {
+                "market_family": str(r[0]),
+                "scope_id": str(r[1]),
+                "event_key": str(r[2]),
+                "settled_int": int(r[3]),
+                "settled_raw_val": float(r[4]),
+                "winning_bucket": str(r[5]),
+                "report_count": int(r[6]),
+                "p0_log_score": r[7],
+                "p1_log_score": r[8],
+                "finalized_at_utc": str(r[9]),
+            }
+            for r in conn.execute(
+                """
+                SELECT market_family, scope_id, event_key, settled_int, settled_raw_val,
+                       winning_bucket, report_count, p0_log_score, p1_log_score, finalized_at_utc
+                  FROM expansion_settlement_truth
+                 ORDER BY event_key DESC, finalized_at_utc DESC LIMIT 15
+                """
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+    return {
+        "available": True,
+        "mode": mode_info,
+        "registry_scopes": reg_cnt,
+        "model_artifact": art_info,
+        "envelopes_summary": {
+            "daily_tmin_p1_active": p1_cnt,
+            "daily_tmin_p0_future": p0_cnt,
+            "top_tmin_envelopes": tmin_envelopes[:18],
+        },
+        "decisions_summary": {
+            "slot_utc": dec_slot,
+            "total_evaluated": sum(by_reason.values()),
+            "by_reason": by_reason,
+            "by_stage": by_stage,
+        },
+        "orders_summary": {
+            "total_intents": int(intent_agg[0] or 0),
+            "shadow_filled": int(intent_agg[1] or 0),
+            "live_submitted_or_filled": int(intent_agg[2] or 0),
+            "total_cost_usdc": round(float(intent_agg[3] or 0.0), 2),
+            "settled_count": int(intent_agg[4] or 0),
+            "settled_wins": int(intent_agg[5] or 0),
+            "settled_pnl_usdc": round(float(intent_agg[6] or 0.0), 2),
+            "recent_intents": recent_intents,
+        },
+        "settlements_summary": {
+            "finalized_count": int(truth_agg[0] or 0),
+            "mean_p0_log_score": round(float(truth_agg[1]), 4) if truth_agg[1] is not None else None,
+            "mean_p1_log_score": round(float(truth_agg[2]), 4) if truth_agg[2] is not None else None,
+            "recent_truths": recent_truths,
+        },
+    }
+
+
 def build_monitor_payload(
     *,
     now_utc: datetime | None = None,
     archive_dir: Path = L2_ARCHIVE_DIR,
     cache_dir: Path = GISS_CACHE_DIR,
+    expansion_ssot_db: Path = DEFAULT_EXPANSION_SSOT_DB,
+    lanes_config_path: Path = DEFAULT_LANES_CONFIG_PATH,
     giss_text: str | None = None,
     era5_2t_text: str | None = None,
     force_refresh_inputs: bool = False,
@@ -369,10 +615,12 @@ def build_monitor_payload(
 
     slots_accum = int(status_doc.get("slots") or 0)
     target_slots_14d = 14 * 288
+    e2e_ledger = _read_e2e_ledger_snapshot(expansion_ssot_db, lanes_config_path=lanes_config_path)
 
     return {
         "schema": "expansion_temp_monitor_sidecar_v1",
         "generated_at_utc": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "e2e_ledger": e2e_ledger,
         "l2_archiver": {
             "available": bool(status_doc),
             "slots_accumulated": slots_accum,
@@ -481,8 +729,47 @@ def render_standalone_monitor_html(payload: dict[str, Any]) -> str:
         for s in (t1.get("top_liquid_scopes") or [])
     )
 
+    e2e = payload.get("e2e_ledger") or {}
+    e2e_block = ""
+    if e2e.get("available"):
+        art = e2e.get("model_artifact") or {}
+        os_sum = e2e.get("orders_summary") or {}
+        ds_sum = e2e.get("decisions_summary") or {}
+        st_sum = e2e.get("settlements_summary") or {}
+        env_sum = e2e.get("envelopes_summary") or {}
+        mode_s = (e2e.get("mode") or {}).get("execution_mode", "shadow_forward_no_live")
+        rsn_txt = " · ".join(f"{k}: {v}" for k, v in sorted((ds_sum.get("by_reason") or {}).items()))
+        env_tr_list = []
+        for r in (env_sum.get("top_tmin_envelopes") or []):
+            tau_s = "—" if r["tau_info"] is None else f"{r['tau_info']:.2f}"
+            rc_s = "—" if r["r_ceiling_c"] is None else f"{r['r_ceiling_c']:.1f}ºC"
+            b_s = "—" if r["bid"] is None else f"{r['bid']:.3f}"
+            a_s = "—" if r["ask"] is None else f"{r['ask']:.3f}"
+            ne_s = "—" if r["net_edge"] is None else f"{r['net_edge'] * 100:+.2f}%"
+            env_tr_list.append(
+                f"<tr><td><b>{h(r['station_id'])}</b></td><td>{h(r['event_date'])}</td><td>{h(r['stage'])}</td>"
+                f"<td class='num'>{tau_s}</td><td class='num'>{rc_s}</td>"
+                f"<td>{h(r['mode_bucket'])}</td>"
+                f"<td class='num'><b>{(r['p_model'] or 0) * 100:.1f}%</b></td>"
+                f"<td class='num'>{b_s} / {a_s}</td>"
+                f"<td class='num'>{ne_s}</td>"
+                f"<td>{h(r['reason_code'])}</td></tr>"
+            )
+        env_trs = "".join(env_tr_list)
+        e2e_block = (
+            f"<h2>端到端闭环运行账本（模式：{h(mode_s)} · 注册场次 {e2e.get('registry_scopes',0)} · "
+            f"滚动 60d 训练至 {h(art.get('trained_through_date'))} [{art.get('n_closed_station_days',0)} 站日, sign_violations={art.get('sign_violations',0)}]）</h2>"
+            f"<div class='sub'>最新决策槽 {h(ds_sum.get('slot_utc'))}（{h(rsn_txt)}） · "
+            f"累计成单 {os_sum.get('total_intents',0)} 笔（影子 {os_sum.get('shadow_filled',0)} / 实盘 {os_sum.get('live_submitted_or_filled',0)}，投入 ${os_sum.get('total_cost_usdc',0):.2f}） · "
+            f"已结算真值 {st_sum.get('finalized_count',0)} 场（结算净盈亏 ${os_sum.get('settled_pnl_usdc',0):+.2f}）</div>"
+            f"<div class='card'><table><thead><tr><th>站</th><th>事件日</th><th>阶段</th><th>进度 τ</th><th>日内锁顶 R_min</th><th>众数桶</th><th>模型概率</th><th>Bid / Ask</th><th>净 Edge</th><th>执行裁决</th></tr></thead>"
+            f"<tbody>{env_trs or '<tr><td colspan=10>暂无包络</td></tr>'}</tbody></table></div>"
+        )
+
+    title_txt = "温度新市场双线端到端监控面板" if e2e.get("available") else "温度新市场双线只读监控面板"
+    pill_txt = "隔离 SSOT 端到端闭环" if e2e.get("available") else "只读零侵入侧车"
     return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>温度新市场双线只读监控面板</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{title_txt}</title>
 <style>
   body {{ background:#0d1117; color:#e6edf3; font:14px/1.5 -apple-system,BlinkMacSystemFont,sans-serif; margin:24px; }}
   h1 {{ font-size:20px; margin:0 0 6px; }} h2 {{ font-size:16px; margin:22px 0 10px; color:#d2a8ff; }}
@@ -497,8 +784,9 @@ def render_standalone_monitor_html(payload: dict[str, Any]) -> str:
   .pos {{ color:#3fb950; font-weight:600; }} .neg {{ color:#8b949e; }} .mut {{ color:#c9d1d9; }}
   .pill {{ display:inline-block; padding:2px 8px; border-radius:12px; background:#23863633; color:#3fb950; font-size:12px; }}
 </style></head><body>
-<h1>温度新市场双线只读监控面板 <span class="pill">只读零侵入侧车</span></h1>
+<h1>温度新市场双线只读监控面板 · {title_txt} <span class="pill">{pill_txt}</span></h1>
 <div class="sub">生成时间：{h(payload.get('generated_at_utc'))} · 5m 官方多档 L2 归档槽数：{arch.get('slots_accumulated',0)} 槽（{arch.get('rows',0)} 帧，最新 {h(arch.get('last_slot_utc'))}，14d 积累进度 {arch.get('accumulation_pct_14d',0)}%）</div>
+{e2e_block}
 <h2>赛道 II：NASA GISS 全球月度距平与最热排名（ERA5 实测至 {h(t2.get('era5_last_obs_date'))} + {len(nwp.get('ensemble_systems') or [])} 大全球集合 {nwp.get('forecast_days_count',0)}d 前瞻）</h2>
 <div class="grid">{''.join(mkt_cards)}</div>
 <h2>赛道 I：24 城 Daily T_min 盘口流动性前排（已结算对账 {h(t1.get('settled_parity_audit'))} · P0 -93.9 bps · Stage-A 6CH -770.1 bps）</h2>
@@ -512,9 +800,15 @@ def write_monitor_sidecar(
     *,
     json_out: Path = DEFAULT_JSON_OUT,
     html_out: Path = DEFAULT_HTML_OUT,
+    expansion_ssot_db: Path = DEFAULT_EXPANSION_SSOT_DB,
+    lanes_config_path: Path = DEFAULT_LANES_CONFIG_PATH,
     force_refresh_inputs: bool = False,
 ) -> dict[str, Any]:
-    payload = build_monitor_payload(force_refresh_inputs=force_refresh_inputs)
+    payload = build_monitor_payload(
+        expansion_ssot_db=expansion_ssot_db,
+        lanes_config_path=lanes_config_path,
+        force_refresh_inputs=force_refresh_inputs,
+    )
     json_out.parent.mkdir(parents=True, exist_ok=True)
     tmp_j = json_out.with_suffix(f".{os.getpid()}.tmp")
     tmp_j.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

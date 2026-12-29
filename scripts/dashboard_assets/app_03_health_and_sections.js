@@ -3721,12 +3721,13 @@ function l2EvalPanel(){
 
 function expansionTempMonitorPanel(){
   const M = D.expansion_temp_monitor || {};
-  if(!M.available) return `<h2>温度新市场双线只读监控（Daily T_min + NASA GISS）</h2>
-    <div class="card muted">只读侧车尚未生成（运行 <code>scripts/update_expansion_temp_monitor_sidecar.py</code> 后自动填充）。</div>`;
+  if(!M.available) return `<h2>温度新市场双线端到端监控（Daily T_min + NASA GISS）</h2>
+    <div class="card muted">只读侧车尚未生成（运行 <code>scripts/run_expansion_temp_e2e_cycle.py</code> 后自动填充）。</div>`;
   const A = M.l2_archiver || {};
   const T1 = M.track1_daily_tmin || {};
   const T2 = M.track2_macro_giss_loti || {};
   const NWP = T2.nwp_15d_trajectory || {};
+  const E2E = M.e2e_ledger || {};
   const px3 = v => v == null ? "—" : Number(v).toFixed(3);
   const mktCards = (T2.markets || []).map(m => {
     const rows = (m.rows || []).map(r => {
@@ -3756,7 +3757,85 @@ function expansionTempMonitorPanel(){
     <td class="mono">$${Number(s.top1_ask_notional_usdc || 0).toFixed(2)}</td>
     <td class="mono">$${Number(s.top1_bid_notional_usdc || 0).toFixed(2)}</td>
     <td class="mono">${h(s.anchor_bucket || "—")} (${px3(s.anchor_bid)} / ${px3(s.anchor_ask)})</td></tr>`).join("");
-  return `<h2>温度新市场双线监控（Daily T_min + NASA GISS · 只读零侵入侧车）</h2>
+
+  let e2eHtml = "";
+  if(E2E.available){
+    const modeObj = E2E.mode || {};
+    const isLive = modeObj.execution_mode === "production_live" && (modeObj.daily_tmin_live_authorized || modeObj.macro_giss_live_authorized);
+    const modePill = isLive
+      ? `<span class="pill red">生产实盘已授权</span>`
+      : `<span class="pill amber">影子前向实测 (shadow_forward_no_live · 零真金消耗)</span>`;
+    const art = E2E.model_artifact || {};
+    const envS = E2E.envelopes_summary || {};
+    const decS = E2E.decisions_summary || {};
+    const ordS = E2E.orders_summary || {};
+    const setS = E2E.settlements_summary || {};
+    const rsnBadges = Object.entries(decS.by_reason || {}).sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `<span class="pill ${k === "QUALIFIED_ENTRY" ? "green" : ""}">${h(k)}: ${v}</span>`).join(" ");
+    const envRows = (envS.top_tmin_envelopes || []).map(r => {
+      const ne = r.net_edge;
+      const re = r.req_edge;
+      const pass = ne != null && re != null && ne >= re;
+      return `<tr>
+        <td class="mono"><b>${h(r.station_id)}</b></td>
+        <td class="mono">${h(r.event_date)}</td>
+        <td><span class="pill ${r.stage === "P1_TMIN" ? "green" : ""}">${h(r.stage)}</span></td>
+        <td class="mono">${r.tau_info == null ? "—" : Number(r.tau_info).toFixed(2)}</td>
+        <td class="mono">${r.r_ceiling_c == null ? "—" : Number(r.r_ceiling_c).toFixed(1) + "ºC"}${r.soft_undercut_c != null && r.r_ceiling_c != null && r.soft_undercut_c < r.r_ceiling_c - 0.05 ? ` <span class="amber">(亚时 ${Number(r.soft_undercut_c).toFixed(1)}º)</span>` : ""}</td>
+        <td class="mono">${h(r.mode_bucket || "—")}</td>
+        <td class="mono"><b>${r.p_model == null ? "—" : (Number(r.p_model) * 100).toFixed(1) + "%"}</b>${r.p_exec != null ? ` → ${(Number(r.p_exec) * 100).toFixed(1)}%` : ""}</td>
+        <td class="mono">${px3(r.bid)} / ${px3(r.ask)}</td>
+        <td class="mono ${pass ? "up" : "muted"}">${ne == null ? "—" : ((ne >= 0 ? "+" : "") + (ne * 100).toFixed(2) + "%")}${re != null ? ` / ${(re * 100).toFixed(1)}%` : ""}</td>
+        <td class="mono" style="font-size:11.5px">${h(r.reason_code || "—")}</td>
+      </tr>`;
+    }).join("");
+    const ordRows = (ordS.recent_intents || []).map(o => `<tr>
+      <td class="mono">${h(String(o.created_at_utc || "").slice(5, 16).replace("T", " "))}Z</td>
+      <td class="mono">${h(o.market_family === "DAILY_TMIN" ? "T_min" : "GISS")}</td>
+      <td class="mono"><b>${h(o.scope_id)}</b> · ${h(o.event_key)}</td>
+      <td class="mono">${h(o.bucket)}</td>
+      <td><span class="pill ${o.intent_state === "SHADOW_FILLED" ? "amber" : "green"}">${h(o.intent_state)}</span></td>
+      <td class="mono">${px3(o.fill_price)} × ${o.fill_shares == null ? "—" : Number(o.fill_shares).toFixed(2)} ($${Number(o.fill_cost_usdc || 0).toFixed(2)})</td>
+      <td class="mono ${o.settled_pnl_usdc > 0 ? "up" : (o.settled_pnl_usdc < 0 ? "down" : "muted")}">${o.settled_win == null ? "待结算" : ((o.settled_win ? "命中 " : "未中 ") + (o.settled_pnl_usdc >= 0 ? "+" : "") + "$" + Number(o.settled_pnl_usdc || 0).toFixed(2))}</td>
+    </tr>`).join("");
+    const trRows = (setS.recent_truths || []).map(t => `<tr>
+      <td class="mono">${h(t.market_family === "DAILY_TMIN" ? "T_min" : "GISS")}</td>
+      <td class="mono"><b>${h(t.scope_id)}</b></td>
+      <td class="mono">${h(t.event_key)}</td>
+      <td class="mono"><b>${h(t.winning_bucket)}</b> (${Number(t.settled_raw_val).toFixed(2)}ºC · ${t.report_count} 报)</td>
+      <td class="mono">${t.p0_log_score == null ? "—" : Number(t.p0_log_score).toFixed(3)} / ${t.p1_log_score == null ? "—" : Number(t.p1_log_score).toFixed(3)}</td>
+      <td class="mono muted">${h(String(t.finalized_at_utc || "").slice(5, 16).replace("T", " "))}Z</td>
+    </tr>`).join("");
+    e2eHtml = `<div class="card" style="margin-top:10px;border-left:4px solid #22c55e">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <b>端到端闭环运行账本（Registry → 滚动 60d 因果重拟 → P0/P1 包络 → 亚时防下穿 & 多档 L2 撮合 → 生产网关契约 → 次日首报真值结算）</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${modePill}<span class="pill">隔离库 expansion_temp_ssot.db (${E2E.registry_scopes ?? 0} 场)</span></div>
+      </div>
+      <div class="sd-pnl-g" style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+        <div class="sd-pnl-c up"><span>每日滚动 60d 因果制品</span><b>训练至 ${h(art.trained_through_date || "—")}</b><i>${art.n_closed_station_days ?? 0} 闭日站日 · 6CH 物理违例 ${art.sign_violations ?? 0} · SHA ${h(art.content_sha12 || "—")}</i></div>
+        <div class="sd-pnl-c"><span>在线服务概率包络</span><b>日内 P1 ${envS.daily_tmin_p1_active ?? 0} 场 / 盘前 P0 ${envS.daily_tmin_p0_future ?? 0} 场</b><i>决策槽 ${h(decS.slot_utc || "—")} 共裁决 ${decS.total_evaluated ?? 0} 场</i></div>
+        <div class="sd-pnl-c ${ordS.total_intents > 0 ? "up" : ""}"><span>已验网关契约订单意图</span><b>${ordS.total_intents ?? 0} 笔 ($${Number(ordS.total_cost_usdc || 0).toFixed(2)})</b><i>影子成交 ${ordS.shadow_filled ?? 0} 笔 · 实盘发出 ${ordS.live_submitted_or_filled ?? 0} 笔</i></div>
+        <div class="sd-pnl-c ${setS.finalized_count > 0 ? "up" : ""}"><span>官方真值终审 & 对账</span><b>已结算 ${setS.finalized_count ?? 0} 场 (${ordS.settled_pnl_usdc >= 0 ? "+" : ""}$${Number(ordS.settled_pnl_usdc || 0).toFixed(2)})</b><i>前向 OOS LogScore P0 ${setS.mean_p0_log_score ?? "—"} / P1 ${setS.mean_p1_log_score ?? "—"}</i></div>
+      </div>
+      ${rsnBadges ? `<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;align-items:center"><span class="muted" style="font-size:12px">本轮决策分布：</span>${rsnBadges}</div>` : ""}
+      <details style="margin-top:10px" open><summary class="muted" style="cursor:pointer;font-size:12.5px">赛道 I 实时服务 P1_TMIN / P0_TMIN 包络 × 多档 L2 净 Edge 裁决表（前 18 场）</summary>
+        <div class="scroll" style="margin-top:6px"><table><thead><tr><th>站</th><th>事件日</th><th>阶段</th><th>进度 τ</th><th>已锁顶 R_min</th><th>主力众数桶</th><th>P_model → P_exec</th><th>CLOB Bid / Ask</th><th>净 Edge / 门槛</th><th>裁决原因</th></tr></thead>
+        <tbody>${envRows || `<tr><td colspan="10" class="muted">暂无在线包络</td></tr>`}</tbody></table></div>
+      </details>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:10px">
+        <details open><summary class="muted" style="cursor:pointer;font-size:12.5px">双线订单意图账本（已通过生产 build_place_order_payload 校验）</summary>
+          <div class="scroll" style="margin-top:6px"><table><thead><tr><th>时间</th><th>线</th><th>场次</th><th>桶</th><th>状态</th><th>VWAP × 份数 (成本)</th><th>结算盈亏</th></tr></thead>
+          <tbody>${ordRows || `<tr><td colspan="7" class="muted">当前盘口暂无跨过熵刹凯利门槛的订单（等待正 Edge 出现）</td></tr>`}</tbody></table></div>
+        </details>
+        <details open><summary class="muted" style="cursor:pointer;font-size:12.5px">官方次日首报 / GISS 月表终审结算真值账本</summary>
+          <div class="scroll" style="margin-top:6px"><table><thead><tr><th>线</th><th>站/指标</th><th>事件期</th><th>官方结算胜出桶</th><th>P0 / P1 LS</th><th>终审时间</th></tr></thead>
+          <tbody>${trRows || `<tr><td colspan="6" class="muted">等待在册场次跨过次日首份常规 METAR 终审线</td></tr>`}</tbody></table></div>
+        </details>
+      </div>
+    </div>`;
+  }
+
+  return `<h2>温度新市场双线端到端监控（Daily T_min + NASA GISS · 隔离 SSOT 闭环）</h2>
   <div class="card" style="border-left:4px solid #a855f7">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <b>双线 5m 官方多档 L2 定时归档 & 离线 OOS 验证门禁</b>
@@ -3772,8 +3851,9 @@ function expansionTempMonitorPanel(){
       <div class="sd-pnl-c up"><span>赛道 II · NASA GISS 月度距平</span><b>311 月 MAE ${T2.oos_311mo_post_close_mae_c ?? 0.0377}ºC</b><i>ERA5 实测至 ${h(T2.era5_last_obs_date || "—")} + ${(NWP.ensemble_systems || []).length} 集合 ${NWP.forecast_days_count ?? 0}d 前瞻</i></div>
     </div>
   </div>
+  ${e2eHtml}
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-top:10px">${mktCards}</div>
-  <details style="margin-top:10px" open><summary class="muted" style="cursor:pointer;font-size:12.5px">赛道 I：24 城 Daily T_min 实时盘口深度前排（Top 12 场次）</summary>
+  <details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:12.5px">赛道 I：24 城 Daily T_min 实时盘口深度前排（Top 12 场次）</summary>
     <div class="card" style="margin-top:6px"><div class="scroll"><table><thead><tr><th>ICAO 站</th><th>事件日</th><th>单位</th><th>有卖盘桶</th><th>卖一总深度</th><th>买一总深度</th><th>主力桶 (Bid / Ask)</th></tr></thead>
     <tbody>${t1Rows || `<tr><td colspan="7" class="muted">暂无快照</td></tr>`}</tbody></table></div></div>
   </details>`;

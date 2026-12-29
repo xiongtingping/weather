@@ -6,6 +6,7 @@ from bayes_basket_target.tmin_settlement_truth import (
     compute_station_day_tmin_summary,
     is_routine_metar_report,
     match_polymarket_bucket_label,
+    parse_polymarket_temp_bucket_bounds_c,
     qualifying_observation_temperature_c,
     round_half_up_int,
 )
@@ -74,3 +75,16 @@ def test_bimodal_overturn_and_cold_spike_quarantine() -> None:
 
     buckets = ["1°C or below", "2°C", "3°C", "4°C", "5°C or higher"]
     assert match_polymarket_bucket_label(summary["settled_tmin_int"], buckets) == "2°C"
+
+    # Verify exact Celsius geometry partition (contiguous, non-overlapping, covering (-inf, +inf))
+    c_bounds = [parse_polymarket_temp_bucket_bounds_c(b) for b in buckets]
+    assert all(b is not None for b in c_bounds)
+    assert c_bounds[0] == (-float("inf"), 1.5, "C")
+    assert c_bounds[1] == (1.5, 2.5, "C")
+    assert c_bounds[-1] == (4.5, float("inf"), "C")
+
+    f_buckets = ["33°F or below", "34°F to 35°F", "36°F to 37°F", "38°F or higher"]
+    f_bounds = [parse_polymarket_temp_bucket_bounds_c(b) for b in f_buckets]
+    assert all(b is not None for b in f_bounds)
+    for idx in range(len(f_bounds) - 1):
+        assert abs(f_bounds[idx][1] - f_bounds[idx + 1][0]) < 1e-12
