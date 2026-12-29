@@ -2660,8 +2660,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     dyn_vals: dict[str, list[float]] = {"b0": [], "rho05": [], "nu": [], "s0": [], "c_tau": []}
     mean_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_mean_specs}
     scale_vals_by_idx: dict[int, list[float]] = {idx: [] for idx, *_ in active_scale_specs}
-    mean_regime_vals: dict[tuple[int, str], list[float]] = {}
-    scale_regime_vals: dict[tuple[int, str], list[float]] = {}
+    mean_by_st: dict[int, dict[str, dict[str, float]]] = {idx: {} for idx, *_ in active_mean_specs}
+    scale_by_st: dict[int, dict[str, dict[str, float]]] = {idx: {} for idx, *_ in active_scale_specs}
     for _st_code, _seas, vec in parsed_ss:
         a0, a1, a2, b0 = float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3])
         z = max(-15.0, min(15.0, a0 + 0.5 * a1 + 0.25 * a2))
@@ -2670,28 +2670,85 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         dyn_vals["nu"].append(2.5 + math.exp(max(-2.0, min(3.0, float(vec[48])))))
         dyn_vals["s0"].append(float(vec[33]))
         dyn_vals["c_tau"].append(float(vec[34]))
-        _reg = _seb_forcing_regime(_st_code)
         for idx, *_ in active_mean_specs:
             if _is_slot_eligible("mean", idx, _st_code):
                 _mv = float(vec[4 + idx])
                 mean_vals_by_idx[idx].append(_mv)
-                if idx in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS:
-                    mean_regime_vals.setdefault((idx, _reg), []).append(_mv)
+                mean_by_st[idx].setdefault(_st_code, {})[_seas] = _mv
         for idx, *_ in active_scale_specs:
             if _is_slot_eligible("scale", idx, _st_code):
                 _sv = float(vec[33 + idx])
                 scale_vals_by_idx[idx].append(_sv)
-                if idx in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS:
-                    scale_regime_vals.setdefault((idx, _reg), []).append(_sv)
+                scale_by_st[idx].setdefault(_st_code, {})[_seas] = _sv
+
+    def _classify_slot_tier(st_seas_map: dict[str, dict[str, float]]) -> str:
+        """Auto-detect actual pooling granularity (`G`, `A`, `S`, `SS`) directly from parameter matrix."""
+        all_v = [round(v, 5) for sm in st_seas_map.values() for v in sm.values()]
+        if not all_v:
+            return "G"
+        u_vals = {v for v in all_v}
+        if len(u_vals) <= 2:
+            return "G"
+        n_st = len(st_seas_map)
+        if n_st >= 20 and len(u_vals) <= min(16, max(3, n_st // 3)):
+            return "A"
+        two_s = [sm for sm in st_seas_map.values() if len(sm) >= 2]
+        if two_s and sum(1 for sm in two_s if (max(sm.values()) - min(sm.values())) <= 1e-6) >= int(0.90 * len(two_s)):
+            return "S"
+        return "SS"
+
+    def _active_station_val(sm: Mapping[str, float], bnd: str) -> float:
+        vs = list(sm.values())
+        if bnd == "<=0":
+            return min(vs)
+        if bnd == ">=0":
+            return max(vs)
+        return max(vs, key=abs)
+
+    mean_tier = {idx: _classify_slot_tier(mean_by_st[idx]) for idx, *_ in active_mean_specs}
+    scale_tier = {idx: _classify_slot_tier(scale_by_st[idx]) for idx, *_ in active_scale_specs}
 
     dyn_med_mad = {k: _med_mad(vs) for k, vs in dyn_vals.items()}
-    mean_med_mad = {idx: _med_mad(vs) for idx, vs in mean_vals_by_idx.items()}
-    scale_med_mad = {idx: _med_mad(vs) for idx, vs in scale_vals_by_idx.items()}
-    mean_regime_med_mad = {k: _med_mad(vs) for k, vs in mean_regime_vals.items() if len(vs) >= 3}
-    scale_regime_med_mad = {k: _med_mad(vs) for k, vs in scale_regime_vals.items() if len(vs) >= 3}
+    mean_med_mad: dict[int, tuple[float, float]] = {}
+    mean_regime_med_mad: dict[tuple[int, str], tuple[float, float]] = {}
+    for idx, _code, _lbl, bnd in active_mean_specs:
+        tr = mean_tier[idx]
+        if tr == "A":
+            mean_med_mad[idx] = _med_mad(sorted({round(v, 5) for v in mean_vals_by_idx[idx]}))
+        elif tr == "S":
+            mean_med_mad[idx] = _med_mad([next(iter(sm.values())) for st, sm in mean_by_st[idx].items() if st != "KDEN" or "KBKF" not in mean_by_st[idx]])
+        else:
+            mean_med_mad[idx] = _med_mad(mean_vals_by_idx[idx])
+        if idx in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS:
+            is_v365_dich = bool(ortho_enabled and warm_adv_mode == "legacy" and idx in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS)
+            for _rg in ("US", "INTL"):
+                if is_v365_dich:
+                    rvs = [v for st, sm in mean_by_st[idx].items() if _seb_forcing_regime(st) == _rg for v in sm.values()]
+                else:
+                    # Active-season per-station peer distribution prevents >50% dormant L=0 off-season cells from collapsing MAD
+                    rvs = [_active_station_val(sm, bnd) for st, sm in mean_by_st[idx].items() if _seb_forcing_regime(st) == _rg and (st != "KDEN" or "KBKF" not in mean_by_st[idx])]
+                if len(rvs) >= 3:
+                    mean_regime_med_mad[(idx, _rg)] = _med_mad(rvs)
+
+    scale_med_mad: dict[int, tuple[float, float]] = {}
+    scale_regime_med_mad: dict[tuple[int, str], tuple[float, float]] = {}
+    for idx, _code, _lbl, bnd in active_scale_specs:
+        tr = scale_tier[idx]
+        if tr == "A":
+            scale_med_mad[idx] = _med_mad(sorted({round(v, 5) for v in scale_vals_by_idx[idx]}))
+        elif tr == "S":
+            scale_med_mad[idx] = _med_mad([next(iter(sm.values())) for st, sm in scale_by_st[idx].items() if st != "KDEN" or "KBKF" not in scale_by_st[idx]])
+        else:
+            scale_med_mad[idx] = _med_mad(scale_vals_by_idx[idx])
+        if idx in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS:
+            for _rg in ("US", "INTL"):
+                rvs = [_active_station_val(sm, bnd) for st, sm in scale_by_st[idx].items() if _seb_forcing_regime(st) == _rg and (st != "KDEN" or "KBKF" not in scale_by_st[idx])]
+                if len(rvs) >= 3:
+                    scale_regime_med_mad[(idx, _rg)] = _med_mad(rvs)
 
     station_season_profiles: dict[str, dict[str, Any]] = {}
     outlier_candidates: list[dict[str, Any]] = []
+    emitted_pooled_outliers: set[tuple[str, int, str]] = set()
     pinned_zero_acc: dict[tuple[str, int], dict[str, Any]] = {}
     for idx, code, lbl, bnd in active_mean_specs:
         pinned_zero_acc[("mean", idx)] = {
@@ -2731,7 +2788,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
         st_regime = _seb_forcing_regime(st_code)
         m_weights: dict[str, float] = {}
-        for idx, code, _lbl, _bnd in active_mean_specs:
+        for idx, code, _lbl, bnd in active_mean_specs:
             val = float(vec[4 + idx])
             m_weights[str(idx)] = round(val, 4)
             if not _is_slot_eligible("mean", idx, st_code):
@@ -2741,23 +2798,45 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
                     pz["samples"].append(f"{st_code}:{seas}")
+            tr = mean_tier[idx]
+            if tr == "G":
+                continue
             use_reg = (idx in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS) and ((idx, st_regime) in mean_regime_med_mad)
             med, mad = mean_regime_med_mad[(idx, st_regime)] if use_reg else mean_med_mad[idx]
-            if mad > 1e-6:
+            # On unidirectional monotonic slots (`>=0` / `<=0`), conservative shrinkage toward zero (`|val| <= |med|`)
+            # is never an over-amplification outlier.
+            is_amp_dir = True if bnd not in (">=0", "<=0") else (abs(val) > abs(med) + 1e-9)
+            if mad > 1e-6 and is_amp_dir:
                 zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
                     z_max = abs(zr)
                 if abs(zr) > 3.0:
                     z_outliers.append([f"m{idx}", zr])
+                    if tr == "A":
+                        dedup_k = ("mean", idx, f"ARCH:{round(val, 5)}")
+                        if dedup_k in emitted_pooled_outliers:
+                            continue
+                        emitted_pooled_outliers.add(dedup_k)
+                        grp_sts = sorted(s_k for s_k, sm_k in mean_by_st[idx].items() if any(abs(vv - val) <= 1e-5 for vv in sm_k.values()))
+                        st_lbl = f"{grp_sts[0]}等{len(grp_sts)}站" if len(grp_sts) > 1 else st_code
+                        seas_lbl = "ARCH"
+                    elif tr == "S":
+                        dedup_k = ("mean", idx, f"ST:{st_code}")
+                        if dedup_k in emitted_pooled_outliers:
+                            continue
+                        emitted_pooled_outliers.add(dedup_k)
+                        st_lbl, seas_lbl = st_code, "all"
+                    else:
+                        st_lbl, seas_lbl = st_code, seas
                     outlier_candidates.append({
-                        "station_id": st_code, "season": seas, "kind": "mean",
+                        "station_id": st_lbl, "season": seas_lbl, "kind": "mean",
                         "slot": idx, "code": code, "val": round(val, 4),
                         "fleet_med": round(med, 4), "z_rob": zr,
                         "z_regime": st_regime if use_reg else "ALL",
                     })
 
         s_weights: dict[str, float] = {}
-        for idx, code, _lbl, _bnd in active_scale_specs:
+        for idx, code, _lbl, bnd in active_scale_specs:
             val = float(vec[33 + idx])
             s_weights[str(idx)] = round(val, 4)
             if abs(val) <= 1e-6:
@@ -2765,16 +2844,39 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
                     pz["samples"].append(f"{st_code}:{seas}")
+            # `scale[0]` (`vec[33]`) is identical to `dyn["s0"]`; skip duplicate outlier emission.
+            if idx == 0:
+                continue
+            tr = scale_tier[idx]
+            if tr == "G":
+                continue
             use_reg = (idx in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS) and ((idx, st_regime) in scale_regime_med_mad)
             med, mad = scale_regime_med_mad[(idx, st_regime)] if use_reg else scale_med_mad[idx]
-            if mad > 1e-6:
+            is_amp_dir = True if bnd not in (">=0", "<=0") else (abs(val) > abs(med) + 1e-9)
+            if mad > 1e-6 and is_amp_dir:
                 zr = round((val - med) / max(1.4826 * mad, 0.08), 2)
                 if abs(zr) > z_max:
                     z_max = abs(zr)
                 if abs(zr) > 3.0:
                     z_outliers.append([f"s{idx}", zr])
+                    if tr == "A":
+                        dedup_k = ("scale", idx, f"ARCH:{round(val, 5)}")
+                        if dedup_k in emitted_pooled_outliers:
+                            continue
+                        emitted_pooled_outliers.add(dedup_k)
+                        grp_sts = sorted(s_k for s_k, sm_k in scale_by_st[idx].items() if any(abs(vv - val) <= 1e-5 for vv in sm_k.values()))
+                        st_lbl = f"{grp_sts[0]}等{len(grp_sts)}站" if len(grp_sts) > 1 else st_code
+                        seas_lbl = "ARCH"
+                    elif tr == "S":
+                        dedup_k = ("scale", idx, f"ST:{st_code}")
+                        if dedup_k in emitted_pooled_outliers:
+                            continue
+                        emitted_pooled_outliers.add(dedup_k)
+                        st_lbl, seas_lbl = st_code, "all"
+                    else:
+                        st_lbl, seas_lbl = st_code, seas
                     outlier_candidates.append({
-                        "station_id": st_code, "season": seas, "kind": "scale",
+                        "station_id": st_lbl, "season": seas_lbl, "kind": "scale",
                         "slot": idx, "code": code, "val": round(val, 4),
                         "fleet_med": round(med, 4), "z_rob": zr,
                         "z_regime": st_regime if use_reg else "ALL",

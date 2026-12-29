@@ -2603,7 +2603,7 @@ function psebPhysicsBoard(){
     <td class="mono muted pseb-pz-samp">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
   const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}" open>
-    <summary><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
+    <summary title="按槽位真实池化层级（ARCH 原型池化 / all 跨季共享 / warm·cool 站×季）与活跃季同体制对标，剔除向零收缩与休眠零杠杆假阳性"><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（去重极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
     <div class="grid g2" style="margin-top:6px;gap:8px;align-items:start">
       <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th class="l">类</th><th class="l">槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
@@ -4313,6 +4313,7 @@ function _refreshExpTminDom(){
   }
 }
 
+if(typeof document !== "undefined"){
 document.addEventListener("click", ev => {
   const pick = ev.target.closest && ev.target.closest("[data-exp-pick]");
   if(pick){
@@ -4347,6 +4348,7 @@ document.addEventListener("input", ev => {
     if(tb) tb.innerHTML = renderExpTminMatrixRows(M);
   }
 });
+}
 
 // The newest day of a daily series is drawn only once its sample reaches
 // 80% of the series' median (2026-10-02: a settling day at ~64% drew the

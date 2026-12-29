@@ -377,6 +377,41 @@ def test_upper_air_regime_isolated_z_rob_no_false_us_alarm() -> None:
             assert item["z_regime"] in ("US", "INTL")
 
 
+def test_outlier_radar_tier_dedup_and_no_zero_shrinkage_false_alarm() -> None:
+    """Outlier radar must deduplicate scale[0]/dyn[s0] and Tier-S/Tier-A pooled slots,
+    and never flag conservative shrinkage toward zero (`|val| <= |fleet_med|`) on unidirectional slots."""
+    cfg = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    sb = C._collect_seb_bayes_whitebox(cfg)
+    assert sb["available"] is True
+    radar = sb["outlier_radar"]
+    mean_bnds = {int(r["idx"]): str(r["bound"]) for r in sb["mean_slots"]}
+    scale_bnds = {int(r["idx"]): str(r["bound"]) for r in sb["scale_slots"]}
+
+    seen_tier_s: set[tuple[str, int, str]] = set()
+    for item in radar:
+        # 1) scale[0] is identical to dyn['s0'] and must not double-emit
+        assert not (item["kind"] == "scale" and item["slot"] == 0)
+        # 2) Unidirectional monotonic slots must only flag outward amplification (|val| > |fleet_med|)
+        if item["kind"] == "mean":
+            bnd = mean_bnds[int(item["slot"])]
+        elif item["kind"] == "scale":
+            bnd = scale_bnds[int(item["slot"])]
+        else:
+            bnd = "free"
+        if bnd in (">=0", "<=0"):
+            assert abs(float(item["val"])) >= abs(float(item["fleet_med"])) - 1e-4, f"shrinkage false alarm: {item}"
+        # 3) Tier-S (`season == 'all'`) emits at most once per (kind, slot, station_id)
+        if item["season"] == "all":
+            k = (str(item["kind"]), int(item["slot"]), str(item["station_id"]))
+            assert k not in seen_tier_s
+            seen_tier_s.add(k)
+
+    # Genuine basin low-cloud radiative trapping at ZUUU remains clearly visible
+    assert any(r["station_id"] == "ZUUU" and r["kind"] == "mean" and r["slot"] == 16 for r in radar)
+    # Dormant US summer L=0 cells must not cause false outlier on KSFO phi[18]
+    assert not any(r["station_id"] == "KSFO" and r["kind"] == "mean" and r["slot"] == 18 for r in radar)
+
+
 def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None:
     """Live Stage-A v36.8 F4 must report 23 active + 6 retired mean slots & active x_scale[5], while v36.7 keeps 20/9 and v36.6 keeps 22/7."""
     cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
