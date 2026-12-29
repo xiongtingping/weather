@@ -233,3 +233,129 @@ def test_v37_4_rollback_artifact_passthrough_zero_drift() -> None:
     assert "w6_w_rad_wx" not in res
     dec = t8_ledger.decompose_exact_mu_lock(artifact=art_374, infer_kwargs=kw, infer_res=res)
     assert dec["closure_err_c"] < 1e-9
+
+
+def test_homologous_dtr_fc_c_live_state_wiring_zero_v38_0_drift_and_v38_1_parity() -> None:
+    # 1) Verify `build_live_seb_state` emits exact `dtr_fc_c = max(c24) - min(c24)` and `build_canonical_infer_kwargs` forwards it
+    c24 = [11.2 + 4.8 * math.sin(math.pi * (h - 6.0) / 14.0) for h in range(24)]
+    expected_dtr = round(max(c24) - min(c24), 5)
+    matched = {12: {"temp_c": 15.6, "valid_ts": 1784404800.0, "values": {"temp_c": 15.6, "dew_c": 8.0, "rh_pct": 52.0, "wind_mps": 3.2}}}
+    fc_by_h = {h: {"dew_c": 8.5, "rh_pct": 55.0, "wind_mps": 3.0, "sw": 620.0 if 7 <= h <= 17 else 0.0, "cloud_pct": 15.0} for h in range(24)}
+    st_live = seb_p1.build_live_seb_state(
+        station_id="KSFO",
+        event_date="2026-07-18",
+        tz_name="America/Los_Angeles",
+        hour=12,
+        c_nat_24h=c24,
+        matched_reports=matched,
+        forecast_by_hour=fc_by_h,
+        swobs_by_hour={8: 310.0, 9: 490.0, 10: 660.0, 11: 780.0, 12: 830.0},
+        running_max_c=15.6,
+        cooling_from_peak_c=0.0,
+        hours_since_peak=0.0,
+        yday_err_c=0.1,
+        shape_spread_c=0.52,
+        feature_profile=seb_p1.V36_FEATURE_PROFILE,
+        _include_gear_history=False,
+    )
+    assert st_live["schema"] == "seb_live_physical_state_v1"
+    assert st_live["dtr_fc_c"] == pytest.approx(expected_dtr, abs=1e-6)
+
+    art_380 = json.loads(V38_0_ART_PATH.read_text(encoding="utf-8"))
+    ord_b = ["<=16C", "17C", "18C", "19C", "20C", ">=21C"]
+    ivd = {"<=16C": (None, 16.5), "17C": (16.5, 17.5), "18C": (17.5, 18.5), "19C": (18.5, 19.5), "20C": (19.5, 20.5), ">=21C": (20.5, None)}
+    p0 = [0.05, 0.12, 0.25, 0.30, 0.18, 0.10]
+    kw_can = seb_p1.build_canonical_infer_kwargs(
+        artifact=art_380,
+        station_id="KSFO",
+        event_date="2026-07-18",
+        evidence_mode="FULL_SAT",
+        ordered_buckets=ord_b,
+        bucket_intervals_c=ivd,
+        prior_p0=p0,
+        p0_mu_c=18.9,
+        excluded_indices=[],
+        seb_state=st_live,
+        rmax_c=15.6,
+        cool_from_peak_c=0.0,
+        hours_since_peak=0.0,
+    )
+    assert kw_can["dtr_fc_c"] == pytest.approx(expected_dtr, abs=1e-6)
+
+    # 2) Active `v38.0` (`use_dtr_fc` absent/False) MUST exhibit exact 0.0 bit-for-bit drift whether `dtr_fc_c` is passed or omitted
+    res_with_dtr = seb_p1.infer(**kw_can)
+    kw_no_dtr = dict(kw_can)
+    kw_no_dtr.pop("dtr_fc_c", None)
+    res_without_dtr = seb_p1.infer(**kw_no_dtr)
+    assert res_with_dtr["probabilities_vec"] == res_without_dtr["probabilities_vec"]
+    assert res_with_dtr["canonical_pseb_vec"] == res_without_dtr["canonical_pseb_vec"]
+
+    # 3) Verify `fit_station_wx_climatology_vec` + `eval_w6_wx_state_vec/scalar` < 1e-13 parity and monotonic DTR response when `dtr_weight=0.35`
+    rng = np.random.default_rng(20261229)
+    st_list = ["KSFO", "ZUUU", "WSSS"]
+    n = 90
+    st_idx = rng.integers(0, len(st_list), size=n)
+    rem = rng.uniform(0.05, 1.0, size=n)
+    xsc8 = rng.uniform(-0.6, 0.7, size=n) * rem
+    lo_eff = rng.uniform(0.0, 1.0, size=n)
+    rh_obs = rng.uniform(25.0, 96.0, size=n)
+    sp = rng.uniform(0.35, 1.4, size=n)
+    dta = rng.normal(0.0, 2.8, size=n)
+    dtr_arr = rng.uniform(2.5, 15.5, size=n)
+    clim_dtr = w6_wx.fit_station_wx_climatology_vec(
+        train_mask=np.ones(n, dtype=bool),
+        st_idx=st_idx,
+        st_list=st_list,
+        xsc8=xsc8,
+        rem=rem,
+        lo_eff=lo_eff,
+        rh_obs=rh_obs,
+        shape_spread=sp,
+        dt_airmass_24h=dta,
+        dtr_fc=dtr_arr,
+        dtr_weight=0.35,
+    )
+    dtr_arr[4] = np.nan  # NaN graceful fallback check
+    ua = rng.normal(0.0, 0.9, size=n)
+    dp = rng.normal(0.0, 0.6, size=n)
+    dt1 = rng.normal(0.0, 0.8, size=n)
+    cool = rng.uniform(0.0, 1.5, size=n)
+    dtd = rng.normal(0.0, 0.5, size=n)
+    p0m = rng.uniform(6.0, 31.0, size=n)
+
+    v_out = w6_wx.eval_w6_wx_state_vec(
+        st_idx=st_idx, st_list=st_list, station_wx_clim=clim_dtr,
+        xsc8=xsc8, rem=rem, lo_eff=lo_eff, rh_obs=rh_obs, shape_spread=sp,
+        dt_airmass_24h=dta, ua_adv=ua, dp_syn_dt=dp, dt_1h_c=dt1,
+        cool_c=cool, dtd_dt=dtd, p0_mu_c=p0m, dtr_fc=dtr_arr, dtr_weight=0.35,
+    )
+    for i in range(n):
+        s_out = w6_wx.eval_w6_wx_state_scalar(
+            station_id=st_list[int(st_idx[i])], station_wx_clim=clim_dtr,
+            xsc8_val=float(xsc8[i]), rem_val=float(rem[i]),
+            lo_eff_val=float(lo_eff[i]), rh_obs_val=float(rh_obs[i]),
+            shape_spread_val=float(sp[i]), dt_airmass_24h_val=float(dta[i]),
+            ua_adv_val=float(ua[i]), dp_syn_dt_val=float(dp[i]),
+            dt_1h_c_val=float(dt1[i]), cool_c_val=float(cool[i]),
+            dtd_dt_val=float(dtd[i]), p0_mu_c_val=float(p0m[i]),
+            dtr_fc_val=None if np.isnan(dtr_arr[i]) else float(dtr_arr[i]),
+            dtr_weight=0.35,
+        )
+        for k in ("i_wx", "w_rad", "g_rad", "g_cap", "g_syn", "g_conv", "g_turb"):
+            assert abs(float(v_out[k][i]) - float(s_out[k])) < 1e-13
+
+    low_dtr = w6_wx.eval_w6_wx_state_scalar(
+        station_id="KSFO", station_wx_clim=clim_dtr, xsc8_val=0.0, rem_val=0.5,
+        lo_eff_val=0.50, rh_obs_val=78.0, shape_spread_val=0.6, dt_airmass_24h_val=0.0,
+        ua_adv_val=0.0, dp_syn_dt_val=0.0, dt_1h_c_val=0.0, cool_c_val=0.0, dtd_dt_val=0.0,
+        p0_mu_c_val=17.0, dtr_fc_val=3.0, dtr_weight=0.35,
+    )
+    high_dtr = w6_wx.eval_w6_wx_state_scalar(
+        station_id="KSFO", station_wx_clim=clim_dtr, xsc8_val=0.0, rem_val=0.5,
+        lo_eff_val=0.50, rh_obs_val=78.0, shape_spread_val=0.6, dt_airmass_24h_val=0.0,
+        ua_adv_val=0.0, dp_syn_dt_val=0.0, dt_1h_c_val=0.0, cool_c_val=0.0, dtd_dt_val=0.0,
+        p0_mu_c_val=17.0, dtr_fc_val=14.5, dtr_weight=0.35,
+    )
+    assert high_dtr["w_rad"] > low_dtr["w_rad"]
+    assert high_dtr["g_rad"] > low_dtr["g_rad"]
+    assert low_dtr["g_cap"] > high_dtr["g_cap"]

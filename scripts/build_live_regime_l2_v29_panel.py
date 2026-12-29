@@ -191,7 +191,11 @@ def ensure_kt_ring_eval_db(dst_path: Path = SAT_KT_RING_BACKFILL_DB) -> Path | N
 
 
 def _assert_sidecar_activation_hygiene(art: Mapping[str, Any], hyd_stats: Mapping[str, int]) -> None:
-    """Fail-closed `G1-Forcing` guard: any enabled Stage-A v37 sidecar operator MUST have non-zero panel activation."""
+    """Fail-closed `G1-Forcing` guard: any enabled Stage-A v37/v38 sidecar operator MUST have non-zero panel activation."""
+    w6 = art.get("stage_a_ortho_w6_weather")
+    if isinstance(w6, Mapping) and bool(w6.get("enabled")) and bool(w6.get("use_dtr_fc")):
+        if int(hyd_stats.get("dtr_fc_c") or 0) <= 0:
+            raise RuntimeError(f"FAIL_CLOSED_SIDECAR_ZERO_ACTIVATION:dtr_fc_c (hyd_stats={dict(hyd_stats)})")
     ortho = art.get("stage_a_ortho_v36_4")
     if not isinstance(ortho, Mapping) or not bool(ortho.get("enabled")):
         return
@@ -595,7 +599,7 @@ def build_l2_panel_for_artifact(
                 except Exception:
                     _f4_lookup_mod = None
             _f4_mode_arg = "rem" if str(_ortho_cfg.get("fast4_nwp_mode") or "") == "rem_med" else "fut"
-            _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0}
+            _hyd_stats = {"lo_6h": 0, "upwind_kt": 0, "dt_1h_c": 0, "fast4_nwp": 0, "dtr_fc_c": 0}
             kf_map_by_mode: dict[str, dict[tuple[str, str, int], tuple[float, float, float]]] = {}
             elev_map = seb_p1._load_station_elevations() if any_v34 else {}
             if any_v34 and lookup:
@@ -726,6 +730,8 @@ def build_l2_panel_for_artifact(
                         _hyd_stats["dt_1h_c"] += 1
                     if abs(float(s_feat.get("fast4_nwp_phi") or 0.0)) > 1e-9:
                         _hyd_stats["fast4_nwp"] += 1
+                    if abs(float(s_feat.get("dtr_fc_c") or 0.0)) > 1e-9:
+                        _hyd_stats["dtr_fc_c"] += 1
                 kw = seb_p1.build_canonical_infer_kwargs(
                     artifact=art,
                     station_id=st,

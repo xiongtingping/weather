@@ -36,9 +36,11 @@ from . import stage_a_v36_4_ortho_operators as ortho_ops
 W6_SCHEMA_V1 = "stage_a_w6_ortho_4expert_wx_v1"
 DEFAULT_WX_SHARE = 0.50
 DEFAULT_KAPPA_WX = 1.60
+DEFAULT_DTR_WEIGHT = 0.35
 BOUNDARY_EPS = 1e-6
 
 # Station climatology dispersion floors preventing noise amplification at constant-climate stations
+SD_FLOOR_DTR = 1.20
 SD_FLOOR_BDEEP = 0.18
 SD_FLOOR_LO = 0.20
 SD_FLOOR_RH = 8.0
@@ -78,6 +80,92 @@ def resolve_lo_eff_from_infer_kwargs(raw_kw: Mapping[str, Any]) -> float | None:
     return None
 
 
+def fit_station_wx_climatology_vec(
+    *,
+    train_mask: np.ndarray,
+    st_idx: np.ndarray,
+    st_list: Sequence[str],
+    xsc8: np.ndarray,
+    rem: np.ndarray,
+    lo_eff: np.ndarray,
+    rh_obs: np.ndarray,
+    shape_spread: np.ndarray,
+    dt_airmass_24h: np.ndarray,
+    dtr_fc: np.ndarray | None = None,
+    dtr_weight: float = 0.0,
+) -> dict[str, dict[str, Any]]:
+    """Strictly causal per-station weather-regime climatology fitted on ``train_mask`` ONLY."""
+    bdeep = extract_bdeep_from_xsc8_vec(xsc8, rem)
+    tm = np.asarray(train_mask, dtype=bool)
+    w_dtr = max(0.0, min(1.0, float(dtr_weight)))
+    use_dtr = (dtr_fc is not None) and (w_dtr > 0.0)
+    dtr_arr = np.asarray(dtr_fc, dtype=np.float64) if dtr_fc is not None else None
+
+    clim: dict[str, dict[str, Any]] = {}
+    for si, st_raw in enumerate(st_list):
+        st_u = str(st_raw).strip().upper()
+        mt = tm & (st_idx == si)
+        if not np.any(mt):
+            continue
+
+        bd_tr = bdeep[mt & np.isfinite(bdeep)]
+        med_bd = float(np.median(bd_tr)) if len(bd_tr) > 10 else 0.0
+        sd_bd = max(float(np.std(bd_tr)), SD_FLOOR_BDEEP) if len(bd_tr) > 10 else 0.45
+
+        lo_tr = lo_eff[mt & np.isfinite(lo_eff)]
+        med_lo = float(np.median(lo_tr)) if len(lo_tr) > 10 else 0.25
+        sd_lo = max(float(np.std(lo_tr)), SD_FLOOR_LO) if len(lo_tr) > 10 else 0.30
+
+        rh_tr = rh_obs[mt & np.isfinite(rh_obs)]
+        med_rh = float(np.median(rh_tr)) if len(rh_tr) > 10 else 68.0
+        sd_rh = max(float(np.std(rh_tr)), SD_FLOOR_RH) if len(rh_tr) > 10 else 15.0
+
+        med_dtr, sd_dtr = 7.5, 2.2
+        if dtr_arr is not None:
+            dt_tr = dtr_arr[mt & np.isfinite(dtr_arr)]
+            if len(dt_tr) > 10:
+                med_dtr = float(np.median(dt_tr))
+                sd_dtr = max(float(np.std(dt_tr)), SD_FLOOR_DTR)
+
+        z_bd = np.clip((bdeep[mt] - med_bd) / sd_bd, -3.5, 3.5)
+        lo_m = lo_eff[mt]
+        z_nl = np.where(np.isfinite(lo_m), np.clip(-(lo_m - med_lo) / sd_lo, -3.5, 3.5), 0.0)
+        rh_m = rh_obs[mt]
+        z_dr = np.where(np.isfinite(rh_m), np.clip(-(rh_m - med_rh) / sd_rh, -3.5, 3.5), 0.0)
+        u_base = 0.50 * z_bd + 0.30 * z_nl + 0.20 * z_dr
+        if use_dtr and dtr_arr is not None:
+            dtr_m = dtr_arr[mt]
+            z_dtr = np.where(np.isfinite(dtr_m), np.clip((dtr_m - med_dtr) / sd_dtr, -3.5, 3.5), 0.0)
+            u_tr = w_dtr * z_dtr + (1.0 - w_dtr) * u_base
+        else:
+            u_tr = u_base
+        med_u = float(np.median(u_tr))
+        sd_u = max(float(np.std(u_tr)), SD_FLOOR_UWX)
+
+        sp_tr = shape_spread[mt & np.isfinite(shape_spread)]
+        med_sp = float(np.median(sp_tr)) if len(sp_tr) > 10 else 0.65
+        sd_sp = max(float(np.std(sp_tr)), SD_FLOOR_SP) if len(sp_tr) > 10 else 0.30
+
+        dta_tr = dt_airmass_24h[mt & np.isfinite(dt_airmass_24h)]
+        sd_dta = max(float(np.std(dta_tr)), SD_FLOOR_DTAIR) if len(dta_tr) > 10 else 2.50
+
+        entry: dict[str, Any] = {
+            "bdeep": [round(med_bd, 5), round(sd_bd, 5)],
+            "lo": [round(med_lo, 5), round(sd_lo, 5)],
+            "rh": [round(med_rh, 4), round(sd_rh, 4)],
+            "u_wx": [round(med_u, 5), round(sd_u, 5)],
+            "sp": [round(med_sp, 5), round(sd_sp, 5)],
+            "dtair_sd": round(sd_dta, 5),
+        }
+        if dtr_arr is not None:
+            entry["dtr"] = [round(med_dtr, 5), round(sd_dtr, 5)]
+        clim[st_u] = entry
+
+    if "KBKF" in clim and "KDEN" not in clim:
+        clim["KDEN"] = dict(clim["KBKF"])
+    return clim
+
+
 def eval_w6_wx_state_vec(
     *,
     st_idx: np.ndarray,
@@ -95,6 +183,8 @@ def eval_w6_wx_state_vec(
     cool_c: np.ndarray,
     dtd_dt: np.ndarray,
     p0_mu_c: np.ndarray,
+    dtr_fc: np.ndarray | None = None,
+    dtr_weight: float = 0.0,
     kappa_wx: float = DEFAULT_KAPPA_WX,
 ) -> dict[str, np.ndarray]:
     """Vectorized evaluation of W6 weather index `i_wx`, `w_rad`, and 4 physical gates `(g_rad, g_cap, g_syn, g_conv)`."""
@@ -103,6 +193,9 @@ def eval_w6_wx_state_vec(
     i_wx = np.zeros(n, dtype=np.float64)
     z_dta = np.zeros(n, dtype=np.float64)
     z_sp = np.zeros(n, dtype=np.float64)
+    w_dtr = max(0.0, min(1.0, float(dtr_weight)))
+    use_dtr = (dtr_fc is not None) and (w_dtr > 0.0)
+    dtr_arr = np.asarray(dtr_fc, dtype=np.float64) if use_dtr else None
 
     for si, st in enumerate(st_list):
         ms = st_idx == si
@@ -123,7 +216,16 @@ def eval_w6_wx_state_vec(
         z_nl = np.where(np.isfinite(lo_m), np.clip(-(lo_m - med_lo) / sd_lo, -3.5, 3.5), 0.0)
         rh_m = rh_obs[ms]
         z_dr = np.where(np.isfinite(rh_m), np.clip(-(rh_m - med_rh) / sd_rh, -3.5, 3.5), 0.0)
-        u_m = 0.50 * z_bd + 0.30 * z_nl + 0.20 * z_dr
+        u_base = 0.50 * z_bd + 0.30 * z_nl + 0.20 * z_dr
+        if use_dtr and dtr_arr is not None and "dtr" in c:
+            med_dtr, sd_dtr = float(c["dtr"][0]), max(float(c["dtr"][1]), SD_FLOOR_DTR)
+            dtr_m = dtr_arr[ms]
+            z_dtr = np.where(np.isfinite(dtr_m), np.clip((dtr_m - med_dtr) / sd_dtr, -3.5, 3.5), 0.0)
+            u_m = w_dtr * z_dtr + (1.0 - w_dtr) * u_base
+        elif use_dtr:
+            u_m = (1.0 - w_dtr) * u_base
+        else:
+            u_m = u_base
         i_wx[ms] = np.clip((u_m - med_u) / sd_u, -3.5, 3.5)
 
         dta_m = dt_airmass_24h[ms]
@@ -181,6 +283,8 @@ def eval_w6_wx_state_scalar(
     cool_c_val: float | None,
     dtd_dt_val: float | None,
     p0_mu_c_val: float,
+    dtr_fc_val: float | None = None,
+    dtr_weight: float = 0.0,
     kappa_wx: float = DEFAULT_KAPPA_WX,
 ) -> dict[str, float]:
     """Exact scalar counterpart of `eval_w6_wx_state_vec` (< 1e-14 floating-point parity)."""
@@ -192,6 +296,7 @@ def eval_w6_wx_state_scalar(
         return v is not None and math.isfinite(float(v))
 
     bdeep = extract_bdeep_from_xsc8_scalar(xsc8_val, rem_val)
+    w_dtr = max(0.0, min(1.0, float(dtr_weight)))
     c = station_wx_clim.get(str(station_id).strip().upper())
     if c is not None:
         med_bd, sd_bd = float(c["bdeep"][0]), max(float(c["bdeep"][1]), SD_FLOOR_BDEEP)
@@ -204,7 +309,15 @@ def eval_w6_wx_state_scalar(
         z_bd = max(-3.5, min(3.5, (bdeep - med_bd) / sd_bd))
         z_nl = max(-3.5, min(3.5, -(float(lo_eff_val) - med_lo) / sd_lo)) if _is_fin(lo_eff_val) else 0.0
         z_dr = max(-3.5, min(3.5, -(float(rh_obs_val) - med_rh) / sd_rh)) if _is_fin(rh_obs_val) else 0.0
-        u_v = 0.50 * z_bd + 0.30 * z_nl + 0.20 * z_dr
+        u_base = 0.50 * z_bd + 0.30 * z_nl + 0.20 * z_dr
+        if w_dtr > 0.0 and "dtr" in c:
+            med_dtr, sd_dtr = float(c["dtr"][0]), max(float(c["dtr"][1]), SD_FLOOR_DTR)
+            z_dtr = max(-3.5, min(3.5, (float(dtr_fc_val) - med_dtr) / sd_dtr)) if _is_fin(dtr_fc_val) else 0.0
+            u_v = w_dtr * z_dtr + (1.0 - w_dtr) * u_base
+        elif w_dtr > 0.0:
+            u_v = (1.0 - w_dtr) * u_base
+        else:
+            u_v = u_base
         i_wx = max(-3.5, min(3.5, (u_v - med_u) / sd_u))
 
         z_dta = max(0.0, min(4.0, abs(float(dt_airmass_24h_val)) / sd_dta)) if _is_fin(dt_airmass_24h_val) else 0.0
@@ -291,6 +404,8 @@ def compute_w6_expert_weights_and_state(
     xsc8_v = float(xua[0]) if len(xua) >= 1 else 0.0
     lo_eff_v = resolve_lo_eff_from_infer_kwargs(raw_kw)
 
+    use_dtr_fc = bool(w6_cfg.get("use_dtr_fc", False))
+    dtr_w_eff = float(w6_cfg.get("dtr_weight", DEFAULT_DTR_WEIGHT)) if use_dtr_fc else 0.0
     wx_st = eval_w6_wx_state_scalar(
         station_id=st_u,
         station_wx_clim=w6_cfg.get("station_wx_climatology") or {},
@@ -306,6 +421,8 @@ def compute_w6_expert_weights_and_state(
         cool_c_val=raw_kw.get("cool_from_peak_c"),
         dtd_dt_val=raw_kw.get("dtd_dt"),
         p0_mu_c_val=float(p0_mu),
+        dtr_fc_val=raw_kw.get("dtr_fc_c") if use_dtr_fc else None,
+        dtr_weight=dtr_w_eff,
         kappa_wx=float(w6_cfg.get("kappa_wx", DEFAULT_KAPPA_WX)),
     )
     w_rad = wx_st["w_rad"]
@@ -612,6 +729,15 @@ def validate_w6_artifact_hygiene(art: Mapping[str, Any]) -> dict[str, Any]:
     w6_cfg = art.get("stage_a_ortho_w6_weather")
     if not isinstance(w6_cfg, Mapping) or w6_cfg.get("enabled") is not True:
         raise seb_p1.ContractError("seb_p1_w6_config_missing")
+    if w6_cfg.get("use_dtr_fc") is True:
+        dw_chk = float(w6_cfg.get("dtr_weight", DEFAULT_DTR_WEIGHT))
+        if not (0.0 < dw_chk < 1.0):
+            raise seb_p1.ContractError(f"seb_p1_w6_dtr_weight_invalid:{dw_chk}")
+        clim_chk = w6_cfg.get("station_wx_climatology") or {}
+        for st_k, c_doc in clim_chk.items():
+            dtr_pair = c_doc.get("dtr") if isinstance(c_doc, Mapping) else None
+            if not (isinstance(dtr_pair, Sequence) and len(dtr_pair) == 2 and float(dtr_pair[1]) >= SD_FLOOR_DTR - 1e-6):
+                raise seb_p1.ContractError(f"seb_p1_w6_dtr_clim_invalid:{st_k}")
 
     wx_clone = copy.deepcopy(dict(art))
     wx_clone.pop("content_sha256", None)

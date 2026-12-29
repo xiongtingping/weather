@@ -566,7 +566,11 @@ def _compute_stage_a_bsm_fusion(
             )
         )
         if use_committed_seb_state:
-            st_i = prev_seb_state
+            st_i = dict(prev_seb_state)
+            if st_i.get("dtr_fc_c") is None and len(c_nat_24h) == 24:
+                _c24_b = np.asarray(c_nat_24h, dtype=float)
+                if np.isfinite(_c24_b).all():
+                    st_i["dtr_fc_c"] = round(max(0.0, float(np.max(_c24_b) - np.min(_c24_b))), 5)
         else:
             st_i = seb_p1.build_live_seb_state(
                 station_id=station,

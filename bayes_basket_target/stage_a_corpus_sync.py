@@ -155,6 +155,7 @@ SIDECAR_KEYS: tuple[str, ...] = (
     "lo_6h",
     "dt1h",
     "rh_obs_pct",
+    "dtr_fc_c",
     "upwind_kt_40km_gsol",
     "fast4_nwp_phi",
     "station_codes",
@@ -631,6 +632,8 @@ def convert_live_rows_to_stage_a_bundle(
             sidecars["upwind_kt_40km_gsol"][i] = float(sf["upwind_kt_40km_gsol"])
         if sf.get("fast4_nwp_phi") is not None and math.isfinite(float(sf["fast4_nwp_phi"])):
             sidecars["fast4_nwp_phi"][i] = float(sf["fast4_nwp_phi"])
+        if sf.get("dtr_fc_c") is not None and math.isfinite(float(sf["dtr_fc_c"])):
+            sidecars["dtr_fc_c"][i] = float(sf["dtr_fc_c"])
 
     kt_store.close_cached_ro_connections()
     f4_live.close_cached_connections()
@@ -693,10 +696,28 @@ def _load_seed_2yr_bundle() -> tuple[
         "lo_6h": np.full(n_seed, np.nan, dtype=np.float64),
         "dt1h": np.full(n_seed, np.nan, dtype=np.float64),
         "rh_obs_pct": np.full(n_seed, np.nan, dtype=np.float64),
+        "dtr_fc_c": np.full(n_seed, np.nan, dtype=np.float64),
         "upwind_kt_40km_gsol": np.zeros(n_seed, dtype=np.float64),
         "fast4_nwp_phi": np.zeros(n_seed, dtype=np.float64),
         "station_codes": np.array([st_list[int(i)] for i in st_idx], dtype="<U8"),
     }
+
+    if SEED_ARM04_CURVES_PKL.is_file():
+        _arm04_raw = pickle.loads(SEED_ARM04_CURVES_PKL.read_bytes())
+        _arm04_map = _arm04_raw["d0_curves_arm04"] if (isinstance(_arm04_raw, Mapping) and "d0_curves_arm04" in _arm04_raw) else _arm04_raw
+        if isinstance(_arm04_map, Mapping):
+            _dtr_day_cache: dict[tuple[str, str], float] = {}
+            for (st_k, d_k), c_vec in _arm04_map.items():
+                if c_vec is not None and len(c_vec) > 0:
+                    _ca = np.asarray(c_vec, dtype=np.float64)
+                    if np.isfinite(_ca).all():
+                        _dtr_day_cache[(str(st_k).upper(), str(d_k))] = max(0.0, float(np.max(_ca) - np.min(_ca)))
+            _st_codes = sidecars["station_codes"]
+            for _i in range(n_seed):
+                _dv = _dtr_day_cache.get((str(_st_codes[_i]), str(dates[_i])))
+                if _dv is not None:
+                    sidecars["dtr_fc_c"][_i] = _dv
+        del _arm04_raw, _arm04_map
 
     shot2_panel_81d: dict[str, Any] | None = None
     if SEED_SHOT2_SIDECAR_PKL.is_file():
@@ -873,6 +894,13 @@ def sync_stage_a_2yr_corpus(
         st_list = [str(s).upper() for s in base_corp["st_list"]]
         arch_list = [str(a) for a in base_corp["arch_list"]]
         base_sidecars = {k: np.asarray(v) for k, v in (base_corp.get("sidecars") or {}).items()}
+        for _sk in SIDECAR_KEYS:
+            if _sk not in base_sidecars:
+                base_sidecars[_sk] = (
+                    np.array([st_list[int(i)] for i in base_arrays["st_idx"]], dtype="<U8")
+                    if _sk == "station_codes"
+                    else np.full(len(base_dates), np.nan, dtype=np.float64)
+                )
         base_feat_ef = {k: np.asarray(v) for k, v in base_ef_doc["feat_v36_ef"].items()}
         base_aux_d = {k: np.asarray(v) for k, v in base_ef_doc["aux_2yr_d"].items()}
         cur_max_day = str(base_corp["max_day"])
