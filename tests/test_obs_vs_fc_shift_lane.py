@@ -452,6 +452,35 @@ def test_dual_bucket_equal_payout_take_cap_and_sizing() -> None:
     bad = L.dual_bucket_equal_payout_take(r1_hi, r2_hi, 1.0, tick_size_1=0.01, tick_size_2=0.01, max_pair_cost=0.86)
     assert bad["refusal"] == "pair_cost_above_cap:0.880>0.860"
 
+    # Scheme P1 Water-Filling equal-payout sizing (NZWN 0.50 + 0.17):
+    # Venue floor is 5 shares @ 0.50 ($2.50) + 6 shares @ 0.17 ($1.02) = $3.52.
+    # At stake=4.02 (extra=$0.50), 100% of extra budget water-fills the 0.50 primary leg from 5 -> 6 shares
+    # so BOTH legs hold exact equal 6.0 shares ($3.00 + $1.02 = $4.02), instead of wasting extra budget on 0.17!
+    r1_wf = {"best_ask": 0.50, "bid_price": 0.48, "ask_levels": [{"price": 0.50, "shares": 60.0}]}
+    r2_wf = {"best_ask": 0.17, "bid_price": 0.15, "ask_levels": [{"price": 0.17, "shares": 60.0}]}
+    wf_eq = L.dual_bucket_equal_payout_take(
+        r1_wf, r2_wf, 4.02, tick_size_1=0.01, tick_size_2=0.01, max_pair_cost=0.99, max_pair_notional_usdc=4.50
+    )
+    assert wf_eq["refusal"] is None
+    assert [leg["shares"] for leg in wf_eq["legs"]] == [6.0, 6.0]
+    assert wf_eq["total_cost_usdc"] == pytest.approx(4.02)
+
+    # Beyond equalization (stake=4.69, cap=5.50), both legs rise together to [7.0, 7.0] ($3.50 + $1.19 = $4.69)!
+    wf_eq7 = L.dual_bucket_equal_payout_take(
+        r1_wf, r2_wf, 4.69, tick_size_1=0.01, tick_size_2=0.01, max_pair_cost=0.99, max_pair_notional_usdc=5.50
+    )
+    assert wf_eq7["refusal"] is None
+    assert [leg["shares"] for leg in wf_eq7["legs"]] == [7.0, 7.0]
+    assert wf_eq7["total_cost_usdc"] == pytest.approx(4.69)
+
+    # EPWA 12-27 pathology (0.79 + 0.08 -> venue floor $3.95 + $1.04 = $4.99 > $4.50 cap) -> refused at cap=4.50!
+    r1_epwa = {"best_ask": 0.79, "bid_price": 0.75, "ask_levels": [{"price": 0.79, "shares": 60.0}]}
+    r2_epwa = {"best_ask": 0.08, "bid_price": 0.05, "ask_levels": [{"price": 0.08, "shares": 100.0}]}
+    epwa_ref = L.dual_bucket_equal_payout_take(
+        r1_epwa, r2_epwa, 3.0, tick_size_1=0.01, tick_size_2=0.01, max_pair_cost=0.99, max_pair_notional_usdc=4.50
+    )
+    assert str(epwa_ref["refusal"]).startswith("pair_above_notional_cap:")
+
 
 def test_sub_lane_a_zone0_control_then_live_fill_blocks_sub_lane_b(tmp_path, monkeypatch) -> None:
     # Step 1: At 10:06 local (02:06Z), delta_v10 = -0.45 -> S ~ -0.26 -> Zone 0 ("符合预期", mild cool lean).

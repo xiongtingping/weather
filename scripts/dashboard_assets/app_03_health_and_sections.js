@@ -3633,7 +3633,7 @@ function l2EvalPanel(){
       ...(splitSebCards
         ? [
             laneCard(title1BL2, lc.SEB_1B, lp.SEB_1B, s1Extra, hsCfg.edge_steady ?? null, s1Oh ? s1Oh.tip : ""),
-            laneCard(hsCfg.enable_zero_magic_2b_v_bracket ? "众数桶车道 · 2B（0魔数 V型括号 B5a）" : "众数桶车道 · 2B（双桶）", lc.SEB_2B, lp.SEB_2B, s2Extra, null, s2Oh ? s2Oh.tip : ""),
+            laneCard(hsCfg.enable_zero_magic_2b_v_bracket ? "众数桶车道 · 2B（0魔数 V型括号·注水等赔）" : "众数桶车道 · 2B（双桶）", lc.SEB_2B, lp.SEB_2B, s2Extra, null, s2Oh ? s2Oh.tip : ""),
           ]
         : [laneCard("众数桶车道（1B+2B）", sc, sp, sExtra, hsCfg.edge_steady ?? null, sSubTip)]),
     ].filter(Boolean).join("");
@@ -3649,7 +3649,7 @@ function l2EvalPanel(){
       ["OBS_A", osCfgTop.enable_p0_variance_precision_ratio_a !== false ? `早盘偏移A（${tauTxtTop} · ${varTagTop}${coldCushTop}${openTagTop}）` : `早盘偏移A（${tauTxtTop}${coldCushTop}${openTagTop}）`],
       ["OBS_B", enableBL2 ? "双桶兜底车道（纯P1双桶）" : "双桶兜底车道（已关停）"],
       ["SEB_1B", hsCfgTop.mode_inversion_1b_veto_to_2b ? (hsCfgTop.mode_inversion_1b_bayes_kelly_bypass ? "众数桶车道 · 1B（0魔数倒挂·π_Bayes直通）" : "众数桶车道 · 1B（0魔数倒挂/乘积占优）") : "众数桶车道 · 1B 单桶"],
-      ["SEB_2B", hsCfgTop.enable_zero_magic_2b_v_bracket ? "众数桶车道 · 2B（0魔数V型括号 B5a）" : "众数桶车道 · 2B 覆盖"],
+      ["SEB_2B", hsCfgTop.enable_zero_magic_2b_v_bracket ? "众数桶车道 · 2B（0魔数V型括号·注水等赔）" : "众数桶车道 · 2B 覆盖"],
     ].map(([k, lbl]) => {
       const p = (L2BP.j4_lanes_act45_oos45 || {})[k] || {}, c = (L2BC.j4_lanes_act45_oos45 || {})[k] || {};
       if(p.pnl == null && c.pnl == null) return "";

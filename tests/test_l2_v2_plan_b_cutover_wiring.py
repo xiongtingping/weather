@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "5502f56f578f4f17d4009b9cdcdc2e03902ee0a754ce10b4057cc69e61f66e9a"
+EXPECTED_LANES_V2_SHA256 = "fe6c155443297ea8293ad21f86789a71e4d5592b3e6c1c4d4f0bcc82cadd4675"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:
@@ -554,6 +554,21 @@ def test_zero_magic_2b_b5a_v_bracket_and_conditional_kelly() -> None:
         total_cost_usdc=4.05, spread_sum=0.08, steady_min_kelly_f=0.28,
     )
     assert err_thin is not None and err_thin.startswith("post_round_2b_kelly_fail:")
+
+    # 6. Scheme P1 scale-invariant per-share cost cap (`max_cost_per_min_share = 4.5 / 5.0 = 0.90`):
+    # Blocks dial-scaled penny-win ticket (e.g. stake dial=9U where thin main leg stayed at 5 shares / $4.99 cost -> 0.998 > 0.90)
+    err_cost_sh = seb_lane.post_rounding_2b_conditional_kelly_refusal(
+        shares_1=13.16, shares_2=5.0, pe_1=0.545, pe_2=0.393,
+        total_cost_usdc=4.99, spread_sum=0.068, steady_min_kelly_f=0.28,
+        max_cost_per_min_share=0.90,
+    )
+    assert err_cost_sh is not None and err_cost_sh.startswith("post_round_2b_min_share_cost_high:")
+    # Admits balanced KORD-style 5+5 shares @ $4.40 (`4.40 / 5.0 = 0.88 <= 0.90`, `pe_sum = 0.964`)
+    assert seb_lane.post_rounding_2b_conditional_kelly_refusal(
+        shares_1=5.0, shares_2=5.0, pe_1=0.47, pe_2=0.494,
+        total_cost_usdc=4.40, spread_sum=0.06, steady_min_kelly_f=0.28,
+        max_cost_per_min_share=0.90,
+    ) is None
 
 
 def test_c2_mode_inversion_1b_bayes_kelly_bypass_and_falling_knife_guard() -> None:

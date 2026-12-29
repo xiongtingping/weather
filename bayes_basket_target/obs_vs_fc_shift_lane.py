@@ -1118,15 +1118,31 @@ def dual_bucket_equal_payout_take(
         out["refusal"] = f"pair_above_notional_cap:{min_c1 + min_c2:.2f}>{pair_cap:.2f}"
         return out
 
-    # Independent-leg sizing (user ruling 2026-12-02 「不按照等股腿买」):
-    # each leg starts at its own venue floor and scales proportionally within
-    # remaining budget, per-leg cap, pair cap, and its own ask-depth headroom.
+    # Independent-leg venue floors + 0-param Water-Filling equal-payout sizing:
+    # each leg first clears its own Polymarket floor (>= min_shares and >= $1.00),
+    # then 100% of remaining budget (`extra_pair`) lifts the LOWER-share (higher-priced
+    # primary) leg toward `q1 == q2` equal payout before lifting both legs equally.
+    u1 = _usable_ask_depth_shares(d1_sh, float(min_shares_1))
+    u2 = _usable_ask_depth_shares(d2_sh, float(min_shares_2))
     target_pair = min(max(min_c1 + min_c2, float(stake_usdc)), pair_cap)
     extra_pair = max(0.0, target_pair - (min_c1 + min_c2))
-    des_c1 = min(leg_cap, min_c1 + extra_pair * (p1 / pair_sum))
-    des_c2 = min(leg_cap, min_c2 + extra_pair * (p2 / pair_sum))
-    des_q1 = max(min_q1, des_c1 / p1)
-    des_q2 = max(min_q2, des_c2 / p2)
+    des_q1, des_q2 = min_q1, min_q2
+    if des_q1 < des_q2 - 1e-9:
+        max_lift_q1 = min(des_q2, u1, leg_cap / p1)
+        need_c1 = max(0.0, (max_lift_q1 - des_q1) * p1)
+        use_c1 = min(extra_pair, need_c1)
+        des_q1 += use_c1 / p1
+        extra_pair = max(0.0, extra_pair - use_c1)
+    elif des_q2 < des_q1 - 1e-9:
+        max_lift_q2 = min(des_q1, u2, leg_cap / p2)
+        need_c2 = max(0.0, (max_lift_q2 - des_q2) * p2)
+        use_c2 = min(extra_pair, need_c2)
+        des_q2 += use_c2 / p2
+        extra_pair = max(0.0, extra_pair - use_c2)
+    if extra_pair > 1e-9:
+        dq = extra_pair / pair_sum
+        des_q1 = min(leg_cap / p1, des_q1 + dq)
+        des_q2 = min(leg_cap / p2, des_q2 + dq)
 
     def _size_leg(
         price: float, desired: float, min_q: float, d_sh: float | None, min_sh: float,
@@ -1154,13 +1170,23 @@ def dual_bucket_equal_payout_take(
     c1, c2 = round(p1 * q1, 6), round(p2 * q2, 6)
     total_cost = round(c1 + c2, 6)
     if total_cost > pair_cap + 1e-9:
-        q1_trim = _sendable_shares(p1, max(min_q1, (pair_cap - c2) / p1))
-        if q1_trim is not None and q1_trim >= min_q1 - 1e-9 and round(p1 * q1_trim + c2, 6) <= pair_cap + 1e-9:
-            q1, c1 = float(q1_trim), round(p1 * float(q1_trim), 6)
+        # Trim the higher-share leg first so guaranteed min(q1, q2) payout is preserved.
+        if q1 >= q2:
+            q1_trim = _sendable_shares(p1, max(min_q1, (pair_cap - c2) / p1))
+            if q1_trim is not None and q1_trim >= min_q1 - 1e-9 and round(p1 * q1_trim + c2, 6) <= pair_cap + 1e-9:
+                q1, c1 = float(q1_trim), round(p1 * float(q1_trim), 6)
+            else:
+                q2_trim = _sendable_shares(p2, max(min_q2, (pair_cap - c1) / p2))
+                if q2_trim is not None and q2_trim >= min_q2 - 1e-9 and round(c1 + p2 * q2_trim, 6) <= pair_cap + 1e-9:
+                    q2, c2 = float(q2_trim), round(p2 * float(q2_trim), 6)
         else:
             q2_trim = _sendable_shares(p2, max(min_q2, (pair_cap - c1) / p2))
             if q2_trim is not None and q2_trim >= min_q2 - 1e-9 and round(c1 + p2 * q2_trim, 6) <= pair_cap + 1e-9:
                 q2, c2 = float(q2_trim), round(p2 * float(q2_trim), 6)
+            else:
+                q1_trim = _sendable_shares(p1, max(min_q1, (pair_cap - c2) / p1))
+                if q1_trim is not None and q1_trim >= min_q1 - 1e-9 and round(p1 * q1_trim + c2, 6) <= pair_cap + 1e-9:
+                    q1, c1 = float(q1_trim), round(p1 * float(q1_trim), 6)
         total_cost = round(c1 + c2, 6)
 
     if c1 < MIN_MARKETABLE_NOTIONAL_USDC - 1e-9 or c2 < MIN_MARKETABLE_NOTIONAL_USDC - 1e-9:

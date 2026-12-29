@@ -1358,6 +1358,39 @@ def check_zero_magic_2b_v_bracket(
     return True
 
 
+def resolve_2b_notional_caps(
+    cfg: Mapping[str, Any],
+    *,
+    min_shares: float = DEFAULT_MIN_ORDER_SHARES,
+) -> tuple[float, float, float, float]:
+    """Canonical ``TAKER_2B`` notional geometry shared 100% by production & L2 replay judges.
+
+    Eliminates the legacy ``1.5 * 1.5 = 2.25x`` implicit override that inflated
+    ``max_pair_notional_usdc`` from ``$4.50`` to ``$9.00`` in live while offline judges
+    enforced ``$4.50``:
+      - When ``stake_usdc <= max(4.5, max_leg_notional_usdc)`` (e.g. active ``4.0 <= 4.5``),
+        ``dial_scale = 1.0`` so ``(pair_stake, max_leg_2b, max_pair_2b)`` matches configured
+        ``(pair_stake_usdc, max(4.5, max_leg_notional_usdc), max_pair_notional_usdc)`` literally;
+      - When ``stake_usdc`` is dialled above ``base_leg_cap_2b`` via ``STAKE_DIALS``,
+        scales ``(pair_stake, max_leg_2b, max_pair_2b)`` proportionally by ``dial_scale``;
+      - Returns scale-invariant ``max_cost_per_min_share = base_pair_cap / min_shares``
+        (``4.50 / 5.0 = 0.900``), locking ``W_min / C_tot >= (1 - fric) / 0.900 = +11.0%``
+        minimum conditional win ROI across all stake dial levels.
+    """
+    stake = max(0.0, float(_finite_float(cfg.get("stake_usdc")) or 3.0))
+    base_pair_stake = max(0.01, float(_finite_float(cfg.get("pair_stake_usdc")) or 3.0))
+    raw_leg_cap = max(0.01, float(_finite_float(cfg.get("max_leg_notional_usdc")) or 3.85))
+    base_leg_cap_2b = max(4.5, raw_leg_cap)
+    base_pair_cap = max(0.01, float(_finite_float(cfg.get("max_pair_notional_usdc")) or 4.5))
+    dial_scale = max(1.0, stake / base_leg_cap_2b)
+    pair_stake = round(base_pair_stake * dial_scale, 2)
+    max_leg_2b = round(base_leg_cap_2b * dial_scale, 2)
+    max_pair_2b = round(base_pair_cap * dial_scale, 2)
+    m_sh = max(1.0, float(min_shares))
+    max_cost_per_min_sh = round(base_pair_cap / m_sh, 6)
+    return pair_stake, max_leg_2b, max_pair_2b, max_cost_per_min_sh
+
+
 def post_rounding_2b_conditional_kelly_refusal(
     *,
     shares_1: float,
@@ -1370,9 +1403,10 @@ def post_rounding_2b_conditional_kelly_refusal(
     spread_penalty_k: float = 0.35,
     spread_free_allowance: float = 0.04,
     extra_edge_req: float = 0.0,
+    max_cost_per_min_share: float | None = None,
     recycle_friction_per_share: float = CERTAIN_WIN_RECYCLE_FRICTION_PER_SHARE,
 ) -> str | None:
-    """0-New-Parameter post-5-share-rounding conditional-payout Kelly conservation for ``TAKER_2B`` (Plan B5a)."""
+    """0-New-Parameter post-5-share-rounding conditional-payout Kelly conservation for ``TAKER_2B`` (Plan B5a + P1)."""
     q1 = _finite_float(shares_1)
     q2 = _finite_float(shares_2)
     tot_c = _finite_float(total_cost_usdc)
@@ -1380,8 +1414,13 @@ def post_rounding_2b_conditional_kelly_refusal(
         return None
     fric = max(0.0, float(recycle_friction_per_share))
     net_mult = max(0.0, 1.0 - fric)
-    if min(q1, q2) * net_mult <= tot_c + 1e-6:
-        return f"post_round_2b_min_leg_unprofitable:{min(q1, q2) * net_mult:.4f}<={tot_c:.4f}"
+    q_min = min(q1, q2)
+    if q_min * net_mult <= tot_c + 1e-6:
+        return f"post_round_2b_min_leg_unprofitable:{q_min * net_mult:.4f}<={tot_c:.4f}"
+    if max_cost_per_min_share is not None and float(max_cost_per_min_share) > 0.0:
+        eff_cost_per_min_sh = tot_c / max(1e-9, q_min)
+        if eff_cost_per_min_sh > float(max_cost_per_min_share) + 1e-9:
+            return f"post_round_2b_min_share_cost_high:{eff_cost_per_min_sh:.4f}>{float(max_cost_per_min_share):.4f}"
     pe_s = float(pe_1) + float(pe_2)
     gross_ev_net = (q1 * float(pe_1) + q2 * float(pe_2)) * net_mult
     w_bar = (gross_ev_net / pe_s) if pe_s > 1e-9 else 0.0
@@ -4478,15 +4517,11 @@ def plan_seb_edge_stop(
     entry_hours = {int(h) for h in (cfg.get("entry_local_hours") or (9, 10, 11, 12, 13, 14, 15, 16, 17, 18))}
     min_depth = float(cfg.get("min_ask_depth_usdc", 1.50))
     stake = float(cfg["stake_usdc"])
-    pair_stake = max(float(cfg.get("pair_stake_usdc", 3.0)), round(stake * 1.5, 2))
     max_leg_notional = max(
         float(cfg.get("max_leg_notional_usdc", 3.85)),
         round(stake * 1.3, 2),
     )
-    max_pair_notional = max(
-        float(cfg.get("max_pair_notional_usdc", 4.5)),
-        round(pair_stake * 1.5, 2),
-    )
+    pair_stake, max_leg_2b_base, max_pair_notional, max_cost_per_min_sh_2b = resolve_2b_notional_caps(cfg)
     walk_ticks = max(0, int(cfg.get("walk_ticks", 1)))
     dedup_mode = str(cfg.get("dedup_mode") or "parallel_same_bucket")
     require_consistent_sat = bool(cfg.get("require_consistent_sat_mode", True))
@@ -5120,6 +5155,7 @@ def plan_seb_edge_stop(
                     steady_min_kelly_f=steady_kf_c,
                     spread_penalty_k=sp_pen_c,
                     spread_free_allowance=sp_free_c,
+                    max_cost_per_min_share=max_cost_per_min_sh_2b,
                 )
                 if zm_comp_err:
                     refuse_2b_comp(zm_comp_err, {"pair_cost_sum": pair_sum_c})
@@ -5471,9 +5507,9 @@ def plan_seb_edge_stop(
                 price=float(selected["pair_cost_sum"]),
                 cfg=cfg,
                 fallback_stake=pair_stake,
-                fallback_max_leg_notional=max(4.5, max_leg_notional),
+                fallback_max_leg_notional=max_leg_2b_base,
             )
-            eff_leg_cap_2b = max(4.5, max_leg_notional, kelly_leg_cap_2b)
+            eff_leg_cap_2b = max(max_leg_2b_base, kelly_leg_cap_2b)
             eff_pair_cap_2b = (
                 max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
                 if bool(cfg.get("kelly_sizing_enabled", False))
@@ -5553,6 +5589,7 @@ def plan_seb_edge_stop(
                     steady_min_kelly_f=steady_kf_2b,
                     spread_penalty_k=sp_pen_2b,
                     spread_free_allowance=sp_free_2b,
+                    max_cost_per_min_share=max_cost_per_min_sh_2b,
                 )
                 if zm_2b_err:
                     refuse_2b(zm_2b_err)
@@ -6344,6 +6381,7 @@ __all__ = [
     "min5_post_rounding_net_ev_2b_refusal",
     "open_peak_edge_floor",
     "plan_seb_edge_stop",
+    "resolve_2b_notional_caps",
     "post_rounding_2b_conditional_kelly_refusal",
     "prepeak_horizon_penalty",
     "prepeak_solar_tau_penalty",

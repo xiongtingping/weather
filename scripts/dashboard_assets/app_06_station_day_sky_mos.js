@@ -1117,6 +1117,10 @@ const SD_REFUSAL_ZH = {
   mode_inversion_1b_vetoed: "众数倒挂否决(转2B)",
   min5_1b_net_ev_fail: "5股取整净EV不足(1B)",
   min5_2b_net_ev_fail: "5股取整净EV不足(2B)",
+  post_round_2b_min_leg_unprofitable: "双桶少股腿保底非正",
+  post_round_2b_min_share_cost_high: "双桶保底单股成本超限",
+  post_round_2b_cond_payout_unprofitable: "双桶条件赔付非正",
+  post_round_2b_kelly_fail: "双桶凑整后凯利不足",
   mode_no_ask: "众数桶盘口无卖一",
   no_two_sided_book: "盘口缺双边报价",
   no_bucket_in_ask_spread_window: "无桶满足价差与卖一窗口",
@@ -2715,6 +2719,7 @@ function sdObsShiftPanel(day){
         pill("对偶覆盖", `≥1−f_K (${fmtPct(1 - (HS.steady_min_kelly_f ?? 0.28))})`),
         pill("V型均衡", "P_weak≥max(P_out, f_K·P_strong)"),
         pill("单腿顶价", `≤${fmtAsk(HS.max_ask)}`),
+        pill("双桶上限", `≤${fmtUsd(HS.max_pair_notional_usdc)} (注水等赔)`),
       ] : [
         pill("准入", `纯 τ≥${fmtPct(HS.min_tau_2b)}`),
         pill("单腿/合计", `≥${fmtPct(HS.min_leg_p_exec_2b)} / ≥${fmtPct(HS.min_pair_p_exec)}`),
@@ -2724,7 +2729,7 @@ function sdObsShiftPanel(day){
       rows: [
         row("触发", "众数桶·1B 未触发或弱把握被凯利/门槛拒绝后，原生降级评估相邻双桶互补覆盖"),
         row("风控", HS.enable_zero_magic_2b_v_bracket === true
-          ? `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · 0参贝叶斯并集后验 <b class="mono">π_Bayes(B1∪B2)≥1−f_K</b> · 5股凑整条件赔付凯利守恒 <b class="mono">EV_net≥f_K·(W̄−C_tot)（含0.999摩擦）</b>`
+          ? `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · 0参注水等赔配股 <b class="mono">C_tot/min(q)≤${sdEsc(fmtAsk((HS.max_pair_notional_usdc != null ? Number(HS.max_pair_notional_usdc) : 4.5) / 5))}</b> · 0参贝叶斯并集后验 <b class="mono">π_Bayes(B1∪B2)≥1−f_K</b> · 5股凑整条件赔付凯利守恒 <b class="mono">EV_net≥f_K·(W̄−C_tot)（含0.999摩擦）</b>`
           : `总点差 <b class="mono">≤${sdEsc(fmtAsk(HS.max_pair_spread_sum_2b))}</b> · ${isPureP1Brake ? "纯 P1" : "双模"}股数加权预期收益率 <b class="mono">≥${sdEsc(fmtPct(HS.min_pair_share_ev_roi_2b))}</b>${HS.min5_post_rounding_net_ev_filter === true ? ` · 5股取整净EV护栏 <b class="mono">（含0.999回收摩擦）</b>` : ""}`),
       ],
       foot: holdFoot,

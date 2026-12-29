@@ -1130,20 +1130,19 @@ def simulate_joint_portfolio(
                     d60_2b = min(float(drop60[i1]), float(drop60[i2]))
                     fk_pen_2b = fk60_seb_k * max(0.0, -d60_2b)
                     if ratio_ok and (fk_pen_2b <= 0.0 or float(selected["adj_edge"]) >= float(selected["req_edge"]) + fk_pen_2b - 1e-9):
-                        pair_stake = float(cfg_seb.get("pair_stake_usdc", 3.0))
-                        max_leg_n = float(cfg_seb.get("max_leg_notional_usdc", 3.85))
+                        pair_stake, max_leg_n, base_pair_cap_2b, max_cost_per_min_sh_2b = seb_lane.resolve_2b_notional_caps(cfg_seb)
                         eff_pair_stake, kelly_leg_cap_2b = resolve_kelly_leg_sizing(
                             eff_edge=float(selected["adj_edge"]) - fk_pen_2b,
                             price=float(selected["pair_cost_sum"]),
                             cfg=cfg_seb,
                             fallback_stake=pair_stake,
-                            fallback_max_leg_notional=max(4.5, max_leg_n),
+                            fallback_max_leg_notional=max_leg_n,
                         )
-                        eff_leg_cap_2b = max(4.5, max_leg_n, kelly_leg_cap_2b)
+                        eff_leg_cap_2b = max(max_leg_n, kelly_leg_cap_2b)
                         eff_pair_cap_2b = (
                             max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
                             if bool(cfg_seb.get("kelly_sizing_enabled", False))
-                            else float(cfg_seb.get("max_pair_notional_usdc", 4.5))
+                            else base_pair_cap_2b
                         )
                         tick_2b_1 = book_rows_s[i1].get("price_tick_size") or (ticks_arr[i1] if i1 < len(ticks_arr) else 0.01)
                         tick_2b_2 = book_rows_s[i2].get("price_tick_size") or (ticks_arr[i2] if i2 < len(ticks_arr) else 0.01)
@@ -1212,6 +1211,7 @@ def simulate_joint_portfolio(
                                     steady_min_kelly_f=steady_kf_2b,
                                     spread_penalty_k=sp_pen_2b, spread_free_allowance=sp_free_2b,
                                     extra_edge_req=fk_pen_2b,
+                                    max_cost_per_min_share=max_cost_per_min_sh_2b,
                                 ) is not None:
                                     return
                             ev_p1_2b = q1 * p1_1_w + q2 * p1_2_w

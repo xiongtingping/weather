@@ -901,6 +901,24 @@ def test_optimize_joint_portfolio_matches_live_s1_8_wind_and_0999_recycle_fricti
     )["by_lane"]["OBS_A"]) == 1
 
 
+def test_resolve_2b_notional_caps_production_judge_parity() -> None:
+    """Verify Scheme P1 `resolve_2b_notional_caps` eliminates the legacy 2.25x live inflation
+    at active `stake_usdc=4.0` while scaling proportionally when `stake_usdc` is dialled above `max_leg_notional_usdc`."""
+    from bayes_basket_target import seb_edge_stop_lane as seb_lane
+    from bayes_basket_target import strategy_lanes
+
+    live_seb = strategy_lanes.lane_settings(strategy_lanes.LANE_SEB_EDGE_STOP)
+    ps, ml, mp, mc_sh = seb_lane.resolve_2b_notional_caps(live_seb)
+    assert (ps, ml, mp) == (3.0, 4.5, 4.5)
+    assert mc_sh == pytest.approx(0.90)
+
+    # Dialled 2x above 4.5 (`stake_usdc = 9.0`) -> proportional 2x notional caps with invariant 0.90/share cost ceiling
+    ps2, ml2, mp2, mc_sh2 = seb_lane.resolve_2b_notional_caps({**live_seb, "stake_usdc": 9.0})
+    assert (ps2, ml2, mp2) == (6.0, 9.0, 9.0)
+    assert mc_sh2 == pytest.approx(0.90)
+
+
+
 
 
 

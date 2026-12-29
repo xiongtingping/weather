@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-28T16:35:00Z",
+  "updated_at_utc": "2026-12-28T23:55:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -233,7 +233,7 @@
       "live_ws_book": true,
       "lookback_days": 1,
       "enabled_at_utc": "2026-12-06T09:25:00Z",
-      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-27 Layer-4 因果尺度对齐 c_H=0.025；卖一上限0.85+单腿4.5U保5股止损，1B 对齐 τ>=0.25）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.025*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门 + 0 参众数倒挂否决（当 π_Bayes(k*)>=1-f_K 且 60m 未跌时零魔数直通防 1B->2B 断头路），单一 tau>=0.25 准入，全 49 站统一 max_ask=0.85（max_leg_notional_usdc=4.5 保5股止损）、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 0 增参 V 型括号门(B5a)；p1_bid_net 零参净卖价现值止损。",
+      "note": "SEB-BSM × P1 极简纯 P1 顺流主执行线（2026-12-29 方案P1：2B 生产/回放配额契约统一 ≤4.5U + 0 参注水等赔配股与保底单股成本守恒 C_tot/min(q)≤0.90；Layer-4 因果尺度对齐 c_H=0.025；卖一上限0.85+单腿4.5U保5股止损，1B 对齐 τ>=0.25）：彻底脱钩 Stage-A 私有 P_seb，dedup_mode=none 零 OBS_A/B 持仓拦截，唯一概率权威 P1 经 1-DOF 归一化香农熵刹车 P_exec = max(0, P1 - 0.025*H_norm(P1))；TAKER_1B 唯一连续方程 req = 0.28*(1-ask) + 0.35*max(0,-min(ask_drop_60m, mid_drop_60m))*(1-ask) + 0 参贝叶斯乘积占优门 + 0 参众数倒挂否决（当 π_Bayes(k*)>=1-f_K 且 60m 未跌时零魔数直通防 1B->2B 断头路），单一 tau>=0.25 准入，全 49 站统一 max_ask=0.85（max_leg_notional_usdc=4.5 保5股止损）、max_spread=0.10、spread_penalty_k=0.35；TAKER_2B 单一 tau>=0.45 + 0 增参 V 型括号门(B5a) + 0 参注水等赔配股（余钱优先补齐少股主腿至等股等赔，超帽优先裁多股副腿，任意拨盘档位锁死 C_tot/min(q)<=0.90 保底净赚>=+11.0%）；p1_bid_net 零参净卖价现值止损。",
       "us_f_int_dead_bucket_alignment": true,
       "mode_inversion_1b_veto_to_2b": true,
       "mode_inversion_1b_bayes_kelly_bypass": true,

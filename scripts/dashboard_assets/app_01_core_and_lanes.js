@@ -2528,7 +2528,8 @@ function obsVsFcShiftLane(){
   const noMin5TipA = S.taker_require_min_order_shares_a === false ? "，吃单免5股" : "，原生≥5股(可0.999提前回收)";
   const noOpenTipA = S.forbid_open_tail_bucket_a === true ? "，禁两端无界开口桶" : "";
   const coldCushTipA = coldCushSHA > 0 ? `，冷偏移上界安全垫 hi−μ_fut≥${coldCushSHA}·σ_fut` : "";
-  const v2bTipH = HS.enable_zero_magic_2b_v_bracket ? " · 2B 0魔数V型均衡括号 B5a (P_weak≥max(P_out,f_K·P_strong), π_pair≥1−f_K)" : "";
+  const v2bMaxPairH = HS.max_pair_notional_usdc != null ? Number(HS.max_pair_notional_usdc) : 4.5;
+  const v2bTipH = HS.enable_zero_magic_2b_v_bracket ? ` · 2B 0魔数V型均衡括号 B5a (P_weak≥max(P_out,f_K·P_strong), π_pair≥1−f_K, 注水等赔≤${usd(v2bMaxPairH)})` : "";
   const min5TipH = HS.min5_post_rounding_net_ev_filter ? " · 5股凑整条件赔付凯利守恒门(含0.999摩擦)" : "";
   const varTipA = hasVarGateA
     ? (isI1bSHA
@@ -2558,7 +2559,7 @@ function obsVsFcShiftLane(){
     </div>
     <div class="os-head-tags">
       <span class="os-tag" title="${attr(ruleTip)}">早盘偏移A · P_seb · ${tauSpanAH}${hasVarGateA ? ` · 0参方差精度比(${isI1bSHA ? "I-1b" : "I-1a"})·λ=0` : ""}${coldCushSHA > 0 ? ` · 冷上界≥${coldCushSHA}σ` : ""}${S.forbid_open_tail_bucket_a === true ? " · 禁开口桶" : ""}${S.taker_require_min_order_shares_a === false ? " · 免5股" : " · ≥5股可回收"} · 凯利≥${(minKellyA*100).toFixed(0)}% · 平注 ${usd(S.stake_usdc_a ?? 1)}</span>
-      <span class="os-tag" title="${attr(ruleTip)}">众数桶 · ${brakeTagH} · τ≥${minTauH} · 凯利≥${(kellyFloorH*100).toFixed(0)}%${HS.require_bayes_product_dominance_1b?" · 1B乘积占优":""}${HS.mode_inversion_1b_veto_to_2b?(HS.mode_inversion_1b_bayes_kelly_bypass?" · 1B零魔数倒挂(π_Bayes不跌直通)":" · 1B零魔数倒挂门"):""}${HS.enable_zero_magic_2b_v_bracket?" · 2B零魔数V型括号(B5a)":""}${HS.min5_post_rounding_net_ev_filter?" · 5股净EV门":""} · 止损${HS.enable_stop_loss===false?"关":`开(${HS.stop_policy||"p1_bid_net"})`}</span>
+      <span class="os-tag" title="${attr(ruleTip)}">众数桶 · ${brakeTagH} · τ≥${minTauH} · 凯利≥${(kellyFloorH*100).toFixed(0)}%${HS.require_bayes_product_dominance_1b?" · 1B乘积占优":""}${HS.mode_inversion_1b_veto_to_2b?(HS.mode_inversion_1b_bayes_kelly_bypass?" · 1B零魔数倒挂(π_Bayes不跌直通)":" · 1B零魔数倒挂门"):""}${HS.enable_zero_magic_2b_v_bracket?" · 2B零魔数V型括号(B5a·注水等赔)":""}${HS.min5_post_rounding_net_ev_filter?" · 5股净EV门":""} · 止损${HS.enable_stop_loss===false?"关":`开(${HS.stop_policy||"p1_bid_net"})`}</span>
       ${enableB ? `<span class="os-tag" title="${attr(ruleTip)}">双桶兜底 · ${usePureP1B?"纯P1让行":"双桶"} · τ≥${minTauB} · 合价≤${p3(S.afternoon_max_pair_cost)}${upperTailMaxB!=null?` · 上尾≤${(upperTailMaxB*100).toFixed(0)}%`:""}${forbidColdB?"·禁冷倒挂":""}</span>` : ""}
       ${enableC ? `<span class="os-tag" title="${attr(ruleTip)}">C ${hrsSpan(S.entry_local_hours_c,[14,15,16,17])}</span>` : ""}
     </div>

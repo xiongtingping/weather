@@ -1800,20 +1800,19 @@ def simulate_seb_regime(
                 extra_2b = fk60_k * max(0.0, -d60_2b)
                 if extra_2b > 0.0 and float(selected["adj_edge"]) < float(selected["req_edge"]) + extra_2b - 1e-9:
                     continue
-                pair_stake = float(cfg_sel.get("pair_stake_usdc", 3.0))
-                max_leg_n = float(cfg_sel.get("max_leg_notional_usdc", 3.85))
+                pair_stake, max_leg_n, base_pair_cap_2b, max_cost_per_min_sh_2b = seb_lane.resolve_2b_notional_caps(cfg_sel)
                 eff_pair_stake, kelly_leg_cap_2b = resolve_kelly_leg_sizing(
                     eff_edge=float(selected["adj_edge"]) - extra_2b,
                     price=float(selected["pair_cost_sum"]),
                     cfg=cfg_sel,
                     fallback_stake=pair_stake,
-                    fallback_max_leg_notional=max(4.5, max_leg_n),
+                    fallback_max_leg_notional=max_leg_n,
                 )
-                eff_leg_cap_2b = max(4.5, max_leg_n, kelly_leg_cap_2b)
+                eff_leg_cap_2b = max(max_leg_n, kelly_leg_cap_2b)
                 eff_pair_cap_2b = (
                     max(5.5, min(7.5, round(eff_pair_stake * 1.4, 2)))
                     if bool(cfg_sel.get("kelly_sizing_enabled", False))
-                    else float(cfg_sel.get("max_pair_notional_usdc", 4.5))
+                    else base_pair_cap_2b
                 )
                 min_leg_2b = max(0.01, float(abl.get("pair_min_leg_ask", cfg_sel.get("pair_min_leg_ask", 0.04))))
                 tick_2b_1 = book_rows_cur[i1].get("price_tick_size") or (ticks_arr[i1] if i1 < len(ticks_arr) else 0.01)
@@ -1891,6 +1890,7 @@ def simulate_seb_regime(
                         spread_penalty_k=sp_pen_2b,
                         spread_free_allowance=sp_free_2b,
                         extra_edge_req=extra_2b,
+                        max_cost_per_min_share=max_cost_per_min_sh_2b,
                     ) is not None:
                         continue
                 min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))

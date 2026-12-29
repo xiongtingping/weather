@@ -269,7 +269,7 @@ def _build_rule_label() -> str:
         else:
             parts.append("1B零魔数倒挂门")
     if seb.get("enable_zero_magic_2b_v_bracket"):
-        parts.append("2B零魔数V型括号(B5a)")
+        parts.append("2B零魔数V型括号(B5a·注水等赔)")
     sp_pol = str(seb.get("stop_policy") or "").strip().lower()
     if seb.get("enable_stop_loss", True) and sp_pol == "p1_bid_net":
         parts.append("p1_bid_net止损")

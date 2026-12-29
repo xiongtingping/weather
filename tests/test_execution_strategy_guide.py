@@ -194,7 +194,10 @@ const htmlV2ZeroMagic2B = sdObsShiftPanel({
   },
 });
 assert(htmlV2ZeroMagic2B.includes("V型均衡"), "expected 0-magic 2B V-bracket pill");
+assert(htmlV2ZeroMagic2B.includes("注水等赔"), "expected Scheme P1 Water-Filling equal-payout pill/risk text");
+assert(htmlV2ZeroMagic2B.includes("C_tot/min(q)≤0.900"), "expected dynamic per-share cost bound 4.5/5=0.900");
 assert(htmlV2ZeroMagic2B.includes("0参贝叶斯并集后验"), "expected 0-magic 2B Bayes union posterior text");
+assert.equal(sdRefusalZh("post_round_2b_min_share_cost_high:0.9980>0.9000"), "双桶保底单股成本超限 (0.9980>0.9000)");
 assert(htmlV2ZeroMagic2B.includes("π_Bayes≥1−f_K且60m未跌直通"), "expected C2 B2d Bayes-Kelly bypass text");
 assert(htmlV2ZeroMagic2B.includes("25.0%,55.0%"), "expected C2 warm tau [25.0%,55.0%) pill");
 assert(htmlV2ZeroMagic2B.includes("≥35.0%"), "expected C2 cold tau >=35.0% pill");

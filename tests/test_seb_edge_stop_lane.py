@@ -3539,6 +3539,76 @@ def test_plan_a_p1_bid_net_stop_policy_spread_aware_ev_and_dead_bucket() -> None
     assert ev_floor_trig["reason"] == "stop_loss_bid_net_triggered"
 
 
+def test_scheme_p1_2b_blocks_epwa_penny_win_and_waterfills_balanced_pair(tmp_path, monkeypatch) -> None:
+    """Scheme P1 end-to-end verification in `execute_seb_edge_stop`:
+    1. Under active `strategy_lanes_v2.json` (`stake_usdc=4.0, pair_stake_usdc=3.0, max_pair_notional_usdc=4.5`),
+       `EPWA`-style `0.79 + 0.08` (`5*0.79 + 13*0.08 = $4.99 > $4.50`) is refused with `pair_above_notional_cap`
+       instead of leaking through the retired 2.25x ($9.00) inflation for a +$0.005 penny win.
+    2. Even when `stake_usdc` is dialled to `9.0` (`dial_scale=2.0 -> max_pair=9.0`), a thin 5-share top-of-book
+       on the `0.79` leg (`$3.95 + $1.04 = $4.99` for `min(q)=5.0` shares -> `$0.998/sh > $0.900/sh`) is still
+       blocked by `post_round_2b_min_share_cost_high`!
+    """
+    monkeypatch.setattr(lane_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(L, "assert_mos_current_root", lambda *a, **kw: None)
+
+    asks_epwa = {"<=18°C": 0.01, "19°C": 0.01, "20°C": 0.08, "21°C": 0.79, "22°C": 0.06, "23°C": 0.02, ">=24°C": 0.01}
+    bids_epwa = {"<=18°C": 0.005, "19°C": 0.005, "20°C": 0.05, "21°C": 0.75, "22°C": 0.04, "23°C": 0.01, ">=24°C": 0.005}
+    # 21°C has only 6.25 shares raw depth -> usable 5.00 shares (pinning min(q) at 5.00 even at higher dial!)
+    depths_epwa = {"20°C": 60.0, "21°C": 6.25}
+    conn, _ = _seed_store(
+        tmp_path / "epwa_4u",
+        mu_fut_c=20.42, sigma_fut_c=0.45, tau=0.75, cooling_from_peak_c=0.35,
+        evidence_hour=15, decision_at_utc="2026-12-01T07:05:00Z",
+        fresh_until_utc="2026-12-01T09:05:00Z", book_observed_at="2026-12-01T07:06:00Z",
+        hard_excluded="<=18°C,19°C", excluded_indices=[0, 1],
+        asks=asks_epwa, bids=bids_epwa, depths=depths_epwa,
+    )
+    live_cfg = {
+        **strategy_lanes.lane_settings(strategy_lanes.LANE_SEB_EDGE_STOP),
+        "enabled": True,
+        "live_ws_book": False,
+        "max_observation_age_seconds": None,
+    }
+    sent_4u: list = []
+    rec_4u = L.execute_seb_edge_stop(
+        conn, transport=_fill_transport(sent_4u, fill=True),
+        now_utc="2026-12-01T07:06:10Z",
+        live_submit_authorized=True, settings=live_cfg, admission=lambda st, c: {"admitted": True},
+        pause_flag_path=None,
+    )
+    assert rec_4u["planned"] == 0 and sent_4u == []
+    refs_4u = [r[0] for r in conn.execute(f"SELECT refusal FROM {L.EVALUATION_TABLE} WHERE refusal IS NOT NULL").fetchall()]
+    assert any(str(rf).startswith("pair_above_notional_cap:") for rf in refs_4u), refs_4u
+
+    # Now dial stake_usdc to 9.0 (pair_cap=9.0), keeping 21°C depth-capped at 5.00 usable shares:
+    # pair_above_notional_cap passes ($5.89 <= $9.00), and post_round_2b_min_share_cost_high blocks ($1.178 > $0.900)
+    # (or min_leg_unprofitable if > $4.995)! Use 21°C @ 0.72 + 20°C @ 0.08 ($3.60 + $1.04 = $4.64 <= $4.995, $0.928/sh > $0.900/sh)!
+    asks_zbaa = {**asks_epwa, "20°C": 0.08, "21°C": 0.72}
+    bids_zbaa = {**bids_epwa, "20°C": 0.05, "21°C": 0.68}
+    conn_9u, _ = _seed_store(
+        tmp_path / "zbaa_9u",
+        mu_fut_c=20.42, sigma_fut_c=0.45, tau=0.75, cooling_from_peak_c=0.35,
+        evidence_hour=15, decision_at_utc="2026-12-01T07:05:00Z",
+        fresh_until_utc="2026-12-01T09:05:00Z", book_observed_at="2026-12-01T07:06:00Z",
+        hard_excluded="<=18°C,19°C", excluded_indices=[0, 1],
+        asks=asks_zbaa, bids=bids_zbaa, depths=depths_epwa,
+    )
+    sent_9u: list = []
+    rec_9u = L.execute_seb_edge_stop(
+        conn_9u, transport=_fill_transport(sent_9u, fill=True),
+        now_utc="2026-12-01T07:06:10Z",
+        live_submit_authorized=True, settings={**live_cfg, "stake_usdc": 9.0}, admission=lambda st, c: {"admitted": True},
+        pause_flag_path=None,
+    )
+    assert rec_9u["planned"] == 0 and sent_9u == []
+    refs_9u = [r[0] for r in conn_9u.execute(f"SELECT refusal FROM {L.EVALUATION_TABLE} WHERE refusal IS NOT NULL").fetchall()]
+    assert any(
+        str(rf).startswith(("post_round_2b_min_share_cost_high:", "post_round_2b_min_leg_unprofitable:"))
+        for rf in refs_9u
+    ), refs_9u
+
+
+
 
 
 
