@@ -251,6 +251,9 @@ def fit_calibration(
             continue
         if not bool(run.get("remaining_peak_complete")):
             continue
+        # Guard dormant debiaser against post-peak afternoon cooling-tail partial runs (`lead < 0` to day start)
+        if float(run.get("lead_hours_to_local_day_start", 0.0)) < 0.0:
+            continue
         system = str(run["ensemble_system_id"])
         # Charter 267 补记三: the lane table also holds runs no feature reads
         # (the listing-time F's native deterministic runs); only the admitted

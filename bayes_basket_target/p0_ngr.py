@@ -2396,6 +2396,7 @@ def serve(
                 "target4_vec": sh_res.get("target4_vec"),
                 "fc_tmax_c": sh_res.get("fc_tmax_c"),
                 "prev_fc_tmax_c": sh_res.get("prev_fc_tmax_c"),
+                "dec_loc_fc_tmax_c": dec_loc_fc_use,
                 "prev_fc_source": sh_res.get("prev_fc_source"),
                 "dtr_source": dtr_src,
                 "metar_hit": air_obs is not None,

@@ -3166,11 +3166,13 @@ function sdNgrBlock(g, distMeanC, opts){
     const pkV = Number(ct.peak_off_noon_c || 0);
     const lrV = Number(ct.lapse_rad_c || 0);
     const orthoV = Number(ct.v17_6_ortho_mu_c || 0);
-    const physSum = cldV + pkV + lrV + orthoV;
+    const physSum = isDed ? (lrV + orthoV) : (cldV + pkV + lrV + orthoV);
     const radOnly = Number(ct.radiation_c || 0) - cldV - pkV;
     const step = (lbl, val, tipTxt, cls) => `<div class="sd-ngr-step${cls ? " " + cls : ""}"${tipTxt ? ` title="${sdEsc(tipTxt)}"` : ""}><span>${lbl}</span><b>${val}</b></div>`;
     const op = (sym, eqCls) => `<span class="sd-ngr-op${eqCls ? " is-eq" : ""}" aria-hidden="true">${sym}</span>`;
-    const physTip = `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}${Math.abs(orthoV) >= 1e-4 ? ` · v17.6正交(暖冲+高分) ${sdTempDiffV(orthoV, 3)}` : ""}`;
+    const physTip = isDed
+      ? `地形递减率×日照 ${sdTempDiffV(lrV, 3)}${Math.abs(orthoV) >= 1e-4 ? ` · v17.6正交(暖冲+高分) ${sdTempDiffV(orthoV, 3)}` : ""}`
+      : `云量×纬度 ${sdTempDiffV(cldV, 3)} · 时段偏移 ${sdTempDiffV(pkV, 3)} · 地形递减率×日照 ${sdTempDiffV(lrV, 3)}${Math.abs(orthoV) >= 1e-4 ? ` · v17.6正交(暖冲+高分) ${sdTempDiffV(orthoV, 3)}` : ""}`;
     const fwNum = ct.f_weight != null && isFinite(Number(ct.f_weight)) ? Number(ct.f_weight) : null;
     const fPct = fwNum != null ? Math.round(100 * fwNum) : null;
     const ePct = fPct != null ? (100 - fPct) : null;
@@ -3196,7 +3198,7 @@ function sdNgrBlock(g, distMeanC, opts){
           + step("融合基值", sdTemp(blendC, 2), "上一步确定性与全球集合按权重融合得到的盘前温度基值", "is-mid")
           + op("＋")
           + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
-          + (!isDed && Math.abs(physSum) >= 0.005 ? op("＋") + step("其他修正", sdTempSg(physSum, 2), physTip) : "")
+          + (Math.abs(physSum) >= 0.005 ? op("＋") + step("其他修正", sdTempSg(physSum, 2), physTip) : "")
           + op("＋")
           + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
           + op("＝", true)
@@ -3206,7 +3208,7 @@ function sdNgrBlock(g, distMeanC, opts){
           + step("集合底盘", sdTemp(ct.ensemble_c, 2), `起点：全球集合加权中心 μ_E（入 P0 占 ${ePct ?? "—"}%）`)
           + step("确定性拉动", sdTempSg(ct.f_pull_c, 2), `${detSummary}（${names.length} 家按误差反比加权）相对集合底盘之差 × ${fPct ?? "—"}%`)
           + step("日照修正", sdTempSg(isDed ? ct.radiation_c : radOnly, 2), radTip)
-          + (!isDed && Math.abs(physSum) >= 0.005 ? step("其他修正", sdTempSg(physSum, 2), physTip) : "")
+          + (Math.abs(physSum) >= 0.005 ? step("其他修正", sdTempSg(physSum, 2), physTip) : "")
           + step("常数偏置", sdTempSg(ct.constant_c, 2), "全局/F站常数校准偏移")
           + step("回归中心", sdTemp(g.mu_c, 2), "连续回归中心 μ（严格相加等于此值）", "is-sum")
         + `</div>`;

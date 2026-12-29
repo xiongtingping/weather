@@ -32,34 +32,46 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 art = root / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_fit_v17.json"
+led = root / "data" / "runtime" / "bayes_basket_target_nwp" / "p0_ngr_analog_ledger_v17.json"
 db = root / "data" / "bayes_basket_target_ssot.db"
-if not art.is_file() or not db.exists():
+if not art.is_file() or not led.is_file() or not db.exists():
     raise SystemExit(1)
 doc = json.loads(art.read_text(encoding="utf-8"))
+led_doc = json.loads(led.read_text(encoding="utf-8"))
 today = datetime.now(timezone.utc).date()
 expected_win = [(today - timedelta(days=60)).isoformat(), (today - timedelta(days=1)).isoformat()]
 fitted_at = str(doc.get("fitted_at_utc") or "").strip()
 wf = doc.get("walk_forward") or {}
+v17_meta = doc.get("v17_analog_shift") if isinstance(doc.get("v17_analog_shift"), dict) else {}
 if (
     doc.get("schema") != "bayes_basket_target_p0_ngr_fit_v17"
     or doc.get("window") != expected_win
     or not fitted_at
     or str(wf.get("verdict") or "").upper() != "PASS"
+    or str(led_doc.get("ref_day") or "") != today.isoformat()
+    or int(led_doc.get("station_count") or 0) < 48
+    or str(led_doc.get("content_sha256") or "") != str(v17_meta.get("analog_ledger_sha256") or "")
 ):
     raise SystemExit(1)
 conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30.0)
 try:
     row = conn.execute(
-        "SELECT COALESCE(MAX(created_at_utc), '') FROM basket_station_day_settlement_label"
+        "SELECT COALESCE(MAX(created_at_utc), ''), COUNT(DISTINCT station_id) FROM basket_station_day_settlement_label"
         " WHERE event_date >= ? AND event_date <= ?",
         (expected_win[0], expected_win[1]),
+    ).fetchone()
+    yday_row = conn.execute(
+        "SELECT COUNT(DISTINCT station_id) FROM basket_station_day_settlement_label"
+        " WHERE event_date = ? AND settled_tmax_c IS NOT NULL",
+        (expected_win[1],),
     ).fetchone()
 finally:
     conn.close()
 latest_truth_created = str((row or [""])[0] or "").strip()
-if not latest_truth_created or latest_truth_created > fitted_at:
+yday_settled_stations = int((yday_row or [0])[0] or 0)
+if not latest_truth_created or latest_truth_created > fitted_at or yday_settled_stations < 45:
     raise SystemExit(1)
-print(f"p0_ngr_fit_v17 already current for {expected_win} (fitted_at={fitted_at} >= latest_truth={latest_truth_created}); running --archive-only")
+print(f"p0_ngr_fit_v17 already current for {expected_win} (fitted_at={fitted_at} >= latest_truth={latest_truth_created}, yday_stations={yday_settled_stations}); running --archive-only")
 PY
 then
   nice -n 10 "$PY" scripts/fit_p0_ngr.py --archive-only

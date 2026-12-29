@@ -2669,7 +2669,7 @@ def _holdout_conditioning_signals(
                 station_history=[
                     value
                     for other, value in radiation_by_day.items()
-                    if other != key
+                    if other < key
                 ],
             )
         # A day with neither radiation form is left unshifted, exactly as

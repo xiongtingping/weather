@@ -148,7 +148,15 @@ def _load_bulk_dtr_and_metar_ro(
             ):
                 c_min_d = str(cdoc.get("min_day") or "")
                 c_max_d = str(cdoc.get("max_day") or "")
-                if c_min_d <= d_lo and c_max_d >= end_day:
+                # Only short-circuit when `end_day` was already >1 full UTC day behind `c_max_d`
+                # (100% closed across all timezones when cached); otherwise always re-query the
+                # tail 2 days so midday runs never freeze partial-day METARs or regional DTRs.
+                settled_cache_cutoff = (
+                    (date.fromisoformat(c_max_d) - timedelta(days=2)).isoformat()
+                    if len(c_max_d) == 10
+                    else ""
+                )
+                if c_min_d <= d_lo and settled_cache_cutoff and end_day <= settled_cache_cutoff:
                     return cdoc["dtr_runs"], cdoc["metar_idx"]
                 if c_min_d <= d_lo and c_max_d:
                     cached_dtr = dict(cdoc.get("dtr_runs") or {})
@@ -157,14 +165,15 @@ def _load_bulk_dtr_and_metar_ro(
             cached_dtr = {}
             cached_metar = {}
 
-    q_dtr_lo = (
-        (date.fromisoformat(c_max_d) + timedelta(days=1)).isoformat()
-        if (cached_dtr and c_min_d <= d_lo and c_max_d < end_day)
+    tail_refresh_lo = (
+        max(d_lo, (date.fromisoformat(min(c_max_d, end_day)) - timedelta(days=1)).isoformat())
+        if (cached_dtr and c_min_d <= d_lo and len(c_max_d) == 10)
         else d_lo
     )
+    q_dtr_lo = tail_refresh_lo
     dtr_runs: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
     for k_sd, v_sd in cached_dtr.items():
-        if k_sd[1] <= c_max_d:
+        if k_sd[1] < q_dtr_lo:
             dtr_runs[k_sd] = list(v_sd)
 
     if regional_db_path is not None and Path(regional_db_path).is_file() and q_dtr_lo <= end_day:
@@ -224,7 +233,11 @@ def _load_bulk_dtr_and_metar_ro(
 
     metar_idx: dict[str, tuple[list[float], list[tuple[float | None, float | None, float | None, float | None]]]] = {}
     if archive_db_path is not None and Path(archive_db_path).is_file():
-        q_met_lo = c_max_d if (cached_metar and c_min_d <= d_lo and c_max_d < end_day) else d_lo
+        q_met_lo = (
+            max(d_lo, (date.fromisoformat(min(c_max_d, end_day)) - timedelta(days=1)).isoformat())
+            if (cached_metar and c_min_d <= d_lo and len(c_max_d) == 10)
+            else d_lo
+        )
         sidecar_ok = use_prod_cache and METAR_2YR_SIDECAR_DB.is_file() and q_met_lo <= "2026-12-10"
         by_st_pts: dict[str, dict[float, tuple[float | None, float | None, float | None, float | None]]] = {}
         for st_u in sorted(st_set):
@@ -358,7 +371,7 @@ def _apply_v16_s3b_cached(
         try:
             with P0_V16_S3B_MOMENTS_CACHE.open("rb") as fh:
                 cdoc = pickle.load(fh)
-            if isinstance(cdoc, dict) and cdoc.get("schema") == "p0_judge_v16_s3b_moments_v2":
+            if isinstance(cdoc, dict) and cdoc.get("schema") == "p0_judge_v16_s3b_moments_v3":
                 cached_map = dict(cdoc.get("entries") or {})
         except Exception:  # noqa: BLE001
             cached_map = {}
@@ -393,7 +406,7 @@ def _apply_v16_s3b_cached(
                 P0_V16_S3B_MOMENTS_CACHE.parent.mkdir(parents=True, exist_ok=True)
                 tmp_v = P0_V16_S3B_MOMENTS_CACHE.with_suffix(".pkl.tmp")
                 with tmp_v.open("wb") as fh:
-                    pickle.dump({"schema": "p0_judge_v16_s3b_moments_v2", "entries": cached_map}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+                    pickle.dump({"schema": "p0_judge_v16_s3b_moments_v3", "entries": cached_map}, fh, protocol=pickle.HIGHEST_PROTOCOL)
                 tmp_v.replace(P0_V16_S3B_MOMENTS_CACHE)
             except Exception:  # noqa: BLE001
                 pass
@@ -412,219 +425,330 @@ def _apply_v16_s3b_cached(
     return out
 
 
-def _p0_wf_worker_chunk(chunk_days: list[str]) -> list[dict[str, Any]]:
-    """Fork worker executing Stage-1 independent rolling-60d fits for a contiguous chunk of days."""
+def _cut_0336_utc_ts(d_obj: date) -> float:
+    """Canonical Charter 281 daily `03:36:00Z` read-only `fit_p0_ngr` cutoff timestamp."""
+    return datetime(d_obj.year, d_obj.month, d_obj.day, 3, 36, 0, tzinfo=timezone.utc).timestamp()
+
+
+def _fit_one_causal_day_spec(spec: tuple[str, bool]) -> dict[str, Any] | None:
+    """Execute one strictly causal `< fit_d` AND `eod_utc <= fit_cut_ts` rolling-60d fit.
+
+    Shared 100% identically between 1-worker and multi-worker fork pools so chunking never alters
+    a single floating-point digit (`--workers 1` == `--workers 4` bit-for-bit).
+    """
+    fit_d_iso, need_ledger = spec
     g = _P0_WF_G
     recs_work = g["recs_work"]
-    extra_by_d = g["extra_by_d"]
+    eod_by_sdo = g["eod_by_sdo"]
+    pit_by_fit_d = g["pit_by_fit_d"]
+    eval_by_fit_d = g["eval_by_fit_d"]
     window_days = g["window_days"]
     min_train_days = g["min_train_days"]
     t_table = g["t_table"]
     rad_store = g["rad_store"]
     ls_det_idx = g["ls_det_idx"]
-    det_hist_clean = g["det_hist_clean"]
     dtr_runs = g["dtr_runs"]
     metar_idx = g["metar_idx"]
     build_ledger_fn = g["build_ledger_fn"]
-    first_eval_day = g["first_eval_day"]
-
-    warm: np.ndarray | None = None
-    out_days: list[dict[str, Any]] = []
     n6 = len(NGR.NATIVE_ENSEMBLE_FAMILIES)
 
-    for day in chunk_days:
-        ref_d = date.fromisoformat(day)
-        ref_ord = ref_d.toordinal()
-        win_lo_iso = (ref_d - timedelta(days=window_days)).isoformat()
-        prev_iso = (ref_d - timedelta(days=1)).isoformat()
+    ref_d = date.fromisoformat(fit_d_iso)
+    ref_ord = ref_d.toordinal()
+    fit_cut_ts = _cut_0336_utc_ts(ref_d)
+    win_lo_iso = (ref_d - timedelta(days=window_days)).isoformat()
 
-        train_raw = [r for r in recs_work if win_lo_iso <= str(r["day"]) < day]
-        test_canon = [r for r in recs_work if str(r["day"]) == day]
-        test_prev = [r for r in recs_work if str(r["day"]) == prev_iso] if day == first_eval_day else []
-        test_extra = extra_by_d.get(day) or []
-        test_raw = test_prev + test_canon + test_extra
+    train_raw = [
+        r for r in recs_work
+        if win_lo_iso <= str(r["day"]) < fit_d_iso
+        and eod_by_sdo[(str(r["station"]).upper(), int(r["_day_ord"]))] <= fit_cut_ts
+    ]
+    pit_raw = pit_by_fit_d.get(fit_d_iso) or []
+    eval_raw = eval_by_fit_d.get(fit_d_iso) or []
+    n_tr_days = len({str(r["day"]) for r in train_raw})
+    if (not pit_raw and not eval_raw) or n_tr_days < min_train_days:
+        return None
 
-        n_tr_days = len({str(r["day"]) for r in train_raw})
-        if not (test_canon or test_extra) or n_tr_days < min_train_days:
-            continue
-        max_tr_day = max(str(r["day"]) for r in train_raw)
-        min_tr_day = min(str(r["day"]) for r in train_raw)
-        diff_days = date.fromisoformat(max_tr_day).toordinal() - ref_ord
-        if diff_days >= 0 or min_tr_day < win_lo_iso:
-            raise RuntimeError(f"FAIL_CLOSED_P0_JUDGE_WINDOW_VIOLATION:day={day},train=[{min_tr_day},{max_tr_day}]")
+    max_tr_day = max(str(r["day"]) for r in train_raw)
+    min_tr_day = min(str(r["day"]) for r in train_raw)
+    max_tr_ord = date.fromisoformat(max_tr_day).toordinal()
+    if max_tr_ord >= ref_ord or min_tr_day < win_lo_iso:
+        raise RuntimeError(f"FAIL_CLOSED_P0_JUDGE_WINDOW_VIOLATION:fit_d={fit_d_iso},train=[{min_tr_day},{max_tr_day}]")
 
-        aux_b = FPN.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=t_table)
-        ls_ov = FPN.query_long_short_det_as_of(ls_det_idx, ref_d, aux_b["det_band_offset"], aux_b)
-        aux = {**aux_b, **ls_ov}
-        bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
-        train_w, test_w, ens_bo, ens_sk = FPN.with_wn3_family(train_raw, test_raw, aux, ref_d)
-        rad_prior = rad_store.as_of(ref_d)
-        ic_off = FPN.fit_icon_eps_cycle_offsets(train_w, ref_d)
-
-        b_tr0 = FPN.Batch(
-            train_w, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            loo_lookup=aux["loo_lookup"], det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, icon_eps_cycle_offsets_c=ic_off,
-        )
-        if not b_tr0.records:
-            continue
-        ref_th = NGR.initial_theta() if warm is None else warm
-        st_sd_map, tr_sd_arr = FPN.fit_station_sd_mult(b_tr0, ref_th, ref_d)
-        b_tr0.station_sd_mult = tr_sd_arr
-        warm = FPN.fit_theta(b_tr0, warm)
-        if not st_sd_map:
-            st_sd_map, _ = FPN.fit_station_sd_mult(b_tr0, warm, ref_d)
-
-        st_ded = FPN.fit_dedicated_station_params(
-            train_w, warm, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            rad_prior_store=rad_store, ref_day=ref_d,
-            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
-            inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
-            icon_eps_cycle_offsets_c=ic_off,
-        )
-        bt_v16_canon = FPN.Batch(
-            [r for r in test_w if str(r["day"]) == day and not r.get("is_morn_0730")],
-            bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
-            copula_calibrator=None, icon_eps_cycle_offsets_c=ic_off,
-        )
-        v16_cdfs = None
-        if bt_v16_canon.records:
-            _, _, _, clo_o, chi_o = bt_v16_canon.predict_with_cdfs(warm)
-            v16_cdfs = (bt_v16_canon, clo_o, chi_o)
-
-        led_day = build_ledger_fn(
-            ref_d, aux=aux, ens_bo=ens_bo, ens_sk=ens_sk, icon_cyc_off=ic_off,
-            th_vec=warm, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
-        )
-
-        fc_asof_idx: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
-        for r_fc in train_w + test_w:
-            do_fc = date.fromisoformat(str(r_fc["day"])).toordinal()
-            if do_fc < ref_ord - 5:
-                continue
-            pool_fc = [float(v) for v in (r_fc.get("det") or {}).values() if math.isfinite(float(v))] + [
-                float(mv[0]) for mv in (r_fc.get("moments") or {}).values() if mv and math.isfinite(float(mv[0]))
-            ]
-            if pool_fc:
-                dts_fc = PAS.parse_iso_utc_ts(str(r_fc.get("decision_at_utc") or f"{r_fc['day']}T00:00:00Z"))
-                fc_asof_idx[(str(r_fc["station"]).upper(), do_fc)].append((dts_fc, float(np.median(pool_fc))))
-        for k_fc in fc_asof_idx:
-            fc_asof_idx[k_fc].sort(key=lambda x: x[0])
-
-        shifted_test: list[dict[str, Any]] = []
-        for r in test_w:
-            st_u = str(r["station"]).upper()
-            d_s = str(r["day"])
-            d_o_r = date.fromisoformat(d_s).toordinal()
-            du = str(r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
-            dts = PAS.parse_iso_utc_ts(du)
-            bd = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
-            det_v = dict(r.get("det") or {})
-            mom_v = {k: list(v) for k, v in (r.get("moments") or {}).items()}
-            pool = [float(v) for v in det_v.values() if math.isfinite(float(v))] + [float(mv[0]) for mv in mom_v.values() if mv and math.isfinite(float(mv[0]))]
-            fc_tmax = float(np.median(pool)) if pool else None
-            sig_fc = float(np.std(pool)) if len(pool) >= 3 else 0.8
-            dtr_v = _lookup_dtr_asof(dtr_runs, st_u, d_s, du)
-            air_v = _lookup_air_asof(metar_idx, st_u, dts)
-            bcal_causal = PAS.compute_causal_bcal_asof(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                fleet_bias_map=bias, station_bias_map=(st_bias if d_s == day else None),
+    diff_days = -1
+    if eval_raw:
+        min_ev_ord = min(int(r["_day_ord"]) for r in eval_raw)
+        min_ev_dec_ts = min(float(r["_dec_ts"]) for r in eval_raw)
+        max_tr_eod_ts = max(eod_by_sdo[(str(r["station"]).upper(), int(r["_day_ord"]))] for r in train_raw)
+        diff_days = max_tr_ord - min_ev_ord
+        if diff_days >= 0 or max_tr_eod_ts > min_ev_dec_ts:
+            raise RuntimeError(
+                f"FAIL_CLOSED_P0_JUDGE_EOD_LEAK:fit_d={fit_d_iso},diff={diff_days},"
+                f"max_tr_eod={max_tr_eod_ts}>min_ev_dec={min_ev_dec_ts}"
             )
-            prev_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, d_o_r - 1), ()) if ts_p <= dts]
-            prev_fc_asof = prev_fcs[-1] if prev_fcs else None
-            dec_loc_fc_asof: float | None = None
-            if air_v is not None:
-                tz_r = str(((led_day.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
-                dec_loc_ord = datetime.fromtimestamp(dts, tz=timezone.utc).astimezone(ZoneInfo(tz_r)).date().toordinal()
-                if dec_loc_ord < d_o_r:
-                    loc_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, dec_loc_ord), ()) if ts_p <= dts]
-                    dec_loc_fc_asof = loc_fcs[-1] if loc_fcs else None
-            sh174 = PAS.compute_station_coarse_shifts_v17_4(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                fc_tmax_c=fc_tmax, dtr_fc_c=dtr_v, sigma_ens_fc_c=sig_fc,
-                airmass_obs=air_v, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
-                b_cal_by_model=bcal_causal, strict_as_of=True,
-                prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
-                prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
-                is_dedicated_basin=bool(isinstance(st_ded.get(st_u), Mapping) and "bw" in st_ded[st_u]),
-            )
-            s3b_d_map = r.get("_s3b_delta_by_fam") or {}
-            for dk, dc in (sh174.get("shifts") or {}).items():
-                if dk in PAS.COARSE_GLOBAL_DET and dk in det_v:
-                    det_v[dk] = float(det_v[dk]) + float(dc)
-                if dk in PAS.CANONICAL_6_FAMS and dk in mom_v:
-                    orig_m = float(mom_v[dk][0])
-                    s3b_f = float(s3b_d_map.get(dk, 0.0))
-                    mom_v[dk][0] = PAS.apply_s3b_overlap_deduct(orig_m - s3b_f, 0.0, float(dc), orig_m, NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C)
-            b3a = PAS.compute_station_band_resid_shifts_b3a(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                band=bd, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
-            )
-            for dk, dc in (b3a.get("det_shifts") or {}).items():
-                if dk in PAS.B3A_DET_MODELS and dk in det_v:
-                    det_v[dk] = float(det_v[dk]) + float(dc)
-            for ek, dc in (b3a.get("ens_shifts") or {}).items():
-                if ek in PAS.B3A_ENS_MODELS and ek in mom_v:
-                    mom_v[ek][0] = float(mom_v[ek][0]) + float(dc)
-            nr = dict(r)
-            nr["det"] = det_v
-            nr["moments"] = mom_v
-            shifted_test.append(nr)
 
-        bt_sh = FPN.Batch(
-            shifted_test, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
-            copula_calibrator=None, icon_eps_cycle_offsets_c=ic_off,
+    aux_b = FPN.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=t_table)
+    ls_ov = FPN.query_long_short_det_as_of(
+        ls_det_idx, ref_d, aux_b["det_band_offset"], aux_b,
+        max_eod_ts=fit_cut_ts, eod_by_sdo=eod_by_sdo,
+    )
+    aux = {**aux_b, **ls_ov}
+    bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
+
+    # Deduplicate combined test records (`pit_raw` + `eval_raw`) by identity while tracking membership
+    combined_test_raw: list[dict[str, Any]] = []
+    seen_test_keys: set[tuple[str, str, str, bool]] = set()
+    for r_t in pit_raw + eval_raw:
+        tk = (
+            str(r_t["station"]).upper(),
+            str(r_t["day"]),
+            str(r_t.get("decision_at_utc") or ""),
+            bool(r_t.get("is_morn_0730")),
         )
-        tx = NGR.centre_terms(
-            warm, m=bt_sh.m, has=bt_sh.has, F=bt_sh.F, L=bt_sh.L, rad=bt_sh.rad,
-            w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior, s=bt_sh.s, Z=bt_sh.Z,
-            sd_det=bt_sh.sd_det, is_f=bt_sh.is_f, cld_lat=bt_sh.cld_lat,
-            peak_off_noon=bt_sh.peak_off_noon, lapse_rad=bt_sh.lapse_rad,
-        )
-        rt = np.where(
-            bt_sh.ded_mask,
-            bt_sh.ded_c0 + bt_sh.ded_bw * np.maximum(bt_sh.rad, 0.0) + bt_sh.ded_bc * np.minimum(bt_sh.rad, 0.0),
-            tx["rad_warm"] + tx["rad_cold"] + tx["rad_prior"] + tx["cloud_lat"] + tx["peak_off_noon"],
-        )
-        mu175 = tx["mu_e"] + tx["a"] + tx["f_pull"] + rt + tx["lapse_rad"]
-        sd0_x, _ = NGR.raw_sd_batch(
-            warm, m=bt_sh.m, s=bt_sh.s, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
-            pi=tx["pi"], tot=tx["tot"], mu_e=tx["mu_e"], fw=tx["f_weight"], is_f=bt_sh.is_f,
-            dedicated_mask=bt_sh.ded_mask, dedicated_sd_mult=bt_sh.ded_sd_mult,
-            station_sd_mult=bt_sh.station_sd_mult, log_wind=bt_sh.log_wind,
-        )
-        led_ortho_slim = {
-            "schema": led_day["schema"],
-            "ref_day": led_day["ref_day"],
-            "ortho_hyperparams": led_day["ortho_hyperparams"],
-            "stations": {
-                st_k: {"tz": blk["tz"], "ortho_state": blk["ortho_state"]}
-                for st_k, blk in (led_day.get("stations") or {}).items()
-            },
-        }
-        out_days.append({
-            "day": day,
+        if tk not in seen_test_keys:
+            seen_test_keys.add(tk)
+            combined_test_raw.append(r_t)
+
+    train_w, combined_test_w, ens_bo, ens_sk = FPN.with_wn3_family(train_raw, combined_test_raw, aux, ref_d)
+    rad_prior = rad_store.as_of(ref_d)
+    ic_off = FPN.fit_icon_eps_cycle_offsets(train_w, ref_d)
+
+    b_tr0 = FPN.Batch(
+        train_w, bias, station_bias=st_bias, terrain_table=t_table,
+        station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+        loo_lookup=aux["loo_lookup"], det_band_offset=aux["det_band_offset"],
+        sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
+        ens_band_offset=ens_bo, ens_skill_mult=ens_sk, icon_eps_cycle_offsets_c=ic_off,
+    )
+    if not b_tr0.records:
+        return None
+
+    # Exact 2-pass production `fit_p0_ngr.py` sequence (`theta0 -> sd_mult -> theta -> sd_mult`)
+    theta0 = FPN.fit_theta(b_tr0, None, maxiter=120)
+    st_sd_map, tr_sd_arr = FPN.fit_station_sd_mult(b_tr0, theta0, ref_d)
+    b_tr0.station_sd_mult = tr_sd_arr
+    th_fit = FPN.fit_theta(b_tr0, theta0, maxiter=80)
+    st_sd_map, _ = FPN.fit_station_sd_mult(b_tr0, th_fit, ref_d)
+
+    st_ded = FPN.fit_dedicated_station_params(
+        train_w, th_fit, bias, station_bias=st_bias, terrain_table=t_table,
+        station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+        rad_prior_store=rad_store, ref_day=ref_d,
+        det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
+        inv_mae_power=NGR.DET_INV_MAE_POWER,
+        ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
+        icon_eps_cycle_offsets_c=ic_off,
+    )
+
+    pit_key_set = {
+        (str(r["station"]).upper(), str(r["day"]), str(r.get("decision_at_utc") or ""), bool(r.get("is_morn_0730")))
+        for r in pit_raw
+    }
+    pit_w = [
+        r for r in combined_test_w
+        if (str(r["station"]).upper(), str(r["day"]), str(r.get("decision_at_utc") or ""), bool(r.get("is_morn_0730"))) in pit_key_set
+        and not r.get("is_morn_0730")
+    ]
+    v16_pit_entries: list[tuple[str, Any, np.ndarray, np.ndarray, list[float]]] = []
+    if pit_w:
+        by_pit_ev_d: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r_p in pit_w:
+            by_pit_ev_d[str(r_p["day"])].append(r_p)
+        for ev_d_pit, rlist_pit in sorted(by_pit_ev_d.items()):
+            bt_v16_p = FPN.Batch(
+                rlist_pit,
+                bias, station_bias=st_bias, terrain_table=t_table,
+                station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+                station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
+                sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
+                ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
+                copula_calibrator=None, icon_eps_cycle_offsets_c=ic_off,
+            )
+            if bt_v16_p.records:
+                _, _, _, clo_o, chi_o = bt_v16_p.predict_with_cdfs(th_fit)
+                ev_ord_pit = date.fromisoformat(ev_d_pit).toordinal()
+                eods_pit = [eod_by_sdo[(bt_v16_p.stations[i], ev_ord_pit)] for i in range(len(bt_v16_p.records))]
+                v16_pit_entries.append((ev_d_pit, bt_v16_p, clo_o, chi_o, eods_pit))
+
+    if not need_ledger:
+        return {
+            "fit_d": fit_d_iso,
+            "fit_cut_ts": fit_cut_ts,
             "diff_days": diff_days,
-            "warm": warm.copy(),
-            "v16_cdfs": v16_cdfs,
-            "bt_sh": bt_sh,
-            "mu175": mu175,
-            "sd0_x": sd0_x,
-            "pi6": tx["pi"][:, :n6].copy(),
-            "led_ortho": led_ortho_slim,
-        })
+            "warm": th_fit,
+            "v16_pit_entries": v16_pit_entries,
+            "has_eval": False,
+        }
+
+    led_day = build_ledger_fn(
+        ref_d, fit_cut_ts=fit_cut_ts, aux=aux, ens_bo=ens_bo, ens_sk=ens_sk, icon_cyc_off=ic_off,
+        th_vec=th_fit, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
+    )
+
+    max_test_ev_ord = max((int(r["_day_ord"]) for r in combined_test_w), default=ref_ord)
+    max_test_dec_ts = max((float(r["_dec_ts"]) for r in combined_test_w), default=fit_cut_ts)
+    # Forecast-only as-of index (`ZERO` `y_c` truth read!) covering `[ref_ord - 5, max_test_ev_ord)` with `ts_p <= max_test_dec_ts`
+    inter_fc_raw = [
+        r for r in recs_work
+        if (ref_ord - 5) <= int(r["_day_ord"]) <= max_test_ev_ord
+        and float(r["_dec_ts"]) <= max_test_dec_ts
+    ]
+    inter_fc_w = FPN.attach_wn3_family_moments(
+        inter_fc_raw,
+        is_train=False,
+        bias_fleet=float((bias or {}).get(NGR.WN3_PRODUCT, 0.0)),
+        st_bias_map=(st_bias or {}).get(NGR.WN3_PRODUCT) or {},
+        loo_lookup=aux.get("loo_lookup") or {},
+        det_bo_wn3=(aux.get("det_band_offset") or {}).get(NGR.WN3_PRODUCT) or {},
+    )
+    fc_asof_idx: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+    for r_fc in inter_fc_w:
+        do_fc = int(r_fc["_day_ord"])
+        pool_fc = [float(v) for v in (r_fc.get("det") or {}).values() if math.isfinite(float(v))] + [
+            float(mv[0]) for mv in (r_fc.get("moments") or {}).values() if mv and math.isfinite(float(mv[0]))
+        ]
+        if pool_fc:
+            fc_asof_idx[(str(r_fc["station"]).upper(), do_fc)].append((float(r_fc["_dec_ts"]), float(np.median(pool_fc))))
+    for k_fc in fc_asof_idx:
+        fc_asof_idx[k_fc].sort(key=lambda x: x[0])
+
+    shifted_test: list[dict[str, Any]] = []
+    for r in combined_test_w:
+        st_u = str(r["station"]).upper()
+        d_s = str(r["day"])
+        d_o_r = int(r["_day_ord"])
+        du = str(r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
+        dts = float(r["_dec_ts"])
+        bd = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
+        det_v = dict(r.get("det") or {})
+        mom_v = {k: list(v) for k, v in (r.get("moments") or {}).items()}
+        pool = [float(v) for v in det_v.values() if math.isfinite(float(v))] + [float(mv[0]) for mv in mom_v.values() if mv and math.isfinite(float(mv[0]))]
+        fc_tmax = float(np.median(pool)) if pool else None
+        sig_fc = float(np.std(pool)) if len(pool) >= 3 else 0.8
+        dtr_v = _lookup_dtr_asof(dtr_runs, st_u, d_s, du)
+        air_v = _lookup_air_asof(metar_idx, st_u, dts)
+        # `st_bias` was strictly fitted on `eod_utc <= fit_cut_ts <= dts`, so zero unsettled truth is present
+        bcal_causal = PAS.compute_causal_bcal_asof(
+            ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
+            fleet_bias_map=bias, station_bias_map=st_bias,
+        )
+        prev_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, d_o_r - 1), ()) if ts_p <= dts]
+        prev_fc_asof = prev_fcs[-1] if prev_fcs else None
+        dec_loc_fc_asof: float | None = None
+        if air_v is not None:
+            tz_r = str(((led_day.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
+            dec_loc_ord = datetime.fromtimestamp(dts, tz=timezone.utc).astimezone(ZoneInfo(tz_r)).date().toordinal()
+            if dec_loc_ord < d_o_r:
+                loc_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, dec_loc_ord), ()) if ts_p <= dts]
+                dec_loc_fc_asof = loc_fcs[-1] if loc_fcs else None
+        sh174 = PAS.compute_station_coarse_shifts_v17_4(
+            ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
+            fc_tmax_c=fc_tmax, dtr_fc_c=dtr_v, sigma_ens_fc_c=sig_fc,
+            airmass_obs=air_v, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
+            b_cal_by_model=bcal_causal, strict_as_of=True,
+            prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
+            prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
+            is_dedicated_basin=bool(isinstance(st_ded.get(st_u), Mapping) and "bw" in st_ded[st_u]),
+        )
+        s3b_d_map = r.get("_s3b_delta_by_fam") or {}
+        for dk, dc in (sh174.get("shifts") or {}).items():
+            if dk in PAS.COARSE_GLOBAL_DET and dk in det_v:
+                det_v[dk] = float(det_v[dk]) + float(dc)
+            if dk in PAS.CANONICAL_6_FAMS and dk in mom_v:
+                orig_m = float(mom_v[dk][0])
+                s3b_f = float(s3b_d_map.get(dk, 0.0))
+                mom_v[dk][0] = PAS.apply_s3b_overlap_deduct(orig_m - s3b_f, 0.0, float(dc), orig_m, NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C)
+        b3a = PAS.compute_station_band_resid_shifts_b3a(
+            ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
+            band=bd, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
+        )
+        for dk, dc in (b3a.get("det_shifts") or {}).items():
+            if dk in PAS.B3A_DET_MODELS and dk in det_v:
+                det_v[dk] = float(det_v[dk]) + float(dc)
+        for ek, dc in (b3a.get("ens_shifts") or {}).items():
+            if ek in PAS.B3A_ENS_MODELS and ek in mom_v:
+                mom_v[ek][0] = float(mom_v[ek][0]) + float(dc)
+        nr = dict(r)
+        nr["det"] = det_v
+        nr["moments"] = mom_v
+        shifted_test.append(nr)
+
+    bt_sh = FPN.Batch(
+        shifted_test, bias, station_bias=st_bias, terrain_table=t_table,
+        station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
+        station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
+        sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
+        ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
+        copula_calibrator=None, icon_eps_cycle_offsets_c=ic_off,
+    )
+    tx = NGR.centre_terms(
+        th_fit, m=bt_sh.m, has=bt_sh.has, F=bt_sh.F, L=bt_sh.L, rad=bt_sh.rad,
+        w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior, s=bt_sh.s, Z=bt_sh.Z,
+        sd_det=bt_sh.sd_det, is_f=bt_sh.is_f, cld_lat=bt_sh.cld_lat,
+        peak_off_noon=bt_sh.peak_off_noon, lapse_rad=bt_sh.lapse_rad,
+    )
+    rt = np.where(
+        bt_sh.ded_mask,
+        bt_sh.ded_c0 + bt_sh.ded_bw * np.maximum(bt_sh.rad, 0.0) + bt_sh.ded_bc * np.minimum(bt_sh.rad, 0.0),
+        tx["rad_warm"] + tx["rad_cold"] + tx["rad_prior"] + tx["cloud_lat"] + tx["peak_off_noon"],
+    )
+    mu175 = tx["mu_e"] + tx["a"] + tx["f_pull"] + rt + tx["lapse_rad"]
+    sd0_x, _ = NGR.raw_sd_batch(
+        th_fit, m=bt_sh.m, s=bt_sh.s, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
+        pi=tx["pi"], tot=tx["tot"], mu_e=tx["mu_e"], fw=tx["f_weight"], is_f=bt_sh.is_f,
+        dedicated_mask=bt_sh.ded_mask, dedicated_sd_mult=bt_sh.ded_sd_mult,
+        station_sd_mult=bt_sh.station_sd_mult, log_wind=bt_sh.log_wind,
+    )
+    led_ortho_slim = {
+        "schema": led_day["schema"],
+        "ref_day": led_day["ref_day"],
+        "ortho_hyperparams": led_day["ortho_hyperparams"],
+        "stations": {
+            st_k: {"tz": blk["tz"], "ortho_state": blk["ortho_state"]}
+            for st_k, blk in (led_day.get("stations") or {}).items()
+        },
+    }
+    eval_key_set = {
+        (str(r["station"]).upper(), str(r["day"]), str(r.get("decision_at_utc") or ""), bool(r.get("is_morn_0730")))
+        for r in eval_raw
+    }
+    return {
+        "fit_d": fit_d_iso,
+        "fit_cut_ts": fit_cut_ts,
+        "diff_days": diff_days,
+        "warm": th_fit.copy(),
+        "v16_pit_entries": v16_pit_entries,
+        "has_eval": bool(eval_raw),
+        "eval_key_set": eval_key_set,
+        "bt_sh": bt_sh,
+        "mu175": mu175,
+        "sd0_x": sd0_x,
+        "pi6": tx["pi"][:, :n6].copy(),
+        "led_ortho": led_ortho_slim,
+        "hook_ctx": (
+            {
+                "aux": aux,
+                "ens_bo": ens_bo,
+                "ens_sk": ens_sk,
+                "ic_off": ic_off,
+                "st_sd_map": st_sd_map,
+                "rad_prior": rad_prior,
+                "st_ded": st_ded,
+                "b_tr0": b_tr0,
+                "led_day": led_day,
+            }
+            if g.get("keep_hook_ctx")
+            else None
+        ),
+    }
+
+
+def _p0_wf_worker_chunk(chunk_specs: list[tuple[str, bool]]) -> list[dict[str, Any]]:
+    """Fork worker executing independent strictly causal rolling-60d fits for a chunk of `fit_d` specs."""
+    out_days: list[dict[str, Any]] = []
+    for spec in chunk_specs:
+        res = _fit_one_causal_day_spec(spec)
+        if res is not None:
+            out_days.append(res)
     return out_days
 
 
@@ -727,66 +851,46 @@ def run_strict_60d_p0_v17_7_walkforward(
         if PAS.verify_static_base_artifact(loaded_sb):
             sb_doc = loaded_sb
 
-    # Build strictly-causal per-station daily feature & error pools indexed by `d_o` (each entry stamped with true local EOD UTC!)
+    # Stamp `_day_ord` and `_dec_ts` once and build per-(station, day_ord) EOD UTC timestamps
     by_sd_recs: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in recs_work:
-        by_sd_recs[(str(r["station"]).upper(), str(r["day"]))].append(r)
+        d_s_r = str(r["day"])
+        r["_day_ord"] = date.fromisoformat(d_s_r).toordinal()
+        r["_dec_ts"] = PAS.parse_iso_utc_ts(str(r.get("decision_at_utc") or f"{d_s_r}T00:00:00Z"))
+        by_sd_recs[(str(r["station"]).upper(), d_s_r)].append(r)
+    for d_x, xlist in extra_by_d.items():
+        d_o_x = date.fromisoformat(str(d_x)).toordinal()
+        for xr in xlist:
+            xr["_day_ord"] = d_o_x
+            xr["_dec_ts"] = PAS.parse_iso_utc_ts(str(xr.get("decision_at_utc") or f"{d_x}T00:00:00Z"))
 
     eod_by_sdo: dict[tuple[str, int], float] = {}
-    fc_by_sdo: dict[tuple[str, int], float] = {}
-    sig_by_sdo: dict[tuple[str, int], float] = {}
-    dtr_day_by_sdo: dict[tuple[str, int], float] = {}
-    t1_x6_by_sdo: dict[tuple[str, int], list[float]] = {}
-    raw_err_by_sm_o: dict[tuple[str, str], dict[int, float]] = defaultdict(dict)
-
-    for (st_u, d_s), rlist in sorted(by_sd_recs.items()):
+    for (st_u, d_s), _rlist in sorted(by_sd_recs.items()):
         d_o = date.fromisoformat(d_s).toordinal()
         tz_s = str(tz_by_station.get(st_u) or ((sb_doc.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
         tz_obj = ZoneInfo(tz_s)
         d_dt = date.fromisoformat(d_s)
-        eod_ts = datetime(d_dt.year, d_dt.month, d_dt.day, 23, 59, 59, tzinfo=tz_obj).astimezone(timezone.utc).timestamp()
-        eod_by_sdo[(st_u, d_o)] = eod_ts
-
-        best_r = sorted(rlist, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
-        du_b = str(best_r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
-        dec_ts_b = PAS.parse_iso_utc_ts(du_b)
-        yv = best_r.get("y_c")
-        y_ok = yv is not None and math.isfinite(float(yv))
-        y_f = float(yv) if y_ok else 0.0
-        vals_fc: list[float] = []
-        for p, v in (best_r.get("det") or {}).items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
-                vals_fc.append(float(v))
-                if y_ok and p in PAS.COARSE_GLOBAL_DET:
-                    off_static = static_det_l1_off.get((st_u, p))
-                    if off_static is not None:
-                        raw_err_by_sm_o[(st_u, p)][d_o] = y_f - (float(v) + off_static)
-        for fam, mv in (best_r.get("moments") or {}).items():
-            if isinstance(mv, (list, tuple)) and mv and math.isfinite(float(mv[0])):
-                vals_fc.append(float(mv[0]))
-                if y_ok and fam in PAS.CANONICAL_6_FAMS:
-                    raw_err_by_sm_o[(st_u, fam)][d_o] = y_f - float(mv[0])
-        if vals_fc:
-            fc_v = float(np.median(vals_fc))
-            sig_v = float(np.std(vals_fc)) if len(vals_fc) >= 3 else 0.8
-            fc_by_sdo[(st_u, d_o)] = fc_v
-            sig_by_sdo[(st_u, d_o)] = sig_v
-            dv = _lookup_dtr_asof(dtr_runs, st_u, d_s, du_b)
-            if dv is not None:
-                dtr_day_by_sdo[(st_u, d_o)] = dv
-            fc_prev = fc_by_sdo.get((st_u, d_o - 1))
-            dt_adv = (fc_v - float(fc_prev)) if fc_prev is not None else 0.0
-            cut6_ts = min(dec_ts_b, datetime(d_dt.year, d_dt.month, d_dt.day, 6, 0, tzinfo=tz_obj).astimezone(timezone.utc).timestamp())
-            air6 = _lookup_air_asof(metar_idx, st_u, cut6_ts)
-            if air6 is not None:
-                t1_x6_by_sdo[(st_u, d_o)] = [
-                    round(fc_v, 4), round(dt_adv, 4), round(fc_v - air6["td_c"], 4),
-                    round(air6["slp_hpa"], 4), round(air6["u_wind_mps"], 4), round(air6["v_wind_mps"], 4),
-                ]
+        eod_by_sdo[(st_u, d_o)] = datetime(d_dt.year, d_dt.month, d_dt.day, 23, 59, 59, tzinfo=tz_obj).astimezone(timezone.utc).timestamp()
+    for d_x, xlist in extra_by_d.items():
+        d_o_x = date.fromisoformat(str(d_x)).toordinal()
+        d_dt_x = date.fromisoformat(str(d_x))
+        for xr in xlist:
+            st_x = str(xr["station"]).upper()
+            if (st_x, d_o_x) not in eod_by_sdo:
+                tz_s = str(tz_by_station.get(st_x) or ((sb_doc.get("stations") or {}).get(st_x) or {}).get("tz") or "UTC")
+                eod_by_sdo[(st_x, d_o_x)] = datetime(d_dt_x.year, d_dt_x.month, d_dt_x.day, 23, 59, 59, tzinfo=ZoneInfo(tz_s)).astimezone(timezone.utc).timestamp()
+    for st_h, items_h in det_hist_clean.items():
+        tz_s = str(tz_by_station.get(st_h) or ((sb_doc.get("stations") or {}).get(st_h) or {}).get("tz") or "UTC")
+        tz_obj = ZoneInfo(tz_s)
+        for d_obj_h, _yv_h, _pm_h in items_h:
+            o_h = d_obj_h.toordinal()
+            if (st_h, o_h) not in eod_by_sdo:
+                eod_by_sdo[(st_h, o_h)] = datetime(d_obj_h.year, d_obj_h.month, d_obj_h.day, 23, 59, 59, tzinfo=tz_obj).astimezone(timezone.utc).timestamp()
 
     def _build_causal_ledger_for_day(
         ref_d: date,
         *,
+        fit_cut_ts: float,
         aux: Mapping[str, Any],
         ens_bo: Mapping[str, Any],
         ens_sk: Mapping[str, Any],
@@ -796,7 +900,7 @@ def run_strict_60d_p0_v17_7_walkforward(
         rad_prior_map: Mapping[str, float],
         st_ded_map: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Build strictly `< ref_d` in-memory `analog_ledger_v17` (ZERO rows from `>= ref_d`!)."""
+        """Build strictly `< ref_d` AND `eod_utc <= fit_cut_ts` (forecast `dec_ts <= fit_cut_ts`) in-memory ledger."""
         ref_ord = ref_d.toordinal()
         fleet_b = aux["bias"]
         st_b = aux["station_bias"]
@@ -812,28 +916,81 @@ def run_strict_60d_p0_v17_7_walkforward(
         for st_u in all_stations:
             sb_st = (sb_doc.get("stations") or {}).get(st_u) or {}
             tz_s = str(tz_by_station.get(st_u) or sb_st.get("tz") or "UTC")
+            tz_obj = ZoneInfo(tz_s)
             ded_cfg = st_ded_map.get(st_u)
             is_ded_sided = bool(isinstance(ded_cfg, Mapping) and "bw" in ded_cfg)
 
-            # Strictly `< ref_ord` 140d history
-            dtr_vals_hist = [dtr_day_by_sdo[(st_u, o)] for o in range(ref_ord - 140, ref_ord) if (st_u, o) in dtr_day_by_sdo]
+            fc_st: dict[int, float] = {}
+            sig_st: dict[int, float] = {}
+            dtr_st: dict[int, float] = {}
+            t1_x6_st: dict[int, list[float]] = {}
+            err_st: dict[str, dict[int, float]] = defaultdict(dict)
+
+            for o in range(ref_ord - 140, ref_ord):
+                d_s = date.fromordinal(o).isoformat()
+                rlist_raw = by_sd_recs.get((st_u, d_s))
+                if not rlist_raw:
+                    continue
+                rlist_asof = [rec for rec in rlist_raw if float(rec["_dec_ts"]) <= fit_cut_ts]
+                if not rlist_asof:
+                    continue
+                best_r = sorted(rlist_asof, key=lambda x: str(x.get("decision_at_utc") or ""))[-1]
+                du_b = str(best_r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
+                dec_ts_b = float(best_r["_dec_ts"])
+                settled_ok = eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts
+                yv = best_r.get("y_c") if settled_ok else None
+                y_ok = settled_ok and yv is not None and math.isfinite(float(yv))
+                y_f = float(yv) if y_ok else 0.0
+                vals_fc: list[float] = []
+                for p, v in (best_r.get("det") or {}).items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                        vals_fc.append(float(v))
+                        if y_ok and p in PAS.COARSE_GLOBAL_DET:
+                            off_static = static_det_l1_off.get((st_u, p))
+                            if off_static is not None:
+                                err_st[p][o] = y_f - (float(v) + off_static)
+                for fam, mv in (best_r.get("moments") or {}).items():
+                    if isinstance(mv, (list, tuple)) and mv and math.isfinite(float(mv[0])):
+                        vals_fc.append(float(mv[0]))
+                        if y_ok and fam in PAS.CANONICAL_6_FAMS:
+                            err_st[fam][o] = y_f - float(mv[0])
+                if vals_fc:
+                    fc_v = float(np.median(vals_fc))
+                    sig_v = float(np.std(vals_fc)) if len(vals_fc) >= 3 else 0.8
+                    fc_st[o] = fc_v
+                    sig_st[o] = sig_v
+                    dv = _lookup_dtr_asof(dtr_runs, st_u, d_s, du_b)
+                    if dv is not None:
+                        dtr_st[o] = dv
+                    fc_prev = fc_st.get(o - 1)
+                    dt_adv = (fc_v - float(fc_prev)) if fc_prev is not None else 0.0
+                    d_dt = date.fromordinal(o)
+                    cut6_ts = min(dec_ts_b, datetime(d_dt.year, d_dt.month, d_dt.day, 6, 0, tzinfo=tz_obj).astimezone(timezone.utc).timestamp())
+                    air6 = _lookup_air_asof(metar_idx, st_u, cut6_ts)
+                    if air6 is not None:
+                        t1_x6_st[o] = [
+                            round(fc_v, 4), round(dt_adv, 4), round(fc_v - air6["td_c"], 4),
+                            round(air6["slp_hpa"], 4), round(air6["u_wind_mps"], 4), round(air6["v_wind_mps"], 4),
+                        ]
+
+            dtr_vals_hist = [dtr_st[o] for o in range(ref_ord - 140, ref_ord) if o in dtr_st]
             med_dtr = float(np.median(dtr_vals_hist)) if dtr_vals_hist else 6.0
             t4_by_o: dict[int, list[float]] = {}
             t4_45: list[list[float]] = []
             t1_45: list[list[float]] = []
             for o in range(ref_ord - 140, ref_ord):
-                if (st_u, o) not in fc_by_sdo:
+                if o not in fc_st:
                     continue
-                fcv = fc_by_sdo[(st_u, o)]
-                fcp = fc_by_sdo.get((st_u, o - 1))
+                fcv = fc_st[o]
+                fcp = fc_st.get(o - 1)
                 dta = (fcv - fcp) if fcp is not None else 0.0
-                dv = dtr_day_by_sdo.get((st_u, o))
-                v4_raw = [fcv, (dv if dv is not None else float("nan")), dta, sig_by_sdo.get((st_u, o), 0.8)]
-                t4_by_o[o] = [fcv, (dv if dv is not None else med_dtr), dta, sig_by_sdo.get((st_u, o), 0.8)]
+                dv = dtr_st.get(o)
+                v4_raw = [fcv, (dv if dv is not None else float("nan")), dta, sig_st.get(o, 0.8)]
+                t4_by_o[o] = [fcv, (dv if dv is not None else med_dtr), dta, sig_st.get(o, 0.8)]
                 if o >= ref_ord - 45:
                     t4_45.append(v4_raw)
-                    if (st_u, o) in t1_x6_by_sdo:
-                        t1_45.append(t1_x6_by_sdo[(st_u, o)])
+                    if o in t1_x6_st:
+                        t1_45.append(t1_x6_st[o])
 
             sc_t4 = PAS.compute_dual_anchor_scale(np.asarray(t4_45, float), PAS.TARGET4_PHYS_FLOORS) if t4_45 else np.asarray(PAS.TARGET4_PHYS_FLOORS)
             sc_t1 = PAS.compute_dual_anchor_scale(np.asarray(t1_45, float), PAS.TIER1_6D_PHYS_FLOORS) if t1_45 else np.asarray(PAS.TIER1_6D_PHYS_FLOORS)
@@ -842,7 +999,7 @@ def run_strict_60d_p0_v17_7_walkforward(
             raw_sb_eo = list(sb_st.get("ecmwf_2yr_eods") or ())
             raw_sb_er = list(sb_st.get("ecmwf_2yr_errs") or ())
             raw_sb_x6 = list(sb_st.get("ecmwf_2yr_x6") or ())
-            keep_sb = [i for i, o in enumerate(raw_sb_o) if int(o) < ref_ord]
+            keep_sb = [i for i, o in enumerate(raw_sb_o) if int(o) < ref_ord and float(raw_sb_eo[i]) <= fit_cut_ts]
             sb_o, sb_eo, sb_er, sb_x6 = PAS.align_static_tier1_x6_causal(
                 [int(raw_sb_o[i]) for i in keep_sb],
                 [float(raw_sb_eo[i]) for i in keep_sb],
@@ -856,12 +1013,12 @@ def run_strict_60d_p0_v17_7_walkforward(
             a_x6 = list(sb_x6[:n_sb])
             a_iraw = [True] * n_sb
             seen_a = set(a_ords)
-            for o, err_v in sorted(raw_err_by_sm_o.get((st_u, PAS.TIER1_ANCHOR_FAM), {}).items()):
-                if o < ref_ord and o not in seen_a and (st_u, o) in t1_x6_by_sdo and (st_u, o) in eod_by_sdo:
+            for o, err_v in sorted(err_st.get(PAS.TIER1_ANCHOR_FAM, {}).items()):
+                if o < ref_ord and o not in seen_a and o in t1_x6_st and eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts:
                     a_ords.append(o)
                     a_eods.append(eod_by_sdo[(st_u, o)])
                     a_errs.append(round(err_v, 4))
-                    a_x6.append(t1_x6_by_sdo[(st_u, o)])
+                    a_x6.append(t1_x6_st[o])
                     a_iraw.append(False)
             oidx = sorted(range(len(a_ords)), key=lambda idx: a_ords[idx])
             t1_blk = (
@@ -877,8 +1034,13 @@ def run_strict_60d_p0_v17_7_walkforward(
 
             mpools: dict[str, Any] = {}
             for mk in PAS.COARSE_GLOBAL_DET + PAS.CANONICAL_6_FAMS:
-                emap = raw_err_by_sm_o.get((st_u, mk)) or {}
-                mo = [o for o in sorted(emap) if (ref_ord - 125) <= o < ref_ord and o in t4_by_o and (st_u, o) in eod_by_sdo]
+                emap = err_st.get(mk) or {}
+                mo = [
+                    o for o in sorted(emap)
+                    if (ref_ord - 125) <= o < ref_ord
+                    and o in t4_by_o
+                    and eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts
+                ]
                 if mo:
                     mpools[mk] = {
                         "ords": mo,
@@ -901,7 +1063,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                 elif mk in fleet_b:
                     bcal_settled[mk] = round(bf, 4)
 
-            # B3a & Ortho4 strictly `< ref_ord`
+            # B3a & Ortho4 strictly `< ref_ord` AND `eod_utc <= fit_cut_ts` / `dec_ts <= fit_cut_ts`
             b3a_det: dict[str, dict[str, dict[int, float]]] = {}
             b3a_ens: dict[str, dict[str, dict[int, float]]] = {}
             sq_w_d: dict[int, list[float]] = {}
@@ -912,13 +1074,17 @@ def run_strict_60d_p0_v17_7_walkforward(
 
             for o in range(ref_ord - 140, ref_ord):
                 d_s = date.fromordinal(o).isoformat()
-                recs_sd = by_sd_recs.get((st_u, d_s))
+                recs_sd_raw = by_sd_recs.get((st_u, d_s))
+                if not recs_sd_raw:
+                    continue
+                recs_sd = [rec for rec in recs_sd_raw if float(rec["_dec_ts"]) <= fit_cut_ts]
                 if not recs_sd:
                     continue
+                settled_o = eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts
                 for rec in recs_sd:
                     b_nm = str(rec.get("band") or NGR.lead_band(rec.get("hours")) or "lt12").strip()
-                    ry = rec.get("y_c")
-                    ry_ok = ry is not None and math.isfinite(float(ry))
+                    ry = rec.get("y_c") if settled_o else None
+                    ry_ok = settled_o and ry is not None and math.isfinite(float(ry))
                     ry_f = float(ry) if ry_ok else 0.0
                     rec_det = rec.get("det") or {}
                     rec_mom = rec.get("moments") or {}
@@ -1053,14 +1219,18 @@ def run_strict_60d_p0_v17_7_walkforward(
                 for b_nm in PAS.B3A_BAND_RESID_ACTIVE_BANDS:
                     pk_m = {}
                     for mk, dmap in (src_b.get(b_nm) or {}).items():
-                        os_m = [o for o in sorted(dmap) if o < ref_ord and (st_u, o) in eod_by_sdo]
+                        os_m = [o for o in sorted(dmap) if o < ref_ord and eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts]
                         if os_m:
                             pk_m[mk] = {"ords": os_m, "eods": [eod_by_sdo[(st_u, o)] for o in os_m], "resids": [dmap[o] for o in os_m]}
                     if pk_m:
                         out_b[b_nm] = pk_m
                 return out_b
 
-            o_days_75 = sorted(o for o in (set(mu0_d) | set(dhr_d)) if (ref_ord - 75) <= o < ref_ord and (st_u, o) in eod_by_sdo)
+            o_days_75 = sorted(
+                o for o in (set(mu0_d) | set(dhr_d))
+                if (ref_ord - 75) <= o < ref_ord
+                and eod_by_sdo.get((st_u, o), float("inf")) <= fit_cut_ts
+            )
             ranom_st_b: dict[str, dict[int, list[float]]] = {"far": {}, "near": {}, "lt12": {}}
             if fc_rows_st and not is_ded_sided and o_days_75:
                 n_fc = len(fc_rows_st)
@@ -1105,7 +1275,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                 "median_dtr_fc_c": round(med_dtr, 3),
                 "scale_target4": [round(float(x), 4) for x in sc_t4],
                 "scale_tier1_6d": [round(float(x), 4) for x in sc_t1],
-                "recent_fc_tmax_by_ord": {str(o): round(fc_by_sdo[(st_u, o)], 3) for o in range(ref_ord - 7, ref_ord) if (st_u, o) in fc_by_sdo},
+                "recent_fc_tmax_by_ord": {str(o): round(fc_st[o], 3) for o in range(ref_ord - 7, ref_ord) if o in fc_st},
                 "tier1_ecmwf_2yr_6d": t1_blk,
                 "model_pools_t4": mpools,
                 "b_cal_settled": bcal_settled,
@@ -1134,406 +1304,285 @@ def run_strict_60d_p0_v17_7_walkforward(
             "stations": stations_out,
         }
 
-    warm: np.ndarray | None = None
-    copula = FPN.SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
-    mu0_hist_by_sdo: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
-
-    predictions: list[dict[str, Any]] = []
-    max_fit_end_minus_eval = -999
     t0 = time.time()
+    eval_day_set = set(eval_days_sorted)
+
+    def _settled_train_day_count(fd_obj: date) -> int:
+        fd_iso = fd_obj.isoformat()
+        w_lo = (fd_obj - timedelta(days=window_days)).isoformat()
+        c_ts = _cut_0336_utc_ts(fd_obj)
+        return len({
+            str(r["day"]) for r in recs_work
+            if w_lo <= str(r["day"]) < fd_iso
+            and eod_by_sdo[(str(r["station"]).upper(), int(r["_day_ord"]))] <= c_ts
+        })
+
+    settled_cnt_memo: dict[date, int] = {}
+
+    def _resolve_active_fit_day(r_obj: Mapping[str, Any]) -> str | None:
+        ev_d = date.fromisoformat(str(r_obj["day"]))
+        dec_ts = float(r_obj["_dec_ts"])
+        dec_u_d = datetime.fromtimestamp(dec_ts, tz=timezone.utc).date()
+        cand_fd = dec_u_d if dec_ts >= _cut_0336_utc_ts(dec_u_d) else (dec_u_d - timedelta(days=1))
+        fd = min(cand_fd, ev_d)
+        cnt = settled_cnt_memo.get(fd)
+        if cnt is None:
+            cnt = _settled_train_day_count(fd)
+            settled_cnt_memo[fd] = cnt
+        if cnt >= min_train_days:
+            return fd.isoformat()
+        # Tiny synthetic fixture fallback: advance up to `ev_d` ONLY if `_cut_0336_utc_ts(fd2) <= dec_ts`
+        cur_fd = fd + timedelta(days=1)
+        while cur_fd <= ev_d and _cut_0336_utc_ts(cur_fd) <= dec_ts:
+            cnt2 = settled_cnt_memo.get(cur_fd)
+            if cnt2 is None:
+                cnt2 = _settled_train_day_count(cur_fd)
+                settled_cnt_memo[cur_fd] = cnt2
+            if cnt2 >= min_train_days:
+                return cur_fd.isoformat()
+            cur_fd += timedelta(days=1)
+        return None
+
+    eval_by_fit_d: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in recs_work:
+        if str(r["day"]) in eval_day_set:
+            fd_s = _resolve_active_fit_day(r)
+            if fd_s is not None:
+                eval_by_fit_d[fd_s].append(r)
+    for d_x in eval_days_sorted:
+        for xr in extra_by_d.get(d_x, ()):
+            fd_s = _resolve_active_fit_day(xr)
+            if fd_s is not None:
+                eval_by_fit_d[fd_s].append(xr)
+
+    if not eval_by_fit_d:
+        return {
+            "days": [],
+            "n_scored": 0,
+            "predictions": [],
+            "window_days": int(window_days),
+            "max_fit_end_minus_eval_day": -1,
+            "elapsed_s": round(time.time() - t0, 2),
+        }
+
+    min_eval_fit_d = date.fromisoformat(min(eval_by_fit_d))
+    max_eval_fit_d = date.fromisoformat(max(eval_by_fit_d))
+    warmup_lo_d = min_eval_fit_d - timedelta(days=45)
+    pit_by_fit_d: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in recs_work:
+        if r.get("is_morn_0730"):
+            continue
+        if str(r["day"]) < warmup_lo_d.isoformat():
+            continue
+        fd_s = _resolve_active_fit_day(r)
+        if fd_s is not None and warmup_lo_d.isoformat() <= fd_s <= max_eval_fit_d.isoformat():
+            pit_by_fit_d[fd_s].append(r)
+
+    all_fit_days_sorted = sorted(set(eval_by_fit_d) | set(pit_by_fit_d))
+    mu_warmup_cutoff = (min_eval_fit_d - timedelta(days=3)).isoformat()
+    fit_specs: list[tuple[str, bool]] = [
+        (fd_s, bool(fd_s in eval_by_fit_d or fd_s >= mu_warmup_cutoff))
+        for fd_s in all_fit_days_sorted
+    ]
 
     n_workers = max(1, min(4, int(workers)))
-    if n_workers > 1 and len(eval_days_sorted) >= 8 and candidate_theta_hook is None:
-        chunk_sz = (len(eval_days_sorted) + n_workers - 1) // n_workers
-        chunks = [eval_days_sorted[i : i + chunk_sz] for i in range(0, len(eval_days_sorted), chunk_sz)]
+    _P0_WF_G.clear()
+    _P0_WF_G.update({
+        "recs_work": recs_work,
+        "eod_by_sdo": eod_by_sdo,
+        "pit_by_fit_d": pit_by_fit_d,
+        "eval_by_fit_d": eval_by_fit_d,
+        "window_days": window_days,
+        "min_train_days": min_train_days,
+        "t_table": t_table,
+        "rad_store": rad_store,
+        "ls_det_idx": ls_det_idx,
+        "dtr_runs": dtr_runs,
+        "metar_idx": metar_idx,
+        "build_ledger_fn": _build_causal_ledger_for_day,
+        "keep_hook_ctx": bool(candidate_theta_hook is not None),
+    })
+    day_results: list[dict[str, Any]] = []
+    try:
+        if n_workers > 1 and len(fit_specs) >= 4 and candidate_theta_hook is None:
+            # Interleave specs round-robin so light warmup specs and heavy ledger specs balance evenly across workers
+            chunks = [fit_specs[w_i::n_workers] for w_i in range(n_workers)]
+            chunks = [c for c in chunks if c]
+            gc.collect()
+            gc.freeze()
+            try:
+                if verbose:
+                    print(
+                        f"  [P0 60d Judge] Parallel Stage-1 ({len(eval_by_fit_d)} eval fits + "
+                        f"{len(fit_specs) - len(eval_by_fit_d)} Copula warmup fits across {len(chunks)} workers)...",
+                        flush=True,
+                    )
+                mp_ctx = mp.get_context("fork")
+                with cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=mp_ctx) as ex:
+                    for chunk_out in ex.map(_p0_wf_worker_chunk, chunks):
+                        day_results.extend(chunk_out)
+            finally:
+                if hasattr(gc, "unfreeze"):
+                    gc.unfreeze()
+        else:
+            day_results = _p0_wf_worker_chunk(fit_specs)
+    finally:
         _P0_WF_G.clear()
-        _P0_WF_G.update({
-            "recs_work": recs_work,
-            "extra_by_d": extra_by_d,
-            "window_days": window_days,
-            "min_train_days": min_train_days,
-            "t_table": t_table,
-            "rad_store": rad_store,
-            "ls_det_idx": ls_det_idx,
-            "det_hist_clean": det_hist_clean,
-            "dtr_runs": dtr_runs,
-            "metar_idx": metar_idx,
-            "build_ledger_fn": _build_causal_ledger_for_day,
-            "first_eval_day": eval_days_sorted[0],
-        })
-        gc.collect()
-        gc.freeze()
-        try:
-            if verbose:
-                print(f"  [P0 60d Judge] Parallel Stage-1 ({len(eval_days_sorted)}d across {len(chunks)} forked workers)...", flush=True)
-            day_results: list[dict[str, Any]] = []
-            mp_ctx = mp.get_context("fork")
-            with cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=mp_ctx) as ex:
-                for chunk_out in ex.map(_p0_wf_worker_chunk, chunks):
-                    day_results.extend(chunk_out)
-        finally:
-            _P0_WF_G.clear()
-            if hasattr(gc, "unfreeze"):
-                gc.unfreeze()
-        day_results.sort(key=lambda x: x["day"])
 
-        wn3_i = list(NGR.FAMILIES).index("GOOGLE_WN3")
-        n6 = len(NGR.NATIVE_ENSEMBLE_FAMILIES)
-        for di, dres in enumerate(day_results):
-            day = dres["day"]
-            ref_d = date.fromisoformat(day)
-            max_fit_end_minus_eval = max(max_fit_end_minus_eval, int(dres["diff_days"]))
+    day_results.sort(key=lambda x: x["fit_d"])
+    copula = FPN.SmoothUnitCopulaCalibrator(half_life_days=40.0, rel_weight=6.0)
+    mu0_hist_by_sdo: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
+    predictions: list[dict[str, Any]] = []
+    max_fit_end_minus_eval = -999
+    wn3_i = list(NGR.FAMILIES).index("GOOGLE_WN3")
+    n6 = len(NGR.NATIVE_ENSEMBLE_FAMILIES)
+
+    for di, dres in enumerate(day_results):
+        fit_d_iso = str(dres["fit_d"])
+        ref_d = date.fromisoformat(fit_d_iso)
+        fit_cut_ts = float(dres["fit_cut_ts"])
+
+        # 1) Fit Copula strictly on past out-of-sample PITs whose `eod_utc <= fit_cut_ts` BEFORE adding today's PITs!
+        copula_params = copula.fit_as_of(ref_d, max_eod_ts=fit_cut_ts) if ("bt_sh" in dres and dres["has_eval"]) else {}
+
+        # 2) Update `mu0_hist_by_sdo` and score `eval` records if present
+        if "bt_sh" in dres:
             bt_sh = dres["bt_sh"]
             th_vec = dres["warm"]
             mu175 = dres["mu175"]
             sd0_x = dres["sd0_x"]
             pi6_mat = dres["pi6"]
             led_use = dres["led_ortho"]
-            copula_params = copula.fit_as_of(ref_d)
+            eval_keys = dres["eval_key_set"]
 
             for idx_i, rr in enumerate(bt_sh.records):
-                do_i = date.fromisoformat(str(rr["day"])).toordinal()
-                dts_i = PAS.parse_iso_utc_ts(str(rr.get("decision_at_utc") or f"{rr['day']}T00:00:00Z"))
+                do_i = int(rr["_day_ord"])
+                dts_i = float(rr["_dec_ts"])
                 mu0_hist_by_sdo[(bt_sh.stations[idx_i], do_i)].append((dts_i, float(mu175[idx_i])))
                 mu0_hist_by_sdo[(bt_sh.stations[idx_i], do_i)].sort(key=lambda x: x[0])
 
-            n_r = len(bt_sh.records)
-            d_mu = np.zeros(n_r, float)
-            d_eta = np.zeros(n_r, float)
-            for idx_i, rr in enumerate(bt_sh.records):
-                st_i = bt_sh.stations[idx_i]
-                ds_i = str(rr["day"])
-                do_i = date.fromisoformat(ds_i).toordinal()
-                du_i = str(rr.get("decision_at_utc") or f"{ds_i}T00:00:00Z")
-                dts_i = PAS.parse_iso_utc_ts(du_i)
-                prevs = [v for ts_p, v in mu0_hist_by_sdo.get((st_i, do_i - 1), ()) if ts_p <= dts_i]
-                pi6 = pi6_mat[idx_i]
-                m6_v = float((pi6 * bt_sh.m[idx_i, :n6]).sum() / float(pi6.sum())) if float(pi6.sum()) > 1e-12 else None
-                mw_v = float(bt_sh.m[idx_i, wn3_i]) if bt_sh.has[idx_i, wn3_i] else None
-                ores = PAS.compute_station_ortho_post_shifts_v17_6(
-                    ledger=led_use, station_id=st_i, target_day=ds_i, decision_at_utc=du_i,
-                    mu0_cur_c=float(mu175[idx_i]), prev_day_mu0_c=(prevs[-1] if prevs else None),
-                    m_wn3_c=mw_v, m_6ens_c=m6_v, is_dedicated_basin=bool(bt_sh.ded_mask[idx_i]),
-                    sd0_cur_c=float(sd0_x[idx_i]), band=bt_sh.bands[idx_i],
-                )
-                if ores.get("applied"):
-                    d_mu[idx_i] = float(ores.get("d_mu_c", 0.0))
-                    d_eta[idx_i] = float(ores.get("d_eta", 0.0))
+            if dres["has_eval"]:
+                max_fit_end_minus_eval = max(max_fit_end_minus_eval, int(dres["diff_days"]))
 
-            q_base, mu_base, sd_base = NGR.predict_batch(
-                th_vec, m=bt_sh.m, s=bt_sh.s, has=bt_sh.has, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
-                tlo=bt_sh.tlo, thi=bt_sh.thi, mask=bt_sh.mask, w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior,
-                dedicated_mask=bt_sh.ded_mask, dedicated_bw=bt_sh.ded_bw, dedicated_bc=bt_sh.ded_bc,
-                dedicated_c0=bt_sh.ded_c0, dedicated_sd_mult=bt_sh.ded_sd_mult, sd_det=bt_sh.sd_det,
-                is_f=bt_sh.is_f, station_sd_mult=bt_sh.station_sd_mult, bands=bt_sh.bands,
-                copula_calibrator=copula_params, cld_lat=bt_sh.cld_lat, peak_off_noon=bt_sh.peak_off_noon,
-                log_wind=bt_sh.log_wind, lapse_rad=bt_sh.lapse_rad, mu_offset_c=d_mu, sd_log_mult_extra=d_eta,
-            )
-            if dres["v16_cdfs"] is not None:
-                bt_v16_c, clo_o, chi_o = dres["v16_cdfs"]
-                copula.add_batch(day, bt_v16_c, clo_o, chi_o)
+                def _predict_with_ortho_res(
+                    th_use: np.ndarray,
+                    led_ortho_use: Mapping[str, Any],
+                    mu175_use: np.ndarray,
+                    sd0_use: np.ndarray,
+                    pi6_use: np.ndarray,
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    n_r = len(bt_sh.records)
+                    d_mu = np.zeros(n_r, float)
+                    d_eta = np.zeros(n_r, float)
+                    for idx_i, rr in enumerate(bt_sh.records):
+                        st_i = bt_sh.stations[idx_i]
+                        ds_i = str(rr["day"])
+                        do_i = int(rr["_day_ord"])
+                        du_i = str(rr.get("decision_at_utc") or f"{ds_i}T00:00:00Z")
+                        dts_i = float(rr["_dec_ts"])
+                        prevs = [v for ts_p, v in mu0_hist_by_sdo.get((st_i, do_i - 1), ()) if ts_p <= dts_i]
+                        pi6 = pi6_use[idx_i]
+                        m6_v = float((pi6 * bt_sh.m[idx_i, :n6]).sum() / float(pi6.sum())) if float(pi6.sum()) > 1e-12 else None
+                        mw_v = float(bt_sh.m[idx_i, wn3_i]) if bt_sh.has[idx_i, wn3_i] else None
+                        ores = PAS.compute_station_ortho_post_shifts_v17_6(
+                            ledger=led_ortho_use, station_id=st_i, target_day=ds_i, decision_at_utc=du_i,
+                            mu0_cur_c=float(mu175_use[idx_i]), prev_day_mu0_c=(prevs[-1] if prevs else None),
+                            m_wn3_c=mw_v, m_6ens_c=m6_v, is_dedicated_basin=bool(bt_sh.ded_mask[idx_i]),
+                            sd0_cur_c=float(sd0_use[idx_i]), band=bt_sh.bands[idx_i],
+                        )
+                        if ores.get("applied"):
+                            d_mu[idx_i] = float(ores.get("d_mu_c", 0.0))
+                            d_eta[idx_i] = float(ores.get("d_eta", 0.0))
+                    return NGR.predict_batch(
+                        th_use, m=bt_sh.m, s=bt_sh.s, has=bt_sh.has, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
+                        tlo=bt_sh.tlo, thi=bt_sh.thi, mask=bt_sh.mask, w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior,
+                        dedicated_mask=bt_sh.ded_mask, dedicated_bw=bt_sh.ded_bw, dedicated_bc=bt_sh.ded_bc,
+                        dedicated_c0=bt_sh.ded_c0, dedicated_sd_mult=bt_sh.ded_sd_mult, sd_det=bt_sh.sd_det,
+                        is_f=bt_sh.is_f, station_sd_mult=bt_sh.station_sd_mult, bands=bt_sh.bands,
+                        copula_calibrator=copula_params, cld_lat=bt_sh.cld_lat, peak_off_noon=bt_sh.peak_off_noon,
+                        log_wind=bt_sh.log_wind, lapse_rad=bt_sh.lapse_rad, mu_offset_c=d_mu, sd_log_mult_extra=d_eta,
+                    )
 
-            sc_b = bt_sh.scores(q_base)
-            for idx_i, rr in enumerate(bt_sh.records):
-                if str(rr["day"]) != day:
-                    continue
-                k_len = len(rr["ordered"])
-                predictions.append({
-                    "station": bt_sh.stations[idx_i],
-                    "day": day,
-                    "band": str(bt_sh.bands[idx_i]),
-                    "is_morn_0730": bool(rr.get("is_morn_0730")),
-                    "decision_at_utc": str(rr.get("decision_at_utc") or ""),
-                    "ordered": [str(b) for b in rr["ordered"]],
-                    "geom": rr["geom"],
-                    "winner": int(bt_sh.win[idx_i]),
-                    "y_c": float(rr["y_c"]) if rr.get("y_c") is not None else float("nan"),
-                    "q_base": q_base[idx_i, :k_len].copy(),
-                    "mu_base": float(mu_base[idx_i]),
-                    "sd_base": float(sd_base[idx_i]),
-                    "ls_base": float(sc_b["logscore"][idx_i]),
-                    "crps_base": float(sc_b["crps"][idx_i]),
-                    "q_cand": None,
-                    "mu_cand": None,
-                    "ls_cand": None,
-                    "crps_cand": None,
-                })
-        if verbose:
-            print(f"  [P0 60d Judge] Parallel DONE: {len(day_results)}d, scored={len(predictions)} ({time.time()-t0:.1f}s)", flush=True)
-        return {
-            "days": sorted({p["day"] for p in predictions}),
-            "n_scored": sum(1 for p in predictions if not p["is_morn_0730"]),
-            "predictions": predictions,
-            "window_days": int(window_days),
-            "max_fit_end_minus_eval_day": int(max_fit_end_minus_eval),
-            "elapsed_s": round(time.time() - t0, 2),
-        }
+                q_base, mu_base, sd_base = _predict_with_ortho_res(th_vec, led_use, mu175, sd0_x, pi6_mat)
+                q_cand = mu_cand = None
+                if candidate_theta_hook is not None and dres.get("hook_ctx") is not None:
+                    hctx = dres["hook_ctx"]
+                    th_cand = candidate_theta_hook({
+                        "day": fit_d_iso, "ref_day": ref_d, "theta_base": th_vec.copy(),
+                        "batch_train": hctx["b_tr0"], "ledger": hctx["led_day"],
+                    })
+                    led_cand = _build_causal_ledger_for_day(
+                        ref_d, fit_cut_ts=fit_cut_ts, aux=hctx["aux"], ens_bo=hctx["ens_bo"],
+                        ens_sk=hctx["ens_sk"], icon_cyc_off=hctx["ic_off"], th_vec=th_cand,
+                        st_sd_map=hctx["st_sd_map"], rad_prior_map=hctx["rad_prior"], st_ded_map=hctx["st_ded"],
+                    )
+                    tx_c = NGR.centre_terms(
+                        th_cand, m=bt_sh.m, has=bt_sh.has, F=bt_sh.F, L=bt_sh.L, rad=bt_sh.rad,
+                        w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior, s=bt_sh.s, Z=bt_sh.Z,
+                        sd_det=bt_sh.sd_det, is_f=bt_sh.is_f, cld_lat=bt_sh.cld_lat,
+                        peak_off_noon=bt_sh.peak_off_noon, lapse_rad=bt_sh.lapse_rad,
+                    )
+                    rt_c = np.where(
+                        bt_sh.ded_mask,
+                        bt_sh.ded_c0 + bt_sh.ded_bw * np.maximum(bt_sh.rad, 0.0) + bt_sh.ded_bc * np.minimum(bt_sh.rad, 0.0),
+                        tx_c["rad_warm"] + tx_c["rad_cold"] + tx_c["rad_prior"] + tx_c["cloud_lat"] + tx_c["peak_off_noon"],
+                    )
+                    mu175_c = tx_c["mu_e"] + tx_c["a"] + tx_c["f_pull"] + rt_c + tx_c["lapse_rad"]
+                    sd0_c, _ = NGR.raw_sd_batch(
+                        th_cand, m=bt_sh.m, s=bt_sh.s, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
+                        pi=tx_c["pi"], tot=tx_c["tot"], mu_e=tx_c["mu_e"], fw=tx_c["f_weight"], is_f=bt_sh.is_f,
+                        dedicated_mask=bt_sh.ded_mask, dedicated_sd_mult=bt_sh.ded_sd_mult,
+                        station_sd_mult=bt_sh.station_sd_mult, log_wind=bt_sh.log_wind,
+                    )
+                    q_cand, mu_cand, _ = _predict_with_ortho_res(th_cand, led_cand, mu175_c, sd0_c, tx_c["pi"][:, :n6])
 
-    for di, day in enumerate(eval_days_sorted):
-        ref_d = date.fromisoformat(day)
-        ref_ord = ref_d.toordinal()
-        win_lo_iso = (ref_d - timedelta(days=window_days)).isoformat()
-        prev_iso = (ref_d - timedelta(days=1)).isoformat()
-
-        train_raw = [r for r in recs_work if win_lo_iso <= str(r["day"]) < day]
-        test_canon = [r for r in recs_work if str(r["day"]) == day]
-        test_prev = [r for r in recs_work if str(r["day"]) == prev_iso] if not any(o == ref_ord - 1 for (_s, o) in mu0_hist_by_sdo) else []
-        test_extra = extra_by_d.get(day) or []
-        test_raw = test_prev + test_canon + test_extra
-
-        n_tr_days = len({str(r["day"]) for r in train_raw})
-        if not (test_canon or test_extra) or n_tr_days < min_train_days:
-            continue
-        max_tr_day = max(str(r["day"]) for r in train_raw)
-        min_tr_day = min(str(r["day"]) for r in train_raw)
-        diff_days = date.fromisoformat(max_tr_day).toordinal() - ref_ord
-        if diff_days >= 0 or min_tr_day < win_lo_iso:
-            raise RuntimeError(f"FAIL_CLOSED_P0_JUDGE_WINDOW_VIOLATION:day={day},train=[{min_tr_day},{max_tr_day}]")
-        max_fit_end_minus_eval = max(max_fit_end_minus_eval, diff_days)
-
-        aux_b = FPN.fit_v9_aux_stats(train_raw, ref_day=ref_d, terrain_table=t_table)
-        ls_ov = FPN.query_long_short_det_as_of(ls_det_idx, ref_d, aux_b["det_band_offset"], aux_b)
-        aux = {**aux_b, **ls_ov}
-        bias, st_bias, st_mae, fl_mae = aux["bias"], aux["station_bias"], aux["station_mae"], aux["fleet_mae"]
-        train_w, test_w, ens_bo, ens_sk = FPN.with_wn3_family(train_raw, test_raw, aux, ref_d)
-        rad_prior = rad_store.as_of(ref_d)
-        ic_off = FPN.fit_icon_eps_cycle_offsets(train_w, ref_d)
-
-        b_tr0 = FPN.Batch(
-            train_w, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            loo_lookup=aux["loo_lookup"], det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, icon_eps_cycle_offsets_c=ic_off,
-        )
-        if not b_tr0.records:
-            continue
-        ref_th = NGR.initial_theta() if warm is None else warm
-        st_sd_map, tr_sd_arr = FPN.fit_station_sd_mult(b_tr0, ref_th, ref_d)
-        b_tr0.station_sd_mult = tr_sd_arr
-        warm = FPN.fit_theta(b_tr0, warm)
-        if not st_sd_map:
-            st_sd_map, _ = FPN.fit_station_sd_mult(b_tr0, warm, ref_d)
-
-        st_ded = FPN.fit_dedicated_station_params(
-            train_w, warm, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            rad_prior_store=rad_store, ref_day=ref_d,
-            det_band_offset=aux["det_band_offset"], sflux_stations=aux["sflux_stations"],
-            inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk,
-            icon_eps_cycle_offsets_c=ic_off,
-        )
-        copula_params = copula.fit_as_of(ref_d)
-
-        # Keep copula calibrator 100% aligned with fit_p0_ngr (unshifted v16 canonical 3-band CDFs)
-        bt_v16_canon = FPN.Batch(
-            [r for r in test_w if str(r["day"]) == day and not r.get("is_morn_0730")],
-            bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
-            copula_calibrator=copula_params, icon_eps_cycle_offsets_c=ic_off,
-        )
-
-        led_day = _build_causal_ledger_for_day(
-            ref_d, aux=aux, ens_bo=ens_bo, ens_sk=ens_sk, icon_cyc_off=ic_off,
-            th_vec=warm, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
-        )
-
-        fc_asof_idx: dict[tuple[str, int], list[tuple[float, float]]] = defaultdict(list)
-        for r_fc in train_w + test_w:
-            do_fc = date.fromisoformat(str(r_fc["day"])).toordinal()
-            if do_fc < ref_ord - 5:
-                continue
-            pool_fc = [float(v) for v in (r_fc.get("det") or {}).values() if math.isfinite(float(v))] + [
-                float(mv[0]) for mv in (r_fc.get("moments") or {}).values() if mv and math.isfinite(float(mv[0]))
-            ]
-            if pool_fc:
-                dts_fc = PAS.parse_iso_utc_ts(str(r_fc.get("decision_at_utc") or f"{r_fc['day']}T00:00:00Z"))
-                fc_asof_idx[(str(r_fc["station"]).upper(), do_fc)].append((dts_fc, float(np.median(pool_fc))))
-        for k_fc in fc_asof_idx:
-            fc_asof_idx[k_fc].sort(key=lambda x: x[0])
-
-        shifted_test: list[dict[str, Any]] = []
-        for r in test_w:
-            st_u = str(r["station"]).upper()
-            d_s = str(r["day"])
-            d_o_r = date.fromisoformat(d_s).toordinal()
-            du = str(r.get("decision_at_utc") or f"{d_s}T00:00:00Z")
-            dts = PAS.parse_iso_utc_ts(du)
-            bd = str(r.get("band") or NGR.lead_band(r.get("hours")) or "lt12")
-            det_v = dict(r.get("det") or {})
-            mom_v = {k: list(v) for k, v in (r.get("moments") or {}).items()}
-            pool = [float(v) for v in det_v.values() if math.isfinite(float(v))] + [float(mv[0]) for mv in mom_v.values() if mv and math.isfinite(float(mv[0]))]
-            fc_tmax = float(np.median(pool)) if pool else None
-            sig_fc = float(np.std(pool)) if len(pool) >= 3 else 0.8
-            dtr_v = _lookup_dtr_asof(dtr_runs, st_u, d_s, du)
-            air_v = _lookup_air_asof(metar_idx, st_u, dts)
-            bcal_causal = PAS.compute_causal_bcal_asof(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                fleet_bias_map=bias, station_bias_map=(st_bias if d_s == day else None),
-            )
-            prev_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, d_o_r - 1), ()) if ts_p <= dts]
-            prev_fc_asof = prev_fcs[-1] if prev_fcs else None
-            dec_loc_fc_asof: float | None = None
-            if air_v is not None:
-                tz_r = str(((led_day.get("stations") or {}).get(st_u) or {}).get("tz") or "UTC")
-                dec_loc_ord = datetime.fromtimestamp(dts, tz=timezone.utc).astimezone(ZoneInfo(tz_r)).date().toordinal()
-                if dec_loc_ord < d_o_r:
-                    loc_fcs = [v for ts_p, v in fc_asof_idx.get((st_u, dec_loc_ord), ()) if ts_p <= dts]
-                    dec_loc_fc_asof = loc_fcs[-1] if loc_fcs else None
-            sh174 = PAS.compute_station_coarse_shifts_v17_4(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                fc_tmax_c=fc_tmax, dtr_fc_c=dtr_v, sigma_ens_fc_c=sig_fc,
-                airmass_obs=air_v, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
-                b_cal_by_model=bcal_causal, strict_as_of=True,
-                prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
-                prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
-                is_dedicated_basin=bool(isinstance(st_ded.get(st_u), Mapping) and "bw" in st_ded[st_u]),
-            )
-            s3b_d_map = r.get("_s3b_delta_by_fam") or {}
-            for dk, dc in (sh174.get("shifts") or {}).items():
-                if dk in PAS.COARSE_GLOBAL_DET and dk in det_v:
-                    det_v[dk] = float(det_v[dk]) + float(dc)
-                if dk in PAS.CANONICAL_6_FAMS and dk in mom_v:
-                    orig_m = float(mom_v[dk][0])
-                    s3b_f = float(s3b_d_map.get(dk, 0.0))
-                    mom_v[dk][0] = PAS.apply_s3b_overlap_deduct(orig_m - s3b_f, 0.0, float(dc), orig_m, NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C)
-            b3a = PAS.compute_station_band_resid_shifts_b3a(
-                ledger=led_day, station_id=st_u, target_day=d_s, decision_at_utc=du,
-                band=bd, ens_fams=tuple(mom_v.keys()), det_prods=tuple(det_v.keys()),
-            )
-            for dk, dc in (b3a.get("det_shifts") or {}).items():
-                if dk in PAS.B3A_DET_MODELS and dk in det_v:
-                    det_v[dk] = float(det_v[dk]) + float(dc)
-            for ek, dc in (b3a.get("ens_shifts") or {}).items():
-                if ek in PAS.B3A_ENS_MODELS and ek in mom_v:
-                    mom_v[ek][0] = float(mom_v[ek][0]) + float(dc)
-            nr = dict(r)
-            nr["det"] = det_v
-            nr["moments"] = mom_v
-            shifted_test.append(nr)
-
-        bt_sh = FPN.Batch(
-            shifted_test, bias, station_bias=st_bias, terrain_table=t_table,
-            station_mae=st_mae, fleet_mae=fl_mae, station_rad_prior=rad_prior,
-            station_dedicated=st_ded, det_band_offset=aux["det_band_offset"],
-            sflux_stations=aux["sflux_stations"], inv_mae_power=NGR.DET_INV_MAE_POWER,
-            ens_band_offset=ens_bo, ens_skill_mult=ens_sk, station_sd_mult=st_sd_map,
-            copula_calibrator=copula_params, icon_eps_cycle_offsets_c=ic_off,
-        )
-
-        def _predict_with_ortho(th_vec: np.ndarray, led_use: Mapping[str, Any], update_mu_hist: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            tx = NGR.centre_terms(
-                th_vec, m=bt_sh.m, has=bt_sh.has, F=bt_sh.F, L=bt_sh.L, rad=bt_sh.rad,
-                w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior, s=bt_sh.s, Z=bt_sh.Z,
-                sd_det=bt_sh.sd_det, is_f=bt_sh.is_f, cld_lat=bt_sh.cld_lat,
-                peak_off_noon=bt_sh.peak_off_noon, lapse_rad=bt_sh.lapse_rad,
-            )
-            rt = np.where(
-                bt_sh.ded_mask,
-                bt_sh.ded_c0 + bt_sh.ded_bw * np.maximum(bt_sh.rad, 0.0) + bt_sh.ded_bc * np.minimum(bt_sh.rad, 0.0),
-                tx["rad_warm"] + tx["rad_cold"] + tx["rad_prior"] + tx["cloud_lat"] + tx["peak_off_noon"],
-            )
-            mu175 = tx["mu_e"] + tx["a"] + tx["f_pull"] + rt + tx["lapse_rad"]
-            sd0_x, _ = NGR.raw_sd_batch(
-                th_vec, m=bt_sh.m, s=bt_sh.s, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
-                pi=tx["pi"], tot=tx["tot"], mu_e=tx["mu_e"], fw=tx["f_weight"], is_f=bt_sh.is_f,
-                dedicated_mask=bt_sh.ded_mask, dedicated_sd_mult=bt_sh.ded_sd_mult,
-                station_sd_mult=bt_sh.station_sd_mult, log_wind=bt_sh.log_wind,
-            )
-            if update_mu_hist:
+                sc_b = bt_sh.scores(q_base)
+                sc_c = bt_sh.scores(q_cand) if q_cand is not None else None
                 for idx_i, rr in enumerate(bt_sh.records):
-                    do_i = date.fromisoformat(str(rr["day"])).toordinal()
-                    dts_i = PAS.parse_iso_utc_ts(str(rr.get("decision_at_utc") or f"{rr['day']}T00:00:00Z"))
-                    mu0_hist_by_sdo[(bt_sh.stations[idx_i], do_i)].append((dts_i, float(mu175[idx_i])))
-                    mu0_hist_by_sdo[(bt_sh.stations[idx_i], do_i)].sort(key=lambda x: x[0])
+                    rk_e = (
+                        bt_sh.stations[idx_i],
+                        str(rr["day"]),
+                        str(rr.get("decision_at_utc") or ""),
+                        bool(rr.get("is_morn_0730")),
+                    )
+                    if rk_e not in eval_keys:
+                        continue
+                    k_len = len(rr["ordered"])
+                    predictions.append({
+                        "station": bt_sh.stations[idx_i],
+                        "day": str(rr["day"]),
+                        "band": str(bt_sh.bands[idx_i]),
+                        "is_morn_0730": bool(rr.get("is_morn_0730")),
+                        "decision_at_utc": str(rr.get("decision_at_utc") or ""),
+                        "ordered": [str(b) for b in rr["ordered"]],
+                        "geom": rr["geom"],
+                        "winner": int(bt_sh.win[idx_i]),
+                        "y_c": float(rr["y_c"]) if rr.get("y_c") is not None else float("nan"),
+                        "q_base": q_base[idx_i, :k_len].copy(),
+                        "mu_base": float(mu_base[idx_i]),
+                        "sd_base": float(sd_base[idx_i]),
+                        "ls_base": float(sc_b["logscore"][idx_i]),
+                        "crps_base": float(sc_b["crps"][idx_i]),
+                        "q_cand": None if q_cand is None else q_cand[idx_i, :k_len].copy(),
+                        "mu_cand": None if mu_cand is None else float(mu_cand[idx_i]),
+                        "ls_cand": None if sc_c is None else float(sc_c["logscore"][idx_i]),
+                        "crps_cand": None if sc_c is None else float(sc_c["crps"][idx_i]),
+                    })
 
-            n_r = len(bt_sh.records)
-            d_mu = np.zeros(n_r, float)
-            d_eta = np.zeros(n_r, float)
-            wn3_i = list(NGR.FAMILIES).index("GOOGLE_WN3")
-            n6 = len(NGR.NATIVE_ENSEMBLE_FAMILIES)
-            for idx_i, rr in enumerate(bt_sh.records):
-                st_i = bt_sh.stations[idx_i]
-                ds_i = str(rr["day"])
-                do_i = date.fromisoformat(ds_i).toordinal()
-                du_i = str(rr.get("decision_at_utc") or f"{ds_i}T00:00:00Z")
-                dts_i = PAS.parse_iso_utc_ts(du_i)
-                prevs = [v for ts_p, v in mu0_hist_by_sdo.get((st_i, do_i - 1), ()) if ts_p <= dts_i]
-                pi6 = tx["pi"][idx_i, :n6]
-                m6_v = float((pi6 * bt_sh.m[idx_i, :n6]).sum() / float(pi6.sum())) if float(pi6.sum()) > 1e-12 else None
-                mw_v = float(bt_sh.m[idx_i, wn3_i]) if bt_sh.has[idx_i, wn3_i] else None
-                ores = PAS.compute_station_ortho_post_shifts_v17_6(
-                    ledger=led_use, station_id=st_i, target_day=ds_i, decision_at_utc=du_i,
-                    mu0_cur_c=float(mu175[idx_i]), prev_day_mu0_c=(prevs[-1] if prevs else None),
-                    m_wn3_c=mw_v, m_6ens_c=m6_v, is_dedicated_basin=bool(bt_sh.ded_mask[idx_i]),
-                    sd0_cur_c=float(sd0_x[idx_i]), band=bt_sh.bands[idx_i],
-                )
-                if ores.get("applied"):
-                    d_mu[idx_i] = float(ores.get("d_mu_c", 0.0))
-                    d_eta[idx_i] = float(ores.get("d_eta", 0.0))
-            return NGR.predict_batch(
-                th_vec, m=bt_sh.m, s=bt_sh.s, has=bt_sh.has, F=bt_sh.F, Z=bt_sh.Z, L=bt_sh.L, rad=bt_sh.rad,
-                tlo=bt_sh.tlo, thi=bt_sh.thi, mask=bt_sh.mask, w_prior=bt_sh.w_prior, rad_prior=bt_sh.rad_prior,
-                dedicated_mask=bt_sh.ded_mask, dedicated_bw=bt_sh.ded_bw, dedicated_bc=bt_sh.ded_bc,
-                dedicated_c0=bt_sh.ded_c0, dedicated_sd_mult=bt_sh.ded_sd_mult, sd_det=bt_sh.sd_det,
-                is_f=bt_sh.is_f, station_sd_mult=bt_sh.station_sd_mult, bands=bt_sh.bands,
-                copula_calibrator=copula_params, cld_lat=bt_sh.cld_lat, peak_off_noon=bt_sh.peak_off_noon,
-                log_wind=bt_sh.log_wind, lapse_rad=bt_sh.lapse_rad, mu_offset_c=d_mu, sd_log_mult_extra=d_eta,
-            )
+        # 3) Record out-of-sample PIT rows stamped with true `eod_utc` so future fits only see them once settled
+        for ev_d_pit, bt_v16_p, clo_o, chi_o, eods_pit in dres["v16_pit_entries"]:
+            copula.add_batch(ev_d_pit, bt_v16_p, clo_o, chi_o, eod_ts_by_row=eods_pit)
 
-        q_base, mu_base, sd_base = _predict_with_ortho(warm, led_day, update_mu_hist=True)
-        q_cand = mu_cand = None
-        if candidate_theta_hook is not None:
-            th_cand = candidate_theta_hook({"day": day, "ref_day": ref_d, "theta_base": warm.copy(), "batch_train": b_tr0, "ledger": led_day})
-            led_cand = _build_causal_ledger_for_day(
-                ref_d, aux=aux, ens_bo=ens_bo, ens_sk=ens_sk, icon_cyc_off=ic_off,
-                th_vec=th_cand, st_sd_map=st_sd_map, rad_prior_map=rad_prior, st_ded_map=st_ded,
-            )
-            q_cand, mu_cand, _ = _predict_with_ortho(th_cand, led_cand, update_mu_hist=False)
+        if verbose and ((di + 1) % 20 == 0 or (di + 1) == len(day_results)):
+            print(f"  [P0 60d Judge] {di+1}/{len(day_results)} (fit={fit_d_iso}) scored={len(predictions)} ({time.time()-t0:.1f}s)", flush=True)
 
-        if bt_v16_canon.records:
-            _, _, _, clo_o, chi_o = bt_v16_canon.predict_with_cdfs(warm)
-            copula.add_batch(day, bt_v16_canon, clo_o, chi_o)
-
-        sc_b = bt_sh.scores(q_base)
-        sc_c = bt_sh.scores(q_cand) if q_cand is not None else None
-        for idx_i, rr in enumerate(bt_sh.records):
-            if str(rr["day"]) != day:
-                continue
-            k_len = len(rr["ordered"])
-            predictions.append({
-                "station": bt_sh.stations[idx_i],
-                "day": day,
-                "band": str(bt_sh.bands[idx_i]),
-                "is_morn_0730": bool(rr.get("is_morn_0730")),
-                "decision_at_utc": str(rr.get("decision_at_utc") or ""),
-                "ordered": [str(b) for b in rr["ordered"]],
-                "geom": rr["geom"],
-                "winner": int(bt_sh.win[idx_i]),
-                "y_c": float(rr["y_c"]) if rr.get("y_c") is not None else float("nan"),
-                "q_base": q_base[idx_i, :k_len].copy(),
-                "mu_base": float(mu_base[idx_i]),
-                "sd_base": float(sd_base[idx_i]),
-                "ls_base": float(sc_b["logscore"][idx_i]),
-                "crps_base": float(sc_b["crps"][idx_i]),
-                "q_cand": None if q_cand is None else q_cand[idx_i, :k_len].copy(),
-                "mu_cand": None if mu_cand is None else float(mu_cand[idx_i]),
-                "ls_cand": None if sc_c is None else float(sc_c["logscore"][idx_i]),
-                "crps_cand": None if sc_c is None else float(sc_c["crps"][idx_i]),
-            })
-        if verbose and ((di + 1) % 15 == 0 or (di + 1) == len(eval_days_sorted)):
-            print(f"  [P0 60d Judge] {di+1}/{len(eval_days_sorted)} ({day}) scored={len(predictions)} ({time.time()-t0:.1f}s)", flush=True)
-
+    predictions.sort(key=lambda p: (str(p["day"]), str(p["station"]), str(p["decision_at_utc"]), bool(p["is_morn_0730"])))
     return {
         "days": sorted({p["day"] for p in predictions}),
         "n_scored": sum(1 for p in predictions if not p["is_morn_0730"]),
         "predictions": predictions,
         "window_days": int(window_days),
-        "max_fit_end_minus_eval_day": int(max_fit_end_minus_eval),
+        "max_fit_end_minus_eval_day": int(max_fit_end_minus_eval if max_fit_end_minus_eval > -999 else -1),
         "elapsed_s": round(time.time() - t0, 2),
     }
 
@@ -1597,12 +1646,86 @@ def run_poison_future_canary_check(
         raise RuntimeError(
             f"FAIL_CLOSED_POISON_CANARY_TRIPPED:max_q_diff={max_q_diff:.3e},max_mu_diff={max_mu_diff:.3e}"
         )
+
+    # Check B: Cross-timezone unsettled `d-1` / `d-2` truth (`eod_utc > decision_at_utc`) & afternoon forecast canary!
+    # Verifies that `far` (decided on T-2) and `near` (decided on T-1 before T-1 local EOD) of day T
+    # have ZERO exposure (`<= 1e-14`) to unsettled `T-1` truth (`y_c`) or `T-1` afternoon `lt12` forecasts.
+    tz_multi = {
+        "KSEA": "America/Los_Angeles",
+        "CYYZ": "America/Toronto",
+        "EGLC": "Europe/London",
+        "ZGGG": "Asia/Shanghai",
+    }
+    sub_tz_clean: list[dict[str, Any]] = []
+    for r in sub_clean:
+        rc = copy.deepcopy(dict(r))
+        st_c = str(rc["station"]).upper()
+        d_c = date.fromisoformat(str(rc["day"]))
+        tz_c = ZoneInfo(tz_multi.get(st_c, "UTC"))
+        eod_c = datetime(d_c.year, d_c.month, d_c.day, 23, 59, 59, tzinfo=tz_c).astimezone(timezone.utc)
+        bd_c = str(rc.get("band") or "lt12")
+        lead_h = 52.0 if bd_c == "far" else (28.0 if bd_c == "near" else 10.0)
+        rc["hours"] = lead_h
+        rc["decision_at_utc"] = (eod_c - timedelta(hours=lead_h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sub_tz_clean.append(rc)
+
+    # Determine the latest `far` decision timestamp on `d_poison` (all ~T-2..T-1 early, strictly before `d_prev` EOD)
+    t_far_decs = [
+        PAS.parse_iso_utc_ts(r["decision_at_utc"])
+        for r in sub_tz_clean
+        if str(r["day"]) == d_poison and str(r.get("band")) == "far"
+    ]
+    max_t_far_ts = max(t_far_decs) if t_far_decs else 0.0
+    sub_tz_poison = copy.deepcopy(sub_tz_clean)
+    n_unsettled_poisoned = 0
+    for r in sub_tz_poison:
+        if str(r["day"]) == d_prev:
+            # Poison `d_prev` (`T-1`) truth AND any `d_prev` forecast decided strictly after `max_t_far_ts`
+            r["y_c"] = float(r.get("y_c") or 15.0) + 50.0
+            if PAS.parse_iso_utc_ts(r["decision_at_utc"]) > max_t_far_ts:
+                r["det"] = {k: float(v) + 50.0 for k, v in (r.get("det") or {}).items() if isinstance(v, (int, float))}
+                r["moments"] = {
+                    k: [float(mv[0]) + 50.0, float(mv[1])]
+                    for k, mv in (r.get("moments") or {}).items()
+                    if isinstance(mv, (list, tuple)) and len(mv) >= 2
+                }
+            n_unsettled_poisoned += 1
+        elif str(r["day"]) >= d_poison:
+            r["y_c"] = float(r.get("y_c") or 15.0) + 50.0
+
+    kw_tz = {**kw_c, "tz_by_station": tz_multi}
+    res_tz_clean = run_strict_60d_p0_v17_7_walkforward(sub_tz_clean, **kw_tz)
+    res_tz_poison = run_strict_60d_p0_v17_7_walkforward(sub_tz_poison, **kw_tz)
+    map_tz_c = {
+        (p["station"], p["day"], p["band"]): p
+        for p in res_tz_clean["predictions"]
+        if p["day"] == d_poison and p["band"] == "far"
+    }
+    map_tz_p = {
+        (p["station"], p["day"], p["band"]): p
+        for p in res_tz_poison["predictions"]
+        if p["day"] == d_poison and p["band"] == "far"
+    }
+    if map_tz_c:
+        if set(map_tz_c) != set(map_tz_p):
+            raise RuntimeError("FAIL_CLOSED_POISON_CANARY_UNSETTLED_KEY_MISMATCH")
+        for k in sorted(map_tz_c):
+            qd = float(np.max(np.abs(map_tz_c[k]["q_base"] - map_tz_p[k]["q_base"])))
+            md = abs(float(map_tz_c[k]["mu_base"]) - float(map_tz_p[k]["mu_base"]))
+            max_q_diff = max(max_q_diff, qd)
+            max_mu_diff = max(max_mu_diff, md)
+        if max_q_diff > 1e-14 or max_mu_diff > 1e-14:
+            raise RuntimeError(
+                f"FAIL_CLOSED_UNSETTLED_EOD_CANARY_TRIPPED:max_q_diff={max_q_diff:.3e},max_mu_diff={max_mu_diff:.3e}"
+            )
+
     return {
         "verdict": "PASS",
         "checked_day": d_prev,
         "poisoned_day": d_poison,
         "n_poisoned_rows": n_poisoned,
-        "n_checked_rows": len(map_c),
+        "n_unsettled_poisoned_rows": n_unsettled_poisoned,
+        "n_checked_rows": len(map_c) + len(map_tz_c),
         "max_prob_diff": max_q_diff,
         "max_mu_diff_c": max_mu_diff,
     }

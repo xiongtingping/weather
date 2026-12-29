@@ -178,6 +178,8 @@ _RE_TD = re.compile(r"\b(M?\d{2})/(M?\d{2})\b")
 _RE_QNH = re.compile(r"\bQ(\d{4})\b")
 _RE_ALT = re.compile(r"\bA(\d{4})\b")
 _RE_RMK_T = re.compile(r"\bT([01])(\d{3})([01])(\d{3})\b")
+_RE_RMK_SPLIT = re.compile(r"\bRMK\b")
+_RE_TREND_SPLIT = re.compile(r"\b(?:BECMG|TEMPO|PROB\d{2}|FM\d{6}|NOSIG)\b")
 
 
 def parse_iso_utc_ts(iso_str: str) -> float:
@@ -188,27 +190,36 @@ def parse_iso_utc_ts(iso_str: str) -> float:
 
 
 def parse_metar_airmass_4(raw_text: str) -> tuple[float | None, float | None, float | None, float | None]:
-    """Extract ``(td_c, slp_hpa, u_wind_mps, v_wind_mps)`` from raw ICAO METAR bulletin."""
+    """Extract ``(td_c, slp_hpa, u_wind_mps, v_wind_mps)`` from raw ICAO METAR bulletin.
+
+    Strips ``BECMG``/``TEMPO``/``PROB``/``FM`` forecast trend sections and ``RMK`` trailer before scanning
+    observed body groups so forecast trend winds or remarks never masquerade as observed surface state.
+    """
     if not raw_text:
         return None, None, None, None
+    rmk_split = _RE_RMK_SPLIT.split(raw_text, maxsplit=1)
+    pre_rmk = rmk_split[0]
+    rmk_part = rmk_split[1] if len(rmk_split) > 1 else ""
+    body_obs = _RE_TREND_SPLIT.split(pre_rmk, maxsplit=1)[0]
+
     td_c: float | None = None
-    rmk = _RE_RMK_T.search(raw_text)
+    rmk = _RE_RMK_T.search(rmk_part) if rmk_part else _RE_RMK_T.search(raw_text)
     if rmk:
         td_c = (-1.0 if rmk.group(3) == "1" else 1.0) * (int(rmk.group(4)) / 10.0)
     else:
-        mt = _RE_TD.search(raw_text)
+        mt = _RE_TD.search(body_obs)
         if mt:
             ds = mt.group(2)
             td_c = -float(ds[1:]) if ds.startswith("M") else float(ds)
 
     slp_hpa: float | None = None
-    mq = _RE_QNH.search(raw_text)
+    mq = _RE_QNH.search(body_obs)
     if mq:
         val = float(mq.group(1))
         if _SLP_MIN_HPA <= val <= _SLP_MAX_HPA:
             slp_hpa = val
     else:
-        ma = _RE_ALT.search(raw_text)
+        ma = _RE_ALT.search(body_obs)
         if ma:
             val = (float(ma.group(1)) / 100.0) * _INHG_TO_HPA
             if _SLP_MIN_HPA <= val <= _SLP_MAX_HPA:
@@ -216,7 +227,7 @@ def parse_metar_airmass_4(raw_text: str) -> tuple[float | None, float | None, fl
 
     u_w: float | None = None
     v_w: float | None = None
-    mw = _RE_WIND.search(raw_text)
+    mw = _RE_WIND.search(body_obs)
     if mw:
         dstr, sstr, unit = mw.group(1), mw.group(2), mw.group(3)
         spd = float(sstr) * (_KT_TO_MPS if unit == "KT" else 1.0)
@@ -1074,6 +1085,36 @@ def _extract_nonrecursive_fc_tmax_from_p0_receipt(rc: Mapping[str, Any]) -> floa
     return None
 
 
+_TRANSIENT_CYCLE_P0_SUMMARY: dict[tuple[str, str], tuple[str, float | None, float | None]] = {}
+
+
+def register_transient_cycle_p0_summary(
+    station_id: str,
+    event_date: str,
+    decision_at_utc: str,
+    p0_ngr_receipt: Mapping[str, Any] | None,
+) -> None:
+    """Record freshly compiled same-cycle `(D0 / D+1)` P0 summary before SQLite materialization so `D+2` sees fresh `D+1`."""
+    if not isinstance(p0_ngr_receipt, Mapping):
+        return
+    st_u = str(station_id or "").strip().upper()
+    q_day = str(event_date or "").strip()
+    dec_s = str(decision_at_utc or "").strip()
+    if not st_u or not q_day or not dec_s:
+        return
+    mv = p0_ngr_receipt.get("mu_base_v17_5_c")
+    if mv is None:
+        mv = p0_ngr_receipt.get("mu_c")
+    mu_v = float(mv) if (isinstance(mv, (int, float)) and not isinstance(mv, bool) and math.isfinite(float(mv))) else None
+    fc_v = _extract_nonrecursive_fc_tmax_from_p0_receipt(p0_ngr_receipt)
+    if mu_v is not None or fc_v is not None:
+        _TRANSIENT_CYCLE_P0_SUMMARY[(st_u, q_day)] = (dec_s, mu_v, fc_v)
+
+
+def clear_transient_cycle_p0_summaries() -> None:
+    _TRANSIENT_CYCLE_P0_SUMMARY.clear()
+
+
 def read_committed_day_p0_summary_ro(
     station_id: str,
     query_day: str,
@@ -1102,6 +1143,20 @@ def read_committed_day_p0_summary_ro(
     except Exception:  # noqa: BLE001
         return empty
     empty["query_day"] = q_day
+
+    transient_hit = _TRANSIENT_CYCLE_P0_SUMMARY.get((st_u, q_day))
+    if transient_hit is not None:
+        t_dec, t_mu, t_fc = transient_hit
+        if t_dec <= dec_s and (t_mu is not None or t_fc is not None):
+            if t_mu is not None and t_fc is not None:
+                return {
+                    "hit": True,
+                    "query_day": q_day,
+                    "mu0_c": round(float(t_mu), 5),
+                    "fc_tmax_c": round(float(t_fc), 5),
+                    "decision_at_utc": t_dec,
+                    "source": "same_cycle_compiled_p0",
+                }
 
     sql = (
         "SELECT decision_at_utc, json_extract(lineage_json, '$.p0_ngr_json')"
@@ -1146,9 +1201,9 @@ def read_committed_day_p0_summary_ro(
                     fc_found = float(fv)
                     if dec_found is None:
                         dec_found = str(p_dec)
-            if mu_found is not None or fc_found is not None:
+            if mu_found is not None and fc_found is not None:
                 return mu_found, fc_found, dec_found
-        return None, None, None
+        return mu_found, fc_found, dec_found
 
     if ssot_conn is not None:
         try:
@@ -1859,7 +1914,9 @@ def build_daily_analog_ledger_v17_4_ro(
             st_sig.setdefault(st_u, {})[d_o] = float(np.std(vals_fc)) if len(vals_fc) >= 3 else 0.8
             st_dec.setdefault(st_u, {})[d_o] = parse_iso_utc_ts(str(best_r.get("decision_at_utc") or f"{day_raw}T00:00:00Z"))
 
+    # Deterministic cutoff anchored to `ref_day` (keep `built_at_utc` solely as audit metadata stamp)
     built_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ref_cutoff_utc = f"{ref_day}T03:36:00Z"
     if ssot_db_path is not None and Path(ssot_db_path).is_file():
         for st_u in all_sts:
             st_fc_map = st_fc.setdefault(st_u, {})
@@ -1869,14 +1926,14 @@ def build_daily_analog_ledger_v17_4_ro(
                 info_gap = read_committed_day_p0_summary_ro(
                     st_u,
                     date.fromordinal(o_gap).isoformat(),
-                    built_at_utc,
+                    ref_cutoff_utc,
                     ssot_db_path=ssot_db_path,
                 )
                 fc_gap = info_gap.get("fc_tmax_c")
                 if fc_gap is not None and math.isfinite(float(fc_gap)):
                     st_fc_map[o_gap] = float(fc_gap)
 
-    # 2) Live daily DTR_fc (< ref_day) from regional_point_runs.sqlite (strictly ?mode=ro)
+    # 2) Live daily DTR_fc (< ref_day) from regional_point_runs.sqlite (strictly ?mode=ro and causal knowable_at_utc)
     dtr_by_sd: dict[tuple[str, int], float] = {}
     if Path(regional_db_path).is_file():
         con_r = sqlite3.connect(f"file:{Path(regional_db_path)}?mode=ro", uri=True, timeout=10.0)
@@ -1885,22 +1942,48 @@ def build_daily_analog_ledger_v17_4_ro(
         d_hi = date.fromordinal(ref_ord - 1).isoformat()
         tmp_dtr: dict[tuple[str, int], list[float]] = {}
         try:
-            for st_raw, d_s, hj in con_r.execute(
-                """
-                SELECT station_id, target_local_date, hourly_c_json
-                FROM calibration_regional_point_run
-                WHERE target_local_date >= ? AND target_local_date <= ?
-                  AND remaining_peak_complete = 1
-                  AND hourly_c_json IS NOT NULL AND hourly_c_json != ''
-                """,
-                (d_lo, d_hi),
-            ):
+            try:
+                cur_dtr = con_r.execute(
+                    """
+                    SELECT station_id, target_local_date, COALESCE(run_init_utc, ''), COALESCE(knowable_at_utc, ''), hourly_c_json
+                    FROM calibration_regional_point_run
+                    WHERE target_local_date >= ? AND target_local_date <= ?
+                      AND remaining_peak_complete = 1
+                      AND COALESCE(active_for_serving, 1) = 1
+                      AND COALESCE(cell_evidence_held, 0) = 0
+                      AND hourly_c_json IS NOT NULL AND hourly_c_json != ''
+                    """,
+                    (d_lo, d_hi),
+                )
+            except sqlite3.OperationalError:
+                cur_dtr = con_r.execute(
+                    """
+                    SELECT station_id, target_local_date, COALESCE(run_init_utc, ''), COALESCE(knowable_at_utc, ''), hourly_c_json
+                    FROM calibration_regional_point_run
+                    WHERE target_local_date >= ? AND target_local_date <= ?
+                      AND remaining_peak_complete = 1
+                      AND hourly_c_json IS NOT NULL AND hourly_c_json != ''
+                    """,
+                    (d_lo, d_hi),
+                )
+            for st_raw, d_s, r_init, k_at, hj in cur_dtr:
                 st_u_r = str(st_raw).upper()
                 if st_u_r not in st_set:
                     continue
+                d_o = date.fromisoformat(str(d_s)).toordinal()
+                eff_u = max(str(r_init), str(k_at)) if k_at else str(r_init)
+                dec_cut_ts = (st_dec.get(st_u_r) or {}).get(d_o)
+                if eff_u:
+                    if dec_cut_ts is not None:
+                        try:
+                            if parse_iso_utc_ts(eff_u) > float(dec_cut_ts):
+                                continue
+                        except Exception:  # noqa: BLE001
+                            pass
+                    elif eff_u > ref_cutoff_utc:
+                        continue
                 dtr_v = parse_hourly_dtr_c(hj)
                 if dtr_v is not None:
-                    d_o = date.fromisoformat(str(d_s)).toordinal()
                     tmp_dtr.setdefault((st_u_r, d_o), []).append(dtr_v)
         finally:
             con_r.close()
@@ -2270,6 +2353,7 @@ def explain_station_analog_whitebox(
     focus_models: Sequence[str] | None = None,
     known_anc_did_c: float | None = None,
     prev_fc_tmax_c: float | None = None,
+    dec_loc_fc_tmax_c: float | None = None,
     prev_fc_source: str | None = None,
     top_k: int = 5,
 ) -> dict[str, Any] | None:
@@ -2334,6 +2418,7 @@ def explain_station_analog_whitebox(
             ens_fams=ens_fams,
             det_prods=det_prods,
             prev_fc_tmax_c=eff_prev_fc,
+            dec_loc_fc_tmax_c=dec_loc_fc_tmax_c,
             prev_fc_source=prev_fc_source,
         )
         db_anc_did = float(known_anc_did_c) if has_known_anc else float(coarse_res.get("anc_did_c", 0.0))

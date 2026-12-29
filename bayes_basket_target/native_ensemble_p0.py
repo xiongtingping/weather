@@ -1397,15 +1397,21 @@ def _load_forecast_radiation_index(
                 return None
     except sqlite3.Error:
         return None
+    try:
+        cnt_row = conn.execute("SELECT COUNT(*) FROM calibration_station_forecast_physics").fetchone()
+        phys_row_count = int((cnt_row or [0])[0] or 0)
+    except sqlite3.Error:
+        phys_row_count = 0
     tail_sig = (
         (
+            phys_row_count,
             int(tail_row[0]),
             float(tail_row[1]) if tail_row[1] is not None else None,
             float(tail_row[2]) if (has_cloud_col and len(tail_row) > 2 and tail_row[2] is not None) else None,
             float(tail_row[3]) if (has_wind_col and len(tail_row) > 3 and tail_row[3] is not None) else None,
         )
         if tail_row is not None
-        else (0, None, None, None)
+        else (0, 0, None, None, None)
     )
     now_mono = time.monotonic()
     with _FORECAST_RADIATION_CACHE_LOCK:
@@ -1473,10 +1479,47 @@ def _load_forecast_radiation_index(
         return by_station
 
 
+def _historical_forward_physics_row_as_of(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    as_of_utc: str | None,
+) -> tuple[float | None, float | None, float | None] | None:
+    """Strict-as-of (`captured_at_utc <= as_of_utc`, `capture_mode='forward'`) physics lookup for historical replays."""
+    if not as_of_utc:
+        return None
+    try:
+        as_of_day = str(as_of_utc)[:10]
+        today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if len(as_of_day) == 10 and as_of_day >= (date.fromisoformat(today_iso) - timedelta(days=1)).isoformat():
+            return None
+        row = conn.execute(
+            "SELECT shortwave_radiation_sum, cloudcover_mean, windspeed_10m_max "
+            "FROM calibration_station_forecast_physics_version "
+            "WHERE station_id=? AND local_date=? AND reference_only=1 "
+            "AND capture_mode='forward' AND captured_at_utc<=? "
+            "ORDER BY captured_at_utc DESC LIMIT 1",
+            (station_id, event_date, str(as_of_utc)),
+        ).fetchone()
+        if row is not None:
+            return (
+                float(row[0]) if row[0] is not None else None,
+                float(row[1]) if row[1] is not None else None,
+                float(row[2]) if row[2] is not None else None,
+            )
+    except (sqlite3.Error, ValueError):
+        return None
+    return None
+
+
 def _forecast_windspeed_10m_max(
-    conn: sqlite3.Connection, *, station_id: str, event_date: str
+    conn: sqlite3.Connection, *, station_id: str, event_date: str, as_of_utc: str | None = None
 ) -> float | None:
     """The models' forecast daily windspeed_10m_max (km/h) for this station-day (p0_ngr_v13)."""
+    hist = _historical_forward_physics_row_as_of(conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc)
+    if hist is not None and hist[2] is not None:
+        return hist[2]
 
     db_file = _main_database_file(conn)
     if db_file:
@@ -1498,9 +1541,12 @@ def _forecast_windspeed_10m_max(
 
 
 def _forecast_cloudcover_mean(
-    conn: sqlite3.Connection, *, station_id: str, event_date: str
+    conn: sqlite3.Connection, *, station_id: str, event_date: str, as_of_utc: str | None = None
 ) -> float | None:
     """The models' forecast daily cloudcover_mean (%) for this station-day (p0_ngr_v12)."""
+    hist = _historical_forward_physics_row_as_of(conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc)
+    if hist is not None and hist[1] is not None:
+        return hist[1]
 
     db_file = _main_database_file(conn)
     if db_file:
@@ -1522,9 +1568,12 @@ def _forecast_cloudcover_mean(
 
 
 def _forecast_radiation_sum(
-    conn: sqlite3.Connection, *, station_id: str, event_date: str
+    conn: sqlite3.Connection, *, station_id: str, event_date: str, as_of_utc: str | None = None
 ) -> float | None:
     """The models' forecast daily shortwave radiation for this station-day."""
+    hist = _historical_forward_physics_row_as_of(conn, station_id=station_id, event_date=event_date, as_of_utc=as_of_utc)
+    if hist is not None and hist[0] is not None:
+        return hist[0]
 
     index = _load_forecast_radiation_index(conn)
     if index is not None:
@@ -1594,7 +1643,7 @@ def _forecast_radiation_history(
     if index is not None:
         out: list[float] = []
         for local_date, value in index.get(station_id, ()):
-            if local_date != event_date:
+            if local_date < event_date:
                 out.append(value)
                 if len(out) >= FORECAST_PHYSICS_HISTORY_DAYS:
                     break
@@ -1603,7 +1652,7 @@ def _forecast_radiation_history(
         rows = conn.execute(
             "SELECT shortwave_radiation_sum "
             "FROM calibration_station_forecast_physics "
-            "WHERE station_id=? AND local_date<>? AND reference_only=1 "
+            "WHERE station_id=? AND local_date<? AND reference_only=1 "
             "AND shortwave_radiation_sum IS NOT NULL "
             "ORDER BY local_date DESC LIMIT ?",
             (station_id, event_date, FORECAST_PHYSICS_HISTORY_DAYS),
@@ -5679,14 +5728,14 @@ def compile_native_ensemble_p0(
     except Exception:  # noqa: BLE001 -- no latitude falls back below
         radiation_latitude = None
     cloudcover_mean_pct = _forecast_cloudcover_mean(
-        conn, station_id=station_id, event_date=event_date
+        conn, station_id=station_id, event_date=event_date, as_of_utc=decision_at_utc
     )
     windspeed_10m_max_kmh = _forecast_windspeed_10m_max(
-        conn, station_id=station_id, event_date=event_date
+        conn, station_id=station_id, event_date=event_date, as_of_utc=decision_at_utc
     )
     if SYNOPTIC_COOLING_METHOD_TAG in artifact_combination_method:
         radiation_sum = _forecast_radiation_sum(
-            conn, station_id=station_id, event_date=event_date
+            conn, station_id=station_id, event_date=event_date, as_of_utc=decision_at_utc
         )
         pinned_warm, pinned_cold = pinned_radiation_shift_sigmas(
             artifact_combination_method

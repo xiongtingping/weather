@@ -2578,7 +2578,17 @@ def _p0_ngr_artifact_signature(nwp_runtime_root: Path) -> str:
                 else (root_p / "p0_ngr_fit.json")
             )
         st = active_path.stat()
-        return f"{active_path.name}:{st.st_mtime_ns}:{st.st_size}"
+        sig = f"{active_path.name}:{st.st_mtime_ns}:{st.st_size}"
+        led_cand = root_p / _p0_ngr_mod.ANALOG_LEDGER_PATH_V17.name
+        if not led_cand.is_file() and root_p.resolve() == default_root.resolve():
+            led_cand = _p0_ngr_mod.ANALOG_LEDGER_PATH_V17
+        if led_cand.is_file():
+            try:
+                lst = led_cand.stat()
+                sig = f"{sig}|led:{lst.st_mtime_ns}:{lst.st_size}"
+            except OSError:
+                pass
+        return sig
     except OSError:
         return ""
 
@@ -2600,6 +2610,7 @@ def _regional_point_scope_signatures(
     scopes: Collection[tuple[str, str]],
     *,
     db_path: Path | None = None,
+    as_of_utc: str | None = None,
 ) -> dict[tuple[str, str], str] | None:
     """Covering-index per-``(station_id, event_date)`` regional/WN3 watermark.
 
@@ -2649,21 +2660,31 @@ def _regional_point_scope_signatures(
             ev_dt = str(raw_date or "").strip()
             if not st_id or not ev_dt:
                 continue
-            r1 = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(archive_query_at_utc),'') "
-                "FROM calibration_regional_point_run "
-                "WHERE station_id=? AND target_local_date=?",
-                (st_id, ev_dt),
-            ).fetchone()
-            r2 = conn.execute(
-                "SELECT COALESCE(MAX(knowable_at_utc),'') "
-                "FROM calibration_regional_point_run "
-                "WHERE station_id=? AND target_local_date=?",
-                (st_id, ev_dt),
-            ).fetchone()
-            c_cnt = int(r1[0] or 0) if r1 else 0
-            max_aq = str(r1[1] or "") if r1 else ""
-            max_kn = str(r2[0] or "") if r2 else ""
+            try:
+                prev_dt = (date.fromisoformat(ev_dt) - timedelta(days=1)).isoformat()
+            except ValueError:
+                prev_dt = ev_dt
+            if as_of_utc:
+                r1 = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(archive_query_at_utc),''), COALESCE(MAX(knowable_at_utc),'') "
+                    "FROM calibration_regional_point_run "
+                    "WHERE station_id=? AND target_local_date IN (?, ?) "
+                    "AND (knowable_at_utc IS NULL OR knowable_at_utc='' OR knowable_at_utc<=?)",
+                    (st_id, ev_dt, prev_dt, str(as_of_utc)),
+                ).fetchone()
+                c_cnt = int(r1[0] or 0) if r1 else 0
+                max_aq = str(r1[1] or "") if r1 else ""
+                max_kn = str(r1[2] or "") if r1 else ""
+            else:
+                r1 = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(archive_query_at_utc),''), COALESCE(MAX(knowable_at_utc),'') "
+                    "FROM calibration_regional_point_run "
+                    "WHERE station_id=? AND target_local_date IN (?, ?)",
+                    (st_id, ev_dt, prev_dt),
+                ).fetchone()
+                c_cnt = int(r1[0] or 0) if r1 else 0
+                max_aq = str(r1[1] or "") if r1 else ""
+                max_kn = str(r1[2] or "") if r1 else ""
             q_parts: list[str] = []
             for qsys in quantile_systems:
                 rq = conn.execute(
@@ -2751,14 +2772,62 @@ def _p0_inbox_semantically_unchanged(
         return False
 
 
+def _forecast_physics_table_signature(conn: sqlite3.Connection) -> str:
+    """Fast table watermark for `calibration_station_forecast_physics` (6h radiation/cloud/wind refresh)."""
+    try:
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM calibration_station_forecast_physics"
+        ).fetchone()
+        if not r or int(r[0] or 0) == 0:
+            return "0:0"
+        tail = conn.execute(
+            "SELECT COALESCE(local_date,''), COALESCE(shortwave_radiation_sum, -1.0) "
+            "FROM calibration_station_forecast_physics WHERE rowid=?",
+            (int(r[1]),),
+        ).fetchone()
+        t_str = f"{tail[0]}:{float(tail[1]):.2f}" if tail else ""
+        return f"{int(r[0])}:{int(r[1])}:{t_str}"
+    except sqlite3.Error:
+        return ""
+
+
+def _awc_metar_station_watermarks(
+    obs_conn: sqlite3.Connection | None,
+    stations: Collection[str],
+    *,
+    as_of_utc: str,
+) -> dict[str, str]:
+    """Indexed per-station latest AWC METAR timestamp `<= as_of_utc` for `v17.4` real-time airmass cache invalidation."""
+    if obs_conn is None or not stations:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        for st_raw in sorted({str(s or "").strip().upper() for s in stations if s}):
+            row = obs_conn.execute(
+                "SELECT valid_at FROM reported_trajectory_observations "
+                "WHERE station_id=? AND source_lane='awc' AND valid_at<=? "
+                "AND raw_text IS NOT NULL AND raw_text!='' "
+                "ORDER BY valid_at DESC LIMIT 1",
+                (st_raw, str(as_of_utc)),
+            ).fetchone()
+            if row and row[0]:
+                out[st_raw] = str(row[0])
+    except sqlite3.Error:
+        return {}
+    return out
+
+
 def _d2_p0_input_fingerprint(
     packet: Mapping[str, Any],
     *,
     ngr_sig: str,
     reg_sig: str = "",
+    phys_sig: str = "",
+    prev_day_sig: str = "",
 ) -> str:
     """Input fingerprint for D2 P0 gating (user 2026-11-29: D2 only updates
-    when new NWP input arrives, regional_point_runs commits, or P0 NGR refits). Empty string means uncacheable."""
+    when new NWP input arrives, regional_point_runs commits, physics updates,
+    prev-day D+1 anchor updates, or P0 NGR refits). Empty string means uncacheable."""
 
     schema = str(packet.get("schema") or "").strip()
     packet_sha = str(
@@ -2768,7 +2837,12 @@ def _d2_p0_input_fingerprint(
     ).strip()
     if not schema or not packet_sha:
         return ""
-    return f"{schema}|{packet_sha}|{ngr_sig}|{reg_sig}"
+    fp = f"{schema}|{packet_sha}|{ngr_sig}|{reg_sig}"
+    if phys_sig:
+        fp = f"{fp}|ph={phys_sig}"
+    if prev_day_sig:
+        fp = f"{fp}|pd={prev_day_sig}"
+    return fp
 
 
 def _upsert_native_p0_inbox(
@@ -12532,7 +12606,24 @@ class TargetProductionWorker:
                     )
                     self._act_max_rowid_fast_cache = (now_mono_p0, _act_max_rowid)
 
-                _p0_stage_key = (_inboxes_sig, ngr_sig, reg_sig, hour_bucket, _act_max_rowid)
+                _phys_cache = getattr(self, "_forecast_phys_sig_fast_cache", None)
+                if isinstance(_phys_cache, tuple) and (now_mono_p0 - _phys_cache[0]) < 60.0:
+                    _phys_sig = str(_phys_cache[1])
+                else:
+                    _phys_sig = _forecast_physics_table_signature(self.commit_conn)
+                    self._forecast_phys_sig_fast_cache = (now_mono_p0, _phys_sig)
+
+                _obs_awc_global_wm = ""
+                if self.canonical_source_conn is not None:
+                    try:
+                        _obs_awc_row = self.canonical_source_conn.execute(
+                            "SELECT COALESCE(MAX(rowid), 0) FROM reported_trajectory_observations WHERE source_lane='awc'"
+                        ).fetchone()
+                        _obs_awc_global_wm = str(int((_obs_awc_row or [0])[0] or 0))
+                    except sqlite3.Error:
+                        _obs_awc_global_wm = ""
+
+                _p0_stage_key = (_inboxes_sig, ngr_sig, reg_sig, hour_bucket, _act_max_rowid, _phys_sig, _obs_awc_global_wm)
                 _p0_stage_cached = getattr(self, "_native_p0_stage_fast_cache", None)
                 if (
                     _inboxes_sig is not None
@@ -12676,10 +12767,11 @@ class TargetProductionWorker:
                     )
                     active_replay_packets = []
                     now_dt_utc = datetime.fromisoformat(now.replace("Z", "+00:00")).astimezone(timezone.utc)
+                    # Compile strictly in chronological `D0 -> D+1 -> D+2` order per station so `D+1` and `D+2`
+                    # always see freshly compiled same-cycle previous-day (`D0` / `D+1`) `mu0_c` and `fc_tmax_c`!
                     for _scope, packet in sorted(
                         preferred_p0_packets.items(),
                         key=lambda item: (item[0][1], item[0][0]),
-                        reverse=True,
                     ):
                         station = str(packet.get("station_id") or "").strip().upper()
                         if station not in active_native_stations:
@@ -12746,13 +12838,27 @@ class TargetProductionWorker:
                     ):
                         _scope_reg_sigs: dict[tuple[str, str], str] | None = _scope_reg_cache[2]
                     else:
-                        _scope_reg_sigs = _regional_point_scope_signatures(_active_replay_scopes)
+                        _scope_reg_sigs = _regional_point_scope_signatures(_active_replay_scopes, as_of_utc=now)
                         if _scope_reg_sigs is not None:
                             self._regional_point_scope_sigs_cache = (
                                 reg_sig,
                                 _active_replay_scopes,
                                 _scope_reg_sigs,
                             )
+                    _active_replay_stations = frozenset(s for s, _d in _active_replay_scopes if s)
+                    _awc_wm_cache = getattr(self, "_awc_station_wm_cache", None)
+                    if (
+                        isinstance(_awc_wm_cache, tuple)
+                        and len(_awc_wm_cache) == 3
+                        and _awc_wm_cache[0] == _obs_awc_global_wm
+                        and _awc_wm_cache[1] == _active_replay_stations
+                    ):
+                        _awc_st_wms: dict[str, str] = _awc_wm_cache[2]
+                    else:
+                        _awc_st_wms = _awc_metar_station_watermarks(
+                            self.canonical_source_conn, _active_replay_stations, as_of_utc=now
+                        )
+                        self._awc_station_wm_cache = (_obs_awc_global_wm, _active_replay_stations, _awc_st_wms)
                     _is_live_prod_replay = False
                     if not os.environ.get("PYTEST_CURRENT_TEST"):
                         try:
@@ -12785,12 +12891,22 @@ class TargetProductionWorker:
                         except OSError:
                             pass
 
-                    for replay_packet in active_replay_packets:
+                    from . import p0_analog_shift as _pas_cycle  # noqa: PLC0415
+
+                    _pas_cycle.clear_transient_cycle_p0_summaries()
+                    _cycle_compiled_prev_sha: dict[tuple[str, str], str] = {}
+                    try:
+                      for replay_packet in active_replay_packets:
                         self._drain_mos_bayes_handoff_if_due()
                         replay_scope = (
                             str(replay_packet.get("station_id") or "").strip().upper(),
                             str(replay_packet.get("event_date") or ""),
                         )
+                        try:
+                            _prev_ev_d = (date.fromisoformat(replay_scope[1]) - timedelta(days=1)).isoformat()
+                        except ValueError:
+                            _prev_ev_d = ""
+                        _prev_sig = _cycle_compiled_prev_sha.get((replay_scope[0], _prev_ev_d), "")
                         is_d2_scope = _is_d2_or_later_scope(
                             replay_scope[1],
                             str(replay_packet.get("settlement_timezone") or ""),
@@ -12805,12 +12921,19 @@ class TargetProductionWorker:
                             replay_packet,
                             ngr_sig=ngr_sig,
                             reg_sig=_scope_reg_sig,
+                            phys_sig=_phys_sig,
+                            prev_day_sig=_prev_sig,
                         )
                         if is_d2_scope and base_fp and d2_fingerprints.get(replay_scope) == base_fp:
                             d2_unchanged_skipped += 1
                             all_unchanged_skipped += 1
                             continue
-                        scope_fp = f"{base_fp}|h={hour_bucket}" if base_fp else ""
+                        _st_awc_wm = _awc_st_wms.get(replay_scope[0], "")
+                        scope_fp = (
+                            f"{base_fp}|h={hour_bucket}|m={_st_awc_wm}"
+                            if base_fp
+                            else ""
+                        )
                         prev_fp_entry = all_p0_fingerprints.get(replay_scope)
                         if (
                             not is_d2_scope
@@ -12841,6 +12964,22 @@ class TargetProductionWorker:
                             active_replay_failures.extend(failures)
                             continue
                         try:
+                            _c_env = compiled.get("native_probability_envelope") or {}
+                            _c_lin = _c_env.get("lineage") or {}
+                            _c_ngrj = _c_lin.get("p0_ngr_json")
+                            if isinstance(_c_ngrj, str) and _c_ngrj:
+                                _pas_cycle.register_transient_cycle_p0_summary(
+                                    replay_scope[0],
+                                    replay_scope[1],
+                                    str(_c_env.get("decision_at_utc") or now),
+                                    json.loads(_c_ngrj),
+                                )
+                            _c_psha = str(_c_env.get("posterior_sha256") or "")
+                            if _c_psha:
+                                _cycle_compiled_prev_sha[replay_scope] = _c_psha[:16]
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
                             compiled["forward_prediction_persistence"] = persist_native_ensemble_forward_prediction(
                                 self.commit_conn, compiled
                             )
@@ -12870,6 +13009,8 @@ class TargetProductionWorker:
                             )
                             _flushed_compiled_idx = len(active_replay_compiled)
                             _persist_p0_fingerprints_snapshot()
+                    finally:
+                        _pas_cycle.clear_transient_cycle_p0_summaries()
 
                     for stale_scope in list(d2_fingerprints):
                         if stale_scope not in preferred_p0_packets:

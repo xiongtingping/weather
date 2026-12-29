@@ -742,7 +742,7 @@ function sdNgrDetTable(day, G){
   const MAEs = G.det_mae || {}, Ws = G.det_weights || {}, WM = G.det_weight_meta || {};
   const wPow = G.det_inv_mae_power != null ? Number(G.det_inv_mae_power) : 2;
   const names = (G.det_active_products && G.det_active_products.length)
-    ? G.det_active_products.filter(p => p in det)
+    ? G.det_active_products.filter(p => p in det || (p === "GFS" && (effRaw.GFS != null || det.GFS_SFLUX != null)))
     : Object.keys(det);
   if(!names.length) return "";
   const activeSet = new Set(names);
@@ -863,9 +863,15 @@ function sdNgrDetTable(day, G){
   const wxDetNote = (hasV17 && G.v17_whitebox)
     ? ` · <b>含天气核+B3a 净拉动 ${sdTempSg(G.v17_whitebox.det_wx_pull_c || 0, 2, day)}</b>`
     : "";
+  const lrSummary = Math.abs(Number(ct.lapse_rad_c || 0)) >= 0.005
+    ? ` · 地形日照 ${sdTempSg(ct.lapse_rad_c, 2, day)}`
+    : "";
+  const orthoSummary = Math.abs(Number(ct.v17_6_ortho_mu_c || 0)) >= 0.005
+    ? ` · 正交专家 ${sdTempSg(ct.v17_6_ortho_mu_c, 2, day)}`
+    : "";
   return `<div class="sd-t" style="margin-top:10px">确定性预报 · 进 P0 的 ${names.length} 家${isV3Plus ? "原生" : ""}${fHeroPill} <span class="muted" style="font-weight:400;font-size:11.5px">（宪章 281${G.rule ? ` · ${sdEsc(G.rule)}` : ""}）</span></div>
     <div class="scroll"><table class="sd-tab"><thead><tr><th>产品</th><th title="起报时次与当地时间；下一轮按这家在本站的节奏推算">run（起报，当地）<div class="muted sd-sub">下一轮</div></th><th title="${sdEsc(wHeadTip)}">权重</th><th title="站点收缩 MAE（缺站级时用全队 MAE 兜底）；悬停单格看有效 MAE 与 GFS_SFLUX 切换">MAE</th><th title="${hasStationOffsets ? "粗体＝最终进入 P0 合成的值（各行×权重严格等于表头 F）；小字＝原值＋L1/L2日历底盘＋v17.4天气相似核＋v17.5 B3a段补偿" : "粗体＝去偏后；小字＝原值＋全队偏差"}">校准中心</th><th title="原值对这家上一轮的变化，新的在上">每轮增量</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="muted sd-sub">确定性中心 F（逆 MAE² 加权均值，与上表各行×权重严格相等）<b style="color:#d97706;font-size:13px">${sdTemp(G.f_c, 2, day)}</b>${wxDetNote} · 内部离散 SD<sub>w</sub> ${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 对集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} 取差 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 ${sdTempSg(ct.f_pull_c, 2, day)} · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ ${sdTemp(G.mu_c, 2, day)}，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
+    <div class="muted sd-sub">确定性中心 F（逆 MAE² 加权均值，与上表各行×权重严格相等）<b style="color:#d97706;font-size:13px">${sdTemp(G.f_c, 2, day)}</b>${wxDetNote} · 内部离散 SD<sub>w</sub> ${G.sd_det_c == null ? "—" : sdTempDiff(G.sd_det_c, 2, day)}（Z ${sdN(G.z, 2)}，进宽度与 w<sub>prec</sub>）· 对集合中心 μ<sub>E</sub> ${sdTemp(ct.ensemble_c, 2, day)} 取差 ${sdN(100 * (ct.f_weight || 0), 0)}% → 拉动 ${sdTempSg(ct.f_pull_c, 2, day)} · 辐射 ${sdTempSg(ct.radiation_c, 2, day)}${radDetail}${lrSummary}${orthoSummary} · 常数 ${sdTempSg(ct.constant_c, 2, day)} ＝ μ ${sdTemp(G.mu_c, 2, day)}，σ ${sdTempDiff(G.sd_c, 2, day)}${G.df != null ? `，df ${sdN(G.df, 1)}` : ""}${exclNote}${G.state === "SERVED" ? "" : `（分布回归未服务：${sdEsc(G.reason || "—")}）`}</div>`;
 }
 
 // ---------------------------------------------------------------------------

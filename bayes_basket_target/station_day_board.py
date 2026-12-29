@@ -779,9 +779,39 @@ def _ngr_det_details(
         if is_v3
         else list(receipt_det.keys())
     )
-    active_products = [p for p in scope_products if p in receipt_det]
-
     fit = NGR.load_fit_artifact() or {}
+    archived_ledger_obj: Mapping[str, Any] | None = None
+    rec_fitted_at = str(receipt.get("fit_fitted_at_utc") or "").strip()
+    cur_fitted_at = str(fit.get("fitted_at_utc") or "").strip()
+    rec_v17_meta = receipt.get("v17_analog_shift") if isinstance(receipt.get("v17_analog_shift"), Mapping) else {}
+    rec_led_ref = str((rec_v17_meta or {}).get("ledger_ref_day") or "").strip()
+    if rec_fitted_at and rec_fitted_at != cur_fitted_at:
+        # Load the exact immutable daily archived fit & ledger snapshot that compiled this historical receipt
+        import gzip as _gzip  # noqa: PLC0415
+
+        _arc_dir = Path("/Users/xiong/weather_hot/cache/p0_daily_fit_archive")
+        _fit_day_key = rec_led_ref if len(rec_led_ref) == 10 else rec_fitted_at[:10]
+        if len(_fit_day_key) == 10:
+            _arc_fit_gz = _arc_dir / f"p0_fit_v17_{_fit_day_key}.json.gz"
+            if _arc_fit_gz.is_file():
+                try:
+                    with _gzip.open(_arc_fit_gz, "rt", encoding="utf-8") as _fh_f:
+                        _loaded_f = json.load(_fh_f)
+                    if isinstance(_loaded_f, Mapping):
+                        fit = dict(_loaded_f)
+                except Exception:  # noqa: BLE001
+                    pass
+        if len(rec_led_ref) == 10:
+            _arc_led_gz = _arc_dir / f"p0_ledger_v17_{rec_led_ref}.json.gz"
+            if _arc_led_gz.is_file():
+                try:
+                    with _gzip.open(_arc_led_gz, "rt", encoding="utf-8") as _fh_l:
+                        _loaded_l = json.load(_fh_l)
+                    if isinstance(_loaded_l, Mapping):
+                        archived_ledger_obj = _loaded_l
+                except Exception:  # noqa: BLE001
+                    archived_ledger_obj = None
+
     fleet_bias = fit.get("bias") or {}
     station_bias = fit.get("station_bias") or {}
     det_band_offset = fit.get("det_band_offset") or {}
@@ -793,6 +823,7 @@ def _ngr_det_details(
     st_u = str(station).upper() if station else ""
     prefer_sflux = bool(st_u and st_u in sflux_stations and "GFS_SFLUX" in fleet_bias)
     use_sflux = bool(prefer_sflux and "GFS_SFLUX" in receipt_det)
+    active_products = [p for p in scope_products if p in receipt_det or (p == "GFS" and use_sflux)]
     need_terrain = bool(
         is_v3
         and station
@@ -838,9 +869,24 @@ def _ngr_det_details(
         if v17_applied and st_u and day and isinstance(v17_raw.get("target4_vec"), (list, tuple)):
             fit_v17_meta = fit.get("v17_analog_shift") if isinstance(fit.get("v17_analog_shift"), Mapping) else {}
             led_path = fit_v17_meta.get("analog_ledger_path") or fit.get("analog_ledger_path")
-            ledger_obj = NGR.load_v17_analog_ledger(led_path)
+            ledger_obj = archived_ledger_obj if archived_ledger_obj is not None else NGR.load_v17_analog_ledger(led_path)
             if isinstance(ledger_obj, Mapping):
                 dec_eff = str(decided_at_utc or f"{day}T00:00:00Z")
+                if str(ledger_obj.get("ref_day") or "") > str(day):
+                    # Causal slice guard when archived daily ledger snapshot is absent
+                    causal_bcal = PAS.compute_causal_bcal_asof(
+                        ledger=ledger_obj,
+                        station_id=st_u,
+                        target_day=str(day),
+                        decision_at_utc=dec_eff,
+                        fleet_bias_map=fleet_bias,
+                    )
+                    st_led_blk = dict(((ledger_obj.get("stations") or {}).get(st_u)) or {})
+                    st_led_blk["b_cal_settled"] = causal_bcal
+                    ledger_obj = {
+                        **dict(ledger_obj),
+                        "stations": {**dict(ledger_obj.get("stations") or {}), st_u: st_led_blk},
+                    }
                 air_obs = v17_raw.get("airmass_obs") if isinstance(v17_raw.get("airmass_obs"), Mapping) else None
                 rec_moms = receipt.get("family_moments") if isinstance(receipt.get("family_moments"), Mapping) else {}
                 focus_first = ["GFS_SFLUX" if use_sflux else "GFS", "IFS_HRES", "ECMWF", "AIFS"]
@@ -857,6 +903,7 @@ def _ngr_det_details(
                     focus_models=focus_first,
                     known_anc_did_c=_float(v17_raw.get("anc_did_c")),
                     prev_fc_tmax_c=_float(v17_raw.get("prev_fc_tmax_c")),
+                    dec_loc_fc_tmax_c=_float(v17_raw.get("dec_loc_fc_tmax_c")),
                     prev_fc_source=str(v17_raw.get("prev_fc_source") or "") or None,
                 )
                 if isinstance(v17_wb_explain, Mapping):

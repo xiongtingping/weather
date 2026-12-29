@@ -71,7 +71,8 @@ ENVELOPES_SQL_TEMPLATE = (
     " json_extract(lineage_json,'$.system_family_ids_json'),"
     " json_extract(lineage_json,'$.synoptic_cooling_json'),"
     " json_extract(lineage_json,'$.system_weights_json'),"
-    " json_extract(lineage_json,'$.run_cycle_by_system_json')"
+    " json_extract(lineage_json,'$.run_cycle_by_system_json'),"
+    " json_extract(lineage_json,'$.p0_ngr_json')"
     " FROM basket_probability_envelope{hint}"
     " WHERE station_id=? AND event_date=? AND state='COMMITTED' AND +stage='P0'"
     " ORDER BY decision_at_utc"
@@ -282,7 +283,8 @@ def _merge_cold_picks(
             " json_extract(lineage_json,'$.system_family_ids_json'),"
             " json_extract(lineage_json,'$.synoptic_cooling_json'),"
             " json_extract(lineage_json,'$.system_weights_json'),"
-            " json_extract(lineage_json,'$.run_cycle_by_system_json')"
+            " json_extract(lineage_json,'$.run_cycle_by_system_json'),"
+            " json_extract(lineage_json,'$.p0_ngr_json')"
             f" FROM basket_probability_envelope WHERE rowid IN ({marks}) ORDER BY rowid"
         )
         for prow in cold_conn.execute(payload_sql, tuple(rids)):
@@ -314,7 +316,10 @@ def _materialize_records_from_picks(
             counts["station_days"] += 1
             rows = runs_for(reg_conn, station_id=station, event_date=day, as_of_utc="9999-12-31T23:59:59Z")
             for band, (hours, prow_tup) in picked.items():
-                if len(prow_tup) >= 10:
+                ngrj = None
+                if len(prow_tup) >= 11:
+                    dec, tz, pj, oj, ivj, sysj, famj, radj, swj, cycj, ngrj = prow_tup[:11]
+                elif len(prow_tup) >= 10:
                     dec, tz, pj, oj, ivj, sysj, famj, radj, swj, cycj = prow_tup[:10]
                 else:
                     dec, tz, pj, oj, ivj, sysj, famj, radj, swj = prow_tup[:9]
@@ -328,6 +333,13 @@ def _materialize_records_from_picks(
                 sys_probs = _json(sysj, {})
                 sys_weights = _json(swj, {})
                 cyc_map = _json(cycj, {})
+                ngr_doc = _json(ngrj, {})
+                s3b_cap_live = ngr_doc.get("half_bucket_llshift_soft_cap_c")
+                s3b_soft_cap_applied = (
+                    round(float(s3b_cap_live), 4)
+                    if isinstance(s3b_cap_live, (int, float)) and not isinstance(s3b_cap_live, bool) and float(s3b_cap_live) > 0.0
+                    else 0.0
+                )
                 ic_cyc = str(cyc_map.get("DWD_ICON_GLOBAL_EPS") or "").strip().upper()
                 icon_is_6h = 1 if ic_cyc in ("06Z", "18Z") else (0 if ic_cyc in ("00Z", "12Z") else -1)
                 moments = NGR.family_moments(sys_probs, fam_map, ordered, geom)
@@ -358,6 +370,7 @@ def _materialize_records_from_picks(
                     "det_ages": det_ages,
                     "system_weights": sys_weights, "family_by_system": fam_map,
                     "icon_eps_is_6h_cycle": icon_is_6h,
+                    "s3b_soft_cap_applied_c": s3b_soft_cap_applied,
                 }
                 wn3_sig = (det_systems.get(NGR.WN3_PRODUCT) or {}).get("sigma_c")
                 if isinstance(wn3_sig, (int, float)):
@@ -1315,8 +1328,11 @@ def query_long_short_det_as_of(
     ref_day: date,
     det_bo: Mapping[str, Mapping[str, float]],
     aux_v9: Mapping[str, Any],
+    *,
+    max_eod_ts: float | None = None,
+    eod_by_sdo: Mapping[tuple[str, int], float] | None = None,
 ) -> dict[str, Any]:
-    """Causal (< ref_day) 120d long-window + 6.5d short-window band-aligned deterministic debiasing & MAE."""
+    """Causal (< ref_day, and eod_utc <= max_eod_ts when given) 120d long + 6.5d short deterministic debiasing & MAE."""
     if not idx_store:
         return {}
     ref_ord = ref_day.toordinal()
@@ -1327,6 +1343,7 @@ def query_long_short_det_as_of(
     reg_near_map = idx_store.get("reg_near") or {}
     all_prods = (*NGR.ALL_DET_PRODUCTS, "GFS_SFLUX")
     dec_short = 0.5 ** (1.0 / 6.5)
+    check_eod = max_eod_ts is not None and eod_by_sdo is not None
 
     st_bias_out: dict[str, dict[str, list[float]]] = {}
     st_mae_out: dict[str, dict[str, float]] = {}
@@ -1362,25 +1379,37 @@ def query_long_short_det_as_of(
                     lo1 = int(np.searchsorted(o1, min_120, side="left"))
                     hi1 = int(np.searchsorted(o1, ref_ord, side="left"))
                     for oo, ee in zip(o1[lo1:hi1], e1[lo1:hi1]):
-                        merged_d[int(oo)] = float(ee) - bo_near
+                        oo_i = int(oo)
+                        if check_eod and eod_by_sdo.get((st, oo_i), 0.0) > max_eod_ts:
+                            continue
+                        merged_d[oo_i] = float(ee) - bo_near
                 if tup_rn is not None:
                     orn, ern = tup_rn
                     lorn = int(np.searchsorted(orn, min_120, side="left"))
                     hirn = int(np.searchsorted(orn, ref_ord, side="left"))
                     for oo, ee in zip(orn[lorn:hirn], ern[lorn:hirn]):
-                        merged_d[int(oo)] = float(ee) - bo_near
+                        oo_i = int(oo)
+                        if check_eod and eod_by_sdo.get((st, oo_i), 0.0) > max_eod_ts:
+                            continue
+                        merged_d[oo_i] = float(ee) - bo_near
             elif tup_d1 is not None:
                 o1, e1 = tup_d1
                 lo1 = int(np.searchsorted(o1, min_120, side="left"))
                 hi1 = int(np.searchsorted(o1, ref_ord, side="left"))
                 for oo, ee in zip(o1[lo1:hi1], e1[lo1:hi1]):
-                    merged_d[int(oo)] = float(ee) - bo_near
+                    oo_i = int(oo)
+                    if check_eod and eod_by_sdo.get((st, oo_i), 0.0) > max_eod_ts:
+                        continue
+                    merged_d[oo_i] = float(ee) - bo_near
             if tup_lt is not None:
                 o0, e0 = tup_lt
                 lo0 = int(np.searchsorted(o0, min_120, side="left"))
                 hi0 = int(np.searchsorted(o0, ref_ord, side="left"))
                 for oo, ee in zip(o0[lo0:hi0], e0[lo0:hi0]):
-                    merged_d[int(oo)] = float(ee)
+                    oo_i = int(oo)
+                    if check_eod and eod_by_sdo.get((st, oo_i), 0.0) > max_eod_ts:
+                        continue
+                    merged_d[oo_i] = float(ee)
             if len(merged_d) < 4:
                 if st in v9_sb:
                     sb_p[st] = list(v9_sb[st])
@@ -1783,22 +1812,34 @@ def fit_station_sd_mult(batch: Batch, theta: np.ndarray, ref_day: date) -> tuple
 class SmoothUnitCopulaCalibrator:
     """Fast strictly causal (< ref_day) 4-param Smooth Monotone Gaussian-Copula CDF Recalibrator (C vs F units)."""
 
-    def __init__(self, half_life_days: float = 40.0, rel_weight: float = 6.0):
-        self.rows: list[tuple[int, bool, np.ndarray, np.ndarray, int, bool]] = []
+    def __init__(self, half_life_days: float = 40.0, rel_weight: float = 6.0, *, exact_kernel_grad: bool = False):
+        self.rows: list[tuple[Any, ...]] = []
         self.half_life = half_life_days
         self.rel_weight = rel_weight
+        self.exact_kernel_grad = bool(exact_kernel_grad)
         self._warm: dict[str, np.ndarray] = {}
         self._last_ord = -999999
+        self._last_max_eod_ts: float | None = None
         self._cached: dict[str, list[float]] = {}
 
-    def add_batch(self, day: str, batch: Batch, clo: np.ndarray, chi: np.ndarray) -> None:
+    def add_batch(
+        self,
+        day: str,
+        batch: Batch,
+        clo: np.ndarray,
+        chi: np.ndarray,
+        *,
+        eod_ts_by_row: Sequence[float] | None = None,
+    ) -> None:
         d_ord = date.fromisoformat(day).toordinal()
         for i in range(len(batch.records)):
             k = int(batch.mask[i].sum())
+            eod_i = float(eod_ts_by_row[i]) if (eod_ts_by_row is not None and i < len(eod_ts_by_row)) else None
             self.rows.append((
                 d_ord, bool(batch.is_f[i] > 0.5),
                 clo[i, :k].copy(), chi[i, :k].copy(),
                 int(batch.win[i]), bool(batch.ded_mask[i]),
+                eod_i,
             ))
 
     def _fit_sub(self, sub: list[tuple], ref_ord: int, prior_p: np.ndarray, x_init: np.ndarray, *, reg_strength: float) -> np.ndarray:
@@ -1881,7 +1922,16 @@ class SmoothUnitCopulaCalibrator:
                 if np.any(vk):
                     bias_vec = (kw_mat[:, vk] * d_fo[:, None]).sum(0) / ks_vec[vk]
                     rel += float(np.sum((ks_vec[vk] / RW_M_SUM) * (bias_vec ** 2)))
-                    g_qf += kw_mat[:, vk] @ (2.0 * bias_vec / RW_M_SUM)
+                    if self.exact_kernel_grad:
+                        # Exact derivative of sum_c (N_c^2 / S_c) / RW_M_SUM wrt q_i, including dk_ic/dq_i:
+                        diff_vk = diff_mat[:, vk] / widths[None, vk]
+                        coef = (
+                            2.0 * bias_vec[None, :]
+                            - diff_vk * (2.0 * d_fo[:, None] * bias_vec[None, :] - (bias_vec[None, :] ** 2))
+                        ) / RW_M_SUM
+                        g_qf += (kw_mat[:, vk] * coef).sum(1)
+                    else:
+                        g_qf += kw_mat[:, vk] @ (2.0 * bias_vec / RW_M_SUM)
                 arg_m = q.argmax(1)
                 mb = float(np.dot(rw, q[idx, arg_m] - (arg_m == W).astype(float)))
                 rel += 0.5 * (mb * mb)
@@ -1907,13 +1957,33 @@ class SmoothUnitCopulaCalibrator:
         res = minimize(obj_and_grad, x_init, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 28, "ftol": 1e-8})
         return res.x.copy()
 
-    def fit_as_of(self, ref_day: date, *, force: bool = False) -> dict[str, list[float]]:
+    def fit_as_of(
+        self,
+        ref_day: date,
+        *,
+        force: bool = False,
+        max_eod_ts: float | None = None,
+    ) -> dict[str, list[float]]:
         ref_ord = ref_day.toordinal()
-        past = [x for x in self.rows if (ref_ord - 75) <= x[0] < ref_ord and not x[5]]
+        if max_eod_ts is None:
+            past = [x for x in self.rows if (ref_ord - 75) <= x[0] < ref_ord and not x[5]]
+        else:
+            past = [
+                x for x in self.rows
+                if (ref_ord - 75) <= x[0] < ref_ord
+                and not x[5]
+                and (len(x) < 7 or x[6] is None or float(x[6]) <= max_eod_ts)
+            ]
         n_days = len({x[0] for x in past})
         if n_days < 14:
             return {}
-        if not force and (ref_ord - self._last_ord < 5) and self._cached:
+        if (
+            not force
+            and max_eod_ts is None
+            and self._last_max_eod_ts is None
+            and (ref_ord - self._last_ord < 5)
+            and self._cached
+        ):
             return self._cached
         zero = np.zeros(4, float)
         pg = self._fit_sub(past, ref_ord, zero, self._warm.get("glob", zero), reg_strength=0.14)
@@ -1925,6 +1995,7 @@ class SmoothUnitCopulaCalibrator:
             self._warm[u_key] = pu
             out[u_key] = [round(float(v), 6) for v in pu]
         self._last_ord = ref_ord
+        self._last_max_eod_ts = max_eod_ts
         self._cached = out
         return out
 
@@ -2363,6 +2434,31 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
                 var_v = max(0.0, float(m2) - mean_v * mean_v)
                 sd_v = max(0.25, math.sqrt(var_v))
                 fd_runs[(st_u, d_s, fam)].append((eff_k, str(ri_u), str(rc_r), mean_v, sd_v))
+        # Backfill `s3b_soft_cap_applied_c` for cached post-cutover (>= 2026-12-23) envelopes so live
+        # `v16`/`v17` envelopes that already applied `half_bucket_llshift_soft_cap_c` in SSOT are NEVER
+        # double-subtracted a second time.
+        try:
+            for r_chk in records:
+                if "s3b_soft_cap_applied_c" in r_chk:
+                    continue
+                d_chk = str(r_chk.get("day") or "")
+                if d_chk < "2026-12-23":
+                    r_chk["s3b_soft_cap_applied_c"] = 0.0
+                    continue
+                row_cap = conn.execute(
+                    "SELECT json_extract(lineage_json,'$.p0_ngr_json') FROM basket_probability_envelope"
+                    " WHERE station_id=? AND event_date=? AND decision_at_utc=? AND state='COMMITTED' AND +stage='P0' LIMIT 1",
+                    (str(r_chk.get("station") or "").upper(), d_chk, str(r_chk.get("decision_at_utc") or "")),
+                ).fetchone()
+                ngr_chk = _json(row_cap[0], {}) if (row_cap and row_cap[0]) else {}
+                cap_v = ngr_chk.get("half_bucket_llshift_soft_cap_c")
+                r_chk["s3b_soft_cap_applied_c"] = (
+                    round(float(cap_v), 4)
+                    if isinstance(cap_v, (int, float)) and not isinstance(cap_v, bool) and float(cap_v) > 0.0
+                    else 0.0
+                )
+        except sqlite3.Error:
+            pass
     finally:
         conn.close()
 
@@ -2438,7 +2534,13 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
             dcap = s3b_capped - ll_shift
             mu_fd = rm_raw + b_served
             sd_v = orig_sd
-            if is_post_mid_dec and (orig_mu < mu_fd - 1.5 or (orig_sd < 0.45 and abs(orig_mu - mu_fd) > 1.5)):
+            already_soft_capped = float(r.get("s3b_soft_cap_applied_c") or 0.0) > 1e-6
+            if already_soft_capped:
+                # Live `compile_native_ensemble_p0` (`>= v16`) already applied both full-day replacement
+                # and `soft_cap_llshift_c` to `orig_mu`; applying `dcap` again would double-subtract!
+                mu_v = orig_mu
+                n_native_kept += 1
+            elif is_post_mid_dec and (orig_mu < mu_fd - 1.5 or (orig_sd < 0.45 and abs(orig_mu - mu_fd) > 1.5)):
                 mu_v = mu_fd + dcap
                 if orig_sd < 0.45:
                     sd_v = max(orig_sd, rsd_raw)
@@ -2463,7 +2565,18 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
     }
 
 
-def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: bool = True, v17: bool = True) -> dict:
+def fit(
+    db: Path,
+    *,
+    now: datetime,
+    stations: list[str] | None,
+    days: int,
+    v16: bool = True,
+    v17: bool = True,
+    write_ledger: bool = True,
+    ledger_out_path: Path | None = None,
+    write_records_cache: bool = True,
+) -> dict:
     if v17:
         v16 = True
     from bayes_basket_target import listing_forecast_f as LF  # noqa: PLC0415
@@ -2573,7 +2686,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
                 cached_sd_hits += 1
                 cached_rec_hits += len(hit["records"])
                 records.extend(hit["records"])
-    if is_prod_db and cache_dirty:
+    if is_prod_db and cache_dirty and write_records_cache and stations is None:
         try:
             _write(RECORDS_CACHE_PATH, {"schema": "p0_ngr_records_cache_v1", "station_days": rec_cache})
         except Exception:  # noqa: BLE001
@@ -2747,8 +2860,10 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             ssot_db_path=DB,
             preloaded_station_days=preloaded_sdays,
         )
-        _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
-        payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)
+        target_ledger_path = ledger_out_path if ledger_out_path is not None else NGR.ANALOG_LEDGER_PATH_V17
+        if write_ledger and (stations is None or ledger_out_path is not None):
+            _write(target_ledger_path, ledger)
+        payload_out["analog_ledger_path"] = str(target_ledger_path)
         payload_out["v17_analog_shift"] = {
             "variant": PAS.VARIANT_V17_8,
             "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
@@ -2756,7 +2871,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             "ortho_hyperparams": dict(PAS.DEFAULT_V17_7_ORTHO_HYPERPARAMS),
             "static_base_path": str(NGR.STATIC_BASE_PATH_V17),
             "static_base_sha256": str(ledger["static_base_sha256"]),
-            "analog_ledger_path": str(NGR.ANALOG_LEDGER_PATH_V17),
+            "analog_ledger_path": str(target_ledger_path),
             "analog_ledger_sha256": str(ledger["content_sha256"]),
             "analog_ledger_ref_day": str(ledger["ref_day"]),
             "analog_ledger_station_count": int(ledger["station_count"]),
@@ -2815,7 +2930,18 @@ def archive_daily_p0_artifacts_and_committed_receipts(
 
         archive_dir.mkdir(parents=True, exist_ok=True)
         fit_gz = archive_dir / f"p0_fit_v17_{ref_day_str}.json.gz"
-        if not fit_gz.is_file():
+        should_write_fit_gz = not fit_gz.is_file()
+        if not should_write_fit_gz:
+            try:
+                with gzip.open(fit_gz, "rt", encoding="utf-8") as gzf_old:
+                    old_fit_doc = json.load(gzf_old)
+                old_n_rec = int((old_fit_doc or {}).get("n_records") or 0)
+                new_n_rec = int(fit_payload.get("n_records") or 0)
+                if new_n_rec > old_n_rec:
+                    should_write_fit_gz = True
+            except Exception:  # noqa: BLE001
+                should_write_fit_gz = True
+        if should_write_fit_gz:
             tmp_fgz = fit_gz.with_suffix(".gz.tmp")
             with gzip.open(tmp_fgz, "wt", encoding="utf-8") as gzf:
                 json.dump(fit_payload, gzf, sort_keys=True, separators=(",", ":"))
@@ -2826,7 +2952,16 @@ def archive_daily_p0_artifacts_and_committed_receipts(
             led_doc = json.loads(eff_led_path.read_text(encoding="utf-8"))
             led_ref = str(led_doc.get("ref_day") or ref_day_str)
             led_gz = archive_dir / f"p0_ledger_v17_{led_ref}.json.gz"
-            if not led_gz.is_file():
+            should_write_led_gz = not led_gz.is_file() or should_write_fit_gz
+            if not should_write_led_gz:
+                try:
+                    with gzip.open(led_gz, "rt", encoding="utf-8") as gzl_old:
+                        old_led_doc = json.load(gzl_old)
+                    if int(led_doc.get("station_count") or 0) > int((old_led_doc or {}).get("station_count") or 0):
+                        should_write_led_gz = True
+                except Exception:  # noqa: BLE001
+                    should_write_led_gz = True
+            if should_write_led_gz:
                 tmp_lgz = led_gz.with_suffix(".gz.tmp")
                 with gzip.open(tmp_lgz, "wt", encoding="utf-8") as gzl:
                     json.dump(led_doc, gzl, sort_keys=True, separators=(",", ":"))
@@ -3035,7 +3170,35 @@ def main() -> int:
         return 0
     out_path: Path = args.out or NGR.FIT_ARTIFACT_PATH_V17
     stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()] or None
-    payload = fit(args.db, now=datetime.now(timezone.utc), stations=stations, days=args.days, v16=True, v17=True)
+    try:
+        resolved_out = out_path.resolve()
+        is_prod_out = resolved_out in (
+            NGR.FIT_ARTIFACT_PATH.resolve(),
+            NGR.FIT_ARTIFACT_PATH_V16.resolve(),
+            NGR.FIT_ARTIFACT_PATH_V17.resolve(),
+        )
+    except OSError:
+        is_prod_out = False
+    if not args.dry_run and is_prod_out and stations is not None:
+        raise SystemExit(
+            "REFUSED_PARTIAL_STATION_PRODUCTION_OVERWRITE: pass --dry-run or --out <sandbox_path> when --stations subset is specified"
+        )
+    custom_ledger_out = (
+        NGR.ANALOG_LEDGER_PATH_V17
+        if is_prod_out
+        else out_path.with_name(f"{out_path.stem}_analog_ledger.json")
+    )
+    payload = fit(
+        args.db,
+        now=datetime.now(timezone.utc),
+        stations=stations,
+        days=args.days,
+        v16=True,
+        v17=True,
+        write_ledger=bool(not args.dry_run),
+        ledger_out_path=custom_ledger_out,
+        write_records_cache=bool(not args.dry_run and is_prod_out and stations is None),
+    )
     wf = payload["walk_forward"]
     print(json.dumps({"schema": payload["schema"], "n_records": payload["n_records"], "n_days": payload["n_days"],
                       "df": payload["df"], "theta": dict(zip(NGR.THETA_NAMES, payload["theta"])),
@@ -3044,19 +3207,10 @@ def main() -> int:
     if not args.dry_run:
         _write(out_path, payload)
         print(f"wrote {out_path}")
-        try:
-            resolved_out = out_path.resolve()
-            is_prod_out = resolved_out in (
-                NGR.FIT_ARTIFACT_PATH.resolve(),
-                NGR.FIT_ARTIFACT_PATH_V16.resolve(),
-                NGR.FIT_ARTIFACT_PATH_V17.resolve(),
-            )
-        except OSError:
-            is_prod_out = False
         if is_prod_out and not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 arc_info = archive_daily_p0_artifacts_and_committed_receipts(
-                    fit_payload=payload, fit_path=out_path, ssot_db=args.db,
+                    fit_payload=payload, fit_path=out_path, ledger_path=custom_ledger_out, ssot_db=args.db,
                 )
                 print(
                     f"archived daily P0 snapshot ({arc_info['ref_day']}) + "

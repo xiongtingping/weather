@@ -637,17 +637,32 @@ def extract_native_shape_from_conn(
     marks = ','.join('?' * len(sys_ids))
     from .regional_point_lane import retired_cell_row  # noqa: PLC0415
 
-    rows = conn.execute(
-        f'SELECT station_id, target_local_date, ensemble_system_id, run_init_utc,'
-        f' knowable_at_utc, hourly_c_json, content_sha256, extraction_version'
-        f' FROM calibration_regional_point_run'
-        f' WHERE station_id=? AND target_local_date=?'
-        f' AND ensemble_system_id IN ({marks})'
-        f" AND knowable_at_utc IS NOT NULL AND knowable_at_utc != ''"
-        f' AND hourly_c_json IS NOT NULL'
-        f' LIMIT {MAX_SHAPE_ROWS + 1}',
-        (station_id, event_date, *sys_ids),
-    ).fetchall()
+    try:
+        rows = conn.execute(
+            f'SELECT station_id, target_local_date, ensemble_system_id, run_init_utc,'
+            f' knowable_at_utc, hourly_c_json, content_sha256, extraction_version'
+            f' FROM calibration_regional_point_run'
+            f' WHERE station_id=? AND target_local_date=?'
+            f' AND ensemble_system_id IN ({marks})'
+            f" AND knowable_at_utc IS NOT NULL AND knowable_at_utc != ''"
+            f' AND COALESCE(active_for_serving, 1) = 1'
+            f' AND COALESCE(cell_evidence_held, 0) = 0'
+            f' AND hourly_c_json IS NOT NULL'
+            f' LIMIT {MAX_SHAPE_ROWS + 1}',
+            (station_id, event_date, *sys_ids),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = conn.execute(
+            f'SELECT station_id, target_local_date, ensemble_system_id, run_init_utc,'
+            f' knowable_at_utc, hourly_c_json, content_sha256, extraction_version'
+            f' FROM calibration_regional_point_run'
+            f' WHERE station_id=? AND target_local_date=?'
+            f' AND ensemble_system_id IN ({marks})'
+            f" AND knowable_at_utc IS NOT NULL AND knowable_at_utc != ''"
+            f' AND hourly_c_json IS NOT NULL'
+            f' LIMIT {MAX_SHAPE_ROWS + 1}',
+            (station_id, event_date, *sys_ids),
+        ).fetchall()
     if len(rows) > MAX_SHAPE_ROWS:
         raise ContractError('MOS_NATIVE_SHAPE_ROW_CAP')
     runs = [
