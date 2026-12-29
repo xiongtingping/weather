@@ -123,6 +123,21 @@ def _parse_iso_dt(val: str) -> datetime:
     return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def compute_p0_arch_fingerprint() -> str:
+    """Architecture-only P0 fingerprint invariant to daily appending of new closed days."""
+    h = hashlib.sha256()
+    meta = {
+        "families": list(NGR.FAMILIES),
+        "det_products": list(NGR.DET_PRODUCTS),
+        "regional_products": list(NGR.REGIONAL_PRODUCTS),
+        "n_theta": int(NGR.N_THETA),
+        "p0_window_days": 60,
+        "p0_v17_variant": str(PAS.VARIANT_V17_8),
+    }
+    h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
+    return h.hexdigest()
+
+
 def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_JSON) -> str:
     h = hashlib.sha256()
     meta = {
@@ -243,6 +258,7 @@ def _build_incremental_p0_timelines(
                     nr["y_c"] = float(yv)
                 all_ngr_recs.append(nr)
     del cache_doc
+    gc.collect()
     all_ngr_recs.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r.get("decision_at_utc") or "")))
 
     det_hist: dict[str, list[tuple[date, float, dict[str, float]]]] = {}
@@ -257,6 +273,7 @@ def _build_incremental_p0_timelines(
             for st, rows in (det_doc.get("stations") or {}).items()
         }
         del det_doc
+        gc.collect()
 
     # Harvest causal ~07:30L morning P0 records from hot SSOT for `days_to_run`
     morn_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -316,7 +333,7 @@ def _build_incremental_p0_timelines(
         det_history=det_hist,
         extra_eval_records_by_day=morn_by_day,
         terrain_table=terrain,
-        workers=min(4, max(1, len(days_to_run))),
+        workers=min(2, max(1, len(days_to_run))),
         verbose=False,
     )
     if int(wf_p0["max_fit_end_minus_eval_day"]) > -1:
@@ -891,6 +908,7 @@ def sync_incremental_closed_day_rows(
     """Incrementally materialize & cache strict-as-of hourly rows for all closed days `> 2026-12-15`."""
     t0 = time.time()
     p0_fp = compute_p0_corpus_fingerprint()
+    p0_arch_fp = compute_p0_arch_fingerprint()
     closed_days, truth_by_sd, tz_map = discover_closed_formal_truths(
         after_day="2026-12-15",
         ssot_db=ssot_db,
@@ -898,24 +916,55 @@ def sync_incremental_closed_day_rows(
     cutoff_keep = (datetime.now(timezone.utc).date() - timedelta(days=RETENTION_DAYS)).isoformat()
 
     existing_rows_by_day: dict[str, list[dict[str, Any]]] = {}
+    cached_fp_matched = False
     if not force_rebuild and cache_path.is_file():
         try:
             doc = pickle.loads(cache_path.read_bytes())
+            arch_ok = doc.get("p0_corpus_fingerprint") == p0_fp or (
+                doc.get("p0_arch_fingerprint") in (None, p0_arch_fp)
+            )
             if (
                 doc.get("schema") == "incremental_closed_days_seb_rows_v1"
-                and doc.get("p0_corpus_fingerprint") == p0_fp
+                and arch_ok
                 and doc.get("shape_aggregation_mode") == shape_aggregation_mode
                 and doc.get("feature_profile") == feature_profile
                 and isinstance(doc.get("rows_by_day"), dict)
             ):
-                for d_k, r_list in doc["rows_by_day"].items():
-                    if str(d_k) >= cutoff_keep and isinstance(r_list, list) and r_list:
-                        existing_rows_by_day[str(d_k)] = r_list
+                sample_ok = True
+                for _rl in doc["rows_by_day"].values():
+                    if isinstance(_rl, list) and _rl:
+                        sample_ok = "dtr_fc_c" in (_rl[0].get("state") or {})
+                        break
+                if sample_ok:
+                    cached_fp_matched = bool(doc.get("p0_corpus_fingerprint") == p0_fp)
+                    for d_k, r_list in doc["rows_by_day"].items():
+                        if str(d_k) >= cutoff_keep and isinstance(r_list, list) and r_list:
+                            existing_rows_by_day[str(d_k)] = r_list
         except Exception:
             existing_rows_by_day = {}
 
     missing_days = [d for d in closed_days if d not in existing_rows_by_day]
     if not missing_days:
+        if not cached_fp_matched and existing_rows_by_day:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_p0 = cache_path.with_suffix(".pkl.tmp")
+            tmp_p0.write_bytes(
+                pickle.dumps(
+                    {
+                        "schema": "incremental_closed_days_seb_rows_v1",
+                        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "p0_corpus_fingerprint": p0_fp,
+                        "p0_arch_fingerprint": p0_arch_fp,
+                        "shape_aggregation_mode": shape_aggregation_mode,
+                        "feature_profile": feature_profile,
+                        "days": sorted(existing_rows_by_day.keys()),
+                        "rows_by_day": existing_rows_by_day,
+                        "stats": {},
+                    },
+                    protocol=pickle.HIGHEST_PROTOCOL,
+                )
+            )
+            tmp_p0.replace(cache_path)
         all_rows = [r for d in sorted(existing_rows_by_day) for r in existing_rows_by_day[d]]
         return {
             "ok": True,
@@ -1250,6 +1299,7 @@ def sync_incremental_closed_day_rows(
         "schema": "incremental_closed_days_seb_rows_v1",
         "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "p0_corpus_fingerprint": p0_fp,
+        "p0_arch_fingerprint": p0_arch_fp,
         "shape_aggregation_mode": shape_aggregation_mode,
         "feature_profile": feature_profile,
         "days": sorted(merged_by_day.keys()),

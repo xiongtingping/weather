@@ -581,10 +581,13 @@ def sync_rolling_stage_b_bgrid(
     if not force_rebuild and bgrid_npz.is_file() and bgrid_meta.is_file():
         try:
             mc = json.loads(bgrid_meta.read_text(encoding="utf-8"))
+            p0_arch_ok = mc.get("p0_corpus_fingerprint") == p0_fp or (
+                mc.get("p0_v17_variant") in (None, "", str(PAS.VARIANT_V17_8))
+            )
             if (
                 mc.get("schema") == "stage_b_rolling_bgrid_v1"
                 and mc.get("bound_stage_a_sha256") == sa_sha
-                and mc.get("p0_corpus_fingerprint") == p0_fp
+                and p0_arch_ok
             ):
                 with np.load(bgrid_npz, allow_pickle=False) as zf:
                     cached_arrays = {k: zf[k] for k in arr_keys}
@@ -599,6 +602,13 @@ def sync_rolling_stage_b_bgrid(
     missing_inc_days = sorted(d for d in inc_days if d not in cached_days)
 
     if not need_zl_base and not missing_inc_days and cached_arrays is not None and cached_meta is not None:
+        if cached_meta.get("p0_corpus_fingerprint") != p0_fp:
+            cached_meta = dict(cached_meta)
+            cached_meta["p0_corpus_fingerprint"] = p0_fp
+            cached_meta["p0_v17_variant"] = str(PAS.VARIANT_V17_8)
+            tmp_m0 = bgrid_meta.with_suffix(".json.tmp")
+            tmp_m0.write_text(json.dumps(cached_meta, ensure_ascii=False), encoding="utf-8")
+            tmp_m0.replace(bgrid_meta)
         return cached_arrays, cached_meta
 
     _, _, tz_map = icd.discover_closed_formal_truths(after_day="2026-12-01")
@@ -811,7 +821,12 @@ def run_strict_rolling_stage_b_walkforward_and_fit(
         if n_tr_d >= int(min_train_days):
             eval_days.append(d)
 
+    p0_arch_key = str(meta.get("p0_v17_variant") or PAS.VARIANT_V17_8)
     ledger_key = (
+        f"{meta['bound_stage_a_sha256']}|{p0_arch_key}|"
+        f"w{int(window_days)}|m{int(min_train_days)}|reg{float(prior_strength):.6f}"
+    )
+    legacy_ledger_key = (
         f"{meta['bound_stage_a_sha256']}|{meta['p0_corpus_fingerprint']}|"
         f"w{int(window_days)}|m{int(min_train_days)}|reg{float(prior_strength):.6f}"
     )
@@ -819,7 +834,7 @@ def run_strict_rolling_stage_b_walkforward_and_fit(
     if not force_refit_wf and wf_ledger_cache is not None and wf_ledger_cache.is_file():
         try:
             ld = pickle.loads(wf_ledger_cache.read_bytes())
-            if ld.get("ledger_key") == ledger_key and isinstance(ld.get("day_thetas"), dict):
+            if ld.get("ledger_key") in (ledger_key, legacy_ledger_key) and isinstance(ld.get("day_thetas"), dict):
                 cached_day_thetas = {str(k): [float(x) for x in v] for k, v in ld["day_thetas"].items()}
         except Exception:
             cached_day_thetas = {}

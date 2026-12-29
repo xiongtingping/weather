@@ -1139,14 +1139,18 @@ def run_strict_60d_p0_v17_7_walkforward(
         })
         gc.collect()
         gc.freeze()
-        if verbose:
-            print(f"  [P0 60d Judge] Parallel Stage-1 ({len(eval_days_sorted)}d across {len(chunks)} forked workers)...", flush=True)
-        day_results: list[dict[str, Any]] = []
-        mp_ctx = mp.get_context("fork")
-        with cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=mp_ctx) as ex:
-            for chunk_out in ex.map(_p0_wf_worker_chunk, chunks):
-                day_results.extend(chunk_out)
-        _P0_WF_G.clear()
+        try:
+            if verbose:
+                print(f"  [P0 60d Judge] Parallel Stage-1 ({len(eval_days_sorted)}d across {len(chunks)} forked workers)...", flush=True)
+            day_results: list[dict[str, Any]] = []
+            mp_ctx = mp.get_context("fork")
+            with cf.ProcessPoolExecutor(max_workers=len(chunks), mp_context=mp_ctx) as ex:
+                for chunk_out in ex.map(_p0_wf_worker_chunk, chunks):
+                    day_results.extend(chunk_out)
+        finally:
+            _P0_WF_G.clear()
+            if hasattr(gc, "unfreeze"):
+                gc.unfreeze()
         day_results.sort(key=lambda x: x["day"])
 
         wn3_i = list(NGR.FAMILIES).index("GOOGLE_WN3")

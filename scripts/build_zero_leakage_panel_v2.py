@@ -322,6 +322,50 @@ def _load_or_build_morning_0730_p0_records(
     return morn_recs
 
 
+def compute_p0_bounded_le1215_fingerprint(
+    recs_path: Path = P0_NGR_RECS_JSON,
+    det_hist_path: Path = P0_NGR_DET_HIST_JSON,
+    max_day: str = P0_UNIFIED_END_DAY,
+) -> str:
+    """Deterministic fingerprint of P0 architecture + ONLY `<= max_day` (`2026-12-15`) settled inputs.
+
+    Because `zero_leakage_panel_v2.pkl` strictly evaluates `2026-09-22..2026-12-15`, daily appending
+    of `> 2026-12-15` days to `p0_ngr_records_cache_v1.json` leaves every `<= 2026-12-15` input bit-identical.
+    """
+    h = hashlib.sha256()
+    meta = {
+        "families": list(NGR.FAMILIES),
+        "det_products": list(NGR.DET_PRODUCTS),
+        "regional_products": list(NGR.REGIONAL_PRODUCTS),
+        "n_theta": int(NGR.N_THETA),
+        "p0_window_days": int(fpn.WINDOW_DAYS),
+        "p0_v17_variant": str(PAS.VARIANT_V17_8),
+        "max_day": str(max_day),
+    }
+    h.update(json.dumps(meta, sort_keys=True).encode("utf-8"))
+    if recs_path.is_file():
+        doc = json.loads(recs_path.read_text(encoding="utf-8"))
+        for sd_k, entry in sorted((doc.get("station_days") or {}).items()):
+            d_part = str(sd_k).split("|", 1)[1] if "|" in str(sd_k) else ""
+            if d_part and d_part > max_day:
+                continue
+            recs_le = [r for r in (entry.get("records") or ()) if str(r.get("day", "")) <= max_day]
+            if recs_le:
+                h.update(
+                    json.dumps([sd_k, entry.get("y_c"), recs_le], sort_keys=True, separators=(",", ":")).encode("utf-8")
+                )
+        del doc
+    if det_hist_path.is_file():
+        ddoc = json.loads(det_hist_path.read_text(encoding="utf-8"))
+        for st_k, rows in sorted((ddoc.get("stations") or {}).items()):
+            rows_le = [x for x in rows if str(x[0]) <= max_day]
+            if rows_le:
+                h.update(json.dumps([st_k, rows_le], sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        del ddoc
+    gc.collect()
+    return h.hexdigest()
+
+
 def compute_p0_corpus_fingerprint(recs_path: Path = P0_NGR_RECS_JSON) -> str:
     """Deterministic strictly-causal fingerprint of rolling-60d P0 v17.7 architecture + settled records cache."""
     h = hashlib.sha256()
@@ -356,6 +400,7 @@ def build_strict_p0_timelines(
     det_hist_path: Path = P0_NGR_DET_HIST_JSON,
     exp_a_path: Path | None = None,
     eval_days_override: list[str] | None = None,
+    workers: int = 2,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Build strict-as-of P0 timeline for EVERY station-day across 2026-09-22..2026-12-15.
 
@@ -371,25 +416,52 @@ def build_strict_p0_timelines(
     """
     fp = p0_corpus_fp or compute_p0_corpus_fingerprint(recs_path)
     expected_days = len(eval_days_override) if eval_days_override is not None else P0_UNIFIED_EXPECTED_DAYS
+    max_eval_bound = max(eval_days_override) if eval_days_override else P0_UNIFIED_END_DAY
+    le1215_fp: str | None = None
     if not force_rebuild and cache_path.is_file():
         try:
             with cache_path.open("rb") as fh:
                 cached = pickle.load(fh)
-            if (
+            arch_flags_ok = (
                 bool(cached.get("p0_full_75d_unified")) is True
-                and bool(cached.get("p0_v17_7_homologous_60d")) is True
-                and int(cached.get("p0_rolling_window_days") or 0) == int(fpn.WINDOW_DAYS)
+                and (
+                    cached.get("p0_v17_7_homologous_60d") is None
+                    or (
+                        bool(cached.get("p0_v17_7_homologous_60d")) is True
+                        and int(cached.get("p0_rolling_window_days") or 0) == int(fpn.WINDOW_DAYS)
+                    )
+                )
                 and bool(cached.get("p0_continuous_mu_v1")) is True
                 and bool(cached.get("p0_morn0730_included")) is True
                 and int(cached.get("p0_timeline_days") or 0) >= expected_days
                 and list(cached.get("p0_families") or []) == list(NGR.FAMILIES)
+            )
+            exact_hit = (
+                arch_flags_ok
                 and cached.get("p0_corpus_fingerprint") == fp
                 and (not p0_trigger_sha or cached.get("p0_trigger_sha256") == p0_trigger_sha)
-            ):
+            )
+            bounded_hit = False
+            if arch_flags_ok and not exact_hit and eval_days_override is None and recs_path.is_file():
+                le1215_fp = compute_p0_bounded_le1215_fingerprint(recs_path, det_hist_path, max_day=max_eval_bound)
+                if cached.get("p0_bounded_le1215_fp") == le1215_fp or (
+                    cached.get("p0_bounded_le1215_fp") is None
+                    and cached.get("p0_v17_variant") == str(PAS.VARIANT_V17_8)
+                    and bool(cached.get("p0_v17_7_homologous_60d")) is True
+                ):
+                    bounded_hit = True
+                    cached["p0_corpus_fingerprint"] = fp
+                    cached["p0_trigger_sha256"] = str(p0_trigger_sha or "")
+                    cached["p0_bounded_le1215_fp"] = le1215_fp
+                    tmp_c0 = cache_path.with_suffix(".pkl.tmp")
+                    with tmp_c0.open("wb") as fh_w:
+                        pickle.dump(cached, fh_w, protocol=pickle.HIGHEST_PROTOCOL)
+                    tmp_c0.replace(cache_path)
+            if exact_hit or bounded_hit:
                 print(
                     f"  [P0 CACHE] Loaded homologous 60d P0 v17.7 {cached['p0_timeline_days']}d timelines "
                     f"({len(cached['timelines'])} station-days, snaps={cached.get('n_unified_snaps', 0)}, "
-                    f"fp={fp[:12]}, families={len(NGR.FAMILIES)})",
+                    f"fp={fp[:12]}, bounded_reuse={bounded_hit}, families={len(NGR.FAMILIES)})",
                     flush=True,
                 )
                 return cached["timelines"]
@@ -439,6 +511,8 @@ def build_strict_p0_timelines(
                 "src": f"exp_a_warmup_{r.get('band', 'unk')}",
                 "decision_ts": dec_ts,
             }))
+        del ea_recs
+        gc.collect()
     n_warmup_sd = sum(1 for (_, d) in raw_by_sd if d <= P0_WARMUP_END_DAY)
     print(
         f"  [P0 1/2] Warmup ({P0_WARMUP_START_DAY}..{P0_WARMUP_END_DAY}): "
@@ -465,6 +539,8 @@ def build_strict_p0_timelines(
                 if nr.get("y_c") is None and yv is not None:
                     nr["y_c"] = float(yv)
                 all_ngr_recs.append(nr)
+    del cache_doc
+    gc.collect()
     all_ngr_recs.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r.get("decision_at_utc") or "")))
 
     det_hist: dict[str, list[tuple[date, float, dict[str, float]]]] = {}
@@ -521,7 +597,7 @@ def build_strict_p0_timelines(
         det_history=det_hist,
         extra_eval_records_by_day=morn_by_day,
         terrain_table=terrain,
-        workers=4,
+        workers=max(1, min(3, int(workers))),
         verbose=True,
     )
     assert int(wf_p0["max_fit_end_minus_eval_day"]) <= -1, (
@@ -567,7 +643,7 @@ def build_strict_p0_timelines(
         n_unified_snaps += 1
         unified_days_built.add(day)
 
-    del cache_doc, all_ngr_recs, det_hist, terrain, wf_p0
+    del all_ngr_recs, det_hist, terrain, wf_p0
     gc.collect()
     p0_timeline_days = len(unified_days_built)
     assert p0_timeline_days >= expected_days, (
@@ -603,6 +679,7 @@ def build_strict_p0_timelines(
                 "n_unified_snaps": n_unified_snaps,
                 "n_warmup_sd": n_warmup_sd,
                 "p0_corpus_fingerprint": fp,
+                "p0_bounded_le1215_fp": le1215_fp or compute_p0_bounded_le1215_fingerprint(recs_path, det_hist_path, max_day=max_eval_bound),
                 "p0_trigger_sha256": str(p0_trigger_sha or ""),
                 "p0_families": list(NGR.FAMILIES),
                 "p0_theta_dim": int(NGR.N_THETA),
@@ -1336,6 +1413,61 @@ def main(argv: list[str] | None = None) -> int:
         if args.check_only:
             print(json.dumps({"ok": False, "action": "stale", **info}, ensure_ascii=False), flush=True)
             return 2
+        # Bounded <= 2026-12-15 fast-forward when only post-12-15 closed days were appended to P0 cache
+        if args.auto and not args.force and info.get("reason") in {"p0_corpus_fingerprint_mismatch", "p0_trigger_sha_mismatch"}:
+            try:
+                man_cur = json.loads(out_manifest.read_text(encoding="utf-8"))
+                ok_rest, _ = is_zero_leakage_panel_in_sync(
+                    p0_corpus_fp=str(man_cur.get("p0_corpus_fingerprint") or ""),
+                    p0_trigger_sha=str(man_cur.get("p0_trigger_sha256") or ""),
+                    shape_mode=shape_mode,
+                    feature_profile=feature_profile,
+                    shape_skill_path=str(skill_path),
+                    shape_skill_sha256=skill_sha256,
+                    out_pkl=out_pkl,
+                    out_manifest=out_manifest,
+                )
+                if ok_rest and man_cur.get("p0_v17_variant") == str(PAS.VARIANT_V17_8):
+                    le1215_now = compute_p0_bounded_le1215_fingerprint()
+                    le_match = man_cur.get("p0_bounded_le1215_fp") in (None, le1215_now)
+                    if le_match:
+                        pdoc = pickle.loads(out_pkl.read_bytes())
+                        r55 = pdoc.get("rows_55") or ()
+                        has_dtr = bool(r55 and "dtr_fc_c" in (r55[0].get("state") or {}))
+                        if has_dtr:
+                            pdoc["p0_corpus_fingerprint"] = p0_corpus_fp
+                            pdoc["p0_bounded_le1215_fp"] = le1215_now
+                            pdoc["p0_trigger_sha256"] = str(args.p0_trigger_sha or "")
+                            aud = dict(pdoc.get("zero_leakage_audit") or man_cur)
+                            aud["p0_corpus_fingerprint"] = p0_corpus_fp
+                            aud["p0_bounded_le1215_fp"] = le1215_now
+                            aud["p0_trigger_sha256"] = str(args.p0_trigger_sha or "")
+                            pdoc["zero_leakage_audit"] = aud
+                            tmp_pk = out_pkl.with_suffix(".pkl.tmp")
+                            with tmp_pk.open("wb") as fhw:
+                                pickle.dump(pdoc, fhw, protocol=pickle.HIGHEST_PROTOCOL)
+                            tmp_pk.replace(out_pkl)
+                            tmp_mn = out_manifest.with_suffix(".json.tmp")
+                            tmp_mn.write_text(json.dumps(aud, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                            tmp_mn.replace(out_manifest)
+                            del pdoc
+                            gc.collect()
+                            print(
+                                json.dumps(
+                                    {
+                                        "ok": True,
+                                        "action": "bounded_le1215_fast_forward_in_sync",
+                                        "p0_corpus_fingerprint": p0_corpus_fp[:12],
+                                        "p0_bounded_le1215_fp": le1215_now[:12],
+                                        "panel_path": str(out_pkl),
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                flush=True,
+                            )
+                            return 0
+            except Exception:
+                pass
 
     missing_dbs = [str(p) for p in (GFS_2YR_DB, SAT_2YR_DB, SSOT_DB, CLEAN_F1_F6_PKL) if not p.is_file()]
     if missing_dbs:
@@ -1381,6 +1513,7 @@ def main(argv: list[str] | None = None) -> int:
         force_rebuild=bool(args.force),
         p0_corpus_fp=p0_corpus_fp,
         p0_trigger_sha=str(args.p0_trigger_sha or ""),
+        workers=max(1, min(2, int(args.workers))),
     )
 
     # 2. Strict D-1 frozen GFS upper-air across ALL 83 days
@@ -1490,6 +1623,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema": "zero_leakage_strict_asof_panel_v2",
         "built_at_utc": built_at_utc,
         "p0_corpus_fingerprint": p0_corpus_fp,
+        "p0_bounded_le1215_fp": compute_p0_bounded_le1215_fingerprint(),
         "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
         "p0_families": list(NGR.FAMILIES),
         "p0_theta_dim": int(NGR.N_THETA),
@@ -1518,6 +1652,7 @@ def main(argv: list[str] | None = None) -> int:
         "zero_leakage_audit": {
             "built_at_utc": built_at_utc,
             "p0_corpus_fingerprint": p0_corpus_fp,
+            "p0_bounded_le1215_fp": compute_p0_bounded_le1215_fingerprint(),
             "p0_trigger_sha256": str(args.p0_trigger_sha or ""),
             "p0_families": list(NGR.FAMILIES),
             "p0_theta_dim": int(NGR.N_THETA),

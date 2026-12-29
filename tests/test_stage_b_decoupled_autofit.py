@@ -256,3 +256,46 @@ def test_runtime_and_l2_panel_sync_hooks_respect_decoupled_stage_b_pointer(
 
         active_info = b29.resolve_active_seb_artifact()
         assert active_info["stage_b_fit_sha256"] == real_fit_doc["content_sha256"]
+
+
+def test_bounded_le1215_p0_fingerprint_invariance_to_post_cutoff_daily_appends(tmp_path: Path) -> None:
+    from bayes_basket_target import incremental_closed_days as icd
+    import build_zero_leakage_panel_v2 as bzlp
+
+    recs_p = tmp_path / "p0_recs.json"
+    det_p = tmp_path / "p0_det.json"
+    base_doc = {
+        "station_days": {
+            "KSFO|2026-12-15": {
+                "y_c": 16.2,
+                "records": [{"day": "2026-12-15", "band": "near", "y_c": 16.2}],
+            }
+        }
+    }
+    det_doc = {"stations": {"KSFO": [["2026-12-15", 16.2, {"ECMWF_IFS": 16.0}]]}}
+    recs_p.write_text(json.dumps(base_doc), encoding="utf-8")
+    det_p.write_text(json.dumps(det_doc), encoding="utf-8")
+
+    fp_le_0 = bzlp.compute_p0_bounded_le1215_fingerprint(recs_p, det_p, max_day="2026-12-15")
+    fp_all_0 = bzlp.compute_p0_corpus_fingerprint(recs_p)
+
+    # Appending newly closed > 2026-12-15 days rotates full corpus fp, while bounded <=12-15 fp stays bit-identical
+    base_doc["station_days"]["KSFO|2026-12-28"] = {
+        "y_c": 14.8,
+        "records": [{"day": "2026-12-28", "band": "near", "y_c": 14.8}],
+    }
+    det_doc["stations"]["KSFO"].append(["2026-12-28", 14.8, {"ECMWF_IFS": 15.1}])
+    recs_p.write_text(json.dumps(base_doc), encoding="utf-8")
+    det_p.write_text(json.dumps(det_doc), encoding="utf-8")
+
+    fp_le_1 = bzlp.compute_p0_bounded_le1215_fingerprint(recs_p, det_p, max_day="2026-12-15")
+    fp_all_1 = bzlp.compute_p0_corpus_fingerprint(recs_p)
+    assert fp_all_1 != fp_all_0
+    assert fp_le_1 == fp_le_0
+    assert len(icd.compute_p0_arch_fingerprint()) == 64
+
+    # Mutating any <= 2026-12-15 record MUST rotate the bounded <=12-15 fingerprint
+    base_doc["station_days"]["KSFO|2026-12-15"]["y_c"] = 16.5
+    recs_p.write_text(json.dumps(base_doc), encoding="utf-8")
+    fp_le_2 = bzlp.compute_p0_bounded_le1215_fingerprint(recs_p, det_p, max_day="2026-12-15")
+    assert fp_le_2 != fp_le_0
