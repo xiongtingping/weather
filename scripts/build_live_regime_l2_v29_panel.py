@@ -692,12 +692,13 @@ def build_l2_panel_for_artifact(
                         s_feat["x_scale_v12_v34"] = [_x8, _x9, 0.0, float(_xv[3]), float(_x12), 0.0, 0.0]
                 _cut_ts_hyd = r.get("cutoff_ts")
                 if _cut_ts_hyd is not None:
+                    _obs_ceil_hyd = float(_cut_ts_hyd) - 60.0
                     if _kt_store_mod is not None:
                         try:
                             _kt_store_mod.hydrate_v37_1_live_state_ro_safe(
                                 s_feat,
                                 station_id=st,
-                                obs_utc=float(_cut_ts_hyd),
+                                obs_utc=_obs_ceil_hyd,
                                 kt_ring_db_path=_kt_eval_db,
                             )
                         except Exception:
@@ -709,7 +710,7 @@ def build_l2_panel_for_artifact(
                                 s_feat,
                                 station_id=st,
                                 target_local_date=str(day),
-                                obs_utc=float(_cut_ts_hyd),
+                                obs_utc=_obs_ceil_hyd,
                                 timezone_name=_tz_hyd,
                                 rmax_c=hb_src,
                                 reports=None,
@@ -855,15 +856,35 @@ def build_l2_panel_for_artifact(
                         s0_new = sum(p0_u_new)
                         if s0_new > 1e-12:
                             p0_u_new = [x / s0_new for x in p0_u_new]
-                            p0_mu_new = float(p0_it["p0_mu"])
                             ivd_b = dict(zip(ord_b, list(meta_sd["intervals"])))
+                            is_v4_p5_re = str(art.get("shape_mode") or "").strip().lower() in ("v4_p5", "delta_stitch_v4_p5")
+                            p0_mu_new = (
+                                float(
+                                    seb_p1.compute_discrete_bucket_expectation_c(
+                                        ordered_buckets=ord_b,
+                                        bucket_intervals_c=ivd_b,
+                                        probabilities_vec=p0_u_new,
+                                    )
+                                )
+                                if is_v4_p5_re
+                                else float(p0_it["p0_mu"])
+                            )
+                            old_p0_mu = float(kw_b.get("p0_mu_c", cand_fr.get("p0_mu_c", p0_mu_new)))
+                            dp0_re = p0_mu_new - old_p0_mu
+                            kw_b_upd = dict(kw_b)
+                            kw_b_upd["p0_mu_c"] = p0_mu_new
+                            if "c_fut_max_c" in kw_b_upd and kw_b_upd["c_fut_max_c"] is not None:
+                                kw_b_upd["c_fut_max_c"] = float(kw_b_upd["c_fut_max_c"]) + dp0_re
+                            if "t_dev_c" in kw_b_upd and kw_b_upd["t_dev_c"] is not None:
+                                kw_b_upd["t_dev_c"] = float(kw_b_upd["t_dev_c"]) - dp0_re
+                            if kw_b_upd.get("t_dev_01_c") is not None:
+                                kw_b_upd["t_dev_01_c"] = float(kw_b_upd["t_dev_01_c"]) - dp0_re
                             kw_new = {
-                                **kw_b,
+                                **kw_b_upd,
                                 "artifact": art,
                                 "ordered_buckets": ord_b,
                                 "bucket_intervals_c": ivd_b,
                                 "prior_p0": p0_u_new,
-                                "p0_mu_c": p0_mu_new,
                             }
                             res_new = seb_p1.infer(**kw_new)
                             pseb_new = list(res_new["canonical_pseb_vec"])
@@ -874,8 +895,6 @@ def build_l2_panel_for_artifact(
                                     probabilities_vec=pseb_new,
                                 )
                             )
-                            kw_b_upd = dict(kw_b)
-                            kw_b_upd["p0_mu_c"] = p0_mu_new
                             ov_fr = sync_clob_replay_frame(
                                 cand_fr,
                                 ordered_buckets=ord_b,

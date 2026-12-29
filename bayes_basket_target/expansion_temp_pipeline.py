@@ -1106,7 +1106,18 @@ def build_single_intraday_sbl_frame(
         return None
     r_min_c = min(pt[1] for pt in past)
     last_h, last_tc, last_raw = past[-1]
-    r_res_c = 0.1 if (" RMK " in last_raw and (" T0" in last_raw or " T1" in last_raw)) else 1.0
+    from .metar_precision import remark_temperature_c  # noqa: PLC0415
+
+    r_res_c = (
+        0.1
+        if any(
+            remark_temperature_c(pt[2]) is not None
+            or (" RMK " in pt[2] and (" T0" in pt[2] or " T1" in pt[2]))
+            for pt in past
+            if abs(float(pt[1]) - float(r_min_c)) <= 1e-6
+        )
+        else 1.0
+    )
 
     rem_curve = [(float(h), float(v)) for h, v in anchored_curve if float(h) > h_eval]
     if not rem_curve:
@@ -1470,10 +1481,26 @@ def serve_live_daily_tmin_envelopes(
                                 (st, s_u, e_u, now_iso),
                             ).fetchall()
                             if g_rows:
-                                t925_vals = [float(r[1]) for r in g_rows if r[1] is not None]
-                                if t925_vals:
-                                    t925_now = t925_vals[0]
-                                    dt925_cool = max(0.0, t925_vals[0] - t925_vals[-1])
+                                # Deduplicate valid_utc keeping newest published_at_utc (first per valid_utc via ORDER BY)
+                                by_vt_gfs: dict[str, float] = {}
+                                for v_u_g, t9_g in g_rows:
+                                    if t9_g is None:
+                                        continue
+                                    vs_g = str(v_u_g)[:19] + "Z"
+                                    if vs_g not in by_vt_gfs:
+                                        by_vt_gfs[vs_g] = float(t9_g)
+                                if by_vt_gfs:
+                                    vt_sorted = sorted(by_vt_gfs.items())
+                                    now_ts_g = now_utc.timestamp()
+                                    t925_now = min(
+                                        vt_sorted,
+                                        key=lambda kv: abs(
+                                            datetime.fromisoformat(kv[0].replace("Z", "+00:00")).timestamp() - now_ts_g
+                                        ),
+                                    )[1]
+                                    rem_t925 = [val_g for vs_g, val_g in vt_sorted if vs_g >= now_iso[:19] + "Z"]
+                                    if rem_t925 and t925_now is not None:
+                                        dt925_cool = max(0.0, float(t925_now) - min(rem_t925))
 
                         fr = build_single_intraday_sbl_frame(
                             anchored_curve=anc,

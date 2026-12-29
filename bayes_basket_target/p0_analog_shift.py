@@ -406,7 +406,19 @@ def parse_hourly_dtr_c(hourly_c_json: str | Mapping[str, Any] | Sequence[Any]) -
     try:
         obj = json.loads(hourly_c_json) if isinstance(hourly_c_json, str) else hourly_c_json
         if isinstance(obj, Mapping):
-            raw_vals = [v for _k, v in sorted(obj.items())]
+            sorted_items = sorted(obj.items())
+            if len(sorted_items) < 16:
+                return None
+            # Reject post-midnight truncated curves (e.g. 16 points 08:00..23:00 spanning 15h)
+            # where slicing `f[:10]` would mistake afternoon temperatures for the morning minimum.
+            try:
+                t0 = datetime.fromisoformat(str(sorted_items[0][0]).replace("Z", "+00:00"))
+                t1 = datetime.fromisoformat(str(sorted_items[-1][0]).replace("Z", "+00:00"))
+                if (t1 - t0).total_seconds() < 18.0 * 3600.0 - 1.0:
+                    return None
+            except (TypeError, ValueError):
+                pass
+            raw_vals = [v for _k, v in sorted_items]
         elif isinstance(obj, (list, tuple)):
             raw_vals = list(obj)
         else:
@@ -1522,11 +1534,22 @@ def build_daily_analog_ledger_v17_4_ro(
 
                 rec_mom_o = rec.get("moments") or {}
                 ic_fl_o = rec.get("icon_eps_is_6h_cycle")
+                raw_mom6_o = {
+                    fam_m: [float(mv_m[0]), max(float(mv_m[1]) if len(mv_m) >= 2 and math.isfinite(float(mv_m[1])) else 1.0, 0.1)]
+                    for fam_m, mv_m in rec_mom_o.items()
+                    if fam_m in CANONICAL_6_FAMS and isinstance(mv_m, (list, tuple)) and len(mv_m) >= 1 and isinstance(mv_m[0], (int, float)) and math.isfinite(float(mv_m[0]))
+                }
+                pri6_list_o = _ngr.family_priors(
+                    raw_mom6_o,
+                    system_weights=rec.get("system_weights"),
+                    family_by_system=rec.get("family_by_system"),
+                ) if raw_mom6_o else []
+                pri6_o = dict(zip(_ngr.FAMILIES, pri6_list_o))
                 num_6 = 0.0
                 den_6 = 0.0
                 for fam in CANONICAL_6_FAMS:
-                    mv_o = rec_mom_o.get(fam)
-                    if not (isinstance(mv_o, (list, tuple)) and len(mv_o) >= 1 and isinstance(mv_o[0], (int, float)) and math.isfinite(float(mv_o[0]))):
+                    mv_o = raw_mom6_o.get(fam)
+                    if mv_o is None:
                         continue
                     mu_fo = float(mv_o[0])
                     if fam == "DWD_ICON_EPS" and isinstance(icon_cyc_off, Mapping):
@@ -1537,7 +1560,10 @@ def build_daily_analog_ledger_v17_4_ro(
                     eb_fo = float((ens_bo_map.get(fam) or {}).get(b_nm_o, 0.0))
                     mu_fo += eb_fo
                     sk_fo = float((ens_sk_map.get(fam) or {}).get(st_u, 1.0))
-                    pi_fo = max(sk_fo, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
+                    p_base_fo = float(pri6_o.get(fam, 0.0))
+                    if p_base_fo <= 0.0:
+                        continue
+                    pi_fo = p_base_fo * max(sk_fo, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                     num_6 += pi_fo * mu_fo
                     den_6 += pi_fo
 

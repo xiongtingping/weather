@@ -1520,6 +1520,19 @@ def _p1_brief(head: Mapping[str, Any]) -> dict[str, Any]:
                 "mixture_pi_adv": mix_pi_adv_v,
                 "mixture_dmu_adv_c": mix_dmu_adv_v,
                 "a2floor_w_tail": _float(seb_src.get("a2floor_w_tail") if seb_src.get("a2floor_w_tail") is not None else math_receipt.get("a2floor_w_tail")),
+                "a2floor_loc_c": _float(seb_src.get("a2floor_loc_c") if seb_src.get("a2floor_loc_c") is not None else math_receipt.get("a2floor_loc_c")),
+                "a2floor_sigma_c": _float(seb_src.get("a2floor_sigma_c") if seb_src.get("a2floor_sigma_c") is not None else math_receipt.get("a2floor_sigma_c")),
+                "a2floor_nu": _float(seb_src.get("a2floor_nu") if seb_src.get("a2floor_nu") is not None else math_receipt.get("a2floor_nu")),
+                "canonical_pseb_vec": (
+                    [float(x) for x in seb_src["canonical_pseb_vec"]]
+                    if isinstance(seb_src.get("canonical_pseb_vec"), list)
+                    else (
+                        [float(x) for x in math_receipt["canonical_pseb_vec"]]
+                        if isinstance(math_receipt.get("canonical_pseb_vec"), list)
+                        else None
+                    )
+                ),
+                "posterior_version": str(head.get("version") or ""),
                 "boxcar_mode": str(seb_src.get("boxcar_mode") or math_receipt.get("boxcar_mode") or "LEGACY"),
                 "peak_hour_local": _float(seb_src.get("peak_hour_local")),
                 "peak_hour_day_local": seb_src.get("peak_hour_day_local"),
@@ -5913,13 +5926,16 @@ def _upgrade_composite_to_seb_v5(
         rad_f = _float(seb_doc.get("rad_forcing_c") if seb_doc.get("rad_forcing_c") is not None else math_rec.get("sky_forcing_c")) or 0.0
         wind_f = _float(seb_doc.get("wind_forcing_c") if seb_doc.get("wind_forcing_c") is not None else math_rec.get("wind_forcing_c")) or 0.0
         ua_f = _float(seb_doc.get("upper_air_forcing_c") if seb_doc.get("upper_air_forcing_c") is not None else math_rec.get("upper_air_forcing_c")) or 0.0
-        inv_f = _float(seb_doc.get("shallow_inv_forcing_c")) or 0.0
-        tdev_rem = round(d_tot - (rad_f + wind_f + ua_f - inv_f), 3)
+        ent_f = _float(seb_doc.get("entrain_forcing_c") if seb_doc.get("entrain_forcing_c") is not None else math_rec.get("entrain_forcing_c")) or 0.0
+        prs_f = _float(seb_doc.get("pressure_forcing_c") if seb_doc.get("pressure_forcing_c") is not None else math_rec.get("pressure_forcing_c")) or 0.0
+        tdev_rem = round(d_tot - (rad_f + wind_f + ua_f + ent_f + prs_f), 3)
         parts_c = {
             "tdev": tdev_rem,
             "rad": round(rad_f, 3),
             "wind": round(wind_f, 3),
             "ua": round(ua_f, 3),
+            "entrain": round(ent_f, 3),
+            "pressure": round(prs_f, 3),
         }
         by_hour[ev_h] = {
             "hour": ev_h,

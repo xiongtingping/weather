@@ -938,10 +938,21 @@ def run_strict_60d_p0_v17_7_walkforward(
                         sbe_w = (st_b.get(NGR.WN3_PRODUCT) or {}).get(st_u)
                         mcal_wo = NGR.wn3_calibrated_mean(float(rw_w), band=b_nm, bias_fleet=float(fleet_b.get(NGR.WN3_PRODUCT, 0.0)), det_band_offset_wn3=det_bo.get(NGR.WN3_PRODUCT), station_bias_entry=(sbe_w if isinstance(sbe_w, (list, tuple)) and len(sbe_w) >= 2 else None))
                         mw_o = mcal_wo + float((ens_bo.get(NGR.WN3_FAMILY) or {}).get(b_nm, 0.0))
+                    raw_mom6 = {
+                        fam_m: [float(mv_m[0]), max(float(mv_m[1]) if len(mv_m) >= 2 and math.isfinite(float(mv_m[1])) else 1.0, 0.1)]
+                        for fam_m, mv_m in rec_mom.items()
+                        if fam_m in PAS.CANONICAL_6_FAMS and isinstance(mv_m, (list, tuple)) and mv_m and math.isfinite(float(mv_m[0]))
+                    }
+                    pri6_list = NGR.family_priors(
+                        raw_mom6,
+                        system_weights=rec.get("system_weights"),
+                        family_by_system=rec.get("family_by_system"),
+                    ) if raw_mom6 else []
+                    pri6 = dict(zip(NGR.FAMILIES, pri6_list))
                     num6 = den6 = 0.0
                     for fam in PAS.CANONICAL_6_FAMS:
-                        mv = rec_mom.get(fam)
-                        if isinstance(mv, (list, tuple)) and mv and math.isfinite(float(mv[0])):
+                        mv = raw_mom6.get(fam)
+                        if mv is not None:
                             muf = float(mv[0])
                             if fam == "DWD_ICON_EPS" and isinstance(icon_cyc_off, Mapping):
                                 if ic_fl == 1:
@@ -950,7 +961,10 @@ def run_strict_60d_p0_v17_7_walkforward(
                                     muf += float(icon_cyc_off.get("delta_3h_c", 0.0))
                             muf += float((ens_bo.get(fam) or {}).get(b_nm, 0.0))
                             skf = float((ens_sk.get(fam) or {}).get(st_u, 1.0))
-                            pif = max(skf, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
+                            p_base = float(pri6.get(fam, 0.0))
+                            if p_base <= 0.0:
+                                continue
+                            pif = p_base * max(skf, 1e-4) * math.exp(max(-8.0, min(8.0, beta_by_fam.get(fam, 0.0))))
                             num6 += pif * muf
                             den6 += pif
                     m6_o = (num6 / den6) if den6 > 1e-12 else None

@@ -330,6 +330,11 @@ def _prepare_phi_and_scalars(
             dt_1h_c=infer_kwargs.get("dt_1h_c"),
             cool_rmax_c=infer_kwargs.get("cool_from_peak_c"),
             solar_elev_deg=infer_kwargs.get("solar_elev_deg"),
+            elev_m=(
+                infer_kwargs.get("elev_m")
+                if infer_kwargs.get("elev_m") is not None
+                else seb_p1._load_station_elevations().get(st)
+            ),
             fast4_nwp_phi=infer_kwargs.get("fast4_nwp_phi"),
             wspd_obs_ms=infer_kwargs.get("wspd_obs_ms"),
         )

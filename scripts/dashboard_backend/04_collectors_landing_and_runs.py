@@ -5148,16 +5148,24 @@ def collect_mos_v3_maker_lane(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def _load_actual_reconciled_flows(
     conn: sqlite3.Connection,
-) -> tuple[dict[str, tuple[float, float]], dict[tuple[str, str, str], list[dict[str, Any]]]]:
-    """Load authoritative reconciled fill amounts and YES SELL proceeds (incl. 0.999 recycle)."""
+) -> tuple[
+    dict[str, tuple[float, float]],
+    dict[tuple[str, str, str], list[dict[str, Any]]],
+    dict[str, tuple[float, float, str | None]],
+]:
+    """Load authoritative reconciled fill amounts and YES SELL proceeds (incl. 0.999 recycle),
+    allocating fungible same-bucket YES sells proportionally across ALL lanes' live YES buy intents
+    so cross-lane shared buckets (`obs_vs_fc_shift` + `seb_edge_stop`) never double-claim a sale."""
     intent_actuals: dict[str, tuple[float, float]] = {}
     sell_pool_by_bucket: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    sold_by_buy_iid: dict[str, tuple[float, float, str | None]] = {}
     if not (
         _table_exists(conn, "basket_target_order_intents")
         and _table_exists(conn, "basket_target_order_reconciliations")
         and _table_exists(conn, "basket_target_execution_cycles")
     ):
-        return intent_actuals, sell_pool_by_bucket
+        return intent_actuals, sell_pool_by_bucket, sold_by_buy_iid
+    yes_buys_by_bucket: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
     try:
         for row in conn.execute(
             "SELECT i.order_intent_id, c.station_id, c.event_date, i.bucket,"
@@ -5177,8 +5185,12 @@ def _load_actual_reconciled_flows(
                 f_not = round(f_sh * lim_px, 6)
             if iid:
                 intent_actuals[iid] = (f_sh, f_not)
-            if str(row[4] or "").upper() == "SELL" and str(row[5] or "YES").upper() == "YES":
-                key = (str(row[1] or ""), str(row[2] or ""), str(row[3] or ""))
+            act_u = str(row[4] or "").upper()
+            side_u = str(row[5] or "YES").upper()
+            key = (str(row[1] or ""), str(row[2] or ""), str(row[3] or ""))
+            if act_u == "BUY" and side_u == "YES" and iid and f_sh > 0.0:
+                yes_buys_by_bucket.setdefault(key, []).append((iid, f_sh))
+            elif act_u == "SELL" and side_u == "YES":
                 kind = (
                     "RECYCLE_999" if iid.startswith("recycle")
                     else "SELL_STOP" if "stop" in iid.lower()
@@ -5191,8 +5203,26 @@ def _load_actual_reconciled_flows(
                     "kind": kind,
                 })
     except sqlite3.Error:
-        return intent_actuals, sell_pool_by_bucket
-    return intent_actuals, sell_pool_by_bucket
+        return intent_actuals, sell_pool_by_bucket, sold_by_buy_iid
+    for key, items in sell_pool_by_bucket.items():
+        buyers = yes_buys_by_bucket.get(key) or []
+        tot_buy_sh = sum(sh for _b_iid, sh in buyers)
+        tot_sell_sh = sum(float(it["shares"]) for it in items)
+        tot_sell_proc = sum(float(it["proceeds"]) for it in items)
+        if tot_buy_sh <= 1e-9 or tot_sell_sh <= 1e-9:
+            continue
+        take_sh = min(tot_sell_sh, tot_buy_sh)
+        avg_px = tot_sell_proc / tot_sell_sh
+        lead_kind = str(items[0]["kind"]) if items else None
+        for b_iid, b_sh in buyers:
+            part_sh = take_sh * (b_sh / tot_buy_sh)
+            prev_sh, prev_proc, prev_kind = sold_by_buy_iid.get(b_iid, (0.0, 0.0, None))
+            sold_by_buy_iid[b_iid] = (prev_sh + part_sh, prev_proc + part_sh * avg_px, prev_kind or lead_kind)
+        rem_ratio = max(0.0, (tot_sell_sh - take_sh) / tot_sell_sh)
+        for it in items:
+            it["unallocated_shares"] = float(it["shares"]) * rem_ratio
+            it["unallocated_proceeds"] = float(it["proceeds"]) * rem_ratio
+    return intent_actuals, sell_pool_by_bucket, sold_by_buy_iid
 
 
 def _bucket_center_c(label: Any) -> float | None:
@@ -5737,11 +5767,11 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
 
     keys = {(str(r[7]), str(r[8])) for r in raw_rows if r[7] and r[8]}
     settled = live_book.settled_buckets(conn, keys) if keys else {}
-    intent_actuals, sell_pool_by_bucket = _load_actual_reconciled_flows(conn)
+    intent_actuals, sell_pool_by_bucket, sold_by_buy_iid = _load_actual_reconciled_flows(conn)
     obs_rem_sells: dict[tuple[str, str, str], dict[str, Any]] = {
         k: {
-            "shares": sum(float(x["shares"]) for x in v),
-            "proceeds": sum(float(x["proceeds"]) for x in v),
+            "shares": sum(float(x.get("unallocated_shares", x["shares"])) for x in v),
+            "proceeds": sum(float(x.get("unallocated_proceeds", x["proceeds"])) for x in v),
             "kinds": [str(x["kind"]) for x in v],
         }
         for k, v in sell_pool_by_bucket.items()
@@ -5752,6 +5782,9 @@ def collect_obs_vs_fc_shift_lane(conn: sqlite3.Connection) -> dict[str, Any]:
         if int(r[27] or 0) == 1:
             continue
         iid = str(r[41] or "") if len(r) > 41 else ""
+        if iid and iid in sold_by_buy_iid:
+            obs_exit_map[idx] = sold_by_buy_iid[iid]
+            continue
         act_sh, _ = intent_actuals.get(iid, (0.0, 0.0))
         f_sh = act_sh if act_sh > 0.0 else float(r[38] or 0.0)
         if f_sh <= 0.0:
@@ -6411,10 +6444,10 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
 
     keys = {(str(r[8]), str(r[9])) for r in raw_rows if r[8] and r[9]}
     settled = live_book.settled_buckets(conn, keys) if keys else {}
-    intent_actuals, sell_pool_by_bucket = _load_actual_reconciled_flows(conn)
+    intent_actuals, sell_pool_by_bucket, sold_by_buy_iid = _load_actual_reconciled_flows(conn)
 
-    # Aggregate filled SELL_STOP / SELL_TP / 0.999 recycle / manual SELL proceeds per (station_id, event_date, bucket),
-    # deduplicated by order_intent_id so a stop-loss order present in both tables is counted once with actual proceeds.
+    # Aggregate un-reconciled SELL_STOP / SELL_TP evaluation rows (for offline/table-only tests),
+    # while reconciled YES sells use `sold_by_buy_iid` proportional cross-lane intent allocation!
     sell_pool: dict[tuple[str, str, str], dict[str, Any]] = {}
     seen_sell_iids: set[str] = set()
     for k, items in sell_pool_by_bucket.items():
@@ -6423,8 +6456,8 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
             iid = str(it.get("order_intent_id") or "")
             if iid:
                 seen_sell_iids.add(iid)
-            slot["shares"] += float(it["shares"])
-            slot["proceeds"] += float(it["proceeds"])
+            slot["shares"] += float(it.get("unallocated_shares", it["shares"]))
+            slot["proceeds"] += float(it.get("unallocated_proceeds", it["proceeds"]))
             slot["actions"].append(str(it["kind"]))
     for r in reversed(raw_rows):
         act = str(r[1] or "").upper()
@@ -6443,7 +6476,7 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
         slot["proceeds"] += f_sh * px
         slot["actions"].append(act)
 
-    # Consume sell proceeds against BUY filled legs in chronological order.
+    # Consume sell proceeds against BUY filled legs (preferring exact cross-lane `sold_by_buy_iid`).
     buy_exit_map: dict[int, tuple[float, float, str | None]] = {}
     remaining_sells = {k: {"shares": v["shares"], "proceeds": v["proceeds"], "actions": list(v["actions"])} for k, v in sell_pool.items()}
     for idx in range(len(raw_rows) - 1, -1, -1):
@@ -6451,6 +6484,9 @@ def collect_seb_edge_stop_lane(conn: sqlite3.Connection) -> dict[str, Any]:
         if str(r[1] or "").upper() != "BUY":
             continue
         iid = str(r[31] or "") if len(r) > 31 else ""
+        if iid and iid in sold_by_buy_iid:
+            buy_exit_map[idx] = sold_by_buy_iid[iid]
+            continue
         act_sh, _ = intent_actuals.get(iid, (0.0, 0.0))
         f_sh = act_sh if act_sh > 0.0 else float(r[29] or 0.0)
         if f_sh <= 0.0:

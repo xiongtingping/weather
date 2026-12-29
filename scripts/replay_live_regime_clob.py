@@ -1461,12 +1461,19 @@ def simulate_seb_regime(
             ticks_arr = bk.get("ticks") or (0.01,) * K
 
             # 1) STOP-LOSS CHECK on open 1B position (real L2 bid & depth, min_shares=5.0, partial fill stays open!)
-            if enable_stop_loss and open_pos is not None and len(open_pos["buckets"]) == 1 and H in stop_hours and ev_h > open_pos["entry_ev_h"]:
+            if (
+                enable_stop_loss
+                and open_pos is not None
+                and len(open_pos["buckets"]) == 1
+                and H in stop_hours
+                and ((open_pos["buckets"][0] in ex_set) or ev_h > open_pos["entry_ev_h"])
+            ):
                 bk_i = open_pos["buckets"][0]
                 bb = bk["bids"][bk_i]
                 ba = bk["asks"][bk_i]
                 bsh = float(bid_sh_arr[bk_i])
                 is_dead = bk_i in ex_set
+                tick_st = float(ticks_arr[bk_i] if bk_i < len(ticks_arr) and ticks_arr[bk_i] else 0.01)
                 st_ev = seb_lane.evaluate_stop_loss_mid(
                     entry_px=open_pos["eff_price"],
                     p_seb_bucket=float(pseb_vec[bk_i]),
@@ -1477,11 +1484,19 @@ def simulate_seb_regime(
                     stop_min_bid=stop_min_bid,
                     max_stop_spread=max_stop_spread,
                     stop_policy=stop_policy_eff,
+                    stop_walk_ticks=stop_walk,
+                    tick_size=tick_st,
                 )
                 rem_open_sh = float(open_pos.get("remaining_shares", open_pos["shares"]))
-                sold_sh = min(rem_open_sh, bsh)
+                target_sell_sh = rem_open_sh
+                rem_after_fak = max(0.0, rem_open_sh - bsh)
+                if 1e-6 < rem_after_fak < stop_min_sell_sh - 1e-6:
+                    trimmed_sh = math.floor((rem_open_sh - stop_min_sell_sh) * 100.0 + 1e-9) / 100.0
+                    target_sell_sh = trimmed_sh if trimmed_sh + 1e-9 >= stop_min_sell_sh else 0.0
+                sold_sh = min(target_sell_sh, bsh)
                 if st_ev["trigger"] and bb is not None and bsh >= stop_min_bid_sh and sold_sh >= stop_min_sell_sh - 1e-9:
-                    spx = max(stop_min_bid, round(float(bb) - 0.01 * stop_walk, 4))
+                    stop_step = max(tick_st, 0.01) if tick_st < 0.01 else tick_st
+                    spx = max(stop_min_bid, round(float(bb) - stop_walk * stop_step, 6))
                     new_rem_sh = max(0.0, rem_open_sh - sold_sh)
                     stop_proc = float(open_pos.get("stop_proceeds", 0.0)) + spx * sold_sh
                     open_pos["stop_proceeds"] = round(stop_proc, 6)
@@ -1741,6 +1756,21 @@ def simulate_seb_regime(
                 eff_px = float(sized["limit_price"])
                 shares = float(sized["shares"])
                 cost_net = round(float(sized["cost_usdc"]), 4)
+                if bool(cfg_sel.get("min5_post_rounding_net_ev_filter", False)):
+                    fric_1b = 0.001 if float(tick_1b or 0.01) <= 0.001 + 1e-9 else 0.0
+                    if seb_lane.min5_post_rounding_net_ev_1b_refusal(
+                        shares=shares,
+                        cost_usdc=cost_net,
+                        p_exec=p_eff,
+                        p1=p1_b,
+                        req_edge=req_ed_eff,
+                        spread=(float(sp_v_r) if sp_v_r is not None else None),
+                        spread_penalty_k=sp_pen_r,
+                        spread_free_allowance=sp_free_r,
+                        min_model_confirm_edge=min_conf_r,
+                        recycle_friction_per_share=fric_1b,
+                    ) is not None:
+                        continue
                 if cost_net <= 0.0 or cost_net > (daily_cap - day_spend) + 1e-6:
                     continue
 
@@ -1894,6 +1924,18 @@ def simulate_seb_regime(
                     ) is not None:
                         continue
                 min_share_ev_roi = float(cfg_sel.get("min_pair_share_ev_roi_2b", 0.06))
+                if bool(cfg_sel.get("min5_post_rounding_net_ev_filter", False)):
+                    fric_2b = 0.001 if min(float(tick_2b_1 or 0.01), float(tick_2b_2 or 0.01)) <= 0.001 + 1e-9 else 0.0
+                    if seb_lane.min5_post_rounding_net_ev_2b_refusal(
+                        shares_1=q1_s,
+                        shares_2=q2_s,
+                        p1_1=p1_1_w,
+                        p1_2=p1_2_w,
+                        total_cost_usdc=tot_c_s,
+                        min_pair_share_ev_roi_2b=min_share_ev_roi,
+                        recycle_friction_per_share=fric_2b,
+                    ) is not None:
+                        continue
                 ev_p1_2b = q1_s * p1_1_w + q2_s * p1_2_w
                 ev_ps_2b = q1_s * ps_1_w + q2_s * ps_2_w
                 ev_chk_2b = ev_p1_2b if pure_p1_cfg else min(ev_p1_2b, ev_ps_2b)

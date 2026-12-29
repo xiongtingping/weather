@@ -772,7 +772,8 @@ def _compute_dp_syn_frame_end(
     if slope is None or not math.isfinite(float(slope)):
         return None
     dt_end = datetime.fromtimestamp(t_end, tz=timezone.utc)
-    tide = float(analytical_tide_dp_dt(dt_end, lon=lon, lat=lat))
+    solar_h = (dt_end.hour + dt_end.minute / 60.0 + float(lon) / 15.0) % 24.0
+    tide = float(analytical_tide_dp_dt(float(lat), solar_h))
     return float(slope) - tide
 
 

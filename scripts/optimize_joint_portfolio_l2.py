@@ -602,12 +602,22 @@ def simulate_joint_portfolio(
             # ----------------------------------------------------------
             # STEP A: Active SELL_STOP on open SEB 1B position (real L2, min_shares=5.0, partial fill stays open!)
             # ----------------------------------------------------------
-            if seb_open_pos is not None and len(seb_open_pos["buckets"]) == 1 and H in stop_hours and ev_h > seb_open_pos["entry_ev_h"]:
+            if (
+                bool(cfg_seb.get("enable_stop_loss", True))
+                and seb_open_pos is not None
+                and len(seb_open_pos["buckets"]) == 1
+                and H in stop_hours
+                and ((seb_open_pos["buckets"][0] in ex_set) or ev_h > seb_open_pos["entry_ev_h"])
+            ):
                 bk_i = seb_open_pos["buckets"][0]
                 bb = bk["bids"][bk_i]
                 ba = bk["asks"][bk_i]
                 bsh = float(bid_sh_arr[bk_i])
                 is_dead = bk_i in ex_set
+                tick_st = float(ticks_arr[bk_i] if bk_i < len(ticks_arr) and ticks_arr[bk_i] else 0.01)
+                st_min_bid_cfg = float(cfg_seb.get("stop_min_bid", 0.02))
+                st_max_sp_cfg = float(cfg_seb.get("max_stop_spread", 0.05))
+                st_walk_cfg = int(cfg_seb.get("stop_walk_ticks", 1))
                 seb_pure_p1_st = seb_lane.is_pure_p1_mode(cfg=cfg_seb)
                 st_pol_raw = str(cfg_seb.get("stop_policy") or "p1_mid").strip().lower()
                 st_pol_eff = "p1_mid" if (seb_pure_p1_st and st_pol_raw == "dual_model_mid") else st_pol_raw
@@ -615,13 +625,19 @@ def simulate_joint_portfolio(
                     entry_px=seb_open_pos["eff_price"],
                     p_seb_bucket=float(pseb_vec[bk_i]),
                     best_bid=bb, best_ask=ba, p1_bucket=float(p1_vec[bk_i]),
-                    is_dead_bucket=is_dead, stop_min_bid=0.02, max_stop_spread=0.05,
-                    stop_policy=st_pol_eff,
+                    is_dead_bucket=is_dead, stop_min_bid=st_min_bid_cfg, max_stop_spread=st_max_sp_cfg,
+                    stop_policy=st_pol_eff, stop_walk_ticks=st_walk_cfg, tick_size=tick_st,
                 )
                 rem_open_sh = float(seb_open_pos.get("remaining_shares", seb_open_pos["shares"]))
-                sold_sh = min(rem_open_sh, bsh)
+                target_sell_sh = rem_open_sh
+                rem_after_fak = max(0.0, rem_open_sh - bsh)
+                if 1e-6 < rem_after_fak < stop_min_sell_sh - 1e-6:
+                    trimmed_sh = math.floor((rem_open_sh - stop_min_sell_sh) * 100.0 + 1e-9) / 100.0
+                    target_sell_sh = trimmed_sh if trimmed_sh + 1e-9 >= stop_min_sell_sh else 0.0
+                sold_sh = min(target_sell_sh, bsh)
                 if st_ev["trigger"] and bb is not None and bsh >= stop_min_bid_sh and sold_sh >= stop_min_sell_sh - 1e-9:
-                    spx = max(0.02, round(float(bb) - 0.01, 4))
+                    stop_step = max(tick_st, 0.01) if tick_st < 0.01 else tick_st
+                    spx = max(st_min_bid_cfg, round(float(bb) - st_walk_cfg * stop_step, 6))
                     new_rem_sh = max(0.0, rem_open_sh - sold_sh)
                     stop_proc = float(seb_open_pos.get("stop_proceeds", 0.0)) + spx * sold_sh
                     seb_open_pos["stop_proceeds"] = round(stop_proc, 6)
@@ -800,11 +816,12 @@ def simulate_joint_portfolio(
                             lead_ok = target_p >= p0_base_p + min_lead_a - 1e-12
 
                             ak, bbid = bk["asks"][mode_i], bk["bids"][mode_i]
-                            sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else 0.04
-                            sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a)
+                            sp_a = (float(ak) - float(bbid)) if (ak is not None and bbid is not None) else None
+                            sp_pen_a = sp_pen_frac_a * max(0.0, sp_a - sp_pen_free_a) if sp_a is not None else 0.0
                             if (
                                 z_a in live_zones_a and cold_ref is None and open_tail_ref is None and not conflict_a
-                                and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None
+                                and obs_p0_ok and lead_ok and sky_ok and wind_ok and ak is not None and bbid is not None
+                                and sp_a is not None and sp_a >= -1e-12
                                 and min_ask_a - 1e-12 <= float(ak) <= max_ask_a + 1e-12
                                 and sp_a <= float(cfg_obs["max_spread_a"]) + 1e-12
                             ):
@@ -1093,7 +1110,25 @@ def simulate_joint_portfolio(
                             px_s = float(sized["limit_price"])
                             sh_s = float(sized["shares"])
                             cost_s = float(sized["cost_usdc"])
-                            if spend_seb + cost_s <= daily_cap_seb + 1e-9:
+                            min5_1b_ok = True
+                            if bool(cfg_seb.get("min5_post_rounding_net_ev_filter", False)):
+                                fric_1b_s = 0.001 if float(tick_s or 0.01) <= 0.001 + 1e-9 else 0.0
+                                min5_1b_ok = (
+                                    seb_lane.min5_post_rounding_net_ev_1b_refusal(
+                                        shares=sh_s,
+                                        cost_usdc=cost_s,
+                                        p_exec=float(selected["p_exec"]),
+                                        p1=float(p1_vec[bk_i]),
+                                        req_edge=req_tot,
+                                        spread=(float(sp_v_s) if sp_v_s is not None else None),
+                                        spread_penalty_k=sp_pen_s,
+                                        spread_free_allowance=sp_free_s,
+                                        min_model_confirm_edge=min_conf_s,
+                                        recycle_friction_per_share=fric_1b_s,
+                                    )
+                                    is None
+                                )
+                            if min5_1b_ok and spend_seb + cost_s <= daily_cap_seb + 1e-9:
                                 hit_s = (winner_k == bk_i)
                                 rec_c = _rlc.recycle_friction_usdc(sh_s, tick_s, hit_s)
                                 pnl_s = round((sh_s - rec_c if hit_s else 0.0) - cost_s, 4)
@@ -1218,7 +1253,22 @@ def simulate_joint_portfolio(
                             ev_ps_2b = q1 * ps_1_w + q2 * ps_2_w
                             ev_min = ev_p1_2b if seb_pure_p1_2b else min(ev_ps_2b, ev_p1_2b)
                             min_ev_roi_2b = float(cfg_seb.get("min_pair_share_ev_roi_2b", 0.06))
-                            if tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):
+                            min5_2b_ok = True
+                            if bool(cfg_seb.get("min5_post_rounding_net_ev_filter", False)):
+                                fric_2b_s = 0.001 if min(float(tick_2b_1 or 0.01), float(tick_2b_2 or 0.01)) <= 0.001 + 1e-9 else 0.0
+                                min5_2b_ok = (
+                                    seb_lane.min5_post_rounding_net_ev_2b_refusal(
+                                        shares_1=q1,
+                                        shares_2=q2,
+                                        p1_1=p1_1_w,
+                                        p1_2=p1_2_w,
+                                        total_cost_usdc=tot_c,
+                                        min_pair_share_ev_roi_2b=min_ev_roi_2b,
+                                        recycle_friction_per_share=fric_2b_s,
+                                    )
+                                    is None
+                                )
+                            if min5_2b_ok and tot_c > 0 and ev_min >= tot_c * (1.0 + min_ev_roi_2b) - 1e-9 and (spend_seb + tot_c <= daily_cap_seb + 1e-9):
                                 hit_2 = winner_k in (i1, i2)
                                 win_sh = q1 if winner_k == i1 else (q2 if winner_k == i2 else 0.0)
                                 win_tick_2 = tick_2b_1 if winner_k == i1 else (tick_2b_2 if winner_k == i2 else None)

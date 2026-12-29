@@ -1373,7 +1373,7 @@ function sdObsShiftPanel(day){
       ? `P_exec=min(P1, ${(1 - bLamH).toFixed(2)}·P1+${bLamH.toFixed(2)}·P_seb)−(${bC0H.toFixed(2)}·P1(1−P1)+${bC1H.toFixed(2)}·d_c) [LCB_VAR06]`
       : `P_exec=max(0, P1−${disK.toFixed(2)}·|P1−P_seb|)`);
   const hybP1EntropyNorm = (() => {
-    const probsObj = hybP1 && hybP1.probabilities;
+    const probsObj = hybP1 && (hybP1.vector || hybP1.probabilities);
     if(!probsObj || typeof probsObj !== "object") return null;
     const vals = Object.values(probsObj).map(Number).filter(v => isFinite(v) && v > 0);
     if(vals.length <= 1) return 0;
@@ -1386,13 +1386,14 @@ function sdObsShiftPanel(day){
     }
     return Math.max(0, Math.min(1, ent / Math.log(vals.length)));
   })();
+  const sebModeProbVal = R.seb_target_prob ?? R.seb_mode_prob;
   const hybPExec = hybLatest1B && hybLatest1B.p_exec != null ? Number(hybLatest1B.p_exec)
     : (bModeH === "p1_entropy_brake" && hybP1St.mode_p != null
       ? Math.max(0, Number(hybP1St.mode_p) - bEntH * (hybP1EntropyNorm != null ? hybP1EntropyNorm : 0))
-      : (hybP1St.mode_p != null && R.seb_mode_prob != null && hybP1St.mode === R.seb_mode_bucket
+      : (hybP1St.mode_p != null && sebModeProbVal != null && hybP1St.mode === (R.seb_target_bucket || R.seb_mode_bucket)
         ? (bModeH === "lcb_var_brake"
-          ? Math.max(0, Math.min(Number(hybP1St.mode_p), (1 - bLamH) * Number(hybP1St.mode_p) + bLamH * Number(R.seb_mode_prob)) - bC0H * Number(hybP1St.mode_p) * (1 - Number(hybP1St.mode_p)))
-          : Math.max(0, Number(hybP1St.mode_p) - disK * Math.abs(Number(hybP1St.mode_p) - Number(R.seb_mode_prob))))
+          ? Math.max(0, Math.min(Number(hybP1St.mode_p), (1 - bLamH) * Number(hybP1St.mode_p) + bLamH * Number(sebModeProbVal)) - bC0H * Number(hybP1St.mode_p) * (1 - Number(hybP1St.mode_p)))
+          : Math.max(0, Number(hybP1St.mode_p) - disK * Math.abs(Number(hybP1St.mode_p) - Number(sebModeProbVal))))
         : (hybP1St.mode_p != null ? Number(hybP1St.mode_p) : null)));
   const hybLiveEdge = hybLatest1B && (hybLatest1B.adj_edge != null || hybLatest1B.edge != null)
     ? Number(hybLatest1B.adj_edge != null ? hybLatest1B.adj_edge : hybLatest1B.edge)

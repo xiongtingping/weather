@@ -60,8 +60,11 @@ FAMILY: Mapping[str, Mapping[str, Any]] = {
     "ARPEGE": {"publisher": "Meteo-France", "relay": False, "coverage": "global", "step_hours": 3, "p0_feature": False},
     # 补记三: GFS at every hour -- the daily-maximum research arm, not read by F yet.
     "GFS_HOURLY": {"publisher": "NOAA/NCEP", "relay": False, "coverage": "global", "step_hours": 1, "p0_feature": False},
-    # 补记三: UKMO natively (period maxima); not read by F until its paired test.
-    "UKMO_GLOBAL": {"publisher": "Met Office", "relay": False, "coverage": "global", "step_hours": 3, "p0_feature": False},
+    # 补记三: UKMO natively (backward period maxima: PT01H <=54h, PT03H >54h).
+    "UKMO_GLOBAL": {
+        "publisher": "Met Office", "relay": False, "coverage": "global",
+        "step_hours": 3, "ukmo_hourly_last_step": 54, "p0_feature": False,
+    },
     # 补记六 (user 「加」 10-12): GFS on its ~13 km flux grid, period maxima every
     # 3 h resetting at 6 h UTC boundaries (00/06/12/18Z) -- the GFS member of
     # the station-value F_v3 (``listing_forecast_f``).
@@ -214,18 +217,24 @@ def period_point_in_local_day(
     start_utc: datetime,
     end_utc: datetime,
     period_reset_hours: int = 0,
+    *,
+    period_span_hours: float = 0.0,
 ) -> bool:
     """Whether ``when`` belongs to local day ``[start_utc, end_utc)``.
 
-    Instantaneous products (``period_reset_hours <= 0``) use ``start_utc <= when < end_utc``.
-    Period-maximum products (``period_reset_hours > 0``, e.g. GFS_SFLUX 6 h reset)
-    require the interval's midpoint to lie strictly after ``start_utc`` and at or
-    before ``end_utc`` (``> 50%`` of the window inside the target local day),
-    preventing previous-evening 6 h maxima (e.g. 06:00Z = 19:00-01:00 CDT or
-    18:00Z = 20:00-02:00 CST, or 00:00Z = 18:00-24:00 prev day at UTC+0) from
-    bleeding into the next day's maximum.
+    Instantaneous products (``period_reset_hours <= 0`` and ``period_span_hours <= 0``)
+    use ``start_utc <= when < end_utc``.
+    Period-maximum products (e.g. GFS_SFLUX 6 h reset or UKMO_GLOBAL PT01H/PT03H
+    backward windows) require the interval's midpoint to lie strictly after
+    ``start_utc`` and at or before ``end_utc`` (``> 50%`` of the window inside the
+    target local day), preventing previous-evening period maxima from bleeding into
+    the next day's maximum while keeping the day's final ``end_utc`` period.
     """
 
+    if float(period_span_hours) > 0.0:
+        when_utc = when.astimezone(timezone.utc)
+        mid = when_utc - timedelta(hours=0.5 * float(period_span_hours))
+        return start_utc < mid <= end_utc
     if int(period_reset_hours) <= 0:
         return start_utc <= when < end_utc
     p_start = _period_max_start_utc(when, int(period_reset_hours))
@@ -233,10 +242,63 @@ def period_point_in_local_day(
     return start_utc < mid <= end_utc
 
 
+def _ukmo_point_span_hours(
+    when: datetime,
+    pts: Sequence[tuple[datetime, float]],
+    idx: int,
+    *,
+    run_init_utc: datetime | str | None = None,
+    hourly_last_step: int = 54,
+) -> float:
+    """Resolve backward window length (1 h vs 3 h) for one UKMO_GLOBAL valid timestamp."""
+
+    when_utc = when.astimezone(timezone.utc)
+    init_dt = _parse_utc_stamp(run_init_utc) if isinstance(run_init_utc, str) else (
+        run_init_utc.astimezone(timezone.utc) if isinstance(run_init_utc, datetime) else None
+    )
+    if init_dt is not None:
+        step_h = round((when_utc - init_dt).total_seconds() / 3600.0)
+        return 1.0 if step_h <= int(hourly_last_step) else 3.0
+    if when_utc.hour % 3 != 0:
+        return 1.0
+    if idx > 0 and (when_utc - pts[idx - 1][0].astimezone(timezone.utc)).total_seconds() <= 2.1 * 3600.0:
+        return 1.0
+    if idx + 1 < len(pts) and (pts[idx + 1][0].astimezone(timezone.utc) - when_utc).total_seconds() <= 2.1 * 3600.0:
+        return 1.0
+    return 3.0
+
+
+def _filter_curve_in_local_day(
+    pts: Sequence[tuple[datetime, float]],
+    start_utc: datetime,
+    end_utc: datetime,
+    *,
+    period_reset_hours: int = 0,
+    ukmo_hourly_last_step: int = 0,
+    run_init_utc: datetime | str | None = None,
+) -> list[tuple[datetime, float]]:
+    if int(ukmo_hourly_last_step) > 0:
+        return [
+            (when, val)
+            for idx, (when, val) in enumerate(pts)
+            if period_point_in_local_day(
+                when,
+                start_utc,
+                end_utc,
+                period_span_hours=_ukmo_point_span_hours(
+                    when, pts, idx, run_init_utc=run_init_utc, hourly_last_step=int(ukmo_hourly_last_step),
+                ),
+            )
+        ]
+    reset_h = max(0, int(period_reset_hours))
+    return [(when, val) for when, val in pts if period_point_in_local_day(when, start_utc, end_utc, reset_h)]
+
+
 def day_maximum(
     curve: Mapping[str, Any], *, event_date: date, settlement_timezone: str,
     step_hours: int = 1, prev_curve: Mapping[str, Any] | None = None,
-    period_reset_hours: int = 0,
+    period_reset_hours: int = 0, ukmo_hourly_last_step: int = 0,
+    run_init_utc: datetime | str | None = None,
 ) -> tuple[float | None, bool]:
     """The curve's maximum over the local day, and whether it saw the afternoon.
 
@@ -262,9 +324,16 @@ def day_maximum(
     start_utc = start.astimezone(utc)
     end_utc = end.astimezone(utc)
     reset_h = max(0, int(period_reset_hours))
+    ukmo_h_cut = max(0, int(ukmo_hourly_last_step))
+    is_period_max = bool(reset_h > 0 or ukmo_h_cut > 0)
 
     pts = _parse_curve_utc(curve)
-    in_day = [(when, val) for when, val in pts if period_point_in_local_day(when, start_utc, end_utc, reset_h)]
+    in_day = _filter_curve_in_local_day(
+        pts, start_utc, end_utc,
+        period_reset_hours=reset_h,
+        ukmo_hourly_last_step=ukmo_h_cut,
+        run_init_utc=run_init_utc,
+    )
     if not in_day:
         return None, False
     peak_start = start + timedelta(hours=PEAK_START_HOUR)
@@ -284,7 +353,7 @@ def day_maximum(
     have = {when for when, _ in in_day}
     complete = bool(wanted) and all(w.astimezone(utc) in have for w in wanted)
     best = max(val for _, val in in_day)
-    if complete and reset_h == 0 and int(step_hours) > 1 and in_day[0][0] > start_utc:
+    if complete and (not is_period_max) and int(step_hours) > 1 and in_day[0][0] > start_utc:
         before_day = [(when, val) for when, val in pts if when < start_utc]
         if prev_curve:
             before_day.extend((when, val) for when, val in _parse_curve_utc(prev_curve) if when < start_utc)
@@ -347,6 +416,7 @@ def feature_at(
     # and period-maximum products pay zero extra IO).
     needs_prev = any(
         int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]].get("period_max_reset_hours", 0)) == 0
+        and int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]].get("ukmo_hourly_last_step", 0)) == 0
         and int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]]["step_hours"]) > 1
         and (start_utc.minute != 0 or start_utc.hour % int(FAMILY[PRODUCT_BY_SYSTEM[sys_id]]["step_hours"]) != 0)
         for sys_id in by_system
@@ -369,20 +439,29 @@ def feature_at(
         product = PRODUCT_BY_SYSTEM[system]
         step_hours = int(FAMILY[product]["step_hours"])
         reset_hours = int(FAMILY[product].get("period_max_reset_hours", 0))
+        ukmo_h_cut = int(FAMILY[product].get("ukmo_hourly_last_step", 0))
+        is_period_max = bool(reset_hours > 0 or ukmo_h_cut > 0)
         newest_row: Mapping[str, Any] | None = None
         newest_val: float | None = None
         peak_utc: datetime | None = None
         for row in sys_rows:
-            prev_curve = prev_curve_by_key.get((system, str(row["run_init_utc"]))) if reset_hours == 0 else None
+            r_init_s = row.get("run_init_utc")
+            prev_curve = prev_curve_by_key.get((system, str(r_init_s))) if not is_period_max else None
             value, complete = day_maximum(
                 row["hourly_c"], event_date=day, settlement_timezone=settlement_timezone,
                 step_hours=step_hours, prev_curve=prev_curve, period_reset_hours=reset_hours,
+                ukmo_hourly_last_step=ukmo_h_cut, run_init_utc=r_init_s,
             )
             if value is not None and complete:
                 newest_row = row
                 newest_val = float(value)
                 pts = _parse_curve_utc(row["hourly_c"])
-                in_day = [(t, v) for t, v in pts if period_point_in_local_day(t, start_utc, end_utc, reset_hours)]
+                in_day = _filter_curve_in_local_day(
+                    pts, start_utc, end_utc,
+                    period_reset_hours=reset_hours,
+                    ukmo_hourly_last_step=ukmo_h_cut,
+                    run_init_utc=r_init_s,
+                )
                 if in_day:
                     best_t, best_v = max(in_day, key=lambda item: item[1])
                     peak_utc = start_utc if newest_val > best_v + 1e-9 else best_t
@@ -394,10 +473,13 @@ def feature_at(
         # from the newest prior run initialized <= start_utc.
         newest_init = _parse_utc_stamp(newest_row.get("run_init_utc"))
         if newest_init is not None and newest_init > start_utc:
-            newest_in_day = [
-                (t, v) for t, v in _parse_curve_utc(newest_row["hourly_c"])
-                if period_point_in_local_day(t, start_utc, end_utc, reset_hours)
-            ]
+            newest_in_day = _filter_curve_in_local_day(
+                _parse_curve_utc(newest_row["hourly_c"]),
+                start_utc, end_utc,
+                period_reset_hours=reset_hours,
+                ukmo_hourly_last_step=ukmo_h_cut,
+                run_init_utc=newest_row.get("run_init_utc"),
+            )
             cutoff = newest_in_day[0][0] if newest_in_day else newest_init
             if cutoff > start_utc:
                 for prior in sys_rows:
@@ -405,14 +487,16 @@ def feature_at(
                     if prior_init is None or prior_init > start_utc:
                         continue
                     prior_pts = _parse_curve_utc(prior["hourly_c"])
-                    prior_in_day = [
-                        (t, v) for t, v in prior_pts
-                        if period_point_in_local_day(t, start_utc, end_utc, reset_hours)
-                    ]
+                    prior_in_day = _filter_curve_in_local_day(
+                        prior_pts, start_utc, end_utc,
+                        period_reset_hours=reset_hours,
+                        ukmo_hourly_last_step=ukmo_h_cut,
+                        run_init_utc=prior.get("run_init_utc"),
+                    )
                     if not prior_in_day:
                         continue
                     early_pts = [(t, v) for t, v in prior_in_day if t < cutoff]
-                    if reset_hours == 0 and step_hours > 1 and prior_in_day[0][0] > start_utc:
+                    if (not is_period_max) and step_hours > 1 and prior_in_day[0][0] > start_utc:
                         before_day = [(t, v) for t, v in prior_pts if t < start_utc]
                         prior_prev = prev_curve_by_key.get((system, str(prior["run_init_utc"])))
                         if prior_prev:

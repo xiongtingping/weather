@@ -465,10 +465,12 @@ def _collect_live_pnl(conn: sqlite3.Connection) -> dict[str, Any]:
     # pending here while its basket upstairs shows a verdict is two numbers
     # for one fact, and the reader has no way to tell which one to believe.
     book = _render_live_book(conn)
+    sold_yes_by_iid = book.get("sold_by_intent") or {}
+    sold_no_by_iid = book.get("no_sold_by_intent") or {}
     fills = [
         (leg["station_id"], leg["event_date"], leg["bucket"],
          leg["filled_size"], leg["filled_notional_usdc"],
-         leg.get("side", "YES"))
+         leg.get("side", "YES"), str(leg.get("order_intent_id") or ""))
         for leg in book["legs"] if leg["filled_size"] > 0
     ]
     if not fills:
@@ -477,7 +479,7 @@ def _collect_live_pnl(conn: sqlite3.Connection) -> dict[str, Any]:
     settled = book["settled"]
     per_station: dict[str, dict[str, float]] = {}
     days: set[tuple[str, str]] = set()
-    for station, day, bucket, size, notional, side in fills:
+    for station, day, bucket, size, notional, side, iid in fills:
         key = (str(station), str(day))
         landed = settled.get(key)
         truth = landed[0] if landed else None
@@ -492,9 +494,12 @@ def _collect_live_pnl(conn: sqlite3.Connection) -> dict[str, Any]:
             pnl["pending_legs"] += 1
             continue
         days.add(key)
-        # A NO leg (charter 231) pays when its bucket does not settle.
-        pays = (str(bucket) == truth) != (str(side).upper() == "NO")
-        payout = float(size or 0.0) if pays else 0.0
+        is_no = str(side).upper() == "NO"
+        sold_sh, sold_proc = (sold_no_by_iid if is_no else sold_yes_by_iid).get(iid, (0.0, 0.0))
+        rem_sh = max(0.0, float(size or 0.0) - float(sold_sh or 0.0))
+        # A NO leg (charter 231) pays when its bucket does not settle; sold shares pay their actual sale proceeds.
+        pays = (str(bucket) == truth) != is_no
+        payout = (rem_sh if pays else 0.0) + float(sold_proc or 0.0)
         acc["cost"] += cost
         acc["payout"] += payout
         acc["won"] += 1 if payout > 0 else 0

@@ -365,12 +365,20 @@ def compute_dt_1h_c_from_reports(
     for rep in reports:
         if not isinstance(rep, dict):
             continue
-        ts = _parse_utc_ts(rep.get("valid_at") or rep.get("observation_time_utc"))
+        ts = _parse_utc_ts(rep.get("valid_at") or rep.get("valid_at_utc") or rep.get("observation_time_utc"))
         tv = rep.get("temp_c")
         if tv is None:
             tv = rep.get("reported_temperature_c")
         if tv is None:
             tv = rep.get("temperature_c")
+        if tv is None:
+            cat16 = rep.get("full_metar_16cat")
+            if isinstance(cat16, dict) and cat16.get("temp_c") is not None:
+                tv = cat16.get("temp_c")
+        if tv is None:
+            vals = rep.get("values")
+            if isinstance(vals, dict) and vals.get("temp_c") is not None:
+                tv = vals.get("temp_c")
         if tv is None or not math.isfinite(ts) or ts > obs_ts + 1.0:
             continue
         try:
@@ -382,8 +390,15 @@ def compute_dt_1h_c_from_reports(
     if not pts:
         return None
     pts.sort(key=lambda x: x[0])
-    cur_t = float(t_now_c) if (t_now_c is not None and math.isfinite(float(t_now_c))) else pts[-1][1]
-    cur_ts = obs_ts if (t_now_c is not None and math.isfinite(float(t_now_c))) else pts[-1][0]
+    has_t_now = t_now_c is not None and math.isfinite(float(t_now_c))
+    # Anchor `cur_ts` to the latest report timestamp `pts[-1][0]` whenever `pts[-1]` is the current
+    # observation (so an `:51` ASOS report evaluated at `:25` next hour is never differenced against itself!).
+    if len(pts) == 1 and has_t_now and abs(float(t_now_c) - pts[0][1]) > 1e-6 and (obs_ts - pts[0][0]) >= 0.55 * 3600.0:
+        cur_ts = obs_ts
+        cur_t = float(t_now_c)
+    else:
+        cur_ts = pts[-1][0]
+        cur_t = float(t_now_c) if (has_t_now and abs(float(t_now_c) - pts[-1][1]) <= 0.55) else pts[-1][1]
     best_dt1: float | None = None
     best_err = 1e9
     for ts, tf in pts:
@@ -413,23 +428,46 @@ def query_dt_1h_c_from_archive_ro_safe(
         if con is None:
             return None
         lo_iso = datetime.fromtimestamp(obs_ts - 2.0 * 3600.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        hi_iso = datetime.fromtimestamp(obs_ts + 60.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rows = con.execute(
-            """
-            SELECT valid_at, reported_temperature_c
-            FROM reported_trajectory_observations
-            WHERE station_id = ?
-              AND source_lane = 'awc'
-              AND valid_at >= ?
-              AND valid_at <= ?
-              AND reported_temperature_c IS NOT NULL
-            ORDER BY valid_at ASC
-            """,
-            (str(station_id).upper(), lo_iso, hi_iso),
-        ).fetchall()
+        hi_iso = datetime.fromtimestamp(obs_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            rows = con.execute(
+                """
+                SELECT valid_at, reported_temperature_c, raw_text
+                FROM reported_trajectory_observations
+                WHERE station_id = ?
+                  AND source_lane = 'awc'
+                  AND valid_at >= ?
+                  AND valid_at <= ?
+                  AND COALESCE(correction_suspected, 0) = 0
+                  AND reported_temperature_c IS NOT NULL
+                ORDER BY valid_at ASC
+                """,
+                (str(station_id).upper(), lo_iso, hi_iso),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = con.execute(
+                """
+                SELECT valid_at, reported_temperature_c, ''
+                FROM reported_trajectory_observations
+                WHERE station_id = ?
+                  AND source_lane = 'awc'
+                  AND valid_at >= ?
+                  AND valid_at <= ?
+                  AND reported_temperature_c IS NOT NULL
+                ORDER BY valid_at ASC
+                """,
+                (str(station_id).upper(), lo_iso, hi_iso),
+            ).fetchall()
         if not rows:
             return None
-        reps = [{"valid_at": va, "reported_temperature_c": tc} for va, tc in rows]
+        by_slot: dict[str, tuple[float, bool]] = {}
+        for va, tc, raw_txt in rows:
+            va_s = str(va)
+            has_rmk = " RMK " in str(raw_txt or "")
+            prev = by_slot.get(va_s)
+            if prev is None or (has_rmk and not prev[1]):
+                by_slot[va_s] = (float(tc), has_rmk)
+        reps = [{"valid_at": va_s, "reported_temperature_c": tc_v} for va_s, (tc_v, _) in sorted(by_slot.items())]
         return compute_dt_1h_c_from_reports(reps, obs_ts, t_now_c=t_now_c)
     except Exception:  # noqa: BLE001
         return None

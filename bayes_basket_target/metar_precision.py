@@ -33,7 +33,7 @@ SCHEMA = "bayes_basket_target_metar_remark_temperature_precision_v1"
 # remark section and none in the body -- so anchoring the search to the
 # remarks costs no coverage and removes a whole class of false positive.
 REMARK_TEMPERATURE_RE = re.compile(
-    r"(?<![A-Z0-9])T(?P<temp>[01]\d{3})(?P<dew>[01]\d{3})(?![A-Z0-9])"
+    r"(?<![A-Z0-9])T(?P<temp>[01]\d{3})(?P<dew>[01]\d{3}|/{4})(?![A-Z0-9/])"
 )
 REMARK_SEPARATOR = " RMK "
 

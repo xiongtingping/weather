@@ -3459,9 +3459,10 @@ function sdStageMove(e, stage, day){
     const satInfo = sdMosSatInline(e);
     const mathDetail = `<span class="sd-ngr-terms">`
       + `<span title="P0 基准最高温 F">基准 ${sdTempV(e.forecast_tmax_c, 2, day)}</span>`
-      + `<b title="SEB 状态机相对 P0 基准的总偏移 ΔT">＋ 总偏移 ${sdTempDiffV(e.delta_total_c, 2, day)}</b>`
+      + `<b title="左删失校准后 P_seb 离散分布期望相对 P0 基准的偏移 ΔT = E[P_seb] − F"> · 删失期望偏移 ${sdTempDiffV(e.delta_total_c, 2, day)}</b>`
+      + (tImp != null ? `<b title="左删失校准后 P_seb 离散分布期望最高温 E[P_seb] = F + ΔT">＝ 物理预期 ${sdTemp(tImp, 2, day)}</b>` : "")
+      + (muLock != null ? `<span title="${isV11 ? "未删失维持态物理先验中心 μ_lock（与上方经 R_max 左删失截断的物理预期 E[P_seb] 分层解耦）" : "未删失未来核中心 μ_fut"}"> · ${isV11 ? "未删失维持核 μ_lock" : "未删失未来核"} ${sdTemp(muLock, 2, day)}</span>` : "")
       + (forcingSub ? `<span title="辐射、风场/地形、高空 T850/BLH、边界层混合（能见度/云底抬升/降湿）与扣潮汐气压变化强迫分解">（${forcingSub}）</span>` : "")
-      + (muLock != null ? `<b title="${isV11 ? "综合物理中心 μ_lock" : "未来核中心 μ_fut"}">＝ ${isV11 ? "综合物理中心" : "未来中心"} ${sdTemp(muLock, 2, day)}</b>` : "")
       + `</span>`
       + `<span class="muted"> · 证据 ${hh2} · 实况最高 ${sdTemp(e.running_high_c, 1, day)}${sigEff != null && isV11 ? ` · <span title="残差不确定度 σ_eff">波动宽度 ${sdTempDiff(sigEff, 2, day)}</span>` : ""}${seb.nu != null ? ` · <span title="Student-t 自由度 ν">厚尾度 ${sdN(seb.nu, 1)}</span>` : ""}${seb.rho_effective != null ? ` · <span title="${sdEsc(seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? `实况偏差传导率 ρ_eff（M4 晴空收敛动态阻尼生效：门控 g_m4=${(seb.m4_convergence_gate * 100).toFixed(0)}%，κ=${sdN(seb.m4_rho_damp_kappa ?? 0.45, 2)}）` : "实况偏差传导率 ρ(τ)")}">实况留存度 ${Math.round(seb.rho_effective * 100)}%${seb.m4_convergence_gate != null && seb.m4_convergence_gate > 0.05 ? " (M4↓)" : ""}</span>` : ""}${satInfo ? ` · ${satInfo}` : ""}${nx ? ` · 已排除 ${nx} 桶` : ""}</span>`;
     const math = kpi + `<details class="sd-fold-recent sd-seb-detail" data-sd-fold="p1-seb-math"><summary>${isV11 ? "物理分解与卫星血统" : "物理分解与卫星血统"}</summary><div class="sd-cons-p">${mathDetail}</div></details>`;
@@ -3540,17 +3541,37 @@ function sdMoveBox(title, delta, S, labels, math, tip, wf, bucketFirst, opts){
   const disK = liveHybCfg.disagree_penalty_k != null && isFinite(Number(liveHybCfg.disagree_penalty_k))
     ? Number(liveHybCfg.disagree_penalty_k)
     : (S.disagree_penalty_k != null && isFinite(S.disagree_penalty_k) ? Number(S.disagree_penalty_k) : 0.25);
-  const bMode = String(liveHybCfg.brake_mode || "legacy_disagree_k").toLowerCase();
+  const bMode = String(liveHybCfg.brake_mode || "p1_entropy_brake").toLowerCase();
+  const bEnt = liveHybCfg.brake_entropy_c != null && isFinite(Number(liveHybCfg.brake_entropy_c)) ? Number(liveHybCfg.brake_entropy_c) : 0.025;
   const bLam = liveHybCfg.brake_lcb_lambda != null && isFinite(Number(liveHybCfg.brake_lcb_lambda)) ? Number(liveHybCfg.brake_lcb_lambda) : 0.75;
   const bC0 = liveHybCfg.brake_var_c0 != null && isFinite(Number(liveHybCfg.brake_var_c0)) ? Number(liveHybCfg.brake_var_c0) : 0.06;
   const bC1 = liveHybCfg.brake_center_c1 != null && isFinite(Number(liveHybCfg.brake_center_c1)) ? Number(liveHybCfg.brake_center_c1) : 0.02;
-  const execFormulaTip = bMode === "lcb_var_brake"
-    ? `交易信念 P_exec（Brake_LCB_VAR06）：max(0, min(P1, ${(1 - bLam).toFixed(2)}·P1 + ${bLam.toFixed(2)}·P_seb) − (${bC0.toFixed(2)}·P1(1−P1) + ${bC1.toFixed(2)}·d_center))`
-    : `交易信念 P_exec = max(0, P1 − ${disK}·|P1 − P_seb|)`;
+  const p1EntropyNorm = (() => {
+    const liveVals = buckets.filter(x => !exSet.has(x.bucket) && x.post != null && isFinite(Number(x.post)) && Number(x.post) > 0).map(x => Number(x.post));
+    if(liveVals.length <= 1) return 0;
+    const tot = liveVals.reduce((a, c) => a + c, 0);
+    if(!(tot > 0)) return 0;
+    let ent = 0;
+    for(const v of liveVals){
+      const q = v / tot;
+      if(q > 1e-12) ent -= q * Math.log(q);
+    }
+    return Math.max(0, Math.min(1, ent / Math.log(liveVals.length)));
+  })();
+  const execFormulaTip = bMode === "p1_entropy_brake"
+    ? `交易信念 P_exec（纯 P1 归一化香农熵刹车）：max(0, P1 − ${bEnt}·H̃(P1))`
+    : (bMode === "lcb_var_brake"
+      ? `交易信念 P_exec（Brake_LCB_VAR06）：max(0, min(P1, ${(1 - bLam).toFixed(2)}·P1 + ${bLam.toFixed(2)}·P_seb) − (${bC0.toFixed(2)}·P1(1−P1) + ${bC1.toFixed(2)}·d_center))`
+      : `交易信念 P_exec = max(0, P1 − ${disK}·|P1 − P_seb|)`);
   const calcExec = b => {
     if(b.p_exec != null && isFinite(b.p_exec)) return Number(b.p_exec);
-    if(b.post == null || b.seb == null) return null;
-    const v1 = Number(b.post), vs = Number(b.seb);
+    if(b.post == null) return null;
+    const v1 = Number(b.post);
+    if(bMode === "p1_entropy_brake"){
+      return exSet.has(b.bucket) || v1 <= 0 ? 0 : Math.max(0, v1 - bEnt * p1EntropyNorm);
+    }
+    if(b.seb == null) return null;
+    const vs = Number(b.seb);
     if(bMode === "lcb_var_brake"){
       const blend = (1 - bLam) * v1 + bLam * vs;
       return Math.max(0, Math.min(v1, blend) - bC0 * v1 * (1 - v1));
@@ -3633,9 +3654,16 @@ function sdProbExplain(){
   const curP1VerStr = (typeof curP1Ver === "function") ? curP1Ver() : ((typeof D !== "undefined" && ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || D.p0_mos_bayes_version)) || "P1");
   const isV32 = /^p0_seb_bayes_v(3[2-9]|[4-9]\d)/.test(String(curP1VerStr));
   const hsCfg = (typeof D !== "undefined" && D && D.seb_edge_stop_lane && D.seb_edge_stop_lane.settings) || {};
-  const isLcb = String(hsCfg.brake_mode || "").toLowerCase() === "lcb_var_brake";
+  const hsBrakeMode = String(hsCfg.brake_mode || "p1_entropy_brake").toLowerCase();
+  const isEnt = hsBrakeMode === "p1_entropy_brake";
+  const isLcb = hsBrakeMode === "lcb_var_brake";
+  const brakeDesc = isEnt
+    ? `纯 P1 归一化香农熵刹车（c_H=${hsCfg.brake_entropy_c ?? 0.025}）`
+    : (isLcb
+      ? `Brake_LCB_VAR06 尺度不变刹车（λ=${hsCfg.brake_lcb_lambda ?? 0.75}, c0=${hsCfg.brake_var_c0 ?? 0.06}, c1=${hsCfg.brake_center_c1 ?? 0.02}）`
+      : `legacy_disagree_k（k=${hsCfg.disagree_penalty_k ?? 0.25}）`);
   const chainDesc = isV32
-    ? `Stage-A 三态物理状态机（μ_lock / μ_break / μ_adv ＋ A2FLOOR）＋ D3 3参细网格自校准（G=169, c_nar=0.85）输出权威 P_seb_cal → Stage-B 纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 ＋ Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留）→ 下游 ${isLcb ? `Brake_LCB_VAR06 尺度不变刹车（λ=${hsCfg.brake_lcb_lambda ?? 0.75}, c0=${hsCfg.brake_var_c0 ?? 0.06}, c1=${hsCfg.brake_center_c1 ?? 0.02}）` : `legacy_disagree_k（k=${hsCfg.disagree_penalty_k ?? 0.25}）`}`
+    ? `Stage-A 三态物理状态机（μ_lock / μ_break / μ_adv ＋ A2FLOOR）＋ D3 3参细网格自校准（G=169, c_nar=0.85）输出权威 P_seb_cal → Stage-B 纯 NumPy Fritsch–Carlson PCHIP 保单调刚性平移 ＋ Condition-First 外置总温控串行贝叶斯更新（10 活跃全局标量，零 CDF 回调，盘中 P0 异步换根零旧锚残留）→ 下游 ${brakeDesc}`
     : `Stage-A 三态物理状态机 μ_lock / μ_break / μ_adv ＋ A2FLOOR 轻重尾垫 ＋ 16 类全字段 METAR 21 维活跃单调正交通道＋连续观测时钟＋M4 动态阻尼 × Stage-B S3 纯信息论融合 10 活跃全局标量，先条件化存活集 {b ≥ b_obs}，零气象特征补丁，零单站特权，零宽限`;
   return `<details class="muted sd-sub"><summary>中心、均值、众数与概率向量的区别</summary>P0 模型中心＝入座模型的校准中心按模型权重加权（分布回归服务时为回归中心 μ）。根均值＝本阶段实际引用的 P0 信封分布均值。现行生产 P1 为 P0＋SEB 贝叶斯更新（<code>${sdEsc(curP1VerStr)}</code>：${chainDesc}；历史兼容各代 <code>p0_seb_bayes_v*</code> / <code>p0_mos_bayes_v10</code>），旧 P1 退为只读观测旁证。分布均值＝最终向量的 Σ(桶概率×桶代表温度)；均值桶＝按桶概率加权的平均档位最近的桶（生产 mean_center_bucket_v1）；众数桶＝概率最大的桶。</details>`;
 }

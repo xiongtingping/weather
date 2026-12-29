@@ -3299,6 +3299,7 @@ def infer(
             dt_1h_c=dt_1h_c,
             cool_rmax_c=cool,
             solar_elev_deg=solar_elev_deg,
+            elev_m=_load_station_elevations().get(st),
             fast4_nwp_phi=fast4_nwp_phi,
             wspd_obs_ms=wspd_obs_ms,
         )

@@ -751,21 +751,22 @@ def write_run(
         extraction_version=EXTRACTION_VERSIONS[product],
     )
     stored_tmax = float(max(valid_map.values()))
-    if product == "GFS_SFLUX":
-        from .deterministic_forecast_family import period_point_in_local_day  # noqa: PLC0415
+    if product in ("GFS_SFLUX", "UKMO_GLOBAL"):
+        from .deterministic_forecast_family import _filter_curve_in_local_day, _parse_curve_utc  # noqa: PLC0415
 
         zone = ZoneInfo(settlement_timezone)
         start_utc = datetime.combine(event_date, datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
         end_utc = (datetime.combine(event_date, datetime.min.time(), tzinfo=zone) + timedelta(days=1)).astimezone(timezone.utc)
-        in_day_vals = [
-            float(val) for stamp, val in valid_map.items()
-            if period_point_in_local_day(
-                datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).astimezone(timezone.utc),
-                start_utc, end_utc, period_reset_hours=6,
-            )
-        ]
-        if in_day_vals:
-            stored_tmax = float(max(in_day_vals))
+        in_day_pts = _filter_curve_in_local_day(
+            _parse_curve_utc(valid_map),
+            start_utc,
+            end_utc,
+            period_reset_hours=(6 if product == "GFS_SFLUX" else 0),
+            ukmo_hourly_last_step=(54 if product == "UKMO_GLOBAL" else 0),
+            run_init_utc=run_init_utc,
+        )
+        if in_day_pts:
+            stored_tmax = float(max(val for _, val in in_day_pts))
     with sqlite_busy.blocked_when_busy():
         cursor = conn.execute(
             f"INSERT OR IGNORE INTO {TABLE}("

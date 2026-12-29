@@ -515,8 +515,21 @@ def _load_strict_d1_upper_air(
             pk_blhs = [float(cblh[h]) for h in range(11, 18) if cblh[h] is not None and math.isfinite(float(cblh[h]))]
             pk_850 = [float(c850[h]) for h in range(12, 17) if c850[h] is not None and math.isfinite(float(c850[h]))]
             pk_925 = [float(c925[h]) for h in range(12, 17) if c925[h] is not None and math.isfinite(float(c925[h]))]
+            pk_700 = [float(c700[h]) for h in range(12, 17) if c700[h] is not None and math.isfinite(float(c700[h]))]
             blh_pk = max(pk_blhs) if pk_blhs else None
-            dtdz = ((float(np.mean(pk_850)) - float(np.mean(pk_925))) / 0.75) if (pk_850 and pk_925) else None
+            dtdz: float | None = None
+            if pk_850 and pk_925:
+                from .gfs025_upper_air_live_stream import compute_safe_agl_dtdz  # noqa: PLC0415
+
+                elev_st = float(seb_p1._load_station_elevations().get(st, 0.0))
+                m925 = float(np.mean(pk_925))
+                m850 = float(np.mean(pk_850))
+                if pk_700:
+                    dtdz = compute_safe_agl_dtdz(m925, m850, float(np.mean(pk_700)), elev_st)
+                else:
+                    th925 = (m925 + 273.15) * ((1000.0 / 925.0) ** 0.2857)
+                    th850 = (m850 + 273.15) * ((1000.0 / 850.0) ** 0.2857)
+                    dtdz = float((th850 - th925) / 0.70)
             gfs_prof_map[(st, d)] = {
                 "blh_pk_m": blh_pk,
                 "dtdz_k_per_km": dtdz,
@@ -719,28 +732,41 @@ def _load_station_archive_metars_ro(
         return []
     con = ro_connect(archive_db)
     try:
-        rows = con.execute(
-            """
-            SELECT report_type, valid_at, reported_temperature_c, raw_text
-            FROM reported_trajectory_observations
-            WHERE station_id = ? AND source_lane = 'awc'
-              AND valid_at >= ? AND valid_at <= ?
-            ORDER BY valid_at ASC
-            """,
-            (station, lo_iso, hi_iso),
-        ).fetchall()
+        try:
+            rows = con.execute(
+                """
+                SELECT report_type, valid_at, reported_temperature_c, raw_text
+                FROM reported_trajectory_observations
+                WHERE station_id = ? AND source_lane = 'awc'
+                  AND valid_at >= ? AND valid_at <= ?
+                  AND COALESCE(correction_suspected, 0) = 0
+                ORDER BY valid_at ASC
+                """,
+                (station, lo_iso, hi_iso),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = con.execute(
+                """
+                SELECT report_type, valid_at, reported_temperature_c, raw_text
+                FROM reported_trajectory_observations
+                WHERE station_id = ? AND source_lane = 'awc'
+                  AND valid_at >= ? AND valid_at <= ?
+                ORDER BY valid_at ASC
+                """,
+                (station, lo_iso, hi_iso),
+            ).fetchall()
     finally:
         con.close()
 
+    from .metar_precision import remark_temperature_c  # noqa: PLC0415
+
     dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    dedup_rank: dict[tuple[str, str], tuple[int, int]] = {}
     for rtype, valid_at, temp_col, raw_text in rows:
         raw_s = str(raw_text or "").strip()
         if not raw_s and temp_col is None:
             continue
         v_str = str(valid_at)
-        key = (v_str, raw_s or f"T:{temp_col}")
-        if key in dedup:
-            continue
         try:
             v_dt = _parse_iso_dt(v_str)
             v_ts = float(v_dt.timestamp())
@@ -761,6 +787,12 @@ def _load_station_archive_metars_ro(
             eff_type = "SPECI"
         else:
             eff_type = "METAR"
+        key = (v_str, eff_type)
+        has_subdeg = 1 if (raw_s and remark_temperature_c(raw_s) is not None) else 0
+        cand_rank = (has_subdeg, len(raw_s))
+        prev_rank = dedup_rank.get(key)
+        if prev_rank is not None and cand_rank <= prev_rank:
+            continue
         t_c: float | None = None
         if isinstance(cat16, Mapping) and cat16.get("valid") and cat16.get("temp_c") is not None:
             t_c = float(cat16["temp_c"])
@@ -771,8 +803,8 @@ def _load_station_archive_metars_ro(
             vals["temp_c"] = t_c
         if t_c is None or not math.isfinite(float(t_c)):
             continue
-        if vals.get("temp_c") is None:
-            vals["temp_c"] = float(t_c)
+        vals["temp_c"] = float(t_c)
+        dedup_rank[key] = cand_rank
         rec = {
             "observation_id": f"{station}:{v_dt.strftime('%Y-%m-%dT%H:%M:%SZ')}",
             "station_id": station,
