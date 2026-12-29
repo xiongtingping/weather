@@ -479,6 +479,7 @@ def _pnl_calendar_state(*, force: bool = False) -> dict:
         "refreshed_at_utc": _now(),
         "obs_vs_fc_shift_lane": obs_lane,
         "seb_edge_stop_lane": seb_lane,
+        "expansion_temp_monitor": cd.collect_expansion_temp_monitor(),
     }
     with _PNL_CALENDAR_CACHE_LOCK:
         _PNL_CALENDAR_CACHE["ts"] = time.monotonic()

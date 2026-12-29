@@ -128,6 +128,15 @@ def test_build_and_render_monitor_sidecar_offline(tmp_path: Path) -> None:
     assert ord0["live_bid"] == 0.40
     assert ord0["unrealized_pnl_usdc"] == round(7.5 * 0.40 - 2.7, 2)  # +$0.30 live MTM!
 
+    sb = payload["e2e_ledger"]["strategy_board"]
+    assert sb["by_lane"]["daily_tmin_sbl"]["entries"] == 1
+    assert sb["by_lane"]["daily_tmin_sbl"]["pending_entries"] == 1
+    assert sb["by_lane"]["daily_tmin_sbl"]["mtm_unrealized_pnl_usdc"] == 0.30
+    assert sb["by_lane"]["daily_tmin_sbl"]["by_price_band"][1]["entries"] == 1  # mid [0.30, 0.55)
+    assert sb["by_day"][0]["event_date"] == "2026-12-29"
+    assert sb["by_day"][0]["tmin_entries"] == 1
+    assert sb["by_day"][0]["mtm_unrealized_pnl_usdc"] == 0.30
+
     html_str = mon.render_standalone_monitor_html(payload)
     assert "温度新市场双线只读监控面板" in html_str
     assert "&lt;1.60ºC" in html_str

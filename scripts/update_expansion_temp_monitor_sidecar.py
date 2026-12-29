@@ -716,6 +716,227 @@ def _read_e2e_ledger_snapshot(
             ).fetchall()
         ]
 
+        # Full-history strategy board aggregation (`by_day`, `by_lane`, `by_price_band`) for PnL Calendar & Strategy Board
+        def _empty_bucket_agg(key_s: str = "") -> dict[str, Any]:
+            return {
+                "key": key_s,
+                "entries": 0,
+                "shadow_entries": 0,
+                "live_real_entries": 0,
+                "pending_entries": 0,
+                "settled_entries": 0,
+                "wins": 0,
+                "filled_legs": 0,
+                "staked_usdc": 0.0,
+                "cost_usdc": 0.0,
+                "pnl_usdc": None,
+                "mtm_unrealized_pnl_usdc": 0.0,
+                "_all_px_sum": 0.0,
+                "_set_px_sum": 0.0,
+                "_set_shares": 0.0,
+                "_pnl_acc": 0.0,
+            }
+
+        def _finalize_agg(a: dict[str, Any]) -> dict[str, Any]:
+            ent = a["entries"]
+            stld = a["settled_entries"]
+            wins_i = a["wins"]
+            cst = round(a["cost_usdc"], 4)
+            stk = round(a["staked_usdc"], 4)
+            all_px = round(a["_all_px_sum"] / ent, 4) if ent > 0 else None
+            set_px = round(a["_set_px_sum"] / stld, 4) if stld > 0 else None
+            wr = round(wins_i / stld, 4) if stld > 0 else None
+            pnl_v = round(a["_pnl_acc"], 4) if stld > 0 else None
+            roi_v = round(pnl_v / cst, 4) if (stld > 0 and cst > 0 and pnl_v is not None) else None
+            ev_ent = round(pnl_v / stld, 4) if (stld > 0 and pnl_v is not None) else None
+            ev_edg = round(wr - set_px, 4) if (wr is not None and set_px is not None) else None
+            sh_set = round(a["_set_shares"], 4)
+            ev_sh = round(pnl_v / sh_set, 4) if (stld > 0 and sh_set > 0 and pnl_v is not None) else None
+            return {
+                "key": a["key"],
+                "entries": ent,
+                "shadow_entries": a["shadow_entries"],
+                "live_real_entries": a["live_real_entries"],
+                "pending_entries": a["pending_entries"],
+                "settled_entries": stld,
+                "wins": wins_i,
+                "filled_legs": ent,
+                "hit_rate": wr,
+                "avg_price": all_px,
+                "entry_avg_price": all_px,
+                "settled_entry_avg_price": set_px,
+                "settled_basket_shares": sh_set,
+                "staked_usdc": round(stk, 2),
+                "cost_usdc": round(cst, 2),
+                "pnl_usdc": round(pnl_v, 2) if pnl_v is not None else None,
+                "roi": roi_v,
+                "ev_per_entry_usdc": ev_ent,
+                "ev_edge": ev_edg,
+                "ev_per_share": ev_sh,
+                "mtm_unrealized_pnl_usdc": round(a["mtm_unrealized_pnl_usdc"], 2),
+            }
+
+        lane_aggs = {
+            "daily_tmin_sbl": _empty_bucket_agg("daily_tmin_sbl"),
+            "macro_giss_loti": _empty_bucket_agg("macro_giss_loti"),
+        }
+        lane_bands = {
+            "daily_tmin_sbl": {k: _empty_bucket_agg(k) for k in ("low", "mid", "high")},
+            "macro_giss_loti": {k: _empty_bucket_agg(k) for k in ("low", "mid", "high")},
+        }
+        day_aggs: dict[str, dict[str, Any]] = {}
+
+        def _ensure_day(d_str: str) -> dict[str, Any]:
+            if d_str not in day_aggs:
+                day_aggs[d_str] = {
+                    "event_date": d_str,
+                    "tmin_entries": 0,
+                    "giss_entries": 0,
+                    "total_entries": 0,
+                    "shadow_entries": 0,
+                    "live_real_entries": 0,
+                    "settled_entries": 0,
+                    "wins": 0,
+                    "pending_entries": 0,
+                    "staked_usdc": 0.0,
+                    "settled_cost_usdc": 0.0,
+                    "settled_pnl_usdc": None,
+                    "_pnl_acc": 0.0,
+                    "live_real_settled_entries": 0,
+                    "live_real_cost_usdc": 0.0,
+                    "live_real_pnl_usdc": None,
+                    "_live_pnl_acc": 0.0,
+                    "mtm_unrealized_pnl_usdc": 0.0,
+                    "truths_finalized": 0,
+                }
+            return day_aggs[d_str]
+
+        for ev_k_tr, tr_cnt in conn.execute(
+            "SELECT event_key, COUNT(*) FROM expansion_settlement_truth WHERE market_family='DAILY_TMIN' GROUP BY event_key"
+        ).fetchall():
+            evs = str(ev_k_tr or "")
+            if len(evs) == 10 and evs[4] == "-" and evs[7] == "-":
+                _ensure_day(evs)["truths_finalized"] += int(tr_cnt or 0)
+
+        for fam_r, sc_r, ev_r, bkt_r, ist_r, fpx_r, fsh_r, fcst_r, cr_r, st_at_r, swin_r, spnl_r in conn.execute(
+            """
+            SELECT market_family, scope_id, event_key, bucket, intent_state,
+                   fill_price, fill_shares, fill_cost_usdc, created_at_utc,
+                   settled_at_utc, settled_win, settled_pnl_usdc
+              FROM expansion_order_intents
+             WHERE intent_state IN ('SHADOW_FILLED','LIVE_FILLED','LIVE_SUBMITTED')
+             ORDER BY created_at_utc ASC
+            """
+        ).fetchall():
+            fam_s, sc_s, ev_s, bkt_s, ist_s = str(fam_r), str(sc_r), str(ev_r), str(bkt_r), str(ist_r)
+            l_key = "daily_tmin_sbl" if fam_s == "DAILY_TMIN" else "macro_giss_loti"
+            cal_d = ev_s if (fam_s == "DAILY_TMIN" and len(ev_s) == 10 and ev_s[4] == "-") else str(st_at_r or cr_r or "")[:10]
+            px_v = float(fpx_r or 0.0)
+            sh_v = float(fsh_r or 0.0)
+            cst_v = float(fcst_r or 0.0)
+            is_live_r = ist_s in ("LIVE_FILLED", "LIVE_SUBMITTED")
+            b_key = "low" if px_v < 0.30 else ("mid" if px_v < 0.55 else "high")
+
+            # Live MTM for open order
+            mtm_u = 0.0
+            if swin_r is None:
+                sbkts = t_books.get((sc_s, ev_s)) if fam_s == "DAILY_TMIN" else m_books.get(ev_s)
+                if sbkts:
+                    mb = next((x for x in sbkts if str(x.get("b")) == bkt_s), None)
+                    if mb and mb.get("d") and sh_v > 0:
+                        mtm_u = sh_v * float(mb["d"][0][0]) - cst_v
+
+            for tgt_a in (lane_aggs[l_key], lane_bands[l_key][b_key]):
+                tgt_a["entries"] += 1
+                if is_live_r:
+                    tgt_a["live_real_entries"] += 1
+                else:
+                    tgt_a["shadow_entries"] += 1
+                tgt_a["staked_usdc"] += cst_v
+                tgt_a["_all_px_sum"] += px_v
+                if swin_r is not None:
+                    tgt_a["settled_entries"] += 1
+                    if int(swin_r) == 1:
+                        tgt_a["wins"] += 1
+                    tgt_a["cost_usdc"] += cst_v
+                    tgt_a["_set_px_sum"] += px_v
+                    tgt_a["_set_shares"] += sh_v
+                    tgt_a["_pnl_acc"] += float(spnl_r or 0.0)
+                else:
+                    tgt_a["pending_entries"] += 1
+                    tgt_a["mtm_unrealized_pnl_usdc"] += mtm_u
+
+            if len(cal_d) == 10 and cal_d[4] == "-":
+                da = _ensure_day(cal_d)
+                da["total_entries"] += 1
+                if fam_s == "DAILY_TMIN":
+                    da["tmin_entries"] += 1
+                else:
+                    da["giss_entries"] += 1
+                if is_live_r:
+                    da["live_real_entries"] += 1
+                else:
+                    da["shadow_entries"] += 1
+                da["staked_usdc"] += cst_v
+                if swin_r is not None:
+                    da["settled_entries"] += 1
+                    if int(swin_r) == 1:
+                        da["wins"] += 1
+                    da["settled_cost_usdc"] += cst_v
+                    da["_pnl_acc"] += float(spnl_r or 0.0)
+                    if is_live_r:
+                        da["live_real_settled_entries"] += 1
+                        da["live_real_cost_usdc"] += cst_v
+                        da["_live_pnl_acc"] += float(spnl_r or 0.0)
+                else:
+                    da["pending_entries"] += 1
+                    da["mtm_unrealized_pnl_usdc"] += mtm_u
+
+        # Per-lane refusal counts in latest slot
+        lane_reasons: dict[str, dict[str, int]] = {"daily_tmin_sbl": {}, "macro_giss_loti": {}}
+        for (fam_d, _sc_d, _ev_d), d_obj in dec_by_pk.items():
+            lk = "daily_tmin_sbl" if fam_d == "DAILY_TMIN" else "macro_giss_loti"
+            rc_s = str(d_obj.get("reason_code") or "—")
+            lane_reasons[lk][rc_s] = lane_reasons[lk].get(rc_s, 0) + 1
+
+        by_lane_out: dict[str, Any] = {}
+        for lk in ("daily_tmin_sbl", "macro_giss_loti"):
+            fin = _finalize_agg(lane_aggs[lk])
+            fin["by_price_band"] = [_finalize_agg(lane_bands[lk][bk]) for bk in ("low", "mid", "high")]
+            fin["evaluated_this_slot"] = sum(lane_reasons[lk].values())
+            fin["top_blockers"] = [
+                {"reason_code": k, "reason_zh": DECISION_REASON_ZH.get(k, k), "count": v}
+                for k, v in sorted(lane_reasons[lk].items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+            by_lane_out[lk] = fin
+
+        by_day_out = []
+        for d_str in sorted(day_aggs.keys(), reverse=True):
+            da = day_aggs[d_str]
+            stld = da["settled_entries"]
+            lstld = da["live_real_settled_entries"]
+            by_day_out.append({
+                "event_date": d_str,
+                "tmin_entries": da["tmin_entries"],
+                "giss_entries": da["giss_entries"],
+                "total_entries": da["total_entries"],
+                "shadow_entries": da["shadow_entries"],
+                "live_real_entries": da["live_real_entries"],
+                "settled_entries": stld,
+                "wins": da["wins"],
+                "hit_rate": round(da["wins"] / stld, 4) if stld > 0 else None,
+                "pending_entries": da["pending_entries"],
+                "staked_usdc": round(da["staked_usdc"], 2),
+                "settled_cost_usdc": round(da["settled_cost_usdc"], 2),
+                "settled_pnl_usdc": round(da["_pnl_acc"], 2) if stld > 0 else None,
+                "roi": round(da["_pnl_acc"] / da["settled_cost_usdc"], 4) if (stld > 0 and da["settled_cost_usdc"] > 0) else None,
+                "live_real_settled_entries": lstld,
+                "live_real_cost_usdc": round(da["live_real_cost_usdc"], 2),
+                "live_real_pnl_usdc": round(da["_live_pnl_acc"], 2) if lstld > 0 else None,
+                "mtm_unrealized_pnl_usdc": round(da["mtm_unrealized_pnl_usdc"], 2),
+                "truths_finalized": da["truths_finalized"],
+            })
+
         macro_decisions = {
             ev_k: info
             for (fam, _sc_id, ev_k), info in dec_by_pk.items()
@@ -736,6 +957,11 @@ def _read_e2e_ledger_snapshot(
         "available": True,
         "mode": mode_info,
         "registry_scopes": reg_cnt,
+        "model_artifact": art_info,
+        "strategy_board": {
+            "by_lane": by_lane_out,
+            "by_day": by_day_out,
+        },
         "model_artifact": art_info,
         "envelopes_summary": {
             "daily_tmin_p1_active": p1_cnt,

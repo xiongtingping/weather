@@ -637,21 +637,46 @@ function moneyBoard(){
       const HT = D.seb_edge_stop_lane || {}, HS = HT.settings || {}, HE = HT.evaluations || {};
       const hasPnl = E.live_pnl_usdc != null || HE.live_pnl_usdc != null;
       return {
-        on: Boolean(S.enabled || HS.enabled),
+        dotCls: (S.enabled || HS.enabled) ? "on" : "",
         entries: (E.live_entries ?? 0) + (HE.live_entries ?? 0),
         pnl: hasPnl ? Number(E.live_pnl_usdc || 0) + Number(HE.live_pnl_usdc || 0) : null,
+        mtm: null,
+        waitTxt: "待触发",
       };
     }
-    return {on: false, entries: 0, pnl: null};
+    if(key === "exp_daily_tmin" || key === "exp_macro_giss"){
+      const M = D.expansion_temp_monitor || {}, E2E = M.e2e_ledger || {};
+      const laneKey = key === "exp_daily_tmin" ? "daily_tmin_sbl" : "macro_giss_loti";
+      const agg = (((E2E.strategy_board || {}).by_lane || {})[laneKey]) || {};
+      const modeObj = E2E.mode || {};
+      const dCfg = ((modeObj.lanes_dials || {})[laneKey]) || {};
+      const isLive = modeObj.execution_mode === "production_live" && Boolean(dCfg.live_submit_authorized);
+      return {
+        dotCls: isLive ? "on" : (E2E.available ? "shadow" : ""),
+        entries: agg.entries ?? 0,
+        pnl: (agg.settled_entries ?? 0) > 0 ? agg.pnl_usdc : null,
+        mtm: (agg.pending_entries ?? 0) > 0 ? agg.mtm_unrealized_pnl_usdc : null,
+        waitTxt: E2E.available ? "影子守望" : "待初始化",
+      };
+    }
+    return {dotCls: "", entries: 0, pnl: null, mtm: null, waitTxt: "待触发"};
   };
   const sUsd = v => v == null ? "" : ((+v)>=0 ? "+" : "-") + "$" + Math.abs(+v).toFixed(2);
   const tabBtns = allPanes.map(([key, label]) => {
     const m = metaFor(key);
-    const shortName = key === "obsvsfcshift" ? "在役执行策略（早盘偏移A → 众数桶车道 → 双桶兜底车道）" : label;
-    const pnlCls = m.pnl > 0 ? "up" : (m.pnl < 0 ? "down" : "muted");
-    const badge = m.entries ? `<span class="mb-tab-meta mono">${m.entries}笔${m.pnl!=null?` · <span class="${pnlCls}">${sUsd(m.pnl)}</span>`:""}</span>` : `<span class="mb-tab-meta muted">待触发</span>`;
+    const shortName = key === "obsvsfcshift"
+      ? "T_max 在役实盘（早盘偏移A → 众数桶 → 双桶兜底）"
+      : (key === "exp_daily_tmin"
+        ? "新赛道 I · 24城每日最低温（夜间 SBL）"
+        : (key === "exp_macro_giss" ? "新赛道 II · NASA GISS 全球月度距平" : label));
+    const dispVal = m.pnl != null ? m.pnl : m.mtm;
+    const pnlCls = dispVal > 0 ? "up" : (dispVal < 0 ? "down" : "muted");
+    const valPrefix = m.pnl == null && m.mtm != null ? "浮" : "";
+    const badge = m.entries
+      ? `<span class="mb-tab-meta mono">${m.entries}笔${dispVal != null ? ` · <span class="${pnlCls}">${valPrefix}${sUsd(dispVal)}</span>` : ""}</span>`
+      : `<span class="mb-tab-meta muted">${h(m.waitTxt)}</span>`;
     return `<button type="button" role="tab" class="mb-tab${key===active?" on":""}" data-mb-tab="${h(key)}" aria-selected="${key===active?"true":"false"}" onclick="mbSwitchTab('${h(key)}')">
-      <i class="mb-dot${m.on?" on":""}"></i><span>${h(shortName)}</span>${badge}
+      <i class="mb-dot${m.dotCls ? " " + m.dotCls : ""}"></i><span>${h(shortName)}</span>${badge}
     </button>`;
   }).join("");
   const paneHtml = allPanes.map(([key, label, fn, id]) =>

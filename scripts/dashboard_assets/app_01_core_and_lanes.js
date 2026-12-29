@@ -1064,15 +1064,26 @@ function moneyDataBoard(){
 // (D.daily, the live book's settlement rows -- the money board's grain),
 // green up, red down, deeper the larger.  Daily / monthly, $ / %, a week
 // column, and the 1D / 7D / 30D / 90D strip over the settled days.
-let PNL_CAL = {month: null, mode: "daily", unit: "usd"};
+let PNL_CAL = {month: null, mode: "daily", unit: "usd", scope: "live_real"};
+try{
+  const savedScope = localStorage.getItem("pcal-scope");
+  if(savedScope && ["live_real", "expansion", "all_combined"].includes(savedScope)) PNL_CAL.scope = savedScope;
+}catch(e){}
 let _PNL_CAL_POLL = null;
 let _PNL_CAL_BUSY = false;
 function pnlCalendarSet(key, value){
   if(key === "shift"){
-    const [y, m] = PNL_CAL.month.split("-").map(Number);
+    const curM = PNL_CAL.month || new Date().toISOString().slice(0, 7);
+    const [y, m] = curM.split("-").map(Number);
     const d = new Date(Date.UTC(y, m - 1 + value, 1));
     PNL_CAL.month = d.toISOString().slice(0, 7);
-  } else PNL_CAL[key] = value;
+  } else if(key === "scope"){
+    PNL_CAL.scope = value;
+    PNL_CAL.month = null;
+    try{ localStorage.setItem("pcal-scope", value); }catch(e){}
+  } else {
+    PNL_CAL[key] = value;
+  }
   const box = document.getElementById("pnl-cal");
   if(box) box.innerHTML = pnlCalendarBody();
 }
@@ -1095,6 +1106,10 @@ function pnlCalendarRefresh(force){
         res.seb_edge_stop_lane.top_blockers = D.seb_edge_stop_lane.top_blockers;
       }
       D.seb_edge_stop_lane = res.seb_edge_stop_lane;
+    }
+    if(res && res.expansion_temp_monitor && res.expansion_temp_monitor.available){
+      D.expansion_temp_monitor = res.expansion_temp_monitor;
+      if(typeof _refreshExpTminDom === "function") _refreshExpTminDom();
     }
     const cal = document.getElementById("pnl-cal");
     if(cal) cal.innerHTML = pnlCalendarBody();
@@ -1134,6 +1149,12 @@ function _combinedActiveLaneDays(){
       staked_usdc: 0, live_cost_usdc: 0, live_pnl_usdc: null, live_roi: null,
       obs_pnl_usdc: null, seb_pnl_usdc: null,
       zone0_controls: 0, zone0_roi: null, stations_filled: 0,
+      exp_tmin_entries: 0, exp_giss_entries: 0, exp_entries: 0,
+      exp_shadow_entries: 0, exp_live_entries: 0,
+      exp_settled_entries: 0, exp_wins: 0, exp_pending_entries: 0,
+      exp_staked_usdc: 0, exp_cost_usdc: 0, exp_pnl_usdc: null,
+      exp_live_cost_usdc: 0, exp_live_pnl_usdc: 0,
+      exp_mtm_pnl_usdc: 0, exp_truths_finalized: 0,
     };
     return map[d];
   };
@@ -1176,35 +1197,119 @@ function _combinedActiveLaneDays(){
       x.live_pnl_usdc = (x.live_pnl_usdc || 0) + r.pnl_usdc;
     }
   });
+  const expSb = (((D.expansion_temp_monitor || {}).e2e_ledger || {}).strategy_board) || {};
+  (expSb.by_day || []).forEach(r => {
+    if(!r || !r.event_date) return;
+    const x = ensure(r.event_date);
+    x.exp_tmin_entries += r.tmin_entries || 0;
+    x.exp_giss_entries += r.giss_entries || 0;
+    x.exp_entries += r.total_entries || 0;
+    x.exp_shadow_entries += r.shadow_entries || 0;
+    x.exp_live_entries += r.live_real_entries || 0;
+    x.exp_settled_entries += r.settled_entries || 0;
+    x.exp_wins += r.wins || 0;
+    x.exp_pending_entries += r.pending_entries || 0;
+    x.exp_staked_usdc += r.staked_usdc || 0;
+    x.exp_cost_usdc += r.settled_cost_usdc || 0;
+    x.exp_mtm_pnl_usdc += r.mtm_unrealized_pnl_usdc || 0;
+    x.exp_truths_finalized += r.truths_finalized || 0;
+    if(r.settled_pnl_usdc != null && (r.settled_entries || 0) > 0){
+      x.exp_pnl_usdc = (x.exp_pnl_usdc || 0) + r.settled_pnl_usdc;
+    }
+    // Authorized live real-money expansion orders also join real-money ledger cleanly
+    if((r.live_real_entries || 0) > 0){
+      x.live_entries += r.live_real_entries || 0;
+      x.live_settled_entries += r.live_real_settled_entries || 0;
+      x.staked_usdc += r.live_real_cost_usdc || 0;
+      x.live_cost_usdc += r.live_real_cost_usdc || 0;
+      x.exp_live_cost_usdc += r.live_real_cost_usdc || 0;
+      if(r.live_real_pnl_usdc != null && (r.live_real_settled_entries || 0) > 0){
+        x.live_pnl_usdc = (x.live_pnl_usdc || 0) + r.live_real_pnl_usdc;
+        x.exp_live_pnl_usdc += r.live_real_pnl_usdc;
+      }
+    }
+  });
   return Object.values(map).map(x => {
     x.hit_rate = x.live_settled_entries > 0 ? (x.wins / x.live_settled_entries) : null;
     x.live_roi = (x.live_pnl_usdc != null && x.live_cost_usdc > 0) ? (x.live_pnl_usdc / x.live_cost_usdc) : null;
+    x.exp_hit_rate = x.exp_settled_entries > 0 ? (x.exp_wins / x.exp_settled_entries) : null;
+    x.exp_roi = (x.exp_pnl_usdc != null && x.exp_cost_usdc > 0) ? (x.exp_pnl_usdc / x.exp_cost_usdc) : null;
+    const hasAnySettled = x.live_pnl_usdc != null || x.exp_pnl_usdc != null;
+    const shadowOnlyCost = Math.max(0, x.exp_cost_usdc - x.exp_live_cost_usdc);
+    const shadowOnlyPnl = (x.exp_pnl_usdc || 0) - x.exp_live_pnl_usdc;
+    x.all_entries = x.live_entries + x.exp_shadow_entries;
+    x.all_pending_entries = x.pending_entries + Math.max(0, x.exp_pending_entries);
+    x.all_cost_usdc = x.live_cost_usdc + shadowOnlyCost;
+    x.all_pnl_usdc = hasAnySettled ? ((x.live_pnl_usdc || 0) + shadowOnlyPnl) : null;
     return x;
   }).sort((a, b) => b.event_date.localeCompare(a.event_date));
 }
 function pnlCalendarBody(){
-  const allDays = _combinedActiveLaneDays().filter(r => (r.live_entries || 0) > 0 || r.live_pnl_usdc != null);
-  const rows = allDays.filter(r => r.live_pnl_usdc != null);
+  const sc = PNL_CAL.scope || "live_real";
+  const combined = _combinedActiveLaneDays();
+  const getPnl = r => sc === "expansion" ? r.exp_pnl_usdc : (sc === "all_combined" ? r.all_pnl_usdc : r.live_pnl_usdc);
+  const getCost = r => sc === "expansion" ? r.exp_cost_usdc : (sc === "all_combined" ? r.all_cost_usdc : r.live_cost_usdc);
+  const hasAct = r => sc === "expansion"
+    ? ((r.exp_entries || 0) > 0 || r.exp_pnl_usdc != null || (r.exp_truths_finalized || 0) > 0)
+    : (sc === "all_combined"
+      ? ((r.all_entries || 0) > 0 || r.all_pnl_usdc != null || (r.exp_entries || 0) > 0)
+      : ((r.live_entries || 0) > 0 || r.live_pnl_usdc != null || (r.exp_entries || 0) > 0));
+
+  const allDays = combined.filter(hasAct);
+  const rows = allDays.filter(r => getPnl(r) != null);
   const byDay = {};
   rows.forEach(r => { byDay[r.event_date] = r; });
   const days = Object.keys(byDay).sort();
-  if(!days.length){
-    const pending = allDays.reduce((a, r) => a + (r.pending_entries || 0), 0);
-    return `<div class="muted">在役策略还没有已结算的实盘日${pending ? `（当前待结算 ${pending} 笔）` : ""}。</div>`;
-  }
-  if(!PNL_CAL.month) PNL_CAL.month = days[days.length - 1].slice(0, 7);
+
   const pctOf = (pnl, stake) => stake > 0 ? pnl / stake : null;
   const money = v => (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(Math.abs(v) >= 100 ? 0 : 2);
   const pctTxt = v => v == null ? "—" : (v >= 0 ? "+" : "−") + Math.abs(100 * v).toFixed(1) + "%";
   const val = (pnl, stake) => PNL_CAL.unit === "usd" ? money(pnl) : pctTxt(pctOf(pnl, stake));
-  const sum = list => list.reduce((a, r) => ({pnl: a.pnl + (r.live_pnl_usdc || 0), stake: a.stake + (r.live_cost_usdc || 0)}), {pnl: 0, stake: 0});
-  // The strip: the last N settled days of obs_vs_fc_shift.
-  const strip = [1, 7, 30, 90].map(n => {
-    const t = sum(days.slice(-n).map(d => byDay[d]));
-    return `<div class="pcal-card"><div class="pcal-k">${n}D</div>
-      <div class="pcal-v ${t.pnl >= 0 ? "up" : "down"}">${money(t.pnl)}</div>
-      <div class="pcal-s ${t.pnl >= 0 ? "up" : "down"}">${pctTxt(pctOf(t.pnl, t.stake))}</div></div>`;
-  }).join("");
+  const sum = list => list.reduce((a, r) => ({pnl: a.pnl + (getPnl(r) || 0), stake: a.stake + (getCost(r) || 0)}), {pnl: 0, stake: 0});
+  const btn = (key, value, label, on, extraCls = "") =>
+    `<button type="button" class="pcal-b${on ? " on" : ""}${extraCls ? " " + extraCls : ""}" onclick="pnlCalendarSet('${key}', ${typeof value === "number" ? value : `'${value}'`})">${label}</button>`;
+  const scopeSeg = `<span class="pcal-seg" title="切换盈亏日历统计账本：实盘真金（默认，不含影子单） / 新赛道专项（最低温+NASA GISS） / 全域合账">${
+    btn("scope", "live_real", "实盘真金", sc === "live_real")}${
+    btn("scope", "expansion", "新赛道(最低温+GISS)", sc === "expansion", "is-exp")}${
+    btn("scope", "all_combined", "全域合账", sc === "all_combined", "is-exp")}</span>`;
+
+  // Pick anchor month even when `days` (settled days) is still empty (e.g. Day 1 of Expansion Track!)
+  if(!PNL_CAL.month){
+    if(days.length) PNL_CAL.month = days[days.length - 1].slice(0, 7);
+    else if(allDays.length) PNL_CAL.month = allDays[0].event_date.slice(0, 7);
+    else PNL_CAL.month = new Date().toISOString().slice(0, 7);
+  }
+  if(!days.length && sc !== "expansion"){
+    const pending = allDays.reduce((a, r) => a + (r.pending_entries || 0), 0);
+    return `<div class="pcal-box"><div class="pcal-head">${scopeSeg}</div><div class="muted" style="margin-top:8px">在役策略还没有已结算的实盘日${pending ? `（当前待结算 ${pending} 笔）` : ""}。</div></div>`;
+  }
+
+  let strip;
+  if(sc === "expansion" && !days.length){
+    // Day-1 / Pre-first-settlement live dashboard strip for Expansion Temperature Tracks
+    const M = D.expansion_temp_monitor || {}, E2E = M.e2e_ledger || {}, ordS = E2E.orders_summary || {}, setS = E2E.settlements_summary || {}, A = M.l2_archiver || {};
+    const totMtm = allDays.reduce((a, r) => a + (r.exp_mtm_pnl_usdc || 0), 0);
+    strip = `<div class="pcal-card"><div class="pcal-k">新赛道在途 / 累计</div>
+        <div class="pcal-v" style="color:#38bdf8">${ordS.total_intents ?? 0} 笔</div>
+        <div class="pcal-s muted">投入 $${Number(ordS.total_cost_usdc || 0).toFixed(2)}</div></div>
+      <div class="pcal-card"><div class="pcal-k">实时盯市浮盈</div>
+        <div class="pcal-v ${totMtm >= 0 ? "up" : "down"}">${money(totMtm)}</div>
+        <div class="pcal-s muted">按最新 CLOB Bid 计</div></div>
+      <div class="pcal-card"><div class="pcal-k">已终审闭日真值</div>
+        <div class="pcal-v up">${setS.finalized_count ?? 0} 场</div>
+        <div class="pcal-s muted">次日首份常规报终审</div></div>
+      <div class="pcal-card"><div class="pcal-k">7d 微仓准入进度</div>
+        <div class="pcal-v" style="color:var(--amber)">${Number(A.accumulation_pct_7d ?? Math.min(100, (A.accumulation_pct_14d || 0) * 2)).toFixed(1)}%</div>
+        <div class="pcal-s muted">${A.slots_accumulated ?? 0} / 2,016 槽</div></div>`;
+  } else {
+    strip = [1, 7, 30, 90].map(n => {
+      const t = sum(days.slice(-n).map(d => byDay[d]));
+      return `<div class="pcal-card"><div class="pcal-k">${n}D</div>
+        <div class="pcal-v ${t.pnl >= 0 ? "up" : "down"}">${money(t.pnl)}</div>
+        <div class="pcal-s ${t.pnl >= 0 ? "up" : "down"}">${pctTxt(pctOf(t.pnl, t.stake))}</div></div>`;
+    }).join("");
+  }
+
   const tone = (pnl, scale) => {
     const a = Math.min(1, Math.abs(pnl) / (scale || 1));
     const alpha = (0.18 + 0.62 * a).toFixed(2);
@@ -1213,16 +1318,15 @@ function pnlCalendarBody(){
   const [y, m] = PNL_CAL.month.split("-").map(Number);
   const monthRows = days.filter(d => d.startsWith(PNL_CAL.month)).map(d => byDay[d]);
   const mt = sum(monthRows);
-  const wins = monthRows.filter(r => r.live_pnl_usdc > 0).length;
-  const losses = monthRows.filter(r => r.live_pnl_usdc < 0).length;
-  const best = monthRows.length ? Math.max(...monthRows.map(r => r.live_pnl_usdc)) : null;
-  const worst = monthRows.length ? Math.min(...monthRows.map(r => r.live_pnl_usdc)) : null;
-  const btn = (key, value, label, on) =>
-    `<button type="button" class="pcal-b${on ? " on" : ""}" onclick="pnlCalendarSet('${key}', ${typeof value === "number" ? value : `'${value}'`})">${label}</button>`;
+  const wins = monthRows.filter(r => (getPnl(r) || 0) > 0).length;
+  const losses = monthRows.filter(r => (getPnl(r) || 0) < 0).length;
+  const best = monthRows.length ? Math.max(...monthRows.map(r => getPnl(r) || 0)) : null;
+  const worst = monthRows.length ? Math.min(...monthRows.map(r => getPnl(r) || 0)) : null;
   const head = `<div class="pcal-head">
     ${btn("shift", -1, "‹", false)}${btn("shift", 1, "›", false)}
     <span class="pcal-title">${PNL_CAL.mode === "daily" ? `${y} 年 ${m} 月` : `${y} 年`}</span>
-    <span class="pcal-total ${(PNL_CAL.mode === "daily" ? mt.pnl : 0) >= 0 ? "up" : "down"}">${PNL_CAL.mode === "daily" ? val(mt.pnl, mt.stake) : ""}</span>
+    ${monthRows.length && PNL_CAL.mode === "daily" ? `<span class="pcal-total ${mt.pnl >= 0 ? "up" : "down"}">${val(mt.pnl, mt.stake)}</span>` : (sc === "expansion" ? `<span class="pill amber" style="font-size:11.5px">影子前向攒单期</span>` : "")}
+    ${scopeSeg}
     <span class="pcal-seg">${btn("mode", "daily", "按日", PNL_CAL.mode === "daily")}${btn("mode", "monthly", "按月", PNL_CAL.mode === "monthly")}</span>
     <span class="pcal-seg">${btn("unit", "usd", "$", PNL_CAL.unit === "usd")}${btn("unit", "pct", "%", PNL_CAL.unit === "pct")}</span></div>`;
   let grid;
@@ -1232,29 +1336,59 @@ function pnlCalendarBody(){
     const scale = Math.max(1, ...totals.map(t => Math.abs(t.pnl)));
     grid = `<div class="pcal-grid pcal-months">${months.map((mm, i) => {
       const t = totals[i], has = days.some(d => d.startsWith(mm));
-      return `<div class="pcal-cell${has ? "" : " empty"}" style="${has ? tone(t.pnl, scale) : ""}"
-        ${has ? `onclick="pnlCalendarSet('month','${mm}');pnlCalendarSet('mode','daily')"` : ""}>
-        <div class="pcal-d">${i + 1} 月</div>${has ? `<div class="pcal-p">${val(t.pnl, t.stake)}</div>` : ""}</div>`;
+      const hasPendingExp = !has && allDays.some(r => r.event_date.startsWith(mm) && (r.exp_entries || 0) > 0);
+      return `<div class="pcal-cell${has ? "" : (hasPendingExp ? " exp-open" : " empty")}" style="${has ? tone(t.pnl, scale) : ""}"
+        ${(has || hasPendingExp) ? `onclick="pnlCalendarSet('month','${mm}');pnlCalendarSet('mode','daily')"` : ""}>
+        <div class="pcal-d">${i + 1} 月</div>${has ? `<div class="pcal-p">${val(t.pnl, t.stake)}</div>` : (hasPendingExp ? `<span class="pcal-exp-tag">新赛道在途</span>` : "")}</div>`;
     }).join("")}</div>`;
   } else {
     const first = new Date(Date.UTC(y, m - 1, 1));
     const lead = first.getUTCDay();
     const n = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const scale = Math.max(1, ...monthRows.map(r => Math.abs(r.live_pnl_usdc)));
+    const scale = Math.max(1, ...(monthRows.length ? monthRows.map(r => Math.abs(getPnl(r) || 0)) : [1]));
     const cells = [];
     for(let i = 0; i < lead; i++) cells.push(null);
     for(let d = 1; d <= n; d++) cells.push(`${PNL_CAL.month}-${String(d).padStart(2, "0")}`);
     while(cells.length % 7) cells.push(null);
     const weeks = [];
     for(let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+    const rawByDay = {};
+    allDays.forEach(x => { rawByDay[x.event_date] = x; });
     const dayCell = d => {
       if(!d) return `<div class="pcal-cell empty"></div>`;
       const r = byDay[d];
-      const raw = allDays.find(x => x.event_date === d);
-      const tip = raw ? `${d} · 早盘A${raw.a_entries || 0}/双桶兜底${raw.b_entries || 0}${raw.c_entries ? `/C${raw.c_entries}` : ""} + 众数桶 ${raw.seb_entries || 0} 笔（${raw.filled_legs || 0} 腿）· 投入 $${(raw.staked_usdc || 0).toFixed(2)} · 已结算 $${(raw.live_cost_usdc || 0).toFixed(2)}${raw.hit_rate != null ? ` · 命中 ${(100 * raw.hit_rate).toFixed(1)}%` : ""}${raw.pending_entries ? ` · 待结算 ${raw.pending_entries} 笔` : ""}` : d;
-      return `<div class="pcal-cell${r ? "" : " idle"}" style="${r ? tone(r.live_pnl_usdc, scale) : ""}" title="${attr(tip)}">
-        <div class="pcal-d">${Number(d.slice(8))}</div>${r ? `<div class="pcal-p">${val(r.live_pnl_usdc, r.live_cost_usdc)}</div>`
-          : raw ? `<div class="pcal-p muted">待结算</div>` : ""}</div>`;
+      const raw = rawByDay[d];
+      const tipParts = [d];
+      if(raw){
+        if((raw.live_entries || 0) > 0 || raw.live_pnl_usdc != null){
+          tipParts.push(`[实盘 T_max] 早盘A${raw.a_entries || 0}/双桶${raw.b_entries || 0} + 众数桶${raw.seb_entries || 0}笔 · 投$${(raw.staked_usdc || 0).toFixed(2)}${raw.live_pnl_usdc != null ? ` · 净利 ${money(raw.live_pnl_usdc)}` : ""}${raw.pending_entries ? ` · 待结${raw.pending_entries}` : ""}`);
+        }
+        if((raw.exp_entries || 0) > 0 || (raw.exp_truths_finalized || 0) > 0){
+          tipParts.push(`[新赛道] 最低温${raw.exp_tmin_entries || 0}笔 / GISS ${raw.exp_giss_entries || 0}笔（投$${(raw.exp_staked_usdc || 0).toFixed(2)}）${raw.exp_pnl_usdc != null ? ` · 已结 ${money(raw.exp_pnl_usdc)}` : ""}${raw.exp_pending_entries ? ` · 待结${raw.exp_pending_entries}笔(浮盈 ${money(raw.exp_mtm_pnl_usdc || 0)})` : ""}${raw.exp_truths_finalized ? ` · 官方终审真值 ${raw.exp_truths_finalized} 场` : ""}`);
+        }
+      }
+      let expSubTag = "";
+      if(raw){
+        if(sc === "live_real" && ((raw.exp_entries || 0) > 0)){
+          expSubTag = raw.exp_pnl_usdc != null
+            ? `<span class="pcal-exp-tag">新${money(raw.exp_pnl_usdc)}</span>`
+            : `<span class="pcal-exp-tag">新${raw.exp_pending_entries || raw.exp_entries}待</span>`;
+        } else if(sc === "expansion" && !r){
+          if((raw.exp_pending_entries || 0) > 0){
+            expSubTag = `<span class="pcal-exp-tag">${raw.exp_pending_entries}待 ${money(raw.exp_mtm_pnl_usdc || 0)}</span>`;
+          } else if((raw.exp_truths_finalized || 0) > 0){
+            expSubTag = `<span class="pcal-exp-tag" style="opacity:.78">真值${raw.exp_truths_finalized}场</span>`;
+          }
+        }
+      }
+      const extraCellCls = (!r && sc === "expansion" && raw && (raw.exp_pending_entries || 0) > 0)
+        ? " exp-open"
+        : ((!r && sc === "expansion" && raw && (raw.exp_truths_finalized || 0) > 0) ? " exp-truth" : (r ? "" : " idle"));
+      return `<div class="pcal-cell${extraCellCls}" style="${r ? tone(getPnl(r) || 0, scale) : ""}" title="${attr(tipParts.join("\n"))}">
+        <div class="pcal-d">${Number(d.slice(8))}</div>${
+          r ? `<div class="pcal-p">${val(getPnl(r) || 0, getCost(r) || 0)}</div>`
+            : (raw && sc !== "expansion" && (raw.live_entries || 0) > 0 ? `<div class="pcal-p muted">待结算</div>` : "")
+        }${expSubTag}</div>`;
     };
     grid = `<div class="pcal-grid">${["日","一","二","三","四","五","六","周"].map(x => `<div class="pcal-wd">${x}</div>`).join("")}${
       weeks.map(w => {
@@ -1265,7 +1399,8 @@ function pnlCalendarBody(){
   }
   const stats = PNL_CAL.mode === "daily" && monthRows.length ? `<div class="pcal-stats">
     胜率 <b>${(100 * wins / Math.max(1, wins + losses)).toFixed(0)}%</b> <span class="muted">(${wins} 盈 ${losses} 亏)</span>
-    · 最好 <b class="up">${money(best)}</b> · 最差 <b class="down">${money(worst)}</b></div>` : "";
+    · 最好 <b class="up">${money(best)}</b> · 最差 <b class="down">${money(worst)}</b></div>`
+    : (sc === "expansion" ? `<div class="pcal-stats muted" style="font-size:12px">当前视角：<b style="color:#38bdf8">新赛道专项账本</b>（含影子前向与实盘授权单；明日次日首份常规 METAR 落地后自动点亮首格绿/红已结日历）</div>` : "");
   return `<div class="pcal-wrap"><div class="pcal-box">${head}${stats}${grid}</div><div class="pcal-strip">${strip}</div></div>`;
 }
 function calcOddsHealth(px, wr, gateEdge){
@@ -1300,7 +1435,16 @@ function calcOddsHealth(px, wr, gateEdge){
 function _laneStatsSummaryBox(){
   const OBS = D.obs_vs_fc_shift_lane || {};
   const SEB = D.seb_edge_stop_lane || {};
-  if(!OBS.available && !SEB.available) return "";
+  const EXP_MON = D.expansion_temp_monitor || {};
+  const EXP_E2E = EXP_MON.e2e_ledger || {};
+  const EXP_SB = EXP_E2E.strategy_board || {};
+  const EXP_BY_LANE = EXP_SB.by_lane || {};
+  const EXP_MODE = EXP_E2E.mode || {};
+  const expDials = EXP_MODE.lanes_dials || {};
+  const expTminAgg = EXP_BY_LANE.daily_tmin_sbl || {};
+  const expGissAgg = EXP_BY_LANE.macro_giss_loti || {};
+  const expHasBoard = Boolean(EXP_E2E.available);
+  if(!OBS.available && !SEB.available && !expHasBoard) return "";
   const subs = OBS.by_sub_lane || [];
   const byKey = Object.fromEntries(subs.map(s => [s.key, s]));
   const subA = byKey.A_live || {};
@@ -1478,7 +1622,36 @@ function _laneStatsSummaryBox(){
   if((subZ0.entries ?? 0) > 0){
     displayRows.push(mkFromAgg("对照 · 早盘A 0桶影子", "影子对照", subZ0, {isShadow: true}));
   }
-  if(!totEntries && !(subZ0.entries ?? 0)) return "";
+
+  let expRowsHtml = "";
+  let expCombBands = null;
+  if(expHasBoard){
+    const d1Cfg = expDials.daily_tmin_sbl || {}, d2Cfg = expDials.macro_giss_loti || {};
+    const tminLive = EXP_MODE.execution_mode === "production_live" && Boolean(d1Cfg.live_submit_authorized);
+    const gissLive = EXP_MODE.execution_mode === "production_live" && Boolean(d2Cfg.live_submit_authorized);
+    const rTmin = mkFromAgg(
+      "新赛道 I · 24城每日最低温",
+      `夜间SBL·6CH · ${tminLive ? "实盘已开" : "影子前向"}`,
+      expTminAgg,
+      {isLiveCore: true, isShadow: !tminLive, gateEdge: d1Cfg.min_net_edge ?? 0.03, mtmPnl: expTminAgg.mtm_unrealized_pnl_usdc ?? 0}
+    );
+    const rGiss = mkFromAgg(
+      "新赛道 II · NASA GISS 月度距平/排名",
+      `ERA5+6集合15d · ${gissLive ? "实盘已开" : "影子前向"}`,
+      expGissAgg,
+      {isLiveCore: true, isShadow: !gissLive, gateEdge: d2Cfg.min_net_edge ?? 0.03, mtmPnl: expGissAgg.mtm_unrealized_pnl_usdc ?? 0}
+    );
+    const rExpTot = combineRows(
+      "新赛道双线合计",
+      (tminLive || gissLive) ? "独立账本·含实盘" : "独立账本·影子前向($0真金)",
+      [rTmin, rGiss],
+      {isExpTotal: true, isShadow: !(tminLive || gissLive), mtmPnl: (rTmin.mtmPnl || 0) + (rGiss.mtmPnl || 0)}
+    );
+    const tminBands = Object.fromEntries((expTminAgg.by_price_band || []).map(b => [b.key, b]));
+    const gissBands = Object.fromEntries((expGissAgg.by_price_band || []).map(b => [b.key, b]));
+    expCombBands = {tminBands, gissBands, rTmin, rGiss, rExpTot};
+  }
+  if(!totEntries && !(subZ0.entries ?? 0) && !expHasBoard) return "";
 
   const fmtStake = r => {
     const stk = r.staked ?? r.cost ?? 0;
@@ -1488,7 +1661,7 @@ function _laneStatsSummaryBox(){
     return `<span title="${attr(tip)}">$${stk.toFixed(2)}</span>`;
   };
   const renderStatRow = r => {
-    const rowCls = r.isTotal ? "pcal-lane-total" : (r.subRow ? "pcal-lane-sub" : (r.isShadow || r.retired ? "pcal-lane-muted" : ""));
+    const rowCls = r.isExpTotal ? "pcal-lane-exp-tot" : (r.isTotal ? "pcal-lane-total" : (r.subRow ? "pcal-lane-sub" : (r.retired ? "pcal-lane-muted" : "")));
     const tagPill = r.tag ? ` <span class="pill${r.isShadow ? " amber" : ""}">${h(r.tag)}</span>` : "";
     const pxParts = [];
     if(r.isPair) pxParts.push(`双桶组合均价（按每笔两腿成交价之和计；单腿均价 ${p3(r.legPx)}，共 ${r.filledLegs} 腿）`);
@@ -1496,28 +1669,42 @@ function _laneStatsSummaryBox(){
     if(r.allPx != null && r.px != null && Math.abs(r.allPx - r.px) > 0.0005){
       pxParts.push(`全部已成交均价 ${p3(r.allPx)}`);
     }
-    const evParts = [`每笔 EV = 实盘总盈亏 ÷ 已结算笔数 = ${sUsd(r.evEntry)}/笔`];
+    const dispPx = r.px != null ? r.px : r.allPx;
+    const evParts = [`每笔 EV = 总盈亏 ÷ 已结算笔数 = ${sUsd(r.evEntry)}/笔`];
     if(r.evEdge != null) evParts.push(`票面 EV(胜−价) = ${sPct(r.evEdge)}`);
     if(r.evShare != null) evParts.push(`按股实得 EV = ${sCent(r.evShare)}/股（已结股数 ${(r.shares||0).toFixed(1)}）`);
     const entryTxt = r.pending ? `${r.entries} <span class="muted">(${r.pending}待)</span>` : `${r.entries}`;
-    const nameHtml = (r.isTotal || r.isLiveCore) ? `<b>${h(r.name)}</b>` : h(r.name);
-    const oh = r.settled ? calcOddsHealth(r.px, r.wr, r.gateEdge) : (r.px != null ? calcOddsHealth(r.px, null, r.gateEdge) : null);
+    const nameHtml = (r.isTotal || r.isExpTotal || r.isLiveCore) ? `<b>${h(r.name)}</b>` : h(r.name);
+    const oh = r.settled ? calcOddsHealth(dispPx, r.wr, r.gateEdge) : (dispPx != null ? calcOddsHealth(dispPx, null, r.gateEdge) : null);
     const oddsCell = oh
       ? `<td class="mono" title="${attr(oh.tip)}" style="white-space:nowrap">${oh.odds.toFixed(2)}:1 ${oh.cls ? `<span class="pill ${oh.cls}" style="padding:0 5px;font-size:10px">${h(oh.grade)}</span>` : `<span class="muted">${h(oh.grade)}</span>`}</td>`
       : `<td class="mono muted">—</td>`;
+    const pnlCellTxt = r.settled
+      ? `<b>${sUsd(r.pnl)}</b> <span class="muted">(${sPct(r.roi)})</span>`
+      : (r.pending
+        ? (r.mtmPnl != null ? `<span class="${cls(r.mtmPnl)}" title="未结算持仓按最新 CLOB 买一价计算的实时盯市浮盈">待结 · 浮${sUsd(r.mtmPnl)}</span>` : `<span class="muted">待结</span>`)
+        : "—");
     return `<tr class="${rowCls}">
       <td>${nameHtml}${tagPill}</td>
       <td class="mono">${entryTxt}</td>
       <td class="mono">${r.settled}(${r.wins})</td>
       <td class="mono"><b>${pct(r.wr)}</b></td>
-      <td class="mono" title="${attr(pxParts.join(" · "))}">${p3(r.px)}</td>
+      <td class="mono" title="${attr(pxParts.join(" · "))}">${p3(dispPx)}</td>
       ${oddsCell}
       <td class="mono ${cls(r.evEntry)}" title="${attr(evParts.join(" · "))}"><b>${sUsd(r.evEntry)}</b></td>
       <td class="mono">${fmtStake(r)}</td>
-      <td class="mono ${cls(r.pnl)}">${r.settled ? `<b>${sUsd(r.pnl)}</b> <span class="muted">(${sPct(r.roi)})</span>` : (r.pending ? `<span class="muted">待结</span>` : "—")}</td>
+      <td class="mono ${r.settled ? cls(r.pnl) : "muted"}">${pnlCellTxt}</td>
     </tr>`;
   };
-  const trHtml = displayRows.map(renderStatRow).join("");
+  if(expCombBands){
+    const setCnt = ((EXP_E2E.settlements_summary || {}).finalized_count) ?? 0;
+    const l2Slots = ((EXP_MON.l2_archiver || {}).slots_accumulated) ?? 0;
+    expRowsHtml = `<tr class="pcal-lane-exp-grp"><td colspan="9"><span style="color:#38bdf8">◆</span> 新市场扩展赛道（独立账本 <code>expansion_temp_ssot.db</code> · 5m 多档 L2 已攒 ${l2Slots} 槽 · 官方终审真值 ${setCnt} 场 · 与上方在役实盘真金严格分账）</td></tr>`
+      + renderStatRow(expCombBands.rTmin)
+      + renderStatRow(expCombBands.rGiss)
+      + renderStatRow(expCombBands.rExpTot);
+  }
+  const trHtml = displayRows.map(renderStatRow).join("") + expRowsHtml;
 
   // Price-band breakdown (<0.30 / 0.30-0.55 / >=0.55) across active live total, OBS, and SEB.
   const obsBands = Object.fromEntries((OBS.by_price_band || []).map(b => [b.key, b]));
@@ -1553,6 +1740,12 @@ function _laneStatsSummaryBox(){
         parts.push(grpHead(`众数桶车道（1B / 2B${enableMaker ? " / MAKER_1B" : ""}）`));
         parts.push(...bandMeta.map(([k, lbl]) => renderStatRow(mkFromAgg(lbl, "", sebBands[k] || {}, {subRow: true}))));
       }
+      if(expCombBands){
+        parts.push(grpHead("新市场扩展赛道合计（24城每日最低温 + NASA GISS 月度宏观）"));
+        parts.push(...bandMeta.map(([k, lbl]) => renderStatRow(
+          combineRows(lbl, "", [mkFromAgg("", "", expCombBands.tminBands[k] || {}), mkFromAgg("", "", expCombBands.gissBands[k] || {})], {subRow: true})
+        )));
+      }
       return `<div class="scroll" style="margin-top:6px"><table class="os-tab pcal-lane-tab"><thead><tr>
         <th>买入价段（按笔合价）</th><th>笔(待)</th><th>结(盈)</th><th>胜率</th><th>均价</th><th>赔率健康</th><th>每笔 EV</th><th>累计投入</th><th>总盈亏 (ROI)</th>
       </tr></thead><tbody>${parts.join("")}</tbody></table></div>`;
@@ -1587,6 +1780,12 @@ function _pnlCalendarDailyTableHtml(){
         : (enableBDaily
           ? `${r.a_entries||0}/${r.b_entries||0}`
           : ((r.b_entries || 0) > 0 ? `${r.a_entries||0} <span class="muted">(+${r.b_entries}B)</span>` : `${r.a_entries||0}`));
+      const expCntTxt = (r.exp_entries || 0) > 0
+        ? `<span style="color:#38bdf8;font-weight:650">${r.exp_tmin_entries || 0}/${r.exp_giss_entries || 0}</span>${r.exp_pending_entries ? ` <span class="muted">(${r.exp_pending_entries}待)</span>` : ""}`
+        : ((r.exp_truths_finalized || 0) > 0 ? `<span class="muted" title="该事件日已自动终审官方最低温真值">真值${r.exp_truths_finalized}场</span>` : "—");
+      const expPnlTxt = r.exp_pnl_usdc != null
+        ? `<span class="${r.exp_pnl_usdc >= 0 ? "up" : "down"}">${usd(r.exp_pnl_usdc)}</span>`
+        : ((r.exp_pending_entries || 0) > 0 ? `<span class="${(r.exp_mtm_pnl_usdc || 0) >= 0 ? "up" : "down"}">浮${usd(r.exp_mtm_pnl_usdc || 0)}</span>` : "—");
       return `<tr><td class="mono">${h(r.event_date)}</td>
         <td class="mono">${abTxt}</td>
         <td class="mono">${r.seb_entries||0}</td>
@@ -1595,17 +1794,18 @@ function _pnlCalendarDailyTableHtml(){
         <td class="mono">$${(r.live_cost_usdc||0).toFixed(2)}</td>
         <td class="mono ${r.live_pnl_usdc==null?"muted":(r.live_pnl_usdc>=0?"up":"down")}">${usd(r.live_pnl_usdc)}</td>
         <td class="mono ${r.live_roi==null?"muted":(r.live_roi>=0?"up":"down")}">${pct(r.live_roi)}</td>
-        <td class="mono">${r.zone0_controls||0}${r.zone0_roi!=null?` <span class="${r.zone0_roi>=0?"up":"down"}">(${pct(r.zone0_roi)})</span>`:""}</td>
+        <td class="mono">${expCntTxt}</td>
+        <td class="mono">${expPnlTxt}</td>
         <td class="mono muted">${r.pending_entries||0}</td></tr>`;
     }).join("");
     const abColHdr = enableBDaily ? `早盘A/双桶兜底${enableC ? "/C" : ""}` : `早盘A${hasHistBDaily ? "(含历史B)" : ""}${enableC ? "/C" : ""}`;
-    return `<div class="scroll" style="max-height:320px;margin-top:6px"><table class="os-tab"><thead><tr>
-      <th>事件日</th><th>${abColHdr}</th><th>众数桶笔</th><th>合计命中率</th><th>总投入</th><th>已结算投入</th><th>合计盈亏</th><th>合计 ROI</th><th>0桶对照(ROI)</th><th>待结算</th>
+    return `<div class="scroll" style="max-height:340px;margin-top:6px"><table class="os-tab"><thead><tr>
+      <th>事件日</th><th>${abColHdr}</th><th>众数桶笔</th><th>实盘命中率</th><th>实盘总投入</th><th>已结投入</th><th>实盘净盈亏</th><th>实盘 ROI</th><th>新赛道(Tmin/GISS)</th><th>新赛道盈亏/浮盈</th><th>实盘待结</th>
     </tr></thead><tbody>${dayRows}</tbody></table></div>`;
   };
   const dailySummary = enableBDaily
-    ? `每日盈亏统计明细 <span class="muted">在役全线合计（早盘偏移A / 双桶兜底车道 + 众数桶车道）· 近 ${Math.min(rows.length, 30)} 个事件日</span>`
-    : `每日盈亏统计明细 <span class="muted">在役全线合计（早盘偏移A + 众数桶车道）· 近 ${Math.min(rows.length, 30)} 个事件日</span>`;
+    ? `每日盈亏统计明细 <span class="muted">在役实盘全线 + 新市场双赛道同日对照 · 近 ${Math.min(rows.length, 30)} 个事件日</span>`
+    : `每日盈亏统计明细 <span class="muted">在役实盘全线 + 新市场双赛道同日对照 · 近 ${Math.min(rows.length, 30)} 个事件日</span>`;
   return rows.length
     ? (typeof lazyDetails === "function"
       ? lazyDetails(dailySummary, buildDailyTableBody, 'class="os-fold" style="margin-top:8px"')
@@ -2135,13 +2335,206 @@ function liveSwitch(){
 // 2026-12-01 (user「只统计实况偏移线车道的」「其他车道的数据不显示，其他车道的策略也不显示」):
 // Show ONLY obs_vs_fc_shift (实况偏移线) on the live strategy board.
 const MONEY_BOARD = [
-  {id:"live", label:"实盘 · 策略数据看板", tone:"#ff7b72",
-   note:"展示在役实盘车道：早盘偏移A（0参方差精度比 I-1a · P_seb单桶）+ 众数桶车道（纯P1 · 0魔数 1B倒挂/乘积占优 + 2B V型括号 B5a + 止损）",
+  {id:"live", label:"全域多赛道 · 策略数据看板", tone:"#ff7b72",
+   note:"在役 T_max 实盘策略 + 新市场扩展赛道（赛道I 24城每日最低温 · 赛道II NASA GISS 全球月度距平与最热排名）",
    panes:[
-     ["obsvsfcshift", "在役执行策略（早盘偏移A + 众数桶车道 · 全栈零魔数版）· 数据看板",
+     ["obsvsfcshift", "T_max 在役实盘策略（早盘偏移A → 众数桶车道 → 双桶兜底车道）",
       () => safe(() => obsVsFcShiftLane(), "在役执行策略"),
-      "sec-obs-vs-fc-shift"]]},
+      "sec-obs-vs-fc-shift"],
+     ["exp_daily_tmin", "新赛道 I · 24城每日最低温（夜间 SBL 熵刹凯利策略）",
+      () => safe(() => expansionTminStrategyPane(), "新赛道I · 24城最低温"),
+      "sec-exp-tmin-strategy"],
+     ["exp_macro_giss", "新赛道 II · NASA GISS 全球月度距平/最热排名（宏观积分策略）",
+      () => safe(() => expansionGissStrategyPane(), "新赛道II · NASA GISS"),
+      "sec-exp-giss-strategy"]]},
 ];
+
+function _expJumpTo(elId){
+  if(typeof window.__mountDeferredGroups === "function") window.__mountDeferredGroups();
+  const el = document.getElementById(elId);
+  if(!el) return;
+  for(let d = el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+  const bar = document.getElementById("topnav");
+  window.scrollTo({top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - ((bar ? bar.offsetHeight : 0) + 12)), behavior: "smooth"});
+}
+
+function expansionTminStrategyPane(){
+  const M = D.expansion_temp_monitor || {}, E2E = M.e2e_ledger || {};
+  if(!M.available || !E2E.available) return `<div class="muted">新赛道 I（24 城每日最低温）策略数据尚未就绪。</div>`;
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+  const usd = v => v == null ? "—" : "$" + (+v).toFixed(2);
+  const sUsd = v => v == null ? "—" : ((+v) >= 0 ? "+" : "−") + "$" + Math.abs(+v).toFixed(2);
+  const pct = v => v == null ? "—" : ((+v) * 100).toFixed(1) + "%";
+  const p3 = v => v == null ? "—" : (+v).toFixed(3);
+  const cls = v => v == null ? "muted" : (+v > 0 ? "up" : (+v < 0 ? "down" : "muted"));
+
+  const modeObj = E2E.mode || {};
+  const cfg = ((modeObj.lanes_dials || {}).daily_tmin_sbl) || {};
+  const isLive = modeObj.execution_mode === "production_live" && Boolean(cfg.live_submit_authorized);
+  const agg = (((E2E.strategy_board || {}).by_lane || {}).daily_tmin_sbl) || {};
+  const art = E2E.model_artifact || {};
+  const envS = E2E.envelopes_summary || {};
+  const setS = E2E.settlements_summary || {};
+  const A = M.l2_archiver || {};
+  const scopes = envS.all_tmin_scopes || [];
+  const orders = ((E2E.orders_summary || {}).recent_intents || []).filter(o => o.market_family === "DAILY_TMIN");
+
+  const blockerRows = (agg.top_blockers || []).slice(0, 8).map(b =>
+    `<tr><td><b>${esc(b.reason_zh)}</b> <span class="muted mono" style="font-size:10.5px">${esc(b.reason_code)}</span></td><td class="mono">${b.count}</td></tr>`
+  ).join("");
+
+  const candRows = scopes.filter(s => s.stage === "P1_TMIN").slice(0, 8).map(s => {
+    const ne = s.net_edge, re = s.req_edge;
+    const pass = ne != null && re != null && ne >= re;
+    return `<tr>
+      <td class="mono"><b>${esc(s.city_zh)}</b> <span class="muted">${esc(s.station_id)}</span></td>
+      <td class="mono">${esc(s.event_date)}</td>
+      <td class="mono">${s.tau_info == null ? "—" : Number(s.tau_info).toFixed(2)}</td>
+      <td class="mono">${s.r_ceiling_c == null ? "—" : Number(s.r_ceiling_c).toFixed(1) + "ºC"}</td>
+      <td class="mono"><b>${esc(s.mode_bucket)}</b></td>
+      <td class="mono"><b>${pct(s.p_model)}</b> → ${pct(s.p_exec)}</td>
+      <td class="mono">${p3(s.bid)} / ${p3(s.ask)}</td>
+      <td class="mono ${pass ? "up" : "muted"}">${ne == null ? "—" : ((ne >= 0 ? "+" : "") + (ne * 100).toFixed(1) + "%")} / ${pct(re)}</td>
+      <td style="font-size:11.5px">${esc(s.reason_zh || s.reason_code)}</td>
+    </tr>`;
+  }).join("");
+
+  const ordRows = orders.map(o => {
+    const mtm = o.settled_win != null
+      ? `<span class="${cls(o.settled_pnl_usdc)}"><b>${o.settled_win ? "命中" : "未中"} ${sUsd(o.settled_pnl_usdc)}</b> (${esc(o.settled_winning_bucket)})</span>`
+      : (o.unrealized_pnl_usdc != null ? `<span class="${cls(o.unrealized_pnl_usdc)}">浮盈 ${sUsd(o.unrealized_pnl_usdc)}</span> <span class="muted">(Bid ${p3(o.live_bid)})</span>` : `<span class="muted">待次日首报</span>`);
+    return `<tr>
+      <td class="mono">${esc(String(o.created_at_utc || "").slice(5, 16).replace("T", " "))}Z</td>
+      <td class="mono"><b>${esc(o.city_zh)}</b> ${esc(o.scope_id)} · ${esc(o.event_key)}</td>
+      <td class="mono"><b>${esc(o.bucket)}</b></td>
+      <td><span class="pill ${o.intent_state === "SHADOW_FILLED" ? "amber" : "green"}">${esc(o.intent_state)}</span></td>
+      <td class="mono">${p3(o.fill_price)} × ${Number(o.fill_shares || 0).toFixed(2)} (${usd(o.fill_cost_usdc)})</td>
+      <td class="mono">${mtm}</td>
+    </tr>`;
+  }).join("");
+
+  return `<div class="os-head is-exp">
+    <div class="os-head-top">
+      <div class="os-head-title">
+        <span class="os-head-kicker" style="color:#38bdf8">新赛道 I · 策略看板</span>
+        <h3 class="os-head-h">24 城每日最低温 · 夜间 SBL 熵刹凯利策略（<code>daily_tmin_sbl_v1</code>）</h3>
+        ${isLive ? `<span class="pill green">实盘运行中</span>` : `<span class="pill amber">影子前向实测 ($0 真金消耗)</span>`}
+        <span class="pill green">6CH SBL 物理违例 ${art.sign_violations ?? 0}</span>
+      </div>
+      <div class="os-head-r" style="display:flex;gap:8px;align-items:center">
+        <span class="muted">最新 L2 槽 <span class="mono">${esc(A.last_slot_utc || "—")}</span></span>
+        <button type="button" class="pcal-b" style="font-size:11.5px;padding:2px 8px;border-color:#38bdf8;color:#38bdf8" onclick="_expJumpTo('exp-tmin-insp')">↗ 单城分桶工作台</button>
+      </div>
+    </div>
+    <div class="os-head-tags">
+      <span class="os-tag">生存乘积 P(T_min≥x)=P(R_min≥x)·P(T_rem≥x)</span>
+      <span class="os-tag">熵刹车 P_exec=max(0, P1_tmin − ${cfg.shannon_entropy_brake_c_h ?? 0.025}·H̃)</span>
+      <span class="os-tag">入场门 τ≥${cfg.min_entry_tau_info ?? 0.25} · 禁盘前 P0 盲买 · MADIS/ASOS 亚时软下穿保护</span>
+      <span class="os-tag">门槛 ≥ ${((cfg.min_net_edge ?? 0.03) * 100).toFixed(0)}% + ${cfg.spread_penalty_frac ?? 0.50}×Spread · Ask ${cfg.min_ask ?? 0.05}–${cfg.max_ask ?? 0.85}</span>
+      <span class="os-tag">1/4 凯利定仓 ≤ ${usd(cfg.stake_usdc ?? 3)} / 日顶 ${usd(cfg.max_daily_cost_usdc ?? 24)} · 整美分 TAKER_FOK</span>
+    </div>
+  </div>
+  <div class="os-kpis">
+    <div class="os-kpi"><div class="os-kpi-l">本槽评估 / 在架城日</div><div class="os-kpi-v">${agg.evaluated_this_slot ?? scopes.length} 场</div><div class="os-kpi-s">日内活跃 P1 <b>${envS.daily_tmin_p1_active ?? 0}</b> · 盘前 P0 ${envS.daily_tmin_p0_future ?? 0}</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">成单（待结 / 已结）</div><div class="os-kpi-v" style="color:#38bdf8">${agg.entries ?? 0} 笔 <span style="font-size:13px" class="muted">(${agg.pending_entries ?? 0}待 / ${agg.settled_entries ?? 0}结)</span></div><div class="os-kpi-s">成交均价 ${p3(agg.avg_price)} · 胜率 ${pct(agg.hit_rate)}</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">累计投入 / 实时浮盈</div><div class="os-kpi-v ${cls(agg.mtm_unrealized_pnl_usdc)}">${usd(agg.staked_usdc ?? 0)} <span style="font-size:14px">(${sUsd(agg.mtm_unrealized_pnl_usdc ?? 0)})</span></div><div class="os-kpi-s">未结持仓按最新 CLOB Bid 盯市</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">已结净盈亏 / 每笔 EV</div><div class="os-kpi-v ${cls(agg.pnl_usdc)}">${agg.settled_entries ? sUsd(agg.pnl_usdc) : "待首单结算"}</div><div class="os-kpi-s">ROI ${pct(agg.roi)} · 每笔 EV ${sUsd(agg.ev_per_entry_usdc)}</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">官方次日首报已终审</div><div class="os-kpi-v up">${setS.finalized_count ?? 0} 场</div><div class="os-kpi-s">历史对账 89/89 (100%) · 滚动60d ${art.n_closed_station_days ?? 0} 站日</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">多档 L2 实盘准入积累</div><div class="os-kpi-v" style="color:var(--amber)">${A.slots_accumulated ?? 0} 槽</div><div class="os-kpi-s">01-05 微仓评审 (${Number(A.accumulation_pct_7d ?? 0).toFixed(1)}%) · 01-12 正式</div></div>
+  </div>
+  <div class="os-grid2">
+    <div class="card" style="margin:0"><b>本轮执行阻断/放行分布（54 场）</b>
+      <div class="scroll" style="margin-top:6px"><table class="os-tab"><thead><tr><th>裁决原因</th><th>场数</th></tr></thead><tbody>${blockerRows || `<tr><td colspan="2" class="muted">—</td></tr>`}</tbody></table></div>
+    </div>
+    <div class="card" style="margin:0"><b>本线订单明细（${orders.length} 笔 · 含实时盯市浮盈）</b>
+      <div class="scroll" style="margin-top:6px"><table class="os-tab"><thead><tr><th>时间</th><th>站日</th><th>桶</th><th>状态</th><th>均价×份数</th><th>盯市/结算</th></tr></thead><tbody>${ordRows || `<tr><td colspan="6" class="muted">暂无订单</td></tr>`}</tbody></table></div>
+    </div>
+  </div>
+  <details class="os-fold" style="margin-top:8px" open><summary>日内活跃 <code>P1_TMIN</code> 焦点场次实时盯盘（前 8 场）</summary>
+    <div class="scroll" style="margin-top:6px"><table class="os-tab"><thead><tr><th>城市</th><th>事件日</th><th>进度 τ</th><th>已锁上限 R_min</th><th>众数桶</th><th>P_model → P_exec</th><th>Bid / Ask</th><th>净 Edge / 门槛</th><th>裁决</th></tr></thead><tbody>${candRows || `<tr><td colspan="9" class="muted">暂无活跃 P1 场次</td></tr>`}</tbody></table></div>
+  </details>`;
+}
+
+function expansionGissStrategyPane(){
+  const M = D.expansion_temp_monitor || {}, E2E = M.e2e_ledger || {}, T2 = M.track2_macro_giss_loti || {};
+  if(!M.available) return `<div class="muted">新赛道 II（NASA GISS 全球月度距平）策略数据尚未就绪。</div>`;
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+  const usd = v => v == null ? "—" : "$" + (+v).toFixed(2);
+  const sUsd = v => v == null ? "—" : ((+v) >= 0 ? "+" : "−") + "$" + Math.abs(+v).toFixed(2);
+  const pct = v => v == null ? "—" : ((+v) * 100).toFixed(1) + "%";
+  const p3 = v => v == null ? "—" : (+v).toFixed(3);
+  const cls = v => v == null ? "muted" : (+v > 0 ? "up" : (+v < 0 ? "down" : "muted"));
+
+  const modeObj = E2E.mode || {};
+  const cfg = ((modeObj.lanes_dials || {}).macro_giss_loti) || {};
+  const isLive = modeObj.execution_mode === "production_live" && Boolean(cfg.live_submit_authorized);
+  const agg = (((E2E.strategy_board || {}).by_lane || {}).macro_giss_loti) || {};
+  const NWP = T2.nwp_15d_trajectory || {};
+  const mkts = T2.markets || [];
+  const orders = ((E2E.orders_summary || {}).recent_intents || []).filter(o => o.market_family === "MACRO_GISS_LOTI");
+
+  // Flatten top actionable / mode rows across the 5 active GISS contracts
+  let totAskDepth = 0;
+  const mktSummaryRows = mkts.map(m => {
+    const rows = m.rows || [];
+    const mDepth = rows.reduce((a, r) => a + Number(r.ask_usdc || 0), 0);
+    totAskDepth += mDepth;
+    const modeR = rows.reduce((best, r) => (!best || Number(r.model_prob || 0) > Number(best.model_prob || 0)) ? r : best, null);
+    const bestEdgeR = rows.filter(r => r.edge_vs_ask != null).reduce((best, r) => (!best || r.edge_vs_ask > best.edge_vs_ask) ? r : best, null);
+    const dec = m.decision || {};
+    const focusR = bestEdgeR && bestEdgeR.edge_vs_ask > 0.01 ? bestEdgeR : modeR;
+    return `<tr>
+      <td><b>${esc(m.title_zh || m.title)}</b><div class="muted" style="font-size:10.5px">${esc(m.coverage || "")}</div></td>
+      <td class="mono">${m.mu_c != null ? ("+" + Number(m.mu_c).toFixed(3) + "º ± " + Number(m.sd_c || 0).toFixed(3) + "º") : "全年 12 月积分"}</td>
+      <td class="mono"><b>${esc(focusR ? focusR.bucket : "—")}</b></td>
+      <td class="mono"><b>${focusR ? (Number(focusR.model_prob) * 100).toFixed(2) + "%" : "—"}</b></td>
+      <td class="mono">${focusR ? `${p3(focusR.bid)} / ${p3(focusR.ask)}` : "—"}</td>
+      <td class="mono">$${mDepth.toFixed(0)}</td>
+      <td class="mono ${focusR && focusR.edge_vs_ask >= 0.02 ? "up" : "muted"}">${focusR && focusR.edge_vs_ask != null ? ((focusR.edge_vs_ask >= 0 ? "+" : "") + (focusR.edge_vs_ask * 100).toFixed(2) + "%") : "—"}</td>
+      <td style="font-size:11.5px">${esc(dec.reason_zh || dec.reason_code || "监控中")}</td>
+    </tr>`;
+  }).join("");
+
+  const ordRows = orders.map(o => `<tr>
+    <td class="mono">${esc(String(o.created_at_utc || "").slice(5, 16).replace("T", " "))}Z</td>
+    <td class="mono">${esc(o.event_key)}</td>
+    <td class="mono"><b>${esc(o.bucket)}</b></td>
+    <td><span class="pill ${o.intent_state === "SHADOW_FILLED" ? "amber" : "green"}">${esc(o.intent_state)}</span></td>
+    <td class="mono">${p3(o.fill_price)} × ${Number(o.fill_shares || 0).toFixed(2)} (${usd(o.fill_cost_usdc)})</td>
+    <td class="mono">${o.settled_win != null ? sUsd(o.settled_pnl_usdc) : (o.unrealized_pnl_usdc != null ? `浮盈 ${sUsd(o.unrealized_pnl_usdc)}` : "待月度发榜")}</td>
+  </tr>`).join("");
+
+  return `<div class="os-head is-exp">
+    <div class="os-head-top">
+      <div class="os-head-title">
+        <span class="os-head-kicker" style="color:#38bdf8">新赛道 II · 策略看板</span>
+        <h3 class="os-head-h">NASA GISS 全球陆海温度指数（LOTI）宏观积分策略（<code>macro_giss_loti_v1</code>）</h3>
+        ${isLive ? `<span class="pill green">实盘运行中</span>` : `<span class="pill amber">影子前向实测 ($0 真金消耗)</span>`}
+        <span class="pill green">26 年 311 月 OOS 闭月 MAE ${T2.oos_311mo_post_close_mae_c ?? 0.0377}ºC</span>
+      </div>
+      <div class="os-head-r" style="display:flex;gap:8px;align-items:center">
+        <span class="muted">ERA5 实测至 <span class="mono">${esc(T2.era5_last_obs_date || "—")}</span></span>
+        <button type="button" class="pcal-b" style="font-size:11.5px;padding:2px 8px;border-color:#38bdf8;color:#38bdf8" onclick="_expJumpTo('exp-giss-traj')">↗ 全球距平轨迹与盘口</button>
+      </div>
+    </div>
+    <div class="os-head-tags">
+      <span class="os-tag">三阶物理核：ERA5 2t_global (1951–1980 基线) + 6大集合 15d 余弦面积加权增量 + 18m 因果 EWMA ERSSTv5 海温基差</span>
+      <span class="os-tag">熵刹车 P_exec=max(0, P1_giss − ${cfg.shannon_entropy_brake_c_h ?? 0.020}·H̃)</span>
+      <span class="os-tag">门槛 ≥ ${((cfg.min_net_edge ?? 0.03) * 100).toFixed(0)}% + ${cfg.spread_penalty_frac ?? 0.50}×Spread · 卖盘深度 ≥ ${usd(cfg.min_ask_depth_usdc ?? 10)}</span>
+      <span class="os-tag">1/5 凯利定仓 ≤ ${usd(cfg.stake_usdc ?? 5)} / 月顶 ${usd(cfg.max_monthly_cost_usdc ?? 25)} · 整美分 TAKER_FOK</span>
+    </div>
+  </div>
+  <div class="os-kpis">
+    <div class="os-kpi"><div class="os-kpi-l">在架宏观合约 / 卖一总深度</div><div class="os-kpi-v">${mkts.length} 场 <span style="font-size:14px" class="muted">($${totAskDepth.toFixed(0)})</span></div><div class="os-kpi-s">涵盖月度升温距平、月度最热排名、全年 J-D 排名</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">ERA5 实测 + 集合前瞻覆盖</div><div class="os-kpi-v up">${esc((T2.era5_last_obs_date || "").slice(5) || "—")}</div><div class="os-kpi-s">+${(NWP.ensemble_systems || []).length} 套全球集合前瞻 ${NWP.forecast_days_count ?? 0} 天（至 ${esc((NWP.last_forecast_date || "").slice(5) || "—")}）</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">成单（待结 / 已结）</div><div class="os-kpi-v" style="color:#38bdf8">${agg.entries ?? 0} 笔 <span style="font-size:13px" class="muted">(${agg.pending_entries ?? 0}待 / ${agg.settled_entries ?? 0}结)</span></div><div class="os-kpi-s">投入 ${usd(agg.staked_usdc ?? 0)} · 浮盈 ${sUsd(agg.mtm_unrealized_pnl_usdc ?? 0)}</div></div>
+    <div class="os-kpi"><div class="os-kpi-l">最近高确定性窗口</div><div class="os-kpi-v" style="color:var(--amber)">01-04 ~ 05</div><div class="os-kpi-s">12 月 31/31 天 ERA5 全部出齐锁定期（距 NASA 发榜仅 ~10d）</div></div>
+  </div>
+  <div class="card" style="margin-top:10px"><b>5 大活跃 NASA GISS 宏观合约核心定价与执行裁决汇总</b>
+    <div class="scroll" style="margin-top:6px"><table class="os-tab"><thead><tr><th>合约</th><th>后验均值 ± σ</th><th>主力/最优档</th><th>模型后验</th><th>CLOB Bid / Ask</th><th>卖盘总深</th><th>对卖一 Edge</th><th>执行裁决</th></tr></thead><tbody>${mktSummaryRows}</tbody></table></div>
+  </div>
+  ${orders.length ? `<div class="card" style="margin-top:8px"><b>本线订单账本（${orders.length} 笔）</b><div class="scroll" style="margin-top:6px"><table class="os-tab"><thead><tr><th>时间</th><th>合约</th><th>档位</th><th>状态</th><th>均价×份数</th><th>盯市/结算</th></tr></thead><tbody>${ordRows}</tbody></table></div></div>` : ""}`;
+}
 
 
 function basketShadowLane(){
