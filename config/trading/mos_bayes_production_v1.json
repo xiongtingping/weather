@@ -1,7 +1,7 @@
 {
   "artifact_content_sha256": "a6dcdc4528c79cacdb8414815bc8d786397b84aab21a2159cdaf295d4edfb608",
   "artifact_path": "config/artifacts/p0_mos_bayes_v10.json",
-  "content_sha256": "1601e4bfcea4e7bc5c868a0a40d783051d1adcea540b0cf0891c033e33cb8744",
+  "content_sha256": "bbf8f1a4dd3667ce356663162220f179b7c4da99d9b772e4d7ba1dc1b06494f4",
   "enabled": true,
   "metar_only_model_pair_key": "47bc827719cbd189ce62b19e6511e6da98b338a8c4297e2f1d5f32d41a12ff1c",
   "model_pair_key": "db978002034762b6313fc37cc4b00f6dff0caa5f4b68f951c7a08c1fa2eee4fd",
@@ -179,29 +179,29 @@
       "settlement_timezone": "Europe/Rome"
     },
     "LLBG": {
-      "fallback_satellite_product": "eumetsat_lsa_saf_iodc",
+      "fallback_satellite_product": "dwd_sis_ea_v4",
       "satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_publication_grace_minutes": {
-        "eumetsat_lsa_saf_iodc": 35,
+        "dwd_sis_ea_v4": 20,
         "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Jerusalem"
     },
     "LTAC": {
-      "fallback_satellite_product": "dwd_sis_europe_africa_v4",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_product": "dwd_sis_ea_v4",
       "satellite_publication_grace_minutes": {
         "dwd_sis_ea_v4": 20,
-        "dwd_sis_europe_africa_v4": 35
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Europe/Istanbul"
     },
     "LTFM": {
-      "fallback_satellite_product": "dwd_sis_europe_africa_v4",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_product": "dwd_sis_ea_v4",
       "satellite_publication_grace_minutes": {
         "dwd_sis_ea_v4": 20,
-        "dwd_sis_europe_africa_v4": 35
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Europe/Istanbul"
     },
@@ -220,19 +220,19 @@
       "settlement_timezone": "America/Panama"
     },
     "NZWN": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "noaa_goes_abi_l2_dsrf",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "noaa_goes_abi_l2_dsrf": 20
       },
       "settlement_timezone": "Pacific/Auckland"
     },
     "OEJN": {
-      "fallback_satellite_product": "eumetsat_lsa_saf_iodc",
+      "fallback_satellite_product": "dwd_sis_ea_v4",
       "satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_publication_grace_minutes": {
-        "eumetsat_lsa_saf_iodc": 35,
+        "dwd_sis_ea_v4": 20,
         "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Riyadh"
@@ -247,74 +247,74 @@
       "settlement_timezone": "Asia/Karachi"
     },
     "RCSS": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Taipei"
     },
     "RJTT": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Tokyo"
     },
     "RKPK": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Seoul"
     },
     "RKSI": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Seoul"
     },
     "RPLL": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Manila"
     },
     "SAEZ": {
-      "fallback_satellite_product": "eumetsat_lsa_saf_msg",
-      "satellite_product": "dwd_sis_fd_v3",
+      "fallback_satellite_product": "dwd_sis_fd_v3",
+      "satellite_product": "noaa_goes_abi_l2_dsrf",
       "satellite_publication_grace_minutes": {
-        "dwd_sis_fd_v3": 14,
-        "eumetsat_lsa_saf_msg": 35
+        "dwd_sis_fd_v3": 16,
+        "noaa_goes_abi_l2_dsrf": 20
       },
       "settlement_timezone": "America/Argentina/Buenos_Aires"
     },
     "SBGR": {
-      "fallback_satellite_product": "eumetsat_lsa_saf_msg",
-      "satellite_product": "dwd_sis_fd_v3",
+      "fallback_satellite_product": "dwd_sis_fd_v3",
+      "satellite_product": "noaa_goes_abi_l2_dsrf",
       "satellite_publication_grace_minutes": {
-        "dwd_sis_fd_v3": 14,
-        "eumetsat_lsa_saf_msg": 35
+        "dwd_sis_fd_v3": 16,
+        "noaa_goes_abi_l2_dsrf": 20
       },
       "settlement_timezone": "America/Sao_Paulo"
     },
     "UUWW": {
-      "fallback_satellite_product": "dwd_sis_europe_africa_v4",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_product": "dwd_sis_ea_v4",
       "satellite_publication_grace_minutes": {
         "dwd_sis_ea_v4": 20,
-        "dwd_sis_europe_africa_v4": 35
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Europe/Moscow"
     },
@@ -323,97 +323,97 @@
       "satellite_product": "lsa_saf_iodc_mdssftd",
       "satellite_publication_grace_minutes": {
         "eumetsat_lsa_saf_iodc": 35,
-        "lsa_saf_iodc_mdssftd": 26
+        "lsa_saf_iodc_mdssftd": 32
       },
       "settlement_timezone": "Asia/Kolkata"
     },
     "WMKK": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Kuala_Lumpur"
     },
     "WSSS": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Singapore"
     },
     "ZBAA": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZGGG": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZGSZ": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZHHH": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZSPD": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZSQD": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "jaxa_himawari_l3_swr",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
+        "himawari_l1b_heliosat_v1": 16,
         "jaxa_himawari_l3_swr": 25
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZUCK": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Shanghai"
     },
     "ZUUU": {
-      "fallback_satellite_product": "himawari_l1b_heliosat_v1",
-      "satellite_product": "jaxa_himawari_l3_swr",
+      "fallback_satellite_product": "lsa_saf_iodc_mdssftd",
+      "satellite_product": "himawari_l1b_heliosat_v1",
       "satellite_publication_grace_minutes": {
-        "himawari_l1b_heliosat_v1": 10,
-        "jaxa_himawari_l3_swr": 25
+        "himawari_l1b_heliosat_v1": 16,
+        "lsa_saf_iodc_mdssftd": 26
       },
       "settlement_timezone": "Asia/Shanghai"
     }

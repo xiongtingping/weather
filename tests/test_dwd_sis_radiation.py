@@ -117,12 +117,14 @@ def test_production_config_has_16_dwd_native_stations_with_fallbacks():
     for sid in dwd.EA_STATIONS:
         if sid in iodc.PRIMARY_STATIONS:
             assert stations[sid]["satellite_product"] == iodc.NATIVE_PRODUCT
+            assert stations[sid]["fallback_satellite_product"] == dwd.NATIVE_EA_PRODUCT
             continue
         assert stations[sid]["satellite_product"] == dwd.NATIVE_EA_PRODUCT
-        assert stations[sid]["fallback_satellite_product"] == "dwd_sis_europe_africa_v4"
+        expected_fb = iodc.NATIVE_PRODUCT if sid in iodc.EMEA_FALLBACK_STATIONS else "dwd_sis_europe_africa_v4"
+        assert stations[sid]["fallback_satellite_product"] == expected_fb
     for sid in dwd.FD_STATIONS:
-        assert stations[sid]["satellite_product"] == dwd.NATIVE_FD_PRODUCT
-        assert stations[sid]["fallback_satellite_product"] == "eumetsat_lsa_saf_msg"
+        assert stations[sid]["satellite_product"] == "noaa_goes_abi_l2_dsrf"
+        assert stations[sid]["fallback_satellite_product"] == dwd.NATIVE_FD_PRODUCT
 
 
 def test_ea_single_frame_ioerror_still_commits_with_5_of_6_frames(tmp_path: Path):

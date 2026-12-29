@@ -85,8 +85,12 @@ def test_nzwn_routed_to_himawari_l1b_fallback() -> None:
     assert "NZWN" in hima.SEG_STATIONS["S0910"]
     cfg = json.loads(Path("config/trading/mos_bayes_production_v1.json").read_text())
     nzwn = cfg["stations"]["NZWN"]
-    assert nzwn["satellite_product"] == "jaxa_himawari_l3_swr"
-    assert nzwn["fallback_satellite_product"] == "himawari_l1b_heliosat_v1"
+    assert nzwn["satellite_product"] == "himawari_l1b_heliosat_v1"
+    assert nzwn["fallback_satellite_product"] == "noaa_goes_abi_l2_dsrf"
+    assert nzwn["satellite_publication_grace_minutes"]["himawari_l1b_heliosat_v1"] == 16
+    for sa in ("SAEZ", "SBGR"):
+        assert cfg["stations"][sa]["satellite_product"] == "noaa_goes_abi_l2_dsrf"
+        assert cfg["stations"][sa]["fallback_satellite_product"] == "dwd_sis_fd_v3"
 
 
 def test_goes_shared_block_cache_and_scan_list_cache_and_parallel_chunk_prefetch(monkeypatch) -> None:

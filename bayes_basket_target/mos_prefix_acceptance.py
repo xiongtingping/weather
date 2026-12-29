@@ -459,7 +459,7 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                               'value':observed_swr,'fact_content_sha256':rec['fact']['content_sha256']})
         swobs = {}; swproof = {}
         sat_target_end = max(plan['swr_observed_hour_endings']) if plan['swr_observed_hour_endings'] else None
-        sat_min_end = max(6, sat_target_end - effective_sat_lag_hours) if (sat_target_end is not None and effective_sat_lag_hours > 0) else sat_target_end
+        sat_min_end = max(5, sat_target_end - effective_sat_lag_hours) if (sat_target_end is not None and effective_sat_lag_hours > 0) else sat_target_end
         for h in plan['swr_observed_hour_endings']:
             try:
                 end_dt = axis[h]
@@ -490,13 +490,16 @@ def accept_prefix(reference, *, model_store, model_key, weather_store, forecast_
                     mean = aggregate_interval_mean(intervals,variable='swr',unit='W m-2',start_utc=_stamp(start_dt),
                                                    end_utc=_stamp(end_dt),as_of_utc=as_of_utc)
             except ContractError:
-                if effective_sat_lag_hours > 0 and sat_min_end is not None and h > sat_min_end and (h - 1) in swobs:
+                if effective_sat_lag_hours > 0 and sat_min_end is not None and h > sat_min_end and (h == 6 or (h - 1) in swobs):
                     break
                 raise
             swobs[h] = mean['value']; swproof[str(h)] = mean
-        if allow_sat_lag_hours > 0 and sat_target_end is not None and swobs:
-            details['swr_observed_through_hour'] = max(swobs)
-            details['swr_lag_hours'] = sat_target_end - max(swobs)
+        if allow_sat_lag_hours > 0 and sat_target_end is not None:
+            if swobs:
+                details['swr_observed_through_hour'] = max(swobs)
+                details['swr_lag_hours'] = sat_target_end - max(swobs)
+            elif hour == 6 and effective_sat_lag_hours > 0:
+                details['swr_lag_hours'] = 1
         for h in plan['swr_forecast_hour_endings']:
             if fc[h]['sw'] is None: raise ContractError('MOS_FORECAST_SWR_PREFIX_INCOMPLETE')
         for h in plan['required_report_hours']:

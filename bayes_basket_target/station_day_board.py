@@ -1076,7 +1076,12 @@ def _ngr_det_details(
     rec_s3b_ded = (v17_raw.get("ens_s3b_overlap_deduct_c") if isinstance(v17_raw, Mapping) else None) or {}
 
     s3b_by_fam: dict[str, list[float]] = {}
-    if isinstance(s3b_bias_by_system, Mapping) and isinstance(family_by_system, Mapping):
+    rec_s3b_fam = (v17_raw.get("ens_s3b_by_fam_c") if isinstance(v17_raw, Mapping) else None) or {}
+    if isinstance(rec_s3b_fam, Mapping) and rec_s3b_fam:
+        for fam_k, sb_v in rec_s3b_fam.items():
+            if str(fam_k) in PAS.CANONICAL_6_FAMS and isinstance(sb_v, (int, float)) and math.isfinite(float(sb_v)):
+                s3b_by_fam[str(fam_k)] = [float(sb_v)]
+    elif isinstance(s3b_bias_by_system, Mapping) and isinstance(family_by_system, Mapping):
         for sys_id, sb_v in s3b_bias_by_system.items():
             fam_m = family_by_system.get(str(sys_id))
             if fam_m in PAS.CANONICAL_6_FAMS and isinstance(sb_v, (int, float)) and math.isfinite(float(sb_v)):
@@ -1446,14 +1451,6 @@ def _p0_brief(head: Mapping[str, Any], axis, previous: Mapping[str, Any] | None 
             station=station,
             day=day,
             decided_at_utc=str(head.get("decided_at_utc") or ""),
-            s3b_bias_by_system={
-                str(m["system_id"]): float(m["calibrated_centre_c"]) - float(m["raw"]["mean_c"])
-                for m in models
-                if m.get("system_id")
-                and isinstance(m.get("calibrated_centre_c"), (int, float))
-                and isinstance(m.get("raw"), Mapping)
-                and isinstance(m["raw"].get("mean_c"), (int, float))
-            },
         ),
     }
     if ck is not None:
@@ -3045,9 +3042,11 @@ SATELLITE_VIA = {
 SATELLITE_VIA_DEFAULT = "经 Open-Meteo 转发，约晚 1 小时"
 _FALLBACK_PRIMARY_NAMES: dict[str, tuple[str, str]] = {
     "jaxa_ptree_himawari": ("JAXA", "JAXA P-Tree"),
+    "himawari_l1b_heliosat_v1": ("Himawari-9 L1b", "NOAA AWS Himawari-9 L1b"),
     "lsa_saf_iodc_mdssftd": ("LSA SAF 原生", "EUMETSAT LSA SAF 原生"),
     "dwd_sis_ea_v4": ("DWD 原生", "DWD Open Data 原生"),
     "dwd_sis_fd_v3": ("DWD 原生", "DWD Open Data 原生"),
+    "noaa_goes_dsr": ("GOES 原生", "NOAA GOES-19/18 原生"),
 }
 
 
@@ -3138,7 +3137,11 @@ SAT_LIMB_VZA_WARN_DEG = 70.0
 def _sat_viewing_zenith_deg(lat: float, lon: float, product: str | None) -> float | None:
     """Geostationary viewing zenith angle (deg) from (lat, lon) to the named satellite."""
 
-    sat_lon = SAT_SUBSAT_LON_DEG.get(str(product or ""))
+    prod_s = str(product or "")
+    if prod_s in ("noaa_goes_dsr", "noaa_goes_abi_l2_dsrf"):
+        sat_lon: float | None = -137.2 if (lon < -110.0 or lon > 150.0) else -75.2
+    else:
+        sat_lon = SAT_SUBSAT_LON_DEG.get(prod_s)
     if sat_lon is None:
         return None
     re_km, rs_km = 6371.0, 42164.0
@@ -5099,40 +5102,77 @@ def _hourly_vs_forecast(conn, station: str, day: str, zone: ZoneInfo,
                 product = "noaa_goes_dsr"
                 sat = fb_goes
     elif station in iodc.PRIMARY_STATIONS and started and iodc.has_credentials() and (datetime.now(timezone.utc).date() - datetime.fromisoformat(day).date()).days <= 3:
+        subhourly_scans = [scan_dt for _w, _loc, scan_dt, _m in subhourly_metar]
         sat = _lsa_saf_iodc_hours(station, lat, lon, day, zone)
         if sat.get("available") or any(v is not None and v > 0 for v in (sat.get("values") or [])):
             product = iodc.NATIVE_PRODUCT
         else:
-            fb_product = "eumetsat_lsa_saf_iodc"
-            fb_sat = (
-                _satellite_ahead_of_utc(lat, lon, day, zone, fb_product)
-                if day > datetime.now(timezone.utc).date().isoformat()
-                else _open_meteo_satellite(lat, lon, str(zone.key), day, fb_product)
-            )
+            if station in dwd_sis.EA_STATIONS and (datetime.now(timezone.utc).date() - datetime.fromisoformat(day).date()).days <= 2:
+                fb_dwd = _dwd_sis_hours(dwd_sis.NATIVE_EA_PRODUCT, station, lat, lon, day, zone, subhourly_scans=subhourly_scans)
+                if fb_dwd.get("available") or any(v is not None and v > 0 for v in (fb_dwd.get("values") or [])):
+                    sat_fallback_from = iodc.NATIVE_PRODUCT
+                    product = dwd_sis.NATIVE_EA_PRODUCT
+                    sat = fb_dwd
+            if sat_fallback_from is None:
+                fb_product = "eumetsat_lsa_saf_iodc"
+                fb_sat = (
+                    _satellite_ahead_of_utc(lat, lon, day, zone, fb_product)
+                    if day > datetime.now(timezone.utc).date().isoformat()
+                    else _open_meteo_satellite(lat, lon, str(zone.key), day, fb_product)
+                )
+                if fb_sat.get("available") or any(v is not None and v > 0 for v in (fb_sat.get("values") or [])):
+                    sat_fallback_from = iodc.NATIVE_PRODUCT
+                    product = fb_product
+                    sat = fb_sat
+                else:
+                    product = iodc.NATIVE_PRODUCT
+    elif dwd_native_prod == dwd_sis.NATIVE_FD_PRODUCT and started:
+        subhourly_scans = [scan_dt for _w, _loc, scan_dt, _m in subhourly_metar]
+        sat = _goes_hours(station, lat, lon, day, zone)
+        if sat.get("available") or sat.get("pending_hours", 0) > 0 or any(v is not None and v > 0 for v in (sat.get("values") or [])):
+            product = "noaa_goes_dsr"
+        elif (datetime.now(timezone.utc).date() - datetime.fromisoformat(day).date()).days <= 2:
+            fb_fd = _dwd_sis_hours(dwd_native_prod, station, lat, lon, day, zone, subhourly_scans=subhourly_scans)
+            if fb_fd.get("available") or any(v is not None and v > 0 for v in (fb_fd.get("values") or [])):
+                sat_fallback_from = "noaa_goes_dsr"
+                product = dwd_native_prod
+                sat = fb_fd
+            else:
+                product = "noaa_goes_dsr"
+        else:
+            fb_product = product or "eumetsat_lsa_saf_msg"
+            fb_sat = _open_meteo_satellite(lat, lon, str(zone.key), day, fb_product)
             if fb_sat.get("available") or any(v is not None and v > 0 for v in (fb_sat.get("values") or [])):
-                sat_fallback_from = iodc.NATIVE_PRODUCT
+                sat_fallback_from = "noaa_goes_dsr"
                 product = fb_product
                 sat = fb_sat
             else:
-                product = iodc.NATIVE_PRODUCT
+                product = "noaa_goes_dsr"
     elif dwd_native_prod and started and (datetime.now(timezone.utc).date() - datetime.fromisoformat(day).date()).days <= 2:
         subhourly_scans = [scan_dt for _w, _loc, scan_dt, _m in subhourly_metar]
         sat = _dwd_sis_hours(dwd_native_prod, station, lat, lon, day, zone, subhourly_scans=subhourly_scans)
         if sat.get("available") or any(v is not None and v > 0 for v in (sat.get("values") or [])):
             product = dwd_native_prod
         else:
-            fb_product = product or ("dwd_sis_europe_africa_v4" if dwd_native_prod == dwd_sis.NATIVE_EA_PRODUCT else "eumetsat_lsa_saf_msg")
-            fb_sat = (
-                _satellite_ahead_of_utc(lat, lon, day, zone, fb_product)
-                if day > datetime.now(timezone.utc).date().isoformat()
-                else _open_meteo_satellite(lat, lon, str(zone.key), day, fb_product)
-            )
-            if fb_sat.get("available") or any(v is not None and v > 0 for v in (fb_sat.get("values") or [])):
-                sat_fallback_from = dwd_native_prod
-                product = fb_product
-                sat = fb_sat
-            else:
-                product = dwd_native_prod
+            if station in iodc.EMEA_FALLBACK_STATIONS and iodc.has_credentials():
+                fb_iodc = _lsa_saf_iodc_hours(station, lat, lon, day, zone)
+                if fb_iodc.get("available") or any(v is not None and v > 0 for v in (fb_iodc.get("values") or [])):
+                    sat_fallback_from = dwd_native_prod
+                    product = iodc.NATIVE_PRODUCT
+                    sat = fb_iodc
+            if sat_fallback_from is None:
+                fb_product = product or "dwd_sis_europe_africa_v4"
+                fb_sat = (
+                    _satellite_ahead_of_utc(lat, lon, day, zone, fb_product)
+                    if day > datetime.now(timezone.utc).date().isoformat()
+                    else _open_meteo_satellite(lat, lon, str(zone.key), day, fb_product)
+                )
+                if fb_sat.get("available") or any(v is not None and v > 0 for v in (fb_sat.get("values") or [])):
+                    sat_fallback_from = dwd_native_prod
+                    product = fb_product
+                    sat = fb_sat
+                else:
+                    product = dwd_native_prod
     elif product and started and day > datetime.now(timezone.utc).date().isoformat():
         sat = _satellite_ahead_of_utc(lat, lon, day, zone, product)
     elif product and started:

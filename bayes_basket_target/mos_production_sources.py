@@ -102,8 +102,8 @@ NATIVE_SOURCES={
 NATIVE_PUBLICATION_GRACE_MINUTES = 35.0
 MAX_SATELLITE_PUBLICATION_GRACE_MINUTES = 60.0
 SATELLITE_PUBLICATION_GRACE_MINUTES_BY_PRODUCT: dict[str, float] = {
-    NATIVE_HIMAWARI_L1B_PRODUCT: 10.0,
-    NATIVE_DWD_FD_PRODUCT: 14.0,
+    NATIVE_HIMAWARI_L1B_PRODUCT: 16.0,
+    NATIVE_DWD_FD_PRODUCT: 16.0,
     NATIVE_GOES_PRODUCT: 20.0,
     NATIVE_DWD_EA_PRODUCT: 20.0,
     NATIVE_PRODUCT: 25.0,
@@ -113,11 +113,11 @@ SATELLITE_PUBLICATION_GRACE_MINUTES_BY_PRODUCT: dict[str, float] = {
     'eumetsat_lsa_saf_iodc': 35.0,
 }
 SATELLITE_PUBLICATION_GRACE_MINUTES_BY_STATION: dict[str, dict[str, float]] = {
-    # GOES-18 West (137°W, 3 stations on independent bucket)
+    # GOES-18 West (137°W, 3 Pacific stations on independent bucket)
     'KLAX': {NATIVE_GOES_PRODUCT: 18.0},
     'KSEA': {NATIVE_GOES_PRODUCT: 18.0},
     'KSFO': {NATIVE_GOES_PRODUCT: 18.0},
-    # GOES-19 East (75.2°W, 11 stations swept in ~1.5 min via 4-worker lock-free pool)
+    # GOES-19 East (75.2°W, 13 Americas stations incl. SAEZ/SBGR)
     'CYYZ': {NATIVE_GOES_PRODUCT: 20.0},
     'KATL': {NATIVE_GOES_PRODUCT: 20.0},
     'KAUS': {NATIVE_GOES_PRODUCT: 20.0},
@@ -129,6 +129,10 @@ SATELLITE_PUBLICATION_GRACE_MINUTES_BY_STATION: dict[str, dict[str, float]] = {
     'KORD': {NATIVE_GOES_PRODUCT: 20.0},
     'MMMX': {NATIVE_GOES_PRODUCT: 20.0},
     'MPMG': {NATIVE_GOES_PRODUCT: 20.0},
+    'SAEZ': {NATIVE_GOES_PRODUCT: 20.0, NATIVE_DWD_FD_PRODUCT: 16.0},
+    'SBGR': {NATIVE_GOES_PRODUCT: 20.0, NATIVE_DWD_FD_PRODUCT: 16.0},
+    # Half-hour UTC+5:30 interpolation requires two adjacent UTC hours
+    'VILK': {NATIVE_IODC_PRODUCT: 32.0},
 }
 SATELLITE_LAG_HOURS_OVERRIDE: dict[str, int] = {}
 REPUBLISHER_SAT_LAG_HOURS_OVERRIDE = SATELLITE_LAG_HOURS_OVERRIDE
@@ -1294,9 +1298,55 @@ def capture_production_scope(request,*,weather_store=None,model_store=None,cache
             except ContractError as exc:
                 if (fallback is None and metar_only_pair is None) or str(exc) not in {'MOS_SOURCE_NATIVE_SATELLITE_MISSING','MOS_SOURCE_SATELLITE_MISSING'}:
                     raise
-                primary_error=str(exc)
-                keys,manifest=None,None
-                satellite_selection=None
+                if (
+                    local.hour == 6
+                    and primary in NATIVE_SOURCES
+                    and str(exc) == 'MOS_SOURCE_NATIVE_SATELLITE_MISSING'
+                    and _satellite_lag_override_for_hour(
+                        event_date=reference['event_date'],
+                        settlement_timezone=reference['settlement_timezone'],
+                        hour=6,
+                        cutoff_utc_dt=cutoff,
+                        sat_product=primary,
+                        station_id=reference['station_id'],
+                        station_grace_override=station_grace_override,
+                    ) >= 1
+                ):
+                    expected_src = NATIVE_SOURCES[primary]
+                    keys = []
+                    manifest = sealed({
+                        'schema': 'mos_native_satellite_inventory_reference_v1',
+                        'station_id': scope['station_id'],
+                        'event_date': scope['event_date'],
+                        'settlement_timezone': scope['settlement_timezone'],
+                        'product': primary,
+                        'source_id': expected_src[0],
+                        'lineage_class': expected_src[1],
+                        'decoder_version': expected_src[2],
+                        'selection_as_of_utc': request['as_of_utc'],
+                        'selection_rule': 'DAWN_HOUR6_PUBLICATION_GRACE_EMPTY_SWR',
+                        'network_capture': False,
+                        'raw_verification': 'REHASHED_BY_COMPLETE_PREFIX_VALIDATOR',
+                        'fact_keys': [],
+                        'fact_content_sha256s': [],
+                        'raw_sha256s': [],
+                        'observed_durable_at_utc': [],
+                        'collection_class': COLLECTION_CLASS,
+                        'formal_oos_eligible': False,
+                        'serving_eligible': False,
+                    })
+                    satellite_selection = {
+                        'mode': 'PRIMARY_NATIVE',
+                        'configured_primary_product': primary,
+                        'selected_product': primary,
+                        'selected_source_id': expected_src[0],
+                        'selected_lineage_class': expected_src[1],
+                        'fallback_reason': None,
+                    }
+                else:
+                    primary_error=str(exc)
+                    keys,manifest=None,None
+                    satellite_selection=None
         sat_freshly_captured = False
         if isinstance(manifest, dict) and any(
             instant(t) > cutoff for t in (manifest.get('observed_durable_at_utc') or ())

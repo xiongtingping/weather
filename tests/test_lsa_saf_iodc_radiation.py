@@ -70,7 +70,14 @@ def test_production_config_all_49_stations_are_native():
         assert sc["satellite_product"] in mps.NATIVE_SOURCES, f"{sid} not native: {sc}"
     for sid in iodc.PRIMARY_STATIONS:
         assert stations[sid]["satellite_product"] == iodc.NATIVE_PRODUCT
-        assert stations[sid]["fallback_satellite_product"] == "eumetsat_lsa_saf_iodc"
+        expected_fb = "dwd_sis_ea_v4" if sid in ("LLBG", "OEJN") else "eumetsat_lsa_saf_iodc"
+        assert stations[sid]["fallback_satellite_product"] == expected_fb
+    for sid in iodc.APAC_FALLBACK_STATIONS:
+        assert stations[sid]["satellite_product"] == "himawari_l1b_heliosat_v1"
+        assert stations[sid]["fallback_satellite_product"] == iodc.NATIVE_PRODUCT
+    for sid in iodc.EMEA_FALLBACK_STATIONS:
+        assert stations[sid]["satellite_product"] == "dwd_sis_ea_v4"
+        assert stations[sid]["fallback_satellite_product"] == iodc.NATIVE_PRODUCT
 
 
 def test_resident_production_writer_uses_4gib_rss_budget_and_ui_resets_daytab(monkeypatch):

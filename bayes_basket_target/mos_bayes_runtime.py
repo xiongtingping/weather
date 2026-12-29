@@ -878,7 +878,10 @@ def _schedule_native_jaxa_swr(config):
     hours_utc: set[datetime] = set()
     rep_station: str | None = None
     for station, scope in (config.get('stations') or {}).items():
-        if not isinstance(scope, dict) or scope.get('satellite_product') != 'jaxa_himawari_l3_swr':
+        if not isinstance(scope, dict) or (
+            scope.get('satellite_product') != 'jaxa_himawari_l3_swr'
+            and scope.get('fallback_satellite_product') != 'jaxa_himawari_l3_swr'
+        ):
             continue
         tz_name = scope.get('settlement_timezone')
         if not tz_name:
