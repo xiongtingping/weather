@@ -58,17 +58,75 @@ def test_build_and_render_monitor_sidecar_offline(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    # Seed one E2E SSOT DB in tmp_path to verify enriched cockpit fields (bucket ladder, SBL contrib, MTM)
+    from bayes_basket_target.expansion_temp_pipeline import open_expansion_ssot
+
+    ssot_p = tmp_path / "expansion_temp_ssot.db"
+    s_conn = open_expansion_ssot(ssot_p)
+    tmin_bkt_z = zlib.compress(json.dumps([
+        {"b": "8°C", "i": 0, "tok": "tm8", "t": 0.01, "a": [[0.25, 30.0]], "d": [[0.22, 20.0]], "ts": "1"},
+        {"b": "9°C", "i": 1, "tok": "tm9", "t": 0.01, "a": [[0.42, 40.0]], "d": [[0.40, 35.0]], "ts": "1"},
+        {"b": "10°C", "i": 2, "tok": "tm10", "t": 0.01, "a": [[0.10, 10.0]], "d": [[0.01, 10.0]], "ts": "1"},
+    ]).encode("utf-8"))
+    conn2 = sqlite3.connect(str(db_p))
+    conn2.execute(
+        "INSERT INTO official_expansion_l2_frames VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("DAILY_TMIN", "LFPB", "2026-12-29", "2026-12-29T01:45Z",
+         "lowest-temperature-in-paris-on-december-29-2026", "2026-12-29", 2, 45,
+         "Europe/Paris", "C", "2026-12-29T01:45:10Z", "b" * 64, 3, 3, 3, tmin_bkt_z),
+    )
+    conn2.commit()
+    conn2.close()
+
+    with s_conn:
+        s_conn.execute(
+            "INSERT INTO expansion_market_registry VALUES (?,?,?,?,?,?,?,?)",
+            ("DAILY_TMIN", "LFPB", "2026-12-29", "lowest-temperature-in-paris-on-december-29-2026",
+             "Europe/Paris", "C", "[]", "2026-12-29T01:45:10Z"),
+        )
+        s_conn.execute(
+            "INSERT INTO expansion_latest_envelopes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("DAILY_TMIN", "LFPB", "2026-12-29", "env_1", "P1_TMIN", "2026-12-29T01:46:00Z",
+             2.75, 0.28, 8.85, 0.95, 9.0, 9.0, 600.0,
+             json.dumps({"8°C": 0.28, "9°C": 0.72, "10°C": 0.0}),
+             json.dumps({"n_det_systems": 7, "n_ens_systems": 6, "lo_c": [7.5, 8.5, 9.5], "hi_c": [8.5, 9.5, 10.5], "sbl_x6": [1.2, 0.1, 0.0, 0.0, 0.0, 0.0]}),
+             "sha_art"),
+        )
+        s_conn.execute(
+            "INSERT INTO expansion_order_intents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("exp_int_1", "idem_1234567890abcdef", "dec_1", "daily_tmin_sbl_v1",
+             "DAILY_TMIN", "LFPB", "2026-12-29", "lowest-temperature-in-paris-on-december-29-2026",
+             "9°C", "tm9", 0.36, 7.5, 2.7, "shadow_forward_no_live", "SHADOW_FILLED",
+             0.36, 7.5, 2.7, json.dumps({"order_type": "FOK", "post_only": False, "idempotency_key": "idem_1234567890abcdef"}),
+             "{}", "2026-12-29T01:46:05Z", None, None, None, None),
+        )
+    s_conn.close()
+
     payload = mon.build_monitor_payload(
         now_utc=datetime(2026, 12, 29, 1, 50, tzinfo=timezone.utc),
         archive_dir=tmp_path,
         cache_dir=tmp_path / "cache",
+        expansion_ssot_db=ssot_p,
         giss_text=giss_txt,
         era5_2t_text=era5_txt,
     )
     assert payload["l2_archiver"]["slots_accumulated"] == 3
+    assert len(payload["go_live_readiness"]["gates"]) == 5
     dec_mkt = payload["track2_macro_giss_loti"]["markets"][0]
     assert dec_mkt["rows"][0]["bucket"] == "<1.60ºC"
     assert dec_mkt["rows"][0]["edge_vs_ask"] is not None
+    assert len(payload["track2_macro_giss_loti"]["trajectory_chart"]["era5_recent_45d"]) == 45
+
+    all_sc = payload["e2e_ledger"]["envelopes_summary"]["all_tmin_scopes"]
+    assert len(all_sc) == 1
+    assert all_sc[0]["city_zh"] == "巴黎"
+    assert len(all_sc[0]["buckets"]) == 3
+    assert all_sc[0]["buckets"][2]["is_dead_ceiling"] is True  # 10°C > R_min 9°C ceiling!
+    assert len(all_sc[0]["sbl_contrib_c"]) == 6
+
+    ord0 = payload["e2e_ledger"]["orders_summary"]["recent_intents"][0]
+    assert ord0["live_bid"] == 0.40
+    assert ord0["unrealized_pnl_usdc"] == round(7.5 * 0.40 - 2.7, 2)  # +$0.30 live MTM!
 
     html_str = mon.render_standalone_monitor_html(payload)
     assert "温度新市场双线只读监控面板" in html_str

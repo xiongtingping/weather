@@ -275,6 +275,24 @@ def run_e2e_cycle(
         lanes_config_path=lanes_config_path,
     )
 
+    # 9) Best-effort hot-reinflate of `tmp/cal_dashboard.html` so open browser tabs live-sync every 5m
+    board_reinflated = False
+    board_target = ROOT / "tmp" / "cal_dashboard.html"
+    if ssot_db_path == DEFAULT_EXPANSION_SSOT_DB and board_target.is_file():
+        try:
+            import subprocess  # noqa: PLC0415
+
+            r_proc = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "calibration_dashboard.py"), "--reinflate", str(board_target)],
+                capture_output=True,
+                text=True,
+                timeout=25.0,
+                check=False,
+            )
+            board_reinflated = r_proc.returncode == 0
+        except Exception:
+            board_reinflated = False
+
     return {
         "ok": True,
         "ran_at_utc": now_iso,
@@ -291,6 +309,7 @@ def run_e2e_cycle(
         "execution": exec_res,
         "settlement": settle_res,
         "l2_slots_accumulated": mon_payload["l2_archiver"]["slots_accumulated"],
+        "board_reinflated": board_reinflated,
         "elapsed_s": round(time.time() - t0, 3),
     }
 

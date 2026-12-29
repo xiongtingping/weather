@@ -2592,3 +2592,63 @@ table:not([data-grouped="1"])>thead th{cursor:pointer}
   .sd-wx-duel-grid{grid-template-columns:minmax(0,1fr)}
   .sd-wx-eq{margin-left:0;width:100%}
 }
+/* -------------------------------------------------------------------------
+   新赛道 · 温度扩展市场（Daily T_min + NASA GISS LOTI）双线交互驾驶舱
+   ------------------------------------------------------------------------- */
+.exp-hero{border:1px solid color-mix(in srgb,#38bdf8 38%,var(--line));border-left:4px solid #38bdf8;border-radius:10px;padding:12px 14px;background:color-mix(in srgb,#38bdf8 5%,var(--card));margin-top:8px}
+.exp-hero-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.exp-prog-wrap{margin-top:10px;padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
+.exp-prog-bar{position:relative;height:10px;border-radius:999px;background:color-mix(in srgb,var(--line) 80%,transparent);overflow:hidden;margin:6px 0 4px}
+.exp-prog-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#22c55e);transition:width .25s}
+.exp-prog-mark{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--amber);z-index:2}
+.exp-gates-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:9px;margin-top:10px}
+.exp-gate-c{padding:10px 11px;border-radius:8px;border:1px solid var(--line);background:var(--card);display:flex;flex-direction:column;gap:4px}
+.exp-gate-c.is-green{border-top:2.5px solid var(--green)}
+.exp-gate-c.is-amber{border-top:2.5px solid var(--amber)}
+.exp-gate-c.is-red{border-top:2.5px solid var(--red)}
+.exp-gate-h{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12.5px;font-weight:700}
+.exp-gate-m{font-size:12px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--text)}
+.exp-gate-n{font-size:11px;color:var(--muted);line-height:1.42}
+.exp-dials-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin-top:10px}
+.exp-wb-grid{display:grid;grid-template-columns:minmax(320px,1.35fr) minmax(280px,1fr);gap:12px;margin-top:8px}
+.exp-workbench{border:1px solid color-mix(in srgb,#38bdf8 34%,var(--line));border-radius:10px;padding:12px 14px;background:var(--card);margin-top:10px}
+.exp-city-strip{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px dashed var(--line)}
+.exp-city-pill{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;padding:3px 9px;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.exp-city-pill:hover{border-color:#38bdf8}
+.exp-city-pill.on{background:#0284c7;border-color:#38bdf8;color:#fff}
+.exp-city-pill.has-pos{border-color:var(--amber)}
+.exp-city-pill.has-guard{border-color:var(--red)}
+.exp-wb-split{display:grid;grid-template-columns:minmax(320px,1.45fr) minmax(260px,1fr);gap:14px;margin-top:10px}
+.exp-bkt-list{display:flex;flex-direction:column;gap:5px}
+.exp-bkt-row{display:grid;grid-template-columns:112px minmax(120px,1fr) 108px 74px;align-items:center;gap:8px;padding:4px 7px;border-radius:6px;border:1px solid color-mix(in srgb,var(--line) 70%,transparent);font-size:11.5px;font-variant-numeric:tabular-nums}
+.exp-bkt-row.is-mode{border-color:#38bdf8;background:color-mix(in srgb,#38bdf8 9%,transparent)}
+.exp-bkt-row.is-dead{opacity:.48;background:color-mix(in srgb,var(--line) 25%,transparent)}
+.exp-bkt-row.is-undercut{border-color:var(--amber);background:color-mix(in srgb,var(--amber) 9%,transparent)}
+.exp-bkt-track{position:relative;height:13px;border-radius:4px;background:color-mix(in srgb,var(--line) 65%,transparent);overflow:hidden}
+.exp-bkt-fill{height:100%;border-radius:4px;background:linear-gradient(90deg,#0284c7,#38bdf8)}
+.exp-bkt-row.is-dead .exp-bkt-fill{background:var(--muted)}
+.exp-bkt-ask{position:absolute;top:0;bottom:0;width:2.5px;background:#f97316;z-index:2}
+.exp-bkt-bid{position:absolute;top:2px;bottom:2px;width:2px;background:#22c55e;z-index:2}
+.exp-sbl-row{display:grid;grid-template-columns:138px minmax(90px,1fr) 68px;align-items:center;gap:7px;padding:4px 0;border-bottom:1px dashed color-mix(in srgb,var(--line) 60%,transparent);font-size:11.5px}
+.exp-sbl-row:last-child{border-bottom:0}
+.exp-sbl-bi{position:relative;height:10px;border-radius:4px;background:color-mix(in srgb,var(--line) 65%,transparent)}
+.exp-sbl-bi::after{content:"";position:absolute;left:50%;top:-1px;bottom:-1px;width:1px;background:var(--muted)}
+.exp-sbl-bar{position:absolute;top:1px;bottom:1px;border-radius:3px}
+.exp-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 8px}
+.exp-ftabs{display:flex;flex-wrap:wrap;gap:4px}
+.exp-ftab{padding:3px 9px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--muted);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer}
+.exp-ftab:hover{color:var(--text);border-color:#38bdf8}
+.exp-ftab.on{background:color-mix(in srgb,#38bdf8 16%,var(--card));border-color:#38bdf8;color:var(--text)}
+.exp-search{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 9px;font:inherit;font-size:12px;min-width:170px}
+tr.exp-tmin-tr{cursor:pointer;transition:background .12s}
+tr.exp-tmin-tr:hover td{background:color-mix(in srgb,#38bdf8 7%,transparent)}
+tr.exp-tmin-tr.is-sel td{background:color-mix(in srgb,#38bdf8 14%,transparent)}
+.exp-giss-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(350px,1fr));gap:11px;margin-top:10px}
+.exp-funnel-list{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.exp-funnel-r{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(100px,2fr) 68px;align-items:center;gap:8px;font-size:11.5px}
+.exp-funnel-track{height:9px;border-radius:999px;background:color-mix(in srgb,var(--line) 65%,transparent);overflow:hidden}
+.exp-funnel-fill{height:100%;border-radius:999px;background:#38bdf8}
+@media (max-width:920px){
+  .exp-wb-grid,.exp-wb-split{grid-template-columns:minmax(0,1fr)}
+  .exp-bkt-row{grid-template-columns:96px minmax(90px,1fr) 92px 62px}
+}

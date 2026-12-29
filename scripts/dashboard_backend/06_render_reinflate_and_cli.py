@@ -438,10 +438,13 @@ def reinflate(target: Path, renderer: Any | None = None) -> str:
     """
 
     sidecar = _payload_sidecar(target)
+    loaded_from_sidecar = False
+    blob: dict[str, Any] = {}
     try:
         blob = json.loads(sidecar.read_text(encoding="utf-8"))
         payload = blob["payload"]
         payload_started = float(blob["build_started_at"])
+        loaded_from_sidecar = True
     except (OSError, ValueError, KeyError, TypeError):
         # No saved payload yet -- the page was drawn before builds kept one.
         # The page carries its own, verbatim, so read it back out.
@@ -451,7 +454,14 @@ def reinflate(target: Path, renderer: Any | None = None) -> str:
         payload, payload_started = recovered
     if _newer_payload_landed(target, payload_started):
         return f"{target}: skipped, the page carries newer data than {sidecar.name}"
-    payload["expansion_temp_monitor"] = collect_expansion_temp_monitor()
+    is_live_board = "expansion_temp_monitor" in payload
+    if not is_live_board:
+        try:
+            is_live_board = target.resolve() == (ROOT / "tmp" / "cal_dashboard.html").resolve()
+        except OSError:
+            is_live_board = False
+    if is_live_board:
+        payload["expansion_temp_monitor"] = collect_expansion_temp_monitor()
     now = time.time()
     render = renderer or _renderer_on_disk()
     html = render(payload, started_at=now, payload_started_at=payload_started)
@@ -459,6 +469,10 @@ def reinflate(target: Path, renderer: Any | None = None) -> str:
     if error is not None:
         return f"{target}: skipped, the template does not parse -- {error}"
     _atomic_write(target, html)
+    if is_live_board and loaded_from_sidecar and isinstance(blob, dict):
+        blob["payload"] = payload
+        blob["sidecar_stamp"] = now
+        _atomic_write(sidecar, json.dumps(blob, ensure_ascii=False))
     _atomic_write(
         _version_sidecar(target),
         f'window.__BOARD_VERSION__ = "{now:.3f}";\n',

@@ -706,7 +706,33 @@ const _P0_V16_META_NOW = (() => {
     : "单调 Copula CDF 校准";
   return {isV16, cap, copTxt, arm04: G.arm04_curve_rule || ""};
 })();
+const _EXP_IS_LIVE_NOW = (() => {
+  const em = (((typeof D !== "undefined" && D && D.expansion_temp_monitor) || {}).e2e_ledger || {}).mode || {};
+  return em.execution_mode === "production_live" && Boolean(em.daily_tmin_live_authorized || em.macro_giss_live_authorized);
+})();
+const _EXP_KIND_NOW = _EXP_IS_LIVE_NOW ? "live" : "shadow";
 const GROUPS = [
+  // First-class top-level domain for Expansion Temperature Markets (`Daily T_min` + `NASA GISS LOTI`),
+  // sitting directly below the live T_max station workbench and separated cleanly from T_max model calibration.
+  {id:"expansion", label:"新赛道 · 温度扩展市场（Daily T_min + NASA GISS）", short:"新赛道", tone:"#38bdf8",
+   note:"双线端到端隔离闭环：准入五门与风控总账 → ① 赛道I 24城每日最低温（夜间 SBL 四层核 + 单城分桶交互台）→ ② 赛道II NASA GISS 全球月度距平与最热排名 → ③ 决策漏斗、网关订单与次日首报终审对账",
+   sections:[
+     {box:"① 准入总览与双线总账（五门进度 · 风控拨盘）", nav:"准入与总账", kind:_EXP_KIND_NOW,
+      note:"7d 微仓试盘 (01-05) 与 14d 正式实盘 (01-12) 双里程碑进度 · 五道上线硬门槛 · 双线独立凯利风控拨盘",
+      subnav:[["exp-gates","五门进度"],["exp-dials","风控拨盘"]],
+      sections:[[expansionOverviewSection,"新赛道准入与总账"]]},
+     {box:"② 赛道 I：24 城每日最低温（Daily T_min · 夜间 SBL 四层核）", nav:"赛道I·最低温", kind:_EXP_KIND_NOW,
+      note:"上截断生存乘积 P(T_min≥x)=P(R_min≥x)P(T_rem≥x) · 6 通道夜间 SBL 白盒算子 · U 型双谷融合 · 单城桶分布交互检视器与 54 场筛选矩阵",
+      subnav:[["exp-tmin-wb","SBL 白盒核"],["exp-tmin-insp","单城工作台"],["exp-tmin-mat","全城包络表"]],
+      sections:[[expansionTminTrackSection,"赛道I · 24城每日最低温"]]},
+     {box:"③ 赛道 II：NASA GISS 全球月度距平与最热排名（Macro LOTI）", nav:"赛道II·GISS", kind:_EXP_KIND_NOW,
+      note:"ERA5 2t_global 1951–1980 基线实测 + 6 大集合 15d 全球增量轨迹 + 因果 EWMA 海温漂移校准 · 5 大活跃合约盘口与后验 Edge",
+      subnav:[["exp-giss-traj","全球距平轨迹"],["exp-giss-mkts","五大合约盘口"]],
+      sections:[[expansionMacroGissSection,"赛道II · NASA GISS 全球距平"]]},
+     {box:"④ 端到端执行漏斗 · 网关订单账本 · 次日首报终审对账", nav:"订单与对账", kind:"audit",
+      note:"59 场合约裁决漏斗 · 已验生产 build_place_order_payload 整美分 FOK 订单与实时盯市浮盈 · 次日首份常规 METAR 自动真值终审",
+      subnav:[["exp-funnel","决策漏斗"],["exp-orders","网关订单"],["exp-truths","终审真值"]],
+      sections:[[expansionLedgerAndTruthSection,"新赛道订单与终审对账"]]}]},
   // One area per layer, in the order of the chain (user rulings,
   // 2026-09-16), and inside the model area one container per layer of the
   // probability chain (2026-09-18 -> 2026-12-17: explicit white-box P_seb Stage-A + P1 Stage-B).
@@ -741,10 +767,7 @@ const GROUPS = [
       sections:[[mosBayesBoard,"P1·SEB 融合层"]]},
      {box:"④ L2 评估面板（实盘体制多档回测）", nav:"L2 评估", kind:"audit",
       note:"官方 WS 多档 L2 回放评估面板：SHA256 同步态 · Act-45 OOS45 核心 KPI · 子车道拆解 · 5 地形簇与实时 5m 归档",
-      sections:[[l2EvalPanel,"L2 评估面板"]]},
-     {box:"⑤ 温度新市场双线监控（Daily T_min + NASA GISS）", nav:"新温度市场", kind:"audit",
-      note:"只读零侵入侧车：5m 官方多档 L2 定时归档进度 · NASA GISS 实时定价与卖盘 Edge · 24 城最低温盘口深度",
-      sections:[[expansionTempMonitorPanel,"温度新市场双线监控"]]}]},
+      sections:[[l2EvalPanel,"L2 评估面板"]]}]},
   // User 2026-12-05: 前端模型隐藏不渲染「边际层」与「兑现层」板块内容。
 ];
 // Every section an area holds, through its containers.
@@ -873,6 +896,15 @@ const LANES = {
     role:"实盘每天下了几站、成交多少、结算赚没赚"},
   "逐站逐日明细": {layer:"实盘 · 读数", status:"audit",
     role:"每个站日实盘挂了哪些桶、买到了哪些"},
+  // --- expansion: dual-track expansion temperature markets (`Daily T_min` + `NASA GISS LOTI`) ---
+  "新赛道准入与总账": {layer:"新赛道 · 准入五门与风控总账", status:_EXP_KIND_NOW,
+    role:"隔离库 expansion_temp_ssot.db 端到端闭环：7d/14d 多档 L2 积累进度、五道实盘准入硬门槛与双线独立凯利风控拨盘"},
+  "赛道I · 24城每日最低温": {layer:"新赛道 I · 夜间 SBL 四层核 (daily_tmin_sbl)", status:_EXP_KIND_NOW,
+    role:"滚动 60d 因果重拟 P0-Tmin → 6 通道夜间 SBL 生存乘积 Stage-A → U 型双谷权重 Stage-B → 亚时 MADIS/ASOS 防下穿与多档 L2 扫盘"},
+  "赛道II · NASA GISS 全球距平": {layer:"新赛道 II · 全球温度积分核 (macro_giss_loti)", status:_EXP_KIND_NOW,
+    role:"ERA5 2t_global 1951–1980 基线实测 + 6 大全球集合 15d 余弦纬度加权轨迹 + 因果 EWMA ERSSTv5 海温基差校准"},
+  "新赛道订单与终审对账": {layer:"新赛道 · 网关契约订单与次日首报终审", status:"audit",
+    role:"59 场裁决漏斗、已过生产 build_place_order_payload 整美分 FOK 校验的订单盯市账本，以及次日首份常规 METAR 自动真值对账"},
 };
 // The old chain is the fallback: say how many live station-days fall back to it now.
 (()=>{
@@ -1261,7 +1293,9 @@ openAllDetailsIn(document);
     if(!chips.length) return "";
     const symbol = label === TOP_AREA.label
       ? '<path d="M2 11h4l2-6 4 11 2-7 2 2h4"/>'
-      : '<path d="m3 7 8-4 8 4-8 4zM3 11l8 4 8-4M3 15l8 4 8-4"/>';
+      : (label === "新赛道"
+        ? '<path d="M11 3v10.5a3.5 3.5 0 1 1-3 0V3a1.5 1.5 0 0 1 3 0zM15 6h4M15 10h3"/>'
+        : '<path d="m3 7 8-4 8 4-8 4zM3 11l8 4 8-4M3 15l8 4 8-4"/>');
     return `<span class="jump-area" style="--tone:${esc(tone || "var(--accent)")}">
       <span class="jump-g"><svg class="jump-symbol" viewBox="0 0 22 22" aria-hidden="true">${symbol}</svg>${esc(label)}</span>
       <span class="jump-run">${chips.join("")}</span></span>`;
@@ -1693,6 +1727,21 @@ lcInit();
         if(window.__lcState && typeof lcPaintGates === "function") lcPaintGates(window.__lcState);
       }
     }
+    const expGroupEl = document.querySelector('.group[data-group="expansion"]');
+    if(expGroupEl && typeof buildGroupHtml === "function"){
+      const openMap = new Map([...expGroupEl.querySelectorAll("details[id]")].map(d => [d.id, d.open]));
+      const tmpExp = document.createElement("div");
+      tmpExp.innerHTML = buildGroupHtml();
+      const nextExp = tmpExp.querySelector('.group[data-group="expansion"]');
+      if(nextExp){
+        if(typeof foldProseIn === "function") foldProseIn(nextExp);
+        if(typeof openAllDetailsIn === "function") openAllDetailsIn(nextExp);
+        nextExp.querySelectorAll("details[id]").forEach(d => {
+          if(openMap.has(d.id)) d.open = openMap.get(d.id);
+        });
+        expGroupEl.innerHTML = nextExp.innerHTML;
+      }
+    }
     const ft = document.querySelector("footer");
     if(ft && ft.firstChild && ft.firstChild.nodeType === 3 && D.generated_at_utc){
       ft.firstChild.nodeValue = `数据生成于 ${h(D.generated_at_utc)} · 只读页面，不写任何数据 · `;
@@ -1709,7 +1758,8 @@ lcInit();
       .then(r => r.ok ? r.json() : null)
       .then(blob => {
         if(blob && blob.payload){
-          applyPayloadUpdate(blob.payload, Number(blob.build_started_at) || 0);
+          const stamp = Math.max(Number(blob.build_started_at) || 0, Number(blob.sidecar_stamp) || 0);
+          applyPayloadUpdate(blob.payload, stamp);
         }
       })
       .catch(() => {})
