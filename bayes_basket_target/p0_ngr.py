@@ -2338,6 +2338,7 @@ def serve(
                             dec_loc_fc_use = float(loc_info["fc_tmax_c"])
                 except Exception:  # noqa: BLE001
                     dec_loc_fc_use = None
+            is_ded_st = bool(isinstance(ded_map.get(st_u), Mapping) and "bw" in ded_map[st_u])
             sh_res = _pas.compute_station_coarse_shifts_v17_4(
                 ledger=led_eff,
                 station_id=st_u,
@@ -2354,6 +2355,7 @@ def serve(
                 prev_fc_tmax_c=prev_fc_use,
                 dec_loc_fc_tmax_c=dec_loc_fc_use,
                 prev_fc_source=prev_fc_src,
+                is_dedicated_basin=is_ded_st,
             )
             v17_shifts = {str(k): float(v) for k, v in (sh_res.get("shifts") or {}).items() if math.isfinite(float(v))}
             # Apply coarse global deterministic shifts directly BEFORE det_features (<=5km protected!)

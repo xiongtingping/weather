@@ -275,21 +275,32 @@ def _maybe_load_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
             parts = str(raw_k).split("|", 2)
             if len(parts) != 3 or not isinstance(pts, list):
                 continue
-            dq: deque[tuple[float, float, float]] = deque(maxlen=_LIVE_WS_RING_MAX_PTS)
+            dq: deque[tuple[float, float, float, float, float]] = deque(maxlen=_LIVE_WS_RING_MAX_PTS)
             for item in pts[-_LIVE_WS_RING_MAX_PTS:]:
-                if not isinstance(item, (list, tuple)) or len(item) not in (2, 3):
+                if not isinstance(item, (list, tuple)) or len(item) not in (2, 3, 5):
                     continue
                 ts_v, px_v = float(item[0]), float(item[1])
-                mid_v = float(item[2]) if len(item) == 3 else px_v
+                mid_v = float(item[2]) if len(item) >= 3 else px_v
+                if len(item) == 5:
+                    lo_bk_v = float(item[3])
+                    lo_mk_v = float(item[4])
+                else:
+                    # Legacy 2/3-tuple compatibility: when mid_v == px_v, bid was absent/equal; never > px_v
+                    lo_bk_v = 0.0 if abs(mid_v - px_v) <= 1e-9 else max(0.0, min(1.0, 2.0 * mid_v - px_v))
+                    lo_mk_v = 0.5 * px_v if abs(mid_v - px_v) <= 1e-9 else mid_v
                 if (
                     math.isfinite(ts_v)
                     and math.isfinite(px_v)
                     and math.isfinite(mid_v)
+                    and math.isfinite(lo_bk_v)
+                    and math.isfinite(lo_mk_v)
                     and ts_v >= cutoff
                     and 0.0 < px_v < 1.0
                     and 0.0 < mid_v < 1.0
+                    and 0.0 <= lo_bk_v < 1.0
+                    and 0.0 < lo_mk_v < 1.0
                 ):
-                    dq.append((ts_v, px_v, mid_v))
+                    dq.append((ts_v, px_v, mid_v, lo_bk_v, lo_mk_v))
             if dq:
                 _LIVE_WS_ASK_RING[(parts[0], parts[1], parts[2])] = dq
                 if len(_LIVE_WS_ASK_RING) >= _LIVE_WS_RING_MAX_KEYS:
@@ -299,7 +310,7 @@ def _maybe_load_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
 
 
 def _maybe_flush_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
-    global _LIVE_WS_RING_LAST_FLUSH_MONO
+    global _LIVE_WS_RING_LAST_FLUSH_MONO, _LIVE_WS_RING_LOADED_PATH, _LIVE_WS_RING_LOADED_MTIME_NS
     if ring_path is None:
         return
     now_m = time.monotonic()
@@ -310,7 +321,17 @@ def _maybe_flush_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
     try:
         series_out: dict[str, list[list[float]]] = {}
         for (st, ev_d, bkt), dq in list(_LIVE_WS_ASK_RING.items()):
-            kept = [[round(ts, 1), round(px, 4), round(mid, 4)] for ts, px, mid in dq if ts >= cutoff]
+            kept = [
+                [
+                    round(pt[0], 1),
+                    round(pt[1], 4),
+                    round(pt[2], 4),
+                    round(pt[3] if len(pt) >= 5 else max(0.0, min(1.0, 2.0 * pt[2] - pt[1])), 4),
+                    round(pt[4] if len(pt) >= 5 else pt[2], 4),
+                ]
+                for pt in dq
+                if pt[0] >= cutoff
+            ]
             if kept:
                 series_out[f"{st}|{ev_d}|{bkt}"] = kept
             else:
@@ -321,6 +342,11 @@ def _maybe_flush_live_ws_ring(ring_path: Path | None, ref_ts: float) -> None:
             encoding="utf-8",
         )
         os.replace(tmp_p, ring_path)
+        _LIVE_WS_RING_LOADED_PATH = str(ring_path)
+        try:
+            _LIVE_WS_RING_LOADED_MTIME_NS = ring_path.stat().st_mtime_ns
+        except OSError:
+            pass
     except Exception:  # noqa: BLE001
         return
 
@@ -378,6 +404,10 @@ def record_and_compute_live_ws_ask_drops(
                 )
                 bk_f = float(cur_bid) if has_valid_bid else None
                 mk = 0.5 * (float(bk_f) + ak) if bk_f is not None else ak
+                # True low-side bid/mid watermarks for NO-leg falling-knife detection:
+                # empty YES bid book (`bk_f is None`) has true best bid `0.0` and mid `0.5 * ak` (never `ak`!).
+                cur_lo_bk = float(bk_f) if bk_f is not None else 0.0
+                cur_lo_mk = mk if bk_f is not None else (0.5 * ak)
                 rkey = (station_id, event_date, bkt)
                 dq = _LIVE_WS_ASK_RING.get(rkey)
                 if dq is None:
@@ -391,18 +421,24 @@ def record_and_compute_live_ws_ask_drops(
                 prior_lo_mid: float | None = None
                 short_hi_ask: float | None = None
                 short_hi_mid: float | None = None
-                for prev_ts, prev_ak, prev_mk in dq:
+                for pt in dq:
+                    prev_ts, prev_ak, prev_mk = pt[0], pt[1], pt[2]
+                    if len(pt) >= 5:
+                        prev_bk = float(pt[3])
+                        prev_lo_mk = float(pt[4])
+                    else:
+                        prev_bk = 0.0 if abs(prev_mk - prev_ak) <= 1e-9 else max(0.0, min(1.0, 2.0 * float(prev_mk) - float(prev_ak)))
+                        prev_lo_mk = (0.5 * float(prev_ak)) if abs(prev_mk - prev_ak) <= 1e-9 else float(prev_mk)
                     dt = obs_ts - prev_ts
                     if _LIVE_WS_RING_WINDOW_LO_SEC <= dt <= _LIVE_WS_RING_WINDOW_HI_SEC:
                         if prior_hi_ask is None or prev_ak > prior_hi_ask:
                             prior_hi_ask = prev_ak
                         if prior_hi_mid is None or prev_mk > prior_hi_mid:
                             prior_hi_mid = prev_mk
-                        prev_bk = max(0.0, min(1.0, 2.0 * float(prev_mk) - float(prev_ak)))
                         if prior_lo_bid is None or prev_bk < prior_lo_bid:
                             prior_lo_bid = prev_bk
-                        if prior_lo_mid is None or prev_mk < prior_lo_mid:
-                            prior_lo_mid = prev_mk
+                        if prior_lo_mid is None or prev_lo_mk < prior_lo_mid:
+                            prior_lo_mid = prev_lo_mk
                     elif _LIVE_WS_RING_SHORT_LO_SEC <= dt < _LIVE_WS_RING_WINDOW_LO_SEC:
                         if short_hi_ask is None or prev_ak > short_hi_ask:
                             short_hi_ask = prev_ak
@@ -420,9 +456,28 @@ def record_and_compute_live_ws_ask_drops(
                 surge_m = (mk - float(prior_lo_mid)) if (bk_f is not None and prior_lo_mid is not None) else 0.0
                 no_drop_val = round(max(0.0, surge_b, surge_m), 6)
                 if not dq or (obs_ts - dq[-1][0]) >= _LIVE_WS_RING_MIN_STEP_SEC:
-                    dq.append((obs_ts, ak, mk))
-                elif obs_ts >= dq[-1][0] - 1e-6 and (ak > dq[-1][1] or mk > dq[-1][2]):
-                    dq[-1] = (max(dq[-1][0], obs_ts), max(dq[-1][1], ak), max(dq[-1][2], mk))
+                    dq.append((obs_ts, ak, mk, cur_lo_bk, cur_lo_mk))
+                elif obs_ts >= dq[-1][0] - 1e-6:
+                    last_pt = dq[-1]
+                    last_lo_bk = float(last_pt[3]) if len(last_pt) >= 5 else (
+                        0.0 if abs(last_pt[2] - last_pt[1]) <= 1e-9 else max(0.0, min(1.0, 2.0 * float(last_pt[2]) - float(last_pt[1])))
+                    )
+                    last_lo_mk = float(last_pt[4]) if len(last_pt) >= 5 else (
+                        (0.5 * float(last_pt[1])) if abs(last_pt[2] - last_pt[1]) <= 1e-9 else float(last_pt[2])
+                    )
+                    if (
+                        ak > last_pt[1]
+                        or mk > last_pt[2]
+                        or cur_lo_bk < last_lo_bk
+                        or cur_lo_mk < last_lo_mk
+                    ):
+                        dq[-1] = (
+                            max(last_pt[0], obs_ts),
+                            max(last_pt[1], ak),
+                            max(last_pt[2], mk),
+                            min(last_lo_bk, cur_lo_bk),
+                            min(last_lo_mk, cur_lo_mk),
+                        )
             if "ask_drop_60m" not in row:
                 row["ask_drop_60m"] = drop_val
             if "mid_drop_60m" not in row:

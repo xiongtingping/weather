@@ -554,6 +554,7 @@ def _p0_wf_worker_chunk(chunk_days: list[str]) -> list[dict[str, Any]]:
                 b_cal_by_model=bcal_causal, strict_as_of=True,
                 prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
                 prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
+                is_dedicated_basin=bool(isinstance(st_ded.get(st_u), Mapping) and "bw" in st_ded[st_u]),
             )
             s3b_d_map = r.get("_s3b_delta_by_fam") or {}
             for dk, dc in (sh174.get("shifts") or {}).items():
@@ -837,11 +838,23 @@ def run_strict_60d_p0_v17_7_walkforward(
             sc_t4 = PAS.compute_dual_anchor_scale(np.asarray(t4_45, float), PAS.TARGET4_PHYS_FLOORS) if t4_45 else np.asarray(PAS.TARGET4_PHYS_FLOORS)
             sc_t1 = PAS.compute_dual_anchor_scale(np.asarray(t1_45, float), PAS.TIER1_6D_PHYS_FLOORS) if t1_45 else np.asarray(PAS.TIER1_6D_PHYS_FLOORS)
 
-            a_ords = [int(o) for o in (sb_st.get("ecmwf_2yr_ords") or ()) if int(o) < ref_ord]
-            n_sb = len(a_ords)
-            a_eods = [float(x) for x in (sb_st.get("ecmwf_2yr_eods") or ())[:n_sb]]
-            a_errs = [float(x) for x in (sb_st.get("ecmwf_2yr_errs") or ())[:n_sb]]
-            a_x6 = list((sb_st.get("ecmwf_2yr_x6") or ())[:n_sb])
+            raw_sb_o = list(sb_st.get("ecmwf_2yr_ords") or ())
+            raw_sb_eo = list(sb_st.get("ecmwf_2yr_eods") or ())
+            raw_sb_er = list(sb_st.get("ecmwf_2yr_errs") or ())
+            raw_sb_x6 = list(sb_st.get("ecmwf_2yr_x6") or ())
+            keep_sb = [i for i, o in enumerate(raw_sb_o) if int(o) < ref_ord]
+            sb_o, sb_eo, sb_er, sb_x6 = PAS.align_static_tier1_x6_causal(
+                [int(raw_sb_o[i]) for i in keep_sb],
+                [float(raw_sb_eo[i]) for i in keep_sb],
+                [float(raw_sb_er[i]) for i in keep_sb],
+                [raw_sb_x6[i] for i in keep_sb],
+            )
+            n_sb = len(sb_o)
+            a_ords = list(sb_o)
+            a_eods = list(sb_eo[:n_sb])
+            a_errs = list(sb_er[:n_sb])
+            a_x6 = list(sb_x6[:n_sb])
+            a_iraw = [True] * n_sb
             seen_a = set(a_ords)
             for o, err_v in sorted(raw_err_by_sm_o.get((st_u, PAS.TIER1_ANCHOR_FAM), {}).items()):
                 if o < ref_ord and o not in seen_a and (st_u, o) in t1_x6_by_sdo and (st_u, o) in eod_by_sdo:
@@ -849,8 +862,18 @@ def run_strict_60d_p0_v17_7_walkforward(
                     a_eods.append(eod_by_sdo[(st_u, o)])
                     a_errs.append(round(err_v, 4))
                     a_x6.append(t1_x6_by_sdo[(st_u, o)])
+                    a_iraw.append(False)
             oidx = sorted(range(len(a_ords)), key=lambda idx: a_ords[idx])
-            t1_blk = {"ords": [a_ords[i] for i in oidx], "eods": [a_eods[i] for i in oidx], "errs": [a_errs[i] for i in oidx], "x6": [a_x6[i] for i in oidx]} if oidx else None
+            t1_blk = (
+                {
+                    "ords": [a_ords[i] for i in oidx],
+                    "eods": [a_eods[i] for i in oidx],
+                    "errs": [a_errs[i] for i in oidx],
+                    "x6": [a_x6[i] for i in oidx],
+                    "is_raw": [a_iraw[i] for i in oidx],
+                }
+                if oidx else None
+            )
 
             mpools: dict[str, Any] = {}
             for mk in PAS.COARSE_GLOBAL_DET + PAS.CANONICAL_6_FAMS:
@@ -1078,6 +1101,7 @@ def run_strict_60d_p0_v17_7_walkforward(
 
             stations_out[st_u] = {
                 "tz": tz_s,
+                "is_dedicated_basin": is_ded_sided,
                 "median_dtr_fc_c": round(med_dtr, 3),
                 "scale_target4": [round(float(x), 4) for x in sc_t4],
                 "scale_tier1_6d": [round(float(x), 4) for x in sc_t1],
@@ -1367,6 +1391,7 @@ def run_strict_60d_p0_v17_7_walkforward(
                 b_cal_by_model=bcal_causal, strict_as_of=True,
                 prev_fc_tmax_c=prev_fc_asof, dec_loc_fc_tmax_c=dec_loc_fc_asof,
                 prev_fc_source=("wf_asof_history" if prev_fc_asof is not None else None),
+                is_dedicated_basin=bool(isinstance(st_ded.get(st_u), Mapping) and "bw" in st_ded[st_u]),
             )
             s3b_d_map = r.get("_s3b_delta_by_fam") or {}
             for dk, dc in (sh174.get("shifts") or {}).items():

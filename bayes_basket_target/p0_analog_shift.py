@@ -553,6 +553,97 @@ def compute_causal_bcal_asof(
     return out
 
 
+def align_static_tier1_x6_causal(
+    ords_raw: Sequence[int],
+    eods_raw: Sequence[float],
+    errs_raw: Sequence[float],
+    x6_raw: Sequence[Sequence[float]],
+) -> tuple[list[int], list[float], list[float], list[list[float]]]:
+    """Causally align pre-cutoff raw static-base ``x6[:, (0, 2)]`` (``fc_tmax`` and ``DD_safe``)
+    using strictly prior ``j < i`` expanding stationary Huber LSM offset while preserving 100%
+    of raw seasonal/synoptic ``errs`` amplitude for Within-Regime DiD.
+    """
+    n = len(ords_raw)
+    if n == 0:
+        return [], [], [], []
+    idx_s = sorted(range(n), key=lambda k: int(ords_raw[k]))
+    ords = np.asarray([int(ords_raw[k]) for k in idx_s], dtype=np.int64)
+    eods = [float(eods_raw[k]) for k in idx_s]
+    errs = np.asarray([float(errs_raw[k]) for k in idx_s], dtype=np.float64)
+    x6 = np.asarray([x6_raw[k] for k in idx_s], dtype=np.float64)
+    b_est = np.zeros(n, dtype=np.float64)
+    for i in range(1, n):
+        w = np.ones(i, dtype=np.float64)
+        mu_p = huber_m_estimate(errs[:i], w, 0.0, 2.0)
+        b_est[i] = mu_p * (float(i) / (float(i) + 10.0))
+    x6_c = x6.copy()
+    if x6_c.ndim == 2 and x6_c.shape[1] == 6:
+        x6_c[:, 0] += b_est
+        x6_c[:, 2] += b_est
+    return (
+        [int(o) for o in ords],
+        eods,
+        [float(errs[i]) for i in range(n)],
+        [[round(float(v), 4) for v in x6_c[i]] for i in range(n)],
+    )
+
+
+def _extract_causal_anchor_residuals_by_ord(
+    pools: Mapping[str, Any],
+    *,
+    d_o: int,
+    dec_ts: float,
+    b_cal_anc: float,
+) -> dict[int, float]:
+    anc_res: dict[int, float] = {}
+    ap = pools.get(TIER1_ANCHOR_FAM)
+    if isinstance(ap, Mapping):
+        ao = np.asarray(ap.get("ords") or (), dtype=np.int64)
+        aeo = np.asarray(ap.get("eods") or (), dtype=np.float64)
+        aer = np.asarray(ap.get("errs") or (), dtype=np.float64)
+        if len(ao) and len(aeo) == len(ao) and len(aer) == len(ao):
+            ak_hi = int(np.searchsorted(ao, d_o, side="left"))
+            while ak_hi > 0 and float(aeo[ak_hi - 1]) > dec_ts:
+                ak_hi -= 1
+            for ii in range(ak_hi):
+                ev = float(aer[ii])
+                if math.isfinite(ev):
+                    anc_res[int(ao[ii])] = ev - float(b_cal_anc)
+    return anc_res
+
+
+def _compute_eb_synoptic_xfer_beta(
+    *,
+    m_ords: np.ndarray,
+    m_errs: np.ndarray,
+    k_hi: int,
+    b_cal_m: float,
+    anc_res_by_o: Mapping[int, float],
+    d_o: int,
+    bg_hl: float,
+    n0_ep: float,
+    gamma_xfer: float,
+    is_dedicated_basin: bool,
+) -> float:
+    """Zero-prior Empirical-Bayes causal daily residual co-movement transfer slope in ``[0, gamma_xfer]``."""
+    if is_dedicated_basin or gamma_xfer <= 0.0 or k_hi <= 0 or not anc_res_by_o:
+        return 0.0
+    num_c = 0.0
+    den_c = max(float(n0_ep), _NUMERIC_EPS)
+    for ii in range(k_hi):
+        oi = int(m_ords[ii])
+        if oi in anc_res_by_o:
+            ev_m = float(m_errs[ii])
+            if not math.isfinite(ev_m):
+                continue
+            u_v = max(-2.5, min(2.5, float(anc_res_by_o[oi])))
+            v_v = max(-2.5, min(2.5, ev_m - float(b_cal_m)))
+            wt = 0.5 ** (max(0.0, float(d_o - oi)) / max(float(bg_hl), 1.0))
+            num_c += wt * (u_v * v_v)
+            den_c += wt * (u_v * u_v)
+    return max(0.0, min(float(gamma_xfer), float(gamma_xfer) * (num_c / max(den_c, _NUMERIC_EPS))))
+
+
 def compute_station_coarse_shifts_v17_4(
     *,
     ledger: Mapping[str, Any] | None,
@@ -570,6 +661,7 @@ def compute_station_coarse_shifts_v17_4(
     prev_fc_tmax_c: float | None = None,
     dec_loc_fc_tmax_c: float | None = None,
     prev_fc_source: str | None = None,
+    is_dedicated_basin: bool | None = None,
 ) -> dict[str, Any]:
     """Compute P0 v17.4 TARGET_4D + Version-Invariant DiD Tier-1 coarse shifts (ZERO u_dead dead zone!).
 
@@ -693,6 +785,9 @@ def compute_station_coarse_shifts_v17_4(
         a_eods = np.asarray(t1_blk.get("eods") or (), dtype=np.float64)
         a_errs = np.asarray(t1_blk.get("errs") or (), dtype=np.float64)
         a_x6 = np.asarray(t1_blk.get("x6") or (), dtype=np.float64)
+        raw_flags_in = t1_blk.get("is_raw")
+        has_dual_regime = isinstance(raw_flags_in, Sequence) and len(raw_flags_in) == len(a_ords)
+        a_iraw = np.asarray(raw_flags_in, dtype=bool) if has_dual_regime else None
         if len(a_ords) >= min_anc and a_x6.ndim == 2 and a_x6.shape[1] == 6:
             k_hi = int(np.searchsorted(a_ords, d_o, side="left"))
             while k_hi > 0 and float(a_eods[k_hi - 1]) > dec_ts:
@@ -701,6 +796,7 @@ def compute_station_coarse_shifts_v17_4(
                 oa = a_ords[:k_hi]
                 ea = a_errs[:k_hi]
                 x6 = a_x6[:k_hi]
+                iraw = a_iraw[:k_hi] if a_iraw is not None else None
                 ages = np.maximum(0.0, float(d_o) - oa.astype(np.float64))
                 w_time = np.exp(-ages / tau_t1)
                 w_bg40 = 0.5 ** (ages / bg_hl)
@@ -716,8 +812,30 @@ def compute_station_coarse_shifts_v17_4(
 
                 neff_did = min(neff_episode_exact(oa, w_cur, tau_syn), neff_episode_exact(oa, w_bgk, tau_syn))
                 if neff_did > 1e-6:
-                    b_2yr_bg = huber_m_estimate(ea, w_bgk, lam_anc, delta_h)
-                    r_did = ea - b_2yr_bg
+                    if iraw is not None and np.any(iraw) and np.any(~iraw):
+                        # Within-Regime DiD: translation-equivariant (lam=0) Huber background centering per
+                        # calibration regime so any constant raw-vs-L1 step cliff +C_s cancels to < 1e-12,
+                        # while est_did retains full lam_anc ridge + EB-SNR shrinkage toward 0!
+                        r_did = np.empty_like(ea)
+                        w_bg_raw = w_bgk[iraw] if float(w_bgk[iraw].sum()) > 0.25 else w_time[iraw]
+                        w_bg_cal = w_bgk[~iraw] if float(w_bgk[~iraw].sum()) > 0.25 else w_time[~iraw]
+                        b_bg_raw = (
+                            huber_m_estimate(ea[iraw], w_bg_raw, 0.0, delta_h)
+                            if float(w_bg_raw.sum()) > 1e-9
+                            else float(np.median(ea[iraw]))
+                        )
+                        b_bg_cal = (
+                            huber_m_estimate(ea[~iraw], w_bg_cal, 0.0, delta_h)
+                            if float(w_bg_cal.sum()) > 1e-9
+                            else float(np.median(ea[~iraw]))
+                        )
+                        r_did[iraw] = ea[iraw] - b_bg_raw
+                        r_did[~iraw] = ea[~iraw] - b_bg_cal
+                        w_tot_bg = max(float(w_bgk.sum()), _NUMERIC_EPS)
+                        b_2yr_bg = (float(w_bgk[iraw].sum()) * b_bg_raw + float(w_bgk[~iraw].sum()) * b_bg_cal) / w_tot_bg
+                    else:
+                        b_2yr_bg = huber_m_estimate(ea, w_bgk, lam_anc, delta_h)
+                        r_did = ea - b_2yr_bg
                     est_did = huber_m_estimate(r_did, w_cur, lam_anc, delta_h)
                     db_anc_did = eb_snr_shrink(est_did, r_did, w_cur, neff_did, n0_anc, c_snr)
                     tier1_detail = {
@@ -738,43 +856,61 @@ def compute_station_coarse_shifts_v17_4(
     # Short-history TARGET_4D full-time adaptation for all 6 global ensembles + 9 coarse det keys
     shifts: dict[str, float] = {}
     pools = st_blk.get("model_pools_t4") or {}
+    eff_is_ded = bool(is_dedicated_basin) if is_dedicated_basin is not None else bool(st_blk.get("is_dedicated_basin", False))
+    anc_res_by_o = (
+        _extract_causal_anchor_residuals_by_ord(pools, d_o=d_o, dec_ts=dec_ts, b_cal_anc=b_cal_anc)
+        if (gamma_xfer > 0.0 and db_anc_did != 0.0 and not eff_is_ded)
+        else {}
+    )
     targets = [m for m in ens_fams if m in CANONICAL_6_FAMS] + [p for p in det_prods if p in COARSE_GLOBAL_DET]
     for mk in targets:
         b_cal_m = _bcal(mk)
+        mp = pools.get(mk)
+        m_ords = np.asarray(mp.get("ords") or (), dtype=np.int64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.int64)
+        m_eods = np.asarray(mp.get("eods") or (), dtype=np.float64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.float64)
+        m_errs = np.asarray(mp.get("errs") or (), dtype=np.float64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.float64)
+        m_x4 = np.asarray(mp.get("x4") or (), dtype=np.float64) if isinstance(mp, Mapping) else np.empty((0, 4), dtype=np.float64)
+        k_hi = int(np.searchsorted(m_ords, d_o, side="left")) if len(m_ords) else 0
+        while k_hi > 0 and float(m_eods[k_hi - 1]) > dec_ts:
+            k_hi -= 1
+
         if mk == TIER1_ANCHOR_FAM:
             dxfer = db_anc_did
-        elif gamma_xfer > 0.0 and db_anc_did != 0.0 and (b_cal_m * b_cal_anc > 0.0):
-            dxfer = gamma_xfer * min(1.0, abs(b_cal_m) / (abs(b_cal_anc) + _XFER_DENOM_FLOOR_C)) * db_anc_did
+        elif gamma_xfer > 0.0 and db_anc_did != 0.0:
+            beta_xfer = _compute_eb_synoptic_xfer_beta(
+                m_ords=m_ords,
+                m_errs=m_errs,
+                k_hi=k_hi,
+                b_cal_m=b_cal_m,
+                anc_res_by_o=anc_res_by_o,
+                d_o=d_o,
+                bg_hl=bg_hl,
+                n0_ep=n0_ep,
+                gamma_xfer=gamma_xfer,
+                is_dedicated_basin=eff_is_ded,
+            )
+            dxfer = beta_xfer * db_anc_did
         else:
             dxfer = 0.0
         b_prior = b_cal_m + dxfer
 
-        mp = pools.get(mk)
         d_self = 0.0
-        if isinstance(mp, Mapping):
-            m_ords = np.asarray(mp.get("ords") or (), dtype=np.int64)
-            m_eods = np.asarray(mp.get("eods") or (), dtype=np.float64)
-            m_errs = np.asarray(mp.get("errs") or (), dtype=np.float64)
-            m_x4 = np.asarray(mp.get("x4") or (), dtype=np.float64)
-            if len(m_ords) >= min_short and m_x4.ndim == 2 and m_x4.shape[1] == 4:
-                k_hi = int(np.searchsorted(m_ords, d_o, side="left"))
-                while k_hi > 0 and float(m_eods[k_hi - 1]) > dec_ts:
-                    k_hi -= 1
-                k_lo = int(np.searchsorted(m_ords, d_o - 120, side="left"))
-                if k_hi - k_lo >= min_short:
-                    om = m_ords[k_lo:k_hi]
-                    em = m_errs[k_lo:k_hi]
-                    xm = m_x4[k_lo:k_hi]
-                    diff = (xm - x_t4[None, :]) / sc_t4[None, :]
-                    vm = np.isfinite(diff)
-                    cnt_v = np.maximum(vm.sum(axis=1), 1.0)
-                    d2_rms = np.sum(np.where(vm, diff, 0.0) ** 2, axis=1) / cnt_v
-                    wm = np.exp(-d2_rms * inv_2l2 - np.maximum(0.0, float(d_o) - om.astype(np.float64)) / tau_short)
-                    neff_m = neff_episode_exact(om, wm, tau_syn)
-                    if neff_m > 1e-6:
-                        r_m = em - b_prior
-                        est_m = huber_m_estimate(r_m, wm, lam_short, delta_h)
-                        d_self = eb_snr_shrink(est_m, r_m, wm, neff_m, n0_ep, c_snr)
+        if len(m_ords) >= min_short and m_x4.ndim == 2 and m_x4.shape[1] == 4:
+            k_lo = int(np.searchsorted(m_ords, d_o - 120, side="left"))
+            if k_hi - k_lo >= min_short:
+                om = m_ords[k_lo:k_hi]
+                em = m_errs[k_lo:k_hi]
+                xm = m_x4[k_lo:k_hi]
+                diff = (xm - x_t4[None, :]) / sc_t4[None, :]
+                vm = np.isfinite(diff)
+                cnt_v = np.maximum(vm.sum(axis=1), 1.0)
+                d2_rms = np.sum(np.where(vm, diff, 0.0) ** 2, axis=1) / cnt_v
+                wm = np.exp(-d2_rms * inv_2l2 - np.maximum(0.0, float(d_o) - om.astype(np.float64)) / tau_short)
+                neff_m = neff_episode_exact(om, wm, tau_syn)
+                if neff_m > 1e-6:
+                    r_m = em - b_prior
+                    est_m = huber_m_estimate(r_m, wm, lam_short, delta_h)
+                    d_self = eb_snr_shrink(est_m, r_m, wm, neff_m, n0_ep, c_snr)
 
         db = dxfer + d_self
         if abs(db) > 1e-6:
@@ -1855,11 +1991,14 @@ def build_daily_analog_ledger_v17_4_ro(
             sc_t4 = compute_dual_anchor_scale(np.asarray(t4_win45, dtype=np.float64), TARGET4_PHYS_FLOORS) if t4_win45 else np.asarray(TARGET4_PHYS_FLOORS)
             sc_t1 = compute_dual_anchor_scale(np.asarray(t1_win45, dtype=np.float64), TIER1_6D_PHYS_FLOORS) if t1_win45 else np.asarray(TIER1_6D_PHYS_FLOORS)
 
-            # Tier-1 2yr ECMWF 6D anchor = frozen static base (<=2026-10-01) + live incremental (>2026-10-01)
-            a_ords = list(sb_st.get("ecmwf_2yr_ords") or [])
-            a_eods = list(sb_st.get("ecmwf_2yr_eods") or [])
-            a_errs = list(sb_st.get("ecmwf_2yr_errs") or [])
-            a_x6 = list(sb_st.get("ecmwf_2yr_x6") or [])
+            # Tier-1 2yr ECMWF 6D anchor = frozen static base (<=2026-10-01, causally x6-aligned) + live incremental (>2026-10-01)
+            a_ords, a_eods, a_errs, a_x6 = align_static_tier1_x6_causal(
+                list(sb_st.get("ecmwf_2yr_ords") or []),
+                list(sb_st.get("ecmwf_2yr_eods") or []),
+                list(sb_st.get("ecmwf_2yr_errs") or []),
+                list(sb_st.get("ecmwf_2yr_x6") or []),
+            )
+            a_iraw = [True] * len(a_ords)
             seen_a = set(a_ords)
             for d_o, err_v in sorted(((st_errs.get(st_u) or {}).get(TIER1_ANCHOR_FAM) or {}).items()):
                 if d_o not in seen_a and d_o in live_t1_by_o:
@@ -1868,6 +2007,7 @@ def build_daily_analog_ledger_v17_4_ro(
                     a_eods.append(float(et))
                     a_errs.append(round(float(err_v), 4))
                     a_x6.append(v6)
+                    a_iraw.append(False)
             ord_idx = sorted(range(len(a_ords)), key=lambda i: a_ords[i])
             tier1_block = (
                 {
@@ -1875,6 +2015,7 @@ def build_daily_analog_ledger_v17_4_ro(
                     "eods": [float(a_eods[i]) for i in ord_idx],
                     "errs": [float(a_errs[i]) for i in ord_idx],
                     "x6": [a_x6[i] for i in ord_idx],
+                    "is_raw": [bool(a_iraw[i]) for i in ord_idx],
                 }
                 if ord_idx else None
             )
@@ -2081,8 +2222,11 @@ def build_daily_analog_ledger_v17_4_ro(
                 },
             }
 
+            ded_cfg_st = ded_map.get(st_u)
+            is_ded_sided_st = bool(isinstance(ded_cfg_st, Mapping) and "bw" in ded_cfg_st)
             stations_out[st_u] = {
                 "tz": tz_s,
+                "is_dedicated_basin": is_ded_sided_st,
                 "median_dtr_fc_c": round(med_dtr, 3),
                 "scale_target4": [round(float(x), 4) for x in sc_t4],
                 "scale_tier1_6d": [round(float(x), 4) for x in sc_t1],
@@ -2200,6 +2344,13 @@ def explain_station_analog_whitebox(
     b_cal_anc = _bcal(TIER1_ANCHOR_FAM)
 
     pools = st_blk.get("model_pools_t4") or {}
+    bg_hl = float(hp["bg_half_life_days"])
+    eff_is_ded_wb = bool(st_blk.get("is_dedicated_basin", False))
+    anc_res_wb = (
+        _extract_causal_anchor_residuals_by_ord(pools, d_o=d_o, dec_ts=dec_ts, b_cal_anc=b_cal_anc)
+        if (gamma_xfer > 0.0 and db_anc_did != 0.0 and not eff_is_ded_wb)
+        else {}
+    )
     targets = list(dict.fromkeys([m for m in ens_fams if m in CANONICAL_6_FAMS] + [p for p in det_prods if p in COARSE_GLOBAL_DET]))
 
     coarse_models: dict[str, dict[str, Any]] = {}
@@ -2212,10 +2363,28 @@ def explain_station_analog_whitebox(
 
     for mk in targets:
         b_cal_m = _bcal(mk)
+        mp = pools.get(mk)
+        m_ords_wb = np.asarray(mp.get("ords") or (), dtype=np.int64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.int64)
+        m_eods_wb = np.asarray(mp.get("eods") or (), dtype=np.float64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.float64)
+        m_errs_wb = np.asarray(mp.get("errs") or (), dtype=np.float64) if isinstance(mp, Mapping) else np.empty(0, dtype=np.float64)
+        k_hi_wb = int(np.searchsorted(m_ords_wb, d_o, side="left")) if len(m_ords_wb) else 0
+        while k_hi_wb > 0 and float(m_eods_wb[k_hi_wb - 1]) > dec_ts:
+            k_hi_wb -= 1
         if mk == TIER1_ANCHOR_FAM:
             dxfer = db_anc_did
-        elif gamma_xfer > 0.0 and db_anc_did != 0.0 and (b_cal_m * b_cal_anc > 0.0):
-            dxfer = gamma_xfer * min(1.0, abs(b_cal_m) / (abs(b_cal_anc) + _XFER_DENOM_FLOOR_C)) * db_anc_did
+        elif gamma_xfer > 0.0 and db_anc_did != 0.0:
+            dxfer = _compute_eb_synoptic_xfer_beta(
+                m_ords=m_ords_wb,
+                m_errs=m_errs_wb,
+                k_hi=k_hi_wb,
+                b_cal_m=b_cal_m,
+                anc_res_by_o=anc_res_wb,
+                d_o=d_o,
+                bg_hl=bg_hl,
+                n0_ep=n0_ep,
+                gamma_xfer=gamma_xfer,
+                is_dedicated_basin=eff_is_ded_wb,
+            ) * db_anc_did
         else:
             dxfer = 0.0
         b_prior = b_cal_m + dxfer

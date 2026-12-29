@@ -360,3 +360,74 @@ def test_s3b_decoupling_continuity_and_l1_terrain_no_double_count(tmp_path: Path
     )
     assert abs(sh["shifts"].get("GFS", 0.0)) < 1e-6
     assert abs(sh["shifts"].get("IFS_HRES", 0.0)) < 1e-6
+
+
+def test_within_regime_did_cliff_invariance_and_eb_synoptic_xfer_gate() -> None:
+    # 1) [待批-4] Dual-regime (`is_raw=[True..., False...]`) Within-Regime DiD must be 100% invariant
+    # to an arbitrary +2.5C raw-vs-L1 static step cliff on `is_raw=True` rows while preserving seasonal DiD.
+    ords = list(range(739600, 739960, 5))
+    n = len(ords)
+    eods = [1700000000.0 + i * 5 * 86400.0 for i in range(n)]
+    is_raw = [i < (n - 12) for i in range(n)]
+    x6 = [
+        [12.0, -4.0, 14.0, 1024.0, -1.0, -5.0] if (i % 2 == 0) else [28.0, 0.0, 6.0, 1010.0, 0.0, 2.0]
+        for i in range(n)
+    ]
+    errs_clean = [-1.4 if (i % 2 == 0) else 0.0 for i in range(n)]
+    errs_cliff = [errs_clean[i] + (2.5 if is_raw[i] else 0.0) for i in range(n)]
+
+    # Co-moving daily synoptic errors on IFS_HRES even when b_cal_ECMWF is slightly negative (-0.08C)
+    # and b_cal_IFS is positive (+1.70C) — old `b_cal_m * b_cal_anc > 0` falsely zeroed dxfer!
+    t4_ords = list(range(739940, 739965))
+    t4_eods = [1700000000.0 + i * 86400.0 for i in range(len(t4_ords))]
+    ec_res = [(-0.9 if k % 2 == 0 else 0.9) for k in range(len(t4_ords))]
+    ec_errs = [-0.08 + r for r in ec_res]
+    ifs_errs = [1.70 + 0.85 * r for r in ec_res]
+    unc_errs = [1.70 - 0.85 * r for r in ec_res]  # Anti-correlated model must get 0 dxfer!
+    t4_x4 = [[30.0, 7.0, 0.0, 0.7] for _ in t4_ords]
+
+    def _eval(ev: list[float], ded_basin: bool = False) -> dict:
+        led = {
+            "schema": PAS.LEDGER_SCHEMA_V1,
+            "hyperparams": dict(PAS.DEFAULT_V17_4_HYPERPARAMS),
+            "stations": {
+                "WSSS": {
+                    "tz": "Asia/Singapore",
+                    "is_dedicated_basin": ded_basin,
+                    "median_dtr_fc_c": 7.0,
+                    "scale_target4": [2.5, 1.5, 2.0, 0.4],
+                    "scale_tier1_6d": [3.5, 2.5, 3.0, 5.0, 2.5, 2.5],
+                    "b_cal_settled": {"ECMWF": -0.08, "IFS_HRES": 1.70, "GFS": 1.70},
+                    "tier1_ecmwf_2yr_6d": {"ords": ords, "eods": eods, "errs": ev, "x6": x6, "is_raw": is_raw},
+                    "model_pools_t4": {
+                        "ECMWF": {"ords": t4_ords, "eods": t4_eods, "errs": ec_errs, "x4": t4_x4},
+                        "IFS_HRES": {"ords": t4_ords, "eods": t4_eods, "errs": ifs_errs, "x4": t4_x4},
+                        "GFS": {"ords": t4_ords, "eods": t4_eods, "errs": unc_errs, "x4": t4_x4},
+                    },
+                }
+            },
+        }
+        return PAS.compute_station_coarse_shifts_v17_4(
+            ledger=led,
+            station_id="WSSS",
+            target_day="2026-12-24",
+            decision_at_utc="2026-12-24T00:00:00Z",
+            fc_tmax_c=12.5,
+            dtr_fc_c=7.0,
+            sigma_ens_fc_c=0.7,
+            airmass_obs={"td_c": -1.5, "slp_hpa": 1024.0, "u_wind_mps": -1.0, "v_wind_mps": -5.0},
+            ens_fams=("ECMWF",),
+            det_prods=("IFS_HRES", "GFS"),
+        )
+
+    res_clean = _eval(errs_clean, ded_basin=False)
+    res_cliff = _eval(errs_cliff, ded_basin=False)
+    res_ded = _eval(errs_cliff, ded_basin=True)
+    # Exact step-cliff invariance (< 1e-12 before rounding)
+    assert abs(res_clean["anc_did_c"] - res_cliff["anc_did_c"]) < 1e-4
+    assert res_cliff["anc_did_c"] < -0.35
+    # [待批-5] Co-moving IFS_HRES receives negative synoptic transfer despite opposite b_cal sign (-0.08 vs +1.70),
+    # whereas anti-correlated GFS and dedicated basin receive 0 transfer!
+    assert res_cliff["shifts"].get("IFS_HRES", 0.0) < -0.15
+    assert abs(res_cliff["shifts"].get("GFS", 0.0)) < 1e-4
+    assert abs(res_ded["shifts"].get("IFS_HRES", 0.0)) < 1e-4

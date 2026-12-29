@@ -543,7 +543,7 @@ def _compute_stage_a_bsm_fusion(
             }
         )
         if is_last:
-            rmax_eff_i = max(rmax_obs_i, hard_bound_c)
+            rmax_eff_i = float(hard_bound_c)
             ex_idx_i = final_excluded_indices
         else:
             peak_res_i = REMARK_RESOLUTION_C if bool(traj_i.get("peak_is_subdegree")) else WHOLE_DEGREE_RESOLUTION_C
@@ -1231,12 +1231,11 @@ def _attach_live_adj_edge(
         local_hour = 12
     regime = str((meta or {}).get("regime") or seb_lane.REGIME_STEADY)
     tau = (meta or {}).get("tau")
-    req_edge = round(
+    steady_kf = max(0.0, float(cfg.get("steady_min_kelly_f") or 0.0))
+    req_edge_base = round(
         float(seb_lane.regime_required_edge(seb_regime=regime, local_hour=local_hour, tau=tau, cfg=cfg)),
         4,
     )
-    if isinstance(meta, dict):
-        meta["req_edge"] = req_edge
 
     sp_pen = float(cfg.get("spread_penalty_k", 0.35))
     sp_free = float(cfg.get("spread_free_allowance", 0.04))
@@ -1261,6 +1260,8 @@ def _attach_live_adj_edge(
     adj_vec: list[float | None] = []
     ask_vec: list[float | None] = []
     sp_vec: list[float | None] = []
+    mode_bkt = str((meta or {}).get("mode_bucket") or "")
+    mode_ask_for_req: float | None = None
     for b, pe_v in zip(buckets, p_exec):
         feat = seb_lane.book_features(by_b.get(str(b)))
         ba = seb_lane._finite_float(feat.get("best_ask"))
@@ -1270,6 +1271,8 @@ def _attach_live_adj_edge(
             ask_vec.append(None)
             sp_vec.append(None)
             continue
+        if str(b) == mode_bkt:
+            mode_ask_for_req = ba
         eff_sp = sp if sp is not None else 0.08
         raw_ed = float(pe_v) - ba
         adj_ed = round(raw_ed - sp_pen * max(0.0, eff_sp - sp_free), 6)
@@ -1280,7 +1283,11 @@ def _attach_live_adj_edge(
     rec["book_ask"] = ask_vec
     rec["book_spread"] = sp_vec
     if isinstance(meta, dict):
-        meta["book_observed_at"] = (book or {}).get("observed_at_utc")
+        if steady_kf > 0.0 and mode_ask_for_req is not None:
+            meta["req_edge"] = round(steady_kf * max(0.0, 1.0 - mode_ask_for_req), 4)
+        else:
+            meta["req_edge"] = req_edge_base
+        meta["book_observed_at"] = (book or {}).get("observed_at") or (book or {}).get("observed_at_utc")
 
 
 _MTIME_CACHE: dict[tuple[Path, str], float] = {}
