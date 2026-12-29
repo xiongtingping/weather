@@ -443,13 +443,16 @@ def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None
             + "}\n"
             + f"D.mos_bayes.seb = {json.dumps(sb_zero, ensure_ascii=False)};\n"
             + "const htmlZero = psebPhysicsBoard();\n"
-            + "for (const tok of ['全 49 维零越位警报 (0)', '全 49 维零越位 (0)', 'alerts = 0 []']) {\n"
+            + "for (const tok of ['全 49 维零越位警报 (0)', '全 49 维零越位 (0)', 'alerts = 0 []', 'pseb-pz-mech', 'pseb-pz-samp']) {\n"
             + "  if (!htmlZero.includes(tok)) { console.error('ZERO MISSING:', tok); process.exit(3); }\n"
             + "}\n"
             + "console.log('OK_OVERREACH_UI_BOTH_STATES');\n"
         )
         proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+    css_src = (ROOT / "scripts" / "dashboard_assets" / "styles.css").read_text(encoding="utf-8")
+    assert "table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:normal;word-break:normal}" in css_src
+    assert ".os-tab td.pseb-pz-samp{" in css_src and "min-width:150px" in css_src
 
 
 def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:

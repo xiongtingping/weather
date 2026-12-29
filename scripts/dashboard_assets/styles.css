@@ -1536,6 +1536,9 @@ a.mkt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .os-tab th{font-size:11px;color:var(--muted);font-weight:600;padding:3px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .os-tab th:first-child,.os-tab td:first-child{text-align:left}
 .os-tab td{padding:4px 6px;border-bottom:1px solid var(--soft,var(--line));text-align:right;white-space:nowrap}
+.os-tab th.l,.os-tab td.l{text-align:left}
+.os-tab td.pseb-pz-mech{text-align:left;white-space:normal;overflow-wrap:break-word;min-width:116px;max-width:210px;line-height:1.35}
+.os-tab td.pseb-pz-samp{text-align:left;white-space:normal;overflow-wrap:normal;word-break:normal;min-width:150px;font-size:11px;line-height:1.35}
 .os-fold{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
 .os-fold>summary{cursor:pointer;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px}
 .mb-cmp{width:100%;border-collapse:collapse;font-size:12.5px}
@@ -1777,7 +1780,7 @@ line-height:1.25;margin-top:1px}
 .kpi .k.amber .val{color:var(--amber)}
 .big{font-size:19px;font-weight:650;letter-spacing:-.3px}
 .muted{color:var(--muted);font-size:13px}
-table{width:100%;border-collapse:collapse;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:normal;word-break:normal}
 th{text-align:left;color:var(--muted);font-weight:500;font-size:12.5px;
 padding:4px 8px;border-bottom:1px solid var(--line);user-select:none}
 th:hover{color:var(--text)}

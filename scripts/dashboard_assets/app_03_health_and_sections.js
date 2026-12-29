@@ -2589,25 +2589,25 @@ function psebPhysicsBoard(){
 
   const outRows = (SB.outlier_radar || []).map(o => `<tr>
     <td class="mono"><b>${h(o.station_id)}</b>:${h(o.season)}</td>
-    <td><span class="pill">${h(o.kind)}</span></td>
-    <td class="mono">[${h(o.slot)}] ${h(o.code)}</td>
+    <td class="l"><span class="pill">${h(o.kind)}</span></td>
+    <td class="mono l">[${h(o.slot)}] ${h(o.code)}</td>
     <td class="mono">${f4(o.val)}</td>
     <td class="mono muted">${f4(o.fleet_med)}</td>
     <td class="mono"><span class="pill ${Math.abs(o.z_rob) >= 4 ? "red" : "amber"}">${o.z_rob > 0 ? "+" : ""}${Number(o.z_rob).toFixed(2)}</span></td>
   </tr>`).join("");
   const pzRows = (SB.pinned_zero_radar || []).map(p => `<tr>
     <td><span class="pill">${h(p.kind)}</span></td>
-    <td class="mono">[${p.idx}] ${h(p.code)}</td>
-    <td>${h(p.label)}</td>
+    <td class="mono l">[${p.idx}] ${h(p.code)}</td>
+    <td class="pseb-pz-mech">${h(p.label)}</td>
     <td class="mono">${p.zero_count} / ${p.total}</td>
-    <td class="mono muted" style="white-space:normal;text-align:left;font-size:11px">${h((p.samples || []).join(", "))}</td>
+    <td class="mono muted pseb-pz-samp">${h((p.samples || []).join(", "))}</td>
   </tr>`).join("");
   const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}" open>
     <summary><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
-    <div class="grid g2" style="margin-top:6px;gap:8px">
-      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th>类</th><th>槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
-      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>类</th><th>槽位</th><th>物理机制</th><th>卡零站季</th><th>样例站点</th></tr></thead><tbody>${pzRows || '<tr><td colspan="5" class="muted">无卡零活跃槽</td></tr>'}</tbody></table></div>
+    <div class="grid g2" style="margin-top:6px;gap:8px;align-items:start">
+      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>站:季</th><th class="l">类</th><th class="l">槽位</th><th>参数值</th><th>全网中位</th><th>Z_rob</th></tr></thead><tbody>${outRows || '<tr><td colspan="6" class="muted">无 |Z_rob|>3 极值</td></tr>'}</tbody></table></div>
+      <div class="scroll" style="max-height:320px"><table class="os-tab"><thead><tr><th>类</th><th class="l">槽位</th><th class="l">物理机制</th><th>卡零站季</th><th class="l">样例站点</th></tr></thead><tbody>${pzRows || '<tr><td colspan="5" class="muted">无卡零活跃槽</td></tr>'}</tbody></table></div>
     </div>
   </details>` : "";
 
@@ -3033,7 +3033,7 @@ function _psebStationProfileHTML(sid){
   const totalChecked = activeMean.length + activeScale.length;
   const diffRows = shownDiffs.map(it => `<tr${it.isOut ? ' style="background:rgba(245,158,11,.09)"' : ""}>
     <td>${it.badge}</td>
-    <td style="text-align:left;white-space:normal" title="${attr(it.tip)}"><b>${h(it.zh)}</b></td>
+    <td style="text-align:left;white-space:normal;min-width:120px" title="${attr(it.tip)}"><b>${h(it.zh)}</b></td>
     <td class="mono">${f3(it.vw)}${zPill(it.zw)}</td>
     <td class="mono">${f3(it.vc)}${zPill(it.zc)}</td>
     <td class="mono muted">${f3(it.med)}</td>
