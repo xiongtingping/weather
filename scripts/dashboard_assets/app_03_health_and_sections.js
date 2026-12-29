@@ -2419,8 +2419,16 @@ function psebPhysicsBoard(){
     const mkTag = r => {
       const isUp = r.bound === ">=0";
       const zh = r.short_zh || r.label || r.code;
-      const tip = `[φ${r.idx}] ${r.code}：${r.label}（约束 ${r.bound}${r.overreach_alert ? " · 触发越位警报" : ""}）`;
-      return `<span class="pseb-ch-tag ${isUp ? "up" : "dn"}${r.overreach_alert ? " ov" : ""}" title="${attr(tip)}">${isUp ? "↑" : "↓"} ${h(zh)}${r.overreach_alert ? ' <b style="color:#dc2626">!</b>' : ""}</span>`;
+      const badges = Array.isArray(r.anomaly_badges) ? r.anomaly_badges : [];
+      const hasRed = r.overreach_alert || badges.some(b => b.lvl === "red");
+      const badgeTxt = badges.length
+        ? " · 异常：" + badges.map(b => `${b.tag}(${b.detail || ""})`).join("；")
+        : (r.overreach_alert ? " · 触发越位警报" : "");
+      const tip = `[φ${r.idx}] ${r.code}：${r.label}（约束 ${r.bound}${badgeTxt}）`;
+      const miniPill = badges.length
+        ? ` <b style="color:${hasRed ? "#dc2626" : "#d97706"};font-size:10px">[!${h(badges[0].tag)}${badges.length > 1 ? `+${badges.length - 1}` : ""}]</b>`
+        : (r.overreach_alert ? ' <b style="color:#dc2626">!</b>' : "");
+      return `<span class="pseb-ch-tag ${isUp ? "up" : "dn"}${(hasRed || badges.length) ? " ov" : ""}" title="${attr(tip)}">${isUp ? "↑" : "↓"} ${h(zh)}${miniPill}</span>`;
     };
     const tagsHtml = [...warmSlots, ...coolSlots].map(mkTag).join("");
     const liveHtml = (ch.live_keys || []).map(lk => {
@@ -2461,18 +2469,51 @@ function psebPhysicsBoard(){
       <div class="pseb-ch-grid">${activeChCards}</div>${retiredBarHtml}`
     : "";
 
-  // 3) 29 mean flux operators + 15 variance/scale operators (with cross-station-season median ± SD, [P10, P90], zero%, |Z|>3.5)
+  // 3) 29 mean flux operators + 15 variance/scale operators (with 4-matrix zero%, cross-station-season median ± SD, [P10, P90], |Z|>3.5 & anomaly badges)
   const ssTot = Number(FS.station_season_count || 98);
-  const zeroBadge = (pct, cnt, retired, denom) => {
-    if (retired) return '<span class="muted">—</span>';
+  const slotAnomPills = r => {
+    const out = [];
+    if (r.overreach_alert) {
+      out.push('<span class="pill red" style="font-size:10px" title="越位警报：同槽同时命中卡零率 >30% 与局部 |Z_rob|>3.5">越位</span>');
+    }
+    (Array.isArray(r.anomaly_badges) ? r.anomaly_badges : []).forEach(b => {
+      if (r.overreach_alert && String(b.tag || "").startsWith("越位")) return;
+      const cls = b.lvl === "red" ? "red" : "amber";
+      out.push(`<span class="pill ${cls}" style="font-size:10px" title="${attr(b.detail || b.tag || "")}">${h(b.tag)}</span>`);
+    });
+    return out.length ? " " + out.join(" ") : "";
+  };
+  const zeroBadge = (r) => {
+    if (r.retired) return '<span class="muted">—</span>';
+    const pct = r.zero_pct;
     if (pct == null) return '<span class="muted">—</span>';
     const v = Number(pct);
-    const cls = v >= 40 ? "red" : (v >= 25 ? "amber" : "");
+    const mx = r.max_active_zero_pct != null ? Number(r.max_active_zero_pct) : v;
+    const effV = Math.max(v, mx);
+    const hasModeBug = Boolean(r.mode_zero_anomaly);
+    const cls = (hasModeBug || effV >= 30) ? "red" : (effV >= 20 ? "amber" : "");
+    const denom = r.eligible_ss_count;
+    const cnt = r.zero_count;
     const dStr = denom != null ? `${cnt ?? "—"}/${denom}` : `${cnt ?? "—"}`;
-    const subTag = (denom != null && denom < ssTot) ? ` <span class="muted" style="font-size:10px">(${dStr})</span>` : "";
-    return (cls
-      ? `<span class="pill ${cls}" title="卡死 0 边界站季数：${dStr}">${v.toFixed(1)}%</span>`
-      : `<span title="卡死 0 边界站季数：${dStr}">${v.toFixed(1)}%</span>`) + subTag;
+    const byM = r.zero_pct_by_matrix || {};
+    const mKeys = ["BG_FS", "WX_FS", "BG_MO", "WX_MO"].filter(k => byM[k] != null);
+    const tipStr = mKeys.length > 1
+      ? `四矩阵卡零率：${mKeys.map(k => `${k}=${Number(byM[k]).toFixed(1)}%`).join(" · ")}（BG_FS 去重 ${dStr}）`
+      : `卡死 0 边界站季数：${dStr}`;
+    const mainHtml = cls
+      ? `<span class="pill ${cls}" title="${attr(tipStr)}">${v.toFixed(1)}%</span>`
+      : (effV >= 10
+          ? `<span style="color:#d97706;font-weight:600" title="${attr(tipStr)}">${v.toFixed(1)}%</span>`
+          : `<span title="${attr(tipStr)}">${v.toFixed(1)}%</span>`);
+    const subParts = [];
+    if (denom != null && denom < ssTot - 2) subParts.push(`(${dStr})`);
+    if (hasModeBug) {
+      subParts.push(`<b style="color:#dc2626">${h(r.mode_zero_anomaly)}</b>`);
+    } else if (mx > v + 0.05 && r.max_active_zero_matrix) {
+      subParts.push(`<span style="color:${mx >= 30 ? "#dc2626" : "#d97706"}">${h(r.max_active_zero_matrix)} ${mx.toFixed(1)}%</span>`);
+    }
+    const subHtml = subParts.length ? `<div class="muted" style="font-size:10px;line-height:1.25;margin-top:2px">${subParts.join(" · ")}</div>` : "";
+    return mainHtml + subHtml;
   };
   const out35Badge = (cnt, retired) => {
     if (retired) return '<span class="muted">—</span>';
@@ -2483,26 +2524,26 @@ function psebPhysicsBoard(){
   const meanRows = (SB.mean_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
     <td><span class="pill">${h(r.channel)}</span></td>
-    <td class="mono">${h(r.code)}${r.overreach_alert ? ' <span class="pill red" style="font-size:10px" title="越位警报：同槽同时命中卡零率 >30% 与局部 |Z_rob|>3.5">越位</span>' : ""}</td>
+    <td class="mono">${h(r.code)}${slotAnomPills(r)}</td>
     <td>${h(r.label)}</td>
     <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
     <td class="mono">${(r.retired && !r.retired_full_sat_only) ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
-    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired, r.eligible_ss_count)}</td>
+    <td class="mono">${zeroBadge(r)}</td>
     <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
 
   const scaleRows = (SB.scale_slots || []).map(r => `<tr${r.retired ? ' class="muted" style="opacity:.62"' : ""}>
     <td class="mono">[${r.idx}]</td>
-    <td class="mono">${h(r.code)}${r.overreach_alert ? ' <span class="pill red" style="font-size:10px" title="越位警报：同槽同时命中卡零率 >30% 与局部 |Z_rob|>3.5">越位</span>' : ""}</td>
+    <td class="mono">${h(r.code)}${slotAnomPills(r)}</td>
     <td>${h(r.label)}</td>
     <td>${bndBadge(r.bound, r.retired, r.retired_full_sat_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : f4(r.w_full_sat)}</td>
     <td class="mono">${(r.retired && !r.retired_full_sat_only) ? "0.0000" : f4(r.w_metar_only)}</td>
     <td class="mono">${r.retired ? "0.0000" : `${f4(r.ss_median)} ± ${n3(r.ss_sd)}`}</td>
     <td class="mono muted">${r.retired ? "—" : `[${f3(r.ss_p10)}, ${f3(r.ss_p90)}]`}</td>
-    <td class="mono">${zeroBadge(r.zero_pct, r.zero_count, r.retired, r.eligible_ss_count)}</td>
+    <td class="mono">${zeroBadge(r)}</td>
     <td class="mono">${out35Badge(r.outlier_gt35_count, r.retired)}</td></tr>`).join("");
 
   // Overreach alert summary (`zero_pct > 30%` AND `|Z_rob| > 3.5` on the same active slot)
@@ -2517,14 +2558,60 @@ function psebPhysicsBoard(){
   const ovBannerHtml = ovCnt > 0
     ? `<div style="margin:6px 0;padding:7px 10px;border-radius:6px;border-left:3px solid #ef4444;background:rgba(239,68,68,.08);font-size:12px;line-height:1.6">
         <b style="color:#dc2626">越位警报（alerts = ${ovCnt} · 同槽同时卡零 &gt;30% 且 |Z<sub>rob</sub>| &gt; 3.5）：</b>
-        ${ovAlerts.map(a => `<div class="mono" style="margin-top:2px">• <b>${h(a.slot_label)} ${h(a.code)}</b>：卡零 <b>${Number(a.zero_pct).toFixed(1)}%</b>（${a.zero_count}/${a.total}） + |Z<sub>rob</sub>|&gt;3.5 共 <b>${a.outlier_gt35_count}</b> 处（最大 ${Number(a.max_abs_z_rob).toFixed(2)} · 样例 ${h((a.top_outliers || []).join(", "))}）</div>`).join("")}
+        ${ovAlerts.map(a => `<div class="mono" style="margin-top:2px">• <b>${h(a.slot_label)} ${h(a.code)}</b>${a.matrix ? ` <span class="pill red" style="font-size:10px">${h(a.matrix)}</span>` : ""}：卡零 <b>${Number(a.zero_pct).toFixed(1)}%</b>（${a.zero_count}/${a.total}） + |Z<sub>rob</sub>|&gt;3.5 共 <b>${a.outlier_gt35_count}</b> 处（最大 ${Number(a.max_abs_z_rob).toFixed(2)} · 样例 ${h((a.top_outliers || []).join(", "))}）</div>`).join("")}
       </div>`
     : `<div style="margin:6px 0;padding:6px 10px;border-radius:6px;border-left:3px solid #16a34a;background:rgba(22,163,74,.08);font-size:12px;color:#15803d">
         <b>全 49 维零越位警报（alerts = 0 []）</b>：全部活跃均值与尺度槽位均未同时命中「卡零率 &gt;30% + 局部 |Z<sub>rob</sub>| &gt; 3.5」。
       </div>`;
 
+  // Full 7-category Stage-A white-box anomaly diagnostic board (overreach, pinned-zero, compensation, definition/boundary, sign/physics, dead params, composites)
+  const ANOM = (ovCnt === 0 && SB.overreach_alert_count === 0 && (!SB.anomaly_audit || (SB.overreach_alerts || []).length === 0 && !(SB.mean_slots || []).some(r => r.overreach_alert) && SB._synthetic_zero_override))
+    ? null
+    : (SB.anomaly_audit || null);
+  const anomTot = ANOM && ANOM.total_count != null ? Number(ANOM.total_count) : 0;
+  const anomRed = ANOM && ANOM.red_count != null ? Number(ANOM.red_count) : 0;
+  const anomAmb = ANOM && ANOM.amber_count != null ? Number(ANOM.amber_count) : 0;
+  const anomMats = (ANOM && Array.isArray(ANOM.matrices_scanned) && ANOM.matrices_scanned.length)
+    ? ANOM.matrices_scanned.join(" / ")
+    : "BG_FS";
+  const anomalyBoardHtml = (ANOM && Array.isArray(ANOM.categories) && anomTot > 0) ? `<details id="pseb-anomaly-audit" class="os-box" style="margin-top:10px;border-left:4px solid ${anomRed > 0 ? "#dc2626" : "#d97706"};background:${anomRed > 0 ? "rgba(239,68,68,.04)" : "rgba(245,158,11,.05)"}" open>
+    <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-weight:700;font-size:13.5px">
+      <span>🚨 Stage-A 算子 · 特征函数 · 通道 全维异常显式诊断台（实测检出 <b style="color:#dc2626">${anomTot}</b> 项：红警 ${anomRed} · 琥珀 ${anomAmb}）</span>
+      <span style="display:inline-flex;gap:5px;flex-wrap:wrap;font-weight:500">
+        <span class="pill" style="font-size:10.5px">联扫矩阵：${h(anomMats)} + 实时函数探针</span>
+        ${ANOM.categories.map(cat => `<span class="pill ${cat.count > 0 ? (cat.severity === "red" ? "red" : "amber") : "green"}" style="font-size:10.5px">${h(cat.title.replace(/^[①-⑦]\s*/, "").split(" (")[0])} ${cat.count}</span>`).join("")}
+      </span>
+    </summary>
+    <div class="grid g2" style="margin-top:8px;gap:8px;align-items:start">
+      ${ANOM.categories.filter(cat => cat.count > 0).map(cat => `<div class="card" style="padding:8px 10px;border-left:3px solid ${cat.severity === "red" ? "#ef4444" : "#f59e0b"}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px">
+          <b style="font-size:12.5px">${h(cat.title)}</b>
+          <span class="pill ${cat.severity === "red" ? "red" : "amber"}" style="font-size:10.5px">${cat.count} 项</span>
+        </div>
+        <div style="display:grid;gap:5px;font-size:11.5px;line-height:1.45">
+          ${(cat.items || []).map(it => `<div style="padding:4px 6px;border-radius:4px;background:rgba(148,163,184,.08)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+              <span class="mono"><b>${h(it.slot)}</b></span>
+              <span class="pill ${it.severity === "red" ? "red" : (it.severity === "amber" ? "amber" : "")}" style="font-size:10px">${h(it.metric)}</span>
+            </div>
+            <div class="muted" style="margin-top:2px">${h(it.detail)}</div>
+          </div>`).join("")}
+        </div>
+      </div>`).join("")}
+    </div>
+  </details>` : "";
+
   // Explicit Stage-A hierarchical regularization & shrinkage diagnostic card (zero hot-path I/O)
   const REG = SB.regularization_profile || {};
+  const maxSlotZero = Number(REG.max_active_slot_zero_pct || 0);
+  const modeInvCnt = Number(REG.mode_zero_inversion_count || 0);
+  const meanGe20 = Number(REG.mean_ge20_zero_slot_count || 0);
+  const scaleGe20 = Number(REG.scale_ge20_zero_slot_count || 0);
+  const wxOutCnt = Number(REG.wx_extra_outlier_gt35_count || 0);
+  const hasZeroWarn = (REG.mean_pinned_zero_pct || 0) >= 20 || maxSlotZero >= 20 || modeInvCnt > 0;
+  const zeroSubTxt = (maxSlotZero >= 20 || modeInvCnt > 0)
+    ? `单槽峰值 ${maxSlotZero.toFixed(1)}% (${REG.max_active_slot_zero_label || "—"}) · ≥20%槽：均值${meanGe20}+尺度${scaleGe20}${modeInvCnt > 0 ? ` · 双模误清/漏清 ${modeInvCnt} 槽` : ""}`
+    : `高卡零槽(≥35%)：${REG.mean_high_zero_slot_count ?? 0} / ${SB.active_mean_count ?? 21}`;
   const fmtExp = v => {
     if (v == null || !isFinite(Number(v))) return "—";
     const n = Number(v);
@@ -2539,16 +2626,16 @@ function psebPhysicsBoard(){
   const edfTxt = REG.edf_total != null
     ? `EDF ${Number(REG.edf_total).toFixed(1)} (${REG.edf_ratio_pct ?? "—"}%)`
     : `单模 ${REG.station_season_count ?? "—"}×${REG.station_season_active_dims ?? "—"} + ${REG.global_extra_dof ?? "—"} 全局`;
-  const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid ${ovCnt > 0 ? "#ef4444" : "#16a34a"}">
+  const regBox = REG.nominal_active_dof != null ? `<div id="pseb-reg-box" class="os-box" style="margin-top:10px;border-left:3px solid ${(ovCnt > 0 || anomRed > 0) ? "#ef4444" : (hasZeroWarn ? "#f59e0b" : "#16a34a")}">
     <div class="os-box-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <span>Stage-A 参数与正则体检</span>
-      <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">${ovPillHtml}${regSrcTag}</span>
+      <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">${ovPillHtml}${anomTot > 0 ? `<span class="pill ${anomRed > 0 ? "red" : "amber"}" style="font-size:11px">全维异常 ${anomTot} 项</span>` : ""}${regSrcTag}</span>
     </div>
     <div class="sd-pnl-g sd-kpi4" style="margin-top:6px">
       <div class="sd-pnl-c ${REG.nominal_active_dof > 2500 ? "down" : "up"}"><span>单模式名义活跃 DOF</span><b>${Number(REG.nominal_active_dof).toLocaleString()} 参</b><i>${h(edfTxt)}</i></div>
-      <div class="sd-pnl-c ${(REG.mean_pinned_zero_pct || 0) >= 20 ? "down" : "up"}"><span>活跃均值平均卡零率</span><b>${REG.mean_pinned_zero_pct == null ? "—" : Number(REG.mean_pinned_zero_pct).toFixed(1) + "%"}</b><i>高卡零槽(≥35%)：${REG.mean_high_zero_slot_count ?? 0} / ${SB.active_mean_count ?? 21}</i></div>
-      <div class="sd-pnl-c ${(REG.outlier_gt35_total || 0) > 0 ? "down" : "up"}"><span>离群异常 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
-      <div class="sd-pnl-c ${(REG.b0_span || 0) >= 1.0 ? "down" : "up"}"><span>偏置 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
+      <div class="sd-pnl-c ${hasZeroWarn ? "down" : "up"}"><span>活跃均值平均卡零率</span><b>${REG.mean_pinned_zero_pct == null ? "—" : Number(REG.mean_pinned_zero_pct).toFixed(1) + "%"}${maxSlotZero >= 20 ? ` <span style="font-size:12px;color:#dc2626">（峰值 ${maxSlotZero.toFixed(1)}%）</span>` : ""}</b><i>${h(zeroSubTxt)}</i></div>
+      <div class="sd-pnl-c ${((REG.outlier_gt35_total || 0) + wxOutCnt) > 0 ? "down" : "up"}"><span>离群异常 |Z<sub>rob</sub>| &gt; 3.5</span><b>${REG.outlier_gt35_total ?? 0} 处${wxOutCnt > 0 ? ` <span style="font-size:12px;color:#d97706">(+WX ${wxOutCnt} 处)</span>` : ""}</b><i>均值 ${regByK.mean ?? 0} · 尺度 ${regByK.scale ?? 0} · 动力学 ${regByK.dyn ?? 0}</i></div>
+      <div class="sd-pnl-c ${((REG.b0_span || 0) >= 1.0 || (REG.b0_abs_ge045_count || 0) > 0) ? "down" : "up"}"><span>偏置 b<sub>0</sub> 跨站季极差</span><b>${REG.b0_min == null ? "—" : f3(REG.b0_min) + "° ~ " + f3(REG.b0_max) + "°"}</b><i>跨度 ${REG.b0_span == null ? "—" : Number(REG.b0_span).toFixed(3) + "°C"} · |b₀|≥0.45°：${REG.b0_abs_ge045_count ?? 0} 组</i></div>
     </div>
     <details style="margin-top:6px" open>
       <summary class="muted" style="cursor:pointer;font-size:11px">正则超参与缩放公式（${h(REG.hierarchy || "Fleet → 7 Archetypes → Station×Season")}）</summary>
@@ -2595,13 +2682,17 @@ function psebPhysicsBoard(){
     <td class="mono muted">${f4(o.fleet_med)}</td>
     <td class="mono"><span class="pill ${Math.abs(o.z_rob) >= 4 ? "red" : "amber"}">${o.z_rob > 0 ? "+" : ""}${Number(o.z_rob).toFixed(2)}</span></td>
   </tr>`).join("");
-  const pzRows = (SB.pinned_zero_radar || []).map(p => `<tr>
+  const pzRows = (SB.pinned_zero_radar || []).map(p => {
+    const mxP = p.max_zero_pct != null ? Number(p.max_zero_pct) : (p.total ? (100 * Number(p.zero_count) / Number(p.total)) : 0);
+    const pCls = (p.mode_zero_anomaly || mxP >= 30) ? "red" : (mxP >= 20 ? "amber" : "");
+    return `<tr>
     <td><span class="pill">${h(p.kind)}</span></td>
-    <td class="mono l">[${p.idx}] ${h(p.code)}</td>
+    <td class="mono l">[${p.idx}] ${h(p.code)}${p.mode_zero_anomaly ? ` <span class="pill red" style="font-size:10px">${h(p.mode_zero_anomaly)}</span>` : ""}</td>
     <td class="pseb-pz-mech">${h(p.label)}</td>
-    <td class="mono">${p.zero_count} / ${p.total}</td>
+    <td class="mono">${pCls ? `<span class="pill ${pCls}">${p.zero_count} / ${p.total} (${mxP.toFixed(1)}%)</span>` : `${p.zero_count} / ${p.total}`}${p.matrix_summary ? `<div class="muted" style="font-size:10px;margin-top:2px">${h(p.matrix_summary)}</div>` : ""}</td>
     <td class="mono muted pseb-pz-samp">${h((p.samples || []).join(", "))}</td>
-  </tr>`).join("");
+  </tr>`;
+  }).join("");
   const radarBox = (outRows || pzRows || SB.overreach_alert_count != null) ? `<details class="note pseb-fold ${ovCnt > 0 ? "pseb-fold-warn" : "pseb-fold-ok"}" open>
     <summary title="按槽位真实池化层级（ARCH 原型池化 / all 跨季共享 / warm·cool 站×季）与活跃季同体制对标，剔除向零收缩与休眠零杠杆假阳性"><span>全网 98 组「极值 |Z_rob| &gt; 3 &amp; 卡零边界」雷达表（去重极值 ${(SB.outlier_radar || []).length} 条 · 卡零槽 ${(SB.pinned_zero_radar || []).length} 个）</span>${ovPillHtml}</summary>
     ${ovBannerHtml}
@@ -2729,6 +2820,9 @@ function psebPhysicsBoard(){
   const advKFs = advFs.length >= 3 ? `${(100 * Number(advFs[2])).toFixed(0)}%` : "—";
   const advKMo = advMo.length >= 3 ? `${(100 * Number(advMo[2])).toFixed(0)}%` : "—";
   const kapPct = GMT_FS.m4_rho_damp_kappa != null ? `${(100 * Number(GMT_FS.m4_rho_damp_kappa)).toFixed(0)}%` : "—";
+  const advB2Dead = advFs.length >= 2 && Math.abs(Number(advFs[1])) <= 1e-8 && (advMo.length < 2 || Math.abs(Number(advMo[1])) <= 1e-8);
+  const rhoRevMap = (ANOM && ANOM.rho_nonmonotone_by_matrix) ? ANOM.rho_nonmonotone_by_matrix : {};
+  const rhoRevTot = Object.values(rhoRevMap).reduce((s, arr) => s + (Array.isArray(arr) ? arr.length : 0), 0);
 
   const p1VerS = SB.posterior_version || (typeof curP1Ver === "function" ? curP1Ver() : ((D.model_version_scope && D.model_version_scope.p1_posterior_version) || "P1"));
   const tierBar = (num, title, sub) => `<div class="pseb-tier"><span class="pseb-tier-num">${num}</span><span class="pseb-tier-t">${title}</span><span class="pseb-tier-sub">${sub}</span></div>`;
@@ -2740,9 +2834,9 @@ function psebPhysicsBoard(){
       </div>
       <div class="pseb-dyn-list">
         <div class="pseb-dyn-item">
-          <div class="pseb-dyn-top"><b>实况温差传导率 ρ(τ)</b><span class="pill" style="font-size:10px">早 → 午 → 晚</span></div>
+          <div class="pseb-dyn-top"><b>实况温差传导率 ρ(τ)</b><span style="display:inline-flex;gap:4px;align-items:center">${rhoRevTot > 0 ? `<span class="pill red" style="font-size:10px" title="终点导数 a₁+2a₂<0，傍晚传导率反向跳水">傍晚倒退 ${rhoRevTot} 组</span>` : ""}<span class="pill" style="font-size:10px">早 → 午 → 晚</span></span></div>
           <div class="pseb-dyn-val mono">早盘 ${_rhoPct(FS, 0.1)} → 午间 ${_rhoPct(FS, 0.5)} → 临近峰值 ${_rhoPct(FS, 0.9)}</div>
-          <div class="pseb-dyn-sub">白天越往后，当前实况偏离盘前曲线的温差，传导到今日最高温的比例越高（纯报文：${_rhoPct(MO, 0.1)} → ${_rhoPct(MO, 0.5)} → ${_rhoPct(MO, 0.9)}）。</div>
+          <div class="pseb-dyn-sub">白天越往后，当前实况偏离盘前曲线的温差，传导到今日最高温的比例越高（纯报文：${_rhoPct(MO, 0.1)} → ${_rhoPct(MO, 0.5)} → ${_rhoPct(MO, 0.9)}）。${rhoRevTot > 0 ? `<b style="color:#dc2626">注意：未锁 a₁+2a₂≥0，共 ${rhoRevTot} 组站季在 τ→1 日落前传导率反向衰减。</b>` : ""}</div>
           <div class="pseb-dyn-raw mono">底层系数 [a0, a1, a2]：卫星 ${f3(FS.a0)} / ${f3(FS.a1)} / ${f3(FS.a2)} ｜ 纯报文 ${f3(MO.a0)} / ${f3(MO.a1)} / ${f3(MO.a2)}</div>
         </div>
         <div class="pseb-dyn-item">
@@ -2781,10 +2875,10 @@ function psebPhysicsBoard(){
         <div class="pseb-dyn-item">
           <div class="pseb-dyn-top">
             <b>② 冷垫暖平流突破分支</b>
-            <span class="pill green" style="font-size:10px">活跃运行</span>
+            ${advB2Dead ? '<span class="pill red" style="font-size:10px" title="adv_mixture_params[1] (b2_ua_adv) 双模式均为 0.0，高空暖平流输入完全失效">b2_ua 高空斜率 100% 卡零 (0.0)</span>' : '<span class="pill green" style="font-size:10px">活跃运行</span>'}
           </div>
           <div class="pseb-dyn-val mono">基准跃迁概率 ${advPFs} ｜ 向暖补拉冷垫缺口的 ${advKFs}</div>
-          <div class="pseb-dyn-sub">当锋面或峰后强暖平流冲破冷垫时，分出暖态分支防止低估突破（纯报文：概率 ${advPMo} · 补拉 ${advKMo}）。</div>
+          <div class="pseb-dyn-sub">当锋面或峰后强暖平流冲破冷垫时，分出暖态分支防止低估突破（纯报文：概率 ${advPMo} · 补拉 ${advKMo}）。${advB2Dead ? '<b style="color:#dc2626">告警：第二参 b2_ua_adv=0.0 已 100% 卡死失效，当前突破概率完全无视高空 ua_v，反由外门假触发 φ[27] 驱动。</b>' : ""}</div>
           <div class="pseb-dyn-raw mono">底层 [b0, b2, k1]：卫星 [${fmtArr(GMT_FS.adv_mixture_params)}] ｜ 纯报文 [${fmtArr(GMT_MO.adv_mixture_params)}]</div>
         </div>
         <div class="pseb-dyn-item">
@@ -2802,11 +2896,12 @@ function psebPhysicsBoard(){
   return `<h2>P_seb 物理层 · Stage-A 通道 / 算子 / 均值 / 方差白盒（${h(p1VerS)}）</h2>
   <p class="sub">垄断全部实况物理算子且全链唯一口径（${h(SB.stage_a_summary_short || "双模式原生单调闭环")}）；按 <b>① 今日实盘 → ② 全队机制 → ③ 异常与单站画像 → ④ 底层 49 维全表</b> 自上而下组织。</p>
   <div class="sd-pnl-g sd-kpi4" style="margin-top:8px">
-    <div class="sd-pnl-c ${(signViol === 0 && ovCnt === 0) ? "up" : "down"}"><span>49 维槽位与单调/越位体检</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · ${ovCnt > 0 ? `<span class="pill red" style="font-size:10px">越位警报 ${ovCnt} 槽</span>` : `<span class="pill green" style="font-size:10px">全 49 维零越位 (0)</span>`}</i></div>
+    <div class="sd-pnl-c ${(signViol === 0 && ovCnt === 0 && anomRed === 0) ? "up" : "down"}"><span>49 维槽位与单调/越位体检</span><b>${SB.active_mean_count}/${SB.n_mean_flux} 均值 · ${SB.active_scale_count}/${SB.n_scale_feat} 方差尺度</b><i>均值违例 ${FG.mean_sign_violations ?? 0} · 尺度违例 ${FG.scale_sign_violations ?? 0} · ${ovCnt > 0 ? `<span class="pill red" style="font-size:10px">越位警报 ${ovCnt} 槽</span>` : `<span class="pill green" style="font-size:10px">全 49 维零越位 (0)</span>`}${anomTot > 0 ? ` <span class="pill ${anomRed > 0 ? "red" : "amber"}" style="font-size:10px">异常 ${anomTot} 项</span>` : ""}</i></div>
     <div class="sd-pnl-c"><span>动力学与重尾（全队 · 卫星/纯报文）</span><b>ρ(0.5)=${FS.rho_at_tau05 ?? "—"} / ${MO.rho_at_tau05 ?? "—"} · ν=${FS.nu ?? "—"}</b><i>κ=${GMT_FS.m4_rho_damp_kappa ?? "—"} · b<sub>0</sub>=${f3(FS.b0_rem)} · σ<sub>fl</sub>=0.14(亚度)/0.20(整度)</i></div>
     <div class="sd-pnl-c"><span>突破混合与 A2Floor 尾垫</span><b>ε=${A2.eps_tail ?? 0.008} · σ=${A2.sigma_tail_c ?? 1.25}°C · ν=${A2.nu_tail ?? 5}</b><i>破雾 [${fmtArr(GMT_FS.mixture_params)}] · 平流 [${fmtArr(GMT_FS.adv_mixture_params)}]</i></div>
     <div class="sd-pnl-c up"><span>空间矩阵与训练截止</span><b>${FS.station_season_count ?? "—"} 站季组（${(SB.southern_hemisphere_stations || []).length} 南半球）</b><i>物理截止 ${h(SB.physics_train_cutoff || "—")} · 连续时钟 ${SB.continuous_obs_clock ? "ON" : "OFF"}</i></div>
   </div>
+  ${anomalyBoardHtml}
 
   ${tierBar("01", "今日实盘运行与健康", "先看异常红黄灯 → 全队 18h 汇总 → 逐站实盘账本（总 → 分）")}
   ${triageBox}

@@ -462,6 +462,15 @@ def reinflate(target: Path, renderer: Any | None = None) -> str:
             is_live_board = False
     if is_live_board:
         payload["expansion_temp_monitor"] = collect_expansion_temp_monitor()
+        if isinstance(payload.get("mos_bayes"), dict):
+            try:
+                from bayes_basket_target import mos_bayes_runtime as _mbr_reinf  # noqa: PLC0415
+                payload["mos_bayes"] = dict(
+                    payload["mos_bayes"],
+                    seb=_collect_seb_bayes_whitebox(_mbr_reinf.load_config()),
+                )
+            except Exception:  # noqa: BLE001
+                pass
     now = time.time()
     render = renderer or _renderer_on_disk()
     html = render(payload, started_at=now, payload_started_at=payload_started)

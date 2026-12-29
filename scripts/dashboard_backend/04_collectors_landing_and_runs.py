@@ -2317,13 +2317,18 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Read active ``p0_seb_bayes_v23`` Stage-A (P_seb) & Stage-B (P1) white-box parameters & four-gate report."""
     rel = str(cfg.get("seb_artifact_path") or "").strip()
     if not rel:
-        prod_cfg_path = ROOT / "config" / "trading" / "seb_bayes_p1_v1.json"
-        if prod_cfg_path.is_file():
-            try:
-                prod_doc = json.loads(prod_cfg_path.read_text(encoding="utf-8"))
-                rel = str(prod_doc.get("artifact_path") or "").strip()
-            except Exception:  # noqa: BLE001
-                rel = ""
+        for _cand_cfg, _cand_key in (
+            (ROOT / "config" / "trading" / "mos_bayes_production_v1.json", "seb_artifact_path"),
+            (ROOT / "config" / "trading" / "seb_bayes_p1_v1.json", "artifact_path"),
+        ):
+            if _cand_cfg.is_file():
+                try:
+                    _pdoc = json.loads(_cand_cfg.read_text(encoding="utf-8"))
+                    rel = str(_pdoc.get(_cand_key) or "").strip()
+                    if rel:
+                        break
+                except Exception:  # noqa: BLE001
+                    rel = ""
     if not rel:
         return {"available": False, "reason": "seb_artifact_path_missing"}
     art_path = ROOT / rel
@@ -2424,6 +2429,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, "low_obs_stagnant", ch, "静风滞留低云压温 lo·2/(1+(u/3.2)²)·act", "<=0"))
         elif ortho_enabled and idx == 18 and phi18_mode == "nobase":
             eff_mean_slot_specs.append((idx, "ua_shallow_inv_nobase", ch, "无底薪纯实况湿雾浅逆温封顶 m/(0.3+0.7m)·inv", "<=0"))
+        elif ortho_enabled and idx == 18 and phi18_mode == "nobase_ortho":
+            eff_mean_slot_specs.append((idx, "ua_shallow_inv_ortho", ch, "正交去共线纯湿雾浅逆温封顶 (1-g_lid_10)·m/(0.3+0.7m)·inv", "<=0"))
         elif ortho_enabled and idx == 18 and phi18_mode == "retire":
             eff_mean_slot_specs.append((idx, code, "退役冻结", "高空浅层逆温封顶（v37.3 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 23 and dtd_rise_mode == "pos_act":
@@ -2451,6 +2458,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_scale_slot_specs.append((idx, code, lbl, bnd))
 
     foehn_configured_stations: set[str] | None = None
+    seabreeze_configured_stations: set[str] | None = None
     try:
         from bayes_basket_target import seb_bayes_p1 as _seb_p1  # noqa: PLC0415
         _cfg_foehn = set(getattr(_seb_p1, "_V3_GEO_DOWNSLOPE_FOEHN", {}).keys()) | set(
@@ -2458,8 +2466,12 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         )
         if _cfg_foehn:
             foehn_configured_stations = {str(s).upper() for s in _cfg_foehn}
+        _cfg_sb = set(getattr(_seb_p1, "_V3_GEO_ONSHORE", {}).keys())
+        if _cfg_sb:
+            seabreeze_configured_stations = {str(s).upper() for s in _cfg_sb}
     except Exception:  # noqa: BLE001
         foehn_configured_stations = None
+        seabreeze_configured_stations = None
 
     def _safe_idx(vec: Sequence[Any], idx: int) -> float | None:
         if 0 <= idx < len(vec) and vec[idx] is not None:
@@ -2506,6 +2518,11 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(vec, Sequence) and len(vec) >= 49
     ]
 
+    has_kbkf_in_ss = any(
+        (str(k).split(":", 1)[0] if ":" in str(k) else str(k).split("|", 1)[0]).upper() == "KBKF"
+        for k, _ in ss_items
+    )
+
     def _ss_station_code(ss_key: str) -> str:
         if ":" in ss_key:
             return ss_key.split(":", 1)[0].upper()
@@ -2513,8 +2530,13 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             return ss_key.split("|", 1)[0].upper()
         return ss_key.upper()
 
+    def _is_dedup_station(st_code: str, has_kbkf: bool = has_kbkf_in_ss) -> bool:
+        return not (has_kbkf and st_code.upper() == "KDEN")
+
     def _is_slot_eligible(kind: str, idx: int, st_code: str) -> bool:
-        if kind == "mean" and idx == 6 and foehn_configured_stations is not None:
+        if kind == "mean" and idx == 5 and seabreeze_configured_stations is not None:
+            return st_code.upper() in seabreeze_configured_stations
+        if kind == "mean" and idx == 6 and peak_brake_mode == "legacy" and foehn_configured_stations is not None:
             return st_code.upper() in foehn_configured_stations
         return True
 
@@ -2547,7 +2569,10 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     mean_slots = []
     for idx, code, ch, lbl, bnd in eff_mean_slot_specs:
-        elig_vals = [float(v[4 + idx]) for k, v in ss_items if _is_slot_eligible("mean", idx, _ss_station_code(k))]
+        elig_vals = [
+            float(v[4 + idx]) for k, v in ss_items
+            if _is_dedup_station(_ss_station_code(k)) and _is_slot_eligible("mean", idx, _ss_station_code(k))
+        ]
         st_dist = _dist_stats(elig_vals, d=4)
         is_retired = idx in ret_mean
         t8_ch_key, t8_short_zh = t8_catalog.get(idx, ("traj_base_c", lbl))
@@ -2572,7 +2597,10 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     scale_slots = []
     for idx, code, lbl, bnd in eff_scale_slot_specs:
-        elig_vals = [float(v[33 + idx]) for k, v in ss_items if _is_slot_eligible("scale", idx, _ss_station_code(k))]
+        elig_vals = [
+            float(v[33 + idx]) for k, v in ss_items
+            if _is_dedup_station(_ss_station_code(k)) and _is_slot_eligible("scale", idx, _ss_station_code(k))
+        ]
         st_dist = _dist_stats(elig_vals, d=4)
         scale_slots.append({
             "idx": idx, "code": code, "label": lbl, "bound": bnd,
@@ -2759,14 +2787,22 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
     emitted_pooled_outliers: set[tuple[str, int, str]] = set()
     pinned_zero_acc: dict[tuple[str, int], dict[str, Any]] = {}
     for idx, code, lbl, bnd in active_mean_specs:
+        _dedup_tot_m = sum(
+            1 for _sc_k, _se_k, _ in parsed_ss
+            if _is_dedup_station(_sc_k) and _is_slot_eligible("mean", idx, _sc_k)
+        )
         pinned_zero_acc[("mean", idx)] = {
             "kind": "mean", "idx": idx, "code": code, "label": lbl, "bound": bnd,
-            "zero_count": 0, "total": len(mean_vals_by_idx[idx]), "samples": [],
+            "zero_count": 0, "total": _dedup_tot_m, "samples": [],
         }
     for idx, code, lbl, bnd in active_scale_specs:
+        _dedup_tot_s = sum(
+            1 for _sc_k, _se_k, _ in parsed_ss
+            if _is_dedup_station(_sc_k) and _is_slot_eligible("scale", idx, _sc_k)
+        )
         pinned_zero_acc[("scale", idx)] = {
             "kind": "scale", "idx": idx, "code": code, "label": lbl, "bound": bnd,
-            "zero_count": 0, "total": len(scale_vals_by_idx[idx]), "samples": [],
+            "zero_count": 0, "total": _dedup_tot_s, "samples": [],
         }
 
     for st_code, seas, vec in parsed_ss:
@@ -2801,7 +2837,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             m_weights[str(idx)] = round(val, 4)
             if not _is_slot_eligible("mean", idx, st_code):
                 continue
-            if abs(val) <= 1e-6:
+            if abs(val) <= 1e-6 and _is_dedup_station(st_code):
                 pz = pinned_zero_acc[("mean", idx)]
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
@@ -2847,7 +2883,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         for idx, code, _lbl, bnd in active_scale_specs:
             val = float(vec[33 + idx])
             s_weights[str(idx)] = round(val, 4)
-            if abs(val) <= 1e-6:
+            if abs(val) <= 1e-6 and _is_dedup_station(st_code):
                 pz = pinned_zero_acc[("scale", idx)]
                 pz["zero_count"] += 1
                 if len(pz["samples"]) < 6:
@@ -3134,6 +3170,752 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             ],
         }
 
+    # =========================================================================
+    # Full 4-Matrix + Live Pure-Function Introspection Anomaly Audit (Zero DB I/O)
+    # Explicitly surfaces: overreach, pinned-zero & mode inversion, compensation,
+    # definition & boundary bugs, sign inversions & physics violations, dead params,
+    # and internal hand-crafted composites.
+    # =========================================================================
+    sat_only_mean_slots: set[int] = {0, 1, 2}
+    if ortho_enabled and upwind_kt_mode == "gsol_40km":
+        sat_only_mean_slots.add(26)
+
+    matrix_maps: list[tuple[str, str, Mapping[str, Any]]] = [
+        ("BG_FS", "慢季节·含星", fs.get("physics_by_station_season") or {}),
+        ("BG_MO", "慢季节·纯报", mo.get("physics_by_station_season") or {}),
+    ]
+    if w6_enabled and isinstance(w6_doc, Mapping):
+        _w6_modes = w6_doc.get("modes") or {}
+        matrix_maps.insert(1, ("WX_FS", "快天气·含星", ((_w6_modes.get("FULL_SAT") or {}).get("physics_by_station_wx") or {})))
+        matrix_maps.append(("WX_MO", "快天气·纯报", ((_w6_modes.get("METAR_ONLY_NO_SAT") or {}).get("physics_by_station_wx") or {})))
+
+    slot_zero_by_mat: dict[tuple[str, int], dict[str, dict[str, Any]]] = {}
+    mat_outliers_gt35: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    rho_nonmono_by_mat: dict[str, list[str]] = {}
+    wx_extra_outliers: list[dict[str, Any]] = []
+
+    for m_tag, _m_zh, m_dict in matrix_maps:
+        if not isinstance(m_dict, Mapping) or not m_dict:
+            continue
+        m_has_kbkf = any(_ss_station_code(str(kk)) == "KBKF" for kk in m_dict.keys())
+        m_parsed: list[tuple[str, str, Sequence[Any]]] = []
+        for kk, vv in sorted(m_dict.items()):
+            if not isinstance(vv, Sequence) or len(vv) < 49:
+                continue
+            sk_s = str(kk)
+            if ":" in sk_s:
+                stc_m, rg_m = sk_s.split(":", 1)
+            elif "|" in sk_s:
+                stc_m, rg_m = sk_s.split("|", 1)
+            else:
+                stc_m, rg_m = sk_s, "ALL"
+            if not _is_dedup_station(stc_m, m_has_kbkf):
+                continue
+            m_parsed.append((stc_m, rg_m, vv))
+            a1_m, a2_m = float(vv[1]), float(vv[2])
+            if a1_m + 2.0 * a2_m < -1e-6:
+                rho_nonmono_by_mat.setdefault(m_tag, []).append(f"{stc_m}:{rg_m}")
+
+        if not m_parsed:
+            continue
+
+        # Compute per-slot zero counts & Z_rob outliers on this matrix
+        for kd_m, sp_list, off_m in (("mean", active_mean_specs, 4), ("scale", active_scale_specs, 33)):
+            for idx_m, code_m, _lbl_m, bnd_m in sp_list:
+                by_st_m: dict[str, dict[str, float]] = {}
+                vals_m: list[float] = []
+                zc_m = 0
+                samps_m: list[str] = []
+                for stc_m, rg_m, vv in m_parsed:
+                    if not _is_slot_eligible(kd_m, idx_m, stc_m):
+                        continue
+                    fv = float(vv[off_m + idx_m])
+                    vals_m.append(fv)
+                    by_st_m.setdefault(stc_m, {})[rg_m] = fv
+                    if abs(fv) <= 1e-6:
+                        zc_m += 1
+                        if len(samps_m) < 6:
+                            samps_m.append(f"{stc_m}:{rg_m}")
+                tot_m = len(vals_m)
+                zp_m = round(100.0 * zc_m / tot_m, 1) if tot_m > 0 else 0.0
+                slot_zero_by_mat.setdefault((kd_m, idx_m), {})[m_tag] = {
+                    "zero_count": zc_m, "total": tot_m, "zero_pct": zp_m, "samples": samps_m,
+                }
+                if kd_m == "scale" and idx_m == 0:
+                    continue
+                tr_m = _classify_slot_tier(by_st_m)
+                if tr_m == "G" or not vals_m:
+                    continue
+                if tr_m == "A":
+                    med_m, mad_m = _med_mad(sorted({round(x, 5) for x in vals_m}))
+                elif tr_m == "S":
+                    med_m, mad_m = _med_mad([next(iter(sm.values())) for sm in by_st_m.values()])
+                else:
+                    med_m, mad_m = _med_mad(vals_m)
+                reg_mm: dict[str, tuple[float, float]] = {}
+                is_ua_slot = (kd_m == "mean" and idx_m in _SEB_UPPER_AIR_REGIME_MEAN_SLOTS) or (
+                    kd_m == "scale" and idx_m in _SEB_UPPER_AIR_REGIME_SCALE_SLOTS
+                )
+                if is_ua_slot:
+                    is_v365_d = bool(kd_m == "mean" and ortho_enabled and warm_adv_mode == "legacy" and idx_m in _SEB_VERIFIED_DICHOTOMOUS_MEAN_SLOTS)
+                    for _rg_u in ("US", "INTL"):
+                        if is_v365_d:
+                            _rvs = [x for st_u, sm_u in by_st_m.items() if _seb_forcing_regime(st_u) == _rg_u for x in sm_u.values()]
+                        else:
+                            _rvs = [_active_station_val(sm_u, bnd_m) for st_u, sm_u in by_st_m.items() if _seb_forcing_regime(st_u) == _rg_u]
+                        if len(_rvs) >= 3:
+                            reg_mm[_rg_u] = _med_mad(_rvs)
+                seen_dedup_m: set[str] = set()
+                for stc_m, rg_m, vv in m_parsed:
+                    if not _is_slot_eligible(kd_m, idx_m, stc_m):
+                        continue
+                    fv = float(vv[off_m + idx_m])
+                    st_rg_u = _seb_forcing_regime(stc_m)
+                    med_u, mad_u = reg_mm[st_rg_u] if (is_ua_slot and st_rg_u in reg_mm) else (med_m, mad_m)
+                    is_amp_u = True if bnd_m not in (">=0", "<=0") else (abs(fv) > abs(med_u) + 1e-9)
+                    if mad_u > 1e-6 and is_amp_u:
+                        zr_u = round((fv - med_u) / max(1.4826 * mad_u, 0.08), 2)
+                        if abs(zr_u) > 3.5:
+                            if tr_m == "A":
+                                dk_u = f"ARCH:{round(fv, 5)}"
+                                if dk_u in seen_dedup_m:
+                                    continue
+                                seen_dedup_m.add(dk_u)
+                                grp_u = sorted(s_k for s_k, sm_k in by_st_m.items() if any(abs(vv_k - fv) <= 1e-5 for vv_k in sm_k.values()))
+                                st_lbl_u = f"{grp_u[0]}等{len(grp_u)}站" if len(grp_u) > 1 else stc_m
+                                rg_lbl_u = f"{m_tag}:ARCH"
+                            elif tr_m == "S":
+                                dk_u = f"ST:{stc_m}"
+                                if dk_u in seen_dedup_m:
+                                    continue
+                                seen_dedup_m.add(dk_u)
+                                st_lbl_u, rg_lbl_u = stc_m, f"{m_tag}:all"
+                            else:
+                                st_lbl_u, rg_lbl_u = stc_m, f"{m_tag}:{rg_m}"
+                            oc_item = {
+                                "matrix": m_tag, "station_id": st_lbl_u, "season": rg_lbl_u,
+                                "kind": kd_m, "slot": idx_m, "code": code_m,
+                                "val": round(fv, 4), "fleet_med": round(med_u, 4), "z_rob": zr_u,
+                            }
+                            mat_outliers_gt35.setdefault((m_tag, kd_m, idx_m), []).append(oc_item)
+                            if m_tag.startswith("WX_"):
+                                wx_extra_outliers.append(oc_item)
+
+    # Enrich mean_slots, scale_slots, pinned_zero_radar, and cross-matrix overreach_alerts
+    slot_badges_map: dict[tuple[str, int], list[dict[str, str]]] = {}
+
+    def _add_slot_badge(kd_b: str, idx_b: int, lvl_b: str, tag_b: str, det_b: str) -> None:
+        lst = slot_badges_map.setdefault((kd_b, idx_b), [])
+        if all(x["tag"] != tag_b for x in lst):
+            lst.append({"lvl": lvl_b, "tag": tag_b, "detail": det_b})
+
+    mode_inversion_items: list[dict[str, Any]] = []
+    high_zero_items: list[dict[str, Any]] = []
+    polarization_items: list[dict[str, Any]] = []
+
+    existing_ov_keys = {(a["kind"], int(a["idx"])) for a in overreach_alerts}
+    for kd_s, rows_s, pref_s in (("mean", mean_slots, "φ"), ("scale", scale_slots, "x_scale")):
+        for r_s in rows_s:
+            idx_s = int(r_s["idx"])
+            if r_s["retired"]:
+                r_s["zero_pct_by_matrix"] = {}
+                r_s["max_active_zero_pct"] = None
+                r_s["max_active_zero_matrix"] = None
+                r_s["mode_zero_anomaly"] = None
+                r_s["anomaly_badges"] = []
+                continue
+            by_m = slot_zero_by_mat.get((kd_s, idx_s), {})
+            zp_map = {mt: float(info["zero_pct"]) for mt, info in by_m.items()}
+            r_s["zero_pct_by_matrix"] = zp_map
+            is_sat_slot = (kd_s == "mean" and idx_s in sat_only_mean_slots)
+
+            # Check mode zeroing inversion (non-sat slot 100% zeroed in one matrix, or sat slot unzeroed in MO)
+            mode_anom: str | None = None
+            active_zps: list[tuple[str, float]] = []
+            for mt, zv in zp_map.items():
+                is_mo_mat = mt.endswith("_MO")
+                if is_sat_slot and is_mo_mat:
+                    if zv < 99.9:
+                        sample_mat = next((md for _mt, _mzh, md in matrix_maps if _mt == mt), {})
+                        w_mo_sample = _safe_idx(pf_mo, 4 + idx_s) if mt == "BG_MO" else None
+                        if w_mo_sample is None and isinstance(sample_mat, Mapping) and sample_mat:
+                            _first_v = next(iter(sample_mat.values()))
+                            if isinstance(_first_v, Sequence):
+                                w_mo_sample = _safe_idx(_first_v, 4 + idx_s)
+                        mode_anom = f"{mt} 未清零({w_mo_sample if w_mo_sample is not None else f'{zv:.1f}%'})"
+                        mode_inversion_items.append({
+                            "severity": "red",
+                            "slot": f"{pref_s}[{idx_s}] {r_s['code']}",
+                            "matrix": mt,
+                            "metric": f"卡零率 {zv:.1f}%（应 100% 清零）",
+                            "detail": f"纯卫星特征在无卫星矩阵 {mt} 未归零（残留权重 {w_mo_sample}），且 metar_only 分支未屏蔽该槽。",
+                        })
+                        _add_slot_badge(kd_s, idx_s, "red", f"{mt}未清零", mode_anom)
+                else:
+                    if zv >= 99.9 and any(zv2 < 50.0 for zv2 in zp_map.values()):
+                        mode_anom = f"{mt} 100%误清零"
+                        mode_inversion_items.append({
+                            "severity": "red",
+                            "slot": f"{pref_s}[{idx_s}] {r_s['code']}",
+                            "matrix": mt,
+                            "metric": f"{mt} 卡零 100.0%（其余表 {min(zp_map.values()):.1f}%）",
+                            "detail": f"非卫星算子在打包 {mt} 时被旧卫星清零列表误清为 0.0，致无卫星模式效力被腰斩。",
+                        })
+                        _add_slot_badge(kd_s, idx_s, "red", f"{mt}误清零", mode_anom)
+                    else:
+                        active_zps.append((mt, zv))
+
+            r_s["mode_zero_anomaly"] = mode_anom
+            if active_zps:
+                mx_mt, mx_zp = max(active_zps, key=lambda kv: kv[1])
+                r_s["max_active_zero_pct"] = mx_zp
+                r_s["max_active_zero_matrix"] = mx_mt
+            else:
+                r_s["max_active_zero_pct"] = r_s.get("zero_pct")
+                r_s["max_active_zero_matrix"] = "BG_FS"
+
+            # Cross-matrix overreach alert (`30% < zero_pct < 99.9%` AND `|Z_rob| > 3.5` in the same matrix)
+            for mt, info_m in by_m.items():
+                if is_sat_slot and mt.endswith("_MO"):
+                    continue
+                zp_v = float(info_m["zero_pct"])
+                ocs_m = mat_outliers_gt35.get((mt, kd_s, idx_s), [])
+                if 30.0 < zp_v < 99.9 and len(ocs_m) > 0:
+                    r_s["overreach_alert"] = True
+                    if (kd_s, idx_s) not in existing_ov_keys:
+                        existing_ov_keys.add((kd_s, idx_s))
+                        tops_m = sorted(ocs_m, key=lambda x: -abs(float(x.get("z_rob") or 0.0)))
+                        max_zm = round(max(abs(float(x.get("z_rob") or 0.0)) for x in tops_m), 2)
+                        overreach_alerts.append({
+                            "matrix": mt,
+                            "kind": kd_s,
+                            "idx": idx_s,
+                            "slot_label": f"{pref_s}[{idx_s}]",
+                            "code": str(r_s["code"]),
+                            "label": str(r_s["label"]),
+                            "zero_pct": zp_v,
+                            "zero_count": int(info_m["zero_count"]),
+                            "total": int(info_m["total"]),
+                            "outlier_gt35_count": len(ocs_m),
+                            "max_abs_z_rob": max_zm,
+                            "top_outliers": [
+                                f"{x['station_id']}:{x['season']} ({float(x['z_rob']):+.2f})"
+                                for x in tops_m[:3]
+                            ],
+                        })
+                    _add_slot_badge(kd_s, idx_s, "red", f"越位({mt} {zp_v:.0f}%)", f"{mt} 卡零 {zp_v:.1f}% + |Z|>3.5")
+
+            # High/elevated pinned-zero tracking (`>= 10%` in any active matrix)
+            mx_zp_val = float(r_s["max_active_zero_pct"] or 0.0)
+            if mx_zp_val >= 10.0:
+                mat_str = " · ".join(
+                    f"{mt} { zp_map[mt]:.1f}%({by_m[mt]['zero_count']}/{by_m[mt]['total']})"
+                    for mt in ("BG_FS", "WX_FS", "BG_MO", "WX_MO")
+                    if mt in zp_map and not (is_sat_slot and mt.endswith("_MO"))
+                )
+                high_zero_items.append({
+                    "severity": "red" if mx_zp_val >= 30.0 else ("amber" if mx_zp_val >= 20.0 else "info"),
+                    "kind": kd_s,
+                    "idx": idx_s,
+                    "slot": f"{pref_s}[{idx_s}] {r_s['code']}",
+                    "label": str(r_s["label"]),
+                    "max_zero_pct": mx_zp_val,
+                    "max_matrix": str(r_s["max_active_zero_matrix"] or "BG_FS"),
+                    "matrix_breakdown": mat_str,
+                    "samples": list((by_m.get(str(r_s["max_active_zero_matrix"] or "BG_FS")) or {}).get("samples") or []),
+                })
+                if mx_zp_val >= 20.0 and not r_s.get("overreach_alert"):
+                    _add_slot_badge(kd_s, idx_s, "amber", f"卡零{mx_zp_val:.0f}%", mat_str)
+
+            # Polarization / extreme compensation (`zero_pct >= 15%` AND `max |Z_rob| >= 4.5` across active matrices)
+            all_ocs_slot = [
+                oc_x for (mt_x, kd_x, idx_x), lst_x in mat_outliers_gt35.items()
+                if kd_x == kd_s and idx_x == idx_s and not (is_sat_slot and mt_x.endswith("_MO"))
+                for oc_x in lst_x
+            ]
+            if all_ocs_slot:
+                top_oc = max(all_ocs_slot, key=lambda x: abs(float(x["z_rob"])))
+                mx_z_all = abs(float(top_oc["z_rob"]))
+                if mx_zp_val >= 15.0 and mx_z_all >= 4.5:
+                    polarization_items.append({
+                        "severity": "red",
+                        "slot": f"{pref_s}[{idx_s}] {r_s['code']}",
+                        "metric": f"一头卡零 {mx_zp_val:.1f}% ↔ 另一头 {top_oc['station_id']}:{top_oc['season']} Z={float(top_oc['z_rob']):+.2f}",
+                        "detail": "未减盘前基准或缺失局地光学/静风坐标，致通风站大面积卡零而盆地/极值站猛烈放大代偿。",
+                    })
+                    _add_slot_badge(kd_s, idx_s, "red", f"撕裂Z={float(top_oc['z_rob']):+.1f}", f"卡零{mx_zp_val:.1f}% vs {top_oc['station_id']} Z={float(top_oc['z_rob']):+.2f}")
+
+    overreach_alert_slots = [f"{a['slot_label']} {a['code']}" for a in overreach_alerts]
+    regularization_profile["overreach_alert_count"] = len(overreach_alerts)
+    regularization_profile["overreach_alert_slots"] = overreach_alert_slots
+
+    # Enrich pinned_zero_radar with 4-matrix breakdown and include slots pinned in WX/MO even if 0 in BG_FS
+    pz_enriched_map: dict[tuple[str, int], dict[str, Any]] = {
+        (str(p["kind"]), int(p["idx"])): dict(p) for p in pinned_zero_radar
+    }
+    for kd_p, rows_p in (("mean", mean_slots), ("scale", scale_slots)):
+        for r_p in rows_p:
+            if r_p["retired"]:
+                continue
+            idx_p = int(r_p["idx"])
+            by_mp = slot_zero_by_mat.get((kd_p, idx_p), {})
+            is_sat_p = (kd_p == "mean" and idx_p in sat_only_mean_slots)
+            mat_summary = " / ".join(
+                f"{mt}:{by_mp[mt]['zero_pct']:.0f}%"
+                for mt in ("BG_FS", "WX_FS", "BG_MO", "WX_MO")
+                if mt in by_mp and not (is_sat_p and mt.endswith("_MO"))
+            )
+            mx_p = float(r_p.get("max_active_zero_pct") or 0.0)
+            if (kd_p, idx_p) in pz_enriched_map:
+                pz_enriched_map[(kd_p, idx_p)]["zero_pct"] = r_p.get("zero_pct")
+                pz_enriched_map[(kd_p, idx_p)]["max_zero_pct"] = mx_p
+                pz_enriched_map[(kd_p, idx_p)]["matrix_summary"] = mat_summary
+                pz_enriched_map[(kd_p, idx_p)]["mode_zero_anomaly"] = r_p.get("mode_zero_anomaly")
+            elif r_p.get("mode_zero_anomaly") or mx_p > 0.0:
+                mx_mt_p = str(r_p.get("max_active_zero_matrix") or "BG_FS")
+                inf_p = by_mp.get(mx_mt_p) or next(iter(by_mp.values()), {"zero_count": 0, "total": 96, "samples": []})
+                pz_enriched_map[(kd_p, idx_p)] = {
+                    "kind": kd_p, "idx": idx_p, "code": r_p["code"], "label": r_p["label"], "bound": r_p["bound"],
+                    "zero_count": int(inf_p["zero_count"]), "total": int(inf_p["total"]),
+                    "zero_pct": r_p.get("zero_pct"), "max_zero_pct": mx_p,
+                    "matrix_summary": mat_summary, "mode_zero_anomaly": r_p.get("mode_zero_anomaly"),
+                    "samples": list(inf_p.get("samples") or []),
+                }
+    pinned_zero_radar = sorted(
+        pz_enriched_map.values(),
+        key=lambda x: (-(100.0 if x.get("mode_zero_anomaly") else float(x.get("max_zero_pct") or 0.0)), -int(x.get("zero_count") or 0)),
+    )
+
+    high_zero_items.sort(key=lambda x: -float(x["max_zero_pct"]))
+    mean_ge20_cnt = sum(1 for x in high_zero_items if x["kind"] == "mean" and float(x["max_zero_pct"]) >= 20.0)
+    scale_ge20_cnt = sum(1 for x in high_zero_items if x["kind"] == "scale" and float(x["max_zero_pct"]) >= 20.0)
+    max_slot_zero_entry = high_zero_items[0] if high_zero_items else None
+    regularization_profile["max_active_slot_zero_pct"] = max_slot_zero_entry["max_zero_pct"] if max_slot_zero_entry else 0.0
+    regularization_profile["max_active_slot_zero_label"] = (
+        f"{max_slot_zero_entry['slot']} ({max_slot_zero_entry['max_matrix']})" if max_slot_zero_entry else None
+    )
+    regularization_profile["mean_ge20_zero_slot_count"] = mean_ge20_cnt
+    regularization_profile["scale_ge20_zero_slot_count"] = scale_ge20_cnt
+    regularization_profile["mode_zero_inversion_count"] = len(mode_inversion_items)
+    regularization_profile["wx_extra_outlier_gt35_count"] = len(wx_extra_outliers)
+
+    # Live pure-function / code / parameter introspection across the remaining dimensions
+    dead_param_items: list[dict[str, Any]] = []
+    sign_physics_items: list[dict[str, Any]] = []
+    def_boundary_items: list[dict[str, Any]] = []
+    compensation_items: list[dict[str, Any]] = list(polarization_items)
+    composite_items: list[dict[str, Any]] = []
+
+    # (1) Dead parameters & switches
+    adv_fs_p = list(fs.get("adv_mixture_params") or [])
+    adv_mo_p = list(mo.get("adv_mixture_params") or [])
+    if len(adv_fs_p) >= 2 and abs(float(adv_fs_p[1])) <= 1e-8 and (len(adv_mo_p) < 2 or abs(float(adv_mo_p[1])) <= 1e-8):
+        dead_param_items.append({
+            "severity": "red",
+            "slot": "adv_mixture_params[1] (b2_ua_adv)",
+            "metric": f"FULL_SAT={adv_fs_p[1]} · METAR_ONLY={adv_mo_p[1] if len(adv_mo_p) >= 2 else '—'} (100% 卡零)",
+            "detail": "第 3 态冷垫暖平流突破分支的高空斜率 100% 卡死 0.0，完全无视高空真实暖平流 ua_v，反被外门假触发 φ[27] 驱动。",
+        })
+    v32_p_fs = fs.get("v32_1_stage_a_physics") if isinstance(fs.get("v32_1_stage_a_physics"), Mapping) else {}
+    v32_p_mo = mo.get("v32_1_stage_a_physics") if isinstance(mo.get("v32_1_stage_a_physics"), Mapping) else {}
+    if v32_p_fs:
+        pec_fs = float(v32_p_fs.get("a2b_peclet_k", 0.0))
+        pec_mo = float(v32_p_mo.get("a2b_peclet_k", 0.0)) if v32_p_mo else 0.0
+        if max(abs(pec_fs), abs(pec_mo)) <= 1e-4:
+            dead_param_items.append({
+                "severity": "amber",
+                "slot": "v32_1.a2b_peclet_k (base:pec)",
+                "metric": f"FULL_SAT={pec_fs:.1e} · METAR_ONLY={pec_mo:.1e}（实质 0%）",
+                "detail": "M4 海风 Péclet 平流阻尼系数与 T8 base:pec 账本项实质 100% 卡零空转（15m/s 强风下阻尼不足 0.06%）。",
+            })
+    nowcast_ch = next((c for c in channels_summary if c["key"] == "nowcast_trend_c"), None)
+    if nowcast_ch and int(nowcast_ch.get("active_count") or 0) <= 1:
+        dead_param_items.append({
+            "severity": "amber",
+            "slot": "nowcast_trend_c / coldpool_phi26_mode",
+            "metric": f"第六通道仅剩 {nowcast_ch['active_count']} 槽 (φ{nowcast_ch['slot_indices']}) · coldpool 开关死代码",
+            "detail": "原 φ[26] 对流冷池槽借给卫星云墙后第六通道空心化（日间 RMS≈0.005°C）；且 infer() 提前清零 26 槽未传 phi26_raw 致 obs_gate 恒零。",
+        })
+
+    # (2) Sign inversions & physics violations
+    if rho_nonmono_by_mat:
+        tot_rho_rev = sum(len(v) for v in rho_nonmono_by_mat.values())
+        rho_brk = " · ".join(
+            f"{mt} {len(st_l)}组({','.join(st_l[:3])}{'…' if len(st_l) > 3 else ''})"
+            for mt, st_l in rho_nonmono_by_mat.items()
+        )
+        sign_physics_items.append({
+            "severity": "red",
+            "slot": "ρ(τ) = σ(a₀+a₁τ+a₂τ²)",
+            "metric": f"dρ/dτ(τ→1) = a₁+2a₂ < 0 共 {tot_rho_rev} 组（{rho_brk}）",
+            "detail": "动力学边界仅锁初斜率 a₁≥0 未锁终点斜率 a₁+2a₂≥0，导致部分站点越接近日落收官，当前实况温差留存率反而反向跳水。",
+        })
+
+    if ortho_enabled and wspd_anom_mode == "signed" and 15 not in ret_mean:
+        sign_physics_items.append({
+            "severity": "amber",
+            "slot": "φ[15] wspd_anom_signed",
+            "metric": "双向风速异常配单向负锁 θ≤0（冷逆温斜率 -0.050 vs 晴热超绝热 +0.001）",
+            "detail": "违反 G1-Regime 三维相态解耦：未区分冷平流吹散降温与晴热午后/浅逆温破盖混合增温，强行全相态同号负锁。",
+        })
+        _add_slot_badge("mean", 15, "amber", "相态未解耦", "双向风速单向负锁未拆逆温破盖相态")
+
+    if ortho_enabled and upwind_kt_mode == "gsol_40km" and 26 not in ret_mean:
+        sign_physics_items.append({
+            "severity": "amber",
+            "slot": "φ[26] upwind_kt_40km",
+            "metric": "10m 地面风错代云层引导风 + 暗墙负侧(uk<0)实证反相(r=-0.045 vs θ=+1.10)",
+            "detail": "海风锋/逆温下 10m 风与 850/700hPa 云层引导风常差 90°~180°；且 40km 暗云核约半数擦肩未命中跑道，强压均值误伤暴晒帧。",
+        })
+
+    # (3) Compensation, ghost b0 offset, collinearity & D3-vs-StageB counter-pull
+    b0_pos_pct = round(100.0 * sum(1 for v in b0_list if v > 0.0) / len(b0_list), 1) if b0_list else 0.0
+    b0_mean_v = round(sum(b0_list) / len(b0_list), 3) if b0_list else 0.0
+    if b0_pos_pct >= 65.0 and 16 not in ret_mean:
+        compensation_items.append({
+            "severity": "amber",
+            "slot": "b₀·rem ↔ 裸单边负槽 φ[3,5,13,16]",
+            "metric": f"b₀ 正偏占比 {b0_pos_pct}%（均值 {b0_mean_v:+.3f}°C · |b₀|≥0.45° 共 {b0_abs_ge045} 组）",
+            "detail": "φ[16] 裸低云、φ[5] 裸海风等未减盘前预报基准且 φ[13] 无实况门控，二次扣温（白昼净偏 -0.152°C）逼出 b₀ 正向幽灵底薪（跨站代偿 r=+0.504），晴天低云归零后留虚高暖偏。",
+        })
+    if wx_extra_outliers:
+        top_wx_oc = sorted(wx_extra_outliers, key=lambda x: -abs(float(x["z_rob"])))[:3]
+        compensation_items.append({
+            "severity": "amber",
+            "slot": "W6 快天气矩阵极值离群",
+            "metric": " · ".join(f"{x['station_id']}:{x['season']} φ[{x['slot']}] Z={float(x['z_rob']):+.2f}" for x in top_wx_oc),
+            "detail": "W6 (:rad/:supp) 矩阵此前未纳入看板雷达，高原干晴体制下高空冷平流 φ[21] 等存在显著极值代偿。",
+        })
+    if ortho_enabled and phi18_mode == "nobase" and (10 not in ret_mean) and (18 not in ret_mean):
+        compensation_items.append({
+            "severity": "amber",
+            "slot": "φ[10] cap_lock ↔ φ[18] shallow_inv",
+            "metric": "未启用 nobase_ortho (1−l_cap) 正交门（KBKF 站内共线 r=+0.854 越 0.85 红线）",
+            "detail": "两槽在浅逆温低云站重叠收两次压温费，致 KBKF 突破 G1-Dynamics 0.85 共线红线，且 ZUUU:cool 的 φ[18] 被挤占卡零。",
+        })
+        _add_slot_badge("mean", 10, "amber", "共线r=0.85", "与 φ[18] 在浅逆温站高共线重叠压温")
+        _add_slot_badge("mean", 18, "amber", "共线r=0.85", "未开 nobase_ortho 与 φ[10] 高共线")
+    if ortho_enabled and lo_stagnant_mode == "legacy" and 16 not in ret_mean:
+        _add_slot_badge("mean", 0, "amber", "盆地代偿Z=+5.9", "与 φ[16] 在四川盆地正负对冲代偿云光学厚度")
+
+    # D3 vs Stage-B temperature curve opposing pull
+    scal_fs = list(fs.get("s_cal_oof_3") or [])
+    pool_s3_fs = list(fs.get("pooling_s3_global") or [])
+    sb2_p = doc.get("stage_b_v2_params") if isinstance(doc.get("stage_b_v2_params"), Mapping) else {}
+    if bool(doc.get("enable_d3")) and len(scal_fs) >= 3 and len(pool_s3_fs) >= 7:
+        # D3 inv_t = exp(-(s0 + s1*rem + s2*tau*rem)); Stage-B base inv_g = exp(-(g0 + g1*rem + g2*tau*rem))
+        d3_morn = round(math.exp(-(float(scal_fs[0]) + float(scal_fs[1]))), 3)
+        d3_eve = round(math.exp(-float(scal_fs[0])), 3)
+        sb_morn = round(math.exp(-(float(pool_s3_fs[4]) + float(pool_s3_fs[5]))), 3)
+        sb_eve = round(math.exp(-float(pool_s3_fs[4])), 3)
+        gam_p0 = float(sb2_p.get("gamma_p0", 1.0)) if isinstance(sb2_p, Mapping) else 1.0
+        gam_ps = float(sb2_p.get("gamma_pseb", 1.0)) if isinstance(sb2_p, Mapping) else 1.0
+        if (d3_morn > 1.02 and sb_morn < 0.98) or (d3_morn < 0.98 and sb_morn > 1.02) or abs((gam_p0 + gam_ps) - 2.0) > 0.02:
+            compensation_items.append({
+                "severity": "amber",
+                "slot": "D3 s_cal ↔ Stage-B inv_g / γ",
+                "metric": f"早盘 D3 锐化 {d3_morn:.2f}× vs SB 放宽 {sb_morn:.2f}× · 晚盘 D3 {d3_eve:.2f}× vs SB 锐化 {sb_eve:.2f}×",
+                "detail": "两层同构 (1, rem, τ·rem) 温度缩放早晚反向拉扯互搏；且 Stage-B 对数池幂指数与外层 inv_g 共线，深 BLH 在 xsc[8] 与 W6 g_rad 双重缩方差。",
+            })
+
+    # (4) Live pure-function micro-probes for Definition & Boundary Bugs + Internal Composites (< 3 ms, zero DB I/O)
+    try:
+        from bayes_basket_target import (  # noqa: PLC0415
+            awc_meteorology as _awc_m,
+            sat_kt_ring_store as _kt_st,
+            seb_bayes_p1 as _sp1_probe,
+            stage_a_corpus_sync as _csync,
+            stage_a_v36_4_ortho_operators as _ortho_m,
+            stage_a_w6_ortho_weather_experts as _w6_m,
+        )
+
+        # Probe A: infer() legacy *_forcing_c slot-borrowing contamination
+        _inf_src = inspect.getsource(_sp1_probe.infer)
+        if ortho_enabled and peak_brake_mode != "legacy" and "phi[5] * th[5] + phi[6] * th[6]" in _inf_src:
+            def_boundary_items.append({
+                "severity": "red",
+                "slot": "infer() wind_forcing_c / rad_forcing_c",
+                "metric": "φ[6] 过峰刹车(≤0)串入 wind_forcing_c · 早盘 A 线 95.9% 为负 / 72.9% 零海风被拦",
+                "detail": "槽位借壳后 infer() 末尾衍生强迫未改由 seb_t8_ledger 驱动：φ[6] 混充地面风误触 obs_vs_fc_shift 早盘风向否决门，φ[17] 混入风速异常，rad_forcing 漏 φ[10,16,17]。",
+            })
+            _add_slot_badge("mean", 6, "red", "串入wind_forcing", "混入旧 wind_forcing_c 误拦早盘 A 线向暖信号")
+            _add_slot_badge("mean", 17, "amber", "串入wspd_forcing", "在 infer() 中被错计入 wspd_anom_forcing_c")
+
+        # Probe B: W6 sunset `rem -> 0` bdeep taper collapse flipping sunny stations into `:supp`
+        if w6_enabled and isinstance(w6_doc, Mapping):
+            _wx_clim = (
+                w6_doc.get("station_wx_climatology")
+                if isinstance(w6_doc.get("station_wx_climatology"), Mapping)
+                else (w6_doc.get("station_wx_clim") if isinstance(w6_doc.get("station_wx_clim"), Mapping) else {})
+            )
+            _kap_wx = float(w6_doc.get("kappa_wx", 1.60))
+            _dtr_w = float(w6_doc.get("dtr_weight", 0.0)) if bool(w6_doc.get("use_dtr_fc")) else 0.0
+            _flip_sts: list[tuple[str, float]] = []
+            for _st_w, _cl_w in sorted(_wx_clim.items()):
+                if _st_w == "KDEN" and "KBKF" in _wx_clim:
+                    continue
+                _dtr_med = float((_cl_w.get("dtr") or [9.0])[0]) if isinstance(_cl_w, Mapping) else 9.0
+                _r_day = _w6_m.eval_w6_wx_state_scalar(
+                    station_id=_st_w, station_wx_clim=_wx_clim, xsc8_val=-0.25 * 2.0, rem_val=0.25,
+                    lo_eff_val=0.0, rh_obs_val=35.0, shape_spread_val=0.4, dt_airmass_24h_val=0.0,
+                    ua_adv_val=0.0, dp_syn_dt_val=0.0, dt_1h_c_val=0.0, cool_c_val=0.0, dtd_dt_val=0.0,
+                    p0_mu_c_val=24.0, dtr_fc_val=_dtr_med, dtr_weight=_dtr_w, kappa_wx=_kap_wx,
+                )
+                _r_sun = _w6_m.eval_w6_wx_state_scalar(
+                    station_id=_st_w, station_wx_clim=_wx_clim, xsc8_val=-0.001 * 2.0, rem_val=0.001,
+                    lo_eff_val=0.0, rh_obs_val=35.0, shape_spread_val=0.4, dt_airmass_24h_val=0.0,
+                    ua_adv_val=0.0, dp_syn_dt_val=0.0, dt_1h_c_val=0.0, cool_c_val=0.0, dtd_dt_val=0.0,
+                    p0_mu_c_val=24.0, dtr_fc_val=_dtr_med, dtr_weight=_dtr_w, kappa_wx=_kap_wx,
+                )
+                _dw = float(_r_sun["w_rad"]) - float(_r_day["w_rad"])
+                if abs(_dw) >= 0.15:
+                    _flip_sts.append((_st_w, _dw))
+            if _flip_sts:
+                _flip_sts.sort(key=lambda x: x[1])
+                _worst_st, _worst_dw = _flip_sts[0]
+                def_boundary_items.append({
+                    "severity": "red",
+                    "slot": "W6 extract_bdeep_from_xsc8 (日落边界)",
+                    "metric": f"rem→0 时 bdeep 归零塌缩致 {len(_flip_sts)}/{len(_wx_clim) - (1 if 'KDEN' in _wx_clim and 'KBKF' in _wx_clim else 0)} 站体制突变（{_worst_st} Δw_rad={_worst_dw:+.3f}）",
+                    "detail": "日落 taper=min(1, rem/0.02) 强把无量纲深混合层指标压归 0，却仍减白天中位数 med_bd=+1.0，使大晴天傍晚瞬间跌入 :supp 阴湿封盖专家。",
+                })
+                _add_slot_badge("scale", 8, "amber", "W6日落塌缩", f"W6 反解 bdeep 在 rem→0 塌缩致 {len(_flip_sts)} 站体制跳变")
+
+        # Probe C: phi[27] subtracting current c_h instead of daytime peak c_pk_day
+        _bell24 = [15.0 + 10.0 * math.exp(-0.5 * ((hh - 16.0) / 3.5) ** 2) for hh in range(24)]
+        _p7_out = _sp1_probe.compute_p7_peak_hour_features(_bell24, 13.0, 6.0, 19.0, 0.55, 55.0)
+        _p27_midday_false = float(_p7_out[3])
+        if _p27_midday_false > 0.05 and 27 not in ret_mean:
+            def_boundary_items.append({
+                "severity": "red",
+                "slot": "φ[27] post_pk_adv_tanh (公式错减 c_h)",
+                "metric": f"16h 单峰晴天曲线在 13h 误输出 +{ _p27_midday_false:.2f}°C（面板 52.2% 激活 vs 真值 1.6%，97% 假触发）",
+                "detail": "compute_p7_peak_hour_features 减当前温度 c_h 而非白昼主峰 c_pk_day，把正常午后升温段全误报为夜间二次暖平流，同时污染 tau_24h 与第 3 态 g_adv。",
+            })
+            sign_physics_items.append({
+                "severity": "red",
+                "slot": "φ[27] post_pk_adv_tanh (实证反号)",
+                "metric": "模型正权 θ_med=+0.449 vs 2yr 白昼经验残差相关 emp_r=-0.025（反向）",
+                "detail": "因 97% 激活发生在普通白昼爬升段（非真正夜间暖平流），导致白昼未删失样本上特征与残差呈负相关反号，并与 φ[13] 高共线对冲(r=+0.60)。",
+            })
+            _add_slot_badge("mean", 27, "red", "97%假触发·反号", "错减当前 c_h 致白昼 97% 假触发且经验残差反号")
+
+        # Probe D: Hardcoded local clock cliffs `h_clamped <= 17` / `<= 16`
+        _live_st_src = inspect.getsource(_sp1_probe.build_live_seb_state)
+        if "h_clamped <= 17" in _live_st_src:
+            def_boundary_items.append({
+                "severity": "amber",
+                "slot": "build_live_seb_state (H≤17/16 钟点硬悬崖)",
+                "metric": "18:00 整数钟点一刀切关停 φ[0, 3, 9, 11]（影响 LEMD/EHAM/LFPB/EFHK 等夏令时晚太阳 799 帧）",
+                "detail": "西偏时区与高纬夏令时 18:00–20:00 太阳仰角仍 >8°（如马德里峰值在 18h），跨过 18:00 时 φ[9] 激活率从 41.2% 断崖归 0%。",
+            })
+            for _cj in (3, 9, 11):
+                if _cj not in ret_mean:
+                    _add_slot_badge("mean", _cj, "amber", "18h钟点悬崖", "h_clamped<=17/16 硬截断夏令时晚太阳帧")
+
+        # Probe E: awc_meteorology `max(pure_lift, fog_clr)` & `BKN///` dual cloud decoder split
+        _awc_src = inspect.getsource(_awc_m.extract_seb_16cat_channels)
+        _p_bkn = _awc_m.decode_metar_physics("METAR ZUUU 290600Z 00000KT 9999 BKN/// 10/08 Q1020")
+        _c_bkn = _awc_m.decode_full_metar_16cat("METAR ZUUU 290600Z 00000KT 9999 BKN/// 10/08 Q1020")
+        _lo16_bkn = _c_bkn.get("low_cloud_cov", _c_bkn.get("eff_low_cloud"))
+        _bkn_split = (_p_bkn.get("mos_low_cloud_proxy") is None) and (float(_lo16_bkn or 0.0) >= 0.5)
+        if "max(pure_lift, fog_clr)" in _awc_src or _bkn_split:
+            def_boundary_items.append({
+                "severity": "amber",
+                "slot": "φ[24] pure_lift & BKN/// 双云解码器",
+                "metric": f"max(pure_lift, fog_clr≥0) 抹平负分支 · BKN/// 在 φ[16]=0.0(晴) vs lo_6h={_lo16_bkn}(阴)",
+                "detail": "awc_meteorology 第 885 行 max() 消灭了云底急降负区间 [-0.8, 0)；且缺云高报文 BKN/// 在新旧两套解码器中分别按晴空和厚云处理。",
+            })
+            if 24 not in ret_mean:
+                _add_slot_badge("mean", 24, "amber", "负分支被抹", "max(pure_lift, fog_clr) 抹平起雾/云底急降负值")
+
+        # Probe F: W6 phi[6] training vs live `hours_to_peak` homology
+        _sc_keys = set(getattr(_csync, "SIDECAR_KEYS", ()))
+        if ortho_enabled and peak_brake_mode != "legacy" and (
+            "hours_to_peak" not in _sc_keys or not bool(ortho_v36_4.get("hours_to_peak_homologous"))
+        ):
+            _sc_status = "语料 SIDECAR_KEYS 漏存 hours_to_peak" if "hours_to_peak" not in _sc_keys else "现役权重仍由 logit(p28_u) 近似反演训练"
+            def_boundary_items.append({
+                "severity": "red" if "hours_to_peak" not in _sc_keys else "amber",
+                "slot": "φ[6] peak_brake_v7 (训练-推理不同源)",
+                "metric": f"{_sc_status}（训练 logit(p28_u) 与线上 -hours_to_peak 最大差 20.3h）",
+                "detail": "p28_u 含暖锋阻尼且锚定 24h 极值，训练反演距峰时间与线上白昼主峰 -hours_to_peak 在 14.2% 帧相差 >0.25h（违背铁律 #7）。",
+            })
+
+        # (5) Internal hand-crafted composites & step cliffs
+        _kt_src = inspect.getsource(_kt_st.compute_upwind_kt_40km_gsol)
+        if '"delta_kt_40km"' in _kt_src and '"adv_delta_kt_40km"' not in _kt_src and 26 not in ret_mean:
+            composite_items.append({
+                "severity": "amber",
+                "slot": "φ[26] compute_upwind_kt_40km_gsol",
+                "metric": "丢弃提取器平滑风门 g_adv · 退化为 1.0 m/s 微风 100% 硬阶跃悬崖",
+                "detail": "sat_kt_ring_extractor 已算出 tanh((wspd-1)/5) 平滑平流值，但读取层直接取裸 delta_kt_40km（1m/s 风飘 40km 需 11h 却满额触发）。",
+            })
+            _add_slot_badge("mean", 26, "amber", "1m/s硬悬崖", "漏乘平滑风门 g_adv 且 10m 风代高空风")
+
+        if "1.25 if dtd >= 0.4 else" in _live_st_src and 5 not in ret_mean:
+            composite_items.append({
+                "severity": "amber",
+                "slot": "φ[5] sb_onshore (海风内部拼盘)",
+                "metric": "整度露点差跨 0.4/-0.3°C 三档硬阶梯 + lat≥24&T<15 布尔悬崖 + max(0.35,dc_rem) 底薪",
+                "detail": "37 个国际整度 METAR 站存在 ±0.5°C 舍入不确定性，硬判 0.4°C 露点差阶跃违反铁律 #7，且混入盘前 dc_rem 常数底薪。",
+            })
+            _add_slot_badge("mean", 5, "amber", "阶梯拼盘", "整度露点三档硬阶梯 + 0.35 底薪拼盘")
+
+        _ortho_mod_src = inspect.getsource(_ortho_m)
+        if "REB_SW_SCALE" in _ortho_mod_src and "REB_CLR_SCALE" in _ortho_mod_src:
+            composite_items.append({
+                "severity": "amber",
+                "slot": "φ[14] rebound & φ[4] 借道拼盘",
+                "metric": "五源手工权重拼接 + φ[4] 前半降雨/后半快报一槽两用 + 错除 act_orig≠act_t4 + MO 误清降雨",
+                "detail": "apply_v36_4_ortho_vec 前半段从已被替换成 act_t4·RH⁴ 包络的 φ[4] 除以旧 act_orig 反解降雨（且在 metar_only 下被误清零），后半段又覆写为 fast4_nwp。",
+            })
+            if 14 not in ret_mean:
+                _add_slot_badge("mean", 14, "amber", "五源拼盘", "多传感器手工加权且借道 φ[4] 包络错除")
+
+        if ("CAP_INV_WEIGHT" in _ortho_mod_src or "1.25 *" in _ortho_mod_src) and 10 not in ret_mean:
+            composite_items.append({
+                "severity": "amber",
+                "slot": "φ[10] cap_lock & W6 天气门常数",
+                "metric": "封盖门对浅 blh_pk 二次重乘 + W6 固定权重(0.5/0.3/0.2)与 16°C/72% 硬阈值",
+                "detail": "inv_u (φ[18]) 内部已乘过浅边界层因子 (800-blh_pk)/550，φ[10] 再次叠拼浅 BLH；W6 天气门控含手工固定配比与绝对温湿阈值。",
+            })
+    except Exception:  # noqa: BLE001
+        pass
+
+    for r_m in mean_slots:
+        if not r_m["retired"]:
+            r_m["anomaly_badges"] = slot_badges_map.get(("mean", int(r_m["idx"])), [])
+    for r_sc in scale_slots:
+        if not r_sc["retired"]:
+            r_sc["anomaly_badges"] = slot_badges_map.get(("scale", int(r_sc["idx"])), [])
+
+    ov_audit_items = [
+        {
+            "severity": "red",
+            "slot": f"{a['slot_label']} {a['code']}",
+            "metric": f"{a.get('matrix', 'BG_FS')} 卡零 {float(a['zero_pct']):.1f}% ({a['zero_count']}/{a['total']}) + |Z_rob|>3.5 共 {a['outlier_gt35_count']} 处 (最大 {float(a['max_abs_z_rob']):.2f})",
+            "detail": f"同槽同时触发「>30% 大面积卡零 + 局部 |Z_rob|>3.5 极端离群」（样例 {', '.join(a.get('top_outliers') or [])}）。",
+        }
+        for a in overreach_alerts
+    ]
+    pz_audit_items = list(mode_inversion_items) + [
+        {
+            "severity": x["severity"],
+            "slot": x["slot"],
+            "metric": f"峰值 {x['max_matrix']} {x['max_zero_pct']:.1f}% ｜ {x['matrix_breakdown']}",
+            "detail": f"{x['label']}（卡零样例：{', '.join(x['samples'][:4]) or '—'}）",
+        }
+        for x in high_zero_items
+    ]
+
+    anomaly_categories = [
+        {"key": "overreach", "title": "① 越位警报 (>30%卡零 + |Z|>3.5)", "severity": "red" if ov_audit_items else "green", "count": len(ov_audit_items), "items": ov_audit_items},
+        {"key": "pinned_zero", "title": "② 卡零率与双模配权倒挂 (全四表)", "severity": "red" if mode_inversion_items or any(x["max_zero_pct"] >= 30.0 for x in high_zero_items) else ("amber" if pz_audit_items else "green"), "count": len(pz_audit_items), "items": pz_audit_items},
+        {"key": "compensation", "title": "③ 跨槽/截距代偿与两极撕裂", "severity": "red" if polarization_items else ("amber" if compensation_items else "green"), "count": len(compensation_items), "items": compensation_items},
+        {"key": "definition_boundary", "title": "④ 定义与日落/钟点边界硬伤", "severity": "red" if any(x["severity"] == "red" for x in def_boundary_items) else ("amber" if def_boundary_items else "green"), "count": len(def_boundary_items), "items": def_boundary_items},
+        {"key": "sign_physics", "title": "⑤ 反号与违反物理单调/相态律", "severity": "red" if any(x["severity"] == "red" for x in sign_physics_items) else ("amber" if sign_physics_items else "green"), "count": len(sign_physics_items), "items": sign_physics_items},
+        {"key": "dead_params", "title": "⑥ 100% 死参数·死开关与空心通道", "severity": "red" if any(x["severity"] == "red" for x in dead_param_items) else ("amber" if dead_param_items else "green"), "count": len(dead_param_items), "items": dead_param_items},
+        {"key": "composites", "title": "⑦ 特征函数内部手工拼盘与硬阶跃", "severity": "amber" if composite_items else "green", "count": len(composite_items), "items": composite_items},
+    ]
+    anomaly_audit = {
+        "matrices_scanned": [mt for mt, _, md in matrix_maps if isinstance(md, Mapping) and md],
+        "total_count": sum(int(c["count"]) for c in anomaly_categories),
+        "red_count": sum(1 for c in anomaly_categories for it in c["items"] if it.get("severity") == "red"),
+        "amber_count": sum(1 for c in anomaly_categories for it in c["items"] if it.get("severity") != "red"),
+        "rho_nonmonotone_by_matrix": rho_nonmono_by_mat,
+        "categories": anomaly_categories,
+    }
+
+    def _audit_single_matrix_hygiene(
+        mat_map: Mapping[str, Sequence[Any]],
+        *,
+        is_metar_only: bool,
+    ) -> dict[str, Any]:
+        dedup_items = [
+            (str(k), v)
+            for k, v in sorted(mat_map.items())
+            if isinstance(v, Sequence)
+            and len(v) >= 49
+            and (str(k).split(":", 1)[0].upper() != "KDEN" or f"KBKF:{str(k).split(':', 1)[-1]}" not in mat_map)
+        ]
+        if not dedup_items:
+            return {"available": False, "unit_count": 0}
+        n_u = len(dedup_items)
+        sign_viols = 0
+        rho_nonmono_terminal = 0
+        for _k, vv in dedup_items:
+            a1_v, a2_v = float(vv[1]), float(vv[2])
+            if a1_v < -1e-9:
+                sign_viols += 1
+            if a1_v + 2.0 * a2_v < -1e-6:
+                rho_nonmono_terminal += 1
+        ov_alerts: list[dict[str, Any]] = []
+        high_z_count = 0
+        for idx_m, code_m, _lbl_m, bnd_m in active_mean_specs:
+            if is_metar_only and idx_m in (0, 1, 2, 26):
+                continue
+            col_vs = [
+                float(vv[4 + idx_m])
+                for kk, vv in dedup_items
+                if _is_slot_eligible("mean", idx_m, _ss_station_code(kk))
+            ]
+            if not col_vs:
+                continue
+            for x_v in col_vs:
+                if bnd_m == ">=0" and x_v < -1e-8:
+                    sign_viols += 1
+                elif bnd_m == "<=0" and x_v > 1e-8:
+                    sign_viols += 1
+            z_cnt = sum(1 for x_v in col_vs if abs(x_v) <= 1e-6)
+            z_pct = round(100.0 * z_cnt / len(col_vs), 1)
+            med_c, mad_c = _med_mad(col_vs)
+            gt35: list[str] = []
+            max_zr = 0.0
+            if mad_c > 1e-6:
+                for kk, vv in dedup_items:
+                    if not _is_slot_eligible("mean", idx_m, _ss_station_code(kk)):
+                        continue
+                    xv = float(vv[4 + idx_m])
+                    is_amp = True if bnd_m not in (">=0", "<=0") else (abs(xv) > abs(med_c) + 1e-9)
+                    if is_amp:
+                        zr = (xv - med_c) / max(1.4826 * mad_c, 0.08)
+                        if abs(zr) > max_zr:
+                            max_zr = abs(zr)
+                        if abs(zr) > 3.5:
+                            high_z_count += 1
+                            gt35.append(f"{kk}({zr:+.2f})")
+            if z_pct > 30.0 and gt35:
+                ov_alerts.append({
+                    "slot": f"φ[{idx_m}]",
+                    "code": code_m,
+                    "zero_pct": z_pct,
+                    "max_abs_z_rob": round(max_zr, 2),
+                    "outliers": gt35[:3],
+                })
+        return {
+            "available": True,
+            "unit_count": n_u,
+            "sign_violations": sign_viols,
+            "rho_terminal_drop_count": rho_nonmono_terminal,
+            "mean_outlier_gt35_count": high_z_count,
+            "overreach_alerts": ov_alerts,
+        }
+
+    w6_modes_d = (w6_doc.get("modes") or {}) if (w6_enabled and isinstance(w6_doc, Mapping)) else {}
+    four_matrix_hygiene = {
+        "BG_FULL_SAT": _audit_single_matrix_hygiene(fs.get("physics_by_station_season") or {}, is_metar_only=False),
+        "BG_METAR_ONLY": _audit_single_matrix_hygiene(mo.get("physics_by_station_season") or {}, is_metar_only=True),
+        "WX_FULL_SAT": _audit_single_matrix_hygiene(
+            (w6_modes_d.get("FULL_SAT") or {}).get("physics_by_station_wx") or {},
+            is_metar_only=False,
+        ),
+        "WX_METAR_ONLY": _audit_single_matrix_hygiene(
+            (w6_modes_d.get("METAR_ONLY_NO_SAT") or {}).get("physics_by_station_wx") or {},
+            is_metar_only=True,
+        ),
+    }
+
     v32_arch = doc.get("v32_architecture") if isinstance(doc.get("v32_architecture"), Mapping) else {}
     v31_arch = doc.get("v31_architecture") if isinstance(doc.get("v31_architecture"), Mapping) else {}
     v27_arch = doc.get("v27_architecture") if isinstance(doc.get("v27_architecture"), Mapping) else {}
@@ -3401,6 +4183,7 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "retired_pool_count": sum(1 for x in pool_slots if x["retired"]),
         "southern_hemisphere_stations": list(doc.get("southern_hemisphere_stations") or []),
         "a2floor_params": doc.get("a2floor_params") or {},
+        "four_matrix_hygiene": four_matrix_hygiene,
         "stage_a_summary_short": (
             (
                 f"Stage-A v38.0 (正交四专家天气相态 rad/supp × 慢背景 warm/cool + 4参动态尺度/肥尾律 + v37.5 √rem/NIS扰动宽度) + Stage-B v4 ({sbv4_cal.get('arm_id', 'SBv4')} · {sum(1 for x in mean_slots if not x['retired'])} 活跃单调槽)"
@@ -3489,6 +4272,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         "pool_slots": pool_slots,
         "season_summary": season_summary,
         "w6_weather_regime": w6_summary_out,
+        "four_matrix_hygiene": four_matrix_hygiene,
+        "anomaly_audit": anomaly_audit,
         "four_gate": fg_out,
     }
 
@@ -4666,6 +5451,7 @@ def collect_copy_follow_lane(conn: sqlite3.Connection) -> dict[str, Any]:
                 )
             ],
         }
+
     if not _table_exists(conn, eval_table):
         return out
     total, sent, first_at, last_at = conn.execute(

@@ -485,6 +485,7 @@ def test_v36_5_reactivated_ortho_slots_22_active_and_phi20_dichotomous() -> None
         )
         proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+
     css_src = (ROOT / "scripts" / "dashboard_assets" / "styles.css").read_text(encoding="utf-8")
     assert "table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:normal;word-break:normal}" in css_src
     assert ".os-tab td.pseb-pz-samp{" in css_src and "min-width:150px" in css_src
@@ -542,6 +543,7 @@ def test_whitebox_six_channels_100pct_t8_canonical_and_dynamic() -> None:
         )
         proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+
 
 
 def test_collect_mos_bayes_live_prefers_inner_seb_posterior_version() -> None:
@@ -651,4 +653,50 @@ def test_collect_mos_bayes_live_prefers_inner_seb_posterior_version() -> None:
         )
         proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_stage_a_full_anomaly_audit_renders_all_seven_categories_in_node() -> None:
+    """Ensure Stage-A whitebox explicitly surfaces all 7 anomaly dimensions across all 4 matrices
+    (overreach, pinned-zero & mode inversion, compensation, definition/boundary, sign/physics,
+    dead parameters, and internal composites) and renders them in psebPhysicsBoard()."""
+    cfg_live = json.loads((ROOT / "config/trading/mos_bayes_production_v1.json").read_text(encoding="utf-8"))
+    sb = C._collect_seb_bayes_whitebox(cfg_live)
+    assert sb["available"] is True
+    aa = sb["anomaly_audit"]
+    assert aa["matrices_scanned"] == ["BG_FS", "WX_FS", "BG_MO", "WX_MO"]
+    cat_keys = [c["key"] for c in aa["categories"]]
+    assert cat_keys == [
+        "overreach",
+        "pinned_zero",
+        "compensation",
+        "definition_boundary",
+        "sign_physics",
+        "dead_params",
+        "composites",
+    ]
+    assert aa["total_count"] >= 7
+
+    # Deduplicated 4-matrix pinned-zero dictionary present on active slots
+    slots = {int(r["idx"]): r for r in sb["mean_slots"]}
+    assert set(slots[13]["zero_pct_by_matrix"].keys()) == {"BG_FS", "WX_FS", "BG_MO", "WX_MO"}
+    assert slots[5]["eligible_ss_count"] == 58  # 29 onshore stations * 2 seasons
+
+    node = shutil.which("node")
+    if node:
+        src_03 = (ROOT / "scripts" / "dashboard_assets" / "app_03_health_and_sections.js").read_text(encoding="utf-8")
+        script = (
+            "globalThis.window = globalThis;\n"
+            "const h = s => String(s ?? '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));\n"
+            "const attr = h;\n"
+            f"let D = {{ model_version_scope: {{ p1_posterior_version: 'p0_mos_bayes_v10' }}, mos_bayes: {{ available: true, live: {{ hours: 18, pseb_live: {{ stations: [], summary: {{}} }} }}, seb: {json.dumps(sb, ensure_ascii=False)} }} }};\n"
+            + src_03[src_03.index("function psebPhysicsBoard(){"):src_03.index("// The newest day of a daily series")]
+            + "\nconst html = psebPhysicsBoard();\n"
+            + "for (const tok of ['pseb-anomaly-audit', '全维异常显式诊断台', '越位警报', '卡零率与双模配权倒挂', '跨槽/截距代偿与两极撕裂', '定义与日落/钟点边界硬伤', '反号与违反物理单调/相态律', '100% 死参数·死开关与空心通道', '特征函数内部手工拼盘与硬阶跃', 'b2_ua 高空斜率 100% 卡零']) {\n"
+            + "  if (!html.includes(tok)) { console.error('ANOMALY_UI_MISSING:', tok); process.exit(2); }\n"
+            + "}\n"
+            + "console.log('OK_ANOMALY_BOARD_7CAT');\n"
+        )
+        proc = subprocess.run([node], input=script, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
 
