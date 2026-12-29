@@ -964,8 +964,70 @@ def _no_p0_certificate_reason(conn: sqlite3.Connection, station: str, now: datet
     )
 
 
+def _summarize_mos_p1_alert(
+    status: Mapping[str, Any],
+    mos_status: Mapping[str, Any] | None,
+) -> str | None:
+    """Return a concise red-alert note when ResidentMOS / P1 silently blackouts."""
+    if not isinstance(mos_status, Mapping):
+        return None
+    started_h = _age_hours(status.get("started_at"))
+    if started_h is not None and started_h * 3600.0 < 300.0:
+        return None
+    fatal_subs = (
+        "physical_json_",
+        "physical_fact_",
+        "mos_runtime_config_",
+        "mos_runtime_stored_envelope_hash_mismatch",
+        "artifact_sha256",
+        "seb_artifact",
+        "ImportError",
+        "SyntaxError",
+        "AttributeError",
+        "NameError",
+        "TypeError",
+    )
+    benign_subs = (
+        "mos_runtime_canonical_bounds_missing",
+        "mos_runtime_p0_missing",
+        "mos_runtime_p0_stale",
+        "mos_runtime_sidecar_superseded",
+    )
+    raw_errors = mos_status.get("errors")
+    station_errors: dict[str, str] = {}
+    if isinstance(raw_errors, Mapping):
+        for k, v in raw_errors.items():
+            ks = str(k or "").strip()
+            if len(ks) == 4 and ks.isalnum() and ks.upper() == ks:
+                station_errors[ks] = str(v or "")
+    fatal_hits = [msg for msg in station_errors.values() if any(s in msg for s in fatal_subs)]
+    if len(fatal_hits) >= 3:
+        code = fatal_hits[0].split(":")[-1][:48]
+        return f"P1/ResidentMOS 异常断流：{len(fatal_hits)} 站报 {code}"
+    non_benign = [msg for msg in station_errors.values() if not any(b in msg for b in benign_subs)]
+    if len(non_benign) >= 10:
+        code = non_benign[0].split(":")[-1][:48]
+        return f"P1/ResidentMOS 大面积报错：{len(non_benign)} 站（{code}）"
+    if len(station_errors) >= 20:
+        code = next(iter(station_errors.values())).split(":")[-1][:48]
+        return f"P1/ResidentMOS 全网报错：{len(station_errors)} 站（{code}）"
+    mos_age_h = _age_hours(mos_status.get("at_utc"))
+    if mos_age_h is not None and mos_age_h * 3600.0 > 600.0:
+        return f"P1/ResidentMOS 状态已停更 {mos_age_h * 60.0:.0f} 分钟"
+    fr = status.get("fast_react")
+    fr_age_h = _age_hours(fr.get("at_utc")) if isinstance(fr, Mapping) else None
+    if fr_age_h is not None and fr_age_h * 3600.0 > 2400.0:
+        return f"P1 信封已断流 {fr_age_h * 60.0:.0f} 分钟无新提交"
+    if fr is None and started_h is not None and started_h * 3600.0 > 2400.0:
+        return f"P1 启动后已 {started_h * 60.0:.0f} 分钟零信封提交"
+    return None
+
+
 def _production_health(
-    status: Mapping[str, Any], no_p0: Sequence[Mapping[str, str]] = (),
+    status: Mapping[str, Any],
+    no_p0: Sequence[Mapping[str, str]] = (),
+    *,
+    mos_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Whether the pipeline is producing, not merely whether it is alive.
 
@@ -1013,9 +1075,14 @@ def _production_health(
             seen_at = status.get("heartbeat_at")
             if isinstance(seen_at, str) and len(seen_at) >= 16:
                 note += f"；状态快照 {seen_at[11:16]}Z"
+            mos_alert = _summarize_mos_p1_alert(status, mos_status)
+            blocked_lanes: list[str] = []
+            if mos_alert:
+                note = f"{mos_alert}；{note}"
+                blocked_lanes.append(mos_alert)
             return {
                 "production_health": (
-                    "red" if seconds is not None and seconds > 900.0
+                    "red" if (mos_alert or (seconds is not None and seconds > 900.0))
                     else ("amber" if overdue else "green")
                 ),
                 "production_note": note,
@@ -1023,7 +1090,7 @@ def _production_health(
                 "production_cycle_seconds": (
                     round(seconds, 1) if seconds is not None else None
                 ),
-                "production_blocked_lanes": [],
+                "production_blocked_lanes": blocked_lanes,
             }
         return {
             "production_health": "amber",
@@ -1185,6 +1252,11 @@ def _production_health(
             locked += 1
     notes: list[str] = []
     health = "green"
+    mos_alert = _summarize_mos_p1_alert(status, mos_status)
+    if mos_alert:
+        health = "red"
+        notes.append(mos_alert)
+        blocked.append(mos_alert)
     # A station with no P0 on its open day leads the line, named with its
     # reason and since when (user 2026-10-18): it is a whole station out,
     # not one scope among the cycle's ordinary waits.

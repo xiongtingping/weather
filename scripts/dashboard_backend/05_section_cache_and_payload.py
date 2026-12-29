@@ -2911,6 +2911,13 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
     if STATUS_JSON.is_file():
         try:
             status = json.loads(STATUS_JSON.read_text())
+            mos_status_doc = None
+            mos_status_path = ROOT / "data" / "mos_bayes_production" / "status.json"
+            if mos_status_path.is_file():
+                try:
+                    mos_status_doc = json.loads(mos_status_path.read_text())
+                except (ValueError, OSError):
+                    mos_status_doc = None
             worker = {
                 "heartbeat_at": status.get("heartbeat_at"),
                 "heartbeat_age_hours": _age_hours(
@@ -2924,10 +2931,14 @@ def _build_payload(conn: sqlite3.Connection, db: Path) -> dict[str, Any]:
                 # SSOT, and reading it here failed every page draw from
                 # 2026-10-18 01:31Z -- the board redrew that payload for two
                 # and a half days (user 2026-10-20 「改」).
-                **_production_health(status, _cached_section(
-                    "stations_without_p0", _stations_without_p0_section, conn,
-                    _unavailable=[],
-                )),
+                **_production_health(
+                    status,
+                    _cached_section(
+                        "stations_without_p0", _stations_without_p0_section, conn,
+                        _unavailable=[],
+                    ),
+                    mos_status=mos_status_doc,
+                ),
                 **_taf_capture_health(status),
                 **_nwp_rotation_health(status),
                 **_official_native_family_coverage(
