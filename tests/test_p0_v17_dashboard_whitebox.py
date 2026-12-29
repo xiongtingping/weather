@@ -281,5 +281,8 @@ console.log(JSON.stringify({heroHtml, modelsHtml, healthHtml}));
         assert tok in rendered["heroHtml"], tok
     for tok in ("≤5km保护", "天气", "B3a", "13km通量", "5km保护", "含天气核+B3a 净拉动"):
         assert tok in rendered["modelsHtml"], tok
+    assert 'class="sd-wx-tag is-' in rendered["modelsHtml"]
+    assert ">日历" in rendered["modelsHtml"]
+    assert ">60d" in rendered["modelsHtml"]
     for tok in ("天气相似核 &amp; B3a 远近端真值补偿激活审计", "账本 SHA256 已验", "4D·dT_adv 隔日变温激活 0%", "LTFM"):
         assert tok in rendered["healthHtml"], tok

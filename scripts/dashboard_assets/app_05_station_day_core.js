@@ -813,14 +813,16 @@ function sdNgrDetTable(day, G){
       : `<td class="mono" title="${sdEsc(maeTipParts.join(" · "))}">${sdTempDiff(Number(maeV), 2, day)}${wm.mae_source === "fleet" ? `<div class="muted sd-sub">全队</div>` : ""}</td>`;
     let calSub;
     if(hasV17 && hasStationOffsets){
-      const baseCls = baseCalOff > 0.005 ? "up" : (baseCalOff < -0.005 ? "down" : "flat");
+      const baseTone = baseCalOff > 0.005 ? "is-warm" : (baseCalOff < -0.005 ? "is-cool" : "is-flat");
+      const calTip = `日历底盘（L1 地形 ${sdTempSg(L1[p] || 0, 2, day)} ＋ L2 日历逐站偏置 ${sdTempSg(L2[p] || 0, 2, day)}）`;
+      const calTag = `<span class="sd-wx-tag ${baseTone}" title="${sdEsc(calTip)}">日历${sdTempDiffV(baseCalOff, 2, day)}</span>`;
       const wxTag = HProt[p]
         ? `<span class="sd-wx-tag is-prot" title="≤5km高分模型，100%豁免粗网格天气核平移">≤5km保护</span>`
         : `<span class="sd-wx-tag ${wxC > 0.005 ? "is-warm" : (wxC < -0.005 ? "is-cool" : "is-flat")}" title="v17.4 天气状态相似核平移">天气${sdTempDiffV(wxC, 2, day)}</span>`;
       const b3aTag = Math.abs(b3aC) > 1e-3
         ? ` <span class="sd-wx-tag ${b3aC > 0 ? "is-warm" : "is-cool"}" title="v17.5 B3a 远近端闭日真值残差补偿">B3a${sdTempDiffV(b3aC, 2, day)}</span>`
         : "";
-      calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)} · 日历<span class="${baseCls}">${sdTempDiffV(baseCalOff, 2, day)}</span> ${wxTag}${b3aTag}`;
+      calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)} · ${calTag} ${wxTag}${b3aTag}`;
     } else {
       calSub = `原 ${v == null ? "—" : sdTempV(v, 1, day)}${b == null ? "" : ` <span class="${b > 0 ? "up" : b < 0 ? "down" : "flat"}">${sdTempDiffV(b, 2, day)}</span>`}`;
     }
@@ -993,11 +995,16 @@ function sdModels(day){
     let calSub = "";
     if(hasEnsV17 && served && dispCentre != null){
       const base60d = rawMean != null ? (dispCentre - wxNet - b3aE - rawMean) : null;
+      const base60dTone = (base60d || 0) > 0.005 ? "is-warm" : ((base60d || 0) < -0.005 ? "is-cool" : "is-flat");
+      const base60dTip = `60d滚动日历底盘${Math.abs(boE) > 1e-4 ? `（含段/时次修正 ${sdTempSg(boE, 2, day)}）` : ""}`;
+      const base60dBadge = rawMean != null
+        ? `<span class="sd-wx-tag ${base60dTone}" title="${sdEsc(base60dTip)}">60d${sdTempDiffV(base60d || 0, 2, day)}</span> `
+        : "";
       const wxBadge = ensHProt[fam]
         ? `<span class="sd-wx-tag is-prot" title="5km高分集合，免粗网格天气核平移">5km保护</span>`
         : `<span class="sd-wx-tag ${wxNet > 0.005 ? "is-warm" : (wxNet < -0.005 ? "is-cool" : "is-flat")}" title="${sdEsc(`v17.4天气核 ${sdTempSg(wxRaw, 2, day)}${Math.abs(s3bDed) > 1e-3 ? `（同向S3b重叠核销 ${sdTempSg(-s3bDed, 2, day)} → 净移 ${sdTempSg(wxNet, 2, day)}）` : ""}`)}">天气${sdTempDiffV(wxNet, 2, day)}</span>`;
       const b3aBadge = Math.abs(b3aE) > 1e-3 ? ` <span class="sd-wx-tag ${b3aE > 0 ? "is-warm" : "is-cool"}" title="v17.5 B3a 远近端闭日真值残差补偿">B3a${sdTempDiffV(b3aE, 2, day)}</span>` : "";
-      calSub = `<div class="muted sd-sub">${rawMean != null ? `原 ${sdTempV(rawMean, 1, day)} · 60d<span class="${(base60d || 0) > 0.005 ? "up" : (base60d || 0) < -0.005 ? "down" : "flat"}">${sdTempDiffV(base60d || 0, 2, day)}</span> ` : ""}${wxBadge}${b3aBadge}</div>`;
+      calSub = `<div class="muted sd-sub">${rawMean != null ? `原 ${sdTempV(rawMean, 1, day)} · ${base60dBadge}` : ""}${wxBadge}${b3aBadge}</div>`;
     } else {
       calSub = rawMean != null
         ? `<div class="muted sd-sub">原 ${sdTempV(rawMean, 1, day)}${calOff == null ? "" : ` <span class="${calOff > 0 ? "up" : calOff < 0 ? "down" : "flat"}">${sdTempDiffV(calOff, 2, day)}</span>`}</div>`
