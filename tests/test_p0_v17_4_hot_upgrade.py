@@ -237,3 +237,126 @@ def test_p0_ngr_serve_v16_bit_exact_passthrough_and_v17_fail_closed_and_active()
     shape = 4.5 * np.cos(2.0 * np.pi * (hrs - 14.0) / 24.0)
     closed = P5_CURVE.build_arm04_closed_curve_24h(shape, e_p0_c=float(r17_act["mu_c"]))
     assert closed["closure_abs_c"] < 1e-6
+
+
+def test_s3b_decoupling_continuity_and_l1_terrain_no_double_count(tmp_path: Path) -> None:
+    import math
+    import sqlite3
+    from datetime import date, timedelta
+    from bayes_basket_target import native_ensemble_oos as OOS
+
+    # 1) _resolved_s3b_shift_c extracts ONLY soft-capped logloss_shift_c, never moment_bias_c (+2.33C NZWN base)
+    nzwn_bp = {
+        "bias_bin_cuts_c": [15.7, 16.8],
+        "bias_bin_shifts_c": [3.12, 3.15, 2.76],
+        "bias_c": 2.98,
+        "correction_form": "level_terciles_v1",
+        "fit_rule": "logloss_shrunk_v1",
+        "logloss_shift_c": 0.66,
+        "moment_bias_c": 2.32,
+    }
+    tot_bias = OOS._resolved_bias_c(18.7, nzwn_bp, soft_cap_llshift_c=0.40)
+    s3b_only = OOS._resolved_s3b_shift_c(nzwn_bp, soft_cap_llshift_c=0.40)
+    assert tot_bias > 2.40
+    assert abs(s3b_only - 0.40 * math.tanh(0.66 / 0.40)) < 1e-12
+    assert 0.0 < s3b_only < 0.40
+    assert OOS._resolved_s3b_shift_c({"bias_c": 2.5}, soft_cap_llshift_c=0.40) == 0.0
+
+    # 2) apply_s3b_overlap_deduct C^0 continuity at 0+, strict non-inverting monotonicity, & large-base guard
+    orig_mu = 20.85
+    # Even if s3b is +0.37C (or an oversize +2.80C), tiny +0.0001C shift MUST NOT invert downward!
+    for s3b_in in (0.37, 2.80):
+        mu_tiny_pos = PAS.apply_s3b_overlap_deduct(orig_mu - s3b_in, 0.0, 0.0001, orig_mu, 0.40)
+        mu_tiny_neg = PAS.apply_s3b_overlap_deduct(orig_mu - s3b_in, 0.0, -0.0001, orig_mu, 0.40)
+        assert abs(mu_tiny_pos - orig_mu) <= 0.0001 + 1e-12
+        assert abs(mu_tiny_neg - (orig_mu - 0.0001)) < 1e-12
+        assert mu_tiny_pos >= orig_mu
+    for db in (-0.8, -0.25, -0.05, 0.05, 0.25, 0.37, 0.65):
+        mu_out = PAS.apply_s3b_overlap_deduct(orig_mu - 0.30, 0.0, db, orig_mu, 0.40)
+        ratio = (mu_out - orig_mu) / db
+        assert -1e-12 <= ratio <= 1.0 + 1e-12
+
+    # 3) build_daily_analog_ledger_v17_4_ro subtracts L1 terrain offset from coarse det st_errs (zero L1 double-count)
+    sb_stub = {
+        "schema": PAS.STATIC_BASE_SCHEMA_V1,
+        "stations": {"NZWN": {"tz": "Pacific/Auckland", "ecmwf_2yr_ords": [], "ecmwf_2yr_eods": [], "ecmwf_2yr_errs": [], "ecmwf_2yr_x6": []}},
+    }
+    sb_stub["content_sha256"] = PAS.sha256_canonical_json(sb_stub)
+    sb_file = tmp_path / "sb.json"
+    sb_file.write_text(json.dumps(sb_stub), encoding="utf-8")
+
+    arch_db = tmp_path / "arch.sqlite"
+    con_a = sqlite3.connect(str(arch_db))
+    con_a.execute("CREATE TABLE reported_trajectory_observations (station_id TEXT, valid_at TEXT, source_lane TEXT, raw_text TEXT)")
+    con_a.commit()
+    con_a.close()
+    reg_db = tmp_path / "reg.sqlite"
+    con_r = sqlite3.connect(str(reg_db))
+    con_r.execute("CREATE TABLE calibration_regional_point_run (station_id TEXT, target_local_date TEXT, remaining_peak_complete INTEGER, hourly_c_json TEXT)")
+    con_r.commit()
+    con_r.close()
+
+    # Suppose L1(GFS, NZWN) = +1.50C and L2(GFS, NZWN) = +1.20C, and truth y_c == raw_gfs + L1 + L2 (zero weather anomaly!)
+    ref_d = date(2026, 12, 29)
+    sdays = {}
+    for k in range(1, 25):
+        ds = (ref_d - timedelta(days=k)).isoformat()
+        raw_gfs = 17.0
+        y_true = raw_gfs + 1.50 + 1.20
+        sdays[f"NZWN|{ds}"] = {
+            "y_c": y_true,
+            "records": [{
+                "station": "NZWN",
+                "day": ds,
+                "decision_at_utc": f"{ds}T02:00:00Z",
+                "band": "lt12",
+                "hours": 8.0,
+                "y_c": y_true,
+                "det": {"GFS": raw_gfs, "IFS_HRES": raw_gfs},
+                "moments": {"ECMWF": [y_true, 1.0]},
+            }],
+        }
+    rc_file = tmp_path / "rc.json"
+    rc_file.write_text(json.dumps({"schema": "p0_ngr_records_cache_v1", "station_days": sdays}), encoding="utf-8")
+
+    t_table = {
+        "schema": "listing_forecast_f_terrain_v1",
+        "lapse_c_per_km": 8.5,
+        "systems": {
+            NGR.SYSTEM_IDS["GFS"]: {"NZWN": {"offset_c": 1.50, "land_fraction": 1.0}},
+            NGR.SYSTEM_IDS["IFS_HRES"]: {"NZWN": {"offset_c": 1.50, "land_fraction": 1.0}},
+        },
+    }
+    fit_stub = {
+        "bias": {"GFS": 1.20, "IFS_HRES": 1.20},
+        "station_bias": {"GFS": {"NZWN": [1.20, 1.0]}, "IFS_HRES": {"NZWN": [1.20, 1.0]}},
+        "theta": list(NGR.initial_theta()),
+        "families": list(NGR.FAMILIES),
+    }
+    led_built = PAS.build_daily_analog_ledger_v17_4_ro(
+        static_base_path=sb_file,
+        archive_db_path=arch_db,
+        regional_db_path=reg_db,
+        records_cache_path=rc_file,
+        fit_v16_payload=fit_stub,
+        ref_day=ref_d.isoformat(),
+        tz_by_station={"NZWN": "Pacific/Auckland"},
+        terrain_table=t_table,
+        preloaded_station_days=sdays,
+    )
+    gfs_errs = led_built["stations"]["NZWN"]["model_pools_t4"]["GFS"]["errs"]
+    assert all(abs(e - 1.20) < 1e-6 for e in gfs_errs)
+    sh = PAS.compute_station_coarse_shifts_v17_4(
+        ledger=led_built,
+        station_id="NZWN",
+        target_day="2026-12-29",
+        decision_at_utc="2026-12-29T02:00:00Z",
+        fc_tmax_c=18.35,
+        dtr_fc_c=6.0,
+        sigma_ens_fc_c=1.0,
+        airmass_obs=None,
+        ens_fams=("ECMWF",),
+        det_prods=("GFS", "IFS_HRES"),
+    )
+    assert abs(sh["shifts"].get("GFS", 0.0)) < 1e-6
+    assert abs(sh["shifts"].get("IFS_HRES", 0.0)) < 1e-6

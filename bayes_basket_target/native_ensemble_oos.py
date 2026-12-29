@@ -2226,6 +2226,33 @@ def _resolved_bias_c(
     return raw_bias
 
 
+def _resolved_s3b_shift_c(
+    parameters: Mapping[str, Any],
+    *,
+    soft_cap_llshift_c: float | None = None,
+) -> float:
+    """Return ONLY the S3b ``logloss_shift_c`` refinement component (soft-capped when ``soft_cap_llshift_c`` is set).
+
+    Decouples the small S3b half-bucket logloss refinement (bounded inside ``(-cap, +cap)``)
+    from the large station/terrain ``moment_bias_c`` base offset so downstream ``v17`` overlap
+    deduction never mistakes total system bias for S3b.
+    """
+
+    ll_raw = parameters.get("logloss_shift_c")
+    if not (
+        isinstance(ll_raw, (int, float))
+        and not isinstance(ll_raw, bool)
+        and math.isfinite(float(ll_raw))
+    ):
+        return 0.0
+    ll_val = float(ll_raw)
+    if soft_cap_llshift_c is not None:
+        cap = float(soft_cap_llshift_c)
+        if math.isfinite(cap) and cap > 0.0:
+            return cap * math.tanh(ll_val / cap)
+    return ll_val
+
+
 def _corrected_center(
     mean: float,
     parameters: Mapping[str, Any],

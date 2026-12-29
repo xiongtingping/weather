@@ -107,6 +107,7 @@ from .native_ensemble_oos import (
     SINGLE_SYSTEM_KERNEL_RULES,
     _member_kernel_bandwidth_c,
     _resolved_bias_c,
+    _resolved_s3b_shift_c,
 )
 from .native_ensemble_training_facts import taf_restatement_is_current
 from .native_ensemble_authority import (
@@ -4986,6 +4987,7 @@ def compile_native_ensemble_p0(
     aggregator_strict_oos_proof_by_system: dict[str, dict[str, Any]] = {}
     calibrated_system_centers_c: dict[str, float] = {}
     system_bias_c: dict[str, float] = {}
+    system_s3b_shift_c: dict[str, float] = {}
     family_by_system: dict[str, str] = {}
     provisional_uncalibrated_system_ids: list[str] = []
     provisional_parameter_sources: dict[str, dict[str, Any]] = {}
@@ -5380,6 +5382,10 @@ def compile_native_ensemble_p0(
             raw_center + resolved_bias_c
         )
         system_bias_c[system_id] = resolved_bias_c
+        system_s3b_shift_c[system_id] = _resolved_s3b_shift_c(
+            bias_parameters,
+            soft_cap_llshift_c=v16_llshift_soft_cap_c,
+        )
         system_spread_factor[system_id] = float(
             json.loads(str(system_artifact[1]))["spread_factor"]
         )
@@ -5452,10 +5458,24 @@ def compile_native_ensemble_p0(
         # specimen above gives -- two peers handed ICON +3.09C where ICON's
         # own measurement was +1.29C.  A borrow from oneself cannot make
         # that error.  Uncapped: it is this system's own number.
+        raw_mean_prov = sum(raw_values) / len(raw_values)
+        provisional_s3b_c = 0.0
         if borrowed_own is not None:
-            provisional_bias_c = float(
-                borrowed_own["bias_parameters"].get("bias_c") or 0.0
-            )
+            own_bp = borrowed_own["bias_parameters"]
+            if isinstance(own_bp, Mapping) and ("bias_c" in own_bp or own_bp.get("correction_form")):
+                provisional_bias_c = _resolved_bias_c(
+                    raw_mean_prov,
+                    own_bp,
+                    soft_cap_llshift_c=v16_llshift_soft_cap_c,
+                )
+                provisional_s3b_c = _resolved_s3b_shift_c(
+                    own_bp,
+                    soft_cap_llshift_c=v16_llshift_soft_cap_c,
+                )
+            else:
+                provisional_bias_c = float(
+                    (own_bp.get("bias_c") if isinstance(own_bp, Mapping) else 0.0) or 0.0
+                )
             provisional_spread_factor = max(
                 1.0,
                 float(
@@ -5505,9 +5525,10 @@ def compile_native_ensemble_p0(
             },
         )
         calibrated_system_centers_c[system_id] = (
-            sum(raw_values) / len(raw_values) + provisional_bias_c
+            raw_mean_prov + provisional_bias_c
         )
         system_bias_c[system_id] = provisional_bias_c
+        system_s3b_shift_c[system_id] = provisional_s3b_c
         system_spread_factor[system_id] = provisional_spread_factor
         marker_identity: dict[str, Any] = {
             "provisional_uncalibrated_system": system_id,
@@ -5715,7 +5736,7 @@ def compile_native_ensemble_p0(
             full_day_replaced_systems if (v16_active and full_day_replaced_systems) else None
         ),
         decision_at_utc=decision_at_utc,
-        s3b_bias_by_system=(system_bias_c if v16_active else None),
+        s3b_bias_by_system=(system_s3b_shift_c if v16_active else None),
         ssot_conn=(conn if v16_active else None),
     )
     model_center_c = float(p0_ngr_receipt["mu_c"])

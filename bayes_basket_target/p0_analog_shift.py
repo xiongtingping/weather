@@ -358,16 +358,23 @@ def apply_s3b_overlap_deduct(
     orig_mu: float,
     soft_cap_c: float = 0.40,
 ) -> float:
-    """Apply coarse ensemble analog shift without double-counting P0 v16 S3b soft-cap."""
+    """Apply coarse ensemble analog shift without double-counting P0 v16 S3b soft-cap.
+
+    Guarantees C^0 continuity at ``delta_b == 0`` and strict non-inverting monotonicity
+    ``0 <= (mu_shifted - orig_mu) / delta_b <= 1`` (never double-compresses ``orig_mu``
+    through a second ``tanh`` and bounds ``s3b_v16`` inside ``[-soft_cap_c, +soft_cap_c]``).
+    """
+    db_f = float(delta_b)
+    orig_f = float(orig_mu)
+    if abs(db_f) <= _NUMERIC_EPS:
+        return orig_f
     base_cal = float(raw_mean) + float(b_cal)
-    s3b_v16 = float(orig_mu) - base_cal
-    if abs(float(delta_b)) <= _NUMERIC_EPS:
-        return float(orig_mu)
-    if s3b_v16 * float(delta_b) > 0.0:
-        rem = s3b_v16 - float(delta_b)
-        s3b_eff = float(soft_cap_c) * math.tanh(rem / float(soft_cap_c)) if (rem * s3b_v16 > 0.0) else 0.0
-        return float(base_cal + float(delta_b) + s3b_eff)
-    return float(orig_mu + float(delta_b))
+    cap = max(float(soft_cap_c), 0.0) if math.isfinite(float(soft_cap_c)) else 0.40
+    s3b_v16 = max(-cap, min(cap, orig_f - base_cal))
+    if s3b_v16 * db_f > 0.0:
+        net_db = math.copysign(max(0.0, abs(db_f) - abs(s3b_v16)), db_f)
+        return float(orig_f + net_db)
+    return float(orig_f + db_f)
 
 
 def sha256_canonical_json(payload: Mapping[str, Any]) -> str:
@@ -1332,6 +1339,7 @@ def build_daily_analog_ledger_v17_4_ro(
     tz_by_station: Mapping[str, str],
     terrain_table: Mapping[str, Any] | None = None,
     ssot_db_path: Path | str | None = None,
+    preloaded_station_days: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build daily ``analog_ledger_v17`` (v17.4 TARGET_4D + v17.5 B3a ``far/near`` truth-anchored residuals).
 
@@ -1345,8 +1353,11 @@ def build_daily_analog_ledger_v17_4_ro(
         raise ValueError("FAIL_CLOSED_P0_V17_4:static_base_sha256_or_schema_invalid")
 
     ref_ord = date.fromisoformat(str(ref_day)).toordinal()
-    rc_doc = json.loads(Path(records_cache_path).read_text(encoding="utf-8"))
-    rc_sdays: Mapping[str, Any] = rc_doc.get("station_days") or {}
+    if isinstance(preloaded_station_days, Mapping):
+        rc_sdays: Mapping[str, Any] = preloaded_station_days
+    else:
+        rc_doc = json.loads(Path(records_cache_path).read_text(encoding="utf-8"))
+        rc_sdays = rc_doc.get("station_days") or {}
     all_sts = sorted(set(sb["stations"].keys()) | set(tz_by_station.keys()))
     st_set = set(all_sts)
 
@@ -1666,7 +1677,16 @@ def build_daily_analog_ledger_v17_4_ro(
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                 vals_fc.append(float(v))
                 if y_ok and p in COARSE_GLOBAL_DET:
-                    st_errs.setdefault(st_u, {}).setdefault(p, {})[d_o] = y_f - float(v)
+                    if _ngr._product_retired_for_station(p, st_u) or _ngr.det_lsm_weight(p, st_u, t_table) <= 0.0:
+                        continue
+                    val_l1_p = float(v)
+                    if t_table is not None:
+                        sid_p = _ngr.SYSTEM_IDS.get(p)
+                        if sid_p:
+                            off_p = _terrain.offset_c(t_table, system_id=sid_p, station_id=st_u)
+                            if off_p is not None:
+                                val_l1_p += float(off_p)
+                    st_errs.setdefault(st_u, {}).setdefault(p, {})[d_o] = y_f - val_l1_p
         for fam, mv in (best_r.get("moments") or {}).items():
             if isinstance(mv, (list, tuple)) and len(mv) >= 1 and isinstance(mv[0], (int, float)) and math.isfinite(float(mv[0])):
                 vals_fc.append(float(mv[0]))
@@ -2130,6 +2150,7 @@ def explain_station_analog_whitebox(
     eff_prev_fc = prev_fc_tmax_c
     if eff_prev_fc is None and abs(float(x_t4[2])) > 1e-9:
         eff_prev_fc = float(x_t4[0] - x_t4[2])
+    has_known_anc = known_anc_did_c is not None and math.isfinite(float(known_anc_did_c))
     if airmass_obs is not None:
         coarse_res = compute_station_coarse_shifts_v17_4(
             ledger=ledger,
@@ -2145,10 +2166,10 @@ def explain_station_analog_whitebox(
             prev_fc_tmax_c=eff_prev_fc,
             prev_fc_source=prev_fc_source,
         )
-        db_anc_did = float(coarse_res.get("anc_did_c", 0.0))
+        db_anc_did = float(known_anc_did_c) if has_known_anc else float(coarse_res.get("anc_did_c", 0.0))
         tier1_det_out = coarse_res.get("tier1_detail")
     else:
-        db_anc_did = float(known_anc_did_c) if (known_anc_did_c is not None and math.isfinite(float(known_anc_did_c))) else 0.0
+        db_anc_did = float(known_anc_did_c) if has_known_anc else 0.0
         tier1_det_out = None
     b_cal_anc = _bcal(TIER1_ANCHOR_FAM)
 

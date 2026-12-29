@@ -358,7 +358,7 @@ def _apply_v16_s3b_cached(
         try:
             with P0_V16_S3B_MOMENTS_CACHE.open("rb") as fh:
                 cdoc = pickle.load(fh)
-            if isinstance(cdoc, dict) and cdoc.get("schema") == "p0_judge_v16_s3b_moments_v1":
+            if isinstance(cdoc, dict) and cdoc.get("schema") == "p0_judge_v16_s3b_moments_v2":
                 cached_map = dict(cdoc.get("entries") or {})
         except Exception:  # noqa: BLE001
             cached_map = {}
@@ -372,10 +372,6 @@ def _apply_v16_s3b_cached(
     if missing:
         m_start = min(str(r["day"]) for r in missing)
         m_end = max(str(r["day"]) for r in missing)
-        raw_bef = [
-            {str(fk): float(mv[0]) for fk, mv in (r.get("moments") or {}).items() if isinstance(mv, (list, tuple)) and mv}
-            for r in missing
-        ]
         v16_miss, _ = FPN._apply_v16_surgical_s3b_and_full_day_guard(
             missing,
             db=Path(db),
@@ -384,12 +380,12 @@ def _apply_v16_s3b_cached(
             zones=dict(zones),
             soft_cap_c=NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C,
         )
-        for r_aft, m_bef in zip(v16_miss, raw_bef):
+        for r_aft in v16_miss:
             rk = (str(r_aft["station"]).upper(), str(r_aft["day"]), str(r_aft.get("decision_at_utc") or ""))
             dmap = {
-                str(fk): float(mv[0]) - float(m_bef.get(str(fk), mv[0]))
-                for fk, mv in (r_aft.get("moments") or {}).items()
-                if isinstance(mv, (list, tuple)) and mv
+                str(fk): float(sv)
+                for fk, sv in (r_aft.get("_s3b_capped_by_fam") or {}).items()
+                if isinstance(sv, (int, float)) and math.isfinite(float(sv))
             }
             cached_map[rk] = ({str(fk): [float(mv[0]), float(mv[1])] for fk, mv in (r_aft.get("moments") or {}).items()}, dmap)
         if use_cache:
@@ -397,7 +393,7 @@ def _apply_v16_s3b_cached(
                 P0_V16_S3B_MOMENTS_CACHE.parent.mkdir(parents=True, exist_ok=True)
                 tmp_v = P0_V16_S3B_MOMENTS_CACHE.with_suffix(".pkl.tmp")
                 with tmp_v.open("wb") as fh:
-                    pickle.dump({"schema": "p0_judge_v16_s3b_moments_v1", "entries": cached_map}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+                    pickle.dump({"schema": "p0_judge_v16_s3b_moments_v2", "entries": cached_map}, fh, protocol=pickle.HIGHEST_PROTOCOL)
                 tmp_v.replace(P0_V16_S3B_MOMENTS_CACHE)
             except Exception:  # noqa: BLE001
                 pass
@@ -761,7 +757,9 @@ def run_strict_60d_p0_v17_7_walkforward(
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                 vals_fc.append(float(v))
                 if y_ok and p in PAS.COARSE_GLOBAL_DET:
-                    raw_err_by_sm_o[(st_u, p)][d_o] = y_f - float(v)
+                    off_static = static_det_l1_off.get((st_u, p))
+                    if off_static is not None:
+                        raw_err_by_sm_o[(st_u, p)][d_o] = y_f - (float(v) + off_static)
         for fam, mv in (best_r.get("moments") or {}).items():
             if isinstance(mv, (list, tuple)) and mv and math.isfinite(float(mv[0])):
                 vals_fc.append(float(mv[0]))

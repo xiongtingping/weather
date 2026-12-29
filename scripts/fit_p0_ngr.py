@@ -2405,6 +2405,7 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
         is_post_mid_dec = bool(ds_dt is not None and dec_dt is not None and dec_dt > ds_dt)
 
         m_out: dict[str, list[float]] = {}
+        s3b_capped_out: dict[str, float] = {}
         for fam, mv in (r.get("moments") or {}).items():
             orig_mu, orig_sd = float(mv[0]), float(mv[1])
             if fam not in sys_by_fam or ds_dt is None:
@@ -2436,7 +2437,9 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
             ll_shift = float(bp.get("logloss_shift_c") or 0.0)
             if abs(ll_shift) > soft_cap_c:
                 n_ll_capped += 1
-            dcap = NGR.soft_cap_llshift_c(ll_shift, cap_c=soft_cap_c) - ll_shift
+            s3b_capped = NGR.soft_cap_llshift_c(ll_shift, cap_c=soft_cap_c)
+            s3b_capped_out[fam] = round(float(s3b_capped), 4)
+            dcap = s3b_capped - ll_shift
             mu_fd = rm_raw + b_served
             sd_v = orig_sd
             if is_post_mid_dec and (orig_mu < mu_fd - 1.5 or (orig_sd < 0.45 and abs(orig_mu - mu_fd) > 1.5)):
@@ -2450,6 +2453,7 @@ def _apply_v16_surgical_s3b_and_full_day_guard(
             m_out[fam] = [round(mu_v, 4), round(sd_v, 4)]
         nr = dict(r)
         nr["moments"] = m_out
+        nr["_s3b_capped_by_fam"] = s3b_capped_out
         out_records.append(nr)
 
     del sys_art_idx, fd_runs
@@ -2692,6 +2696,49 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
         from bayes_basket_target import p0_analog_shift as PAS  # noqa: PLC0415
 
         t_led = time.time()
+        led_lo_iso = (today - timedelta(days=145)).isoformat()
+        older_raw: list[dict] = []
+        if is_prod_db and rec_cache:
+            for key_sd, sd_entry in rec_cache.items():
+                if not isinstance(sd_entry, Mapping):
+                    continue
+                rlist_c = sd_entry.get("records")
+                if not isinstance(rlist_c, list) or not rlist_c:
+                    continue
+                st_c, d_c = (str(key_sd).split("|", 1) if "|" in str(key_sd) else (str(rlist_c[0].get("station") or ""), str(rlist_c[0].get("day") or "")))
+                if led_lo_iso <= d_c < start:
+                    yc_v = sd_entry.get("y_c")
+                    for r_old in rlist_c:
+                        if isinstance(r_old, Mapping):
+                            rc_copy = dict(r_old)
+                            if rc_copy.get("y_c") is None and yc_v is not None:
+                                rc_copy["y_c"] = float(yc_v)
+                            older_raw.append(rc_copy)
+        older_v16: list[dict] = []
+        if older_raw:
+            older_raw.sort(key=lambda r: (str(r["station"]), str(r["day"]), str(r["decision_at_utc"])))
+            older_end_iso = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
+            older_v16, _ = _apply_v16_surgical_s3b_and_full_day_guard(
+                older_raw,
+                db=db,
+                start=led_lo_iso,
+                end=older_end_iso,
+                zones=zones,
+                soft_cap_c=NGR.HALF_BUCKET_LLSHIFT_SOFT_CAP_C,
+            )
+        preloaded_sdays: dict[str, dict[str, Any]] | None = None
+        combined_led_recs = older_v16 + list(records)
+        if combined_led_recs:
+            preloaded_sdays = {}
+            for r_v16 in combined_led_recs:
+                k_sd = f"{r_v16['station']}|{r_v16['day']}"
+                blk = preloaded_sdays.get(k_sd)
+                if blk is None:
+                    blk = {"y_c": r_v16.get("y_c"), "records": []}
+                    preloaded_sdays[k_sd] = blk
+                elif blk.get("y_c") is None and r_v16.get("y_c") is not None:
+                    blk["y_c"] = r_v16.get("y_c")
+                blk["records"].append(r_v16)
         ledger = PAS.build_daily_analog_ledger_v17_4_ro(
             static_base_path=NGR.STATIC_BASE_PATH_V17,
             archive_db_path=NGR._DEFAULT_ARCHIVE_DB_PATH,
@@ -2702,6 +2749,7 @@ def fit(db: Path, *, now: datetime, stations: list[str] | None, days: int, v16: 
             tz_by_station=zones,
             terrain_table=terrain_table,
             ssot_db_path=DB,
+            preloaded_station_days=preloaded_sdays,
         )
         _write(NGR.ANALOG_LEDGER_PATH_V17, ledger)
         payload_out["analog_ledger_path"] = str(NGR.ANALOG_LEDGER_PATH_V17)

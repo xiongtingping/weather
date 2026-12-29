@@ -2458,6 +2458,10 @@ def serve(
         adj_moments = dict(adj_moments)
         ens_net_v17_shifts_c: dict[str, float] = {}
         ens_s3b_deduct_c: dict[str, float] = {}
+        ens_s3b_by_fam_c: dict[str, float] = {}
+        for fam_k, svals in s3b_by_fam.items():
+            if svals:
+                ens_s3b_by_fam_c[fam_k] = round(float(np.mean(svals)), 4)
         for fam_k, delta_c in v17_shifts.items():
             if fam_k in _pas.CANONICAL_6_FAMS and fam_k in adj_moments:
                 orig_mu, orig_sd = float(adj_moments[fam_k][0]), float(adj_moments[fam_k][1])
@@ -2480,6 +2484,8 @@ def serve(
                 adj_moments[fam_k] = (orig_mu + delta_c, orig_sd)
         if isinstance(v17_diag, dict):
             v17_diag["ens_net_v17_shifts_c"] = dict(sorted(ens_net_v17_shifts_c.items()))
+            if ens_s3b_by_fam_c:
+                v17_diag["ens_s3b_by_fam_c"] = dict(sorted(ens_s3b_by_fam_c.items()))
             if ens_s3b_deduct_c:
                 v17_diag["ens_s3b_overlap_deduct_c"] = dict(sorted(ens_s3b_deduct_c.items()))
     L = lead_covariate(hours_to_settlement)
