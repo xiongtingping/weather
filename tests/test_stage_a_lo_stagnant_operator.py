@@ -126,6 +126,24 @@ def test_lo_stagnant_wspd_3p2_parity_sister_invariance_and_fail_closed() -> None
         assert float(np.max(np.abs(p_stg[i] - p_sc))) < 1e-12
         assert float(np.max(np.abs(x_stg[i] - x_sc))) < 1e-12
 
+    # Also verify `floor07_wspd_3p2` (`0.70 + 0.60 / (1 + (u/3.2)^2)`) radiative optical-blocking floor `[0.70, 1.30]`
+    p_f07, x_f07 = ortho_ops.apply_v36_4_ortho_vec(phis, xscs, lo_stagnant_mode="floor07_wspd_3p2", wspd_obs_ms=np.array(wspds), **common)
+    assert np.array_equal(x_leg, x_f07)
+    for j in range(29):
+        if j != 16:
+            assert np.array_equal(p_leg[:, j], p_f07[:, j])
+    expected_f07 = [1.30, 0.70 + 0.60 / 1.25, 1.00, 0.70 + 0.60 / 5.0, 1.00]
+    cfg_f07 = dict(cfg_stg, lo_stagnant_mode="floor07_wspd_3p2")
+    for i, (ws_v, mult) in enumerate(zip(wspds, expected_f07)):
+        assert math.isclose(float(p_f07[i, 16]), float(p_leg[i, 16]) * mult, rel_tol=0.0, abs_tol=1e-12)
+        p_sc7, _ = ortho_ops.apply_v36_4_ortho_scalar(
+            phis[i], xscs[i], tau_orig=0.42, rem=0.58, metar_only=False, cfg=cfg_f07,
+            t_dev_eff=-1.1, ua_adv_raw=-0.5, rh_obs_pct=78.0, lo_6h=0.20,
+            hours_to_peak=-0.3, dt_1h_c=0.2, cool_rmax_c=0.1, solar_elev_deg=28.0,
+            wspd_obs_ms=(None if math.isnan(ws_v) else ws_v),
+        )
+        assert float(np.max(np.abs(p_f07[i] - p_sc7))) < 1e-12
+
     with pytest.raises(ValueError, match="Unknown lo_stagnant_mode"):
         ortho_ops.apply_v36_4_ortho_scalar(
             phis[0], xscs[0], tau_orig=0.42, rem=0.58, metar_only=False,

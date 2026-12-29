@@ -51,13 +51,14 @@ VALID_UPWIND_KT_MODES: tuple[str, ...] = ("legacy", "gsol_40km")
 VALID_PEAK_BRAKE_MODES: tuple[str, ...] = ("legacy", "v9_slope", "v7_sun10_crest", "v7_sun10_crest_elev")
 VALID_FAST4_NWP_MODES: tuple[str, ...] = ("legacy", "fut_med", "rem_med")
 VALID_POST_PK_ADV_MODES: tuple[str, ...] = ("legacy", "tanh_1p5")
-VALID_LO_STAGNANT_MODES: tuple[str, ...] = ("legacy", "wspd_3p2")
+VALID_LO_STAGNANT_MODES: tuple[str, ...] = ("legacy", "wspd_3p2", "floor07_wspd_3p2")
 ORTHO_V37_2_SCHEMA: str = "stage_a_v37_2_ortho_operators_v1"
 ORTHO_V37_4_SCHEMA: str = "stage_a_v37_4_ortho_operators_v1"
 ORTHO_V37_5_SCHEMA: str = "stage_a_v37_5_ortho_operators_v1"
 ORTHO_V38_2_SCHEMA: str = "stage_a_v38_2_ortho_operators_v1"
 POST_PK_ADV_TANH_SCALE: float = 1.50
 LO_STAGNANT_WSPD_SCALE_MS: float = 3.20
+LO_STAGNANT_OPTICAL_FLOOR: float = 0.70
 PEAK_BRAKE_ELEV_SCALE_M: float = 1200.0
 CLR_CP_TDEV_SCALE_C: float = 2.0
 
@@ -522,11 +523,15 @@ def apply_v36_4_ortho_vec(
         )
     # Applied strictly AFTER all sister operators (`g_reb`, `cap_lock`, `phi[18] nobase`, `clr_cp`, `peak_brake`)
     # read raw `lo_unit`, keeping every sister channel 100% invariant.
-    if lo_stagnant_mode == "wspd_3p2":
+    if lo_stagnant_mode in ("wspd_3p2", "floor07_wspd_3p2"):
         if wspd_obs_ms is not None:
             ws_a = np.asarray(wspd_obs_ms, dtype=np.float64)
             w_ok = np.where(np.isfinite(ws_a), np.maximum(0.0, ws_a), LO_STAGNANT_WSPD_SCALE_MS)
-            phi[:, 16] = phi[:, 16] * (2.0 / (1.0 + (w_ok / LO_STAGNANT_WSPD_SCALE_MS) ** 2))
+            if lo_stagnant_mode == "floor07_wspd_3p2":
+                fl_opt = LO_STAGNANT_OPTICAL_FLOOR
+                phi[:, 16] = phi[:, 16] * (fl_opt + 2.0 * (1.0 - fl_opt) / (1.0 + (w_ok / LO_STAGNANT_WSPD_SCALE_MS) ** 2))
+            else:
+                phi[:, 16] = phi[:, 16] * (2.0 / (1.0 + (w_ok / LO_STAGNANT_WSPD_SCALE_MS) ** 2))
 
     return phi, xsc
 

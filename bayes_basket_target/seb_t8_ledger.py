@@ -225,7 +225,7 @@ def resolve_t8_channel_catalog(artifact: Mapping[str, Any] | None) -> dict[int, 
         catalog[6] = ("traj_base_c", "过峰波峰过冲刹车")
     if str(ortho_cfg.get("fast4_nwp_mode") or "legacy") != "legacy":
         catalog[4] = ("traj_base_c", "日内快报NWP余窗修正")
-    if str(ortho_cfg.get("lo_stagnant_mode") or "legacy") == "wspd_3p2":
+    if str(ortho_cfg.get("lo_stagnant_mode") or "legacy") in ("wspd_3p2", "floor07_wspd_3p2"):
         catalog[16] = ("sw_rad_c", "静风滞留低云压温")
 
     return catalog

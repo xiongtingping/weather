@@ -2418,6 +2418,8 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
             eff_mean_slot_specs.append((idx, code, "退役冻结", "晚时段预报残余温升衰减（v37.3 原地冻结退役）", "=0"))
         elif ortho_enabled and idx == 13 and phi13_tier_a:
             eff_mean_slot_specs.append((idx, code, ch, "晚时段预报残余温升衰减 (×τ · TIER_A)", bnd))
+        elif ortho_enabled and idx == 16 and lo_stagnant_mode == "floor07_wspd_3p2":
+            eff_mean_slot_specs.append((idx, "low_obs_stagnant", ch, "光学保底静风低云压温 lo·(0.7+0.6/(1+(u/3.2)²))·act", "<=0"))
         elif ortho_enabled and idx == 16 and lo_stagnant_mode == "wspd_3p2":
             eff_mean_slot_specs.append((idx, "low_obs_stagnant", ch, "静风滞留低云压温 lo·2/(1+(u/3.2)²)·act", "<=0"))
         elif ortho_enabled and idx == 18 and phi18_mode == "nobase":
@@ -2695,7 +2697,10 @@ def _collect_seb_bayes_whitebox(cfg: Mapping[str, Any]) -> dict[str, Any]:
         n_st = len(st_seas_map)
         if n_st >= 20 and len(u_vals) <= min(16, max(3, n_st // 3)):
             return "A"
-        two_s = [sm for sm in st_seas_map.values() if len(sm) >= 2]
+        two_s = [
+            sm for st, sm in st_seas_map.items()
+            if len(sm) >= 2 and (st != "KDEN" or "KBKF" not in st_seas_map)
+        ]
         if two_s and sum(1 for sm in two_s if (max(sm.values()) - min(sm.values())) <= 1e-6) >= int(0.90 * len(two_s)):
             return "S"
         return "SS"
