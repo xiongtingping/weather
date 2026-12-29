@@ -1003,6 +1003,7 @@ def _schedule_native_iodc_swr(config):
         return
     now = datetime.now(timezone.utc)
     hours_utc: set[datetime] = set()
+    any_active_day = False
     for station, scope in (config.get('stations') or {}).items():
         if not isinstance(scope, dict) or (
             scope.get('satellite_product') != iodc.NATIVE_PRODUCT
@@ -1016,6 +1017,8 @@ def _schedule_native_iodc_swr(config):
         local = now.astimezone(zone)
         if local.hour < 5:
             continue
+        if local.hour <= 17:
+            any_active_day = True
         day_start = datetime.combine(local.date(), datetime.min.time(), zone)
         for h in range(6, min(max(local.hour, 6), 17) + 1):
             interval_start = (day_start + timedelta(hours=h - 1)).astimezone(timezone.utc)
@@ -1029,6 +1032,8 @@ def _schedule_native_iodc_swr(config):
                         hours_utc.add(hi_hr)
     if hours_utc:
         iodc.prefetch_physical_hours(sorted(hours_utc))
+    if any_active_day:
+        iodc.prefetch_intra_hour_scans(now)
 
 
 def _schedule_native_himawari_l1b_swr(config):

@@ -440,3 +440,66 @@ def test_v3_invert_heliosat_swr_finite_nonnegative_and_clear_vs_cloudy_monotonic
     cs_nz, _ = hima.solar_geometry(-41.331, 174.806, dt_nz)
     sw_nz = hima.invert_heliosat_swr("NZWN", 0.18 * cs_nz, -41.331, 174.806, dt_nz)
     assert 600.0 < sw_nz < 1200.0
+
+
+def test_himawari_overdue_partial_hour_solar_scaling_and_zero_frame_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When NOAA AWS S3 permanently omits 4/6 scans (404 missing_scans, 0 transient errors)
+    past the overdue cutoff (+37.5m after :50Z), capture_physical_hour scales surviving
+    daytime scans by 6-slot clear-sky GHI ratio, while 0 daytime scans fails closed."""
+    start = datetime(2026, 12, 16, 1, 0, tzinfo=timezone.utc)  # ZSPD 09:00..09:50 CST rising sun
+    late_now = datetime(2026, 12, 16, 2, 45, tzinfo=timezone.utc)
+
+    class _LateDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return late_now if tz else late_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(hima, "datetime", _LateDT)
+    monkeypatch.setattr(hima, "CACHE_PATH", tmp_path / "himawari_l1b.json")
+
+    c_sh = hima.station_coordinates("ZSPD")
+    lat_sh, lon_sh = float(c_sh["latitude"]), float(c_sh["longitude"])
+    elev_sh = hima._station_elevation_m("ZSPD")
+
+    def _g_sh(m_min: int) -> float:
+        csz, e0 = hima.solar_geometry(lat_sh, lon_sh, start.replace(minute=m_min))
+        return hima.clear_sky_ghi_ineichen(csz, e0, hima.LINKE_TURBIDITY, elevation_m=elev_sh)
+
+    def _partial_2scan_fetch(dt_utc: datetime, *, stations, fetcher=None):
+        if dt_utc.minute not in (0, 10):
+            raise FileNotFoundError(f"missing_{dt_utc:%H%M}")
+        return {
+            "scan_utc": hima._scan_key(dt_utc),
+            "segments": [{"segment": "S0310"}],
+            "missing_segments": [],
+            "failed_segments": [],
+            "request_started_at_utc": "2026-12-16T02:44:00Z",
+            "response_completed_at_utc": "2026-12-16T02:44:05Z",
+            "values": {"ZSPD": round(0.75 * _g_sh(dt_utc.minute), 2)},
+            "grid_meta": {"ZSPD": {"latitude": lat_sh, "longitude": lon_sh}},
+        }
+
+    monkeypatch.setattr(hima, "fetch_frame", _partial_2scan_fetch)
+    committed = []
+
+    class _FakeStore:
+        def commit(self, *args, **kwargs):
+            committed.append(kwargs)
+            return {"fact": {"fact_key_sha256": "abcd1234"}}
+
+    res = hima.capture_physical_hour(start, stations=("ZSPD",), store=_FakeStore())
+    assert res is not None and res["status"] == "committed"
+    expected_full_6slot = 0.75 * (sum(_g_sh(m) for m in hima.FRAME_MINUTES) / 6.0)
+    raw_early_mean = 0.5 * (0.75 * _g_sh(0) + 0.75 * _g_sh(10))
+    assert res["values"]["ZSPD"] > raw_early_mean + 20.0
+    assert abs(res["values"]["ZSPD"] - expected_full_6slot) <= 1.0
+    assert committed[0]["quantity"]["sampling_definition"] == (
+        "hourly_solar_scaled_partial_6_b02_scans_00_to_50_heliosat2_v1"
+    )
+
+    # 0 daytime frames on an overdue daytime hour must still fail closed (return None)
+    monkeypatch.setattr(hima, "fetch_frame", lambda dt_utc, *, stations, fetcher=None: (_ for _ in ()).throw(FileNotFoundError("all_missing")))
+    assert hima.capture_physical_hour(start, stations=("ZSPD",), store=_FakeStore()) is None
+

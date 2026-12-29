@@ -199,19 +199,32 @@ def _key(hour: datetime) -> str:
     return hour_start(hour).strftime("%Y-%m-%dT%H:00Z")
 
 
+CONNECT_TIMEOUT_SECONDS = 10
+
+
 def _curl(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
     # Launchd services export ALL_PROXY=http://127.0.0.1:1082 for HTTPS, which
-    # breaks implicit FTPS data channels on curl. Try direct first, then proxy.
+    # breaks implicit FTPS data channels on curl unless --proxytunnel (-p) is used.
+    # Try direct first with bounded connect timeout, then proxy tunnel.
+    ct = str(min(CONNECT_TIMEOUT_SECONDS, max(2, int(timeout))))
     direct = subprocess.run(
-        ["curl", "--noproxy", "*", "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args],
+        [
+            "curl", "--noproxy", "*", "--connect-timeout", ct,
+            "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args,
+        ],
         capture_output=True, timeout=timeout + 15, check=False,
     )
     if direct.returncode == 0:
         return direct
-    if not (os.environ.get("ALL_PROXY") or os.environ.get("all_proxy")):
+    proxy_url = str(os.environ.get("ALL_PROXY") or os.environ.get("all_proxy") or "").strip()
+    if not proxy_url:
         return direct
+    proxy_flags = ["-p"] if proxy_url.lower().startswith(("http://", "https://")) else []
     return subprocess.run(
-        ["curl", "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args],
+        [
+            "curl", *proxy_flags, "--connect-timeout", ct,
+            "--netrc", "--cacert", str(CA_FILE), "-sS", "-m", str(timeout), *args,
+        ],
         capture_output=True, timeout=timeout + 15, check=False,
     )
 

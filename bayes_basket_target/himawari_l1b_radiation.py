@@ -814,7 +814,7 @@ def capture_physical_hour(
     if end > now_dt:
         return None
 
-    per_station_vals: dict[str, list[float]] = {sid: [] for sid in stations}
+    per_station_pts: dict[str, list[tuple[int, float]]] = {sid: [] for sid in stations}
     frame_records: list[dict[str, Any]] = []
     stations_meta: dict[str, dict[str, Any]] = {}
     missing_scans: list[str] = []
@@ -838,7 +838,7 @@ def capture_physical_hour(
             decoded_values[sid] = {"swr": 0.0}
         sampling_def = "solar_below_horizon_zero_swr"
     else:
-        uncached_slots: list[tuple[datetime, str, dict[str, float | None] | None, tuple[str, ...]]] = []
+        uncached_slots: list[tuple[int, datetime, str, dict[str, float | None] | None, tuple[str, ...]]] = []
         for m in FRAME_MINUTES:
             fdt = start + timedelta(minutes=m)
             skey = _scan_key(fdt)
@@ -857,18 +857,18 @@ def capture_physical_hour(
                 for sid in stations:
                     v = cached_vals.get(sid)
                     if v is not None:
-                        per_station_vals[sid].append(float(v))
+                        per_station_pts[sid].append((m, float(v)))
                 continue
-            uncached_slots.append((fdt, skey, cached_vals, missing_stations))
+            uncached_slots.append((m, fdt, skey, cached_vals, missing_stations))
 
-        def _fetch_slot(slot: tuple[datetime, str, dict[str, float | None] | None, tuple[str, ...]]):
-            fdt, skey, cached_vals, missing_stations = slot
+        def _fetch_slot(slot: tuple[int, datetime, str, dict[str, float | None] | None, tuple[str, ...]]):
+            m_val, fdt, skey, cached_vals, missing_stations = slot
             try:
-                return fdt, skey, cached_vals, fetch_frame(fdt, stations=missing_stations, fetcher=fetcher), False, None
+                return m_val, fdt, skey, cached_vals, fetch_frame(fdt, stations=missing_stations, fetcher=fetcher), False, None
             except FileNotFoundError:
-                return fdt, skey, cached_vals, None, True, None
+                return m_val, fdt, skey, cached_vals, None, True, None
             except Exception as exc:  # noqa: BLE001
-                return fdt, skey, cached_vals, None, False, exc
+                return m_val, fdt, skey, cached_vals, None, False, exc
 
         if fetcher is _http_get and len(uncached_slots) > 1:
             workers = min(FRAME_FETCH_CONCURRENCY, len(uncached_slots))
@@ -880,7 +880,7 @@ def capture_physical_hour(
         errored_scans: list[str] = []
         partial_segment_scans: list[str] = []
         last_slot_err: Exception | None = None
-        for _fdt, skey, cached_vals, fres, is_missing, slot_err in fetched_slots:
+        for m, _fdt, skey, cached_vals, fres, is_missing, slot_err in fetched_slots:
             if is_missing or slot_err is not None or fres is None:
                 if cached_vals:
                     partial_segment_scans.append(skey)
@@ -888,7 +888,7 @@ def capture_physical_hour(
                     for sid in stations:
                         v = cached_vals.get(sid)
                         if v is not None:
-                            per_station_vals[sid].append(float(v))
+                            per_station_pts[sid].append((m, float(v)))
                 elif is_missing:
                     missing_scans.append(skey)
                 else:
@@ -918,12 +918,13 @@ def capture_physical_hour(
             for sid in stations:
                 v = merged_vals.get(sid)
                 if v is not None:
-                    per_station_vals[sid].append(float(v))
+                    per_station_pts[sid].append((m, float(v)))
 
         if errored_scans and not frame_records and not newly_decoded_frames and last_slot_err is not None:
             raise last_slot_err
 
         last_frame_dt = start + timedelta(minutes=FRAME_MINUTES[-1])
+        is_overdue = now_dt >= (last_frame_dt + PUBLISH_AFTER_FRAME + timedelta(minutes=25))
         present_scans = [str(r.get("scan_utc") or "") for r in frame_records if r.get("scan_utc")]
         latest_present_scan = max(present_scans) if present_scans else ""
         # If every missing scan is strictly older than an already-published later scan
@@ -951,7 +952,7 @@ def capture_physical_hour(
             }
         if (
             (errored_scans or (missing_scans and not only_skipped_earlier_scans))
-            and now_dt < last_frame_dt + PUBLISH_AFTER_FRAME + timedelta(minutes=25)
+            and not is_overdue
         ):
             return {
                 "status": "waiting_frames",
@@ -960,12 +961,32 @@ def capture_physical_hour(
             }
 
         decoded_values = {}
+        used_solar_scaled = False
         for sid in stations:
-            arr = per_station_vals[sid]
-            if len(arr) >= MIN_VALID_FRAMES:
-                decoded_values[sid] = {"swr": round(sum(arr) / len(arr), 2)}
+            pts = per_station_pts[sid]
+            if len(pts) >= MIN_VALID_FRAMES:
+                decoded_values[sid] = {"swr": round(sum(v for _, v in pts) / len(pts), 2)}
             elif all(_is_station_night(sid, start + timedelta(minutes=m)) for m in FRAME_MINUTES):
                 decoded_values[sid] = {"swr": 0.0}
+            elif is_overdue and missing_scans and not errored_scans and pts:
+                c = station_coordinates(sid)
+                slat, slon = float(c["latitude"]), float(c["longitude"])
+                elev_m = _station_elevation_m(sid)
+
+                def _g_at(m_min: int) -> float:
+                    csz, e0 = solar_geometry(slat, slon, start + timedelta(minutes=m_min))
+                    return clear_sky_ghi_ineichen(csz, e0, LINKE_TURBIDITY, elevation_m=elev_m)
+
+                swr_sum = sum(v for _, v in pts)
+                g_obs_sum = sum(_g_at(m) for m, _ in pts)
+                g_all_mean = sum(_g_at(m) for m in FRAME_MINUTES) / len(FRAME_MINUTES)
+                if g_obs_sum >= 5.0 and g_all_mean > 0.0:
+                    kt_eff = min(1.35, max(0.0, swr_sum / g_obs_sum))
+                    scaled = round(min(1500.0, max(0.0, g_all_mean * kt_eff)), 2)
+                else:
+                    scaled = round(swr_sum / len(pts), 2)
+                decoded_values[sid] = {"swr": scaled}
+                used_solar_scaled = True
         if not decoded_values:
             return None
         for sid in decoded_values:
@@ -980,7 +1001,11 @@ def capture_physical_hour(
         now_u = _utc_iso(datetime.now(timezone.utc))
         req_started = req_started or now_u
         resp_completed = resp_completed or now_u
-        sampling_def = "hourly_mean_of_6_b02_scans_00_to_50_heliosat2_v1"
+        sampling_def = (
+            "hourly_solar_scaled_partial_6_b02_scans_00_to_50_heliosat2_v1"
+            if used_solar_scaled
+            else "hourly_mean_of_6_b02_scans_00_to_50_heliosat2_v1"
+        )
 
     raw_doc = {
         "schema": "himawari_l1b_heliosat_hour_evidence_v1",
@@ -1157,7 +1182,10 @@ def prefetch_physical_hours(hours_utc: list[datetime]) -> None:
         to_enqueue: list[datetime] = []
         for dt in hours_utc:
             start = dt.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-            if start + PUBLISH_AFTER_HOUR_START > now_dt:
+            min_ready = start + (
+                timedelta(hours=1) if _is_hour_pure_night(EAST_ASIA_STATIONS, start) else PUBLISH_AFTER_HOUR_START
+            )
+            if min_ready > now_dt:
                 continue
             hkey = _hour_key(start)
             row = hours_map.get(hkey)

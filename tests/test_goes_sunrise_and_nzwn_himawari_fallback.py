@@ -373,3 +373,156 @@ def test_evening_metar_only_degraded_station_wakes_immediately_on_satellite_reco
     assert "KLGA" in r._obs_woken
 
 
+def test_goes_dual_satellite_cross_bucket_failover_and_limb_rejection(tmp_path, monkeypatch) -> None:
+    """When primary GOES-19 has a complete overdue L2 outage, Americas stations (e.g. KDEN/KLGA)
+    automatically fail over to sibling GOES-18 while keeping official NOAA_GOES_ABI_L2_DSRF schema;
+    far-west NZWN on GOES-18 never queries GOES-19 past the Earth limb."""
+    from bayes_basket_target.physical_source_receipts import PhysicalSourceStore
+
+    c_den = station_coordinates("KDEN")
+    lat_den, lon_den = float(c_den["latitude"]), float(c_den["longitude"])
+    c_nz = station_coordinates("NZWN")
+    assert goes._goes_bucket_covers(goes.BUCKET_WEST, lat_den, lon_den) is True
+    assert goes._goes_bucket_covers(goes.BUCKET_EAST, float(c_nz["latitude"]), float(c_nz["longitude"])) is False
+
+    start = datetime(2026, 12, 28, 19, 0, tzinfo=timezone.utc)
+    scans_18 = [
+        (start.replace(minute=m, second=15), f"ABI-L2-DSRF/2026/362/19/g18_{m:02d}.nc", 1200)
+        for m in goes.FRAME_MINUTES
+    ]
+    buckets_queried: list[str] = []
+
+    def _fake_list(bucket: str, dt: datetime, prod: str):
+        buckets_queried.append(bucket)
+        return [] if bucket == goes.BUCKET_EAST else scans_18
+
+    monkeypatch.setattr(goes, "_list_hour_scans", _fake_list)
+    monkeypatch.setattr(
+        goes,
+        "_read_dsr_scan_key",
+        lambda bucket, key, size, lat_a, lon_a, **kw: {
+            "bucket": bucket,
+            "s3_key": key,
+            "s3_object_bytes": size,
+            "grid_row": 150,
+            "grid_column": 300,
+            "valid_pixels": 25,
+            "swr_wm2": 480.0,
+            "request_started_at_utc": "2026-12-28T20:30:00.000000Z",
+            "response_completed_at_utc": "2026-12-28T20:30:01.000000Z",
+        },
+    )
+
+    # 1) Inside normal publish window (+70m < +81m): does NOT switch away from primary GOES-19 yet
+    early_now = datetime(2026, 12, 28, 20, 10, tzinfo=timezone.utc)
+
+    class _EarlyDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return early_now if tz else early_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(goes, "datetime", _EarlyDT)
+    assert goes._read_dsr_hour_with_meta(lat_den, lon_den, start, station="KDEN") is None
+    assert buckets_queried == [goes.BUCKET_EAST]
+
+    # 2) Past overdue cutoff (+90m >= +81m): fails over to GOES-18 and commits valid official fact
+    buckets_queried.clear()
+    late_now = datetime(2026, 12, 28, 20, 30, 5, tzinfo=timezone.utc)
+
+    class _LateDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return late_now if tz else late_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(goes, "datetime", _LateDT)
+    store = PhysicalSourceStore(tmp_path / "phys")
+    rec = goes.capture_physical_dsr_hour("KDEN", lat_den, lon_den, start, store=store)
+    assert rec is not None
+    assert buckets_queried == [goes.BUCKET_EAST, goes.BUCKET_WEST]
+    facts = rec["fact"]["facts"]
+    assert facts["source_id"] == goes.NATIVE_SOURCE_ID
+    assert facts["decoded_values"]["KDEN"]["swr"] == 480.0
+    assert "noaa-goes18" in facts["remote_object_id"]
+    assert facts["stations"]["KDEN"]["grid_id"] == "NOAA_noaa-goes18_ABI_L2_DSRF_2KM"
+
+    # 3) NZWN overdue outage on GOES-18 never queries GOES-19 past Earth limb
+    buckets_queried.clear()
+    monkeypatch.setattr(goes, "_list_hour_scans", lambda bucket, dt, prod: (buckets_queried.append(bucket) or []))
+    assert goes._read_dsr_hour_with_meta(float(c_nz["latitude"]), float(c_nz["longitude"]), start, station="NZWN") is None
+    assert buckets_queried == [goes.BUCKET_WEST]
+
+
+def test_goes_sticky_proxy_failover_and_elevation_calibration(monkeypatch) -> None:
+    """Verify GOES sticky proxy failover avoids repeated direct timeouts, and high-elevation
+    stations (KDEN 1656m, MMMX 2224m) use altitude-corrected clear-sky GHI."""
+    monkeypatch.setattr(goes, "_PREFER_PROXY_UNTIL", 0.0)
+    monkeypatch.setattr(goes.time, "sleep", lambda _s: None)
+    routes: list[str] = []
+
+    class _Resp:
+        status_code = 200
+        content = b"ok"
+        text = "ok"
+
+    class _Client:
+        def __init__(self, route: str):
+            self.route = route
+
+        def get(self, url: str, headers=None):
+            routes.append(self.route)
+            if self.route == "direct":
+                raise IOError("direct_reset")
+            return _Resp()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(goes, "_client", lambda route: _Client(route))
+    r1 = goes._get("https://noaa-goes19.s3.amazonaws.com/test")
+    assert r1.content == b"ok"
+    assert routes == ["direct", "proxy"]
+    assert goes._PREFER_PROXY_UNTIL > 0.0
+
+    # Second call while sticky goes straight to proxy without touching broken direct route
+    routes.clear()
+    r2 = goes._get("https://noaa-goes19.s3.amazonaws.com/test2")
+    assert r2.content == b"ok"
+    assert routes == ["proxy"]
+
+    # Verify station elevation lookup & altitude clear-sky GHI enhancement
+    elev_den = goes._station_elevation_m("KDEN")
+    elev_mex = goes._station_elevation_m("MMMX")
+    assert elev_den > 1500.0 and elev_mex > 2000.0
+    noon_den = datetime(2026, 12, 28, 19, 0, tzinfo=timezone.utc)
+    g_sea = goes._clear_sky_ghi_simple(39.856, -104.674, noon_den, elevation_m=0.0)
+    g_den = goes._clear_sky_ghi_simple(39.856, -104.674, noon_den, elevation_m=elev_den)
+    assert g_den > g_sea + 15.0
+
+
+def test_jaxa_curl_connect_timeout_and_http_proxytunnel(monkeypatch) -> None:
+    """Verify JAXA FTPS _curl enforces bounded --connect-timeout and passes -p (--proxytunnel)
+    when retrying over an HTTP proxy."""
+    from bayes_basket_target import jaxa_ptree_radiation as jaxa
+
+    cmds: list[list[str]] = []
+
+    class _Proc:
+        def __init__(self, rc: int):
+            self.returncode = rc
+            self.stdout = b""
+            self.stderr = b"ssl_err"
+
+    def _fake_run(cmd, **kw):
+        cmds.append(list(cmd))
+        return _Proc(35 if "--noproxy" in cmd else 0)
+
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1082")
+    monkeypatch.setattr(jaxa.subprocess, "run", _fake_run)
+    res = jaxa._curl("--list-only", "ftps://ftp.ptree.jaxa.jp/pub/", timeout=30)
+    assert res.returncode == 0
+    assert len(cmds) == 2
+    assert "--connect-timeout" in cmds[0] and "--noproxy" in cmds[0]
+    assert "--connect-timeout" in cmds[1] and "-p" in cmds[1]
+
+
+

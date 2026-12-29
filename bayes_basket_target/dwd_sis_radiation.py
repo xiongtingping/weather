@@ -110,12 +110,17 @@ FD_HEADER_RANGE_BYTES = 32 * 1024
 MIN_FREE_BYTES = 2 * 1024 ** 3
 MAX_RSS_BYTES = 1024 ** 3
 RESIDENT_MAX_RSS_BYTES = 4 * 1024 ** 3
+CONNECT_TIMEOUT_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 45.0
 MAX_DOWNLOAD_WALL_SECONDS = 120.0
+PROXY_STICKY_SECONDS = 1800.0
 EA_FRAME_CONCURRENCY = 3
 MISS_RETRY_SECONDS = 25.0
 LATEST_CHECK_SECONDS = 45.0
 LISTING_TTL_SECONDS = 45.0
+TERRAIN_PATH = ROOT / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
+_STATION_ELEV_CACHE: dict[str, float] | None = None
+_PREFER_PROXY_UNTIL: float = 0.0
 
 _EA_FILE_RE = re.compile(r'SISin(\d{12})EAv4\.nc\.bz2')
 _FD_FILE_RE = re.compile(r'SISin(\d{12})FDv3\.nc(?=")')
@@ -185,6 +190,58 @@ def _solar_elevation_deg(lat: float, lon: float, when_utc: datetime) -> float:
     return math.degrees(math.asin(sin_el))
 
 
+def _station_elevation_m(station_id: str) -> float:
+    """Cached station elevation (m MSL) from runtime terrain registry; 0.0 if absent."""
+    global _STATION_ELEV_CACHE
+    if _STATION_ELEV_CACHE is None:
+        elevs: dict[str, float] = {}
+        try:
+            if TERRAIN_PATH.is_file():
+                doc = json.loads(TERRAIN_PATH.read_text(encoding="utf-8"))
+                for sys_map in (doc.get("systems") or {}).values():
+                    if not isinstance(sys_map, dict):
+                        continue
+                    for st_id, rec in sys_map.items():
+                        if isinstance(rec, dict) and rec.get("station_elevation_m") is not None:
+                            elevs[str(st_id).upper()] = max(0.0, float(rec["station_elevation_m"]))
+        except (OSError, ValueError, TypeError):
+            elevs = {}
+        _STATION_ELEV_CACHE = elevs
+    return float(_STATION_ELEV_CACHE.get(str(station_id).upper(), 0.0))
+
+
+def _clear_sky_ghi_ineichen_at(lat: float, lon: float, when_utc: datetime, elevation_m: float = 0.0) -> float:
+    el_deg = _solar_elevation_deg(lat, lon, when_utc)
+    if el_deg <= 0.0:
+        return 0.0
+    cos_sza = math.sin(math.radians(el_deg))
+    if cos_sza <= 0.02:
+        return 0.0
+    doy = when_utc.timetuple().tm_yday
+    hour_utc = when_utc.hour + when_utc.minute / 60.0 + when_utc.second / 3600.0
+    gamma = 2.0 * math.pi / 365.0 * (doy - 1 + (hour_utc - 12.0) / 24.0)
+    e0 = (
+        1.000110 + 0.034221 * math.cos(gamma) + 0.001280 * math.sin(gamma)
+        + 0.000719 * math.cos(2 * gamma) + 0.000077 * math.sin(2 * gamma)
+    )
+    sza_deg = 90.0 - el_deg
+    am = 1.0 / (cos_sza + 0.50572 * max(0.1, 96.07995 - sza_deg) ** -1.6364)
+    h_m = max(0.0, float(elevation_m))
+    if h_m == 0.0:
+        ghi = 0.868 * (1361.0 * e0) * cos_sza * math.exp(-0.0387 * am * 3.2) * math.exp(0.01 * am ** 1.8)
+    else:
+        fh1 = math.exp(-h_m / 8000.0)
+        fh2 = math.exp(-h_m / 1250.0)
+        cg1 = 5.09e-5 * h_m + 0.868
+        cg2 = 3.92e-5 * h_m + 0.0387
+        ghi = (
+            cg1 * (1361.0 * e0) * cos_sza
+            * math.exp(-cg2 * am * (fh1 + fh2 * 2.2))
+            * math.exp(0.01 * am ** 1.8)
+        )
+    return max(0.0, ghi)
+
+
 def _is_hour_pure_night(stations: tuple[str, ...], hour_start_utc: datetime, frame_minutes: tuple[int, ...]) -> bool:
     """True only when every station is strictly below horizon across all frames of the hour."""
     for sid in stations:
@@ -206,7 +263,7 @@ def _client(route: str):
         client = httpx.Client(
             verify=certifi.where(),
             trust_env=(route == "proxy"),
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
             headers={"User-Agent": "weather-dwd-sis-native/1"},
             follow_redirects=False,
         )
@@ -215,9 +272,13 @@ def _client(route: str):
 
 
 def _http_get(url: str, headers: dict[str, str] | None = None, *, max_bytes: int = MAX_EA_BZ2_BYTES) -> tuple[bytes, dict[str, str]]:
-    """Direct-first GET to opendata.dwd.de with automatic proxy fallback and byte cap."""
+    """Direct-first GET to opendata.dwd.de with sticky proxy failover and byte cap."""
+    global _PREFER_PROXY_UNTIL
     last_exc: Exception | None = None
-    for attempt, route in enumerate(("direct", "direct", "proxy")):
+    prefer_proxy = time.monotonic() < _PREFER_PROXY_UNTIL
+    routes = ("proxy", "direct") if prefer_proxy else ("direct", "proxy", "direct")
+    direct_failed = False
+    for attempt, route in enumerate(routes):
         try:
             with _client(route).stream("GET", url, headers=headers or {}) as resp:
                 if resp.status_code == 404:
@@ -235,11 +296,17 @@ def _http_get(url: str, headers: dict[str, str] | None = None, *, max_bytes: int
                         raise IOError("dwd_sis_stream_byte_cap")
                     if time.monotonic() - wall_started > MAX_DOWNLOAD_WALL_SECONDS:
                         raise IOError("dwd_sis_stream_wall_timeout")
+                if route == "proxy" and direct_failed:
+                    _PREFER_PROXY_UNTIL = time.monotonic() + PROXY_STICKY_SECONDS
+                elif route == "direct" and not prefer_proxy:
+                    _PREFER_PROXY_UNTIL = 0.0
                 return bytes(buf), {k.lower(): v for k, v in resp.headers.items()}
         except FileNotFoundError:
             raise
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
+            if route == "direct":
+                direct_failed = True
             client = getattr(_LOCAL, "dwd_sis_client_" + route, None)
             if client is not None:
                 try:
@@ -280,6 +347,8 @@ def decode_ea_v4_nc_bytes(
         offset = float(vattrs.get("add_offset", 0.0))
         fill = vattrs.get("_FillValue", -1)
         data = np.asarray(sis_var.data)
+        arr2d = data[0] if data.ndim == 3 else data
+        nlat, nlon = arr2d.shape
         values: dict[str, float | None] = {}
         grid_meta: dict[str, dict[str, Any]] = {}
         for sid in stations:
@@ -290,9 +359,17 @@ def decode_ea_v4_nc_bytes(
                 continue
             i = int(np.argmin(np.abs(lat - slat)))
             j = int(np.argmin(np.abs(lon - slon)))
-            raw_val = data[0, i, j] if data.ndim == 3 else data[i, j]
-            if fill is not None and raw_val == fill:
-                val = None
+            raw_val = arr2d[i, j]
+            if (fill is not None and raw_val == fill) or float(raw_val) < 0.0:
+                i0, i1 = max(0, i - 1), min(nlat, i + 2)
+                j0, j1 = max(0, j - 1), min(nlon, j + 2)
+                patch = arr2d[i0:i1, j0:j1]
+                valid_px = patch[(patch != fill) & (patch >= 0)] if fill is not None else patch[patch >= 0]
+                if valid_px.size > 0:
+                    v = float(np.mean(valid_px)) * scale + offset
+                    val = None if (not math.isfinite(v) or v < 0.0 or v > 2000.0) else round(v, 2)
+                else:
+                    val = None
             else:
                 v = float(raw_val) * scale + offset
                 val = None if (not math.isfinite(v) or v < 0.0 or v > 2000.0) else round(v, 2)
@@ -310,7 +387,6 @@ def decode_ea_v4_nc_bytes(
                 from .sat_kt_ring_extractor import extract_kt_ring_regular_latlon  # noqa: PLC0415
                 from .sat_kt_ring_store import record_kt_ring_batch_safe  # noqa: PLC0415
 
-                arr2d = data[0] if data.ndim == 3 else data
                 fills = () if fill is None else (float(fill),)
                 ring_rows: list[dict[str, Any]] = []
                 for sid, gm in grid_meta.items():
@@ -324,6 +400,7 @@ def decode_ea_v4_nc_bytes(
                         scale=scale,
                         offset=offset,
                         fill_values=fills,
+                        elev_m=_station_elevation_m(sid),
                         half_box=1,
                     )
                     if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
@@ -550,6 +627,7 @@ def fetch_fd_frame(
                         scale=1.0,
                         offset=0.0,
                         fill_values=(-1,),
+                        elev_m=_station_elevation_m(sid),
                         half_box=1,
                     )
                     if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
@@ -679,7 +757,7 @@ def capture_physical_hour(
         return None
 
     frame_fetcher = fetch_ea_frame if product == NATIVE_EA_PRODUCT else fetch_fd_frame
-    per_station_vals: dict[str, list[float]] = {sid: [] for sid in stations}
+    per_station_pts: dict[str, list[tuple[int, float]]] = {sid: [] for sid in stations}
     frame_records: list[dict[str, Any]] = []
     stations_meta: dict[str, dict[str, Any]] = {}
     missing_stamps: list[str] = []
@@ -715,18 +793,18 @@ def capture_physical_hour(
                 for sid in stations:
                     v = vals.get(sid)
                     if v is not None:
-                        per_station_vals[sid].append(float(v))
+                        per_station_pts[sid].append((m, float(v)))
             else:
                 uncached_slots.append((m, stamp, skey))
 
-        def _fetch_one(slot: tuple[int, str, str]) -> tuple[str, str, dict[str, Any] | None, str | None]:
-            _, stp, sk = slot
+        def _fetch_one(slot: tuple[int, str, str]) -> tuple[int, str, str, dict[str, Any] | None, str | None]:
+            m_val, stp, sk = slot
             try:
-                return stp, sk, frame_fetcher(stp, stations=stations, fetcher=fetcher), None
+                return m_val, stp, sk, frame_fetcher(stp, stations=stations, fetcher=fetcher), None
             except FileNotFoundError:
-                return stp, sk, None, "not_found"
+                return m_val, stp, sk, None, "not_found"
             except Exception as exc:  # noqa: BLE001
-                return stp, sk, None, f"{type(exc).__name__}:{str(exc)[:80]}"
+                return m_val, stp, sk, None, f"{type(exc).__name__}:{str(exc)[:80]}"
 
         if product == NATIVE_EA_PRODUCT and fetcher is _http_get and len(uncached_slots) > 1:
             workers = min(EA_FRAME_CONCURRENCY, len(uncached_slots))
@@ -735,7 +813,7 @@ def capture_physical_hour(
         else:
             fetched_results = [_fetch_one(slot) for slot in uncached_slots]
 
-        for stamp, skey, fres, err in fetched_results:
+        for m, stamp, skey, fres, err in fetched_results:
             if err == "not_found":
                 missing_stamps.append(stamp)
                 continue
@@ -764,11 +842,12 @@ def capture_physical_hour(
             for sid in stations:
                 v = fres["values"].get(sid)
                 if v is not None:
-                    per_station_vals[sid].append(float(v))
+                    per_station_pts[sid].append((m, float(v)))
 
         # Wait until all frames of the hour are published if the last frame isn't overdue yet
         last_frame_dt = start + timedelta(minutes=frame_minutes[-1])
-        if missing_stamps and now_dt < last_frame_dt + spec["publish_after_frame"] + timedelta(minutes=25):
+        is_overdue = now_dt >= (last_frame_dt + spec["publish_after_frame"] + timedelta(minutes=25))
+        if missing_stamps and not is_overdue:
             return {
                 "status": "waiting_frames",
                 "missing_stamps": missing_stamps,
@@ -777,14 +856,37 @@ def capture_physical_hour(
             }
 
         decoded_values = {}
+        used_solar_scaled = False
         for sid in stations:
-            arr = per_station_vals[sid]
-            if len(arr) >= min_valid:
-                decoded_values[sid] = {"swr": round(sum(arr) / len(arr), 2)}
+            pts = per_station_pts[sid]
+            if len(pts) >= min_valid:
+                decoded_values[sid] = {"swr": round(sum(v for _, v in pts) / len(pts), 2)}
             else:
                 c = station_coordinates(sid)
-                if all(_solar_elevation_deg(float(c["latitude"]), float(c["longitude"]), start + timedelta(minutes=m)) <= -0.5 for m in frame_minutes):
+                slat, slon = float(c["latitude"]), float(c["longitude"])
+                if all(_solar_elevation_deg(slat, slon, start + timedelta(minutes=m)) <= -0.5 for m in frame_minutes):
                     decoded_values[sid] = {"swr": 0.0}
+                elif is_overdue and missing_stamps and not failed_stamps and pts:
+                    elev_m = _station_elevation_m(sid)
+                    swr_sum = sum(v for _, v in pts)
+                    g_obs_sum = sum(
+                        _clear_sky_ghi_ineichen_at(slat, slon, start + timedelta(minutes=m), elevation_m=elev_m)
+                        for m, _ in pts
+                    )
+                    g_all_mean = (
+                        sum(
+                            _clear_sky_ghi_ineichen_at(slat, slon, start + timedelta(minutes=m), elevation_m=elev_m)
+                            for m in frame_minutes
+                        )
+                        / len(frame_minutes)
+                    )
+                    if g_obs_sum >= 5.0 and g_all_mean > 0.0:
+                        kt_eff = min(1.35, max(0.0, swr_sum / g_obs_sum))
+                        scaled = round(min(1500.0, max(0.0, g_all_mean * kt_eff)), 2)
+                    else:
+                        scaled = round(swr_sum / len(pts), 2)
+                    decoded_values[sid] = {"swr": scaled}
+                    used_solar_scaled = True
         if not decoded_values:
             if newly_decoded_frames or failed_stamps:
                 return {
@@ -806,7 +908,11 @@ def capture_physical_hour(
         now_u = _utc_iso(datetime.now(timezone.utc))
         req_started = req_started or now_u
         resp_completed = resp_completed or now_u
-        sampling_def = spec["sampling_definition"]
+        sampling_def = (
+            f"hourly_solar_scaled_partial_{spec['sampling_definition']}"
+            if used_solar_scaled
+            else spec["sampling_definition"]
+        )
 
     raw_doc = {
         "schema": f"{product}_hour_evidence_v1",
@@ -995,7 +1101,12 @@ def prefetch_physical_hours(product: str, hour_starts_utc: list[datetime]) -> di
         committed = set(state["committed"].get(product) or [])
         for hr in sorted(hour_starts_utc, reverse=True):
             start = hr.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-            if start + spec["publish_after_hour_start"] > now_dt:
+            min_ready = start + (
+                timedelta(hours=1)
+                if _is_hour_pure_night(spec["stations"], start, spec["frame_minutes"])
+                else spec["publish_after_hour_start"]
+            )
+            if min_ready > now_dt:
                 continue
             hkey = _hour_key(start)
             if hkey in committed and hkey in hours_map:

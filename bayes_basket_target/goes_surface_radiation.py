@@ -68,9 +68,15 @@ MAX_SCAN_LIST_CACHE = 128
 SCAN_LIST_COMPLETE_TTL_SECONDS = 300.0
 SCAN_LIST_PARTIAL_TTL_SECONDS = 15.0
 HALF_BOX = 2
+CONNECT_TIMEOUT_SECONDS = 8.0
 REQUEST_TIMEOUT_SECONDS = 30.0
+PROXY_STICKY_SECONDS = 1800.0
 MISS_RETRY_SECONDS = 90.0
 MAX_CACHE = 20000
+TERRAIN_PATH = Path(__file__).resolve().parents[1] / "data" / "runtime" / "listing_forecast_f_terrain_v1.json"
+_STATION_ELEV_CACHE: dict[str, float] | None = None
+_PREFER_PROXY_UNTIL: float = 0.0
+_BUCKET_SUB_LON_DEG: dict[str, float] = {BUCKET_EAST: -75.2, BUCKET_WEST: -137.2}
 
 _CACHE: dict[tuple[str, str, str], tuple[float, float | None]] = {}
 _PENDING: set[tuple[str, str, str]] = set()
@@ -152,6 +158,41 @@ def bucket_for(lon: float) -> str:
     return BUCKET_WEST if (lon < -110.0 or lon > 150.0) else BUCKET_EAST
 
 
+def _sibling_bucket(bucket: str) -> str:
+    return BUCKET_WEST if bucket == BUCKET_EAST else BUCKET_EAST
+
+
+def _goes_bucket_covers(bucket: str, lat: float, lon: float) -> bool:
+    """True when (lat, lon) lies well inside ``bucket``'s ABI L2 DSRF retrieval disk (VZA <= ~78.5 deg)."""
+    lon0 = _BUCKET_SUB_LON_DEG.get(bucket)
+    if lon0 is None:
+        return False
+    cos_psi = math.cos(math.radians(lat)) * math.cos(math.radians(lon - lon0))
+    return cos_psi >= 0.25
+
+
+def _station_elevation_m(station_id: str | None) -> float:
+    """Cached station elevation (m MSL) from runtime terrain registry; 0.0 if absent."""
+    global _STATION_ELEV_CACHE
+    if not station_id:
+        return 0.0
+    if _STATION_ELEV_CACHE is None:
+        elevs: dict[str, float] = {}
+        try:
+            if TERRAIN_PATH.is_file():
+                doc = json.loads(TERRAIN_PATH.read_text(encoding="utf-8"))
+                for sys_map in (doc.get("systems") or {}).values():
+                    if not isinstance(sys_map, dict):
+                        continue
+                    for st_id, rec in sys_map.items():
+                        if isinstance(rec, dict) and rec.get("station_elevation_m") is not None:
+                            elevs[str(st_id).upper()] = max(0.0, float(rec["station_elevation_m"]))
+        except (OSError, ValueError, TypeError):
+            elevs = {}
+        _STATION_ELEV_CACHE = elevs
+    return float(_STATION_ELEV_CACHE.get(str(station_id).upper(), 0.0))
+
+
 def _client(route: str):
     import certifi  # noqa: PLC0415
     import httpx  # noqa: PLC0415
@@ -161,27 +202,43 @@ def _client(route: str):
     if client is None:
         # Direct to the public bucket first (TLS ~0.5 s); the proxy route
         # when the far end resets a direct connection.
-        client = httpx.Client(verify=certifi.where(), trust_env=route == "proxy",
-                              timeout=REQUEST_TIMEOUT_SECONDS, headers={"User-Agent": "weather-board"})
+        client = httpx.Client(
+            verify=certifi.where(),
+            trust_env=route == "proxy",
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+            headers={"User-Agent": "weather-board"},
+        )
         setattr(_LOCAL, key, client)
     return client
 
 
 def _get(url: str, headers: dict[str, str] | None = None):
+    global _PREFER_PROXY_UNTIL
     last: Exception | None = None
-    for attempt, route in enumerate(("direct", "direct", "proxy", "proxy")):
+    prefer_proxy = time.monotonic() < _PREFER_PROXY_UNTIL
+    routes = ("proxy", "proxy", "direct") if prefer_proxy else ("direct", "proxy", "direct", "proxy")
+    direct_failed = False
+    for attempt, route in enumerate(routes):
         try:
             response = _client(route).get(url, headers=headers or {})
             if response.status_code in (200, 206):
+                if route == "proxy" and direct_failed:
+                    _PREFER_PROXY_UNTIL = time.monotonic() + PROXY_STICKY_SECONDS
+                elif route == "direct" and not prefer_proxy:
+                    _PREFER_PROXY_UNTIL = 0.0
                 return response
             last = IOError(f"http_status_{response.status_code}")
+            if route == "direct":
+                direct_failed = True
         except Exception as exc:  # noqa: BLE001 -- retried on the other route
             last = exc
+            if route == "direct":
+                direct_failed = True
             client = getattr(_LOCAL, "client_" + route, None)
             if client is not None:
                 client.close()
                 setattr(_LOCAL, "client_" + route, None)
-        time.sleep(1.0 * (attempt + 1))
+        time.sleep(0.5 * (attempt + 1))
     raise IOError(f"goes_fetch_failed:{last!r}"[:200])
 
 
@@ -451,8 +508,14 @@ def _solar_elevation_deg_simple(lat: float, lon: float, at_utc: datetime) -> flo
     return math.degrees(math.asin(max(-1.0, min(1.0, sin_el))))
 
 
-def _clear_sky_ghi_simple(lat: float, lon: float, at_utc: datetime, linke_turbidity: float = 3.0) -> float:
-    """Sea-level Ineichen-Perez clear-sky GHI (W/m2) for intra-hour partial-scan geometry scaling."""
+def _clear_sky_ghi_simple(
+    lat: float,
+    lon: float,
+    at_utc: datetime,
+    linke_turbidity: float = 3.0,
+    elevation_m: float = 0.0,
+) -> float:
+    """Ineichen-Perez clear-sky GHI (W/m2) with optional altitude correction for partial-scan geometry scaling."""
     el_deg = _solar_elevation_deg_simple(lat, lon, at_utc)
     if el_deg <= 0.0:
         return 0.0
@@ -468,7 +531,21 @@ def _clear_sky_ghi_simple(lat: float, lon: float, at_utc: datetime, linke_turbid
     )
     sza_deg = 90.0 - el_deg
     am = 1.0 / (cos_sza + 0.50572 * max(0.1, 96.07995 - sza_deg) ** -1.6364)
-    ghi = 0.868 * (1361.0 * e0) * cos_sza * math.exp(-0.0387 * am * linke_turbidity) * math.exp(0.01 * am ** 1.8)
+    h_m = max(0.0, float(elevation_m))
+    if h_m == 0.0:
+        ghi = 0.868 * (1361.0 * e0) * cos_sza * math.exp(-0.0387 * am * linke_turbidity) * math.exp(0.01 * am ** 1.8)
+    else:
+        fh1 = math.exp(-h_m / 8000.0)
+        fh2 = math.exp(-h_m / 1250.0)
+        cg1 = 5.09e-5 * h_m + 0.868
+        cg2 = 3.92e-5 * h_m + 0.0387
+        ghi = (
+            cg1
+            * (1361.0 * e0)
+            * cos_sza
+            * math.exp(-cg2 * am * (fh1 + fh2 * (linke_turbidity - 1.0)))
+            * math.exp(0.01 * am ** 1.8)
+        )
     return max(0.0, ghi)
 
 
@@ -566,7 +643,14 @@ def _read_dsr_scan_key(
 
                     fv = float(fill[0]) if fill.size else None
                     ext = extract_kt_ring_goes_abi_from_ds(
-                        ds, ring_plan, dt_utc=scan_utc, scale=scale, offset=offset, fill_value=fv, half_box=HALF_BOX,
+                        ds,
+                        ring_plan,
+                        dt_utc=scan_utc,
+                        scale=scale,
+                        offset=offset,
+                        fill_value=fv,
+                        elev_m=_station_elevation_m(station),
+                        half_box=HALF_BOX,
                     )
                     if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
                         record_kt_ring_batch_safe([{
@@ -603,7 +687,14 @@ def _read_dsr_scan_key(
 
                     fv = float(fill[0]) if fill.size else None
                     ext = extract_kt_ring_goes_abi_from_ds(
-                        ds, ring_plan, dt_utc=scan_utc, scale=scale, offset=offset, fill_value=fv, half_box=HALF_BOX,
+                        ds,
+                        ring_plan,
+                        dt_utc=scan_utc,
+                        scale=scale,
+                        offset=offset,
+                        fill_value=fv,
+                        elev_m=_station_elevation_m(station),
+                        half_box=HALF_BOX,
                     )
                     if ext["n_valid_cells"] > 0 or ext["kt_0"] is not None:
                         record_kt_ring_batch_safe([{
@@ -661,37 +752,28 @@ def _read_dsr_box_with_meta(lat: float, lon: float, instant: datetime) -> dict[s
 _LOW_SUN_FILL_ZERO_MAX_EL_DEG = 5.0
 
 
-def _read_dsr_hour_with_meta(
+def _read_dsr_hour_from_bucket(
+    bucket: str,
     lat: float,
     lon: float,
-    hour_start_utc: datetime,
+    start: datetime,
     *,
+    is_overdue: bool,
+    now_u: str,
     station: str | None = None,
-) -> dict[str, Any] | None:
-    """Read all 10-minute ABI-L2-DSRF scans in ``hour_start_utc`` concurrently and average them.
-
-    For sunrise/sunset transition hours where some 10-min frames are below the horizon
-    (solar elevation <= 0 deg) or masked as _FillValue by NOAA's low-sun zenith cutoff
-    (0 < elevation <= 5 deg), those frames contribute 0.0 W/m2 instead of dropping the
-    whole hour below MIN_VALID_SCANS.
-    """
-    start = hour_start_utc.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    bucket = bucket_for(lon)
-    now_dt = datetime.now(timezone.utc)
-    now_u = _utc_iso(now_dt)
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Return ``(full_meta, overdue_partial_meta)`` from ``bucket`` in a single pass."""
     scans = _list_hour_scans(bucket, start, PRODUCT)
     if not scans:
-        return None
-    overdue_at = start + PUBLISH_AFTER_HOUR_START + timedelta(minutes=15)
-    is_overdue = now_dt >= overdue_at
+        return None, None
     has_final_scan = (scans[-1][0] - start) >= timedelta(minutes=FRAME_MINUTES[-1] - 2)
     # Inside the normal publish window, wait until all 6 scans arrive unless the
     # final :50 scan is already live and >= MIN_VALID_SCANS exist (skipped housekeeping scan).
     if not is_overdue:
         if len(scans) < MIN_VALID_SCANS:
-            return None
+            return None, None
         if len(scans) < len(FRAME_MINUTES) and not has_final_scan:
-            return None
+            return None, None
 
     def _one(item: tuple[datetime, str, int]) -> dict[str, Any] | None:
         sdt, key, size = item
@@ -741,53 +823,112 @@ def _read_dsr_hour_with_meta(
     with ThreadPoolExecutor(max_workers=min(SCAN_FETCH_WORKERS, len(scans))) as pool:
         results = [r for r in pool.map(_one, scans) if r is not None]
 
-    sampling_def = "hourly_mean_of_6_abi_l2_dsrf_00_to_50_5x5_box"
+    def _pack(mean_val: float, sdef: str) -> dict[str, Any]:
+        first = next((r for r in results if int(r.get("valid_pixels") or 0) > 0), results[0])
+        return {
+            "bucket": bucket,
+            "s3_key": f"{PRODUCT}/{start:%Y}/{start.timetuple().tm_yday:03d}/{start:%H}/hourly_6scan_mean",
+            "s3_object_bytes": sum(int(r["s3_object_bytes"]) for r in results),
+            "grid_row": int(first["grid_row"]),
+            "grid_column": int(first["grid_column"]),
+            "valid_pixels": int(round(sum(int(r["valid_pixels"]) for r in results) / len(results))),
+            "scan_count": len(results),
+            "sampling_definition": sdef,
+            "scans": [
+                {
+                    "scan_start_utc": r["scan_start_utc"],
+                    "s3_key": r["s3_key"],
+                    "swr_wm2": r["swr_wm2"],
+                    "valid_pixels": r["valid_pixels"],
+                }
+                for r in results
+            ],
+            "swr_wm2": mean_val,
+            "request_started_at_utc": min(r["request_started_at_utc"] for r in results),
+            "response_completed_at_utc": max(r["response_completed_at_utc"] for r in results),
+        }
+
     if len(results) >= MIN_VALID_SCANS:
         mean_swr = round(sum(float(r["swr_wm2"]) for r in results) / len(results), 1)
-    else:
-        if not is_overdue or not results:
-            return None
-        has_measured_pixels = any(int(r.get("valid_pixels") or 0) > 0 for r in results)
-        slot_mids = [start + timedelta(minutes=m + 5) for m in FRAME_MINUTES]
-        if not has_measured_pixels:
-            mean_slot_el = sum(_solar_elevation_deg_simple(lat, lon, mid) for mid in slot_mids) / len(slot_mids)
-            if mean_slot_el > _LOW_SUN_FILL_ZERO_MAX_EL_DEG:
-                return None
-            mean_swr = 0.0
-        else:
-            swr_sum = sum(float(r["swr_wm2"]) for r in results)
-            g_obs_sum = sum(_clear_sky_ghi_simple(lat, lon, r["_scan_dt"] + timedelta(minutes=5)) for r in results)
-            g_all_mean = sum(_clear_sky_ghi_simple(lat, lon, mid) for mid in slot_mids) / len(slot_mids)
-            if g_obs_sum >= 5.0 and g_all_mean > 0.0:
-                kt_eff = min(1.35, max(0.0, swr_sum / g_obs_sum))
-                mean_swr = round(min(1500.0, max(0.0, g_all_mean * kt_eff)), 1)
-            else:
-                mean_swr = round(swr_sum / len(results), 1)
-        sampling_def = "hourly_solar_scaled_partial_abi_l2_dsrf_5x5_box"
+        return _pack(mean_swr, "hourly_mean_of_6_abi_l2_dsrf_00_to_50_5x5_box"), None
 
-    first = next((r for r in results if int(r.get("valid_pixels") or 0) > 0), results[0])
-    return {
-        "bucket": bucket,
-        "s3_key": f"{PRODUCT}/{start:%Y}/{start.timetuple().tm_yday:03d}/{start:%H}/hourly_6scan_mean",
-        "s3_object_bytes": sum(int(r["s3_object_bytes"]) for r in results),
-        "grid_row": int(first["grid_row"]),
-        "grid_column": int(first["grid_column"]),
-        "valid_pixels": int(round(sum(int(r["valid_pixels"]) for r in results) / len(results))),
-        "scan_count": len(results),
-        "sampling_definition": sampling_def,
-        "scans": [
-            {
-                "scan_start_utc": r["scan_start_utc"],
-                "s3_key": r["s3_key"],
-                "swr_wm2": r["swr_wm2"],
-                "valid_pixels": r["valid_pixels"],
-            }
+    if not is_overdue or not results:
+        return None, None
+    has_measured_pixels = any(int(r.get("valid_pixels") or 0) > 0 for r in results)
+    slot_mids = [start + timedelta(minutes=m + 5) for m in FRAME_MINUTES]
+    if not has_measured_pixels:
+        mean_slot_el = sum(_solar_elevation_deg_simple(lat, lon, mid) for mid in slot_mids) / len(slot_mids)
+        if mean_slot_el > _LOW_SUN_FILL_ZERO_MAX_EL_DEG:
+            return None, None
+        mean_swr = 0.0
+    else:
+        elev_m = _station_elevation_m(station)
+        swr_sum = sum(float(r["swr_wm2"]) for r in results)
+        g_obs_sum = sum(
+            _clear_sky_ghi_simple(lat, lon, r["_scan_dt"] + timedelta(minutes=5), elevation_m=elev_m)
             for r in results
-        ],
-        "swr_wm2": mean_swr,
-        "request_started_at_utc": min(r["request_started_at_utc"] for r in results),
-        "response_completed_at_utc": max(r["response_completed_at_utc"] for r in results),
-    }
+        )
+        g_all_mean = (
+            sum(_clear_sky_ghi_simple(lat, lon, mid, elevation_m=elev_m) for mid in slot_mids) / len(slot_mids)
+        )
+        if g_obs_sum >= 5.0 and g_all_mean > 0.0:
+            kt_eff = min(1.35, max(0.0, swr_sum / g_obs_sum))
+            mean_swr = round(min(1500.0, max(0.0, g_all_mean * kt_eff)), 1)
+        else:
+            mean_swr = round(swr_sum / len(results), 1)
+    return None, _pack(mean_swr, "hourly_solar_scaled_partial_abi_l2_dsrf_5x5_box")
+
+
+def _read_dsr_hour_with_meta(
+    lat: float,
+    lon: float,
+    hour_start_utc: datetime,
+    *,
+    station: str | None = None,
+) -> dict[str, Any] | None:
+    """Read all 10-minute ABI-L2-DSRF scans in ``hour_start_utc`` concurrently and average them.
+
+    For sunrise/sunset transition hours where some 10-min frames are below the horizon
+    (solar elevation <= 0 deg) or masked as _FillValue by NOAA's low-sun zenith cutoff
+    (0 < elevation <= 5 deg), those frames contribute 0.0 W/m2 instead of dropping the
+    whole hour below MIN_VALID_SCANS.
+
+    When the primary GOES bucket (e.g. GOES-19) has an overdue L2 outage (< MIN_VALID_SCANS
+    past ``PUBLISH_AFTER_HOUR_START + 15m``), prefer a complete (>= MIN_VALID_SCANS) real
+    hourly measurement from the sibling GOES bucket (GOES-18 <-> GOES-19) if covered, before
+    falling back to solar-geometry partial-hour scaling.
+    """
+    start = hour_start_utc.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    primary_bucket = bucket_for(lon)
+    now_dt = datetime.now(timezone.utc)
+    now_u = _utc_iso(now_dt)
+    overdue_at = start + PUBLISH_AFTER_HOUR_START + timedelta(minutes=15)
+    is_overdue = now_dt >= overdue_at
+
+    prim_full, prim_partial = _read_dsr_hour_from_bucket(
+        primary_bucket, lat, lon, start, is_overdue=is_overdue, now_u=now_u, station=station
+    )
+    if prim_full is not None:
+        return prim_full
+    if not is_overdue:
+        return None
+
+    sib_partial: dict[str, Any] | None = None
+    sibling = _sibling_bucket(primary_bucket)
+    if _goes_bucket_covers(sibling, lat, lon):
+        sib_full, sib_partial = _read_dsr_hour_from_bucket(
+            sibling, lat, lon, start, is_overdue=True, now_u=now_u, station=station
+        )
+        if sib_full is not None:
+            sib_full["failover_from_bucket"] = primary_bucket
+            return sib_full
+
+    if prim_partial is not None:
+        return prim_partial
+    if sib_partial is not None:
+        sib_partial["failover_from_bucket"] = primary_bucket
+        return sib_partial
+    return None
 
 
 def capture_physical_dsr_hour(
