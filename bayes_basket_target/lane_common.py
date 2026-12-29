@@ -363,20 +363,21 @@ def record_and_compute_live_ws_ask_drops(
         cur_ask = q.get("ask")
         cur_bid = q.get("bid")
         need_any = any(
-            k not in row for k in ("ask_drop_60m", "mid_drop_60m", "ask_drop_short", "mid_drop_short")
+            k not in row for k in ("ask_drop_60m", "mid_drop_60m", "ask_drop_short", "mid_drop_short", "no_drop_60m")
         )
         if need_any:
             drop_val = 0.0
             mid_drop_val = 0.0
             ask_short_val = 0.0
             mid_short_val = 0.0
+            no_drop_val = 0.0
             if bkt and cur_ask is not None and math.isfinite(float(cur_ask)):
                 ak = float(cur_ask)
-                mk = (
-                    0.5 * (float(cur_bid) + ak)
-                    if (cur_bid is not None and math.isfinite(float(cur_bid)) and 0.0 < float(cur_bid) < 1.0)
-                    else ak
+                has_valid_bid = (
+                    cur_bid is not None and math.isfinite(float(cur_bid)) and 0.0 < float(cur_bid) < 1.0
                 )
+                bk_f = float(cur_bid) if has_valid_bid else None
+                mk = 0.5 * (float(bk_f) + ak) if bk_f is not None else ak
                 rkey = (station_id, event_date, bkt)
                 dq = _LIVE_WS_ASK_RING.get(rkey)
                 if dq is None:
@@ -386,6 +387,8 @@ def record_and_compute_live_ws_ask_drops(
                     dq.popleft()
                 prior_hi_ask: float | None = None
                 prior_hi_mid: float | None = None
+                prior_lo_bid: float | None = None
+                prior_lo_mid: float | None = None
                 short_hi_ask: float | None = None
                 short_hi_mid: float | None = None
                 for prev_ts, prev_ak, prev_mk in dq:
@@ -395,6 +398,11 @@ def record_and_compute_live_ws_ask_drops(
                             prior_hi_ask = prev_ak
                         if prior_hi_mid is None or prev_mk > prior_hi_mid:
                             prior_hi_mid = prev_mk
+                        prev_bk = max(0.0, min(1.0, 2.0 * float(prev_mk) - float(prev_ak)))
+                        if prior_lo_bid is None or prev_bk < prior_lo_bid:
+                            prior_lo_bid = prev_bk
+                        if prior_lo_mid is None or prev_mk < prior_lo_mid:
+                            prior_lo_mid = prev_mk
                     elif _LIVE_WS_RING_SHORT_LO_SEC <= dt < _LIVE_WS_RING_WINDOW_LO_SEC:
                         if short_hi_ask is None or prev_ak > short_hi_ask:
                             short_hi_ask = prev_ak
@@ -408,6 +416,9 @@ def record_and_compute_live_ws_ask_drops(
                     ask_short_val = round(ak - short_hi_ask, 6)
                 if short_hi_mid is not None:
                     mid_short_val = round(mk - short_hi_mid, 6)
+                surge_b = (float(bk_f) - float(prior_lo_bid)) if (bk_f is not None and prior_lo_bid is not None) else 0.0
+                surge_m = (mk - float(prior_lo_mid)) if (bk_f is not None and prior_lo_mid is not None) else 0.0
+                no_drop_val = round(max(0.0, surge_b, surge_m), 6)
                 if not dq or (obs_ts - dq[-1][0]) >= _LIVE_WS_RING_MIN_STEP_SEC:
                     dq.append((obs_ts, ak, mk))
                 elif obs_ts >= dq[-1][0] - 1e-6 and (ak > dq[-1][1] or mk > dq[-1][2]):
@@ -420,6 +431,8 @@ def record_and_compute_live_ws_ask_drops(
                 row["ask_drop_short"] = ask_short_val
             if "mid_drop_short" not in row:
                 row["mid_drop_short"] = mid_short_val
+            if "no_drop_60m" not in row:
+                row["no_drop_60m"] = no_drop_val
         enriched.append(row)
 
     _maybe_flush_live_ws_ring(ring_path, obs_ts)
@@ -661,7 +674,8 @@ def open_buy_orders_on_station_day(
 
     rows = conn.execute(
         "SELECT i.order_intent_id, i.bucket, i.state,"
-        "       json_extract(i.intent_json,'$.lane'), json_extract(i.intent_json,'$.post_only')"
+        "       json_extract(i.intent_json,'$.lane'), json_extract(i.intent_json,'$.post_only'),"
+        "       COALESCE(UPPER(i.side), 'YES')"
         " FROM basket_target_order_intents AS i"
         " JOIN auto_trade_decisions AS d ON d.decision_id=i.decision_id"
         " WHERE d.station_id=? AND d.event_date=? AND i.order_action='BUY'"
@@ -671,7 +685,7 @@ def open_buy_orders_on_station_day(
     ).fetchall()
     return [
         {"order_intent_id": str(r[0]), "bucket": str(r[1] or ""), "state": str(r[2] or ""),
-         "lane": str(r[3] or ""), "post_only": r[4] in (1, True, "true")}
+         "lane": str(r[3] or ""), "post_only": r[4] in (1, True, "true"), "side": str(r[5] or "YES")}
         for r in rows
     ]
 

@@ -288,7 +288,7 @@ def send_lane_buy(
         from .lane_common import record_cash_spend, record_consumed_ask_depth  # noqa: PLC0415
 
         record_cash_spend(conn, observed_at_utc=observed, spent_usdc=spent_live)
-        if matched_notional > 0.0 and not bool(body.get("post_only")):
+        if matched_notional > 0.0 and outcome_side == "YES" and not bool(body.get("post_only")):
             record_consumed_ask_depth(
                 conn,
                 station_id=station_id,

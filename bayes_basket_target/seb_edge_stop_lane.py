@@ -5021,7 +5021,8 @@ def plan_seb_edge_stop(
                 continue
             open_orders_c = [
                 o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
-                if str(o.get("lane")) == LANE or str(o.get("bucket")) in {b_f, b_m}
+                if str(o.get("lane")) == LANE
+                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) in {b_f, b_m})
             ]
             if open_orders_c:
                 refuse_2b_comp(f"open_buy_order:{open_orders_c[0]['state']}")
@@ -5466,7 +5467,8 @@ def plan_seb_edge_stop(
 
             open_orders = [
                 o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
-                if str(o.get("lane")) == LANE or str(o.get("bucket")) in {b1_name, b2_name}
+                if str(o.get("lane")) == LANE
+                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) in {b1_name, b2_name})
             ]
             if open_orders:
                 refuse_2b(f"open_buy_order:{open_orders[0]['state']}")
@@ -5754,7 +5756,10 @@ def plan_seb_edge_stop(
         open_orders = [
             o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
             if not rests_on_another_bucket(o, bucket, own_lane=LANE)
-            and (str(o.get("lane")) == LANE or str(o.get("bucket")) == bucket)
+            and (
+                str(o.get("lane")) == LANE
+                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) == bucket)
+            )
         ]
         if open_orders:
             refuse_1b(f"open_buy_order:{open_orders[0]['state']}")
