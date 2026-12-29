@@ -957,3 +957,171 @@ def test_w3_end_to_end_live_book_zero_conflict_and_five_order_canary_latch(
     assert rec2["submitted"] == 0
     assert len(sent) == 5
 
+
+def test_scheme_a_no_yields_during_yes_fok_retry_and_yes_blocks_same_bucket_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lane_orders, "live_intent_armed", lambda: True)
+    monkeypatch.setattr(lane_orders, "egress_send_gate", lambda: {"hold": False})
+    monkeypatch.setattr(SEB, "assert_mos_current_root", lambda *a, **kw: None)
+
+    conn = _seed_store(
+        tmp_path / "scheme_a",
+        station="LIMC",
+        bids={"<=18°C": 0.28, "19°C": 0.10, "20°C": 0.52, "21°C": 0.10, "22°C": 0.03, "23°C": 0.02, ">=24°C": 0.01},
+        asks={"<=18°C": 0.31, "19°C": 0.13, "20°C": 0.50, "21°C": 0.13, "22°C": 0.06, "23°C": 0.05, ">=24°C": 0.04},
+    )
+
+    # 1. Simulate seb_edge_stop having fired an unfilled FOK BUY YES 11 seconds ago (filled_shares=0.0, sent=1)
+    SEB.ensure_lane_schema(conn)
+    conn.execute(
+        "INSERT INTO seb_edge_stop_lane_evaluation("
+        " evaluation_id, lane, action, execution_mode, station_id, event_date, bucket, side,"
+        " evaluated_at_utc, evidence_hour, rule_version, sent, filled_shares, refusal, order_intent_id)"
+        " VALUES('seb_try_1', ?, 'BUY', 'TAKER_1B', 'LIMC', '2026-12-01', '20°C', 'YES',"
+        " '2026-12-01T04:05:59Z', 12, 'v3', 1, 0.0, 'send:killed', 'seb_int_1')",
+        (strategy_lanes.LANE_SEB_EDGE_STOP,),
+    )
+
+    w2_settings = {
+        **strategy_lanes.lane_settings(strategy_lanes.LANE_TAIL_OVERPRICED_NO),
+        "live_ws_book": False,
+        "canary_started_at_utc": "2026-12-01T00:00:00Z",
+        "yes_retry_yield_seconds": 360.0,
+    }
+    sent: list = []
+
+    # 11s after YES's unfilled FOK attempt: NO MUST yield with own_yes_fok_retrying_on_station_day!
+    rec_yield = NO.execute_tail_overpriced_no(
+        conn,
+        transport=_fill_transport(sent),
+        now_utc="2026-12-01T04:06:10Z",
+        live_submit_authorized=True,
+        settings=w2_settings,
+        admission=lambda st, c: {"admitted": True},
+        pause_flag_path=tmp_path / "no_pause.flag",
+    )
+    assert rec_yield["submitted"] == 0
+    assert rec_yield["skipped"].get("own_yes_fok_retrying_on_station_day") == 1
+    assert sent == []
+
+    # 7 minutes later (after YES stopped retrying > 360s): NO unlocks and fills "<=18°C" NO cleanly!
+    rows_seq2 = _book_rows(
+        ORDERED_C,
+        asks={"<=18°C": 0.31, "19°C": 0.13, "20°C": 0.50, "21°C": 0.13, "22°C": 0.06, "23°C": 0.05, ">=24°C": 0.04},
+        bids={"<=18°C": 0.28, "19°C": 0.10, "20°C": 0.47, "21°C": 0.10, "22°C": 0.03, "23°C": 0.02, ">=24°C": 0.01},
+    )
+    conn.execute(
+        "INSERT INTO basket_official_ws_snapshot("
+        " snapshot_id, market_id, station_id, event_date, settlement_timezone, sequence,"
+        " observed_at, quote_version, quote_observed_at, quote_expires_at,"
+        " quote_freshness_policy_sha256, quote_source, inventory_version, order_state_version,"
+        " remaining_budget_usdc, buckets_json, cash_phase_input_json, content_sha256,"
+        " state, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "snap_LIMC_2026-12-01_2",
+            "mkt_LIMC_2026-12-01",
+            "LIMC",
+            "2026-12-01",
+            "Asia/Shanghai",
+            2,
+            "2026-12-01T04:12:50Z",
+            "qv2",
+            "2026-12-01T04:12:50Z",
+            "2026-12-01T16:00:00Z",
+            "d" * 64,
+            "OFFICIAL_CLOB_WS",
+            "iv1",
+            "ov1",
+            100.0,
+            json.dumps(rows_seq2),
+            "{}",
+            content_sha256({"s": "snap_LIMC_2", "r": rows_seq2}),
+            "COMMITTED",
+            "2026-12-01T04:12:50Z",
+        ),
+    )
+    rec_fill = NO.execute_tail_overpriced_no(
+        conn,
+        transport=_fill_transport(sent),
+        now_utc="2026-12-01T04:13:00Z",
+        live_submit_authorized=True,
+        settings=w2_settings,
+        admission=lambda st, c: {"admitted": True},
+        pause_flag_path=tmp_path / "no_pause.flag",
+    )
+    assert rec_fill["filled"] == 1
+    assert rec_fill["receipts"][0]["bucket"] == "<=18°C"
+    assert LC.own_no_held_buckets(conn, station_id="LIMC", event_date="2026-12-01") == {"<=18°C"}
+
+    # 2. Anti-self-hedge floor: if YES (seb_edge_stop) evaluates, it MUST block buying "<=18°C" YES,
+    #    while still allowing SEB to buy a DIFFERENT bucket ("20°C" YES)!
+    seb_cfg = {
+        **strategy_lanes.lane_settings(strategy_lanes.LANE_SEB_EDGE_STOP),
+        "live_ws_book": False,
+    }
+    rows_seq3 = _book_rows(
+        ORDERED_C,
+        asks={"<=18°C": 0.30, "19°C": 0.13, "20°C": 0.35, "21°C": 0.13, "22°C": 0.06, "23°C": 0.05, ">=24°C": 0.04},
+        bids={"<=18°C": 0.27, "19°C": 0.10, "20°C": 0.32, "21°C": 0.10, "22°C": 0.03, "23°C": 0.02, ">=24°C": 0.01},
+    )
+    conn.execute(
+        "INSERT INTO basket_official_ws_snapshot("
+        " snapshot_id, market_id, station_id, event_date, settlement_timezone, sequence,"
+        " observed_at, quote_version, quote_observed_at, quote_expires_at,"
+        " quote_freshness_policy_sha256, quote_source, inventory_version, order_state_version,"
+        " remaining_budget_usdc, buckets_json, cash_phase_input_json, content_sha256,"
+        " state, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "snap_LIMC_2026-12-01_3",
+            "mkt_LIMC_2026-12-01",
+            "LIMC",
+            "2026-12-01",
+            "Asia/Shanghai",
+            3,
+            "2026-12-01T04:13:02Z",
+            "qv3",
+            "2026-12-01T04:13:02Z",
+            "2026-12-01T16:00:00Z",
+            "d" * 64,
+            "OFFICIAL_CLOB_WS",
+            "iv1",
+            "ov1",
+            100.0,
+            json.dumps(rows_seq3),
+            "{}",
+            content_sha256({"s": "snap_LIMC_3", "r": rows_seq3}),
+            "COMMITTED",
+            "2026-12-01T04:13:02Z",
+        ),
+    )
+    plan_diff = SEB.plan_seb_edge_stop(
+        conn,
+        None,
+        now_utc="2026-12-01T04:13:05Z",
+        cfg=seb_cfg,
+        gate=lambda st, c: {"admitted": True},
+        manifest_root=lambda: None,
+    )
+    assert len(plan_diff["plans"]) == 1
+    assert plan_diff["plans"][0]["bucket"] == "20°C"
+
+    # Same bucket: simulate holding NO on "20°C" -> SEB 1B MUST NOT plan "20°C" YES!
+    conn.execute(
+        f"INSERT INTO {NO.EVALUATION_TABLE}(evaluation_id, lane, station_id, event_date, bucket, side,"
+        " evaluated_at_utc, evidence_hour, rule_version, sent, filled_shares)"
+        " VALUES('no_20c', ?, 'LIMC', '2026-12-01', '20°C', 'NO', '2026-12-01T04:13:01Z', 12, 'w2', 1, 5.0)",
+        (NO.LANE,),
+    )
+    assert "20°C" in LC.own_no_held_buckets(conn, station_id="LIMC", event_date="2026-12-01")
+    plan_same = SEB.plan_seb_edge_stop(
+        conn,
+        None,
+        now_utc="2026-12-01T04:13:06Z",
+        cfg=seb_cfg,
+        gate=lambda st, c: {"admitted": True},
+        manifest_root=lambda: None,
+    )
+    assert all(p["bucket"] != "20°C" for p in plan_same["plans"])
+
+

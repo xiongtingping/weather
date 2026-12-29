@@ -30,7 +30,7 @@ from bayes_basket_target.mos_increment_likelihood import finite_geometry
 ROOT = Path(__file__).resolve().parents[1]
 LANES_V1_PATH = ROOT / "config" / "trading" / "strategy_lanes_v1.json"
 LANES_V2_PATH = ROOT / "config" / "trading" / "strategy_lanes_v2.json"
-EXPECTED_LANES_V2_SHA256 = "25b4ed711a43f1ea55894fef8b872d2161a9cb95cc188870a637d4191a052cf8"
+EXPECTED_LANES_V2_SHA256 = "8a59725e0608933fd7ce2fa752af5a7f3a6e6317bc49e98dca3e2ffb0c932d9b"
 
 
 def test_strategy_lanes_v2_coexists_with_exact_sha256_and_v1_defaults_false() -> None:

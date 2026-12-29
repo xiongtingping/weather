@@ -255,6 +255,7 @@ TAIL_OVERPRICED_NO_DEFAULT_SETTINGS: dict[str, Any] = {
     "kelly_max_leg_notional_usdc": 6.0,
     "forbid_own_yes_same_bucket": True,
     "station_day_complement": False,
+    "yes_retry_yield_seconds": 360.0,
     "forbid_upper_open_bucket": False,
     "forbid_mkt_mode": False,
     "use_bayes_posterior_max": False,

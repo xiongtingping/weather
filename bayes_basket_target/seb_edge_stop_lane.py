@@ -76,6 +76,7 @@ from .lane_common import (
     morning_solar_tau_refusal,
     observation_transit_or_stale_floor_refusal,
     open_buy_orders_on_station_day,
+    own_no_held_buckets,
     rests_on_another_bucket,
     settle_stuck_lane_cycles,
     taker_fee_usdc,
@@ -4844,6 +4845,9 @@ def plan_seb_edge_stop(
             stake_usdc=stake,
             tau=_finite_float(inputs.get("tau")) if bool(cfg.get("min_entry_tau")) else None,
         )
+        own_no_bkts = own_no_held_buckets(
+            target_conn, station_id=station_id, event_date=event_date
+        )
 
         if completing_2b and inc_2b is not None:
             # L1: Complete the missing partner leg of a half-filled TAKER_2B pair under the
@@ -5019,10 +5023,12 @@ def plan_seb_edge_stop(
             if not tok_m:
                 refuse_2b_comp("token_missing")
                 continue
+            if b_m in own_no_bkts:
+                refuse_2b_comp("own_no_held_same_bucket")
+                continue
             open_orders_c = [
                 o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
-                if str(o.get("lane")) == LANE
-                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) in {b_f, b_m})
+                if str(o.get("lane")) == LANE or str(o.get("bucket")) in {b_f, b_m}
             ]
             if open_orders_c:
                 refuse_2b_comp(f"open_buy_order:{open_orders_c[0]['state']}")
@@ -5279,13 +5285,16 @@ def plan_seb_edge_stop(
             if str(selected["bucket"]) in held_bkts:
                 skip("parallel_same_bucket_held")
                 continue
+            if str(selected["bucket"]) in own_no_bkts:
+                skip("own_no_held_same_bucket")
+                continue
         else:
             sel = select_seb_bsm_p1_action(
                 ordered_buckets=inputs["ordered_buckets"],
                 belief=belief,
                 book_buckets=book["buckets"],
                 hard_excluded_buckets=inputs["hard_excluded_buckets"],
-                blocked_buckets=sorted(held_bkts | set(history["exited_buckets"]) | dead_open_1b_bkts),
+                blocked_buckets=sorted(held_bkts | set(history["exited_buckets"]) | dead_open_1b_bkts | own_no_bkts),
                 local_hour=local_hour,
                 settlement_unit=st_unit,
                 hours_to_peak=_finite_float(inputs.get("hours_to_peak")),
@@ -5467,8 +5476,7 @@ def plan_seb_edge_stop(
 
             open_orders = [
                 o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
-                if str(o.get("lane")) == LANE
-                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) in {b1_name, b2_name})
+                if str(o.get("lane")) == LANE or str(o.get("bucket")) in {b1_name, b2_name}
             ]
             if open_orders:
                 refuse_2b(f"open_buy_order:{open_orders[0]['state']}")
@@ -5756,10 +5764,7 @@ def plan_seb_edge_stop(
         open_orders = [
             o for o in open_buy_orders_on_station_day(target_conn, station_id, event_date)
             if not rests_on_another_bucket(o, bucket, own_lane=LANE)
-            and (
-                str(o.get("lane")) == LANE
-                or (str(o.get("side") or "YES").upper() == "YES" and str(o.get("bucket")) == bucket)
-            )
+            and (str(o.get("lane")) == LANE or str(o.get("bucket")) == bucket)
         ]
         if open_orders:
             refuse_1b(f"open_buy_order:{open_orders[0]['state']}")

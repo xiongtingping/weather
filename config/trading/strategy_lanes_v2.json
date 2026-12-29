@@ -2,7 +2,7 @@
   "schema": "basket_strategy_lanes_v2_nextgen_plan_b_arm05",
   "source": "file",
   "path": "/Users/xiong/weather_ssd/config/trading/strategy_lanes_v1.json",
-  "updated_at_utc": "2026-12-29T11:06:00Z",
+  "updated_at_utc": "2026-12-29T13:09:00Z",
   "lanes": {
     "basket": {
       "enabled": false,
@@ -289,6 +289,7 @@
       "kelly_max_leg_notional_usdc": 4.5,
       "forbid_own_yes_same_bucket": true,
       "station_day_complement": true,
+      "yes_retry_yield_seconds": 360.0,
       "forbid_upper_open_bucket": true,
       "forbid_mkt_mode": true,
       "use_bayes_posterior_max": true,
@@ -308,7 +309,7 @@
       "send_book_fresh_seconds": 60.0,
       "live_ws_book": true,
       "lookback_days": 1,
-      "note": "双模+贝叶斯后验热力学棘轮 NO 线（2026-12-29 方案 W2 · 5单实盘金丝雀硬锁 max_live_filled_orders_cap=5）：同轮固定排在 YES 车道之后（OBS_A -> SEB -> NO），开启站日绝对互补 station_day_complement=true（凡 YES 车道已入场站日 NO 无条件让行）；零魔数联合证伪 p_yes_eff = max(P1, P_seb, pi_Bayes) <= f_K (0.28) 交由连续凯利方程 f_K=0.28 自然控价 + 禁空盘口第一热门 + 禁空上开口尾桶 + 热力学棘轮门（冷侧桶 tau>=0.25 即可空，暖侧桶须 tau>=0.50 或确认物理锁顶 p_peak_locked>=1-f_K / 已降温>=1*sigma_fut 才准空）；4.0U 平注 / 4.50U 硬顶（NO<=0.85、点差<=0.10），复用归一化香农熵刹车 c_H=0.025 + 60m YES 脉冲防飞刀 + 5股取整净 EV 护栏（含 0.999 回收摩擦），达满 5 单自动锁定停发。"
+      "note": "双模+贝叶斯后验热力学棘轮 NO 线（2026-12-29 方案 W2 + 方案A顺位加固 · 5单实盘金丝雀硬锁 max_live_filled_orders_cap=5）：同轮固定排在 YES 车道之后（OBS_A -> SEB -> NO），开启站日绝对互补 station_day_complement=true + yes_retry_yield_seconds=360（凡 YES 车道已入场或近6分钟内刚发过FOK正在重试的站日，NO 无条件让行不抢跑；同时 YES 车道开启同桶禁买反向 NO 防自对冲底线）；零魔数联合证伪 p_yes_eff = max(P1, P_seb, pi_Bayes) <= f_K (0.28) 交由连续凯利方程 f_K=0.28 自然控价 + 禁空盘口第一热门 + 禁空上开口尾桶 + 热力学棘轮门（冷侧桶 tau>=0.25 即可空，暖侧桶须 tau>=0.50 或确认物理锁顶 p_peak_locked>=1-f_K / 已降温>=1*sigma_fut 才准空）；4.0U 平注 / 4.50U 硬顶（NO<=0.85、点差<=0.10），复用归一化香农熵刹车 c_H=0.025 + 60m YES 脉冲防飞刀 + 5股取整净 EV 护栏（含 0.999 回收摩擦），达满 5 单自动锁定停发。"
     }
   },
   "active_l2_v2_profile": "PLAN_B_ARM05_WINTER_HARDENED_HIGH_SHARPE",

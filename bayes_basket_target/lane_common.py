@@ -766,6 +766,77 @@ def open_buy_orders_on_station_day(
     ]
 
 
+def own_no_held_buckets(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+) -> set[str]:
+    """Buckets on ``(station_id, event_date)`` where we hold or have an in-flight BUY NO order.
+
+    Prevents YES lanes (``obs_vs_fc_shift``, ``seb_edge_stop``) from ever buying YES on the
+    exact same bucket where our account already bought NO (anti-self-hedge floor).
+    """
+    held: set[str] = set()
+    has_intents = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='basket_target_order_intents' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    has_decisions = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_trade_decisions' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    if has_intents and has_decisions:
+        has_rec = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='basket_target_order_reconciliations' LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        rec_join = (
+            " LEFT JOIN basket_target_order_reconciliations r ON r.order_intent_id = i.order_intent_id"
+            if has_rec
+            else ""
+        )
+        filled_or_open_expr = (
+            "(i.state = 'filled' OR COALESCE(r.filled_size, 0.0) > 0.0"
+            " OR i.state NOT IN ('failed','cancelled'))"
+            if has_rec
+            else "(i.state NOT IN ('failed','cancelled'))"
+        )
+        rows = conn.execute(
+            f"SELECT i.bucket"
+            f" FROM basket_target_order_intents i"
+            f" JOIN auto_trade_decisions d ON d.decision_id = i.decision_id"
+            f"{rec_join}"
+            f" WHERE d.station_id=? AND d.event_date=? AND i.order_action='BUY' AND UPPER(i.side)='NO'"
+            f"   AND {filled_or_open_expr}",
+            (station_id, event_date),
+        ).fetchall()
+        for (bkt,) in rows:
+            if bkt:
+                held.add(str(bkt))
+    has_no_eval = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tail_overpriced_no_lane_evaluation' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    if has_no_eval:
+        for (bkt,) in conn.execute(
+            "SELECT bucket FROM tail_overpriced_no_lane_evaluation"
+            " WHERE station_id=? AND event_date=? AND filled_shares > 0",
+            (station_id, event_date),
+        ).fetchall():
+            if bkt:
+                held.add(str(bkt))
+    return held
+
+
 def rests_on_another_bucket(order: Mapping[str, Any], bucket: str, *, own_lane: str = "") -> bool:
     """Whether an open BUY is another lane's acknowledged resting rung on a different bucket."""
 

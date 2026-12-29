@@ -82,6 +82,7 @@ from .lane_common import (
     morning_solar_tau_refusal,
     observation_transit_or_stale_floor_refusal,
     open_buy_orders_on_station_day,
+    own_no_held_buckets,
     rests_on_another_bucket,
     settle_stuck_lane_cycles,
     taker_fee_usdc,
@@ -3254,6 +3255,9 @@ def plan_obs_vs_fc_shift(
         if cross_seb["blocked_station_day"]:
             skip("cross_lane_seb_held")
             continue
+        own_no_bkts = own_no_held_buckets(
+            target_conn, station_id=station, event_date=day
+        )
 
         inputs, err = reader(target_conn, station, day, now_utc)
         if inputs is None:
@@ -3763,6 +3767,9 @@ def plan_obs_vs_fc_shift(
                 elif bucket in cross_seb["active_buckets"]:
                     refuse_a("cross_lane_seb_bucket_held")
                     break
+                if bucket in own_no_bkts:
+                    refuse_a("own_no_held_same_bucket")
+                    break
                 if target_clamped_a:
                     refuse_a("target_clamped_dead_bucket")
                     break
@@ -4235,7 +4242,9 @@ def plan_obs_vs_fc_shift(
                                 cost_m = round(px_m * sh_m, 6)
                                 pair_sum_comp = round(px_f + px_m, 6)
                                 tot_c_comp = round(cost_f + cost_m, 6)
-                                if pair_sum_comp > max_pair_c_b + 1e-12:
+                                if b_f in own_no_bkts or b_m in own_no_bkts:
+                                    refuse_b_comp("own_no_held_same_bucket", pair_cost_sum=pair_sum_comp)
+                                elif pair_sum_comp > max_pair_c_b + 1e-12:
                                     refuse_b_comp(
                                         f"pair_cost_above_cap:{pair_sum_comp:.3f}>{max_pair_c_b:.3f}",
                                         pair_cost_sum=pair_sum_comp,
@@ -4490,6 +4499,8 @@ def plan_obs_vs_fc_shift(
                     refuse_b(str(ent_sel.get("refusal") or "entangled_pair_unavailable"), pair_cost_sum=ent_sel.get("pair_cost_sum", pair_cost_raw))
                 elif b2_name is None:
                     refuse_b("pair_second_bucket_unavailable")
+                elif b1_name in own_no_bkts or str(b2_name) in own_no_bkts:
+                    refuse_b("own_no_held_same_bucket")
                 elif (
                     is_res_dedup_b
                     and bool(live_seb_active_buckets)

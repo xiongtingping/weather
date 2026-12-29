@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -365,6 +365,72 @@ def _own_yes_held_buckets(
                 if b_sh - sold.get(b_s, 0.0) >= DEFAULT_MIN_ORDER_SHARES - 1e-6:
                     held.add(b_s)
     return held
+
+
+def _own_yes_recently_attempting(
+    conn: sqlite3.Connection,
+    *,
+    station_id: str,
+    event_date: str,
+    now_utc: str,
+    window_seconds: float = 360.0,
+) -> bool:
+    """True when an active YES lane attempted a BUY YES order on ``(station_id, event_date)``
+    within ``window_seconds`` (e.g. during FOK unfilled retries), so NO yields instead of
+    queue-jumping into the station-day while YES is actively retrying.
+    """
+    if float(window_seconds) <= 0.0:
+        return False
+    now_dt = _utc(now_utc)
+    cutoff_z = _z(now_dt - timedelta(seconds=float(window_seconds)))
+    yes_lanes = {LANE_OBS_VS_FC_SHIFT, LANE_SEB_EDGE_STOP}
+    if _table_exists(conn, "basket_target_order_intents") and _table_exists(conn, "auto_trade_decisions"):
+        rows = conn.execute(
+            "SELECT i.decision_id, json_extract(i.intent_json, '$.lane')"
+            " FROM basket_target_order_intents i"
+            " JOIN auto_trade_decisions d ON d.decision_id = i.decision_id"
+            " WHERE d.station_id=? AND d.event_date=? AND i.order_action='BUY' AND UPPER(i.side)='YES'"
+            "   AND i.created_at >= ?",
+            (station_id, event_date, cutoff_z),
+        ).fetchall()
+        for dec_id, json_lane in rows:
+            ln = str(json_lane or "").strip()
+            if not ln:
+                dec_s = str(dec_id or "")
+                for cand in yes_lanes:
+                    if dec_s.startswith(f"{cand}_decision_"):
+                        ln = cand
+                        break
+            if ln in yes_lanes:
+                return True
+    if _table_exists(conn, "seb_edge_stop_lane_evaluation"):
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM seb_edge_stop_lane_evaluation"
+                " WHERE lane=? AND station_id=? AND event_date=?"
+                "   AND COALESCE(UPPER(action), 'BUY')='BUY'"
+                "   AND (sent=1 OR order_intent_id IS NOT NULL)"
+                "   AND evaluated_at_utc >= ? LIMIT 1",
+                (LANE_SEB_EDGE_STOP, station_id, event_date, cutoff_z),
+            ).fetchone()
+            if row is not None:
+                return True
+        except sqlite3.OperationalError:
+            pass
+    if _table_exists(conn, "obs_vs_fc_shift_lane_evaluation"):
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM obs_vs_fc_shift_lane_evaluation"
+                " WHERE lane=? AND station_id=? AND event_date=? AND shadow_control=0"
+                "   AND (sent=1 OR order_intent_id IS NOT NULL)"
+                "   AND evaluated_at_utc >= ? LIMIT 1",
+                (LANE_OBS_VS_FC_SHIFT, station_id, event_date, cutoff_z),
+            ).fetchone()
+            if row is not None:
+                return True
+        except sqlite3.OperationalError:
+            pass
+    return False
 
 
 def _history(conn: sqlite3.Connection, station_id: str, event_date: str) -> dict[str, Any]:
@@ -1004,6 +1070,7 @@ def execute_tail_overpriced_no(
     fok_retry_sec = max(0.0, float(cfg.get("fok_retry_seconds", 5.0)))
     forbid_own_yes = bool(cfg.get("forbid_own_yes_same_bucket", True))
     sd_complement = bool(cfg.get("station_day_complement", False))
+    yes_retry_yield_sec = max(0.0, float(_finite_float(cfg.get("yes_retry_yield_seconds")) or 0.0))
     require_consistent_sat = bool(cfg.get("require_consistent_sat_mode", False))
 
     dial_stake = float(cfg.get("stake_usdc", 4.0 if is_w3 else 6.0))
@@ -1087,6 +1154,19 @@ def execute_tail_overpriced_no(
             )
             if sd_complement and own_yes_bkts:
                 skip("own_yes_active_on_station_day")
+                continue
+            if (
+                sd_complement
+                and yes_retry_yield_sec > 0.0
+                and _own_yes_recently_attempting(
+                    target_conn,
+                    station_id=station_id,
+                    event_date=event_date,
+                    now_utc=now_utc,
+                    window_seconds=yes_retry_yield_sec,
+                )
+            ):
+                skip("own_yes_fok_retrying_on_station_day")
                 continue
 
             inputs, in_err = reader(target_conn, station_id, event_date, now_utc)
